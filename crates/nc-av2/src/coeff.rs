@@ -137,19 +137,13 @@ impl LevelStats {
         Ok(Self { eob: eob as u16 })
     }
 
-    /// The statistics of `levels` whose end of block `eob` is known.
-    /// # Errors
-    /// Rejects magnitudes above 20 bits.
-    pub(crate) fn with_eob(levels: &[i32], tx: TxSize, eob: usize) -> Result<Self> {
-        debug_assert_eq!(eob, levels::end_of_block(levels, tx));
-        // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly
-        // when one magnitude does; unlike a maximum, it vectorizes on
-        // baseline x86-64.
-        let bits = levels.iter().fold(0, |bits, c| bits | c.unsigned_abs());
-        if bits > MAX_LEVEL {
-            return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
-        }
-        Ok(Self { eob: eob as u16 })
+    /// The statistics of quantizer output `levels` whose end of block `eob`
+    /// is known. The quantizer clamps every level to 20 bits (and the
+    /// trellis and trimming only lower or keep them), so no pass checks the
+    /// limit; debug builds check both.
+    pub(crate) fn quantized(levels: &[i32], tx: TxSize, eob: usize) -> Self {
+        debug_assert_eq!(Self::of(levels, tx).ok(), Some(Self { eob: eob as u16 }));
+        Self { eob: eob as u16 }
     }
 
     /// One past the scan index of the last nonzero level (0: all zero).

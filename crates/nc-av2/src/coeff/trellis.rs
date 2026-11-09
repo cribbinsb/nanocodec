@@ -90,7 +90,8 @@ impl TrellisQuantizer {
     /// `lambda` (sample SSE per bit) times its rate through `writer` as it
     /// stands ([`RateModel`]), with at most `max_states` survivors per scan
     /// position. On entry `levels` holds the plain (dead-zone) quantiser's
-    /// levels; on return the chosen ones. Each coefficient's candidates sit
+    /// levels, whose end of block is `eob`; on return the chosen ones, and
+    /// the result is their end of block. Each coefficient's candidates sit
     /// around its level rounded to the nearest ([`Candidates::around`]). The
     /// search spans the plain end of block only, as nc-av1's: a coefficient
     /// past it is under the dead-zone threshold, and making it the new last
@@ -101,10 +102,10 @@ impl TrellisQuantizer {
         block: CodedBlock,
         (lambda, max_states): (f32, usize),
         coefficients: &[i32],
-        levels: &mut [i32],
+        (levels, eob): (&mut [i32], usize),
     ) -> usize {
         let (tx, steps) = (block.tx, block.steps);
-        let eob = super::end_of_block(levels, tx);
+        debug_assert_eq!(eob, super::end_of_block(levels, tx));
         if eob == 0 {
             return 0;
         }
@@ -612,17 +613,25 @@ mod tests {
             steps: Qindices::uniform(qindex),
             kind,
         };
-        search.quantize(&mut writer, block, (0.0, 1), &coefficients, &mut levels);
+        let eob = super::super::end_of_block(&levels, tx);
+        search.quantize(
+            &mut writer,
+            block,
+            (0.0, 1),
+            &coefficients,
+            (&mut levels, eob),
+        );
         // Position 17 is past the plain end of block: never searched.
         assert_eq!((levels[0], levels[9], levels[17]), (1, -1, 0));
         let mut levels = plain(&coefficients);
+        let eob = super::super::end_of_block(&levels, tx);
         let huge_lambda = 1.0e9;
         search.quantize(
             &mut writer,
             block,
             (huge_lambda, 1),
             &coefficients,
-            &mut levels,
+            (&mut levels, eob),
         );
         // A full-block inter luma transform rarely codes no levels (the
         // block skip flag covers that), so its all-zero flag is dear: the

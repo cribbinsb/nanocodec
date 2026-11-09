@@ -531,11 +531,13 @@ impl Quantizer {
             return Ok(LevelStats::EMPTY);
         }
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
+        // One raster pass finds the plain end of block; the trellis and
+        // trimming start from it and return theirs.
+        let plain_eob = coeff::end_of_block(levels, tx);
         let trellis = self
             .trellis
             .and_then(|t| Some((t.of(plane)?, t.max_states)))
             .zip(rate);
-        // The trellis and trimming find the end of block as they go.
         let eob = if let Some((lambda_states, rate)) = trellis {
             let block = CodedBlock {
                 tx,
@@ -547,19 +549,20 @@ impl Quantizer {
                     tx_type,
                 },
             };
-            Some(
-                self.search
-                    .quantize(rate.writer, block, lambda_states, coefficients, levels),
+            self.search.quantize(
+                rate.writer,
+                block,
+                lambda_states,
+                coefficients,
+                (levels, plain_eob),
             )
+        } else if let Some(trim) = self.trim {
+            let luma = plane == PlaneIndex::Y;
+            trim.apply(luma, tx, qindex, coefficients, (levels, plain_eob))
         } else {
-            self.trim.and_then(|trim| {
-                trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels)
-            })
+            plain_eob
         };
-        let stats = match eob {
-            Some(eob) => LevelStats::with_eob(levels, tx, eob)?,
-            None => LevelStats::of(levels, tx)?,
-        };
+        let stats = LevelStats::quantized(levels, tx, eob);
         if stats.eob() == 0 {
             reconstructed.copy_from(prediction);
             return Ok(stats);

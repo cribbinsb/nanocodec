@@ -65,16 +65,16 @@ fn eob_offset_bits(eob: usize) -> f64 {
 impl Trim {
     /// Drop trailing ±1 `levels` of a luma or chroma transform of size `tx`
     /// (quantized at `qindex` from `coefficients`, both raster at the coded
-    /// side) while that lowers the estimated rate-distortion cost. Returns
-    /// the resulting end of block when trimming ran (it finds it anyway).
+    /// side, end of block `eob`) while that lowers the estimated
+    /// rate-distortion cost. Returns the resulting end of block.
     pub(crate) fn apply(
         self,
         luma: bool,
         tx: TxSize,
         qindex: Qindices,
         coefficients: &[i32],
-        levels: &mut [i32],
-    ) -> Option<usize> {
+        (levels, eob): (&mut [i32], usize),
+    ) -> usize {
         let (rate_scale, lambda) = if luma {
             (self.options.luma_rate_scale, self.lambda)
         } else {
@@ -84,20 +84,17 @@ impl Trim {
             )
         };
         if rate_scale <= 0.0 {
-            return None;
+            return eob;
         }
         let scan = coeff::scan(tx);
         let error_scale = transform::coefficient_error_scale(tx);
-        // The last nonzero level from one vectorized raster pass, not a
-        // scattered walk back through the scan (most blocks are all zero
-        // or end early).
-        let Some(mut last) = coeff::end_of_block(levels, tx).checked_sub(1) else {
-            return Some(0);
+        let Some(mut last) = eob.checked_sub(1) else {
+            return 0;
         };
         loop {
             let pos = usize::from(scan[last]);
             if levels[pos].abs() != 1 {
-                return Some(last + 1);
+                return last + 1;
             }
             let previous = scan[..last]
                 .iter()
@@ -115,12 +112,12 @@ impl Trim {
             let one = i64::from(transform::level_one_magnitude(tx, qindex.at(pos)));
             let added = (one * (2 * magnitude - one)) as f64 * error_scale;
             if added >= lambda * rate_scale * bits {
-                return Some(last + 1);
+                return last + 1;
             }
             levels[pos] = 0;
             match previous {
                 Some(p) => last = p,
-                None => return Some(0),
+                None => return 0,
             }
         }
     }
@@ -154,16 +151,16 @@ mod tests {
         levels[0] = 3;
         coefficients[63] = one * 3 / 4;
         levels[63] = 1;
-        trim().apply(true, tx, QINDEX.into(), &coefficients, &mut levels);
+        trim().apply(true, tx, QINDEX.into(), &coefficients, (&mut levels, 64));
         assert_eq!((levels[0], levels[63]), (3, 0));
         // Chroma is not trimmed at a zero rate scale.
         levels[63] = 1;
-        trim().apply(false, tx, QINDEX.into(), &coefficients, &mut levels);
+        trim().apply(false, tx, QINDEX.into(), &coefficients, (&mut levels, 64));
         assert_eq!(levels[63], 1);
         // A trailing level above one stops the trimming.
         levels[63] = -2;
         coefficients[63] = -2 * one;
-        trim().apply(true, tx, QINDEX.into(), &coefficients, &mut levels);
+        trim().apply(true, tx, QINDEX.into(), &coefficients, (&mut levels, 64));
         assert_eq!(levels[63], -2);
     }
 }
