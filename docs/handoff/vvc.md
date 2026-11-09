@@ -74,6 +74,31 @@ Encoder and our decoder both support it; Astra's general decoder
 encoder-header tests (now built from `headers::Geometry`, and the SPS test
 covers both CTU sizes and checks `max_transform_log2` 5).
 
+**Decoder support landed (for Astra; b239d097, own-stream fast path in
+`decoder.rs` / `decoder_syntax.rs`):**
+
+- SPS: `sps_log2_ctu_size_minus5` 0 or 1 read and checked
+  (`headers::CTU_LOG2_RANGE`), `sps_max_luma_transform_size_64_flag` 0
+  when `CtbSizeY` > 32; coded size any multiple of 8 with a right/bottom
+  conformance window; canonical SPS/PPS rebuilt from the parsed
+  `headers::Geometry` (CTU 32 and 64, old 32-padded streams too).
+- CTU loop and SAO per CTB of the stream's size, partial CTBs on the
+  right/bottom (`sao::apply(.., ctu)`).
+- Coding tree: implicit QT split of nodes across the picture edge (no
+  `split_cu_flag`), nodes wholly outside skipped (`SliceDecoder::block`).
+- Implicit transform tree of a 64x64 CU: four 32x32 TUs, each with
+  `tu_cb/cr_coded_flag` and an explicit `tu_y_coded_flag`, then residuals
+  (`decoder_syntax::transform_unit`, layout `transform_tree::place`).
+- Reconstruction per TU (`SliceDecoder::reconstruct`): inter predicts the
+  whole CU then adds each TU's residual; intra predicts each TU in order
+  with the CU's earlier TUs available (`transform_tree::decoded_before`).
+- Deblocking on TU edges (TU side and per-TU coded flags in `MotionGrid`),
+  CTU-row rules and the above-MPM restriction at the stream's CTU size.
+- Not done (general decoder, Astra's): 64-point transforms
+  (`sps_max_luma_transform_size_64_flag` 1, §8.7.4 zero-out), CTU 128,
+  MTT/boundary BT splits, SAO merges, ALF. Shared modules a general path
+  can reuse: `transform_tree.rs`, `headers::Geometry`.
+
 What a 64x64 CTU stream uses (all in our own-stream fast path):
 
 - **SPS** (§7.3.2.4): `sps_log2_ctu_size_minus5` 1, then after the inter
