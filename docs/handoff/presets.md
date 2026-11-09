@@ -47,6 +47,16 @@ with `touch work/presets2/STOP.<study>`), progress `python3 prog.py <study>`.
   +2.66% at x0.93, worst class +7.5%. At this coarse cost QP the HEVC
   Default/Fast ratio of seed0+SAO1 vs Fast is ~1.45.
 
+## Speed-lever audit (2026-11-09)
+
+P-frame callgrind profile by stage (crowd09; AV1 Default q220, HEVC Default
+QP 42; 13-frame minus 1-frame, `work/presets2/prof/pdiff.py`). AV1: residual/tx
+coding 34%, mode decision ~25% (sub-pel 8%), CDEF 15%, analysis 10%, planner
+10%. HEVC: residual 26%, mode decision ~18%, planner 12%, analysis 11%,
+filters ~13% (deblock 6.3%, SAO 7%). Every stage over 10% has registered
+levers except HEVC deblocking, now `hevc.deblock_inter` (236eeab; in
+`hevc_space.json` for the next HEVC study).
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
