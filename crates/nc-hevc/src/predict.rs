@@ -89,8 +89,10 @@ impl Refs {
     ) -> Self {
         let view = plane.view();
         let (width, height) = (plane.width(), plane.height());
+        let (data, stride) = (view.data(), view.stride());
         let mut samples = [0u8; MAX_REFS];
         let mut known = [false; MAX_REFS];
+        let mut filled = 0;
         let corner = 2 * n;
         if x > 0 {
             // Left column, bottom up: samples[i] is row y + 2n − 1 − i.
@@ -100,28 +102,42 @@ impl Refs {
                     continue;
                 }
                 for i in start..start + unit {
-                    samples[i] = view.row(y + 2 * n - 1 - i)[x - 1];
-                    known[i] = true;
+                    samples[i] = data[(y + 2 * n - 1 - i) * stride + x - 1];
                 }
+                known[start..start + unit].fill(true);
+                filled += unit;
             }
             if y > 0 && available(x - 1, y - 1) {
-                samples[corner] = view.row(y - 1)[x - 1];
+                samples[corner] = data[(y - 1) * stride + x - 1];
                 known[corner] = true;
+                filled += 1;
             }
         }
         if y > 0 {
-            let row = view.row(y - 1);
-            for start in (0..2 * n).step_by(unit) {
-                let col = x + start;
-                if col >= width || !available(col, y - 1) {
+            let row = &data[(y - 1) * stride..];
+            let usable = |start: usize| x + start < width && available(x + start, y - 1);
+            let mut start = 0;
+            while start < 2 * n {
+                if !usable(start) {
+                    start += unit;
                     continue;
                 }
+                // Consecutive available units are copied as one run.
+                let mut end = start + unit;
+                while end < 2 * n && usable(end) {
+                    end += unit;
+                }
                 let first = corner + 1 + start;
-                samples[first..first + unit].copy_from_slice(&row[col..col + unit]);
-                known[first..first + unit].fill(true);
+                samples[first..first + end - start].copy_from_slice(&row[x + start..x + end]);
+                known[first..first + end - start].fill(true);
+                filled += end - start;
+                start = end;
             }
         }
         let count = 4 * n + 1;
+        if filled == count {
+            return Self { n, samples };
+        }
         match known[..count].iter().position(|&k| k) {
             None => samples[..count].fill(NO_NEIGHBOURS),
             Some(first) => {
