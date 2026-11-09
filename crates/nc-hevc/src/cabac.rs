@@ -87,7 +87,10 @@ const RANGE_RENORM: u32 = 256;
 /// Encodes bins into one slice segment's `slice_segment_data()`.
 #[derive(Debug)]
 pub struct CabacWriter {
-    out: BitWriter,
+    /// Completed bytes. `slice_segment_data()` starts byte-aligned and the
+    /// arithmetic coder emits whole bytes, so they are pushed directly
+    /// rather than bit by bit through a [`BitWriter`].
+    bytes: Vec<u8>,
     low: u32,
     range: u32,
     bits_left: i32,
@@ -108,7 +111,7 @@ impl CabacWriter {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            out: BitWriter::new(),
+            bytes: Vec::new(),
             low: 0,
             range: INITIAL_RANGE,
             bits_left: INITIAL_BITS_LEFT,
@@ -194,8 +197,10 @@ impl CabacWriter {
             }
         }
         let bits = (24 - self.bits_left) as u32;
-        self.out.put_bits(self.low >> 8, bits);
-        self.out
+        let mut out = BitWriter::new();
+        out.put_bytes(&self.bytes);
+        out.put_bits(self.low >> 8, bits);
+        out
     }
 
     fn flush_if_needed(&mut self) {
@@ -228,7 +233,7 @@ impl CabacWriter {
     }
 
     fn put_byte(&mut self, byte: u32) {
-        self.out.put_bits(byte & 0xff, 8);
+        self.bytes.push((byte & 0xff) as u8);
     }
 }
 
