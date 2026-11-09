@@ -2,8 +2,8 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, FilterSearch, InterTxSearch,
-    IntraSearch, LumaCandidates, SplitPolicy,
+    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, EstimateModels, FilterSearch,
+    InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy,
 };
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
@@ -31,6 +31,7 @@ nc_encoder::param_group! {
         p_tx_split: 1.0, [0.0, 2.0], "as av2.tx_split, for the blocks of P frames. AV1 Default codes one luma layout per inter block, but AV2 needs the split: 0 (with av2.p_intra_chroma_candidates=1) saves 8.2% of P instructions at CBR 600 yet J_real proxy-6 is WORSE (quality full +3.7% / low +2.1%; crowd, pan and static class guards)",
         p_intra_tx_split: 0.0, [0.0, 2.0], "as av2.p_tx_split, for the intra blocks of P frames only; default 0 (one layout, as AV1's P-frame intra) with p_intra_type_retry 0 and p_intra_chroma_candidates 1: P instructions -3.8% at CBR 600, J_real proxy-6 vs (1, 1, 7) -2.3% with the x86 dCPU (quality full +0.0% / low -0.1%, no guards); Jetson -5.5%",
         p_intra_type_retry: 0.0, [0.0, 1.0], "intra blocks of P frames retry their winning coding with ADST_ADST where the transform set allows it (1), or keep DCT (0, as AV1's P-frame intra)",
+        estimate_adaptation: 0.0, [0.0, 1.0], "rate estimates in RD trials adapt a scratch copy of the tile's CDFs symbol by symbol (1) or price with the live CDFs frozen for the trial (0, default): P instructions -3.4% x86 / Jetson -1.4% at CBR 600; J_real proxy-6 vs 1 -1.0% (quality full +0.2% / low +0.3%, weighted dCPU -2.1%), no guards",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), the quantiser model's single strength set, each plane kept where a sampled error check favours it (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
@@ -720,6 +721,11 @@ impl CodecBackend for Av2Backend {
             split,
             intra_split,
             intra_type_retry,
+            estimates: if self.params.estimate_adaptation >= 0.5 {
+                EstimateModels::Adapting
+            } else {
+                EstimateModels::Frozen
+            },
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
             chroma_delta_q: self.chroma_delta_q,

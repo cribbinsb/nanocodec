@@ -170,6 +170,9 @@ pub struct Writer {
     /// `estimate_id`), so an estimate copies only the few models a block
     /// touches rather than the whole set.
     scratch: Option<Box<TileCdfs>>,
+    /// Price estimates with the live models, frozen for the trial, instead
+    /// of adapting a scratch copy ([`Self::freeze_estimates`]).
+    frozen_estimates: bool,
     /// Number of the current (or last) estimate; scratch models carrying
     /// another number are stale.
     estimate_id: u32,
@@ -195,7 +198,16 @@ impl Writer {
             estimate: None,
             scratch: None,
             estimate_id: 0,
+            frozen_estimates: false,
         }
+    }
+
+    /// Price rate estimates with the tile's live models as they stand,
+    /// without adapting them within a trial (`av2.estimate_adaptation` 0):
+    /// cheaper, and close because the live models already carry every
+    /// coded block's adaptation.
+    pub(crate) fn freeze_estimates(&mut self) {
+        self.frozen_estimates = true;
     }
 
     /// Price instead of code until [`Self::finish_estimate`]: each symbol
@@ -266,6 +278,15 @@ impl Writer {
             return self.fixed(symbol, fixed);
         };
         if let Some(counter) = self.estimate.as_mut() {
+            if self.frozen_estimates {
+                // Price with the live model as it stands; no scratch copy
+                // and no adaptation inside the trial.
+                if symbol >= N {
+                    return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
+                }
+                counter.add_q9(coded_cost_q9(&select(models).inverse, symbol));
+                return Ok(());
+            }
             let scratch = self
                 .scratch
                 .as_deref_mut()

@@ -110,6 +110,15 @@ struct CachedLuma {
     filter: InterpFilter,
 }
 
+/// How RD-trial rate estimates use the tile's adaptive models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EstimateModels {
+    /// Adapt a scratch copy symbol by symbol, as coding would.
+    Adapting,
+    /// Price with the live models as they stand (cheaper).
+    Frozen,
+}
+
 /// Frame-level choices of the block coder.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CoderOptions {
@@ -117,6 +126,8 @@ pub(crate) struct CoderOptions {
     pub adaptive_cdf: bool,
     /// Luma transform layout choice.
     pub split: SplitPolicy,
+    /// How rate estimates in RD trials use the tile's models.
+    pub estimates: EstimateModels,
     /// Luma transform layout choice of intra blocks.
     pub intra_split: SplitPolicy,
     /// Whether an intra block's winning coding is retried with `ADST_ADST`
@@ -464,6 +475,9 @@ impl BlockCoder {
         let mut writer = Writer::new();
         if options.adaptive_cdf {
             writer.enable_adaptation(qindex);
+            if options.estimates == EstimateModels::Frozen {
+                writer.freeze_estimates();
+            }
         }
         // Strength indices are chosen after reconstruction: defer them.
         if matches!(options.cdef, CdefMode::Search(_)) && qindex != 0 {
