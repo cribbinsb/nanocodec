@@ -28,6 +28,77 @@ const MAX_MAGNITUDE: u32 = 1 << 15;
 /// Transform skip is allowed for 4x4 blocks only in version 1 (§7.3.8.11).
 const TRANSFORM_SKIP_LOG2: u8 = 2;
 
+/// The `sig_ctx_inc` cases a sub-block's 16 positions can fall in: the
+/// transform class (4x4; 8x8 diagonal; 8x8 horizontal or vertical; larger),
+/// luma or chroma, whether it is the first (DC) sub-block, and the coded
+/// pattern of its right and lower neighbours (`prevCsbf`, 0..4; ignored
+/// for 4x4 transforms).
+const SIG_CLASSES: usize = 4;
+/// `prevCsbf` values.
+const SIG_PATTERNS: usize = 4;
+
+/// The class of a transform for [`SIG_TABLE`].
+const fn sig_class(log2: u8, kind: ScanKind) -> usize {
+    match (log2, kind) {
+        (2, _) => 0,
+        (3, ScanKind::Diagonal) => 1,
+        (3, _) => 2,
+        _ => 3,
+    }
+}
+
+/// `sig_ctx_inc` of every case and position, by raster position
+/// `4 * yp + xp` within the sub-block: looked up per coefficient instead
+/// of re-deriving the context (with its divisions and branches) each time.
+/// Index: `[class][luma][first sub-block][prevCsbf][position]`.
+#[allow(clippy::type_complexity)]
+const SIG_TABLE: [[[[[u8; SUB_BLOCK_COEFFS]; SIG_PATTERNS]; 2]; 2]; SIG_CLASSES] = {
+    // A representative transform of each class: its log2 and scan.
+    const CLASSES: [(u8, ScanKind); SIG_CLASSES] = [
+        (2, ScanKind::Diagonal),
+        (3, ScanKind::Diagonal),
+        (3, ScanKind::Horizontal),
+        (5, ScanKind::Diagonal),
+    ];
+    let mut table = [[[[[0; SUB_BLOCK_COEFFS]; SIG_PATTERNS]; 2]; 2]; SIG_CLASSES];
+    let mut class = 0;
+    while class < SIG_CLASSES {
+        let (log2, kind) = CLASSES[class];
+        let mut luma = 0;
+        while luma < 2 {
+            let mut first = 0;
+            while first < 2 {
+                let mut pattern = 0;
+                while pattern < SIG_PATTERNS {
+                    let mut position = 0;
+                    while position < SUB_BLOCK_COEFFS {
+                        let (xp, yp) = (position & 3, position >> 2);
+                        // Any sub-block other than the first will do: only
+                        // whether it is the first matters (a 4x4 transform
+                        // has only the first).
+                        let x = if first == 1 || log2 == 2 { xp } else { xp + 4 };
+                        let inc = sig_ctx_inc(
+                            if log2 == 2 { None } else { Some(pattern) },
+                            x,
+                            yp,
+                            log2,
+                            luma == 1,
+                            kind,
+                        );
+                        table[class][luma][first][pattern][position] = inc as u8;
+                        position += 1;
+                    }
+                    pattern += 1;
+                }
+                first += 1;
+            }
+            luma += 1;
+        }
+        class += 1;
+    }
+    table
+};
+
 /// What `residual_coding()` needs besides the scan.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Options {
@@ -87,8 +158,12 @@ pub(super) fn read(
             count = 1;
             position -= 1;
         }
-        let pattern = sig_pattern(&coded, side, xs, ys);
+        let pattern = sig_pattern(&coded, side, xs, ys).unwrap_or(0);
+        let first_sub_block = usize::from(xs + ys == 0);
+        let sig_contexts = &SIG_TABLE[sig_class(scan.log2, scan.kind)][usize::from(luma)]
+            [first_sub_block][pattern];
         let sig_base = if luma { 0 } else { ctx::SIG_CHROMA };
+        let in_block = |raster: usize| ((raster >> scan.log2) & 3) * 4 + (raster & 3);
         while position >= first as isize {
             let p = position as usize;
             // The sub-block's DC is inferred significant when nothing else
@@ -96,14 +171,7 @@ pub(super) fn read(
             let inferred = p == first && group > 0 && group < last_group && count == 0;
             let raster = scan.positions[p];
             let significant = inferred || {
-                let inc = sig_ctx_inc(
-                    pattern,
-                    raster % size,
-                    raster / size,
-                    scan.log2,
-                    luma,
-                    scan.kind,
-                );
+                let inc = usize::from(sig_contexts[in_block(raster)]);
                 e.bin(ctx.at(ctx::SIG_COEFF, sig_base + inc))
             };
             if significant {
@@ -176,11 +244,8 @@ fn last_position(
     if scan.kind == ScanKind::Vertical {
         xy.swap(0, 1);
     }
-    let raster = xy[1] * size + xy[0];
-    scan.positions
-        .iter()
-        .position(|&p| p == raster)
-        .ok_or(DecodeError::Malformed("coefficient scan"))
+    // Both coordinates are below `size`, so the raster index is in range.
+    Ok(usize::from(scan.index_of[xy[1] * size + xy[0]]))
 }
 
 /// `coeff_abs_level_remaining` with Rice parameter `rice` (§9.3.3.11).

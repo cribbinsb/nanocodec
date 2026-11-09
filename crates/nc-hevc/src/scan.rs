@@ -112,6 +112,8 @@ pub struct Scan {
     /// Raster index (`y * size + x`) of each coefficient, in scan order:
     /// sub-block `i` covers entries `16 * i .. 16 * i + 16`.
     pub positions: Vec<usize>,
+    /// The inverse of `positions`: the scan index of each raster index.
+    pub index_of: Vec<u16>,
 }
 
 impl Scan {
@@ -128,12 +130,17 @@ impl Scan {
                     ((ys << SUB_BLOCK_LOG2) + y) * size + (xs << SUB_BLOCK_LOG2) + x
                 })
             })
-            .collect();
+            .collect::<Vec<usize>>();
+        let mut index_of = vec![0; positions.len()];
+        for (index, &raster) in positions.iter().enumerate() {
+            index_of[raster] = index as u16;
+        }
         Self {
             log2,
             kind,
             sub_blocks,
             positions,
+            index_of,
         }
     }
 }

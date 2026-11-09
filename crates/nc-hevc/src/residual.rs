@@ -307,7 +307,7 @@ pub(crate) fn sig_pattern(coded: &[bool], side: usize, xs: usize, ys: usize) -> 
 }
 
 /// `ctxInc` of `sig_coeff_flag` before the chroma offset (HEVC §9.3.4.2.5).
-pub(crate) fn sig_ctx_inc(
+pub(crate) const fn sig_ctx_inc(
     pattern: Option<usize>,
     x: usize,
     y: usize,
@@ -328,14 +328,27 @@ pub(crate) fn sig_ctx_inc(
             1 | 2 => 1,
             _ => 0,
         },
-        1 => usize::from(yp <= 1) + usize::from(yp == 0),
-        2 => usize::from(xp <= 1) + usize::from(xp == 0),
+        // Two in the first row (column) of the sub-block, one in the second.
+        1 => match yp {
+            0 => 2,
+            1 => 1,
+            _ => 0,
+        },
+        2 => match xp {
+            0 => 2,
+            1 => 1,
+            _ => 0,
+        },
         _ => 2,
     };
     // 8x8 blocks use offset 9 (diagonal scan) or 15; larger ones 21 (luma)
     // or 12.
     let offset = if log2 == 3 {
-        if kind == ScanKind::Diagonal { 9 } else { 15 }
+        if matches!(kind, ScanKind::Diagonal) {
+            9
+        } else {
+            15
+        }
     } else if luma {
         21
     } else {
