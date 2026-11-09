@@ -111,11 +111,18 @@ pub(crate) fn predict(
     // Otherwise build it (in the caller's scratch, not zeroed per block)
     // with the reference's edge replication.
     let window = &mut window[..span * span];
+    // Columns of the window inside the plane; the rest repeat its edge.
+    let first = left.clamp(0, width) as usize;
+    let end = (left + span as i32).clamp(0, width) as usize;
+    let before_plane = (-left).clamp(0, span as i32) as usize;
+    let inside = end - first;
     for (wy, line) in window.chunks_exact_mut(span).enumerate() {
-        let source = view.row((top + wy as i32).clamp(0, height - 1) as usize);
-        for (wx, sample) in line.iter_mut().enumerate() {
-            *sample = source[(left + wx as i32).clamp(0, width - 1) as usize];
-        }
+        let source = &view.row((top + wy as i32).clamp(0, height - 1) as usize)[..width as usize];
+        let (head, rest) = line.split_at_mut(before_plane);
+        head.fill(source[0]);
+        let (middle, tail) = rest.split_at_mut(inside);
+        middle.copy_from_slice(&source[first..end]);
+        tail.fill(source[width as usize - 1]);
     }
     dsp.vp9_convolve(filter, window, span, frac, (side, side), out);
 }
