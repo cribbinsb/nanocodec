@@ -548,6 +548,7 @@ decoders.
   ```
 
   - openh264-baseline on the same command (via `openh264-harness`, `--complexity medium --cabac 0 --background-detection 1`, other features 0) is **44.3M instructions/frame**.
+  - Callgrind counts each byte of a rep-store fill (`memset`) as an instruction, so confirm memset-driven "wins" with Jetson or perf timing (afaa553: -5.7% callgrind, +2.3% Jetson CPU, reverted).
 - **Wall/CPU time:**
   - `python3 -m nceval speed --clip <clip> --encoders ... --core 6 --runs 5` on the PC;
   - the same on the Jetson with `--core 3` from its repo copy, with `NC_DATA_ROOT=/home/mark/nanocodec-data`;
