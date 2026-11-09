@@ -52,6 +52,8 @@ nc_encoder::param_group! {
         intra_rd_candidates: 2.0, [1.0, 4.0], "key-frame intra luma modes (best by prediction SATD plus mode bits, each with its best chroma mode) given full transform rate-distortion",
         keyframe_step_permille: 240.0, [100.0, 1000.0], "fixed-QP key-frame quantizer step relative to the inter step, in 1/1000 (as av1.keyframe_step_permille); rate control picks key quantizers itself",
         intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
+        chroma_delta_q: 0.0, [-64.0, 63.0], "chroma qindex offset (u_ac_delta_q, shared by V and DC): negative codes chroma finer. AV2's step doubles every 24 qindex, so AV1's chroma_delta_q -32 is about -16 here at qindex 100 and -21 at 255",
+        chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -82,6 +84,8 @@ const MV_COMPONENT_BASE_BITS: f32 = 2.0;
 
 /// Parts per thousand.
 const PERMILLE: f64 = 1000.0;
+/// Chance (in 1/256) that a random-decision frame codes a random chroma delta.
+const RANDOM_CHROMA_DELTA_CHANCE: u64 = 128;
 
 /// The finest lossy qindex whose step is at least `scale` times `qindex`'s
 /// (lossless qindex 0 stays lossless).
@@ -124,6 +128,10 @@ pub struct Av2Backend {
     params: ToolParams,
     order_hint: u16,
     qindex: u8,
+    /// The current frame's chroma qindex offset.
+    chroma_delta_q: i8,
+    /// The analyzer's latest sensor-noise estimate.
+    noise_sigma: f32,
     key: bool,
     /// Whether rate control chooses frame quantizers (no fixed-QP key boost).
     rate_control: bool,
@@ -242,6 +250,31 @@ impl Av2Backend {
         })
     }
 
+    /// The frame's chroma offset: the noise-attenuated parameter on every
+    /// frame type. Unlike AV1 (`av1.keyframe_chroma_scaled`), key frames
+    /// need no rescaling: AV2's step doubles every 24 qindex, so the same
+    /// offset keeps the inter chroma/luma step ratio at the finer key qindex.
+    /// Lossless frames code none. Random-decision frames code random deltas.
+    fn frame_chroma_delta_q(&mut self) -> i8 {
+        if self.qindex == 0 {
+            return 0;
+        }
+        let range = i32::from(transform::MIN_DELTA_Q)..=i32::from(transform::MAX_DELTA_Q);
+        if let Some(random) = self.random.as_mut() {
+            if !random.chance(RANDOM_CHROMA_DELTA_CHANCE) {
+                return 0;
+            }
+            let span = (range.end() - range.start() + 1) as u64;
+            return (range.start() + random.below(span) as i32) as i8;
+        }
+        let offset = nc_encoder::noise_attenuated_chroma_offset(
+            self.params.chroma_delta_q,
+            self.noise_sigma,
+            self.params.chroma_noise_scale,
+        );
+        (offset.round() as i32).clamp(*range.start(), *range.end()) as i8
+    }
+
     fn coder(&mut self) -> &mut BlockCoder {
         self.coder
             .as_mut()
@@ -339,6 +372,8 @@ impl CodecBackend for Av2Backend {
             params: ToolParams::from_overrides(&config.params),
             order_hint: 0,
             qindex: 0,
+            chroma_delta_q: 0,
+            noise_sigma: 0.0,
             key: true,
             rate_control: false,
             coder: None,
@@ -466,6 +501,10 @@ impl CodecBackend for Av2Backend {
         self.rate_control = enabled;
     }
 
+    fn set_noise_sigma(&mut self, sigma: f32) {
+        self.noise_sigma = sigma;
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
@@ -480,6 +519,7 @@ impl CodecBackend for Av2Backend {
         } else {
             planned
         };
+        self.chroma_delta_q = self.frame_chroma_delta_q();
         // Lossless intra blocks infer DCT (WHT) whatever the set.
         self.tx_set = if self.params.intra_tx_types >= 0.5 && self.qindex != 0 {
             TxSetMode::IntraDctAdst
@@ -496,6 +536,7 @@ impl CodecBackend for Av2Backend {
             split,
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
+            chroma_delta_q: self.chroma_delta_q,
             filter: self.filter(),
             intra: self.intra_search(),
             plan_chroma: self.params.key_plan_chroma >= 0.5,
@@ -576,6 +617,7 @@ impl CodecBackend for Av2Backend {
                 KeyframeHeader {
                     order_hint: 0,
                     quantizer: self.qindex,
+                    chroma_delta_q: self.chroma_delta_q,
                     transform_select: self.qindex != 0,
                     tx_set: self.tx_set,
                     adaptive_cdf,
@@ -597,6 +639,7 @@ impl CodecBackend for Av2Backend {
             let header = InterHeader {
                 order_hint: self.order_hint,
                 quantizer: self.qindex,
+                chroma_delta_q: self.chroma_delta_q,
                 transform_select: self.qindex != 0,
                 tx_set: self.tx_set,
                 refresh_flags,

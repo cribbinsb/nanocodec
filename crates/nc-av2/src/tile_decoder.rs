@@ -17,6 +17,7 @@ use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, InterMode};
 use crate::partition::{PartitionReader, SUPERBLOCK};
+use crate::transform::PlaneQindex;
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
@@ -33,6 +34,8 @@ const MAX_PLANE_AREA: usize = 64 * 64;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TileParams {
     pub qindex: u8,
+    /// The frame's chroma qindex offset.
+    pub chroma_delta_q: i8,
     pub adaptive_cdf: bool,
     /// Applied to the picture after its last block.
     pub deblock: DeblockParams,
@@ -59,7 +62,10 @@ pub(crate) struct InterReference<'r> {
 }
 
 struct TileDecoder<'r> {
+    /// The frame's base qindex (lossless test, coefficient CDF category).
     qindex: u8,
+    /// Each plane's qindex (dequantization and deblocking).
+    plane_qindex: PlaneQindex,
     tx_set: TxSetMode,
     reference: Option<InterReference<'r>>,
     state: BlockState,
@@ -99,6 +105,7 @@ pub(crate) fn decode(
     }
     let mut decoder = TileDecoder {
         qindex: params.qindex,
+        plane_qindex: PlaneQindex::new(params.qindex, params.chroma_delta_q),
         tx_set: params.tx_set,
         reference,
         state: BlockState::new(width, height)?,
@@ -224,7 +231,7 @@ impl TileDecoder<'_> {
         )?;
         self.state
             .edges
-            .record(block_edges((x, y), self.qindex, layout, false));
+            .record(block_edges((x, y), self.plane_qindex, layout, false));
         self.state.record(
             x,
             y,
@@ -265,7 +272,7 @@ impl TileDecoder<'_> {
             self.state.clear_coeff_contexts(x, y, size);
             self.state.edges.record(block_edges(
                 (x, y),
-                self.qindex,
+                self.plane_qindex,
                 skipped_layout(block_log2, self.lossless()),
                 true,
             ));
@@ -285,7 +292,7 @@ impl TileDecoder<'_> {
             self.residual_planes(reader, layout, (x, y), Source::Inter, true)?;
             self.state
                 .edges
-                .record(block_edges((x, y), self.qindex, layout, false));
+                .record(block_edges((x, y), self.plane_qindex, layout, false));
         }
         self.state.record(
             x,
@@ -364,7 +371,7 @@ impl TileDecoder<'_> {
                         &self.dsp,
                         (tx, tx_type),
                         levels,
-                        self.qindex,
+                        self.plane_qindex.of(index),
                         residual,
                     )?;
                 } else {

@@ -29,7 +29,8 @@ pub fn coded_size(width: usize, height: usize) -> (usize, usize) {
 }
 
 /// The video sequence header for visible `width` x `height` pictures with
-/// `layering`.
+/// `layering`. Frames may code a chroma quantizer delta (one bit per frame
+/// when zero).
 #[must_use]
 pub fn sequence_header(
     width: usize,
@@ -49,6 +50,7 @@ pub fn sequence_header(
             bottom: (coded_height - height) as u32,
         },
         layering,
+        chroma_delta_q: true,
     }
 }
 

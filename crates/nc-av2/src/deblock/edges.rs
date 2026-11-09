@@ -77,8 +77,11 @@ pub(crate) struct BlockEdges {
     pub chroma_tx: TxSize,
     /// An inter block without residual (`skip_txfm`).
     pub skipped_inter: bool,
-    /// The block's AC qindex (`final_qindex_ac`, equal for all planes).
-    pub qindex: u8,
+    /// The block's luma AC qindex (`final_qindex_ac[0]`).
+    pub luma_qindex: u8,
+    /// The block's chroma AC qindex (`final_qindex_ac[1]`, equal for V:
+    /// the frame chroma delta applied, [`crate::transform::plane_qindex`]).
+    pub chroma_qindex: u8,
 }
 
 /// Per-4×4 record of the blocks of one picture.
@@ -126,6 +129,8 @@ impl EdgeGrid {
 struct PlaneBlock {
     tx: usize,
     origin: usize,
+    /// The block's AC qindex in this plane.
+    qindex: u8,
     block: BlockEdges,
 }
 
@@ -163,14 +168,15 @@ fn filter_direction(
     let at = |x: usize, y: usize| grid.block_at(x << shift, y << shift);
     let plane_block = |block: BlockEdges| {
         let origin = if vertical { block.x } else { block.y } >> shift;
-        let tx = if plane == PlaneIndex::Y {
-            block.luma_tx
+        let (tx, qindex) = if plane == PlaneIndex::Y {
+            (block.luma_tx, block.luma_qindex)
         } else {
-            block.chroma_tx
+            (block.chroma_tx, block.chroma_qindex)
         };
         PlaneBlock {
             tx: tx.width(),
             origin,
+            qindex,
             block,
         }
     };
@@ -227,8 +233,8 @@ fn edge_filter(
     position: EdgePosition,
     thresholds: &ThresholdTable,
 ) -> Option<Av2EdgeFilter> {
-    let (current_q, current_side) = thresholds.get(current.block.qindex);
-    let (previous_q, previous_side) = thresholds.get(previous.block.qindex);
+    let (current_q, current_side) = thresholds.get(current.qindex);
+    let (previous_q, previous_side) = thresholds.get(previous.qindex);
     let enabled = (current_q != 0 && current_side != 0) || (previous_q != 0 && previous_side != 0);
     let block_edge = position.coordinate == current.origin;
     if !enabled || (current.block.skipped_inter && !block_edge) {

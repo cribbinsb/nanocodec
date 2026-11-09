@@ -402,10 +402,12 @@ fn keyframe_packet(
         order_hint_bits: 8,
         crop: sequence::CropWindow::NONE,
         layering: crate::sequence::Layering::FLAT,
+        chroma_delta_q: false,
     };
     let frame = frame_header::KeyframeHeader {
         order_hint: 0,
         quantizer: qindex,
+        chroma_delta_q: 0,
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
         adaptive_cdf,

@@ -8,14 +8,16 @@
 //! AOM patent terms; see `THIRD_PARTY.md`). The DCT kernels live in `nc-dsp`
 //! (`Dsp::av2_forward` / `Dsp::av2_inverse`, module `av2_txfm`); this module
 //! adds the lossless path, quantization and dequantization. The WHT (at
-//! qindex zero, 4×4 `DCT_DCT` only), equal AC/DC steps, zero component deltas,
-//! no matrices, TCQ or secondary transforms are supported. Quantization is
+//! qindex zero, 4×4 `DCT_DCT` only), equal AC/DC steps, one frame-level
+//! chroma delta ([`PlaneQindex`]), no matrices, TCQ or secondary transforms
+//! are supported. Quantization is
 //! nearest-step, not an RD search.
 //!
 //! Coefficient blocks are row-major at the coded side
 //! ([`TxSize::coded_width`]): a 64×64 transform codes only its top-left 32×32
 //! coefficients. Residual blocks are row-major at the full side.
 
+use nc_common::PlaneIndex;
 use nc_common::decode::{DecodeError, Result};
 use nc_dsp::{Av2TxSize, Dsp};
 
@@ -75,6 +77,49 @@ pub fn quantizer_step_q3(qindex: u8) -> i32 {
         i32::from(QUANT_BASE[q])
     } else {
         i32::from(QUANT_BASE[(q - 1) % 24 + 1]) << ((q - 1) / 24)
+    }
+}
+
+/// Smallest frame-level quantizer delta (AVM `read_delta_q`: a present
+/// flag, then a 7-bit two's-complement value).
+pub const MIN_DELTA_Q: i8 = -64;
+/// Largest frame-level quantizer delta.
+pub const MAX_DELTA_Q: i8 = 63;
+/// Largest native 8-bit qindex (`MAXQ_8_BITS`).
+const MAX_QINDEX: i32 = 255;
+
+/// The AC qindex of each plane of a frame (AVM `final_qindex_ac`): it sets
+/// the plane's quantizer step (`get_q`) and its deblocking thresholds. With
+/// equal AC/DC steps the DC qindex is the same, and V shares U's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaneQindex {
+    /// The frame's base qindex.
+    pub luma: u8,
+    /// U and V: the base plus the frame chroma delta, clamped.
+    pub chroma: u8,
+}
+
+impl PlaneQindex {
+    /// A frame at `base` with chroma delta `chroma_delta` (AVM
+    /// `av2_q_clamped`): lossy planes never reach the lossless qindex zero.
+    #[must_use]
+    pub fn new(base: u8, chroma_delta: i8) -> Self {
+        let chroma = if base == 0 && chroma_delta <= 0 {
+            0
+        } else {
+            (i32::from(base) + i32::from(chroma_delta)).clamp(1, MAX_QINDEX) as u8
+        };
+        Self { luma: base, chroma }
+    }
+
+    /// The qindex of `plane`.
+    #[must_use]
+    pub fn of(self, plane: PlaneIndex) -> u8 {
+        if plane == PlaneIndex::Y {
+            self.luma
+        } else {
+            self.chroma
+        }
     }
 }
 
@@ -443,6 +488,21 @@ mod tests {
     use nc_dsp::Isa;
     /// Coded coefficients of the largest transform (64×64 codes 32×32).
     const MAX_CODED_AREA: usize = 32 * 32;
+
+    #[test]
+    fn chroma_qindex_follows_av2_q_clamped() {
+        assert_eq!(
+            PlaneQindex::new(120, -20),
+            PlaneQindex {
+                luma: 120,
+                chroma: 100
+            }
+        );
+        assert_eq!(PlaneQindex::new(10, -20).chroma, 1);
+        assert_eq!(PlaneQindex::new(250, 20).chroma, 255);
+        assert_eq!(PlaneQindex::new(0, -5).chroma, 0);
+        assert_eq!(PlaneQindex::new(0, 0), PlaneQindex { luma: 0, chroma: 0 });
+    }
 
     /// Every kernel set this machine runs: the scalar reference and the best.
     fn dsps() -> [Dsp; 2] {

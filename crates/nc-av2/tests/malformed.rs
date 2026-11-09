@@ -186,6 +186,7 @@ fn hostile_framing_layers_dimensions_and_post_picture_errors_are_transactional()
             order_hint_bits: 8,
             crop: sequence::CropWindow::NONE,
             layering: nc_av2::sequence::Layering::FLAT,
+            chroma_delta_q: false,
         };
         obu::write(
             obu::Header {

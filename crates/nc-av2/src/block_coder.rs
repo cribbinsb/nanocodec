@@ -19,6 +19,7 @@ use crate::intra_modes::{self, Direction, LumaList, Mode, ModeContext};
 use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
 use crate::prediction::InterpFilter;
+use crate::transform::PlaneQindex;
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
@@ -95,6 +96,8 @@ pub(crate) struct CoderOptions {
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
     /// by transform size.
     pub rounding: [transform::Rounding; TxSize::ALL.len()],
+    /// The frame's chroma qindex offset (header `chroma_delta_q`).
+    pub chroma_delta_q: i8,
     /// The frame's interpolation filter (inter pictures).
     pub filter: InterpFilter,
     /// How intra modes and layouts are searched.
@@ -208,7 +211,7 @@ impl Coded {
 #[derive(Debug)]
 struct Quantizer {
     dsp: Dsp,
-    qindex: u8,
+    qindex: PlaneQindex,
     rounding: [transform::Rounding; TxSize::ALL.len()],
     trim: Option<Trim>,
     residual: Vec<i16>,
@@ -220,7 +223,7 @@ struct Quantizer {
 
 impl Quantizer {
     fn new(
-        qindex: u8,
+        qindex: PlaneQindex,
         rounding: [transform::Rounding; TxSize::ALL.len()],
         trim: Option<Trim>,
     ) -> Self {
@@ -228,7 +231,7 @@ impl Quantizer {
             dsp: Dsp::new(),
             qindex,
             rounding,
-            trim: trim.filter(|_| qindex != 0),
+            trim: trim.filter(|_| qindex.luma != 0),
             residual: vec![0; MAX_PLANE_AREA],
             coefficients: vec![0; TxSize::Tx64.coded_len()],
             inverse: vec![0; MAX_PLANE_AREA],
@@ -247,6 +250,7 @@ impl Quantizer {
         reconstructed: &mut [u8],
     ) -> Result<()> {
         let (picture, plane, (x, y)) = source;
+        let qindex = self.qindex.of(plane);
         let side = tx.width();
         let area = side * side;
         let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
@@ -260,27 +264,15 @@ impl Quantizer {
         self.dsp
             .residual(block, &source, &prediction, residual, side);
         let coefficients = &mut self.coefficients[..tx.coded_len()];
-        transform::forward_samples(
-            &self.dsp,
-            (tx, tx_type),
-            residual,
-            self.qindex,
-            coefficients,
-        )?;
+        transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex, coefficients)?;
         transform::quantize(
             tx,
             coefficients,
-            (self.qindex, self.rounding[tx.index()]),
+            (qindex, self.rounding[tx.index()]),
             levels,
         );
         if let Some(trim) = self.trim {
-            trim.apply(
-                plane == PlaneIndex::Y,
-                tx,
-                self.qindex,
-                coefficients,
-                levels,
-            );
+            trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels);
         }
         if levels.iter().fold(0, |bits, &c| bits | c) == 0 {
             reconstructed.copy_from_slice(predicted);
@@ -291,7 +283,7 @@ impl Quantizer {
             &self.dsp,
             (tx, tx_type),
             levels,
-            self.qindex,
+            qindex,
             &mut self.coefficients,
             inverse,
         )?;
@@ -360,7 +352,7 @@ impl BlockCoder {
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
             quantizer: Quantizer::new(
-                qindex,
+                PlaneQindex::new(qindex, options.chroma_delta_q),
                 options.rounding,
                 options.trim.map(|trim| Trim {
                     lambda: options.lambda_per_step_squared
@@ -540,7 +532,7 @@ impl BlockCoder {
         self.recycle(coded);
         self.state
             .edges
-            .record(block_edges((x, y), self.qindex, layout, false));
+            .record(block_edges((x, y), self.quantizer.qindex, layout, false));
         self.state.record(
             x,
             y,
@@ -1162,7 +1154,7 @@ impl BlockCoder {
         );
         self.state
             .edges
-            .record(block_edges((x, y), self.qindex, layout, skip));
+            .record(block_edges((x, y), self.quantizer.qindex, layout, skip));
         self.state.record(
             x,
             y,
@@ -1554,7 +1546,7 @@ pub(crate) fn skipped_layout(block_log2: u32, lossless: bool) -> Layout {
 /// Deblocking record of the block at `position` coded with `layout`.
 pub(crate) fn block_edges(
     (x, y): (usize, usize),
-    qindex: u8,
+    qindex: PlaneQindex,
     layout: Layout,
     skipped_inter: bool,
 ) -> BlockEdges {
@@ -1565,7 +1557,8 @@ pub(crate) fn block_edges(
         luma_tx: layout.luma,
         chroma_tx: layout.chroma,
         skipped_inter,
-        qindex,
+        luma_qindex: qindex.luma,
+        chroma_qindex: qindex.chroma,
     }
 }
 

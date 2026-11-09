@@ -178,6 +178,7 @@ impl Decoder {
         }
         let params = TileParams {
             qindex: header.quantizer,
+            chroma_delta_q: header.chroma_delta_q,
             adaptive_cdf: header.adaptive_cdf,
             deblock: header.deblock,
             cdef: header.cdef,
@@ -209,6 +210,7 @@ impl Decoder {
         }
         let params = TileParams {
             qindex: header.quantizer,
+            chroma_delta_q: header.chroma_delta_q,
             adaptive_cdf: header.adaptive_cdf,
             deblock: header.deblock,
             cdef: header.cdef,

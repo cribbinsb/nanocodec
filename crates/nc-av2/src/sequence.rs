@@ -33,6 +33,9 @@ pub struct SequenceHeader {
     pub crop: CropWindow,
     /// Temporal layers and reference signalling.
     pub layering: Layering,
+    /// Frames code their chroma quantizer delta (AVM `uv_ac_delta_q_enabled`;
+    /// with equal AC/DC steps the delta moves both).
+    pub chroma_delta_q: bool,
 }
 
 /// The sequence's temporal layers and how frames name their reference.
@@ -161,6 +164,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             order_hint_bits: 0,
             crop: CropWindow::NONE,
             layering: Layering::FLAT,
+            chroma_delta_q: false,
         },
     )?;
     let Syntax::Read(mut reader) = syntax else {
@@ -270,7 +274,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         s.off("AV2 adaptive screen-content tools")?;
         s.off("AV2 screen-content tools")?;
     }
-    transform(s, single)?;
+    let chroma_delta_q = transform(s, single, h.chroma_delta_q)?;
     filters(s, single)?;
     s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
     s.off("AV2 film grain")?;
@@ -287,6 +291,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
             temporal_layers,
             explicit_references,
         },
+        chroma_delta_q,
     })
 }
 
@@ -398,7 +403,8 @@ fn inter(
     Ok((order_hint_bits, explicit))
 }
 
-fn transform(s: &mut Syntax<'_>, single: bool) -> Result<()> {
+/// The transform and quantizer tools; returns `uv_ac_delta_q_enabled`.
+fn transform(s: &mut Syntax<'_>, single: bool, chroma_delta_q: bool) -> Result<bool> {
     for name in [
         "AV2 forward skip coding",
         "AV2 intra identity transform",
@@ -422,7 +428,7 @@ fn transform(s: &mut Syntax<'_>, single: bool) -> Result<()> {
     s.off("AV2 separate UV delta quantizers")?;
     s.fixed(1, 1, "AV2 unequal AC/DC quantizers")?;
     s.fixed(23, 5, "AV2 base UV AC quantizer delta")?; // DELTA_DCQUANT_MIN = -23
-    s.off("AV2 UV AC quantizer delta updates")
+    Ok(s.field(u32::from(chroma_delta_q), 1)? != 0)
 }
 
 fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
@@ -461,6 +467,7 @@ mod tests {
                     order_hint_bits: if single_picture { 0 } else { 8 },
                     crop: CropWindow::NONE,
                     layering: Layering::FLAT,
+                    chroma_delta_q: false,
                 };
                 let payload = write(&h).unwrap();
                 assert_eq!(parse(&payload).unwrap(), h);
@@ -494,6 +501,7 @@ mod tests {
                 temporal_layers: 3,
                 explicit_references: true,
             },
+            chroma_delta_q: true,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
         assert_eq!(h.visible_size(), (1884, 714));
@@ -531,6 +539,7 @@ mod tests {
                         temporal_layers,
                         explicit_references,
                     },
+                    chroma_delta_q: explicit_references,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
             }
@@ -552,6 +561,7 @@ mod tests {
                     order_hint_bits: if single_picture { 0 } else { 8 },
                     crop: CropWindow::NONE,
                     layering: Layering::FLAT,
+                    chroma_delta_q: false,
                 };
                 let hex = vectors.next().unwrap();
                 let oracle: Vec<u8> = (0..hex.len())
@@ -576,6 +586,7 @@ mod tests {
             order_hint_bits: 8,
             crop: CropWindow::NONE,
             layering: Layering::FLAT,
+            chroma_delta_q: false,
         };
         for bad in [
             SequenceHeader { id: 16, ..h },

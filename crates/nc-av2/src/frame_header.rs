@@ -9,6 +9,7 @@ use crate::cdef::CdefParams;
 use crate::deblock::DeblockParams;
 use crate::prediction::InterpFilter;
 use crate::sequence::SequenceHeader;
+use crate::transform::{MAX_DELTA_Q, MIN_DELTA_Q};
 use crate::tx_type::{self, TxSetMode};
 use nc_common::BitWriter;
 use nc_common::decode::{BitReader, DecodeError, Result};
@@ -19,6 +20,9 @@ pub const CLOSED_LOOP_KEY: u8 = 4;
 /// Bits of a non-switchable frame interpolation filter (AVM
 /// `read_frame_interp_filter`).
 const LOG_SWITCHABLE_FILTERS: u32 = 2;
+/// Bits of a coded quantizer delta value (AVM `read_delta_q`:
+/// `avm_rb_read_inv_signed_literal(rb, 6)` reads six bits plus the sign).
+const DELTA_Q_BITS: u32 = 7;
 
 /// Fields that vary in the initial one-tile keyframe header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +31,9 @@ pub struct KeyframeHeader {
     pub order_hint: u16,
     /// Native eight-bit qindex; zero enables lossless 4x4 transforms.
     pub quantizer: u8,
+    /// Chroma qindex offset (AVM `u_ac_delta_q`, shared by V and by DC);
+    /// nonzero only in sequences with `chroma_delta_q`, and zero when lossless.
+    pub chroma_delta_q: i8,
     /// Signal per-block transform-size selection; false uses largest transforms.
     /// Must be false for lossless frames, where 4x4 is inferred.
     pub transform_select: bool,
@@ -56,6 +63,14 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
     }
     if frame.quantizer == 0 && frame.cdef.is_on() {
         return Err(DecodeError::Malformed("AV2 lossless frames have no CDEF"));
+    }
+    if frame.chroma_delta_q != 0 && (!seq.chroma_delta_q || frame.quantizer == 0) {
+        return Err(DecodeError::Malformed(
+            "AV2 chroma delta needs a lossy frame and the sequence flag",
+        ));
+    }
+    if !(MIN_DELTA_Q..=MAX_DELTA_Q).contains(&frame.chroma_delta_q) {
+        return Err(DecodeError::Malformed("AV2 chroma delta out of range"));
     }
     // Conservative single-tile limits, valid at every supported level.
     if seq.max_width > 4096 || seq.max_width.div_ceil(64) * seq.max_height.div_ceil(64) > 2304 {
@@ -103,6 +118,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
         bits.put_bit(false);
     } // log2_tile_rows = 0
     bits.put_bits(u32::from(frame.quantizer), 8);
+    write_chroma_delta_q(&mut bits, seq, frame.chroma_delta_q);
     bits.put_bit(false); // segmentation_enabled
     bits.put_bit(false); // using_qmatrix
     if frame.quantizer != 0 {
@@ -128,6 +144,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
         KeyframeHeader {
             order_hint: 0,
             quantizer: 0,
+            chroma_delta_q: 0,
             transform_select: false,
             tx_set: TxSetMode::IntraDct,
             adaptive_cdf: false,
@@ -161,6 +178,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
         fixed(&mut bits, 0, 1, "AV2 multiple tile rows")?;
     }
     let quantizer = bits.read_bits(8)? as u8;
+    let chroma_delta_q = read_chroma_delta_q(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
     let (deblock, cdef, transform_select) = if quantizer != 0 {
@@ -181,6 +199,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
         KeyframeHeader {
             order_hint,
             quantizer,
+            chroma_delta_q,
             transform_select,
             tx_set,
             adaptive_cdf,
@@ -210,6 +229,8 @@ pub struct InterHeader {
     pub order_hint: u16,
     /// Native eight-bit quantizer; zero selects reversible lossless transforms.
     pub quantizer: u8,
+    /// Chroma qindex offset, as [`KeyframeHeader::chroma_delta_q`].
+    pub chroma_delta_q: i8,
     /// Select transform partition syntax for lossy frames.
     pub transform_select: bool,
     /// The frame's reduced transform set (`reduced_tx_set_used`).
@@ -238,6 +259,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
         KeyframeHeader {
             order_hint: frame.order_hint,
             quantizer: frame.quantizer,
+            chroma_delta_q: frame.chroma_delta_q,
             transform_select: frame.transform_select,
             tx_set: frame.tx_set,
             adaptive_cdf: frame.adaptive_cdf,
@@ -300,6 +322,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
         bits.put_bit(false);
     }
     bits.put_bits(u32::from(frame.quantizer), 8);
+    write_chroma_delta_q(&mut bits, seq, frame.chroma_delta_q);
     bits.put_bit(false); // segmentation
     bits.put_bit(false); // quantization matrix
     if frame.quantizer != 0 {
@@ -326,6 +349,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         InterHeader {
             order_hint: 0,
             quantizer: 0,
+            chroma_delta_q: 0,
             transform_select: false,
             tx_set: TxSetMode::IntraDct,
             adaptive_cdf: false,
@@ -384,6 +408,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         fixed(&mut bits, 0, 1, "AV2 multiple tile rows")?;
     }
     let quantizer = bits.read_bits(8)? as u8;
+    let chroma_delta_q = read_chroma_delta_q(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
     let (deblock, cdef, transform_select) = if quantizer != 0 {
@@ -405,6 +430,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     let frame = InterHeader {
         order_hint,
         quantizer,
+        chroma_delta_q,
         transform_select,
         tx_set,
         adaptive_cdf,
@@ -416,6 +442,31 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     };
     validate_inter(seq, frame)?;
     Ok((frame, bits.position() / 8))
+}
+
+/// The chroma part of AVM `setup_quantization` in our sequence subset
+/// (`uv_ac_delta_q_enabled` as signalled, `separate_uv_delta_q = 0`,
+/// `equal_ac_dc_q = 1`): one `read_delta_q` for U, which V and DC share.
+fn write_chroma_delta_q(bits: &mut BitWriter, seq: &SequenceHeader, delta: i8) {
+    if !seq.chroma_delta_q {
+        return;
+    }
+    bits.put_bit(delta != 0);
+    if delta != 0 {
+        // Two's complement in DELTA_Q_BITS (`avm_rb_read_inv_signed_literal`).
+        bits.put_bits(
+            u32::from(delta as u8) & ((1 << DELTA_Q_BITS) - 1),
+            DELTA_Q_BITS,
+        );
+    }
+}
+
+fn read_chroma_delta_q(bits: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<i8> {
+    if !seq.chroma_delta_q || !bits.read_bit()? {
+        return Ok(0);
+    }
+    let shift = u8::BITS - DELTA_Q_BITS;
+    Ok(((bits.read_bits(DELTA_Q_BITS)? as u8) << shift) as i8 >> shift)
 }
 
 fn fixed(bits: &mut BitReader<'_>, value: u32, count: u32, name: &'static str) -> Result<()> {
@@ -462,12 +513,14 @@ mod tests {
             order_hint_bits: 8,
             crop: crate::sequence::CropWindow::NONE,
             layering: crate::sequence::Layering::FLAT,
+            chroma_delta_q: false,
         };
         for quantizer in [0, 90, 191, 255] {
             for adaptive_cdf in [false, true] {
                 let key = KeyframeHeader {
                     order_hint: 0,
                     quantizer,
+                    chroma_delta_q: 0,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
                     adaptive_cdf,
@@ -482,6 +535,7 @@ mod tests {
                 let inter = InterHeader {
                     order_hint: 1,
                     quantizer,
+                    chroma_delta_q: 0,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
                     refresh_flags: 255,
@@ -517,11 +571,13 @@ mod tests {
                 temporal_layers: 3,
                 explicit_references: true,
             },
+            chroma_delta_q: false,
         };
         for (refresh_flags, slot) in [(0, 0), (1, 0), (0b0110, 7), (REFRESH_ALL, 3)] {
             let frame = InterHeader {
                 order_hint: 5,
                 quantizer: 120,
+                chroma_delta_q: 0,
                 transform_select: true,
                 tx_set: TxSetMode::IntraDct,
                 adaptive_cdf: true,
@@ -542,6 +598,89 @@ mod tests {
     }
 
     #[test]
+    fn chroma_delta_q_round_trips_and_is_validated() {
+        let plain = SequenceHeader {
+            id: 0,
+            max_width: 72,
+            max_height: 40,
+            level: 31,
+            single_picture: false,
+            order_hint_bits: 8,
+            crop: crate::sequence::CropWindow::NONE,
+            layering: crate::sequence::Layering::FLAT,
+            chroma_delta_q: false,
+        };
+        let sequence = SequenceHeader {
+            chroma_delta_q: true,
+            ..plain
+        };
+        let key = KeyframeHeader {
+            order_hint: 0,
+            quantizer: 120,
+            chroma_delta_q: 0,
+            transform_select: true,
+            tx_set: TxSetMode::IntraDct,
+            adaptive_cdf: true,
+            deblock: DeblockParams::from_qindex(120),
+            cdef: CdefParams::OFF,
+        };
+        let inter = InterHeader {
+            order_hint: 1,
+            quantizer: 120,
+            chroma_delta_q: 0,
+            transform_select: true,
+            tx_set: TxSetMode::IntraDct,
+            refresh_flags: REFRESH_ALL,
+            reference: None,
+            adaptive_cdf: true,
+            deblock: DeblockParams::from_qindex(120),
+            cdef: CdefParams::OFF,
+            filter: InterpFilter::Regular,
+        };
+        for delta in [MIN_DELTA_Q, -24, -1, 0, 1, 17, MAX_DELTA_Q] {
+            let key = KeyframeHeader {
+                chroma_delta_q: delta,
+                ..key
+            };
+            let bytes = write_keyframe(&sequence, key).unwrap();
+            assert_eq!(
+                parse_keyframe(&sequence, &bytes).unwrap(),
+                (key, bytes.len())
+            );
+            let inter = InterHeader {
+                chroma_delta_q: delta,
+                ..inter
+            };
+            let bytes = write_inter(&sequence, inter).unwrap();
+            assert_eq!(
+                parse_inter(&sequence, &bytes).unwrap(),
+                (inter, bytes.len())
+            );
+            if delta != 0 {
+                assert!(write_keyframe(&plain, key).is_err());
+                assert!(write_inter(&plain, inter).is_err());
+            }
+        }
+        let lossless = KeyframeHeader {
+            quantizer: 0,
+            chroma_delta_q: -1,
+            transform_select: false,
+            deblock: DeblockParams::OFF,
+            ..key
+        };
+        assert!(write_keyframe(&sequence, lossless).is_err());
+        let lossless = KeyframeHeader {
+            chroma_delta_q: 0,
+            ..lossless
+        };
+        let bytes = write_keyframe(&sequence, lossless).unwrap();
+        assert_eq!(
+            parse_keyframe(&sequence, &bytes).unwrap(),
+            (lossless, bytes.len())
+        );
+    }
+
+    #[test]
     fn matches_original_avm_inter_header_writer() {
         let mut index = 0;
         for (max_width, max_height) in [(8, 8), (72, 40)] {
@@ -554,11 +693,13 @@ mod tests {
                 order_hint_bits: 8,
                 crop: crate::sequence::CropWindow::NONE,
                 layering: crate::sequence::Layering::FLAT,
+                chroma_delta_q: false,
             };
             for quantizer in [0, 1, 100, 255] {
                 let frame = InterHeader {
                     order_hint: 1,
                     quantizer,
+                    chroma_delta_q: 0,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
                     adaptive_cdf: false,
@@ -612,11 +753,13 @@ mod tests {
                     order_hint_bits: if single_picture { 0 } else { 8 },
                     crop: crate::sequence::CropWindow::NONE,
                     layering: crate::sequence::Layering::FLAT,
+                    chroma_delta_q: false,
                 };
                 for quantizer in [0, 1, 100, 255] {
                     let frame = KeyframeHeader {
                         order_hint: if single_picture { 0 } else { 254 },
                         quantizer,
+                        chroma_delta_q: 0,
                         transform_select: false,
                         tx_set: TxSetMode::IntraDct,
                         adaptive_cdf: false,

@@ -429,6 +429,39 @@ carries a static sequence; 8×8 key leaves matter there).
     through the three-decoder gate. AV2 still lacks colour signalling and
     intra refresh.
 
+## AV1 parity (branch `av2-parity`, 2026-11-09)
+
+The gap list of what AV1 has and AV2 lacks, done in order, each screened by
+J_real against the same binary with the item off.
+
+- **Chroma delta-q (landed, identity default).** Engine sequences set
+  `uv_ac_delta_q_enabled = 1`; every frame codes one chroma delta right after
+  `base_qindex` (AVM `setup_quantization`/`read_delta_q`: present flag plus a
+  7-bit two's complement value, −64..63; with `separate_uv_delta_q = 0` and
+  `equal_ac_dc_q = 1` it is U's AC delta, which V and DC share). Each plane's
+  qindex is `transform::PlaneQindex` (AVM `av2_q_clamped`: lossy planes clamp
+  to 1..255); it drives the encoder quantizer, our decoder's dequantizer and
+  the chroma deblocking thresholds (`final_qindex_ac[plane]`). Lossless
+  frames code zero. Random-decision frames code random deltas half the
+  time. Params: `av2.chroma_delta_q` (default 0) and `av2.chroma_noise_scale`
+  (2, AV1's attenuation, shared as `nc_encoder::noise_attenuated_chroma_offset`;
+  `set_noise_sigma` is now wired). AV1's `keyframe_chroma_scaled` has no
+  counterpart: AV2's step doubles every 24 qindex, so the same offset keeps
+  the chroma/luma step ratio at the finer key qindex. AV1's −32 is about
+  −16 (q100) to −21 (q255) in AV2 units.
+  - Gates: recon, our decoder, avmdec and dav2d md5-identical on 640×360 and
+    642×362 at q60/120/200, CBR 300, random seeds 3 and 7, L1T3, q0 (recon ==
+    source), at delta 0 and −20/−12 (32/32); recon identical to the base at
+    the default (one more header bit per frame).
+  - J_real, same binary vs delta 0 (base 644e8c1): −20 proxy-4 −1.8%, but
+    `bd_worst_vmaf_neg` +2.87 trips; −12 proxy-4 −1.4%, proxy-6 −0.5%
+    (PSNR-YUV −5.2%, VMAF v1 −7.3%, NEG +1.9%, MS-SSIM +1.6%), AMBIGUOUS.
+    bodycam_airport alone (150 f): −6/−12/−18/−24 J_real
+    +2.8/+8.6/+16.2/+27.4%, PSNR-YUV +1.0/+4.6/+10.1/+19.7%: chroma there is
+    already finer than luma (CBR 600: Y 51.9 dB, U/V 53.7 dB), so a finer
+    chroma step only takes luma bits. No nonzero default passes the class
+    guards; a content-adaptive offset (chroma vs luma error) is the open idea.
+
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
 Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key

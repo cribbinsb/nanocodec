@@ -2965,14 +2965,6 @@ fn strong_luma_primary(configured: f32, modeled: u8, scale: f32) -> u8 {
     }
 }
 
-/// Retain the chroma allocation on clean input, without spending it on noise.
-/// Scale 2 puts five TRAIN noise families above the cutoff; natural lowlight
-/// is 0.22–0.49, though natural motion can also cause high spikes. Reuses frame
-/// analysis without another pixel pass. With base -24, the 15-natural-clip TRAIN
-/// mean PSNR/VMAF-v1 BD-rate is -7.77%/-6.28% versus offset 0. Noise protection
-/// trades some clean-content gain for avoiding chroma allocation to noise.
-/// Native 360p CBR CPU changes are within noise (-0.14% body, +0.09% crowd).
-/// See docs/handoff/av1.md for the scope, reuse proofs and held-out validation.
 /// Chroma offset for a key frame that keeps the inter frames'
 /// chroma-to-luma step ratio: the chroma qindex inter frames use at the
 /// equivalent inter quality (`inter_q_idx + inter_delta`) scaled by the same key-frame step factor as
@@ -2989,13 +2981,17 @@ fn key_chroma_delta(inter_q_idx: u32, key_q_idx: u32, inter_delta: i32, key_scal
     (key_chroma as i32 - key_q_idx as i32).clamp(DELTA_Q_MIN, DELTA_Q_MAX)
 }
 
+/// Retain the chroma allocation on clean input, without spending it on noise.
+/// Scale 2 puts five TRAIN noise families above the cutoff; natural lowlight
+/// is 0.22–0.49, though natural motion can also cause high spikes. Reuses frame
+/// analysis without another pixel pass. With base -24, the 15-natural-clip TRAIN
+/// mean PSNR/VMAF-v1 BD-rate is -7.77%/-6.28% versus offset 0. Noise protection
+/// trades some clean-content gain for avoiding chroma allocation to noise.
+/// Native 360p CBR CPU changes are within noise (-0.14% body, +0.09% crowd).
+/// See docs/handoff/av1.md for the scope, reuse proofs and held-out validation.
 fn noise_adapted_chroma_delta(base: f32, sigma: f32, scale: f32) -> i32 {
-    let attenuation = if scale > 0.0 {
-        (1.0 - sigma.max(0.0) / scale).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    ((base * attenuation).round() as i32).clamp(DELTA_Q_MIN, DELTA_Q_MAX)
+    (nc_encoder::noise_attenuated_chroma_offset(base, sigma, scale).round() as i32)
+        .clamp(DELTA_Q_MIN, DELTA_Q_MAX)
 }
 
 #[cfg(test)]

@@ -700,10 +700,12 @@ fn encode_inter_impl(
         order_hint_bits: 8,
         crop: crate::sequence::CropWindow::NONE,
         layering: crate::sequence::Layering::FLAT,
+        chroma_delta_q: false,
     };
     let header = crate::frame_header::InterHeader {
         order_hint,
         quantizer: qindex,
+        chroma_delta_q: 0,
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
         refresh_flags: 255,
