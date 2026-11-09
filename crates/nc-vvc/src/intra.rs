@@ -208,6 +208,45 @@ pub(crate) fn supported(mode: u8) -> Result<u8> {
     }
 }
 
+/// First angular direction (2) and the number of intra modes (67).
+const FIRST_ANGULAR: u8 = 2;
+const MODES: u8 = 67;
+
+/// The directions given full RD: the four core modes plus the
+/// `angular_candidates` cheapest others by `proxy` (SATD plus signalling).
+///
+/// Coarse to fine, as VTM's fast intra search: the proxy visits every second
+/// angular direction, then the two neighbours of each direction it kept,
+/// and the shortlist is taken over everything visited. Neighbouring
+/// directions predict nearly alike, so a direction whose neighbours both
+/// ranked poorly rarely wins; this skips about a quarter of the proxy
+/// predictions. A budget of 63 or more visits every mode exhaustively.
+fn shortlist_directions(angular_candidates: usize, mut proxy: impl FnMut(u8) -> f32) -> Vec<u8> {
+    let exhaustive = usize::from(MODES) - CORE_MODES.len();
+    if angular_candidates >= exhaustive {
+        return nc_encoder::shortlist_intra(CORE_MODES, 0..MODES, angular_candidates, proxy);
+    }
+    let mut costs = [None; MODES as usize];
+    let mut cost = |m: u8| *costs[usize::from(m)].get_or_insert_with(|| proxy(m));
+    let coarse = nc_encoder::shortlist_intra(
+        CORE_MODES,
+        (FIRST_ANGULAR..MODES).step_by(2),
+        angular_candidates,
+        &mut cost,
+    );
+    let neighbours: Vec<u8> = coarse[CORE_MODES.len()..]
+        .iter()
+        .flat_map(|&m| [m - 1, m + 1])
+        .filter(|m| (FIRST_ANGULAR..MODES).contains(m))
+        .collect();
+    nc_encoder::shortlist_intra(
+        CORE_MODES,
+        coarse[CORE_MODES.len()..].iter().copied().chain(neighbours),
+        angular_candidates,
+        &mut cost,
+    )
+}
+
 /// The key-frame planner's leaf cost (`CodecBackend::intra_leaf_cost`):
 /// luma only, DC predicted from the source neighbours (the reconstruction
 /// does not exist yet), transformed, quantised and priced as coded, as
@@ -297,11 +336,7 @@ pub(crate) fn choose(
         .region(block.x as isize, block.y as isize, n, n)
         .unwrap();
     let mut proxy = [0u8; 1024];
-    // Like other backends' rough intra search, SATD plus signalling cost ranks
-    // directions before transform RD. Keep the previous four modes regardless
-    // of proxy rank. This experimental budget has no measured BD-rate claim;
-    // quality benchmarking is deferred by request. 63 evaluates all 67 modes.
-    let selected = nc_encoder::shortlist_intra(CORE_MODES, 0..67, angular_candidates, |m| {
+    let selected = shortlist_directions(angular_candidates, |m| {
         references.predict(dsp, m, &mut proxy[..n * n]);
         let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
         dsp.satd(
