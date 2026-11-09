@@ -90,6 +90,11 @@ pub struct RateModel {
     /// model assumes. Codecs whose step at the seed differs need their own
     /// (AV2: `nc-av2` `RATE_MODEL`).
     pub bootstrap_bits_per_pixel: f64,
+    /// Scale of the QP cadence's offsets for this backend
+    /// (`QpCadence::scaled`): codecs whose bits and quality react more
+    /// strongly to a step change between consecutive frames need a gentler
+    /// cadence for the same frame-to-frame stability.
+    pub cadence_scale: f64,
 }
 impl RateModel {
     /// H.264/HEVC QP scale (step doubles every 6 QP).
@@ -98,6 +103,7 @@ impl RateModel {
         max_quantizer: 51,
         max_step: 4,
         bootstrap_bits_per_pixel: 0.08,
+        cadence_scale: 1.,
     };
     /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
     pub const AC_LOOKUP_QINDEX: Self = Self {
@@ -105,7 +111,18 @@ impl RateModel {
         max_quantizer: 255,
         max_step: 20,
         bootstrap_bits_per_pixel: 0.03,
+        cadence_scale: 1.,
     };
+}
+/// The cadence scale in force: `rate.cadence_scale` when set, else the
+/// backend's (`RateModel::cadence_scale`).
+pub(crate) fn cadence_scale(params: &RateParams, model: &RateModel) -> f64 {
+    let explicit = f64::from(params.cadence_scale);
+    if explicit > 0. {
+        explicit
+    } else {
+        model.cadence_scale
+    }
 }
 /// Invalid rate-control settings; rejected without changing the active controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,7 +456,7 @@ impl RateController {
             relearn: [false; MODEL_CLASSES],
             model_hint: [1.; MODEL_CLASSES],
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
-            cadence: QpCadence::from_params(params),
+            cadence: QpCadence::from_params(params).scaled(cadence_scale(params, &calibration)),
             gop_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             key_level_offset: f64::from(params.key_level_offset),
             key_level_static_scaling: f64::from(params.key_level_static_scaling),

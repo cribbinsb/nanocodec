@@ -82,6 +82,16 @@ impl QpCadence {
         }
     }
 
+    /// The cadence with every offset multiplied by `scale` (a backend's
+    /// `RateModel::cadence_scale`).
+    pub fn scaled(self, scale: f64) -> Self {
+        Self {
+            base_boost: self.base_boost * scale,
+            leaf_penalty: self.leaf_penalty * scale,
+            ..self
+        }
+    }
+
     /// Whether every inter frame gets the same quantizer (the cadence is off).
     pub fn is_flat(&self) -> bool {
         self.period <= 1 || (self.base_boost == 0. && self.leaf_penalty == 0.)

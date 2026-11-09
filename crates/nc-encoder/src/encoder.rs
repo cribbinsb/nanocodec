@@ -36,6 +36,7 @@ use crate::quality_cap::residual_sigma;
 use crate::random_decisions::{DebugRng, RandomDecisions};
 use crate::rate_control::{
     Complexity, RateControlConfig, RateControlError, RateControlStats, RateController, RateModel,
+    cadence_scale,
 };
 use crate::references::ReferencePool;
 use crate::refinement_gain::luma_mse;
@@ -223,7 +224,7 @@ impl<B: CodecBackend> Encoder<B> {
         let (references, padding) =
             frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
-        let cadence = QpCadence::from_params(&RateParams::from_overrides(&config.params));
+        let cadence = configured_cadence(&config, &backend);
         let aq = VarianceAq::new(&RateParams::from_overrides(&config.params))
             .filter(|_| B::SUPPORTS_BLOCK_QP);
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
@@ -1577,6 +1578,12 @@ fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
 
 /// The source analyzer for `config`, keeping `slots` reference sources;
 /// `None` when the picture is too small for the analysis pyramid.
+/// The QP cadence of `config`, scaled for `backend` (`RateModel::cadence_scale`).
+fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> QpCadence {
+    let params = RateParams::from_overrides(&config.params);
+    QpCadence::from_params(&params).scaled(cadence_scale(&params, &backend.rate_model()))
+}
+
 fn source_analyzer(config: &EncoderConfig, slots: usize) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;

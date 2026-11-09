@@ -497,6 +497,8 @@ param_group! {
         // -26..-31%. 0.25 reacts too slowly (AV1 J_real +1.1%).
         level_step_scale: 0.5, [0.05, 2.0],
             "rate control: the per-frame limit on inter-level changes is the codec's step limit times this: lower smooths frame-to-frame quality, higher reacts faster",
+        cadence_scale: 0.0, [0.0, 2.0],
+            "QP cadence offsets multiplied by this (0 = the backend's own scale): lower gives a gentler cadence",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
         // Fixed-QP TRAIN, staged proxy-6 (150 f) vs 0, PSNR-YUV / VMAF v1 BD:
