@@ -74,6 +74,15 @@ fn quant_params(qp: i32, log2: u8, rounding: i32) -> (i32, i64, i64) {
     )
 }
 
+/// `(qbits, scale)` of the forward quantiser at `qp` for a `2^log2` block:
+/// `|c| · scale / 2^qbits` is a coefficient's magnitude in quantisation
+/// steps (HM `quantScales`, `QUANT_SHIFT`).
+#[must_use]
+pub fn step_terms(qp: i32, log2: u8) -> (i32, i64) {
+    let (qbits, scale, _) = quant_params(qp, log2, 0);
+    (qbits, scale)
+}
+
 #[cfg(test)]
 /// Quantise transform coefficients in place into levels.
 pub fn quantize(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {

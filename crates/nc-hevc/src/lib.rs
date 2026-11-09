@@ -49,6 +49,7 @@ mod predict;
 mod quant;
 mod rate;
 mod residual;
+mod residual_trellis;
 mod sao;
 mod scan;
 mod syntax;

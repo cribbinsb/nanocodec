@@ -16,21 +16,21 @@ use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan, ScanKind, sub_block_co
 /// more than this many scan positions apart (`sbhThreshold`, §7.3.8.11).
 pub const SIGN_HIDING_THRESHOLD: usize = 3;
 /// At most this many `coeff_abs_level_greater1_flag`s per sub-block.
-const MAX_GREATER1_FLAGS: usize = 8;
+pub(crate) const MAX_GREATER1_FLAGS: usize = 8;
 /// 4x4 sub-blocks in the largest (32x32) transform block.
 const MAX_SUB_BLOCKS: usize = 64;
 /// Largest Rice parameter for `coeff_abs_level_remaining` (HEVC §9.3.3.11).
-const MAX_RICE_PARAM: u32 = 4;
+pub(crate) const MAX_RICE_PARAM: u32 = 4;
 /// Prefix length below which `coeff_abs_level_remaining` is plain Rice
 /// coded; longer values switch to Exp-Golomb (`cMax = 4 << cRiceParam`).
-const RICE_PREFIX_LIMIT: u32 = 3;
+pub(crate) const RICE_PREFIX_LIMIT: u32 = 3;
 
 /// `ctxIdxMap` of HEVC §9.3.4.2.5, for 4x4 transform blocks.
 const SIG_CTX_4X4: [usize; 16] = [0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8];
 
 /// Prefix group of a last-position coordinate (HEVC §9.3.3.x binarisation
 /// of `last_sig_coeff_*_prefix`), for coordinates 0..31.
-const GROUP_IDX: [u32; 32] = [
+pub(crate) const GROUP_IDX: [u32; 32] = [
     0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9,
 ];
 /// Smallest coordinate in each prefix group.

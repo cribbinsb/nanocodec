@@ -29,8 +29,8 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcForwardStaging, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow, long_term_slot,
-    reference_slots,
+    FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, RefreshWindow,
+    long_term_slot, reference_slots,
 };
 
 use crate::collocated::MotionStore;
@@ -46,11 +46,13 @@ use crate::headers::{
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, candidate_lists};
 use crate::predict::{Refs, most_probable};
+use crate::quant;
 use crate::quant::{
     INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
     shave_isolated_ones,
 };
 use crate::rate::BinCosts;
+use crate::residual_trellis::{BlockQuantizer, RateModel, TrellisQuantizer};
 use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::{ScanKind, Scans};
 use crate::syntax::{
@@ -354,6 +356,39 @@ pub struct HevcBackend {
     bin_costs: BinCosts,
     /// The optional intra/inter coding tools.
     tools: CodingTools,
+    /// `quant.trellis`: trellis quantisation of every coded transform block.
+    trellis: Option<TrellisQuant>,
+}
+
+/// The QP whose quantisation step is one sample (`Qstep = 2^((qp − 4) / 6)`,
+/// HEVC §8.6.2 with flat scaling lists).
+const QSTEP_UNIT_QP: i32 = 4;
+
+/// The registered trellis controls (`nc_encoder::QuantParams`) and the
+/// search's buffers.
+#[derive(Debug)]
+struct TrellisQuant {
+    /// Multiple of the mode-decision λ.
+    lambda_scale: f32,
+    /// Further multiple for chroma; `None` leaves chroma unoptimised.
+    chroma_scale: Option<f32>,
+    /// Whether key (IDR) slices are trellised too.
+    key_frames: bool,
+    /// Survivors per scan position.
+    max_states: usize,
+    search: RefCell<TrellisQuantizer>,
+}
+
+impl TrellisQuant {
+    fn from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.trellis >= 0.5).then(|| Self {
+            lambda_scale: quant.trellis_lambda_scale,
+            chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
+            key_frames: quant.trellis_key >= 0.5,
+            max_states: quant.trellis_states.round() as usize,
+            search: RefCell::default(),
+        })
+    }
 }
 
 /// The luma mode search of intra CUs (P frames; key frames use `Full` or
@@ -756,6 +791,7 @@ impl CodecBackend for HevcBackend {
             random: None,
             bin_costs: BinCosts::new(),
             tools: CodingTools::new(&params),
+            trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
         })
     }
 
@@ -1570,9 +1606,14 @@ impl HevcBackend {
                 if quantization.planned_min_level > 1 {
                     nonzero = apply_planned_dead_zone(levels, quantization.planned_min_level);
                 }
-                nonzero > 0
+                let kept = nonzero > 0
                     && (self.shave_gap == 0
-                        || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap))
+                        || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap));
+                if kept && let Some(trellis) = self.trellis_for(plane) {
+                    nonzero =
+                        self.trellis_quantize(trellis, plane, &coeffs[..n * n], log2, scan, levels);
+                }
+                nonzero > 0
             } else {
                 false
             }
@@ -1618,6 +1659,57 @@ impl HevcBackend {
             levels: start,
             coded,
         }
+    }
+
+    /// The trellis settings for a transform block of `plane` in this
+    /// slice, with that plane's λ multiple, or `None` while it is off.
+    fn trellis_for(&self, plane: PlaneIndex) -> Option<(&TrellisQuant, f32)> {
+        let trellis = self
+            .trellis
+            .as_ref()
+            .filter(|t| t.key_frames || self.slice != SliceKind::Intra)?;
+        let scale = if plane == PlaneIndex::Y {
+            trellis.lambda_scale
+        } else {
+            trellis.lambda_scale * trellis.chroma_scale?
+        };
+        Some((trellis, scale))
+    }
+
+    /// Trellis quantisation (`quant.trellis`) of one transform block's
+    /// coefficients `coeffs`, starting from the plain quantiser's `levels`
+    /// and priced with the slice's contexts as they stand. Returns the
+    /// number of non-zero levels. λ is per sample SSE, and a level step of
+    /// the plane's QP costs `Qstep² = 2^((qp − 4) / 3)` of it (HEVC
+    /// scaling keeps transform coefficients orthonormal in step units), so
+    /// chroma at its own QP is traded at its own step, as luma is.
+    fn trellis_quantize(
+        &self,
+        (trellis, lambda_scale): (&TrellisQuant, f32),
+        plane: PlaneIndex,
+        coeffs: &[i32],
+        log2: u8,
+        scan: ScanKind,
+        levels: &mut [i32],
+    ) -> u32 {
+        let luma = plane == PlaneIndex::Y;
+        let qp = self.frame_quantization.planes[usize::from(!luma)].qp;
+        let (qbits, scale) = quant::step_terms(qp, log2);
+        let quantizer = BlockQuantizer {
+            step_sse: 2f32.powf((qp - QSTEP_UNIT_QP) as f32 / 3.0),
+            scale,
+            qbits,
+        };
+        let scan = self.scans.get(log2, scan);
+        let mut model = RateModel::new(&self.contexts, &self.bin_costs, scan, luma);
+        let lambda = self.lambda() * lambda_scale;
+        trellis.search.borrow_mut().quantize(
+            &mut model,
+            coeffs,
+            quantizer,
+            (lambda, trellis.max_states),
+            levels,
+        )
     }
 
     /// Store what later CUs and the deblocking filter need about a CU.
