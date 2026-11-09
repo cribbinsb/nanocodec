@@ -14,7 +14,7 @@
 )]
 
 use nc_common::{Picture, Plane, PlaneIndex};
-use nc_dsp::Dsp;
+use nc_dsp::{Dsp, HevcWeights};
 use nc_encoder::Mv;
 
 use super::slice::Weight;
@@ -62,7 +62,6 @@ pub(super) type Denominators = [u32; 2];
 /// for clearing buffers it overwrites anyway.
 #[derive(Debug, Default)]
 pub(super) struct Buffers {
-    samples: Vec<u8>,
     preds: [Vec<i16>; 2],
 }
 
@@ -93,7 +92,6 @@ pub(super) fn predict(
             && !explicit
             && fast_uni(
                 dsp,
-                &mut buffers.samples,
                 sources[0].picture.plane(plane),
                 dst.plane_mut(plane),
                 (px, py),
@@ -115,54 +113,59 @@ pub(super) fn predict(
             );
         }
         let [first, second] = &buffers.preds;
-        let preds = [
-            &first[..],
-            if sources.len() == 2 {
-                &second[..]
-            } else {
-                &first[..]
-            },
-        ];
-        let mut view = dst.plane_mut(plane).view_mut();
-        let denom = denominators[usize::from(c > 0)];
-        let weights = [0, 1].map(|i| sources.get(i).and_then(|s| s.weight).unwrap_or_default());
-        for row in 0..ph {
-            let out = &mut view.row_mut(py + row)[px..px + pw];
-            let a = &preds[0][row * pw..(row + 1) * pw];
-            let b = &preds[1][row * pw..(row + 1) * pw];
-            for (i, o) in out.iter_mut().enumerate() {
-                let (pa, pb) = (i32::from(a[i]), i32::from(b[i]));
-                *o = clip(if explicit {
-                    if sources.len() == 2 {
-                        explicit_bi(pa, pb, &weights[0], &weights[1], c, denom)
-                    } else {
-                        explicit_uni(pa, &weights[0], c, denom)
-                    }
-                } else if sources.len() == 2 {
-                    (pa + pb + (1 << (BI_SHIFT - 1))) >> BI_SHIFT
-                } else {
-                    (pa + (1 << (UNI_SHIFT - 1))) >> UNI_SHIFT
-                });
-            }
-        }
+        let second = if sources.len() == 2 { second } else { first };
+        let weights = combination(sources, c, denominators[usize::from(c > 0)]);
+        let mut view = dst
+            .plane_mut(plane)
+            .region_mut(px as isize, py as isize, pw, ph)
+            .expect("prediction block inside the picture");
+        dsp.hevc_weighted_prediction(weights, &first[..pw * ph], &second[..pw * ph], &mut view);
     }
 }
 
-/// Equation 8-252 (explicit, one list).
-fn explicit_uni(p: i32, w: &Weight, c: usize, denom: u32) -> i32 {
-    let log2wd = denom + UNI_SHIFT;
-    ((p * w.weight[c] + (1 << (log2wd - 1))) >> log2wd) + w.offset[c]
-}
-
-/// Equation 8-253 (explicit, both lists).
-fn explicit_bi(a: i32, b: i32, w0: &Weight, w1: &Weight, c: usize, denom: u32) -> i32 {
-    let log2wd = denom + UNI_SHIFT;
-    (a * w0.weight[c] + b * w1.weight[c] + ((w0.offset[c] + w1.offset[c] + 1) << log2wd))
-        >> (log2wd + 1)
-}
-
-fn clip(v: i32) -> u8 {
-    v.clamp(0, 255) as u8
+/// The weighted sample prediction of component `c` (§8.5.3.3.4) as one
+/// `clamp((a·w0 + b·w1 + round) >> shift)` (the `hevc_weight` kernel's
+/// form): default or explicit (equations 8-252, 8-253), one or two lists.
+fn combination(sources: &[Source<'_>], c: usize, denominator: u32) -> HevcWeights {
+    let bi = sources.len() == 2;
+    let explicit = sources.iter().any(|s| s.weight.is_some());
+    if !explicit {
+        return if bi {
+            HevcWeights {
+                w0: 1,
+                w1: 1,
+                round: 1 << (BI_SHIFT - 1),
+                shift: BI_SHIFT,
+            }
+        } else {
+            HevcWeights {
+                w0: 1,
+                w1: 0,
+                round: 1 << (UNI_SHIFT - 1),
+                shift: UNI_SHIFT,
+            }
+        };
+    }
+    let log2wd = denominator + UNI_SHIFT;
+    let [w0, w1] = [0, 1].map(|i| sources.get(i).and_then(|s| s.weight).unwrap_or_default());
+    // Weights lie in −128..=255 (§7.4.7.3).
+    let weight = |w: &Weight| w.weight[c] as i16;
+    if bi {
+        HevcWeights {
+            w0: weight(&w0),
+            w1: weight(&w1),
+            round: (w0.offset[c] + w1.offset[c] + 1) << log2wd,
+            shift: log2wd + 1,
+        }
+    } else {
+        // The offset added after the shift is a multiple of 2^log2WD before it.
+        HevcWeights {
+            w0: weight(&w0),
+            w1: 0,
+            round: (1 << (log2wd - 1)) + (w0.offset[c] << log2wd),
+            shift: log2wd,
+        }
+    }
 }
 
 /// Default uni-prediction through the nc-dsp kernels, when both sides
@@ -171,7 +174,6 @@ fn clip(v: i32) -> u8 {
 /// Returns whether it ran.
 fn fast_uni(
     dsp: &Dsp,
-    buffer: &mut Vec<u8>,
     reference: &Plane,
     dst: &mut Plane,
     (x, y): (usize, usize),
@@ -189,21 +191,15 @@ fn fast_uni(
     let (Some(ws), Some(hs)) = (pieces(w), pieces(h)) else {
         return false;
     };
-    let mut view = dst.view_mut();
     let mut oy = 0;
     for ph in hs.into_iter().filter(|&n| n > 0) {
         let mut ox = 0;
         for pw in ws.into_iter().filter(|&n| n > 0) {
-            let out = at_least(buffer, pw * ph);
             let (bx, by) = (x + ox, y + oy);
-            if chroma {
-                crate::inter::predict_chroma(dsp, reference, bx, by, pw, ph, mv, out);
-            } else {
-                crate::inter::predict_luma(dsp, reference, bx, by, pw, ph, mv, out);
-            }
-            for (r, line) in out.chunks_exact(pw).enumerate() {
-                view.row_mut(by + r)[bx..bx + pw].copy_from_slice(line);
-            }
+            let mut view = dst
+                .region_mut(bx as isize, by as isize, pw, ph)
+                .expect("prediction block inside the picture");
+            crate::inter::predict_into(dsp, reference, (bx, by), mv, chroma, &mut view);
             ox += pw;
         }
         oy += ph;

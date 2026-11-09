@@ -7,7 +7,7 @@ use nc_dsp::{Dsp, SAO_EO_NEIGHBOURS};
 
 use super::cabac::Engine;
 use super::ctx::{self, Contexts};
-use super::picture::{PictureState, flag};
+use super::picture::{Blocks, PictureState, flag};
 
 /// `sao_offset_abs` maximum for 8-bit video: `(1 << (Min(bitDepth, 10) − 5)) − 1`.
 const MAX_OFFSET: u32 = 7;
@@ -130,33 +130,71 @@ pub(super) fn parse(
     pic.sao[ctb] = sao;
 }
 
-/// Apply SAO to the deblocked picture (§8.7.3).
-pub(super) fn apply(dsp: &Dsp, pic: &mut PictureState, tiles_cross: bool) {
-    if !pic
-        .sao
-        .iter()
-        .any(|s| s.iter().any(|c| c.kind != Kind::Off))
-    {
+/// Apply SAO to the deblocked picture (§8.7.3). Edge offsets classify
+/// from the deblocked samples: the planes that use them are first copied
+/// into `deblocked`, working memory kept between pictures. Band offsets
+/// read only the sample itself and run in place.
+pub(super) fn apply(
+    dsp: &Dsp,
+    pic: &mut PictureState,
+    tiles_cross: bool,
+    deblocked: &mut Option<Picture>,
+) {
+    let mut used = [false; 3];
+    let mut edge = [false; 3];
+    for ctb in &pic.sao {
+        for c in 0..3 {
+            used[c] |= ctb[c].kind != Kind::Off;
+            edge[c] |= matches!(ctb[c].kind, Kind::Edge(_));
+        }
+    }
+    if !used.contains(&true) {
         return;
     }
-    let source = pic.samples.clone();
-    let layout = &pic.layout;
-    let any_exempt = pic.info.iter().any(|b| b.flags & flag::NO_FILTER != 0);
+    let (samples, blocks) = pic.split();
+    if edge.contains(&true) {
+        let fits = deblocked
+            .as_ref()
+            .is_some_and(|p| p.width() == blocks.width && p.height() == blocks.height);
+        if !fits {
+            *deblocked = Picture::new(blocks.width, blocks.height, 0).ok();
+        }
+    }
+    let source = deblocked.as_mut();
+    let source = match source {
+        Some(copy) if edge.contains(&true) => {
+            for (c, plane) in PlaneIndex::ALL.into_iter().enumerate() {
+                if edge[c] {
+                    copy.plane_mut(plane)
+                        .view_mut()
+                        .copy_from(&samples.plane(plane).view());
+                }
+            }
+            Some(&*copy)
+        }
+        _ => None,
+    };
+    let any_exempt = blocks.info.iter().any(|b| b.flags & flag::NO_FILTER != 0);
+    let layout = blocks.layout;
     for ctb in 0..layout.ctb_w * layout.ctb_h {
-        let params = pic.sao[ctb];
+        let params = blocks.sao[ctb];
         if params.iter().all(|c| c.kind == Kind::Off) {
             continue;
         }
-        let allowed = neighbour_ctbs(pic, ctb, tiles_cross);
+        let allowed = neighbour_ctbs(&blocks, ctb, tiles_cross);
         for (c, plane) in PlaneIndex::ALL.into_iter().enumerate() {
-            let component = params[c];
-            if component.kind == Kind::Off {
+            if params[c].kind == Kind::Off {
                 continue;
             }
-            let shift = usize::from(c > 0);
-            filter_ctb(
-                dsp, pic, &source, plane, shift, ctb, component, &allowed, any_exempt,
-            );
+            let ctx = CtbContext {
+                blocks: &blocks,
+                plane,
+                shift: usize::from(c > 0),
+                ctb,
+                allowed: &allowed,
+                any_exempt,
+            };
+            filter_ctb(dsp, &ctx, samples, source, params[c]);
         }
     }
 }
@@ -165,13 +203,13 @@ pub(super) fn apply(dsp: &Dsp, pic: &mut PictureState, tiles_cross: bool) {
 /// may be read by its edge offsets: not across a slice or tile boundary
 /// whose loop filtering is disabled (§8.7.3.2). Positions outside the
 /// picture count as allowed here; picture bounds are checked separately.
-fn neighbour_ctbs(pic: &PictureState, ctb: usize, tiles_cross: bool) -> [[bool; 3]; 3] {
-    let layout = &pic.layout;
+fn neighbour_ctbs(b: &Blocks<'_>, ctb: usize, tiles_cross: bool) -> [[bool; 3]; 3] {
+    let layout = b.layout;
     let (cx, cy) = (ctb % layout.ctb_w, ctb / layout.ctb_w);
     let slice_of = |c: usize| {
         let x = (c % layout.ctb_w) << layout.log2_ctb;
         let y = (c / layout.ctb_w) << layout.log2_ctb;
-        usize::from(pic.info[pic.block(x, y)].slice.saturating_sub(1))
+        usize::from(b.info[b.block(x, y)].slice.saturating_sub(1))
     };
     let own = slice_of(ctb);
     let mut allowed = [[false; 3]; 3];
@@ -187,9 +225,9 @@ fn neighbour_ctbs(pic: &PictureState, ctb: usize, tiles_cross: bool) -> [[bool; 
             // The later slice's flag governs a slice boundary.
             let slice_ok = other == own
                 || if other < own {
-                    pic.slices[own].loop_filter_across_slices
+                    b.slices[own].loop_filter_across_slices
                 } else {
-                    pic.slices[other].loop_filter_across_slices
+                    b.slices[other].loop_filter_across_slices
                 };
             let tile_ok = tiles_cross || layout.tile_of[n] == layout.tile_of[ctb];
             *a = slice_ok && tile_ok;
@@ -198,90 +236,104 @@ fn neighbour_ctbs(pic: &PictureState, ctb: usize, tiles_cross: bool) -> [[bool; 
     allowed
 }
 
-/// SAO of one component of one CTB.
-#[allow(clippy::too_many_arguments)]
-fn filter_ctb(
-    dsp: &Dsp,
-    pic: &mut PictureState,
-    source: &Picture,
+/// Which CTB of which plane is filtered, and what restricts it.
+struct CtbContext<'a, 'b> {
+    blocks: &'a Blocks<'b>,
     plane: PlaneIndex,
     shift: usize,
     ctb: usize,
-    component: Component,
-    allowed: &[[bool; 3]; 3],
+    allowed: &'a [[bool; 3]; 3],
+    /// The picture has PCM / lossless samples somewhere.
     any_exempt: bool,
+}
+
+/// SAO of one component of one CTB.
+fn filter_ctb(
+    dsp: &Dsp,
+    cx: &CtbContext<'_, '_>,
+    samples: &mut Picture,
+    source: Option<&Picture>,
+    component: Component,
 ) {
-    let layout = &pic.layout;
-    let size = (1usize << layout.log2_ctb) >> shift;
-    let (pw, ph) = (pic.width >> shift, pic.height >> shift);
-    let x0 = (ctb % layout.ctb_w) * size;
-    let y0 = (ctb / layout.ctb_w) * size;
+    let b = cx.blocks;
+    let shift = cx.shift;
+    let size = (1usize << b.layout.log2_ctb) >> shift;
+    let (pw, ph) = (b.width >> shift, b.height >> shift);
+    let x0 = (cx.ctb % b.layout.ctb_w) * size;
+    let y0 = (cx.ctb / b.layout.ctb_w) * size;
     let (x1, y1) = ((x0 + size).min(pw), (y0 + size).min(ph));
-    let src = source.plane(plane).view();
-    let exempt: Vec<bool> = if any_exempt {
-        let mut v = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    let mut exempt = Vec::new();
+    if cx.any_exempt {
         for y in y0..y1 {
             for x in x0..x1 {
-                v.push(pic.info[pic.block(x << shift, y << shift)].flags & flag::NO_FILTER != 0);
+                exempt.push(b.info[b.block(x << shift, y << shift)].flags & flag::NO_FILTER != 0);
             }
         }
-        v
-    } else {
-        Vec::new()
-    };
-    let any_exempt = exempt.iter().any(|&e| e);
-    let mut dst = pic.samples.plane_mut(plane).view_mut();
+        if !exempt.contains(&true) {
+            exempt.clear();
+        }
+    }
+    let mut dst = samples.plane_mut(cx.plane).view_mut();
     let offsets = component.offsets.map(i32::from);
+    let area = Area {
+        x0,
+        y0,
+        x1,
+        y1,
+        size,
+        pw,
+        ph,
+    };
     match component.kind {
         Kind::Off => {}
-        Kind::Band(position) => {
-            let mut table = [0usize; BANDS as usize];
-            for k in 0..4u8 {
-                table[usize::from((k + position) % BANDS)] = usize::from(k) + 1;
-            }
-            for y in y0..y1 {
-                let row = src.row(y);
-                let out = dst.row_mut(y);
-                for x in x0..x1 {
-                    if any_exempt && exempt[(y - y0) * (x1 - x0) + x - x0] {
-                        continue;
-                    }
-                    let s = row[x];
-                    let band = table[usize::from(s >> BAND_SHIFT)];
-                    if band != 0 {
-                        out[x] = (i32::from(s) + offsets[band - 1]).clamp(0, 255) as u8;
-                    }
-                }
-            }
-        }
-        Kind::Edge(class) if !any_exempt && allowed.iter().flatten().all(|&a| a) => {
-            // Nothing restricts the neighbours but the picture edge: the
-            // nc-dsp kernel over the CTB less the samples whose neighbours
-            // leave the picture.
-            let [(ax, ay), (bx, by)] = SAO_EO_NEIGHBOURS[usize::from(class)];
-            let reach =
-                |a: isize, b: isize| (usize::from(a < 0 || b < 0), usize::from(a > 0 || b > 0));
-            let (left, right) = reach(ax, bx);
-            let (top, bottom) = reach(ay, by);
-            let rect = (
-                x0.max(left),
-                y0.max(top),
-                x1.min(pw - right),
-                y1.min(ph - bottom),
-            );
-            dsp.sao_edge_apply(class, component.offsets, &src, &mut dst, rect);
-        }
+        Kind::Band(position) => band(&mut dst, area, &exempt, position, offsets),
         Kind::Edge(class) => {
-            let area = Area {
-                x0,
-                y0,
-                x1,
-                y1,
-                size,
-                pw,
-                ph,
-            };
-            edge_checked(&src, &mut dst, area, &exempt, class, offsets, allowed);
+            let src = source
+                .expect("edge offsets have a deblocked copy")
+                .plane(cx.plane)
+                .view();
+            if exempt.is_empty() && cx.allowed.iter().flatten().all(|&a| a) {
+                // Nothing restricts the neighbours but the picture edge: the
+                // nc-dsp kernel over the CTB less the samples whose
+                // neighbours leave the picture.
+                let [(ax, ay), (bx, by)] = SAO_EO_NEIGHBOURS[usize::from(class)];
+                let reach =
+                    |a: isize, b: isize| (usize::from(a < 0 || b < 0), usize::from(a > 0 || b > 0));
+                let (left, right) = reach(ax, bx);
+                let (top, bottom) = reach(ay, by);
+                let rect = (
+                    x0.max(left),
+                    y0.max(top),
+                    x1.min(pw - right),
+                    y1.min(ph - bottom),
+                );
+                dsp.sao_edge_apply(class, component.offsets, &src, &mut dst, rect);
+            } else {
+                edge_checked(&src, &mut dst, area, &exempt, class, offsets, cx.allowed);
+            }
+        }
+    }
+}
+
+/// Band offset of a CTB, in place (§8.7.3.2): samples in the four bands
+/// from `position` move by that band's offset.
+fn band(dst: &mut PlaneViewMut<'_>, area: Area, exempt: &[bool], position: u8, offsets: [i32; 4]) {
+    let Area { x0, y0, x1, y1, .. } = area;
+    let mut table = [0usize; BANDS as usize];
+    for k in 0..4u8 {
+        table[usize::from((k + position) % BANDS)] = usize::from(k) + 1;
+    }
+    for y in y0..y1 {
+        let out = dst.row_mut(y);
+        for x in x0..x1 {
+            if !exempt.is_empty() && exempt[(y - y0) * (x1 - x0) + x - x0] {
+                continue;
+            }
+            let s = out[x];
+            let band = table[usize::from(s >> BAND_SHIFT)];
+            if band != 0 {
+                out[x] = (i32::from(s) + offsets[band - 1]).clamp(0, 255) as u8;
+            }
         }
     }
 }

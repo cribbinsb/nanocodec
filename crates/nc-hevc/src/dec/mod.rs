@@ -33,14 +33,14 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use nc_common::decode::{DecodeError, annex_b_units, unescape_rbsp};
-use nc_common::{ColourInfo, Picture, PlaneIndex};
+use nc_common::{ColourInfo, Picture, PictureRecycler, PlaneIndex};
 use nc_dsp::Dsp;
 
 use crate::scan::Scans;
-use ctu::{Carry, SliceContext};
+use ctu::{Carry, Scratch, SliceContext};
 use mvpred::Collocated;
 use params::{MAX_PPS, MAX_SPS, Pps, Sps};
-use picture::{Layout, Motion, PictureState, RefPic, SliceInfo};
+use picture::{Layout, Motion, PictureState, Pool, RefPic, SliceInfo};
 use slice::{SliceHeader, SliceType, nal};
 
 /// Mid-grey of generated reference pictures (§8.3.3.2, `1 << (BitDepth − 1)`).
@@ -80,11 +80,12 @@ impl Frame {
         }
     }
 
-    /// The cropped output picture.
-    fn output(&self) -> Result<Picture, DecodeError> {
+    /// The cropped output picture, in a buffer from `recycler` (every
+    /// sample is written).
+    fn output(&self, recycler: &mut PictureRecycler) -> Result<Picture, DecodeError> {
         let [left, right, top, bottom] = self.crop;
         let (w, h) = (self.samples.width(), self.samples.height());
-        let mut out = Picture::new(w - left - right, h - top - bottom, 0)?;
+        let mut out = recycler.take(w - left - right, h - top - bottom, 0)?;
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
             let source = self.samples.plane(plane).view();
@@ -160,6 +161,17 @@ pub struct Decoder {
     decoding_order: bool,
     sequence: Sequence,
     next_id: u64,
+    /// Buffers of pictures that left the DPB, for new ones.
+    pool: Pool,
+    /// The CTB layout of the last SPS/PPS pair.
+    layout: Option<(Rc<Sps>, Rc<Pps>, Rc<Layout>)>,
+    /// Output pictures handed back by the caller ([`Decoder::recycle`]).
+    outputs: PictureRecycler,
+    /// Working memory of the in-loop filters, kept between pictures.
+    strengths: Vec<u8>,
+    deblocked: Option<Picture>,
+    /// Working memory of block decoding.
+    scratch: Scratch,
     colour: Option<ColourInfo>,
     dsp: Dsp,
     scans: Scans,
@@ -198,6 +210,12 @@ impl Decoder {
                 ..Sequence::default()
             },
             next_id: 0,
+            pool: Pool::default(),
+            layout: None,
+            outputs: PictureRecycler::default(),
+            strengths: Vec::new(),
+            deblocked: None,
+            scratch: Scratch::default(),
             colour: None,
             dsp: Dsp::new(),
             scans: Scans::new(),
@@ -254,6 +272,13 @@ impl Decoder {
         self.finish_picture()?;
         self.bump_all();
         Ok(())
+    }
+
+    /// Hand back a picture this decoder returned, once the caller is done
+    /// with it: later output pictures of its size reuse the buffer instead
+    /// of allocating and clearing one.
+    pub fn recycle(&mut self, picture: Picture) {
+        self.outputs.give(picture);
     }
 
     /// The next picture in output order, if one is ready.
@@ -412,7 +437,14 @@ impl Decoder {
             dsp: &self.dsp,
             scans: &self.scans,
         };
-        ctu::decode_segment(&cx, &mut current.state, &mut current.carry, rbsp, &segment)
+        ctu::decode_segment(
+            &cx,
+            &mut current.state,
+            &mut current.carry,
+            &mut self.scratch,
+            rbsp,
+            &segment,
+        )
     }
 
     /// Begin a picture: POC, reference picture set, DPB output and removal
@@ -440,7 +472,7 @@ impl Decoder {
             let discard = self.sequence.decoded_any
                 && (nal_type == nal::CRA || header.no_output_of_prior_pics);
             if discard {
-                self.dpb.clear();
+                self.release_where(|_| true);
             } else {
                 self.bump_all();
             }
@@ -462,7 +494,7 @@ impl Decoder {
         // bump while the DPB is over its reorder or size limits (C.5.2.2).
         // The latency limit is not applied: it only makes output earlier,
         // never changes its order.
-        self.dpb.retain(|f| f.needed_for_output || f.reference());
+        self.release_where(|f| !f.needed_for_output && !f.reference());
         let (buffering, reorder, _) = sps.dpb[sps.max_sub_layers - 1];
         while self.waiting() > reorder || self.dpb.len() >= buffering {
             if !self.bump() {
@@ -471,8 +503,15 @@ impl Decoder {
         }
         let set = ids.indices(&self.dpb)?;
         self.colour = Some(sps.colour);
-        let layout = Layout::new(&sps, &pps)?;
-        let state = PictureState::new(&sps, layout)?;
+        let layout = match &self.layout {
+            Some((s, p, layout)) if Rc::ptr_eq(s, &sps) && Rc::ptr_eq(p, &pps) => layout.clone(),
+            _ => {
+                let layout = Rc::new(Layout::new(&sps, &pps)?);
+                self.layout = Some((sps.clone(), pps.clone(), layout.clone()));
+                layout
+            }
+        };
+        let state = PictureState::new(&sps, layout, &mut self.pool)?;
         let id = self.next_id;
         self.next_id += 1;
         self.current = Some(Current {
@@ -629,20 +668,34 @@ impl Decoder {
             return false;
         };
         if !self.decoding_order
-            && let Ok(picture) = self.dpb[index].output()
+            && let Ok(picture) = self.dpb[index].output(&mut self.outputs)
         {
             self.output.push_back(picture);
         }
         self.dpb[index].needed_for_output = false;
         if !self.dpb[index].reference() {
-            self.dpb.remove(index);
+            let frame = self.dpb.remove(index);
+            self.pool.recycle(frame.samples, frame.motion);
         }
         true
     }
 
     fn bump_all(&mut self) {
         while self.bump() {}
-        self.dpb.retain(Frame::reference);
+        self.release_where(|f| !f.reference());
+    }
+
+    /// Remove the DPB pictures matching `remove`, keeping their buffers.
+    fn release_where(&mut self, remove: impl Fn(&Frame) -> bool) {
+        let mut i = 0;
+        while i < self.dpb.len() {
+            if remove(&self.dpb[i]) {
+                let frame = self.dpb.swap_remove(i);
+                self.pool.recycle(frame.samples, frame.motion);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Finish the current picture: in-loop filters, DPB storage and output
@@ -670,9 +723,10 @@ impl Decoder {
             &mut state,
             [pps.cb_qp_offset, pps.cr_qp_offset],
             tiles_cross,
+            &mut self.strengths,
         );
-        sao::apply(&self.dsp, &mut state, tiles_cross);
-        let (mut samples, motion) = state.into_motion();
+        sao::apply(&self.dsp, &mut state, tiles_cross, &mut self.deblocked);
+        let (mut samples, motion) = state.into_motion(&mut self.pool);
         samples.extend_borders();
         let frame = Frame {
             id,
@@ -684,7 +738,7 @@ impl Decoder {
             crop: sps.crop,
         };
         if self.decoding_order {
-            self.last = Some(frame.output()?);
+            self.last = Some(frame.output(&mut self.outputs)?);
         }
         self.dpb.push(frame);
         let (_, reorder, _) = sps.dpb[sps.max_sub_layers - 1];

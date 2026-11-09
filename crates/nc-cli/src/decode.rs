@@ -206,7 +206,10 @@ fn decode_stream<R: BufRead>(
             let mut write = |hevc: &mut nc_hevc::Decoder| -> Result<(), String> {
                 while let Some(picture) = hevc.next_output() {
                     shown += 1;
-                    output(&Shown::whole(picture))?;
+                    let frame = Shown::whole(picture);
+                    output(&frame)?;
+                    // The written buffer serves a later picture.
+                    hevc.recycle(frame.picture);
                 }
                 Ok(())
             };

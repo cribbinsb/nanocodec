@@ -13,10 +13,10 @@
     reason = "H.265 sample and block variables keep their specification names (x, y, w, h, n)"
 )]
 
-use nc_common::{PlaneIndex, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::Dsp;
 
-use super::picture::{BlockInfo, GRID_LOG2, PictureState, PuMotion, RefPic, flag};
+use super::picture::{BlockInfo, Blocks, GRID_LOG2, PictureState, PuMotion, RefPic, flag};
 use crate::quant::chroma_qp;
 
 /// Luma edges lie on the 8x8 grid.
@@ -47,73 +47,180 @@ const TC: [u8; 54] = [
 
 /// Deblock the picture. `chroma_offsets` are `pps_cb_qp_offset` and
 /// `pps_cr_qp_offset`; `tiles_cross` is `loop_filter_across_tiles_enabled_flag`.
+/// `strengths` is working memory kept between pictures.
 pub(super) fn deblock(
     dsp: &Dsp,
     pic: &mut PictureState,
     chroma_offsets: [i32; 2],
     tiles_cross: bool,
+    strengths: &mut Vec<u8>,
 ) {
     if pic.slices.iter().all(|s| s.deblock_disabled) {
         return;
     }
+    let (samples, blocks) = pic.split();
+    let tables: Vec<SliceTables> = blocks
+        .slices
+        .iter()
+        .map(|s| SliceTables::new(s.beta_offset_div2, s.tc_offset_div2, chroma_offsets))
+        .collect();
     for vertical in [true, false] {
-        let strengths = boundary_strengths(pic, vertical, tiles_cross);
-        filter_luma(dsp, pic, &strengths, vertical);
-        filter_chroma(dsp, pic, &strengths, vertical, chroma_offsets);
+        let strengths_seen = boundary_strengths(&blocks, vertical, tiles_cross, strengths);
+        if strengths_seen == 0 {
+            continue;
+        }
+        filter_luma(dsp, samples, &blocks, &tables, strengths, vertical);
+        if strengths_seen & CHROMA_BS != 0 {
+            filter_chroma(dsp, samples, &blocks, &tables, strengths, vertical);
+        }
     }
 }
 
-/// bS of every 4-sample segment on the 8x8 grid, indexed by the 4x4 block
-/// on the q side; 0 where nothing is filtered.
-fn boundary_strengths(pic: &PictureState, vertical: bool, tiles_cross: bool) -> Vec<u8> {
-    let mut bs = vec![0u8; pic.info.len()];
-    let (gw, gh) = (pic.width >> GRID_LOG2, pic.height >> GRID_LOG2);
-    let step = EDGE_GRID >> GRID_LOG2;
-    let layout = &pic.layout;
-    for by in 0..gh {
-        for bx in 0..gw {
-            let on_grid = if vertical {
-                bx % step == 0 && bx > 0
-            } else {
-                by % step == 0 && by > 0
-            };
-            if !on_grid {
-                continue;
-            }
-            let qi = by * pic.stride + bx;
-            let pi = if vertical { qi - 1 } else { qi - pic.stride };
-            let (q, p) = (pic.info[qi], pic.info[pi]);
-            let (tu_edge, pu_edge) = if vertical {
-                (flag::TU_EDGE_LEFT, flag::PU_EDGE_LEFT)
-            } else {
-                (flag::TU_EDGE_TOP, flag::PU_EDGE_TOP)
-            };
-            if q.flags & (tu_edge | pu_edge) == 0 {
-                continue;
-            }
-            let slice = &pic.slices[usize::from(q.slice - 1)];
-            if slice.deblock_disabled {
-                continue;
-            }
-            let (x, y) = (bx << GRID_LOG2, by << GRID_LOG2);
-            let (px, py) = if vertical { (x - 1, y) } else { (x, y - 1) };
-            if p.slice != q.slice && !slice.loop_filter_across_slices {
-                continue;
-            }
-            if !tiles_cross
-                && layout.tile_of[layout.ctb_of(x, y)] != layout.tile_of[layout.ctb_of(px, py)]
-            {
-                continue;
-            }
-            bs[qi] = strength(pic, (p, pi), (q, qi), q.flags & tu_edge != 0);
+/// QP range of `QpL` (the average of two luma QPs).
+const QP_COUNT: usize = 52;
+
+/// One slice's filter parameters by `QpL` (§8.7.2.5.3, §8.7.2.5.5): `β`,
+/// luma `tC` for bS 1 and 2, and chroma `tC` (bS 2) for Cb and Cr.
+struct SliceTables {
+    beta: [u8; QP_COUNT],
+    tc: [[u8; QP_COUNT]; 2],
+    tc_chroma: [[u8; QP_COUNT]; 2],
+}
+
+impl SliceTables {
+    fn new(beta_offset_div2: i32, tc_offset_div2: i32, chroma_offsets: [i32; 2]) -> Self {
+        let at = |table: &[u8], q: i32| table[q.clamp(0, table.len() as i32 - 1) as usize];
+        Self {
+            beta: std::array::from_fn(|qp| at(&BETA, qp as i32 + 2 * beta_offset_div2)),
+            tc: std::array::from_fn(|b| {
+                std::array::from_fn(|qp| at(&TC, qp as i32 + 2 * b as i32 + 2 * tc_offset_div2))
+            }),
+            tc_chroma: std::array::from_fn(|c| {
+                std::array::from_fn(|qp| {
+                    at(
+                        &TC,
+                        chroma_qp(qp as i32 + chroma_offsets[c]) + 2 + 2 * tc_offset_div2,
+                    )
+                })
+            }),
         }
     }
-    bs
+}
+
+/// bS of every 4-sample segment on the 8x8 grid into `bs`, indexed by the
+/// 4x4 block on the q side; 0 where nothing is filtered. Returns the OR of
+/// all strengths: 0 when nothing is filtered (mostly skipped pictures),
+/// bit [`CHROMA_BS`] set when chroma is (only intra edges filter it).
+fn boundary_strengths(b: &Blocks<'_>, vertical: bool, tiles_cross: bool, bs: &mut Vec<u8>) -> u8 {
+    bs.clear();
+    bs.resize(b.info.len(), 0);
+    let (gw, gh) = (b.width >> GRID_LOG2, b.height >> GRID_LOG2);
+    let step = EDGE_GRID >> GRID_LOG2;
+    let mut any = 0;
+    // One slice with deblocking on and no tile restriction (every stream
+    // nanocodec writes): no per-segment slice or tile checks are needed.
+    let uniform =
+        b.slices.len() == 1 && !b.slices[0].deblock_disabled && (tiles_cross || !b.layout.tiled);
+    let filter = Filter {
+        vertical,
+        tiles_cross,
+        uniform,
+    };
+    if vertical {
+        // Each row's edge columns 2, 4, ...: the pairs (p, q) = (bx - 1, bx).
+        for by in 0..gh {
+            let row = by * b.stride;
+            let info = &b.info[row + 1..row + gw];
+            let out = &mut bs[row + 1..row + gw];
+            for (k, (pair, o)) in info
+                .chunks_exact(step)
+                .zip(out.chunks_exact_mut(step))
+                .enumerate()
+            {
+                let qi = row + step * (k + 1);
+                o[1] = segment(b, filter, (qi - 1, pair[0]), (qi, pair[1]));
+                any |= o[1];
+            }
+        }
+    } else {
+        for by in (step..gh).step_by(step) {
+            let row = by * b.stride;
+            let (above, below) = b.info[row - b.stride..row + gw].split_at(b.stride);
+            for (bx, ((&p, &q), o)) in above
+                .iter()
+                .zip(below)
+                .zip(&mut bs[row..row + gw])
+                .enumerate()
+            {
+                *o = segment(b, filter, (row - b.stride + bx, p), (row + bx, q));
+                any |= *o;
+            }
+        }
+    }
+    any
+}
+
+/// What the strength pass checks besides the blocks.
+#[derive(Debug, Clone, Copy)]
+struct Filter {
+    vertical: bool,
+    tiles_cross: bool,
+    /// Every segment lies in one deblocked slice without tile limits.
+    uniform: bool,
+}
+
+/// bS of the segment between blocks `p` and `q` (indices `pi`, `qi`): 0
+/// unless an edge runs there that the slice and tile flags let filter.
+#[allow(
+    clippy::inline_always,
+    reason = "per-segment work of the strength pass"
+)]
+#[inline(always)]
+fn segment(
+    b: &Blocks<'_>,
+    filter: Filter,
+    (pi, p): (usize, BlockInfo),
+    (qi, q): (usize, BlockInfo),
+) -> u8 {
+    let (tu_edge, pu_edge) = if filter.vertical {
+        (flag::TU_EDGE_LEFT, flag::PU_EDGE_LEFT)
+    } else {
+        (flag::TU_EDGE_TOP, flag::PU_EDGE_TOP)
+    };
+    if q.flags & (tu_edge | pu_edge) == 0 {
+        return 0;
+    }
+    if !filter.uniform {
+        let slice = &b.slices[usize::from(q.slice - 1)];
+        if slice.deblock_disabled || (p.slice != q.slice && !slice.loop_filter_across_slices) {
+            return 0;
+        }
+        if !filter.tiles_cross && b.layout.tiled && tile_boundary(b, pi, qi) {
+            return 0;
+        }
+    }
+    strength(b, (p, pi), (q, qi), q.flags & tu_edge != 0)
+}
+
+/// Whether the blocks `pi` and `qi` lie in different tiles.
+fn tile_boundary(b: &Blocks<'_>, pi: usize, qi: usize) -> bool {
+    let at = |i: usize| ((i % b.stride) << GRID_LOG2, (i / b.stride) << GRID_LOG2);
+    let ((px, py), (qx, qy)) = (at(pi), at(qi));
+    let layout = b.layout;
+    layout.tile_of[layout.ctb_of(px, py)] != layout.tile_of[layout.ctb_of(qx, qy)]
+}
+
+/// A vector difference of a sample or more in either component.
+fn far(a: nc_encoder::Mv, b: nc_encoder::Mv) -> bool {
+    (i32::from(a.x) - i32::from(b.x)).abs() >= MV_THRESHOLD
+        || (i32::from(a.y) - i32::from(b.y)).abs() >= MV_THRESHOLD
 }
 
 /// §8.7.2.4 for one segment.
+#[allow(clippy::inline_always, reason = "per-edge work of the strength pass")]
+#[inline(always)]
 fn strength(
-    pic: &PictureState,
+    b: &Blocks<'_>,
     (p, pi): (BlockInfo, usize),
     (q, qi): (BlockInfo, usize),
     tu_edge: bool,
@@ -124,15 +231,26 @@ fn strength(
     if tu_edge && (p.flags | q.flags) & flag::CODED != 0 {
         return 1;
     }
-    let refs = |b: BlockInfo, m: &PuMotion| -> [Option<u64>; 2] {
-        let lists = &pic.slices[usize::from(b.slice - 1)].lists;
+    let (mp, mq) = (b.motion[pi], b.motion[qi]);
+    if p.slice == q.slice && mp.ref_idx == mq.ref_idx {
+        // Same lists and indices: the same pictures in the same roles.
+        if mp == mq {
+            return 0;
+        }
+        if !(mp.uses(0) && mp.uses(1)) {
+            // One vector each, to the same picture.
+            let l = usize::from(!mp.uses(0));
+            return u8::from(far(mp.mv[l], mq.mv[l]));
+        }
+    }
+    let refs = |blk: BlockInfo, m: &PuMotion| -> [Option<u64>; 2] {
+        let lists = &b.slices[usize::from(blk.slice - 1)].lists;
         [0, 1].map(|l| {
             m.uses(l)
                 .then(|| lists[l].get(m.ref_idx[l] as usize).map(|r: &RefPic| r.id))
                 .flatten()
         })
     };
-    let (mp, mq) = (pic.motion[pi], pic.motion[qi]);
     u8::from(motion_differs(refs(p, &mp), &mp, refs(q, &mq), &mq))
 }
 
@@ -144,10 +262,6 @@ fn motion_differs(
     rq: [Option<u64>; 2],
     mq: &PuMotion,
 ) -> bool {
-    let far = |a: nc_encoder::Mv, b: nc_encoder::Mv| {
-        (i32::from(a.x) - i32::from(b.x)).abs() >= MV_THRESHOLD
-            || (i32::from(a.y) - i32::from(b.y)).abs() >= MV_THRESHOLD
-    };
     let count = |r: &[Option<u64>; 2]| r.iter().flatten().count();
     if count(&rp) != count(&rq) {
         return true;
@@ -216,132 +330,151 @@ impl Saved {
     }
 }
 
-/// The q-side block, p-side block and slice of the segment at q-side
-/// luma `(x, y)`.
-fn sides(pic: &PictureState, (x, y): (usize, usize), vertical: bool) -> (BlockInfo, BlockInfo) {
-    let qi = pic.block(x, y);
-    let pi = if vertical { qi - 1 } else { qi - pic.stride };
-    (pic.info[pi], pic.info[qi])
-}
-
 fn exempt(b: BlockInfo) -> bool {
     b.flags & flag::NO_FILTER != 0
 }
 
-fn filter_luma(dsp: &Dsp, pic: &mut PictureState, bs: &[u8], vertical: bool) {
-    let (w, h) = (pic.width, pic.height);
-    let edges = |n: usize| (EDGE_GRID..n).step_by(EDGE_GRID);
-    let along = |n: usize| (0..n).step_by(LUMA_LINES);
-    let positions: Vec<(usize, usize)> = if vertical {
-        edges(w)
-            .flat_map(|x| along(h).map(move |y| (x, y)))
-            .collect()
-    } else {
-        edges(h)
-            .flat_map(|y| along(w).map(move |x| (x, y)))
-            .collect()
-    };
-    // Decide every edge first, then filter (the decisions read the block
-    // state, the filter writes the samples).
-    let mut work = Vec::new();
-    for (x, y) in positions {
-        let segment = |k: usize| {
-            if vertical {
-                (x, y + 4 * k)
-            } else {
-                (x + 4 * k, y)
-            }
-        };
-        let s = [segment(0), segment(1)].map(|(sx, sy)| bs[pic.block(sx, sy)]);
-        if s == [0, 0] {
-            continue;
-        }
-        let (p, q) = sides(pic, (x, y), vertical);
-        let slice = &pic.slices[usize::from(q.slice - 1)];
-        let qp = (i32::from(p.qp) + i32::from(q.qp) + 1) >> 1;
-        let beta = BETA[(qp + 2 * slice.beta_offset_div2).clamp(0, 51) as usize];
-        let tc = s.map(|b| {
-            if b == 0 {
+/// The p- and q-side blocks of the segment whose first q sample is luma
+/// `(x, y)`.
+fn sides(b: &Blocks<'_>, (x, y): (usize, usize), vertical: bool) -> (BlockInfo, BlockInfo) {
+    let qi = b.block(x, y);
+    let pi = if vertical { qi - 1 } else { qi - b.stride };
+    (b.info[pi], b.info[qi])
+}
+
+/// The luma edges, eight lines (two segments) per kernel call: the pairs
+/// of 4x4 blocks on the q side along each 8-sample piece.
+fn filter_luma(
+    dsp: &Dsp,
+    samples: &mut Picture,
+    b: &Blocks<'_>,
+    tables: &[SliceTables],
+    bs: &[u8],
+    vertical: bool,
+) {
+    let mut view = samples.plane_mut(PlaneIndex::Y).view_mut();
+    let (gw, gh) = (b.width >> GRID_LOG2, b.height >> GRID_LOG2);
+    let step = EDGE_GRID >> GRID_LOG2;
+    let mut edge = |bx: usize, by: usize, s: [u8; 2]| {
+        let (x, y) = (bx << GRID_LOG2, by << GRID_LOG2);
+        let (p, q) = sides(b, (x, y), vertical);
+        let t = &tables[usize::from(q.slice - 1)];
+        let qp = usize::from((p.qp as u8 + q.qp as u8 + 1) >> 1);
+        let beta = t.beta[qp];
+        let tc = s.map(|v| {
+            if v == 0 {
                 0
             } else {
-                TC[(qp + 2 * (i32::from(b) - 1) + 2 * slice.tc_offset_div2).clamp(0, 53) as usize]
+                t.tc[usize::from(v) - 1][qp]
             }
         });
-        work.push(((x, y), tc, beta, [exempt(p), exempt(q)]));
-    }
-    let mut view = pic.samples.plane_mut(PlaneIndex::Y).view_mut();
-    for ((x, y), tc, beta, sides) in work {
-        let saved =
-            (sides[0] || sides[1]).then(|| Saved::take(&view, (x, y), vertical, LUMA_LINES, sides));
+        let exempt_sides = [exempt(p), exempt(q)];
+        let saved = (exempt_sides[0] || exempt_sides[1])
+            .then(|| Saved::take(&view, (x, y), vertical, LUMA_LINES, exempt_sides));
         dsp.hevc_deblock_luma_edge(&mut view, (x, y), vertical, tc, beta);
         if let Some(saved) = saved {
             saved.restore(&mut view);
         }
+    };
+    if vertical {
+        // Two block rows form the eight lines of each piece.
+        for by in (0..gh).step_by(2) {
+            let (top, bottom) = bs[by * b.stride..(by + 2) * b.stride].split_at(b.stride);
+            for bx in (step..gw).step_by(step) {
+                let s = [top[bx], bottom[bx]];
+                if s != [0, 0] {
+                    edge(bx, by, s);
+                }
+            }
+        }
+    } else {
+        for by in (step..gh).step_by(step) {
+            let row = &bs[by * b.stride..by * b.stride + gw];
+            for (pair, &s) in row.as_chunks::<2>().0.iter().enumerate() {
+                if s != [0, 0] {
+                    edge(2 * pair, by, s);
+                }
+            }
+        }
     }
 }
 
-fn filter_chroma(dsp: &Dsp, pic: &mut PictureState, bs: &[u8], vertical: bool, offsets: [i32; 2]) {
-    let (w, h) = (pic.width, pic.height);
-    let edges = |n: usize| (CHROMA_GRID_LUMA..n).step_by(CHROMA_GRID_LUMA);
-    let along = |n: usize| (0..n).step_by(CHROMA_GRID_LUMA);
-    let positions: Vec<(usize, usize)> = if vertical {
-        edges(w)
-            .flat_map(|x| along(h).map(move |y| (x, y)))
-            .collect()
-    } else {
-        edges(h)
-            .flat_map(|y| along(w).map(move |x| (x, y)))
-            .collect()
-    };
-    for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        let mut work = Vec::new();
-        for &(x, y) in &positions {
-            // Four 4-luma-sample segments, each covering two chroma lines.
-            let length = if vertical { h - y } else { w - x }.min(CHROMA_GRID_LUMA);
-            let segments = length / 4;
-            let mut tc = [0u8; 4];
-            let mut exempt_sides = [[false; 2]; 4];
-            for (k, t) in tc.iter_mut().enumerate().take(segments) {
-                let at = if vertical {
-                    (x, y + 4 * k)
+/// The chroma edges (bS 2 only) on the 8x8 chroma grid, eight chroma lines
+/// per kernel call where the picture allows. Cb and Cr share each edge's
+/// decisions; only `tC` differs by their QP offsets.
+fn filter_chroma(
+    dsp: &Dsp,
+    samples: &mut Picture,
+    b: &Blocks<'_>,
+    tables: &[SliceTables],
+    bs: &[u8],
+    vertical: bool,
+) {
+    let [_, cb, cr] = samples.planes_mut();
+    let mut views = [cb.view_mut(), cr.view_mut()];
+    let (gw, gh) = (b.width >> GRID_LOG2, b.height >> GRID_LOG2);
+    // Chroma edges every 16 luma samples; a kernel call covers 16 luma
+    // samples along the edge: four 4x4 blocks on the q side.
+    let grid = CHROMA_GRID_LUMA >> GRID_LOG2;
+    let (edges, runs) = if vertical { (gw, gh) } else { (gh, gw) };
+    for e in (grid..edges).step_by(grid) {
+        for r in (0..runs).step_by(grid) {
+            let segments = (runs - r).min(grid);
+            let block = |k: usize| {
+                if vertical {
+                    (r + k) * b.stride + e
                 } else {
-                    (x + 4 * k, y)
-                };
-                if bs[pic.block(at.0, at.1)] != CHROMA_BS {
-                    continue;
+                    e * b.stride + r + k
                 }
-                let (p, q) = sides(pic, at, vertical);
-                let slice = &pic.slices[usize::from(q.slice - 1)];
-                let qpi = ((i32::from(p.qp) + i32::from(q.qp) + 1) >> 1) + offsets[c];
-                let qpc = chroma_qp(qpi);
-                *t = TC[(qpc + 2 + 2 * slice.tc_offset_div2).clamp(0, 53) as usize];
-                exempt_sides[k] = [exempt(p), exempt(q)];
-            }
-            if tc == [0; 4] {
+            };
+            if (0..segments).all(|k| bs[block(k)] != CHROMA_BS) {
                 continue;
             }
-            work.push(((x / 2, y / 2), segments, tc, exempt_sides));
-        }
-        let mut view = pic.samples.plane_mut(plane).view_mut();
-        for ((cx, cy), segments, tc, exempt_sides) in work {
-            let lines = segments * 2;
-            // Each segment is two chroma lines; save its exempt sides.
-            let saved: Vec<Saved> = exempt_sides[..segments]
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s[0] || s[1])
-                .map(|(k, &s)| {
-                    let at = if vertical {
-                        (cx, cy + 2 * k)
-                    } else {
-                        (cx + 2 * k, cy)
-                    };
-                    Saved::take(&view, at, vertical, 2, s)
-                })
-                .collect();
-            dsp.hevc_deblock_chroma_edge(&mut view, (cx, cy), vertical, lines, tc);
-            for s in saved {
-                s.restore(&mut view);
+            let mut tc = [[0u8; 4]; 2];
+            let mut exempt_sides = [[false; 2]; 4];
+            for k in 0..segments {
+                let qi = block(k);
+                if bs[qi] != CHROMA_BS {
+                    continue;
+                }
+                let pi = if vertical { qi - 1 } else { qi - b.stride };
+                let (p, q) = (b.info[pi], b.info[qi]);
+                let t = &tables[usize::from(q.slice - 1)];
+                let qp = usize::from((p.qp as u8 + q.qp as u8 + 1) >> 1);
+                for (plane_tc, table) in tc.iter_mut().zip(&t.tc_chroma) {
+                    plane_tc[k] = table[qp];
+                }
+                exempt_sides[k] = [exempt(p), exempt(q)];
+            }
+            let (x, y) = if vertical {
+                (e << GRID_LOG2, r << GRID_LOG2)
+            } else {
+                (r << GRID_LOG2, e << GRID_LOG2)
+            };
+            let (cx, cy) = (x / 2, y / 2);
+            for (view, tc) in views.iter_mut().zip(tc) {
+                if tc == [0; 4] {
+                    // tC 0 (low QP) leaves the samples unchanged.
+                    continue;
+                }
+                // Each segment is two chroma lines; save its exempt sides.
+                let saved: Vec<Saved> = exempt_sides[..segments]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s[0] || s[1])
+                    .map(|(k, &s)| {
+                        let start = if vertical {
+                            (cx, cy + 2 * k)
+                        } else {
+                            (cx + 2 * k, cy)
+                        };
+                        Saved::take(view, start, vertical, 2, s)
+                    })
+                    .collect();
+                dsp.hevc_deblock_chroma_edge(view, (cx, cy), vertical, segments * 2, tc);
+                for s in saved {
+                    s.restore(view);
+                }
             }
         }
     }

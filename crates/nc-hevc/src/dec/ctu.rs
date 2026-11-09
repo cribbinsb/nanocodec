@@ -19,7 +19,7 @@ use super::ctx::{self, Contexts};
 use super::mc::{self, Source};
 use super::mvpred::{Collocated, Predictor, Pu};
 use super::params::{FLAT_SCALE, Pps, ScalingLists, Sps};
-use super::picture::{BlockInfo, PictureState, PuMotion, flag};
+use super::picture::{BlockInfo, Edges, PictureState, PuMotion, flag};
 use super::sao;
 use super::slice::{SliceHeader, SliceSegment, SliceType};
 use crate::predict::{self, Refs};
@@ -54,19 +54,24 @@ enum Part {
     PnRx2N,
 }
 
+/// A prediction block `(x, y, w, h)` relative to its coding block.
+type PartBlock = (usize, usize, usize, usize);
+
 impl Part {
-    /// The prediction blocks `(x, y, w, h)` relative to a CU of side `n`.
-    fn blocks(self, n: usize) -> Vec<(usize, usize, usize, usize)> {
+    /// The prediction blocks `(x, y, w, h)` relative to a CU of side `n`:
+    /// the first `count` entries.
+    fn blocks(self, n: usize) -> ([PartBlock; 4], usize) {
         let (h, q) = (n / 2, n / 4);
+        let none = (0, 0, 0, 0);
         match self {
-            Part::P2Nx2N => vec![(0, 0, n, n)],
-            Part::P2NxN => vec![(0, 0, n, h), (0, h, n, h)],
-            Part::PNx2N => vec![(0, 0, h, n), (h, 0, h, n)],
-            Part::PNxN => vec![(0, 0, h, h), (h, 0, h, h), (0, h, h, h), (h, h, h, h)],
-            Part::P2NxnU => vec![(0, 0, n, q), (0, q, n, n - q)],
-            Part::P2NxnD => vec![(0, 0, n, n - q), (0, n - q, n, q)],
-            Part::PnLx2N => vec![(0, 0, q, n), (q, 0, n - q, n)],
-            Part::PnRx2N => vec![(0, 0, n - q, n), (n - q, 0, q, n)],
+            Part::P2Nx2N => ([(0, 0, n, n), none, none, none], 1),
+            Part::P2NxN => ([(0, 0, n, h), (0, h, n, h), none, none], 2),
+            Part::PNx2N => ([(0, 0, h, n), (h, 0, h, n), none, none], 2),
+            Part::PNxN => ([(0, 0, h, h), (h, 0, h, h), (0, h, h, h), (h, h, h, h)], 4),
+            Part::P2NxnU => ([(0, 0, n, q), (0, q, n, n - q), none, none], 2),
+            Part::P2NxnD => ([(0, 0, n, n - q), (0, n - q, n, q), none, none], 2),
+            Part::PnLx2N => ([(0, 0, q, n), (q, 0, n - q, n), none, none], 2),
+            Part::PnRx2N => ([(0, 0, n - q, n), (n - q, 0, q, n), none, none], 2),
         }
     }
 
@@ -169,11 +174,38 @@ struct TuNode {
     parent_cbf: [bool; 2],
 }
 
+/// Working memory of block decoding, kept by the decoder so that no
+/// segment or block allocates or clears it. `levels` and `scaled` are all
+/// zero between blocks: only the coded positions are set and cleared again.
+#[derive(Debug)]
+pub(super) struct Scratch {
+    levels: Vec<i32>,
+    positions: Vec<u16>,
+    residual: Vec<i32>,
+    scaled: Vec<i32>,
+    pred: Vec<u8>,
+    buffers: mc::Buffers,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            levels: vec![0; MAX_COEFFS],
+            positions: Vec::with_capacity(MAX_COEFFS),
+            residual: vec![0; MAX_COEFFS],
+            scaled: vec![0; MAX_COEFFS],
+            pred: vec![0; MAX_COEFFS],
+            buffers: mc::Buffers::default(),
+        }
+    }
+}
+
 /// Decode one slice segment's data into the picture.
 pub(super) fn decode_segment(
     cx: &SliceContext<'_>,
     pic: &mut PictureState,
     carry: &mut Carry,
+    scratch: &mut Scratch,
     data: &[u8],
     segment: &SliceSegment,
 ) -> Result<(), DecodeError> {
@@ -184,11 +216,7 @@ pub(super) fn decode_segment(
         qg: QuantGroup::default(),
         last_qp: cx.header.qp,
         qp: cx.header.qp,
-        levels: vec![0; MAX_COEFFS],
-        positions: Vec::with_capacity(MAX_COEFFS),
-        buffers: mc::Buffers::default(),
-        residual: vec![0; MAX_COEFFS],
-        scaled: vec![0; MAX_COEFFS],
+        s: scratch,
     };
     d.run(carry, data, segment)
 }
@@ -201,13 +229,7 @@ struct SegmentDecoder<'c, 'a> {
     last_qp: i32,
     /// `QpY` of the current coding unit.
     qp: i32,
-    /// Parsed levels and their scaled values: all zero between blocks
-    /// (only the coded positions are set and cleared again).
-    levels: Vec<i32>,
-    positions: Vec<u16>,
-    buffers: mc::Buffers,
-    residual: Vec<i32>,
-    scaled: Vec<i32>,
+    s: &'c mut Scratch,
 }
 
 impl SegmentDecoder<'_, '_> {
@@ -466,11 +488,11 @@ impl SegmentDecoder<'_, '_> {
                 depth,
                 flags,
                 intra_mode: predict::DC,
-                qp: 0,
+                qp: self.qp as i8,
             };
         });
-        self.pic.mark_edges((x, y), (size, size), true);
-        self.pic.mark_edges((x, y), (size, size), false);
+        self.pic.mark_edges((x, y), (size, size), Edges::Both);
+        let predicted_qp = self.qp;
         if skip {
             let pu = (0, 0, size, size);
             self.prediction_unit(e, &cu, pu, 0, depth, true)?;
@@ -488,7 +510,8 @@ impl SegmentDecoder<'_, '_> {
             }
         } else {
             let mut merge_2nx2n = false;
-            for (i, pu) in cu.part.blocks(size).into_iter().enumerate() {
+            let (blocks, count) = cu.part.blocks(size);
+            for (i, &pu) in blocks[..count].iter().enumerate() {
                 let merged = self.prediction_unit(e, &cu, pu, i, depth, false)?;
                 merge_2nx2n = merged && cu.part == Part::P2Nx2N;
             }
@@ -497,8 +520,11 @@ impl SegmentDecoder<'_, '_> {
                 self.transform_root(e, &cu)?;
             }
         }
-        let qp = self.qp as i8;
-        self.pic.fill((x, y), (size, size), |b| b.qp = qp);
+        if self.qp != predicted_qp {
+            // A delta coded in this CU changed its QpY.
+            let qp = self.qp as i8;
+            self.pic.fill((x, y), (size, size), |b| b.qp = qp);
+        }
         self.last_qp = self.qp;
         Ok(())
     }
@@ -715,7 +741,10 @@ impl SegmentDecoder<'_, '_> {
             motion
         };
         self.pic.set_motion((x, y), (w, h), motion);
-        self.pic.mark_edges((x, y), (w, h), false);
+        if cu.part != Part::P2Nx2N {
+            // A 2Nx2N block's edges are its coding block's, already marked.
+            self.pic.mark_edges((x, y), (w, h), Edges::Prediction);
+        }
         self.motion_compensate((x, y), (w, h), &motion)?;
         Ok(merge)
     }
@@ -816,7 +845,9 @@ impl SegmentDecoder<'_, '_> {
     ) -> Result<(), DecodeError> {
         let header = self.cx.header;
         let weighted = header.weights.as_ref();
-        let mut sources = Vec::with_capacity(2);
+        // At most one source per list, kept on the stack.
+        let mut sources: [Option<Source<'_>>; 2] = [None, None];
+        let mut count = 0;
         for list in 0..2 {
             if !motion.uses(list) {
                 continue;
@@ -825,23 +856,27 @@ impl SegmentDecoder<'_, '_> {
             let picture = *self.cx.refs[list]
                 .get(index)
                 .ok_or(DecodeError::Malformed("reference index"))?;
-            sources.push(Source {
+            sources[count] = Some(Source {
                 picture,
                 mv: motion.mv[list],
                 weight: weighted.and_then(|w| w.lists[list].get(index).copied()),
             });
+            count += 1;
         }
-        if sources.is_empty() {
-            return Err(DecodeError::Malformed("prediction block without motion"));
-        }
+        let sources = match sources {
+            [Some(a), Some(b)] => [a, b],
+            [Some(a), None] => [a, a],
+            _ => return Err(DecodeError::Malformed("prediction block without motion")),
+        };
+        let sources = &sources[..count];
         let denominators = weighted.map_or([0; 2], |w| w.log2_denom);
         mc::predict(
             self.cx.dsp,
-            &mut self.buffers,
+            &mut self.s.buffers,
             &mut self.pic.samples,
             (x, y),
             (w, h),
-            &sources,
+            sources,
             denominators,
         );
         Ok(())
@@ -939,7 +974,11 @@ impl SegmentDecoder<'_, '_> {
         {
             self.cu_qp_delta(e)?;
         }
-        self.pic.mark_edges((node.x, node.y), (size, size), true);
+        if node.depth > 0 {
+            // The root's edges are its coding block's, already marked.
+            self.pic
+                .mark_edges((node.x, node.y), (size, size), Edges::Transform);
+        }
         if luma_cbf {
             self.pic
                 .fill((node.x, node.y), (size, size), |b| b.flags |= flag::CODED);
@@ -1034,38 +1073,48 @@ impl SegmentDecoder<'_, '_> {
             sign_hiding: pps.sign_hiding && !cu.bypass,
             transform_skip: pps.transform_skip && !cu.bypass,
         };
-        self.positions.clear();
+        self.s.positions.clear();
         let count = n * n;
         let skip = super::residual::read(
             e,
             &mut self.ctx,
             scan,
             options,
-            &mut self.levels[..count],
-            &mut self.positions,
-        )?;
+            &mut self.s.levels[..count],
+            &mut self.s.positions,
+        );
+        let Ok(skip) = skip else {
+            // Keep the all-zero invariant for the next block.
+            for &p in &self.s.positions {
+                self.s.levels[usize::from(p)] = 0;
+            }
+            return skip.map(|_| ());
+        };
         self.residual(cu, log2, c, skip, intra_mode.is_some());
         let mut view = self.pic.samples.plane_mut(plane).view_mut();
         for row in 0..n {
             let line = &mut view.row_mut(y + row)[x..x + n];
-            for (s, &r) in line.iter_mut().zip(&self.residual[row * n..(row + 1) * n]) {
+            for (s, &r) in line
+                .iter_mut()
+                .zip(&self.s.residual[row * n..(row + 1) * n])
+            {
                 *s = (i32::from(*s) + r).clamp(0, 255) as u8;
             }
         }
-        for &p in &self.positions {
-            self.levels[usize::from(p)] = 0;
-            self.scaled[usize::from(p)] = 0;
+        for &p in &self.s.positions {
+            self.s.levels[usize::from(p)] = 0;
+            self.s.scaled[usize::from(p)] = 0;
         }
         Ok(())
     }
 
     /// Scaling and transformation of the parsed levels into
-    /// `self.residual` (§8.6.2–§8.6.4).
+    /// `self.s.residual` (§8.6.2–§8.6.4).
     fn residual(&mut self, cu: &Cu, log2: u8, c: usize, transform_skip: bool, intra: bool) {
         let n = 1usize << log2;
         let count = n * n;
         if cu.bypass {
-            self.residual[..count].copy_from_slice(&self.levels[..count]);
+            self.s.residual[..count].copy_from_slice(&self.s.levels[..count]);
             return;
         }
         let qp = if c == 0 {
@@ -1083,23 +1132,23 @@ impl SegmentDecoder<'_, '_> {
         // bdShift = BitDepth + log2(nTbS) + 10 − 15 (§8.6.3).
         let shift = u32::from(log2) + 3;
         let scale = LEVEL_SCALE[(qp % 6) as usize] << (qp / 6);
-        for &p in &self.positions {
+        for &p in &self.s.positions {
             let p = usize::from(p);
             let m = factors.map_or(i64::from(FLAT_SCALE), |f| i64::from(f[p]));
-            let v = (i64::from(self.levels[p]) * m * scale + (1 << (shift - 1))) >> shift;
-            self.scaled[p] = v.clamp(-32768, 32767) as i32;
+            let v = (i64::from(self.s.levels[p]) * m * scale + (1 << (shift - 1))) >> shift;
+            self.s.scaled[p] = v.clamp(-32768, 32767) as i32;
         }
         if transform_skip {
             for i in 0..count {
-                let r = self.scaled[i] << TRANSFORM_SKIP_SHIFT;
-                self.residual[i] = (r + (1 << (RESIDUAL_SHIFT - 1))) >> RESIDUAL_SHIFT;
+                let r = self.s.scaled[i] << TRANSFORM_SKIP_SHIFT;
+                self.s.residual[i] = (r + (1 << (RESIDUAL_SHIFT - 1))) >> RESIDUAL_SHIFT;
             }
             return;
         }
         let kind = crate::transform::kind(log2, intra && c == 0).expect("transform sizes 4..32");
         self.cx
             .dsp
-            .hevc_inverse(kind, &self.scaled[..count], &mut self.residual[..count]);
+            .hevc_inverse(kind, &self.s.scaled[..count], &mut self.s.residual[..count]);
     }
 
     /// Intra sample prediction of an `n`x`n` block of component `c`
@@ -1116,7 +1165,7 @@ impl SegmentDecoder<'_, '_> {
                 && (!constrained
                     || pic.info[pic.block(nb.0 as usize, nb.1 as usize)].flags & flag::INTRA != 0)
         });
-        let mut pred = [0u8; MAX_COEFFS];
+        let pred = &mut self.s.pred;
         predict::predict_smoothed(
             self.cx.dsp,
             &refs,

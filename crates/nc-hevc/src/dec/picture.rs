@@ -12,8 +12,10 @@
     reason = "H.265 sample and block variables keep their specification names (x, y, w, h, n)"
 )]
 
-use nc_common::Picture;
 use nc_common::decode::DecodeError;
+use std::rc::Rc;
+
+use nc_common::{Picture, PictureRecycler};
 use nc_encoder::Mv;
 
 use super::params::{Pps, Sps, Tiles};
@@ -22,8 +24,9 @@ use super::sao::CtbSao;
 /// log2 of the information grid (4x4 luma samples).
 pub(super) const GRID_LOG2: u8 = 2;
 /// Luma border of decoded pictures, enough for most motion vectors to
-/// read in place; farther windows are clamped explicitly.
-pub(super) const BORDER: usize = 80;
+/// read in place (farther windows are clamped explicitly). A multiple of
+/// the row alignment, so that no wider border is allocated and extended.
+pub(super) const BORDER: usize = 64;
 
 /// Motion of one prediction block (§8.5.3.2): per list a vector and a
 /// reference index, −1 when the list is unused. Intra blocks use neither.
@@ -71,6 +74,15 @@ pub(super) mod flag {
     pub const PU_EDGE_LEFT: u8 = 1 << 6;
     /// A prediction block edge runs along the top side.
     pub const PU_EDGE_TOP: u8 = 1 << 7;
+}
+
+/// Which block edges [`PictureState::mark_edges`] records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edges {
+    Transform,
+    Prediction,
+    /// A coding block's boundary: both.
+    Both,
 }
 
 /// What is known about one 4x4 block.
@@ -124,6 +136,8 @@ pub(super) struct Layout {
     pub ts_to_rs: Vec<usize>,
     /// `TileId` by raster address.
     pub tile_of: Vec<u16>,
+    /// More than one tile.
+    pub tiled: bool,
     /// z-scan order of the 4x4 blocks inside a CTB (`MinTbAddrZs`
     /// relative to the CTB, §6.5.2), by raster position in the CTB.
     zscan: Vec<u16>,
@@ -173,6 +187,7 @@ impl Layout {
             ctb_h,
             rs_to_ts,
             ts_to_rs,
+            tiled: tile > 1,
             tile_of,
             zscan,
         })
@@ -183,14 +198,14 @@ impl Layout {
         (y >> self.log2_ctb) * self.ctb_w + (x >> self.log2_ctb)
     }
 
-    /// Decoding order of the 4x4 block at luma `(x, y)` (`MinTbAddrZs`
-    /// refined to 4x4 blocks, which orders blocks the same way).
-    pub fn zorder(&self, x: usize, y: usize) -> usize {
+    /// z-order of the 4x4 block at luma `(x, y)` inside its CTB
+    /// (`MinTbAddrZs` refined to 4x4 blocks, which orders blocks the same
+    /// way, §6.5.2).
+    #[inline]
+    pub fn z_in_ctb(&self, x: usize, y: usize) -> u16 {
         let mask = (1 << self.log2_ctb) - 1;
-        let side = 1usize << (self.log2_ctb - GRID_LOG2);
-        let inner = ((y & mask) >> GRID_LOG2) * side + ((x & mask) >> GRID_LOG2);
-        (self.rs_to_ts[self.ctb_of(x, y)] << (2 * (self.log2_ctb - GRID_LOG2)))
-            | usize::from(self.zscan[inner])
+        let shift = self.log2_ctb - GRID_LOG2;
+        self.zscan[(((y & mask) >> GRID_LOG2) << shift) | ((x & mask) >> GRID_LOG2)]
     }
 }
 
@@ -215,7 +230,8 @@ pub(super) struct PictureState {
     pub samples: Picture,
     pub width: usize,
     pub height: usize,
-    pub layout: Layout,
+    /// Shared by the pictures of one SPS/PPS pair.
+    pub layout: Rc<Layout>,
     /// Width of the 4x4 grid.
     pub stride: usize,
     pub info: Vec<BlockInfo>,
@@ -225,22 +241,81 @@ pub(super) struct PictureState {
     pub sao: Vec<CtbSao>,
 }
 
+/// Buffers of pictures that left the DPB, reused by new pictures so that
+/// decoding a stream does not allocate (and clear) memory per picture.
+/// Sample buffers are not cleared: decoding writes every sample.
+#[derive(Debug, Default)]
+pub(super) struct Pool {
+    pictures: PictureRecycler,
+    motion: Vec<Vec<PuMotion>>,
+    slice_of: Vec<Vec<u16>>,
+    info: Vec<Vec<BlockInfo>>,
+    sao: Vec<Vec<CtbSao>>,
+}
+
+/// Spare motion fields kept at most (one per picture in flight).
+const SPARE_FIELDS: usize = 4;
+
+/// A vector of `len` copies of `value`, reusing `spare` storage.
+fn refill<T: Clone>(spare: Option<Vec<T>>, len: usize, value: T) -> Vec<T> {
+    let mut v = spare.unwrap_or_default();
+    v.clear();
+    v.resize(len, value);
+    v
+}
+
+impl Pool {
+    /// A `width` x `height` picture with the decoder's border, contents
+    /// unspecified.
+    pub fn picture(&mut self, width: usize, height: usize) -> Result<Picture, DecodeError> {
+        Ok(self.pictures.take(width, height, BORDER)?)
+    }
+
+    /// Take back the buffers of a picture leaving the DPB.
+    pub fn recycle(&mut self, samples: Picture, motion: Motion) {
+        self.pictures.give(samples);
+        // A few spare motion fields cover the pictures in flight.
+        if self.motion.len() < SPARE_FIELDS {
+            self.motion.push(motion.field);
+            self.slice_of.push(motion.slice_of);
+        }
+    }
+}
+
 impl PictureState {
-    pub fn new(sps: &Sps, layout: Layout) -> Result<Self, DecodeError> {
+    pub fn new(sps: &Sps, layout: Rc<Layout>, pool: &mut Pool) -> Result<Self, DecodeError> {
         let stride = sps.width >> GRID_LOG2;
         let blocks = stride * (sps.height >> GRID_LOG2);
         let ctbs = layout.ctb_w * layout.ctb_h;
         Ok(Self {
-            samples: Picture::new(sps.width, sps.height, BORDER)?,
+            samples: pool.picture(sps.width, sps.height)?,
             width: sps.width,
             height: sps.height,
             layout,
             stride,
-            info: vec![BlockInfo::default(); blocks],
-            motion: vec![PuMotion::NONE; blocks],
+            info: refill(pool.info.pop(), blocks, BlockInfo::default()),
+            motion: refill(pool.motion.pop(), blocks, PuMotion::NONE),
             slices: Vec::new(),
-            sao: vec![CtbSao::default(); ctbs],
+            sao: refill(pool.sao.pop(), ctbs, CtbSao::default()),
         })
+    }
+
+    /// The samples, and everything else read-only (the in-loop filters
+    /// read block state while writing samples).
+    pub fn split(&mut self) -> (&mut Picture, Blocks<'_>) {
+        (
+            &mut self.samples,
+            Blocks {
+                info: &self.info,
+                motion: &self.motion,
+                slices: &self.slices,
+                layout: &self.layout,
+                sao: &self.sao,
+                stride: self.stride,
+                width: self.width,
+                height: self.height,
+            },
+        )
     }
 
     /// Index of the 4x4 block at luma `(x, y)`.
@@ -260,12 +335,23 @@ impl PictureState {
         if self.info[self.block(xn, yn)].slice != slice {
             return false;
         }
+        if xn <= x && yn <= y && !self.layout.tiled {
+            // Left, above or above-left: earlier in z-order within a CTB
+            // and in raster order across CTBs (one tile).
+            return true;
+        }
         let layout = &self.layout;
-        let (own, other) = (layout.ctb_of(x, y), layout.ctb_of(xn, yn));
+        let l = layout.log2_ctb;
+        let (own, other) = ((x >> l, y >> l), (xn >> l, yn >> l));
         if own == other {
             // Same CTB, so same tile: decoding order inside it.
-            return layout.zorder(xn, yn) < layout.zorder(x, y);
+            return layout.z_in_ctb(xn, yn) < layout.z_in_ctb(x, y);
         }
+        if !layout.tiled {
+            // One tile: tile scan is raster scan.
+            return (other.1, other.0) < (own.1, own.0);
+        }
+        let (own, other) = (layout.ctb_of(x, y), layout.ctb_of(xn, yn));
         layout.tile_of[other] == layout.tile_of[own]
             && layout.rs_to_ts[other] < layout.rs_to_ts[own]
     }
@@ -286,11 +372,14 @@ impl PictureState {
     }
 
     /// Mark a transform (`tu`) or prediction block's left and top edges.
-    pub fn mark_edges(&mut self, (x, y): (usize, usize), (w, h): (usize, usize), tu: bool) {
-        let (left, top) = if tu {
-            (flag::TU_EDGE_LEFT, flag::TU_EDGE_TOP)
-        } else {
-            (flag::PU_EDGE_LEFT, flag::PU_EDGE_TOP)
+    pub fn mark_edges(&mut self, (x, y): (usize, usize), (w, h): (usize, usize), kind: Edges) {
+        let (left, top) = match kind {
+            Edges::Transform => (flag::TU_EDGE_LEFT, flag::TU_EDGE_TOP),
+            Edges::Prediction => (flag::PU_EDGE_LEFT, flag::PU_EDGE_TOP),
+            Edges::Both => (
+                flag::TU_EDGE_LEFT | flag::PU_EDGE_LEFT,
+                flag::TU_EDGE_TOP | flag::PU_EDGE_TOP,
+            ),
         };
         for by in (y >> GRID_LOG2)..((y + h) >> GRID_LOG2) {
             let i = by * self.stride + (x >> GRID_LOG2);
@@ -310,13 +399,16 @@ impl PictureState {
         }
     }
 
-    /// The decoded picture's motion, as TMVP of later pictures reads it.
-    pub fn into_motion(self) -> (Picture, Motion) {
-        let slice_of = self
-            .info
-            .iter()
-            .map(|b| b.slice.saturating_sub(1))
-            .collect();
+    /// The decoded picture's motion, as TMVP of later pictures reads it;
+    /// the parsing state goes back to `pool`.
+    pub fn into_motion(self, pool: &mut Pool) -> (Picture, Motion) {
+        let mut slice_of = pool.slice_of.pop().unwrap_or_default();
+        slice_of.clear();
+        if self.slices.len() > 1 {
+            slice_of.extend(self.info.iter().map(|b| b.slice.saturating_sub(1)));
+        }
+        pool.info.push(self.info);
+        pool.sao.push(self.sao);
         let lists = self.slices.into_iter().map(|s| s.lists).collect();
         (
             self.samples,
@@ -330,13 +422,35 @@ impl PictureState {
     }
 }
 
+/// Read-only block state of a picture (see [`PictureState::split`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Blocks<'a> {
+    pub info: &'a [BlockInfo],
+    pub motion: &'a [PuMotion],
+    pub slices: &'a [SliceInfo],
+    pub layout: &'a Layout,
+    pub sao: &'a [CtbSao],
+    pub stride: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Blocks<'_> {
+    /// Index of the 4x4 block at luma `(x, y)`.
+    #[inline]
+    pub fn block(&self, x: usize, y: usize) -> usize {
+        (y >> GRID_LOG2) * self.stride + (x >> GRID_LOG2)
+    }
+}
+
 /// What TMVP needs from a decoded picture (§8.5.3.2.8, §8.5.3.2.9).
 #[derive(Debug, Default)]
 pub(super) struct Motion {
     /// Width of the 4x4 grid.
     pub stride: usize,
     pub field: Vec<PuMotion>,
-    /// Slice index of every 4x4 block (to find its reference lists).
+    /// Slice index of every 4x4 block (to find its reference lists); empty
+    /// for a single-slice picture.
     pub slice_of: Vec<u16>,
     /// Each slice's `RefPicList0` / `RefPicList1`.
     pub lists: Vec<[Vec<RefPic>; 2]>,
@@ -347,7 +461,9 @@ impl Motion {
     pub fn at(&self, x: usize, y: usize) -> Option<(PuMotion, &[Vec<RefPic>; 2])> {
         let i = (y >> GRID_LOG2) * self.stride + (x >> GRID_LOG2);
         let motion = *self.field.get(i)?;
-        let lists = self.lists.get(usize::from(self.slice_of[i]))?;
+        // A single-slice picture keeps no per-block slice index.
+        let slice = self.slice_of.get(i).copied().unwrap_or(0);
+        let lists = self.lists.get(usize::from(slice))?;
         Some((motion, lists))
     }
 }

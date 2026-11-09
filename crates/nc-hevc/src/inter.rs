@@ -61,19 +61,53 @@ fn predict(
     mv: Mv,
     out: &mut [u8],
 ) {
+    let mut dst = PlaneViewMut::new(out, w, w, h).expect("output covers the block");
+    predict_view(dsp, filter, frac_bits, reference, (x, y), mv, &mut dst);
+}
+
+/// Predict a block of luma (`chroma` false) or chroma straight into `dst`
+/// (its size is the block's, a power of two from 4 to 64 per side), as
+/// [`predict_luma`] / [`predict_chroma`] do into a buffer.
+pub fn predict_into(
+    dsp: &Dsp,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    mv: Mv,
+    chroma: bool,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    let (filter, frac_bits) = if chroma {
+        (Filter::HevcChroma, 3)
+    } else {
+        (Filter::HevcLuma, 2)
+    };
+    predict_view(dsp, filter, frac_bits, reference, (x, y), mv, dst);
+}
+
+/// Place the reference window of the block at `(x, y)` and run the kernel
+/// into `dst`.
+fn predict_view(
+    dsp: &Dsp,
+    filter: Filter,
+    frac_bits: u32,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    mv: Mv,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    let (w, h) = (dst.width(), dst.height());
     let (int_x, frac_x) = split(i32::from(mv.x), frac_bits);
     let (int_y, frac_y) = split(i32::from(mv.y), frac_bits);
     let before = filter.before() as i32;
     let (wx, wy) = (x as i32 + int_x - before, y as i32 + int_y - before);
     let (ww, wh) = (w + filter.taps() - 1, h + filter.taps() - 1);
     let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 square");
-    let mut dst = PlaneViewMut::new(out, w, w, h).expect("output covers the block");
     if let Some(window) = reference.region(wx as isize, wy as isize, ww, wh) {
-        dsp.predict(filter, size, &window, frac_x, frac_y, &mut dst);
+        dsp.predict(filter, size, &window, frac_x, frac_y, dst);
     } else {
         let samples = gather(reference, wx, wy, ww, wh);
         let window = PlaneView::new(&samples, ww, ww, wh).expect("gathered window");
-        dsp.predict(filter, size, &window, frac_x, frac_y, &mut dst);
+        dsp.predict(filter, size, &window, frac_x, frac_y, dst);
     }
 }
 

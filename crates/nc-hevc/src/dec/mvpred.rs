@@ -144,7 +144,7 @@ impl Predictor<'_> {
             };
         }
         let mut list = [PuMotion::NONE; MAX_MERGE];
-        let mut n = self.spatial_merge(&pu, &mut list);
+        let mut n = self.spatial_merge(&pu, &mut list, merge_idx + 1);
         if n <= merge_idx {
             let mut temporal = PuMotion::NONE;
             for l in 0..if self.b_slice { 2 } else { 1 } {
@@ -189,7 +189,7 @@ impl Predictor<'_> {
     }
 
     /// Spatial merge candidates (§8.5.3.2.3) in order A1, B1, B0, A0, B2.
-    fn spatial_merge(&self, pu: &Pu, list: &mut [PuMotion; MAX_MERGE]) -> usize {
+    fn spatial_merge(&self, pu: &Pu, list: &mut [PuMotion; MAX_MERGE], needed: usize) -> usize {
         let (x, y, w, h) = (pu.x as isize, pu.y as isize, pu.w as isize, pu.h as isize);
         let level = self.log2_par_mrg_level;
         let same_region =
@@ -201,38 +201,40 @@ impl Predictor<'_> {
                 self.neighbour(pu, xn, yn)
             }
         };
-        let a1 = get(x - 1, y + h - 1, pu.vertical_split && pu.part_idx == 1);
-        let b1 = get(x + w - 1, y - 1, pu.horizontal_split && pu.part_idx == 1);
-        let b0 = get(x + w, y - 1, false);
-        let a0 = get(x - 1, y + h, false);
-        let b2 = get(x - 1, y - 1, false);
+        let differs = |c: Option<PuMotion>, other: Option<PuMotion>| match (c, other) {
+            (Some(c), Some(o)) if c == o => None,
+            (c, _) => c,
+        };
         let mut n = 0;
         let mut push = |c: Option<PuMotion>| {
             if let Some(c) = c {
                 list[n] = c;
                 n += 1;
             }
+            n
         };
-        let differs = |c: Option<PuMotion>, other: Option<PuMotion>| match (c, other) {
-            (Some(c), Some(o)) if c == o => None,
-            (c, _) => c,
-        };
-        // Pruning compares with the neighbours' motion whether or not
-        // they were themselves pruned.
-        let kept_b1 = differs(b1, a1);
-        let kept_b0 = differs(b0, b1);
-        let kept_a0 = differs(a0, a1);
-        let count = [a1, kept_b1, kept_b0, kept_a0]
-            .iter()
-            .filter(|c| c.is_some())
-            .count();
-        for c in [a1, kept_b1, kept_b0, kept_a0] {
-            push(c);
+        // Candidates are derived in list order and only until the one
+        // `merge_idx` selects exists. Pruning compares with the neighbours'
+        // motion whether or not they were themselves pruned.
+        let a1 = get(x - 1, y + h - 1, pu.vertical_split && pu.part_idx == 1);
+        if push(a1) >= needed {
+            return n;
         }
-        if count < 4 {
-            push(differs(differs(b2, a1), b1));
+        let b1 = get(x + w - 1, y - 1, pu.horizontal_split && pu.part_idx == 1);
+        if push(differs(b1, a1)) >= needed {
+            return n;
         }
-        n
+        let b0 = get(x + w, y - 1, false);
+        if push(differs(b0, b1)) >= needed {
+            return n;
+        }
+        let a0 = get(x - 1, y + h, false);
+        let count = push(differs(a0, a1));
+        if count < needed && count < 4 {
+            let b2 = get(x - 1, y - 1, false);
+            return push(differs(differs(b2, a1), b1));
+        }
+        count
     }
 
     /// Combined bi-predictive candidates (§8.5.3.2.4).
