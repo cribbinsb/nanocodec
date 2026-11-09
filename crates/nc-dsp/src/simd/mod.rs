@@ -275,6 +275,11 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     fn eq_mask(self, other: Self) -> Self;
     /// Lane-wise bitwise and.
     fn and(self, other: Self) -> Self;
+    /// −1 (all bits set) in the lanes where `self > other` (signed), else 0.
+    fn gt_mask(self, other: Self) -> Self;
+    /// `if_set` in the lanes where the mask `self` is −1, `if_clear` where
+    /// it is 0 (`self` from [`Self::gt_mask`], [`Self::eq_mask`], [`Self::and`]).
+    fn blend(self, if_set: Self, if_clear: Self) -> Self;
 }
 
 /// Byte-shuffle pattern entry that yields a zero byte.

@@ -7,8 +7,8 @@
 //! lines at once (one vector lane per line); the order in which a codec
 //! visits *edges* is unchanged. Every decision of the standard (the
 //! `filterSamplesFlag` test, `ap < β`, `aq < β`, the strong-filter test) is a
-//! per-lane 0/1 mask, and each output is `old + mask · (new − old)`, so lanes
-//! that are not filtered are written back unchanged.
+//! per-lane mask, and each output takes its new value only where its mask is
+//! set, so lanes that are not filtered are written back unchanged.
 //!
 //! HEVC decides per 4-line luma segment from its first and last line; the
 //! kernels compute the inputs of those decisions in every lane, take the
