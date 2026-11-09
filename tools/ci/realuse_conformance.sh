@@ -8,10 +8,12 @@
 #
 # For every codec and setting: the stream must decode bit-exactly against
 # the encoder's reconstruction with every standard decoder (JM + ffmpeg,
-# HM + ffmpeg, aomdec + dav1d + ffmpeg) and with our own decoder; ffprobe
-# must report the signalled colour description, and AV1 IVF packets must
-# carry the input timestamps.
+# HM + ffmpeg, aomdec + dav1d + ffmpeg, avmdec + dav2d) and with our own
+# decoder; ffprobe must report the signalled colour description, and AV1
+# IVF packets must carry the input timestamps. AV2 runs the settings it
+# supports (no colour signalling or intra refresh yet).
 #
+# Usage: tools/ci/realuse_conformance.sh [codec ...]   (default: all).
 # Needs the pinned decoders from tools/anchors/build_anchors.sh and a release
 # build of nanocodec (cargo build --release -p nc-cli).
 
@@ -102,10 +104,10 @@ L1T2="--temporal-layers 2 --param layers.adaptive=0"
 L1T3="--temporal-layers 3 --param layers.adaptive=0"
 LOSS_CASES=(
   "all|--simulate-loss $LOST --bitrate 300|Key"
-  "h264 hevc av1|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
-  "h264 hevc av1|$L1T2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
-  "h264 hevc av1|--temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
-  "h264 hevc av1|$L1T3 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
+  "h264 hevc av1 av2|--ltr-interval 4 --simulate-loss $LOST --bitrate 300|Inter"
+  "h264 hevc av1 av2|$L1T2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
+  "h264 hevc av1 av2|--temporal-layers 2 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
+  "h264 hevc av1 av2|$L1T3 --ltr-interval 4 --simulate-loss 10 --bitrate 300|Inter"
   "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter"
 )
 
@@ -188,12 +190,46 @@ standard_decode() {
       "$ANCHORS/dav1d" -q -i "$stream" -o "$WORK/dav1d.yuv"
       ffmpeg -v error -y -xerror -c:v libdav1d -i "$stream" -noautoscale -fps_mode passthrough -f rawvideo "$WORK/ffmpeg.yuv"
       echo aomdec dav1d ffmpeg ;;
+    av2)
+      "$ANCHORS/avmdec" --rawvideo -o "$WORK/avmdec.yuv" "$stream" >/dev/null 2>&1
+      # dav2d ignores the conformance window: crop its coded-size frames.
+      "$ANCHORS/dav2d" -q -i "$stream" -o "$WORK/dav2d-coded.yuv" --muxer yuv
+      crop_coded "$WORK/dav2d-coded.yuv" "$WORK/dav2d.yuv"
+      echo avmdec dav2d ;;
   esac
+}
+
+# Crop the coded-size (whole 8x8 blocks) I420 frames of $1 to their visible
+# size in $2: W x H, or per segment from FRAME_SIZES ("count:WxH ...", the
+# resize cases) when set.
+crop_coded() {
+  python3 - "$1" "$2" "${FRAME_SIZES:-0:${W}x$H}" <<'PY'
+import sys
+src, dst, plan = sys.argv[1], sys.argv[2], sys.argv[3].split()
+data = open(src, "rb").read()
+sizes = []
+for segment in plan:
+    count, size = segment.split(":")
+    w, h = map(int, size.split("x"))
+    sizes += [(w, h)] * (int(count) or 1 << 30)
+out, base = bytearray(), 0
+for w, h in sizes:
+    if base >= len(data):
+        break
+    cw, ch = -(-w // 8) * 8, -(-h // 8) * 8
+    for pw, ph, pcw, off in ((w, h, cw, 0), (w // 2, h // 2, cw // 2, cw * ch),
+                             (w // 2, h // 2, cw // 2, cw * ch * 5 // 4)):
+        for y in range(ph):
+            row = base + off + y * pcw
+            out += data[row:row + pw]
+    base += cw * ch * 3 // 2
+open(dst, "wb").write(out)
+PY
 }
 
 # Where the stream of codec $1 is written.
 stream_path() {
-  case $1 in h264) echo "$WORK/out.264" ;; hevc) echo "$WORK/out.hevc" ;; av1) echo "$WORK/out.ivf" ;; esac
+  case $1 in h264) echo "$WORK/out.264" ;; hevc) echo "$WORK/out.hevc" ;; av1 | av2) echo "$WORK/out.ivf" ;; esac
 }
 
 # Encode with "$@" as extra flags, then check every decoder against the
@@ -202,7 +238,7 @@ encode_and_check() {
   local codec=$1
   shift
   local q stream
-  case $codec in h264) q=30 ;; hevc) q=32 ;; av1) q=120 ;; esac
+  case $codec in h264) q=30 ;; hevc) q=32 ;; av1) q=120 ;; av2) q=140 ;; esac
   stream=$(stream_path "$codec")
   "$NANOCODEC" encode --codec "$codec" --input "${SRC:-$WORK/src.yuv}" --width "$W" --height "$H" \
     --fps 30 --qp "$q" --frames "$FRAMES" --intra-period "$PERIOD" "$@" \
@@ -217,10 +253,16 @@ encode_and_check() {
   echo "$status"
 }
 
+CODECS=("$@")
+((${#CODECS[@]})) || CODECS=(h264 hevc av1 av2)
+
 failures=0
-for codec in h264 hevc av1; do
+for codec in "${CODECS[@]}"; do
   stream=$(stream_path "$codec")
-  for entry in "${COLOUR_CASES[@]}"; do
+  # AV2 has no colour signalling or intra refresh yet.
+  colour_cases=("${COLOUR_CASES[@]}") refresh_cases=("${REFRESH_CASES[@]}")
+  [[ $codec == av2 ]] && colour_cases=() refresh_cases=()
+  for entry in "${colour_cases[@]}"; do
     flags=${entry%%|*} expected=${entry##*|}
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags)
@@ -258,7 +300,8 @@ for codec in h264 hevc av1; do
   done
   for flags in "${RESIZE_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split
-    status=$(SRC=$WORK/resize.yuv JM_SPLIT=1 encode_and_check "$codec" $flags)
+    status=$(SRC=$WORK/resize.yuv JM_SPLIT=1 FRAME_SIZES="10:${W}x$H 8:$RESIZE_TO 6:${W}x$H" \
+      encode_and_check "$codec" $flags)
     if [[ $status == PASS && $flags == *--bitrate* ]]; then
       # shellcheck disable=SC2086 # flags are intentionally word-split
       SRC=$WORK/resize.yuv encode_and_check "$codec" $flags --rate-log "$WORK/rate.csv" >/dev/null
@@ -276,7 +319,7 @@ for codec in h264 hevc av1; do
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s %2d dropped %s\n' "$codec" "$flags" "$dropped" "$status"
   done
-  for flags in "${REFRESH_CASES[@]}"; do
+  for flags in "${refresh_cases[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(encode_and_check "$codec" $flags)
     [[ $status == PASS ]] || failures=$((failures + 1))

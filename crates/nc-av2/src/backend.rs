@@ -18,7 +18,7 @@ use crate::tx_type::TxSetMode;
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
-    FrameReferences, FrameType, IntraModeSet, Mv, PredictionMode,
+    FrameReferences, FrameType, IntraModeSet, LtrParams, Mv, PredictionMode,
 };
 
 nc_encoder::param_group! {
@@ -144,12 +144,14 @@ pub struct Av2Backend {
     references: FrameReferences,
 }
 
-/// The sequence's layering for `config`: layered structures keep several
-/// pictures in the slots and name their reference explicitly.
+/// The sequence's layering for `config`: layered and long-term-reference
+/// structures keep several pictures in the slots and name their reference
+/// explicitly.
 fn layering(config: &EncoderConfig) -> Layering {
+    let long_term = LtrParams::from_overrides(&config.params).interval > 0.0;
     Layering {
         temporal_layers: config.temporal_layers,
-        explicit_references: config.temporal_layers > 1,
+        explicit_references: config.temporal_layers > 1 || long_term,
     }
 }
 
@@ -363,6 +365,10 @@ impl CodecBackend for Av2Backend {
     }
 
     fn supports_temporal_layers(&self) -> bool {
+        true
+    }
+
+    fn supports_long_term_reference(&self) -> bool {
         true
     }
 

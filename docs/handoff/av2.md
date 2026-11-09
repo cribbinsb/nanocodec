@@ -387,6 +387,22 @@ avmdec, dav2d and our decoder.
     −7.4%), but the guards fail: worst-1% PSNR-Y BD +50%, worst-1% VMAF NEG
     +12.5%, flicker +0.18 dB (the coarse top-layer frames). Layering is a
     real-use option here, not a default.
+- **Long-term reference, loss recovery, resolution change.** `ltr.interval > 0`
+  also enables explicit references (`backend::layering`), so the LTR slot
+  beside the chain and recovery frames predicted from it are just other
+  slots; `supports_long_term_reference` is on. Key frames on request were
+  already supported (closed-loop keys refresh every slot). A resolution
+  change is a key frame with a new sequence header: our decoder (also the
+  WASM path, which uses `nc_av2::Decoder`) takes the new size from it.
+  - Gates: `tools/ci/realuse_conformance.sh av2` (new AV2 rows: timing,
+    rate changes, four `--resize` cases incl. layered and LTR, frame
+    dropping flat/layered, loss recovery by key frame and by LTR flat,
+    L1T2 and L1T3, scene cuts; every stream bit-exact in ours, avmdec and
+    dav2d, whose output the script crops to the conformance window per
+    frame size). Long-distance LTR (136×72, 300 frames, interval 100..200,
+    losses at 250..290, past the 8-bit order-hint wrap, flat and L1T3)
+    through the three-decoder gate. AV2 still lacks colour signalling and
+    intra refresh.
 
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
