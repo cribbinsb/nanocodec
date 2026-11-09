@@ -566,6 +566,42 @@ historical results; the overnight log records the current continuation.
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
 
+<!-- realboard:begin -->
+## Primary scoreboard: J_real (2026-11-09 05:09; build 58b3314)
+
+The primary scoreboard since 2026-11-09 (docs/PROCEDURES.md "Adoption rule:
+J_real"): VAL natural, 150 frames, CBR ladder 150/300/600/1200 kbps at 720p30,
+each encoder in its own real-time rate control, full gate. Class-balanced
+BD-rate on achieved-rate curves (negative = fewer bits than the anchor).
+J = mean of PSNR-YUV, VMAF NEG and MS-SSIM BD; J_real = (J full + J low) / 2.
+Full page: `~/nanocodec-data/reports/realboard-2026-11-09-0509.md`
+(`python3 -m nceval.realuse board`; context rows vs x264/x265 are on the page).
+
+| Codec | Preset | Anchor | J_real | J full | J low | VMAF NEG | MS-SSIM | VMAF v1 | worst-1% Y | Δflicker | Guards | non-compliant pts (ours / anchor) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| h264 | Default | openh264 RC | -21.2% | -22.1% | -20.4% | -27.1% | -15.4% | -30.2% | -14.1% | +0.19 dB | static low-rate (anchor non-compliant), flicker | 0 / 15 |
+| hevc | Default | SVT M12 CBR | -11.7% | -11.8% | -11.5% | -0.3% | -18.4% | -24.4% | -38.5% | +0.01 dB | none | 0 / 1 |
+| hevc | Fast | SVT M12 CBR | -9.1% | -9.5% | -8.6% | +1.2% | -15.0% | -21.1% | -36.0% | +0.02 dB | none | 0 / 1 |
+| av1 | Default | SVT M12 CBR | -12.0% | -11.7% | -12.3% | -4.9% | -11.2% | -24.1% | -35.5% | +0.01 dB | none | 0 / 1 |
+| av1 | Fast | SVT M12 CBR | -9.9% | -9.6% | -10.2% | -6.4% | -9.0% | -21.2% | -33.0% | +0.03 dB | none | 0 / 1 |
+| vp9 | Default | our HEVC | +1.6% | +0.6% | +2.6% | -2.8% | +7.5% | +11.7% | +0.4% | -0.02 dB | pan/crowd/lowlight classes, periodic key | 0 / 0 |
+| av2 | Default | our AV1 | -7.9% | -8.5% | -7.3% | -6.9% | -17.1% | +25.0% | -11.0% | +0.08 dB | flicker | 0 / 0 |
+
+- AV2: the flicker guard is already fixed after this build (d0e3304: Δflicker
+  +0.02 dB, J_real −6.9% vs our AV1; `realboard-2026-11-09-0502.md`).
+- Open weaknesses: VMAF NEG ~0 vs SVT for HEVC (the VMAF v1 lead is mostly
+  enhancement gain NEG removes); HEVC vs x265 on pan (J full +3.4 %, Fast
+  +8.3 %) with NEG +12..15 % on pan and lowlight; H.264 flicker (+0.2 dB on
+  10/11 clips) and bodycam vs x264 (+4.7 %); pan key pulse +3..4 dB vs SVT;
+  lowlight flicker +0.14..0.18 dB vs SVT; VP9 motion classes.
+<!-- realboard:end -->
+
+## Secondary scoreboard: fixed-QP proxy
+
+The fixed-QP board below (`python3 -m nceval scoreboard`, rewritten between its
+markers) is secondary: it credits temporal QP cadence and plain VMAF. Use it
+for CPU columns and quick trends, not for standing against the bars.
+
 <!-- scoreboard:begin -->
 ## Scoreboard (2026-11-08 23:50; VAL-150, native VMAF v1, full gate)
 
