@@ -72,7 +72,7 @@ impl DecodedUnits {
     }
     /// Whether the luma unit (`row`, `col`), outside the block being
     /// decoded, is decoded.
-    fn luma_decoded(&self, row: isize, col: isize) -> bool {
+    pub(super) fn luma_decoded(&self, row: isize, col: isize) -> bool {
         let (sb_col, sb_row) = (self.origin.0 as isize, self.origin.1 as isize);
         let side = self.side as isize;
         if row < 0 || col < 0 {

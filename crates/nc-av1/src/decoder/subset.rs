@@ -4,8 +4,8 @@
 //! `tools/ci/av1_conformance.sh` reports per vector, so they double as the
 //! conformance gap list.
 use super::frame_header::{
-    CdefParams, FrameHeader, FrameSize, FrameType, INTERP_SWITCHABLE, LoopFilter, Restoration,
-    TxMode, WarpType,
+    CdefParams, FrameHeader, FrameSize, FrameType, GlobalMotion, INTERP_SWITCHABLE, LoopFilter,
+    Restoration, TOTAL_REFS, TxMode, WarpType,
 };
 use super::sequence::Sequence;
 use crate::obu::FrameKind;
@@ -31,6 +31,7 @@ pub(super) fn check_sequence(seq: &Sequence) -> Result<(), DecodeError> {
 
 /// What the block layer decodes a frame with.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // the specification's flags
 pub(super) struct FrameParameters {
     pub kind: FrameKind,
     /// Luma size: the frame's, or the coded (8-aligned) size the block
@@ -50,6 +51,12 @@ pub(super) struct FrameParameters {
     pub size: FrameSize,
     /// `lr_params()`: each plane's restoration type and unit size.
     pub restoration: Restoration,
+    pub allow_high_precision_mv: bool,
+    pub force_integer_mv: bool,
+    /// `gm_params` per reference name.
+    pub global_motion: [GlobalMotion; TOTAL_REFS],
+    /// `RefFrameSignBias` per reference name.
+    pub sign_bias: [bool; TOTAL_REFS],
 }
 
 /// The block layer's frame parameters for `h`.
@@ -86,6 +93,10 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         cdef: h.cdef,
         size: h.size,
         restoration: h.restoration,
+        allow_high_precision_mv: h.allow_high_precision_mv,
+        force_integer_mv: h.force_integer_mv,
+        global_motion: h.global_motion,
+        sign_bias: h.sign_bias,
     })
 }
 

@@ -1,0 +1,681 @@
+//! The reference motion-vector stack of a block (AV1 §7.10.2
+//! `find_mv_stack`), read from the decoder's [`MotionGrid`]: single and
+//! compound references, blocks of every size, global motion candidates,
+//! the extra search of §7.10.2.12 and the contexts of the inter mode
+//! symbols. Temporal candidates (`use_ref_frame_mvs`) are not built yet;
+//! `subset` rejects frames that use them.
+//!
+//! The scan follows libaom `setup_ref_mv_list` (`av1/common/mvref_common.c`,
+//! BSD-2-Clause, see `THIRD_PARTY.md`), whose merged row/column weights
+//! (`processed_rows`) give the same stack as the spec's per-row scans.
+use super::block_size::BlockSize;
+use super::frame_header::{GlobalMotion, TOTAL_REFS, WARPEDMODEL_PREC_BITS, WarpType};
+use super::motion::{INTRA_FRAME, MotionCell, MotionGrid};
+use crate::backend::Av1Mv;
+
+/// `MAX_REF_MV_STACK_SIZE`.
+const MAX_REF_MV_STACK_SIZE: usize = 8;
+/// `REF_CAT_LEVEL`: weight bonus of the candidates next to the block.
+const REF_CAT_LEVEL: u16 = 640;
+/// `MVREF_ROW_COLS`: outer rows and columns scanned (at -1, -3, -5).
+const MVREF_ROW_COLS: i32 = 3;
+/// `MV_BORDER`: vectors may point 16 samples beyond the frame (1/8 units).
+const MV_BORDER: i32 = 16 << 3;
+/// `MAX_MV_REF_CANDIDATES`: vectors the extra search guarantees.
+const MAX_MV_REF_CANDIDATES: usize = 2;
+/// 4x4 units of an 8x8, 16x16 and 64x64 side.
+const MI_8X8: i32 = 2;
+const MI_16X16: i32 = 4;
+const MI_64X64: i32 = 16;
+/// Weight of a single 8x8 corner candidate (`2 * Num_4x4_Blocks_Wide[BLOCK_8X8]`).
+const CORNER_WEIGHT: u16 = 2 * MI_8X8 as u16;
+/// Weight of a candidate added by the extra search.
+const EXTRA_WEIGHT: u16 = 2;
+/// Packed `mode_context` fields (libaom `GLOBALMV_OFFSET`, `REFMV_OFFSET`
+/// and masks).
+const GLOBALMV_OFFSET: u32 = 3;
+const REFMV_OFFSET: u32 = 4;
+const NEWMV_CTX_MASK: u16 = 7;
+const GLOBALMV_CTX_MASK: u16 = 1;
+const REFMV_CTX_MASK: u16 = 15;
+/// Fraction bits of a global translation beyond a 1/8-sample vector.
+const GM_TRANS_ONLY_PREC_DIFF: u32 = WARPEDMODEL_PREC_BITS - 3;
+/// Eighths per sample.
+const SUBPEL_PER_SAMPLE: i32 = 8;
+
+/// What a frame's MV stacks depend on beyond the motion store.
+#[derive(Debug, Clone)]
+pub(crate) struct MvFrame {
+    pub mi_cols: usize,
+    pub mi_rows: usize,
+    pub allow_high_precision_mv: bool,
+    pub force_integer_mv: bool,
+    /// `gm_params` per reference name.
+    pub global_motion: [GlobalMotion; TOTAL_REFS],
+    /// `RefFrameSignBias` per reference name.
+    pub sign_bias: [bool; TOTAL_REFS],
+}
+
+/// The block a stack is built for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MvBlock {
+    pub mi_col: usize,
+    pub mi_row: usize,
+    pub size: BlockSize,
+    /// `RefFrame[0..2]`; `RefFrame[1]` is `NONE_FRAME` for single
+    /// prediction.
+    pub refs: [i8; 2],
+    /// The unit above-right of the block is decoded (the spec's "has been
+    /// written for this frame" test of `scan_point(-1, bw4)`).
+    pub top_right_decoded: bool,
+}
+
+/// The reference MV stack of one block.
+#[derive(Debug, Clone)]
+pub(crate) struct MvStack {
+    /// `RefStackMv`: candidate vectors (second list for compound).
+    mvs: [[Av1Mv; 2]; MAX_REF_MV_STACK_SIZE],
+    /// `WeightStack`.
+    weights: [u16; MAX_REF_MV_STACK_SIZE],
+    /// `NumMvFound`.
+    pub count: usize,
+    /// `GlobalMvs`.
+    global: [Av1Mv; 2],
+    /// Packed `NewMvContext`, `ZeroMvContext`, `RefMvContext`.
+    mode_context: u16,
+}
+
+impl MvStack {
+    /// `NewMvContext`.
+    pub(crate) fn new_mv_context(&self) -> usize {
+        usize::from(self.mode_context & NEWMV_CTX_MASK)
+    }
+    /// `ZeroMvContext`.
+    pub(crate) fn zero_mv_context(&self) -> usize {
+        usize::from((self.mode_context >> GLOBALMV_OFFSET) & GLOBALMV_CTX_MASK)
+    }
+    /// `RefMvContext`.
+    pub(crate) fn ref_mv_context(&self) -> usize {
+        usize::from((self.mode_context >> REFMV_OFFSET) & REFMV_CTX_MASK)
+    }
+    /// The `drl_mode` context of list position `index` (§8.3.2
+    /// `DrlCtxStack`).
+    pub(crate) fn drl_context(&self, index: usize) -> usize {
+        let strong = |i: usize| self.weights[i] >= REF_CAT_LEVEL;
+        match (strong(index), strong(index + 1)) {
+            (true, false) => 1,
+            (false, false) => 2,
+            _ => 0,
+        }
+    }
+    /// The vector of list `list` at stack position `index`; positions past
+    /// the candidates found hold the global vector (§7.10.2.14, libaom
+    /// `av1_get_ref_mv_from_stack`).
+    pub(crate) fn vector(&self, index: usize, list: usize) -> Av1Mv {
+        if index < self.count {
+            self.mvs[index][list]
+        } else {
+            self.global[list]
+        }
+    }
+    /// `GlobalMvs[list]`.
+    pub(crate) fn global(&self, list: usize) -> Av1Mv {
+        self.global[list]
+    }
+}
+
+/// `Round2Signed(value, bits)`.
+fn round2_signed(value: i32, bits: u32) -> i32 {
+    let half = 1 << (bits - 1);
+    if value < 0 {
+        -((-value + half) >> bits)
+    } else {
+        (value + half) >> bits
+    }
+}
+
+/// `lower_mv_precision` with `force_integer_mv` (§7.10.2.10): round
+/// each component to a whole sample, halves toward zero.
+fn integer_precision(mv: Av1Mv) -> Av1Mv {
+    let round = |v: i16| {
+        let v = i32::from(v);
+        let fraction = v % SUBPEL_PER_SAMPLE;
+        let mut whole = v - fraction;
+        if fraction.abs() > SUBPEL_PER_SAMPLE / 2 {
+            whole += fraction.signum() * SUBPEL_PER_SAMPLE;
+        }
+        whole as i16
+    };
+    Av1Mv {
+        row: round(mv.row),
+        col: round(mv.col),
+    }
+}
+
+/// The global motion vector of reference `name` at the block (§7.10.2.1
+/// `setup_global_mv`, libaom `gm_get_motion_vector`).
+fn global_mv(frame: &MvFrame, block: &MvBlock, name: i8) -> Av1Mv {
+    if name <= INTRA_FRAME {
+        return Av1Mv::ZERO;
+    }
+    let gm = &frame.global_motion[name as usize];
+    let mv = match gm.kind {
+        WarpType::Identity => return Av1Mv::ZERO,
+        // The spec puts the horizontal translation in the row (libaom
+        // keeps it: crbug.com/aomedia/3328).
+        WarpType::Translation => Av1Mv {
+            row: (gm.params[0] >> GM_TRANS_ONLY_PREC_DIFF) as i16,
+            col: (gm.params[1] >> GM_TRANS_ONLY_PREC_DIFF) as i16,
+        },
+        WarpType::RotZoom | WarpType::Affine => {
+            let m = &gm.params;
+            let one = 1 << WARPEDMODEL_PREC_BITS;
+            let x = (block.mi_col * 4 + block.size.width() / 2) as i32 - 1;
+            let y = (block.mi_row * 4 + block.size.height() / 2) as i32 - 1;
+            let xc = (m[2] - one) * x + m[3] * y + m[0];
+            let yc = m[4] * x + (m[5] - one) * y + m[1];
+            let to_mv = |c: i32| {
+                if frame.allow_high_precision_mv {
+                    round2_signed(c, WARPEDMODEL_PREC_BITS - 3)
+                } else {
+                    round2_signed(c, WARPEDMODEL_PREC_BITS - 2) * 2
+                }
+            };
+            Av1Mv {
+                row: to_mv(yc) as i16,
+                col: to_mv(xc) as i16,
+            }
+        }
+    };
+    if frame.force_integer_mv {
+        integer_precision(mv)
+    } else {
+        mv
+    }
+}
+
+/// The running state of one stack's scan.
+struct Scan<'a> {
+    grid: &'a MotionGrid,
+    frame: &'a MvFrame,
+    block: MvBlock,
+    /// Block size in 4x4 units.
+    w4: i32,
+    h4: i32,
+    stack: MvStack,
+    /// `RefFrame[1]` is a reference.
+    compound: bool,
+    /// `NewMvCount` of the nearest candidates.
+    new_mv_count: u32,
+}
+
+/// The reference MV stack of `block` (§7.10.2).
+pub(crate) fn find_mv_stack(grid: &MotionGrid, frame: &MvFrame, block: MvBlock) -> MvStack {
+    let global = [
+        global_mv(frame, &block, block.refs[0]),
+        global_mv(frame, &block, block.refs[1]),
+    ];
+    let mut scan = Scan {
+        grid,
+        frame,
+        block,
+        w4: block.size.width_mi() as i32,
+        h4: block.size.height_mi() as i32,
+        stack: MvStack {
+            mvs: [[Av1Mv::ZERO; 2]; MAX_REF_MV_STACK_SIZE],
+            weights: [0; MAX_REF_MV_STACK_SIZE],
+            count: 0,
+            global,
+            mode_context: 0,
+        },
+        compound: block.refs[1] > INTRA_FRAME,
+        new_mv_count: 0,
+    };
+    scan.run();
+    scan.stack
+}
+
+impl<'a> Scan<'a> {
+    fn run(&mut self) {
+        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
+        let (mi_rows, mi_cols) = (self.frame.mi_rows as i32, self.frame.mi_cols as i32);
+        // Blocks 4 units high (wide) at odd rows (columns) look one unit
+        // closer, and only as far as -4 (§7.10.2.2 `deltaRow` adjustment).
+        let row_adj = i32::from(self.h4 < MI_8X8 && mi_row & 1 == 1);
+        let col_adj = i32::from(self.w4 < MI_8X8 && mi_col & 1 == 1);
+        let reach = |side: i32, adj: i32| {
+            if side < MI_8X8 {
+                -(2 << 1) + adj
+            } else {
+                -(MVREF_ROW_COLS << 1) + adj
+            }
+        };
+        let max_row_offset = if mi_row > 0 {
+            reach(self.h4, row_adj).clamp(-mi_row, mi_rows - mi_row - 1)
+        } else {
+            0
+        };
+        let max_col_offset = if mi_col > 0 {
+            reach(self.w4, col_adj).clamp(-mi_col, mi_cols - mi_col - 1)
+        } else {
+            0
+        };
+        let mut processed_rows = 0;
+        let mut processed_cols = 0;
+        let mut row_matches = 0;
+        let mut col_matches = 0;
+
+        // The nearest row and column, and the top-right corner.
+        if max_row_offset != 0 {
+            row_matches += self.row(-1, max_row_offset, &mut processed_rows, true);
+        }
+        if max_col_offset != 0 {
+            col_matches += self.col(-1, max_col_offset, &mut processed_cols, true);
+        }
+        if self.w4.max(self.h4) <= MI_64X64 && self.block.top_right_decoded {
+            row_matches += self.corner(-1, self.w4, true);
+        }
+        let nearest_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
+        let nearest_count = self.stack.count;
+        for weight in &mut self.stack.weights[..nearest_count] {
+            *weight += REF_CAT_LEVEL;
+        }
+
+        // The top-left corner, then rows and columns 3 and 5 away.
+        row_matches += self.corner(-1, -1, false);
+        for idx in 2..=MVREF_ROW_COLS {
+            let row_offset = -(idx << 1) + 1 + row_adj;
+            let col_offset = -(idx << 1) + 1 + col_adj;
+            if row_offset.abs() <= max_row_offset.abs() && row_offset.abs() > processed_rows {
+                row_matches += self.row(row_offset, max_row_offset, &mut processed_rows, false);
+            }
+            if col_offset.abs() <= max_col_offset.abs() && col_offset.abs() > processed_cols {
+                col_matches += self.col(col_offset, max_col_offset, &mut processed_cols, false);
+            }
+        }
+        let ref_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
+        self.stack.mode_context = mode_context(nearest_match, ref_match, self.new_mv_count);
+
+        let count = self.stack.count;
+        sort_by_weight(&mut self.stack, 0, nearest_count);
+        sort_by_weight(&mut self.stack, nearest_count, count);
+        if self.stack.count < MAX_MV_REF_CANDIDATES {
+            let span = |side: i32, frame: i32, at: i32| side.min(MI_64X64).min(frame - at);
+            let mi_size = span(self.w4, mi_cols, mi_col).min(span(self.h4, mi_rows, mi_row));
+            let (above, left) = (max_row_offset != 0, max_col_offset != 0);
+            if self.compound {
+                self.extra_compound(mi_size, above, left);
+            } else {
+                self.extra_single(mi_size, above, left);
+            }
+        }
+        self.clamp();
+    }
+
+    /// Visit the candidates along the row above and then the column left
+    /// of the block, `mi_size` units of each, one per neighbouring block
+    /// (the extra search's order), while `visit` returns true.
+    fn scan_edges(
+        &mut self,
+        mi_size: i32,
+        above: bool,
+        left: bool,
+        mut visit: impl FnMut(&mut Self, &MotionCell) -> bool,
+    ) {
+        let grid = self.grid;
+        let (mi_row, mi_col) = (self.block.mi_row, self.block.mi_col);
+        let size = mi_size as usize;
+        let mut i = 0;
+        while above && i < size {
+            let cand = grid.at(mi_row - 1, mi_col + i);
+            if !visit(self, cand) {
+                return;
+            }
+            i += cand.width_mi();
+        }
+        i = 0;
+        while left && i < size {
+            let cand = grid.at(mi_row + i, mi_col - 1);
+            if !visit(self, cand) {
+                return;
+            }
+            i += cand.height_mi();
+        }
+    }
+
+    /// The candidate at `(row_offset, col_offset)` from the block.
+    fn cell(&self, row_offset: i32, col_offset: i32) -> &'a MotionCell {
+        let row = (self.block.mi_row as i32 + row_offset) as usize;
+        let col = (self.block.mi_col as i32 + col_offset) as usize;
+        self.grid.at(row, col)
+    }
+
+    /// Scan row `row_offset` above the block (libaom `scan_row_mbmi`);
+    /// returns 1 when a candidate matched. `count_new` counts `NEWMV`
+    /// candidates (nearest row only).
+    fn row(
+        &mut self,
+        row_offset: i32,
+        max_row_offset: i32,
+        processed_rows: &mut i32,
+        count_new: bool,
+    ) -> u32 {
+        let mi_col = self.block.mi_col as i32;
+        let end = self
+            .w4
+            .min(self.frame.mi_cols as i32 - mi_col)
+            .min(MI_64X64);
+        // Outer rows start one unit right, except for 4-wide blocks at
+        // odd columns.
+        let col_offset = if row_offset.abs() > 1 {
+            i32::from(!(self.w4 < MI_8X8 && mi_col & 1 == 1))
+        } else {
+            0
+        };
+        let use_step_16 = self.w4 >= MI_64X64;
+        let mut matched = 0;
+        let mut i = 0;
+        while i < end {
+            let cand = self.cell(row_offset, col_offset + i);
+            let (cand_w4, cand_h4) = (cand.width_mi() as i32, cand.height_mi() as i32);
+            let mut len = self.w4.min(cand_w4);
+            if use_step_16 {
+                len = len.max(MI_16X16);
+            } else if row_offset.abs() > 1 {
+                len = len.max(MI_8X8);
+            }
+            let mut weight = 2;
+            if self.w4 >= MI_8X8 && self.w4 <= cand_w4 {
+                let inc = (-max_row_offset + row_offset + 1).min(cand_h4);
+                weight = weight.max(inc);
+                *processed_rows = inc - row_offset - 1;
+            }
+            matched |= self.add(cand, (len * weight) as u16, count_new);
+            i += len;
+        }
+        matched
+    }
+
+    /// Scan column `col_offset` left of the block (libaom
+    /// `scan_col_mbmi`).
+    fn col(
+        &mut self,
+        col_offset: i32,
+        max_col_offset: i32,
+        processed_cols: &mut i32,
+        count_new: bool,
+    ) -> u32 {
+        let mi_row = self.block.mi_row as i32;
+        let end = self
+            .h4
+            .min(self.frame.mi_rows as i32 - mi_row)
+            .min(MI_64X64);
+        let row_offset = if col_offset.abs() > 1 {
+            i32::from(!(self.h4 < MI_8X8 && mi_row & 1 == 1))
+        } else {
+            0
+        };
+        let use_step_16 = self.h4 >= MI_64X64;
+        let mut matched = 0;
+        let mut i = 0;
+        while i < end {
+            let cand = self.cell(row_offset + i, col_offset);
+            let (cand_w4, cand_h4) = (cand.width_mi() as i32, cand.height_mi() as i32);
+            let mut len = self.h4.min(cand_h4);
+            if use_step_16 {
+                len = len.max(MI_16X16);
+            } else if col_offset.abs() > 1 {
+                len = len.max(MI_8X8);
+            }
+            let mut weight = 2;
+            if self.h4 >= MI_8X8 && self.h4 <= cand_h4 {
+                let inc = (-max_col_offset + col_offset + 1).min(cand_w4);
+                weight = weight.max(inc);
+                *processed_cols = inc - col_offset - 1;
+            }
+            matched |= self.add(cand, (len * weight) as u16, count_new);
+            i += len;
+        }
+        matched
+    }
+
+    /// The single candidate at (`row_offset`, `col_offset`), if inside
+    /// the frame (libaom `scan_blk_mbmi`).
+    fn corner(&mut self, row_offset: i32, col_offset: i32, count_new: bool) -> u32 {
+        let row = self.block.mi_row as i32 + row_offset;
+        let col = self.block.mi_col as i32 + col_offset;
+        let inside = (0..self.frame.mi_rows as i32).contains(&row)
+            && (0..self.frame.mi_cols as i32).contains(&col);
+        if !inside {
+            return 0;
+        }
+        let cand = self.cell(row_offset, col_offset);
+        self.add(cand, CORNER_WEIGHT, count_new)
+    }
+
+    /// The vector of list `list` of `cand` as this block sees it: the
+    /// block's own global vector for large global-motion candidates
+    /// (libaom `is_global_mv_block`).
+    fn candidate_mv(&self, cand: &MotionCell, list: usize, target: usize) -> Av1Mv {
+        let name = self.block.refs[target];
+        let large = cand.width_mi().min(cand.height_mi()) >= MI_8X8 as usize;
+        if cand.mode.is_global()
+            && large
+            && self.frame.global_motion[name as usize].kind > WarpType::Translation
+        {
+            self.stack.global[target]
+        } else {
+            cand.mv[list]
+        }
+    }
+
+    /// Add `cand` with `weight` (§7.10.2.7 `add_ref_mv_candidate`):
+    /// returns 1 when it predicts from the block's references.
+    #[expect(
+        clippy::inline_always,
+        reason = "per candidate; out of line it cost ~45M instructions on static 720p"
+    )]
+    #[inline(always)]
+    fn add(&mut self, cand: &MotionCell, weight: u16, count_new: bool) -> u32 {
+        if !cand.is_inter() {
+            return 0;
+        }
+        if self.compound {
+            return self.add_compound(cand, weight, count_new);
+        }
+        let mut matched = 0;
+        for list in 0..2 {
+            if cand.refs[list] == self.block.refs[0] {
+                let mv = self.candidate_mv(cand, list, 0);
+                self.push([mv, Av1Mv::ZERO], weight);
+                matched = 1;
+                if count_new && cand.mode.has_new_mv() {
+                    self.new_mv_count += 1;
+                }
+            }
+        }
+        matched
+    }
+
+    /// [`Self::add`] for a compound block: the candidate must use both
+    /// references, in order.
+    #[inline(never)]
+    fn add_compound(&mut self, cand: &MotionCell, weight: u16, count_new: bool) -> u32 {
+        if cand.refs != self.block.refs {
+            return 0;
+        }
+        let pair = [self.candidate_mv(cand, 0, 0), self.candidate_mv(cand, 1, 1)];
+        self.push(pair, weight);
+        if count_new && cand.mode.has_new_mv() {
+            self.new_mv_count += 1;
+        }
+        1
+    }
+
+    /// Add `weight` to the entry holding `mvs`, or append it.
+    fn push(&mut self, mvs: [Av1Mv; 2], weight: u16) {
+        let stack = &mut self.stack;
+        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == mvs) {
+            stack.weights[i] += weight;
+        } else if stack.count < MAX_REF_MV_STACK_SIZE {
+            stack.mvs[stack.count] = mvs;
+            stack.weights[stack.count] = weight;
+            stack.count += 1;
+        }
+    }
+
+    /// The extra search of a single-reference block (§7.10.2.12, libaom
+    /// `process_single_ref_mv_candidate`): vectors of any reference,
+    /// negated when its sign bias differs, until two are found.
+    fn extra_single(&mut self, mi_size: i32, above: bool, left: bool) {
+        let name = self.block.refs[0] as usize;
+        self.scan_edges(mi_size, above, left, |scan, cand| {
+            if scan.stack.count >= MAX_MV_REF_CANDIDATES {
+                return false;
+            }
+            for list in 0..2 {
+                let cand_ref = cand.refs[list];
+                if cand_ref <= INTRA_FRAME {
+                    continue;
+                }
+                let mut mv = cand.mv[list];
+                if scan.frame.sign_bias[cand_ref as usize] != scan.frame.sign_bias[name] {
+                    mv = negate(mv);
+                }
+                let stack = &mut scan.stack;
+                if !stack.mvs[..stack.count].iter().any(|m| m[0] == mv) {
+                    stack.mvs[stack.count] = [mv, Av1Mv::ZERO];
+                    stack.weights[stack.count] = EXTRA_WEIGHT;
+                    stack.count += 1;
+                }
+            }
+            true
+        });
+    }
+
+    /// The extra search of a compound block (§7.10.2.12, libaom
+    /// `process_compound_ref_mv_candidate`): per list, vectors of the
+    /// same reference first, then of other references, then the global
+    /// vector, combined into pairs until the stack holds two.
+    fn extra_compound(&mut self, mi_size: i32, above: bool, left: bool) {
+        let refs = self.block.refs;
+        let mut same = [[Av1Mv::ZERO; 2]; 2];
+        let mut same_count = [0; 2];
+        let mut other = [[Av1Mv::ZERO; 2]; 2];
+        let mut other_count = [0; 2];
+        let bias = self.frame.sign_bias;
+        self.scan_edges(mi_size, above, left, |_, cand| {
+            for list in 0..2 {
+                let cand_ref = cand.refs[list];
+                for target in 0..2 {
+                    if cand_ref == refs[target] && same_count[target] < 2 {
+                        same[target][same_count[target]] = cand.mv[list];
+                        same_count[target] += 1;
+                    } else if cand_ref > INTRA_FRAME && other_count[target] < 2 {
+                        let mut mv = cand.mv[list];
+                        if bias[cand_ref as usize] != bias[refs[target] as usize] {
+                            mv = negate(mv);
+                        }
+                        other[target][other_count[target]] = mv;
+                        other_count[target] += 1;
+                    }
+                }
+            }
+            true
+        });
+        let mut combined = [[Av1Mv::ZERO; 2]; MAX_MV_REF_CANDIDATES];
+        for target in 0..2 {
+            let found = same[target][..same_count[target]]
+                .iter()
+                .chain(&other[target][..other_count[target]])
+                .copied()
+                .chain(std::iter::repeat(self.stack.global[target]));
+            for (pair, mv) in combined.iter_mut().zip(found) {
+                pair[target] = mv;
+            }
+        }
+        let stack = &mut self.stack;
+        if stack.count == 1 {
+            let next = if combined[0] == stack.mvs[0] {
+                combined[1]
+            } else {
+                combined[0]
+            };
+            stack.mvs[1] = next;
+            stack.weights[1] = EXTRA_WEIGHT;
+            stack.count = 2;
+        } else {
+            for pair in combined {
+                stack.mvs[stack.count] = pair;
+                stack.weights[stack.count] = EXTRA_WEIGHT;
+                stack.count += 1;
+            }
+        }
+    }
+
+    /// Clamp every candidate to the block's reach beyond the frame
+    /// (§7.10.2.14 `clamp_mv_row` / `clamp_mv_col`).
+    fn clamp(&mut self) {
+        let to_subpel = |units: i32| units * 4 * SUBPEL_PER_SAMPLE;
+        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
+        let (mi_rows, mi_cols) = (self.frame.mi_rows as i32, self.frame.mi_cols as i32);
+        let cols = (
+            -to_subpel(mi_col + self.w4) - MV_BORDER,
+            to_subpel(mi_cols - mi_col) + MV_BORDER,
+        );
+        let rows = (
+            -to_subpel(mi_row + self.h4) - MV_BORDER,
+            to_subpel(mi_rows - mi_row) + MV_BORDER,
+        );
+        let lists = if self.compound { 2 } else { 1 };
+        for pair in &mut self.stack.mvs[..self.stack.count] {
+            for mv in &mut pair[..lists] {
+                mv.row = i32::from(mv.row).clamp(rows.0, rows.1) as i16;
+                mv.col = i32::from(mv.col).clamp(cols.0, cols.1) as i16;
+            }
+        }
+    }
+}
+
+fn negate(mv: Av1Mv) -> Av1Mv {
+    Av1Mv {
+        row: -mv.row,
+        col: -mv.col,
+    }
+}
+
+/// Pack the `new_mv`, `zero_mv` and `ref_mv` contexts (§7.10.2.11,
+/// libaom's `switch (nearest_match)`). `ZeroMvContext` is 0 without
+/// temporal candidates.
+fn mode_context(nearest_match: u32, ref_match: u32, new_mv_count: u32) -> u16 {
+    let (new_ctx, ref_ctx) = match nearest_match {
+        0 => (u16::from(ref_match >= 1), ref_match.min(2) as u16),
+        1 => (
+            if new_mv_count > 0 { 2 } else { 3 },
+            match ref_match {
+                0 => 0,
+                1 => 3,
+                _ => 4,
+            },
+        ),
+        _ => (if new_mv_count >= 1 { 4 } else { 5 }, 5),
+    };
+    new_ctx | (ref_ctx << REFMV_OFFSET)
+}
+
+/// Stable bubble sort of stack entries `start..end` by decreasing weight
+/// (§7.10.2.11 `sorting`; ties keep their order).
+fn sort_by_weight(stack: &mut MvStack, start: usize, end: usize) {
+    let mut len = end;
+    while len > start {
+        let mut last = start;
+        for idx in start + 1..len {
+            if stack.weights[idx - 1] < stack.weights[idx] {
+                stack.weights.swap(idx - 1, idx);
+                stack.mvs.swap(idx - 1, idx);
+                last = idx;
+            }
+        }
+        len = last;
+    }
+}

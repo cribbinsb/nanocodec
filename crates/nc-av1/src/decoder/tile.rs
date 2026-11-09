@@ -12,11 +12,13 @@ use super::cdf::Cdfs;
 use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
 use super::frame_header::{INTRA_FRAME, LAST_FRAME};
+use super::motion::{InterMode, MotionCell, MotionGrid, NONE_FRAME};
+use super::mv_stack::{MvBlock, MvFrame, MvStack, find_mv_stack};
 use super::subset::FrameParameters;
 use super::transform::TxSize;
 use crate::backend::{
-    Av1Mv, Block, BlockMode, Dsp, FrameKind, HORZ_ALIKE, ModeInfo, ModeInfoGrid, MvStack, Picture,
-    PlaneIndex, SINGLE_REF_SYMBOLS_FOR_LAST, VERT_ALIKE, find_mv_stack, gather, inter,
+    Av1Mv, Block, Dsp, FrameKind, HORZ_ALIKE, Picture, PlaneIndex, SINGLE_REF_SYMBOLS_FOR_LAST,
+    VERT_ALIKE, gather, inter,
 };
 use crate::decoder_range::SymbolReader;
 use crate::tables::Partition;
@@ -37,9 +39,9 @@ pub(super) struct FrameMaps {
     /// Block state along the above row and left column, which every
     /// context reads.
     blocks: BlockContexts,
-    /// The encoder-layout mode info the shared MV stack reads (inter
-    /// frames only).
-    mode_info: ModeInfoGrid,
+    /// The references and vectors the MV stack reads (inter frames
+    /// only).
+    motion: MotionGrid,
     /// Transform and level state of every 4x4 unit, for deblocking.
     edges: EdgeMap,
     /// CDEF strength indices and coded 8x8 units.
@@ -52,7 +54,7 @@ impl FrameMaps {
     pub(super) fn new() -> Self {
         Self {
             blocks: BlockContexts::new(),
-            mode_info: ModeInfoGrid::new(0, 0),
+            motion: MotionGrid::default(),
             edges: EdgeMap::default(),
             cdef: CdefMap::default(),
             cdef_source: CdefSource::new(),
@@ -62,6 +64,8 @@ impl FrameMaps {
 
 pub(super) struct FrameDecoder<'a> {
     header: FrameParameters,
+    /// What the frame's MV stacks depend on.
+    mv_frame: MvFrame,
     /// Boxed so the frame state stays small to move (about 16 KiB).
     pub(super) cdfs: Box<Cdfs>,
     maps: &'a mut FrameMaps,
@@ -166,24 +170,6 @@ impl BlockPos {
     }
 }
 
-/// How far above and left of a block `find_mv_stack` reads candidates
-/// (AV1 §7.10.2: rows and columns -1, -3 and -5).
-const MV_CANDIDATE_REACH: usize = 5;
-
-/// Record an inter frame's block for the MV stacks of later blocks: they
-/// read only its bottom and right [`MV_CANDIDATE_REACH`] rows and
-/// columns, so a 64x64 block writes those, not all its cells.
-fn fill_mv_candidates(grid: &mut ModeInfoGrid, (mi_row, mi_col): (usize, usize), info: ModeInfo) {
-    let side = info.size_mi();
-    if side <= 2 * MV_CANDIDATE_REACH {
-        grid.fill(mi_row, mi_col, info);
-        return;
-    }
-    let inner = side - MV_CANDIDATE_REACH;
-    grid.fill_rect((mi_row + inner, mi_col), (MV_CANDIDATE_REACH, side), info);
-    grid.fill_rect((mi_row, mi_col + inner), (inner, MV_CANDIDATE_REACH), info);
-}
-
 /// Dequantiser steps of `base_q_idx` with the DC and AC deltas of a plane
 /// (§7.12.2 `dc_q`, `ac_q`).
 fn steps(base_q_idx: u32, (dc_delta, ac_delta): (i32, i32)) -> Steps {
@@ -211,14 +197,17 @@ impl<'a> FrameDecoder<'a> {
         maps.blocks.start_frame(mi_cols);
         maps.edges.start_frame(mi_cols, mi_rows);
         maps.cdef.start_frame(mi_cols, mi_rows);
-        // Every cell inside the frame is written before it is read (the
-        // MV stack reads decoded neighbours only), so the grid is reused
-        // uncleared.
-        if header.kind == FrameKind::Inter
-            && (maps.mode_info.mi_cols, maps.mode_info.mi_rows) != (mi_cols, mi_rows)
-        {
-            maps.mode_info = ModeInfoGrid::new(mi_cols, mi_rows);
+        if header.kind == FrameKind::Inter {
+            maps.motion.start_frame(mi_cols, mi_rows);
         }
+        let mv_frame = MvFrame {
+            mi_cols,
+            mi_rows,
+            allow_high_precision_mv: header.allow_high_precision_mv,
+            force_integer_mv: header.force_integer_mv,
+            global_motion: header.global_motion,
+            sign_bias: header.sign_bias,
+        };
         let plane_steps = header
             .quant_deltas
             .map(|deltas| steps(header.base_q_idx, deltas));
@@ -249,6 +238,7 @@ impl<'a> FrameDecoder<'a> {
             intra_edge_filter: sequence_tools.intra_edge_filter,
             cdef: sequence_tools.cdef,
             restoration,
+            mv_frame,
             coefficients: CoefficientBuffer::new(),
         }
     }
@@ -487,14 +477,7 @@ impl<'a> FrameDecoder<'a> {
         }
         self.decoded.mark(at, units);
         if !intra_frame {
-            let info = ModeInfo {
-                size_log2_mi: block.size.width_mi_log2(),
-                skip,
-                intra_mode: y_mode,
-                tx_log2: block.size.width_log2(),
-                ..ModeInfo::default()
-            };
-            fill_mv_candidates(&mut self.maps.mode_info, (block.mi_row, block.mi_col), info);
+            self.maps.motion.fill(at, MotionCell::intra(block.size));
         }
         Ok(())
     }
@@ -508,22 +491,27 @@ impl<'a> FrameDecoder<'a> {
         skip: bool,
     ) -> Result<(), DecodeError> {
         let (mi_col, mi_row) = (block.x / MI_SIZE, block.y / MI_SIZE);
-        let mut info = ModeInfo {
-            size_log2_mi: block.log2_size - 2,
-            skip,
-            tx_log2: block.log2_size,
-            ..ModeInfo::default()
-        };
+        let size = BlockSize::square(block.log2_size);
         let counts = near.reference_counts();
         for p in SINGLE_REF_SYMBOLS_FOR_LAST {
             if reader.boolean(&mut self.cdfs.single_ref[counts.single_ref_context(p)][p])? {
                 return Err(DecodeError::Unsupported("AV1 reference other than LAST"));
             }
         }
-        let stack = find_mv_stack(&self.maps.mode_info, block.x, block.y, block.log2_size);
-        let (mv, kind) = self.inter_mode(reader, &stack)?;
-        info.mv = mv;
-        info.mode = kind;
+        let refs = [LAST_FRAME as i8, NONE_FRAME];
+        let top_right = (mi_row as isize - 1, (mi_col + size.width_mi()) as isize);
+        let stack = find_mv_stack(
+            &self.maps.motion,
+            &self.mv_frame,
+            MvBlock {
+                mi_col,
+                mi_row,
+                size,
+                refs,
+                top_right_decoded: self.decoded.luma_decoded(top_right.0, top_right.1),
+            },
+        );
+        let (mv, mode) = self.inter_mode(reader, &stack)?;
         let split = if self.header.tx_mode_select {
             self.inter_tx_split(reader, &block, skip)?
         } else {
@@ -533,7 +521,7 @@ impl<'a> FrameDecoder<'a> {
         // `GLOBALMV` is mode type 0, the other inter modes 1.
         let levels = self
             .levels
-            .get(LAST_FRAME, usize::from(info.mode != BlockMode::Global));
+            .get(LAST_FRAME, usize::from(mode != InterMode::GlobalMv));
         let edge_block = EdgeBlock {
             size: (block.log2_size, block.log2_size),
             skipped_inter: skip,
@@ -560,21 +548,16 @@ impl<'a> FrameDecoder<'a> {
             } else {
                 &[(0, 0, block.log2_size)][..]
             };
-            let first = self.inter_plane(
-                reader,
-                &block,
-                plane,
-                info.mv,
-                skip,
-                plane_leaves,
-                chroma_kind,
-            )?;
+            let first =
+                self.inter_plane(reader, &block, plane, mv, skip, plane_leaves, chroma_kind)?;
             if plane == PlaneIndex::Y {
                 chroma_kind = first;
             }
         }
-        fill_mv_candidates(&mut self.maps.mode_info, (mi_row, mi_col), info);
-        let size = BlockSize::square(block.log2_size);
+        self.maps.motion.fill(
+            (mi_col, mi_row),
+            MotionCell::inter(size, refs, mode, [mv, Av1Mv::ZERO]),
+        );
         self.maps
             .blocks
             .fill(mi_col, mi_row, BlockInfo::single(size, skip, LAST_FRAME));
@@ -663,19 +646,20 @@ impl<'a> FrameDecoder<'a> {
         &mut self,
         r: &mut SymbolReader<'_>,
         stack: &MvStack,
-    ) -> Result<(Av1Mv, BlockMode), DecodeError> {
+    ) -> Result<(Av1Mv, InterMode), DecodeError> {
         if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()])? {
             let index = self.drl_index(r, stack, 0)?;
-            return Ok((self.cdfs.mv.read(r, stack.vector(index))?, BlockMode::New));
+            let mv = self.cdfs.mv.read(r, stack.vector(index, 0))?;
+            return Ok((mv, InterMode::NewMv));
         }
         if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()])? {
-            return Ok((Av1Mv::ZERO, BlockMode::Global));
+            return Ok((stack.global(0), InterMode::GlobalMv));
         }
         if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()])? {
-            return Ok((stack.vector(0), BlockMode::Nearest));
+            return Ok((stack.vector(0, 0), InterMode::NearestMv));
         }
         let index = self.drl_index(r, stack, 1)?;
-        Ok((stack.vector(index), BlockMode::Near))
+        Ok((stack.vector(index, 0), InterMode::NearMv))
     }
     /// `RefMvIdx` from the `drl_mode` run starting at list position `first`
     /// (0 for `NEWMV`, 1 for `NEARMV`; AV1 §5.11.23 `read_drl_mode`).
