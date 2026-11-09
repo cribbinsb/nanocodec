@@ -76,3 +76,19 @@ def find_tool(name: str, paths: Paths | None = None) -> Path:
         f"tool '{name}' not found in {paths.anchors / 'bin'}, {paths.nanocodec_bin} "
         f"or $PATH (run tools/anchors/build_anchors.sh?)"
     )
+
+
+def find_anchor_tool(name: str, paths: Paths | None = None) -> Path:
+    """Locate a pinned anchor binary in the anchors prefix only, never $PATH.
+
+    For tools whose exact build is part of a gate's meaning (a decoder pinned in
+    tools/anchors/versions.env), where a stray system install must not be used.
+    """
+    paths = paths or load_paths()
+    candidate = paths.anchors / "bin" / name
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    raise FileNotFoundError(
+        f"anchor tool '{name}' not found in {paths.anchors / 'bin'} "
+        f"(run tools/anchors/build_anchors.sh {name}?)"
+    )

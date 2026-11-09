@@ -119,15 +119,17 @@ No wall-clock performance claim.
 Run the external gate:
 
 ```sh
-export CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/h266-experimental"
-export NC_VVDEC="$HOME/nanocodec-data/work/h266/vvdec/bin/release-static/vvdecapp"
+export CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/<your-area>"
+export NC_VVDEC="$HOME/nanocodec-data/anchors/$(uname -m)/bin/vvdecapp"
 cargo test -p nc-vvc --test conformance -- --ignored --test-threads=1
 ```
 
 Only temporary compressed streams are written and deleted after decoding.
-For measurements use `nceval.point` with the isolated binary and full gates;
-put `vvdecapp` on PATH or in the configured anchor directory. No scoreboard
-performance row has been added. The adapter rejects temporal layers above one.
+For measurements use `nceval.point` with the isolated binary and full gates.
+The harness takes `vvdecapp` only from the anchors prefix (pinned VVdeC
+`d261469`, `tools/anchors/build_anchors.sh vvdec`; x86_64 and aarch64 are
+built), never from $PATH. The scoreboard has a VVC row (bar: our HEVC
+Default); see docs/STATUS.md "VVC objectives". The adapter rejects temporal layers above one.
 
 References: VVenC `a455d51e335c97b40eeea7bb90e3ad52b84c6e83` (BSD-3-Clause-Clear;
 full attribution in `THIRD_PARTY.md`) and test decoder VVdeC

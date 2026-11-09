@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import dav2d_crop, jm_split
 from .codecs import Codec
-from .config import Paths, find_tool
+from .config import Paths, find_anchor_tool, find_tool
 from .slots import cpu_slots
 from .gatepolicy import GateLevel, VerifiedStreams, file_sha256
 from .framepipe import FileSink, FrameSink, FrameStreamError, Md5Sink, PipeOutput, ProcessSet
@@ -107,6 +107,10 @@ class _Hm(_Decoder):
 
 class _Vvdec(_Decoder):
     tool = "vvdecapp"
+
+    def binary(self, paths: Paths) -> Path:
+        # The pinned VVdeC build (build_anchors.sh vvdec), never one on $PATH.
+        return find_anchor_tool(self.tool, paths)
 
     def command(self, bitstream, out_yuv, codec, paths):
         return [str(self.binary(paths)), "-v", "0", "-t", "1",

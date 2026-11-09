@@ -24,14 +24,16 @@
 #   bin/aom-inspect: per-block modes/MVs/tx/qindex/skip and per-symbol bit
 #   accounting for any AV1 stream (eval/nceval/streamstats.py). Kept separate
 #   so the normal libaom library and tools stay a plain release build.
-#   Opt-in tools: libvpx avm dav2d (not built by the default all-tools invocation).
+#   Opt-in tools: libvpx avm dav2d vvdec (not built by the default all-tools
+#   invocation). vvdec installs bin/vvdecapp, the VVC conformance gate's
+#   second decoder (eval/nceval/conformance.py).
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -292,6 +294,15 @@ build_dav2d() {
     # production decoder-speed anchor. Keep flags identical to validated build.
     meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true \
         -Denable_asm=false -Dbitdepths=8
+}
+
+build_vvdec() {
+    # VVdeC writes its binaries into <source>/bin/<type>-<link>, so it is
+    # built from a copy to keep src/ pristine. Static, app only.
+    copy_source_to_build
+    cmake_configure "$BLD/tree" -DBUILD_SHARED_LIBS=OFF
+    run cmake --build "$BLD" -j "$JOBS" --target vvdecapp
+    install -m 755 "$BLD/tree/bin/release-static/vvdecapp" "$PREFIX/bin/vvdecapp"
 }
 
 build_jm() {

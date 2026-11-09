@@ -99,10 +99,12 @@ Astra's worktree and branch were not touched.
 - Our decoder vs encoder recon: bit-exact on all six (part of the gate) and in
   the nc-vvc/nc-cli roundtrip tests.
 - Fuzz target `fuzz/fuzz_targets/decode_vvc.rs` builds.
-- **Gap:** `vvdecapp` is not in `~/nanocodec-data/anchors/<arch>/bin` nor in
-  `tools/anchors/build_anchors.sh`; the harness finds it only via PATH. Before
-  any VVC board run, add VVdeC (pinned `d2614690`) to build_anchors.sh, or put
-  it on PATH, or the full gate fails with "tool 'vvdecapp' not found".
+- **Gap (closed after landing):** `vvdecapp` was found only via PATH. VVdeC is
+  now pinned in `tools/anchors/versions.env` (`d261469`), built by
+  `build_anchors.sh vvdec` (opt-in, like libvpx/avm/dav2d) into
+  `anchors/{x86_64,aarch64}/bin`, and the gate resolves it from the anchors
+  prefix only (`config.find_anchor_tool`). The VVC fingerprint includes the
+  vvdecapp and ffmpeg binaries, as VP9's does.
 
 ## 5. Other codecs: byte identity
 

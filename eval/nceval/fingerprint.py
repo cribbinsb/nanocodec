@@ -102,7 +102,8 @@ def encoder_fingerprint(adapter: EncoderAdapter, structure: CodingStructure,
     # Include the actual executable, not just the intended source pin.
     if prefix in ("vpx", "avm"):
         parts.append(f"encoder-binary={binary_digest(Path(command[0]))}")
-    companions = {Codec.VP9: ("vpxdec", "ffmpeg"), Codec.AV2: ("avmdec", "dav2d")}
+    companions = {Codec.VP9: ("vpxdec", "ffmpeg"), Codec.AV2: ("avmdec", "dav2d"),
+                  Codec.VVC: ("vvdecapp", "ffmpeg")}
     for decoder in companions.get(adapter.codec, ()):
         parts.append(f"{decoder}={binary_digest(find_tool(decoder, paths))}")
     parts.append(" ".join(Path(a).name if a.startswith("/") else a for a in command))
