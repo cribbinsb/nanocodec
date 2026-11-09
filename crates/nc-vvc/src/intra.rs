@@ -100,15 +100,52 @@ pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 
 const MAX_EDGE: usize = 64;
 /// Samples of the largest (32x32) intra block.
 const MAX_BLOCK_SAMPLES: usize = 1024;
+/// The value of every reference sample when none is available (8-bit).
+const SUBSTITUTE: i32 = 128;
+/// Availability runs of one reference chain: a cell's worth of samples on
+/// each edge (at most twice 2n / unit = 8 per edge) and the corner.
+const MAX_RUNS: usize = 17;
+
+/// Samples `start..start + len` of a reference chain, all available or not.
+#[derive(Clone, Copy, Default)]
+struct Run {
+    start: usize,
+    len: usize,
+    available: bool,
+}
+
 #[derive(Clone)]
 struct Edges {
     top: [i32; MAX_EDGE],
     left: [i32; MAX_EDGE],
     corner: i32,
 }
+
+impl Edges {
+    /// The edges of an `n`-sample block from its reference `chain`
+    /// (bottom-left to top-right); past 2n each edge repeats its last
+    /// sample.
+    fn of(chain: &[i32; 2 * MAX_EDGE + 1], n: usize) -> Self {
+        let mut top = [0; MAX_EDGE];
+        top[..2 * n].copy_from_slice(&chain[2 * n + 1..=4 * n]);
+        top[2 * n..].fill(chain[4 * n]);
+        let mut left = [0; MAX_EDGE];
+        for (sample, &value) in left.iter_mut().zip(chain[..2 * n].iter().rev()) {
+            *sample = value;
+        }
+        left[2 * n..].fill(chain[0]);
+        Self {
+            top,
+            left,
+            corner: chain[2 * n],
+        }
+    }
+}
+
 pub(crate) struct References {
     raw: Edges,
-    smooth: Edges,
+    /// The [1, 2, 1]-filtered edges (§8.4.5.2.8), for luma from 8x8.
+    smooth: Option<Edges>,
     side: usize,
     luma: bool,
 }
@@ -144,53 +181,71 @@ impl References {
         // either edge lies in one cell (the block is cell aligned).
         let unit = crate::motion::GRID_SIZE >> shift;
         debug_assert!(x.is_multiple_of(unit) && y.is_multiple_of(unit));
-        // Substitution proceeds bottom-left through the corner to top-right.
-        let mut refs = [None; 2 * MAX_EDGE + 1];
-        let refs = &mut refs[..=4 * n];
-        let mut cell_available = false;
-        for (i, v) in refs.iter_mut().enumerate() {
-            let (px, py, cell_start) = if i < 2 * n {
-                let py = y + 2 * n - 1 - i;
-                (x as isize - 1, py as isize, i.is_multiple_of(unit))
-            } else {
-                // The corner (i = 2n) and the top row from it.
-                let along = i - 2 * n;
-                let px = x as isize + along as isize - 1;
-                (
-                    px,
-                    y as isize - 1,
-                    along == 0 || (along - 1).is_multiple_of(unit),
-                )
-            };
-            if cell_start {
-                cell_available = available(px, py);
-            }
-            if cell_available {
-                *v = Some(i32::from(view.row(py as usize)[px as usize]));
-            }
-        }
-        let mut last = refs.iter().flatten().next().copied().unwrap_or(128);
+        // The reference chain from bottom-left (index 0) up the left
+        // column, through the corner (2n) and along the top row (4n), as
+        // runs of samples whose availability is decided together.
         let mut chain = [0; 2 * MAX_EDGE + 1];
-        for (out, sample) in chain.iter_mut().zip(refs) {
-            last = sample.unwrap_or(last);
-            *out = last;
-        }
-        let edges = |samples: &[i32]| Edges {
-            top: std::array::from_fn(|i| samples[2 * n + 1 + i.min(2 * n - 1)]),
-            left: std::array::from_fn(|i| samples[2 * n - 1 - i.min(2 * n - 1)]),
-            corner: samples[2 * n],
+        let mut runs = [Run::default(); MAX_RUNS];
+        let mut run_count = 0;
+        let mut push = |start: usize, len: usize, (px, py): (isize, isize)| {
+            let available = available(px, py);
+            runs[run_count] = Run {
+                start,
+                len,
+                available,
+            };
+            run_count += 1;
+            available
         };
-        let raw = edges(&chain);
-        let luma = plane == PlaneIndex::Y;
-        if luma && n >= 8 {
-            let unfiltered = chain;
-            for i in 1..4 * n {
-                chain[i] = (unfiltered[i - 1] + 2 * unfiltered[i] + unfiltered[i + 1] + 2) >> 2;
+        for start in (0..2 * n).step_by(unit) {
+            // Bottom-up: chain index `start` is row y + 2n - 1 - start.
+            let bottom = y + 2 * n - 1 - start;
+            if push(start, unit, (x as isize - 1, bottom as isize)) {
+                for (i, sample) in chain[start..start + unit].iter_mut().enumerate() {
+                    *sample = i32::from(view.row(bottom - i)[x - 1]);
+                }
             }
         }
+        if push(2 * n, 1, (x as isize - 1, y as isize - 1)) {
+            chain[2 * n] = i32::from(view.row(y - 1)[x - 1]);
+        }
+        for start in (2 * n + 1..=4 * n).step_by(unit) {
+            let left = x + start - 2 * n - 1;
+            if push(start, unit, (left as isize, y as isize - 1)) {
+                let row = &view.row(y - 1)[left..left + unit];
+                for (sample, &value) in chain[start..start + unit].iter_mut().zip(row) {
+                    *sample = i32::from(value);
+                }
+            }
+        }
+        // Substitution (§8.4.5.2.8): an unavailable run takes the sample
+        // before it; leading ones take the first available sample, 128 when
+        // none is.
+        let runs = &runs[..run_count];
+        let mut last = runs
+            .iter()
+            .find(|run| run.available)
+            .map_or(SUBSTITUTE, |run| chain[run.start]);
+        for run in runs {
+            let samples = &mut chain[run.start..run.start + run.len];
+            if run.available {
+                last = samples[run.len - 1];
+            } else {
+                samples.fill(last);
+            }
+        }
+        let raw = Edges::of(&chain, n);
+        let luma = plane == PlaneIndex::Y;
+        let smooth = (luma && n >= 8).then(|| {
+            let mut filtered = chain;
+            for i in 1..4 * n {
+                filtered[i] = (chain[i - 1] + 2 * chain[i] + chain[i + 1] + 2) >> 2;
+            }
+            Edges::of(&filtered, n)
+        });
         Self {
             raw,
-            smooth: edges(&chain),
+            smooth,
             side: n,
             luma,
         }
@@ -214,7 +269,10 @@ impl References {
         // Square-block integer diagonals exceed the normative filter threshold
         // from 8x8 upward. Fractional luma interpolation is handled by DSP.
         let filtered = self.luma && self.side >= 8 && matches!(selected, PLANAR | 2 | 34 | 66);
-        let edges = if filtered { &self.smooth } else { &self.raw };
+        let edges = match &self.smooth {
+            Some(smooth) if filtered => smooth,
+            _ => &self.raw,
+        };
         let mode = match selected {
             PLANAR => nc_dsp::VvcIntraMode::Planar,
             DC => nc_dsp::VvcIntraMode::Dc,
