@@ -172,8 +172,7 @@ fn filter_plane_edges(
     for y in (0..plane_height).step_by(EDGE_STEP) {
         let mut x = 0;
         while x < plane_width {
-            let current = block_at(grid, x, y, ss);
-            let side = transform_side(&current, ss);
+            let side = transform_side(block_at(grid, x, y, ss), ss);
             let top_left = y % side == 0;
             let (start, end) = if vertical {
                 (y, (y + side).min(plane_height))
@@ -182,48 +181,75 @@ fn filter_plane_edges(
             };
             let on_edge = if vertical { x > 0 } else { y > 0 };
             if top_left && on_edge {
-                let neighbour = |along: usize| {
+                // The transform side across the edge at position `along`.
+                let previous_side = |along: usize| {
                     let previous = if vertical {
                         block_at(grid, x - 1, along, ss)
                     } else {
                         block_at(grid, along, y - 1, ss)
                     };
-                    filter_length(plane, side.min(transform_side(&previous, ss)))
+                    transform_side(previous, ss)
                 };
-                let mut run_start = start;
-                let mut run_length = neighbour(start);
-                for along in (start + EDGE_STEP..end).step_by(EDGE_STEP).chain([end]) {
-                    let length = (along < end).then(|| neighbour(along));
-                    if length != Some(run_length) {
-                        let origin = if vertical {
-                            (x, run_start)
-                        } else {
-                            (run_start, y)
-                        };
-                        dsp.av1_loop_filter_edge(
-                            &mut view,
-                            origin,
-                            vertical,
-                            (along - run_start).next_multiple_of(EDGE_STEP),
-                            params.thresholds(level, run_length),
-                        );
-                        if let Some(length) = length {
-                            (run_start, run_length) = (along, length);
-                        }
-                    }
-                }
+                let mut filter_run = |run_start: usize, run_end: usize, length| {
+                    let origin = if vertical {
+                        (x, run_start)
+                    } else {
+                        (run_start, y)
+                    };
+                    dsp.av1_loop_filter_edge(
+                        &mut view,
+                        origin,
+                        vertical,
+                        (run_end - run_start).next_multiple_of(EDGE_STEP),
+                        params.thresholds(level, length),
+                    );
+                };
+                for_each_run(start..end, side, plane, previous_side, &mut filter_run);
             }
             x += side;
         }
     }
 }
 
+/// Call `filter_run(start, end, length)` for each run of equal filter
+/// length along the edge `span` of a transform of side `side`. The length
+/// depends on the smaller transform side across the edge, and neighbouring
+/// transforms are aligned to their size, so it can only change where a
+/// neighbour ends: one lookup per neighbouring transform, not per 4 lines.
+fn for_each_run(
+    span: core::ops::Range<usize>,
+    side: usize,
+    plane: PlaneIndex,
+    previous_side: impl Fn(usize) -> usize,
+    filter_run: &mut impl FnMut(usize, usize, Av1FilterLength),
+) {
+    let length_of = |previous: usize| filter_length(plane, side.min(previous));
+    let mut previous = previous_side(span.start);
+    let (mut run_start, mut run_length) = (span.start, length_of(previous));
+    let mut along = span.start;
+    loop {
+        // The end of the neighbouring transform covering `along`.
+        let next = ((along / previous + 1) * previous).min(span.end);
+        if next == span.end {
+            filter_run(run_start, span.end, run_length);
+            return;
+        }
+        previous = previous_side(next);
+        let length = length_of(previous);
+        if length != run_length {
+            filter_run(run_start, next, run_length);
+            (run_start, run_length) = (next, length);
+        }
+        along = next;
+    }
+}
+
 /// The mode info covering plane sample (`x`, `y`). Chroma reads the
 /// bottom-right 4x4 of the co-located 8x8 (§7.14.2: `MiRow | ssy`).
-fn block_at(grid: &ModeInfoGrid, x: usize, y: usize, ss: usize) -> ModeInfo {
+fn block_at(grid: &ModeInfoGrid, x: usize, y: usize, ss: usize) -> &ModeInfo {
     let mi_row = ss | ((y << ss) >> MI_LOG2);
     let mi_col = ss | ((x << ss) >> MI_LOG2);
-    *grid.at(mi_row.min(grid.mi_rows - 1), mi_col.min(grid.mi_cols - 1))
+    grid.at(mi_row.min(grid.mi_rows - 1), mi_col.min(grid.mi_cols - 1))
 }
 
 /// Side of the block in plane samples.
