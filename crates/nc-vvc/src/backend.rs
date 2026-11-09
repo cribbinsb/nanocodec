@@ -56,6 +56,8 @@ nc_encoder::param_group! {
             "1 computes 16- and 32-point forward DCT rows with staged butterflies and skips proven-zero column groups (HEVC Default's hevc.fast_forward16/32): faster, approximate coefficients",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff, HEVC's hevc.shave_gap; 0 off): lower drops more",
+        trellis_round_up: 1.0, [0.0, 1.0],
+            "with quant.trellis, 1 lets a level rise to the nearest above the dead-zone quantiser's (HEVC's trellis); 0 only lowers levels: cheaper, keeps the dead zones",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
@@ -208,6 +210,7 @@ impl CodecBackend for VvcBackend {
             },
             trellis: crate::trellis::TrellisQuant::from_params(
                 &nc_encoder::QuantParams::from_overrides(&config.params),
+                params.trellis_round_up >= 0.5,
             ),
             items: Vec::new(),
             sao: Vec::new(),

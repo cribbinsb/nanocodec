@@ -65,31 +65,6 @@ pub(crate) fn positions(side: usize) -> &'static [usize] {
     }
 }
 
-const fn inverse<const N: usize>(scan: [usize; N]) -> [u16; N] {
-    let mut index = [0; N];
-    let mut i = 0;
-    while i < N {
-        index[scan[i]] = i as u16;
-        i += 1;
-    }
-    index
-}
-const I4: [u16; 16] = inverse(S4);
-const I8: [u16; 64] = inverse(S8);
-const I16: [u16; 256] = inverse(S16);
-const I32: [u16; 1024] = inverse(S32);
-
-/// The scan index of every raster position: the inverse of [`positions`].
-pub(crate) fn indices(side: usize) -> &'static [u16] {
-    match side {
-        4 => &I4,
-        8 => &I8,
-        16 => &I16,
-        32 => &I32,
-        _ => panic!("unsupported VVC transform size"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,9 +73,6 @@ mod tests {
     fn grouped_scans_cover_each_coefficient_once() {
         assert_eq!(S4, [0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15]);
         for side in [4, 8, 16, 32] {
-            for (i, &p) in positions(side).iter().enumerate() {
-                assert_eq!(usize::from(indices(side)[p]), i);
-            }
             let mut sorted = positions(side).to_vec();
             sorted.sort_unstable();
             assert_eq!(sorted, (0..side * side).collect::<Vec<_>>());

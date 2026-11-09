@@ -103,31 +103,27 @@ fn last_prefix(
     Ok(group)
 }
 
-/// Bits of coding (`x`, `y`) as a block's last significant position, from
-/// the context states as they stand (no adaptation between the bins).
-pub(crate) fn last_position_bits(
-    c: &CoeffContexts,
-    (x, y): (usize, usize),
+/// Bits of coding `value` as one coordinate (`x` with `c.last_x`, `y`
+/// with `c.last_y`) of a block's last significant position, from the
+/// context states as they stand (no adaptation between the bins).
+pub(crate) fn last_coordinate_bits(
+    contexts: &[Context],
+    value: usize,
     side: usize,
     ch: usize,
 ) -> f32 {
     let largest = position_group(side - 1);
-    [(x, &c.last_x[ch]), (y, &c.last_y[ch])]
-        .into_iter()
-        .map(|(value, contexts)| {
-            let target = position_group(value);
-            let prefix: f32 = (0..target.min(largest))
-                .map(|bin| contexts[last_prefix_context(bin, side, ch)].bits(true))
-                .sum();
-            let stop = if target < largest {
-                contexts[last_prefix_context(target, side, ch)].bits(false)
-            } else {
-                0.
-            };
-            let suffix = if target > 3 { (target - 2) >> 1 } else { 0 };
-            prefix + stop + suffix as f32
-        })
-        .sum()
+    let target = position_group(value);
+    let prefix: f32 = (0..target.min(largest))
+        .map(|bin| contexts[last_prefix_context(bin, side, ch)].bits(true))
+        .sum();
+    let stop = if target < largest {
+        contexts[last_prefix_context(target, side, ch)].bits(false)
+    } else {
+        0.
+    };
+    let suffix = if target > 3 { (target - 2) >> 1 } else { 0 };
+    prefix + stop + suffix as f32
 }
 fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> {
     Ok(GROUP_START[group]

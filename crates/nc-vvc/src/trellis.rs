@@ -8,8 +8,7 @@
 //! position's contexts read the template of five positions to its right and
 //! below ([`TEMPLATE`]), which in VVC's grouped diagonal scan may lie in any
 //! earlier-coded 4x4 group, so the levels decided so far are kept whole, in
-//! a raster buffer ([`TrellisQuantizer`]'s `decided`), rather than in the
-//! state. That makes the model exact for the one-survivor search only (the
+//! a raster buffer ([`Decided`]), rather than in the state. That makes the model exact for the one-survivor search only (the
 //! shared trellis' `quantize_single`, every adopted codec's setting): the
 //! buffer holds the survivor's levels, and the state's `last` says which of
 //! them belong to its path. The state carries the rest: the coded groups
@@ -31,14 +30,14 @@ use nc_dsp::VvcQuantizer;
 use nc_encoder::{Candidates, CoeffRateModel, QuantParams, Trellis};
 
 use crate::coeff::{
-    MIN_REGULAR_BUDGET, TEMPLATE, context_bin_budget, last_position_bits, pass_one_magnitude,
+    MIN_REGULAR_BUDGET, TEMPLATE, context_bin_budget, last_coordinate_bits, pass_one_magnitude,
     remainder_bits, rice_parameter, template_contexts,
 };
 use crate::coeff_contexts::CoeffContexts;
 use crate::scan::GROUP_SIZE;
 
-/// Samples of the largest transform block (32x32).
-const MAX_SAMPLES: usize = 32 * 32;
+/// Side of the largest transform block.
+const MAX_SIDE: usize = 32;
 /// Magnitude the first pass's flags imply at most: above it a remainder
 /// follows (`abs_remainder`, §7.3.11.11).
 const PASS_ONE_LIMIT: u32 = 4;
@@ -69,7 +68,8 @@ pub(crate) struct ContextState {
 #[derive(Debug, Clone, Copy)]
 struct Position {
     bits: f32,
-    raster: usize,
+    /// The position's [`Decided`] cell.
+    cell: usize,
     coding: Coding,
 }
 
@@ -104,47 +104,38 @@ pub(crate) struct RateModel<'a> {
     /// Channel type: 0 luma, 1 chroma.
     ch: usize,
     positions: &'static [usize],
-    indices: &'static [u16],
     groups: &'static [usize],
-    /// The survivor's levels by raster position (see the module comment).
-    decided: &'a [Cell<u16>],
+    decided: &'a Decided,
     entered: Option<Entered>,
+    /// Bits of each last-position coordinate, x then y, priced on first use
+    /// (`None` until then): every position the all-zero tail reaches asks.
+    last_bits: [[Option<f32>; MAX_SIDE]; 2],
 }
 
 impl<'a> RateModel<'a> {
-    fn new(contexts: &'a CoeffContexts, side: usize, ch: usize, decided: &'a [Cell<u16>]) -> Self {
+    fn new(contexts: &'a CoeffContexts, side: usize, ch: usize, decided: &'a Decided) -> Self {
         Self {
             contexts,
             side,
             ch,
             positions: crate::scan::positions(side),
-            indices: crate::scan::indices(side),
             groups: crate::scan::groups(side),
             decided,
             entered: None,
+            last_bits: [[None; MAX_SIDE]; 2],
         }
     }
 
     /// The template of raster position `raster` on `state`'s path: the
     /// sum of its first-pass magnitudes, its nonzero count and the sum of
     /// its whole magnitudes.
-    fn template(&self, state: &ContextState, raster: usize) -> (u32, u32, u32) {
-        let Some(last) = state.last.map(usize::from) else {
+    fn template(&self, state: &ContextState, cell: usize) -> (u32, u32, u32) {
+        if state.last.is_none() {
             return (0, 0, 0);
-        };
-        let (x, y) = (raster % self.side, raster / self.side);
+        }
         let (mut pass_one, mut count, mut whole) = (0, 0, 0);
         for (dx, dy) in TEMPLATE {
-            if x + dx >= self.side || y + dy >= self.side {
-                continue;
-            }
-            let p = (y + dy) * self.side + x + dx;
-            // Every template position is later in scan order: on this path
-            // it is decided exactly when it is not past the last level.
-            if usize::from(self.indices[p]) > last {
-                continue;
-            }
-            let magnitude = u32::from(self.decided[p].get());
+            let magnitude = self.decided.get(cell + dy * DECIDED_STRIDE + dx);
             pass_one += pass_one_magnitude(magnitude);
             count += u32::from(magnitude != 0);
             whole += magnitude;
@@ -195,7 +186,8 @@ impl<'a> RateModel<'a> {
             bits += self.close_group(state, (scan_pos + 1) / GROUP_SIZE);
         }
         let raster = self.positions[scan_pos];
-        let (pass_one, count, whole) = self.template(state, raster);
+        let cell = Decided::cell(raster % self.side, raster / self.side);
+        let (pass_one, count, whole) = self.template(state, cell);
         let coding = if usize::from(state.budget) < MIN_REGULAR_BUDGET {
             Coding::Bypass {
                 rice: rice_parameter(whole, 0),
@@ -213,11 +205,7 @@ impl<'a> RateModel<'a> {
                 rice: rice_parameter(whole, PASS_ONE_LIMIT),
             }
         };
-        Position {
-            bits,
-            raster,
-            coding,
-        }
+        Position { bits, cell, coding }
     }
 
     /// Code `level` at the position `state` has entered: its bits after
@@ -289,8 +277,12 @@ impl<'a> RateModel<'a> {
         level: u32,
     ) -> f32 {
         let bits = self.code_level(state, position, level);
-        self.decided[position.raster].set(u16::try_from(level).unwrap_or(u16::MAX));
-        state.last.get_or_insert(scan_pos as u16);
+        if state.last.is_none() {
+            // A new path starts here: what an older one decided past it is gone.
+            self.decided.restart(scan_pos, self.positions, self.side);
+            state.last = Some(scan_pos as u16);
+        }
+        self.decided.set(position.cell, scan_pos, level);
         bits
     }
 }
@@ -312,12 +304,19 @@ impl CoeffRateModel for RateModel<'_> {
     /// `last_sig_coeff_{x,y}_{prefix,suffix}` (§7.3.11.11, §9.3.4.2.4).
     fn eob_rate(&mut self, scan_pos: usize) -> f32 {
         let p = self.positions[scan_pos];
-        last_position_bits(
-            self.contexts,
-            (p % self.side, p / self.side),
-            self.side,
-            self.ch,
-        )
+        let coordinates = [p % self.side, p / self.side];
+        let mut bits = 0.;
+        for (axis, value) in coordinates.into_iter().enumerate() {
+            let contexts = if axis == 0 {
+                &self.contexts.last_x[self.ch]
+            } else {
+                &self.contexts.last_y[self.ch]
+            };
+            let (side, ch) = (self.side, self.ch);
+            bits += *self.last_bits[axis][value]
+                .get_or_insert_with(|| last_coordinate_bits(contexts, value, side, ch));
+        }
+        bits
     }
 
     fn level_rates(
@@ -358,22 +357,71 @@ impl CoeffRateModel for RateModel<'_> {
 }
 
 /// Trellis quantisation of VVC transform blocks, with reusable buffers.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct TrellisQuantizer {
     search: Trellis<ContextState>,
     candidates: Vec<Candidates>,
     chosen: Vec<u32>,
-    decided: Vec<Cell<u16>>,
+    decided: Decided,
 }
 
-impl Default for TrellisQuantizer {
+/// [`Decided`]'s row stride: a block's rows padded by the template's reach
+/// (two columns right, two rows below), whose cells stay zero, so template
+/// reads need no bounds checks.
+const DECIDED_STRIDE: usize = MAX_SIDE + 2;
+const DECIDED_CELLS: usize = DECIDED_STRIDE * DECIDED_STRIDE;
+
+/// The survivor's levels (see the module comment), zero everywhere else
+/// and between blocks.
+#[derive(Debug)]
+struct Decided {
+    cells: Vec<Cell<u16>>,
+    /// The highest scan position holding a level, if any.
+    highest: Cell<Option<usize>>,
+}
+
+impl Default for Decided {
     fn default() -> Self {
         Self {
-            search: Trellis::default(),
-            candidates: Vec::new(),
-            chosen: Vec::new(),
-            decided: vec![Cell::new(0); MAX_SAMPLES],
+            cells: vec![Cell::new(0); DECIDED_CELLS],
+            highest: Cell::new(None),
         }
+    }
+}
+
+impl Decided {
+    fn cell(x: usize, y: usize) -> usize {
+        y * DECIDED_STRIDE + x
+    }
+
+    fn get(&self, cell: usize) -> u32 {
+        u32::from(self.cells[cell].get())
+    }
+
+    fn set(&self, cell: usize, scan_pos: usize, level: u32) {
+        self.cells[cell].set(u16::try_from(level).unwrap_or(u16::MAX));
+        if self.highest.get().is_none_or(|h| h < scan_pos) {
+            self.highest.set(Some(scan_pos));
+        }
+    }
+
+    /// Zero every level past `scan_pos` (`positions` is the block's scan).
+    fn restart(&self, scan_pos: usize, positions: &[usize], side: usize) {
+        self.zero_from(scan_pos + 1, positions, side);
+    }
+
+    /// Zero every level, for the next block.
+    fn clear(&self, positions: &[usize], side: usize) {
+        self.zero_from(0, positions, side);
+    }
+
+    fn zero_from(&self, start: usize, positions: &[usize], side: usize) {
+        if let Some(highest) = self.highest.get() {
+            for &p in positions.get(start..=highest).unwrap_or_default() {
+                self.cells[Self::cell(p % side, p / side)].set(0);
+            }
+        }
+        self.highest.set(None);
     }
 }
 
@@ -385,6 +433,8 @@ pub(crate) struct BlockTrellis<'a> {
     pub(crate) ch: usize,
     /// Sample SSE per bit.
     pub(crate) lambda: f32,
+    /// Whether a level may rise above the dead-zone quantiser's.
+    pub(crate) round_up: bool,
 }
 
 impl TrellisQuantizer {
@@ -392,7 +442,8 @@ impl TrellisQuantizer {
     /// `coefficients` (raster order), by distortion plus λ times the rate.
     /// On entry `levels` holds the plain quantiser's levels; the search
     /// spans up to their last level and each coefficient's candidates sit
-    /// around its level rounded to the nearest. Returns whether any level
+    /// below its level rounded to the nearest (`block.round_up`) or its
+    /// plain level. Returns whether any level
     /// remains. One survivor (see the module comment).
     pub(crate) fn quantize(
         &mut self,
@@ -412,7 +463,11 @@ impl TrellisQuantizer {
         self.candidates.extend(positions[..=last].iter().map(|&p| {
             let value = quantizer.magnitude_in_steps(coefficients[p]);
             let plain = levels[p].unsigned_abs();
-            let nearest = (value.round() as u32).max(plain);
+            let nearest = if block.round_up {
+                (value.round() as u32).max(plain)
+            } else {
+                plain
+            };
             Candidates::around(nearest, |level| {
                 let error = value - f64::from(level);
                 (error * error) as f32 * step_sse
@@ -427,6 +482,7 @@ impl TrellisQuantizer {
             1,
             &mut self.chosen,
         );
+        self.decided.clear(positions, side);
         for (i, &p) in positions[..=last].iter().enumerate() {
             let level = if i < coded { self.chosen[i] as i32 } else { 0 };
             levels[p] = if coefficients[p] < 0 { -level } else { level };
@@ -445,14 +501,18 @@ pub(crate) struct TrellisQuant {
     chroma_scale: Option<f32>,
     /// Whether key (IDR) pictures are trellised too.
     key_frames: bool,
+    /// [`BlockTrellis::round_up`].
+    round_up: bool,
     search: TrellisQuantizer,
 }
 
 impl TrellisQuant {
-    /// The trellis `quant` enables, if any. `quant.trellis_states` does
-    /// not apply: the model is exact for one survivor only.
-    pub(crate) fn from_params(quant: &QuantParams) -> Option<Self> {
+    /// The trellis `quant` enables, if any, rounding levels up past the
+    /// dead zone where `round_up`. `quant.trellis_states` does not apply:
+    /// the model is exact for one survivor only.
+    pub(crate) fn from_params(quant: &QuantParams, round_up: bool) -> Option<Self> {
         (quant.trellis >= 0.5).then(|| Self {
+            round_up,
             lambda_scale: quant.trellis_lambda_scale,
             chroma_scale: (quant.trellis_chroma > 0.).then_some(quant.trellis_chroma),
             key_frames: quant.trellis_key >= 0.5,
@@ -486,6 +546,7 @@ impl TrellisQuant {
                 contexts,
                 ch,
                 lambda: lambda * scale,
+                round_up: self.round_up,
             },
         })
     }
@@ -548,7 +609,7 @@ mod tests {
                     code(&mut cost, &mut contexts.clone(), &levels, side, ch).unwrap();
                     // `code` charges a sign per level; hidden ones save it.
                     let hidden = hidden_signs(&levels, side) as f32;
-                    let decided = vec![Cell::new(0); MAX_SAMPLES];
+                    let decided = Decided::default();
                     let mut model = RateModel::new(&contexts, side, ch, &decided);
                     let last = positions.iter().rposition(|&p| levels[p] != 0).unwrap();
                     let mut bits = model.eob_rate(last);
@@ -613,6 +674,7 @@ mod tests {
                 contexts: &contexts,
                 ch: 0,
                 lambda,
+                round_up: true,
             };
             let coded = trellis.quantize(block, &coefficients, &quantizer, 32, &mut levels);
             assert_eq!(coded, !expect_empty);
