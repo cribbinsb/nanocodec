@@ -140,6 +140,9 @@ SUFFIX = {codec: codec.bitstream_suffix for codec in Codec}
 COST_CLIPS = ("crowd_mot17_09", "bodycam_bc1")
 COST_P_FRAMES = 12
 MAX_CLASS_REGRESSION = 3.0  # percent, per class, per metric
+# Every third trial is the surrogate's (held-out rank correlation 0.80-0.96
+# on studies of 47-100 trials; docs/handoff/search.md); TPE keeps the rest.
+SURROGATE_EVERY = 3
 MAX_WORKERS = 8
 
 
@@ -1614,8 +1617,9 @@ def main() -> None:
                    help="largest allowed per-class BD regression (percent, either metric)")
     s.add_argument("--seed-trials", help="JSON list of {param: value} points enqueued in a new study")
     s.add_argument("--timeout", type=float, help="stop starting trials after this many minutes (resume later)")
-    s.add_argument("--surrogate-every", type=int, default=0,
-                   help="every Nth trial is the surrogate model's proposal (nceval.surrogate); 0 = TPE only")
+    s.add_argument("--surrogate-every", type=int, default=SURROGATE_EVERY,
+                   help="every Nth trial (after 20 finished) is the surrogate model's proposal "
+                   "(nceval.surrogate); 0 = TPE only")
     s.add_argument("--warm-start", help="comma-separated earlier studies whose finished trials seed the sampler")
     s.add_argument("--ladder", help="multi-fidelity rungs FRAMESxQPS,... ending at --frames x4, e.g. 30x3,60x4 "
                    "(nceval.ladder: stop clearly dominated trials early, reuse identical ones)")

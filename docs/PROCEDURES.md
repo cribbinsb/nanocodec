@@ -594,8 +594,8 @@ decoders.
     (`duplicate_of`). The first rung must exercise every searched parameter:
     a parameter acting only after its frame count (GOP, key, ladder
     parameters) needs a first rung of full length.
-  - `--surrogate-every 3`: every third trial (after 20 finished) is the
-    surrogate model's proposal instead of TPE's (`nceval/surrogate.py`;
+  - `--surrogate-every 3` (the default; 0 = TPE only): every third trial
+    (after 20 finished) is the surrogate model's proposal instead of TPE's (`nceval/surrogate.py`;
     `python3 -m nceval.surrogate validate --study NAME` reports its held-out
     error on any study).
   - `--warm-start STUDY,...` seeds the sampler with earlier studies'
