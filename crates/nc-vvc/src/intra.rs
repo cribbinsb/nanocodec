@@ -405,7 +405,7 @@ fn luma_cost(
         .region(x as isize, y as isize, n, n)
         .unwrap();
     if levels.iter().any(|&v| v != 0) {
-        crate::coeff::code(bits, &mut contexts.coeff, levels, n, 0).expect("valid coefficients");
+        crate::coeff::emit(bits, &mut contexts.coeff, levels, n, 0);
     }
     u64::from(
         dsp.variance(

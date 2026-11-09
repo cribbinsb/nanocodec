@@ -141,12 +141,63 @@ fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> 
 /// scan order and so coded before it.
 pub(crate) const TEMPLATE: [(usize, usize); 5] = [(1, 0), (2, 0), (1, 1), (0, 1), (0, 2)];
 
-fn neighbours(values: &[i32], pos: usize, side: usize) -> impl Iterator<Item = u32> + '_ {
-    let (x, y) = (pos % side, pos / side);
-    TEMPLATE
-        .into_iter()
-        .filter(move |&(dx, dy)| x + dx < side && y + dy < side)
-        .map(move |(dx, dy)| values[(y + dy) * side + x + dx].unsigned_abs())
+/// Largest transform side.
+const MAX_SIDE: usize = 32;
+/// Zero columns right of, and rows below, a block in [`Levels`]: the reach
+/// of [`TEMPLATE`].
+const PAD: usize = 2;
+
+/// The magnitudes (in the end, the signed levels) decoded so far of a block,
+/// on a grid `side + PAD` wide and tall whose padding stays zero: every
+/// position's [`TEMPLATE`] lies inside it, so it is read without bounds
+/// tests. `AREA` is the padded grid's area (one instance per block size).
+struct Levels<const AREA: usize> {
+    values: [i32; AREA],
+    /// Row stride and log2 of the block side.
+    stride: usize,
+    log2: u32,
+}
+
+impl<const AREA: usize> Levels<AREA> {
+    fn new(side: usize) -> Self {
+        debug_assert_eq!((side + PAD) * (side + PAD), AREA);
+        Self {
+            values: [0; AREA],
+            stride: side + PAD,
+            log2: side.ilog2(),
+        }
+    }
+
+    /// The grid index of raster position `pos` of the block.
+    fn index(&self, pos: usize) -> usize {
+        (pos >> self.log2) * self.stride + (pos & ((1 << self.log2) - 1))
+    }
+
+    fn get(&self, pos: usize) -> i32 {
+        self.values[self.index(pos)]
+    }
+
+    fn set(&mut self, pos: usize, value: i32) {
+        let index = self.index(pos);
+        self.values[index] = value;
+    }
+
+    /// The magnitudes at `pos`'s [`TEMPLATE`] positions (zero outside).
+    fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
+        let index = self.index(pos);
+        TEMPLATE.map(|(dx, dy)| self.values[index + dy * self.stride + dx].unsigned_abs())
+    }
+
+    /// The block's levels in raster order.
+    fn to_vec(&self) -> Vec<i32> {
+        let side = 1 << self.log2;
+        self.values
+            .chunks_exact(self.stride)
+            .take(side)
+            .flat_map(|row| &row[..side])
+            .copied()
+            .collect()
+    }
 }
 
 /// A neighbour's magnitude as the first pass knows it: its flags imply at
@@ -155,9 +206,14 @@ pub(crate) fn pass_one_magnitude(magnitude: u32) -> u32 {
     magnitude.min(4 + (magnitude & 1))
 }
 
-fn contexts(values: &[i32], pos: usize, side: usize, ch: usize) -> (usize, usize) {
+fn contexts<const AREA: usize>(
+    values: &Levels<AREA>,
+    pos: usize,
+    side: usize,
+    ch: usize,
+) -> (usize, usize) {
     let (mut sum, mut count) = (0, 0);
-    for a in neighbours(values, pos, side) {
+    for a in values.template(pos) {
         sum += pass_one_magnitude(a);
         count += u32::from(a != 0);
     }
@@ -188,8 +244,8 @@ pub(crate) fn template_contexts(sum: u32, count: u32, diag: usize, ch: usize) ->
         };
     (sig, level)
 }
-fn rice(values: &[i32], pos: usize, side: usize, base: u32) -> u32 {
-    rice_parameter(neighbours(values, pos, side).sum(), base)
+fn rice<const AREA: usize>(values: &Levels<AREA>, pos: usize, base: u32) -> u32 {
+    rice_parameter(values.template(pos).iter().sum(), base)
 }
 
 /// The Rice parameter of a remainder whose template magnitudes sum to
@@ -235,6 +291,31 @@ fn remainder(io: &mut impl Bins, value: u32, rice: u32) -> Result<u32> {
     Ok(base + io.bypass(value.saturating_sub(base), bits)?)
 }
 
+/// The scan index of `source`'s last nonzero level (0 when none): the last
+/// coefficient group holding one, found from its four raster rows (much
+/// cheaper than walking a sparse block's scan backwards), then its last
+/// nonzero position.
+fn last_significant(source: &[i32], side: usize, scan: &[usize]) -> usize {
+    let columns = side / 4;
+    let groups = crate::scan::groups(side);
+    // Branch-free per group: the OR of its sixteen levels.
+    let coded = |group: usize| {
+        let (x, y) = (group % columns * 4, group / columns * 4);
+        (y..y + 4)
+            .flat_map(|row| &source[row * side + x..][..4])
+            .fold(0, |any, &v| any | v)
+            != 0
+    };
+    let Some(g) = (0..groups.len()).rev().find(|&g| coded(groups[g])) else {
+        return 0;
+    };
+    let first = g * GROUP_SIZE;
+    (first..first + GROUP_SIZE)
+        .rev()
+        .find(|&i| source[scan[i]] != 0)
+        .expect("a coded group holds a nonzero level")
+}
+
 fn last_position(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -243,64 +324,52 @@ fn last_position(
     ch: usize,
     scan: &[usize],
 ) -> Result<usize> {
-    let last = scan.iter().rposition(|&p| source[p] != 0).unwrap_or(0);
+    let last = last_significant(source, side, scan);
     let (x, y) = (scan[last] % side, scan[last] / side);
     let gx = last_prefix(io, &mut c.last_x[ch], x, side, ch)?;
     let gy = last_prefix(io, &mut c.last_y[ch], y, side, ch)?;
     let x = last_suffix(io, gx, x)?;
     let y = last_suffix(io, gy, y)?;
-    let last = scan
-        .iter()
-        .position(|&p| p == y * side + x)
-        .ok_or(DecodeError::Malformed("VVC last coefficient"))?;
-    Ok(last)
+    Ok(crate::scan::indices(side)[y * side + x])
 }
 
-/// The scan index of `position` within the group starting at scan index
-/// `first` (`position` is one of that group's positions).
-fn scan_index(scan: &[usize], first: usize, position: Option<&usize>) -> usize {
-    position.map_or(first, |&p| {
-        first
-            + scan[first..first + GROUP_SIZE]
-                .iter()
-                .position(|&q| q == p)
-                .expect("position in its group")
-    })
-}
-
-/// The group's sign bins, in reverse scan order (`nonzero`, which starts at
-/// the group's last significant position). The group's first significant
+/// The group's sign bins, in reverse scan order (`nonzero`: scan indices,
+/// from the group's last significant one). The group's first significant
 /// position hides its sign in the parity of the group's level sum when the
 /// group spans more than [`SIGN_HIDING_THRESHOLD`] positions (§7.3.11.11).
-fn signs(
+fn signs<const AREA: usize>(
     io: &mut impl Bins,
     source: &[i32],
-    values: &mut [i32],
+    values: &mut Levels<AREA>,
     scan: &[usize],
-    first: usize,
     nonzero: &[usize],
 ) -> Result<()> {
-    let first_sig = scan_index(scan, first, nonzero.last());
-    let last_sig = scan_index(scan, first, nonzero.first());
+    let (Some(&last_sig), Some(&first_sig)) = (nonzero.first(), nonzero.last()) else {
+        return Ok(());
+    };
     let sign_hidden = last_sig - first_sig > SIGN_HIDING_THRESHOLD;
     let mut sum = 0u32;
-    for (i, &p) in nonzero.iter().enumerate() {
-        if values[p] > 32767 {
+    for (i, &sp) in nonzero.iter().enumerate() {
+        let p = scan[sp];
+        let magnitude = values.get(p);
+        if magnitude > 32767 {
             return Err(DecodeError::Malformed("VVC coefficient range"));
         }
-        sum += values[p].unsigned_abs();
+        sum += magnitude.unsigned_abs();
         let negative = if sign_hidden && i + 1 == nonzero.len() {
             sum % 2 == 1
         } else {
             io.bypass(u32::from(source[p] < 0), 1)? != 0
         };
         if negative {
-            values[p] = -values[p];
+            values.set(p, -magnitude);
         }
     }
     Ok(())
 }
 
+/// Read (or write or price, by `io`) the levels `source` of a `side`-square
+/// block of channel `ch` (§7.3.11.11); returns the levels as coded.
 pub(crate) fn code(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -308,9 +377,50 @@ pub(crate) fn code(
     side: usize,
     ch: usize,
 ) -> Result<Vec<i32>> {
+    match side {
+        4 => walk::<{ padded_area(4) }>(io, c, source, side, ch).map(|v| v.to_vec()),
+        8 => walk::<{ padded_area(8) }>(io, c, source, side, ch).map(|v| v.to_vec()),
+        16 => walk::<{ padded_area(16) }>(io, c, source, side, ch).map(|v| v.to_vec()),
+        MAX_SIDE => walk::<{ padded_area(MAX_SIDE) }>(io, c, source, side, ch).map(|v| v.to_vec()),
+        _ => Err(DecodeError::Unsupported("VVC transform size")),
+    }
+}
+
+/// [`code`] of an encoder's own levels, without collecting them: writing
+/// them, or pricing them (`BitCost`) in the RD searches.
+pub(crate) fn emit(
+    io: &mut impl Bins,
+    c: &mut CoeffContexts,
+    levels: &[i32],
+    side: usize,
+    ch: usize,
+) {
+    let coded = match side {
+        4 => walk::<{ padded_area(4) }>(io, c, levels, side, ch).map(drop),
+        8 => walk::<{ padded_area(8) }>(io, c, levels, side, ch).map(drop),
+        16 => walk::<{ padded_area(16) }>(io, c, levels, side, ch).map(drop),
+        MAX_SIDE => walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, side, ch).map(drop),
+        _ => Err(DecodeError::Unsupported("VVC transform size")),
+    };
+    coded.expect("an encoder's levels are valid");
+}
+
+/// [`Levels`]' area for a `side`-square block.
+const fn padded_area(side: usize) -> usize {
+    (side + PAD) * (side + PAD)
+}
+
+/// The syntax walk of [`code`] on a padded grid of `AREA` samples.
+fn walk<const AREA: usize>(
+    io: &mut impl Bins,
+    c: &mut CoeffContexts,
+    source: &[i32],
+    side: usize,
+    ch: usize,
+) -> Result<Levels<AREA>> {
     let scan = crate::scan::positions(side);
     let last = last_position(io, c, source, side, ch, scan)?;
-    let mut values = vec![0i32; side * side];
+    let mut values = Levels::<AREA>::new(side);
     let groups = crate::scan::groups(side);
     let mut significant = [false; MAX_GROUPS];
     let mut budget = context_bin_budget(side);
@@ -333,7 +443,7 @@ pub(crate) fn code(
         for sp in (first..=end).rev() {
             let p = scan[sp];
             if budget < MIN_REGULAR_BUDGET {
-                bypass.push(p);
+                bypass.push(sp);
                 continue;
             }
             let (sig_ctx, mut level_ctx) = contexts(&values, p, side, ch);
@@ -359,23 +469,24 @@ pub(crate) fn code(
                 budget -= 2;
                 level = 2 + u32::from(parity) + 2 * u32::from(gt2);
             }
-            values[p] = level as i32;
+            values.set(p, level as i32);
             regular.push(p);
-            nonzero.push(p);
+            nonzero.push(sp);
         }
         for &p in regular.as_slice() {
-            if values[p] >= 4 {
-                let rice_parameter = rice(&values, p, side, 4);
+            if values.get(p) >= 4 {
+                let rice_parameter = rice(&values, p, 4);
                 let rem = remainder(
                     io,
                     source[p].unsigned_abs().saturating_sub(4) >> 1,
                     rice_parameter,
                 )?;
-                values[p] += 2 * rem as i32;
+                values.set(p, values.get(p) + 2 * rem as i32);
             }
         }
-        for &p in bypass.as_slice() {
-            let rice_parameter = rice(&values, p, side, 0);
+        for &sp in bypass.as_slice() {
+            let p = scan[sp];
+            let rice_parameter = rice(&values, p, 0);
             let zero = 1 << rice_parameter; // dependent quantization is disabled, state is zero.
             let a = source[p].unsigned_abs();
             let rem = if a == 0 {
@@ -386,16 +497,17 @@ pub(crate) fn code(
                 a
             };
             let rem = remainder(io, rem, rice_parameter)?;
-            values[p] = match rem.cmp(&zero) {
+            let level = match rem.cmp(&zero) {
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Less => (rem + 1) as i32,
                 std::cmp::Ordering::Greater => rem as i32,
             };
-            if values[p] != 0 {
-                nonzero.push(p);
+            values.set(p, level);
+            if level != 0 {
+                nonzero.push(sp);
             }
         }
-        signs(io, source, &mut values, scan, first, nonzero.as_slice())?;
+        signs(io, source, &mut values, scan, nonzero.as_slice())?;
     }
     Ok(values)
 }

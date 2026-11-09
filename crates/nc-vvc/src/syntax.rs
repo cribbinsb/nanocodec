@@ -110,15 +110,13 @@ fn transform_unit(w: &mut CabacWriter, c: &mut Contexts, levels: [&[i32]; 3], lu
     }
     for (plane, level) in levels.iter().enumerate() {
         if present[plane] {
-            let coded = crate::coeff::code(
+            crate::coeff::emit(
                 w,
                 &mut c.coeff,
                 level,
                 level.len().isqrt(),
                 usize::from(plane != 0),
-            )
-            .expect("valid encoder coefficients");
-            debug_assert_eq!(&coded, level, "coefficient walk");
+            );
         }
     }
 }

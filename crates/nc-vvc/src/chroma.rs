@@ -94,8 +94,7 @@ pub(crate) fn choose(
                 .expect("bit cost");
             for (coefficients, present) in levels.iter().zip(present) {
                 if present {
-                    crate::coeff::code(&mut bits, &mut snapshot.coeff, coefficients, n, 1)
-                        .expect("valid coefficients");
+                    crate::coeff::emit(&mut bits, &mut snapshot.coeff, coefficients, n, 1);
                 }
             }
             (selected, distortion as f32 + lambda * bits.0)
