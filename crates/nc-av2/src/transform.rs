@@ -394,21 +394,43 @@ pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> 
 /// `side²` values.
 pub fn reconstruct(
     dsp: &Dsp,
-    (size, tx_type): (TxSize, TxType),
+    transform: (TxSize, TxType),
     levels: &[i32],
     qindex: u8,
     residual: &mut [i32],
 ) -> Result<()> {
-    let lossless = is_lossless(size, tx_type, qindex)?;
-    with_scratch(size.coded_len(), |coefficients: &mut [i32]| {
-        dequantize(size, levels, qindex, coefficients)?;
-        if lossless {
-            residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
-        } else {
-            dsp.av2_inverse_typed(kernel_size(size), tx_type.kernels(), coefficients, residual);
-        }
-        Ok(())
+    with_scratch(transform.0.coded_len(), |coefficients: &mut [i32]| {
+        reconstruct_into(dsp, transform, levels, qindex, coefficients, residual)
     })
+}
+
+/// [`reconstruct`] with the caller's dequantization scratch
+/// `coefficients` (at least `size.coded_len()` values, overwritten), so a
+/// coder reconstructing many transforms does not clear a stack scratch for
+/// each.
+///
+/// # Errors
+/// As [`reconstruct`].
+///
+/// # Panics
+/// As [`reconstruct`], or if `coefficients` is too short.
+pub fn reconstruct_into(
+    dsp: &Dsp,
+    (size, tx_type): (TxSize, TxType),
+    levels: &[i32],
+    qindex: u8,
+    coefficients: &mut [i32],
+    residual: &mut [i32],
+) -> Result<()> {
+    let lossless = is_lossless(size, tx_type, qindex)?;
+    let coefficients = &mut coefficients[..size.coded_len()];
+    dequantize(size, levels, qindex, coefficients)?;
+    if lossless {
+        residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
+    } else {
+        dsp.av2_inverse_typed(kernel_size(size), tx_type.kernels(), coefficients, residual);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

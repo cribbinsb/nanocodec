@@ -212,7 +212,8 @@ struct Quantizer {
     rounding: [transform::Rounding; TxSize::ALL.len()],
     trim: Option<Trim>,
     residual: Vec<i16>,
-    /// Unquantized coefficients of the current transform.
+    /// Unquantized coefficients of the current transform, then its
+    /// dequantized ones for the reconstruction.
     coefficients: Vec<i32>,
     inverse: Vec<i32>,
 }
@@ -286,7 +287,14 @@ impl Quantizer {
             return Ok(());
         }
         let inverse = &mut self.inverse[..area];
-        transform::reconstruct(&self.dsp, (tx, tx_type), levels, self.qindex, inverse)?;
+        transform::reconstruct_into(
+            &self.dsp,
+            (tx, tx_type),
+            levels,
+            self.qindex,
+            &mut self.coefficients,
+            inverse,
+        )?;
         add_residual(predicted, inverse, reconstructed);
         Ok(())
     }
