@@ -172,3 +172,27 @@ pub(crate) type Av1EdgeFn = unsafe fn(
     lines: usize,
     filter: av1::Av1EdgeFilter,
 );
+
+/// The deblocking table of `isa`.
+///
+/// # Safety
+///
+/// The CPU must support `isa` (`isa.is_supported()`).
+#[allow(
+    unsafe_code,
+    reason = "selects the ISA's table; AVX2's needs the CPU check"
+)]
+pub(crate) unsafe fn kernels(isa: crate::Isa) -> DeblockFns {
+    match isa {
+        crate::Isa::Scalar => scalar::deblock_fns(),
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the caller checked AVX2 support.
+        crate::Isa::Avx2 => unsafe { avx2::deblock_fns() },
+        #[cfg(target_arch = "aarch64")]
+        crate::Isa::Neon => neon::deblock_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        crate::Isa::Simd128 => simd128::deblock_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}

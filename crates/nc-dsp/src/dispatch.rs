@@ -148,18 +148,8 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        let deblock = match isa {
-            Isa::Scalar => deblock::scalar::deblock_fns(),
-            #[cfg(target_arch = "x86_64")]
-            // SAFETY: AVX2 support was checked above.
-            Isa::Avx2 => unsafe { deblock::avx2::deblock_fns() },
-            #[cfg(target_arch = "aarch64")]
-            Isa::Neon => deblock::neon::deblock_fns(),
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => deblock::simd128::deblock_fns(),
-            #[allow(unreachable_patterns)]
-            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
-        };
+        // SAFETY: support for `isa` was checked above.
+        let deblock = unsafe { deblock::kernels(isa) };
         let codec_txfm = codec_txfm_fns(isa);
         // SAFETY: support for `isa` was checked above.
         let convert = unsafe { convert_fns(isa) };
