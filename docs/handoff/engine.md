@@ -20,7 +20,7 @@ Several agents edit the engine: the AV1 agent (this note's original author), the
   - Candidates (zero, codec-cheap vectors, motion search) ranked by residual variance + λ·bits.
   - Sub-pel refinement on the winning vector only (SVT fixed-stage cross, 110% bias).
   - DC intra when the inter variance is above 64 per sample.
-  - `residual_stats` is a per-block measurer.
+  - `Measurer` measures one block's residual statistics at many vectors (the planner shares one per leaf).
 - `backend.rs`: the `CodecBackend` trait. Distortions are in sample-domain squared error, `lambda()` is per bit.
 
 ## Findings

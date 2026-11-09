@@ -305,7 +305,13 @@ param_group! {
         mixed_motion: 1.0, [0.0, 1.0],
             "1 adds full-pel positions for superblocks with mixed motion (crowds); 0 is faster",
         // Speed levers for the Fast preset search (engine-cpu, 2026-11-09);
-        // defaults are the unchanged search. Measured effect: docs/handoff/engine-cpu.md.
+        // defaults are the unchanged search. Measured P-frame instructions
+        // (callgrind, crowd_mot17_09 720p, AV1 q180, analysis 8.76M of 104.3M):
+        // HME range 8x2 -0.98% (analysis -0.82M); window exit 3 -0.36%;
+        // zz gates 2/3/4 -1.11%; level-1 variance gate 1000: no change on
+        // crowd (its mean variance is below 1000). For comparison, the
+        // existing levers (HEVC QP 36): window 8x3 -> 2x1 -2.3%, level 1 off
+        // -0.13%, mixed motion off -0.23%. Quality: docs/handoff/engine-cpu.md.
         window_exit_sad_per_pixel: 0.0, [0.0, 8.0],
             "full-pel window stops after its centre when the 64x64 SAD per pixel there is below this (0 = never): higher is faster, worse vectors",
         hme_range_x: 16.0, [1.0, 16.0],
