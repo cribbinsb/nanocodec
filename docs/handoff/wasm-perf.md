@@ -236,6 +236,31 @@ re-measured with pointer loads that keep addresses short-lived (e.g. a running r
 pointer recomputed after the filter); then the 16-line pairing on top. Measure on the
 Jetson first: x86 instruction counts misled here.
 
+## AV1 / AV2 at head (2026-11-09 evening, wasm-perf2)
+
+| Commit | Change | Effect |
+|---|---|---|
+| 532d6e21 | `decode_shown()` / `shown()` for AV1 (holds the shown `Rc<SavedFrame>`, upscaled size) and AV2 (current picture through the conformance window); nc-web shows every codec in place and keeps no picture | WASM decode-only A/B: AV1 720p -3.4 %, 360p -0.8 %; AV2 720p -2.9 %, 360p -1.0 %; exact (24 streams both ways) |
+
+Node profiles at head (crowd 720p 1200k, relaxed module, demo path incl. display):
+
+- AV1 (5.0 ms/frame decode): RGBA display 10 %, `av1_edge` deblock 7.6 %, CDEF 8x8 6.8 %
+  (+4x4 3.1 %, `find_dir` 4.4 %), `txfm::simd128::inverse_16` 5.5 % (+`inverse_8` 1.4 %),
+  coefficient `Levels::read` 5.2 %, MC w16/w8 8.9 %, symbol decoding 6.8 %.
+- AV2 (6.7 ms/frame): deblocking ~20 % (`av2_chunk_ramps` 6.1 %, `av2_decide` 5.7 %,
+  `Dsp::av2_deblock_line` 3.5 %, `filter_picture` 4.9 %), CDEF ~12 %, AV2 inverses 6.5 %.
+  `tile_decoder::decode` builds a zeroed `Picture`, `BlockState`, a `Dsp` and five scratch
+  vectors per frame (AV2 agent's code; small in the profile, worth a decoder-owned scratch).
+- SIMD128 vs AVX2 kernel gaps (checkasm, loaded host, indicative): AV1 inverses 2.6-4x
+  (16x16 397 vs 150 ns, 8x8 129 vs 32), CDEF primary-only 8x8 4.6x, `find_dir` 3.6x,
+  AV2 inverse DCT 32x32 5.5x / 16x16 4.8x.
+
+Next for AV1: a SIMD128 port of the guarded 16-bit inverse (`txfm/neon_inverse.rs`: L1-norm
+guard from `range_probe`, so every 8-bit stage clamp is the identity): `half_btf` as
+`i32x4.dot_i16x8_s` on interleaved pairs, single and equal weights as
+`i16x8.q15mulr_sat_s` (same rounding as `vqrdmulh`), 16/32/64; also covers the 8x8 inverse
+if the guard holds there. For AV2: its inverses the same way, and the deblocking path.
+
 ## Next (by value)
 
 - Display path at 720p (~2.3 ms/frame, 20-35 % of the demo's decode cost): render I420
