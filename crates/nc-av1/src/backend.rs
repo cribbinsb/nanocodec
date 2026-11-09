@@ -530,9 +530,26 @@ impl CodecBackend for Av1Backend {
     /// `J_real` TRAIN (18 clips incl. texture): BETTER, quality -3.5% full /
     /// -1.5% low, no clip worse on the full curve, no guards, for +4.6%
     /// (crowd09) / +9.7% (bc1) instructions at q160. Fast keeps 0.
+    ///
+    /// Trellis quantisation (`quant.*`, `docs/handoff/trellis.md`) on
+    /// P frames: λ×0.6, one survivor per position, chroma at 0.25. `J_real`
+    /// staged TRAIN (18 clips) BETTER: quality −2.2% full / −2.2% low, every
+    /// class and every metric better (PSNR-YUV −2.4%, NEG −2.2%, MS-SSIM
+    /// −2.1%, VMAF v1 −2.5%), worst clip `bodycam_bc1` +1.3%, no guard, for
+    /// +15% P-frame instructions (q180, key frames unchanged): J −0.7 at
+    /// k 0.1. λ×1 with two survivors lost on TRAIN (bodycam NEG +5.4%,
+    /// J +0.3) and drifted on long GOPs (airport −0.15 dB Y by the last
+    /// third); key frames trellised tripped the static `quality_low` guard.
+    /// Single-key long GOP vs off at equal rate: airport 600 kbps YUV
+    /// +0.09/+0.07/+0.02 dB per third, chirla 150 kbps −0.01/+0.05/+0.07,
+    /// homes390 300 kbps −0.04/−0.05/−0.06. Fast keeps the trellis off.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
+        ("quant.trellis", 1.0),
+        ("quant.trellis_key", 0.0),
+        ("quant.trellis_states", 1.0),
+        ("quant.trellis_lambda_scale", 0.6),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

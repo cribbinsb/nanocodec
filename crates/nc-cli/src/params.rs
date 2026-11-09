@@ -211,6 +211,8 @@ mod tests {
         // Fast keeps deblocking off when the Default adopted it.
         expected.set("av1.loop_filter", 0.0);
         expected.set("planner.depth_removal_min_quantizer", 0.0);
+        // Fast keeps the plain quantiser when the Default adopted the trellis.
+        expected.set("quant.trellis", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

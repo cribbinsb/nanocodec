@@ -87,3 +87,6 @@ av1.cdef_local_strong_model_scale = 3
 av1.loop_filter = 0
 # Default's depth removal threshold (+5-10% instructions) stays off.
 planner.depth_removal_min_quantizer = 0
+# Trellis quantisation is a Default quality arm (+15% P-frame instructions
+# for J_real quality -2.2% at k 0.1); Fast keeps the plain quantiser.
+quant.trellis = 0
