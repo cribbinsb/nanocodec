@@ -136,12 +136,7 @@ const INVERSE_SCAN32: [u16; 1024] = inverse_scan(&SCAN32);
 /// of a backward walk through the scan that reads every position of a
 /// sparse block in scattered order.
 pub(super) fn end_of_block(coefficients: &[i32], tx: TxSize) -> usize {
-    let inverse: &[u16] = match tx {
-        TxSize::Tx4 => &INVERSE_SCAN4,
-        TxSize::Tx8 => &INVERSE_SCAN8,
-        TxSize::Tx16 => &INVERSE_SCAN16,
-        TxSize::Tx32 | TxSize::Tx64 => &INVERSE_SCAN32,
-    };
+    let inverse = inverse_scan_of(tx);
     // Signed 16-bit lanes (scan positions are below 1024): the baseline
     // x86-64 SIMD has a signed 16-bit maximum, so the loop vectorizes.
     let end = coefficients
@@ -151,6 +146,32 @@ pub(super) fn end_of_block(coefficients: &[i32], tx: TxSize) -> usize {
             end.max(if c == 0 { 0 } else { index as i16 + 1 })
         });
     end as usize
+}
+
+/// [`end_of_block`] and the OR of all magnitudes (which exceeds a limit of
+/// all-ones bits exactly when one magnitude does), in one raster pass.
+pub(super) fn end_and_magnitude_bits(coefficients: &[i32], tx: TxSize) -> (usize, u32) {
+    let inverse = inverse_scan_of(tx);
+    let (end, bits) =
+        coefficients
+            .iter()
+            .zip(inverse)
+            .fold((0i16, 0u32), |(end, bits), (&c, &index)| {
+                (
+                    end.max(if c == 0 { 0 } else { index as i16 + 1 }),
+                    bits | c.unsigned_abs(),
+                )
+            });
+    (end as usize, bits)
+}
+
+fn inverse_scan_of(tx: TxSize) -> &'static [u16] {
+    match tx {
+        TxSize::Tx4 => &INVERSE_SCAN4,
+        TxSize::Tx8 => &INVERSE_SCAN8,
+        TxSize::Tx16 => &INVERSE_SCAN16,
+        TxSize::Tx32 | TxSize::Tx64 => &INVERSE_SCAN32,
+    }
 }
 
 /// Scan order of a transform's coded region.

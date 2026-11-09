@@ -11,6 +11,7 @@
 use crate::block_state::{BlockInfo, BlockState, SavedContexts};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
+use crate::coeff::LevelStats;
 use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
 use crate::coeff_trim::{Trim, TrimOptions};
 use crate::deblock::{BlockEdges, DeblockParams};
@@ -353,6 +354,9 @@ pub(crate) enum DeltaSearch {
 #[derive(Debug, Default)]
 struct Coded {
     levels: [Vec<i32>; 3],
+    /// Per plane, each transform's [`LevelStats`], kept in step with
+    /// `levels` so that rate estimates and the write skip their passes.
+    stats: [Vec<LevelStats>; 3],
     luma_types: Vec<TxType>,
     pixels: [Vec<u8>; 3],
     /// Per plane, each transform's forward transform as the inter trials
@@ -372,6 +376,8 @@ impl Coded {
             let tx = layout.tx(plane);
             let count = 1 << (2 * (layout.plane_log2(plane) - tx.log2()));
             self.levels[plane].resize(count * tx.coded_len(), 0);
+            self.stats[plane].clear();
+            self.stats[plane].resize(count, LevelStats::EMPTY);
             self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
             self.coefficients[plane].resize(count * tx.coded_len(), 0);
             self.forward[plane].clear();
@@ -385,10 +391,11 @@ impl Coded {
     }
 
     fn is_zero(&self) -> bool {
-        // OR folds rather than `all`: no early exit, so they vectorize.
-        self.levels
-            .iter()
-            .all(|levels| levels.iter().fold(0, |bits, &c| bits | c) == 0)
+        (0..self.stats.len()).all(|plane| self.plane_is_zero(plane))
+    }
+
+    fn plane_is_zero(&self, plane: usize) -> bool {
+        self.stats[plane].iter().all(|stats| stats.eob() == 0)
     }
 
     fn tx_levels(&self, layout: Layout, plane: usize, index: usize) -> &[i32] {
@@ -466,7 +473,7 @@ impl Quantizer {
         (levels, reconstructed): (&mut [i32], &mut [u8]),
         rate: Option<RateSource<'_>>,
         forward: Option<ForwardSlot<'_>>,
-    ) -> Result<()> {
+    ) -> Result<LevelStats> {
         let (picture, plane, (x, y)) = source;
         let qindex = self.qindex.of(plane);
         let rounding = self.rounding[tx.index()];
@@ -517,7 +524,7 @@ impl Quantizer {
         if zero {
             levels.fill(0);
             reconstructed.copy_from_slice(predicted);
-            return Ok(());
+            return Ok(LevelStats::EMPTY);
         }
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
         let trellis = self
@@ -540,9 +547,10 @@ impl Quantizer {
         } else if let Some(trim) = self.trim {
             trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels);
         }
-        if levels.iter().fold(0, |bits, &c| bits | c) == 0 {
+        let stats = LevelStats::of(levels, tx)?;
+        if stats.eob() == 0 {
             reconstructed.copy_from_slice(predicted);
-            return Ok(());
+            return Ok(stats);
         }
         let inverse = &mut self.inverse[..tx.width() * tx.width()];
         transform::reconstruct_into(
@@ -554,7 +562,7 @@ impl Quantizer {
             inverse,
         )?;
         add_residual(predicted, inverse, reconstructed);
-        Ok(())
+        Ok(stats)
     }
 
     /// Whether the residual between `source` and `prediction` provably
@@ -976,7 +984,7 @@ impl BlockCoder {
                         None,
                         None,
                     )
-                    .and_then(|()| {
+                    .and_then(|stats| {
                         let context = coeff::Context::derive(
                             plane as u8,
                             layout.plane_log2(plane),
@@ -990,8 +998,16 @@ impl BlockCoder {
                             set: self.options.tx_set,
                             tx_type: TxType::DctDct,
                         };
-                        coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)
-                            .map(|_| ())
+                        coeff::write_typed_with_stats(
+                            &mut self.writer,
+                            levels,
+                            stats,
+                            tx,
+                            context,
+                            self.qindex,
+                            kind,
+                        )
+                        .map(|_| ())
                     });
                 if result.is_err() {
                     break;
@@ -1204,7 +1220,7 @@ impl BlockCoder {
         let context = self
             .state
             .coeff_context(LUMA, (x, y), tx, block_log2, false, false);
-        let (Ok(()), Ok(context)) = (coded, context) else {
+        let (Ok(stats), Ok(context)) = (coded, context) else {
             return f64::INFINITY;
         };
         let distortion = sse(
@@ -1220,9 +1236,10 @@ impl BlockCoder {
             tx_type: TxType::DctDct,
         };
         self.writer.start_estimate();
-        let written = coeff::write_typed(
+        let written = coeff::write_typed_with_stats(
             &mut self.writer,
             &self.rank_levels,
+            stats,
             tx,
             context,
             self.qindex,
@@ -1365,6 +1382,7 @@ impl BlockCoder {
         )?;
         for plane in CHROMA {
             coded.levels[plane].clone_from(&chroma.levels[plane]);
+            coded.stats[plane].clone_from(&chroma.stats[plane]);
             coded.pixels[plane].clone_from(&chroma.pixels[plane]);
         }
         coded.distortion = luma + chroma.distortion;
@@ -1447,7 +1465,7 @@ impl BlockCoder {
             );
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
             let reconstructed = &mut self.tx_reconstruction[..area];
-            self.quantizer.code(
+            let mut stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
                 predicted,
@@ -1459,9 +1477,10 @@ impl BlockCoder {
                 }),
                 None,
             )?;
-            if tx_type != TxType::DctDct && levels[1..].iter().all(|&c| c == 0) {
+            // Only the DC (scan index 0) left: the type cannot be signalled.
+            if tx_type != TxType::DctDct && stats.eob() <= 1 {
                 tx_type = TxType::DctDct;
-                self.quantizer.code(
+                stats = self.quantizer.code(
                     (source, index, position),
                     (tx, tx_type),
                     predicted,
@@ -1480,6 +1499,7 @@ impl BlockCoder {
             if plane == LUMA {
                 coded.luma_types[i] = tx_type;
             }
+            coded.stats[plane][i] = stats;
             store(recon, index, position, tx.width(), reconstructed);
             copy_into_block(
                 &mut coded.pixels[plane],
@@ -1568,8 +1588,15 @@ impl BlockCoder {
                         TxType::DctDct
                     },
                 };
-                let entropy =
-                    coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind)?;
+                let entropy = coeff::write_typed_with_stats(
+                    &mut self.writer,
+                    levels,
+                    coded.stats[plane][i],
+                    tx,
+                    context,
+                    self.qindex,
+                    kind,
+                )?;
                 self.state.set_coeff_context(plane, position, tx, entropy);
                 if plane == 1 {
                     // Only an all-zero block has the zero context byte.
@@ -1870,9 +1897,7 @@ impl BlockCoder {
     /// trellis searches only the plain quantiser's span, so an empty plane
     /// stays empty (and a luma skipped before its transform stays skipped).
     fn final_coding_skips(&self, coded: &Coded, plane: usize) -> bool {
-        // An OR fold rather than `all`: no early exit, so it vectorizes.
-        !self.trellises(plane, Quantisation::Final)
-            || coded.levels[plane].iter().fold(0, |bits, &c| bits | c) == 0
+        !self.trellises(plane, Quantisation::Final) || coded.plane_is_zero(plane)
     }
 
     /// Whether the split luma layout is not worth a trial after the unsplit
@@ -1924,6 +1949,7 @@ impl BlockCoder {
     /// squared error `luma_sse`), with the chroma of `chroma`.
     fn prediction_luma(&self, coded: &mut Coded, luma_sse: u64, chroma: &Coded) {
         coded.levels[LUMA].fill(0);
+        coded.stats[LUMA].fill(LevelStats::EMPTY);
         coded.pixels[LUMA].copy_from_slice(&self.prediction[LUMA]);
         copy_chroma(coded, chroma);
         coded.distortion = luma_sse + chroma.distortion;
@@ -2054,7 +2080,7 @@ impl BlockCoder {
                 let predicted = &mut self.tx_prediction[..area];
                 copy_from_block(&self.prediction[LUMA], side, offset, width, predicted);
                 let reconstructed = &mut self.tx_reconstruction[..area];
-                self.quantizer.code(
+                let trial_stats = self.quantizer.code(
                     (source, PlaneIndex::Y, position),
                     (tx, candidate),
                     predicted,
@@ -2062,7 +2088,7 @@ impl BlockCoder {
                     None,
                     None,
                 )?;
-                if trial_levels.iter().all(|&l| l == 0) {
+                if trial_stats.eob() == 0 {
                     continue;
                 }
                 let distortion = sse(
@@ -2077,6 +2103,7 @@ impl BlockCoder {
                 if cost < best.0 {
                     best = (cost, candidate, distortion);
                     coded.levels[LUMA][i * len..(i + 1) * len].copy_from_slice(trial_levels);
+                    coded.stats[LUMA][i] = trial_stats;
                     best_pixels.copy_from_slice(&self.tx_reconstruction[..area]);
                 }
             }
@@ -2165,13 +2192,7 @@ impl BlockCoder {
         if !self.trellises(plane, quantisation) {
             return Ok(None);
         }
-        let u_len = layout.tx(1).coded_len();
-        let u_levels = &coded.levels[1];
-        let u_coded = u_levels.len() >= u_len
-            && u_levels[u_levels.len() - u_len..]
-                .iter()
-                .fold(0, |bits, &c| bits | c)
-                != 0;
+        let u_coded = coded.stats[1].last().is_some_and(|stats| stats.eob() != 0);
         self.state
             .coeff_context(
                 plane,
@@ -2220,7 +2241,7 @@ impl BlockCoder {
                 state: &mut coded.forward[plane][i],
                 coefficients: &mut coded.coefficients[plane][i * len..(i + 1) * len],
             };
-            self.quantizer.code(
+            let stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
                 predicted,
@@ -2235,9 +2256,10 @@ impl BlockCoder {
             if saved.is_some() {
                 self.state.update_coeff_context(plane, position, tx, levels);
             }
+            coded.stats[plane][i] = stats;
             if plane == LUMA {
                 // All-zero transforms code no type and infer `DCT_DCT`.
-                let zero = levels.iter().fold(0, |bits, &c| bits | c) == 0;
+                let zero = stats.eob() == 0;
                 coded.luma_types[i] = if zero { TxType::DctDct } else { tx_type };
             }
             copy_into_block(
@@ -2894,6 +2916,7 @@ fn prediction_distortion(
 fn copy_chroma(coded: &mut Coded, chroma: &Coded) {
     for plane in CHROMA {
         coded.levels[plane].clone_from(&chroma.levels[plane]);
+        coded.stats[plane].clone_from(&chroma.stats[plane]);
         coded.pixels[plane].clone_from(&chroma.pixels[plane]);
         coded.forward[plane].clone_from(&chroma.forward[plane]);
         coded.coefficients[plane].clone_from(&chroma.coefficients[plane]);

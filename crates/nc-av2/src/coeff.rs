@@ -108,15 +108,63 @@ pub fn write_typed(
     qindex: u8,
     kind: Kind,
 ) -> Result<u8> {
+    let stats = LevelStats::of(coefficients, tx)?;
+    write_typed_with_stats(w, coefficients, stats, tx, ctx, qindex, kind)
+}
+
+/// What the coefficient walk needs to know of a transform's levels before
+/// it starts: their end of block, from one raster pass that also checks the
+/// 20-bit magnitude limit. An encoder computes it once when it quantizes
+/// and keeps it with the levels, so each rate estimate and the final write
+/// of the same levels skip those passes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LevelStats {
+    eob: u16,
+}
+
+impl LevelStats {
+    /// The statistics of an all-zero transform.
+    pub(crate) const EMPTY: Self = Self { eob: 0 };
+
+    /// The statistics of `levels` (laid out as for [`write()`]) of `tx`.
+    /// # Errors
+    /// Rejects magnitudes above 20 bits.
+    pub(crate) fn of(levels: &[i32], tx: TxSize) -> Result<Self> {
+        let (eob, bits) = levels::end_and_magnitude_bits(levels, tx);
+        if bits > MAX_LEVEL {
+            return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
+        }
+        Ok(Self { eob: eob as u16 })
+    }
+
+    /// One past the scan index of the last nonzero level (0: all zero).
+    pub(crate) fn eob(self) -> usize {
+        usize::from(self.eob)
+    }
+}
+
+/// [`write_typed`] of levels whose [`LevelStats`] are known.
+/// # Errors
+/// As [`write_typed`].
+pub(crate) fn write_typed_with_stats(
+    w: &mut Writer,
+    coefficients: &[i32],
+    stats: LevelStats,
+    tx: TxSize,
+    ctx: Context,
+    qindex: u8,
+    kind: Kind,
+) -> Result<u8> {
+    debug_assert_eq!(LevelStats::of(coefficients, tx).ok(), Some(stats));
     if !w.estimates_frozen_now() {
-        return write_with(w, coefficients, tx, ctx, qindex, kind);
+        return write_with(w, coefficients, stats, tx, ctx, qindex, kind);
     }
     // A frozen estimate prices the whole block from the live models in one
     // pass and adds the total, instead of dispatching symbol by symbol
     // through the writer: the same rate, about a third fewer instructions
     // per coded position.
     let mut pricer = FrozenPricer::new(w.live_models());
-    let context = write_with(&mut pricer, coefficients, tx, ctx, qindex, kind)?;
+    let context = write_with(&mut pricer, coefficients, stats, tx, ctx, qindex, kind)?;
     let q9 = pricer.total_q9();
     w.add_estimate_q9(q9);
     Ok(context)
@@ -127,24 +175,16 @@ pub fn write_typed(
 fn write_with<C: SymbolCoder>(
     w: &mut C,
     coefficients: &[i32],
+    stats: LevelStats,
     tx: TxSize,
     ctx: Context,
     qindex: u8,
     kind: Kind,
 ) -> Result<u8> {
     validate(tx, ctx, qindex, coefficients.len())?;
-    // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
-    // one magnitude does; unlike `any` or a 32-bit maximum, it vectorizes
-    // on baseline x86-64.
-    let bits = coefficients
-        .iter()
-        .fold(0, |bits, c| bits | c.unsigned_abs());
-    if bits > MAX_LEVEL {
-        return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
-    }
     let source = Source {
         levels: coefficients,
-        eob: levels::end_of_block(coefficients, tx),
+        eob: stats.eob(),
         tx_type: kind.tx_type,
     };
     let mut context = EntropyContext::default();
