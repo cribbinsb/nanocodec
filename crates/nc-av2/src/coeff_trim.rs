@@ -17,8 +17,10 @@
 //! pan −3.18%, crowd −0.48%, at about +3..8% CPU. Chroma trimming at the
 //! luma rate scale beats none (crowd, Y BD −1.04% vs −0.17%). `J_real`
 //! proxy-6: −3.4% (NEG −4.5%, PSNR −2.1%, key pulse −0.41 dB) but VMAF v1
-//! +1.7%, +9.3% on `crowd_pp22` and +5.2% on `pan_jaad_0223`, so it is off by
-//! default (`av2.coeff_trim`) until a gated variant keeps texture.
+//! +1.7%, +9.3% on `crowd_pp22` and +5.2% on `pan_jaad_0223` when trimming
+//! every frame (`av2.coeff_trim` = 1). The key frame is the culprit: trimming
+//! P frames only (the default) screens proxy-6 `J_real` −2.7% with VMAF v1
+//! −0.9% (worst clip +1.7%).
 
 use crate::coeff;
 use crate::transform;

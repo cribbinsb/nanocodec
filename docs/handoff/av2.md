@@ -316,7 +316,7 @@ avmdec, dav2d and our decoder.
     cheaper. All-intra 640×360 q80..200 PSNR BD −0.45% at +9% CPU (ADST in
     every trial: −1.11% at +80%). J_real vs the previous build: proxy-4
     −0.1%, proxy-6 −0.1% (AMBIGUOUS; one key frame per ladder clip).
-  - Trellis-lite (`coeff_trim.rs`, `av2.coeff_trim`, default 0): drop trailing ±1
+  - Trellis-lite (`coeff_trim.rs`, `av2.coeff_trim`, default 3 = P frames only): drop trailing ±1
     levels while exact added distortion < λ × a static rate estimate.
     640×360 60 f q100..210 PSNR-YUV BD: pan −3.18%, crowd −0.48%. J_real
     proxy-4 −2.4% (NEG −4.4%, PSNR −1.0%, key pulse −0.38 dB) but VMAF v1
@@ -328,7 +328,13 @@ avmdec, dav2d and our decoder.
     PSNR), `coeff_trim_chroma_rate_scale`, and the scope `av2.coeff_trim` = 1 every frame,
     2 key frames only, 3 P frames only (key frames + P chroma, an
     earlier scope: proxy-4 J_real +1.1%, VMAF v1 +6.4%: the trimmed key
-    frame costs VMAF across the GOP). A sparse-transform
+    frame costs VMAF across the GOP).
+    P frames only (default since this landing): proxy-6 J_real −2.7%
+    BETTER, every clip better on J, PSNR, NEG and MS-SSIM; VMAF v1 −0.9%
+    (crowd_pp22 +1.4%, pan_jaad_0223 +1.7%, others ≤ 0).
+    Long GOP (pan_jaad_0117 360p, 300 f, one key frame, CBR 300): PSNR-Y
+    per 50 frames +0.15/+0.15/+0.15/+0.15/+0.12/+0.11 dB at equal bytes, no
+    drift. A sparse-transform
     gate (≤ 6 nonzero levels) was worse (proxy-4 J_real −0.3%, crowd_pp22
     VMAF +13.1%): the VMAF loss is not from dense transforms; removed.
   - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
