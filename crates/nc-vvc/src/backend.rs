@@ -14,8 +14,11 @@ nc_encoder::param_group! {
     /// Directional intra search budget for the experimental VVC backend.
     pub struct VvcParams("vvc") {
         chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
-        angular_candidates: 8.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
-        angular_step: 2.0, [1.0, 8.0],
+        // 3 from a step-4 sweep vs 8 from step 2 on key frames: key frames
+        // -32% instructions; staged TRAIN (k 0.1) J full +0.1%, low +0.0%,
+        // J_real -0.2%, no guard, periodic-key pulse -0.03 dB.
+        angular_candidates: 3.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
+        angular_step: 4.0, [1.0, 8.0],
             "the SATD shortlist's first pass visits every Nth angular direction (a power of two), then refines around the kept ones at half the distance down to one: higher is faster",
         // P-frame intra CUs mostly repair occlusions and brightness changes,
         // where few directions matter: 3 candidates from a step-4 sweep vs
