@@ -42,7 +42,7 @@ pub(crate) fn choose(
     grid: Option<&MotionGrid>,
     block: &Block,
     contexts: &Contexts,
-    qp: u32,
+    quantizers: &recon::Quantizers,
     lambda: f32,
     luma: u8,
 ) -> (u8, f32) {
@@ -61,9 +61,10 @@ pub(crate) fn choose(
                 let mut buffer = [0u8; 256];
                 let pred = &mut buffer[..n * n];
                 references[index].predict(dsp, selected, pred);
-                let quantized = recon::quantize(dsp, source, plane, x, y, pred, qp);
+                let quant = quantizers.plane(plane, true);
+                let quantized = recon::quantize(dsp, source, plane, x, y, pred, quant);
                 let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-                recon::add(dsp, &mut predicted, &quantized, qp);
+                recon::add(dsp, &mut predicted, &quantized, quant.qp);
                 let original = source
                     .plane(plane)
                     .region(x as isize, y as isize, n, n)
@@ -120,7 +121,7 @@ mod tests {
             None,
             &block,
             &Contexts::new(22, false),
-            22,
+            &recon::Quantizers::defaults(22),
             5.7,
             intra::VERTICAL,
         );

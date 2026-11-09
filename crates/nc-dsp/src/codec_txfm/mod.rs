@@ -216,6 +216,24 @@ impl VvcQuantizer {
             bd_shift: 3 + u32::from(log2),
         })
     }
+
+    /// Like [`new`](Self::new), with the encoder's forward rounding offset
+    /// in 1/512 of a step (256 is nearest; smaller is a wider dead zone).
+    /// Inverse scaling is unchanged: rounding is an encoder choice.
+    ///
+    /// # Panics
+    ///
+    /// If `qp`, `log2` or `rounding_512ths` (0..=511) is out of range.
+    #[must_use]
+    pub fn with_rounding(qp: u8, log2: u8, rounding_512ths: i32) -> Self {
+        assert!(
+            (0..512).contains(&rounding_512ths),
+            "rounding {rounding_512ths}"
+        );
+        let mut quantizer = Self::new(qp, log2);
+        quantizer.0.offset = rounding_512ths << (quantizer.0.qbits - 9);
+        quantizer
+    }
 }
 
 /// H.264 quantiser and scaling parameters for one QP and prediction type

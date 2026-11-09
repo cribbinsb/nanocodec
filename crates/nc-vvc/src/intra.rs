@@ -218,7 +218,7 @@ pub(crate) fn choose(
     grid: Option<&MotionGrid>,
     block: &Block,
     contexts: &Contexts,
-    qp: u32,
+    quantizers: &recon::Quantizers,
     lambda: f32,
     angular_candidates: usize,
 ) -> (u8, f32) {
@@ -257,9 +257,10 @@ pub(crate) fn choose(
                 let mut buffer = [0u8; 1024];
                 let pred = &mut buffer[..n * n];
                 references[plane as usize].predict(dsp, selected, pred);
-                let levels = recon::quantize(dsp, source, plane, x, y, pred, qp);
+                let quant = quantizers.plane(plane, true);
+                let levels = recon::quantize(dsp, source, plane, x, y, pred, quant);
                 let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-                recon::add(dsp, &mut predicted, &levels, qp);
+                recon::add(dsp, &mut predicted, &levels, quant.qp);
                 let source = source
                     .plane(plane)
                     .region(x as isize, y as isize, n, n)
@@ -311,7 +312,15 @@ mod tests {
         let contexts = Contexts::new(22, false);
         let evaluate = |budget| {
             choose(
-                &dsp, &picture, &picture, None, &block, &contexts, 22, 5.7, budget,
+                &dsp,
+                &picture,
+                &picture,
+                None,
+                &block,
+                &contexts,
+                &recon::Quantizers::defaults(22),
+                5.7,
+                budget,
             )
         };
         let core = evaluate(0);

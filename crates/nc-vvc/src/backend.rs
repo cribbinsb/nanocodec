@@ -15,6 +15,12 @@ nc_encoder::param_group! {
         chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
         angular_candidates: 8.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
         planner_angular_candidates: 0.0, [0.0, 63.0], "Additional angular modes in source-based partition estimates; 0 preserves the core-mode planner, higher costs more analysis",
+        intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
+            "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
+        inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
+            "inter luma quantiser rounding offset (1/512 step; HEVC's 128, HM 85): lower widens the dead zone",
+        chroma_inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
+            "inter chroma quantiser rounding offset (1/512 step): higher keeps more colour detail",
     }
 }
 
@@ -43,6 +49,8 @@ pub struct VvcBackend {
     width: usize,
     height: usize,
     qp: u32,
+    /// Forward rounding offsets (dead zones) by prediction type and plane.
+    rounding: Rounding,
     colour: nc_common::ColourInfo,
     key_qp_offset: i32,
     rate_control: bool,
@@ -88,6 +96,13 @@ impl CodecBackend for VvcBackend {
             width: config.width,
             height: config.height,
             qp: config.quantizer,
+            rounding: Rounding {
+                intra: params.intra_rounding.round() as i32,
+                inter: [
+                    params.inter_rounding.round() as i32,
+                    params.chroma_inter_rounding.round() as i32,
+                ],
+            },
             colour: config.signal.colour,
             key_qp_offset: config.key_qp_offset.unwrap_or(0),
             rate_control: false,
@@ -138,7 +153,7 @@ impl CodecBackend for VvcBackend {
                 None,
                 block,
                 &self.contexts,
-                self.qp,
+                &self.quantizers(),
                 self.lambda,
                 self.planner_angular_candidates,
             )
@@ -236,6 +251,7 @@ impl CodecBackend for VvcBackend {
         let (intra_mode, chroma_mode) =
             self.intra_directions(block, decision.mode, source, reconstruction);
         let mut levels: [Vec<i32>; 3] = std::array::from_fn(|_| Vec::new());
+        let quantizers = self.quantizers();
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
             let (x, y) = (block.x >> shift, block.y >> shift);
@@ -282,7 +298,8 @@ impl CodecBackend for VvcBackend {
                     prediction
                 }
             };
-            let level = recon::quantize(&self.dsp, source, plane, x, y, &prediction, self.qp);
+            let quant = quantizers.plane(plane, decision.mode == PredictionMode::IntraDc);
+            let level = recon::quantize(&self.dsp, source, plane, x, y, &prediction, quant);
             recon::store(
                 &self.dsp,
                 reconstruction,
@@ -396,7 +413,24 @@ impl CodecBackend for VvcBackend {
     }
 }
 
+/// The encoder's forward rounding offsets, in 1/512 of a step.
+#[derive(Debug, Clone, Copy)]
+struct Rounding {
+    intra: i32,
+    /// Luma, chroma.
+    inter: [i32; 2],
+}
+
 impl VvcBackend {
+    /// The current picture's forward quantisers.
+    fn quantizers(&self) -> recon::Quantizers {
+        recon::Quantizers {
+            qp: self.qp,
+            intra_rounding: self.rounding.intra,
+            inter_rounding: self.rounding.inter,
+        }
+    }
+
     /// Refine directions within an intra leaf selected by the shared engine.
     fn intra_directions(
         &self,
@@ -413,7 +447,7 @@ impl VvcBackend {
                 Some(&self.motion),
                 block,
                 &self.contexts,
-                self.qp,
+                &self.quantizers(),
                 self.lambda,
                 self.angular_candidates,
             )
@@ -429,7 +463,7 @@ impl VvcBackend {
                 Some(&self.motion),
                 block,
                 &self.contexts,
-                self.qp,
+                &self.quantizers(),
                 self.lambda,
                 intra_mode,
             )

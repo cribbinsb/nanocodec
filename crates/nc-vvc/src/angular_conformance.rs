@@ -8,6 +8,10 @@ use nc_dsp::Dsp;
 use nc_encoder::{Block, PredictionMode};
 use std::process::Command;
 
+/// Round-to-nearest quantiser offset (1/512 step): the gate checks syntax,
+/// not the encoder's dead zone.
+const NEAREST_ROUNDING_512THS: i32 = 256;
+
 struct ForcedFrame {
     dsp: Dsp,
     source: Picture,
@@ -88,7 +92,10 @@ impl ForcedFrame {
                 block.x >> shift,
                 block.y >> shift,
                 &pred,
-                self.qp,
+                recon::Quant {
+                    qp: self.qp,
+                    rounding_512ths: NEAREST_ROUNDING_512THS,
+                },
             );
             recon::store(
                 &self.dsp,
