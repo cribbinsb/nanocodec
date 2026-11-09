@@ -93,6 +93,7 @@ export PATH=$HOME/.cargo/bin:$PATH
 cargo build --release                      # or with CARGO_TARGET_DIR=...
 tools/ci/check.sh                          # fmt, clippy -D warnings (x86/aarch64/wasm32), tests, checkasm, layering
 tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomdec/dav1d/ffmpeg
+tools/ci/hevc_conformance.sh               # HEVC decoder: 136 Main conformance streams, MD5-exact vs HM
 tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating point, all decoders
 tools/ci/capi_check.sh                     # C API: example built against the header reproduces the CLI's streams
 tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, timing/VFR, frame drop, scene cuts, intra refresh, loss recovery), all decoders + ours

@@ -91,6 +91,107 @@ Notes:
   `choose_intra_mode` in `code_luma_tree` (~0.3M); scratch buffers instead
   of zeroed stack arrays in the intra search.
 
+## Decoder conformance (2026-11-09, worktree `hevc-dec`)
+
+`nc_hevc::Decoder` is now a full **HEVC Main / Main Still Picture** decoder
+(H.265 A.3.2, A.3.5: any 8-bit 4:2:0 stream; Main 10 and RExt are rejected as
+unsupported). It replaced the subset decoder (`decoder*.rs`, deleted); code in
+`crates/nc-hevc/src/dec/` (module map in `dec/mod.rs`). Shared with the
+encoder: intra prediction (`predict.rs`, which gained `predict_smoothed` for
+`strong_intra_smoothing_enabled_flag`), scans, residual context selection,
+transforms and the nc-dsp kernels (MC, inverse transforms, deblocking, SAO
+edge). Encoder output is unchanged (byte-identical; it never uses the new code).
+
+**Conformance:** `tools/ci/hevc_conformance.sh` decodes the 136 Main-profile
+streams of the JCT-VC HEVC_v1 set and compares the MD5 of the output (output
+order, conformance window applied) with HM's: **136/136 pass** (the subset
+decoder: 0/136; it stopped at the first header outside its subset, mostly
+"DPB size"). Streams: `~/nanocodec-data/conformance/hevc/streams/<name>/`
+(untrusted data, one directory per zip); `tools/dev/hevc_conformance_fetch.py`
+downloads, extracts, selects Main/Main Still Picture by profile and writes
+`tools/ci/hevc_conformance_main.json` with HM's MD5 (HM's MD5 agrees with the
+MD5 shipped in every zip). Excluded: 11 Main 10 streams (incl. TSUNEQBD).
+Levels in the set reach 6.1 (PICSIZE 8440x1056 etc.); all decode.
+
+Gap table (features each conformance group exercises; streams before → after):
+
+| Feature | streams | before | after |
+|---|---|---|---|
+| B slices: bi-pred, full merge (combined/zero), AMVP, TMVP, MV clipping | 19 | 0 | 19 |
+| SAO (all types, across slices/tiles) | 10 | 0 | 10 |
+| POC, RPS (inter-RPS prediction), list modification | 9 | 0 | 9 |
+| cabac_init_flag / initType | 8 | 0 | 8 |
+| Transform trees and TU sizes | 8 | 0 | 8 |
+| Parameter sets (ids, repeats, HRD, filler, extensions) | 8 | 0 | 8 |
+| Deblocking control, offsets, disable flags | 7 | 0 | 7 |
+| Output: bumping, no_output_of_prior_pics, pic_output_flag | 6 | 0 | 6 |
+| WPP entropy sync | 6 | 0 | 6 |
+| AMP partitions | 5 | 0 | 5 |
+| PCM with loop-filter bypass | 5 | 0 | 5 |
+| cu_qp_delta, init QP | 4 | 0 | 4 |
+| Picture sizes (non-CTB multiples, 8x8 CBs, level-6 sizes) | 4 | 0 | 4 |
+| Scaling lists (SPS/PPS/default, prediction) | 4 | 0 | 4 |
+| Constrained intra prediction | 3 | 0 | 3 |
+| Dependent slice segments | 3 | 0 | 3 |
+| Entry points, slice header extension | 3 | 0 | 3 |
+| Intra prediction (strong smoothing, NxN) | 3 | 0 | 3 |
+| CABAC worst case (max bins) | 3 | 0 | 3 |
+| NAL types, CRA/BLA/RASL/RADL, EOS | 3 | 0 | 3 |
+| Lossless (cu_transquant_bypass) | 2 | 0 | 2 |
+| Tiles | 2 | 0 | 2 |
+| Temporal sub-layers | 2 | 0 | 2 |
+| Weighted prediction | 2 | 0 | 2 |
+| Coding structures | 2 | 0 | 2 |
+| Long-term refs, sign hiding, multiple slices, transform skip, conformance window | 1 each | 0 | 5 |
+
+**API:** `push_nal` / `push` (Annex B) feed NAL units in decoding order,
+`next_output` returns pictures in output order (bumping, C.5.2), `flush` ends
+the stream. `decode(packet)` keeps the old low-delay use (one access unit in,
+its picture out, decoding order; nothing queued). `nanocodec decode --codec
+hevc` now streams NAL units and writes output order, so it decodes any Main
+stream.
+
+**Speed on our own streams** (callgrind instructions, 30 frames, QP 32; the
+machine was at load 30–40 so wall times were noise): 720p Default 2.208G →
+2.114G (−4%), 720p Fast 2.160G → 1.959G (−9%), 1080p Default 3.921G →
+4.138G (+5.5%). Wall time, 300-frame 720p (best of 3, loaded machine): native
+3.06 s → 3.12 s, WASM (wasip1 + SIMD128 under node) 5.41 s → 5.98 s. The fast
+paths: default uni-prediction through nc-dsp MC (blocks split into power-of-
+two pieces), the nc-dsp SAO edge kernel for CTBs without slice/tile/PCM
+restrictions, sparse dequantisation, reused buffers.
+
+**Implementation notes / gotchas:**
+- CABAC engine (`dec/cabac.rs`) reads bytes exactly as HM does; PCM samples
+  and the next WPP/tile substream start at the next unread byte. Entry point
+  offsets are parsed and skipped (substreams are contiguous).
+- Availability (§6.4.1) is one function: same slice (dependent segments share
+  their slice), same tile, earlier in decoding order (CTB tile-scan order,
+  then z-order of 4x4 blocks inside the CTB). No progressive marking.
+- Deblocking: the q side's slice decides disable flag, offsets and
+  `slice_loop_filter_across_slices_enabled_flag` (as HM); PCM/lossless
+  samples are restored after the nc-dsp kernels ran. SAO: at a slice boundary
+  the later slice's flag decides.
+- After EOS the next CRA discards every picture still waiting
+  (NoOutputOfPriorPicsFlag is 1 for CRA, C.5.2.2); NoOutPrior_A and RAP_B
+  depend on it.
+- The DPB latency limit (`SpsMaxLatencyPictures`) is not applied: it only
+  makes output earlier, never changes its order.
+- Missing references are generated as grey pictures without motion (§8.3.3).
+
+**Next steps:** 1080p Default is 5.5% over the subset decoder: the deblocking
+boundary-strength pass walks every 4x4 block twice and SAO copies the whole
+picture (the encoder's band-wise SAO avoids that); bi-prediction and weighted
+prediction use scalar 14-bit interpolation (`dec/mc.rs`), which needs nc-dsp
+kernels (with checkasm) before B-frame streams are fast.
+
+**Fuzzing:** `decode_hevc` seeded with the 96 conformance bitstreams under
+256 KiB (corpus `~/nanocodec-data/fuzz/hevc-dec/corpus`), 2 x 15 min, 4
+workers. Found and fixed one panic (eager `then_some(rs - 1)` underflow in
+the SAO merge-candidate test at CTB 0). The only other artifact was a
+timeout: a 36 KB multi-picture mutation that takes 17 s in the unoptimised
+sanitizer build and 0.36 s in release. With whole-stream seeds, use
+`-timeout=60`.
+
 ## Intra NxN, transform trees and planned key CUs (2026-11-09, worktree `hevc-tools`)
 
 **Adopted in HEVC Default** (intra bundle: `intra_leaf_cost` 1,
