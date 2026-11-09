@@ -760,7 +760,24 @@ key in a 150-frame clip with a 10 s key period), periodic-key pulse −0.29 dB:
 NEUTRAL by the screen rule. Against the board's +0.36 dB pulse vs AV1 that
 would pass the 0.25 dB guard, but it costs quality on 2 s GOPs that J_real
 does not score (the 150 f runs above: about −0.1..−0.2 dB at equal rate).
-Not adopted; a coordinator call (an AV2 override in `DEFAULT_PARAMS`).
+**Adopted (coordinator decision, av2-next3):** AV2 `DEFAULT_PARAMS`
+`rate.key_level_offset` 3. Real use keys every ~10 s, where the pulse is
+visible and the 2 s cost does not apply. Confirmation on the current code
+(TRAIN periodic-key clips, 150 f, vs the same binary at 6): main pass
+identical, periodic-key pulse −0.29 dB (crowd_mot17_09 −0.67, static_cam22
+−0.82, texture_aerial −0.25 dB; bodycam, lowlight_bdd and pan unchanged:
+the floor is not binding there). Long GOP, 600 f 720p CBR 600, 6 → 3:
+
+| Clip, key period | PSNR-YUV | pulse |
+|---|---|---|
+| long_crowd_mot20_02, 2 s (50 f) | 36.545 → 36.434 (−0.11 dB) | +2.75 → +2.14 dB |
+| long_crowd_mot20_02, 10 s (250 f) | 36.707 → 36.647 (−0.06 dB) | +4.03 → +2.96 dB |
+| long_bodycam_airport_seg2, 2 s / 10 s | identical | identical |
+
+No drift (per-100-frame means track within 0.17 dB). Three-decoder gate
+(recon, ours, avmdec, dav2d md5): lowlight/crowd/static/pan CBR with keys
+every second, q180, random decisions: 6/6.
+
 
 **Lowlight class (+5.6% / +2.7% vs AV1):** at bb2e8022, lowlight_pp22_049's
 loss is luma (BD-Y +6.7%, −0.29 dB at equal rate; chroma level),
