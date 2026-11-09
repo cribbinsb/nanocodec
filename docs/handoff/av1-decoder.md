@@ -159,3 +159,49 @@ streams bit-exactly at least as fast:
 Parallelisable once `BlockSize`, the cell and the CDF set exist: transform
 kernels, inter kernels, loop restoration, film grain and palette/intrabc are
 independent of each other.
+
+## Parallel pieces and their interfaces (2026-11-09)
+
+Each piece below is a pure function of already-defined data, so it can be
+built and checkasm-tested before the block layer calls it. Each owner works
+in nc-dsp (scalar reference first, SIMD only where our streams are hot)
+plus, where stated, one decoder module; none touches `decoder/tile.rs`.
+Bit-exactness reference: libaom v3.15.3 C (BSD, local at
+`~/nanocodec-data/anchors/x86_64/src/libaom-v3.15.3`), via a throwaway C
+harness that produces golden vectors checked into the tests.
+
+1. **Inverse transforms (§7.13.2–3)** — nc-dsp `av1_inverse`: the 1-D DCT4–64,
+   ADST4/8/16, identity4–32 and flips; a 2-D entry
+   `av1_inverse_add(tx: Av1TxSize { width_log2, height_log2 }, kind: Av1TxType /* 16 */,
+   coeffs: &[i32] /* coded area, row-major, ≤ 32x32 */, eob: usize, dst: &mut PlaneViewMut)`
+   with the §7.13.3 row/column rounding, clamping and 64-point zero-out.
+   DCT_DCT on squares must dispatch to today's SIMD kernels (our streams).
+   Also the lossless WHT (`reversible_wht4.rs` may already fit).
+2. **Inter kernels (§7.11.3)** — nc-dsp `av1_mc`: sub-pel prediction with
+   the four filter families and dual filters (`Av1Filter { Regular, Smooth,
+   Sharp, Bilinear }` per direction, 4-tap for sides ≤ 4) to the §7.11.3.4
+   intermediate precision; the scaled-reference path (§7.11.3.3); compound
+   blends: average, distance weights (§7.11.3.15), wedge masks (table
+   generation §7.11.3.11) and difference-weighted masks (§7.11.3.12),
+   inter-intra blending (§7.11.3.13); OBMC blending (§7.11.3.10); the warp
+   filter plus the pure `warp_estimation` and `setup_shear` (§7.11.3.5–8).
+   Today's regular 8-tap SIMD stays the special case.
+3. **Loop restoration and superres (§7.16, §7.17)** — nc-dsp kernels plus
+   `decoder/restoration.rs`: `apply(frame: &mut Picture, boundaries:
+   &StripeBoundaries /* deblocked rows saved before CDEF, §7.17 */,
+   units: &RestorationUnits /* per plane: LrType + Wiener taps or SgrProj
+   set and xqd */, sizes: [usize; 3])`, and `superres_upscale` (§7.16).
+   The per-unit syntax (§5.11.57–58) is read later by the block layer into
+   `RestorationUnits`.
+4. **Film grain (§7.18.3)** — `decoder/film_grain.rs`:
+   `apply(params: &FilmGrainParams, input: &Picture, output: &mut Picture)`
+   with `FilmGrainParams` exactly as `frame_header` parses it today. Output
+   only, so it never touches references. One vector (`23-film_grain-50`).
+5. **Palette and intra block copy** — not yet: they need the decoder-owned
+   mode info (colour cache from neighbours) and CDF set. Next to staff once
+   those land.
+
+The critical path stays with this agent: decoder-owned mode-info cell and
+CDF set, then rectangular blocks through the block layer (contexts,
+transform walk, intra, loop filter, CDEF), then the inter syntax and MV
+stack that call piece 2.
