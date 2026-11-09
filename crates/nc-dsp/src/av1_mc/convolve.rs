@@ -1,0 +1,298 @@
+//! Block inter prediction (AV1 §7.11.3.4): a horizontal filter pass into an
+//! intermediate array rounded by `InterRound0`, then a vertical pass rounded
+//! by `InterRound1`, stepping `xStep`/`yStep` 1/1024 samples per output
+//! sample (1024 unless the reference is scaled).
+//!
+//! The output precision depends on how the prediction is used:
+//! [`Dsp::av1_predict`] gives final 8-bit samples (`InterRound1` = 11, then
+//! `Clip1`), [`Dsp::av1_predict_compound`] the compound precision
+//! (`InterRound1` = 7, [`INTER_POST_ROUND`](super::INTER_POST_ROUND) bits
+//! above pixels) that the compound blends and masks take.
+
+use nc_common::{PlaneView, PlaneViewMut};
+
+use super::filter::{AV1_FILTER_TAPS, AV1_SUBPEL_POSITIONS, Av1Filter, Av1Filters};
+use super::{INTER_ROUND0, INTER_ROUND1_COMPOUND, INTER_ROUND1_FINAL, clip_pixel, round2};
+use crate::{BlockSize, Dsp, Filter};
+
+/// `SCALE_SUBPEL_BITS`: positions and steps are in 1/1024 samples.
+pub const AV1_SCALE_SUBPEL_BITS: u32 = 10;
+/// The step of an unscaled reference: one sample.
+pub const AV1_UNSCALED_STEP: u32 = 1 << AV1_SCALE_SUBPEL_BITS;
+/// Bits of a 1/1024 position below the 1/16 filter phase
+/// (`SCALE_EXTRA_BITS`).
+const SCALE_EXTRA_BITS: u32 = AV1_SCALE_SUBPEL_BITS - AV1_SUBPEL_POSITIONS.trailing_zeros();
+/// Mask of the 1/1024 fraction of a position.
+const SCALE_FRACTION_MASK: u32 = AV1_UNSCALED_STEP - 1;
+/// Largest step a conformant stream needs: a reference at most twice the
+/// frame size (AV1 §7.11.3.3, `2 * FrameWidth >= RefUpscaledWidth`).
+pub const AV1_MAX_STEP: u32 = 2 * AV1_UNSCALED_STEP;
+/// Widest and tallest prediction block (`MAX_SB_SIZE`).
+pub const AV1_MAX_PREDICTION_EDGE: usize = 128;
+
+/// Where one direction of a prediction samples its window: the start
+/// position's fraction of a sample (`startX & 1023`) and the step per
+/// output sample, both in 1/1024 samples.
+///
+/// The window starts [`AV1_FILTER_BEFORE`](super::filter::AV1_FILTER_BEFORE)
+/// samples before the start position's integer sample (`startX >> 10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Av1McAxis {
+    /// Fraction of a sample at the first output sample, below 1024.
+    pub position: u32,
+    /// Step per output sample: 1024 unscaled, otherwise `xStep`/`yStep`
+    /// (at most [`AV1_MAX_STEP`]).
+    pub step: u32,
+}
+
+impl Av1McAxis {
+    /// An unscaled direction at 1/16-sample phase `frac` (below 16).
+    #[must_use]
+    pub const fn unscaled(frac: usize) -> Self {
+        Self {
+            position: (frac as u32) << SCALE_EXTRA_BITS,
+            step: AV1_UNSCALED_STEP,
+        }
+    }
+
+    /// Window samples this direction reads for `length` output samples:
+    /// up to the last output sample's integer position plus the filter
+    /// taps (`length + 7` unscaled).
+    #[must_use]
+    pub const fn span(self, length: usize) -> usize {
+        let last = self.position as usize + self.step as usize * (length - 1);
+        (last >> AV1_SCALE_SUBPEL_BITS) + AV1_FILTER_TAPS
+    }
+
+    /// The constant 1/16 phase of an unscaled direction.
+    const fn unscaled_phase(self) -> Option<usize> {
+        if self.step == AV1_UNSCALED_STEP {
+            Some((self.position >> SCALE_EXTRA_BITS) as usize)
+        } else {
+            None
+        }
+    }
+
+    /// The window sample (before the taps) and the 1/16 filter phase of
+    /// output sample `index`.
+    fn sample(self, index: usize) -> (usize, usize) {
+        let position = self.position as usize + self.step as usize * index;
+        (
+            position >> AV1_SCALE_SUBPEL_BITS,
+            (position & SCALE_FRACTION_MASK as usize) >> SCALE_EXTRA_BITS,
+        )
+    }
+}
+
+/// The §7.11.3.4 filter passes over `window` for a `w`x`h` block; `store`
+/// receives each output sample `(row, column, Round2(sum, round1))`.
+fn block_inter_prediction(
+    filters: Av1Filters,
+    window: &PlaneView<'_>,
+    (w, h): (usize, usize),
+    (x, y): (Av1McAxis, Av1McAxis),
+    round1: u32,
+    mut store: impl FnMut(usize, usize, i32),
+) {
+    check_prediction(window, (w, h), (x, y));
+    let kernel_x = filters.x.kernel(w);
+    let kernel_y = filters.y.kernel(h);
+    let rows = y.span(h);
+    let mut intermediate = vec![0i32; rows * w];
+    for (r, line) in intermediate.chunks_exact_mut(w).enumerate() {
+        let source = window.row(r);
+        for (c, out) in line.iter_mut().enumerate() {
+            let (start, phase) = x.sample(c);
+            let sum: i32 = kernel_x[phase]
+                .iter()
+                .zip(&source[start..start + AV1_FILTER_TAPS])
+                .map(|(&t, &s)| i32::from(t) * i32::from(s))
+                .sum();
+            *out = round2(sum, INTER_ROUND0);
+        }
+    }
+    for r in 0..h {
+        let (start, phase) = y.sample(r);
+        for c in 0..w {
+            let sum: i32 = kernel_y[phase]
+                .iter()
+                .enumerate()
+                .map(|(t, &tap)| i32::from(tap) * intermediate[(start + t) * w + c])
+                .sum();
+            store(r, c, round2(sum, round1));
+        }
+    }
+}
+
+/// Panics unless the block size, positions and window are in range.
+fn check_prediction(
+    window: &PlaneView<'_>,
+    (w, h): (usize, usize),
+    (x, y): (Av1McAxis, Av1McAxis),
+) {
+    assert!(
+        (1..=AV1_MAX_PREDICTION_EDGE).contains(&w) && (1..=AV1_MAX_PREDICTION_EDGE).contains(&h),
+        "AV1 prediction block {w}x{h} out of range"
+    );
+    for axis in [x, y] {
+        assert!(
+            axis.position < AV1_UNSCALED_STEP && (1..=AV1_MAX_STEP).contains(&axis.step),
+            "AV1 prediction position {axis:?} out of range"
+        );
+    }
+    assert!(
+        window.width() >= x.span(w) && window.height() >= y.span(h),
+        "AV1 prediction window {}x{} is smaller than {}x{}",
+        window.width(),
+        window.height(),
+        x.span(w),
+        y.span(h)
+    );
+}
+
+/// The encoder's prediction kernel for this case, if one exists: unscaled,
+/// one of the three 8-tap families in both directions, and a block both of
+/// whose edges are 4 to 64 samples (powers of two).
+fn simd_case(
+    filters: Av1Filters,
+    (w, h): (usize, usize),
+    (x, y): (Av1McAxis, Av1McAxis),
+) -> Option<(Filter, BlockSize, usize, usize)> {
+    let filter = match filters {
+        Av1Filters {
+            x: Av1Filter::Regular,
+            y: Av1Filter::Regular,
+        } => Filter::Av1,
+        Av1Filters {
+            x: Av1Filter::Smooth,
+            y: Av1Filter::Smooth,
+        } => Filter::Av1Smooth,
+        Av1Filters {
+            x: Av1Filter::Sharp,
+            y: Av1Filter::Sharp,
+        } => Filter::Av1Sharp,
+        _ => return None,
+    };
+    let size = BlockSize::new(w, h)?;
+    Some((filter, size, x.unscaled_phase()?, y.unscaled_phase()?))
+}
+
+impl Dsp {
+    /// Predict a `w`x`h` block from `window` into `dst` at final 8-bit
+    /// precision (AV1 §7.11.3.4 with `InterRound1` = 11, then `Clip1`):
+    /// the prediction of a single-reference block.
+    ///
+    /// `window` starts 3 samples up and left of the block's integer
+    /// reference position and covers [`Av1McAxis::span`] samples in each
+    /// direction. Unscaled single-family blocks of 4 to 64 samples run the
+    /// SIMD prediction kernels; everything else the scalar reference.
+    ///
+    /// # Panics
+    ///
+    /// If a block edge is not 1 to 128, a position or step is out of range,
+    /// the window is too small or `dst` does not cover the block.
+    pub fn av1_predict(
+        &self,
+        filters: Av1Filters,
+        window: &PlaneView<'_>,
+        (w, h): (usize, usize),
+        (x, y): (Av1McAxis, Av1McAxis),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        if let Some((filter, size, frac_x, frac_y)) = simd_case(filters, (w, h), (x, y)) {
+            self.predict(filter, size, window, frac_x, frac_y, dst);
+            return;
+        }
+        assert!(
+            dst.width() >= w && dst.height() >= h,
+            "AV1 prediction destination {}x{} is smaller than {w}x{h}",
+            dst.width(),
+            dst.height()
+        );
+        block_inter_prediction(
+            filters,
+            window,
+            (w, h),
+            (x, y),
+            INTER_ROUND1_FINAL,
+            |r, c, v| {
+                dst.row_mut(r)[c] = clip_pixel(v);
+            },
+        );
+    }
+
+    /// Predict a `w`x`h` block from `window` at compound precision (AV1
+    /// §7.11.3.4 with `InterRound1` = 7) into `dst` (`h` rows of `w` at
+    /// `dst_stride`): one of the two predictions a compound blend or mask
+    /// combines. `window` as for [`Self::av1_predict`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_predict`], or if `dst` is too short.
+    pub fn av1_predict_compound(
+        &self,
+        filters: Av1Filters,
+        window: &PlaneView<'_>,
+        (w, h): (usize, usize),
+        (x, y): (Av1McAxis, Av1McAxis),
+        dst: &mut [i16],
+        dst_stride: usize,
+    ) {
+        assert!(
+            dst_stride >= w && dst.len() >= (h - 1) * dst_stride + w,
+            "AV1 compound prediction buffer too small for {w}x{h}"
+        );
+        block_inter_prediction(
+            filters,
+            window,
+            (w, h),
+            (x, y),
+            INTER_ROUND1_COMPOUND,
+            |r, c, v| {
+                dst[r * dst_stride + c] = v as i16;
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SIMD shortcut equals the scalar §7.11.3.4 passes it replaces.
+    #[test]
+    fn simd_shortcut_matches_the_reference_passes() {
+        let dsp = Dsp::new();
+        let (w, h) = (16, 8);
+        let stride = w + AV1_FILTER_TAPS;
+        let samples: Vec<u8> = (0..stride * (h + AV1_FILTER_TAPS))
+            .map(|i| (i * 37 % 251) as u8)
+            .collect();
+        let window = PlaneView::new(&samples, stride, stride, h + AV1_FILTER_TAPS).unwrap();
+        for filter in [Av1Filter::Regular, Av1Filter::Smooth, Av1Filter::Sharp] {
+            for (fx, fy) in [(0, 0), (5, 0), (0, 9), (3, 15)] {
+                let axes = (Av1McAxis::unscaled(fx), Av1McAxis::unscaled(fy));
+                let mut fast = vec![0u8; w * h];
+                let mut view = PlaneViewMut::new(&mut fast, w, w, h).unwrap();
+                dsp.av1_predict(Av1Filters::both(filter), &window, (w, h), axes, &mut view);
+                let mut reference = vec![0u8; w * h];
+                block_inter_prediction(
+                    Av1Filters::both(filter),
+                    &window,
+                    (w, h),
+                    axes,
+                    INTER_ROUND1_FINAL,
+                    |r, c, v| {
+                        reference[r * w + c] = clip_pixel(v);
+                    },
+                );
+                assert_eq!(
+                    fast,
+                    reference,
+                    "{filter:?} phase ({fx}, {fy}) on {:?}",
+                    dsp.isa()
+                );
+            }
+        }
+    }
+}

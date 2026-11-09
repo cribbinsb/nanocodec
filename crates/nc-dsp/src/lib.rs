@@ -15,6 +15,7 @@
 //!   [`Dsp::with_isa`] (used by tests and benchmarks).
 //! - SIMD modules contain kernels only, never control logic.
 
+pub mod av1_mc;
 mod av2_intra;
 mod av2_txfm;
 mod block;
