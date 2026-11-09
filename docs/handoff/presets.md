@@ -199,6 +199,19 @@ worst-1% Y +6.4 (over the +5-point allowance), crowd vs SVT about -2.3 ->
 -1.2. Its CPU saving mostly went away once Fast codes P-frame intra DC-only
 (e523a2cc): host P instructions at QP 36 gate 32/64/128 -0.83/-0.86/-0.73%.
 
+## Ratios after the trellis Defaults (2026-11-09, HEAD 7e0fe830)
+
+Default/Fast: x86 callgrind P instructions (crowd09 + bc1) and Jetson CPU
+(core 3, 150f, 3 rotated rounds, median, geomean crowd09 + bodycam_airport;
+script `~/nanocodec-data/work/presets2-ratio_time.sh` on the Jetson), combined
+2:1 Jetson:x86:
+- AV1 q180: x86 1.67, Jetson 1.52 -> 1.57x; q220: 1.47 / 1.44 -> 1.45x.
+- HEVC QP 36: 1.65 / 1.50 -> 1.55x; QP 42: 1.50 / 1.49 -> 1.49x.
+AV1 Default q220 bundle (trellis_states 2, tx-split energy 0.1, CDEF row
+step 2, refine_cheap_min 0; +6.9% q220): J_real 150f -0.7 / -0.0, no guard,
+J at k 0.1 about +0.34: dropped (no subset can pass). Remaining AV1 Default
+arm: the key-intra bundle (-0.4 J at k 0.1), pending Mark's key-spike call.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
