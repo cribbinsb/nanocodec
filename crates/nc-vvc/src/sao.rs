@@ -32,17 +32,39 @@ fn bounds(
         ((y + CTU_SIZE) >> shift).min(height - vertical),
     )
 }
+/// Largest edge-offset magnitude (`sao_offset_abs`, 8-bit).
+const MAX_OFFSET: i32 = 7;
+
+/// Each category's offset of least `error + lambda * bits` over magnitudes
+/// 0..=7 (signs fixed by category), and the summed cost.
+///
+/// Only magnitudes up to the ceiling of the error's unconstrained minimum
+/// (`sum / count` towards the category's sign) are priced: above it the
+/// error grows strictly with the magnitude and the bits never fall, so no
+/// larger magnitude costs less, and the first of equal costs is kept as in
+/// a full scan.
 fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
     let mut chosen = [0; 4];
     let mut cost = 0.;
     for (i, offset) in chosen.iter_mut().enumerate() {
-        let sign = if i < 2 { 1 } else { -1 };
-        let (value, rd) = (0..=7)
+        let sign: i32 = if i < 2 { 1 } else { -1 };
+        let (count, toward) = (stats.count[i], i64::from(sign) * stats.sum[i]);
+        let largest = if count <= 0 || toward <= 0 {
+            0
+        } else {
+            (toward as u64)
+                .div_ceil(count as u64)
+                .min(MAX_OFFSET as u64) as i32
+        };
+        let (value, rd) = (0..=largest)
             .map(|abs| {
                 let value = abs * sign;
                 let error =
                     stats.count[i] * i64::from(value * value) - 2 * stats.sum[i] * i64::from(value);
-                (value, error as f32 + lambda * ((abs + 1).min(7) as f32))
+                (
+                    value,
+                    error as f32 + lambda * ((abs + 1).min(MAX_OFFSET) as f32),
+                )
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap();
