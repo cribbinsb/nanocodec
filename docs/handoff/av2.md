@@ -344,7 +344,8 @@ avmdec, dav2d and our decoder.
     `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
     large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.
   - Inter transform types (branch `av2-intertx`, `av2.inter_tx_types`,
-    default 2): P frames code `reduced_tx_set_used = 0` (`TxSetMode::Full`).
+    default 0 since the follow-up: the quality gain does not pay for the
+    CPU at AV2's position, J_real with dCPU about +3.8%; 2 enables): P frames code `reduced_tx_set_used = 0` (`TxSetMode::Full`).
     Inter luma TX4/TX8 then signal `EXT_TX_SET_ALL16`, TX16
     `EXT_TX_SET_DTT9_IDTX_1DDCT` (AVM `av2_write_tx_type` eset 1/2: set flag
     `inter_tx_type_set`, then `inter_tx_type_idx` below 8 or
