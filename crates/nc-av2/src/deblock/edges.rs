@@ -62,14 +62,16 @@ const CHROMA_LENGTH_16: (u8, u8) = (10, 10);
 const CHROMA_LENGTH_8_SUPERBLOCK: (u8, u8) = (6, 8);
 const CHROMA_LENGTH_16_SUPERBLOCK: (u8, u8) = (6, 10);
 
-/// What one coded block contributes to its edges.
+/// What one coded block contributes to its edges. Positions are `u16`
+/// (pictures stay below 2^16 samples) and the side `u8` (at most 64), so a
+/// record is 8 bytes instead of 32 (read for every filtered edge segment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BlockEdges {
     /// Top-left luma sample.
-    pub x: usize,
-    pub y: usize,
+    pub x: u16,
+    pub y: u16,
     /// Side of the square block in luma samples.
-    pub size: usize,
+    pub size: u8,
     /// Luma transform size (the whole block for a skipped inter block,
     /// AVM `max_txsize_rect_lookup`).
     pub luma_tx: TxSize,
@@ -118,9 +120,9 @@ impl EdgeGrid {
     pub fn record(&mut self, block: BlockEdges) {
         let index = u32::try_from(self.blocks.len()).expect("a picture has fewer than 2^32 blocks");
         self.blocks.push(block);
-        let first_column = block.x >> MI_LOG2;
-        let first_row = block.y >> MI_LOG2;
-        let units = block.size >> MI_LOG2;
+        let first_column = usize::from(block.x) >> MI_LOG2;
+        let first_row = usize::from(block.y) >> MI_LOG2;
+        let units = usize::from(block.size) >> MI_LOG2;
         for row in first_row..(first_row + units).min(self.rows) {
             let start = row * self.columns + first_column;
             let end = row * self.columns + (first_column + units).min(self.columns);
@@ -226,7 +228,7 @@ impl EdgeLines<'_> {
 
     /// This plane's view of `block`.
     fn plane_block(&self, block: BlockEdges) -> PlaneBlock {
-        let origin = if self.vertical { block.x } else { block.y } >> self.shift;
+        let origin = usize::from(if self.vertical { block.x } else { block.y }) >> self.shift;
         let (tx, qindex) = if self.luma {
             (block.luma_tx, block.luma_qindex)
         } else {
@@ -242,7 +244,8 @@ impl EdgeLines<'_> {
 
     /// End of `block` along the edge lines, in plane samples.
     fn along_end(&self, block: BlockEdges) -> usize {
-        (if self.vertical { block.y } else { block.x } + block.size) >> self.shift
+        (usize::from(if self.vertical { block.y } else { block.x }) + usize::from(block.size))
+            >> self.shift
     }
 
     /// The filter of every segment of the edge line at `coordinate` (q0's

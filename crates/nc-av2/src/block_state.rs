@@ -285,10 +285,11 @@ impl BlockState {
             planes: std::array::from_fn(|plane| {
                 let (px, py, side) = plane_area(plane, x, y, size);
                 let contexts = &self.coefficients[plane];
-                (
-                    contexts.above[px..px + side].to_vec(),
-                    contexts.left[py..py + side].to_vec(),
-                )
+                let mut above = [0; MAX_SAVED_CONTEXTS];
+                let mut left = [0; MAX_SAVED_CONTEXTS];
+                above[..side].copy_from_slice(&contexts.above[px..px + side]);
+                left[..side].copy_from_slice(&contexts.left[py..py + side]);
+                (above, left)
             }),
             x,
             y,
@@ -301,8 +302,8 @@ impl BlockState {
         for (plane, (above, left)) in saved.planes.iter().enumerate() {
             let (px, py, side) = plane_area(plane, saved.x, saved.y, saved.size);
             let contexts = &mut self.coefficients[plane];
-            contexts.above[px..px + side].copy_from_slice(above);
-            contexts.left[py..py + side].copy_from_slice(left);
+            contexts.above[px..px + side].copy_from_slice(&above[..side]);
+            contexts.left[py..py + side].copy_from_slice(&left[..side]);
         }
     }
 
@@ -318,10 +319,15 @@ impl BlockState {
     }
 }
 
-/// Coefficient contexts saved around one block.
+/// Context units along one side of the largest (64×64 luma) block.
+const MAX_SAVED_CONTEXTS: usize = 64 / CONTEXT_UNIT;
+
+/// Coefficient contexts saved around one block, in fixed arrays: saving
+/// is per inter trial, and six small allocations each time were a visible
+/// share of the allocator and `memcpy` time on the Jetson.
 #[derive(Debug, Clone)]
 pub(crate) struct SavedContexts {
-    planes: [(Vec<u8>, Vec<u8>); 3],
+    planes: [([u8; MAX_SAVED_CONTEXTS], [u8; MAX_SAVED_CONTEXTS]); 3],
     x: usize,
     y: usize,
     size: usize,

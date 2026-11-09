@@ -2126,9 +2126,10 @@ pub(crate) fn block_edges(
     layout: Layout,
     skipped_inter: bool,
 ) -> BlockEdges {
+    let narrow = |v: usize| u16::try_from(v).expect("picture coordinates fit u16");
     BlockEdges {
-        x,
-        y,
+        x: narrow(x),
+        y: narrow(y),
         size: 1 << layout.block_log2,
         luma_tx: layout.luma,
         chroma_tx: layout.chroma,

@@ -39,10 +39,30 @@ const EIGHTHS: i32 = 8;
 /// Largest stored vector component magnitude.
 const MAX_COMPONENT: i32 = 32766;
 
+/// A stored inter vector. Components fit `i16`: [`ReferenceGrid::commit`]
+/// rejects magnitudes above [`MAX_COMPONENT`]. The narrow fields keep a
+/// [`Cell`] at 10 bytes instead of 24 (the grid is read for every
+/// candidate list, and on the Jetson its cache footprint shows).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
-    vector: Vector,
+    row: i16,
+    col: i16,
     is_new: bool,
+}
+
+impl Entry {
+    fn new((row, col): Vector, is_new: bool) -> Self {
+        let narrow = |v: i32| i16::try_from(v).expect("components are checked on commit");
+        Self {
+            row: narrow(row),
+            col: narrow(col),
+            is_new,
+        }
+    }
+
+    fn vector(self) -> Vector {
+        (i32::from(self.row), i32::from(self.col))
+    }
 }
 
 /// Coding state of one 8×8 cell. Intra blocks are coded but never match
@@ -51,9 +71,10 @@ struct Entry {
 enum Cell {
     Uncoded,
     /// A coded block, identified by its first column (AVM `mi_col_start`,
-    /// enough to tell blocks apart within one row), with its motion when inter.
+    /// enough to tell blocks apart within one row; below
+    /// [`MAX_DIMENSION`], so `u16`), with its motion when inter.
     Coded {
-        column: usize,
+        column: u16,
         motion: Option<Entry>,
     },
 }
@@ -205,8 +226,8 @@ impl ReferenceGrid {
         let mut vectors = [(0, 0); 2];
         let mut count = 0;
         for entry in scan.flatten() {
-            if count == 0 || vectors[0] != entry.vector {
-                vectors[count] = entry.vector;
+            if count == 0 || vectors[0] != entry.vector() {
+                vectors[count] = entry.vector();
                 count += 1;
                 if count == vectors.len() {
                     break;
@@ -255,7 +276,7 @@ impl ReferenceGrid {
         {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
-        self.fill(x, y, size, Some(Entry { vector, is_new }))
+        self.fill(x, y, size, Some(Entry::new(vector, is_new)))
     }
 
     /// Record a coded intra block, which provides no motion candidates.
@@ -276,8 +297,9 @@ impl ReferenceGrid {
         {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
+        let column = u16::try_from(x).expect("checked against the picture width");
         for index in cells {
-            self.cells[index] = Cell::Coded { column: x, motion };
+            self.cells[index] = Cell::Coded { column, motion };
         }
         Ok(())
     }
