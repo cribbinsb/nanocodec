@@ -370,6 +370,15 @@ avmdec, dav2d and our decoder.
       worst bodycam_antare +0.8%; every clip better on J). P frame
       instructions +13% on the screened base (203M -> 229M), +7.5% after
       rebasing on f3acd77 (160M -> 172M; key 1380M).
+    - With CPU weighed (follow-up): P instructions per gate (current base,
+      mode 0 160.6M): min_nonzero 2 172.0M (+7.1%), 4 166.4M (+3.6%), 8
+      161.3M (+0.4%); the typed kernels already run the beb6e5c SIMD
+      (f3acd77 only changed the scalar table). Gate 8, J_real with dCPU:
+      proxy-4 −0.3%, proxy-6 +0.1% (guard: worst VMAF NEG +2.36 >
+      +2.00; bodycam_antare w1%NEG +8.9%). The full search gains only
+      ~0.7% quality, below the CPU price of any gate that keeps it, so the
+      default is 0. Making it pay needs a much cheaper decision (e.g. a
+      residual-shape predictor choosing one candidate without trials).
     - Mode 1 (stay on set 1, search inter IDTX), proxy-4 vs 0: J_real
       +0.3% (static_cam22 +0.9%, VMAF v1 +4.9%): IDTX alone does not pay
       on camera content; kept as an option, not screened further.
