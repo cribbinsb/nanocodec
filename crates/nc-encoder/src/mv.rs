@@ -6,7 +6,10 @@
 //! refinement comes later, in the same type.
 
 /// Quarter-sample units per luma sample.
-pub const MV_UNITS_PER_SAMPLE: i32 = 4;
+pub const MV_UNITS_PER_SAMPLE: i32 = 1 << MV_FRACTION_BITS;
+
+/// Bits of a vector component below the whole sample.
+const MV_FRACTION_BITS: u32 = 2;
 
 /// A motion vector in quarter luma samples.
 ///
@@ -37,17 +40,28 @@ impl Mv {
     /// True if both components are whole samples.
     #[must_use]
     pub fn is_full_pel(self) -> bool {
-        i32::from(self.x) % MV_UNITS_PER_SAMPLE == 0 && i32::from(self.y) % MV_UNITS_PER_SAMPLE == 0
+        self.fraction() == (0, 0)
     }
 
     /// The whole-sample displacement `(x, y)`, rounding towards minus
     /// infinity for sub-sample vectors.
     #[must_use]
     pub fn full_pel(self) -> (i32, i32) {
+        // An arithmetic shift rounds towards minus infinity: `div_euclid` by
+        // the power-of-two unit, without its sign fix-ups (mode decision
+        // takes this per measured vector).
         (
-            i32::from(self.x).div_euclid(MV_UNITS_PER_SAMPLE),
-            i32::from(self.y).div_euclid(MV_UNITS_PER_SAMPLE),
+            i32::from(self.x) >> MV_FRACTION_BITS,
+            i32::from(self.y) >> MV_FRACTION_BITS,
         )
+    }
+
+    /// The sub-sample phase `(x, y)` in `0..MV_UNITS_PER_SAMPLE`: the
+    /// remainder of [`Mv::full_pel`] (`rem_euclid` by the unit).
+    #[must_use]
+    pub fn fraction(self) -> (i32, i32) {
+        let mask = MV_UNITS_PER_SAMPLE - 1;
+        (i32::from(self.x) & mask, i32::from(self.y) & mask)
     }
 }
 
@@ -62,5 +76,20 @@ mod tests {
         assert!(mv.is_full_pel());
         assert_eq!(mv.full_pel(), (-3, 7));
         assert!(!Mv { x: 1, y: 0 }.is_full_pel());
+    }
+
+    #[test]
+    fn full_pel_and_fraction_are_euclidean() {
+        for x in i16::MIN..=i16::MAX {
+            let mv = Mv {
+                x,
+                y: x.wrapping_neg(),
+            };
+            let units = MV_UNITS_PER_SAMPLE;
+            let (vx, vy) = (i32::from(mv.x), i32::from(mv.y));
+            assert_eq!(mv.full_pel(), (vx.div_euclid(units), vy.div_euclid(units)));
+            assert_eq!(mv.fraction(), (vx.rem_euclid(units), vy.rem_euclid(units)));
+            assert_eq!(mv.is_full_pel(), vx % units == 0 && vy % units == 0);
+        }
     }
 }

@@ -5,6 +5,11 @@
 /// blocks down to 4x4).
 const EDGES: [usize; 5] = [4, 8, 16, 32, 64];
 
+/// The smallest edge: edge class `c` is `MIN_EDGE << c`. Every kernel call
+/// asks for its block's width and height; a shift needs no table load and
+/// no bounds check, unlike indexing [`EDGES`].
+const MIN_EDGE: usize = EDGES[0];
+
 /// A block size with width and height each one of 4, 8, 16, 32 or 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockSize {
@@ -29,13 +34,13 @@ impl BlockSize {
     /// Width in samples.
     #[must_use]
     pub const fn width(self) -> usize {
-        EDGES[self.width_class as usize]
+        MIN_EDGE << self.width_class
     }
 
     /// Height in samples.
     #[must_use]
     pub const fn height(self) -> usize {
-        EDGES[self.height_class as usize]
+        MIN_EDGE << self.height_class
     }
 
     /// Index of the width in 4, 8, 16, 32, 64; kernels are dispatched per width.

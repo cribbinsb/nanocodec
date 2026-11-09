@@ -879,9 +879,7 @@ impl<'a> Measurer<'a> {
         if !self.allows(mv) {
             return FORBIDDEN_STATS;
         }
-        if mv.x.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
-            && mv.y.rem_euclid(MV_UNITS_PER_SAMPLE as i16) == 0
-        {
+        if mv.is_full_pel() {
             // Whole-sample vectors are copies under any filter.
             return self.measure(mv);
         }
@@ -899,10 +897,9 @@ impl<'a> Measurer<'a> {
         debug_assert!(!mv.is_full_pel());
         let n = self.block.size();
         let (dx, dy) = mv.full_pel();
-        let units = MV_UNITS_PER_SAMPLE;
-        let per_unit = filter.positions() as i32 / units;
-        let fx = (i32::from(mv.x).rem_euclid(units) * per_unit) as usize;
-        let fy = (i32::from(mv.y).rem_euclid(units) * per_unit) as usize;
+        let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
+        let (phase_x, phase_y) = mv.fraction();
+        let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
         let before = filter.before() as isize;
         let span = n + filter.taps() - 1;
         let (x0, y0) = (
@@ -1005,11 +1002,13 @@ impl<'a> Measurer<'a> {
         }
         let n = self.block.size();
         let (dx, dy) = mv.full_pel();
-        let units = MV_UNITS_PER_SAMPLE;
         // Bilinear kernel offsets are in 1/8 samples.
-        let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / units;
-        let fx = (i32::from(mv.x).rem_euclid(units) * to_eighths) as usize;
-        let fy = (i32::from(mv.y).rem_euclid(units) * to_eighths) as usize;
+        let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / MV_UNITS_PER_SAMPLE;
+        let (phase_x, phase_y) = mv.fraction();
+        let (fx, fy) = (
+            (phase_x * to_eighths) as usize,
+            (phase_y * to_eighths) as usize,
+        );
         let span = n + 1;
         let (x, y) = (self.origin.0 + dx as isize, self.origin.1 + dy as isize);
         // Every vector reads a (n + 1)-square window: within the padded
