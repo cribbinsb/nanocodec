@@ -55,6 +55,11 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             Some(super::neon_forward::forward_16_raster),
             Some(super::neon_forward::forward_32_raster),
         ],
+        forward_dct_low: [
+            Some(super::neon_forward::forward_16_low),
+            Some(super::neon_forward::forward_32_low),
+            Some(super::neon_forward::forward_64_low),
+        ],
     }
 }
 

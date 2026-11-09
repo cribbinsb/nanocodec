@@ -106,6 +106,47 @@ pub fn forward_dct(dsp: &Dsp, tx: TxSize, residual: &[i16], stride: usize, out: 
     }
 }
 
+/// Which blocks the encoder transforms with the low-frequency forward
+/// (`av1.partial_forward`, `av1.partial_forward16_min_q`): only the
+/// [`nc_dsp::av1_low_keep`] lowest frequencies per dimension are computed,
+/// the rest are coded as zero. Encoder-side only: the decoder inverts what
+/// was coded, exactly.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ForwardPolicy {
+    /// 32x32 and 64x64 blocks keep their low 16x16.
+    pub large: bool,
+    /// 16x16 blocks keep their low 8x8.
+    pub medium: bool,
+}
+
+impl ForwardPolicy {
+    /// Whether `tx` uses the low-frequency forward.
+    #[must_use]
+    pub fn low(self, tx: TxSize) -> bool {
+        match tx.size() {
+            32 | 64 => self.large,
+            16 => self.medium,
+            _ => false,
+        }
+    }
+}
+
+/// [`forward_dct`], or the low-frequency forward where `policy` says so.
+pub fn forward_dct_with(
+    dsp: &Dsp,
+    policy: ForwardPolicy,
+    tx: TxSize,
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
+    if policy.low(tx) {
+        dsp.av1_forward_dct_low(tx.size(), residual, stride, out);
+    } else {
+        forward_dct(dsp, tx, residual, stride, out);
+    }
+}
+
 /// Inverse 2-D DCT of `coeffs` (dequantised, `coded_size()²`, libaom
 /// layout), added to the prediction already in `dst` (rows at `stride`)
 /// with 8-bit clipping. Bit-exact with AV1 §7.13.3.

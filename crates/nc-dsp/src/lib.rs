@@ -80,6 +80,7 @@ pub use mc::Filter;
 pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use sample::Moments;
 pub use sao::{SAO_EO_NEIGHBOURS, SaoStats};
+pub use txfm::low_keep as av1_low_keep;
 pub use txfm::{Av1Quantizer, DctSize};
 
 /// Shared basic intra prediction kernels and reconstructed edges.

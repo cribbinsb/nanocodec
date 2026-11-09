@@ -375,7 +375,7 @@ unsafe fn forward_32_wide_reference(residual: &[i16], stride: usize, out: &mut [
 pub(crate) unsafe fn forward_16(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<16, false>(residual, stride, out);
+        forward_narrow_rows::<16, false, 16>(residual, stride, out);
     }
 }
 
@@ -385,7 +385,7 @@ pub(crate) unsafe fn forward_16(residual: &[i16], stride: usize, out: &mut [i32]
 pub(crate) unsafe fn forward_16_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: as for `forward_16`.
     unsafe {
-        forward_narrow_rows::<16, true>(residual, stride, out);
+        forward_narrow_rows::<16, true, 16>(residual, stride, out);
     }
 }
 
@@ -449,7 +449,7 @@ unsafe fn forward_8_layout<const RASTER: bool>(residual: &[i16], stride: usize, 
 pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<32, false>(residual, stride, out);
+        forward_narrow_rows::<32, false, 32>(residual, stride, out);
     }
 }
 
@@ -459,7 +459,7 @@ pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]
 pub(crate) unsafe fn forward_32_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: as for `forward_32`.
     unsafe {
-        forward_narrow_rows::<32, true>(residual, stride, out);
+        forward_narrow_rows::<32, true, 32>(residual, stride, out);
     }
 }
 
@@ -469,8 +469,47 @@ pub(crate) unsafe fn forward_32_raster(residual: &[i16], stride: usize, out: &mu
 pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<64, false>(residual, stride, out);
+        forward_narrow_rows::<64, false, 32>(residual, stride, out);
     }
+}
+
+/// The low-frequency forward of an `N`-point block (`txfm::low_keep`):
+/// the column pass keeps its `KEEP` lowest outputs, the row pass runs only
+/// on those and keeps its `KEEP` lowest; the rest of the coded square is
+/// zero. Equal to the full forward with the other coefficients zeroed.
+#[target_feature(enable = "neon")]
+unsafe fn forward_low<const N: usize, const KEEP: usize>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
+    let coded = kept(N);
+    out[..coded * coded].fill(0);
+    // SAFETY: dispatcher guarantees NEON and complete 8-bit residual windows.
+    unsafe {
+        forward_narrow_rows::<N, false, KEEP>(residual, stride, out);
+    }
+}
+
+/// [`forward_low`] of a 16x16 block.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_16_low(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_low::<16, { super::low_keep(16) }>(residual, stride, out) }
+}
+
+/// [`forward_low`] of a 32x32 block.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_32_low(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_low::<32, { super::low_keep(32) }>(residual, stride, out) }
+}
+
+/// [`forward_low`] of a 64x64 block (in its coded 32x32 square).
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_64_low(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_low::<64, { super::low_keep(64) }>(residual, stride, out) }
 }
 
 /// Most inputs of a forward graph.
@@ -553,13 +592,13 @@ fn row_dct<V: ForwardLanes, const N: usize>(x: &[V; MAX_POINTS], y: &mut [V; MAX
 /// then the guarded 16-bit row pass, storing column-major coefficients or
 /// (`RASTER`) row-major ones. Returns the number of narrow row batches.
 #[target_feature(enable = "neon")]
-unsafe fn forward_narrow_rows<const N: usize, const RASTER: bool>(
+unsafe fn forward_narrow_rows<const N: usize, const RASTER: bool, const KEEP: usize>(
     residual: &[i16],
     stride: usize,
     out: &mut [i32],
 ) -> u32 {
-    assert!(matches!(N, 16 | 32 | 64));
-    let kept = kept(N);
+    assert!(matches!(N, 16 | 32 | 64) && KEEP <= kept(N) && KEEP.is_multiple_of(8));
+    let kept = KEEP;
     let mut buf = [MaybeUninit::<i16>::uninit(); BUFFER_CAPACITY];
     let mut input = [Column::splat(0); MAX_POINTS];
     let mut output = input;
@@ -582,14 +621,20 @@ unsafe fn forward_narrow_rows<const N: usize, const RASTER: bool>(
         }
         // Columns 0..N each stored all `kept` outputs above.
         let initialized = core::slice::from_raw_parts(buf.as_ptr().cast::<i16>(), N * kept);
-        narrow_rows::<N, RASTER>(initialized, out)
+        narrow_rows::<N, RASTER, KEEP>(initialized, out)
     }
 }
 
-/// The row pass: `buf` holds column `c`'s kept outputs at `c * kept`.
+/// The row pass: `buf` holds column `c`'s `KEEP` lowest outputs at
+/// `c * KEEP`; the output keeps the `KEEP` lowest of each row transform, in
+/// the coded square of side `kept(N)` (the rest of which is left to the
+/// caller: all of it when `KEEP == kept(N)`).
 #[target_feature(enable = "neon")]
-unsafe fn narrow_rows<const N: usize, const RASTER: bool>(buf: &[i16], out: &mut [i32]) -> u32 {
-    let kept = kept(N);
+unsafe fn narrow_rows<const N: usize, const RASTER: bool, const KEEP: usize>(
+    buf: &[i16],
+    out: &mut [i32],
+) -> u32 {
+    let (kept, coded) = (KEEP, kept(N));
     let mut input = [Column::splat(0); MAX_POINTS];
     let mut output = input;
     let mut narrow_batches = 0;
@@ -624,12 +669,12 @@ unsafe fn narrow_rows<const N: usize, const RASTER: bool>(buf: &[i16], out: &mut
                     let tile =
                         unsafe { transpose(core::array::from_fn(|i| shifted(output[k0 + i]))) };
                     for (i, row) in tile.into_iter().enumerate() {
-                        store_widened(&mut out[(r0 + i) * kept + k0..], row);
+                        store_widened(&mut out[(r0 + i) * coded + k0..], row);
                     }
                 }
             } else {
                 for (k, value) in output[..kept].iter().enumerate() {
-                    store_widened(&mut out[k * kept + r0..], shifted(*value));
+                    store_widened(&mut out[k * coded + r0..], shifted(*value));
                 }
             }
         } else {
@@ -649,14 +694,14 @@ unsafe fn narrow_rows<const N: usize, const RASTER: bool>(buf: &[i16], out: &mut
                 };
                 if RASTER {
                     // Lane j of y[k] is coefficient (first + j, k).
-                    let view = as_uninit(&mut out[..kept * kept]);
+                    let view = as_uninit(&mut out[..coded * coded]);
                     for k0 in (0..kept).step_by(4) {
                         let rows: [I32x4; 4] = core::array::from_fn(|i| shifted(&y[k0 + i]));
-                        I32x4::store_transposed(&rows, &mut view[first * kept + k0..], kept);
+                        I32x4::store_transposed(&rows, &mut view[first * coded + k0..], coded);
                     }
                 } else {
                     for (k, value) in y[..kept].iter().enumerate() {
-                        shifted(value).store(&mut out[k * kept + first..]);
+                        shifted(value).store(&mut out[k * coded + first..]);
                     }
                 }
             }
@@ -726,7 +771,7 @@ mod tests {
                         match n {
                             16 => {
                                 generic::forward_16::<i32>(&residual[1..], stride, &mut expected);
-                                forward_narrow_rows::<16, false>(
+                                forward_narrow_rows::<16, false, 16>(
                                     &residual[1..],
                                     stride,
                                     &mut actual,
@@ -734,7 +779,7 @@ mod tests {
                             }
                             32 => {
                                 generic::forward_32::<i32>(&residual[1..], stride, &mut expected);
-                                forward_narrow_rows::<32, false>(
+                                forward_narrow_rows::<32, false, 32>(
                                     &residual[1..],
                                     stride,
                                     &mut actual,
@@ -742,7 +787,7 @@ mod tests {
                             }
                             _ => {
                                 generic::forward_64::<i32>(&residual[1..], stride, &mut expected);
-                                forward_narrow_rows::<64, false>(
+                                forward_narrow_rows::<64, false, 32>(
                                     &residual[1..],
                                     stride,
                                     &mut actual,
@@ -810,9 +855,9 @@ mod tests {
                                 let input = std::hint::black_box(&residual);
                                 if narrow {
                                     hits += if n == 32 {
-                                        forward_narrow_rows::<32, false>(input, n, &mut out)
+                                        forward_narrow_rows::<32, false, 32>(input, n, &mut out)
                                     } else {
-                                        forward_narrow_rows::<64, false>(input, n, &mut out)
+                                        forward_narrow_rows::<64, false, 32>(input, n, &mut out)
                                     };
                                 } else if n == 32 {
                                     forward_32_wide_reference(input, n, &mut out);

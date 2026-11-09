@@ -57,6 +57,7 @@ pub(crate) fn check_codec_kernels(
     }
     for _ in 0..iterations {
         check_transforms_64(candidate, reference, rng, report);
+        check_forward_low(candidate, reference, rng, report);
         check_sparse_inverse(candidate, reference, rng, report);
     }
     for _ in 0..iterations {
@@ -529,5 +530,40 @@ fn check_inverse_16_boundaries(
                 || format!("av1_inverse16 boundary magnitude={magnitude} pattern={pattern}"),
             );
         }
+    }
+}
+
+/// Low-frequency forwards (16, 32 and 64 points) against the reference's
+/// full forward with the high frequencies zeroed; guard values past the
+/// coded square stay untouched.
+fn check_forward_low(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    const N: usize = 64;
+    let isa = candidate.isa();
+    let stride = N + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mode = rng.below(3);
+    let residual: Vec<i16> = (0..(N - 1) * stride + N)
+        .map(|_| match mode {
+            0 => rng.below(511) as i16 - 255,
+            1 => {
+                if rng.below(2) == 0 {
+                    255
+                } else {
+                    -255
+                }
+            }
+            _ => rng.below(21) as i16 - 10,
+        })
+        .collect();
+    for side in [16, 32, 64] {
+        let coded = side.min(32) * side.min(32);
+        let run_low = |dsp: &Dsp| {
+            let mut out = vec![i32::MIN; coded + 3];
+            dsp.av1_forward_dct_low(side, &residual, stride, &mut out[..coded]);
+            out
+        };
+        let same = run_low(candidate) == run_low(reference);
+        record(report, isa, same, || {
+            format!("av1_forward_dct_low {side} mode={mode} stride={stride}")
+        });
     }
 }

@@ -44,7 +44,9 @@ use crate::tables::{
     AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODE_CONTEXT, INTRA_MODES, Partition,
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
-use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_add};
+use crate::transform::{
+    ForwardPolicy, TxSize, forward_dct_with, inverse_dct_add_eob, inverse_dct_dc_add,
+};
 use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
@@ -307,6 +309,15 @@ nc_encoder::param_group! {
         /// auditing before adopting a different model.
         lambda_per_step_squared: 0.135, [0.01, 1.0],
             "bit cost per squared quantizer sample step: higher favours cheaper modes and residual skipping",
+        /// Encoder-side forward approximation (SVT's TX shortcut): 32x32
+        /// and 64x64 blocks compute and code only their low 16x16
+        /// frequencies. Default off (byte-identical) until screened.
+        partial_forward: 0.0, [0.0, 1.0],
+            "1 transforms 32x32/64x64 residuals to their low 16x16 frequencies only (faster, approximate)",
+        /// The same for 16x16 blocks (low 8x8), from this frame q_idx up;
+        /// 256 never applies it.
+        partial_forward16_min_q: 256.0, [0.0, 256.0],
+            "frame q_idx from which 16x16 residuals keep only their low 8x8 frequencies (256: never)",
         /// SVT CQP `cqp_qindex_calc` boosts key references by q · (1 − 0.76).
         keyframe_step_permille: 240.0, [100.0, 500.0],
             "key-frame AC step in per mille of the inter step (SVT 240): lower spends more on the reference key frame",
@@ -1290,6 +1301,15 @@ impl Scratch {
 }
 
 impl Av1Backend {
+    /// This frame's forward approximation (`av1.partial_forward`,
+    /// `av1.partial_forward16_min_q`).
+    fn forward_policy(&self) -> ForwardPolicy {
+        ForwardPolicy {
+            large: self.params.partial_forward >= 0.5,
+            medium: self.frame_q_idx as f32 >= self.params.partial_forward16_min_q,
+        }
+    }
+
     /// The strong luma CDEF candidate: the configured primary (optionally
     /// capped by the model, `cdef_local_strong_model_scale`) and secondary.
     fn strong_luma_candidate(&self, model: (u8, u8)) -> (u8, u8) {
@@ -1579,9 +1599,10 @@ impl Av1Backend {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let quantizer = self.plane_quantizer(plane, tx);
+        let policy = self.forward_policy();
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
-        forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
+        forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
         if scratch.original_coefficients.is_empty() {
             scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
         }
@@ -1883,6 +1904,7 @@ impl Av1Backend {
         split: TxSplit,
     ) -> Vec<LumaLeaf> {
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
+        let policy = self.forward_policy();
         // Quarter levels the split decision already quantised, if this tree
         // is exactly its one-level split.
         let trial = self
@@ -1927,7 +1949,7 @@ impl Av1Backend {
                         scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
                     }
                     let original = &mut scratch.original_coefficients[..coded_area];
-                    forward_dct(&self.dsp, tx, &scratch.residual, t, original);
+                    forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, original);
                     trellis_quantize(
                         &self.dsp,
                         &mut self.cdfs.coeff,
@@ -1939,7 +1961,7 @@ impl Av1Backend {
                         levels,
                     )
                 } else {
-                    forward_dct(&self.dsp, tx, &scratch.residual, t, levels);
+                    forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, levels);
                     self.dsp.av1_quantize(levels, &quantizer)
                 }
             };
@@ -2341,6 +2363,7 @@ impl Av1Backend {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let size = BlockSize::new(n, n).expect("square AV1 block size");
+        let policy = self.forward_policy();
 
         // Prediction goes straight into the reconstruction; the residual is
         // added on top of it.
@@ -2425,7 +2448,7 @@ impl Av1Backend {
             {
                 return uncoded;
             }
-            forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
+            forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
             if transform_rd_context.is_some() || trellis.is_some() {
                 if scratch.original_coefficients.is_empty() {
                     scratch.original_coefficients.resize(MAX_CODED_AREA, 0);

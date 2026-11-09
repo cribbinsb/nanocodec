@@ -1786,6 +1786,53 @@ impl Dsp {
         unsafe { (self.txfm.forward_dct[size as usize])(residual, stride, out) }
     }
 
+    /// Low-frequency forward DCT of the `side`x`side` residual (16, 32 or
+    /// 64; row-major at `stride`) into column-major `out` of the coded
+    /// square (`side`², 32² for 64): the [`crate::av1_low_keep`] lowest
+    /// frequencies per dimension, as [`Self::av1_forward_dct`] (or
+    /// [`Self::av1_forward_dct_64`]) computes them, and zeros elsewhere. An
+    /// encoder-side approximation: the decoder inverts what was coded.
+    ///
+    /// # Panics
+    ///
+    /// If `side` is not 16, 32 or 64, or the slices do not cover the block.
+    pub fn av1_forward_dct_low(
+        &self,
+        side: usize,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i32],
+    ) {
+        let index = match side {
+            16 => 0,
+            32 => 1,
+            64 => 2,
+            _ => panic!("low-frequency forward of a {side}x{side} block"),
+        };
+        let coded = side.min(32);
+        assert!(
+            stride >= side
+                && residual.len() >= (side - 1) * stride + side
+                && out.len() >= coded * coded,
+            "AV1 forward DCT slices do not cover {side}x{side}"
+        );
+        if let Some(low) = self.txfm.forward_dct_low[index] {
+            // SAFETY: the table matches a supported ISA; the slices cover
+            // the block (checked above).
+            unsafe { low(residual, stride, out) };
+            return;
+        }
+        match DctSize::from_side(side) {
+            Some(size) => self.av1_forward_dct(size, residual, stride, out),
+            None => self.av1_forward_dct_64(residual, stride, out),
+        }
+        let keep = crate::av1_low_keep(side);
+        for (k, column) in out[..coded * coded].chunks_exact_mut(coded).enumerate() {
+            let start = if k < keep { keep } else { 0 };
+            column[start..].fill(0);
+        }
+    }
+
     /// Transpose the `n`x`n` coefficient block `src` into `dst`: converts
     /// [`Self::av1_forward_dct`]'s column-major layout to raster order (VP9)
     /// and back.

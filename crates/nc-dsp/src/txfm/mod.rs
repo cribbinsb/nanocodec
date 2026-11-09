@@ -181,6 +181,18 @@ pub(crate) struct TxfmFns {
     /// Forward DCTs storing raster coefficients directly, where an ISA has
     /// them (otherwise the forward kernel and [`Self::transpose`]).
     pub forward_dct_raster: [Option<ForwardDctFn>; 4],
+    /// Low-frequency forward DCTs of 16x16, 32x32 and 64x64 blocks (only
+    /// the [`low_keep`] lowest frequencies per dimension), where an ISA has
+    /// them (otherwise the full forward with the rest zeroed).
+    pub forward_dct_low: [Option<ForwardDctFn>; 3],
+}
+
+/// Frequencies per dimension a low-frequency forward of an `n`-point block
+/// keeps (an encoder-side approximation: AV1 coefficients beyond them are
+/// coded as zero, SVT's TX shortcut): 8 of 16, 16 of 32 and of 64.
+#[must_use]
+pub const fn low_keep(n: usize) -> usize {
+    if n == 16 { 8 } else { 16 }
 }
 
 /// libaom `av1_cospi_arr_data` for 10, 12 and 13 bits:
