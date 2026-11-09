@@ -413,6 +413,28 @@ not done, low value. It already runs at the vector-width ratio to AVX2 (8x8 100-
 4x4 41-47 vs 35) and serves only blocks near the frame border (AV2 crowd 720p: 10.9k border
 `block8` calls against 1.67M interior 8x8/4x4 calls), so it is ~1 % of CDEF time.
 
+## VVC deblocking kernels and AV2 decision timing (2026-11-09 late, wasm-perf3)
+
+| Commit | Change | Effect |
+|---|---|---|
+| 7a4685f3 | nc-dsp VVC luma decision from per-line `LineTerms` (scalar `decide` shared with the gather kernel); the in-place 8-line kernel (df5c8263, VVC CPU agent) computes the terms on 16-bit lanes instead of extracting each segment's lines byte by byte | x86 VVC decode -3.9 % Ir (crowd 720p 1200k 10.378G -> 9.976G); Jetson VVC decode neutral (-0.02 %, 12 streams x 5 rounds); exact (checkasm AVX2/NEON/SIMD128/relaxed, 12 VVC streams, encoder output) |
+
+- VVC streams for timing: our CBR encodes of the 12 bench clips, `work/wasm-perf3/vvc/`
+  (also on the Jetson); `jrunv.sh` is the VVC form of `jrun.sh`.
+- VVC deblocking on x86 after this: `filter::apply` 1.78G inclusive (17.8 %), of which the
+  luma edge kernel 1.01G and the chroma gather path (copies in `filter.rs` +
+  `vvc_deblock_chroma`, i32 lanes, 203M). Next: an in-place chroma entry point (4:2:0, two-line chroma segments, 16-bit lanes as `inplace.rs`), then switch `filter::edge`'s
+  chroma call (one hunk; tell the VVC CPU agent, which owns `filter.rs`). Measure on the
+  Jetson: the luma decision change was neutral there.
+- AV2 deblock NEON line bench on the Jetson at 725d13e6 (core 3, best of 3): smooth h/v 548
+  / 569 ns, rough (every segment exits at the first test) 277 / 392 ns per 8 segments. Half
+  of a smooth line is the decision's front end (filter set-up, address arithmetic, the
+  first test); the A78 assembly of `neon::av2_decide` keeps ~20 row offsets live and
+  spills them (2084 lines, 167 branches). Gathering bytes once can only bring vertical
+  edges to the horizontal cost (v - h is 21-115 ns), so the next AV2 step is the front end:
+  build `LaneFilters` once per chunk (not per lane insert), a running row pointer instead
+  of per-position offsets, and no zero-initialised `Lines` arrays.
+
 ## Next (by value)
 
 - AV2 deblocking decisions: ~14 % of Jetson AV2 decode after de32406b / d7ebb495; the
