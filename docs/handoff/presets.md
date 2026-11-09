@@ -163,6 +163,42 @@ clips: the 60f single-clip worst-1% swings by about 2 points).
 - Fast-bar checks run at 150 frames: shipped AV1 Fast fails crowd at 150f
   (J-full +1.0% vs SVT; STATUS open item) although it passed at 60f.
 
+## More Fast levers screened (2026-11-09, 150f train6 J_real vs shipped Fast)
+
+- `av1.partial_forward` (low 16x16 of 32/64 transforms): J -1.0/-1.0 but
+  worst-1% Y +6.1 (static +13.1, pan +10.3); with `partial_forward16_min_q`
+  180: +12.4 (static +36). Both fail the worst-1% guard; needs a gate on
+  energy outside the kept band (SIMD agent).
+- `nonbase.av1.pre_tx_skip_score`: a step, not a curve. Host P instructions
+  vs AV1 Fast (78.54M): 60/55/53.5/52 all -1.0%, 50 -6.1%. 50 fails the
+  bodycam class guard (J-low +5.4% vs +3); the milder values buy ~1% only.
+  Dropped.
+- `decision.static_zero_vector` (fast-levers): crowd +7.3 (crowd backgrounds
+  flagged static). HEVC L1T2: crowd +2.5, lowlight +2.0/+2.8. Not in Fast.
+- `hevc.fast_forward32_columns`: quality-neutral pass, no Jetson CPU gain;
+  not applied. `hevc.sao_skip_unchanged`: neutral pass, shipped (05b3166a).
+  `hevc.key_intra_coarse`: passes the SVT bar but the long GOP fails
+  (lowlight Q_low +3.8%); off.
+
+## Small low-risk Fast lever list (screen as one bundle when 3+)
+
+Coordinator, 2026-11-09: levers under ~1-2% CPU are not screened alone.
+AV1 Fast list (bundle screen queued after the HEVC intra-gate screen):
+- `av1.partial_forward` 1 (RD trials only, 4c6eb0c0): PC -1.35%, Jetson -0.5%.
+- `av1.coeff_rate_linear` 1 (fast-levers): Jetson -0.45%.
+- `nonbase.av1.pre_tx_skip_score` 60: host -1.0% (50 failed bodycam).
+Bundle 1 result (150f train6 J_real vs shipped AV1 Fast, dcpu -2.5 est.):
+quality +0.9% / +1.6%, every class worse; bodycam J-low +4.4 (class guard
++3) -> FAILS. Same bodycam low-rate pattern as pre_tx score 50, so the
+non-base pre-tx score is the likely culprit; dropped as a bundle.
+HEVC Fast list: empty so far.
+
+HEVC Fast `decision.intra_gate_variance` 64: dropped. 150f train6 J_real vs
+shipped Fast: quality +1.1% / +1.0% (every class but static ~+1%), bodycam
+worst-1% Y +6.4 (over the +5-point allowance), crowd vs SVT about -2.3 ->
+-1.2. Its CPU saving mostly went away once Fast codes P-frame intra DC-only
+(e523a2cc): host P instructions at QP 36 gate 32/64/128 -0.83/-0.86/-0.73%.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
