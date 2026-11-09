@@ -366,6 +366,26 @@ curves: patches in `work/ratecontrol/vp9av2/`). The actual size decides now.
   H.264 keys ~85 kbit vs 132-150 before). A per-class cap (pan wins, crowd
   loses) needs motion knowledge: parked until the lookahead decision.
 
+- **static_london_bus "+10%" is a short-window transient, not overspend**
+  (2026-11-09). Loan-adjusted rate error of one encode at growing window
+  lengths (single key, 1 s buffer): AV1 300 kbps +13.5/+8.0/+1.8/+1.4/+0.2%
+  at 100/150/200/250/300 f; AV1 600 +12.5/+10.3/+2.2/+1.2/+0.7%; H.264 300
+  +18.7/+10.8/+3.3/+0.4/-0.4%; H.264 600 +15.6/+15.6/+4.9/+1.1/+0.6%.
+  Static refinement arrives in bursts of 0.5-1 s of bits (H.264 600 kbps:
+  median inter frame 0.09x its budget, single frames 13-18x), funded by
+  debt inside the buffer and repaid later, so a 150-frame average depends
+  on which burst ends the window. A 1 s buffer may hold up to buffer/window
+  (20% of 5 s) above target; the strict buffer check is the compliance test.
+  Engine fixes tried, none adopted (patch
+  `work/ratecontrol/vp9av2/static-overspend-bias-credit-debtgain-wip.patch`):
+  prediction-bias correction (AV1 600 +10.3 -> +1.5%, H.264 still +8..+12%),
+  credit limit (no effect), asymmetric debt gain (chaotic: H.264 300 +3.1%
+  at gain 2, +19% at 4), both (AV1 +0.8/+4.1%, H.264 +4.8/+6.4%), tighter
+  recode ceiling 1.2/1.0 (+6..+8% at 600/1200 with no re-code firing).
+  Holding <= +3% over 150 f would cap each burst near 0.15 s and give up the
+  refinement. Decision (coordinator): the paired-rung criterion moves to a
+  buffer-aware form (methodology agent); no RC change.
+
 ### State for the next agent (rc-vp9av2, 2026-11-09)
 
 - VP9 and AV2 meet H.264/HEVC/AV1 rate accuracy; their calibration lives
