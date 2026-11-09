@@ -107,10 +107,88 @@ Each codec plugs in a rate model.
   (winning) block only, key frames included, one survivor, luma only.
   `hevc-fast` pins it off, so its streams are byte-identical;
   `hevc-better` inherits it.
-- **VP9 model** landed (af693061), off by default and not adopted: it does
-  not pay at k = 0.1 (see below).
-- **H.264 CABAC model** landed, off by default and not adopted: it does
-  not pay at k = 0.1 (see below).
+- **VP9 Default** is adopted (69ef77a1): P-frame luma, one survivor.
+  `vp9-fast` pins it off, so its streams are byte-identical.
+- **H.264 Default** is adopted: inter macroblocks' luma, one survivor.
+  H.264 has no Fast preset; `h264-balanced` is an alias of Default.
+- **The search is cheaper, byte-identical (38a2b8f4).**
+  - A dedicated one-survivor path in both searches.
+  - Cheaper model state (bytes; VP9 neighbour scan positions in const
+    tables).
+  - Lazy contexts.
+  - HEVC position-entry reuse.
+- **Screens now take `--k`** (19109ad8). Default arms run with `--k 0.1`.
+
+### CPU after 38a2b8f4 (P frames, Default settings)
+
+Host is callgrind on tune.COST_CLIPS. Jetson is `ab.py`, crowd 720p,
+150 frames, core 3, trellis on vs off.
+
+| codec | host before | host now | Jetson before | Jetson now |
+|---|---|---|---|---|
+| AV1 (q180) | +12.2% | +10.9% (115.5 → 128.1 M) | +20.2% | +15.0% |
+| HEVC (QP36) | +15.6% | +13.9% (111.2 → 126.7 M); key +29% (was +52%) | +23.2% | +22.0% |
+| VP9 (q180) | +16.7% (2 survivors) | +6.4% (1 survivor; 148.2 → 157.7 M) | +25.6% | +11.2% |
+| H.264 (QP32) | +21% | +18.9% (66.7 → 79.3 M) | +21.2% | +17.7% |
+
+- **The cut is not a third for every codec.** The trellis code itself is
+  cheaper, but much of the remaining overhead is the encoder coding
+  different levels:
+  - residual RD pricing;
+  - CDF and context adaptation;
+  - CDEF and the residual-drop checks on the new levels.
+
+  A byte-identical change cannot remove that part.
+- **VP9 gained most:** moving to one survivor halved its cost, for
+  two-thirds of the two-survivor gain.
+
+### VP9 Default (2026-11-09)
+
+| check | result |
+|---|---|
+| J_real TRAIN, 18 clips, k 0.1 | BETTER: quality −1.3% full / −1.2% low |
+| classes (all better) | crowd −2.1%, lowlight −2.0%, bodycam −1.4%, texture −1.1%, pan −0.9%, static −0.5% |
+| clips worse | 1/18 (`static_meva_hospital` +0.4%) |
+| metrics | NEG −2.2%, VMAF v1 −2.7% |
+| guards tripped | none |
+| periodic-key pulse | 0.00 dB |
+| J (2:1 weighted dCPU 9.6%) | −0.3 |
+
+- **Long GOP** (one key frame, equal rate; YUV per third):
+
+  | clip | 1st third | 2nd third | last third |
+  |---|---|---|---|
+  | airport | +0.04 dB | +0.07 dB | +0.06 dB |
+  | chirla 150 kbps | +0.01 dB | +0.04 dB | −0.02 dB |
+  | homes390 300 kbps | −0.05 dB | −0.08 dB | −0.10 dB |
+
+- **Syntax stress** (vpxdec, ffmpeg, ours) passes 64/64 with the new
+  default.
+
+### H.264 Default (2026-11-09)
+
+| check | result |
+|---|---|
+| J_real TRAIN, 18 clips, k 0.1 | BETTER: quality −2.0% (full −2.3%, low −1.7%) |
+| clips worse | 0/18 |
+| classes (all better) | lowlight −3.5%, static −3.0%, pan −2.9%, crowd −2.8%, texture −1.1%, bodycam −0.7% |
+| metrics | NEG −3.4%, VMAF v1 −2.5% |
+| guards tripped | none |
+| periodic-key pulse | −0.01 dB |
+| J (2:1 weighted dCPU 18.1%) | −0.2, a marginal arm like HEVC's |
+
+- **Long GOP** (YUV per third):
+
+  | clip | 1st third | 2nd third | last third |
+  |---|---|---|---|
+  | airport 600 kbps | +0.04 dB | +0.02 dB | +0.04 dB |
+  | homes390 | +0.02 dB | −0.05 dB | 0.00 dB |
+  | chirla 150 kbps | −0.24 dB | −0.25 dB | −0.08 dB |
+
+  The chirla loss comes with 2.7% less rate: CBR undershoots, and the
+  target is a ceiling.
+- **Conformance:** `nanocodec_conformance.sh` (JM, ffmpeg) passes with the
+  new default.
 
 ### HEVC Default (2026-11-09)
 
@@ -160,7 +238,7 @@ The setting is `quant.trellis` 1, key frames 1, states 1, chroma 0, λ×1.
 - **Byte-identical with the trellis off:** HEVC Default, `hevc-fast` and
   `hevc-better`.
 
-### H.264 (2026-11-09; not adopted)
+### H.264 (first screen, 2026-11-09)
 
 - **Model** (`nc-h264/src/residual_trellis.rs`). Exact CABAC pricing,
   tested to equal `BitCounter`'s price of `write_residual_block` /
@@ -195,7 +273,7 @@ The setting is `quant.trellis` 1, key frames 1, states 1, chroma 0, λ×1.
   - It needs about a third less trellis CPU to pass (H.264's base is cheap,
     so the per-block search cost weighs more).
 
-### VP9 (2026-11-09; not adopted)
+### VP9 (first screen, 2026-11-09)
 
 - **Forward search.** VP9 tokens take their context from earlier scan
   positions and code `more_coefs` only after a nonzero token, so the model
@@ -327,14 +405,13 @@ J_real screen against the same binary with the trellis off.
    A per-block table of zero costs by `coeff_base` context, or a cheaper
    state layout, would help. Every speed change must stay byte-identical,
    checked with `cmp` on streams.
-3. HEVC: done (winner only, adopted). VP9 and H.264 are written but not
-   adopted: both need trellis CPU cut by about a third, or more gain.
-   - Survivor states are cloned per extension.
-   - Each tail position calls `eob_rate`.
-   - The H.264 search re-derives transforms.
+3. All four Default trellises are adopted, and HEVC and H.264 are marginal
+   at k 0.1. More gain more likely comes from:
+   - λ/state tuning per codec (a joint search);
+   - H.264 chroma and Intra_4x4 (not trellised yet).
 
-   A cheaper search for small 4x4 blocks (exhaustive over the few
-   positions with a choice) is the obvious next step.
+   Further byte-identical speed is small, because the remaining overhead
+   is mostly the encoder coding different levels.
 4. H.264 CABAC model (above). The H.264 agent's notes (handoff 6de7eced):
    - **Coded MB.** It is quantised in `macroblock::transform_macroblock`,
      with no separate RD-trial quantisations. Sites:
