@@ -22,6 +22,15 @@ use crate::tables::{
 use crate::transform::TxSize;
 use nc_encoder::symbol_cost::BitCounter;
 
+/// SVT's linear coefficient-rate estimate ([`CoeffCdfs::eob_linear_bits`]):
+/// fixed cost, per-coefficient slopes for sparse and dense blocks (an end of
+/// block below area / 64 is sparse), in 1/512 bit.
+const EOB_LINEAR_OFFSET: f32 = 6000.0;
+const EOB_LINEAR_SPARSE_SLOPE: f32 = 1000.0;
+const EOB_LINEAR_DENSE_SLOPE: f32 = 400.0;
+const EOB_LINEAR_DENSE_DIVISOR: usize = 64;
+const EOB_LINEAR_UNITS_PER_BIT: f32 = 512.0;
+
 /// Levels coded by `coeff_base` / `coeff_base_eob` (AV1 `NUM_BASE_LEVELS`).
 const NUM_BASE_LEVELS: i32 = 2;
 /// Extra levels coded by `coeff_br` (AV1 `COEFF_BASE_RANGE`).
@@ -349,6 +358,21 @@ impl CoeffCdfs {
             eob,
         );
         counter.bits()
+    }
+
+    /// SVT-AV1's linear coefficient-rate estimate (`coeff_rate_est_lvl` 0,
+    /// `product_coding_loop.c`): bits of coding `eob` coefficients rather
+    /// than none, from the end of block alone plus the live skip-flag rate.
+    /// No per-coefficient CDF walk; it ignores the levels' magnitudes.
+    pub fn eob_linear_bits(&self, tx: TxSize, ctx: TxbContext, eob: usize) -> f32 {
+        let n = tx.size();
+        let slope = if eob < n * n / EOB_LINEAR_DENSE_DIVISOR {
+            EOB_LINEAR_SPARSE_SLOPE
+        } else {
+            EOB_LINEAR_DENSE_SLOPE
+        };
+        (EOB_LINEAR_OFFSET + eob as f32 * slope) / EOB_LINEAR_UNITS_PER_BIT
+            + self.skip_rate_delta(tx, ctx)
     }
 
     /// Current nonzero-vs-zero transform skip-flag rate, in literal bits.

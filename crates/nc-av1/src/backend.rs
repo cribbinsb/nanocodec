@@ -430,6 +430,13 @@ nc_encoder::param_group! {
         /// SVT M11+ sets `disable_cdf_update` on 7 of 8 real-time frames
         /// (`enc_mode_config.c`, `rtc` CDF control); a Fast preset applies it
         /// to non-base frames with `nonbase.av1.cdf_update = 0`.
+        /// SVT M11+ prices coefficients in mode decision with a linear
+        /// end-of-block model (`coeff_rate_est_lvl` 0); here it replaces the
+        /// live-CDF walk of the residual-drop check
+        /// (`drop_unprofitable_luma_residual`), the one P-frame decision
+        /// that walks the coefficient CDFs in the Fast preset.
+        coeff_rate_linear: 0.0, [0.0, 1.0],
+            "1 prices the P-frame residual-drop check's coefficients with SVT's linear end-of-block estimate instead of the live CDFs: faster, coarser rate",
         cdf_update: 1.0, [0.0, 1.0],
             "1 adapts every CDF per coded symbol within the frame; 0 codes the frame with disable_cdf_update (AV1 §5.9.2): symbols are priced and coded with the CDFs the frame loaded, which it passes on unchanged (faster encode and decode, less adapted probabilities)",
     }
@@ -2395,8 +2402,7 @@ impl Av1Backend {
             let estimated_coded = (predicted - gain).max(0.0);
             let bits = if self.params.transform_rd_skip >= 1.5 {
                 // Pinned SVT product_coding_loop.c:5530, coeff_rate_est_lvl0.
-                let slope = if eob < n * n / 64 { 1000.0 } else { 400.0 };
-                (6000.0 + eob as f32 * slope) / 512.0 + self.cdfs.coeff.skip_rate_delta(tx, ctx)
+                self.cdfs.coeff.eob_linear_bits(tx, ctx, eob)
             } else {
                 self.cdfs
                     .coeff
@@ -2594,13 +2600,17 @@ impl Av1Backend {
         let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
         let levels = &self.scratch.levels[0][..tx.coded_size() * tx.coded_size()];
         let coefficient_bits = distortion.coefficient_bits.unwrap_or_else(|| {
-            self.cdfs
-                .coeff
-                .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, luma.eob)
-                - self
-                    .cdfs
+            if self.params.coeff_rate_linear >= 0.5 {
+                self.cdfs.coeff.eob_linear_bits(tx, ctx, luma.eob)
+            } else {
+                self.cdfs
                     .coeff
-                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0)
+                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, luma.eob)
+                    - self
+                        .cdfs
+                        .coeff
+                        .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0)
+            }
         });
         let lambda = self.lambda();
         let area = (block.size() * block.size()) as f32;
