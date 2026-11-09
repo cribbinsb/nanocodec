@@ -658,8 +658,9 @@ per frame.
 
 ## Session 2026-11-09 (night 2): speed recovery
 
-Jetson measurement: `~/nanocodec-data/work/av1-dec/jperf.py` (on the
-Jetson, `python3 jperf.py ROUNDS BIN...`) counts user-space instructions
+Jetson measurement: `tools/dev/jperf.py` (shared tool since fcbde978;
+usage and counts-vs-cycles-vs-wall guidance in PROCEDURES "Measure
+speed") counts user-space instructions
 and cycles of each decode through `perf_event_open` (ctypes; no perf or
 valgrind there). Instruction counts are exact run to run, cycles within
 ~0.5%; wall time (jtime.py) moved by ~1% between runs while other agents
