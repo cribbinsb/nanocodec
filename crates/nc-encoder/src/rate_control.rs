@@ -555,7 +555,21 @@ impl RateController {
         let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
         (scheduled * correction)
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
+            .min(self.strict_room())
             .max(1.)
+    }
+    /// Bits the next frame may take without overflowing the buffer drained
+    /// at the target rate (what a strict-CBR receiver holds) when
+    /// `rate.recode_overflow` keeps that buffer; unbounded otherwise.
+    /// Budgeting into it, not only re-coding past it, keeps re-codes rare:
+    /// `static_london_bus` 150 kbps re-coded 56 of 150 frames when only the
+    /// re-code respected it.
+    fn strict_room(&self) -> f64 {
+        if self.recode_overflow {
+            self.settings.capacity - self.target_occupancy + self.uniform_budget()
+        } else {
+            f64::INFINITY
+        }
     }
     /// Model slot of a frame: one for keys; one per temporal-layer role in
     /// a layered structure; one per cadence role for flat inter frames, or a
@@ -827,14 +841,19 @@ impl RateController {
     /// for such steep bursts: one re-code always fits or reaches the
     /// maximum quantizer.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
-        let room = self.settings.capacity - self.target_occupancy + self.uniform_budget();
-        let bits = bits as f64;
-        if !self.recode_overflow || bits <= room || self.current >= self.settings.max {
+        let room = self.strict_room();
+        let size = bits as f64;
+        if !self.recode_overflow || size <= room || self.current >= self.settings.max {
             return None;
         }
         let step = self.steps[self.current as usize]
-            * (bits / room.max(1.)).powf(1. / self.settings.config.rate_exponent);
+            * (size / room.max(1.)).powf(1. / self.settings.config.rate_exponent);
         let quantizer = self.quantizer_for(step).max(self.current + 1);
+        // The discarded coding is a real observation at its quantizer:
+        // without it the models saw only the cheap re-codes and kept
+        // planning frames that overflow (static_london_bus H.264 150 kbps
+        // re-coded every frame from 37 on).
+        self.learn(bits);
         self.current = quantizer;
         self.last_predicted = room;
         self.stats.recoded_frames += 1;
@@ -933,7 +952,9 @@ impl RateController {
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);
         self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
     }
-    pub fn feedback(&mut self, bits: u64) {
+    /// Update the current frame's model slot with `bits` coded at the
+    /// current quantizer.
+    fn learn(&mut self, bits: u64) {
         let class = self.current_slot;
         let value = bits as f64
             * (self.steps[self.current as usize] * self.block_ratio)
@@ -961,6 +982,9 @@ impl RateController {
         self.model[class] =
             Some(self.model[class].map_or(value, |old| old * (1. - weight) + value * weight));
         self.model_hint[class] = self.last_hint;
+    }
+    pub fn feedback(&mut self, bits: u64) {
+        self.learn(bits);
         let uniform = self.uniform_budget();
         let p = self.inter_budget();
         self.fullness += bits as f64 - uniform;
