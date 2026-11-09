@@ -32,6 +32,19 @@
 # The quality-point Default codes inter transform trees by RD; Fast keeps
 # one transform per CU.
 hevc.inter_tu_split = 0
+# P-frame intra CUs coded DC-only, no coarse mode search, and exact-rank
+# pruning 1.1 (2026-11-09; toolset survey, docs/handoff/preset-toolsets.md):
+# P instructions -3.4% (QP 36) / -4.8% (QP 42) vs the previous Fast;
+# Default/Fast 1.43x -> 1.48x / 1.37x -> 1.44x. Fast bar vs SVT M12 (CBR
+# J_real): train6 60f every class J -8.8% to -35%; bodycam class at 150f
+# (bc1, antare, handheld_mot17_11) J-full -2.6%, J-low -0.1%, worst-1% Y/NEG
+# -1.4/-2.8% (previous Fast -5.8/-5.5%, within the +5-point allowance).
+# Long GOP (300f, one key, DC-only vs previous Fast): PSNR-YUV / VMAF v1
+# +0.65% / +1.59% (bodycam_bc1 +1.85 / +2.58). hevc.sao_chroma 0 was tested
+# on top and rejected: bodycam J-low +0.6% vs SVT (fails the bar).
+# Evidence: work/presets2/fc150.hevc-fast-{dc,dcm,dcs}.log.
+hevc.inter_intra_dc_only = 1
+decision.exact_rank_margin = 1.1
 hevc.tu16_chroma_concentration = 0.5
 hevc.sao_stats_row_step = 4
 hevc.fast_forward16 = 1
