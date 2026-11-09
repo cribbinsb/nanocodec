@@ -92,7 +92,20 @@ CQP_POINTS = 4
 #: with an encoder's rate floor.
 UNREACHABLE_RATE_ERROR = 0.10
 #: Anchor programs (Family.kind); "" is our own encoder.
-ANCHOR_KINDS = ("svt", "openh264", "x264", "x265")
+ANCHOR_KINDS = ("svt", "openh264", "x264", "x265", "vpx", "aom")
+#: Each anchor program's preset when a family names none: the bars and context
+#: anchors the board was seeded with. A family at its kind's default preset
+#: keeps the cache identity it had before presets were configurable.
+DEFAULT_ANCHOR_PRESETS = {"svt": "12", "x264": "veryfast", "x265": "superfast"}
+#: Anchor family names that carry a preset (`<prefix><preset>`, e.g.
+#: x264-medium, svtav1-m8), by kind.
+#: libvpx / libaom presets are their realtime --cpu-used speeds (libvpx-vp9-cpu7).
+ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
+                          "vpx": "libvpx-vp9-cpu", "aom": "libaom-av1-cpu"}
+ANCHOR_TOOLS = {"svt": "SvtAv1EncApp", "x264": "x264", "x265": "x265", "vpx": "vpxenc",
+                "aom": "aomenc"}
+ANCHOR_CODECS = {"svt": Codec.AV1, "x264": Codec.H264, "x265": Codec.HEVC, "vpx": Codec.VP9,
+                 "aom": Codec.AV1}
 WORK_SUBDIR = "ratecontrol/cbr"
 METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
 #: The metrics a staged verdict needs to agree on (nceval.screen.decide).
@@ -118,6 +131,12 @@ class Family:
     #: bar for. Empty for our own encoder.
     kind: str = ""
     compares: tuple[Codec, ...] = ()
+    #: Anchors: the program's preset ("" = DEFAULT_ANCHOR_PRESETS[kind]).
+    preset: str = ""
+
+    @property
+    def anchor_preset(self) -> str:
+        return self.preset or DEFAULT_ANCHOR_PRESETS[self.kind]
 
     def command(self, clip: Clip, frames: int, intra: int, out: Path, recon: Path | None,
                 *, kbps: int | None = None, qp: int | None = None,
@@ -135,6 +154,8 @@ class Family:
             return cmd + (["--recon", str(recon)] if recon else [])
         if self.kind in ("x264", "x265"):
             return self._x26x_command(clip, frames, intra, out, kbps, qp, layers)
+        if self.kind in ("vpx", "aom"):
+            return self._libvpx_aom_command(clip, frames, intra, out, kbps, qp, layers)
         if self.kind == "svt":
             # Fixed QP mirrors the svtav1-m12 sweep adapter (AQ off); CBR keeps
             # SVT's own RTC CBR defaults (AQ included): that is the bar.
@@ -142,7 +163,8 @@ class Family:
                     "--buf-initial-sz", str(SVT_BUFFER_LEVEL_MS),
                     "--buf-optimal-sz", str(SVT_BUFFER_LEVEL_MS)] if kbps else \
                 ["--rc", "0", "--aq-mode", "0", "--qp", str(qp)]
-            return [str(self.tool), "--rtc", "1", "--preset", "12", "--pred-struct", "1",
+            return [str(self.tool), "--rtc", "1", "--preset", self.anchor_preset,
+                    "--pred-struct", "1",
                     "--hierarchical-levels", str(layers - 1), *mode, "--keyint", str(intra),
                     "--scd", "0",
                     "--lp", "1", "--fps-num", str(num), "--fps-denom", str(den),
@@ -160,7 +182,7 @@ class Family:
 
     def _x26x_command(self, clip: Clip, frames: int, intra: int, out: Path,
                       kbps: int | None, qp: int | None, layers: int) -> list[str]:
-        """x264 veryfast / x265 superfast, zero latency, flat P.
+        """x264 / x265 at the family's preset, zero latency, flat P.
 
         CBR is their ABR with a VBV of the shared buffer (their usual
         real-time CBR), AQ at its default; fixed QP mirrors the sweep
@@ -177,11 +199,34 @@ class Family:
                   *mode, "--input-res", f"{clip.width}x{clip.height}",
                   "--fps", f"{num}/{den}", "--frames", str(frames)]
         if self.kind == "x264":
-            return [str(self.tool), "--preset", "veryfast", *common, "--threads", "1",
+            return [str(self.tool), "--preset", self.anchor_preset, *common, "--threads", "1",
                     "--output", str(out), str(clip.yuv)]
-        return [str(self.tool), "--preset", "superfast", *common, "--frame-threads", "1",
+        return [str(self.tool), "--preset", self.anchor_preset, *common, "--frame-threads", "1",
                 "--pools", "none", "--no-wpp", "--input-depth", "8",
                 "--input", str(clip.yuv), "--output", str(out)]
+
+    def _libvpx_aom_command(self, clip: Clip, frames: int, intra: int, out: Path,
+                            kbps: int | None, qp: int | None, layers: int) -> list[str]:
+        """libvpx VP9 / libaom AV1 in their realtime mode (as WebRTC uses them).
+
+        One pass, no lag, one thread, `--cpu-used` = the family's preset. CBR
+        uses the shared 1 s buffer with SVT's 60% start/optimal levels; fixed
+        QP pins the quantizer (`--end-usage=q`, min = max = cq level).
+        """
+        if layers != 1:
+            raise ValueError(f"{self.name}: only flat P is configured")
+        num, den = fps_fraction(clip.fps)
+        mode = (["--end-usage=cbr", f"--target-bitrate={kbps}", f"--buf-sz={BUFFER_MS}",
+                 f"--buf-initial-sz={SVT_BUFFER_LEVEL_MS}",
+                 f"--buf-optimal-sz={SVT_BUFFER_LEVEL_MS}"] if kbps
+                else ["--end-usage=q", f"--cq-level={qp}", f"--min-q={qp}", f"--max-q={qp}",
+                      "--disable-warning-prompt"])  # min = max q is a warning, not an error
+        codec = ["--codec=vp9", "--rt"] if self.kind == "vpx" else ["--rt"]
+        return [str(self.tool), *codec, "--passes=1", "--lag-in-frames=0",
+                "--error-resilient=0", "--threads=1", f"--cpu-used={self.preset}", *mode,
+                f"--kf-min-dist={intra}", f"--kf-max-dist={intra}", "--i420",
+                f"--width={clip.width}", f"--height={clip.height}", f"--fps={num}/{den}",
+                f"--limit={frames}", "--ivf", "-o", str(out), str(clip.yuv)]
 
     @property
     def quantizer_grid(self) -> range:
@@ -239,6 +284,8 @@ class Bench:
                  self.frames, self.intra, label, BUFFER_MS, SVT_BUFFER_LEVEL_MS]
         if self.layers != 1:  # flat points keep their existing identities
             parts.append(f"layers={self.layers}")
+        if family.preset and family.preset != DEFAULT_ANCHOR_PRESETS.get(family.kind):
+            parts.append(f"preset={family.preset}")  # default presets keep their identity
         if scored:
             parts.append(self.measurement)
             if self.metric_set != "classic":  # classic points keep their identities
@@ -489,21 +536,29 @@ def families(args: argparse.Namespace, paths: Paths) -> list[Family]:
 def anchor_families(paths: Paths, openh264_harness: Path, cqp: bool = False,
                     extra: list[str] = ()) -> list[Family]:
     """The anchors' own real-time rate control: SVT M12 --rtc CBR (the AV1 and
-    HEVC bar), openh264 RC (the H.264 bar) and, in `extra`, x264-veryfast /
-    x265-superfast (context)."""
+    HEVC bar), openh264 RC (the H.264 bar) and, in `extra`, preset anchors by
+    name (preset_anchor; the board's context anchors are x264-veryfast and
+    x265-superfast)."""
     families = [
         Family("svtav1-m12", Codec.AV1, find_tool("SvtAv1EncApp", paths), cqp=cqp, kind="svt",
                compares=(Codec.AV1, Codec.HEVC)),
         Family("openh264-baseline", Codec.H264, openh264_harness, cqp=cqp, kind="openh264",
                compares=(Codec.H264,)),
     ]
-    if "x264-veryfast" in extra:
-        families.append(Family("x264-veryfast", Codec.H264, find_tool("x264", paths), cqp=cqp,
-                               kind="x264", compares=(Codec.H264,)))
-    if "x265-superfast" in extra:
-        families.append(Family("x265-superfast", Codec.HEVC, find_tool("x265", paths), cqp=cqp,
-                               kind="x265", compares=(Codec.HEVC,)))
-    return families
+    return families + [preset_anchor(name, paths, cqp) for name in extra if name]
+
+
+def preset_anchor(name: str, paths: Paths, cqp: bool = False) -> Family:
+    """An x264 / x265 / SVT-AV1 family by name (`x264-medium`, `x265-ultrafast`,
+    `svtav1-m8`): the program's real-time CBR (or fixed QP) at that preset."""
+    for kind, prefix in ANCHOR_PRESET_PREFIXES.items():
+        if name.startswith(prefix) and len(name) > len(prefix):
+            codec = ANCHOR_CODECS[kind]
+            compares = (Codec.AV1, Codec.HEVC) if kind == "svt" else (codec,)
+            return Family(name, codec, find_tool(ANCHOR_TOOLS[kind], paths), cqp=cqp, kind=kind,
+                          compares=compares, preset=name.removeprefix(prefix))
+    raise ValueError(f"unknown anchor family {name!r}: expected "
+                     f"{', '.join(p + '<preset>' for p in ANCHOR_PRESET_PREFIXES.values())}")
 
 
 def curve_points(bench: Bench, family: Family, clip: Clip, policy: GatePolicy, *,

@@ -1,0 +1,232 @@
+"""Encode speed for the bitrate-vs-speed chart (eval/nceval/chart.py).
+
+Every chart point is timed single-threaded at a fixed quantizer that lands it
+near the 600 kbps rung of the real-use ladder (720p30, 150 frames) on three
+clips (low light, crowd, bodycam), so all encoders are timed doing the same
+amount of compression work. The fixed-QP command lines are the harness's own
+(cbr.Family.command: x264/x265 `--qp` with zero latency and no B-frames,
+SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
+
+  scan  (PC, from eval/ with PYTHONPATH=.): binary-search each point's
+        quantizer to the rung's byte budget and write plan.json (command lines
+        with {BIN}/{INPUT}/{OUTPUT} placeholders). Our streams are bit-exact
+        across platforms, so our QPs carry to the Jetson unchanged; the anchors'
+        Jetson stream sizes are recorded beside their timings.
+  time  (Jetson, under ~/nanocodec-data/jetson-timed.sh, one point per lock):
+        core 3 at its fixed 1.728 GHz, a warm-up run of the point and the anchor
+        (x264 medium) per clip, then three rounds in rotated order; encode CPU
+        time (rusage) per frame, median per clip.
+  merge (either): collect the per-point timing files into one timing.json for
+        `nceval.chart render --timing`.
+
+    python3 tools/dev/anchor_chart_timing.py scan --binary BIN --presets-dir DIR --plan plan.json
+    jetson-timed.sh python3 anchor_chart_timing.py time --plan plan.json --point x265-medium \
+        --nanocodec BIN --out t-x265-medium.json
+    python3 tools/dev/anchor_chart_timing.py merge --out timing.json t-*.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import resource
+import statistics
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+#: The rung the speed axis is timed at (kbps at 720p30) and the clip length.
+RUNG_KBPS = 600
+FRAMES = 150
+INTRA_PERIOD = 300
+#: Timing clips (the scoreboard's Jetson timing set) and their 150-frame copies on the Jetson.
+CLIPS = ("lowlight_city_night", "crowd_mot17_09", "bodycam_bc1")
+JETSON_WORK = pathlib.Path("/home/mark/nanocodec-data/work")
+JETSON_CLIPS = {
+    "lowlight_city_night": JETSON_WORK / "av1-cdef-joint-native15/lowlight_city_night-150f.yuv",
+    "crowd_mot17_09": JETSON_WORK / "adopted-fast-reference-native/crowd_mot17_09-150f.yuv",
+    "bodycam_bc1": JETSON_WORK / "adopted-fast-reference-native/bodycam_bc1-150f.yuv",
+}
+JETSON_TOOLS = pathlib.Path("/home/mark/nanocodec-data/anchors/aarch64/bin")
+TIMING_CORE = 3
+CORE_KHZ = "1728000"
+ROUNDS = 3
+QUIET_LOAD = 1.5  # jetson-timed.sh's own refusal threshold
+SCAN_WORKERS = 4
+
+
+# --- scan (PC) -------------------------------------------------------------------------
+
+def target_bytes(fps: float) -> int:
+    return round(RUNG_KBPS * 1000 / 8 * FRAMES / fps)
+
+
+def scan_point(family, clip) -> dict:
+    """The quantizer whose stream size is closest to the rung's budget (sizes fall with QP)."""
+    from nceval.slots import cpu_slots
+
+    grid = list(range(10, 52) if family.own and family.codec.value in ("h264", "hevc")
+                else range(1, 256) if family.own
+                else range(1, 64) if family.kind in ("svt", "vpx", "aom")
+                else range(10, 52))
+    sizes: dict[int, int] = {}
+    with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
+        out = pathlib.Path(tmp) / "s.bin"
+
+        def size(index: int) -> int:
+            if index not in sizes:
+                cmd = family.command(clip, FRAMES, INTRA_PERIOD, out, None, qp=grid[index])
+                with cpu_slots(1):
+                    subprocess.run(["nice", "-n", "19", *cmd], check=True, capture_output=True,
+                                   stdin=subprocess.DEVNULL)
+                sizes[index] = out.stat().st_size
+            return sizes[index]
+
+        goal = target_bytes(clip.fps)
+        lo, hi = 0, len(grid) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if size(mid) >= goal else (lo, mid)
+        best = min((lo, hi), key=lambda i: abs(size(i) - goal))
+        cmd = family.command(clip, FRAMES, INTRA_PERIOD, pathlib.Path("{OUTPUT}"), None,
+                             qp=grid[best])
+    argv = ["{BIN}/" + pathlib.Path(cmd[0]).name if i == 0 else
+            "{INPUT}" if a == str(clip.yuv) else a for i, a in enumerate(cmd)]
+    return {"qp": grid[best], "bytes": sizes[best], "target_bytes": goal, "argv": argv,
+            "fps": clip.fps}
+
+
+def scan(args: argparse.Namespace) -> None:
+    from nceval.chart import ANCHOR, chart_families
+    from nceval.config import load_paths
+    from nceval.realuse import main_clips
+
+    families = chart_families(pathlib.Path(args.binary).resolve(), pathlib.Path(args.presets_dir),
+                              args.points.split(",") if args.points else None)
+    clips = [main_clips(load_paths())[name] for name in CLIPS]
+    plan_path = pathlib.Path(args.plan)
+    plan = json.loads(plan_path.read_text()) if plan_path.is_file() else {"points": {}}
+    plan.update(anchor=ANCHOR, rung_kbps=RUNG_KBPS, frames=FRAMES, binary=args.binary,
+                binary_sha256=hashlib.sha256(pathlib.Path(args.binary).read_bytes()).hexdigest())
+    with ThreadPoolExecutor(SCAN_WORKERS) as pool:
+        jobs = {(f.name, c.name): pool.submit(scan_point, f, c) for f in families for c in clips}
+        for (name, clip), job in jobs.items():
+            entry = job.result()
+            plan["points"].setdefault(name, {})[clip] = entry
+            print(f"{name:26s} {clip:20s} qp {entry['qp']:3d} "
+                  f"{entry['bytes'] / entry['target_bytes']:.3f} of the budget", flush=True)
+    plan_path.write_text(json.dumps(plan, indent=1) + "\n")
+
+
+# --- time (Jetson) ---------------------------------------------------------------------
+
+def sha256(path: pathlib.Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def concrete(argv: list[str], clip: str, out: pathlib.Path, nanocodec: str) -> list[str]:
+    tool = argv[0].removeprefix("{BIN}/")
+    head = nanocodec if tool == "nanocodec" else str(JETSON_TOOLS / tool)
+    return [head] + [str(JETSON_CLIPS[clip]) if a == "{INPUT}" else
+                     str(out) if a == "{OUTPUT}" else a for a in argv[1:]]
+
+
+def cpu_ms_per_frame(cmd: list[str]) -> float:
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    subprocess.run(cmd, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    seconds = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+    return seconds * 1000 / FRAMES
+
+
+def time_point(args: argparse.Namespace) -> None:
+    os.sched_setaffinity(0, {TIMING_CORE})
+    freq = pathlib.Path(f"/sys/devices/system/cpu/cpu{TIMING_CORE}/cpufreq")
+    for bound in ("scaling_min_freq", "scaling_max_freq"):
+        if (freq / bound).read_text().strip() != CORE_KHZ:
+            raise SystemExit(f"core {TIMING_CORE} is not pinned at {CORE_KHZ} kHz")
+    plan = json.loads(pathlib.Path(args.plan).read_text())
+    labels = {"point": args.point, "anchor": plan["anchor"]}
+    result = {"point": args.point, "anchor": plan["anchor"], "nanocodec_sha256": sha256(
+              pathlib.Path(args.nanocodec)), "load_at_start": os.getloadavg()[0], "clips": {}}
+    for clip in CLIPS:
+        with tempfile.TemporaryDirectory(dir=JETSON_WORK) as tmp:
+            out = pathlib.Path(tmp) / "s.bin"
+            cmds = {role: concrete(plan["points"][name][clip]["argv"], clip, out, args.nanocodec)
+                    for role, name in labels.items()}
+            streams = {}
+            for role, cmd in cmds.items():  # warm-up; the stream identifies the run
+                subprocess.run(cmd, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+                streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
+            samples: dict[str, list[float]] = {role: [] for role in cmds}
+            for round_index in range(ROUNDS):
+                order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
+                for role in order:
+                    samples[role].append(cpu_ms_per_frame(cmds[role]))
+                    if sha256(out) != streams[role]["sha256"]:
+                        raise SystemExit(f"{labels[role]} {clip}: stream changed between runs")
+        expected = plan["points"][args.point][clip]["bytes"]
+        if args.point.startswith("nanocodec") and streams["point"]["bytes"] != expected:
+            raise SystemExit(f"{args.point} {clip}: stream differs from the PC scan")
+        result["clips"][clip] = {
+            "ms_per_frame": {r: statistics.median(s) for r, s in samples.items()},
+            "samples": samples, "streams": streams,
+            "budget_fraction": streams["point"]["bytes"]
+            / plan["points"][args.point][clip]["target_bytes"]}
+        med = result["clips"][clip]["ms_per_frame"]
+        print(f"{args.point} {clip}: {med['point']:.1f} ms/f, anchor {med['anchor']:.1f} ms/f, "
+              f"{result['clips'][clip]['budget_fraction']:.3f} of the byte budget", flush=True)
+        pathlib.Path(args.out).write_text(json.dumps(result, indent=1) + "\n")
+
+
+# --- merge -----------------------------------------------------------------------------
+
+def merge(args: argparse.Namespace) -> None:
+    """One timing.json: per point, its median ms/frame per clip; the anchor's
+    from its own entry, else the mean of its paired runs in every point's lock."""
+    points, anchor_runs = {}, {}
+    for path in map(pathlib.Path, args.files):
+        record = json.loads(path.read_text())
+        clips = record["clips"]
+        points[record["point"]] = {"ms_per_frame": {c: v["ms_per_frame"]["point"]
+                                                    for c, v in clips.items()},
+                                   "budget_fraction": {c: v["budget_fraction"]
+                                                       for c, v in clips.items()},
+                                   "anchor_ms_per_frame": {c: v["ms_per_frame"]["anchor"]
+                                                           for c, v in clips.items()}}
+        for clip, value in clips.items():
+            anchor_runs.setdefault(clip, []).append(value["ms_per_frame"]["anchor"])
+        anchor = record["anchor"]
+    points.setdefault(anchor, {"ms_per_frame": {c: statistics.mean(v)
+                                                for c, v in anchor_runs.items()}})
+    meta = {"platform": "Jetson Orin Nano, Cortex-A78AE core 3 at 1.728 GHz, one thread",
+            "rung_kbps": RUNG_KBPS, "frames": FRAMES, "clips": list(CLIPS), "anchor": anchor}
+    pathlib.Path(args.out).write_text(json.dumps({**meta, "points": points}, indent=1) + "\n")
+
+
+def main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("scan")
+    s.add_argument("--binary", required=True)
+    s.add_argument("--presets-dir", required=True)
+    s.add_argument("--plan", required=True)
+    s.add_argument("--points", help="comma-separated families (default: every chart point)")
+    t = sub.add_parser("time")
+    t.add_argument("--plan", required=True)
+    t.add_argument("--point", required=True)
+    t.add_argument("--nanocodec", required=True, help="our aarch64 build of the same commit")
+    t.add_argument("--out", required=True)
+    m = sub.add_parser("merge")
+    m.add_argument("--out", required=True)
+    m.add_argument("files", nargs="+")
+    args = parser.parse_args(argv)
+    {"scan": scan, "time": time_point, "merge": merge}[args.command](args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

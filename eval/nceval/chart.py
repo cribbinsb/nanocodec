@@ -1,0 +1,587 @@
+"""Relative bitrate vs speed: every codec, preset and reference encoder on one scale.
+
+An AOM/MSU-style chart. Every encoder (our codecs and presets, openh264,
+SVT-AV1, x264, x265) runs its own real-time rate control on the real-use CBR
+ladder (nceval.realuse: 150/300/600/1200 kbps at 720p30, pixel-rate scaled,
+1 s buffer, one key frame, 150 frames, natural VAL clips, full conformance
+gate). Each is compared with ONE neutral anchor, x264 `--preset medium
+--tune zerolatency` without B-frames, by class-balanced BD-rate on the
+achieved-rate curves:
+
+  - BD-J: the J_real quality composite, (CB(Q_full) + CB(Q_low)) / 2 with
+    Q = mean BD of PSNR-YUV, VMAF NEG and MS-SSIM (nceval.jreal); plain
+    VMAF v1 is not used;
+  - BD-PSNR: the same with PSNR-YUV alone;
+  - spread: the interquartile range of the per-clip BD-J;
+  - clips whose curves lack a reliable overlap with the anchor's
+    (bdrate.MIN_OVERLAP_FRACTION) have no BD; a point with too few scored
+    clips is flagged, drawn hollow and kept off the Pareto front, one with
+    a whole class unscored is marked partial; nothing is extrapolated.
+
+Speed comes from a timing file (tools/dev/anchor_chart_timing.py: Jetson
+core 3, single thread, rate-matched to the 600 kbps rung), as frames per
+second and as speed relative to the anchor.
+
+    python3 -m nceval.chart measure --binary BIN [--points a,b] [--part I/N]
+    python3 -m nceval.chart render --binary BIN --timing FILE [--out DIR]
+
+`measure` caches points (each invocation is budgeted under 30 min; split
+with --part or --points); `render` reads the cache and writes
+bd-vs-speed.{svg,csv,md}.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import math
+import statistics
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import jreal
+from .budget import MAX_MINUTES, estimate_minutes
+from .cbr import Family, anchor_families
+from .clips import Clip
+from .config import load_paths
+from .encoders.nanocodec import PRESETS_DIR
+from .gatepolicy import GatePolicy
+from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, OPENH264_HARNESS, Runner, clipset_clips,
+                      compare, natural_val, own_family)
+from .stages import balanced_parts
+
+#: The neutral anchor every point is compared with (BD 0, speed 1).
+ANCHOR = "x264-medium"
+#: Our points: (family, chart label).
+OURS = (("nanocodec-h264", "H.264"), ("nanocodec-hevc", "HEVC"),
+        ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-av1", "AV1"),
+        ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-vp9", "VP9"),
+        ("nanocodec-av2", "AV2"))
+#: Reference encoders: (family, chart label). Families are cbr.anchor_families.
+REFERENCES = (("openh264-baseline", "openh264"),
+              ("x264-ultrafast", "x264 ultrafast"), ("x264-veryfast", "x264 veryfast"),
+              ("x264-medium", "x264 medium"),
+              ("x265-ultrafast", "x265 ultrafast"), ("x265-superfast", "x265 superfast"),
+              ("x265-medium", "x265 medium"),
+              ("svtav1-m8", "SVT-AV1 M8"), ("svtav1-m10", "SVT-AV1 M10"),
+              ("svtav1-m12", "SVT-AV1 M12"), ("svtav1-m13", "SVT-AV1 M13"),
+              ("libvpx-vp9-cpu7", "libvpx VP9 rt 7"), ("libvpx-vp9-cpu9", "libvpx VP9 rt 9"),
+              ("libaom-av1-cpu8", "libaom rt 8"), ("libaom-av1-cpu10", "libaom rt 10"))
+#: Families that anchor_families builds without being asked for by name.
+BUILT_IN_ANCHORS = ("svtav1-m12", "openh264-baseline")
+#: A point is flagged (insufficient curve overlap: hollow, off the Pareto
+#: front) when fewer than this fraction of the clips have a BD-J. A point
+#: with a whole content class unscored is "partial" (marked †): its
+#: class-balanced BD is over the classes it has.
+MIN_SCORED_FRACTION = 0.5
+PARTIAL_MARK = "†"
+OUTPUT_STEM = "bd-vs-speed"
+#: Direct comparisons shown under the chart: (ours, reference), each BD on the
+#: same real-use points, without the neutral anchor in between.
+SELECTED_PAIRS = (
+    ("nanocodec-h264", "openh264-baseline"), ("nanocodec-h264", "x264-veryfast"),
+    ("nanocodec-h264", "x264-medium"),
+    ("nanocodec-hevc", "x265-medium"), ("nanocodec-hevc@hevc-fast", "x265-superfast"),
+    ("nanocodec-hevc", "svtav1-m12"),
+    ("nanocodec-av1", "openh264-baseline"), ("nanocodec-av1@av1-fast", "openh264-baseline"),
+    ("nanocodec-av1", "svtav1-m8"), ("nanocodec-av1", "svtav1-m12"),
+    ("nanocodec-av1@av1-fast", "svtav1-m12"), ("nanocodec-av1", "libaom-av1-cpu8"),
+    ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-av2", "svtav1-m8"))
+
+
+@dataclass(frozen=True)
+class ChartPoint:
+    family: str
+    label: str
+    ours: bool
+    bd_j: float | None
+    bd_psnr: float | None
+    iqr: tuple[float, float] | None
+    scored: int
+    clips: int
+    missing_classes: tuple[str, ...]
+    rate_invalid: int
+    refused: int
+    fps: float | None = None
+    speed: float | None = None  # relative to the anchor (anchor = 1)
+
+    @property
+    def flagged(self) -> bool:
+        return self.bd_j is None or self.scored < MIN_SCORED_FRACTION * self.clips
+
+    @property
+    def partial(self) -> bool:
+        """A whole content class without a BD: the class-balanced mean misses it."""
+        return bool(self.missing_classes)
+
+
+# --- families and measurement ----------------------------------------------------------
+
+def chart_families(binary: Path, presets: Path, names: list[str] | None = None) -> list[Family]:
+    """The anchor first, then every requested point's family."""
+    paths = load_paths()
+    wanted = names or [name for name, _ in OURS + REFERENCES]
+    extra = [n for n, _ in REFERENCES if n not in BUILT_IN_ANCHORS]
+    anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS, extra=extra)}
+    ours = {name: own_family(name, binary, presets) for name, _ in OURS}
+    unknown = [n for n in wanted if n not in anchors and n not in ours]
+    if unknown:
+        raise SystemExit(f"unknown points: {', '.join(unknown)}")
+    chosen = [ours.get(n) or anchors[n] for n in wanted if n != ANCHOR]
+    return [anchors[ANCHOR], *chosen]
+
+
+def chart_clips(clipset: str | None) -> list[Clip]:
+    paths = load_paths()
+    return clipset_clips(clipset, paths) if clipset else natural_val(paths)
+
+
+def measure(args: argparse.Namespace) -> None:
+    """Measure (cache) the points of one part; refuse a part over the time budget."""
+    families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
+                              args.points.split(",") if args.points else None)
+    clips = chart_clips(args.clipset)
+    if args.part:
+        index, count = (int(x) for x in args.part.split("/"))
+        clips = balanced_parts(clips, count)[index - 1]
+    runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
+    jobs = runner.points(families, clips, args.frames, None)
+    minutes = estimate_minutes(runner.price(jobs))
+    print(f"chart measure: {len(clips)} clips, {len(families)} families, {len(jobs)} points, "
+          f"~{minutes:.0f} min", flush=True)
+    if minutes > MAX_MINUTES and not args.over_budget:
+        raise SystemExit(f"over the {MAX_MINUTES:g}-min budget: split with --part I/N "
+                         f"(N >= {math.ceil(minutes / MAX_MINUTES)}) or fewer --points")
+    runner.measure("chart", families, clips, args.frames, budgeted=False)
+    print("refused:", {k: sorted(v) for k, v in runner.refused.items()} or "none")
+
+
+# --- quality ---------------------------------------------------------------------------
+
+def per_clip_j(row: dict) -> float | None:
+    """One clip's BD-J: the mean of its full-overlap and low-rate quality BD."""
+    if row.get("quality") is None or row.get("quality_low") is None:
+        return None
+    return (row["quality"] + row["quality_low"]) / 2
+
+
+def balanced_pair(per_clip: dict, full: str, low: str) -> float | None:
+    """(CB(full) + CB(low)) / 2, CB = class-balanced mean (jreal.aggregate)."""
+    values = [jreal.aggregate(per_clip, term)["balanced"] for term in (full, low)]
+    return None if None in values else sum(values) / 2
+
+
+def interquartile(values: list[float]) -> tuple[float, float] | None:
+    if len(values) < 2:
+        return None
+    quartiles = statistics.quantiles(values, n=4, method="inclusive")
+    return quartiles[0], quartiles[2]
+
+
+def versus(curves: dict, anchor: str, test: Family, clips: list[Clip], runner: Runner,
+           label: str) -> ChartPoint:
+    """`test` vs `anchor` on the cached curves, as one chart point."""
+    per_clip = compare(curves, anchor, test.name, clips)
+    for row in per_clip.values():
+        row["j"] = per_clip_j(row)
+    scored = [row["j"] for row in per_clip.values() if row["j"] is not None]
+    scored_classes = {row["class"] for row in per_clip.values() if row["j"] is not None}
+    return ChartPoint(
+        family=test.name, label=label, ours=test.own,
+        bd_j=balanced_pair(per_clip, "quality", "quality_low"),
+        bd_psnr=balanced_pair(per_clip, "bd_psnr_yuv", "low_psnr_yuv"),
+        iqr=interquartile(scored), scored=len(scored), clips=len(clips),
+        missing_classes=tuple(sorted({c.content_class for c in clips} - scored_classes)),
+        rate_invalid=len(runner.unreachable.get(test.name, ())),
+        refused=len(runner.refused.get(test.name, ())))
+
+
+def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
+                   frames: int) -> tuple[list[ChartPoint], list[tuple[str, ChartPoint]]]:
+    """BD of every family vs the anchor (families[0]) and of SELECTED_PAIRS,
+    from cached points: (chart points, [(reference label, pair)])."""
+    curves = runner.measure("chart render", families, clips, frames)
+    labels = dict(OURS + REFERENCES)
+    by_name = {f.name: f for f in families}
+    points = [versus(curves, families[0].name, f, clips, runner, labels[f.name])
+              for f in families]
+    pairs = [(labels[ref], versus(curves, ref, by_name[ours], clips, runner, labels[ours]))
+             for ours, ref in SELECTED_PAIRS if ours in by_name and ref in by_name]
+    return points, pairs
+
+
+def pairs_table(pairs: list[tuple[str, ChartPoint]]) -> str:
+    lines = ["| nanocodec | vs | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | clips |",
+             "|---|---|---:|---:|---|---:|"]
+    for reference, p in pairs:
+        iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
+        mark = PARTIAL_MARK if p.partial else ""
+        lines.append(f"| {p.label} | {reference} | {fmt(p.bd_j)}{mark} | {fmt(p.bd_psnr)} | "
+                     f"{iqr} | {p.scored}/{p.clips} |")
+    return "\n".join(lines) + "\n"
+
+
+# --- speed -----------------------------------------------------------------------------
+
+def geomean(values: list[float]) -> float:
+    return math.exp(sum(math.log(v) for v in values) / len(values))
+
+
+def with_speed(points: list[ChartPoint], timing: dict) -> list[ChartPoint]:
+    """Attach fps (geometric mean over the timing clips) and speed vs the anchor.
+
+    `timing["points"][family]["ms_per_frame"][clip]` holds medians; speed is the
+    geometric mean of the per-clip anchor/point time ratios, against the anchor
+    runs paired with the point (`anchor_ms_per_frame`: timed in the same lock,
+    rotated with it) when present.
+    """
+    entries = timing["points"]
+    result = []
+    for point in points:
+        entry = entries.get(point.family)
+        if not entry:
+            result.append(point)
+            continue
+        ms = entry["ms_per_frame"]
+        anchor = entry.get("anchor_ms_per_frame") or entries[ANCHOR]["ms_per_frame"]
+        speed = geomean([anchor[clip] / ms[clip] for clip in ms])
+        fps = 1000.0 / geomean(list(ms.values()))
+        result.append(ChartPoint(**{**point.__dict__, "fps": fps, "speed": speed}))
+    return result
+
+
+def pareto(points: list[ChartPoint]) -> list[ChartPoint]:
+    """Unflagged timed points no other point beats on both speed and BD-J."""
+    usable = [p for p in points if not p.flagged and p.fps is not None]
+    front, best = [], math.inf
+    for point in sorted(usable, key=lambda p: (-p.fps, p.bd_j)):
+        if point.bd_j < best:
+            front.append(point)
+            best = point.bd_j
+    return front
+
+
+# --- output: CSV, markdown, SVG --------------------------------------------------------
+
+def fmt(value: float | None, spec: str = "+.1f", unit: str = "%") -> str:
+    return "n/a" if value is None else f"{value:{spec}}{unit}"
+
+
+def csv_text(points: list[ChartPoint], front: list[ChartPoint]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(["family", "label", "ours", "bd_j_pct", "bd_psnr_yuv_pct", "iqr_low_pct",
+                     "iqr_high_pct", "clips_scored", "clips", "fps_jetson",
+                     "speed_vs_anchor", "pareto", "flagged", "rate_invalid_points"])
+    for p in points:
+        num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
+        writer.writerow([p.family, p.label, int(p.ours), num(p.bd_j, 2), num(p.bd_psnr, 2),
+                         num(p.iqr and p.iqr[0], 2), num(p.iqr and p.iqr[1], 2), p.scored,
+                         p.clips, num(p.fps, 2), num(p.speed, 3), int(p in front),
+                         int(p.flagged), p.rate_invalid])
+    return out.getvalue()
+
+
+def markdown_table(points: list[ChartPoint], front: list[ChartPoint]) -> str:
+    lines = ["| Encoder | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | fps (Jetson, 1 core) "
+             "| speed vs x264 medium | clips | notes |",
+             "|---|---:|---:|---|---:|---:|---:|---|"]
+    for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
+        name = f"**{p.label}**" if p.ours else p.label
+        iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
+        notes = []
+        if p in front:
+            notes.append("Pareto")
+        if p.flagged:
+            notes.append("FLAGGED: too little curve overlap")
+        elif p.partial:
+            notes.append(f"{PARTIAL_MARK} no {', '.join(p.missing_classes)} clip with a "
+                         f"reliable overlap: mean over the other classes")
+        if p.rate_invalid:
+            notes.append(f"{p.rate_invalid} rate-invalid pts")
+        if p.refused:
+            notes.append(f"{p.refused} pts refused")
+        lines.append(f"| {name} | {fmt(p.bd_j)} | {fmt(p.bd_psnr)} | {iqr} | "
+                     f"{fmt(p.fps, '.1f', '')} | {fmt(p.speed, '.2f', '×')} | "
+                     f"{p.scored}/{p.clips} | {'; '.join(notes)} |")
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class Frame:
+    """Plot geometry: the data window and the pixel box it maps to."""
+    fps_lo: float
+    fps_hi: float
+    bd_lo: float
+    bd_hi: float
+    left: int = 70
+    top: int = 40
+    width: int = 760
+    height: int = 460
+
+    def x(self, fps: float) -> float:
+        span = math.log(self.fps_hi) - math.log(self.fps_lo)
+        return self.left + (math.log(fps) - math.log(self.fps_lo)) / span * self.width
+
+    def y(self, bd: float) -> float:
+        return self.top + (self.bd_hi - bd) / (self.bd_hi - self.bd_lo) * self.height
+
+
+#: Colours (dataviz reference palette, light mode): ours vs reference encoders;
+#: marker shape names the reference program, so identity is never colour alone.
+OURS_COLOUR, REFERENCE_COLOUR, FRONT_COLOUR = "#2a78d6", "#eb6834", "#52514e"
+INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
+MARKER_RADIUS = 6
+#: Plot-window padding around the data: log-fps factor and BD percentage points.
+FPS_PAD, BD_PAD = 1.4, 6.0
+
+
+def marker(p: ChartPoint, cx: float, cy: float) -> str:
+    """Circle for ours; square x264, diamond x265, triangle SVT, inverted triangle
+    openh264, X libvpx, + libaom. Flagged points are hollow."""
+    r = MARKER_RADIUS
+    colour = OURS_COLOUR if p.ours else REFERENCE_COLOUR
+    width = 1 if p.family.startswith(("libvpx", "libaom")) else 2
+    style = f'fill="{SURFACE if p.flagged else colour}" stroke="{colour}" stroke-width="{width}"'
+    if p.ours:
+        return f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" {style}/>'
+    if p.family.startswith("x264"):
+        return f'<rect x="{cx - r:.1f}" y="{cy - r:.1f}" width="{2 * r}" height="{2 * r}" {style}/>'
+    if p.family.startswith("x265"):
+        pts = f"{cx},{cy - r - 1} {cx + r + 1},{cy} {cx},{cy + r + 1} {cx - r - 1},{cy}"
+        return f'<polygon points="{pts}" {style}/>'
+    if p.family.startswith("svtav1"):
+        pts = f"{cx},{cy - r - 1} {cx + r + 1},{cy + r} {cx - r - 1},{cy + r}"
+        return f'<polygon points="{pts}" {style}/>'
+    if p.family.startswith(("libvpx", "libaom")):
+        # a thick X for libvpx, a thick + for libaom (outlined like the others)
+        arm, half = r + 1, 2.5
+        cross = [(-half, -arm), (half, -arm), (half, -half), (arm, -half), (arm, half),
+                 (half, half), (half, arm), (-half, arm), (-half, half), (-arm, half),
+                 (-arm, -half), (-half, -half)]
+        turn = 0.7071 if p.family.startswith("libvpx") else 1.0
+        sin = 0.7071 if p.family.startswith("libvpx") else 0.0
+        pts = " ".join(f"{cx + x * turn - y * sin:.1f},{cy + x * sin + y * turn:.1f}"
+                       for x, y in cross)
+        return f'<polygon points="{pts}" {style}/>'
+    pts = f"{cx},{cy + r + 1} {cx + r + 1},{cy - r} {cx - r - 1},{cy - r}"
+    return f'<polygon points="{pts}" {style}/>'
+
+
+def place_labels(items: list[tuple[ChartPoint, float, float]]) -> dict[str, tuple[float, float, str]]:
+    """Greedy label placement: try right, left, above, below; keep the first spot
+    that overlaps no earlier label or marker."""
+    taken: list[tuple[float, float, float, float]] = [
+        (cx - 8, cy - 8, cx + 8, cy + 8) for _, cx, cy in items]
+    placed = {}
+    for p, cx, cy in sorted(items, key=lambda i: i[2]):
+        w, h = 6.6 * len(p.label) + 4, 14
+        options = [(cx + 10, cy + 4, "start"), (cx - 10, cy + 4, "end"),
+                   (cx, cy - 11, "middle"), (cx, cy + 20, "middle"),
+                   (cx + 10, cy - 10, "start"), (cx + 10, cy + 18, "start"),
+                   (cx - 10, cy - 10, "end"), (cx - 10, cy + 18, "end")]
+        for tx, ty, anchor in options:
+            x0 = tx - (w if anchor == "end" else w / 2 if anchor == "middle" else 0)
+            box = (x0, ty - h + 3, x0 + w, ty + 3)
+            if not any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3]
+                       for b in taken):
+                break
+        else:
+            tx, ty, anchor = options[0]
+            x0 = tx
+            box = (x0, ty - h + 3, x0 + w, ty + 3)
+        taken.append(box)
+        placed[p.family] = (tx, ty, anchor)
+    return placed
+
+
+def log_ticks(lo: float, hi: float) -> list[float]:
+    ticks = []
+    for decade in range(math.floor(math.log10(lo)), math.ceil(math.log10(hi)) + 1):
+        ticks += [m * 10 ** decade for m in (1, 2, 5) if lo <= m * 10 ** decade <= hi]
+    return ticks
+
+
+def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) -> str:
+    timed = [p for p in points if p.fps is not None and p.bd_j is not None]
+    bds = [v for p in timed for v in ((p.iqr or (p.bd_j, p.bd_j)) + (p.bd_j,))]
+    frame = Frame(min(p.fps for p in timed) / FPS_PAD, max(p.fps for p in timed) * FPS_PAD,
+                  min(bds) - BD_PAD, max(bds) + BD_PAD)
+    W, H = frame.left + frame.width + 30, frame.top + frame.height + 110
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" '
+           f'height="{H}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" '
+           f'font-size="12">',
+           f'<rect width="{W}" height="{H}" fill="{SURFACE}"/>',
+           f'<text x="{frame.left}" y="20" font-size="15" font-weight="600" fill="{INK}">'
+           f'Bitrate vs encode speed, relative to x264 medium</text>',
+           f'<text x="{frame.left}" y="35" fill="{MUTED}">{subtitle}</text>']
+    for tick in range(math.ceil(frame.bd_lo / 10) * 10, math.floor(frame.bd_hi / 10) * 10 + 1, 10):
+        y = frame.y(tick)
+        out.append(f'<line x1="{frame.left}" x2="{frame.left + frame.width}" y1="{y:.1f}" '
+                   f'y2="{y:.1f}" stroke="{MUTED if tick == 0 else GRID}" '
+                   f'stroke-width="{1.5 if tick == 0 else 1}"/>')
+        out.append(f'<text x="{frame.left - 8}" y="{y + 4:.1f}" text-anchor="end" '
+                   f'fill="{MUTED}">{tick:+d}%</text>' if tick else
+                   f'<text x="{frame.left - 8}" y="{y + 4:.1f}" text-anchor="end" '
+                   f'fill="{MUTED}">0%</text>')
+    for tick in log_ticks(frame.fps_lo, frame.fps_hi):
+        x = frame.x(tick)
+        out.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{frame.top}" '
+                   f'y2="{frame.top + frame.height}" stroke="{GRID}"/>')
+        out.append(f'<text x="{x:.1f}" y="{frame.top + frame.height + 16}" '
+                   f'text-anchor="middle" fill="{MUTED}">{tick:g}</text>')
+    out.append(f'<text x="{frame.left + frame.width / 2}" y="{frame.top + frame.height + 36}" '
+               f'text-anchor="middle" fill="{INK}">encode speed, 720p frames/s on one Jetson Orin '
+               f'Nano core (log scale; faster →)</text>')
+    out.append(f'<text transform="translate(18,{frame.top + frame.height / 2}) rotate(-90)" '
+               f'text-anchor="middle" fill="{INK}">BD-rate vs x264 medium (J composite; '
+               f'lower is better)</text>')
+    path = " ".join(f"{frame.x(p.fps):.1f},{frame.y(p.bd_j):.1f}" for p in front)
+    out.append(f'<polyline points="{path}" fill="none" stroke="{FRONT_COLOUR}" '
+               f'stroke-width="1.5" stroke-dasharray="5 4"/>')
+    items = [(p, frame.x(p.fps), frame.y(p.bd_j)) for p in timed]
+    for p, cx, _ in items:
+        if p.iqr:
+            colour = OURS_COLOUR if p.ours else REFERENCE_COLOUR
+            out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{frame.y(p.iqr[0]):.1f}" '
+                       f'y2="{frame.y(p.iqr[1]):.1f}" stroke="{colour}" stroke-opacity="0.45" '
+                       f'stroke-width="2"/>')
+    labels = place_labels(items)
+    for p, cx, cy in items:
+        speed = f", {p.speed:.2f}× x264 medium" if p.speed else ""
+        out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, '
+                   f'{p.fps:.1f} fps{speed}</title>{marker(p, cx, cy)}</g>')
+        tx, ty, anchor = labels[p.family]
+        weight = ' font-weight="600"' if p.ours else ""
+        label = p.label + (" (flagged)" if p.flagged else PARTIAL_MARK if p.partial else "")
+        out.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" fill="{INK}"'
+                   f'{weight}>{label}</text>')
+    legend_y = frame.top + frame.height + 62
+    keys = [(ChartPoint("nanocodec", "nanocodec (ours)", True, 0, 0, None, 0, 0, (), 0, 0),
+             "nanocodec (ours)"),
+            (ChartPoint("x264", "", False, 0, 0, None, 0, 0, (), 0, 0), "x264"),
+            (ChartPoint("x265", "", False, 0, 0, None, 0, 0, (), 0, 0), "x265"),
+            (ChartPoint("svtav1", "", False, 0, 0, None, 0, 0, (), 0, 0), "SVT-AV1 rtc"),
+            (ChartPoint("openh264", "", False, 0, 0, None, 0, 0, (), 0, 0), "openh264"),
+            (ChartPoint("libvpx", "", False, 0, 0, None, 0, 0, (), 0, 0), "libvpx rt"),
+            (ChartPoint("libaom", "", False, 0, 0, None, 0, 0, (), 0, 0), "libaom rt")]
+    x = frame.left
+    for key, text in keys:
+        out.append(marker(key, x + 6, legend_y - 4))
+        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">{text}</text>')
+        x += 30 + 7 * len(text)
+    out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
+               f'stroke="{FRONT_COLOUR}" stroke-width="1.5" stroke-dasharray="5 4"/>')
+    out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">Pareto front</text>')
+    out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">Vertical bars: '
+               f'interquartile range of per-clip BD. {PARTIAL_MARK} one class without a '
+               f'reliable overlap with the anchor (see table). Hollow: flagged.</text>')
+    out.append("</svg>")
+    return "\n".join(out) + "\n"
+
+
+METHODOLOGY = """\
+## Method
+
+- **Anchor:** x264 {x264} `--preset medium --tune zerolatency --bframes 0
+  --rc-lookahead 0 --no-scenecut --threads 1`, ABR with a 1 s VBV at each target.
+  BD 0 % and speed 1× by definition.
+- **Points:** every encoder in its own real-time rate control at the same targets:
+  ours in CBR (`--bitrate`, 1 s buffer; build {commit}, its presets), openh264
+  realtime (medium complexity, CAVLC), SVT-AV1 {svt} `--rtc --rc 2` (CBR, 1 s buffer),
+  x264 / x265 {x265} as the anchor (zero latency, no B-frames, one thread / no pools).
+- **Ladder and clips:** 150 / 300 / 600 / 1200 kbps at 720p30, scaled by pixel rate and
+  capped at half the source bitrate; {clips} natural VAL clips in {classes} content
+  classes, {frames} frames, one key frame. Every stream passed the full conformance
+  gate (both standard decoders; ours also bit-exact with its reconstruction and our
+  decoder).
+- **Quality axis:** BD-rate on the achieved-rate curves (PCHIP, reliable-overlap rule).
+  BD-J = (CB(Q_full) + CB(Q_low)) / 2, Q = mean BD of PSNR-YUV, VMAF NEG and MS-SSIM,
+  CB = mean over content classes of the class means, Q_low = the lower-rate half of
+  the overlap (the J_real quality composite, docs/PROCEDURES.md). BD-PSNR-YUV is the
+  same with PSNR-YUV alone. Plain VMAF v1 is not used. The bars are the interquartile
+  range of the per-clip BD-J. A clip without a reliable overlap has no BD (never
+  extrapolated): a point with BD on fewer than {min_scored:.0%} of the clips is flagged,
+  and one missing a whole content class is marked † (its class-balanced mean is over the
+  classes it has; the clips column shows every unscored clip). The usual cause is a curve entirely above the anchor's: on the static clips the
+  anchor undershoots its targets (about 90 kbps at the 150 kbps rung) while our encoders
+  reach them, so the PSNR ranges barely overlap.
+- **Speed axis:** {platform}, encode CPU time per frame (rusage), median of three
+  rotated rounds after a warm-up, each point paired with the anchor in the same lock
+  window; fixed quantizer chosen on the PC to land each encoder at about {rung} kbps
+  (150 frames, 720p) on lowlight_city_night, crowd_mot17_09 and bodycam_bc1;
+  fps = 1000 / geometric-mean ms per frame; speed = geometric mean of the per-clip
+  anchor / point time ratios.
+- **Caveats:** speed is single-core on one ARM core (x86 ratios differ, mostly in
+  SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
+  (cheaper than their CBR mode by a few percent); the quality axis is 11 short clips,
+  so differences of a few percent are within the per-clip spread; the reference
+  encoders' real-time modes are tuned for latency, not for these metrics.
+"""
+
+
+def render(args: argparse.Namespace) -> None:
+    families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir))
+    clips = chart_clips(args.clipset)
+    runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
+    points, pairs = quality_points(runner, families, clips, args.frames)
+    if args.timing:
+        points = with_speed(points, json.loads(Path(args.timing).read_text()))
+    front = pareto(points)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stem = out / (OUTPUT_STEM + (f"-{Path(args.clipset).stem}" if args.clipset else ""))
+    stem.with_suffix(".csv").write_text(csv_text(points, front))
+    meta = json.loads(Path(args.meta).read_text()) if args.meta else {}
+    page = [f"# {args.title}\n", f"![bitrate vs speed]({stem.name}.svg)\n",
+            markdown_table(points, front),
+            "## Selected pairs\n\nDirect BD-rate of our encoders against the reference "
+            "encoders, on the same points (no anchor in between).\n", pairs_table(pairs)]
+    if meta:
+        timing = json.loads(Path(args.timing).read_text()) if args.timing else {}
+        page.append(METHODOLOGY.format(
+            clips=len(clips), classes=len({c.content_class for c in clips}),
+            frames=args.frames, min_scored=MIN_SCORED_FRACTION,
+            platform=timing.get("platform", "n/a"), rung=timing.get("rung_kbps", "n/a"),
+            **meta))
+    stem.with_suffix(".md").write_text("\n".join(page))
+    if any(p.fps for p in points):
+        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle))
+    print(markdown_table(points, front))
+    print(pairs_table(pairs))
+    print(f"wrote {stem}.{{csv,md{',svg' if any(p.fps for p in points) else ''}}}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python3 -m nceval.chart",
+                                     description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("measure", "render"):
+        p = sub.add_parser(name)
+        p.add_argument("--binary", required=True, help="our nanocodec build")
+        p.add_argument("--presets-dir", default=str(PRESETS_DIR),
+                       help="that build's own presets/ (a frozen build)")
+        p.add_argument("--clipset", help="another clip set (e.g. adv12) instead of VAL natural")
+        p.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
+        p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+        p.add_argument("--over-budget", action="store_true")
+    m = sub.choices["measure"]
+    m.add_argument("--points", help="comma-separated families (default: all); the anchor "
+                                    "is always included")
+    m.add_argument("--part", help="I/N: only part I of N class-balanced clip parts")
+    r = sub.choices["render"]
+    r.add_argument("--timing", help="timing JSON (tools/dev/anchor_chart_timing.py)")
+    r.add_argument("--out", default="../docs/results")
+    r.add_argument("--subtitle", default="")
+    r.add_argument("--title", default="Bitrate vs encode speed")
+    r.add_argument("--meta", help="JSON with the methodology note's build facts "
+                                  "(commit, x264, x265, svt versions)")
+    args = parser.parse_args(argv)
+    measure(args) if args.command == "measure" else render(args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
