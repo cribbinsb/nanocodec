@@ -80,7 +80,7 @@ HEVC_MATRIX=(
   "1920 1080 30 32 1"
 )
 
-# HEVC with P frames: width height QP block frames intra_period. The moving
+# HEVC with P frames: width height QP block frames intra_period [deblock_inter]. The moving
 # pattern exercises skip, merge, AMVP with sub-sample vectors, references
 # outside the picture, 64x64 CUs (split transform tree) and deblocking.
 HEVC_INTER_MATRIX=(
@@ -92,6 +92,7 @@ HEVC_INTER_MATRIX=(
   "640 360 51 16 6 30" # highest QP
   "1280 720 34 16 6 30"
   "1920 1080 30 64 3 30"
+  "352 288 32 16 8 30 0" # hevc.deblock_inter 0: P slices override the PPS, deblocking off
   "642 362 30 16 4 3"   # not multiples of 8: conformance window
   "1884 720 34 16 3 30"
   "1916 1076 30 32 2 30"
@@ -206,13 +207,15 @@ for entry in "${HEVC_MATRIX[@]}"; do
 done
 
 for entry in "${HEVC_INTER_MATRIX[@]}"; do
-  read -r w h q block frames period <<<"$entry"
+  read -r w h q block frames period deblock_inter <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.hevc recon=$WORK/recon.yuv
   ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=12:allf=t" \
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
+  deblock_args=()
+  [[ ${deblock_inter:-1} == 0 ]] && deblock_args+=(--param hevc.deblock_inter=0)
   "$NANOCODEC" encode --codec hevc --input "$src" --width "$w" --height "$h" --fps 30 \
     --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \
-    --output "$stream" --recon "$recon"
+    "${deblock_args[@]}" --output "$stream" --recon "$recon"
   "$ANCHORS/TAppDecoder" -b "$stream" -o "$WORK/hm.yuv" -d 8 >/dev/null
   ffmpeg -v error -y -xerror -err_detect explode -f hevc -i "$stream" -f rawvideo \
     -pix_fmt yuv420p "$WORK/ffmpeg.yuv"

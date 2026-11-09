@@ -274,8 +274,10 @@ pub struct HevcBackend {
     /// coding order (cleared per picture, so no per-block allocation).
     level_store: RefCell<Vec<i32>>,
     /// The current slice's deblocking control ([`SliceDeblocking::Fixed`]
-    /// except in the syntax stress test).
+    /// unless `hevc.deblock_inter` is 0 or in the syntax stress test).
     deblocking: SliceDeblocking,
+    /// `hevc.deblock_inter`: P slices are deblocked.
+    deblock_inter: bool,
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
@@ -357,6 +359,13 @@ nc_encoder::param_group! {
             "pps_beta_offset_div2: higher treats more edges as blocking (more filtering)",
         deblock_tc_offset: 0.0, [-6.0, 6.0],
             "pps_tc_offset_div2: higher allows larger deblocking corrections",
+        /// A speed lever for the Pareto search: the deblocking filter is
+        /// about 6% of HEVC P-frame instructions (crowd09, QP 42). Off, P
+        /// slices override the PPS (`deblocking_filter_override_flag`,
+        /// `slice_deblocking_filter_disabled_flag`, §7.3.6.1); key frames
+        /// keep it.
+        deblock_inter: 1.0, [0.0, 1.0],
+            "1 deblocks P slices; 0 switches the filter off on them (faster, blockier P frames)",
         lambda_scale: 1.0, [0.25, 4.0],
             "multiple of HM's λ for mode decisions and SAO: lower codes more residual (fewer skips)",
         column_zero_scale: 1.0, [1.0, 4.0],
@@ -523,6 +532,7 @@ impl CodecBackend for HevcBackend {
             scratch: RefCell::default(),
             level_store: RefCell::default(),
             deblocking: SliceDeblocking::Fixed,
+            deblock_inter: params.deblock_inter >= 0.5,
             random: None,
         })
     }
@@ -727,6 +737,15 @@ impl CodecBackend for HevcBackend {
         self.early_merge = None;
         if let Some(random) = self.random.as_mut() {
             self.deblocking = random.slice_deblocking();
+        } else if !self.deblock_inter {
+            self.deblocking = match self.slice {
+                SliceKind::Intra => SliceDeblocking::Inherited,
+                SliceKind::Predicted => SliceDeblocking::Override {
+                    disabled: true,
+                    beta_offset_div2: 0,
+                    tc_offset_div2: 0,
+                },
+            };
         }
     }
 
@@ -1657,7 +1676,9 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
             params.deblock_beta_offset.round() as i32,
             params.deblock_tc_offset.round() as i32,
         ),
-        deblock_override: false,
+        // Only `hevc.deblock_inter` 0 needs per-slice overrides (one more
+        // bit per slice), so the default PPS stays as it was.
+        deblock_override: params.deblock_inter < 0.5,
         intra_transform_depth: 0,
         sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         temporal_layers: config.temporal_layers,
