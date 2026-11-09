@@ -133,14 +133,31 @@ inline-site attribution of callgrind profiles; `cgi.py` needs
 | source energy | psy term + intra gate share one source-energy value, from the pre-analysis 8x8 moments (exact sum kept in `BlockStats`) | -1.0 / -1.4% | -1.2 / -1.6% | -0.8 / -1.0% |
 | dead zone | `apply_planned_dead_zone` skipped at `min_level` 1 (a no-op over every coded block) | -2.2 / -2.8% | -1.5 / -2.1% | -1.6 / -1.9% |
 | deblock bS | bS per edge (intra and vector tests once per edge), tC0 by indexA row | -1.0 / -1.1% | -0.7 / -0.8% | |
-| total | | | **-3.3 / -4.5%** | |
+| total (first landing) | | | **-3.3 / -4.5%** | |
+| intra edges | Intra 16x16 / chroma neighbours gathered once per block and plane (`predict::Edges`), plane mode by ramp | -2.8 / -4.3% | (with the next two) | |
+| directional | vertical / horizontal predictors built by whole rows, not a per-sample `from_fn` | -1.3 / -2.1% | | |
+| chroma src | chroma mode choice takes the source views once | -0.2 / -0.3% | -1.7 / -4.7% (three together) | -1.2 / -2.2% (5 rounds) |
+| rank index | ranking closures tell cheap vectors by first-occurrence index, no `holds(cheap)` search | -0.3 / -0.4% | | |
+| deblock table | thresholds of every qPav / QPc built once per picture; tC0 by masked bS | -0.55 / -0.6% | | |
+| total (second landing) | | | **-6.2 / -10.4%** vs the start | |
+
+Jetson time after the second batch (5 rounds, crowd / bodycam): 11.04 / 13.25
+ms against openh264 10.29 / 12.11 ms: **1.07x / 1.09x** (was 1.12x / 1.17x).
+Bodycam P frames code ~40% of macroblocks intra (the engine's DC-intra
+gate), which is why the intra work pays most there.
 
 Other codecs (callgrind, 7 f crowd, all three): HEVC -0.14% (hevc-fast -0.24%),
-AV1/AV2/VP9/VVC -0.01..-0.03%; H.264 Default -4.2%.
+AV1/AV2/VP9/VVC -0.01..-0.03%; H.264 Default -4.2%. Second batch (rank index
+is the shared part): AV1 -0.13%, HEVC -0.15% (Fast -0.21%), VVC -0.13%,
+AV2 -0.05%, VP9 0; H.264 Default -5.8%.
 
 Tried and dropped (no gain): keeping the exact-luma cache in place instead
 of moving it through a `Cell<Option<..>>` (host -0.03%: the compiler already
-elides the copies); `copy_rows` through chunk iterators (+0.3%).
+elides the copies); `copy_rows` through chunk iterators (+0.3%); branch-free
+max-based skip-test thresholds in `residual_skip_views` (+0.2%); chroma DC
+prediction by rows (+0.05%); a generic (not `&dyn Fn`) per-sample fill in
+the Intra 4x4 predictor (+1.1%: inlining bloat); `Neighbours::of` via row
+slices (-0.02%).
 
 Where the control time still is (host P frames, crowd): `decide_inter_leaf`
 self ~7% (of it: static-skip block copies `copy_rows` ~15%, candidate
