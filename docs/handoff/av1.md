@@ -91,13 +91,16 @@ proxy-4 quality −2.1%, proxy-6 −1.25% (0/6 clips worse), full TRAIN-18
 quality −0.6% full / −0.6% low (PSNR-YUV −0.5%, NEG −0.9%, MS-SSIM
 −0.6%; static −1.9%, texture −0.6%, pan −0.6%, crowd −0.4%, lowlight
 −0.3%, bodycam −0.1% (low +0.5%: bodycam_bc1 low +1.8%)); no guard
-trips; key pulse +0.02 dB. J_real at the Default's k 0.1: **−0.4%**
+trips; key pulse +0.02 dB. homes390 (VAL, alone): quality +0.5% (full
++0.2%, low +0.8%; PSNR-YUV +1.3%, NEG −1.2%, worst-1% NEG −4.3%), no
+guard. J_real at the Default's k 0.1: **−0.4%**
 (the screen prints +0.5% at its built-in K_CPU 0.6). Logs:
 `~/nanocodec-data/work/av1-keyintra/screen_c1{,b}.log`.
 
 **Not adopted:** the brief's key guard (key ≤ ~10x the mean P frame)
 fails: 14-22x with the bundle against 8-12x today. Default stays as it
-was; Fast is untouched. Paths to adoption: the SIMD kernels (the scalar
+was; Fast is untouched; the long-GOP check was not run (adoption only).
+Paths to adoption: the SIMD kernels (the scalar
 directional kernel is a quarter of the bundle's key cost), a cheaper
 costing of the shortlist (the extra transform costings are most of the
 rest), or a guard decision (Default already exceeds 10x on
