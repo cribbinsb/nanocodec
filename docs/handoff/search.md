@@ -9,7 +9,7 @@ target `~/nanocodec-data/targets/search-infra`, data
 
 | Piece | Where | State |
 |---|---|---|
-| Fidelity study runner and analysis | `eval/nceval/fidelity.py` | AV1 done (below); HEVC next |
+| Fidelity study runner and analysis | `eval/nceval/fidelity.py` | AV1 done (below); HEVC ready, not run |
 | Ladder: rung pruning and stream-hash dedup | `eval/nceval/ladder.py`, `tune search --ladder` | landed; sigmas measured (AV1) |
 | Surrogate model and sampler | `eval/nceval/surrogate.py`, `tune search --surrogate-every N` | landed |
 | Warm start from earlier studies | `tune search --warm-start A,B` | landed |
@@ -116,6 +116,25 @@ Conclusions:
   Watch `pruned` in `python3 -m nceval.tune stats`: below about 40 %
   after 40 trials, drop `--ladder`.
 
+**Fixed-QP proxy vs J_real** (`nceval.screen --mode real`, the same 6 clips,
+150 frames, CBR ladder; cqp numbers are mean PSNR/VMAF BD; results in
+`work/search-infra/fidelity/real/`):
+
+| config | J_real (Q_full / Q_low) | cqp 150 f | cqp 60 f |
+|---|---|---|---|
+| seed0 | -7.2 % (-8.4 / -6.0) | -6.4 % | -6.1 % |
+| seed4 | -0.8 % (-1.3 / -0.2) | +1.0 % | +1.2 % |
+| rand9 | -1.3 % (-2.0 / -0.5) | +3.5 % | +0.1 % |
+| rand11 | +8.0 %, 10 guards tripped | +16.8 % | +14.1 % |
+
+Large effects agree in sign; cqp roughly doubles losses. Effects within
+about 3 % can flip sign (rand9: cqp loss, J_real gain). Spearman over the
+four: 0.8 for cqp 150 f, 1.0 for cqp 60 f (four points: indicative only).
+The proxy is fine for exploration; presets are confirmed by J_real, which
+`tune --objective realuse` (`nceval/tune_realuse.py`) now runs as a study:
+about 2.25x (3 rungs) to 3x (4 rungs) a cqp trial per trial; measured 17-21
+min per trial for HEVC, 6 clips, 30 frames, 3 rungs, at load about 30.
+
 Recommended search hierarchy (per codec):
 
 1. Explore: `nceval.tune search` on the preset 6 clips at 60 frames (4 QPs;
@@ -125,8 +144,33 @@ Recommended search hierarchy (per codec):
 2. Confirm the feasible front at 150 frames: `nceval.screen` proxy-6 then
    TRAIN (history: proxy-6 vs 15-clip Spearman 0.98). Drop horizon-optimistic
    trials such as rand9 here.
-3. Adopt by J_real (`nceval.screen --mode real`), then VAL and the long-GOP
-   check, as PROCEDURES says.
+3. Choose among the confirmed front by J_real: a short `tune --objective
+   realuse` study seeded with the front (`--seed-trials`), or the J_real
+   screen per candidate; then VAL and the long-GOP check, as PROCEDURES says.
+
+## Speed-up delivered (2026-11-08/09)
+
+- Studies could not run at all before f3b128a: the serial anchor outlasted
+  every 25-minute slice and restarted from zero. Parallel, checkpointed
+  anchors finish in about 6 min (presets2-av1-d).
+- Cost probe: one callgrind run per clip (24da475), 41 % fewer AV1
+  instructions profiled per trial.
+- Fidelity: 60 frames on 6 clips (the preset studies' choice) is validated
+  against 150 frames; that is 2.5x cheaper than 150 frames on the same clips
+  and 6x cheaper than the 15-clip TRAIN proxy, with Spearman 0.98 / 0.96.
+- Ladder and dedup: worth up to 1.6x only while more than 40 % of trials
+  stop at rung 1; watch `tune stats`.
+- Throughput at load 30 with 15 of 16 slots busy: 5-24 trials/h for the
+  preset studies (machine-bound).
+
+## Open
+
+- HEVC replication of the fidelity study: configs and chain ready
+  (`work/search-infra/fidelity/hevc_configs.json`, `chain_hevc.sh`); not run.
+- CBR rung errors for `--objective realuse --ladder` (measure with
+  realuse points at 60 vs 150 frames as nceval.fidelity does for cqp).
+- Surrogate hit rate on a live study: `tune stats` reports surrogate vs
+  sampler front members once 20+ trials exist.
 
 ## Gotchas
 
