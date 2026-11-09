@@ -436,7 +436,9 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
             // A skipped inter block filters only its block edges.
             let filtered =
                 |edge: usize| !area.skipped_inter || edge.trailing_zeros() >= u32::from(block_side);
-            if first > 0 && filtered(first) {
+            // Edges at or beyond the frame's last sample are off screen
+            // (§7.14.2 `onScreen`), though blocks there are decoded.
+            if first > 0 && first < across_limit && filtered(first) {
                 self.edge(dsp, view, (across, start, end), tx_side, level);
             }
             // The inner edges have this area's transforms on both sides.
@@ -495,6 +497,8 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
     /// Queue the lines `lines` of the edge at unit `across` with `level`
     /// (none at level 0) and filter length `length`: extend the line's
     /// pending run, or filter that and start a new one.
+    // Inlined: called per edge segment, mostly to extend a run.
+    #[inline]
     fn run(
         &mut self,
         dsp: &Dsp,
