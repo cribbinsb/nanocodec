@@ -21,7 +21,10 @@ const BETA: [i32; 64] = [
     68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88,
 ];
 
-pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: u32) {
+/// Deblock `picture`. `qp` holds the luma QP and the chroma QP (§8.8.3.6.5:
+/// with one slice QP both sides of every chroma edge share the mapped chroma
+/// QP, which therefore indexes the chroma thresholds).
+pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: [u32; 2]) {
     for horizontal in [false, true] {
         for y in (0..picture.height()).step_by(4) {
             for x in (0..picture.width()).step_by(4) {
@@ -34,8 +37,9 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                     if bs == 0 {
                         continue;
                     }
-                    let tc = (TC[qp as usize + 2 * (usize::from(bs) - 1)] + 2) >> 2;
-                    let beta = BETA[qp as usize];
+                    let qp = qp[usize::from(plane != PlaneIndex::Y)] as usize;
+                    let tc = (TC[qp + 2 * (usize::from(bs) - 1)] + 2) >> 2;
+                    let beta = BETA[qp];
                     if plane == PlaneIndex::Y {
                         let lengths = [
                             if sizes[0] >= LARGE_BLOCK && !boundary {

@@ -1,7 +1,8 @@
 //! Forced-direction syntax gate independent of the encoder's candidate ranking.
 //! Every mode must decode correctly even when a normal search would not pick it.
 use crate::{
-    cabac::CabacWriter, contexts::Contexts, headers, intra, motion::MotionGrid, recon, syntax,
+    cabac::CabacWriter, chroma_qp::ChromaQpTable, contexts::Contexts, headers, intra,
+    motion::MotionGrid, recon, syntax,
 };
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_dsp::Dsp;
@@ -151,12 +152,17 @@ impl ForcedFrame {
         let mut packet = Vec::new();
         headers::nal(
             headers::SPS_NUT,
-            &headers::sps(64, 64, nc_common::ColourInfo::default()),
+            &headers::sps(
+                64,
+                64,
+                nc_common::ColourInfo::default(),
+                &ChromaQpTable::identity(),
+            ),
             &mut packet,
         );
         headers::nal(headers::PPS_NUT, &headers::pps(64, 64), &mut packet);
         headers::nal(headers::IDR_N_LP, &slice, &mut packet);
-        crate::filter::apply(&self.dsp, &mut self.picture, &self.grid, self.qp);
+        crate::filter::apply(&self.dsp, &mut self.picture, &self.grid, [self.qp; 2]);
         let mut expected = Vec::new();
         yuv::write_frame(&mut expected, &self.picture).unwrap();
         (packet, expected)

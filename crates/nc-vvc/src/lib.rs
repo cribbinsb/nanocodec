@@ -6,6 +6,7 @@
 mod backend;
 mod cabac;
 mod chroma;
+mod chroma_qp;
 mod contexts;
 mod headers;
 mod recon;

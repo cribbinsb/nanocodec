@@ -2,6 +2,7 @@
 //!
 //! The field order was checked against `VVenC`'s `VLCWriter` (BSD-3-Clause-Clear;
 //! see `THIRD_PARTY.md`). Optional coding tools are disabled explicitly.
+use crate::chroma_qp::ChromaQpTable;
 use nc_common::{BitWriter, nal};
 
 pub(crate) const CTU_LOG2: u8 = 5;
@@ -22,7 +23,17 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
     nal::write_nal_unit(&[0, (kind << 3) | 1], rbsp, out);
 }
 
-pub(crate) fn sps_prefix(width: usize, height: usize) -> BitWriter {
+/// The SPS up to the VUI flag, around the chroma QP table: [`sps_head`],
+/// the table, then [`sps_tools`].
+pub(crate) fn sps_prefix(width: usize, height: usize, chroma_qp: &ChromaQpTable) -> BitWriter {
+    let mut w = sps_head(width, height);
+    chroma_qp.write(&mut w);
+    sps_tools(&mut w);
+    w
+}
+
+/// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4).
+pub(crate) fn sps_head(width: usize, height: usize) -> BitWriter {
     let (coded_w, coded_h) = coded_size(width, height);
     let mut w = BitWriter::new();
     w.put_bits(0, 4); // sps_seq_parameter_set_id
@@ -73,10 +84,11 @@ pub(crate) fn sps_prefix(width: usize, height: usize) -> BitWriter {
     w.put_bit(false); // LFNST
     w.put_bit(false); // joint CbCr
     w.put_bit(true); // same chroma QP table
-    w.put_se(0); // table starts at 26
-    w.put_ue(0); // one mapping interval
-    w.put_ue(0); // input delta minus one
-    w.put_ue(1); // output delta 1 XOR input-minus-one 0: identity map
+    w
+}
+
+/// The SPS's fixed tool flags after the chroma QP table, up to the VUI flag.
+pub(crate) fn sps_tools(w: &mut BitWriter) {
     w.put_bit(true); // SAO
     w.put_bit(false); // ALF
     w.put_bit(false); // LMCS
@@ -114,11 +126,15 @@ pub(crate) fn sps_prefix(width: usize, height: usize) -> BitWriter {
     w.put_bit(false); // virtual boundaries
     w.put_bit(false); // HRD
     w.put_bit(false); // field sequence
-    w
 }
 
-pub(crate) fn sps(width: usize, height: usize, colour: nc_common::ColourInfo) -> Vec<u8> {
-    let mut w = sps_prefix(width, height);
+pub(crate) fn sps(
+    width: usize,
+    height: usize,
+    colour: nc_common::ColourInfo,
+    chroma_qp: &ChromaQpTable,
+) -> Vec<u8> {
+    let mut w = sps_prefix(width, height, chroma_qp);
     w.put_bit(colour.is_signalled());
     if colour.is_signalled() {
         let mut vui = BitWriter::new();

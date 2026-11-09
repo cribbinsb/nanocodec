@@ -25,8 +25,8 @@ pub(crate) struct Quant {
 /// The picture's forward quantisers by plane and prediction type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Quantizers {
-    /// Slice QP.
-    pub(crate) qp: u32,
+    /// Luma (slice) and chroma QP.
+    pub(crate) qp: [u32; 2],
     /// Intra rounding (every plane).
     pub(crate) intra_rounding: i32,
     /// Inter rounding: luma, chroma.
@@ -35,24 +35,24 @@ pub(crate) struct Quantizers {
 
 impl Quantizers {
     pub(crate) fn plane(&self, plane: PlaneIndex, intra: bool) -> Quant {
-        let rounding_512ths = if intra {
-            self.intra_rounding
-        } else {
-            self.inter_rounding[usize::from(plane != PlaneIndex::Y)]
-        };
+        let chroma = usize::from(plane != PlaneIndex::Y);
         Quant {
-            qp: self.qp,
-            rounding_512ths,
+            qp: self.qp[chroma],
+            rounding_512ths: if intra {
+                self.intra_rounding
+            } else {
+                self.inter_rounding[chroma]
+            },
         }
     }
 }
 
 #[cfg(test)]
 impl Quantizers {
-    /// The default dead zones at `qp`.
+    /// The default dead zones at `qp`, chroma at the luma QP.
     pub(crate) fn defaults(qp: u32) -> Self {
         Self {
-            qp,
+            qp: [qp; 2],
             intra_rounding: INTRA_ROUNDING_512THS as i32,
             inter_rounding: [INTER_ROUNDING_512THS as i32; 2],
         }

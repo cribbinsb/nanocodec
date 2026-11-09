@@ -1,6 +1,7 @@
 //! VVC backend callbacks for the ordinary shared-engine partition walk.
 use crate::{
-    cabac::CabacWriter, contexts::Contexts, headers, inter, motion::MotionGrid, recon, syntax,
+    cabac::CabacWriter, chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter,
+    motion::MotionGrid, recon, syntax,
 };
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
@@ -21,8 +22,14 @@ nc_encoder::param_group! {
             "inter luma quantiser rounding offset (1/512 step; HEVC's 128, HM 85): lower widens the dead zone",
         chroma_inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
             "inter chroma quantiser rounding offset (1/512 step): higher keeps more colour detail",
+        chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 0.0],
+            "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset; the table cannot map above the identity): higher spends fewer bits on chroma",
     }
 }
+
+/// Default `vvc.chroma_qp_offset`: HEVC Default's `hevc.chroma_qp_offset`,
+/// on the same (HEVC) luma-to-chroma map.
+const CHROMA_QP_OFFSET: f32 = -3.;
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
 /// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
@@ -51,6 +58,8 @@ pub struct VvcBackend {
     qp: u32,
     /// Forward rounding offsets (dead zones) by prediction type and plane.
     rounding: Rounding,
+    /// The SPS's luma-to-chroma QP map.
+    chroma_qp: ChromaQpTable,
     colour: nc_common::ColourInfo,
     key_qp_offset: i32,
     rate_control: bool,
@@ -103,6 +112,7 @@ impl CodecBackend for VvcBackend {
                     params.chroma_inter_rounding.round() as i32,
                 ],
             },
+            chroma_qp: ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
             colour: config.signal.colour,
             key_qp_offset: config.key_qp_offset.unwrap_or(0),
             rate_control: false,
@@ -308,7 +318,7 @@ impl CodecBackend for VvcBackend {
                 y,
                 &prediction,
                 &level,
-                self.qp,
+                quant.qp,
             );
             levels[plane as usize] = level;
         }
@@ -342,7 +352,7 @@ impl CodecBackend for VvcBackend {
             .record(block, decision.mode, skip, intra_mode, nonzero);
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        crate::filter::apply(&self.dsp, recon, &self.motion, self.qp);
+        crate::filter::apply(&self.dsp, recon, &self.motion, self.quantizers().qp);
     }
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
@@ -391,7 +401,7 @@ impl CodecBackend for VvcBackend {
         if !self.inter {
             headers::nal(
                 headers::SPS_NUT,
-                &headers::sps(self.width, self.height, self.colour),
+                &headers::sps(self.width, self.height, self.colour, &self.chroma_qp),
                 &mut out,
             );
             headers::nal(
@@ -425,7 +435,7 @@ impl VvcBackend {
     /// The current picture's forward quantisers.
     fn quantizers(&self) -> recon::Quantizers {
         recon::Quantizers {
-            qp: self.qp,
+            qp: [self.qp, self.chroma_qp.map(self.qp)],
             intra_rounding: self.rounding.intra,
             inter_rounding: self.rounding.inter,
         }

@@ -3,8 +3,8 @@
 //! Parameter sets are deliberately restricted to the emitted configuration.
 //! Headers are parsed before allocation, then checked against canonical syntax.
 use crate::{
-    contexts::Contexts, decoder_cabac::Reader, decoder_syntax, headers, inter, motion::MotionGrid,
-    recon,
+    chroma_qp::ChromaQpTable, contexts::Contexts, decoder_cabac::Reader, decoder_syntax, headers,
+    inter, motion::MotionGrid, recon,
 };
 use nc_common::{
     Picture, PlaneIndex,
@@ -19,6 +19,8 @@ pub struct Decoder {
     dimensions: Option<(usize, usize)>,
     pps_ready: bool,
     colour: nc_common::ColourInfo,
+    /// The SPS's chroma QP map; `None` until an SPS arrives.
+    chroma_qp: Option<ChromaQpTable>,
     reference: Option<Picture>,
     next_poc: Option<u8>,
     dsp: Dsp,
@@ -51,8 +53,13 @@ impl Decoder {
             let rbsp = unescape_rbsp(&unit[2..])?;
             match unit[1] >> 3 {
                 headers::SPS_NUT if picture.is_none() => {
-                    let (dimensions, colour) = parse_sps(&rbsp)?;
+                    let SequenceInfo {
+                        dimensions,
+                        colour,
+                        chroma_qp,
+                    } = parse_sps(&rbsp)?;
                     self.colour = colour;
+                    self.chroma_qp = Some(chroma_qp);
                     if self.dimensions != Some(dimensions) {
                         self.reference = None;
                         self.next_poc = None;
@@ -76,10 +83,14 @@ impl Decoder {
                         .dimensions
                         .ok_or(DecodeError::Malformed("slice before SPS"))?;
                     let predicted = kind == headers::TRAIL_NUT;
+                    let chroma_qp = self
+                        .chroma_qp
+                        .ok_or(DecodeError::Malformed("slice before SPS"))?;
                     let (decoded, poc) = decode_slice(
                         &rbsp,
                         w,
                         h,
+                        &chroma_qp,
                         predicted,
                         self.reference.as_ref(),
                         self.next_poc,
@@ -106,7 +117,7 @@ impl Decoder {
     }
 }
 
-fn parse_sps(bytes: &[u8]) -> Result<((usize, usize), nc_common::ColourInfo)> {
+fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let mut r = BitReader::new(bytes);
     // The subset has a fixed 48-bit prefix (IDs, PTL without GCI/subprofiles).
     r.skip_bits(48)?;
@@ -135,7 +146,11 @@ fn parse_sps(bytes: &[u8]) -> Result<((usize, usize), nc_common::ColourInfo)> {
         height -= 2 * bottom;
     }
     let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_prefix(width, height).bit_len())?;
+    r.skip_bits(headers::sps_head(width, height).bit_len())?;
+    let chroma_qp = ChromaQpTable::parse(&mut r)?;
+    let mut tools = nc_common::BitWriter::new();
+    headers::sps_tools(&mut tools);
+    r.skip_bits(tools.bit_len())?;
     let mut colour = nc_common::ColourInfo::default();
     if r.read_bit()? {
         // The emitted colour-only VUI is exactly five bytes. Bound before reads.
@@ -147,16 +162,28 @@ fn parse_sps(bytes: &[u8]) -> Result<((usize, usize), nc_common::ColourInfo)> {
         colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
         colour.full_range = r.read_bit()?;
     }
-    if bytes != headers::sps(width, height, colour) {
+    if bytes != headers::sps(width, height, colour, &chroma_qp) {
         return Err(DecodeError::Unsupported("VVC SPS tools"));
     }
-    Ok(((width, height), colour))
+    Ok(SequenceInfo {
+        dimensions: (width, height),
+        colour,
+        chroma_qp,
+    })
+}
+
+/// What the decoder keeps from an accepted SPS.
+struct SequenceInfo {
+    dimensions: (usize, usize),
+    colour: nc_common::ColourInfo,
+    chroma_qp: ChromaQpTable,
 }
 
 fn decode_slice(
     bytes: &[u8],
     width: usize,
     height: usize,
+    chroma_qp: &ChromaQpTable,
     inter_frame: bool,
     reference: Option<&Picture>,
     next_poc: Option<u8>,
@@ -203,7 +230,7 @@ fn decode_slice(
         inter_frame,
         reference,
         dsp,
-        qp,
+        qp: [qp, chroma_qp.map(qp)],
     };
     for y in (0..ch).step_by(headers::CTU_SIZE) {
         for x in (0..cw).step_by(headers::CTU_SIZE) {
@@ -225,7 +252,7 @@ fn decode_slice(
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("missing VVC end of slice"));
     }
-    crate::filter::apply(dsp, &mut picture, &motion, qp);
+    crate::filter::apply(dsp, &mut picture, &motion, [qp, chroma_qp.map(qp)]);
     crate::sao::apply(dsp, &mut picture, &sao);
     Ok((picture, poc))
 }
@@ -251,7 +278,8 @@ struct SliceDecoder<'a, 'b> {
     inter_frame: bool,
     reference: Option<&'a Picture>,
     dsp: &'a Dsp,
-    qp: u32,
+    /// Luma and chroma QP.
+    qp: [u32; 2],
 }
 impl SliceDecoder<'_, '_> {
     fn block(&mut self, block: nc_encoder::Block) -> Result<()> {
@@ -318,7 +346,7 @@ impl SliceDecoder<'_, '_> {
                 py,
                 &pred,
                 &levels[plane as usize],
-                qp,
+                qp[usize::from(plane != PlaneIndex::Y)],
             );
         }
         motion.record(
