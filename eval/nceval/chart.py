@@ -23,7 +23,8 @@ core 3, single thread, rate-matched to the 600 kbps rung), as frames per
 second and as speed relative to the anchor.
 
     python3 -m nceval.chart measure --binary BIN [--points a,b] [--part I/N]
-    python3 -m nceval.chart render --binary BIN --timing FILE [--out DIR]
+    python3 -m nceval.chart render --binary BIN --timing FILE [--meta FILE] [--out DIR]
+    (both take --binary-for FAMILY=PATH for a codec merged after BIN's commit)
 
 `measure` caches points (each invocation is budgeted under 30 min; split
 with --part or --points); `render` reads the cache and writes
@@ -59,7 +60,7 @@ ANCHOR = "x264-medium"
 OURS = (("nanocodec-h264", "H.264"), ("nanocodec-hevc", "HEVC"),
         ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-av1", "AV1"),
         ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-vp9", "VP9"),
-        ("nanocodec-av2", "AV2"))
+        ("nanocodec-av2", "AV2"), ("nanocodec-vvc", "VVC"))
 #: Reference encoders: (family, chart label). Families are cbr.anchor_families.
 REFERENCES = (("openh264-baseline", "openh264"),
               ("x264-ultrafast", "x264 ultrafast"), ("x264-veryfast", "x264 veryfast"),
@@ -89,7 +90,8 @@ SELECTED_PAIRS = (
     ("nanocodec-av1", "openh264-baseline"), ("nanocodec-av1@av1-fast", "openh264-baseline"),
     ("nanocodec-av1", "svtav1-m8"), ("nanocodec-av1", "svtav1-m12"),
     ("nanocodec-av1@av1-fast", "svtav1-m12"), ("nanocodec-av1", "libaom-av1-cpu8"),
-    ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-av2", "svtav1-m8"))
+    ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-av2", "svtav1-m8"),
+    ("nanocodec-vvc", "x265-medium"))
 
 
 @dataclass(frozen=True)
@@ -120,13 +122,18 @@ class ChartPoint:
 
 # --- families and measurement ----------------------------------------------------------
 
-def chart_families(binary: Path, presets: Path, names: list[str] | None = None) -> list[Family]:
-    """The anchor first, then every requested point's family."""
+def chart_families(binary: Path, presets: Path, names: list[str] | None = None,
+                   binaries: dict[str, Path] | None = None) -> list[Family]:
+    """The anchor first, then every requested point's family.
+
+    `binaries` gives some of our families another build than `binary` (a
+    codec merged after the frozen build, e.g. nanocodec-vvc)."""
     paths = load_paths()
     wanted = names or [name for name, _ in OURS + REFERENCES]
     extra = [n for n, _ in REFERENCES if n not in BUILT_IN_ANCHORS]
     anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS, extra=extra)}
-    ours = {name: own_family(name, binary, presets) for name, _ in OURS}
+    binaries = binaries or {}
+    ours = {name: own_family(name, binaries.get(name, binary), presets) for name, _ in OURS}
     unknown = [n for n in wanted if n not in anchors and n not in ours]
     if unknown:
         raise SystemExit(f"unknown points: {', '.join(unknown)}")
@@ -142,7 +149,8 @@ def chart_clips(clipset: str | None) -> list[Clip]:
 def measure(args: argparse.Namespace) -> None:
     """Measure (cache) the points of one part; refuse a part over the time budget."""
     families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
-                              args.points.split(",") if args.points else None)
+                              args.points.split(",") if args.points else None,
+                              binary_overrides(args.binary_for))
     clips = chart_clips(args.clipset)
     if args.part:
         index, count = (int(x) for x in args.part.split("/"))
@@ -157,6 +165,17 @@ def measure(args: argparse.Namespace) -> None:
                          f"(N >= {math.ceil(minutes / MAX_MINUTES)}) or fewer --points")
     runner.measure("chart", families, clips, args.frames, budgeted=False)
     print("refused:", {k: sorted(v) for k, v in runner.refused.items()} or "none")
+
+
+def binary_overrides(pairs: list[str]) -> dict[str, Path]:
+    """`--binary-for FAMILY=PATH` pairs."""
+    overrides = {}
+    for pair in pairs:
+        family, sep, path = pair.partition("=")
+        if not sep:
+            raise SystemExit(f"--binary-for needs FAMILY=PATH, got {pair!r}")
+        overrides[family] = Path(path).resolve()
+    return overrides
 
 
 # --- quality ---------------------------------------------------------------------------
@@ -371,30 +390,39 @@ def marker(p: ChartPoint, cx: float, cy: float) -> str:
     return f'<polygon points="{pts}" {style}/>'
 
 
-def place_labels(items: list[tuple[ChartPoint, float, float]]) -> dict[str, tuple[float, float, str]]:
-    """Greedy label placement: try right, left, above, below; keep the first spot
-    that overlaps no earlier label or marker."""
+#: Label positions tried around a marker, nearest first: (dx, dy, text-anchor).
+#: Positions from LEADER_FROM on are far enough away to need a leader line.
+LABEL_OFFSETS = ((10, 4, "start"), (-10, 4, "end"), (0, -11, "middle"), (0, 20, "middle"),
+                 (10, -10, "start"), (10, 18, "start"), (-10, -10, "end"), (-10, 18, "end"),
+                 (0, -26, "middle"), (0, 34, "middle"), (16, -24, "start"), (-16, -24, "end"),
+                 (16, 32, "start"), (-16, 32, "end"), (0, -40, "middle"), (0, 48, "middle"))
+LEADER_FROM = 8
+CHAR_WIDTH = {False: 6.6, True: 7.3}  # px per character at 12 px, regular / bold
+
+
+def place_labels(items: list[tuple[ChartPoint, float, float]]
+                 ) -> dict[str, tuple[float, float, str, bool]]:
+    """Greedy label placement: our points first, then top to bottom; each label
+    takes the nearest LABEL_OFFSETS spot that overlaps no marker or earlier
+    label. Returns (x, y, text-anchor, needs a leader line) per family."""
     taken: list[tuple[float, float, float, float]] = [
         (cx - 8, cy - 8, cx + 8, cy + 8) for _, cx, cy in items]
     placed = {}
-    for p, cx, cy in sorted(items, key=lambda i: i[2]):
-        w, h = 6.6 * len(p.label) + 4, 14
-        options = [(cx + 10, cy + 4, "start"), (cx - 10, cy + 4, "end"),
-                   (cx, cy - 11, "middle"), (cx, cy + 20, "middle"),
-                   (cx + 10, cy - 10, "start"), (cx + 10, cy + 18, "start"),
-                   (cx - 10, cy - 10, "end"), (cx - 10, cy + 18, "end")]
-        for tx, ty, anchor in options:
-            x0 = tx - (w if anchor == "end" else w / 2 if anchor == "middle" else 0)
-            box = (x0, ty - h + 3, x0 + w, ty + 3)
-            if not any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3]
-                       for b in taken):
-                break
-        else:
-            tx, ty, anchor = options[0]
-            x0 = tx
-            box = (x0, ty - h + 3, x0 + w, ty + 3)
-        taken.append(box)
-        placed[p.family] = (tx, ty, anchor)
+    for p, cx, cy in sorted(items, key=lambda i: (not i[0].ours, i[2])):
+        w, h = CHAR_WIDTH[p.ours] * (len(p.label) + 1) + 4, 14
+
+        def box(index: int) -> tuple[float, float, float, float]:
+            dx, dy, anchor = LABEL_OFFSETS[index]
+            x0 = cx + dx - (w if anchor == "end" else w / 2 if anchor == "middle" else 0)
+            return (x0, cy + dy - h + 3, x0 + w, cy + dy + 3)
+
+        free = [i for i in range(len(LABEL_OFFSETS))
+                if not any(box(i)[0] < b[2] and b[0] < box(i)[2] and box(i)[1] < b[3]
+                           and b[1] < box(i)[3] for b in taken)]
+        index = free[0] if free else 0
+        taken.append(box(index))
+        dx, dy, anchor = LABEL_OFFSETS[index]
+        placed[p.family] = (cx + dx, cy + dy, anchor, index >= LEADER_FROM)
     return placed
 
 
@@ -454,7 +482,12 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) 
         speed = f", {p.speed:.2f}× x264 medium" if p.speed else ""
         out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, '
                    f'{p.fps:.1f} fps{speed}</title>{marker(p, cx, cy)}</g>')
-        tx, ty, anchor = labels[p.family]
+        tx, ty, anchor, leader = labels[p.family]
+        if leader:  # from the marker's edge to the label's near side
+            end_y = ty - 12 if ty > cy else ty + 3
+            start_y = cy + (MARKER_RADIUS + 2) * (1 if end_y > cy else -1)
+            out.append(f'<line x1="{cx:.1f}" y1="{start_y:.1f}" x2="{tx:.1f}" '
+                       f'y2="{end_y:.1f}" stroke="{MUTED}" stroke-width="0.75"/>')
         weight = ' font-weight="600"' if p.ours else ""
         label = p.label + (" (flagged)" if p.flagged else PARTIAL_MARK if p.partial else "")
         out.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" fill="{INK}"'
@@ -492,7 +525,11 @@ METHODOLOGY = """\
 - **Points:** every encoder in its own real-time rate control at the same targets:
   ours in CBR (`--bitrate`, 1 s buffer; build {commit}, its presets), openh264
   realtime (medium complexity, CAVLC), SVT-AV1 {svt} `--rtc --rc 2` (CBR, 1 s buffer),
-  x264 / x265 {x265} as the anchor (zero latency, no B-frames, one thread / no pools).
+  x264 / x265 {x265} as the anchor (zero latency, no B-frames, one thread / no pools),
+  libvpx {libvpx} VP9 and libaom {libaom} AV1 in realtime CBR (`--rt --end-usage=cbr
+  --lag-in-frames=0 --threads=1`, `--cpu-used` as named, 1 s buffer, frame dropping off).
+  Points that miss their target (a rate floor: no encoder here drops frames) or break the
+  1 s buffer are counted as rate-invalid in the table but stay on their curve.
 - **Ladder and clips:** 150 / 300 / 600 / 1200 kbps at 720p30, scaled by pixel rate and
   capped at half the source bitrate; {clips} natural VAL clips in {classes} content
   classes, {frames} frames, one key frame. Every stream passed the full conformance
@@ -515,7 +552,8 @@ METHODOLOGY = """\
   (150 frames, 720p) on lowlight_city_night, crowd_mot17_09 and bodycam_bc1;
   fps = 1000 / geometric-mean ms per frame; speed = geometric mean of the per-clip
   anchor / point time ratios.
-- **Caveats:** speed is single-core on one ARM core (x86 ratios differ, mostly in
+- **Caveats:** our VVC is a just-merged first version (772bc055), measured with its
+  own build; speed is single-core on one ARM core (x86 ratios differ, mostly in
   SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
   (cheaper than their CBR mode by a few percent); the quality axis is 11 short clips,
   so differences of a few percent are within the per-clip spread; the reference
@@ -524,7 +562,8 @@ METHODOLOGY = """\
 
 
 def render(args: argparse.Namespace) -> None:
-    families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir))
+    families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
+                              binaries=binary_overrides(args.binary_for))
     clips = chart_clips(args.clipset)
     runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
     points, pairs = quality_points(runner, families, clips, args.frames)
@@ -568,6 +607,9 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
         p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
         p.add_argument("--over-budget", action="store_true")
+        p.add_argument("--binary-for", action="append", default=[], metavar="FAMILY=PATH",
+                       help="another build for one of our families (e.g. a codec merged "
+                            "after --binary's commit)")
     m = sub.choices["measure"]
     m.add_argument("--points", help="comma-separated families (default: all); the anchor "
                                     "is always included")

@@ -70,6 +70,7 @@ def scan_point(family, clip) -> dict:
     from nceval.slots import cpu_slots
 
     grid = list(range(10, 52) if family.own and family.codec.value in ("h264", "hevc")
+                else range(10, 64) if family.own and family.codec.value == "vvc"
                 else range(1, 256) if family.own
                 else range(1, 64) if family.kind in ("svt", "vpx", "aom")
                 else range(10, 52))
@@ -110,8 +111,10 @@ def scan(args: argparse.Namespace) -> None:
     clips = [main_clips(load_paths())[name] for name in CLIPS]
     plan_path = pathlib.Path(args.plan)
     plan = json.loads(plan_path.read_text()) if plan_path.is_file() else {"points": {}}
-    plan.update(anchor=ANCHOR, rung_kbps=RUNG_KBPS, frames=FRAMES, binary=args.binary,
-                binary_sha256=hashlib.sha256(pathlib.Path(args.binary).read_bytes()).hexdigest())
+    plan.update(anchor=ANCHOR, rung_kbps=RUNG_KBPS, frames=FRAMES)
+    digest = hashlib.sha256(pathlib.Path(args.binary).read_bytes()).hexdigest()
+    plan.setdefault("nanocodec_sha256", {}).update(
+        {f.name: digest for f in families if f.own})  # per point: builds may differ
     with ThreadPoolExecutor(SCAN_WORKERS) as pool:
         jobs = {(f.name, c.name): pool.submit(scan_point, f, c) for f in families for c in clips}
         for (name, clip), job in jobs.items():
