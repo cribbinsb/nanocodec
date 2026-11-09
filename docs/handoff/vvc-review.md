@@ -120,8 +120,10 @@ av1-fast, VP9 and AV2 Default. **32/32 streams byte-identical.**
     `vvc_intra`/`vvc_deblock` tables;
   - `nc-encoder/src/lib.rs`: kept `frame_role` exports and added
     `shortlist_intra`;
-  - `nc-cli/src/decode.rs`: kept upstream's streaming full-HEVC path
-    (`bcc00be2`) and put VVC on the per-packet Annex-B arm with H.264.
+  - `nc-cli/src/decode.rs`/`main.rs`: kept upstream's streaming full-HEVC
+    path (`bcc00be2`) and the `Shown`/`--frame-md5` output API (`af5932ac`);
+    VVC sits on the per-packet Annex-B arm with H.264, and its roundtrip test
+    uses the new sink.
 - `tools/dev/land_guard.py` flags `Cargo.lock` vs `532de136` as a revert. False
   positive: the candidate only appends `nc-vvc` after `nc-vp9` in nc-cli's
   dependency list, and nc-capi's list still holds the pre-532de136 text the

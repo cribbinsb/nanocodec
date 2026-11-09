@@ -59,8 +59,9 @@ def test_page_and_status_section(tmp_path):
     costs = {scoreboard.ROWS[0]: scoreboard.Cost(tune.InstructionCost(10.0, 50.0), True)}
     jetson = {("h264", "default", "openh264-baseline"): {"ratio": 1.1, "clips": 4, "date": "2026-11-08"}}
     page = scoreboard.render(tables, costs, jetson, ["crowd", "static"], "2026-11-08 18:00")
-    pending = scoreboard.render({scoreboard.ROWS[-1]: entry}, {}, {}, ["crowd", "static"], "x",
-                                {scoreboard.ROWS[-1].encoder: "being rebuilt"})
+    av2 = next(r for r in scoreboard.ROWS if r.encoder == "nanocodec-av2")
+    pending = scoreboard.render({av2: entry}, {}, {}, ["crowd", "static"], "x",
+                                {av2.encoder: "being rebuilt"})
     assert "| av2 | Default | nanocodec-av1 | pending: being rebuilt |" in pending
     assert "| h264 | Default | openh264-baseline | -1.0% | -1.0% | -3.0% / -3.0% |" in page
     assert "10.0 / 50.0 | 1.10x (4 clips, 2026-11-08) | b +3.0% |" in page
