@@ -29,6 +29,8 @@ nc_encoder::param_group! {
         cdf_adaptation: 1.0, [0.0, 1.0], "update CDFs within each tile (1) or code with fixed defaults (0)",
         tx_split: 1.0, [0.0, 2.0], "lossy luma transforms: one per block (0), one or a 4-way split by rate-distortion (1), always split (2)",
         p_tx_split: 1.0, [0.0, 2.0], "as av2.tx_split, for the blocks of P frames. AV1 Default codes one luma layout per inter block, but AV2 needs the split: 0 (with av2.p_intra_chroma_candidates=1) saves 8.2% of P instructions at CBR 600 yet J_real proxy-6 is WORSE (quality full +3.7% / low +2.1%; crowd, pan and static class guards)",
+        p_intra_tx_split: 0.0, [0.0, 2.0], "as av2.p_tx_split, for the intra blocks of P frames only; default 0 (one layout, as AV1's P-frame intra) with p_intra_type_retry 0 and p_intra_chroma_candidates 1: P instructions -3.8% at CBR 600, J_real proxy-6 vs (1, 1, 7) -2.3% with the x86 dCPU (quality full +0.0% / low -0.1%, no guards); Jetson -5.5%",
+        p_intra_type_retry: 0.0, [0.0, 1.0], "intra blocks of P frames retry their winning coding with ADST_ADST where the transform set allows it (1), or keep DCT (0, as AV1's P-frame intra)",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), the quantiser model's single strength set, each plane kept where a sampled error check favours it (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
@@ -53,7 +55,7 @@ nc_encoder::param_group! {
         p_intra_modes: 0.0, [0.0, 3.0], "as av2.intra_modes, for intra blocks of P frames; default 0 (DC only, as AV1 P frames): over the one-candidate, 7-chroma P search, P frames 167.6M -> 160.1M (-4.4%, crowd_mot17_09 720p q180), J_real proxy-4 vs 3: -2.7% (quality full -0.1%, low -0.2%, dCPU -4.2%, no guard)",
         p_intra_rd_candidates: 1.0, [1.0, 4.0], "as av2.intra_rd_candidates, for intra blocks of P frames; default 1 with p_intra_chroma_candidates=7 (vs 2 and 13): crowd_mot17_09 720p q180 P 177.8M -> 168.8M (-5.0%), J_real proxy-6 clips -2.5% (quality +0.3%, dCPU -4.7%, no guard); also dropping p_intra_modes to 1 (-8.4%) trips the worst-frame guard (bodycam worst-1% VMAF NEG +19.8%)",
         p_intra_delta_search: 2.0, [0.0, 2.0], "as av2.intra_delta_search, for intra blocks of P frames",
-        p_intra_chroma_candidates: 7.0, [1.0, 13.0], "as av2.intra_chroma_candidates, for intra blocks of P frames; default 7 (see p_intra_rd_candidates)",
+        p_intra_chroma_candidates: 1.0, [1.0, 13.0], "as av2.intra_chroma_candidates, for intra blocks of P frames; default 1 since the cheap P-intra path (see p_intra_tx_split); 7 before",
         inter_split_min_nonzero: 4.0, [0.0, 16.0], "inter blocks try the split luma layout only when the unsplit luma coding has at least this many nonzero levels (0: always); J_real proxy-4 vs 0: -7.4% (quality +0.3%, dCPU -12.8%)",
         intra_rd_candidates: 2.0, [1.0, 4.0], "key-frame intra luma modes (best by prediction SATD plus mode bits, each with its best chroma mode) given full transform rate-distortion",
         keyframe_step_permille: 240.0, [100.0, 1000.0], "fixed-QP key-frame quantizer step relative to the inter step, in 1/1000 (as av1.keyframe_step_permille); rate control picks key quantizers itself",
@@ -692,19 +694,26 @@ impl CodecBackend for Av2Backend {
         } else {
             TxSetMode::IntraDct
         };
-        let split_param = if self.key {
-            self.params.tx_split
-        } else {
-            self.params.p_tx_split
-        };
-        let split = match split_param.round() as u8 {
+        let policy = |value: f32| match value.round() as u8 {
             0 => SplitPolicy::Never,
             1 => SplitPolicy::RateDistortion,
             _ => SplitPolicy::Always,
         };
+        let (split, intra_split, intra_type_retry) = if self.key {
+            let split = policy(self.params.tx_split);
+            (split, split, true)
+        } else {
+            (
+                policy(self.params.p_tx_split),
+                policy(self.params.p_intra_tx_split),
+                self.params.p_intra_type_retry >= 0.5,
+            )
+        };
         let options = CoderOptions {
             adaptive_cdf: self.params.cdf_adaptation >= 0.5,
             split,
+            intra_split,
+            intra_type_retry,
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
             chroma_delta_q: self.chroma_delta_q,

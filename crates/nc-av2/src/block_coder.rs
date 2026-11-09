@@ -117,6 +117,11 @@ pub(crate) struct CoderOptions {
     pub adaptive_cdf: bool,
     /// Luma transform layout choice.
     pub split: SplitPolicy,
+    /// Luma transform layout choice of intra blocks.
+    pub intra_split: SplitPolicy,
+    /// Whether an intra block's winning coding is retried with `ADST_ADST`
+    /// where the frame's transform set allows it.
+    pub intra_type_retry: bool,
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
@@ -549,12 +554,21 @@ impl BlockCoder {
 
     /// The transform layouts to try for a block of side `1 << block_log2`.
     fn layouts(&mut self, block_log2: u32) -> [Option<Layout>; 2] {
+        self.layouts_by(block_log2, self.options.split)
+    }
+
+    /// The luma layouts an intra block tries ([`CoderOptions::intra_split`]).
+    fn intra_layouts(&mut self, block_log2: u32) -> [Option<Layout>; 2] {
+        self.layouts_by(block_log2, self.options.intra_split)
+    }
+
+    fn layouts_by(&mut self, block_log2: u32, policy: SplitPolicy) -> [Option<Layout>; 2] {
         if self.lossless() {
             return [Some(Layout::lossless(block_log2)), None];
         }
         let splits = match self.random.as_mut() {
             Some(random) => [Some(random.chance(RANDOM_SPLIT_CHANCE)), None],
-            None => self.options.split.splits(),
+            None => policy.splits(),
         };
         splits.map(|split| split.map(|split| Layout::lossy(block_log2, split)))
     }
@@ -590,7 +604,7 @@ impl BlockCoder {
         };
         let candidates = self.intra_candidates((x, y), size, modes, (source, recon));
         let mut best: Option<(f64, Coded, Layout, (Mode, Mode))> = None;
-        let mut layouts = self.layouts(block_log2);
+        let mut layouts = self.intra_layouts(block_log2);
         let chroma_layout = layouts[0].expect("at least one layout");
         // Chroma codings by chroma mode, shared by every luma candidate and layout.
         let mut chroma_codings: Vec<(Mode, Coded)> = Vec::new();
@@ -1060,7 +1074,10 @@ impl BlockCoder {
         chroma: &Coded,
     ) -> Result<Coded> {
         let allowed = self.options.tx_set.luma_types(layout.tx(LUMA), false);
-        if self.random.is_some() || !allowed.contains(&TxType::AdstAdst) {
+        if self.random.is_some()
+            || !self.options.intra_type_retry
+            || !allowed.contains(&TxType::AdstAdst)
+        {
             return Ok(coded);
         }
         let mut trial = self.take_coded(layout);
