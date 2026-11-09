@@ -227,6 +227,12 @@ J_real with the temporal cadence alone. Tried and parked: spatial cadence
 size changes (matching, cap 0.2/0.3: pan -12..-15%, crowd +2..+11%, need
 motion information before frame 0). A 30-frame realuse study understated
 cadence changes ~10x (PROCEDURES "Horizon-dependent parameters").
+Decision-level stickiness (a lambda-bits credit for keeping the co-located
+block's previous vector; patch `work/ratecontrol/stickiness-wip.patch` plus
+`decision_history.rs.wip`): AV1 flicker set, 2 bits: dFlicker 0.00 dB at
+J_real +0.5%; 6 bits: 0.00 dB at +6.6%. Our flicker is not vector toggling,
+so a vector-level mechanism has nothing to remove; it is the frame QP
+pattern (cadence) and per-frame RC jitter (`level_step_scale`).
 
 ### Content-adaptive periodic key boost (rejected, 2026-11-08)
 
