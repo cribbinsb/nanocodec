@@ -297,6 +297,58 @@ workers.
 | key6s + cadence scaled, long GOP 1200 f | −3.6% | −8.9% | −3.9% | 3 long TRAIN clips |
 | + startup refresh, GOP 300 | −4.2% | – | −6.0% | rejected (mixed) |
 
+## Re-code on buffer overflow (2026-11-09, rc-vp9av2 agent): default 1.4
+
+Static refinement bursts (a base frame far finer than its predecessors,
+30-100x its prediction) caused most strict-CBR overruns; no engine-only
+pricing caught them (per-role step limit, buffer ceiling, learned per-role
+curves: patches in `work/ratecontrol/vp9av2/`). The actual size decides now.
+
+- **Recode contract** (`CodecBackend::RECODE`, d458cd7): `begin_frame`
+  derives the frame from its plan and committed state, `end_frame` commits
+  nothing, `commit_frame` commits what later frames read. All five backends
+  honour it (H.264 b0241e1, HEVC 51d4f07, AV1 3656bfc, AV2 d402cef, VP9
+  754d639). Each has a `debug.recode_identity` test (every frame coded first
+  at the other end of the quantizer range, then for real: identical bytes
+  and recon) and an overflow-recode decode test. Gap: a stale AV1 CDEF
+  working copy is not detected (it only forces a re-search with the same
+  choices on the test content); it is restored from the committed copy by
+  construction. Random-decision mode never re-codes.
+- **`rate.recode_overflow`** = buffer-fullness ceiling as a multiple of the
+  capacity, replayed exactly as `nceval`'s strict check (unclipped bucket,
+  checked before its drain). A frame past it is re-coded: first assuming a
+  steep slope (exponent 3, aiming at 90% of the room), a second time (rare)
+  with the slope measured between the codings. The discarded coding feeds
+  the model (without it london_bus 150 kbps re-coded 56 of 150 frames;
+  with it 5). The frame budget also stays within the room.
+- **Default 1.4 (c31494c)**, under the J_real compliance limit (1.5).
+  Ceiling 1 (no overrun at all) cost static_cam22 +3.5% J_real.
+  - J_real VAL, H.264, 11 clips: +0.2% (full +0.1%, low +0.2%), no guard;
+    non-compliant points 2 -> 0, overrun frames 184 -> 99. Only
+    static_london_bus changes (J +1.7/+3.2%, worst-1% -1.1/-1.6%, first-key
+    pulse -0.33 dB); the other clips, TRAIN proxy-4 and the VAL proxy are
+    byte-identical (no re-code, no CPU).
+  - Fire rate: 0-2 re-codes per 150 frames at 1.4 (static content only);
+    CPU about the fire fraction (one extra frame encode per re-code).
+  - Long GOP (single key, 300 f, H.264/AV1, 150/300 kbps): homes390
+    byte-identical. london_bus max fullness 2.83 -> 1.36 (H.264 150),
+    2.13 -> 1.40 (H.264 300), 3.03 -> 1.29 (AV1 150), 1.50 -> 1.36 (AV1 300);
+    overrun frames 186 -> 101 (H.264), 197 -> 82 (AV1); rates within
+    ±1 kbps. Per-third VMAF at 300 kbps within 0.2; at 150 kbps H.264
+    -1.5/-1.4/-0.4, AV1 -2.0/-1.7/-1.0 (PSNR -0.6..-1.0 dB in the first two
+    thirds), the gap shrinking over the stream (no drift). Achieved-rate BD
+    on london_bus 300 f: H.264 +6.9/+5.4%, AV1 +11.6/+10.9% (PSNR/VMAF).
+  - **Accepted (coordinator, 2026-11-09):** the london_bus cost is the price
+    of compliance. The old output peaked at about 3x the 1 s buffer, which
+    no strict receiver can play, so its quality was not a legitimate
+    reference; the absolute long-GOP guideline is waived for it.
+  - Confirmation: HEVC/AV1/VP9/AV2 VAL J_real screens; a backend that trips
+    a guard gets its default set back with a note here.
+- **Still open:** the key-level floor lets a periodic key take a whole
+  1 s GOP's bits on static content (all codecs +13..+26% at GOP 30/60); a
+  GOP-share cap (`rate.key_floor_gop_share`, in the role-limit WIP patch)
+  removes the key part.
+
 ## VP9/AV2 calibration and static-burst overshoot (2026-11-08, rc-vp9av2 agent)
 
 - **Per-codec rate model (e86fac6):** `CodecBackend::rate_model()` returns a
