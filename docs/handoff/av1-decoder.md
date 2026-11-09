@@ -636,3 +636,23 @@ two spatial layers, so they may also need scaled references), palette
 tile bounds (not frame bounds) in every availability test (AvailU/L,
 corners, MV stack `is_inside`, OBMC/warp neighbours, CfL/edge filter
 contexts), LR reference coefficients and delta state reset per tile.
+
+Speed at 2c314573 (all slices above; rebased on f946985a, the SIMD intra
+routing, which changes nothing on our streams: callgrind identical, MD5s
+identical). Callgrind vs f2f7ed68: crowd 5.769G (+0.8%), static 2.846G
+(-0.1%), pan 1.961G (-0.2%). Jetson (core 3, best of 9, interleaved, load
+~1.2) vs f2f7ed68: crowd -0.1%, static +1.1%, pan +0.0% (68aadd77 was
+-0.6 / +0.1 / -0.4%). WASM (load ~16, best of 15) vs f2f7ed68: crowd -5%,
+static +5% best / -19% median (noise), pan -5%; vs 68aadd77 -0.2 / -3.6 /
++1.8%. So static on Jetson is ~1% above baseline: FIRST next step.
+Line profile (static, vs 68aadd77): the growth is diffuse in inlined code
+of `leaf`/`inter_block` (+14M unattributed in tile.rs, +12.6M in
+inter_pred.rs), `InterModes` built and returned (+3.5M: it grew with the
+second vector, `compound`, `flags`), `skip_mode`/`intra_inter` reads
+(+0.4M), the lossless test per coded transform (+1M). Ideas: a single
+per-frame "rare block syntax" flag gating skip mode, deltas and compound
+references in one branch; keep the second vector and compound blend out
+of `InterModes` on the single-reference path (e.g. a separate cold
+compound record); lossless as its own transform-block entry chosen once
+per frame.
+
