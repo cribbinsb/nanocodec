@@ -10,7 +10,8 @@
 //!   decode yet (the conformance gap list);
 //! - `block_size`: the 22 block sizes and `Partition_Subsize`;
 //! - `tile`: partitions, block syntax, reconstruction and loop filters;
-//! - `restoration`: superres upscaling and loop restoration (§7.16–17).
+//! - `restoration`: superres upscaling and loop restoration (§7.16–17);
+//! - `film_grain`: film grain synthesis of shown frames (§7.18.3).
 //!
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
@@ -25,6 +26,14 @@ use sequence::Sequence;
 use std::rc::Rc;
 
 mod block_size;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "film grain is wired in with the output path (AV1 decoder handoff, piece 4)"
+    )
+)]
+mod film_grain;
 mod frame_header;
 mod obu;
 #[cfg_attr(

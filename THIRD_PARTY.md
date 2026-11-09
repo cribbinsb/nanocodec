@@ -64,6 +64,10 @@ Used in `crates/nc-dsp`:
   rows (`av1/common/restoration.c`), and `av1_resize_filter_normative`
   with the upscale step and offset (`av1/common/resize.c`), checked
   bit-exact against libaom.
+- `src/av1_film_grain/`: AV1 film grain synthesis: `gaussian_sequence`,
+  the grain template sizes and seeds, and the scaling lookup
+  (`av1/decoder/grain_synthesis.c`), structured after the AV1 spec
+  (§7.18.3) and checked bit-exact against `av1_add_film_grain`.
 - `src/cdef/`: the CDEF block filter (`cdef_filter_block_internal`) and
   direction search (`cdef_find_dir_c`, and the partial-sum formulation of
   its SIMD version) from `av1/common/cdef_block.c` and

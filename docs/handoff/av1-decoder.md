@@ -213,6 +213,18 @@ harness that produces golden vectors checked into the tests.
    `apply(params: &FilmGrainParams, input: &Picture, output: &mut Picture)`
    with `FilmGrainParams` exactly as `frame_header` parses it today. Output
    only, so it never touches references. One vector (`23-film_grain-50`).
+   **Done (2026-11-09):** pieces 3 and 4 landed. Kernels in
+   `nc_dsp::av1_restoration` (Wiener, self-guided, stripes with deblocked
+   boundary rows, `Av1Superres`) and `nc_dsp::av1_film_grain`; Picture-level
+   wrappers `decoder/restoration.rs` (`StripeBoundaries::save` after
+   deblocking, `superres_upscale` after CDEF, `RestorationUnits` filled by
+   the block layer, `apply`) and `decoder/film_grain.rs` (`apply`), both
+   under `cfg_attr(not(test), expect(dead_code))` in `decoder/mod.rs` until
+   wired (remove the attribute then). Golden tests against libaom:
+   `nc-checkasm/tests/av1_restoration_golden.rs` (60 frames, a third with
+   superres over 1–3 tile columns) and `av1_film_grain_golden.rs` (80
+   frames). Superres reads the coded planes up to `MiCols * 4` luma
+   columns, so reconstruction must keep those samples (in the border).
 5. **Palette and intra block copy** — not yet: they need the decoder-owned
    mode info (colour cache from neighbours) and CDF set. Next to staff once
    those land.
