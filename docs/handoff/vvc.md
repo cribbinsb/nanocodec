@@ -1,5 +1,45 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-quality (2026-11-09 night): SAO merges, trellis, periodic-key boost
+
+Worktree `~/nanocodec-data/worktrees/vvc-quality`, target
+`targets/vvc-quality`, frozen binaries `targets/vvc-q-*`, logs and tools in
+`work/vvc-quality/` (`tools/probe.py` adds `PULSE=1`: periodic-key pulse
+per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
+
+- **Board at 2a44c10e** (VAL natural, vs HEVC Default, page
+  `reports/realboard-2026-11-09-2116.md`): **J_real +16.0%** (full +16.8,
+  low +15.1); PSNR-YUV +26.3%, NEG +8.2%, MS-SSIM +15.9%; bodycam +25%,
+  lowlight +23%, static +15%, pan +11%, crowd +5%; periodic pulse +0.28 dB.
+  At 150 kbps luma PSNR equals HEVC's (bodycam_bc1 26.45 vs 26.32,
+  static_cam22 23.61 vs 23.58) and chroma is 2-4 dB lower: VVC's chroma
+  table (HEVC map of QP+3) is ~5 QP coarser than HEVC Default's (QP-3).
+- **SAO merges** (adopted): `sao::decide` weighs the left/up CTU's
+  parameters (their squared-error change on this CTU's statistics plus λ
+  times 1/2 flag bits) against the CTU's own best; `sao::code` merges
+  whenever the parameters equal a neighbour's (encoder and our decoder:
+  `code(io, c, params, left, up)`). Statistics per CTU come from
+  `ctu_statistics` (the CPU agent's fused kernel replaces its body).
+  Staged TRAIN, k 0.1, dCPU 0 (callgrind: no change): **BETTER, J_real
+  -1.4%** (full -1.5 / low -1.3; PSNR-YUV -2.1, NEG -0.3, MS-SSIM -2.0,
+  worst-1% Y -1.9), 3/18 clips worse (max +0.5%), no guard. Long GOP (900 f
+  single key, 300 kbps, Y by thirds): pan_bdd 32.61/27.57/30.84 vs
+  32.46/27.46/30.73, chirla 36.16/37.90/37.39 vs 36.15/37.91/37.34: no drift.
+  VVdeC + FFmpeg + ours: conformance suite and full-gate probes bit-exact.
+- **`Context::bits` from a 256-entry table** (exact): log2f was 2.6% of a
+  QP-36 encode (P -2%, key -4.6% instructions).
+- **Trellis** (`trellis.rs`, `quant.trellis`, off): exact rate model of
+  `coeff::code` (static contexts) on the shared trellis, one survivor (the
+  template can reach any earlier-coded group, so decided levels live in a
+  padded raster buffer). Winner only (`encode_block`). `vvc.trellis_round_up`
+  0 keeps candidates at or below the dead-zone level. CPU at QP 36
+  (tune.COST_CLIPS): +29% (round up) / +26% (not) per P frame: too costly
+  for what it buys so far; see the screen results below.
+- **`rate.periodic_key_boost_scale`** (engine param, `RateModel` default 1,
+  every codec unchanged): 150 kbps, key every 60: lowlight_bdd_00c497ae
+  pulse HEVC +5.24 / VVC +6.22 dB (0.7: +4.91), bodycam_bc1 +1.36 / +1.73
+  (0.7: +0.67).
+
 ## Ownership (two VVC encoder agents, from 2026-11-09 evening)
 
 - **CPU agent (worktree `vvc-next2`)**: deblocking (`nc-vvc/src/filter.rs`,
