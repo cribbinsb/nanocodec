@@ -438,8 +438,10 @@ matter of finding points on the Pareto front of the registered parameters.
   lose a few % BD overall. Its quality bar is the external anchor
   (coordinator, 2026-11-09): every class's J_real quality and quality_low
   <= 0 vs SVT M12 rtc (H.264: openh264), worst-1%/flicker/pulse guards vs
-  that anchor, and per-class worst-1% BD no more than +5 points over
-  Default's own value (engine-wide gaps are not Fast's to fix).
+  that anchor, and per-class worst-1% BD (PSNR-Y and VMAF NEG) vs the
+  anchor no more than +5 points over today's shipped Fast's value (a fixed
+  allowance, recorded in `work/presets2/fast_worst.json`; an improving
+  Default does not tighten Fast; coordinator, 2026-11-09).
 - **Ratio:** Default ≥ 1.5× Fast single-core instructions (host callgrind,
   `tune.COST_CLIPS`; report both the scoreboard QP and a low-rate QP, e.g. AV1
   q220 / HEVC 42), confirmed on the Jetson.
