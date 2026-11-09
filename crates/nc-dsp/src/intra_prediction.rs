@@ -27,7 +27,7 @@ const MAX_INTRA_SIZE: usize = 64;
 /// (above-right, below-left), which directional prediction reads.
 const EDGE_LEN: usize = 2 * MAX_INTRA_SIZE;
 /// Smooth weights have eight fractional bits (AV1 §7.11.2).
-const SMOOTH_SHIFT: u32 = 8;
+pub(crate) const SMOOTH_SHIFT: u32 = 8;
 const SMOOTH_SCALE: u32 = 1 << SMOOTH_SHIFT;
 
 /// The DC prediction value of the `size`×`size` block at `(x, y)` of
@@ -293,40 +293,84 @@ impl IntraEdges {
             self.predict_angle(angle, dst);
             return;
         }
-        let weights = &SMOOTH_WEIGHTS[n - 4..2 * n - 4];
-        for y in 0..n {
-            let row = &mut dst.row_mut(y)[..n];
-            match mode {
-                IntraMode::Vertical => row.copy_from_slice(&self.above[..n]),
-                IntraMode::Horizontal => row.fill(self.left[y]),
-                IntraMode::Paeth => {
-                    for (x, pixel) in row.iter_mut().enumerate() {
-                        *pixel = paeth(self.left[y], self.above[x], self.corner);
-                    }
-                }
-                IntraMode::Smooth | IntraMode::SmoothVertical | IntraMode::SmoothHorizontal => {
-                    let wy = u32::from(weights[y]);
-                    for (x, pixel) in row.iter_mut().enumerate() {
-                        let wx = u32::from(weights[x]);
-                        let vertical = wy * u32::from(self.above[x])
-                            + (SMOOTH_SCALE - wy) * u32::from(self.left[n - 1]);
-                        let horizontal = wx * u32::from(self.left[y])
-                            + (SMOOTH_SCALE - wx) * u32::from(self.above[n - 1]);
-                        *pixel = match mode {
-                            IntraMode::Smooth => {
-                                ((vertical + horizontal + SMOOTH_SCALE) >> (SMOOTH_SHIFT + 1)) as u8
-                            }
-                            IntraMode::SmoothVertical => {
-                                ((vertical + SMOOTH_SCALE / 2) >> SMOOTH_SHIFT) as u8
-                            }
-                            _ => ((horizontal + SMOOTH_SCALE / 2) >> SMOOTH_SHIFT) as u8,
-                        };
-                    }
-                }
-                _ => unreachable!("DC and oblique directions handled above"),
+        match mode {
+            IntraMode::Vertical => {
+                (0..n).for_each(|y| dst.row_mut(y)[..n].copy_from_slice(&self.above[..n]));
+            }
+            IntraMode::Horizontal => (0..n).for_each(|y| dst.row_mut(y)[..n].fill(self.left[y])),
+            IntraMode::Paeth => self.predict_paeth(dst),
+            IntraMode::Smooth | IntraMode::SmoothVertical | IntraMode::SmoothHorizontal => {
+                self.predict_smooth(mode, dst);
+            }
+            _ => unreachable!("DC and oblique directions handled above"),
+        }
+    }
+
+    /// Paeth prediction (AV1 §7.11.2.2), the scalar reference of the
+    /// `crate::av1_intra` kernels.
+    fn predict_paeth(&self, dst: &mut PlaneViewMut<'_>) {
+        let n = self.size;
+        for (y, &left) in self.left[..n].iter().enumerate() {
+            for (pixel, &top) in dst.row_mut(y)[..n].iter_mut().zip(&self.above[..n]) {
+                *pixel = paeth(left, top, self.corner);
             }
         }
     }
+
+    /// Smooth prediction (AV1 §7.11.2.6), `mode` one of the three smooth
+    /// modes; the scalar reference of the `crate::av1_intra` kernels.
+    fn predict_smooth(&self, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
+        let n = self.size;
+        let weights = smooth_weights(n);
+        let (bottom, right) = (u32::from(self.left[n - 1]), u32::from(self.above[n - 1]));
+        for (y, (&wy, &left)) in weights.iter().zip(&self.left[..n]).enumerate() {
+            let wy = u32::from(wy);
+            let row = dst.row_mut(y)[..n]
+                .iter_mut()
+                .zip(&self.above[..n])
+                .zip(weights);
+            for ((pixel, &top), &wx) in row {
+                let wx = u32::from(wx);
+                let vertical = wy * u32::from(top) + (SMOOTH_SCALE - wy) * bottom;
+                let horizontal = wx * u32::from(left) + (SMOOTH_SCALE - wx) * right;
+                *pixel = match mode {
+                    IntraMode::Smooth => {
+                        ((vertical + horizontal + SMOOTH_SCALE) >> (SMOOTH_SHIFT + 1)) as u8
+                    }
+                    IntraMode::SmoothVertical => {
+                        ((vertical + SMOOTH_SCALE / 2) >> SMOOTH_SHIFT) as u8
+                    }
+                    _ => ((horizontal + SMOOTH_SCALE / 2) >> SMOOTH_SHIFT) as u8,
+                };
+            }
+        }
+    }
+
+    /// The block side.
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// `AboveRow[0..size]`.
+    pub(crate) fn above_row(&self) -> &[u8] {
+        &self.above[..self.size]
+    }
+
+    /// `LeftCol[0..size]`.
+    pub(crate) fn left_column(&self) -> &[u8] {
+        &self.left[..self.size]
+    }
+
+    /// `AboveRow[-1]`.
+    pub(crate) fn corner(&self) -> u8 {
+        self.corner
+    }
+}
+
+/// The smooth weights of a block side (4, 8, 16, 32 or 64). Every weight
+/// is in `4..=255`, so it and `256 − weight` fit a byte.
+pub(crate) fn smooth_weights(side: usize) -> &'static [u8] {
+    &SMOOTH_WEIGHTS[side - 4..2 * side - 4]
 }
 
 fn paeth(left: u8, top: u8, corner: u8) -> u8 {

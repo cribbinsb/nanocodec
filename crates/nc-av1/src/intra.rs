@@ -94,7 +94,7 @@ impl LumaIntra {
             (None, Some(angle)) if self.needs_extension() => {
                 dsp.av1_intra_predict_angle(edges, angle, dst);
             }
-            _ => edges.predict(self.mode, dst),
+            _ => dsp.av1_intra_predict(edges, self.mode, dst),
         }
     }
 }

@@ -209,14 +209,22 @@ impl BlockEdges {
     /// If `dst` is not `width`x`height`, or a directional angle is not
     /// strictly between 0 and 270 degrees.
     pub fn predict(&self, kind: IntraKind, dst: &mut PlaneViewMut<'_>) {
-        self.predict_with(IntraEdges::predict_angle, kind, dst);
+        self.predict_with(
+            |square, prediction, dst| match prediction {
+                Square::Angle(angle) => square.predict_angle(angle, dst),
+                Square::Mode(mode) => square.predict(mode, dst),
+            },
+            kind,
+            dst,
+        );
     }
 
-    /// [`Self::predict`] with `directional` predicting square blocks that
-    /// need no edge filter (`IntraEdges::predict_angle`'s contract).
+    /// [`Self::predict`] with `square` predicting square blocks that need
+    /// no edge filter (`IntraEdges::predict_angle`'s and
+    /// `IntraEdges::predict`'s contracts).
     pub(crate) fn predict_with(
         &self,
-        directional: impl FnOnce(&IntraEdges, u16, &mut PlaneViewMut<'_>),
+        square: impl FnOnce(&IntraEdges, Square, &mut PlaneViewMut<'_>),
         kind: IntraKind,
         dst: &mut PlaneViewMut<'_>,
     ) {
@@ -230,9 +238,9 @@ impl BlockEdges {
                 IntraKind::Directional {
                     angle,
                     edge_filter: None,
-                } => return directional(&self.square, angle, dst),
+                } => return square(&self.square, Square::Angle(angle), dst),
                 IntraKind::Directional { .. } => {}
-                _ => return self.square.predict(square_mode(kind), dst),
+                _ => return square(&self.square, Square::Mode(square_mode(kind)), dst),
             }
         }
         match kind {
@@ -321,6 +329,15 @@ impl BlockEdges {
 }
 
 /// The square kernels' mode for a non-directional kind.
+/// A square prediction [`BlockEdges::predict_with`] hands out.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Square {
+    /// Directional at this angle, no edge filter.
+    Angle(u16),
+    /// A non-directional mode (or vertical / horizontal).
+    Mode(IntraMode),
+}
+
 fn square_mode(kind: IntraKind) -> IntraMode {
     match kind {
         IntraKind::Dc => IntraMode::Dc,

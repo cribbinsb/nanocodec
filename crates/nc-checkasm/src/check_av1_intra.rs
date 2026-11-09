@@ -4,7 +4,8 @@
 //! on random and extreme edges; and of directional prediction through
 //! `Dsp::av1_intra_predict_angle` (the ISA's runs and tile transposes) at
 //! every reachable angle and square side, with and without the edge
-//! extensions.
+//! extensions; and of every square mode through `Dsp::av1_intra_predict`
+//! (the ISA's smooth and Paeth kernels).
 
 use nc_common::Plane;
 use nc_dsp::Dsp;
@@ -136,6 +137,19 @@ pub(crate) fn check_av1_directional(
         for side in DIRECTIONAL_SIDES {
             let edges =
                 IntraEdges::extended(&plane, DIRECTIONAL_MAX, DIRECTIONAL_MAX, side, extension);
+            for mode in IntraMode::ALL {
+                let predict = |dsp: &Dsp| {
+                    let mut out = Plane::new(side, side, 0).unwrap();
+                    dsp.av1_intra_predict(&edges, mode, &mut out.view_mut());
+                    (0..side)
+                        .flat_map(|y| out.view().row(y)[..side].to_vec())
+                        .collect::<Vec<u8>>()
+                };
+                let same = predict(candidate) == predict(reference);
+                record(report, candidate.isa(), same, || {
+                    format!("av1_intra {mode:?} side={side} {extension:?} extreme={extreme}")
+                });
+            }
             for mode in IntraMode::ALL {
                 let Some(nominal) = mode.nominal_angle() else {
                     continue;

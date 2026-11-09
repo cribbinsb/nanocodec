@@ -1,6 +1,7 @@
 //! AV1 intra prediction kernels with SIMD versions: the patches of filter
-//! intra (AV1 §7.11.2.3) and directional prediction (§7.11.2.4: its
-//! interpolation runs and column-tile transposes).
+//! intra (AV1 §7.11.2.3), directional prediction (§7.11.2.4: its
+//! interpolation runs and column-tile transposes), and smooth and Paeth
+//! prediction (§7.11.2.6, §7.11.2.2).
 //!
 //! The codec-side logic (edges, grid, zones) and the scalar references live
 //! in [`crate::intra_prediction::filter`] and
@@ -19,8 +20,8 @@
 use nc_common::PlaneViewMut;
 
 use crate::cpu::Isa;
-use crate::intra_prediction::IntraEdges;
 use crate::intra_prediction::filter::{self, FilterGrid, FilterIntraMode};
+use crate::intra_prediction::{IntraEdges, IntraMode};
 
 pub(crate) mod generic;
 
@@ -90,6 +91,33 @@ pub(crate) fn directional(isa: Isa) -> DirectionalFn {
         Isa::Neon => neon::predict_angle,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => simd128::predict_angle,
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}
+
+/// Smooth (any of the three) or Paeth prediction of a square
+/// ([`IntraEdges::predict`]'s contract for those modes).
+pub(crate) type SmoothPaethFn =
+    unsafe fn(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>);
+
+/// The safe scalar reference as a table entry.
+#[allow(unsafe_code)]
+unsafe fn scalar_smooth_paeth(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
+    edges.predict(mode, dst);
+}
+
+/// The smooth and Paeth kernel of `isa`. Calling it needs `isa`'s support,
+/// which `Dsp::with_isa` checks before building a table.
+pub(crate) fn smooth_paeth(isa: Isa) -> SmoothPaethFn {
+    match isa {
+        Isa::Scalar => scalar_smooth_paeth,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => avx2::smooth_paeth,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => neon::smooth_paeth,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::smooth_paeth,
         #[allow(unreachable_patterns)]
         _ => unreachable!("is_supported() is false for ISAs not compiled in"),
     }

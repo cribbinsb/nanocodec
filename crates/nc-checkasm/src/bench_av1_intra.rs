@@ -1,5 +1,5 @@
-//! Benchmarks of AV1 intra prediction: directional and the filter intra
-//! patch kernels.
+//! Benchmarks of AV1 intra prediction: directional, smooth, Paeth and the
+//! filter intra patch kernels.
 
 use nc_dsp::{BlockSize, Dsp};
 
@@ -12,7 +12,7 @@ pub(crate) fn bench_av1_intra(
     src: &[u8],
     push: &mut impl FnMut(&'static str, BlockSize, f64),
 ) {
-    use nc_dsp::intra_prediction::{EdgeExtension, IntraEdges};
+    use nc_dsp::intra_prediction::{EdgeExtension, IntraEdges, IntraMode};
     const PICTURE: usize = 3 * 64;
     const ORIGIN: usize = 64;
     let mut plane = nc_common::Plane::new(PICTURE, PICTURE, 0).expect("plane");
@@ -42,6 +42,22 @@ pub(crate) fn bench_av1_intra(
                 size,
                 time(|| {
                     dsp.av1_intra_predict_angle(&edges, angle, &mut out.view_mut());
+                    u32::from(out.view().row(n - 1)[n - 1])
+                }),
+            );
+        }
+        let modes = [
+            ("av1_intra_smooth", IntraMode::Smooth),
+            ("av1_intra_smooth_v", IntraMode::SmoothVertical),
+            ("av1_intra_smooth_h", IntraMode::SmoothHorizontal),
+            ("av1_intra_paeth", IntraMode::Paeth),
+        ];
+        for (name, mode) in modes {
+            push(
+                name,
+                size,
+                time(|| {
+                    dsp.av1_intra_predict(&edges, mode, &mut out.view_mut());
                     u32::from(out.view().row(n - 1)[n - 1])
                 }),
             );

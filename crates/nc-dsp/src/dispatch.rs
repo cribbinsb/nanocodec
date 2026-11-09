@@ -63,6 +63,7 @@ pub struct Dsp {
     av2_intra: crate::av2_intra::Av2IntraFns,
     av1_filter_intra: crate::av1_intra::FilterPatchesFn,
     av1_directional: crate::av1_intra::DirectionalFn,
+    av1_smooth_paeth: crate::av1_intra::SmoothPaethFn,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
@@ -179,6 +180,7 @@ impl Dsp {
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             av1_filter_intra: crate::av1_intra::filter_patches(isa),
             av1_directional: crate::av1_intra::directional(isa),
+            av1_smooth_paeth: crate::av1_intra::smooth_paeth(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
@@ -249,9 +251,47 @@ impl Dsp {
         unsafe { (self.av1_directional)(edges, angle, dst) }
     }
 
+    /// AV1 intra prediction of a square in `mode`, as
+    /// [`IntraEdges::predict`](crate::intra_prediction::IntraEdges::predict)
+    /// but with this ISA's directional, smooth and Paeth kernels.
+    ///
+    /// # Panics
+    ///
+    /// As `IntraEdges::predict`.
+    pub fn av1_intra_predict(
+        &self,
+        edges: &crate::intra_prediction::IntraEdges,
+        mode: crate::intra_prediction::IntraMode,
+        dst: &mut nc_common::PlaneViewMut<'_>,
+    ) {
+        use crate::intra_prediction::IntraMode;
+        match mode {
+            IntraMode::Paeth
+            | IntraMode::Smooth
+            | IntraMode::SmoothVertical
+            | IntraMode::SmoothHorizontal => {
+                // SAFETY: the table was built for a supported ISA; the
+                // kernel checks the destination as the scalar code does.
+                unsafe { (self.av1_smooth_paeth)(edges, mode, dst) }
+            }
+            IntraMode::D45
+            | IntraMode::D135
+            | IntraMode::D113
+            | IntraMode::D157
+            | IntraMode::D203
+            | IntraMode::D67 => {
+                let angle = mode.nominal_angle().expect("oblique modes have an angle");
+                self.av1_intra_predict_angle(edges, angle, dst);
+            }
+            IntraMode::Dc | IntraMode::Vertical | IntraMode::Horizontal => {
+                edges.predict(mode, dst);
+            }
+        }
+    }
+
     /// AV1 intra prediction of any block shape, as
     /// [`BlockEdges::predict`](crate::intra_prediction::av1_block::BlockEdges::predict)
-    /// but with this ISA's directional kernels for square blocks.
+    /// but with this ISA's kernels for square blocks.
     ///
     /// # Panics
     ///
@@ -262,8 +302,12 @@ impl Dsp {
         kind: crate::intra_prediction::av1_block::IntraKind,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
+        use crate::intra_prediction::av1_block::Square;
         edges.predict_with(
-            |square, angle, dst| self.av1_intra_predict_angle(square, angle, dst),
+            |square, prediction, dst| match prediction {
+                Square::Angle(angle) => self.av1_intra_predict_angle(square, angle, dst),
+                Square::Mode(mode) => self.av1_intra_predict(square, mode, dst),
+            },
             kind,
             dst,
         );
