@@ -1,9 +1,9 @@
 //! AV2 (AVM v1.0.0) 2-D transforms of any transform type, 4x4 to 32x32:
 //! each direction one of the DCT, identity, ADST (AVM's tuned DST-VII) or
-//! flipped ADST 1-D kernels. Scalar matrix products: the reference, and for
-//! now the only implementation (non-DCT types are a small share of
-//! transforms; `DCT_DCT` itself takes the butterfly kernels of the parent
-//! module).
+//! flipped ADST 1-D kernels. Scalar matrix products, monomorphized per side
+//! and skipping zero inputs of the inverse: the reference, and for now the
+//! only implementation (`DCT_DCT` itself takes the butterfly kernels of the
+//! parent module).
 //!
 //! Reimplemented from AVM's `inv_txfm_c` / `inv_transform_1d_c` and the
 //! `inv_txfm_{dct2,idtx,adst,fdst}_size*_c` kernels (`av2/common/idct.c`),
@@ -136,24 +136,6 @@ impl Matrix {
             (Av2Kernel::FlipAdst, _) => Self::Dense(FDST16.as_flattened()),
         }
     }
-
-    /// `y[k] = Σ_j M[k][j] · x[j]` (forward) for `x` read at `x(j)`.
-    #[inline]
-    fn forward(self, n: usize, k: usize, x: impl Fn(usize) -> i32) -> i32 {
-        match self {
-            Self::Dense(m) => (0..n).map(|j| m[k * n + j] * x(j)).sum(),
-            Self::Gain(gain) => gain * x(k),
-        }
-    }
-
-    /// `y[j] = Σ_k M[k][j] · c[k]` (inverse) for `c` read at `c(k)`.
-    #[inline]
-    fn inverse(self, n: usize, j: usize, c: impl Fn(usize) -> i32) -> i32 {
-        match self {
-            Self::Dense(m) => (0..n).map(|k| m[k * n + j] * c(k)).sum(),
-            Self::Gain(gain) => gain * c(j),
-        }
-    }
 }
 
 /// AVM's pass rounding: add half, shift right (arithmetic).
@@ -174,24 +156,62 @@ pub(crate) fn forward(
     stride: usize,
     out: &mut [i32],
 ) {
-    let n = size.side();
-    let (vertical, horizontal) = (
-        Matrix::of(tx_type.vertical, size),
-        Matrix::of(tx_type.horizontal, size),
-    );
+    match size.side() {
+        4 => forward_n::<4>(size, tx_type, residual, stride, out),
+        8 => forward_n::<8>(size, tx_type, residual, stride, out),
+        16 => forward_n::<16>(size, tx_type, residual, stride, out),
+        _ => forward_n::<32>(size, tx_type, residual, stride, out),
+    }
+}
+
+/// [`forward`] at side `N`. Both passes run along contiguous rows: the
+/// column pass accumulates whole residual rows scaled by one matrix entry,
+/// the row pass takes dot products of coefficient rows with basis rows
+/// (integer sums, so the order matches AVM's exactly).
+fn forward_n<const N: usize>(
+    size: Av2TxSize,
+    tx_type: Av2TxType,
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
     let (first, second) = size.forward_shifts();
     // The column pass's output, row-major by vertical frequency.
-    let mut columns = [0; MAX_SIDE * MAX_SIDE];
-    for x in 0..n {
-        for k in 0..n {
-            let sum = vertical.forward(n, k, |y| i32::from(residual[y * stride + x]));
-            columns[k * n + x] = round_shift(sum, first);
+    let mut columns = [[0; N]; N];
+    let vertical = Matrix::of(tx_type.vertical, size);
+    for (k, line) in columns.iter_mut().enumerate() {
+        match vertical {
+            Matrix::Dense(m) => {
+                for (y, &weight) in m[k * N..(k + 1) * N].iter().enumerate() {
+                    let row = &residual[y * stride..y * stride + N];
+                    for (sum, &sample) in line.iter_mut().zip(row) {
+                        *sum += weight * i32::from(sample);
+                    }
+                }
+            }
+            Matrix::Gain(gain) => {
+                let row = &residual[k * stride..k * stride + N];
+                for (sum, &sample) in line.iter_mut().zip(row) {
+                    *sum = gain * i32::from(sample);
+                }
+            }
+        }
+        for sum in line.iter_mut() {
+            *sum = round_shift(*sum, first);
         }
     }
-    for v in 0..n {
-        let row = &columns[v * n..(v + 1) * n];
-        for u in 0..n {
-            out[v * n + u] = round_shift(horizontal.forward(n, u, |x| row[x]), second);
+    let horizontal = Matrix::of(tx_type.horizontal, size);
+    for (line, out) in columns.iter().zip(out.as_chunks_mut::<N>().0) {
+        for (u, coefficient) in out.iter_mut().enumerate() {
+            let sum = match horizontal {
+                Matrix::Dense(m) => m[u * N..(u + 1) * N]
+                    .iter()
+                    .zip(line)
+                    .map(|(&weight, &x)| weight * x)
+                    .sum(),
+                Matrix::Gain(gain) => gain * line[u],
+            };
+            *coefficient = round_shift(sum, second);
         }
     }
 }
@@ -203,29 +223,68 @@ pub(crate) fn forward(
 /// # Panics
 /// If `tx_type` does not exist at `size` or the slices are short.
 pub(crate) fn inverse(size: Av2TxSize, tx_type: Av2TxType, coeffs: &[i32], out: &mut [i32]) {
-    let n = size.side();
-    let (vertical, horizontal) = (
-        Matrix::of(tx_type.vertical, size),
-        Matrix::of(tx_type.horizontal, size),
-    );
-    let (first, second) = size.inverse_shifts();
-    let mut input = [0; MAX_SIDE * MAX_SIDE];
-    for (value, &c) in input[..n * n].iter_mut().zip(&coeffs[..n * n]) {
-        *value = c.clamp(COEFF_MIN, COEFF_MAX);
+    match size.side() {
+        4 => inverse_n::<4>(size, tx_type, coeffs, out),
+        8 => inverse_n::<8>(size, tx_type, coeffs, out),
+        16 => inverse_n::<16>(size, tx_type, coeffs, out),
+        _ => inverse_n::<32>(size, tx_type, coeffs, out),
     }
-    // The row pass's output, row-major.
-    let mut rows = [0; MAX_SIDE * MAX_SIDE];
-    for r in 0..n {
-        let line = &input[r * n..(r + 1) * n];
-        for j in 0..n {
-            let sum = horizontal.inverse(n, j, |k| line[k]);
-            rows[r * n + j] = round_shift(sum, first).clamp(COEFF_MIN, COEFF_MAX);
+}
+
+/// [`inverse`] at side `N`. Both passes accumulate contiguous basis rows
+/// scaled by one input value and skip zero inputs, which leave the sums
+/// unchanged: quantized blocks are mostly zero, so the rows below the
+/// last nonzero one are never transformed (bit-exact; integer sums).
+fn inverse_n<const N: usize>(size: Av2TxSize, tx_type: Av2TxType, coeffs: &[i32], out: &mut [i32]) {
+    let (first, second) = size.inverse_shifts();
+    // The row pass's output, row-major; rows from `used` on are zero.
+    let mut rows = [[0; N]; N];
+    let mut used = 0;
+    let horizontal = Matrix::of(tx_type.horizontal, size);
+    for (r, (line, input)) in rows.iter_mut().zip(coeffs.as_chunks::<N>().0).enumerate() {
+        if input.iter().all(|&c| c == 0) {
+            continue;
+        }
+        used = r + 1;
+        for (k, &c) in input.iter().enumerate() {
+            let c = c.clamp(COEFF_MIN, COEFF_MAX);
+            match horizontal {
+                Matrix::Dense(m) if c != 0 => {
+                    for (sum, &weight) in line.iter_mut().zip(&m[k * N..(k + 1) * N]) {
+                        *sum += weight * c;
+                    }
+                }
+                Matrix::Dense(_) => {}
+                Matrix::Gain(gain) => line[k] = gain * c,
+            }
+        }
+        for sum in line.iter_mut() {
+            *sum = round_shift(*sum, first).clamp(COEFF_MIN, COEFF_MAX);
         }
     }
-    for x in 0..n {
-        for y in 0..n {
-            let sum = vertical.inverse(n, y, |k| rows[k * n + x]);
-            out[y * n + x] = round_shift(sum, second).clamp(RESIDUAL_MIN, RESIDUAL_MAX);
+    let mut columns = [[0; N]; N];
+    match Matrix::of(tx_type.vertical, size) {
+        Matrix::Dense(m) => {
+            for (k, line) in rows[..used].iter().enumerate() {
+                for (y, sums) in columns.iter_mut().enumerate() {
+                    let weight = m[k * N + y];
+                    for (sum, &value) in sums.iter_mut().zip(line) {
+                        *sum += weight * value;
+                    }
+                }
+            }
+        }
+        Matrix::Gain(gain) => {
+            for (sums, line) in columns.iter_mut().zip(&rows) {
+                for (sum, &value) in sums.iter_mut().zip(line) {
+                    *sum = gain * value;
+                }
+            }
+        }
+    }
+    for (sums, out) in columns.iter().zip(out.as_chunks_mut::<N>().0) {
+        for (sample, &sum) in out.iter_mut().zip(sums) {
+            *sample = round_shift(sum, second).clamp(RESIDUAL_MIN, RESIDUAL_MAX);
         }
     }
 }
