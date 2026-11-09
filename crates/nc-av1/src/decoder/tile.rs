@@ -69,6 +69,7 @@ impl FrameMaps {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // the sequence's tool flags
 pub(super) struct FrameDecoder<'a> {
     header: FrameParameters,
     /// What the frame's MV stacks depend on.
@@ -110,6 +111,8 @@ pub(super) struct FrameDecoder<'a> {
     intra_edge_filter: bool,
     /// `enable_cdef`: non-skipped blocks code `cdef_idx`.
     cdef: bool,
+    /// `mono_chrome`: no block carries chroma.
+    mono_chrome: bool,
     /// Coefficient scratch, kept zero between transform blocks: a block
     /// clears only the positions it coded (zeroing whole arrays per block
     /// was once the largest single cost of native AV1 decode).
@@ -120,11 +123,13 @@ pub(super) struct FrameDecoder<'a> {
 
 /// The sequence-header tools the block layer follows.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // the specification's flags
 pub(super) struct SequenceTools {
     pub superblock: BlockSize,
     pub filter_intra: bool,
     pub intra_edge_filter: bool,
     pub cdef: bool,
+    pub mono_chrome: bool,
 }
 
 /// Luma samples per mode-info unit (`MI_SIZE`).
@@ -165,12 +170,14 @@ struct BlockPos {
 }
 
 impl BlockPos {
-    /// The `size` block at 4x4 unit (`mi_col`, `mi_row`).
-    fn new(mi_col: usize, mi_row: usize, size: BlockSize) -> Self {
+    /// The `size` block at 4x4 unit (`mi_col`, `mi_row`) of a frame with
+    /// chroma unless `mono_chrome`.
+    fn new(mi_col: usize, mi_row: usize, size: BlockSize, mono_chrome: bool) -> Self {
         // `HasChroma` (§5.11.5, 4:2:0): a block 4 wide (high) at an even
         // column (row) leaves its chroma to the block after it.
         let thin = |mi4: usize, at: usize| mi4 == 1 && at.is_multiple_of(2);
-        let chroma = !thin(size.height_mi(), mi_row) && !thin(size.width_mi(), mi_col);
+        let chroma =
+            !mono_chrome && !thin(size.height_mi(), mi_row) && !thin(size.width_mi(), mi_col);
         Self {
             mi_col,
             mi_row,
@@ -278,6 +285,7 @@ impl<'a> FrameDecoder<'a> {
             superblock: sequence_tools.superblock,
             intra_edge_filter: sequence_tools.intra_edge_filter,
             cdef: sequence_tools.cdef,
+            mono_chrome: sequence_tools.mono_chrome,
             restoration,
             mv_frame,
             coefficients: CoefficientBuffer::new(),
@@ -444,7 +452,7 @@ impl<'a> FrameDecoder<'a> {
         mi_row: usize,
         size: BlockSize,
     ) -> Result<(), DecodeError> {
-        let block = BlockPos::new(mi_col, mi_row, size);
+        let block = BlockPos::new(mi_col, mi_row, size, self.mono_chrome);
         let inter_frame = self.header.kind == FrameKind::Inter;
         let near = self.maps.blocks.neighbours(mi_col, mi_row);
         let skip_mode = self.header.skip_mode_frames.is_some()

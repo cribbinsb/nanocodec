@@ -33,6 +33,11 @@ const MAX_SIDE_LOG2: u8 = 6;
 pub(crate) struct TxSize(Av1TxSize);
 
 impl TxSize {
+    /// `TX_4X4`, the only transform of lossless blocks.
+    pub(crate) const TX_4X4: Self = Self(Av1TxSize {
+        width_log2: MIN_SIDE_LOG2,
+        height_log2: MIN_SIDE_LOG2,
+    });
     /// The `width` x `height` transform (log2 sides), if AV1 has it.
     pub(crate) fn new(width_log2: u8, height_log2: u8) -> Option<Self> {
         let size = Av1TxSize {

@@ -602,3 +602,22 @@ Next, in order:
 2. Multiple tiles (3 svc vectors), frame-end CDF update off (sizeup/down),
    monochrome, lossless (quantizer-00), block delta q (film_grain-50),
    palette/intrabc.
+
+Slice 4a (170/176): frame-end CDF update off (the slots keep the CDFs
+the frame started from: sizeup, sizedown pass), lossless (`TX_4X4` only,
+`DCT_DCT` types reconstructed by nc-dsp's WHT, lossless CfL rule;
+quantizer-00 passes), monochrome (`HasChroma` 0, grey chroma output; the
+monochrome vector itself also needs palette). Verified beyond the vectors
+with aomenc streams (352x288, 12 frames, inter): `--monochrome` and
+`--lossless=1` decode identical to aomdec; recipe in the scratchpad
+style: synthetic y4m, `aomenc --cpu-used=6 --end-usage=q --cq-level=40
+--enable-palette=0 --enable-intrabc=0 --deltaq-mode=0 [--tile-columns=1
+| --deltaq-mode=1 --enable-tpl-model=1]`, compare with `aomdec
+--rawvideo` (luma-only output for monochrome). Our streams: callgrind
++0.1% (the lossless transform-size choice per block, `HasChroma`'s mono
+test), MD5s identical.
+
+Remaining 6: multiple tiles (svc-L1T2, L2T1-2, L2T2-2), block quantizer
+deltas (film_grain-50, then film grain), palette (monochrome) and
+palette + intrabc (intra_only-intrabc-extreme-dv).
+

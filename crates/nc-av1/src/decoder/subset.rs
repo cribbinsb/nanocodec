@@ -7,23 +7,11 @@ use super::frame_header::{
     CdefParams, FrameHeader, FrameSize, FrameType, GlobalMotion, LoopFilter, Restoration,
     TOTAL_REFS, TxMode,
 };
-use super::sequence::Sequence;
 use crate::obu::FrameKind;
 use nc_common::decode::DecodeError;
 
 fn unsupported(tool: &'static str) -> Result<(), DecodeError> {
     Err(DecodeError::Unsupported(tool))
-}
-
-/// Sequence-level tools the block layer does not decode yet.
-///
-/// # Errors
-/// `Unsupported` naming the tool.
-pub(super) fn check_sequence(seq: &Sequence) -> Result<(), DecodeError> {
-    if seq.mono_chrome {
-        unsupported("AV1 monochrome")?;
-    }
-    Ok(())
 }
 
 /// What the block layer decodes a frame with.
@@ -42,6 +30,9 @@ pub(super) struct FrameParameters {
     pub reduced_tx_set: bool,
     /// `TX_MODE_SELECT`: blocks code their transform sizes.
     pub tx_mode_select: bool,
+    /// `CodedLossless` (segmentation is outside the subset, so every
+    /// block's `Lossless`): 4x4 Walsh-Hadamard transforms only.
+    pub lossless: bool,
     pub loop_filter: LoopFilter,
     pub cdef: CdefParams,
     /// The frame's size, including its superres upscaling.
@@ -90,6 +81,7 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         ],
         reduced_tx_set: h.reduced_tx_set,
         tx_mode_select: h.tx_mode == TxMode::Select,
+        lossless: h.coded_lossless,
         loop_filter: h.loop_filter,
         cdef: h.cdef,
         size: h.size,
@@ -116,17 +108,11 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     if h.tiles.count() > 1 {
         unsupported("AV1 multiple tiles")?;
     }
-    if h.coded_lossless {
-        unsupported("AV1 lossless")?;
-    }
     if h.segmentation.enabled {
         unsupported("AV1 segmentation")?;
     }
     if h.delta.q_present {
         unsupported("AV1 block quantizer deltas")?;
-    }
-    if h.disable_frame_end_update_cdf && !h.disable_cdf_update {
-        unsupported("AV1 adaptation without frame-end CDF update")?;
     }
     Ok(())
 }

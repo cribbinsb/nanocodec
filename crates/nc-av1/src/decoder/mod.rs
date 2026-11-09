@@ -24,9 +24,7 @@
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
-#[cfg(test)]
-use super::PlaneIndex;
-use super::{Dsp, Picture, coeff_cdf_q_ctx};
+use super::{Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use crate::decoder_range::SymbolReader;
 use block_size::BlockSize;
 use cdf::Cdfs;
@@ -68,6 +66,8 @@ mod transform;
 /// Luma border of reconstructed (reference) pictures: motion vectors may
 /// point this far outside the frame.
 const RECON_BORDER: usize = 64;
+/// The chroma samples of monochrome frames (8-bit mid-grey).
+const MONOCHROME_CHROMA: u8 = 128;
 /// Largest temporal unit accepted: memory for untrusted input.
 const MAX_TEMPORAL_UNIT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -238,7 +238,6 @@ impl Decoder {
     /// whose references are no longer valid.
     fn sequence_header(&mut self, payload: &[u8]) -> Result<(), DecodeError> {
         let seq = sequence::parse(payload)?;
-        subset::check_sequence(&seq)?;
         if self.sequence != Some(seq) {
             self.slots.fill(None);
             self.sequence = Some(seq);
@@ -358,6 +357,9 @@ impl Decoder {
             let primary = header.ref_frame_idx[usize::from(header.primary_ref_frame)];
             self.slot(primary)?.cdfs.clone()
         });
+        // Without the frame-end update (§7.4 `disable_frame_end_update_cdf`)
+        // the slots keep the CDFs the frame started from.
+        let start_cdfs = header.disable_frame_end_update_cdf.then(|| cdfs.clone());
         let group = obu::tile_group(tiles, &header.tiles)?;
         if group.start != 0 || group.end + 1 != header.tiles.count() {
             return Err(DecodeError::Unsupported(
@@ -387,6 +389,7 @@ impl Decoder {
                 filter_intra: seq.enable_filter_intra,
                 intra_edge_filter: seq.enable_intra_edge_filter,
                 cdef: seq.enable_cdef,
+                mono_chrome: seq.mono_chrome,
             },
             inter_tools,
             &self.field,
@@ -413,6 +416,13 @@ impl Decoder {
         if let (Some(boundaries), Some(units)) = (&boundaries, &units) {
             restoration::apply(&mut recon, boundaries, units.units(), &header.size)?;
         }
+        if seq.mono_chrome {
+            // Monochrome output shows mid-grey chroma (§7.18 output process:
+            // `1 << (BitDepth - 1)`).
+            for plane in [PlaneIndex::U, PlaneIndex::V] {
+                recon.plane_mut(plane).view_mut().fill(MONOCHROME_CHROMA);
+            }
+        }
         // References clamp to the frame size (§7.11.3.3).
         let (width, height) = (header.size.upscaled_width, header.size.height);
         if (recon.width(), recon.height()) != (width, height) {
@@ -421,7 +431,7 @@ impl Decoder {
         recon.extend_borders();
         let saved = Rc::new(SavedFrame {
             picture: recon,
-            cdfs: cdfs.saved(),
+            cdfs: start_cdfs.map_or_else(|| cdfs.saved(), |start| *start),
             header: slot_header(header),
             motion: saved_motion.unwrap_or_default(),
         });

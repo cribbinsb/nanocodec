@@ -2,10 +2,10 @@
 
 **AV1 decoder conformance (2026-11-09, in progress):** target AV1 Main
 8-bit 4:2:0 (as H.264 65/65, VP9 303/303). Suite `tools/ci/av1_conformance.sh`
-over the 176 libaom 8-bit vectors: 167 / 176 (every block size, intra and
-inter toolsets incl. compound and skip mode, loop restoration, superres).
-Remaining: multiple tiles, frame-end CDF update off, palette/intrabc,
-monochrome, lossless, block quantizer deltas, in the order of
+over the 176 libaom 8-bit vectors: 170 / 176 (every block size, intra and
+inter toolsets incl. compound and skip mode, loop restoration, superres,
+lossless, monochrome). Remaining: multiple tiles, palette/intrabc, block
+quantizer deltas, in the order of
 [AV1 decoder handoff](handoff/av1-decoder.md). Our own streams decode
 within ~0.5% of the pre-inter baseline (Jetson, callgrind, WASM).
 

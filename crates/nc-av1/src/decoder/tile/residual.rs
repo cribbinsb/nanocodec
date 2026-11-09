@@ -11,17 +11,37 @@ use super::intra::{IntraModes, IntraTransform};
 use super::{BlockPos, FrameDecoder};
 use crate::backend::{PlaneType, TxbContext};
 use crate::decoder_range::SymbolReader;
-use nc_common::PlaneIndex;
 use nc_common::decode::DecodeError;
-use nc_dsp::Av1TxType;
+use nc_common::{PlaneIndex, PlaneViewMut};
 use nc_dsp::intra_prediction::av1_block::{EdgeAvail, EdgeFilterCtx};
+use nc_dsp::{Av1TxType, Dsp};
 
 /// 4x4 units per 64x64 chunk, which large blocks code one at a time.
 const CHUNK_MI: usize = 16;
+/// Coefficients of a 4x4 transform.
+const TX_4X4_COEFFICIENTS: usize = 16;
 /// `MAX_TX_DEPTH`: intra `tx_depth` splits at most twice.
 const MAX_TX_DEPTH: usize = 2;
 
 impl FrameDecoder<'_> {
+    /// The largest luma transform of a block (`Max_Tx_Size_Rect`), 4x4 in
+    /// lossless frames (§5.11.16 `read_tx_size`, `TX_MODE_ONLY_4X4`).
+    pub(super) fn largest_tx(&self, size: BlockSize) -> TxSize {
+        if self.header.lossless {
+            TxSize::TX_4X4
+        } else {
+            TxSize::largest(size)
+        }
+    }
+    /// The chroma transform of a block (§5.11.37 `get_tx_size`), 4x4 in
+    /// lossless frames.
+    pub(super) fn chroma_tx(&self, size: BlockSize) -> TxSize {
+        if self.header.lossless {
+            TxSize::TX_4X4
+        } else {
+            TxSize::chroma(size)
+        }
+    }
     /// `read_tx_size()` of an intra block (§5.11.16): the largest
     /// transform, split `tx_depth` times in `TX_MODE_SELECT` frames.
     pub(super) fn intra_tx_size(
@@ -30,7 +50,7 @@ impl FrameDecoder<'_> {
         block: BlockPos,
         near: Neighbours,
     ) -> Result<TxSize, DecodeError> {
-        let largest = TxSize::largest(block.size);
+        let largest = self.largest_tx(block.size);
         if !self.header.tx_mode_select || block.size == BlockSize::BLOCK_4X4 {
             return Ok(largest);
         }
@@ -78,7 +98,7 @@ impl FrameDecoder<'_> {
         } else {
             &[PlaneIndex::Y]
         };
-        let chroma_tx = TxSize::chroma(block.size);
+        let chroma_tx = self.chroma_tx(block.size);
         let (chroma_w, chroma_h) = chroma_block(block.size);
         // The end of the block's decoded luma (`MaxLumaW`, `MaxLumaH`).
         let mut max_luma: (usize, usize) = (0, 0);
@@ -242,7 +262,8 @@ impl FrameDecoder<'_> {
 
     /// How the type of a `tx` transform of `plane` is found (§5.11.47,
     /// `compute_tx_type`): luma types are coded unless the set has one
-    /// type or `qindex` is 0; chroma takes `chroma_kind` if its set has it.
+    /// type or `qindex` is 0; chroma takes `chroma_kind` if its set has it;
+    /// lossless blocks are `DCT_DCT` (reconstructed by the WHT).
     pub(super) fn tx_type_source(
         &self,
         plane: PlaneIndex,
@@ -251,6 +272,9 @@ impl FrameDecoder<'_> {
         intra_dir: usize,
         chroma_kind: Av1TxType,
     ) -> TxTypeSource {
+        if self.header.lossless {
+            return TxTypeSource::Known(Av1TxType::DctDct);
+        }
         let set = TxSet::of(tx, inter, self.header.reduced_tx_set);
         if plane != PlaneIndex::Y {
             let kind = if set.contains(chroma_kind) {
@@ -323,15 +347,31 @@ impl FrameDecoder<'_> {
                 .plane_mut(plane)
                 .region_mut(x as isize, y as isize, tx.width(), tx.height())
                 .ok_or(DecodeError::Malformed("AV1 inverse rectangle"))?;
-            self.dsp.av1_inverse_add(
-                tx.dsp(),
-                coded.kind,
-                &self.coefficients.coefficients,
-                coded.eob,
-                &mut dst,
-            );
+            if self.header.lossless {
+                inverse_wht(self.dsp, &self.coefficients.coefficients, &mut dst);
+            } else {
+                self.dsp.av1_inverse_add(
+                    tx.dsp(),
+                    coded.kind,
+                    &self.coefficients.coefficients,
+                    coded.eob,
+                    &mut dst,
+                );
+            }
             self.coefficients.clear(tx, coded);
         }
         Ok(coded.kind)
     }
+}
+
+/// §7.13.3: lossless blocks invert the 4x4 Walsh-Hadamard of the first
+/// `coefficients`.
+// Out of line: our own streams are never lossless.
+#[cold]
+#[inline(never)]
+fn inverse_wht(dsp: &Dsp, coefficients: &[i32], dst: &mut PlaneViewMut<'_>) {
+    let coefficients = coefficients[..TX_4X4_COEFFICIENTS]
+        .try_into()
+        .expect("4x4 coefficients");
+    dsp.av1_inverse_wht_add(coefficients, dst);
 }

@@ -3,6 +3,7 @@
 //! intra info) and the prediction of each transform block (§7.11.2,
 //! §7.11.5) with nc-dsp's kernels for every block shape.
 use super::super::block_info::Neighbours;
+use super::super::transform::chroma_block;
 use super::{BlockPos, FrameDecoder};
 use crate::backend::{ANGLE_DELTA_SYMBOLS, INTRA_MODES, UV_CFL_PRED};
 use crate::decoder_range::SymbolReader;
@@ -18,6 +19,8 @@ use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, 
 
 /// Blocks of at most this side (log2) may use `CfL` and filter intra.
 const SMALL_BLOCK_MAX_LOG2: u8 = 5;
+/// log2 of the 4-sample side of the chroma blocks lossless `CfL` allows.
+const MIN_TX_SIDE_LOG2: u8 = 2;
 /// `CfL` joint-sign and magnitude alphabets.
 const CFL_SIGN_SYMBOLS: usize = 8;
 const CFL_ALPHA_SYMBOLS: usize = 16;
@@ -105,9 +108,13 @@ impl FrameDecoder<'_> {
             alpha: [0; 2],
         };
         if block.has_chroma() {
-            let small =
-                block.size.width_log2().max(block.size.height_log2()) <= SMALL_BLOCK_MAX_LOG2;
-            let (allowed, symbols) = if small {
+            // `is_cfl_allowed`: up to 32x32, or 4x4 chroma when lossless.
+            let cfl_allowed = if self.header.lossless {
+                chroma_block(block.size) == (MIN_TX_SIDE_LOG2, MIN_TX_SIDE_LOG2)
+            } else {
+                block.size.width_log2().max(block.size.height_log2()) <= SMALL_BLOCK_MAX_LOG2
+            };
+            let (allowed, symbols) = if cfl_allowed {
                 (CFL_ALLOWED, UV_INTRA_MODES_CFL_ALLOWED)
             } else {
                 (CFL_NOT_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED)

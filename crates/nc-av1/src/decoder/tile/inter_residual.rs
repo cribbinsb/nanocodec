@@ -44,7 +44,7 @@ impl FrameDecoder<'_> {
         skip: bool,
     ) -> Result<(), DecodeError> {
         self.maps.tx_leaves.clear();
-        let largest = TxSize::largest(block.size);
+        let largest = self.largest_tx(block.size);
         let (max_w4, max_h4) = self.visible_units(block);
         let (step_w, step_h) = (largest.width() / MI_SIZE, largest.height() / MI_SIZE);
         let select = self.header.tx_mode_select && block.size != BlockSize::BLOCK_4X4 && !skip;
@@ -226,7 +226,7 @@ impl FrameDecoder<'_> {
         (col, row): (usize, usize),
     ) -> Result<(), DecodeError> {
         let (max_w4, max_h4) = self.visible_units(block);
-        let tx = TxSize::chroma(block.size);
+        let tx = self.chroma_tx(block.size);
         let (chroma_w, chroma_h) = chroma_block(block.size);
         let fills = (tx.width_log2(), tx.height_log2()) == (chroma_w, chroma_h);
         let (step_w, step_h) = (tx.width() / MI_SIZE, tx.height() / MI_SIZE);
