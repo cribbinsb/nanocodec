@@ -122,15 +122,20 @@ impl TrellisQuantizer {
             let plain = levels[pos].unsigned_abs();
             let qindex = steps.at(pos);
             // The dead zone rounds down by less than one step, so the
-            // nearest level is the plain one or the next.
-            let nearest = if plain < MAX_LEVEL
-                && distortion(qindex, magnitude, plain + 1) < distortion(qindex, magnitude, plain)
-            {
-                plain + 1
-            } else {
-                plain
+            // nearest level is the plain one or the next. Their distortions
+            // are kept for the candidates (one of them is the nearest, the
+            // other often the level below it).
+            let at_plain = distortion(qindex, magnitude, plain);
+            let above = (plain < MAX_LEVEL).then(|| distortion(qindex, magnitude, plain + 1));
+            let nearest = match above {
+                Some(above) if above < at_plain => plain + 1,
+                _ => plain,
             };
-            Candidates::around(nearest, |level| distortion(qindex, magnitude, level))
+            Candidates::around(nearest, |level| match above {
+                _ if level == plain => at_plain,
+                Some(above) if level == plain + 1 => above,
+                _ => distortion(qindex, magnitude, level),
+            })
         }));
         self.chosen.resize(eob, 0);
         let mut model = RateModel::new(writer, &mut self.costs, block, coefficients[0] < 0);
