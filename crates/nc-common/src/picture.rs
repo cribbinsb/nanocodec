@@ -40,6 +40,22 @@ impl Picture {
     ///
     /// [`Error::InvalidDimensions`] if either dimension is odd, zero or too large.
     pub fn new(width: usize, height: usize, luma_border: usize) -> Result<Self> {
+        Self::with_borders(width, height, luma_border, luma_border.div_ceil(2))
+    }
+
+    /// [`Picture::new`] with its own chroma border, for pictures whose
+    /// chroma is read much closer to the edge than luma (the border is
+    /// rewritten every frame, so its size is per-frame work).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Picture::new`].
+    pub fn with_borders(
+        width: usize,
+        height: usize,
+        luma_border: usize,
+        chroma_border: usize,
+    ) -> Result<Self> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(Error::InvalidDimensions {
                 width,
@@ -47,7 +63,6 @@ impl Picture {
                 reason: "4:2:0 pictures need even width and height",
             });
         }
-        let chroma_border = luma_border.div_ceil(2);
         Ok(Self {
             planes: [
                 Plane::new(width, height, luma_border)?,

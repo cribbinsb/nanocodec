@@ -26,6 +26,12 @@ use crate::pyramid::Pyramid;
 /// largest aggregated block.
 const LUMA_BORDER: usize = FINE_LIMIT as usize + SB;
 
+/// Chroma border of the analysed pictures: only pre-analysis reads chroma,
+/// in 8x8 chroma blocks covering the plane, whose last row and column reach
+/// at most 7 samples past it. (Half the luma border, the [`Picture::new`]
+/// default, made the border extension write ~0.5 MB more per 720p frame.)
+const CHROMA_BORDER: usize = 8;
+
 /// A stage of the pipeline, for optional timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
@@ -146,7 +152,7 @@ struct SourceFrame {
 impl SourceFrame {
     fn new(width: usize, height: usize) -> Result<Self> {
         Ok(Self {
-            picture: Picture::new(width, height, LUMA_BORDER)?,
+            picture: Picture::with_borders(width, height, LUMA_BORDER, CHROMA_BORDER)?,
             pyramid: Pyramid::new(width, height)?,
         })
     }
