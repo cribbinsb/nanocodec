@@ -173,10 +173,12 @@ harness that produces golden vectors checked into the tests.
 1. **Inverse transforms (§7.13.2–3)** — nc-dsp `av1_inverse`: the 1-D DCT4–64,
    ADST4/8/16, identity4–32 and flips; a 2-D entry
    `av1_inverse_add(tx: Av1TxSize { width_log2, height_log2 }, kind: Av1TxType /* 16 */,
-   coeffs: &[i32] /* coded area, row-major, ≤ 32x32 */, eob: usize, dst: &mut PlaneViewMut)`
+   coeffs: &[i32] /* coded area ≤ 32x32 in libaom column-major order, c * min(h,32) + r */,
+   eob: usize /* scan count */, dst: &mut PlaneViewMut)`
    with the §7.13.3 row/column rounding, clamping and 64-point zero-out.
    DCT_DCT on squares must dispatch to today's SIMD kernels (our streams).
-   Also the lossless WHT (`reversible_wht4.rs` may already fit).
+   `Av1TxType`'s 16 values are in spec order (`DCT_DCT` = 0 …
+   `H_FLIPADST` = 15). The lossless WHT is a separate, later entry.
 2. **Inter kernels (§7.11.3)** — nc-dsp `av1_mc`: sub-pel prediction with
    the four filter families and dual filters (`Av1Filter { Regular, Smooth,
    Sharp, Bilinear }` per direction, 4-tap for sides ≤ 4) to the §7.11.3.4
