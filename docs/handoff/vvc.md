@@ -22,9 +22,13 @@ normal backend callbacks, including transform-based `intra_leaf_cost`.
   row-reset history predictors; existing shared DSP interpolation kernels.
 - 32x32 CTUs with 8/16/32 quadtree coding and transform blocks; shared planner
   uses reconstructed distortion and estimated coefficient/mode bits.
-- Planar, DC, horizontal and vertical intra with reference substitution, PDPC,
-  MPM syntax and derived chroma. After the engine chooses intra, the backend
-  refines its direction using reconstructed SSE and estimated syntax costs.
+- Planar, DC and all 65 square-block angular directions with reference
+  substitution, cubic/Gaussian luma and linear chroma interpolation, PDPC and
+  MPM/non-MPM syntax. Chroma is currently derived from luma. Shared-engine
+  candidate ranking considers every direction with SATD/signalling costs;
+  transform RD refines the four core modes plus a configurable angular budget.
+  References are prepared once per block/plane and prediction uses shared SIMD.
+  See [angular handoff](vvc-angular.md) for the search contract and validation.
 - Full AC/DC DCT-II residuals, grouped diagonal coefficient scans, adaptive
   Rice escape coding, native QP 0–63 and identity chroma QP. DCT-II uses the
   existing shared HEVC transform kernels: integer matrices and scaling match
@@ -46,7 +50,7 @@ Instruction profiling and the exact scan-table optimization are recorded in
 [vvc-instructions.md](vvc-instructions.md).
 
 This remains experimental: no performance parity, BD-rate result or tuned
-preset is claimed. There are no other angular modes, MTT/rectangular blocks,
+preset is claimed. There are no MTT/rectangular blocks or wide-angle remapping,
 transform skip, dependent quantization, ALF, SAO band/merge, B pictures, temporal
 layers, LTR, intra refresh or HRD timing. Unsupported timing requests fail.
 The C API/browser do not expose VVC. The decoder accepts our emitted subset,
@@ -135,8 +139,9 @@ implementation was copied.
 1. Follow the [instruction profile](vvc-instructions.md): reduce repeated intra
    reference preparation for key latency and exact SAO/filter traversal work for
    P throughput. Quality benchmarking remains deferred at the user's request.
-2. Extend angular intra and inter candidate/refinement quality; use the normal
-   shared engine decision hooks. Evaluate rate/distortion before adding tools.
+2. Extend independent chroma prediction and inter candidate/refinement quality;
+   keep shared-engine decision hooks. Angular mode completeness is implemented;
+   quality tuning and joint inter/intra RD remain future work.
 3. Add temporal layers and reference signalling through the shared GOP/reference
    manager, then LTR feedback and intra refresh. Each needs full decoder gates,
    including loss/recovery and operating-point extraction.

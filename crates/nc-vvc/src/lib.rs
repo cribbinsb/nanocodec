@@ -9,7 +9,7 @@ mod contexts;
 mod headers;
 mod recon;
 mod syntax;
-pub use backend::VvcBackend;
+pub use backend::{VvcBackend, VvcParams};
 mod decoder;
 mod decoder_cabac;
 pub use decoder::Decoder;
@@ -27,3 +27,6 @@ mod filter;
 mod sao;
 
 mod scan;
+
+#[cfg(test)]
+mod angular_conformance;

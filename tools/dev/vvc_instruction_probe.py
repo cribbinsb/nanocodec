@@ -29,6 +29,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--clip", default="static_chirla_s000c3_360p")
     parser.add_argument("--qp", type=int, default=48)
+    parser.add_argument("--param", action="append", default=[], help="Shared/backend parameter override name=value")
     parser.add_argument("--codecs", nargs="+", choices=("vvc", "hevc"), default=["vvc", "hevc"])
     args = parser.parse_args()
     if not 0 <= args.qp <= 51:
@@ -43,7 +44,7 @@ def main():
     fingerprint = hashlib.sha256(binary.read_bytes()).hexdigest()
     metadata = {
         "binary": str(binary), "binary_sha256": fingerprint, "clip": clip,
-        "qp": args.qp, "codecs": args.codecs,
+        "qp": args.qp, "codecs": args.codecs, "params": args.param,
         "note": "Instruction counts only; same QP is not matched quality. Mean P is (3f - 1f)/2, including frame I/O and harness-facing recon writes.",
         "valgrind": subprocess.check_output(["valgrind", "--version"], text=True).strip(),
     }
@@ -66,7 +67,8 @@ def main():
                         str(binary), "encode", "--codec", name, "--input", str(reference),
                         "--width", str(clip["width"]), "--height", str(clip["height"]),
                         "--fps", str(clip["fps"]), "--frames", str(frames), "--qp", str(args.qp),
-                        "--intra-period", "300", "--output", str(stream), "--recon", recon]
+                        "--intra-period", "300", "--output", str(stream), "--recon", recon,
+                        *(part for value in args.param for part in ("--param", value))]
 
             result = point.run_point(command, stream, codec, spec, paths,
                                      own_decoder=binary, serial_gate=True)

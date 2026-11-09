@@ -1,0 +1,211 @@
+//! Forced-direction syntax gate independent of the encoder's candidate ranking.
+//! Every mode must decode correctly even when a normal search would not pick it.
+use crate::{
+    cabac::CabacWriter, contexts::Contexts, headers, intra, motion::MotionGrid, recon, syntax,
+};
+use nc_common::{Picture, PlaneIndex, yuv};
+use nc_dsp::Dsp;
+use nc_encoder::{Block, PredictionMode};
+use std::process::Command;
+
+struct ForcedFrame {
+    dsp: Dsp,
+    source: Picture,
+    picture: Picture,
+    grid: MotionGrid,
+    contexts: Contexts,
+    writer: CabacWriter,
+    qp: u32,
+    direction: u8,
+    leaf_log2: u8,
+}
+impl ForcedFrame {
+    fn new(qp: u32, direction: u8, leaf_log2: u8) -> Self {
+        let mut source = Picture::new(64, 64, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = source.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                    *pixel = ((x * 19 + y * 31 + plane as usize * 17)
+                        ^ (x * y + usize::from(direction))) as u8;
+                }
+            }
+        }
+        Self {
+            dsp: Dsp::new(),
+            source,
+            picture: Picture::new(64, 64, 0).unwrap(),
+            grid: MotionGrid::new(64, 64),
+            contexts: Contexts::new(qp, false),
+            writer: CabacWriter::new(),
+            qp,
+            direction,
+            leaf_log2,
+        }
+    }
+    fn block(&mut self, block: Block) {
+        if block.log2_size > 3 {
+            let split = block.log2_size > self.leaf_log2;
+            self.writer
+                .encode_bin(&mut self.contexts.split[self.grid.split_ctx(&block)], split);
+            if split {
+                for child in block.quadrants() {
+                    self.block(child);
+                }
+                return;
+            }
+        }
+        // Rotate neighbors as well as the current mode, to exercise MPM wrap,
+        // neighboring-angle cases and the non-MPM truncated-binary branch.
+        let selected = ((usize::from(self.direction)
+            + block.x / block.size() * 7
+            + block.y / block.size() * 13)
+            % 67) as u8;
+        let mut levels: [Vec<i32>; 3] = std::array::from_fn(|_| Vec::new());
+        for plane in PlaneIndex::ALL {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let pred = intra::prediction(
+                &self.dsp,
+                &self.picture,
+                Some(&self.grid),
+                plane,
+                &block,
+                selected,
+            );
+            let coeff = recon::quantize(
+                &self.dsp,
+                &self.source,
+                plane,
+                block.x >> shift,
+                block.y >> shift,
+                &pred,
+                self.qp,
+            );
+            recon::store(
+                &self.dsp,
+                &mut self.picture,
+                plane,
+                block.x >> shift,
+                block.y >> shift,
+                &pred,
+                &coeff,
+                self.qp,
+            );
+            levels[plane as usize] = coeff;
+        }
+        let nonzero = levels.each_ref().map(|c| c.iter().any(|&v| v != 0));
+        syntax::block(
+            &mut self.writer,
+            &mut self.contexts,
+            false,
+            &self.grid.predictors(&block),
+            syntax::Coding {
+                mode: PredictionMode::IntraDc,
+                levels,
+                merge: false,
+                skip: false,
+                mvp: 0,
+                intra_mode: selected,
+            },
+        );
+        self.grid
+            .record(&block, PredictionMode::IntraDc, false, selected, nonzero);
+    }
+    fn encode(mut self) -> (Vec<u8>, Vec<u8>) {
+        for y in (0..64).step_by(32) {
+            for x in (0..64).step_by(32) {
+                self.grid.begin_ctu(x);
+                crate::sao::code(
+                    &mut self.writer,
+                    &mut self.contexts,
+                    crate::sao::CtuSao::default(),
+                    x,
+                    y,
+                )
+                .unwrap();
+                self.block(Block { x, y, log2_size: 5 });
+            }
+        }
+        self.writer.encode_terminate(true);
+        let mut coded = self.writer.finish();
+        coded.trailing_bits();
+        let mut slice = headers::slice(self.qp, false, 0);
+        slice.extend(coded.into_bytes());
+        let mut packet = Vec::new();
+        headers::nal(
+            headers::SPS_NUT,
+            &headers::sps(64, 64, nc_common::ColourInfo::default()),
+            &mut packet,
+        );
+        headers::nal(headers::PPS_NUT, &headers::pps(64, 64), &mut packet);
+        headers::nal(headers::IDR_N_LP, &slice, &mut packet);
+        crate::filter::apply(&self.dsp, &mut self.picture, &self.grid, self.qp);
+        let mut expected = Vec::new();
+        yuv::write_frame(&mut expected, &self.picture).unwrap();
+        (packet, expected)
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn all_directions_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    for leaf_log2 in [3, 4, 5] {
+        for qp in [0, 37] {
+            let mut stream = Vec::new();
+            let mut expected = Vec::new();
+            let mut decoder = crate::Decoder::new();
+            for direction in 0..67 {
+                let (packet, recon) = ForcedFrame::new(qp, direction, leaf_log2).encode();
+                let decoded = decoder.decode(&packet).unwrap();
+                let mut own = Vec::new();
+                yuv::write_frame(&mut own, &decoded).unwrap();
+                assert!(
+                    own == recon,
+                    "own direction={direction} log2={leaf_log2} qp={qp}"
+                );
+                stream.extend(packet);
+                expected.extend(recon);
+            }
+            let path = std::env::temp_dir().join(format!(
+                "nc-vvc-angular-{}-{leaf_log2}-{qp}.vvc",
+                std::process::id()
+            ));
+            std::fs::write(&path, stream).unwrap();
+            let ffmpeg = Command::new("ffmpeg")
+                .args(["-v", "error", "-threads", "1", "-f", "vvc", "-i"])
+                .arg(&path)
+                .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+                .output()
+                .unwrap();
+            let vvdec = Command::new(&vvdec)
+                .args(["-v", "0", "-t", "1", "-b"])
+                .arg(&path)
+                .args(["-o", "/dev/stdout"])
+                .output()
+                .unwrap();
+            std::fs::remove_file(path).unwrap();
+            for (name, result) in [("ffmpeg", ffmpeg), ("vvdec", vvdec)] {
+                assert!(
+                    result.status.success(),
+                    "{name}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    result.stdout.len(),
+                    expected.len(),
+                    "{name} log2={leaf_log2} qp={qp}"
+                );
+                assert!(
+                    result.stdout == expected,
+                    "{name} log2={leaf_log2} qp={qp} first difference {:?}",
+                    result
+                        .stdout
+                        .iter()
+                        .zip(&expected)
+                        .position(|(a, b)| a != b)
+                );
+            }
+        }
+    }
+}

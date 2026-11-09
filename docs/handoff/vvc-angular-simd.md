@@ -54,5 +54,9 @@ external FFmpeg/VVdeC stream gates; DSP equality alone is not stream conformance
 Required `tools/ci/check.sh --quick` passes: workspace clippy/tests, host
 checkasm (AVX2: 696,647 cases), layering and browser WASM smoke tests.
 Host log: `~/nanocodec-data/work/h266/angular-ci.log`.
-Cross-platform follow-ups are recorded separately after this DSP commit so the
-integrating branch can start full-mode conformance immediately. No performance claim.
+Follow-ups passed: aarch64 and wasm32-wasip1 (+simd128) all-target clippy,
+direct Node SIMD128 checkasm and native Jetson NEON checkasm. Each ISA passes
+696,647 cases. Jetson used isolated git archive `3d709574`, nice 19 and two jobs.
+Evidence: `work/h266/angular-validation.txt` and
+`angular-{cross,wasm,native-neon}.log`. The integrating branch also passes the
+forced 6-stream/402-picture FFmpeg/VVdeC angular gate. No timing claim.

@@ -1,4 +1,4 @@
-//! H.266 §8.4 planar/DC/axis prediction, reference substitution and MPM syntax.
+//! H.266 §8.4 planar/DC/angular prediction, shared candidate ranking and MPM syntax.
 //! Algorithms checked against `VVenC` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 use crate::{
     coeff::{Bins, BitCost},
@@ -17,7 +17,7 @@ pub(crate) const PLANAR: u8 = 0;
 pub(crate) const DC: u8 = 1;
 pub(crate) const HORIZONTAL: u8 = 18;
 pub(crate) const VERTICAL: u8 = 50;
-const MODES: [u8; 4] = [PLANAR, DC, HORIZONTAL, VERTICAL];
+const CORE_MODES: [u8; 4] = [PLANAR, DC, HORIZONTAL, VERTICAL];
 
 pub(crate) fn mpm(left: u8, above: u8) -> [u8; 6] {
     if left <= DC && above <= DC {
@@ -83,6 +83,104 @@ pub(crate) fn mode(
     }
 }
 
+/// Exact mode signalling estimate; the two context bins occur at most once.
+pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 {
+    if let Some(index) = candidates.iter().position(|&m| m == selected) {
+        c.mpm.bits(true)
+            + c.planar.bits(index != 0)
+            + if index == 0 { 0. } else { index.min(4) as f32 }
+    } else {
+        let remaining =
+            usize::from(selected) - candidates.iter().filter(|&&m| m < selected).count();
+        c.mpm.bits(false) + if remaining < 3 { 5. } else { 6. }
+    }
+}
+
+/// The longest emitted luma reference edge is twice a 32-sample block.
+const MAX_EDGE: usize = 64;
+#[derive(Clone)]
+struct Edges {
+    top: [i32; MAX_EDGE],
+    left: [i32; MAX_EDGE],
+    corner: i32,
+}
+struct References {
+    raw: Edges,
+    smooth: Edges,
+    side: usize,
+    luma: bool,
+}
+impl References {
+    fn new(picture: &Picture, grid: Option<&MotionGrid>, plane: PlaneIndex, block: &Block) -> Self {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
+        let view = picture.plane(plane).view();
+        let available = |px: isize, py: isize| {
+            px >= 0
+                && py >= 0
+                && (px as usize) < view.width()
+                && (py as usize) < view.height()
+                && grid.is_none_or(|g| g.available(px << shift, py << shift))
+        };
+        // Substitution proceeds bottom-left through the corner to top-right.
+        let mut refs = [None; 2 * MAX_EDGE + 1];
+        let refs = &mut refs[..=4 * n];
+        for (i, v) in refs.iter_mut().enumerate() {
+            let (px, py) = if i < 2 * n {
+                (x as isize - 1, y as isize + (2 * n - 1 - i) as isize)
+            } else {
+                (x as isize + (i - 2 * n) as isize - 1, y as isize - 1)
+            };
+            if available(px, py) {
+                *v = Some(i32::from(view.row(py as usize)[px as usize]));
+            }
+        }
+        let mut last = refs.iter().flatten().next().copied().unwrap_or(128);
+        let mut chain = [0; 2 * MAX_EDGE + 1];
+        for (out, sample) in chain.iter_mut().zip(refs) {
+            last = sample.unwrap_or(last);
+            *out = last;
+        }
+        let edges = |samples: &[i32]| Edges {
+            top: std::array::from_fn(|i| samples[2 * n + 1 + i.min(2 * n - 1)]),
+            left: std::array::from_fn(|i| samples[2 * n - 1 - i.min(2 * n - 1)]),
+            corner: samples[2 * n],
+        };
+        let raw = edges(&chain);
+        let luma = plane == PlaneIndex::Y;
+        if luma && n >= 8 {
+            let unfiltered = chain;
+            for i in 1..4 * n {
+                chain[i] = (unfiltered[i - 1] + 2 * unfiltered[i] + unfiltered[i + 1] + 2) >> 2;
+            }
+        }
+        Self {
+            raw,
+            smooth: edges(&chain),
+            side: n,
+            luma,
+        }
+    }
+
+    fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
+        // Square-block integer diagonals exceed the normative filter threshold
+        // from 8x8 upward. Fractional luma interpolation is handled by DSP.
+        let filtered = self.luma && self.side >= 8 && matches!(selected, PLANAR | 2 | 34 | 66);
+        let edges = if filtered { &self.smooth } else { &self.raw };
+        let mode = match selected {
+            PLANAR => nc_dsp::VvcIntraMode::Planar,
+            DC => nc_dsp::VvcIntraMode::Dc,
+            HORIZONTAL => nc_dsp::VvcIntraMode::Horizontal,
+            VERTICAL => nc_dsp::VvcIntraMode::Vertical,
+            _ => nc_dsp::VvcIntraMode::Angular {
+                direction: selected,
+                luma: self.luma,
+            },
+        };
+        dsp.vvc_intra_predict(self.side, mode, &edges.top, &edges.left, edges.corner, out);
+    }
+}
+
 pub(crate) fn prediction(
     dsp: &Dsp,
     picture: &Picture,
@@ -91,61 +189,14 @@ pub(crate) fn prediction(
     block: &Block,
     mode: u8,
 ) -> Vec<u8> {
-    let shift = usize::from(plane != PlaneIndex::Y);
-    let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
-    let view = picture.plane(plane).view();
-    let available = |px: isize, py: isize| {
-        px >= 0
-            && py >= 0
-            && (px as usize) < view.width()
-            && (py as usize) < view.height()
-            && grid.is_none_or(|g| g.available(px << shift, py << shift))
-    };
-    // Clockwise reference order: bottom-left up to the corner, then top-right.
-    let mut refs = vec![None; 4 * n + 1];
-    for (i, v) in refs.iter_mut().enumerate() {
-        let (px, py) = if i < 2 * n {
-            (x as isize - 1, y as isize + (2 * n - 1 - i) as isize)
-        } else {
-            (x as isize + (i - 2 * n) as isize - 1, y as isize - 1)
-        };
-        if available(px, py) {
-            *v = Some(i32::from(view.row(py as usize)[px as usize]));
-        }
-    }
-    let mut last = refs.iter().flatten().next().copied().unwrap_or(128);
-    let mut r: Vec<i32> = refs
-        .into_iter()
-        .map(|v| {
-            if let Some(v) = v {
-                last = v;
-            }
-            last
-        })
-        .collect();
-    if mode == PLANAR && plane == PlaneIndex::Y && n * n > 32 {
-        let raw = r.clone();
-        for i in 1..r.len() - 1 {
-            r[i] = (raw[i - 1] + 2 * raw[i] + raw[i + 1] + 2) >> 2;
-        }
-    }
-    let corner = r[2 * n];
-    let top = &r[2 * n + 1..];
-    let left: Vec<_> = r[..2 * n].iter().rev().copied().collect();
-    let mut out = vec![0; n * n];
-    let mode = match mode {
-        PLANAR => nc_dsp::VvcIntraMode::Planar,
-        DC => nc_dsp::VvcIntraMode::Dc,
-        HORIZONTAL => nc_dsp::VvcIntraMode::Horizontal,
-        VERTICAL => nc_dsp::VvcIntraMode::Vertical,
-        _ => unreachable!("supported intra mode"),
-    };
-    dsp.vvc_intra_predict(n, mode, top, &left, corner, &mut out);
+    let references = References::new(picture, grid, plane, block);
+    let mut out = vec![0; references.side * references.side];
+    references.predict(dsp, mode, &mut out);
     out
 }
 
 pub(crate) fn supported(mode: u8) -> Result<u8> {
-    if MODES.contains(&mode) {
+    if mode < 67 {
         Ok(mode)
     } else {
         Err(DecodeError::Unsupported("VVC intra direction"))
@@ -164,9 +215,31 @@ pub(crate) fn choose(
     contexts: &Contexts,
     qp: u32,
     lambda: f32,
+    angular_candidates: usize,
 ) -> (u8, f32) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
-    MODES
+    let references = PlaneIndex::ALL.map(|plane| References::new(recon, grid, plane, block));
+    let n = block.size();
+    let source_luma = source
+        .plane(PlaneIndex::Y)
+        .region(block.x as isize, block.y as isize, n, n)
+        .unwrap();
+    let mut proxy = [0u8; 1024];
+    // Like other backends' rough intra search, SATD plus signalling cost ranks
+    // directions before transform RD. Keep the previous four modes regardless
+    // of proxy rank. This experimental budget has no measured BD-rate claim;
+    // quality benchmarking is deferred by request. 63 evaluates all 67 modes.
+    let selected = nc_encoder::shortlist_intra(CORE_MODES, 0..67, angular_candidates, |m| {
+        references[0].predict(dsp, m, &mut proxy[..n * n]);
+        let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
+        dsp.satd(
+            nc_dsp::BlockSize::new(n, n).unwrap(),
+            &source_luma,
+            &predicted,
+        ) as f32
+            + lambda.sqrt() * mode_bits(contexts, candidates, m)
+    });
+    selected
         .into_iter()
         .map(|selected| {
             let mut snapshot = contexts.clone();
@@ -176,9 +249,11 @@ pub(crate) fn choose(
             for plane in PlaneIndex::ALL {
                 let shift = usize::from(plane != PlaneIndex::Y);
                 let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
-                let mut pred = prediction(dsp, recon, grid, plane, block, selected);
-                let levels = recon::quantize(dsp, source, plane, x, y, &pred, qp);
-                let mut predicted = PlaneViewMut::new(&mut pred, n, n, n).unwrap();
+                let mut buffer = [0u8; 1024];
+                let pred = &mut buffer[..n * n];
+                references[plane as usize].predict(dsp, selected, pred);
+                let levels = recon::quantize(dsp, source, plane, x, y, pred, qp);
+                let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
                 recon::add(dsp, &mut predicted, &levels, qp);
                 let source = source
                     .plane(plane)
@@ -201,4 +276,72 @@ pub(crate) fn choose(
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagonal_content_selects_angular_and_preserves_core_rd_candidates() {
+        let mut picture = Picture::new(64, 64, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = picture.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for (x, value) in view.row_mut(y).iter_mut().enumerate() {
+                    *value = if plane == PlaneIndex::Y {
+                        40 + (((x + y) / 4) % 2) as u8 * 160
+                    } else {
+                        128
+                    };
+                }
+            }
+        }
+        let dsp = Dsp::new();
+        let block = Block {
+            x: 16,
+            y: 16,
+            log2_size: 4,
+        };
+        let contexts = Contexts::new(22, false);
+        let evaluate = |budget| {
+            choose(
+                &dsp, &picture, &picture, None, &block, &contexts, 22, 5.7, budget,
+            )
+        };
+        let core = evaluate(0);
+        let ranked = evaluate(8);
+        let exhaustive = evaluate(63);
+        assert!(!CORE_MODES.contains(&ranked.0), "selected {}", ranked.0);
+        assert!(ranked.1 < core.1, "ranked {} core {}", ranked.1, core.1);
+        assert!(exhaustive.1 <= ranked.1);
+    }
+
+    #[test]
+    fn mpm_lists_are_valid_and_estimates_match_binarization() {
+        for left in 0..67 {
+            for above in 0..67 {
+                let candidates = mpm(left, above);
+                let mut sorted = candidates;
+                sorted.sort_unstable();
+                assert!(sorted.iter().all(|&m| m < 67));
+                assert!(sorted.windows(2).all(|v| v[0] != v[1]));
+            }
+        }
+        for left in [0, 1, 2, 18, 34, 50, 66] {
+            for above in [0, 1, 2, 18, 34, 50, 66] {
+                let candidates = mpm(left, above);
+                let contexts = Contexts::new(37, false);
+                for selected in 0..67 {
+                    let mut snapshot = contexts.clone();
+                    let mut bits = BitCost::default();
+                    assert_eq!(
+                        mode(&mut bits, &mut snapshot, candidates, selected).unwrap(),
+                        selected
+                    );
+                    assert!((mode_bits(&contexts, candidates, selected) - bits.0).abs() < 1e-5);
+                }
+            }
+        }
+    }
 }

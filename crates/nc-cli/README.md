@@ -80,8 +80,8 @@ nanocodec encode --codec vvc --input input.yuv --width 640 --height 480 \
 nanocodec decode --codec vvc --input output.vvc --output /dev/null
 ```
 
-This experimental subset uses IDR/P pictures, 8–32 quadtree blocks, planar/DC/
-horizontal/vertical intra, forward inter (skip/merge/AMVP), full DCT-II residuals,
+This experimental subset uses IDR/P pictures, 8–32 quadtree blocks, planar/DC and all 65
+square-block angular intra directions, forward inter (skip/merge/AMVP), full DCT-II residuals,
 deblocking and edge-offset SAO. The shared engine owns motion search, partition
 planning, intra/inter selection and rate control. It accepts even sizes up to
 4096 per axis and QP 0–63; the default maximum block is 32. Colour VUI and fixed
@@ -89,3 +89,15 @@ QP keyframe offsets are supported. Temporal layers, LTR, intra refresh and HRD
 timing are not yet supported. Output is Annex B. No performance parity or tuned
 preset is claimed. See [the VVC handoff](../../docs/handoff/vvc.md) for validation
 and next steps.
+
+VVC considers every angular direction using shared DSP SATD and signalling
+cost, then uses the shared engine's shortlist helper before transform RD.
+`--param vvc.angular_candidates=8` is the experimental default: retain the four
+core modes plus eight ranked angular alternatives. `0` keeps the previous four
+modes; `63` evaluates all 67 modes with full RD. This is not a tuned preset and
+no compression-efficiency gain is claimed without quality measurements.
+
+`vvc.planner_angular_candidates` separately controls the source-based partition
+estimate (default `0`, preserving the four-mode planner). Final leaf direction
+selection uses `vvc.angular_candidates`; setting the planner budget higher
+adds angular-aware estimates at each tentative partition node.

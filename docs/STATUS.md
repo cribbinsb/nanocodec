@@ -3,13 +3,15 @@
 **Experimental H.266/VVC (2026-11-09, isolated branch):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine
 block path, native CLI encode/decode, and a bounded subset decoder. Initial
-scope is 8-bit 4:2:0, 8–32 quadtree blocks, planar/DC/axis intra, forward inter,
+scope is 8-bit 4:2:0, 8–32 quadtree blocks, all 67 square intra modes, forward inter,
 skip/merge/AMVP, full DCT-II residuals, deblocking and edge-offset SAO. Shared
 engine motion/mode/partition planning and CBR remain in use; transforms,
 interpolation and SAO reuse shared DSP. VVC prediction/PDPC and deblocking now
 have AVX2/NEON/SIMD128 dispatch; quantization, reconstruction and planner SSE
 reuse shared SIMD kernels (see [SIMD handoff](handoff/vvc-simd.md)). Colour VUI
-and key QP offsets work.
+and key QP offsets work. Angular prediction uses shared AVX2/NEON/SIMD128
+kernels; all directions enter shared-engine SATD shortlisting before backend
+transform RD ([angular details](handoff/vvc-angular.md)).
 The streamed eval harness has VVC adapters and FFmpeg/VVdeC gates. Native NEON
 correctness checks now pass. Instruction profiling found repeated scan-table
 construction; precomputing scans cuts the measured static key cost by 23.24%

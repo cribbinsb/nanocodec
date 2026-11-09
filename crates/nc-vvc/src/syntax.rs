@@ -1,7 +1,7 @@
 //! H.266 §7.3.10 coding-unit and transform residual syntax.
 //!
 //! Binarization checked against `VVenC` `CABACWriter` (BSD-3-Clause-Clear;
-//! see `THIRD_PARTY.md`). One CU/TU per CTU; no partition bins are present.
+//! see `THIRD_PARTY.md`). One square transform per quadtree coding unit.
 use crate::{cabac::CabacWriter, contexts::Contexts};
 
 /// Backend syntax choice for an engine-selected prediction mode.

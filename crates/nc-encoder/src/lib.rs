@@ -71,7 +71,7 @@ pub use chroma_offset::noise_attenuated_chroma_offset;
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
-pub use intra_candidates::{IntraModeSet, with_neighbours};
+pub use intra_candidates::{IntraModeSet, shortlist_intra, with_neighbours};
 pub use layer::LayerPosition;
 pub use ltr::long_term_slot;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};

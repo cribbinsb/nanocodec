@@ -215,3 +215,28 @@ fn key_offset_matches_direct_quantizer_and_clamps() {
         assert_eq!(adjusted.encode(&picture).data, direct.encode(&picture).data);
     }
 }
+
+#[test]
+fn angular_search_budget_is_validated_and_roundtrips() {
+    for budget in [0., 8., 63.] {
+        let mut cfg = config(34, 34, 37);
+        cfg.params.set("vvc.angular_candidates", budget);
+        cfg.params.set("vvc.planner_angular_candidates", budget);
+        cfg.intra_period = 3;
+        cfg.block_log2 = 3;
+        let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        for frame in 2..5 {
+            let packet = encoder.encode(&source(34, 34, frame));
+            assert_eq!(
+                bytes(&decoder.decode(&packet.data).unwrap()),
+                bytes(encoder.reconstruction())
+            );
+        }
+    }
+    for invalid in [-1., 64., f32::NAN] {
+        let mut cfg = config(32, 32, 37);
+        cfg.params.set("vvc.angular_candidates", invalid);
+        assert!(Encoder::<VvcBackend>::new(cfg).is_err());
+    }
+}

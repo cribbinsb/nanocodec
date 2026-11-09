@@ -9,10 +9,18 @@ use nc_encoder::{
     Mv, PredictionMode, TimingSignal,
 };
 
+nc_encoder::param_group! {
+    /// Directional intra search budget for the experimental VVC backend.
+    pub struct VvcParams("vvc") {
+        angular_candidates: 8.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
+        planner_angular_candidates: 0.0, [0.0, 63.0], "Additional angular modes in source-based partition estimates; 0 preserves the core-mode planner, higher costs more analysis",
+    }
+}
+
 /// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 CTUs.
 ///
 /// The shared engine owns traversal, frame planning, rate control and padding.
-/// Residuals currently retain only DCT-II DC; expect visibly coarse pictures.
+/// Prediction arithmetic uses shared DSP; syntax and reference state are VVC-specific.
 #[derive(Debug)]
 pub struct VvcBackend {
     width: usize,
@@ -30,9 +38,12 @@ pub struct VvcBackend {
     items: Vec<syntax::Item>,
     sao: Vec<crate::sao::CtuSao>,
     contexts: Contexts,
+    angular_candidates: usize,
+    planner_angular_candidates: usize,
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vvc {
             return Err(ConfigError::Unsupported("VvcBackend requires Codec::Vvc"));
@@ -54,6 +65,7 @@ impl CodecBackend for VvcBackend {
                 "experimental VVC has no HRD timing yet",
             ));
         }
+        let params = VvcParams::from_overrides(&config.params);
         Ok(Self {
             width: config.width,
             height: config.height,
@@ -61,6 +73,8 @@ impl CodecBackend for VvcBackend {
             colour: config.signal.colour,
             key_qp_offset: config.key_qp_offset.unwrap_or(0),
             rate_control: false,
+            planner_angular_candidates: params.planner_angular_candidates.round() as usize,
+            angular_candidates: params.angular_candidates.round() as usize,
             items: Vec::new(),
             sao: Vec::new(),
             contexts: Contexts::new(config.quantizer, false),
@@ -107,6 +121,7 @@ impl CodecBackend for VvcBackend {
                 &self.contexts,
                 self.qp,
                 self.lambda,
+                self.planner_angular_candidates,
             )
             .1,
         )
@@ -127,11 +142,7 @@ impl CodecBackend for VvcBackend {
             PredictionMode::IntraDc => {
                 // Price the shared engine's DC candidate with the actual MPM list.
                 // Direction refinement happens after the engine selects intra.
-                let index = p.mpm.iter().position(|&m| m == crate::intra::DC);
-                let direction = c.mpm.bits(index.is_some())
-                    + index.map_or(5., |i| {
-                        c.planar.bits(i != 0) + if i == 0 { 0. } else { i.min(4) as f32 }
-                    });
+                let direction = crate::intra::mode_bits(c, p.mpm, crate::intra::DC);
                 c.skip[p.skip_ctx].bits(false)
                     + c.intra[p.intra_ctx].bits(true)
                     + direction
@@ -211,6 +222,7 @@ impl CodecBackend for VvcBackend {
                 &self.contexts,
                 self.qp,
                 self.lambda,
+                self.angular_candidates,
             )
             .0
         } else {
