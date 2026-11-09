@@ -25,6 +25,7 @@ pub(crate) fn check_codec_txfm(
     for _ in 0..2 * iterations {
         for size in Av2TxSize::ALL {
             check_av2_transform(candidate, reference, size, rng, report);
+            check_av2_inverse_corner(candidate, reference, size, rng, report);
         }
     }
 }
@@ -164,8 +165,22 @@ fn check_av2_transform(
     record(report, isa, same, || {
         format!("av2_inverse {size:?} mode={mode}")
     });
-    // A nonzero corner (as an end of block gives it): the kernel may skip
-    // the zero rows, and must still equal the reference's full inverse.
+}
+
+/// The AV2 inverse DCT of coefficients confined to a random top-left corner
+/// (as an end of block bounds them), told the corner: the kernel may skip
+/// the zero rows, and must still equal the reference's full inverse.
+fn check_av2_inverse_corner(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: Av2TxSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (n, coded) = (size.side(), size.coded_area());
+    let isa = candidate.isa();
+    let mode = rng.below(4);
+    let coeffs = coefficients(coded, mode, rng);
     let side = size.coded_side();
     let corner = rng.below(side + 1);
     let cornered: Vec<i32> = coeffs
