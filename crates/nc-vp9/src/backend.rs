@@ -171,6 +171,9 @@ pub struct Vp9Backend {
     segment_map: SegmentMap,
     quantizer_mode: QuantizerMode,
     header: FrameHeader,
+    /// The segment features of the last committed frame's header, which a
+    /// frame that is not past-independent continues from.
+    committed_segment_features: SegmentFeatures,
     lossless: bool,
     grid: ModeInfoGrid,
     /// The previous frame's mode info, for its co-located vectors.
@@ -223,6 +226,10 @@ fn coded_size(width: usize, height: usize) -> (usize, usize) {
 }
 
 impl CodecBackend for Vp9Backend {
+    /// `begin_frame` continues from committed state only (probability
+    /// context, segment map and features, previous grid, last key);
+    /// `commit_frame` adapts and advances it.
+    const RECODE: bool = true;
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
@@ -276,6 +283,7 @@ impl CodecBackend for Vp9Backend {
             segment_split_prob: EVEN_PROB,
             segment_map: SegmentMap::cleared(mi_cols, mi_rows),
             quantizer_mode: QuantizerMode::Fixed,
+            committed_segment_features: SegmentFeatures::default(),
             header: FrameHeader {
                 key: true,
                 error_resilient: false,
@@ -568,7 +576,7 @@ impl CodecBackend for Vp9Backend {
         let segment_state = if past_independent {
             SegmentFeatures::default()
         } else {
-            self.header.segmentation.features
+            self.committed_segment_features
         };
         self.header = FrameHeader {
             key,
@@ -755,11 +763,6 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        let key = self.header.key;
-        if self.header.segmentation.enabled {
-            self.segment_map.update(&self.grid);
-            self.segment_split_prob = self.segment_stats.split_prob();
-        }
         // Forward updates of this frame's coefficient models, chosen on
         // its counts; the tile is written with them.
         let sizes = if self.lossless {
@@ -774,19 +777,28 @@ impl CodecBackend for Vp9Backend {
         };
         let compressed = self.header.write_compressed(&self.context.coef, &updates);
         let tile = std::mem::take(&mut self.writer).finish(&recorder::slot_probs(&updates.coef));
-        // Backward adaptation starts from the context before the updates;
-        // error-resilient frames do not adapt and leave the default.
+        let mut packet = self.header.write(compressed.len());
+        packet.extend(compressed);
+        packet.extend(tile);
+        packet
+    }
+
+    fn commit_frame(&mut self) {
+        let key = self.header.key;
+        if self.header.segmentation.enabled {
+            self.segment_map.update(&self.grid);
+            self.segment_split_prob = self.segment_stats.split_prob();
+        }
+        // Backward adaptation starts from the context before the forward
+        // updates; error-resilient frames do not adapt and leave the default.
         if !self.header.error_resilient {
             self.context =
                 self.context
                     .adapted(&self.counts, !key, !key && self.last_key, !self.lossless);
         }
+        self.committed_segment_features = self.header.segmentation.features;
         self.last_key = key;
         self.previous = Some(self.grid.clone());
-        let mut packet = self.header.write(compressed.len());
-        packet.extend(compressed);
-        packet.extend(tile);
-        packet
     }
 }
 
