@@ -393,6 +393,8 @@ pub(crate) struct RateController {
     /// Complexity hint of the most recent inter frame (drop prediction).
     last_inter_hint: Option<f64>,
     last_budget: f64,
+    /// `rate.level_step_scale`.
+    level_step_scale: f64,
     last_peak: f64,
     last_key: bool,
     last_predicted: f64,
@@ -461,6 +463,7 @@ impl RateController {
             last_hint: 1.,
             last_inter_hint: None,
             last_budget: 1.,
+            level_step_scale: f64::from(params.level_step_scale),
             last_peak: 1.,
             last_key: false,
             last_predicted: 1.,
@@ -767,6 +770,18 @@ impl RateController {
         self.gop_key = GopKey::Next;
     }
 
+    /// Largest change of the inter level from one frame to the next: the
+    /// codec's step limit times `rate.level_step_scale`. The level re-solves
+    /// every frame from noisy complexity hints, and on steady content that
+    /// jitter alone is visible flicker (AV1 `lowlight_pp22_004` at 500 kbps,
+    /// cadence off: mean |dPSNR| 0.115 dB with the 20-qindex limit, 0.063
+    /// with 2). On the CBR flicker set (3 lowlight, bodycam, crowd, pan; 150
+    /// f) 0.5 gave AV1 `J_real` -0.1%, mean |dPSNR| -0.04 dB (bodycam -0.10)
+    /// and bodycam worst-1% -31%; 0.25 reacted too slowly (`J_real` +1.1%).
+    fn level_step(&self) -> u32 {
+        ((f64::from(self.settings.step) * self.level_step_scale).round() as u32).max(1)
+    }
+
     /// Choose the quantizer of the next frame, at temporal-layer position
     /// `layer` (layered structures apply the per-layer ladder offsets around
     /// the level quantizer, like the flat pseudo-layer cadence).
@@ -809,8 +824,8 @@ impl RateController {
         // to overspend for several frames and then visibly over-correct.
         let level = if let Some(previous) = self.last_inter_quantizer.filter(|_| !key) {
             goal.clamp(
-                previous.saturating_sub(self.settings.step),
-                previous.saturating_add(self.settings.step),
+                previous.saturating_sub(self.level_step()),
+                previous.saturating_add(self.level_step()),
             )
         } else {
             goal

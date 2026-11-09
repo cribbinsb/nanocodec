@@ -450,6 +450,8 @@ param_group! {
         // 20 kbps, VMAF 92 -> 71).
         min_refinement_gain: 0.0, [0.0, 1.0],
             "rate control quality ceiling: luma PSNR (dB) per finer QP below which inter frames stop getting finer, measured online over the cadence (0 = off): higher underspends sooner on content whose quality has stopped improving",
+        level_step_scale: 1.0, [0.05, 2.0],
+            "rate control: the per-frame limit on inter-level changes is the codec's step limit times this: lower smooths frame-to-frame quality, higher reacts faster",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
         // Fixed-QP TRAIN, staged proxy-6 (150 f) vs 0, PSNR-YUV / VMAF v1 BD:
