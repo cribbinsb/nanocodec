@@ -31,9 +31,12 @@ use crate::view::{PlaneView, PlaneViewMut, required_len};
 /// line, and a multiple of every SIMD register width we use.
 pub const ROW_ALIGNMENT: usize = 64;
 
-/// Largest supported plane dimension; keeps all offset arithmetic far from
-/// overflow on 32-bit targets (wasm32).
-const MAX_DIMENSION: usize = 1 << 14;
+/// Largest supported plane dimension: the largest VP9 and AV1 frame side.
+const MAX_DIMENSION: usize = 1 << 16;
+/// Largest plane area in samples, padding included; with
+/// [`MAX_DIMENSION`] it keeps all offset arithmetic far from overflow on
+/// 32-bit targets (wasm32).
+const MAX_AREA: usize = 1 << 28;
 
 /// An owned plane of 8-bit samples. See the module documentation for layout.
 #[derive(Debug, Clone)]
@@ -73,6 +76,13 @@ impl Plane {
         let pad_y = border;
         let stride = (width + 2 * pad_x).next_multiple_of(ROW_ALIGNMENT);
         let rows = height + 2 * pad_y;
+        if stride.checked_mul(rows).is_none_or(|area| area > MAX_AREA) {
+            return Err(Error::InvalidDimensions {
+                width,
+                height,
+                reason: "plane area too large",
+            });
+        }
         Ok(Self {
             buf: AlignedBuf::zeroed(stride * rows, ROW_ALIGNMENT),
             width,
@@ -255,6 +265,9 @@ mod tests {
     fn rejects_bad_dimensions() {
         assert!(Plane::new(0, 10, 8).is_err());
         assert!(Plane::new(10, 1 << 20, 8).is_err());
+        // The largest VP9 test vector (20400 wide); area bounds the rest.
+        assert!(Plane::new(20_400, 120, 0).is_ok());
+        assert!(Plane::new(1 << 16, 1 << 16, 0).is_err());
     }
 
     #[test]
