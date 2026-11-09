@@ -63,9 +63,12 @@ def fake_evaluate(calls):
     Identical `x` gives identical streams, so repeats are duplicates.
     """
     def evaluate(binary, codec, overrides, work, quantizers=None, clips=None, frames=60,
-                 fixed_grid=False, cost=None, **_):
+                 fixed_grid=False, cost=None, cost_quantizers=None, **_):
         x = overrides.get("x", 0.0)
         calls.append((frames, x))
+        if cost is None and overrides:
+            # Costed at the anchor grid's third QP, not the rung subset's.
+            assert cost_quantizers == {"bodycam_bc1": 30, "crowd_mot17_09": 30}, cost_quantizers
         curves = {}
         for clip in CLIPS:
             qs = quantizers[clip.name] if quantizers else [20, 25, 30, 35]

@@ -804,7 +804,8 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              fixed_grid: bool = False,
              cost: InstructionCost | None = None,
              clip_workers: int = 1,
-             checkpoint: bool = False) -> Evaluation:
+             checkpoint: bool = False,
+             cost_quantizers: dict[str, int] | None = None) -> Evaluation:
     """Curves on `clips` (`frames` each: lower is a cheaper, coarser fidelity) and the cost.
 
     `fixed_grid` measures exactly the given quantizers (a ladder rung's
@@ -812,7 +813,9 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
     on the curves' frames) is not measured again. `clip_workers` measures
     clips concurrently and `checkpoint` keeps each finished curve, so a
     study's anchor (one evaluation, otherwise serial) fits a 30-minute slice
-    and resumes where a slice stopped.
+    and resumes where a slice stopped. `cost_quantizers` sets the cost probe's
+    QP per cost clip (default: each curve's third QP, the anchor grid's on a
+    full curve; a ladder rung's 3-QP subset would put a coarser QP there).
     """
     work.mkdir(parents=True, exist_ok=True)
     try:
@@ -833,7 +836,7 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
         with ThreadPoolExecutor(max(1, min(clip_workers, MAX_WORKERS))) as pool:
             curves = dict(zip((c.name for c in selected), pool.map(curve_of, selected)))
         if cost is None:
-            cost_qs = {name: curves[name].quantizers[2] for name in COST_CLIPS}
+            cost_qs = cost_quantizers or {name: curves[name].quantizers[2] for name in COST_CLIPS}
             cost = (instruction_cost(binary, codec, overrides, work, cost_qs)
                     if cost_p_frames is None else
                     instruction_cost(binary, codec, overrides, work, cost_qs,
@@ -1275,7 +1278,9 @@ def search(args: argparse.Namespace) -> None:
             result = evaluate(binary, codec, overrides,
                               TUNING_DIR / "work" / f"{study_name}-{trial.number}-{rung.label}",
                               rung_quantizers(anchor, rung), clips=clips, frames=rung.frames,
-                              fixed_grid=not final, cost=cost, **rung_options)
+                              fixed_grid=not final, cost=cost,
+                              cost_quantizers={n: anchor[n].quantizers[2] for n in COST_CLIPS},
+                              **rung_options)
             cost = InstructionCost(result.p_instructions, result.key_instructions)
             if rung is rungs[0]:
                 twin = duplicate_of(trial, result.curves)
