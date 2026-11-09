@@ -11,21 +11,6 @@ fn clip(value: i32, original: i32, limit: i32) -> u8 {
 fn derivative(side: &[i32]) -> i32 {
     (side[2] - 2 * side[1] + side[0]).abs()
 }
-fn smooth(p: &[i32], q: &[i32], activity: i32, beta: i32, tc: i32, lengths: [usize; 2]) -> bool {
-    let long = lengths.iter().any(|&n| n > 3);
-    if activity >= beta >> if long { 4 } else { 2 } || (p[0] - q[0]).abs() >= (5 * tc + 1) >> 1 {
-        return false;
-    }
-    let spread = |side: &[i32], length: usize| {
-        let mut value = (side[3] - side[0]).abs();
-        if length > 3 {
-            value += (side[4] - side[5] - side[6] + side[7]).abs();
-            value = (value + (side[3] - side[7]).abs() + 1) >> 1;
-        }
-        value
-    };
-    spread(p, lengths[0]) + spread(q, lengths[1]) < if long { (beta * 3) >> 5 } else { beta >> 3 }
-}
 fn sides(row: &[u8; 16]) -> ([i32; 8], [i32; 8]) {
     (
         std::array::from_fn(|i| i32::from(row[7 - i])),
@@ -130,40 +115,90 @@ enum LumaFilter {
 
 fn decision(edge: &[[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) -> LumaFilter {
     assert!(lengths.iter().all(|&n| n == 3 || n == 7));
-    let endpoints = [sides(&edge[0]), sides(&edge[3])];
-    let activity = endpoints.map(|(p, q)| [derivative(&p), derivative(&q)]);
-    if lengths.iter().any(|&n| n > 3) {
-        let long_activity = endpoints.map(|(p, q)| {
-            [p, q]
-                .iter()
-                .enumerate()
-                .map(|(i, side)| {
-                    if lengths[i] > 3 {
-                        (derivative(side) + derivative(&side[3..]) + 1) >> 1
-                    } else {
-                        derivative(side)
-                    }
-                })
-                .sum::<i32>()
-        });
-        if long_activity.iter().sum::<i32>() < beta
-            && endpoints
-                .iter()
-                .zip(long_activity)
-                .all(|((p, q), d)| smooth(p, q, 2 * d, beta, tc, lengths))
-        {
-            return LumaFilter::Long;
+    let terms = [&edge[0], &edge[3]].map(|row| {
+        let (p, q) = sides(row);
+        LineTerms::new(&p, &q, lengths)
+    });
+    decide(&terms, beta, tc, lengths)
+}
+
+/// What the luma decision (§8.8.3.6.2) needs from one of a segment's two
+/// decision lines (lines 0 and 3). Every term fits 16 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineTerms {
+    /// Second derivative at p0..p2 and at q0..q2.
+    dp: i32,
+    dq: i32,
+    /// The same averaged with p3..p5 (q3..q5) on a side longer than 3,
+    /// summed over both sides: the long filter's activity.
+    long_activity: i32,
+    /// `|p0 − q0|`.
+    step: i32,
+    /// `|p3 − p0| + |q3 − q0|`: flatness for the strong short filter.
+    spread: i32,
+    /// Flatness out to p7 / q7 on sides longer than 3, for the long filter.
+    long_spread: i32,
+}
+
+impl LineTerms {
+    fn new(p: &[i32; 8], q: &[i32; 8], lengths: [usize; 2]) -> Self {
+        let long_derivative = |side: &[i32], length: usize| {
+            if length > 3 {
+                (derivative(side) + derivative(&side[3..]) + 1) >> 1
+            } else {
+                derivative(side)
+            }
+        };
+        let spread = |side: &[i32], length: usize| {
+            let mut value = (side[3] - side[0]).abs();
+            if length > 3 {
+                value += (side[4] - side[5] - side[6] + side[7]).abs();
+                value = (value + (side[3] - side[7]).abs() + 1) >> 1;
+            }
+            value
+        };
+        Self {
+            dp: derivative(p),
+            dq: derivative(q),
+            long_activity: long_derivative(p, lengths[0]) + long_derivative(q, lengths[1]),
+            step: (p[0] - q[0]).abs(),
+            spread: spread(p, 3) + spread(q, 3),
+            long_spread: spread(p, lengths[0]) + spread(q, lengths[1]),
         }
     }
-    let dp = activity[0][0] + activity[1][0];
-    let dq = activity[0][1] + activity[1][1];
+
+    /// Whether the line is flat enough for the long (`long`) or the strong
+    /// short filter, at decision activity `activity`.
+    fn smooth(&self, activity: i32, long: bool, beta: i32, tc: i32) -> bool {
+        let (spread, limit) = if long {
+            (self.long_spread, (beta * 3) >> 5)
+        } else {
+            (self.spread, beta >> 3)
+        };
+        activity < beta >> if long { 4 } else { 2 }
+            && self.step < (5 * tc + 1) >> 1
+            && spread < limit
+    }
+}
+
+/// A segment's filter from the terms of its lines 0 and 3.
+fn decide(lines: &[LineTerms; 2], beta: i32, tc: i32, lengths: [usize; 2]) -> LumaFilter {
+    if lengths.iter().any(|&n| n > 3)
+        && lines.iter().map(|l| l.long_activity).sum::<i32>() < beta
+        && lines
+            .iter()
+            .all(|l| l.smooth(2 * l.long_activity, true, beta, tc))
+    {
+        return LumaFilter::Long;
+    }
+    let dp = lines[0].dp + lines[1].dp;
+    let dq = lines[0].dq + lines[1].dq;
     if dp + dq >= beta {
         return LumaFilter::None;
     }
-    let strong = endpoints
+    let strong = lines
         .iter()
-        .zip(activity)
-        .all(|((p, q), d)| smooth(p, q, 2 * (d[0] + d[1]), beta, tc, [3, 3]));
+        .all(|l| l.smooth(2 * (l.dp + l.dq), false, beta, tc));
     let threshold = (beta + (beta >> 1)) >> 3;
     LumaFilter::Short {
         strong,

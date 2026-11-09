@@ -2,8 +2,8 @@
 //! [`I16x8Shuffles`]: one lane per line across the edge, two 4-line
 //! segments per call. Both segments lie between the same two coded blocks
 //! (CUs are at least 8x8), so they share `β`, `tC` and the filter lengths;
-//! each still decides its own filter from its lines 0 and 3 (§8.8.3.6.2,
-//! the scalar [`super::decision`]). Every value fits 16 bits: the largest
+//! each still decides its own filter from its lines 0 and 3 (§8.8.3.6.2:
+//! the per-line terms on lanes, then the scalar [`super::decide`]). Every value fits 16 bits: the largest
 //! intermediate is a long-filter blend, `64 * 255`.
 //!
 //! A horizontal edge's lines are contiguous columns: one 8-sample load per
@@ -71,19 +71,73 @@ fn store<V: I16x8Shuffles>(plane: &mut [u8], e: &VvcLumaEdge, values: &[V; POSIT
     }
 }
 
-/// Each segment's filter, from the samples of its lines 0 and 3.
-fn decide<V: I16x8Shuffles>(values: &[V; POSITIONS], e: &VvcLumaEdge) -> [LumaFilter; 2] {
-    let mut lanes = [[0i16; LANES]; POSITIONS];
-    for (out, v) in lanes.iter_mut().zip(values) {
-        v.store(out);
+/// `|a − 2b + c|` per line.
+#[inline(always)]
+fn derivative<V: I16FilterLanes>(a: V, b: V, c: V) -> V {
+    a.sub(times(b, 2)).add(c).abs()
+}
+
+/// `(a + b + 1) >> 1` per line.
+#[inline(always)]
+fn mean<V: I16FilterLanes>(a: V, b: V) -> V {
+    round(a.add(b), 1)
+}
+
+/// A side's flatness (`|s3 − s0|`, out to s7 on a side longer than 3).
+#[inline(always)]
+fn spread<V: I16FilterLanes>(side: &[V; 8], long: bool) -> V {
+    let near = side[3].sub(side[0]).abs();
+    if !long {
+        return near;
     }
+    let far = side[4].sub(side[5]).sub(side[6]).add(side[7]).abs();
+    mean(near.add(far), side[3].sub(side[7]).abs())
+}
+
+/// Each segment's filter: [`super::LineTerms`] of every line on lanes,
+/// then the scalar [`super::decide`] on each segment's lines 0 and 3.
+fn decide<V: I16x8Shuffles + I16FilterLanes>(
+    p: &[V; 8],
+    q: &[V; 8],
+    e: &VvcLumaEdge,
+) -> [LumaFilter; 2] {
+    let long = e.lengths.map(|n| n > 3);
+    let dp = derivative(p[0], p[1], p[2]);
+    let dq = derivative(q[0], q[1], q[2]);
+    let long_derivative = |side: &[V; 8], d: V, long: bool| {
+        if long {
+            mean(d, derivative(side[3], side[4], side[5]))
+        } else {
+            d
+        }
+    };
+    let terms = [
+        dp,
+        dq,
+        long_derivative(p, dp, long[0]).add(long_derivative(q, dq, long[1])),
+        p[0].sub(q[0]).abs(),
+        spread(p, false).add(spread(q, false)),
+        spread(p, long[0]).add(spread(q, long[1])),
+    ]
+    .map(|v| {
+        let mut lanes = [0i16; LANES];
+        v.store(&mut lanes);
+        lanes
+    });
+    let [dp, dq, long_activity, step, spread, long_spread] = terms;
     std::array::from_fn(|segment| {
-        let line = |offset: usize| -> [u8; POSITIONS] {
-            std::array::from_fn(|k| lanes[k][segment * SEGMENT + offset] as u8)
+        let line = |offset: usize| {
+            let l = segment * SEGMENT + offset;
+            super::LineTerms {
+                dp: dp[l].into(),
+                dq: dq[l].into(),
+                long_activity: long_activity[l].into(),
+                step: step[l].into(),
+                spread: spread[l].into(),
+                long_spread: long_spread[l].into(),
+            }
         };
-        // `decision` reads lines 0 and 3 only.
-        let rows = [line(0), [0; POSITIONS], [0; POSITIONS], line(SEGMENT - 1)];
-        super::decision(&rows, e.beta, e.tc, e.lengths)
+        super::decide(&[line(0), line(SEGMENT - 1)], e.beta, e.tc, e.lengths)
     })
 }
 
@@ -125,12 +179,12 @@ fn times<V: I16FilterLanes>(v: V, k: i16) -> V {
 #[inline(always)]
 pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &VvcLumaEdge) {
     let values = load::<V>(plane, e);
-    let filters = decide(&values, e);
+    let p: [V; 8] = std::array::from_fn(|i| values[7 - i]);
+    let q: [V; 8] = std::array::from_fn(|i| values[8 + i]);
+    let filters = decide(&p, &q, e);
     if filters.iter().all(|f| matches!(f, LumaFilter::None)) {
         return;
     }
-    let p: [V; 8] = std::array::from_fn(|i| values[7 - i]);
-    let q: [V; 8] = std::array::from_fn(|i| values[8 + i]);
     let mut out = values;
     let mut apply = |filtered: [V; POSITIONS], taken: V| {
         for (o, f) in out.iter_mut().zip(filtered) {
