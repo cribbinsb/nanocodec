@@ -7,7 +7,7 @@ use super::{BlockPos, FrameDecoder};
 use crate::backend::{ANGLE_DELTA_SYMBOLS, INTRA_MODES, UV_CFL_PRED};
 use crate::decoder_range::SymbolReader;
 use crate::intra::{FILTER_INTRA_MODES, LumaIntra, MAX_ANGLE_DELTA};
-use crate::predict::{FilterIntraMode, IntraEdges, IntraMode};
+use crate::predict::{FilterIntraMode, IntraMode};
 use crate::tables::{
     CFL_ALLOWED, CFL_NOT_ALLOWED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED,
 };
@@ -195,17 +195,14 @@ impl FrameDecoder<'_> {
             None
         };
         if let Some(filter) = filter {
-            if w != h {
-                return Err(DecodeError::Unsupported(
-                    "AV1 filter intra on rectangular transforms",
-                ));
-            }
-            let edges = IntraEdges::new(self.recon.plane(tx.plane), x, y, w);
+            let edges = BlockEdges::read(self.recon.plane(tx.plane), x, y, w, h, tx.avail);
             let dsp = self.dsp;
             let mut dst = self.destination(tx)?;
-            dsp.av1_intra_predict_filter(&edges, filter, &mut dst);
+            dsp.av1_intra_predict_filter_block(&edges, filter, &mut dst);
             return Ok(());
         }
+        // Read after the filter branch: built here, in place, the edges
+        // are not moved (a memcpy per transform block when read earlier).
         let edges = BlockEdges::read(self.recon.plane(tx.plane), x, y, w, h, tx.avail);
         let kind = if cfl {
             IntraKind::Dc

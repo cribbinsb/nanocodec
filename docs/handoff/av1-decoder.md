@@ -28,6 +28,7 @@ profiles); whether it is freely available is still to be checked.
 | 2026-11-09 | 92c51f0d (loop filters) | 0 / 176 | loop restoration: 136, 128x128 superblocks: 31 |
 | 2026-11-09 | 41db64cf (intra blocks) | 0 / 176 | loop restoration: 136, filter intra on rectangular transforms: 24, OBMC/warp: 7 |
 | 2026-11-09 | loop restoration wiring | 0 / 176 (first frame right: 9) | filter intra on rectangular transforms: 158, OBMC/warp: 9, multiple tiles: 3 |
+| 2026-11-09 | rectangular filter intra | 1 / 176 (first frame right: 163) | OBMC/warp: 166, multiple tiles: 3, no frame-end CDF update: 2 |
 
 ## Structure
 
@@ -411,9 +412,16 @@ ones, size-32x32 and 34x66, use restoration). 158 vectors now stop at
 rectangular filter intra (being built in nc-dsp by the SIMD agent, who
 sends the entry point), 9 at OBMC/warp, 3 at multiple tiles.
 
+Then rectangular filter intra: `Dsp::av1_intra_predict_filter_block`
+(47df10c1, every shape up to 32x32) for every filter intra transform.
+Conformance 1/176 (02-allintra, 39 frames); the first frame matches in
+163 vectors, and every vector that gets past the frame gate has a
+matching key frame. Callgrind: crowd720 +0.35% (all of it valgrind's
+realloc memcpy from a different heap pattern, no decoder function
+changed), static720 0.00%, pan360 −0.05%; MD5s identical.
+
 Next, in order:
-1. Rectangular filter intra: wire the nc-dsp entry point when it
-   arrives (remove the `subset`/block-level rejection).
+1. (done: rectangular filter intra)
 2. Decoder MV stack (§7.10.2) on a decoder refmvs store, then inter
    blocks of every size and the inter toolset (nc_dsp::av1_mc).
 3. Speed debts: `TxSplit::leaves` allocates a Vec per inter block;
