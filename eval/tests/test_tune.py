@@ -583,18 +583,30 @@ class TuningGuards(unittest.TestCase):
                 tune.proxy_clips(True)
 
     def test_key_cost_is_separated_and_amortised(self):
-        clips = [SimpleNamespace(name=name) for name in tune.COST_CLIPS]
-        # Two clips: I/P costs 200/100M and 400/200M, respectively.
-        with patch.object(tune, 'load_clips', return_value=clips), \
+        clips = [SimpleNamespace(name=name) for name in ('a', 'b')]
+        # Two clips: I/P costs 200/100M and 400/200M; geometric means.
+        with patch.object(tune, 'COST_CLIPS', ('a', 'b')), \
+             patch.object(tune, 'load_clips', return_value=clips), \
              patch.object(tune, 'instructions', side_effect=[
                  [200_000_000] + [100_000_000] * tune.COST_P_FRAMES,
                  [400_000_000] + [200_000_000] * tune.COST_P_FRAMES]):
             cost = tune.instruction_cost(Path('/binary'), tune.Codec.H264, {}, Path('/work'))
-        self.assertEqual(cost.p, 150)
-        self.assertEqual(cost.key, 300)
-        self.assertEqual(cost.per_frame(1), 300)
-        self.assertEqual(cost.per_frame(60), 152.5)
-        self.assertEqual(cost.per_frame(300), 150.5)
+        root2 = 2 ** 0.5
+        self.assertAlmostEqual(cost.p, 100 * root2)
+        self.assertAlmostEqual(cost.key, 200 * root2)
+        self.assertAlmostEqual(cost.per_frame(1), 200 * root2)
+        self.assertAlmostEqual(cost.per_frame(60), (200 + 59 * 100) * root2 / 60)
+
+    def test_cost_weighs_every_clip_equally_in_percent(self):
+        clips = [SimpleNamespace(name=name) for name in ('cheap', 'costly')]
+        runs = [[1] + [p] * tune.COST_P_FRAMES for p in (50, 200, 55, 200)]
+        with patch.object(tune, 'COST_CLIPS', ('cheap', 'costly')), \
+             patch.object(tune, 'load_clips', return_value=clips), \
+             patch.object(tune, 'instructions', side_effect=runs):
+            before = tune.instruction_cost(Path('/binary'), tune.Codec.H264, {}, Path('/work'))
+            after = tune.instruction_cost(Path('/binary'), tune.Codec.H264, {}, Path('/work'))
+        # +10% on the cheap clip alone is +4.9% overall (sqrt 1.1), not +2%.
+        self.assertAlmostEqual(after.p / before.p, 1.1 ** 0.5)
 
     def test_missing_quality_overlap_rejects_whole_trial(self):
         anchor = tune.Curve([100, 200, 400, 800], [30, 33, 36, 40], [60, 65, 70, 80])

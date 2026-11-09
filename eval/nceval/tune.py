@@ -85,6 +85,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from statistics import geometric_mean
 
 import optuna
 
@@ -126,8 +127,11 @@ QUANTIZERS = {Codec.H264: (24, 28, 32, 36), Codec.HEVC: (26, 31, 36, 41), Codec.
               Codec.AV2: (100, 140, 180, 220)}
 SUFFIX = {codec: codec.bitstream_suffix for codec in Codec}
 # Deterministic cost: instructions per P frame on these clips, from two
-# callgrind runs each (1 frame, and 1 + COST_P_FRAMES frames).
-COST_CLIPS = ("crowd_mot17_09", "bodycam_bc1")
+# callgrind runs each (1 frame, and 1 + COST_P_FRAMES frames). A fixed
+# camera (static_cam22) joined crowd and bodycam on 2026-11-09
+# (coordinator): fixed cameras are a core edge use case, and levers that save
+# CPU only on static scenes got no credit from the two moving clips.
+COST_CLIPS = ("crowd_mot17_09", "bodycam_bc1", "static_cam22")
 COST_P_FRAMES = 12
 MAX_CLASS_REGRESSION = 3.0  # percent, per class, per metric
 # Every third trial is the surrogate's (held-out rank correlation 0.80-0.96
@@ -273,7 +277,7 @@ def selected_train_clips(names: str | None, include_noise: bool) -> list[ClipRef
             "bodycam", "crowd", "lowlight", "pan", "static"}:
         raise ValueError("TRAIN subset must represent all five natural content classes")
     if not set(COST_CLIPS) <= set(requested):
-        raise ValueError("TRAIN subset must include both instruction-cost clips")
+        raise ValueError("TRAIN subset must include every instruction-cost clip")
     if include_noise:
         # Keep all noise families, avoiding static-only screening blind spots.
         clips += [c for c in available.values()
@@ -689,7 +693,13 @@ def _callgrind_total(path: Path) -> int:
 
 @dataclass
 class InstructionCost:
-    """Millions of instructions per P/key frame, averaged over COST_CLIPS."""
+    """Millions of instructions per P/key frame: the geometric mean over COST_CLIPS.
+
+    A geometric mean, so a cost ratio between two settings is the geometric
+    mean of the per-clip ratios: every clip weighs the same in percent terms
+    (an arithmetic mean let the costliest clip dominate; static P frames cost
+    about half of crowd ones).
+    """
     p: float
     key: float
 
@@ -719,7 +729,7 @@ def instruction_cost(binary: Path, codec: Codec, overrides: dict[str, float],
                               per_frame=True, **options)
         per_frame.append(sum(counts[1:]) / p_frames / 1e6)
         keys.append(counts[0] / 1e6)
-    return InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
+    return InstructionCost(geometric_mean(per_frame), geometric_mean(keys))
 
 
 def p_frame_instructions(binary: Path, codec: Codec, overrides: dict[str, float],

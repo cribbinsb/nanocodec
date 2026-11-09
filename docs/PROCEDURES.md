@@ -375,7 +375,9 @@ this section together.
 
   J_real = (CB(Q_full) + CB(Q_low)) / 2 + k · dCPU
 
-  CB = class-balanced mean; dCPU = callgrind instruction change (%), as in
+  CB = class-balanced mean; dCPU = callgrind instruction change (%; the
+  geometric mean over `tune.COST_CLIPS`: crowd, bodycam and static since
+  2026-11-09), as in
   the fixed-QP rule (`nceval.screen --dcpu PCT`; omitted = 0, say so),
   weighted 2:1 Jetson:host where both are measured; k = 0.6 by default
   (Fast and engine changes), 0.1 for Default quality arms (`nceval.screen

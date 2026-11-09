@@ -66,7 +66,7 @@ class ScreeningTests(unittest.TestCase):
                 measure.assert_not_called();self.assertEqual(result.curves['one'].ms_ssim,curve.ms_ssim)
 
     def test_subset_rejects_val_and_missing_classes_and_adds_all_noise(self):
-        names=[*tune.COST_CLIPS,'low','pan','static'];classes=['crowd','bodycam','lowlight','pan','static']
+        names=[*tune.COST_CLIPS,'low','pan'];classes=['crowd','bodycam','static','lowlight','pan']
         clips=[tune.ClipRef(n,Path('/'+n),256,256,30,150,k,2000) for n,k in zip(names,classes)]
         clips+=[tune.ClipRef('noise'+str(i),Path('/noise'),256,256,30,150,'synthetic_noise',2000,clean_reference=Path('/clean')) for i in range(6)]
         with patch.object(tune,'load_clips',return_value=clips):

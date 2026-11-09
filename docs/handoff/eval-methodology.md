@@ -24,6 +24,25 @@ board, compliance check), `eval/nceval/cbr.py` (anchor families, CBR bench,
 - Long rows: `board --part I/N` caches one class-balanced part per invocation
   (each under 30 min); a final run without `--part` writes the row.
 
+## CPU cost clips (2026-11-09, coordinator)
+
+`tune.COST_CLIPS` is crowd_mot17_09, bodycam_bc1 **and static_cam22** (was
+the first two). Fixed cameras are a core edge use case, and levers that save
+CPU only on static scenes (the static-detect agent's L1T2 gate: host -9% on
+cam22, 0 on the two moving clips) got no credit. The cost is now the
+**geometric** mean of the per-clip instructions per P (and key) frame, so a
+cost ratio is the geometric mean of the per-clip ratios and each clip weighs
+the same in percent terms (static P frames cost about half of crowd ones; an
+arithmetic mean would have given cam22 about a fifth of the weight). Every
+consumer (`--dcpu` figures, tune studies, the scoreboard CPU column, the
+Default/Fast ratio) follows. Absolute "M instructions per P frame" values
+are not comparable with earlier ones; ratios measured within one protocol
+are. Tune studies started before this change hash a different protocol and
+refuse to resume; their `--train-clips` subsets must now include
+static_cam22. Caveat: the cost run covers 12 P frames, so levers that need
+a few frames of history (the stillness detector needs 8 static frames)
+are only partly credited.
+
 ## Official baseline (build 58b3314, 2026-11-09; class-balanced, vs the bar)
 
 Page `~/nanocodec-data/reports/realboard-2026-11-09-0509.md`, rows in

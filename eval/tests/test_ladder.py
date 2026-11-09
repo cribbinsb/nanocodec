@@ -54,7 +54,7 @@ class RungRules(unittest.TestCase):
 
 
 CLIPS = [SimpleNamespace(name=name, content_class=name.split("_")[0], clean_reference=None)
-         for name in ("bodycam_bc1", "crowd_mot17_09", "lowlight_a", "pan_a", "static_a")]
+         for name in ("bodycam_bc1", "crowd_mot17_09", "lowlight_a", "pan_a", "static_cam22")]
 
 
 def fake_evaluate(calls):
@@ -68,7 +68,7 @@ def fake_evaluate(calls):
         calls.append((frames, x))
         if cost is None and overrides:
             # Costed at the anchor grid's third QP, not the rung subset's.
-            assert cost_quantizers == {"bodycam_bc1": 30, "crowd_mot17_09": 30}, cost_quantizers
+            assert cost_quantizers == {name: 30 for name in tune.COST_CLIPS}, cost_quantizers
         curves = {}
         for clip in CLIPS:
             qs = quantizers[clip.name] if quantizers else [20, 25, 30, 35]

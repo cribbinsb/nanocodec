@@ -10,8 +10,8 @@ and BD <= 0 against those rows). For each row:
   - BD-rate on PSNR-YUV and native VMAF v1, per content class and overall, on
     VAL-150 (the natural VAL clips, first 150 frames, 10 s intra period),
     against the anchors' native curves; full conformance gate;
-  - host instructions per P frame and per key frame (callgrind, the two
-    tune.COST_CLIPS), the deterministic CPU measure;
+  - host instructions per P frame and per key frame (callgrind, the
+    geometric mean over tune.COST_CLIPS), the deterministic CPU measure;
   - the latest Jetson native-time ratio vs the anchor, read from
     `JETSON_FILE`, which the timing agents append to (one JSON object per
     line: {"date", "codec", "preset", "anchor", "ratio", "binary_sha256"?});
@@ -451,7 +451,7 @@ def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: st
                if record else "n/a")
             + f" | {worst_clip(entry)} |")
     lines += ["", "BD-rate is vs the anchor (negative = fewer bits); per-class cells are "
-              "PSNR / VMAF. Instructions: callgrind, host, per P and per key frame on "
+              "PSNR / VMAF. Instructions: callgrind, host, per P and per key frame, geometric mean over "
               f"{', '.join(tune.COST_CLIPS)}. Jetson: geometric mean of the latest batch of per-clip native-time ratios in the timing log."]
     return "\n".join(lines)
 
