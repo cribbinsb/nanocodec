@@ -83,6 +83,8 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
         }
     }
 }
+/// The `L` lines of `W` samples across the edge at `(x, y)`, line by line.
+/// Each picture row is fetched once (a horizontal edge's lines are columns).
 fn gather<const L: usize, const W: usize>(
     picture: &Picture,
     plane: PlaneIndex,
@@ -91,16 +93,23 @@ fn gather<const L: usize, const W: usize>(
     horizontal: bool,
 ) -> [[u8; W]; L] {
     let view = picture.plane(plane).view();
-    std::array::from_fn(|line| {
-        std::array::from_fn(|i| {
-            if horizontal {
-                view.row(y + i - W / 2)[x + line]
-            } else {
-                view.row(y + line)[x + i - W / 2]
+    let mut samples = [[0; W]; L];
+    if horizontal {
+        for i in 0..W {
+            let row = &view.row(y + i - W / 2)[x..x + L];
+            for (line, &value) in samples.iter_mut().zip(row) {
+                line[i] = value;
             }
-        })
-    })
+        }
+    } else {
+        for (line, samples) in samples.iter_mut().enumerate() {
+            samples.copy_from_slice(&view.row(y + line)[x - W / 2..x + W / 2]);
+        }
+    }
+    samples
 }
+
+/// Write back what [`gather`] read.
 fn store<const L: usize, const W: usize>(
     picture: &mut Picture,
     plane: PlaneIndex,
@@ -110,13 +119,16 @@ fn store<const L: usize, const W: usize>(
     samples: &[[u8; W]; L],
 ) {
     let mut view = picture.plane_mut(plane).view_mut();
-    for (line, row) in samples.iter().enumerate() {
-        for (i, &value) in row.iter().enumerate() {
-            if horizontal {
-                view.row_mut(y + i - W / 2)[x + line] = value;
-            } else {
-                view.row_mut(y + line)[x + i - W / 2] = value;
+    if horizontal {
+        for i in 0..W {
+            let row = &mut view.row_mut(y + i - W / 2)[x..x + L];
+            for (value, line) in row.iter_mut().zip(samples) {
+                *value = line[i];
             }
+        }
+    } else {
+        for (line, samples) in samples.iter().enumerate() {
+            view.row_mut(y + line)[x - W / 2..x + W / 2].copy_from_slice(samples);
         }
     }
 }
