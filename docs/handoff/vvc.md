@@ -35,8 +35,19 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   luma 28.08 dB (HEVC 27.90): VVC's chroma gap is the QP split, not tools.
 - **Merge list of six** (branch `vvc-merge6`, not landed): spatial,
   history, pairwise average (eighth-sample averages keep their slot but
-  are never coded), zero; proxy-4 J_real +0.1% (quality -0.2%) at dCPU
-  +3.2%.
+  are never coded: `MergeCandidate` None), zero; truncated-unary
+  `merge_idx`. Staged TRAIN: quality -0.3% (bodycam/crowd -1.0%, pan
+  +0.5%, texture +0.4%) at dCPU +3.2% (engine evaluates every candidate):
+  J_real +0.0%, WORSE. Dedup of repeated vectors in `mv_candidates`
+  saves only 0.2%. A 3-4 entry list might pay; not screened.
+- **CCLM** (branch `vvc-cclm`, not landed): INTRA_LT/L/T_CCLM (§8.4.5.2.14,
+  from VVenC) in our encoder and decoder, VVdeC + FFmpeg bit-exact (the
+  conformance suite and full-gate probes); the chroma direction is chosen
+  after the CU's luma is reconstructed. dCPU +0.6% after downsampling once
+  per unit (+2.4% first version). Probes: U +0.1..+0.4 dB at equal rate,
+  but J_real proxy-6 +0.25% quality (static +0.5/+1.4%): not adopted.
+  `vvc.chroma_rd_candidates` (SAD proxy before full RD) saves almost
+  nothing: chroma RD is not where key-frame time goes.
 - **`Context::bits` from a 256-entry table** (exact): log2f was 2.6% of a
   QP-36 encode (P -2%, key -4.6% instructions).
 - **Trellis** (`trellis.rs`, `quant.trellis`, off): exact rate model of
