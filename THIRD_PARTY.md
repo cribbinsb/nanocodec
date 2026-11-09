@@ -49,6 +49,13 @@ Used in `crates/nc-dsp`:
   shear setup and least-squares warp estimation
   (`av1/common/warped_motion.c`), reimplemented from the AV1 spec
   (§7.11.3) and checked bit-exact against libaom's C kernels.
+- `src/av1_restoration/`: AV1 loop restoration and superres: the Wiener
+  rounding (`av1_wiener_convolve_add_src_c`), the self-guided filter
+  (`av1_selfguided_restoration_c`, `av1_sgr_params`, `av1_x_by_xplus1`,
+  `av1_one_by_x`, `av1_decode_xq`), unit and stripe layout and boundary
+  rows (`av1/common/restoration.c`), and `av1_resize_filter_normative`
+  with the upscale step and offset (`av1/common/resize.c`), checked
+  bit-exact against libaom.
 - `src/cdef/`: the CDEF block filter (`cdef_filter_block_internal`) and
   direction search (`cdef_find_dir_c`, and the partial-sum formulation of
   its SIMD version) from `av1/common/cdef_block.c` and

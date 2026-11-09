@@ -17,6 +17,7 @@
 
 mod av1_inverse;
 pub mod av1_mc;
+pub mod av1_restoration;
 mod av2_intra;
 mod av2_txfm;
 mod block;

@@ -9,7 +9,8 @@
 //! - `subset`: the frame-level gate naming tools the block layer does not
 //!   decode yet (the conformance gap list);
 //! - `block_size`: the 22 block sizes and `Partition_Subsize`;
-//! - `tile`: partitions, block syntax, reconstruction and loop filters.
+//! - `tile`: partitions, block syntax, reconstruction and loop filters;
+//! - `restoration`: superres upscaling and loop restoration (§7.16–17).
 //!
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
@@ -26,6 +27,14 @@ use std::rc::Rc;
 mod block_size;
 mod frame_header;
 mod obu;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "loop restoration and superres are wired in by the block layer (AV1 decoder handoff, piece 3)"
+    )
+)]
+mod restoration;
 mod sequence;
 mod subset;
 #[cfg(test)]
