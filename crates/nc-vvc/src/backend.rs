@@ -42,6 +42,8 @@ nc_encoder::param_group! {
         // HEVC Default's 4: there, +0.5% / +0.75% PSNR-YUV / VMAF BD vs 2
         // for -2.7% instructions; SAO statistics are 18% of a VVC P frame
         // at every row (pan_jaad_0101 300 kbps, callgrind).
+        sao_luma_lambda_scale: 1.0, [0.25, 16.0],
+            "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         // Default off (a Fast lever): on, bodycam_bc1 20 f -12.6%
@@ -142,6 +144,8 @@ pub struct VvcBackend {
     contexts: Contexts,
     chroma_search: bool,
     sao_stats_row_step: usize,
+    /// `vvc.sao_luma_lambda_scale`.
+    sao_luma_lambda_scale: f32,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: crate::intra::DirectionSearch,
@@ -218,6 +222,7 @@ impl CodecBackend for VvcBackend {
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
             sao_stats_row_step: params.sao_stats_row_step.round() as usize,
+            sao_luma_lambda_scale: params.sao_luma_lambda_scale,
             key_intra_search: crate::intra::DirectionSearch::Ranked {
                 angular_candidates: params.angular_candidates.round() as usize,
                 coarse_step: params.angular_step.round() as u8,
@@ -502,7 +507,10 @@ impl CodecBackend for VvcBackend {
             &self.dsp,
             source,
             recon,
-            [self.lambda, self.quantizers().chroma_lambda(self.lambda)],
+            [
+                self.lambda * self.sao_luma_lambda_scale,
+                self.quantizers().chroma_lambda(self.lambda),
+            ],
             self.sao_stats_row_step,
             self.geometry.ctu_size(),
         );
