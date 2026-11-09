@@ -28,6 +28,7 @@ nc_encoder::param_group! {
     struct ToolParams ("av2") {
         cdf_adaptation: 1.0, [0.0, 1.0], "update CDFs within each tile (1) or code with fixed defaults (0)",
         tx_split: 1.0, [0.0, 2.0], "lossy luma transforms: one per block (0), one or a 4-way split by rate-distortion (1), always split (2)",
+        p_tx_split: 1.0, [0.0, 2.0], "as av2.tx_split, for the blocks of P frames. AV1 Default codes one luma layout per inter block, but AV2 needs the split: 0 (with av2.p_intra_chroma_candidates=1) saves 8.2% of P instructions at CBR 600 yet J_real proxy-6 is WORSE (quality full +3.7% / low +2.1%; crowd, pan and static class guards)",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), the quantiser model's single strength set, each plane kept where a sampled error check favours it (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
@@ -662,7 +663,12 @@ impl CodecBackend for Av2Backend {
         } else {
             TxSetMode::IntraDct
         };
-        let split = match self.params.tx_split.round() as u8 {
+        let split_param = if self.key {
+            self.params.tx_split
+        } else {
+            self.params.p_tx_split
+        };
+        let split = match split_param.round() as u8 {
             0 => SplitPolicy::Never,
             1 => SplitPolicy::RateDistortion,
             _ => SplitPolicy::Always,
