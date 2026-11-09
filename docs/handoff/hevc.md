@@ -57,6 +57,25 @@ Before/after Jetson (ms/frame, core 3, ratio to SVT M12 in the same run):
 | Default crowd09 | 17.91 (1.307x) | 17.52 (1.279x) | −4.0% |
 | Default bc1 | 22.21 (1.221x) | 21.60 (1.188x) | −1.9% |
 
+**Fast at `e523a2cc` (DC-only + exact-rank 1.1) vs SVT M12 on the Jetson** (3 clips,
+150 f, simd2 rate-matched QPs, core 3, 3 rotated rounds; `jfast.py`, `t5.log`):
+lowlight_city_night 11.03 vs 9.23 ms/f = **1.196x** (bytes −3.4% vs SVT's),
+crowd09 0.936x (bytes +4.3%), bodycam_bc1 0.990x (+1.3%); mean 1.041x. The CPU
+bar holds on crowd and bodycam, **not on lowlight**. There a Fast P frame is
+only 33.5M instructions (x86, QP 43) while the key frame is 348M (about 6.5% of
+150 frames), and SAO decision is about 11% of the P frame. Lowlight is the
+next HEVC Fast target.
+
+**DC-fit gate for DC-only (not landed; branch `hevc-dc-gate`, `acbd8460`):**
+`hevc.inter_intra_dc_max_sse` keeps the coarse intra search where DC's luma
+SSE exceeds the value in λ per sample. At 0.5 it gives back +1.0% bc1 / +1.9%
+crowd09 of the P-frame instructions DC-only saved (x86, QP 47). J_real in
+Fast (anchor: Fast at `e523a2cc`, dCPU +1.4 entered at k 0.6): proxy-4 quality
+−0.2% / −0.1%; proxy-6 −0.1% / −0.0%, and bodycam worst-1% Y **+2.4%** (NEG
+−2.0%). No quality to win back for its CPU cost: J +0.8%, stopped at proxy-6.
+The bodycam worst frames are not DC-misfit intra CUs, so this gate is not the
+lever for them.
+
 Notes:
 - The intra restructure (`1aeb9460`..`2e687d70`) cost Fast +1.0% P instructions (59.11M →
   59.73M at `1b5414e1` vs `66f8237b`, identical streams): diffuse inlining
