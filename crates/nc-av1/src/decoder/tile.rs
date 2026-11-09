@@ -474,7 +474,7 @@ impl<'a> FrameDecoder<'a> {
         self.txfm
             .fill(at, units, (tx.width() as u8, tx.height() as u8));
         let edge_block = EdgeBlock {
-            size: (block.size.width_log2(), block.size.height_log2()),
+            size: block.size,
             skipped_inter: false,
             levels: self.levels.get(INTRA_FRAME, 0),
         };
@@ -523,7 +523,7 @@ impl<'a> FrameDecoder<'a> {
             .levels
             .get(reference, usize::from(modes.mode != InterMode::GlobalMv));
         let edge_block = EdgeBlock {
-            size: (block.size.width_log2(), block.size.height_log2()),
+            size: block.size,
             skipped_inter: skip,
             levels,
         };

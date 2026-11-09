@@ -89,8 +89,8 @@ impl Side {
 /// A block (or an inter transform tree leaf) as the loop filter sees it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct EdgeBlock {
-    /// Block width and height, log2 luma samples.
-    pub size: (u8, u8),
+    /// The block's size.
+    pub size: BlockSize,
     /// A skipped inter block: only its block edges are filtered.
     pub skipped_inter: bool,
     /// The block's levels.
@@ -169,8 +169,7 @@ pub(super) struct EdgeMap {
 }
 
 /// A block's chroma plane size and transform size (log2 samples).
-fn chroma_sizes((width, height): (u8, u8)) -> ((u8, u8), (u8, u8)) {
-    let block = BlockSize::new(width, height).expect("a block size");
+fn chroma_sizes(block: BlockSize) -> ((u8, u8), (u8, u8)) {
     let tx = TxSize::chroma(block);
     (chroma_block(block), (tx.width_log2(), tx.height_log2()))
 }
@@ -201,11 +200,12 @@ impl EdgeMap {
         }
         let l = block.levels;
         if let Some(tx) = luma_tx {
+            let size = (block.size.width_log2(), block.size.height_log2());
             let area = Area {
                 origin: (mi_col as u16, mi_row as u16),
-                size: block.size,
+                size,
                 tx,
-                block: block.size,
+                block: size,
                 skipped_inter: block.skipped_inter,
                 levels: [l[0], l[1]],
             };
@@ -236,7 +236,7 @@ impl EdgeMap {
             origin: (x4 as u16, y4 as u16),
             size: tx,
             tx,
-            block: block.size,
+            block: (block.size.width_log2(), block.size.height_log2()),
             skipped_inter: block.skipped_inter,
             levels: [l[0], l[1]],
         };
@@ -580,10 +580,22 @@ mod tests {
     fn chroma_sizes_follow_get_tx_size() {
         // 4x16 luma: 4x8 chroma; 128x128: 64x64 plane, 32x32 transforms;
         // 16x64: 8x32; 128x64: 64x32 plane, 32x32 transforms.
-        assert_eq!(chroma_sizes((2, 4)), ((2, 3), (2, 3)));
-        assert_eq!(chroma_sizes((7, 7)), ((6, 6), (5, 5)));
-        assert_eq!(chroma_sizes((4, 6)), ((3, 5), (3, 5)));
-        assert_eq!(chroma_sizes((7, 6)), ((6, 5), (5, 5)));
+        assert_eq!(
+            chroma_sizes(BlockSize::new(2, 4).unwrap()),
+            ((2, 3), (2, 3))
+        );
+        assert_eq!(
+            chroma_sizes(BlockSize::new(7, 7).unwrap()),
+            ((6, 6), (5, 5))
+        );
+        assert_eq!(
+            chroma_sizes(BlockSize::new(4, 6).unwrap()),
+            ((3, 5), (3, 5))
+        );
+        assert_eq!(
+            chroma_sizes(BlockSize::new(7, 6).unwrap()),
+            ((6, 5), (5, 5))
+        );
     }
 
     #[test]
@@ -591,7 +603,7 @@ mod tests {
         let mut map = EdgeMap::default();
         map.start_frame(8, 4);
         let block = EdgeBlock {
-            size: (5, 4),
+            size: BlockSize::new(5, 4).unwrap(),
             skipped_inter: true,
             levels: [3, 4, 5, 6],
         };
@@ -610,7 +622,7 @@ mod tests {
         // 3 (rows 0 and 1), bottom row unit 1 (columns 0 to 3); its 8x4
         // chroma at chroma unit (0, 0).
         let block = EdgeBlock {
-            size: (4, 3),
+            size: BlockSize::new(4, 3).unwrap(),
             ..block
         };
         map.block((0, 0), block, Some((3, 3)), true);

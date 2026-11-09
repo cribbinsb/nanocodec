@@ -312,11 +312,15 @@ impl<'a> FrameDecoder<'a> {
     /// Whether the chroma of a block 4 samples wide or high is predicted
     /// piecewise from every block its chroma covers: all must be inter
     /// (libaom `is_sub8x8_inter`).
+    #[inline]
     fn sub8x8_chroma(&self, block: BlockPos) -> bool {
         let (narrow, short) = (block.size.width_mi() == 1, block.size.height_mi() == 1);
-        if !narrow && !short {
-            return false;
-        }
+        (narrow || short) && self.covered_blocks_inter(block, (narrow, short))
+    }
+
+    /// Whether every block the chroma of a `narrow` or `short` block
+    /// covers is an inter block.
+    fn covered_blocks_inter(&self, block: BlockPos, (narrow, short): (bool, bool)) -> bool {
         let rows = block.mi_row - usize::from(short)..=block.mi_row;
         rows.flat_map(|row| {
             (block.mi_col - usize::from(narrow)..=block.mi_col).map(move |col| (row, col))

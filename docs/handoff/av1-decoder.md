@@ -546,3 +546,14 @@ shared `inter::predict`: region checks, `Av1McAxis`, `simd_case`), the
 var-tx tree reader (+18M over `TxSplit::leaves`), MV row/column scans.
 Jetson timing helper: `~/nanocodec-data/work/av1-dec/jtime.py` on the
 Jetson (bins in its `work/av1-dec/bins`).
+
+Slice 2 (exact, 160/176): `AlignedBuf::as_slice`/`as_mut_slice` inlined
+(every plane region went through an out-of-line call: -23M static, -35M
+crowd), `EdgeBlock` carries its `BlockSize` (no re-validation for the
+chroma sizes), the 4xN chroma check is an inline test with the neighbour
+scan out of line, and the var-tx reader takes the visible units once.
+Callgrind vs f2f7ed68: crowd 5.774G (+0.9%), static 2.827G (-0.8%), pan
+1.954G (-0.6%). Jetson best of 7: crowd -0.7%, static +0.2% (median
++0.0%), pan -0.6%. WASM after slice 1 (load 17, best of 6): crowd +4.8%,
+static +2.6%, pan +0.3% vs f2f7ed68: per-block overhead still weighs more
+there (`~/nanocodec-data/work/av1-dec/wasm-ab.sh`).

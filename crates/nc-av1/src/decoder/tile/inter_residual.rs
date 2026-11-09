@@ -51,7 +51,7 @@ impl FrameDecoder<'_> {
         for y4 in (0..max_h4).step_by(step_h) {
             for x4 in (0..max_w4).step_by(step_w) {
                 if select {
-                    self.read_tx_tree(r, block, largest, 0, (x4, y4))?;
+                    self.read_tx_tree(r, block, (max_w4, max_h4), largest, 0, (x4, y4))?;
                 } else {
                     self.push_leaf((x4, y4), largest);
                 }
@@ -91,16 +91,17 @@ impl FrameDecoder<'_> {
     }
 
     /// `read_var_tx_size()` of the `tx` transform at 4x4 offset (`x4`,
-    /// `y4`) in the block, `depth` splits down.
+    /// `y4`) in the block, `depth` splits down; the block's units inside
+    /// the frame are `max_w4` x `max_h4`.
     fn read_tx_tree(
         &mut self,
         r: &mut SymbolReader<'_>,
         block: BlockPos,
+        (max_w4, max_h4): (usize, usize),
         tx: TxSize,
         depth: usize,
         (x4, y4): (usize, usize),
     ) -> Result<(), DecodeError> {
-        let (max_w4, max_h4) = self.visible_units(block);
         if x4 >= max_w4 || y4 >= max_h4 {
             return Ok(());
         }
@@ -134,7 +135,8 @@ impl FrameDecoder<'_> {
                 let (sw, sh) = (sub.width() / MI_SIZE, sub.height() / MI_SIZE);
                 for dy in (0..units.1).step_by(sh) {
                     for dx in (0..units.0).step_by(sw) {
-                        self.read_tx_tree(r, block, sub, depth + 1, (x4 + dx, y4 + dy))?;
+                        let at = (x4 + dx, y4 + dy);
+                        self.read_tx_tree(r, block, (max_w4, max_h4), sub, depth + 1, at)?;
                     }
                 }
             }
