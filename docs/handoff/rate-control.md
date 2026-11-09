@@ -342,8 +342,18 @@ curves: patches in `work/ratecontrol/vp9av2/`). The actual size decides now.
     of compliance. The old output peaked at about 3x the 1 s buffer, which
     no strict receiver can play, so its quality was not a legitimate
     reference; the absolute long-GOP guideline is waived for it.
-  - Confirmation: HEVC/AV1/VP9/AV2 VAL J_real screens; a backend that trips
-    a guard gets its default set back with a note here.
+  - Confirmation, J_real VAL (11 clips, 1.4 vs off; only london_bus
+    changes in every codec, no guard trips anywhere):
+    | Codec | J_real | non-compliant points | overrun frames | london_bus J full/low |
+    |---|---:|---:|---:|---:|
+    | H.264 | +0.2% | 2 -> 0 | 184 -> 99 | +1.7/+3.2% |
+    | HEVC | +0.2% | 2 -> 0 | 126 -> 49 | +2.4/+3.3% |
+    | AV1 | +0.4% | 2 -> 0 | 171 -> 73 | +3.8/+6.8% |
+    | VP9 | +0.4% | 2 -> 0 | 203 -> 139 | +5.5/+6.3% |
+    | AV2 | +0.0% | 3 -> 0 | 258 -> 98 | -0.5/-0.9% (worst-1% -8.9/-10.6%) |
+    AV1/VP9 sit 0.1% over the +0.3% rule; kept at 1.4 (coordinator: under
+    the rung-pairing rule the off arm's overshooting london_bus rungs drop
+    out and count as compliance wins). No per-backend override.
 - **Still open:** the key-level floor lets a periodic key take a whole
   1 s GOP's bits on static content (all codecs +13..+26% at GOP 30/60); a
   GOP-share cap (`rate.key_floor_gop_share`, in the role-limit WIP patch)
