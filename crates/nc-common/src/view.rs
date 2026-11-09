@@ -16,7 +16,11 @@
 ///
 /// # Panics
 /// If the lengths differ, like `copy_from_slice`.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "called per block row from other crates; out of line it cost ~37 instructions per call, more than the memcpy it replaces (callgrind)"
+)]
+#[inline(always)]
 pub fn copy_row(dst: &mut [u8], src: &[u8]) {
     fn fixed<const N: usize>(dst: &mut [u8], src: &[u8]) {
         let src: &[u8; N] = src.try_into().expect("copy_row: source length");
