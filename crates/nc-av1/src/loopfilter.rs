@@ -138,17 +138,63 @@ pub fn apply(
     if !params.is_on() {
         return;
     }
+    // The transforms' positions depend only on the subsampling: found once
+    // for luma and once for both chroma planes, and used by both passes.
+    let mut chroma = None;
+    let luma = transform_starts(grid, 0, (width, height));
     for plane in PlaneIndex::ALL {
         if plane != PlaneIndex::Y && params.plane_level(plane, true) == 0 {
             continue;
         }
+        let starts = if plane == PlaneIndex::Y {
+            &luma
+        } else {
+            chroma.get_or_insert_with(|| transform_starts(grid, 1, (width, height)))
+        };
         for vertical in [true, false] {
-            filter_plane_edges(dsp, recon, grid, params, plane, vertical, (width, height));
+            filter_plane_edges(
+                dsp,
+                recon,
+                grid,
+                params,
+                plane,
+                vertical,
+                starts,
+                (width, height),
+            );
         }
     }
 }
 
-/// One pass (all vertical or all horizontal edges) over one plane.
+/// The top-left sample and side of every transform of a plane with
+/// subsampling `ss`, in the filtering order: 4-line stripes from the top,
+/// left to right, each transform at the stripe holding its top row.
+/// Transforms tile the plane and are aligned to their size, so the walk
+/// meets each one once at its top-left stripe.
+fn transform_starts(
+    grid: &ModeInfoGrid,
+    ss: usize,
+    (width, height): (usize, usize),
+) -> Vec<(usize, usize, usize)> {
+    let (plane_width, plane_height) = ((width + ss) >> ss, (height + ss) >> ss);
+    let mut starts = Vec::new();
+    for y in (0..plane_height).step_by(EDGE_STEP) {
+        let mut x = 0;
+        while x < plane_width {
+            let side = transform_side(block_at(grid, x, y, ss), ss);
+            if y % side == 0 {
+                starts.push((x, y, side));
+            }
+            x += side;
+        }
+    }
+    starts
+}
+
+/// One pass (all vertical or all horizontal edges) over one plane: the
+/// left (top) side of every transform in `starts`, filtered whole, in runs
+/// of equal filter length, which lets the kernel process many lines at once.
+#[allow(clippy::too_many_arguments)]
 fn filter_plane_edges(
     dsp: &Dsp,
     recon: &mut Picture,
@@ -156,6 +202,7 @@ fn filter_plane_edges(
     params: LoopFilterParams,
     plane: PlaneIndex,
     vertical: bool,
+    starts: &[(usize, usize, usize)],
     (width, height): (usize, usize),
 ) {
     let ss = usize::from(plane != PlaneIndex::Y);
@@ -165,49 +212,40 @@ fn filter_plane_edges(
         return;
     }
     let mut view = recon.plane_mut(plane).view_mut();
-    // Blocks tile the plane and are aligned to their size, so walking each
-    // 4-line stripe block by block finds every block once, at its top-left
-    // stripe; its left (top) side is then filtered whole, in runs of equal
-    // filter length, which lets the kernel process many lines at once.
-    for y in (0..plane_height).step_by(EDGE_STEP) {
-        let mut x = 0;
-        while x < plane_width {
-            let side = transform_side(block_at(grid, x, y, ss), ss);
-            let top_left = y % side == 0;
-            let (start, end) = if vertical {
-                (y, (y + side).min(plane_height))
-            } else {
-                (x, (x + side).min(plane_width))
-            };
-            let on_edge = if vertical { x > 0 } else { y > 0 };
-            if top_left && on_edge {
-                // The transform side across the edge at position `along`.
-                let previous_side = |along: usize| {
-                    let previous = if vertical {
-                        block_at(grid, x - 1, along, ss)
-                    } else {
-                        block_at(grid, along, y - 1, ss)
-                    };
-                    transform_side(previous, ss)
-                };
-                let mut filter_run = |run_start: usize, run_end: usize, length| {
-                    let origin = if vertical {
-                        (x, run_start)
-                    } else {
-                        (run_start, y)
-                    };
-                    dsp.av1_loop_filter_edge(
-                        &mut view,
-                        origin,
-                        vertical,
-                        (run_end - run_start).next_multiple_of(EDGE_STEP),
-                        params.thresholds(level, length),
-                    );
-                };
-                for_each_run(start..end, side, plane, previous_side, &mut filter_run);
-            }
-            x += side;
+    for &(x, y, side) in starts {
+        let on_edge = if vertical { x > 0 } else { y > 0 };
+        if !on_edge {
+            continue;
         }
+        let (start, end) = if vertical {
+            (y, (y + side).min(plane_height))
+        } else {
+            (x, (x + side).min(plane_width))
+        };
+        // The transform side across the edge at position `along`.
+        let previous_side = |along: usize| {
+            let previous = if vertical {
+                block_at(grid, x - 1, along, ss)
+            } else {
+                block_at(grid, along, y - 1, ss)
+            };
+            transform_side(previous, ss)
+        };
+        let mut filter_run = |run_start: usize, run_end: usize, length| {
+            let origin = if vertical {
+                (x, run_start)
+            } else {
+                (run_start, y)
+            };
+            dsp.av1_loop_filter_edge(
+                &mut view,
+                origin,
+                vertical,
+                (run_end - run_start).next_multiple_of(EDGE_STEP),
+                params.thresholds(level, length),
+            );
+        };
+        for_each_run(start..end, side, plane, previous_side, &mut filter_run);
     }
 }
 
