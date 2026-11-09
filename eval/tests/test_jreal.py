@@ -10,7 +10,7 @@ from nceval import jreal  # noqa: E402
 RATES = (150.0, 300.0, 600.0, 1200.0)
 
 
-def curve(scale=1.0, quality_shift=0.0, flicker=0.3, pulse=1.0, worst_drop=1.0):
+def curve(scale=1.0, quality_shift=0.0, flicker=0.3, pulse=1.0, worst_drop=1.0, periodic=None):
     """A plausible CBR curve; `scale` multiplies the achieved rates."""
     points = []
     for i, rate in enumerate(RATES):
@@ -18,7 +18,8 @@ def curve(scale=1.0, quality_shift=0.0, flicker=0.3, pulse=1.0, worst_drop=1.0):
         points.append({"kbps": rate * scale, "psnr_yuv": psnr, "vmaf_neg": 50.0 + 10 * i,
                        "vmaf_v1": 55.0 + 10 * i, "ms_ssim": 1 - 0.05 / (i + 1),
                        "worst_psnr_y": psnr - worst_drop, "worst_vmaf_neg": 45.0 + 10 * i,
-                       "flicker_psnr_y": flicker, "key_pulse_psnr_y": pulse})
+                       "flicker_psnr_y": flicker, "first_key_pulse_psnr_y": pulse,
+                       "periodic_key_pulse_psnr_y": periodic})
     return points
 
 
@@ -29,7 +30,8 @@ def test_temporal_stats_exclude_the_key_frame():
     stats = jreal.temporal_stats(psnr, vmaf, keys)
     assert stats["worst_psnr_y"] == 38.0  # 1% of 100 P frames: the single worst
     assert stats["worst_vmaf_neg"] == 10.0
-    assert stats["key_pulse_psnr_y"] == pytest.approx(45.0 - 39.5)
+    assert stats["first_key_pulse_psnr_y"] == pytest.approx(45.0 - 39.5)
+    assert stats["periodic_key_pulse_psnr_y"] is None  # one key: no periodic data
     # the pair (0, 1) touches the key frame and is skipped; the cadence steps
     # are 1, 2, 3, 2 dB
     assert stats["flicker_psnr_y"] == pytest.approx(2.0)
@@ -42,7 +44,26 @@ def test_compare_clip_reports_every_term():
         assert terms[f"low_{metric}"] == pytest.approx(-10.0, abs=0.1)
     assert terms["quality"] == pytest.approx(-10.0, abs=0.1)
     assert terms["d_flicker_psnr_y"] == pytest.approx(0.2)
-    assert terms["d_pulse_psnr_y"] == pytest.approx(2.0)  # |pulse| compared
+    assert terms["d_first_pulse_psnr_y"] == pytest.approx(2.0)  # |pulse| compared
+    assert terms["d_periodic_pulse_psnr_y"] is None
+
+
+def test_periodic_key_pulse_is_the_jump_over_the_frames_before_each_later_key():
+    psnr = ([45.0] + [38.0] * 59) * 2 + [40.0] + [38.0] * 29
+    keys = ([True] + [False] * 59) * 2 + [True] + [False] * 29
+    psnr[60] = 39.0  # the second key stands 1 dB over its neighbours, the third 2 dB
+    stats = jreal.temporal_stats(psnr, [80.0] * len(psnr), keys)
+    assert stats["first_key_pulse_psnr_y"] == pytest.approx(7.0)
+    assert stats["periodic_key_pulse_psnr_y"] == pytest.approx(1.5)
+
+
+def test_only_the_periodic_pulse_is_guarded():
+    big_first = jreal.objective(summary_for(curve(scale=0.9, pulse=6.0)))
+    assert big_first["decision"] == "better"
+    big_periodic = jreal.objective(summary_for(curve(scale=0.9, periodic=2.0),
+                                               anchor=curve(periodic=1.0)))
+    assert big_periodic["decision"] == "worse"
+    assert any("periodic" in g for g in big_periodic["guards"])
 
 
 def test_aggregate_is_class_balanced_with_median_and_missing():
@@ -58,8 +79,8 @@ def test_aggregate_is_class_balanced_with_median_and_missing():
     assert agg["worse"] == 1 and agg["missing"] == ["c1"]
 
 
-def summary_for(test_curve, classes=("static", "pan")):
-    rows = {f"{c}{i}": {"class": c, **jreal.compare_clip(curve(), test_curve)}
+def summary_for(test_curve, classes=("static", "pan"), anchor=None):
+    rows = {f"{c}{i}": {"class": c, **jreal.compare_clip(anchor or curve(), test_curve)}
             for c in classes for i in range(2)}
     return jreal.summarise(rows)
 

@@ -10,8 +10,16 @@ Per point (one CBR encode), from per-frame quality and the key-frame flags:
                                 key frames excluded (149 P frames: the worst one)
   flicker_psnr_y                mean |PSNR-Y(i) - PSNR-Y(i-1)| over consecutive
                                 frame pairs that contain no key frame
-  key_pulse_psnr_y              mean key-frame PSNR-Y minus the median P-frame
-                                PSNR-Y (steady state)
+  first_key_pulse_psnr_y        the first key frame's PSNR-Y minus the median
+                                P-frame PSNR-Y. Report only: with a 10 s key
+                                period a 150-frame clip has only this key, and
+                                a session's first key legitimately stands out
+  periodic_key_pulse_psnr_y     mean over keys after the first of PSNR-Y(key)
+                                minus the median of the PULSE_NEIGHBOURS P
+                                frames before it (the jump a viewer sees);
+                                None when the clip has no such key (the board
+                                and screens measure it in a short-key-period
+                                pass, realuse PERIODIC_KEY_SECONDS)
 
 Per clip (test curve vs anchor curve, achieved kbps on the rate axis; every
 ladder point counts, including targets an encoder overshot (its rate floor),
@@ -23,8 +31,9 @@ dropped from that metric's curve):
                        VMAF NEG, MS-SSIM (as -10 log10(1 - x)) and VMAF v1
   bd_worst_psnr_y, bd_worst_vmaf_neg   BD-rate on the worst-1% curves
   d_flicker_psnr_y     test minus anchor flicker (dB), and
-  d_pulse_psnr_y       test minus anchor |key pulse| (dB), each interpolated
-                       in log rate and averaged over the rate overlap
+  d_first_pulse_psnr_y, d_periodic_pulse_psnr_y   test minus anchor |first-key|
+                       and |periodic-key| pulse (dB); all three deltas are
+                       interpolated in log rate and averaged over the overlap
   quality, quality_low the mean of the HEADLINE_METRICS BD-rates (full / low)
 
 Buffer compliance is reported next to the BD terms, never inside them
@@ -46,9 +55,10 @@ for (listed, never silently dropped).
 J_real = (quality + quality_low) / 2 (class-balanced) + K_CPU * dCPU.
 Guards reject a change whatever J_real says: a class worse than
 CLASS_GUARD_PCT on quality or quality_low, a worst-1% BD worse than
-WORST_GUARD_PCT, flicker up more than FLICKER_GUARD_DB, |key pulse| up more
-than PULSE_GUARD_DB (all class-balanced), or more non-compliant points than
-the anchor (the buffer guard).
+WORST_GUARD_PCT, flicker up more than FLICKER_GUARD_DB, |periodic-key pulse|
+up more than PULSE_GUARD_DB (all class-balanced; the first-key pulse is
+reported, never guarded), or more non-compliant points than the anchor (the
+buffer guard).
 """
 
 from __future__ import annotations
@@ -82,6 +92,8 @@ NONCOMPLIANT_FULLNESS = 1.5
 #: Log-spaced rates at which flicker/pulse deltas are compared.
 MATCHED_RATE_SAMPLES = 5
 MARGIN_SIGMAS = 2.0
+#: P frames before a periodic key that define its neighbours' level.
+PULSE_NEIGHBOURS = 8
 
 
 def ms_ssim_db(value: float) -> float:
@@ -115,9 +127,20 @@ def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
         "worst_vmaf_neg": worst_mean([vmaf_neg[i] for i in steady]),
         "flicker_psnr_y": (sum(abs(psnr_y[i] - psnr_y[i - 1]) for i in pairs) / len(pairs)
                            if pairs else 0.0),
-        "key_pulse_psnr_y": (sum(psnr_y[i] for i in key_frames) / len(key_frames) - steady_psnr
-                             if key_frames else 0.0),
+        "first_key_pulse_psnr_y": psnr_y[key_frames[0]] - steady_psnr if key_frames else 0.0,
+        "periodic_key_pulse_psnr_y": periodic_pulse(psnr_y, keys, key_frames[1:]),
     }
+
+
+def periodic_pulse(psnr_y: Sequence[float], keys: Sequence[bool],
+                   later_keys: list[int]) -> float | None:
+    """Mean jump of each later key over the P frames just before it."""
+    jumps = []
+    for key in later_keys:
+        before = [psnr_y[i] for i in range(max(0, key - PULSE_NEIGHBOURS), key) if not keys[i]]
+        if before:
+            jumps.append(psnr_y[key] - statistics.median(before))
+    return sum(jumps) / len(jumps) if jumps else None
 
 
 def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
@@ -170,7 +193,12 @@ def compare_clip(anchor: list[dict], test: list[dict],
     for metric in WORST_METRICS:
         terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
     terms["d_flicker_psnr_y"] = matched_delta(anchor, test, lambda p: p["flicker_psnr_y"])
-    terms["d_pulse_psnr_y"] = matched_delta(anchor, test, lambda p: abs(p["key_pulse_psnr_y"]))
+    terms["d_first_pulse_psnr_y"] = matched_delta(anchor, test,
+                                                  lambda p: abs(p["first_key_pulse_psnr_y"]))
+    periodic = [p for p in anchor + test if p.get("periodic_key_pulse_psnr_y") is not None]
+    terms["d_periodic_pulse_psnr_y"] = (
+        matched_delta(anchor, test, lambda p: abs(p["periodic_key_pulse_psnr_y"]))
+        if len(periodic) == len(anchor) + len(test) else None)
     for name, prefix in (("quality", "bd_"), ("quality_low", "low_")):
         values = [terms[f"{prefix}{m}"] for m in HEADLINE_METRICS]
         terms[name] = None if None in values else sum(values) / len(values)
@@ -196,7 +224,8 @@ def compliance(per_clip: dict[str, dict]) -> dict:
 
 TERMS = ("quality", "quality_low",
          *(f"bd_{m}" for m in REPORTED_METRICS), *(f"low_{m}" for m in REPORTED_METRICS),
-         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_pulse_psnr_y")
+         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_first_pulse_psnr_y",
+         "d_periodic_pulse_psnr_y")
 
 
 def aggregate(per_clip: dict[str, dict], term: str) -> dict:
@@ -258,7 +287,8 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
     for metric in WORST_METRICS:
         check(f"bd_{metric}", summary[f"bd_{metric}"]["balanced"], WORST_GUARD_PCT, True)
     check("d_flicker_psnr_y", summary["d_flicker_psnr_y"]["balanced"], FLICKER_GUARD_DB, False)
-    check("d_pulse_psnr_y", summary["d_pulse_psnr_y"]["balanced"], PULSE_GUARD_DB, False)
+    check("d_periodic_pulse_psnr_y", summary["d_periodic_pulse_psnr_y"]["balanced"],
+          PULSE_GUARD_DB, False)
     buffer = summary.get("compliance")
     if buffer and buffer["test_noncompliant"] > buffer["anchor_noncompliant"]:
         guards.append(f"buffer: {buffer['test_noncompliant']} non-compliant points > "
@@ -288,7 +318,7 @@ def weaknesses(summary: dict[str, dict], per_clip: dict[str, dict],
     it must not drive our decisions.
     """
     scale = {"d_flicker_psnr_y": CLASS_GUARD_PCT / FLICKER_GUARD_DB,
-             "d_pulse_psnr_y": CLASS_GUARD_PCT / PULSE_GUARD_DB}
+             "d_periodic_pulse_psnr_y": CLASS_GUARD_PCT / PULSE_GUARD_DB}
     clips: dict[str, list[str]] = {}
     flagged: dict[str, int] = {}
     for clip, row in per_clip.items():
@@ -296,7 +326,7 @@ def weaknesses(summary: dict[str, dict], per_clip: dict[str, dict],
         flagged[row["class"]] = flagged.get(row["class"], 0) + bool(row.get("anchor_noncompliant"))
     cells = []
     for term in ("quality", "quality_low", *(f"bd_{m}" for m in WORST_METRICS),
-                 "d_flicker_psnr_y", "d_pulse_psnr_y"):
+                 "d_flicker_psnr_y", "d_periodic_pulse_psnr_y"):
         for name, value in summary[term]["classes"].items():
             if value > 0:
                 note = (f"anchor non-compliant on {flagged[name]}/{len(clips[name])} clips"

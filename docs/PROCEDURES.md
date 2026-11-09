@@ -309,7 +309,18 @@ this section together.
     (150 frames: the single worst P frame);
   - flicker: mean |PSNR-Y(i) − PSNR-Y(i−1)| over consecutive pairs with no key
     frame;
-  - key pulse: mean key-frame PSNR-Y − median P-frame PSNR-Y.
+  - first-key pulse: the first key frame's PSNR-Y − median P-frame PSNR-Y.
+    **Report only** (coordinator, 2026-11-09): with a 10 s key period a
+    150-frame clip holds only the session's first key, which may stand out;
+    forcing it down to the inter level loses J_real badly on crowd and static;
+  - periodic-key pulse: mean over the keys after the first of PSNR-Y(key) −
+    median of the 8 P frames before it (`jreal.PULSE_NEIGHBOURS`). It needs
+    keys inside the clip, so it comes from a **periodic-key pass**: 2 s key
+    period (`realuse.PERIODIC_KEY_SECONDS`; keys at 0, 60, 120 of 150 frames
+    at 30 fps), one clip per class, the two lowest ladder rungs. The board
+    runs it for every row and anchor; a screen runs it on the deciding
+    stage's clips before it passes a candidate (BETTER or neutral) and
+    decides again.
 - **Clip terms** (test vs anchor, achieved kbps on the rate axis, PCHIP BD with
   the reliable-overlap rule, ≥ 3 points):
   - `bd_m` full-overlap BD-rate and `low_m` lower-rate-half BD-rate (the
@@ -317,8 +328,9 @@ this section together.
     `bdrate.bd_rate(low_half=True)`) for m in PSNR-YUV, VMAF NEG, MS-SSIM
     (as −10·log10(1 − x)); VMAF v1 is reported, not used;
   - `bd_worst_psnr_y`, `bd_worst_vmaf_neg`: BD-rate on the worst-1 % curves;
-  - `d_flicker`, `d_pulse`: test − anchor flicker and |key pulse| (dB),
-    interpolated in log rate and averaged over the rate overlap;
+  - `d_flicker`, `d_first_pulse`, `d_periodic_pulse`: test − anchor flicker,
+    |first-key pulse| and |periodic-key pulse| (dB), interpolated in log rate
+    and averaged over the rate overlap;
   - Q_full = mean(bd_PSNR-YUV, bd_NEG, bd_MS-SSIM); Q_low likewise on `low_m`.
 - **Buffer compliance (reported beside BD, never inside it;** coordinator,
   2026-11-08, after openh264 won static clips' first key frame with 1.4–2.6 s
@@ -346,7 +358,7 @@ this section together.
   - any class's Q_full or Q_low > +3 %;
   - bd_worst_psnr_y or bd_worst_vmaf_neg > +2 %;
   - d_flicker > +0.05 dB;
-  - d_pulse > +0.25 dB;
+  - d_periodic_pulse > +0.25 dB (the first-key pulse is never guarded);
   - buffer: more non-compliant points than the anchor (a count: decides at
     every stage).
 - **Decision per stage** (sigma = the stage's error, margin = 2 sigma): WORSE when

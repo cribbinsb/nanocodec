@@ -57,7 +57,7 @@ from .config import Paths, find_tool, load_paths
 from .encoders.nanocodec import PRESETS_DIR, read_preset
 from .gatepolicy import GatePolicy
 from .scoreboard import ROWS, Row
-from .screen import (ALL_FOUR, PART_FILL, STAGES, VAL_STAGES, Stage, balanced_parts,
+from .screen import (ALL_FOUR, PART_FILL, STAGES, VAL_PROXY, VAL_STAGES, Stage, balanced_parts,
                      calibrated_plan, cache_root)
 
 #: Target ladder at 720p30 (kbps): the low-bitrate region we are built for.
@@ -98,18 +98,20 @@ class Runner:
         #: board, never silently dropped. Conformance failures still stop the run.
         self.refused: dict[str, set[str]] = {}
 
-    def bench(self, frames: int) -> Bench:
-        if frames not in self._benches:
-            work = self.paths.work / WORK_SUBDIR / f"f{frames}-ip{DEFAULT_INTRA_PERIOD}"
-            self._benches[frames] = Bench(self.paths, frames, DEFAULT_INTRA_PERIOD, work,
-                                          metric_set="real")
-        return self._benches[frames]
+    def bench(self, frames: int, intra: int = DEFAULT_INTRA_PERIOD) -> Bench:
+        if (frames, intra) not in self._benches:
+            work = self.paths.work / WORK_SUBDIR / f"f{frames}-ip{intra}"
+            self._benches[(frames, intra)] = Bench(self.paths, frames, intra, work,
+                                                   metric_set="real")
+        return self._benches[(frames, intra)]
 
     def points(self, families: list[Family], clips: list[Clip], frames: int,
-               indices: tuple[int, ...] | None) -> list[tuple[Bench, Point]]:
+               indices: tuple[int, ...] | None,
+               key_seconds: float | None = None) -> list[tuple[Bench, Point]]:
         jobs = []
         for clip in clips:
-            bench = self.bench(min(frames, clip.frames))
+            intra = round(key_seconds * clip.fps) if key_seconds else DEFAULT_INTRA_PERIOD
+            bench = self.bench(min(frames, clip.frames), intra)
             targets = clip_targets(clip, LADDER_KBPS, indices)
             for family in families:
                 jobs += [(bench, p) for p in curve_points(bench, family, clip, self.policy,
@@ -122,16 +124,21 @@ class Runner:
                    * REAL_COST_FACTOR for bench, p in jobs if not bench.cached(p))
 
     def measure(self, label: str, families: list[Family], clips: list[Clip], frames: int,
-                indices: tuple[int, ...] | None = None) -> dict:
-        """{(family, clip): [point terms]}, run in class-balanced parts if over budget."""
-        jobs = self.points(families, clips, frames, indices)
+                indices: tuple[int, ...] | None = None,
+                key_seconds: float | None = None) -> dict:
+        """{(family, clip): [point terms]}, run in class-balanced parts if over budget.
+
+        `key_seconds` sets a key period (default: one key, DEFAULT_INTRA_PERIOD).
+        """
+        jobs = self.points(families, clips, frames, indices, key_seconds)
         minutes = estimate_minutes(self.price(jobs))
         if len(clips) > 1 and minutes > MAX_MINUTES:
             count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
             curves: dict = {}
             for index, part in enumerate(balanced_parts(clips, count), 1):
                 print(f"{label}: part {index}/{count} ({len(part)} clips)", flush=True)
-                curves.update(self.measure(label, families, part, frames, indices))
+                curves.update(self.measure(label, families, part, frames, indices,
+                                           key_seconds))
             return curves
         check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
                      "fewer --clips, --frames 60, or the staged screen", self.over_budget)
@@ -177,6 +184,33 @@ def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
                      **jreal.compare_clip(curves[(anchor, c.name)], curves[(test, c.name)],
                                           min_points)}
             for c in clips}
+
+
+#: The periodic-key pass: keys every PERIODIC_KEY_SECONDS (150 frames at
+#: 30 fps hold keys at 0, 60 and 120), on one clip per class, at the
+#: PERIODIC_RUNGS lowest ladder targets (the region we target). Only its
+#: periodic-key pulse is used; the main pass keeps one key per clip.
+PERIODIC_KEY_SECONDS = 2.0
+PERIODIC_RUNGS = (0, 1)
+
+
+def one_per_class(clips: list[Clip], preferred: tuple[str, ...] = ()) -> list[Clip]:
+    """One clip per content class, `preferred` names first, then by name."""
+    chosen: dict[str, Clip] = {}
+    for clip in sorted(clips, key=lambda c: (c.name not in preferred, c.name)):
+        chosen.setdefault(clip.content_class, clip)
+    return sorted(chosen.values(), key=lambda c: c.content_class)
+
+
+def add_periodic_pulse(runner: "Runner", anchor: Family, test: Family, clips: list[Clip],
+                       frames: int, per_clip: dict[str, dict], label: str) -> None:
+    """Measure the periodic-key pass on `clips` and fill d_periodic_pulse_psnr_y."""
+    curves = runner.measure(f"{label} periodic keys ({PERIODIC_KEY_SECONDS:g} s)",
+                            [anchor, test], clips, frames, PERIODIC_RUNGS, PERIODIC_KEY_SECONDS)
+    for clip in clips:
+        terms = jreal.compare_clip(curves[(anchor.name, clip.name)],
+                                   curves[(test.name, clip.name)], min_points=2)
+        per_clip[clip.name]["d_periodic_pulse_psnr_y"] = terms["d_periodic_pulse_psnr_y"]
 
 
 def param_args(pairs: list[str]) -> tuple[str, ...]:
@@ -273,6 +307,9 @@ def screen(args: argparse.Namespace) -> dict:
         print(format_stage(stages[-1]), flush=True)
         if verdict["decision"] in ("better", "worse") and not args.all_stages:
             break
+    if stages[-1]["decision"] in ("better", "neutral"):
+        recheck_with_periodic_keys(runner, anchor, test, clips, int(args.frames), stages[-1],
+                                   args.dcpu)
     if plan:
         record_history(args.clips, codec, stages)
     return {"mode": "real", "codec": codec.value, "binary": str(binary), "params": args.param,
@@ -280,6 +317,23 @@ def screen(args: argparse.Namespace) -> dict:
             "clips": args.clips, "frames": args.frames, "gate": gate.value,
             "ladder_kbps": LADDER_KBPS, "staged": plan is not None,
             "decision": stages[-1]["decision"], "stages": stages}
+
+
+def recheck_with_periodic_keys(runner: Runner, anchor: Family, test: Family,
+                               clips: list[Clip], frames: int, stage: dict,
+                               dcpu: float | None) -> None:
+    """Before a candidate passes, measure its periodic-key pulse and re-decide.
+
+    One clip per class of the stage's clips.
+    """
+    rows = stage["per_clip"]
+    subset = one_per_class([c for c in clips if c.name in rows])
+    add_periodic_pulse(runner, anchor, test, subset, frames, rows, "real-use")
+    stage["summary"] = jreal.summarise(rows)
+    stage["verdict"] = jreal.objective(stage["summary"], dcpu, stage["sigma"])
+    stage["decision"] = stage["verdict"]["decision"]
+    print(f"periodic-key pulse: {pct(stage['summary']['d_periodic_pulse_psnr_y']['balanced'], 'dB')}"
+          f" -> decision {stage['decision'].upper()}", flush=True)
 
 
 def record_history(clip_set: str, codec: Codec, stages: list[dict]) -> None:
@@ -307,12 +361,13 @@ def format_stage(stage: dict) -> str:
     lines = [f"== stage {stage['stage']} (sigma {stage['sigma']:.1f}%, {stage['frames']} frames;"
              " real-use CBR ladder)",
              f"{'clip':26s} {'class':9s} " + " ".join(f"{h:>7s}" for _, h in CLIP_COLUMNS)
-             + f" {'dFlk':>6s} {'dPulse':>6s}"]
+             + f" {'dFlk':>6s} {'dKey1':>6s} {'dKeyN':>6s}"]
     for name, row in sorted(stage["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
         lines.append(f"{name:26s} {row['class'][:9]:9s} "
                      + " ".join(f"{pct(row[t]):>7s}" for t, _ in CLIP_COLUMNS)
                      + f" {pct(row['d_flicker_psnr_y'], 'dB'):>6s}"
-                     f" {pct(row['d_pulse_psnr_y'], 'dB'):>6s}")
+                     f" {pct(row['d_first_pulse_psnr_y'], 'dB'):>6s}"
+                     f" {pct(row.get('d_periodic_pulse_psnr_y'), 'dB'):>6s}")
     lines.append(format_summary(stage["summary"]))
     buffer = stage["summary"]["compliance"]
     lines.append(f"buffer: overrun frames {buffer['test_overruns']} (anchor "
@@ -329,7 +384,8 @@ def format_stage(stage: dict) -> str:
 def format_summary(summary: dict) -> str:
     rows = []
     for term, label in CLIP_COLUMNS + (("d_flicker_psnr_y", "dFlicker"),
-                                       ("d_pulse_psnr_y", "dPulse")):
+                                       ("d_first_pulse_psnr_y", "dKey1"),
+                                       ("d_periodic_pulse_psnr_y", "dKeyN")):
         agg = summary[term]
         unit = "dB" if term.startswith("d_") else "%"
         classes = ", ".join(f"{k} {pct(v, unit)}" for k, v in agg["classes"].items())
@@ -376,6 +432,8 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
                           for f in (ours, bar, *context) if runner.refused.get(f.name)}}
     for anchor in (bar, *context):
         per_clip = compare(curves, anchor.name, ours.name, clips)
+        add_periodic_pulse(runner, anchor, ours, one_per_class(clips, VAL_PROXY), args.frames,
+                           per_clip, f"board {label} vs {anchor.name}")
         summary = jreal.summarise(per_clip)
         record["anchors"][anchor.name] = {
             "bar": anchor is bar, "per_clip": per_clip, "summary": summary,
@@ -415,7 +473,8 @@ BOARD_COLUMNS = (("quality", "J full", "%"), ("quality_low", "J low", "%"),
                  ("bd_psnr_yuv", "PSNR-YUV", "%"), ("bd_vmaf_neg", "VMAF NEG", "%"),
                  ("bd_ms_ssim", "MS-SSIM", "%"), ("bd_vmaf_v1", "VMAF v1", "%"),
                  ("bd_worst_psnr_y", "worst-1% Y", "%"), ("bd_worst_vmaf_neg", "worst-1% NEG", "%"),
-                 ("d_flicker_psnr_y", "Δflicker", "dB"), ("d_pulse_psnr_y", "Δ|key pulse|", "dB"))
+                 ("d_flicker_psnr_y", "Δflicker", "dB"), ("d_first_pulse_psnr_y", "Δ|first key| (report)", "dB"),
+                 ("d_periodic_pulse_psnr_y", "Δ|periodic key|", "dB"))
 
 
 def render_board(paths: Paths, clipset: str | None = None) -> Path:
@@ -431,7 +490,9 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
              "Class-balanced BD-rate on achieved-rate curves (negative = fewer bits than the "
              "anchor), median clip in brackets. J = mean of PSNR-YUV, VMAF NEG and MS-SSIM BD; "
              "J_real = (J full + J low) / 2. Worst-1%: lowest 1% of P frames. Δflicker / "
-             "Δ|key pulse|: ours minus anchor, PSNR-Y dB. A target overshot by more than 10% "
+             "Δ|key pulse|: ours minus anchor, PSNR-Y dB; first key (report only) from the "
+             "main pass, periodic keys (guarded) from a 2 s key-period pass on one clip per "
+             "class at the two lowest rungs. A target overshot by more than 10% "
              "is a rate-control failure (overshoot column) but stays on the curve as a real "
              "rate-quality point; clips without a reliable BD are listed under the weaknesses. "
              "Buffer: overrun frames on the strict 1 s leaky bucket (drain = target) and points "

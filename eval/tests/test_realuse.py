@@ -36,7 +36,8 @@ class FakeMeasure:
         self.factors, self.flicker, self.calls = factors, flicker or {}, []
 
     def __call__(self, bench, point):
-        self.calls.append((point.family.name, point.clip.name, point.kbps, bench.frames))
+        self.calls.append((point.family.name, point.clip.name, point.kbps, bench.frames,
+                           bench.intra))
         kbps = point.kbps * self.factors.get(point.family.name, 1.0)
         q = 30 + 3 * math.log2(point.kbps / 100)
         step = self.flicker.get(point.family.name, 0.3)
@@ -44,7 +45,7 @@ class FakeMeasure:
         return {"kbps": kbps, "rate_error": 0.0, "overruns": 0, "max_fullness": 0.8, "psnr_yuv": q, "vmaf_v1": 2 * q,
                 "vmaf_neg": 2 * q - 5, "ms_ssim": 1 - 10 ** (-q / 20),
                 "frame_psnr_y": psnr_y, "frame_vmaf_neg": [2 * q - 5] * bench.frames,
-                "frame_key": [True] + [False] * (bench.frames - 1)}
+                "frame_key": [i % bench.intra == 0 for i in range(bench.frames)]}
 
 
 @pytest.fixture
@@ -76,10 +77,15 @@ def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
     result = run(world, fake)
     assert [s["stage"] for s in result["stages"]] == ["proxy-4"]
     assert result["decision"] == "better"
-    clips = {c for _, c, _, _ in fake.calls}
+    main = [c for c in fake.calls if c[4] == cbr.DEFAULT_INTRA_PERIOD]
+    periodic = [c for c in fake.calls if c[4] != cbr.DEFAULT_INTRA_PERIOD]
+    clips = {c for _, c, _, _, _ in main}
     assert clips == set(screen.PROXY_4)
-    assert {f for _, _, _, f in fake.calls} == {60}
-    assert len(fake.calls) == 4 * 3 * 2  # clips x outer three ladder targets x sides
+    assert {f for _, _, _, f, _ in main} == {60}
+    assert len(main) == 4 * 3 * 2  # clips x outer three ladder targets x sides
+    # before passing: the periodic-key pass (2 s keys), one clip per class, two lowest rungs
+    assert {i for *_, i in periodic} == {60} and len(periodic) == 3 * 2 * 2  # 3 classes
+    assert result["stages"][0]["summary"]["d_periodic_pulse_psnr_y"]["scored"] == 3
     assert result["stages"][0]["verdict"]["j_real"] == pytest.approx(-15.0, abs=0.5)
 
 
