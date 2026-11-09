@@ -414,14 +414,17 @@ fn decode_slice(
         dsp,
         qp: [qp, chroma_qp.map(qp)],
     };
+    let columns = cw.div_ceil(ctu);
     for y in (0..ch).step_by(ctu) {
         for x in (0..cw).step_by(ctu) {
+            let left = (x > 0).then(|| sao[sao.len() - 1]);
+            let up = (y > 0).then(|| sao[sao.len() - columns]);
             sao.push(crate::sao::code(
                 slice.reader,
                 slice.contexts,
                 crate::sao::CtuSao::default(),
-                x,
-                y,
+                left,
+                up,
             )?);
             slice.motion.begin_ctu(x);
             slice.block(nc_encoder::Block {

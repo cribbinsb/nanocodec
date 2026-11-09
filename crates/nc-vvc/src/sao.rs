@@ -1,6 +1,7 @@
 //! H.266 §8.8 edge-offset SAO using the existing shared DSP statistics/kernels.
 //! Syntax follows `VVenC` (BSD-3-Clause-Clear; `THIRD_PARTY.md`). Four EO classes,
-//! independent luma/chroma choices; band offsets and CTU merges are not emitted.
+//! independent luma/chroma choices, CTU merges left/up (§7.3.11.3); band
+//! offsets are not emitted.
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{
     Picture, PlaneIndex,
@@ -8,7 +9,7 @@ use nc_common::{
 };
 use nc_dsp::{Dsp, SaoStats};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CtuSao {
     pub classes: [Option<u8>; 2],
     pub offsets: [[i8; 4]; 3],
@@ -74,8 +75,23 @@ fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
     }
     (chosen, cost)
 }
-/// Choose each CTU's edge-offset classes and offsets. Statistics read every
-/// `row_step`-th row (1..=4, weighted back to the full count: HEVC's
+/// Edge-offset classes (§8.8.4.2: horizontal, vertical, 135°, 45°).
+const CLASSES: usize = 4;
+/// Bits of a CTU's own parameters beyond its offsets, per enabled channel:
+/// the type (edge offset) and the two class bits.
+const CLASS_BITS: f32 = 3.;
+/// Approximate bits of `sao_merge_left_flag` = 1, and of
+/// `sao_merge_left_flag` = 0 then `sao_merge_up_flag` = 1.
+const MERGE_LEFT_BITS: f32 = 1.;
+const MERGE_UP_BITS: f32 = 2.;
+
+/// One CTU's edge statistics: every plane (Y, U, V) under every class.
+type CtuStats = [[SaoStats; CLASSES]; 3];
+
+/// Choose each CTU's edge-offset classes and offsets: its own best, or its
+/// left or upper neighbour's parameters where merging them (§7.3.11.3,
+/// coded by [`code`] whenever they are equal) costs less. Statistics read
+/// every `row_step`-th row (1..=4, weighted back to the full count: HEVC's
 /// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
 /// `lambdas` are the luma and chroma channels' (`Quantizers::chroma_lambda`);
 /// CTUs are `ctu` luma samples square, in raster order.
@@ -87,45 +103,100 @@ pub(crate) fn decide(
     row_step: usize,
     ctu: usize,
 ) -> Vec<CtuSao> {
-    let mut all = Vec::new();
+    let columns = recon.width().div_ceil(ctu);
+    let mut all: Vec<CtuSao> = Vec::new();
     for y in (0..recon.height()).step_by(ctu) {
         for x in (0..recon.width()).step_by(ctu) {
-            let mut chosen = CtuSao::default();
-            for (channel, lambda) in lambdas.into_iter().enumerate() {
-                let planes: &[PlaneIndex] = if channel == 0 {
-                    &[PlaneIndex::Y]
-                } else {
-                    &[PlaneIndex::U, PlaneIndex::V]
-                };
-                let mut best = 0.;
-                for class in 0..4 {
-                    let mut cost = lambda * 3.; // EO selector and two class bits beyond off.
-                    let mut values = [[0; 4]; 3];
-                    for &plane in planes {
-                        let stats = dsp.sao_edge_stats_sampled(
-                            class,
-                            &source.plane(plane).view(),
-                            &recon.plane(plane).view(),
-                            bounds(recon, plane, (x, y), ctu, class),
-                            row_step,
-                        );
-                        let (offsets, rd) = offsets(stats, lambda);
-                        values[plane as usize] = offsets;
-                        cost += rd;
-                    }
-                    if cost < best {
-                        best = cost;
-                        chosen.classes[channel] = Some(class);
-                        for &plane in planes {
-                            chosen.offsets[plane as usize] = values[plane as usize];
-                        }
-                    }
+            let stats = ctu_statistics(dsp, source, recon, (x, y), ctu, row_step);
+            let (mut chosen, mut best) = own_parameters(&stats, lambdas);
+            let index = all.len();
+            let neighbours = [
+                (x > 0).then(|| (all[index - 1], MERGE_LEFT_BITS)),
+                (y > 0).then(|| (all[index - columns], MERGE_UP_BITS)),
+            ];
+            for (neighbour, bits) in neighbours.into_iter().flatten() {
+                let cost = change(&stats, &neighbour) + lambdas[0] * bits;
+                if cost < best {
+                    (chosen, best) = (neighbour, cost);
                 }
             }
             all.push(chosen);
         }
     }
     all
+}
+
+/// The edge statistics of the `ctu`-sample CTU at luma `position`.
+fn ctu_statistics(
+    dsp: &Dsp,
+    source: &Picture,
+    recon: &Picture,
+    position: (usize, usize),
+    ctu: usize,
+    row_step: usize,
+) -> CtuStats {
+    let mut stats = CtuStats::default();
+    for plane in PlaneIndex::ALL {
+        for (class, stats) in stats[plane as usize].iter_mut().enumerate() {
+            *stats = dsp.sao_edge_stats_sampled(
+                class as u8,
+                &source.plane(plane).view(),
+                &recon.plane(plane).view(),
+                bounds(recon, plane, position, ctu, class as u8),
+                row_step,
+            );
+        }
+    }
+    stats
+}
+
+/// A CTU's best own parameters (each channel off or its cheapest class)
+/// and their cost: the squared-error change plus λ times their bits.
+fn own_parameters(stats: &CtuStats, lambdas: [f32; 2]) -> (CtuSao, f32) {
+    let mut ctu = CtuSao::default();
+    let mut total = 0.;
+    for (channel, lambda) in lambdas.into_iter().enumerate() {
+        let planes: &[PlaneIndex] = if channel == 0 {
+            &[PlaneIndex::Y]
+        } else {
+            &[PlaneIndex::U, PlaneIndex::V]
+        };
+        let mut best = 0.;
+        for class in 0..CLASSES as u8 {
+            let mut cost = lambda * CLASS_BITS;
+            let mut values = [[0; 4]; 3];
+            for &plane in planes {
+                let (offsets, rd) = offsets(stats[plane as usize][usize::from(class)], lambda);
+                values[plane as usize] = offsets;
+                cost += rd;
+            }
+            if cost < best {
+                best = cost;
+                ctu.classes[channel] = Some(class);
+                for &plane in planes {
+                    ctu.offsets[plane as usize] = values[plane as usize];
+                }
+            }
+        }
+        total += best;
+    }
+    (ctu, total)
+}
+
+/// The squared-error change of applying `params` to a CTU with `stats`.
+fn change(stats: &CtuStats, params: &CtuSao) -> f32 {
+    let mut error = 0;
+    for plane in PlaneIndex::ALL {
+        let Some(class) = params.classes[usize::from(plane != PlaneIndex::Y)] else {
+            continue;
+        };
+        let stats = stats[plane as usize][usize::from(class)];
+        for (i, &value) in params.offsets[plane as usize].iter().enumerate() {
+            let value = i64::from(value);
+            error += stats.count[i] * value * value - 2 * stats.sum[i] * value;
+        }
+    }
+    error as f32
 }
 /// Apply `params`, one per `ctu`-sample CTU in raster order.
 pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtuSao], ctu: usize) {
@@ -147,15 +218,20 @@ pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtuSao], ctu: us
         }
     }
 }
+/// One CTU's SAO syntax (§7.3.11.3). `left` and `up` are the neighbours'
+/// parameters where they exist; `source` merges with the first that equals
+/// it. Returns the parameters as coded.
 pub(crate) fn code(
     io: &mut impl Bins,
     c: &mut Contexts,
     source: CtuSao,
-    x: usize,
-    y: usize,
+    left: Option<CtuSao>,
+    up: Option<CtuSao>,
 ) -> Result<CtuSao> {
-    if (x > 0 && io.bin(&mut c.sao_merge, false)?) || (y > 0 && io.bin(&mut c.sao_merge, false)?) {
-        return Err(DecodeError::Unsupported("VVC SAO merge"));
+    for neighbour in [left, up].into_iter().flatten() {
+        if io.bin(&mut c.sao_merge, source == neighbour)? {
+            return Ok(neighbour);
+        }
     }
     let mut decoded = CtuSao::default();
     for plane in 0..3 {

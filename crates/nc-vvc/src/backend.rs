@@ -501,13 +501,15 @@ impl CodecBackend for VvcBackend {
             match item {
                 syntax::Item::Ctu { x, y } => {
                     let ctu = self.geometry.ctu_size();
-                    let index = y / ctu * self.geometry.coded_width.div_ceil(ctu) + x / ctu;
+                    let columns = self.geometry.coded_width.div_ceil(ctu);
+                    let index = y / ctu * columns + x / ctu;
+                    let params = |i: usize| self.sao.get(i).copied().unwrap_or_default();
                     crate::sao::code(
                         &mut cabac,
                         &mut contexts,
-                        self.sao.get(index).copied().unwrap_or_default(),
-                        *x,
-                        *y,
+                        params(index),
+                        (*x > 0).then(|| params(index - 1)),
+                        (*y > 0).then(|| params(index - columns)),
                     )
                     .expect("valid SAO");
                 }
