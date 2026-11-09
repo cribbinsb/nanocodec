@@ -19,17 +19,17 @@ use core::arch::x86_64::{
     _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32, _mm_subs_epu16, _mm_unpackhi_epi8,
     _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
     _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_abs_epi32,
-    _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_castsi256_ps,
+    _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_blend_epi16, _mm256_castsi256_ps,
     _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32, _mm256_cvtepi16_epi32,
     _mm256_cvtepu8_epi16, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
     _mm256_maddubs_epi16, _mm256_max_epi16, _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32,
     _mm256_min_epu16, _mm256_movemask_ps, _mm256_mulhrs_epi16, _mm256_mullo_epi16,
     _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32, _mm256_permute2x128_si256,
     _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
-    _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
-    _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16,
-    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
-    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32, _mm256_slli_epi32, _mm256_sra_epi16,
+    _mm256_sra_epi32, _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32,
+    _mm256_subs_epu16, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 
 use core::mem::MaybeUninit;
@@ -43,6 +43,38 @@ pub(crate) struct I32x8(__m256i);
 /// Four `i32` lanes (SSE4.1).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct I32x4(__m128i);
+
+/// Eight lanes of two `i16` each: the low 16 bits of two [`I32x8`] vectors,
+/// interleaved for `vpmaddwd` dot products.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WordPairs8(__m256i);
+
+impl I32x8 {
+    /// Lane `i` holds (`self[i]`, `high[i]`) truncated to 16 bits each:
+    /// exact when every value fits `i16`.
+    #[inline(always)]
+    pub(crate) fn word_pairs(self, high: Self) -> WordPairs8 {
+        /// Word blend mask taking the odd (high) word of each lane from `high`.
+        const ODD_WORDS: i32 = 0xAA;
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            WordPairs8(_mm256_blend_epi16::<ODD_WORDS>(
+                self.0,
+                _mm256_slli_epi32::<16>(high.0),
+            ))
+        }
+    }
+}
+
+impl WordPairs8 {
+    /// `low * w0 + high * w1` per lane, exact in `i32` (`vpmaddwd`), with
+    /// the weights packed as `weights = (w1 << 16) | (w0 as u16)`.
+    #[inline(always)]
+    pub(crate) fn dot(self, weights: i32) -> I32x8 {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe { I32x8(_mm256_madd_epi16(self.0, _mm256_set1_epi32(weights))) }
+    }
+}
 
 /// Sixteen `i16` lanes (AVX2).
 #[derive(Debug, Clone, Copy)]

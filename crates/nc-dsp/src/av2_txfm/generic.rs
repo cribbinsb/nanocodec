@@ -51,12 +51,12 @@ const fn odd_matrix<const H: usize>() -> [[i32; H]; H] {
     matrix
 }
 
-const ODD2: [[i32; 1]; 1] = odd_matrix::<1>();
-const ODD4: [[i32; 2]; 2] = odd_matrix::<2>();
-const ODD8: [[i32; 4]; 4] = odd_matrix::<4>();
-const ODD16: [[i32; 8]; 8] = odd_matrix::<8>();
-const ODD32: [[i32; 16]; 16] = odd_matrix::<16>();
-const ODD64: [[i32; 32]; 32] = odd_matrix::<32>();
+pub(super) const ODD2: [[i32; 1]; 1] = odd_matrix::<1>();
+pub(super) const ODD4: [[i32; 2]; 2] = odd_matrix::<2>();
+pub(super) const ODD8: [[i32; 4]; 4] = odd_matrix::<4>();
+pub(super) const ODD16: [[i32; 8]; 8] = odd_matrix::<8>();
+pub(super) const ODD32: [[i32; 16]; 16] = odd_matrix::<16>();
+pub(super) const ODD64: [[i32; 32]; 32] = odd_matrix::<32>();
 
 /// One level of [`inverse_dct`]: with `y[..H]` the `H`-point inverse of the
 /// even coefficients, the odd coefficients `c[(2r + 1) · step]` give `O`,
