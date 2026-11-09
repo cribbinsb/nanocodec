@@ -25,10 +25,15 @@ Landed (6fe2e9c5 and after):
   core modes included. Bundle 4 (key) / 3 (P) was WORSE: proxy-6 J full
   +0.9%, worst-1% NEG guard +3.4 (bodycam_antare_0815 worst-1% NEG +12%,
   as for `vvc.coarse_inter_intra`: its P-frame intra CUs need full RD over
-  every shortlisted direction). Key-only 4: `rdkey4.log`.
+  every shortlisted direction). Key-only 4 (key -12%, dCPU -1.3%):
+  proxy-4 J full -0.9%, proxy-6 J full +0.5% / J_real +0.3%, AMBIGUOUS,
+  no guard; stopped before TRAIN (a Fast-preset lever, not Default).
 - Merge/AMVP lists without allocation (exact): P -2.4%.
 
-Now (c13): P 207.9M, key 2325M (from P 238.6M, key 4230M at c8). Gates:
+Now (c13): P 207.9M, key 2325M (from P 238.6M, key 4230M at c8).
+Jetson (vvc-timing.sh, CBR 300, 150 f, user time, rate within 0.4%):
+crowd_mot17_09 5.40 / 2.26 s = **2.39x**, bodycam_bc1 7.65 / 2.92 s =
+**2.62x** HEVC (was 3.00x / 3.55x). Gates:
 VVdeC + FFmpeg + ours bit-exact on c13 CBR streams (4 clips x 150/600 kbps,
 one at intra period 30).
 
