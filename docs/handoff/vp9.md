@@ -1,6 +1,7 @@
 # VP9 handoff
 
-Updated 2026-11-08. Owner: the VP9 quality agent (worktree
+Updated 2026-11-09 (decoder conformance: VP9 decoder agent, branch
+`vp9-dec`). Owner: the VP9 quality agent (worktree
 `~/nanocodec-data/worktrees/vp9-quality`, branch `vp9-quality`).
 The objective is in `docs/STATUS.md`: VP9 BD-rate about equal to our own
 HEVC (`nanocodec-hevc`), CPU like HEVC's bar.
@@ -15,7 +16,7 @@ the backend writes VP9 syntax.
 | Area | Module | Notes |
 | --- | --- | --- |
 | Engine callbacks | `backend.rs` | partition, mode bits, mv candidates, intra_leaf_cost, encode_block (TX and residual RD), filter, headers |
-| Decoder | `decoder.rs`, `stream.rs` | the emitted subset only; clean errors outside it |
+| Decoder | `decoder/` (`stream.rs` re-exports) | full Profile 0, bit-exact on all 303 libvpx vectors; see "Decoder conformance" |
 | Headers | `header.rs` | uncompressed + compressed header (coefficient updates), writer and parser |
 | Probabilities | `probs.rs`, `subexp.rs`, `recorder.rs` | frame context, counts, backward adaptation; forward coefficient updates; the tile is recorded and written after them |
 | Reference vectors | `mvref.rs` | libvpx `find_mv_refs`, previous-frame vectors |
@@ -27,7 +28,7 @@ the backend writes VP9 syntax.
 | Stress | `stress.rs` | `debug.random_decisions`: filter level, inter-mode representation, intra modes, residual drop |
 | Tables | `tables.rs` | generated: `tools/codegen/gen_vp9_tables.py` |
 
-Coded subset (encoder and decoder): Profile 0, 8-bit 4:2:0, any even size
+Coded subset (encoder; the decoder takes any Profile 0 stream): Profile 0, 8-bit 4:2:0, any even size
 up to 4096 (the header carries it; decoding walks whole 8x8 units, inter
 prediction replicates the visible edge, the output is cropped), one tile,
 backward adaptation into context 0 with previous-frame vectors (error
@@ -73,6 +74,75 @@ pay it.
 Every stream checked decodes bit-exactly in vpxdec 1.16.0, FFmpeg's
 native VP9 decoder and our decoder; `tools/ci/syntax_stress.py --codecs
 vp9` passes. Tests: `crates/nc-vp9/tests/roundtrip.rs` and unit tests.
+
+## Decoder conformance
+
+The decoder (`crates/nc-vp9/src/decoder/`) decodes any VP9 Profile 0
+stream (8-bit 4:2:0), not just ours: every one of the 303 libvpx v1.16.0
+`vp90-2-*` test vectors decodes with each shown frame MD5-identical to its
+`.md5` (native AVX2, and the WASM SIMD128 build under Node). Profiles 1-3
+(`vp91/92/93`) are out of scope and rejected.
+
+Run it: `tools/ci/vp9_conformance.sh --fetch` (first time: downloads the
+vectors named in `tools/conformance/vp9_manifest.txt` from the libvpx
+test-data mirror into `~/nanocodec-data/conformance/vp9`, checks their
+SHA-1, rewraps WebM as IVF with `tools/conformance/webm_to_ivf.py`), then
+`NANOCODEC=<target>/release/nanocodec tools/ci/vp9_conformance.sh [--jobs 4]
+[name filter]`. About 3 minutes at 4 jobs. It compares
+`nanocodec decode --frame-md5` (one MD5 per shown frame, `vpxdec --md5
+--i420` form) with the `.md5` files. Do not use `ffmpeg -c copy` to make the
+IVFs: it drops the leading packets of streams that start with an intra-only
+frame (`vp90-2-16-intra-only`).
+
+Gap audit (2026-11-09, before the rewrite): the subset decoder rejected all
+303 vectors (301 at the colour-space check, libvpx writes `CS_UNKNOWN`; the
+others on a hidden frame and on an IVF header with zero size). What the
+vectors use, from their uncompressed headers, and what the rewrite added:
+
+| Feature | Vectors | Where |
+| --- | ---: | --- |
+| loop-filter ref/mode deltas | 303 | `header.rs`, `loopfilter.rs` `Levels` |
+| LAST/GOLDEN/ALTREF in distinct slots, sign bias | 302 | `modes.rs` reference contexts, `mvref.rs` |
+| rectangular and sub-8x8 partitions (per-4x4 modes and vectors) | nearly all | `frame.rs`, `modes.rs`, `mvref.rs` `append_sub8x8_mv` |
+| sizes not a multiple of 8 / odd sizes | 130 / 7 | `recon.rs` intra frame-edge rules, `DecodedFrame` |
+| frame size changes / scaled references | 64 / 28 | `recon.rs` `Scale`, nc-dsp `vp9_convolve_scaled` |
+| hidden frames, superframes | 37 / 38 | `mod.rs` `decode_packet` |
+| compound prediction | 33 | `modes.rs`, `recon.rs` averaging |
+| error resilient / frame-parallel (no adaptation) | 33 / 26 | `mod.rs` |
+| frame context index 1-3, `reset_frame_context` | 33 / 1 | `mod.rs` `starting_contexts` |
+| segmentation: map update, temporal prediction, alt-Q, skip, ref | 32 / 31 / 28 / 3 | `modes.rs`, `header.rs` |
+| tile columns / tile rows | 30 / 3 | `frame.rs` `decode_tiles` |
+| lossless (WHT) | 5 | `header.rs` `Quantizer::lossless` |
+| show-existing frame | 4 | `mod.rs` |
+| intra-only frames | 1 | `header.rs`, `mod.rs` |
+| separate luma-DC / chroma-DC / chroma-AC deltas | 1 | `recon.rs` `steps` |
+| frames wider than 16384 (`vp90-2-13-largescaling`, 20400x120) | 1 | nc-common plane limit 65536 per side, area capped |
+| IVF header with zero size (`vp90-2-22-svc_*`) | 1 | nc-cli IVF reader |
+
+libvpx behaviours that are normative in practice (all needed by vectors):
+inter blocks of 8x8 or more without coefficients count as skipped for later
+contexts and the loop filter; `vp9_setup_past_independence` zeroes the
+sign biases of error-resilient frames; intra-only frames with
+`reset_frame_context` 0/1 decode from saved context 0, not defaults;
+`cm->intra_only` survives key frames (previous-frame vectors); the scaled
+prediction phase uses the luma block position plus the plane offset
+(`vp9_scale_mv(mi_x + x)`); intra edges replicate beyond the 8-aligned
+width, references beyond the visible (crop) size; forward-updated
+probabilities that a frame does not adapt are kept.
+
+Speed on our own streams (crowd_mot17_09 and pan_jaad_0117, 720p, 150
+frames, bit-identical output to the old decoder and vpxdec): callgrind
+5.15G -> 4.71G instructions (crowd, -8.5%), 5.48G -> 5.06G (pan, -7.7%).
+CPU time native 0.85 / 0.89 s -> 0.83 / 0.92 s, WASM SIMD128 under Node
+1.66 / 2.10 s -> 1.67 / 1.91 s (min of 5, loaded machine: parity).
+Node 22 segfaults in GC during WASI `fd_read` on 4K streams (both old and
+new modules); run with `--no-turbo-fast-api-calls`.
+
+Remaining profile (decoder, crowd): loop-filter mask building and edge
+dispatch 16%, frame-buffer zeroing (`Picture::new` per frame and per
+output copy) 11%, coefficient reading 10%. A frame-buffer pool and
+reading the reference picture without the output copy are the next
+exact speedups.
 
 ## Measurements
 

@@ -5,7 +5,9 @@
 Each target passes arbitrary bytes to the codec's public packet decoder and
 lets panics, sanitizer findings and resource failures reach libFuzzer. Decoder
 implementation and accepted syntax are not modified here. VP9 uses
-`nc_vp9::stream::Decoder`; AV2 uses `nc_av2::Decoder`.
+`nc_vp9::stream::Decoder` (`decode_packet`; the input is up to four packets,
+each preceded by its little-endian u16 length, so inter frames see their
+references); AV2 uses `nc_av2::Decoder`.
 
 The independent workspace avoids changing the root workspace manifest. Build
 with `cargo +nightly fuzz build` from this directory after installing

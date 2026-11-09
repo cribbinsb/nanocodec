@@ -97,6 +97,7 @@ tools/ci/hevc_conformance.sh               # HEVC decoder: 136 Main conformance 
 tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating point, all decoders
 tools/ci/capi_check.sh                     # C API: example built against the header reproduces the CLI's streams
 tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, timing/VFR, frame drop, scene cuts, intra refresh, loss recovery), all decoders + ours
+tools/ci/vp9_conformance.sh [--fetch]      # VP9 decoder: all 303 libvpx Profile 0 vectors MD5-exact
 ```
 
 Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
