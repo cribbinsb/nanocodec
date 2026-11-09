@@ -310,3 +310,33 @@ fn forward_8_both_passes_fit_i16_for_8bit_residuals() {
         assert!(row_input_max <= amplitude_limit);
     });
 }
+
+/// The proven-zero bound of the bounded forwards
+/// (`txfm::FORWARD_ROW_ROUNDING`): every row output has coefficient
+/// magnitudes at most 1 and accumulated rounding error at most the bound.
+#[test]
+fn forward_row_outputs_are_bounded_by_l1_plus_rounding() {
+    with_large_stack(|| {
+        fn check<const N: usize>(graph: impl Fn(&[Gain; N], &mut [Gain; N]), bound: u32) {
+            let input: [Gain; N] = core::array::from_fn(Gain::input);
+            let mut out = [Gain::zero(); N];
+            graph(&input, &mut out);
+            for g in &out {
+                let (gain, _) = g.gains();
+                println!(
+                    "FORWARD_ROW N{N} gain {} error {}",
+                    gain as f64 / SCALE as f64,
+                    g.error as f64 / SCALE as f64
+                );
+                assert!(gain <= SCALE, "row coefficient above 1");
+                assert!(
+                    g.error <= i128::from(bound) * SCALE,
+                    "row rounding above the bound"
+                );
+            }
+        }
+        let [b16, b32] = super::FORWARD_ROW_ROUNDING;
+        check::<16>(|x, y| dct::fdct16(x, y, cospi(12), 12), b16);
+        check::<32>(|x, y| dct::fdct32(x, y, cospi(12), 12), b32);
+    });
+}

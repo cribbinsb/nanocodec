@@ -1849,6 +1849,38 @@ impl Dsp {
         zero_high_frequencies(&mut out[..coded * coded], coded, crate::av1_low_keep(side));
     }
 
+    /// [`Self::av1_forward_dct_raster`] of a 16x16 or 32x32 block with a
+    /// proven-zero test between the passes: false (leaving `out` untouched)
+    /// when every coefficient provably has magnitude at most `zero_limit`
+    /// (each row output is at most its input line's L1 norm plus the row
+    /// graph's rounding), else true with the exact raster coefficients.
+    ///
+    /// # Panics
+    ///
+    /// If `size` is not 16 or 32, or the slices do not cover the block.
+    pub fn av1_forward_dct_raster_unless_zero(
+        &self,
+        size: DctSize,
+        residual: &[i16],
+        stride: usize,
+        zero_limit: u32,
+        out: &mut [i32],
+    ) -> bool {
+        let index = match size {
+            DctSize::N16 => 0,
+            DctSize::N32 => 1,
+            _ => panic!("bounded forward of {size:?}"),
+        };
+        let n = size.side();
+        assert!(
+            stride >= n && residual.len() >= (n - 1) * stride + n && out.len() >= n * n,
+            "AV1 forward DCT slices do not cover {n}x{n}"
+        );
+        // SAFETY: the table matches a supported ISA; the slices cover the
+        // block (checked above).
+        unsafe { (self.txfm.forward_dct_raster_bounded[index])(residual, stride, zero_limit, out) }
+    }
+
     /// [`Self::av1_forward_dct_low`] of a 16x16 or 32x32 block with raster
     /// coefficients (as [`Self::av1_forward_dct_raster`]; VP9).
     ///

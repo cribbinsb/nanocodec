@@ -24,6 +24,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         forward_dct_raster: [None; 4],
         forward_dct_low: [None; 3],
         forward_dct_raster_low: [None; 2],
+        forward_dct_raster_bounded: [forward_16_bounded, forward_32_bounded],
     }
 }
 
@@ -91,4 +92,26 @@ pub(crate) unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> 
             2 * c * d - d * d
         })
         .sum()
+}
+
+/// The bounded raster 16-point forward (`generic::forward_16_bounded`).
+unsafe fn forward_16_bounded(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+) -> bool {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe { generic::forward_16_bounded::<i32>(residual, stride, zero_limit, out) }
+}
+
+/// The bounded raster 32-point forward (`generic::forward_32_bounded`).
+unsafe fn forward_32_bounded(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+) -> bool {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe { generic::forward_32_bounded::<i32>(residual, stride, zero_limit, out) }
 }

@@ -611,9 +611,23 @@ unsafe fn forward_narrow_rows<const N: usize, const RASTER: bool, const KEEP: us
     stride: usize,
     out: &mut [i32],
 ) -> u32 {
-    assert!(matches!(N, 16 | 32 | 64) && KEEP <= kept(N) && KEEP.is_multiple_of(8));
-    let kept = KEEP;
     let mut buf = [MaybeUninit::<i16>::uninit(); BUFFER_CAPACITY];
+    // SAFETY: forwarded contract.
+    unsafe {
+        let columns = narrow_columns::<N, KEEP>(residual, stride, &mut buf);
+        narrow_rows::<N, RASTER, KEEP>(columns, out)
+    }
+}
+
+/// The column pass of [`forward_narrow_rows`]: column `c`'s `KEEP` lowest
+/// outputs at `c * KEEP` of the returned buffer.
+#[target_feature(enable = "neon")]
+unsafe fn narrow_columns<'buf, const N: usize, const KEEP: usize>(
+    residual: &[i16],
+    stride: usize,
+    buf: &'buf mut [MaybeUninit<i16>; BUFFER_CAPACITY],
+) -> &'buf [i16] {
+    assert!(matches!(N, 16 | 32 | 64) && KEEP <= kept(N) && KEEP.is_multiple_of(8));
     let mut input = [Column::splat(0); MAX_POINTS];
     let mut output = input;
     // SAFETY: caller checked8-bit residual windows and NEON support; every
@@ -625,17 +639,94 @@ unsafe fn forward_narrow_rows<const N: usize, const RASTER: bool, const KEEP: us
                 *column = Column(column_input::<N>(vld1q_s16(row.as_ptr())));
             }
             column_dct::<N>(&input, &mut output);
-            for k in (0..kept).step_by(8) {
+            for k in (0..KEEP).step_by(8) {
                 let tile = transpose(core::array::from_fn(|i| mid_shift::<N>(output[k + i].0)));
                 for (i, row) in tile.into_iter().enumerate() {
-                    let dest = &mut buf[(x + i) * kept + k..][..8];
+                    let dest = &mut buf[(x + i) * KEEP + k..][..8];
                     vst1q_s16(dest.as_mut_ptr().cast::<i16>(), row);
                 }
             }
         }
-        // Columns 0..N each stored all `kept` outputs above.
-        let initialized = core::slice::from_raw_parts(buf.as_ptr().cast::<i16>(), N * kept);
-        narrow_rows::<N, RASTER, KEEP>(initialized, out)
+        // Columns 0..N each stored all `KEEP` outputs above.
+        core::slice::from_raw_parts(buf.as_ptr().cast::<i16>(), N * KEEP)
+    }
+}
+
+/// The bounded raster forward (`generic::dct_bounded!`) on the 16-bit
+/// driver: false, leaving `out` untouched, when every row-pass input
+/// line's L1 norm is within `zero_limit` minus the row rounding.
+#[target_feature(enable = "neon")]
+unsafe fn forward_bounded<const N: usize>(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    rounding: u32,
+    out: &mut [i32],
+) -> bool {
+    let mut buf = [MaybeUninit::<i16>::uninit(); BUFFER_CAPACITY];
+    // SAFETY: forwarded contract.
+    let columns = unsafe { narrow_columns::<N, N>(residual, stride, &mut buf) };
+    // Per-line L1 in saturating u16 lanes: a saturated norm (65535) is
+    // above every limit tested here (clamped below it).
+    let limit = zero_limit
+        .saturating_sub(rounding)
+        .min(u32::from(u16::MAX) - 1) as u16;
+    let mut within = true;
+    for r0 in (0..N).step_by(8) {
+        let mut l1 = vdupq_n_u16(0);
+        for c in 0..N {
+            let values = &columns[c * N + r0..][..8];
+            // SAFETY: complete eight-element checked slice; NEON enabled.
+            let row = unsafe { vld1q_s16(values.as_ptr()) };
+            l1 = vqaddq_u16(l1, vreinterpretq_u16_s16(vabsq_s16(row)));
+        }
+        within &= vmaxvq_u16(l1) <= limit;
+    }
+    if within {
+        return false;
+    }
+    // SAFETY: forwarded contract.
+    unsafe { narrow_rows::<N, true, N>(columns, out) };
+    true
+}
+
+/// [`forward_bounded`] of a 16x16 block.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_16_bounded(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+) -> bool {
+    // SAFETY: forwarded contract.
+    unsafe {
+        forward_bounded::<16>(
+            residual,
+            stride,
+            zero_limit,
+            super::FORWARD_ROW_ROUNDING[0],
+            out,
+        )
+    }
+}
+
+/// [`forward_bounded`] of a 32x32 block.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_32_bounded(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+) -> bool {
+    // SAFETY: forwarded contract.
+    unsafe {
+        forward_bounded::<32>(
+            residual,
+            stride,
+            zero_limit,
+            super::FORWARD_ROW_ROUNDING[1],
+            out,
+        )
     }
 }
 

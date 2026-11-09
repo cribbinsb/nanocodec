@@ -129,8 +129,8 @@ pub(crate) fn transpose<V: I32Lanes, const N: usize>(src: &[i32], dst: &mut [i32
 
 /// Defines the forward and inverse 2-D DCT of one size.
 macro_rules! dct_2d {
-    ($forward:ident, $forward_layout:ident, $inverse:ident, $n:literal, $fdct:ident,
-     $idct:ident, $cfg:ident, $row_shift:literal) => {
+    ($forward:ident, $forward_layout:ident, $columns:ident, $rows:ident, $inverse:ident,
+     $n:literal, $fdct:ident, $idct:ident, $cfg:ident, $row_shift:literal) => {
         /// Forward 2-D DCT of an `n`x`n` residual (row-major at `stride`)
         /// into column-major coefficients `out`.
         ///
@@ -161,8 +161,26 @@ macro_rules! dct_2d {
             out: &mut [i32],
         ) {
             const N: usize = $n;
-            let cfg = &$cfg;
             let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
+            // SAFETY: forwarded contract.
+            let transposed = unsafe { $columns::<V>(residual, stride, &mut buf) };
+            // SAFETY: forwarded contract.
+            unsafe { $rows::<V, RASTER>(transposed, out) };
+        }
+
+        /// The column pass: column `c`'s outputs at `transposed[c * N..]`.
+        ///
+        /// # Safety
+        ///
+        /// As the column-major form.
+        #[inline(always)]
+        pub(crate) unsafe fn $columns<'buf, V: I32Lanes>(
+            residual: &[i16],
+            stride: usize,
+            buf: &'buf mut [MaybeUninit<i32>; $n * $n],
+        ) -> &'buf [i32] {
+            const N: usize = $n;
+            let cfg = &$cfg;
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
             for c0 in (0..N).step_by(V::LANES) {
@@ -174,17 +192,32 @@ macro_rules! dct_2d {
                     *lane = lane.round_shift(cfg.mid_shift);
                 }
                 // Column c0 + i's outputs become row c0 + i of the buffer.
-                store_pass::<V>(&y, c0, N, &mut buf);
+                store_pass::<V>(&y, c0, N, buf);
             }
             // SAFETY: the loop above wrote every element (for each c0, rows
             // c0..c0 + LANES of the buffer, all N columns), and
             // `MaybeUninit<i32>` has the layout of `i32`. A view, not a
             // `transmute` by value, which would copy the buffer.
-            let transposed: &[i32] = {
-                let elements = buf.as_ptr().cast::<i32>();
-                // SAFETY: as stated above.
-                unsafe { core::slice::from_raw_parts(elements, N * N) }
-            };
+            let elements = buf.as_ptr().cast::<i32>();
+            // SAFETY: as stated above.
+            unsafe { core::slice::from_raw_parts(elements, N * N) }
+        }
+
+        /// The row pass over the column pass's output, into column-major or
+        /// (`RASTER`) raster `out`.
+        ///
+        /// # Safety
+        ///
+        /// As the column-major form.
+        #[inline(always)]
+        pub(crate) unsafe fn $rows<V: I32Lanes, const RASTER: bool>(
+            transposed: &[i32],
+            out: &mut [i32],
+        ) {
+            const N: usize = $n;
+            let cfg = &$cfg;
+            let mut x = [V::splat(0); N];
+            let mut y = [V::splat(0); N];
             for r0 in (0..N).step_by(V::LANES) {
                 for (c, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[c * N + r0..]);
@@ -255,6 +288,8 @@ macro_rules! dct_2d {
 dct_2d!(
     forward_4,
     forward_4_layout,
+    forward_4_column_pass,
+    forward_4_row_pass,
     inverse_4,
     4,
     fdct4,
@@ -265,6 +300,8 @@ dct_2d!(
 dct_2d!(
     forward_8,
     forward_8_layout,
+    forward_8_column_pass,
+    forward_8_row_pass,
     inverse_8,
     8,
     fdct8,
@@ -275,6 +312,8 @@ dct_2d!(
 dct_2d!(
     forward_16,
     forward_16_layout,
+    forward_16_column_pass,
+    forward_16_row_pass,
     inverse_16,
     16,
     fdct16,
@@ -285,12 +324,80 @@ dct_2d!(
 dct_2d!(
     forward_32,
     forward_32_layout,
+    forward_32_column_pass,
+    forward_32_row_pass,
     inverse_32,
     32,
     fdct32,
     idct32,
     FORWARD_32,
     2
+);
+
+/// Defines `$name<V>`, the raster `$n`-point forward with a proven-zero
+/// test between the passes: every row output is at most its input line's
+/// L1 norm plus `FORWARD_ROW_ROUNDING` (coefficients at most 1; checked by
+/// `range_probe`), so when every line's L1 stays within `zero_limit` minus
+/// that rounding, every coefficient has magnitude at most `zero_limit` and
+/// the row pass is skipped (returning false, `out` untouched). Otherwise it
+/// returns true with the forward's exact coefficients.
+macro_rules! dct_bounded {
+    ($name:ident, $n:literal, $columns:ident, $rows:ident, $rounding:expr) => {
+        /// The bounded raster forward (see `dct_bounded!`).
+        ///
+        /// # Safety
+        ///
+        /// `V`'s ISA must be available (module docs).
+        #[inline(always)]
+        pub(crate) unsafe fn $name<V: I32Lanes>(
+            residual: &[i16],
+            stride: usize,
+            zero_limit: u32,
+            out: &mut [i32],
+        ) -> bool {
+            const N: usize = $n;
+            let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
+            // SAFETY: forwarded contract.
+            let transposed = unsafe { $columns::<V>(residual, stride, &mut buf) };
+            if line_l1_within::<V, N>(transposed, zero_limit.saturating_sub($rounding)) {
+                return false;
+            }
+            // SAFETY: forwarded contract.
+            unsafe { $rows::<V, true>(transposed, out) };
+            true
+        }
+    };
+}
+
+/// Whether the L1 norm of every row-pass input line (line `r`: element `r`
+/// of every column's outputs, `transposed[c * N + r]`) is at most `limit`.
+#[inline(always)]
+pub(crate) fn line_l1_within<V: I32Lanes, const N: usize>(transposed: &[i32], limit: u32) -> bool {
+    let limit = V::splat(limit.min(i32::MAX as u32) as i32);
+    let mut over = 0u32;
+    for r0 in (0..N).step_by(V::LANES) {
+        let mut l1 = V::splat(0);
+        for c in 0..N {
+            l1 = l1.add(V::load(&transposed[c * N + r0..]).abs());
+        }
+        over += l1.gt(limit).count_nonzero();
+    }
+    over == 0
+}
+
+dct_bounded!(
+    forward_16_bounded,
+    16,
+    forward_16_column_pass,
+    forward_16_row_pass,
+    super::FORWARD_ROW_ROUNDING[0]
+);
+dct_bounded!(
+    forward_32_bounded,
+    32,
+    forward_32_column_pass,
+    forward_32_row_pass,
+    super::FORWARD_ROW_ROUNDING[1]
 );
 
 /// Defines `$name<V, KEEP, RASTER>`, the low-frequency `$n`-point forward

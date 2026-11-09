@@ -58,6 +58,7 @@ pub(crate) fn check_codec_kernels(
     for _ in 0..iterations {
         check_transforms_64(candidate, reference, rng, report);
         check_forward_low(candidate, reference, rng, report);
+        check_forward_bounded(candidate, reference, rng, report);
         check_sparse_inverse(candidate, reference, rng, report);
     }
     for _ in 0..iterations {
@@ -609,4 +610,57 @@ fn check_quantize_from(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: 
     record(report, isa, same, || {
         format!("av1_quantize_from len={len} {q:?}")
     });
+}
+
+/// The bounded raster forwards (16 and 32 points) against the reference:
+/// the same decision and coefficients, and a "zero" decision only when the
+/// full forward's coefficients are all within the limit.
+fn check_forward_bounded(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const N: usize = 32;
+    let isa = candidate.isa();
+    let stride = N + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mode = rng.below(4);
+    let residual: Vec<i16> = (0..(N - 1) * stride + N)
+        .map(|_| match mode {
+            0 => rng.below(511) as i16 - 255,
+            1 => {
+                if rng.below(2) == 0 {
+                    255
+                } else {
+                    -255
+                }
+            }
+            2 => rng.below(21) as i16 - 10,
+            _ => rng.below(5) as i16 - 2,
+        })
+        .collect();
+    let zero_limit = rng.below(4096) as u32;
+    for size in [DctSize::N16, DctSize::N32] {
+        let area = size.side() * size.side();
+        let run = |dsp: &Dsp| {
+            let mut out = vec![i32::MIN; area + 3];
+            let coded = dsp.av1_forward_dct_raster_unless_zero(
+                size,
+                &residual,
+                stride,
+                zero_limit,
+                &mut out[..area],
+            );
+            (coded, out)
+        };
+        let (coded, out) = run(candidate);
+        let mut full = vec![0i32; area];
+        reference.av1_forward_dct_raster(size, &residual, stride, &mut full);
+        let sound = coded || full.iter().all(|c| c.unsigned_abs() <= zero_limit);
+        let exact = !coded || out[..area] == full[..];
+        let same = (coded, out) == run(reference) && sound && exact;
+        record(report, isa, same, || {
+            format!("av1_forward_dct_raster_unless_zero {size:?} mode={mode} limit={zero_limit}")
+        });
+    }
 }

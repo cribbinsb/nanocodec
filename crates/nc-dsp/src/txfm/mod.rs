@@ -152,6 +152,10 @@ pub(crate) const DEQUANT_MASK: i64 = 0xff_ffff;
 pub(crate) type TransposeFn = unsafe fn(src: &[i32], dst: &mut [i32]);
 /// Forward DCT of an `n`x`n` residual at `stride` into `out` (`n^2`).
 pub(crate) type ForwardDctFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
+/// [`ForwardDctFn`] that returns false, leaving `out` untouched, when every
+/// coefficient provably has magnitude at most `zero_limit`.
+pub(crate) type ForwardBoundedFn =
+    unsafe fn(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32]) -> bool;
 /// Inverse DCT of `coeffs` (`n^2`), added to `dst` (`n` rows at `stride`).
 pub(crate) type InverseDctAddFn = unsafe fn(coeffs: &[i32], dst: &mut [u8], dst_stride: usize);
 /// Sparse large inverse; only a low8/16/32 coefficient square is nonzero.
@@ -192,7 +196,16 @@ pub(crate) struct TxfmFns {
     pub forward_dct_low: [Option<ForwardDctFn>; 3],
     /// The same for 16x16 and 32x32 with raster coefficients.
     pub forward_dct_raster_low: [Option<ForwardDctFn>; 2],
+    /// Raster 16x16 and 32x32 forwards with a proven-zero test
+    /// (`generic::dct_bounded!`).
+    pub forward_dct_raster_bounded: [ForwardBoundedFn; 2],
 }
+
+/// Accumulated rounding of the 16- and 32-point forward row graphs (12-bit
+/// cosines), in output units: a row output is at most its input line's L1
+/// norm plus this (`range_probe` checks both the coefficient and the
+/// rounding bound). The bounded forwards' proven-zero test.
+pub(crate) const FORWARD_ROW_ROUNDING: [u32; 2] = [3, 7];
 
 /// Frequencies per dimension a low-frequency forward of an `n`-point block
 /// keeps (an encoder-side approximation: AV1 coefficients beyond them are
