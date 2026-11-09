@@ -150,10 +150,14 @@ range and pixels are unsigned), `relaxed_madd` (floating point only).
   frame allocations per frame in every decoder (~6-8 % of WASM decode).
 - AV2 decode is the slowest (1.3-1.7x gain only): `residual_planes`, deblock
   (`filter_picture`, `av2_chunk_ramps`, `av2_decide`) dominate; hand to the AV2 agent.
-- Encode: profile `bench-runner.mjs encode` with `node --cpu-prof` per codec. Seen so far
-  (H.264): `Plane::extend_borders` of the source per frame (~8 % of encode), the
-  wasm-bindgen copy of the RGBA frame into WASM memory (~6 %; a reused input buffer in
-  WASM memory written by JS would avoid the malloc). Per-block zeroing also exists in
-  encoder paths (e.g. VP9 `emit_tokens` zeroes a 1 KiB token cache per call).
+- Encode: native callgrind at the demo settings shows memset <= 2.3 % and memcpy <= 3 % in
+  every encoder, so per-block zeroing is mostly gone (VP9 `emit_tokens` cache sized to the
+  transform: -1.3 %, identical streams). In WASM, `Plane::extend_borders` is 3-4 % of encode
+  samples (memory.fill/copy inlined; native ~0.1-0.3 % plus memset/memcpy): analyzer ingest
+  43 %, reference pool 21 %, pyramid 21 %, nc-web's source 11 %; the low-level agent is
+  shrinking the borders it fills. The RGBA copy into WASM memory (wasm-bindgen
+  `passArray8ToWasm0`, 2-3 %) is an unavoidable copy plus a malloc; an input buffer exposed
+  by `BrowserEncoder` would save only the malloc. The rest is codec RD code (AV1/VP9
+  coefficient cost walks 10-12 % of WASM encode).
 - Benchmark noise: the PC never got below load ~25 during this work. Re-run
   `bench.py` (and `ab.py`) on a quiet machine for publishable absolute numbers.
