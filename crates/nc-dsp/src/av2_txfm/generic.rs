@@ -61,18 +61,21 @@ pub(super) const ODD64: [[i32; 32]; 32] = odd_matrix::<32>();
 /// One level of [`inverse_dct`]: with `y[..H]` the `H`-point inverse of the
 /// even coefficients, the odd coefficients `c[(2r + 1) · step]` give `O`,
 /// and `y[i] = E[i] + O[i]`, `y[2H − 1 − i] = E[i] − O[i]` (AVM computes the
-/// same sums as `a ± b` in `inv_txfm_dct2_size*_c`).
+/// same sums as `a ± b` in `inv_txfm_dct2_size*_c`). Only the first
+/// `live` odd inputs can be nonzero ([`live_odd_inputs`]); the products of
+/// the others are skipped, exactly (they add zero).
 #[inline(always)]
 fn inverse_level<V: I32Lanes, const H: usize>(
     odd_matrix: &[[i32; H]; H],
     c: &[V],
     step: usize,
+    live: usize,
     y: &mut [V],
 ) {
     let odd_inputs: [V; H] = core::array::from_fn(|r| c[(2 * r + 1) * step]);
     for i in 0..H {
-        let mut odd = odd_inputs[0].mul_scalar(odd_matrix[0][i]);
-        for r in 1..H {
+        let mut odd = V::splat(0);
+        for r in 0..live {
             odd = odd.add(odd_inputs[r].mul_scalar(odd_matrix[r][i]));
         }
         let even = y[i];
@@ -81,24 +84,38 @@ fn inverse_level<V: I32Lanes, const H: usize>(
     }
 }
 
+/// How many of a level's `h` odd inputs `c[(2r + 1) · step]` lie below
+/// `inputs` (the inputs from `inputs` on are zero): the odd multiples of
+/// `step` below `inputs`.
+#[inline(always)]
+pub(super) const fn live_odd_inputs(h: usize, step: usize, inputs: usize) -> usize {
+    if inputs <= step {
+        return 0;
+    }
+    let live = ((inputs - 1) / step).div_ceil(2);
+    if live < h { live } else { h }
+}
+
 /// `N`-point inverse DCT, `y = Mᵀ c`, built up level by level from the DC:
 /// after the level of size `s`, `y[..s]` is the `s`-point inverse of the
-/// even-subsampled coefficients `c[0], c[N/s], c[2N/s], ..`.
+/// even-subsampled coefficients `c[0], c[N/s], c[2N/s], ..`. Inputs from
+/// `inputs` on are zero; a constant `inputs` (after inlining) drops their
+/// products at compile time.
 #[inline(always)]
-fn inverse_dct<V: I32Lanes, const N: usize>(c: &[V; N], y: &mut [V; N]) {
+fn inverse_dct<V: I32Lanes, const N: usize>(c: &[V; N], inputs: usize, y: &mut [V; N]) {
     y[0] = c[0].mul_scalar(DC_WEIGHT);
-    inverse_level(&ODD2, c, N / 2, y);
+    inverse_level(&ODD2, c, N / 2, live_odd_inputs(1, N / 2, inputs), y);
     if N >= 4 {
-        inverse_level(&ODD4, c, N / 4, y);
+        inverse_level(&ODD4, c, N / 4, live_odd_inputs(2, N / 4, inputs), y);
     }
     if N >= 8 {
-        inverse_level(&ODD8, c, N / 8, y);
+        inverse_level(&ODD8, c, N / 8, live_odd_inputs(4, N / 8, inputs), y);
     }
     if N >= 16 {
-        inverse_level(&ODD16, c, N / 16, y);
+        inverse_level(&ODD16, c, N / 16, live_odd_inputs(8, N / 16, inputs), y);
     }
     if N >= 32 {
-        inverse_level(&ODD32, c, N / 32, y);
+        inverse_level(&ODD32, c, N / 32, live_odd_inputs(16, N / 32, inputs), y);
     }
 }
 
@@ -163,8 +180,9 @@ fn forward_dct<V: I32Lanes, const N: usize>(x: &[V; N], y: &mut [V; N], outputs:
 /// row-major `coeffs` (`C * C`) to the row-major residual `out` (`C * C`).
 /// Rows and columns from `nonzero` on must be all zero (`C` when nothing
 /// is known): a row of zeros transforms to zeros, so those rows skip their
-/// pass. Low-rate blocks end early in the scan, so most of a large
-/// transform's rows are zero.
+/// pass, and both passes skip the products of the zero inputs. Low-rate
+/// blocks end early in the scan, so most of a large transform's
+/// coefficients are zero.
 ///
 /// # Safety
 ///
@@ -176,6 +194,54 @@ pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
     shifts: (u32, u32),
     out: &mut [i32],
 ) {
+    // Each arm inlines a copy of the passes with its input bound constant
+    // (see `corner_bound`).
+    // SAFETY: forwarded contract.
+    unsafe {
+        match corner_bound::<C>(nonzero) {
+            CornerBound::Quarter => inverse_within::<V, C>(coeffs, nonzero, C / 4, shifts, out),
+            CornerBound::Half => inverse_within::<V, C>(coeffs, nonzero, C / 2, shifts, out),
+            CornerBound::Full => inverse_within::<V, C>(coeffs, nonzero, C, shifts, out),
+        }
+    }
+}
+
+/// The 1-D inverse passes are compiled for three input bounds: a corner
+/// within a quarter or a half of the side, or any.
+#[derive(Clone, Copy)]
+pub(super) enum CornerBound {
+    Quarter,
+    Half,
+    Full,
+}
+
+/// The smallest [`CornerBound`] of side `C` holding a `nonzero` corner.
+#[inline(always)]
+pub(super) const fn corner_bound<const C: usize>(nonzero: usize) -> CornerBound {
+    if nonzero <= C / 4 {
+        CornerBound::Quarter
+    } else if nonzero <= C / 2 {
+        CornerBound::Half
+    } else {
+        CornerBound::Full
+    }
+}
+
+/// [`inverse`] with every 1-D pass's inputs from `inputs` (at least
+/// `nonzero`) on known to be zero.
+///
+/// # Safety
+///
+/// As [`inverse`].
+#[inline(always)]
+unsafe fn inverse_within<V: I32Lanes, const C: usize>(
+    coeffs: &[i32],
+    nonzero: usize,
+    inputs: usize,
+    shifts: (u32, u32),
+    out: &mut [i32],
+) {
+    debug_assert!(nonzero <= inputs);
     let lanes = V::LANES;
     let mut x = [V::splat(0); C];
     let mut y = [V::splat(0); C];
@@ -204,7 +270,7 @@ pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
             for (k, lane) in x.iter_mut().enumerate() {
                 *lane = V::load(&t[k * C + r0..]);
             }
-            inverse_dct(&x, &mut y);
+            inverse_dct(&x, inputs, &mut y);
             for lane in &mut y {
                 *lane = lane.round_shift(shifts.0).clamp16();
             }
@@ -220,7 +286,8 @@ pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&m[r * C + x0..]);
         }
-        inverse_dct(&x, &mut y);
+        // Rows of `m` from `nonzero` on are zero (zero coefficient rows).
+        inverse_dct(&x, inputs, &mut y);
         for (r, lane) in y.iter().enumerate() {
             let sample = lane.round_shift(shifts.1).max(low).min(high);
             sample.store(&mut out[r * C + x0..]);
