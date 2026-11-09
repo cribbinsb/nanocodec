@@ -622,6 +622,7 @@ NC_WORK, 4 parts plus a final pass; script pattern in
 | f5bad49d | +3.9% (full +3.9 / low +3.8) | page reports/realboard-2026-11-09-1507.md |
 | 1ef2e867 (chroma RD by step, key DC −16) | +2.4% (full +2.6 / low +2.2) | page reports/realboard-2026-11-09-1634.md; PSNR-YUV +6.1% (was +12.3), NEG +0.4, MS-SSIM +1.4; bodycam +5.3/+6.4 (NEG +11%, MS-SSIM +14%: chroma over-weighted there), static −5.3; periodic pulse +0.32 dB |
 | bb2e8022 (+ adaptive chroma weight 26491a59, exact CPU cuts) | +0.9% (full +1.1 / low +0.6) | page reports/realboard-2026-11-09-1754.md; PSNR-YUV +3.5%, NEG −0.4%, MS-SSIM +0.3%; bodycam +0.4/+2.0 (was +5.3/+6.4), lowlight +5.6/+2.7, static −6.3; guards left: periodic-key pulse (lowlight +0.91, crowd +0.63, bodycam +0.43 dB), static worst-1% (NEG +9.0%, Y +7.3%), pan worst-1% NEG +5.0%, lowlight class quality +5.6% |
+| 962cb1d9 (+ key_level_offset 3, first-key boost 3) | −0.0% (full +0.5 / low −0.5) | page reports/realboard-2026-11-09-1939.md; PSNR-YUV +2.8%, NEG −0.6%, MS-SSIM −0.7%, worst-1% Y −3.1% / NEG +0.7%; periodic pulse −0.27 dB (was +0.36), first key +0.79 dB (report); static −9.1/−10.0 (worst-1% Y −3.4%, was +7.3), bodycam +0.9/+2.3, crowd +0.6/−0.5, pan +3.9/+2.3, lowlight +6.1/+3.3; guards left: lowlight quality +6.1%, pan worst-1% NEG +6.0%, lowlight worst-1% Y +4.4% / NEG +4.3%; buffer overrun frames 154 vs AV1 40, no non-compliant point |
 
 Landed for quality since 8c3c2cc1: chroma_delta_q -16 (99852568), first-
 key lookahead 0.5 (b00557f8, RC agent), frozen estimates (6eabb4af), P-
@@ -801,7 +802,43 @@ kept at 3.0 since CBR is a ceiling; 3.5 is the coordinator's call. Long GOP
 loss is luma (BD-Y +6.7%, −0.29 dB at equal rate; chroma level),
 lowlight_bdd_00ce95b0 is chroma (−1.0 dB) plus key frames. AV2
 `inter_rounding_q7` 44 and trellis λ 0.6 do nothing measurable on
-lowlight_pp22_049 at 254 kbps. Open.
+lowlight_pp22_049 at 254 kbps.
+
+Diagnosis at matched rate (av2-next3; quick 150 f CBR encodes with
+`tools/qp.py`, per-plane PSNR; AV1 from the same binary):
+
+- **Keys:** both clips' first keys differ from AV1's (pp22_049: 15%
+  smaller, −0.4 dB; bdd: 35% larger under the 0.5 lookahead cap vs AV1's
+  0.3). The first-key boost above covers the first.
+- **lowlight_pp22_049 luma:** the gap grows with rate (254: −0.12 dB Y,
+  1015: −0.66 dB Y with chroma +0.5 dB). Not the chroma weight (adapt 0.4:
+  same), DC delta −16 (−0.03 dB), rounding 44 (0), trellis off (−0.10).
+  Small gains: `inter_tx_types` 1 (+0.08 dB YUV), CDEF row period 2
+  (+0.04..+0.09), λ 0.10 (+0.03), each with CPU. CDEF matters (off:
+  −0.87 dB Y) but richer strength sets do not (luma secondary 3, eight
+  luma primaries, chroma primaries 0..13 with secondary 2, eight sets:
+  all within ±0.04 dB). Open; structural (partition / transform choice
+  on grain at high rate).
+- **lowlight_bdd_00ce95b0 chroma** (−1.2 dB on P frames at equal luma,
+  300 kbps): insensitive to every RD weight (`chroma_distortion_weight` 4
+  +0.06 dB YUV, chroma trim off, skip estimate off, chroma CDEF
+  candidates: all ≤ +0.05), responsive only to the chroma quantizer
+  (`chroma_delta_q` −24 with noise scale 0: chroma +0.7 dB, YUV +0.08;
+  an extra chroma DC delta −12 / −24 (patch
+  `work/av2-next3/wip-chroma-dc.patch`): chroma +0.3 / +0.4 dB, YUV +0.04
+  / +0.06, bodycam_airport −0.03). At equal rate AV1 runs qindex
+  200..217 on P frames, AV2 162..176. Steps (AV2's table / 8): luma AC
+  AV1 639 vs AV2 528, luma DC 389 vs 528, chroma AC 408 vs 376, chroma DC
+  280 vs 376: AV2 spends on fine AC where AV1 spends on fine DC. AV1's P
+  chroma recovers over the GOP (frame 10 → 59: 43.0 → 44.5 dB), AV2's
+  stays at 42.4..43.0. The same chroma deficit (−0.7..−2.9 dB, luma
+  level or better) shows on 9/11 VAL clips; bodycam_airport is the
+  reverse (+2..+4.6 dB chroma).
+- **Pan worst-1% NEG** (pan_jaad_0101 600 kbps, worst frames 46/47): the
+  QP cadence's leaf frames. AV2 leaves (+4 qindex) take 0.28x the base
+  frame's bits where AV1's (+6..7) take 0.47x; frames 47/49/53 get
+  0.55..0.65x AV1's bits. `rate.cadence_scale` 0.5 leaves the mean level
+  (32.52 dB both); its worst-1% effect needs a J_real screen.
 
 ## CPU target (2026-11-09)
 
@@ -866,6 +903,18 @@ remains is approximate (a cheaper rate model for clearly-skipped
 candidates), which needs a screen. Next copies: struct moves in
 `code_picture` (~14M/11 f), an unattributed 3 KB copy (~14M/11 f),
 `Quantizer::code`'s zero-fill of settled transforms (~16M/11 f).
+
+Profile at 962cb1d9 (callgrind, crowd_mot17_09 720p CBR 600, 11 f, CLI
+encode with verify decode: 3.04G instructions): trial and final
+coefficient coding through the adaptive coder is the one large item
+(`coeff::code` 380M + `base_context` 94M + `write_typed` 84M + `normalize`
+39M ≈ 20%); `Quantizer::code` 135M, intra edges 131M + `run4` 85M, CDEF
+~120M, deblock ~170M (wasm-perf3 owns its kernels). The copies listed above are
+each ~0.5% now (`take_coded` memset 15.7M when the pool has no coding of
+the layout, `Quantizer::code` zero-fill 15.2M, `code_picture` memcpy
+14.2M), ~1.5% together: not a route to 1.2x. The route is trial pricing
+by table (AV1's `CoeffCdfs::cost` pattern), which is approximate and needs
+a J_real screen.
 
 Since cdd7bfba AV1 Default runs a P-frame trellis (+10..20% CPU), which
 lowers the ratio without AV2 getting faster. The engineering figure is

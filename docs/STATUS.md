@@ -642,8 +642,10 @@ historical results; the overnight log records the current continuation.
   figure now that both Defaults run a trellis); both with quant.trellis=0
   Jetson 1.55 / 1.57 / 1.55, x86 1.57 / 1.60 / 1.55 (~1.56x). Quality vs our AV1 (J_real board, VAL): +2.4% at 1ef2e867
   (chroma RD by step, key DC delta), from +3.9% at f5bad49d; +0.9% at
-  bb2e8022 (adaptive chroma weight; guards left: periodic-key pulse,
-  static worst-1%, lowlight class). Progress:
+  bb2e8022 (adaptive chroma weight); −0.0% at 962cb1d9 (key floor
+  offset 3 and first-key boost 3: periodic pulse and static worst-1%
+  fixed; guards left: lowlight class +6.1%, pan worst-1% NEG +6.0%,
+  lowlight worst-1%). Progress:
   docs/handoff/av2.md "CPU target".
 - VP9 presets (coordinator, 2026-11-09): Default is the quality point (J_real
   vs our HEVC Default, k 0.1), at ~1.6x HEVC Default CPU for now (Jetson
