@@ -115,6 +115,9 @@ pub struct Candidates {
     pub mode_context: u8,
 }
 
+/// A block's position and side, `(x, y, size)` in luma samples.
+type BlockKey = (usize, usize, usize);
+
 /// Coding-order motion state for one independently decoded tile.
 /// Commit each block immediately after coding it: the availability of
 /// diagonal neighbours depends on the actual partition traversal.
@@ -123,6 +126,8 @@ pub struct ReferenceGrid {
     width: usize,
     height: usize,
     cells: Vec<Cell>,
+    /// The most recent block's candidate list, valid until the next commit.
+    last: std::cell::Cell<Option<(BlockKey, Candidates)>>,
 }
 
 impl ReferenceGrid {
@@ -143,6 +148,7 @@ impl ReferenceGrid {
             width,
             height,
             cells: vec![Cell::Uncoded; width / CELL * (height / CELL)],
+            last: std::cell::Cell::new(None),
         })
     }
 
@@ -195,6 +201,20 @@ impl ReferenceGrid {
     /// # Errors
     /// Rejects invalid geometry or missing mandatory above/left neighbours.
     pub fn candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
+        // The engine prices every candidate vector of a block (mode_bits),
+        // each asking for the same list: derive it once until the grid
+        // changes ([`Self::fill`] clears the memo).
+        if let Some((key, candidates)) = self.last.get()
+            && key == (x, y, size)
+        {
+            return Ok(candidates);
+        }
+        let candidates = self.derive_candidates(x, y, size)?;
+        self.last.set(Some(((x, y, size), candidates)));
+        Ok(candidates)
+    }
+
+    fn derive_candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
         self.check_block(x, y, size)?;
         let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
         if x > 0 && self.cell(px - 1, py) == Cell::Uncoded
@@ -287,6 +307,7 @@ impl ReferenceGrid {
     }
 
     fn fill(&mut self, x: usize, y: usize, size: usize, motion: Option<Entry>) -> Result<()> {
+        self.last.set(None);
         self.check_block(x, y, size)?;
         let stride = self.width / CELL;
         let cells = (y / CELL..(y + size) / CELL)
