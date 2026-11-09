@@ -1,5 +1,52 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-next2 (2026-11-09, third session): intra CPU
+
+Same worktree/targets; frozen binaries `targets/vvc-n2-c9..c13`, logs
+`work/vvc/n2/` (`cost-*.log`, `key34.log`, `rd43.log`, `gates-c13.log`).
+Per-frame costs below are `tools/cost.py` (tune.instruction_cost, COST_CLIPS,
+intra period 300).
+
+Landed (6fe2e9c5 and after):
+
+- **Angular kernel** (exact, checkasm AVX2/NEON/SIMD128 ok): PDPC side
+  samples gathered only for the <= 12 PDPC columns (was a 32-entry closure
+  per row), i16 lanes (16 on AVX2 from 16x16), and
+  `Dsp::vvc_intra_predict_oriented`: horizontal directions may stay
+  transposed and the SATD proxy compares them with the transposed source.
+  Key frame 4.23G -> 3.27G, P -3.5%.
+- **P-frame intra search** `vvc.inter_angular_candidates` 3 /
+  `vvc.inter_angular_step` 4 (was 8/2): staged TRAIN J_real -0.6% at
+  P -7.6%, pulse 0.00 dB; long GOP no drift.
+- **Key-frame intra search** `vvc.angular_candidates` 3 / `vvc.angular_step`
+  4: key -32%, TRAIN J full +0.1%, J_real -0.2%, pulse -0.03 dB.
+- `vvc.rd_candidates` / `vvc.inter_rd_candidates` (params; 0 = every
+  shortlisted direction): full RD only for the cheapest N by the proxy,
+  core modes included. Bundle 4 (key) / 3 (P) was WORSE: proxy-6 J full
+  +0.9%, worst-1% NEG guard +3.4 (bodycam_antare_0815 worst-1% NEG +12%,
+  as for `vvc.coarse_inter_intra`: its P-frame intra CUs need full RD over
+  every shortlisted direction). Key-only 4: `rdkey4.log`.
+- Merge/AMVP lists without allocation (exact): P -2.4%.
+
+Now (c13): P 207.9M, key 2325M (from P 238.6M, key 4230M at c8). Gates:
+VVdeC + FFmpeg + ours bit-exact on c13 CBR streams (4 clips x 150/600 kbps,
+one at intra period 30).
+
+Where a crowd P frame goes vs HEVC Default (callgrind, crowd_mot17_09
+300 kbps, per P frame): VVC 174M vs HEVC 67M. encode_block 77M vs 25M
+(3-plane quantise/forward transforms 29M, P-frame intra RD+proxy ~31M),
+SAO decision ~21M vs ~4.5M (HEVC: 64x64 CTBs and class reuse every 4th
+frame; VVC: 32x32 CTUs, 12 stats calls per CTU, ~1300 instructions each),
+deblocking 17.6M vs 2.3M (VVC luma kernel ~760 instructions per 4-line
+segment, ~9000 segments per frame, plus scalar gather/store), engine
+decision 32M vs 20M.
+
+Next: CTU 64 (SAO calls and partition/SAO syntax overhead; needs implicit
+32x32 TU split syntax and decoder support: coordinate with Astra), a
+deblocking pass that filters in place on the plane (no gather/store) and a
+cheaper luma decision, a fused 4-class SAO statistics kernel, then the
+VVC trellis and SAO merges for quality.
+
 ## vvc-next2 (2026-11-09, second session)
 
 Worktree `~/nanocodec-data/worktrees/vvc-next2`, targets `targets/vvc-next2*`,
