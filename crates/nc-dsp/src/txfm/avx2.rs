@@ -35,7 +35,12 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
             transpose::<I32x8, 16>,
             transpose::<I32x8, 32>,
         ],
-        forward_dct_raster: [None; 4],
+        forward_dct_raster: [
+            None,
+            Some(forward_8_raster),
+            Some(forward_16_raster),
+            Some(forward_32_raster),
+        ],
     }
 }
 
@@ -59,6 +64,20 @@ macro_rules! avx2_sizes {
         }
     )*};
 }
+
+/// Raster-storing forward DCTs (VP9's layout, no scratch or transpose).
+macro_rules! avx2_raster {
+    ($($name:ident, $layout:ident);*) => {$(
+        #[target_feature(enable = "avx2")]
+        unsafe fn $name(residual: &[i16], stride: usize, out: &mut [i32]) {
+            // SAFETY: AVX2 is enabled for this function.
+            unsafe { generic::$layout::<I32x8, true>(residual, stride, out) }
+        }
+    )*};
+}
+
+avx2_raster!(forward_8_raster, forward_8_layout; forward_16_raster, forward_16_layout;
+             forward_32_raster, forward_32_layout);
 
 avx2_sizes!(forward_4, inverse_4, I32x4; forward_8, inverse_8, I32x8;
             forward_16, inverse_16, I32x8; forward_32, inverse_32, I32x8);

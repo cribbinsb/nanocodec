@@ -31,7 +31,12 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             transpose::<16>,
             transpose::<32>,
         ],
-        forward_dct_raster: [None; 4],
+        forward_dct_raster: [
+            None,
+            Some(forward_8_raster),
+            Some(forward_16_raster),
+            Some(forward_32_raster),
+        ],
     }
 }
 
@@ -52,6 +57,19 @@ macro_rules! simd128_sizes {
         }
     )*};
 }
+
+/// Raster-storing forward DCTs (VP9's layout, no scratch or transpose).
+macro_rules! simd128_raster {
+    ($($name:ident, $layout:ident);*) => {$(
+        unsafe fn $name(residual: &[i16], stride: usize, out: &mut [i32]) {
+            // SAFETY: SIMD128 is enabled for the whole build.
+            unsafe { generic::$layout::<I32x4, true>(residual, stride, out) }
+        }
+    )*};
+}
+
+simd128_raster!(forward_8_raster, forward_8_layout; forward_16_raster, forward_16_layout;
+                forward_32_raster, forward_32_layout);
 
 simd128_sizes!(forward_4, inverse_4; forward_8, inverse_8; forward_16, inverse_16;
                forward_32, inverse_32);

@@ -28,6 +28,7 @@ use super::dct;
 use super::{COSPI_12, cospi};
 use core::mem::MaybeUninit;
 
+use crate::codec_txfm::generic::as_uninit;
 use crate::simd::I32Lanes;
 
 /// Per-size forward configuration (libaom `fwd_shift_NxN`,
@@ -106,8 +107,8 @@ pub(crate) fn transpose<V: I32Lanes, const N: usize>(src: &[i32], dst: &mut [i32
 
 /// Defines the forward and inverse 2-D DCT of one size.
 macro_rules! dct_2d {
-    ($forward:ident, $inverse:ident, $n:literal, $fdct:ident, $idct:ident, $cfg:ident,
-     $row_shift:literal) => {
+    ($forward:ident, $forward_layout:ident, $inverse:ident, $n:literal, $fdct:ident,
+     $idct:ident, $cfg:ident, $row_shift:literal) => {
         /// Forward 2-D DCT of an `n`x`n` residual (row-major at `stride`)
         /// into column-major coefficients `out`.
         ///
@@ -116,6 +117,23 @@ macro_rules! dct_2d {
         /// `V`'s ISA must be available (module docs).
         #[inline(always)]
         pub(crate) unsafe fn $forward<V: I32Lanes>(
+            residual: &[i16],
+            stride: usize,
+            out: &mut [i32],
+        ) {
+            // SAFETY: forwarded contract.
+            unsafe { $forward_layout::<V, false>(residual, stride, out) }
+        }
+
+        /// The forward DCT storing column-major coefficients, or raster
+        /// (row-major, VP9's) ones when `RASTER`: the row pass's outputs
+        /// are then stored as transposed tiles.
+        ///
+        /// # Safety
+        ///
+        /// As the column-major form.
+        #[inline(always)]
+        pub(crate) unsafe fn $forward_layout<V: I32Lanes, const RASTER: bool>(
             residual: &[i16],
             stride: usize,
             out: &mut [i32],
@@ -150,8 +168,13 @@ macro_rules! dct_2d {
                     *lane = V::load(&transposed[c * N + r0..]);
                 }
                 dct::$fdct(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
-                for (k, lane) in y.iter().enumerate() {
-                    lane.store(&mut out[k * N + r0..]);
+                if RASTER {
+                    // Lane i of y[k] is coefficient (r0 + i, k).
+                    store_pass::<V>(&y, r0, N, as_uninit(&mut out[..N * N]));
+                } else {
+                    for (k, lane) in y.iter().enumerate() {
+                        lane.store(&mut out[k * N + r0..]);
+                    }
                 }
             }
         }
@@ -207,10 +230,46 @@ macro_rules! dct_2d {
 }
 
 // Row shifts: libaom `inv_shift_NxN[0]`, negated.
-dct_2d!(forward_4, inverse_4, 4, fdct4, idct4, FORWARD_4, 0);
-dct_2d!(forward_8, inverse_8, 8, fdct8, idct8, FORWARD_8, 1);
-dct_2d!(forward_16, inverse_16, 16, fdct16, idct16, FORWARD_16, 2);
-dct_2d!(forward_32, inverse_32, 32, fdct32, idct32, FORWARD_32, 2);
+dct_2d!(
+    forward_4,
+    forward_4_layout,
+    inverse_4,
+    4,
+    fdct4,
+    idct4,
+    FORWARD_4,
+    0
+);
+dct_2d!(
+    forward_8,
+    forward_8_layout,
+    inverse_8,
+    8,
+    fdct8,
+    idct8,
+    FORWARD_8,
+    1
+);
+dct_2d!(
+    forward_16,
+    forward_16_layout,
+    inverse_16,
+    16,
+    fdct16,
+    idct16,
+    FORWARD_16,
+    2
+);
+dct_2d!(
+    forward_32,
+    forward_32_layout,
+    inverse_32,
+    32,
+    fdct32,
+    idct32,
+    FORWARD_32,
+    2
+);
 
 /// 64x64 forward configuration (libaom `fwd_shift_64x64` = {0, -2, -2},
 /// `av1_fwd_cos_bit_col/row` = 13 / 10).
