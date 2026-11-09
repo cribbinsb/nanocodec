@@ -15,7 +15,6 @@ nc_encoder::param_group! {
     pub struct VvcParams("vvc") {
         chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
         angular_candidates: 8.0, [0.0, 63.0], "Additional angular modes retained by shared SATD shortlist for full RD; 0 keeps four core modes, 63 is exhaustive",
-        planner_angular_candidates: 0.0, [0.0, 63.0], "Additional angular modes in source-based partition estimates; 0 preserves the core-mode planner, higher costs more analysis",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
         inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
@@ -80,7 +79,6 @@ pub struct VvcBackend {
     chroma_search: bool,
     sao_stats_row_step: usize,
     angular_candidates: usize,
-    planner_angular_candidates: usize,
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
@@ -122,7 +120,6 @@ impl CodecBackend for VvcBackend {
             colour: config.signal.colour,
             key_qp_offset: config.key_qp_offset.unwrap_or(0),
             rate_control: false,
-            planner_angular_candidates: params.planner_angular_candidates.round() as usize,
             chroma_search: params.chroma_search >= 0.5,
             sao_stats_row_step: params.sao_stats_row_step.round() as usize,
             angular_candidates: params.angular_candidates.round() as usize,
@@ -162,20 +159,14 @@ impl CodecBackend for VvcBackend {
         true
     }
     fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
-        Some(
-            crate::intra::choose(
-                &self.dsp,
-                source,
-                source,
-                None,
-                block,
-                &self.contexts,
-                &self.quantizers(),
-                self.lambda,
-                self.planner_angular_candidates,
-            )
-            .1,
-        )
+        Some(crate::intra::leaf_cost(
+            &self.dsp,
+            source,
+            block,
+            &self.contexts,
+            self.quantizers().plane(PlaneIndex::Y, true),
+            self.lambda,
+        ))
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {

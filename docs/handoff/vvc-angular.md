@@ -44,13 +44,10 @@ this change does not claim joint inter/intra RD or replace the picture pipeline.
   65 angular directions remain eligible for selection.
 - `63`: exhaustive full RD over all 67 modes, bypassing unnecessary proxy work.
 
-`vvc.planner_angular_candidates` separately controls source-based partition
-estimates and defaults to `0`, retaining the previous four-mode planner.
-The final leaf search still considers all directions. Set this planner budget
-to 8 or 63 for angular-aware or exhaustive partition estimates. The initial
-profile repeated angular search at every hypothetical tree node and incurred
-much greater key analysis cost; separating planning from final leaf search
-follows the shared engine's existing approximate-planning contract.
+(2026-11-09, vvc-next) `vvc.planner_angular_candidates` is gone: the key-frame
+planner now prices each leaf with a luma-only DC transform cost from the
+source (`intra::leaf_cost`, as HEVC's `key_leaf_cost`), and direction RD is
+luma-only (chroma is chosen by `chroma::choose`). See vvc.md.
 
 The shortlist avoids 67 full transform/RD evaluations per block and cannot
 remove any of the old four candidates. For identical references and context

@@ -97,10 +97,8 @@ core modes plus eight ranked angular alternatives. `0` keeps the previous four
 modes; `63` evaluates all 67 modes with full RD. This is not a tuned preset and
 no compression-efficiency gain is claimed without quality measurements.
 
-`vvc.planner_angular_candidates` separately controls the source-based partition
-estimate (default `0`, preserving the four-mode planner). Final leaf direction
-selection uses `vvc.angular_candidates`; setting the planner budget higher
-adds angular-aware estimates at each tentative partition node.
+Key-frame partitions are planned from a luma-only DC transform cost on the
+source (as HEVC's); the final leaf direction search uses `vvc.angular_candidates`.
 
 VVC chroma selection compares all five ordinary candidates using reconstructed
 distortion and estimated bits. `--param vvc.chroma_search=0` retains derived-only

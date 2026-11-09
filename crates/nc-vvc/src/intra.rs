@@ -208,7 +208,74 @@ pub(crate) fn supported(mode: u8) -> Result<u8> {
     }
 }
 
-/// Exact reconstruction SSE plus context-adaptive coefficient bit estimates.
+/// The key-frame planner's leaf cost (`CodecBackend::intra_leaf_cost`):
+/// luma only, DC predicted from the source neighbours (the reconstruction
+/// does not exist yet), transformed, quantised and priced as coded, as
+/// HEVC's `key_leaf_cost`. The direction search refines the chosen leaves.
+pub(crate) fn leaf_cost(
+    dsp: &Dsp,
+    source: &Picture,
+    block: &Block,
+    contexts: &Contexts,
+    quant: recon::Quant,
+    lambda: f32,
+) -> f32 {
+    let references = References::new(source, None, PlaneIndex::Y, block);
+    let mut snapshot = contexts.clone();
+    let mut bits = BitCost::default();
+    mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC).expect("valid intra mode");
+    let distortion = luma_cost(
+        dsp,
+        source,
+        &references,
+        block,
+        DC,
+        quant,
+        &mut bits,
+        &mut snapshot,
+    );
+    distortion as f32 + lambda * bits.0
+}
+
+/// Luma reconstruction SSE of `block` predicted in direction `selected`;
+/// adds its coefficient bits to `bits` (adapting `contexts`).
+#[allow(clippy::too_many_arguments)]
+fn luma_cost(
+    dsp: &Dsp,
+    source: &Picture,
+    references: &References,
+    block: &Block,
+    selected: u8,
+    quant: recon::Quant,
+    bits: &mut BitCost,
+    contexts: &mut Contexts,
+) -> u64 {
+    let (x, y, n) = (block.x, block.y, block.size());
+    let mut buffer = [0u8; 1024];
+    let pred = &mut buffer[..n * n];
+    references.predict(dsp, selected, pred);
+    let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant);
+    let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
+    recon::add(dsp, &mut predicted, &levels, quant.qp);
+    let source = source
+        .plane(PlaneIndex::Y)
+        .region(x as isize, y as isize, n, n)
+        .unwrap();
+    if levels.iter().any(|&v| v != 0) {
+        crate::coeff::code(bits, &mut contexts.coeff, &levels, n, 0).expect("valid coefficients");
+    }
+    u64::from(
+        dsp.variance(
+            nc_dsp::BlockSize::new(n, n).unwrap(),
+            &source,
+            &predicted.as_view(),
+        )
+        .sse,
+    )
+}
+
+/// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
+/// bit estimates. Chroma follows separately (`chroma::choose`).
 /// The shared engine decides intra versus inter; this selects the codec's intra
 /// direction, like the codec-local intra choices in the other backends.
 pub(crate) fn choose(
@@ -223,7 +290,7 @@ pub(crate) fn choose(
     angular_candidates: usize,
 ) -> (u8, f32) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
-    let references = PlaneIndex::ALL.map(|plane| References::new(recon, grid, plane, block));
+    let references = References::new(recon, grid, PlaneIndex::Y, block);
     let n = block.size();
     let source_luma = source
         .plane(PlaneIndex::Y)
@@ -235,7 +302,7 @@ pub(crate) fn choose(
     // of proxy rank. This experimental budget has no measured BD-rate claim;
     // quality benchmarking is deferred by request. 63 evaluates all 67 modes.
     let selected = nc_encoder::shortlist_intra(CORE_MODES, 0..67, angular_candidates, |m| {
-        references[0].predict(dsp, m, &mut proxy[..n * n]);
+        references.predict(dsp, m, &mut proxy[..n * n]);
         let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
         dsp.satd(
             nc_dsp::BlockSize::new(n, n).unwrap(),
@@ -250,35 +317,17 @@ pub(crate) fn choose(
             let mut snapshot = contexts.clone();
             let mut bits = BitCost::default();
             mode(&mut bits, &mut snapshot, candidates, selected).expect("valid intra mode");
-            let mut distortion = 0u64;
-            for plane in PlaneIndex::ALL {
-                let shift = usize::from(plane != PlaneIndex::Y);
-                let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
-                let mut buffer = [0u8; 1024];
-                let pred = &mut buffer[..n * n];
-                references[plane as usize].predict(dsp, selected, pred);
-                let quant = quantizers.plane(plane, true);
-                let levels = recon::quantize(dsp, source, plane, x, y, pred, quant);
-                let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-                recon::add(dsp, &mut predicted, &levels, quant.qp);
-                let source = source
-                    .plane(plane)
-                    .region(x as isize, y as isize, n, n)
-                    .unwrap();
-                distortion += u64::from(
-                    dsp.variance(
-                        nc_dsp::BlockSize::new(n, n).unwrap(),
-                        &source,
-                        &predicted.as_view(),
-                    )
-                    .sse,
-                );
-                if levels.iter().any(|&v| v != 0) {
-                    crate::coeff::code(&mut bits, &mut snapshot.coeff, &levels, n, shift)
-                        .expect("valid coefficients");
-                }
-            }
-            (selected, distortion as f32 + lambda * (bits.0 + 3.))
+            let distortion = luma_cost(
+                dsp,
+                source,
+                &references,
+                block,
+                selected,
+                quantizers.plane(PlaneIndex::Y, true),
+                &mut bits,
+                &mut snapshot,
+            );
+            (selected, distortion as f32 + lambda * bits.0)
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .unwrap()

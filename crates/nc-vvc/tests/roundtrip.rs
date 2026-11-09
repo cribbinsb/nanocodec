@@ -221,7 +221,6 @@ fn angular_search_budget_is_validated_and_roundtrips() {
     for budget in [0., 8., 63.] {
         let mut cfg = config(34, 34, 37);
         cfg.params.set("vvc.angular_candidates", budget);
-        cfg.params.set("vvc.planner_angular_candidates", budget);
         cfg.intra_period = 3;
         cfg.block_log2 = 3;
         let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
