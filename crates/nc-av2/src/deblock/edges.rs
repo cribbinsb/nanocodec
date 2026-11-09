@@ -85,12 +85,21 @@ pub(crate) struct BlockEdges {
 }
 
 /// Per-4×4 record of the blocks of one picture.
+///
+/// Each 4×4 unit holds the index of its block in `blocks` rather than the
+/// block itself: recording a 64×64 block then writes 256 four-byte indices
+/// instead of 256 32-byte records, which made `record` most of
+/// `encode_inter`'s self time on the Jetson (perf, 7c7bf5b9).
 #[derive(Debug, Clone)]
 pub(crate) struct EdgeGrid {
     columns: usize,
     rows: usize,
-    units: Vec<Option<BlockEdges>>,
+    blocks: Vec<BlockEdges>,
+    units: Vec<u32>,
 }
+
+/// Index of a unit no block has been recorded over yet.
+const UNRECORDED: u32 = u32::MAX;
 
 impl EdgeGrid {
     /// An empty grid for a `width` x `height` luma picture.
@@ -100,26 +109,33 @@ impl EdgeGrid {
         Self {
             columns,
             rows,
-            units: vec![None; columns * rows],
+            blocks: Vec::new(),
+            units: vec![UNRECORDED; columns * rows],
         }
     }
 
     /// Record a coded block.
     pub fn record(&mut self, block: BlockEdges) {
+        let index = u32::try_from(self.blocks.len()).expect("a picture has fewer than 2^32 blocks");
+        self.blocks.push(block);
         let first_column = block.x >> MI_LOG2;
         let first_row = block.y >> MI_LOG2;
         let units = block.size >> MI_LOG2;
         for row in first_row..(first_row + units).min(self.rows) {
             let start = row * self.columns + first_column;
             let end = row * self.columns + (first_column + units).min(self.columns);
-            self.units[start..end].fill(Some(block));
+            self.units[start..end].fill(index);
         }
     }
 
     /// The block covering luma sample `(x, y)`.
     fn block_at(&self, x: usize, y: usize) -> BlockEdges {
-        self.units[(y >> MI_LOG2) * self.columns + (x >> MI_LOG2)]
-            .expect("every block of the picture is recorded before deblocking")
+        let index = self.units[(y >> MI_LOG2) * self.columns + (x >> MI_LOG2)];
+        assert!(
+            index != UNRECORDED,
+            "every block of the picture is recorded before deblocking"
+        );
+        self.blocks[index as usize]
     }
 }
 

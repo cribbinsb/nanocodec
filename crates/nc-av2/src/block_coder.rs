@@ -1384,7 +1384,10 @@ impl BlockCoder {
                 Some(luma_sse) => self.prediction_luma(&mut coded, luma_sse, &chroma),
                 None => self.code_inter(&mut coded, layout, (x, y), source, &chroma)?,
             }
-            self.last_luma_nonzero = coded.levels[LUMA].iter().filter(|&&l| l != 0).count();
+            // Counted in u32 lanes: a usize count vectorizes two lanes wide
+            // on aarch64, which perf showed hot on the Jetson.
+            let nonzero: u32 = coded.levels[LUMA].iter().map(|&l| u32::from(l != 0)).sum();
+            self.last_luma_nonzero = nonzero as usize;
             if coded.is_zero() && !keep_zero {
                 self.recycle(coded);
                 continue;
