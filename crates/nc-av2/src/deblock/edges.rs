@@ -34,6 +34,7 @@ use super::{DeblockParams, FilterChannel};
 use crate::tx_size::TxSize;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp};
+use std::ops::Range;
 
 /// Mode-information unit (AVM `MI_SIZE`): 4×4 luma samples.
 const MI_LOG2: u32 = 2;
@@ -126,8 +127,20 @@ impl EdgeGrid {
         for row in first_row..(first_row + units).min(self.rows) {
             let start = row * self.columns + first_column;
             let end = row * self.columns + (first_column + units).min(self.columns);
+            // Blocks never overlap, so every block in `blocks` is the block
+            // of all its units ([`filter_picture`] walks the list).
+            debug_assert!(
+                self.units[start..end]
+                    .iter()
+                    .all(|&unit| unit == UNRECORDED)
+            );
             self.units[start..end].fill(index);
         }
+    }
+
+    /// Every recorded block.
+    fn blocks(&self) -> impl Iterator<Item = BlockEdges> + '_ {
+        self.blocks.iter().copied()
     }
 
     /// The block covering luma sample `(x, y)`.
@@ -159,12 +172,13 @@ pub(crate) fn filter_picture(
     params: DeblockParams,
     dsp: &Dsp,
 ) {
+    let mut map = EdgeMap::default();
     for plane in PlaneIndex::ALL {
         for vertical in [true, false] {
             let channel = FilterChannel::of(plane, vertical);
             if let Some(delta) = params.delta(channel) {
                 let thresholds = ThresholdTable::new(i32::from(delta) * DELTA_SCALE);
-                filter_direction(picture, grid, plane, vertical, &thresholds, dsp);
+                filter_direction(picture, grid, plane, vertical, &thresholds, dsp, &mut map);
             }
         }
     }
@@ -178,6 +192,7 @@ fn filter_direction(
     vertical: bool,
     thresholds: &ThresholdTable,
     dsp: &Dsp,
+    map: &mut EdgeMap,
 ) {
     let mut view = picture.plane_mut(plane).view_mut();
     let (width, height) = (view.width(), view.height());
@@ -190,17 +205,59 @@ fn filter_direction(
         across_extent: if vertical { width } else { height },
         along_extent: if vertical { height } else { width },
     };
-    let mut filters = vec![None; lines.along_extent / EDGE_STEP];
+    lines.mark(thresholds, map);
     // Edge line by edge line (vertical edges column by column, horizontal
     // edges row by row) keeps AVM's order along every line: a vertical
     // edge's segments of different rows share no sample, nor do a
     // horizontal edge's segments of different columns. The picture border
-    // (coordinate 0) is not filtered.
-    for coordinate in (EDGE_STEP..lines.across_extent).step_by(EDGE_STEP) {
-        // Most lines inside large transforms filter nothing.
-        if lines.filters(coordinate, thresholds, &mut filters) {
-            dsp.av2_deblock_line(&mut view, coordinate, vertical, &filters);
+    // (line 0) is never marked.
+    for line in 1..map.lines {
+        if map.active[line] {
+            dsp.av2_deblock_line(&mut view, line * EDGE_STEP, vertical, map.row(line));
+            map.clear_row(line);
         }
+    }
+}
+
+/// The filter of every edge segment of one plane and direction: a row of
+/// segments per edge line (every [`EDGE_STEP`] samples across), `None`
+/// where a segment is left alone. Kept clear between directions: only the
+/// rows of active lines are written, and each is cleared once filtered.
+#[derive(Debug, Default)]
+struct EdgeMap {
+    lines: usize,
+    segments: usize,
+    filters: Vec<Option<Av2EdgeFilter>>,
+    /// Lines with at least one filtered segment.
+    active: Vec<bool>,
+}
+
+impl EdgeMap {
+    /// Size the (clear) map for `lines` edge lines of `segments` segments.
+    fn reset(&mut self, lines: usize, segments: usize) {
+        debug_assert!(self.active.iter().all(|&active| !active));
+        self.lines = lines;
+        self.segments = segments;
+        self.filters.resize(lines * segments, None);
+        self.active.resize(lines, false);
+    }
+
+    fn row(&self, line: usize) -> &[Option<Av2EdgeFilter>] {
+        &self.filters[line * self.segments..(line + 1) * self.segments]
+    }
+
+    /// Set segments `segments` of `line` to `filter`.
+    fn set(&mut self, line: usize, segments: Range<usize>, filter: Option<Av2EdgeFilter>) {
+        if filter.is_some() {
+            let row = line * self.segments;
+            self.filters[row + segments.start..row + segments.end].fill(filter);
+            self.active[line] = true;
+        }
+    }
+
+    fn clear_row(&mut self, line: usize) {
+        self.filters[line * self.segments..(line + 1) * self.segments].fill(None);
+        self.active[line] = false;
     }
 }
 
@@ -244,54 +301,87 @@ impl EdgeLines<'_> {
         }
     }
 
+    /// End of `block` across the edge lines, in plane samples.
+    fn across_end(&self, block: BlockEdges) -> usize {
+        (usize::from(if self.vertical { block.x } else { block.y }) + usize::from(block.size))
+            >> self.shift
+    }
+
+    /// Start of `block` along the edge lines, in plane samples.
+    fn along_start(&self, block: BlockEdges) -> usize {
+        usize::from(if self.vertical { block.y } else { block.x }) >> self.shift
+    }
+
     /// End of `block` along the edge lines, in plane samples.
     fn along_end(&self, block: BlockEdges) -> usize {
         (usize::from(if self.vertical { block.y } else { block.x }) + usize::from(block.size))
             >> self.shift
     }
 
-    /// The filter of every segment of the edge line at `coordinate` (q0's
-    /// index across it), into `filters`; whether any segment is filtered.
-    /// Segments between the same two blocks have the same filter, so it is
-    /// derived once per such run.
-    fn filters(
-        &self,
-        coordinate: usize,
-        thresholds: &ThresholdTable,
-        filters: &mut [Option<Av2EdgeFilter>],
-    ) -> bool {
-        let position = EdgePosition {
-            coordinate,
-            extent: self.across_extent,
-            luma: self.luma,
-            superblock_row: !self.vertical
-                && (coordinate << self.shift).is_multiple_of(SUPERBLOCK_ROW),
-        };
-        let mut any = false;
-        let mut along = 0;
-        while along < self.along_extent {
-            let block = self.block_at(coordinate, along);
-            let current = self.plane_block(block);
-            // Segment starts are multiples of EDGE_STEP, so a run covers
-            // each segment whose start lies inside its blocks.
-            let run_end = |end: usize| end.next_multiple_of(EDGE_STEP).min(self.along_extent);
-            if !(coordinate - current.origin).is_multiple_of(current.tx) {
-                // Not a transform edge of the q-side block: nothing along
-                // it is filtered, whatever lies on the p side.
-                let end = run_end(self.along_end(block));
-                filters[along / EDGE_STEP..end / EDGE_STEP].fill(None);
-                along = end;
+    /// The segments whose first sample lies inside `block` along the edge
+    /// lines: the segments `block` is the q side of on its edge lines.
+    fn segments(&self, block: BlockEdges) -> Range<usize> {
+        let end = self.along_end(block).min(self.along_extent);
+        self.along_start(block).div_ceil(EDGE_STEP)..end.div_ceil(EDGE_STEP)
+    }
+
+    /// Fill the (clear) `map` with the filter of every segment.
+    ///
+    /// Block by block, only the lines on a block's transform edges are
+    /// visited; walking every edge line along all its blocks visited each
+    /// block once per line it crosses.
+    fn mark(&self, thresholds: &ThresholdTable, map: &mut EdgeMap) {
+        map.reset(
+            self.across_extent / EDGE_STEP,
+            self.along_extent / EDGE_STEP,
+        );
+        for block in self.grid.blocks() {
+            self.mark_block(block, thresholds, map);
+        }
+    }
+
+    /// Mark the segments `block` is the q side of on each of its transform
+    /// edges. A segment is filtered when its line is a transform edge of
+    /// the block covering its first sample (the q side), with the block
+    /// covering the sample before it across the line as the p side.
+    fn mark_block(&self, block: BlockEdges, thresholds: &ThresholdTable, map: &mut EdgeMap) {
+        let segments = self.segments(block);
+        if segments.is_empty() {
+            return;
+        }
+        let current = self.plane_block(block);
+        let end = self.across_end(block).min(self.across_extent);
+        // Transform edges lie every `tx` samples from the block's origin;
+        // only those on the EDGE_STEP grid start a line, and the picture
+        // border (coordinate 0) is not filtered.
+        let edges = (current.origin..end).step_by(current.tx);
+        for coordinate in edges.filter(|&c| c != 0 && c.is_multiple_of(EDGE_STEP)) {
+            let position = EdgePosition {
+                coordinate,
+                extent: self.across_extent,
+                luma: self.luma,
+                superblock_row: !self.vertical
+                    && (coordinate << self.shift).is_multiple_of(SUPERBLOCK_ROW),
+            };
+            let line = coordinate / EDGE_STEP;
+            if coordinate != current.origin {
+                // Inside the block both sides are the block itself.
+                let filter = edge_filter(current, current, position, thresholds);
+                map.set(line, segments.clone(), filter);
                 continue;
             }
-            let previous = self.block_at(coordinate - 1, along);
-            // The run ends where either block ends.
-            let end = run_end(self.along_end(block).min(self.along_end(previous)));
-            let filter = edge_filter(current, self.plane_block(previous), position, thresholds);
-            any |= filter.is_some();
-            filters[along / EDGE_STEP..end / EDGE_STEP].fill(filter);
-            along = end;
+            // On the block's own edge the p side changes with the
+            // neighbouring blocks; segments facing one neighbour share a
+            // filter.
+            let mut segment = segments.start;
+            while segment < segments.end {
+                let previous = self.block_at(coordinate - 1, segment * EDGE_STEP);
+                let run_end = self.segments(previous).end.min(segments.end);
+                let filter = edge_filter(current, self.plane_block(previous), position, thresholds);
+                map.set(line, segment..run_end, filter);
+                segment = run_end;
+            }
         }
-        any
     }
 }
 
@@ -362,5 +452,118 @@ fn mean(current: u16, previous: u16) -> u16 {
     match (current, previous) {
         (0, other) | (other, 0) => other,
         (a, b) => (a + b).div_ceil(2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nc_encoder::DebugRng;
+
+    /// Luma size of the test pictures: not a whole number of 64×64
+    /// superblocks, so blocks cross the right and bottom borders.
+    const WIDTH: usize = 136;
+    const HEIGHT: usize = 104;
+    const SUPERBLOCK: usize = 64;
+
+    /// Split the square at `(x, y)` at random down to 4×4 and record its
+    /// blocks, skipping those entirely outside the picture.
+    fn record_square(grid: &mut EdgeGrid, random: &mut DebugRng, x: usize, y: usize, size: usize) {
+        if x >= WIDTH || y >= HEIGHT {
+            return;
+        }
+        if size > 4 && random.chance(150) {
+            let half = size / 2;
+            for (dx, dy) in [(0, 0), (half, 0), (0, half), (half, half)] {
+                record_square(grid, random, x + dx, y + dy, half);
+            }
+            return;
+        }
+        let log2 = size.trailing_zeros();
+        let random_tx = |random: &mut DebugRng, max_log2: u32| {
+            let log2 = 2 + random.below(u64::from(max_log2 - 1)) as u32;
+            TxSize::from_log2(log2).expect("square transform")
+        };
+        let luma_tx = random_tx(random, log2);
+        let chroma_tx = random_tx(random, log2.saturating_sub(1).max(2));
+        grid.record(BlockEdges {
+            x: x as u16,
+            y: y as u16,
+            size: size as u8,
+            luma_tx,
+            chroma_tx,
+            skipped_inter: random.chance(40),
+            luma_qindex: random.below(256) as u8,
+            chroma_qindex: random.below(256) as u8,
+        });
+    }
+
+    /// The filter of segment `segment` of the edge line at `coordinate`
+    /// straight from the definition (module docs): the q side is the
+    /// block covering the segment's first sample, the p side the block
+    /// before it across the line.
+    fn reference(
+        lines: &EdgeLines<'_>,
+        thresholds: &ThresholdTable,
+        coordinate: usize,
+        segment: usize,
+    ) -> Option<Av2EdgeFilter> {
+        let along = segment * EDGE_STEP;
+        let current = lines.plane_block(lines.block_at(coordinate, along));
+        if !(coordinate - current.origin).is_multiple_of(current.tx) {
+            return None;
+        }
+        let previous = lines.plane_block(lines.block_at(coordinate - 1, along));
+        let position = EdgePosition {
+            coordinate,
+            extent: lines.across_extent,
+            luma: lines.luma,
+            superblock_row: !lines.vertical
+                && (coordinate << lines.shift).is_multiple_of(SUPERBLOCK_ROW),
+        };
+        edge_filter(current, previous, position, thresholds)
+    }
+
+    #[test]
+    fn edge_map_matches_the_per_segment_definition() {
+        let mut random = DebugRng::new(0x5eed_ed9e);
+        let mut map = EdgeMap::default();
+        for _ in 0..20 {
+            let mut grid = EdgeGrid::new(WIDTH, HEIGHT);
+            for y in (0..HEIGHT).step_by(SUPERBLOCK) {
+                for x in (0..WIDTH).step_by(SUPERBLOCK) {
+                    record_square(&mut grid, &mut random, x, y, SUPERBLOCK);
+                }
+            }
+            let thresholds = ThresholdTable::new(random.symmetric(2) * DELTA_SCALE);
+            for (shift, vertical) in [(0, true), (0, false), (1, true), (1, false)] {
+                let (width, height) = (WIDTH >> shift, HEIGHT >> shift);
+                let lines = EdgeLines {
+                    grid: &grid,
+                    shift,
+                    luma: shift == 0,
+                    vertical,
+                    across_extent: if vertical { width } else { height },
+                    along_extent: if vertical { height } else { width },
+                };
+                lines.mark(&thresholds, &mut map);
+                for line in 0..map.lines {
+                    let expected: Vec<_> = (0..map.segments)
+                        .map(|segment| {
+                            (line > 0)
+                                .then(|| reference(&lines, &thresholds, line * EDGE_STEP, segment))
+                                .flatten()
+                        })
+                        .collect();
+                    assert_eq!(
+                        map.row(line),
+                        expected,
+                        "line {line}, shift {shift}, vertical {vertical}"
+                    );
+                    assert_eq!(map.active[line], expected.iter().any(Option::is_some));
+                    map.clear_row(line);
+                }
+            }
+        }
     }
 }
