@@ -417,8 +417,11 @@ param_group! {
         // On by default (coordinator, 2026-11-08: a CBR target is a
         // ceiling, landing at 2x it is a rate-control failure whatever BD
         // says); it changes nothing until rate control hits the cap.
-        // J_real proxy-4 (H.264, off vs 2): full -0.2%, low +2.4%.
-        lambda_headroom_octaves: 2.0, [0.0, 3.0],
+        // J_real proxy-4 (H.264, off vs 2): full -0.2%, low +2.4%. 3 octaves:
+        // at 2, fast pans still saturated (pan_bdd_00cef86b at 150 kbps:
+        // HEVC 191, H.264 172 kbps with every frame at the headroom's end;
+        // at 3: 148 and 147).
+        lambda_headroom_octaves: 3.0, [0.0, 4.0],
             "rate control may plan this many octaves of step past the codec's largest quantizer: frames stay coded at the largest, the decision lambda grows with the squared step (0 = off): higher reaches lower targets",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",

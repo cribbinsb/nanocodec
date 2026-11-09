@@ -177,6 +177,29 @@ pub(crate) fn dct_levels_are_zero(tx: TxSize, sad: u32, steps: Steps, rounding: 
 
 /// Quantize raster coefficients into `levels`; returns whether any is
 /// nonzero. Lossless coefficients are copied (already quantized).
+/// Zero the levels a quantiser at the planned step past qindex 255 would
+/// zero (`FramePlan::lambda_scale`: that step is √scale times the coded
+/// one): a level survives at the planned step only if its coefficient
+/// reaches `(1 − 1/divisor) · √scale` coded steps. Returns whether any level
+/// is left.
+pub(crate) fn apply_planned_dead_zone(
+    tx: TxSize,
+    rounding: Rounding,
+    lambda_scale: f32,
+    levels: &mut [i32],
+) -> bool {
+    let keep = 1.0 - 1.0 / rounding.divisor() as f32;
+    let min_level = (keep * lambda_scale.sqrt()).ceil() as i32;
+    let mut any = false;
+    for level in &mut levels[..tx.area()] {
+        if level.abs() < min_level {
+            *level = 0;
+        }
+        any |= *level != 0;
+    }
+    any
+}
+
 pub(crate) fn quantize(
     tx: TxSize,
     lossless: bool,

@@ -2231,6 +2231,7 @@ impl Av1Backend {
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
+        let planned_min_level = self.planned_min_level(plane);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(prediction, Prediction::Inter { .. });
@@ -2274,6 +2275,11 @@ impl Av1Backend {
             // Quantization already counts every nonzero level. Avoid walking
             // the diagonal scan again for all-zero and DC-only blocks.
             self.dsp.av1_quantize(levels, &quantizer)
+        };
+        let nonzero = if headroom {
+            apply_planned_dead_zone(levels, planned_min_level)
+        } else {
+            nonzero
         };
         if nonzero == 0 {
             return uncoded;
@@ -2456,6 +2462,20 @@ impl Av1Backend {
     /// AV1 transforms scale orthonormal coefficients by 8 (with `dqDenom`
     /// folded into the step), and a level is zero below
     /// `(1 − rounding) · step`.
+    /// The smallest level that survives quantisation at the planned step
+    /// past qindex 255 (√ of [`FramePlan::lambda_scale`] times the coded
+    /// one): a coefficient needs `(1 − rounding) · planned step`, i.e.
+    /// `(1 − rounding) · √scale` coded steps.
+    fn planned_min_level(&self, plane: PlaneIndex) -> i32 {
+        let rounding = if plane == PlaneIndex::Y {
+            self.rounding_q7
+        } else {
+            self.chroma_rounding_q7
+        };
+        let keep = 1.0 - rounding as f32 / ROUNDING_Q7_ONE;
+        (keep * self.lambda_scale.sqrt()).ceil() as i32
+    }
+
     /// Past qindex 255 the limits follow the planned step (√ of
     /// [`FramePlan::lambda_scale`] times the coded one).
     fn luma_zero_limits(&self) -> ZeroLimits {
@@ -2733,6 +2753,19 @@ enum PartitionSymbol {
 /// values. Sparse AC blocks usually end near the start of the scan: the
 /// quantizer's exact count tells us when every nonzero was found; dense
 /// blocks keep the reverse scan's cheap high-EOB exit.
+/// Zero the levels below `min_level` in magnitude (the planned step's dead
+/// zone, see `planned_min_level`); returns how many remain non-zero.
+fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) -> u32 {
+    let mut nonzero = 0;
+    for level in levels.iter_mut() {
+        if level.abs() < min_level {
+            *level = 0;
+        }
+        nonzero += u32::from(*level != 0);
+    }
+    nonzero
+}
+
 fn quantized_eob(tx: TxSize, levels: &[i32], nonzero: u32) -> usize {
     if nonzero == 0 {
         0

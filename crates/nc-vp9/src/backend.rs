@@ -1553,6 +1553,18 @@ impl Vp9Backend {
                         rounding,
                         levels,
                     );
+                // Past qindex 255 the residual is quantised as if at the
+                // planned step (`FramePlan::lambda_scale`): λ alone left
+                // blocks drifting into dense residual (pan_bdd_00cef86b
+                // at 150 kbps: 283 kbps with 2 octaves, 403 with 3).
+                let nonzero = nonzero
+                    && (self.lambda_scale <= 1.0
+                        || transform::apply_planned_dead_zone(
+                            plane_tx,
+                            rounding,
+                            self.lambda_scale,
+                            levels,
+                        ));
                 if nonzero {
                     self.buffers
                         .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
