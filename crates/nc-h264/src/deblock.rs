@@ -99,6 +99,7 @@ pub fn deblock_picture(
     let strengths: Vec<Option<MbStrengths>> = (0..mbs.len())
         .map(|index| mb_strengths(mbs, mb_cols, index))
         .collect();
+    let thresholds = ThresholdTable::new(control, chroma_offset);
     let mut luma = recon.plane_mut(PlaneIndex::Y).view_mut();
     for (index, (bs, mb)) in strengths.iter().zip(mbs).enumerate() {
         let (Some(bs), Some(mb)) = (bs, mb) else {
@@ -108,7 +109,7 @@ pub fn deblock_picture(
             bs,
             mb.qp,
             |dir| edge_qps(mbs, mb_cols, index, dir, 0),
-            control,
+            &thresholds,
         );
         if edges.mask != 0 {
             let (col, row) = (index % mb_cols, index / mb_cols);
@@ -122,7 +123,7 @@ pub fn deblock_picture(
             continue;
         };
         let neighbour_qps = |dir| edge_qps(mbs, mb_cols, index, dir, 0);
-        let edges = chroma_edges(bs, mb.qp, neighbour_qps, chroma_offset, control);
+        let edges = chroma_edges(bs, mb.qp, neighbour_qps, &thresholds);
         if edges.mask != 0 {
             let (col, row) = (index % mb_cols, index / mb_cols);
             let pos = (col * MB_CHROMA_SIZE, row * MB_CHROMA_SIZE);
@@ -145,9 +146,9 @@ fn luma_edges(
     bs: &MbStrengths,
     qp: u8,
     edge0_qps: impl Fn(Direction) -> (u8, u8),
-    control: DeblockControl,
+    thresholds: &ThresholdTable,
 ) -> H264MbEdges {
-    let internal = Thresholds::at(qp, control);
+    let internal = thresholds.at(qp);
     let mut edges = H264MbEdges::default();
     for (d, dir) in [Direction::Vertical, Direction::Horizontal]
         .into_iter()
@@ -158,7 +159,7 @@ fn luma_edges(
                 continue;
             }
             let t = if e == 0 {
-                Thresholds::at(average_qp(edge0_qps(dir)), control)
+                thresholds.at(average_qp(edge0_qps(dir)))
             } else {
                 internal
             };
@@ -172,15 +173,14 @@ fn luma_edges(
 /// The 4:2:0 chroma edges of a macroblock (both planes): edges 0 and 2 of
 /// the luma grid, with the luma bS (chroma line k takes segment k / 2) and
 /// thresholds at the average of each side's `QPc` (§8.7.2.2, chromaEdgeFlag
-/// 1); `chroma_offset` is the PPS `chroma_qp_index_offset`.
+/// 1).
 fn chroma_edges(
     bs: &MbStrengths,
     qp: u8,
     edge0_qps: impl Fn(Direction) -> (u8, u8),
-    chroma_offset: i8,
-    control: DeblockControl,
+    thresholds: &ThresholdTable,
 ) -> H264MbEdges {
-    let internal = Thresholds::at(chroma_qp(qp, chroma_offset), control);
+    let internal = thresholds.at(thresholds.chroma_qp(qp));
     let mut edges = H264MbEdges::default();
     for (d, dir) in [Direction::Vertical, Direction::Horizontal]
         .into_iter()
@@ -193,10 +193,10 @@ fn chroma_edges(
             }
             let t = if e == 0 {
                 let (p, q) = edge0_qps(dir);
-                Thresholds::at(
-                    average_qp((chroma_qp(p, chroma_offset), chroma_qp(q, chroma_offset))),
-                    control,
-                )
+                thresholds.at(average_qp((
+                    thresholds.chroma_qp(p),
+                    thresholds.chroma_qp(q),
+                )))
             } else {
                 internal
             };
@@ -354,9 +354,44 @@ struct Thresholds {
     alpha: u8,
     beta: u8,
     /// `tC0` by bS (0..=4): the `indexA` row of Table 8-17 for bS 1..=3, 0
-    /// where bS is 0 or 4 (unused there).
-    tc0_by_bs: [u8; 5],
+    /// where bS is 0 or 4 (unused there). Padded to a power of two so a
+    /// masked bS indexes it without a bounds check.
+    tc0_by_bs: [u8; TC0_SLOTS],
 }
+
+/// Number of `QP_Y` (and `qPav`) values, 0..=51.
+const QP_COUNT: usize = 52;
+
+/// [`Thresholds`] of every `qPav` and `QPc` of every `QP_Y` for one slice's
+/// deblocking control, built once per picture: each macroblock looks its
+/// edges' thresholds up instead of clipping indices into three tables.
+struct ThresholdTable {
+    by_qp: [Thresholds; QP_COUNT],
+    /// `QPc` of each `QP_Y` with the PPS `chroma_qp_index_offset`.
+    chroma_qp: [u8; QP_COUNT],
+}
+
+impl ThresholdTable {
+    fn new(control: DeblockControl, chroma_offset: i8) -> Self {
+        Self {
+            by_qp: core::array::from_fn(|qp| Thresholds::at(qp as u8, control)),
+            chroma_qp: core::array::from_fn(|qp| chroma_qp(qp as u8, chroma_offset)),
+        }
+    }
+
+    /// Thresholds of an edge at `qPav` `qp` (luma or chroma, §8.7.2.2).
+    fn at(&self, qp: u8) -> Thresholds {
+        self.by_qp[usize::from(qp)]
+    }
+
+    /// `QPc` of `QP_Y` `qp`.
+    fn chroma_qp(&self, qp: u8) -> u8 {
+        self.chroma_qp[usize::from(qp)]
+    }
+}
+
+/// Entries of [`Thresholds::tc0_by_bs`]: bS 0..=4, padded to a power of two.
+const TC0_SLOTS: usize = 8;
 
 /// Largest `indexA` / `indexB` (§8.7.2.2, eqs. 8-461 and 8-462).
 const MAX_THRESHOLD_INDEX: i32 = 51;
@@ -373,7 +408,7 @@ impl Thresholds {
         Self {
             alpha: DEBLOCK_ALPHA[index_a],
             beta: DEBLOCK_BETA[index(control.beta_offset_div2)],
-            tc0_by_bs: [0, tc1, tc2, tc3, 0],
+            tc0_by_bs: [0, tc1, tc2, tc3, 0, 0, 0, 0],
         }
     }
 
@@ -382,7 +417,7 @@ impl Thresholds {
     fn edge(self, bs: [u8; 4]) -> H264EdgeParams {
         H264EdgeParams {
             bs,
-            tc0: bs.map(|b| self.tc0_by_bs[usize::from(b)]),
+            tc0: bs.map(|b| self.tc0_by_bs[usize::from(b) & (TC0_SLOTS - 1)]),
             alpha: self.alpha,
             beta: self.beta,
         }
@@ -403,7 +438,7 @@ mod tests {
         // indexA = Clip3(0, 51, qPav + 2 * alpha_div2), indexB likewise (§8.7.2.2).
         let t = Thresholds::at(30, control(3, -2));
         let [tc1, tc2, tc3] = DEBLOCK_TC0[36];
-        assert_eq!(t.tc0_by_bs, [0, tc1, tc2, tc3, 0]);
+        assert_eq!(t.tc0_by_bs, [0, tc1, tc2, tc3, 0, 0, 0, 0]);
         assert_eq!(t.alpha, DEBLOCK_ALPHA[36]);
         assert_eq!(t.beta, DEBLOCK_BETA[26]);
         let high = Thresholds::at(48, control(6, 6));
