@@ -60,6 +60,7 @@ mod scene;
 mod structure;
 pub mod symbol_cost;
 mod timeline;
+mod trellis;
 mod zero_residual;
 
 pub use backend::{
@@ -79,7 +80,8 @@ pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
-    ParamOverrides, ParamSpec, PlannerParams, RateParams, RefreshParams, SceneParams, engine_specs,
+    ParamOverrides, ParamSpec, PlannerParams, QuantParams, RateParams, RefreshParams, SceneParams,
+    engine_specs,
 };
 pub use partition::Block;
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
@@ -88,6 +90,7 @@ pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use timeline::MICROS_PER_SECOND;
+pub use trellis::{Candidates, CoeffRateModel, MAX_CANDIDATES, Trellis, ZERO_CANDIDATE_MAX_LEVEL};
 pub use zero_residual::{ZeroLimits, residual_quantises_to_zero};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats, RateModel};

@@ -20,14 +20,17 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PredictionMode, ZeroLimits,
+    FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ZeroLimits,
     residual_quantises_to_zero,
 };
 
 use crate::cdef::{self, CdefParams};
 use crate::cdf::CdfContext;
 use crate::cfl::ChromaFromLuma;
-use crate::coeff::{PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context};
+use crate::coeff::trellis::{RateModel, TrellisQuantizer};
+use crate::coeff::{
+    CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context,
+};
 use crate::inter;
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
@@ -72,6 +75,8 @@ const MAX_NEAR_INDEX: usize = 3;
 const AC_Q_PER_SAMPLE_STEP: f32 = 8.0;
 /// One whole quantiser step in the 1/128-step rounding offsets.
 const ROUNDING_Q7_ONE: f32 = 128.0;
+/// Rounding offset (1/128 step) that rounds to the nearest level.
+const ROUND_TO_NEAREST_Q7: i32 = 64;
 /// Per-mille representation keeps the default key-step scale exactly equal
 /// to the original f64 0.24 when converting the registered f32 parameter.
 const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
@@ -257,6 +262,43 @@ pub struct Av1Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// `quant.trellis`: trellis quantisation of the coded block.
+    trellis: Option<TrellisSettings>,
+}
+
+/// The registered trellis controls (`nc_encoder::QuantParams`).
+#[derive(Debug, Clone, Copy)]
+struct TrellisSettings {
+    /// Multiple of the mode-decision λ.
+    lambda_scale: f32,
+    /// Further multiple for chroma; `None` leaves chroma unoptimised.
+    chroma_scale: Option<f32>,
+    /// Whether key frames are trellised too.
+    key_frames: bool,
+    /// Survivors per scan position.
+    max_states: usize,
+}
+
+impl TrellisSettings {
+    fn from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.trellis >= 0.5).then(|| Self {
+            lambda_scale: quant.trellis_lambda_scale,
+            chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
+            key_frames: quant.trellis_key >= 0.5,
+            max_states: quant.trellis_states.round() as usize,
+        })
+    }
+}
+
+/// What the trellis needs to price one transform block's coefficients.
+#[derive(Debug, Clone, Copy)]
+struct TrellisBlock {
+    lambda: f32,
+    max_states: usize,
+    plane: PlaneType,
+    is_inter: bool,
+    intra_mode: usize,
+    ctx: TxbContext,
 }
 
 nc_encoder::param_group! {
@@ -575,6 +617,7 @@ impl CodecBackend for Av1Backend {
             tx_mode: TxMode::Largest,
             txfm: TxfmContexts::new(2 * config.width.div_ceil(8)),
             random: None,
+            trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
         })
     }
 
@@ -1166,6 +1209,8 @@ struct Scratch {
     /// The block whose one-level split the decision quantised into
     /// `tree_levels`, with each quarter's nonzero count.
     tree_trial: Option<(Block, [u32; 4])>,
+    /// `quant.trellis` search buffers.
+    trellis: TrellisQuantizer,
 }
 
 /// `TxMode` of a frame (AV1 §5.9.21 `read_tx_mode`).
@@ -1224,6 +1269,7 @@ impl Scratch {
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
             tree_trial: None,
+            trellis: TrellisQuantizer::default(),
         }
     }
 }
@@ -1828,7 +1874,9 @@ impl Av1Backend {
             .scratch
             .tree_trial
             .take()
-            .filter(|(b, _)| *b == *block && split.quadrants == [false; 4]);
+            .filter(|(b, _)| *b == *block && split.quadrants == [false; 4])
+            // The trellis needs the unquantised coefficients.
+            .filter(|_| self.trellis.is_none());
         let mut offset = 0;
         let mut leaves = Vec::with_capacity(4);
         for (index, (dx, dy, log2)) in split.leaves(block.log2_size).into_iter().enumerate() {
@@ -1845,6 +1893,12 @@ impl Av1Backend {
                 .plane_mut(PlaneIndex::Y)
                 .region_mut(x, y, t, t)
                 .expect("transform inside reconstruction");
+            let leaf = Block {
+                x: block.x + dx,
+                y: block.y + dy,
+                log2_size: log2,
+            };
+            let trellis = self.trellis_block(&leaf, PlaneIndex::Y, prediction, false);
             let scratch = &mut self.scratch;
             let quantizer = self.steps.quantizer(tx, self.rounding_q7);
             let nonzero = if let Some((_, counts)) = trial {
@@ -1853,8 +1907,26 @@ impl Av1Backend {
                 self.dsp
                     .residual(size, &src, &dst.as_view(), &mut scratch.residual, t);
                 let levels = &mut scratch.tree_levels[offset..offset + coded_area];
-                forward_dct(&self.dsp, tx, &scratch.residual, t, levels);
-                self.dsp.av1_quantize(levels, &quantizer)
+                if let Some(leaf_trellis) = trellis {
+                    if scratch.original_coefficients.is_empty() {
+                        scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
+                    }
+                    let original = &mut scratch.original_coefficients[..coded_area];
+                    forward_dct(&self.dsp, tx, &scratch.residual, t, original);
+                    trellis_quantize(
+                        &self.dsp,
+                        &mut self.cdfs.coeff,
+                        &mut scratch.trellis,
+                        leaf_trellis,
+                        tx,
+                        &quantizer,
+                        original,
+                        levels,
+                    )
+                } else {
+                    forward_dct(&self.dsp, tx, &scratch.residual, t, levels);
+                    self.dsp.av1_quantize(levels, &quantizer)
+                }
             };
             let levels = &mut scratch.tree_levels[offset..offset + coded_area];
             let mut eob = quantized_eob(tx, levels, nonzero);
@@ -2302,6 +2374,7 @@ impl Av1Backend {
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
         let planned_min_level = self.planned_min_level(plane);
+        let trellis = self.trellis_block(block, plane, prediction, true);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(prediction, Prediction::Inter { .. });
@@ -2322,6 +2395,8 @@ impl Av1Backend {
                 .filter(|c| c.block == *block && c.mode.is_none()),
             _ => None,
         };
+        // The trellis needs the unquantised coefficients too.
+        let cached = cached.filter(|_| trellis.is_none());
         let nonzero = if let Some(cached) = cached {
             levels.copy_from_slice(&scratch.intra_levels[..coded_area]);
             cached.nonzero
@@ -2336,15 +2411,28 @@ impl Av1Backend {
                 return uncoded;
             }
             forward_dct(&self.dsp, tx, &scratch.residual, n, levels);
-            if transform_rd_context.is_some() {
+            if transform_rd_context.is_some() || trellis.is_some() {
                 if scratch.original_coefficients.is_empty() {
                     scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
                 }
                 scratch.original_coefficients[..coded_area].copy_from_slice(levels);
             }
-            // Quantization already counts every nonzero level. Avoid walking
-            // the diagonal scan again for all-zero and DC-only blocks.
-            self.dsp.av1_quantize(levels, &quantizer)
+            match trellis {
+                Some(t) => trellis_quantize(
+                    &self.dsp,
+                    &mut self.cdfs.coeff,
+                    &mut scratch.trellis,
+                    t,
+                    tx,
+                    &quantizer,
+                    &scratch.original_coefficients[..coded_area],
+                    levels,
+                ),
+                // Quantization already counts every nonzero level. Avoid
+                // walking the diagonal scan again for all-zero and DC-only
+                // blocks.
+                None => self.dsp.av1_quantize(levels, &quantizer),
+            }
         };
         let nonzero = if headroom {
             apply_planned_dead_zone(levels, planned_min_level)
@@ -2505,6 +2593,55 @@ impl Av1Backend {
             self.params.pre_tx_luma_dominant > 0.0,
         ) as f32
             >= self.pre_tx_score_this_frame
+    }
+
+    /// The trellis inputs of the transform block covering `block` in
+    /// `plane`, or `None` while `quant.trellis` is off. `fills_block` is
+    /// false for the leaves of a luma transform tree: their `all_zero`
+    /// context then reads the neighbour contexts as they stand, before the
+    /// earlier leaves of the same tree have written theirs (an
+    /// approximation of the coded-block flag's price only).
+    fn trellis_block(
+        &self,
+        block: &Block,
+        plane: PlaneIndex,
+        prediction: &Prediction<'_>,
+        fills_block: bool,
+    ) -> Option<TrellisBlock> {
+        let settings = self
+            .trellis
+            .filter(|t| t.key_frames || self.kind != FrameKind::Key)?;
+        let p = plane as usize;
+        let plane_type = if plane == PlaneIndex::Y {
+            PlaneType::Luma
+        } else {
+            PlaneType::Chroma
+        };
+        let (x4, y4, units) = Self::plane_units(block, p);
+        let (above, left) = self.context_slices(p, x4, y4, units);
+        // λ is per squared luma step; chroma is quantised at its own
+        // (delta-q) step, and keeps the quality that step buys only if its
+        // λ scales with it (as x264 and HM scale chroma λ by the chroma QP
+        // offset). At the luma λ the trellis crushed chroma: crowd 30
+        // frames lost 2.9 dB U PSNR for 0.45 dB Y.
+        let plane_scale = match plane_type {
+            PlaneType::Luma => 1.0,
+            PlaneType::Chroma => {
+                let step_ratio = self.chroma_steps.ac as f32 / self.steps.ac as f32;
+                settings.chroma_scale? * step_ratio * step_ratio
+            }
+        };
+        Some(TrellisBlock {
+            lambda: self.lambda() * settings.lambda_scale * plane_scale,
+            max_states: settings.max_states,
+            plane: plane_type,
+            is_inter: matches!(prediction, Prediction::Inter { .. }),
+            intra_mode: match prediction {
+                Prediction::Intra(mode) => mode.symbol(),
+                _ => DC_PRED,
+            },
+            ctx: TxbContext::derive(plane_type, fills_block, above, left),
+        })
     }
 
     /// The frame kind's registered luma and chroma rounding offsets.
@@ -2847,6 +2984,44 @@ fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) -> u32 {
         nonzero += u32::from(*level != 0);
     }
     nonzero
+}
+
+/// Trellis quantisation (`quant.trellis`) of one transform block's forward
+/// coefficients `coeffs` into `levels`, priced with `cdfs` as they stand.
+/// Returns the number of nonzero levels.
+#[allow(clippy::too_many_arguments)]
+fn trellis_quantize(
+    dsp: &Dsp,
+    cdfs: &mut CoeffCdfs,
+    trellis: &mut TrellisQuantizer,
+    block: TrellisBlock,
+    tx: TxSize,
+    quantizer: &Av1Quantizer,
+    coeffs: &[i32],
+    levels: &mut [i32],
+) -> u32 {
+    // The trellis' candidates sit around the nearest level.
+    levels.copy_from_slice(coeffs);
+    let nearest = Av1Quantizer {
+        rounding_q7: ROUND_TO_NEAREST_Q7,
+        ..*quantizer
+    };
+    let nonzero = dsp.av1_quantize(levels, &nearest);
+    let eob = quantized_eob(tx, levels, nonzero);
+    if eob == 0 {
+        return 0;
+    }
+    let mut model = RateModel::new(
+        cdfs,
+        tx,
+        block.plane,
+        block.is_inter,
+        block.intra_mode,
+        block.ctx,
+        coeffs[0] < 0,
+    );
+    let (lambda, states) = (block.lambda, block.max_states);
+    trellis.quantize(&mut model, coeffs, quantizer, lambda, states, levels, eob)
 }
 
 fn quantized_eob(tx: TxSize, levels: &[i32], nonzero: u32) -> usize {

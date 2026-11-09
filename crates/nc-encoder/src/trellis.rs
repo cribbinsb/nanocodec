@@ -1,0 +1,459 @@
+//! Trellis quantisation (rate-distortion optimised quantisation, RDOQ),
+//! shared by the codec backends.
+//!
+//! Plain quantisation rounds every coefficient on its own. Trellis
+//! quantisation chooses the levels of one transform block together, so that
+//! distortion plus λ times the bits of the codec's actual entropy coding is
+//! minimal: a coefficient may round down, or to zero, when the bits it saves
+//! (its own, its neighbours' contexts, a shorter end of block) are worth more
+//! than the error it adds. The bitstream is unchanged in kind: only the
+//! levels differ.
+//!
+//! The search is a dynamic program over scan positions in *reverse* scan
+//! order, the order in which H.264 CABAC, HEVC and AV1 code their levels.
+//! Each survivor ("node") carries the codec's entropy-context state after the
+//! levels it has decided; at each position every node is extended with each
+//! candidate level ([`Candidates`]), nodes with equal states are merged (the
+//! cheaper survives, which makes the search exact for codecs whose state is
+//! small, as in x264's CABAC trellis), and at most `max_states` of the
+//! cheapest are kept (a beam, for codecs whose state cannot merge). A
+//! separate "not started" path carries the all-zero tail: from it, any
+//! position may become the last coded coefficient, paying the codec's
+//! end-of-block or last-position signalling ([`CoeffRateModel::eob_rate`]).
+//! The all-zero block is the "not started" path at the end.
+//!
+//! Each codec supplies two things: the candidates with their distortion
+//! (squared error in its transform domain, scaled to sample SSE, the units
+//! of λ), and a [`CoeffRateModel`] that prices levels with its adapted
+//! entropy tables. Backends apply it only to the coefficients of the block
+//! mode decision chose (as x264's `trellis 1`), so it costs one search per
+//! coded transform block.
+
+/// Largest nearest level for which zero is still a candidate. Larger
+/// coefficients are only ever rounded to the nearest level or one below it:
+/// zeroing them costs far more distortion than any rate it could save (x264
+/// and HM's RDOQ likewise only drop small levels to zero).
+pub const ZERO_CANDIDATE_MAX_LEVEL: u32 = 2;
+
+/// At most this many candidate levels per coefficient: the nearest level,
+/// the one below and zero.
+pub const MAX_CANDIDATES: usize = 3;
+
+/// The levels one coefficient may take, with the distortion of each.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Candidates {
+    /// Candidate magnitudes, best-distortion first.
+    pub levels: [u32; MAX_CANDIDATES],
+    /// Distortion of each candidate, in sample-SSE units.
+    pub distortion: [f32; MAX_CANDIDATES],
+    /// Number of candidates in use.
+    pub count: usize,
+}
+
+impl Candidates {
+    /// The candidates around `nearest`, the magnitude rounded to the nearest
+    /// level: `nearest`, `nearest − 1`, and zero while `nearest` is at most
+    /// [`ZERO_CANDIDATE_MAX_LEVEL`]. `distortion(level)` prices each one.
+    pub fn around(nearest: u32, mut distortion: impl FnMut(u32) -> f32) -> Self {
+        let mut out = Self::default();
+        let mut push = |level: u32| {
+            out.levels[out.count] = level;
+            out.distortion[out.count] = distortion(level);
+            out.count += 1;
+        };
+        push(nearest);
+        if nearest >= 2 {
+            push(nearest - 1);
+        }
+        if (1..=ZERO_CANDIDATE_MAX_LEVEL).contains(&nearest) {
+            push(0);
+        }
+        out
+    }
+
+    /// Whether zero is a candidate, and its distortion.
+    fn zero(&self) -> Option<f32> {
+        self.iter().find(|&(level, _)| level == 0).map(|(_, d)| d)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
+        self.levels[..self.count]
+            .iter()
+            .copied()
+            .zip(self.distortion[..self.count].iter().copied())
+    }
+}
+
+/// A codec's coefficient rate in a given entropy-context state. Positions
+/// are scan indices; levels are magnitudes. Methods take `&mut self` so a
+/// model can fill lazy cost caches of its adaptive tables.
+pub trait CoeffRateModel {
+    /// What the codec's contexts need to know about the levels decided so
+    /// far (those later in scan order). Equal states price every remaining
+    /// level identically, which is what makes merging them exact.
+    type State: Clone + PartialEq;
+
+    /// The state before any level is coded.
+    fn initial_state(&self) -> Self::State;
+
+    /// Bits of signalling that the block is coded and that `scan_pos` holds
+    /// its last nonzero level (coded-block flag, end of block or last
+    /// position, anything else paid once per coded block).
+    fn eob_rate(&mut self, scan_pos: usize) -> f32;
+
+    /// Bits of coding each of `levels` at `scan_pos` in `state`, sign
+    /// included, into `bits` (one call per position and state, so a model
+    /// derives its contexts once for all candidates). From
+    /// [`Self::initial_state`] the position is the last coded one and the
+    /// levels are nonzero.
+    fn level_rates(
+        &mut self,
+        state: &Self::State,
+        scan_pos: usize,
+        levels: &[u32],
+        bits: &mut [f32],
+    );
+
+    /// Move `state` past `level` coded at `scan_pos`.
+    fn advance(&self, state: &mut Self::State, scan_pos: usize, level: u32);
+
+    /// Bits paid once the first scan position is coded (0 by default).
+    fn final_rate(&mut self, _state: &Self::State) -> f32 {
+        0.0
+    }
+
+    /// Bits of signalling an all-zero block.
+    fn empty_rate(&mut self) -> f32;
+}
+
+/// Marks a node that started at its own position (no earlier decision).
+const NO_PARENT: u32 = u32::MAX;
+
+/// One decided level and the decision it extends.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    parent: u32,
+    level: u32,
+}
+
+/// A survivor of the search: its context state, its cost so far and its
+/// latest decision.
+#[derive(Debug, Clone)]
+struct Node<S> {
+    state: S,
+    cost: f64,
+    step: u32,
+}
+
+/// Reusable search buffers (one per backend, so no allocation per block).
+#[derive(Debug, Clone)]
+pub struct Trellis<S> {
+    nodes: Vec<Node<S>>,
+    next: Vec<Node<S>>,
+    steps: Vec<Step>,
+}
+
+impl<S> Default for Trellis<S> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            next: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+}
+
+impl<S: Clone + PartialEq> Trellis<S> {
+    /// Choose the levels of one transform block. `candidates[i]` belongs to
+    /// scan position `i`; positions past the slice are zero in every
+    /// solution. Writes the chosen magnitude of every scan position of the
+    /// slice to `levels` and returns the end of block (one past the last
+    /// nonzero scan position; 0 for an all-zero block).
+    ///
+    /// `lambda` converts bits to distortion units; `max_states` (at least
+    /// one) bounds the survivors per position.
+    pub fn quantize<M: CoeffRateModel<State = S>>(
+        &mut self,
+        model: &mut M,
+        candidates: &[Candidates],
+        lambda: f32,
+        max_states: usize,
+        levels: &mut [u32],
+    ) -> usize {
+        let lambda = f64::from(lambda);
+        let max_states = max_states.max(1);
+        self.nodes.clear();
+        self.steps.clear();
+        // Cost of the all-zero tail so far (None once a position must code).
+        let mut tail = Some(0.0_f64);
+        for (pos, cands) in candidates.iter().enumerate().rev() {
+            if cands.count == 1 && cands.levels[0] == 0 {
+                self.advance_with_zero(model, pos, cands.distortion[0], lambda);
+                tail = tail.map(|t| t + f64::from(cands.distortion[0]));
+                continue;
+            }
+            self.next.clear();
+            let mut rates = [0.0; MAX_CANDIDATES];
+            for node in &self.nodes {
+                model.level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
+                for ((level, distortion), &rate) in cands.iter().zip(&rates) {
+                    let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
+                    let mut state = node.state.clone();
+                    model.advance(&mut state, pos, level);
+                    self.steps.push(Step {
+                        parent: node.step,
+                        level,
+                    });
+                    let step = self.steps.len() as u32 - 1;
+                    self.next.push(Node { state, cost, step });
+                }
+            }
+            if let Some(tail_cost) = tail {
+                let initial = model.initial_state();
+                // Candidates are ordered nearest first, so zero is last.
+                let nonzero = cands.levels[..cands.count].partition_point(|&l| l > 0);
+                if nonzero > 0 {
+                    let eob = model.eob_rate(pos);
+                    model.level_rates(&initial, pos, &cands.levels[..nonzero], &mut rates);
+                    rates[..nonzero].iter_mut().for_each(|r| *r += eob);
+                }
+                for ((level, distortion), &rate) in cands.iter().zip(&rates).take(nonzero) {
+                    let cost = tail_cost + f64::from(distortion) + lambda * f64::from(rate);
+                    let mut state = initial.clone();
+                    model.advance(&mut state, pos, level);
+                    self.steps.push(Step {
+                        parent: NO_PARENT,
+                        level,
+                    });
+                    let step = self.steps.len() as u32 - 1;
+                    self.next.push(Node { state, cost, step });
+                }
+            }
+            tail = tail.zip(cands.zero()).map(|(t, d)| t + f64::from(d));
+            self.select_survivors(max_states);
+        }
+
+        let n = candidates.len();
+        levels[..n].fill(0);
+        let empty = tail.map(|t| t + lambda * f64::from(model.empty_rate()));
+        let mut best: Option<(f64, u32)> = None;
+        for node in &self.nodes {
+            let cost = node.cost + lambda * f64::from(model.final_rate(&node.state));
+            if best.is_none_or(|(c, _)| cost < c) {
+                best = Some((cost, node.step));
+            }
+        }
+        let Some((cost, mut step)) = best else {
+            return 0;
+        };
+        if empty.is_some_and(|e| e <= cost) {
+            return 0;
+        }
+        // The best path decided position 0 last; walk back towards its start.
+        let mut pos = 0;
+        loop {
+            let s = self.steps[step as usize];
+            levels[pos] = s.level;
+            if s.parent == NO_PARENT {
+                return pos + 1;
+            }
+            step = s.parent;
+            pos += 1;
+        }
+    }
+}
+
+impl<S: Clone + PartialEq> Trellis<S> {
+    /// A position whose only candidate is zero (most of a large block's high
+    /// frequencies): every survivor codes a zero, in place. Survivors are
+    /// not merged here even if their states become equal; the next position
+    /// with a choice merges them.
+    fn advance_with_zero<M: CoeffRateModel<State = S>>(
+        &mut self,
+        model: &mut M,
+        pos: usize,
+        distortion: f32,
+        lambda: f64,
+    ) {
+        let mut rate = [0.0];
+        for node in &mut self.nodes {
+            model.level_rates(&node.state, pos, &[0], &mut rate);
+            node.cost += f64::from(distortion) + lambda * f64::from(rate[0]);
+            model.advance(&mut node.state, pos, 0);
+            self.steps.push(Step {
+                parent: node.step,
+                level: 0,
+            });
+            node.step = self.steps.len() as u32 - 1;
+        }
+    }
+}
+
+impl<S: PartialEq> Trellis<S> {
+    /// Keep the `max_states` cheapest of the extended nodes whose states
+    /// differ: of two equal states only the cheaper survives, since every
+    /// later price is the same for both. Sorting first means each node is
+    /// compared with the survivors only.
+    fn select_survivors(&mut self, max_states: usize) {
+        self.next.sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost));
+        self.nodes.clear();
+        for node in self.next.drain(..) {
+            if self.nodes.len() == max_states {
+                break;
+            }
+            if !self.nodes.iter().any(|kept| kept.state == node.state) {
+                self.nodes.push(node);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A toy codec: each level costs `1 + level` bits after a nonzero level
+    /// and `2 + level` after a zero (the state is "previous level was
+    /// nonzero"), zeros cost half a bit, the end of block `eob_bits`.
+    struct Toy {
+        eob_bits: f32,
+    }
+
+    impl CoeffRateModel for Toy {
+        type State = bool;
+        fn initial_state(&self) -> bool {
+            true
+        }
+        fn eob_rate(&mut self, _scan_pos: usize) -> f32 {
+            self.eob_bits
+        }
+        fn level_rates(
+            &mut self,
+            state: &bool,
+            _scan_pos: usize,
+            levels: &[u32],
+            bits: &mut [f32],
+        ) {
+            for (&level, bits) in levels.iter().zip(bits) {
+                *bits = match (level, state) {
+                    (0, _) => 0.5,
+                    (l, true) => 1.0 + l as f32,
+                    (l, false) => 2.0 + l as f32,
+                };
+            }
+        }
+        fn advance(&self, state: &mut bool, _scan_pos: usize, level: u32) {
+            *state = level != 0;
+        }
+        fn empty_rate(&mut self) -> f32 {
+            1.0
+        }
+    }
+
+    fn squared(original: f32) -> impl Fn(u32) -> f32 {
+        move |level| (original - level as f32).powi(2)
+    }
+
+    /// Cost of one level choice, priced as the bitstream would code it.
+    fn path_cost(model: &mut Toy, cands: &[Candidates], levels: &[u32], lambda: f32) -> f64 {
+        let dist: f64 = cands
+            .iter()
+            .zip(levels)
+            .map(|(c, &l)| f64::from(c.iter().find(|&(cl, _)| cl == l).expect("candidate").1))
+            .sum();
+        let Some(last) = levels.iter().rposition(|&l| l != 0) else {
+            return dist + f64::from(lambda * model.empty_rate());
+        };
+        let mut rate = model.eob_rate(last);
+        let mut state = model.initial_state();
+        for pos in (0..=last).rev() {
+            let mut bits = [0.0];
+            model.level_rates(&state, pos, &levels[pos..=pos], &mut bits);
+            rate += bits[0];
+            model.advance(&mut state, pos, levels[pos]);
+        }
+        dist + f64::from(lambda) * f64::from(rate)
+    }
+
+    /// Exhaustive minimum over all candidate combinations.
+    fn brute_force(model: &mut Toy, cands: &[Candidates], lambda: f32) -> f64 {
+        let total: usize = cands.iter().map(|c| c.count).product();
+        (0..total)
+            .map(|mut code| {
+                let levels: Vec<u32> = cands
+                    .iter()
+                    .map(|c| {
+                        let level = c.levels[code % c.count];
+                        code /= c.count;
+                        level
+                    })
+                    .collect();
+                path_cost(model, cands, &levels, lambda)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn candidates_follow_the_nearest_level() {
+        let c = Candidates::around(0, squared(0.2));
+        assert_eq!(&c.levels[..c.count], &[0]);
+        let c = Candidates::around(2, squared(2.2));
+        assert_eq!(&c.levels[..c.count], &[2, 1, 0]);
+        let c = Candidates::around(5, squared(4.6));
+        assert_eq!(&c.levels[..c.count], &[5, 4]);
+    }
+
+    #[test]
+    fn zero_lambda_keeps_the_nearest_levels() {
+        let originals: [f32; 4] = [3.2, 0.9, 0.1, 1.4];
+        let cands: Vec<_> = originals
+            .iter()
+            .map(|&o| Candidates::around(o.round() as u32, squared(o)))
+            .collect();
+        let mut levels = [9; 4];
+        let eob =
+            Trellis::default().quantize(&mut Toy { eob_bits: 3.0 }, &cands, 0.0, 4, &mut levels);
+        assert_eq!(levels, [3, 1, 0, 1]);
+        assert_eq!(eob, 4);
+    }
+
+    #[test]
+    fn exact_search_matches_brute_force() {
+        // Deterministic pseudo-random coefficients and λ values.
+        let mut seed = 12345_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as f32 / 65536.0
+        };
+        for _ in 0..200 {
+            let lambda = next() * 4.0;
+            let originals: Vec<f32> = (0..7).map(|_| next() * 3.5).collect();
+            let cands: Vec<_> = originals
+                .iter()
+                .map(|&o| Candidates::around(o.round() as u32, squared(o)))
+                .collect();
+            let mut model = Toy {
+                eob_bits: 1.0 + next() * 4.0,
+            };
+            let best = brute_force(&mut model, &cands, lambda);
+            let mut levels = [0; 7];
+            // Two states (bool) merge exactly; a beam of 2 is the full DP.
+            let eob = Trellis::default().quantize(&mut model, &cands, lambda, 2, &mut levels);
+            let cost = path_cost(&mut model, &cands, &levels, lambda);
+            assert!((cost - best).abs() < 1e-3, "{levels:?}: {cost} vs {best}");
+            assert_eq!(
+                eob,
+                levels.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1)
+            );
+        }
+    }
+
+    #[test]
+    fn expensive_end_of_block_empties_a_weak_block() {
+        let cands = [Candidates::around(1, squared(0.6))];
+        let mut levels = [7];
+        let eob =
+            Trellis::default().quantize(&mut Toy { eob_bits: 20.0 }, &cands, 1.0, 4, &mut levels);
+        assert_eq!((eob, levels), (0, [0]));
+    }
+}
