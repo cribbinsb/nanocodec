@@ -52,10 +52,6 @@ impl TxSize {
     }
 }
 
-/// Dequantized coefficients are stored in 16 bits by the reference
-/// decoder; levels are capped so that `level * step >> shift` fits.
-const MAX_DEQUANTIZED: i32 = i16::MAX as i32;
-
 /// Quantizer steps of one plane type at one qindex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Steps {
@@ -95,7 +91,7 @@ pub(crate) enum Rounding {
 }
 
 impl Rounding {
-    const fn divisor(self) -> i32 {
+    pub(crate) const fn divisor(self) -> i32 {
         match self {
             Self::Intra => 3,
             Self::Inter => 6,
@@ -204,6 +200,7 @@ pub(crate) fn apply_planned_dead_zone(
 }
 
 pub(crate) fn quantize(
+    dsp: &nc_dsp::Dsp,
     tx: TxSize,
     lossless: bool,
     coefficients: &[i32],
@@ -230,50 +227,9 @@ pub(crate) fn quantize(
         levels[..area].fill(0);
         return false;
     }
-    let dc = Divider::new(steps.dc, rounding, shift);
-    let ac = Divider::new(steps.ac, rounding, shift);
-    // DC apart, so the AC loop has no per-element branch (it vectorizes).
-    levels[0] = dc.signed_level(coefficients[0]);
-    let mut nonzero = levels[0] != 0;
-    for (&c, level) in coefficients[1..area].iter().zip(&mut levels[1..area]) {
-        *level = ac.signed_level(c);
-        nonzero |= *level != 0;
-    }
-    nonzero
-}
-
-/// One step's deadzone quantization by reciprocal multiplication. Exact:
-/// numerators stay below 2^17 and steps below 2^11, so the reciprocal's
-/// rounding error (under one step per 2^32) never reaches an integer.
-struct Divider {
-    reciprocal: u64,
-    offset: u32,
-    shift: u32,
-    cap: i32,
-}
-
-impl Divider {
-    fn new(step: i32, rounding: Rounding, shift: u32) -> Self {
-        Self {
-            reciprocal: (1u64 << 32).div_ceil(step as u64),
-            offset: (step / rounding.divisor()) as u32,
-            shift,
-            cap: ((MAX_DEQUANTIZED + 1) << shift) / step - 1,
-        }
-    }
-
-    /// The level of coefficient `c`, its sign restored.
-    fn signed_level(&self, c: i32) -> i32 {
-        let capped = self.level(c.unsigned_abs());
-        if c < 0 { -capped } else { capped }
-    }
-
-    /// `(magnitude << shift + offset) / step`, capped for the dequantizer.
-    fn level(&self, magnitude: u32) -> i32 {
-        // 32x32 coefficients are at half scale: quantize 2c with the step.
-        let numerator = u64::from((magnitude << self.shift) + self.offset);
-        (((numerator * self.reciprocal) >> 32) as i32).min(self.cap)
-    }
+    let dc = nc_dsp::Vp9QuantStep::new(steps.dc, rounding.divisor(), shift);
+    let ac = nc_dsp::Vp9QuantStep::new(steps.ac, rounding.divisor(), shift);
+    dsp.vp9_quantize(&coefficients[..area], &dc, &ac, &mut levels[..area])
 }
 
 /// Dequantize one coefficient level as the reference decoder does
@@ -410,6 +366,7 @@ mod tests {
             let steps = Steps::new(1, 0, 0);
             let mut levels = vec![0; area];
             assert!(quantize(
+                &nc_dsp::Dsp::new(),
                 tx,
                 false,
                 &coefficients,
@@ -454,6 +411,7 @@ mod tests {
             let steps = Steps::new(1, 0, 0);
             let mut levels = vec![0; area];
             quantize(
+                &nc_dsp::Dsp::new(),
                 tx,
                 false,
                 &coefficients,
@@ -461,30 +419,7 @@ mod tests {
                 Rounding::Intra,
                 &mut levels,
             );
-            assert!(dequantize_level(tx, 0, levels[0], steps) <= MAX_DEQUANTIZED);
-        }
-    }
-
-    #[test]
-    fn reciprocal_quantization_equals_division() {
-        for qindex in [1u8, 37, 120, 200, 255] {
-            let step = crate::tables::AC_QUANT[usize::from(qindex)];
-            for rounding in [
-                Rounding::Intra,
-                Rounding::Inter,
-                Rounding::Nearest,
-                Rounding::Fraction(4),
-                Rounding::Fraction(5),
-            ] {
-                for shift in [0, 1] {
-                    let divider = Divider::new(step, rounding, shift);
-                    for magnitude in (0..70_000u32).step_by(7) {
-                        let exact =
-                            ((magnitude << shift) as i32 + step / rounding.divisor()) / step;
-                        assert_eq!(divider.level(magnitude), exact.min(divider.cap));
-                    }
-                }
-            }
+            assert!(dequantize_level(tx, 0, levels[0], steps) <= i32::from(i16::MAX));
         }
     }
 
@@ -502,6 +437,7 @@ mod tests {
         );
         let mut levels = [0; 16];
         quantize(
+            &nc_dsp::Dsp::new(),
             TxSize::Tx4,
             true,
             &coefficients,

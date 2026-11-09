@@ -493,6 +493,7 @@ impl CodecBackend for Vp9Backend {
                 );
                 let levels = &mut scratch.levels[..area];
                 transform::quantize(
+                    &self.dsp,
                     plane_tx,
                     self.lossless,
                     coefficients,
@@ -1585,6 +1586,7 @@ impl Vp9Backend {
                 let nonzero = !drop_residual
                     && !certainly_zero
                     && transform::quantize(
+                        &self.dsp,
                         plane_tx,
                         self.lossless,
                         coefficients,
