@@ -51,7 +51,16 @@ fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
     }
     (chosen, cost)
 }
-pub(crate) fn decide(dsp: &Dsp, source: &Picture, recon: &Picture, lambda: f32) -> Vec<CtuSao> {
+/// Choose each CTU's edge-offset classes and offsets. Statistics read every
+/// `row_step`-th row (1..=4, weighted back to the full count: HEVC's
+/// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
+pub(crate) fn decide(
+    dsp: &Dsp,
+    source: &Picture,
+    recon: &Picture,
+    lambda: f32,
+    row_step: usize,
+) -> Vec<CtuSao> {
     let mut all = Vec::new();
     for y in (0..recon.height()).step_by(CTU_SIZE) {
         for x in (0..recon.width()).step_by(CTU_SIZE) {
@@ -67,11 +76,12 @@ pub(crate) fn decide(dsp: &Dsp, source: &Picture, recon: &Picture, lambda: f32) 
                     let mut cost = lambda * 3.; // EO selector and two class bits beyond off.
                     let mut values = [[0; 4]; 3];
                     for &plane in planes {
-                        let stats = dsp.sao_edge_stats(
+                        let stats = dsp.sao_edge_stats_sampled(
                             class,
                             &source.plane(plane).view(),
                             &recon.plane(plane).view(),
                             bounds(recon, plane, x, y, class),
+                            row_step,
                         );
                         let (offsets, rd) = offsets(stats, lambda);
                         values[plane as usize] = offsets;

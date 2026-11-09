@@ -22,6 +22,11 @@ nc_encoder::param_group! {
             "inter luma quantiser rounding offset (1/512 step; HEVC's 128, HM 85): lower widens the dead zone",
         chroma_inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
             "inter chroma quantiser rounding offset (1/512 step): higher keeps more colour detail",
+        // HEVC Default's 4: there, +0.5% / +0.75% PSNR-YUV / VMAF BD vs 2
+        // for -2.7% instructions; SAO statistics are 18% of a VVC P frame
+        // at every row (pan_jaad_0101 300 kbps, callgrind).
+        sao_stats_row_step: 4.0, [1.0, 4.0],
+            "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
     }
@@ -73,6 +78,7 @@ pub struct VvcBackend {
     sao: Vec<crate::sao::CtuSao>,
     contexts: Contexts,
     chroma_search: bool,
+    sao_stats_row_step: usize,
     angular_candidates: usize,
     planner_angular_candidates: usize,
 }
@@ -118,6 +124,7 @@ impl CodecBackend for VvcBackend {
             rate_control: false,
             planner_angular_candidates: params.planner_angular_candidates.round() as usize,
             chroma_search: params.chroma_search >= 0.5,
+            sao_stats_row_step: params.sao_stats_row_step.round() as usize,
             angular_candidates: params.angular_candidates.round() as usize,
             items: Vec::new(),
             sao: Vec::new(),
@@ -358,7 +365,13 @@ impl CodecBackend for VvcBackend {
     }
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
-        self.sao = crate::sao::decide(&self.dsp, source, recon, self.lambda);
+        self.sao = crate::sao::decide(
+            &self.dsp,
+            source,
+            recon,
+            self.lambda,
+            self.sao_stats_row_step,
+        );
         crate::sao::apply(&self.dsp, recon, &self.sao);
     }
     fn commit_frame(&mut self) {
