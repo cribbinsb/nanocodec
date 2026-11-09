@@ -32,9 +32,10 @@ Every encoder, ours and the references, runs its own real-time rate control on t
 x264 `medium --tune zerolatency` without B-frames. The vertical axis is class-balanced BD-rate on the achieved
 rates (the J composite of PSNR-YUV, VMAF NEG and MS-SSIM; lower is better, bars are the per-clip interquartile
 range); the horizontal axis is single-thread encode speed on one Jetson Orin Nano core at the 600 kbps rung.
-Our HEVC, AV1, VP9 and AV2 sit around −40% at 25–65 fps, on or near the Pareto front with SVT-AV1 (whose
-slower M8 preset is the best quality point, at 14 fps); our H.264 is level with x264 medium at 3× its speed and
-21% ahead of openh264; our just-merged VVC is not yet competitive. Table, selected head-to-head pairs and the
+Our AV1, AV2, VP9 and HEVC sit at −42 to −45% at 25–48 fps: level with SVT-AV1's best quality point (its slower
+M8 preset, −45% at 14 fps) at two to three times its speed, and our AV1 and HEVC are on the Pareto front. The Fast
+presets give −37 to −39% at 46–73 fps. Our H.264 is 7% ahead of x264 medium at 3× its speed and 24% ahead of
+openh264; our young VVC is level with x265 medium and superfast at 1.7–2.5× their speed. Table, selected head-to-head pairs and the
 method: [docs/results/bd-vs-speed.md](docs/results/bd-vs-speed.md).
 
 The headline comparison is **real-use CBR**: every encoder, ours and the anchors, runs its own rate control at
@@ -52,18 +53,18 @@ and that this advantage disappears under NEG. Plain VMAF is in the last column f
 
 | nanocodec | vs | PSNR-YUV | VMAF NEG | MS-SSIM | (VMAF) |
 |---|---|---:|---:|---:|---:|
-| H.264 | openh264 (realtime) | **−23.8%** | **−27.1%** | **−15.4%** | −30.2% |
-| HEVC | SVT-AV1 M12 `--rtc` | **−16.7%** | −0.3% | **−18.4%** | −24.4% |
-| AV1 | SVT-AV1 M12 `--rtc` | **−18.9%** | **−4.9%** | **−11.2%** | −24.1% |
-| VP9 | our HEVC | **−3.0%** | **−2.8%** | +7.5% | +11.7% |
-| AV2 | our AV1 | **−0.6%** | **−7.1%** | **−15.1%** | +26.1% |
+| H.264 | openh264 (realtime) | **−25.4%** | **−31.3%** | **−18.2%** | −34.3% |
+| HEVC | SVT-AV1 M12 `--rtc` | **−21.6%** | **−8.6%** | **−20.7%** | −26.8% |
+| AV1 | SVT-AV1 M12 `--rtc` | **−33.2%** | **−13.8%** | **−24.0%** | −30.3% |
+| VP9 | our HEVC | **−4.8%** | **−3.4%** | +3.7% | +10.8% |
+| AV2 | our AV1 | +4.0% | +0.7% | +0.8% | +3.5% |
 
-Our H.264 is clearly ahead of openh264 on every metric. Our HEVC and AV1 beat SVT-AV1's realtime mode by 17–19% on
-PSNR and 11–18% on MS-SSIM; on VMAF NEG, HEVC is level and AV1 is about 5% ahead. Our worst frames are much better
-than SVT's (worst-1% PSNR BD about −36%), and none of our points breaks the 1 s buffer.
+Our H.264 is clearly ahead of openh264 on every metric. Our HEVC and AV1 beat SVT-AV1's realtime mode by 22–33% on
+PSNR, 21–24% on MS-SSIM and 9–14% on VMAF NEG. Our worst frames are much better than SVT's (worst-1% PSNR BD
+−40 to −45%), and none of our points breaks the 1 s buffer.
 
-VP9 and AV2 are compared against our own HEVC and AV1, since matching those is their goal. **Our AV2 beats our AV1**
-by about 7% on the combined measure (every content class better, worst frames 14% better). **Our VP9 is about level
+VP9 and AV2 are compared against our own HEVC and AV1, since matching those is their goal. **Our AV2 is level with
+our AV1** (0.7–4% behind): our AV1 gained more than our AV2 in the latest round of work. **Our VP9 is about level
 with our HEVC** overall: ahead on PSNR and VMAF NEG, behind on MS-SSIM, and still weaker on fast motion at low rates.
 On the fixed-QP scoreboard, our AV2 beats SVT-AV1 M12 by about 16% on PSNR.
 
@@ -73,10 +74,10 @@ All runs are single-threaded, low-latency (`--tune zerolatency`) and use no B-fr
 
 | nanocodec | vs | PSNR-YUV | VMAF NEG | MS-SSIM | (VMAF) |
 |---|---|---:|---:|---:|---:|
-| H.264 | x264 `veryfast` | **−18.9%** | **−20.0%** | **−6.8%** | −19.6% |
-| HEVC | x265 `superfast` | **−12.1%** | +0.9% | **−13.6%** | −16.8% |
+| H.264 | x264 `veryfast` | **−21.1%** | **−25.5%** | **−10.5%** | −24.7% |
+| HEVC | x265 `superfast` | **−17.2%** | **−6.6%** | **−16.2%** | −21.6% |
 
-Our HEVC runs at **about a fifth of x265 `superfast`'s CPU**.
+Our HEVC runs at **about a quarter of x265 `superfast`'s CPU** (48 vs 12 fps on one Jetson core).
 
 ### On content we never tuned on
 

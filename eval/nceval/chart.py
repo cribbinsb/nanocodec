@@ -57,10 +57,11 @@ from .stages import balanced_parts
 #: The neutral anchor every point is compared with (BD 0, speed 1).
 ANCHOR = "x264-medium"
 #: Our points: (family, chart label).
-OURS = (("nanocodec-h264", "H.264"), ("nanocodec-hevc", "HEVC"),
+OURS = (("nanocodec-h264", "H.264"), ("nanocodec-h264@h264-fast", "H.264 Fast"),
+        ("nanocodec-hevc", "HEVC"),
         ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-av1", "AV1"),
         ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-vp9", "VP9"),
-        ("nanocodec-av2", "AV2"), ("nanocodec-vvc", "VVC"))
+        ("nanocodec-vp9@vp9-fast", "VP9 Fast"), ("nanocodec-av2", "AV2"), ("nanocodec-vvc", "VVC"))
 #: Reference encoders: (family, chart label). Families are cbr.anchor_families.
 REFERENCES = (("openh264-baseline", "openh264"),
               ("x264-ultrafast", "x264 ultrafast"), ("x264-veryfast", "x264 veryfast"),
@@ -84,13 +85,14 @@ OUTPUT_STEM = "bd-vs-speed"
 #: same real-use points, without the neutral anchor in between.
 SELECTED_PAIRS = (
     ("nanocodec-h264", "openh264-baseline"), ("nanocodec-h264", "x264-veryfast"),
-    ("nanocodec-h264", "x264-medium"),
+    ("nanocodec-h264", "x264-medium"), ("nanocodec-h264@h264-fast", "x264-veryfast"),
     ("nanocodec-hevc", "x265-medium"), ("nanocodec-hevc@hevc-fast", "x265-superfast"),
     ("nanocodec-hevc", "svtav1-m12"),
     ("nanocodec-av1", "openh264-baseline"), ("nanocodec-av1@av1-fast", "openh264-baseline"),
     ("nanocodec-av1", "svtav1-m8"), ("nanocodec-av1", "svtav1-m12"),
     ("nanocodec-av1@av1-fast", "svtav1-m12"), ("nanocodec-av1", "libaom-av1-cpu8"),
-    ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-av2", "svtav1-m8"),
+    ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-vp9@vp9-fast", "libvpx-vp9-cpu9"),
+    ("nanocodec-av2", "svtav1-m8"),
     ("nanocodec-vvc", "x265-medium"))
 
 
@@ -395,31 +397,55 @@ def marker(p: ChartPoint, cx: float, cy: float) -> str:
 LABEL_OFFSETS = ((10, 4, "start"), (-10, 4, "end"), (0, -11, "middle"), (0, 20, "middle"),
                  (10, -10, "start"), (10, 18, "start"), (-10, -10, "end"), (-10, 18, "end"),
                  (0, -26, "middle"), (0, 34, "middle"), (16, -24, "start"), (-16, -24, "end"),
-                 (16, 32, "start"), (-16, 32, "end"), (0, -40, "middle"), (0, 48, "middle"))
+                 (16, 32, "start"), (-16, 32, "end"), (0, -40, "middle"), (0, 48, "middle"),
+                 (24, -38, "start"), (-24, -38, "end"), (24, 46, "start"), (-24, 46, "end"),
+                 (0, -54, "middle"), (0, 62, "middle"))
 LEADER_FROM = 8
 CHAR_WIDTH = {False: 6.6, True: 7.3}  # px per character at 12 px, regular / bold
+#: A label without a leader must be at least this much nearer its own marker than
+#: any other marker (px), so that a reader pairs it with the right point.
+LABEL_CLEARANCE = 4.0
 
 
-def place_labels(items: list[tuple[ChartPoint, float, float]]
+def chart_label(p: ChartPoint) -> str:
+    """A point's label on the chart, with its flagged / partial mark."""
+    return p.label + (" (flagged)" if p.flagged else PARTIAL_MARK if p.partial else "")
+
+
+def box_distance(box: tuple[float, float, float, float], x: float, y: float) -> float:
+    """Distance from a point to the nearest edge of a box (0 inside it)."""
+    return math.hypot(max(box[0] - x, 0.0, x - box[2]), max(box[1] - y, 0.0, y - box[3]))
+
+
+def place_labels(items: list[tuple[ChartPoint, float, float]],
+                 bars: list[tuple[float, float, float, float]]
                  ) -> dict[str, tuple[float, float, str, bool]]:
     """Greedy label placement: our points first, then top to bottom; each label
-    takes the nearest LABEL_OFFSETS spot that overlaps no marker or earlier
-    label. Returns (x, y, text-anchor, needs a leader line) per family."""
+    takes the nearest LABEL_OFFSETS spot that overlaps no marker, spread bar
+    (boxes in `bars`) or earlier label and, unless it gets a leader line, is unambiguous (nearer its own
+    marker than any other by LABEL_CLEARANCE). Returns (x, y, text-anchor,
+    needs a leader line) per family."""
     taken: list[tuple[float, float, float, float]] = [
-        (cx - 8, cy - 8, cx + 8, cy + 8) for _, cx, cy in items]
+        (cx - 8, cy - 8, cx + 8, cy + 8) for _, cx, cy in items] + list(bars)
     placed = {}
     for p, cx, cy in sorted(items, key=lambda i: (not i[0].ours, i[2])):
-        w, h = CHAR_WIDTH[p.ours] * (len(p.label) + 1) + 4, 14
+        w, h = CHAR_WIDTH[p.ours] * (len(chart_label(p)) + 1) + 4, 14
+        others = [(ox, oy) for q, ox, oy in items if q.family != p.family]
 
         def box(index: int) -> tuple[float, float, float, float]:
             dx, dy, anchor = LABEL_OFFSETS[index]
             x0 = cx + dx - (w if anchor == "end" else w / 2 if anchor == "middle" else 0)
             return (x0, cy + dy - h + 3, x0 + w, cy + dy + 3)
 
-        free = [i for i in range(len(LABEL_OFFSETS))
-                if not any(box(i)[0] < b[2] and b[0] < box(i)[2] and box(i)[1] < b[3]
-                           and b[1] < box(i)[3] for b in taken)]
-        index = free[0] if free else 0
+        def usable(index: int) -> bool:
+            b = box(index)
+            if any(b[0] < t[2] and t[0] < b[2] and b[1] < t[3] and t[1] < b[3] for t in taken):
+                return False
+            own = box_distance(b, cx, cy)
+            return index >= LEADER_FROM or all(
+                own + LABEL_CLEARANCE < box_distance(b, ox, oy) for ox, oy in others)
+
+        index = next((i for i in range(len(LABEL_OFFSETS)) if usable(i)), 0)
         taken.append(box(index))
         dx, dy, anchor = LABEL_OFFSETS[index]
         placed[p.family] = (cx + dx, cy + dy, anchor, index >= LEADER_FROM)
@@ -477,7 +503,12 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) 
             out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{frame.y(p.iqr[0]):.1f}" '
                        f'y2="{frame.y(p.iqr[1]):.1f}" stroke="{colour}" stroke-opacity="0.45" '
                        f'stroke-width="2"/>')
-    labels = place_labels(items)
+    # the spread bars and the anchor's 0% line, which labels must not cross
+    zero = frame.y(0)
+    bars = [(cx - 1, frame.y(p.iqr[1]), cx + 1, frame.y(p.iqr[0]))
+            for p, cx, _ in items if p.iqr] + [
+        (frame.left, zero - 1, frame.left + frame.width, zero + 1)]
+    labels = place_labels(items, bars)
     for p, cx, cy in items:
         speed = f", {p.speed:.2f}× x264 medium" if p.speed else ""
         out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, '
@@ -489,9 +520,8 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) 
             out.append(f'<line x1="{cx:.1f}" y1="{start_y:.1f}" x2="{tx:.1f}" '
                        f'y2="{end_y:.1f}" stroke="{MUTED}" stroke-width="0.75"/>')
         weight = ' font-weight="600"' if p.ours else ""
-        label = p.label + (" (flagged)" if p.flagged else PARTIAL_MARK if p.partial else "")
         out.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" fill="{INK}"'
-                   f'{weight}>{label}</text>')
+                   f'{weight}>{chart_label(p)}</text>')
     legend_y = frame.top + frame.height + 62
     keys = [(ChartPoint("nanocodec", "nanocodec (ours)", True, 0, 0, None, 0, 0, (), 0, 0),
              "nanocodec (ours)"),
@@ -552,8 +582,8 @@ METHODOLOGY = """\
   (150 frames, 720p) on lowlight_city_night, crowd_mot17_09 and bodycam_bc1;
   fps = 1000 / geometric-mean ms per frame; speed = geometric mean of the per-clip
   anchor / point time ratios.
-- **Caveats:** our VVC is a just-merged first version (772bc055), measured with its
-  own build; speed is single-core on one ARM core (x86 ratios differ, mostly in
+- **Caveats:** our VVC is an early version (rate control and quality work are
+  ongoing); speed is single-core on one ARM core (x86 ratios differ, mostly in
   SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
   (cheaper than their CBR mode by a few percent); the quality axis is 11 short clips,
   so differences of a few percent are within the per-clip spread; the reference

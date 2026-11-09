@@ -4,27 +4,29 @@
 
 | Encoder | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | fps (Jetson, 1 core) | speed vs x264 medium | clips | notes |
 |---|---:|---:|---|---:|---:|---:|---|
-| SVT-AV1 M8 | -45.2% | -46.3% | -49.9 … -42.0 | 14.3 | 0.53× | 10/11 | Pareto; 1 rate-invalid pts |
-| **AV2** | -41.0% | -38.7% | -43.1 … -38.8 | 25.5 | 0.95× | 9/11 | Pareto |
-| **HEVC** | -40.4% | -40.9% | -45.2 … -36.7 | 49.3 | 1.83× | 10/11 | Pareto |
-| **AV1** | -40.4% | -44.8% | -44.0 … -38.5 | 45.0 | 1.68× | 7/11 | † no static clip with a reliable overlap: mean over the other classes |
-| **VP9** | -40.2% | -43.1% | -43.8 … -36.4 | 37.3 | 1.39× | 9/11 |  |
+| **AV1** | -45.3% | -50.2% | -48.3 … -41.7 | 38.1 | 1.45× | 8/11 | Pareto |
+| SVT-AV1 M8 | -45.2% | -46.3% | -49.9 … -42.0 | 14.3 | 0.53× | 10/11 | 1 rate-invalid pts |
+| **AV2** | -43.7% | -45.7% | -46.3 … -41.5 | 25.5 | 0.96× | 9/11 |  |
+| **VP9** | -43.1% | -45.1% | -46.2 … -39.6 | 33.3 | 1.24× | 10/11 |  |
+| **HEVC** | -42.2% | -42.8% | -46.2 … -40.3 | 48.2 | 1.83× | 10/11 | Pareto |
 | SVT-AV1 M10 | -39.7% | -39.5% | -46.0 … -33.3 | 39.3 | 1.47× | 10/11 | 1 rate-invalid pts |
-| **HEVC Fast** | -37.7% | -38.1% | -40.2 … -37.0 | 63.9 | 2.38× | 10/11 | Pareto |
+| **VP9 Fast** | -39.2% | -39.8% | -41.9 … -36.4 | 46.4 | 1.75× | 10/11 |  |
+| **HEVC Fast** | -37.7% | -37.9% | -40.9 … -36.6 | 72.6 | 2.73× | 10/11 | Pareto |
+| **AV1 Fast** | -37.1% | -38.6% | -41.4 … -32.2 | 59.9 | 2.26× | 9/11 |  |
 | x265 medium | -36.2% | -34.9% | -39.3 … -32.9 | 8.0 | 0.30× | 10/11 |  |
-| **AV1 Fast** | -35.9% | -37.3% | -41.1 … -32.2 | 60.6 | 2.26× | 9/11 |  |
 | x265 superfast | -35.7% | -36.0% | -38.5 … -29.4 | 12.1 | 0.45× | 10/11 |  |
-| SVT-AV1 M12 | -32.4% | -29.7% | -38.4 … -28.1 | 70.9 | 2.67× | 10/11 | Pareto; 1 rate-invalid pts |
+| **VVC** | -35.3% | -31.1% | -39.6 … -33.6 | 20.1 | 0.75× | 10/11 |  |
+| SVT-AV1 M12 | -32.4% | -29.7% | -38.4 … -28.1 | 70.9 | 2.67× | 10/11 | 1 rate-invalid pts |
 | x265 ultrafast | -31.7% | -31.0% | -37.2 … -22.9 | 17.1 | 0.64× | 10/11 |  |
 | libaom rt 8 | -31.4% | -26.2% | -36.7 … -26.2 | 17.4 | 0.65× | 10/11 | 4 rate-invalid pts |
 | SVT-AV1 M13 | -30.6% | -31.0% | -35.6 … -24.3 | 79.2 | 2.96× | 10/11 | Pareto; 1 rate-invalid pts |
 | libaom rt 10 | -29.2% | -25.4% | -31.9 … -25.9 | 22.3 | 0.83× | 9/11 | 4 rate-invalid pts |
 | libvpx VP9 rt 9 | -10.1% | -2.5% | -14.3 … -6.5 | 47.8 | 1.78× | 11/11 | 10 rate-invalid pts |
 | libvpx VP9 rt 7 | -9.4% | -3.2% | -14.9 … +0.3 | 30.0 | 1.12× | 11/11 | 9 rate-invalid pts |
-| **H.264** | -3.2% | -11.7% | -28.9 … +5.4 | 85.4 | 3.19× | 10/11 | Pareto |
-| x264 medium | +0.0% | +0.0% | +0.0 … +0.0 | 26.8 | 1.00× | 11/11 | 2 rate-invalid pts |
-| **VVC** | +2.3% | +11.8% | -25.7 … +13.6 | 11.9 | 0.44× | 10/11 | 8 rate-invalid pts |
-| x264 veryfast | +7.3% | +6.3% | +1.8 … +12.2 | 85.4 | 3.18× | 11/11 | Pareto |
+| **H.264** | -7.1% | -14.2% | -30.5 … +1.8 | 84.6 | 3.16× | 10/11 | Pareto |
+| **H.264 Fast** | -5.4% | -13.2% | -28.9 … +3.1 | 88.8 | 3.35× | 10/11 | Pareto |
+| x264 medium | +0.0% | +0.0% | +0.0 … +0.0 | 26.7 | 1.00× | 11/11 | 2 rate-invalid pts |
+| x264 veryfast | +7.3% | +6.3% | +1.8 … +12.2 | 85.4 | 3.18× | 11/11 |  |
 | openh264 | +23.1% | +23.1% | -23.3 … +58.1 | 111.5 | 4.17× | 11/11 | Pareto; 15 rate-invalid pts |
 | x264 ultrafast | +40.1% | +58.9% | +17.7 … +56.3 | 190.5 | 7.11× | 11/11 | Pareto |
 
@@ -34,21 +36,23 @@ Direct BD-rate of our encoders against the reference encoders, on the same point
 
 | nanocodec | vs | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | clips |
 |---|---|---:|---:|---|---:|
-| H.264 | openh264 | -21.0% | -22.5% | -29.5 … -13.2 | 11/11 |
-| H.264 | x264 veryfast | -14.1% | -20.0% | -32.2 … -1.6 | 10/11 |
-| H.264 | x264 medium | -3.2% | -11.7% | -28.9 … +5.4 | 10/11 |
-| HEVC | x265 medium | -8.4% | -9.8% | -22.3 … +1.8 | 11/11 |
-| HEVC Fast | x265 superfast | -5.9% | -9.9% | -19.4 … +4.9 | 11/11 |
-| HEVC | SVT-AV1 M12 | -13.0% | -18.2% | -20.3 … -10.1 | 11/11 |
-| AV1 | openh264 | -52.0% | -55.3% | -62.4 … -34.4 | 10/11 |
-| AV1 Fast | openh264 | -47.4% | -47.7% | -59.6 … -25.7 | 10/11 |
-| AV1 | SVT-AV1 M8 | +3.7% | -0.7% | -3.8 … +12.5 | 11/11 |
-| AV1 | SVT-AV1 M12 | -20.1% | -30.4% | -29.7 … -12.0 | 11/11 |
-| AV1 Fast | SVT-AV1 M12 | -10.2% | -14.8% | -21.3 … -0.0 | 11/11 |
-| AV1 | libaom rt 8 | -15.4% | -23.2% | -21.2 … -10.3 | 11/11 |
-| VP9 | libvpx VP9 rt 7 | -33.0% | -41.8% | -37.8 … -29.5 | 10/11 |
-| AV2 | SVT-AV1 M8 | +5.1% | +13.1% | -7.8 … +12.8 | 11/11 |
-| VVC | x265 medium | +57.4% | +69.3% | +7.2 … +103.2 | 11/11 |
+| H.264 | openh264 | -24.0% | -24.7% | -31.6 … -14.9 | 11/11 |
+| H.264 | x264 veryfast | -17.4% | -22.2% | -33.7 … -5.7 | 10/11 |
+| H.264 | x264 medium | -7.1% | -14.2% | -30.5 … +1.8 | 10/11 |
+| H.264 Fast | x264 veryfast | -16.1% | -21.3% | -32.2 … -4.2 | 10/11 |
+| HEVC | x265 medium | -11.0% | -12.6% | -22.8 … +0.4 | 11/11 |
+| HEVC Fast | x265 superfast | -5.6% | -9.2% | -19.1 … +4.7 | 11/11 |
+| HEVC | SVT-AV1 M12 | -16.4% | -21.4% | -26.5 … -12.2 | 11/11 |
+| AV1 | openh264 | -53.3% | -56.7% | -64.0 … -37.7 | 10/11 |
+| AV1 Fast | openh264 | -48.2% | -48.5% | -60.4 … -25.7 | 10/11 |
+| AV1 | SVT-AV1 M8 | -0.6% | -4.9% | -7.6 … +8.1 | 11/11 |
+| AV1 | SVT-AV1 M12 | -23.5% | -33.6% | -33.1 … -15.2 | 11/11 |
+| AV1 Fast | SVT-AV1 M12 | -11.5% | -16.3% | -20.9 … -2.6 | 11/11 |
+| AV1 | libaom rt 8 | -18.4% | -25.9% | -23.6 … -12.3 | 11/11 |
+| VP9 | libvpx VP9 rt 7 | -35.1% | -42.3% | -39.1 … -32.9 | 10/11 |
+| VP9 Fast | libvpx VP9 rt 9 | -34.5% | -40.1% | -41.9 … -28.4 | 11/11 |
+| AV2 | SVT-AV1 M8 | -0.1% | -1.0% | -13.0 … +9.0 | 11/11 |
+| VVC | x265 medium | +2.0% | +8.1% | -18.0 … +17.4 | 11/11 |
 
 ## Method
 
@@ -56,7 +60,7 @@ Direct BD-rate of our encoders against the reference encoders, on the same point
   --rc-lookahead 0 --no-scenecut --threads 1`, ABR with a 1 s VBV at each target.
   BD 0 % and speed 1× by definition.
 - **Points:** every encoder in its own real-time rate control at the same targets:
-  ours in CBR (`--bitrate`, 1 s buffer; build b24f626e (VVC: 772bc055), its presets), openh264
+  ours in CBR (`--bitrate`, 1 s buffer; build a7780822, its presets), openh264
   realtime (medium complexity, CAVLC), SVT-AV1 v4.3.0 `--rtc --rc 2` (CBR, 1 s buffer),
   x264 / x265 4.2 as the anchor (zero latency, no B-frames, one thread / no pools),
   libvpx v1.16.0 VP9 and libaom v3.15.3 AV1 in realtime CBR (`--rt --end-usage=cbr
@@ -85,8 +89,8 @@ Direct BD-rate of our encoders against the reference encoders, on the same point
   (150 frames, 720p) on lowlight_city_night, crowd_mot17_09 and bodycam_bc1;
   fps = 1000 / geometric-mean ms per frame; speed = geometric mean of the per-clip
   anchor / point time ratios.
-- **Caveats:** our VVC is a just-merged first version (772bc055), measured with its
-  own build; speed is single-core on one ARM core (x86 ratios differ, mostly in
+- **Caveats:** our VVC is an early version (rate control and quality work are
+  ongoing); speed is single-core on one ARM core (x86 ratios differ, mostly in
   SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
   (cheaper than their CBR mode by a few percent); the quality axis is 11 short clips,
   so differences of a few percent are within the per-clip spread; the reference

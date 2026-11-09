@@ -87,3 +87,21 @@ def test_pairs_table_marks_partial_pairs():
     table = chart.pairs_table([("openh264", point("nanocodec-av1", -52.0, scored=10,
                                                      ours=True, missing=("static",)))])
     assert "| nanocodec-av1 | openh264 | -52.0%† |" in table
+
+
+def test_labels_are_unambiguous_or_get_a_leader():
+    # three markers in a row: a label right of A would sit beside B
+    items = [(point("A", -40, ours=True), 100.0, 200.0), (point("B", -40, ours=True), 118.0, 200.0),
+             (point("C", -40), 136.0, 200.0)]
+    labels = chart.place_labels(items, bars=[])
+    for p, cx, cy in items:
+        tx, ty, _, leader = labels[p.family]
+        nearest = min(items, key=lambda i: (i[1] - tx) ** 2 + (i[2] - ty) ** 2)
+        assert leader or nearest[0].family == p.family or abs(tx - cx) <= 16
+
+
+def test_labels_avoid_bars():
+    p = point("A", -40, ours=True)
+    bar = (108.0, 150.0, 300.0, 250.0)  # blocks everything right of the marker
+    x, _, anchor, _ = chart.place_labels([(p, 100.0, 200.0)], bars=[bar])["A"]
+    assert x <= 100.0 or anchor != "start"
