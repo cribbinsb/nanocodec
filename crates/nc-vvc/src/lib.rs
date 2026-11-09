@@ -13,6 +13,7 @@ mod recon;
 mod syntax;
 pub use backend::{VvcBackend, VvcParams};
 mod decoder;
+mod decoder_blocks;
 mod decoder_cabac;
 mod decoder_headers;
 mod decoder_metadata;

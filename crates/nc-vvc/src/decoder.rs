@@ -167,6 +167,23 @@ impl Decoder {
         Ok(())
     }
 
+    fn decode_general(&self, rbsp: &[u8], kind: u8, temporal_id: u8) -> Result<Picture> {
+        let sequence = self.general_sequence.as_ref().unwrap();
+        let parameters = self.general_picture.as_ref().unwrap();
+        if usize::from(temporal_id - 1) >= sequence.dpb.len() {
+            return Err(DecodeError::Malformed("VVC temporal layer exceeds SPS"));
+        }
+        let header = crate::decoder_headers::SliceHeader::parse(
+            rbsp,
+            kind,
+            sequence,
+            parameters,
+            self.picture_header.as_deref(),
+        )?;
+        crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
+        Err(DecodeError::Unsupported("VVC general reconstruction"))
+    }
+
     fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<Picture> {
         let mut picture = None;
         for unit in units {
@@ -207,19 +224,7 @@ impl Decoder {
                     self.adaptation[kind][id] = Some(Box::new(parameters));
                 }
                 kind @ (0..=3 | 7..=10) if self.general_picture.is_some() => {
-                    if usize::from((unit[1] & 7) - 1)
-                        >= self.general_sequence.as_ref().unwrap().dpb.len()
-                    {
-                        return Err(DecodeError::Malformed("VVC temporal layer exceeds SPS"));
-                    }
-                    let _header = crate::decoder_headers::SliceHeader::parse(
-                        &rbsp,
-                        kind,
-                        self.general_sequence.as_ref().unwrap(),
-                        self.general_picture.as_ref().unwrap(),
-                        self.picture_header.as_deref(),
-                    )?;
-                    return Err(DecodeError::Unsupported("VVC general coding tree"));
+                    return self.decode_general(&rbsp, kind, unit[1] & 7);
                 }
                 kind @ (headers::IDR_N_LP | headers::TRAIL_NUT)
                     if picture.is_none() && self.pps_ready =>

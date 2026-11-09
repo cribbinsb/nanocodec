@@ -497,3 +497,8 @@ independent conformance oracle.
 > IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 > ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 > POSSIBILITY OF SUCH DAMAGE.
+
+
+`crates/nc-vvc/src/decoder_blocks/` adds coding-tree partitioning, rectangular
+residual syntax and dependent quantization, with `CABACReader`, `UnitPartitioner`
+and `ContextModelling` as syntax references under the same license.

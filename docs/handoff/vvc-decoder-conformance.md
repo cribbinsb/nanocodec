@@ -185,3 +185,56 @@ Evidence: `headers-own-guard.log`, `own-guard.json`, `key-guard.log`,
 `key-guard.json`, `headers-conformance.json`, `headers-unit.log`,
 `headers-quick-ci.log`. The general-header corpus test is ignored by default
 and must be run with `--include-ignored` after downloading the corpus.
+
+## General intra coding-tree syntax
+
+`decoder_blocks/` parses the CodingToolsSets_A_2 intra configuration with the
+existing CABAC reader, intra MPM/chroma syntax, and coefficient context banks.
+It adds QT/BT/TT availability and neighbour contexts, separate luma/chroma trees,
+CCLM mode signalling, joint-chroma residual signalling, rectangular coefficient
+groups and dependent-quantization state transitions. Unsupported tools are
+rejected before reading their bins. General reconstruction remains explicitly
+unsupported: **official pixel conformance is still 0/9**.
+
+Both pictures terminate correctly: 1,468 and 1,425 coding units. Independent
+VVdeC traces match all 2,051 coded transform blocks (plane, geometry and every
+signed coefficient) and all 2,320 luma CU locations/modes. The ignored
+`decoder_blocks::tests::official_intra_syntax` test pins reference fingerprints
+and checks sampled truncations. Five ordinary tests cover rectangular scan
+coverage, boundary/TT/chroma partition rules, and the general coefficient
+reader against the shared writer across sparse/dense/extreme-level patterns.
+The latter bypasses the square delegation path deliberately.
+
+Oracle evidence under the existing work directory:
+`reference-levels.trace`, `native-levels.trace`, `raw-trace-run.log`.
+`trace-source/` is a private copy of the pinned BSD-Clear VVdeC source with an
+ASCII coefficient trace added after dependent-quantization sign/state mapping;
+`raw-trace-build/` builds that copy. No decoded video files were written.
+
+Next: reconstruct the parsed units through shared DSP: rectangular DCT-II,
+rectangular intra (including wide-angle mapping/reference substitution), CCLM,
+joint chroma inverse mixing and deblocking. Keep all existing square/own-stream
+paths unchanged and re-run the own-stream instruction guard. Then expand to
+CodingToolsSets_B inter syntax and the remaining advanced tools. The current
+parser intentionally accepts only dual-tree intra, CTU32, one tile, no WPP,
+no transform skip/MTS/LFNST or CU QP deltas, and no SAO/ALF/LMCS/scaling use.
+
+The six own-stream checks retain identical decoded MD5 and remain below the
+original baseline instruction counts (also below the preceding header build):
+
+| Check | Baseline | Coding-tree build | Change |
+| --- | ---: | ---: | ---: |
+| static / 22 | 223,178,685 | 219,029,341 | -1.859% |
+| static / 48 | 77,465,513 | 75,781,183 | -2.174% |
+| pan / 22 | 303,398,256 | 296,588,595 | -2.244% |
+| pan / 48 | 83,726,129 | 82,219,693 | -1.799% |
+| key-only / 22 | 159,131,895 | 156,724,038 | -1.513% |
+| key-only / 48 | 49,374,202 | 49,248,580 | -0.254% |
+
+Candidate SHA-256 `627565f7ab50d40a730d97fbb6c2976be14d09ff124b98c7041b2f6f8d5b1e68`.
+Evidence: `blocks-own-guard.log`, `blocks-key-guard.log`, `blocks-unit.log`.
+Quick CI passed (workspace clippy/tests, 924,255 AVX2 checkasm cases, layering,
+VP9/AV2 browser smoke). The actual official runner remains 0/9:
+CodingToolsSets_A/B now reach `VVC general reconstruction`; the other seven
+stop at the explicit unsupported coding-tool guard. See
+`blocks-quick-ci.log` and `blocks-conformance.{json,log}`.
