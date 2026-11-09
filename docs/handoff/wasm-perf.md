@@ -184,7 +184,7 @@ in two halves, decoder handing over 16-line runs) remains to be done.
 
 | Commit | Change | Effect |
 |---|---|---|
-| (this) | `decode_shown()` / `shown()` in the HEVC, H.264 and VP9 decoders (`nc_common::ShownPicture`: cropped plane views of the decoder's own picture, valid until the next decode); nc-web shows, converts, dumps and scores from the views | WASM decode-only, interleaved A/B best of 5 (load ~15): 720p H.264 -13.4 %, HEVC -9.2 %, VP9 -6.5 %; 360p -1.1 to -1.5 % |
+| a5248940 | `decode_shown()` / `shown()` in the HEVC, H.264 and VP9 decoders (`nc_common::ShownPicture`: cropped plane views of the decoder's own picture, valid until the next decode); nc-web shows, converts, dumps and scores from the views | WASM decode-only, interleaved A/B best of 5 (load ~15): 720p H.264 -13.4 %, HEVC -9.2 %, VP9 -6.5 %; 360p -1.1 to -1.5 % |
 
 - HEVC shows the DPB picture by id (every picture stays in the DPB at least until the
   next picture's RPS); H.264 now shares every decoded picture through its pool
@@ -201,29 +201,40 @@ in two halves, decoder handing over 16-line runs) remains to be done.
   (median), every stream faster (-0.7 to -2.8 %). Kept: faster on the Jetson and in WASM,
   neutral on x86 wall time. Evidence `work/wasm-perf2/jetson-cabac-ab.txt`.
 
-## Open tasks
+## 16-line HEVC luma deblocking: tried, not landed (2026-11-09, wasm-perf2)
 
-1. **HEVC luma deblocking on a 16-line packed design** (native ~10 % of HEVC decode in
-   `hevc_luma`, WASM ~5 %). Plan:
-   - Kernel `hevc_luma16` in nc-dsp on `lpf_bytes`-style lanes: horizontal edges load
-     each position p3..q3 as one 16-byte row (16 lines); vertical edges load 16 rows of
-     8 bytes and transpose 16x8 bytes into 8 position vectors (two 8x8 byte transposes,
-     the SIMD128 one from b0044dfd). Widen each position to two i16x8 halves (AVX2: one
-     i16x16) for the arithmetic, which stays as today's generic `luma` (weak/strong
-     filters, `blend` by masks), narrow and store back.
-   - Decisions per 4-line segment stay scalar (four segments: lines 0 and 3 of each),
-     from stored `dp`/`dq`/`ends`/`step` lanes: the vectorised form was slower
-     (see above).
-   - Dsp API `hevc_deblock_luma_edge16(dst, (x, y), vertical, tc: [u8; 4], beta)`;
-     the scalar reference is two calls of the 8-line kernel; checkasm `check_hevc_deblock`
-     gains the 16-line case on every ISA (AVX2, NEON, SIMD128, relaxed).
-   - Decoder (`nc-hevc/src/dec/deblock.rs::filter_luma`): the row scan over the bS array
-     already finds edges per 8 lines; pair vertically adjacent 8-line pieces of the same
-     edge column (same `beta`; `tC` per segment) into one 16-line call, falling back to
-     8 lines at picture edges, exempt (PCM/bypass) sides and odd remainders.
-   - Measure: checkasm bench per 16 lines vs two 8-line calls (AVX2, SIMD128, NEON on
-     the Jetson), HEVC decode instructions (callgrind), interleaved WASM A/B (`ab.py`),
-     Jetson time; conformance 136/136.
+Built as planned except the byte-transpose loads: `Dsp::hevc_deblock_luma_edge16` (one
+`hevc_luma` kernel per ISA taking 8 or 16 lines, `HevcEdge::lines`; the 16-line call runs
+two 8-line passes with full vectors; scalar reference = two 8-line calls in checkasm), the
+kernel's loads/stores through pointers instead of per-sample slice checks, and the decoder
+pairing adjacent 8-line pieces of an edge with equal `β` and no exempt side
+(`LumaPiece` / `filter_pieces`, empty positions skipped inline in the loops). Exact:
+conformance 136/136, checkasm AVX2/NEON/SIMD128/relaxed, the 12 bench streams identical.
+Kept on the local branch `wasm-perf2` (commit "wip deblock16 v2") for reference.
+
+| Platform | Result |
+|---|---|
+| x86 (callgrind) | crowd 720p 1200k 4.410G -> 4.271G Ir (-3.1 %), static 360p 150k -2.0 %; the AVX2 kernel was 555 Ir per 8-line call, ~160 of them slice checks |
+| Jetson (time, 12 streams, core 3, interleaved) | +1.35 % (first version), +1.4 % with the kernel change alone (no pairing), +1.5 % with 64-byte function/loop alignment on both (so not layout); v2 (constant-line passes) +0.9 % |
+| WASM (ab.py, 720p / 360p) | +0.2 % / -0.3 %: neutral |
+| NEON checkasm (Jetson) | 8-line luma h 111 -> 116 ns, v 135 -> 152 ns (v2: 114 / 136); chroma 79 -> 70, 91 -> 80 ns; 16-line 189 / 238 ns (v2: 199 / 224) vs 2 x 111 / 2 x 135, yet whole decode is slower |
+| SIMD128 checkasm (node) | 8-line h 56 -> 50, v 91 -> 76 ns; 16-line no better than two 8-line calls (noise ~15 %) |
+
+Why it does not win:
+- On A78 the pointer form is slower: without the bounds checks LLVM keeps every row
+  address of the load live until the store (CSE), and the NEON kernel spills them
+  (85 `ldur` + 69 `ldr` vs 33 `ldr` before). The x86 instruction win does not carry over.
+- In WASM the engine's own bounds handling makes the slice checks nearly free, and the
+  kernel is decision/shuffle bound: H.264's fully vectorised 16-line luma runs 36 / 65 ns
+  (h / v) against HEVC's 56 / 91 ns for 8 lines. The scalar per-segment decisions with
+  their array round trips (`Decisions`: five 8-lane arrays filled by slices, reloaded as
+  vectors) are the likely cost; pairing only halves call overhead, which is small there.
+
+What would: per-lane decisions without memory round trips (segment sums by two
+`shuffle_bytes` broadcasts of lanes 0 and 3, compares as masks, as H.264's `generic`),
+re-measured with pointer loads that keep addresses short-lived (e.g. a running row
+pointer recomputed after the filter); then the 16-line pairing on top. Measure on the
+Jetson first: x86 instruction counts misled here.
 
 ## Next (by value)
 
