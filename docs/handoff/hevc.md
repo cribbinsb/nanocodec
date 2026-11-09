@@ -89,6 +89,19 @@ next HEVC Fast target.
 - Fast preset unchanged: the preset agent runs the 150 f Fast-bar check vs
   SVT (bodycam worst-1% is the risk) for both levers and for SAO skip alone.
 
+**Fast preset now skips SAO in unchanged CTBs (`05b3166a`).** The preset
+agent's Fast bar vs SVT (CBR train6, 150 f) passed for SAO skip alone
+(quality-neutral, balanced J-full −9.4 vs −9.1) and for SAO skip + coarse key
+intra. The 300 f single-key check (lowlight, crowd09, homes390) passed for SAO
+skip alone (Q −0.1% / +0.1%) but failed with `key_intra_coarse` (lowlight
+Q_low +3.8%, guard), so only SAO skip ships. Jetson, Fast at `05b3166a` vs SVT
+M12 (`t8.log`): lowlight 1.154x, crowd09 0.916x, bodycam_bc1 0.950x, **mean
+1.007x** (target ≤ 1.0). `hevc.fast_forward32_columns` (SIMD agent,
+`fc1895ea`) passes the Fast bar but measures −0.1% / +0.1% / −1.0% on the
+Jetson (mean 1.003x) and +0.2% x86 instructions: within noise, not applied.
+Lowlight (16-point forward 6.5–9%, SAO copies, `extend_borders`) is still the
+gap.
+
 **DC-fit gate for DC-only (not landed; branch `hevc-dc-gate`, `acbd8460`):**
 `hevc.inter_intra_dc_max_sse` keeps the coarse intra search where DC's luma
 SSE exceeds the value in λ per sample. At 0.5 it gives back +1.0% bc1 / +1.9%
