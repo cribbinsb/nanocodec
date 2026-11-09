@@ -504,8 +504,9 @@ Landed:
 - quantize zero test on the magnitude; dequantize in wrapping u32;
 - AV2 intra runs and smooth behind dispatch (`nc-dsp/src/av2_intra`,
   `Dsp::av2_intra_predict`), zone 2's left part as column runs;
-- AV2 deblocking: scalar decision (`segment_ramps`), SIMD ramps
-  (`DeblockFns::av2_ramps`);
+- AV2 deblocking: batched SIMD decisions per edge line
+  (`DeblockFns::av2_decide`, scalar reference `segment_ramps`), SIMD
+  ramps (`DeblockFns::av2_ramps`);
 - per-transform summaries in baseline-x86-64 operations, and sparse
   quantize/dequantize by 16-level chunks.
 
@@ -522,29 +523,47 @@ positions (66dce17), deblock decision lines cache p2..q2 (d650e92),
 test (7860746). Each loop cut is now worth 0.3–0.5% of P; the 1.5× AV1
 target (~129M/P) needs structural cuts (fewer RD trials/estimates per
 block, a copy-on-write estimate scratch instead of an 8 KB `TileCdfs` copy
-per estimate, fewer intra trials on P frames). Largest remaining exact
-item: a batched AV2 deblock decision kernel (~21M/P in `filter_picture`).
+per estimate, fewer intra trials on P frames).
 
-Batched deblock decision kernel (design, not started):
-- Order: AVM only orders edges along each line. Vertical edges may run
-  column by column (all 4-row segments of column x, then x + 4), and
-  horizontal edges row by row. Segments of one edge column (or row) are
-  independent, so they can be decided together; neighbouring columns
-  depend on each other (filters reach 8 samples), so keep them in order.
-- Kernel: `choose_width` over `V::LANES` segments, one lane per segment.
-  Lane inputs are the first and last line's p7..q7 (fewer near borders)
-  and each segment's lengths and q/side thresholds. Each early return of
-  the scalar cascade becomes a "decided" mask with a select of the width.
-  Keep `deblock::av2::segment_ramps` as the scalar reference, add a
-  checkasm case per lane count, then apply the existing `av2_ramps`.
-- Horizontal edges are the easy start: the 4 lines of 8 segments are 32
-  contiguous bytes per row. Vertical edges need a 4-row transpose per
-  segment.
+Batched deblock decisions (branch `av2-dbk`, on ea7d7a3): 720p crowd q180
+P 176.6M → 168.3M (−8.3M, −4.7%), key 1386.7M → 1380.2M;
+`filter_picture` per P frame 27.7M → 19.3M. Byte-identical (8-stream set, recon = ours = avmdec =
+dav2d).
+- Traversal (`edges.rs`): edge line by edge line (vertical edges column
+  by column, horizontal edges row by row; AVM only orders edges along
+  each line, and segments of one edge line share no sample). Each line's
+  filters are derived once per run of segments between the same two
+  blocks (`EdgeLines::filters`), not per 4×4 position: ~12M → ~4M/P.
+- `Dsp::av2_deblock_line` takes one edge line's `Option<Av2EdgeFilter>`
+  per segment. Lines with p8..q7 inside the plane go in batches of 8
+  segments through `DeblockFns::av2_decide` (one lane per segment, kernel
+  `deblock/av2_decide.rs` over `I32Lanes`; scalar reference
+  `deblock::av2::decide_segments` = `choose_width` per segment); then
+  `ramps_of_width` and the existing `av2_ramps` per filtered segment.
+  Lines near the border and a short last batch go one by one
+  (`av2_deblock_edge`). Each early return of `choose_width` is a "settle"
+  mask; the kernel returns when every lane is settled, and loads p8..p5 /
+  q4..q7 only for the 4- to 8-sample tests.
+- `I32Lanes` gained `gt`, `eq`, `and`, `or`, `and_not`, `select` and
+  `load_u8_quads` (agreed with the SIMD kernel agent; AV1 deblock uses
+  packed bytes instead). `WIDE_TESTS` holds the 4/6/8-sample test table
+  for both the scalar and the vector cascade.
+- checkasm `av2 deblock line`: candidate line = scalar line = segments
+  one by one, AVX2 / NEON (Jetson) / SIMD128 (node). A deliberately wrong
+  settle width fails 304 of 643055 cases.
+- Trap: a q-side length of 6 would let `choose_width` read q7 beyond
+  `Av2EdgeFilter::reach` (the codec never makes one: only p sides are
+  shortened); the checkasm cases now draw q lengths without 6.
+- Remaining in `filter_picture` (~19M/P): `ramps_of_width` ~5.4M (scalar
+  edge steps of ~25K filtered segments per frame; most filtered segments
+  are modified, so the step could move into the decision kernel: a
+  horizontal edge's quads at p1..q1 already hold all four lines),
+  `av2_ramps` ~4.8M, `av2_decide` ~3M, traversal ~4M.
 
 Where the cost was (e01a785, per P frame):
 - deblock decision and traversal ~20M (`choose_width` per segment and
-  `edges.rs` grid walk); the ramps are ~5M after SIMD. A batched
-  decision kernel (one lane per segment) is the next kernel.
+  `edges.rs` grid walk); the ramps are ~5M after SIMD. The batched
+  decision kernel (one lane per segment) has since landed (above).
 - `Quantizer::code`, `coeff::write` (the coefficient trial writes are
   replaced by the rate estimator, below);
 - AV2 transforms (SIMD kernel agent, task B2): forward32 ~7M, forward16

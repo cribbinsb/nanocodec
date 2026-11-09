@@ -14,6 +14,7 @@ pub(crate) fn deblock_fns() -> DeblockFns {
         hevc_chroma,
         av2_ramps,
         av1_edge,
+        av2_decide,
     }
 }
 
@@ -66,6 +67,22 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
             super::av2_ramp::horizontal::<I32x4>(plane, ramps);
         } else {
             super::av2_ramp::vertical::<I32x4>(plane, ramps);
+        }
+    }
+}
+
+#[target_feature(enable = "simd128")]
+unsafe fn av2_decide(
+    plane: &[u8],
+    segments: &super::av2::Av2Segments,
+) -> [u8; super::av2::AV2_DECIDE_SEGMENTS] {
+    use crate::simd::simd128::I32x4;
+    // SAFETY: SIMD128 is enabled for this function (dispatch contract).
+    unsafe {
+        if segments.along == 1 {
+            super::av2_decide::horizontal::<I32x4>(plane, segments)
+        } else {
+            super::av2_decide::vertical::<I32x4>(plane, segments)
         }
     }
 }

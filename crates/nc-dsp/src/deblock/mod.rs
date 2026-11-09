@@ -33,6 +33,8 @@ pub(crate) mod av1;
 pub(crate) mod av1_packed;
 pub(crate) mod av2;
 #[allow(unsafe_code)]
+pub(crate) mod av2_decide;
+#[allow(unsafe_code)]
 pub(crate) mod av2_ramp;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
@@ -124,6 +126,8 @@ pub(crate) struct DeblockFns {
     pub av2_ramps: av2::Av2RampFn,
     /// AV1 edge segments (see [`Av1EdgeFn`]).
     pub av1_edge: Av1EdgeFn,
+    /// AV2 widths of the segments of one edge line.
+    pub av2_decide: av2::Av2DecideFn,
 }
 
 /// An AV1 edge kernel: `lines` (a multiple of 4) lines across one edge,

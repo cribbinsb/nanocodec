@@ -161,14 +161,57 @@ fn filter_direction(
     thresholds: &ThresholdTable,
     dsp: &Dsp,
 ) {
-    let shift = usize::from(plane != PlaneIndex::Y);
     let mut view = picture.plane_mut(plane).view_mut();
     let (width, height) = (view.width(), view.height());
-    let across_extent = if vertical { width } else { height };
-    let at = |x: usize, y: usize| grid.block_at(x << shift, y << shift);
-    let plane_block = |block: BlockEdges| {
-        let origin = if vertical { block.x } else { block.y } >> shift;
-        let (tx, qindex) = if plane == PlaneIndex::Y {
+    debug_assert!(width.is_multiple_of(AV2_EDGE_LINES) && height.is_multiple_of(AV2_EDGE_LINES));
+    let lines = EdgeLines {
+        grid,
+        shift: usize::from(plane != PlaneIndex::Y),
+        luma: plane == PlaneIndex::Y,
+        vertical,
+        across_extent: if vertical { width } else { height },
+        along_extent: if vertical { height } else { width },
+    };
+    let mut filters = vec![None; lines.along_extent / EDGE_STEP];
+    // Edge line by edge line (vertical edges column by column, horizontal
+    // edges row by row) keeps AVM's order along every line: a vertical
+    // edge's segments of different rows share no sample, nor do a
+    // horizontal edge's segments of different columns. The picture border
+    // (coordinate 0) is not filtered.
+    for coordinate in (EDGE_STEP..lines.across_extent).step_by(EDGE_STEP) {
+        lines.filters(coordinate, thresholds, &mut filters);
+        dsp.av2_deblock_line(&mut view, coordinate, vertical, &filters);
+    }
+}
+
+/// The edge lines of one plane and direction.
+struct EdgeLines<'a> {
+    grid: &'a EdgeGrid,
+    /// Chroma subsampling shift of the plane.
+    shift: usize,
+    luma: bool,
+    vertical: bool,
+    /// Plane size across and along the edges.
+    across_extent: usize,
+    along_extent: usize,
+}
+
+impl EdgeLines<'_> {
+    /// The block covering plane sample `along` of the edge line at
+    /// `across`.
+    fn block_at(&self, across: usize, along: usize) -> BlockEdges {
+        let (x, y) = if self.vertical {
+            (across, along)
+        } else {
+            (along, across)
+        };
+        self.grid.block_at(x << self.shift, y << self.shift)
+    }
+
+    /// This plane's view of `block`.
+    fn plane_block(&self, block: BlockEdges) -> PlaneBlock {
+        let origin = if self.vertical { block.x } else { block.y } >> self.shift;
+        let (tx, qindex) = if self.luma {
             (block.luma_tx, block.luma_qindex)
         } else {
             (block.chroma_tx, block.chroma_qindex)
@@ -179,36 +222,49 @@ fn filter_direction(
             qindex,
             block,
         }
-    };
-    debug_assert!(width.is_multiple_of(AV2_EDGE_LINES) && height.is_multiple_of(AV2_EDGE_LINES));
-    // Raster order keeps AVM's order along every line: vertical edges left
-    // to right in each row, horizontal edges top to bottom in each column.
-    for y in (0..height).step_by(EDGE_STEP) {
-        for x in (0..width).step_by(EDGE_STEP) {
-            // q0's index across the edge; the picture border is not filtered.
-            let across = if vertical { x } else { y };
-            if across == 0 {
-                continue;
-            }
-            let current = plane_block(at(x, y));
-            if (across - current.origin) % current.tx != 0 {
-                continue;
-            }
-            let previous = plane_block(if vertical { at(x - 1, y) } else { at(x, y - 1) });
-            let Some(filter) = edge_filter(
-                current,
-                previous,
-                EdgePosition {
-                    coordinate: across,
-                    extent: across_extent,
-                    luma: plane == PlaneIndex::Y,
-                    superblock_row: !vertical && (across << shift) % SUPERBLOCK_ROW == 0,
-                },
-                thresholds,
-            ) else {
-                continue;
+    }
+
+    /// End of `block` along the edge lines, in plane samples.
+    fn along_end(&self, block: BlockEdges) -> usize {
+        (if self.vertical { block.y } else { block.x } + block.size) >> self.shift
+    }
+
+    /// The filter of every segment of the edge line at `coordinate` (q0's
+    /// index across it), into `filters`. Segments between the same two
+    /// blocks have the same filter, so it is derived once per such run.
+    fn filters(
+        &self,
+        coordinate: usize,
+        thresholds: &ThresholdTable,
+        filters: &mut [Option<Av2EdgeFilter>],
+    ) {
+        let position = EdgePosition {
+            coordinate,
+            extent: self.across_extent,
+            luma: self.luma,
+            superblock_row: !self.vertical
+                && (coordinate << self.shift).is_multiple_of(SUPERBLOCK_ROW),
+        };
+        let mut along = 0;
+        while along < self.along_extent {
+            let current = self.block_at(coordinate, along);
+            let previous = self.block_at(coordinate - 1, along);
+            // The run ends where either block ends; segment starts are
+            // multiples of EDGE_STEP, so it covers each segment whose start
+            // lies inside both blocks.
+            let end = self
+                .along_end(current)
+                .min(self.along_end(previous))
+                .next_multiple_of(EDGE_STEP)
+                .min(self.along_extent);
+            let current = self.plane_block(current);
+            let filter = if (coordinate - current.origin).is_multiple_of(current.tx) {
+                edge_filter(current, self.plane_block(previous), position, thresholds)
+            } else {
+                None
             };
-            dsp.av2_deblock_edge(&mut view, (x, y), vertical, filter);
+            filters[along / EDGE_STEP..end / EDGE_STEP].fill(filter);
+            along = end;
         }
     }
 }

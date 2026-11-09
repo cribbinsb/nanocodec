@@ -16,7 +16,7 @@
 /// Lines one call filters (one 4×4 unit's edge).
 pub const AV2_EDGE_LINES: usize = 4;
 /// Most samples the filter modifies on one side (`MAX_DBL_FLT_LEN`).
-const MAX_WIDTH: usize = 8;
+pub(super) const MAX_WIDTH: usize = 8;
 /// `DF_SHIFT`: fixed-point bits of the ramp weights.
 const WEIGHT_SHIFT: u32 = 8;
 /// The ramp's extra three bits: the edge step is scaled by four and by the
@@ -30,22 +30,53 @@ const STEP_CLAMP: [i32; MAX_WIDTH] = [32, 25, 19, 19, 18, 18, 17, 17];
 /// `DF_6_THRESH` / `DF_8_THRESH`: largest transition (the two second
 /// derivatives at the edge) for two- and three-sample modification, in
 /// quantizer thresholds.
-const TWO_SAMPLE_TRANSITION: u32 = 4;
-const THREE_SAMPLE_TRANSITION: u32 = 3;
+pub(super) const TWO_SAMPLE_TRANSITION: u32 = 4;
+pub(super) const THREE_SAMPLE_TRANSITION: u32 = 3;
 /// Side-smoothness shifts of the two- and three-sample tests (`>> 2`,
 /// `FILT_8_THRESH_SHIFT`).
-const TWO_SAMPLE_SIDE_SHIFT: u32 = 2;
-const THREE_SAMPLE_SIDE_SHIFT: u32 = 3;
-/// `DF_Q_THRESH_SHIFT` and `q_first`: transition limits of the 4-, 6- and
-/// 8-sample tests (indexed by `(distance − 4) / 2`).
-const WIDE_TRANSITION_SHIFT: u32 = 4;
-const WIDE_TRANSITION: [u32; 3] = [45, 40, 32];
+pub(super) const TWO_SAMPLE_SIDE_SHIFT: u32 = 2;
+pub(super) const THREE_SAMPLE_SIDE_SHIFT: u32 = 3;
+/// `DF_Q_THRESH_SHIFT`: fixed-point bits of the wide tests' transition.
+pub(super) const WIDE_TRANSITION_SHIFT: u32 = 4;
 /// End-of-ramp straightness thresholds are `side · distance >> 4`.
-const END_SHIFT: u32 = 4;
+pub(super) const END_SHIFT: u32 = 4;
 /// Distance of the three-sample end test.
-const THREE_SAMPLE_DISTANCE: usize = 3;
-/// The 8-sample test checks straightness at distance 7, not 8.
-const LAST_TEST_DISTANCE: usize = 7;
+pub(super) const THREE_SAMPLE_DISTANCE: usize = 3;
+
+/// One of the 4-, 6- and 8-sample tests of [`choose_width`].
+pub(super) struct WideTest {
+    /// Width chosen when the test passes and the q side allows no more.
+    pub distance: usize,
+    /// Distance of the straightness test (the 8-sample test checks 7).
+    pub tested: usize,
+    /// Transition limit (`q_first`), in quantizer thresholds scaled by
+    /// [`WIDE_TRANSITION_SHIFT`].
+    pub limit: u32,
+    /// Width chosen when the test fails (the widest test passed so far).
+    pub fallback: usize,
+}
+
+/// The wide tests in [`choose_width`]'s order.
+pub(super) const WIDE_TESTS: [WideTest; 3] = [
+    WideTest {
+        distance: 4,
+        tested: 4,
+        limit: 45,
+        fallback: 3,
+    },
+    WideTest {
+        distance: 6,
+        tested: 6,
+        limit: 40,
+        fallback: 4,
+    },
+    WideTest {
+        distance: 8,
+        tested: 7,
+        limit: 32,
+        fallback: 6,
+    },
+];
 
 /// One edge segment's filter, as the codec derived it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +84,8 @@ pub struct Av2EdgeFilter {
     /// `filter_length_neg`: maximum filter length on the p side (4, 6, 8,
     /// 10, 14 or 18); the side modifies at most `length / 2 − 1` samples.
     pub length_neg: u8,
-    /// `filter_length_pos`: the same on the q side.
+    /// `filter_length_pos`: the same on the q side, never 6 (only p sides
+    /// are shortened; [`Av2EdgeFilter::reach`] assumes it).
     pub length_pos: u8,
     /// Quantizer threshold (`df_quant_from_qindex`).
     pub q_threshold: u16,
@@ -62,6 +94,14 @@ pub struct Av2EdgeFilter {
 }
 
 impl Av2EdgeFilter {
+    /// A segment that is not filtered (zero thresholds decide width 0).
+    pub(crate) const OFF: Self = Self {
+        length_neg: 0,
+        length_pos: 0,
+        q_threshold: 0,
+        side_threshold: 0,
+    };
+
     /// Samples the filter may read or write on each side: `(p side, q
     /// side)`. The curvature tests always read three; the straightness
     /// tests read one beyond the modified samples, up to the 8-sample cap.
@@ -76,7 +116,7 @@ impl Av2EdgeFilter {
 const MIN_REACH: usize = 3;
 
 /// Most samples a side of maximum filter length `length` may modify.
-fn max_samples(length: u8) -> usize {
+pub(super) fn max_samples(length: u8) -> usize {
     usize::from(length / 2).saturating_sub(1)
 }
 
@@ -185,17 +225,16 @@ fn choose_width(first: &Line<'_>, last: &Line<'_>, filter: Av2EdgeFilter) -> usi
         return 3;
     }
     let transition = transition << WIDE_TRANSITION_SHIFT;
-    for (step, &limit) in WIDE_TRANSITION.iter().enumerate() {
-        let distance = 4 + 2 * step;
-        let end = (side * distance as u32) >> END_SHIFT;
-        let tested = distance.min(LAST_TEST_DISTANCE);
-        let bent = (max_neg >= tested && both(first, last, |l| l.bend(tested, true)) > end)
-            || both(first, last, |l| l.bend(tested, false)) > end;
-        if transition > q * limit || bent {
-            return if distance == 4 { 3 } else { distance - 2 };
+    for test in &WIDE_TESTS {
+        let end = (side * test.distance as u32) >> END_SHIFT;
+        let bent = (max_neg >= test.tested
+            && both(first, last, |l| l.bend(test.tested, true)) > end)
+            || both(first, last, |l| l.bend(test.tested, false)) > end;
+        if transition > q * test.limit || bent {
+            return test.fallback;
         }
-        if max_pos <= distance {
-            return distance;
+        if max_pos <= test.distance {
+            return test.distance;
         }
     }
     MAX_WIDTH
@@ -229,6 +268,49 @@ pub(crate) const AV2_RAMP_SHIFT: u32 = RAMP_SHIFT;
 /// Most samples a ramp moves on one side.
 pub(crate) const AV2_MAX_RAMP: usize = MAX_WIDTH;
 
+/// Segments one [`Av2DecideFn`] call decides.
+pub(crate) const AV2_DECIDE_SEGMENTS: usize = 8;
+/// Samples a batched decision reads on each side of the edge, whatever the
+/// segments' filter lengths (p8..q7 at most, see [`Av2EdgeFilter::reach`]).
+pub(crate) const AV2_DECIDE_REACH: usize = MAX_WIDTH;
+
+/// [`AV2_DECIDE_SEGMENTS`] consecutive segments of one edge line (one
+/// vertical edge column or horizontal edge row): segment `s` has its first
+/// line's q0 at `q0 + s * AV2_EDGE_LINES * along`. Segments of one edge
+/// line never share a sample, so they can be decided together.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Av2Segments {
+    /// Index of the first segment's first q0 sample.
+    pub q0: usize,
+    /// Index step from p0 to q0 (1 for a vertical edge, the stride for a
+    /// horizontal one).
+    pub across: usize,
+    /// Index step from one line to the next.
+    pub along: usize,
+    /// Each segment's filter ([`Av2EdgeFilter::OFF`] for unfiltered ones).
+    pub filters: [Av2EdgeFilter; AV2_DECIDE_SEGMENTS],
+}
+
+/// Decides the q-side width ([`choose_width`]) of every segment of an
+/// [`Av2Segments`]. The caller guarantees that [`AV2_DECIDE_REACH`] samples
+/// on each side of every line lie inside the plane.
+pub(crate) type Av2DecideFn =
+    unsafe fn(plane: &[u8], segments: &Av2Segments) -> [u8; AV2_DECIDE_SEGMENTS];
+
+/// Scalar reference of [`Av2DecideFn`]: [`choose_width`] per segment.
+pub(crate) fn decide_segments(plane: &[u8], segments: &Av2Segments) -> [u8; AV2_DECIDE_SEGMENTS] {
+    core::array::from_fn(|s| {
+        let q0 = segments.q0 + s * AV2_EDGE_LINES * segments.along;
+        let line_at = |line: usize| Line::new(plane, q0 + line * segments.along, segments.across);
+        let width = choose_width(
+            &line_at(0),
+            &line_at(AV2_EDGE_LINES - 1),
+            segments.filters[s],
+        );
+        width as u8
+    })
+}
+
 /// Decide the [`AV2_EDGE_LINES`] lines across one edge of `plane` (`q0`:
 /// the first line's q0 index, `across`: the step from p0 to q0, `along`:
 /// from one line to the next) and return their ramps, or `None` when the
@@ -243,14 +325,30 @@ pub(crate) fn segment_ramps(
 ) -> Option<Av2Ramps> {
     let line_at = |line: usize| Line::new(plane, q0 + line * along, across);
     let width_pos = choose_width(&line_at(0), &line_at(AV2_EDGE_LINES - 1), filter);
+    ramps_of_width(plane, q0, across, along, filter, width_pos)
+}
+
+/// The ramps of a segment (arguments as [`segment_ramps`]) whose q-side
+/// width [`choose_width`] decided as `width_pos`, or `None` when it is left
+/// alone.
+pub(crate) fn ramps_of_width(
+    plane: &[u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+    filter: Av2EdgeFilter,
+    width_pos: usize,
+) -> Option<Av2Ramps> {
     let width_neg = width_pos.min(max_samples(filter.length_neg));
     if width_neg < 1 || width_pos < 1 {
         return None;
     }
     let clamp = i32::from(filter.q_threshold) * STEP_CLAMP[width_neg.max(width_pos) - 1];
     let scaled = core::array::from_fn(|line| {
-        let line = line_at(line);
-        let step = (3 * (line.at(0) - line.at(-1)) - (line.at(1) - line.at(-2))) * 4;
+        // The edge step reads only p1..q1: no `Line`, whose cache reads p2..q2.
+        let line_q0 = q0 + line * along;
+        let at = |i: isize| i32::from(plane[line_q0.wrapping_add_signed(i * across as isize)]);
+        let step = (3 * (at(0) - at(-1)) - (at(1) - at(-2))) * 4;
         let step = step.clamp(-clamp, clamp);
         (
             step * RAMP_WEIGHT[width_neg - 1],

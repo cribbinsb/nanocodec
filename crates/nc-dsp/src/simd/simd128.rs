@@ -12,11 +12,12 @@ use core::arch::wasm32::{
     i16x8_narrow_i32x4, i16x8_neg, i16x8_q15mulr_sat, i16x8_shr, i16x8_shuffle, i16x8_splat,
     i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq,
     i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
-    i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_max, i32x4_min, i32x4_mul, i32x4_shl,
-    i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
+    i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_gt, i32x4_max, i32x4_min, i32x4_mul,
+    i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
     u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_min, u16x8_sub_sat,
-    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_bitselect, v128_load, v128_load32_zero,
-    v128_load64_zero, v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
+    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_andnot, v128_bitselect, v128_load,
+    v128_load32_zero, v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane,
+    v128_xor,
 };
 
 use core::mem::MaybeUninit;
@@ -216,6 +217,43 @@ impl I32Lanes for I32x4 {
             // memory may be written.
             unsafe { v128_store(dst.as_mut_ptr().cast(), row) };
         }
+    }
+
+    #[inline(always)]
+    fn gt(self, other: Self) -> Self {
+        Self(i32x4_gt(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn eq(self, other: Self) -> Self {
+        Self(i32x4_eq(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn and(self, other: Self) -> Self {
+        Self(v128_and(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn or(self, other: Self) -> Self {
+        Self(v128_or(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn and_not(self, other: Self) -> Self {
+        Self(v128_andnot(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn select(self, if_set: Self, if_clear: Self) -> Self {
+        Self(v128_bitselect(if_set.0, if_clear.0, self.0))
+    }
+
+    #[inline(always)]
+    fn load_u8_quads(src: &[u8]) -> Self {
+        let src = &src[..16];
+        // SAFETY: `src` holds 16 bytes.
+        Self(unsafe { v128_load(src.as_ptr().cast()) })
     }
 }
 

@@ -24,7 +24,9 @@ use crate::codec_txfm::{
 use crate::convert::{self, ConvertFns};
 use crate::cpu::Isa;
 use crate::deblock::av1::{AV1_EDGE_LINES, Av1EdgeFilter};
-use crate::deblock::av2::{AV2_EDGE_LINES, Av2EdgeFilter};
+use crate::deblock::av2::{
+    AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, Av2EdgeFilter, Av2Segments,
+};
 use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
 use crate::mc::{self, ConvolveFn, Filter, McFns};
@@ -1311,6 +1313,104 @@ impl Dsp {
             // `with_isa`); the kernel indexes the plane, and the reach check
             // above covers every sample the ramps move.
             unsafe { (self.deblock.av2_ramps)(plane, &ramps) };
+        }
+    }
+
+    /// Filter every segment of one AV2 edge line of `dst`: the vertical edge
+    /// with q0 in column `coordinate` (`vertical`), or the horizontal edge
+    /// with q0 in row `coordinate`. Segment `k` covers the
+    /// [`AV2_EDGE_LINES`] lines from `k * AV2_EDGE_LINES` along the edge and
+    /// is filtered with `filters[k]` (`None`: left alone). Equal to
+    /// [`Dsp::av2_deblock_edge`] on each filtered segment in turn: segments
+    /// of one edge line share no sample, so their decisions run batched.
+    ///
+    /// # Panics
+    ///
+    /// If the segments extend past the plane, or a filtered segment reads
+    /// outside it (as [`Dsp::av2_deblock_edge`]).
+    pub fn av2_deblock_line(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        coordinate: usize,
+        vertical: bool,
+        filters: &[Option<Av2EdgeFilter>],
+    ) {
+        let stride = dst.stride();
+        let (across, along, extent, along_extent) = if vertical {
+            (1, stride, dst.width(), dst.height())
+        } else {
+            (stride, 1, dst.height(), dst.width())
+        };
+        assert!(
+            filters.len() * AV2_EDGE_LINES <= along_extent,
+            "AV2 deblocking line at {coordinate} extends past the plane"
+        );
+        // Batches read AV2_DECIDE_REACH samples on each side of every line;
+        // lines nearer the border, and a short last batch, go one by one.
+        let batched = coordinate >= AV2_DECIDE_REACH && coordinate + AV2_DECIDE_REACH <= extent;
+        let (chunks, remainder) = filters.as_chunks::<AV2_DECIDE_SEGMENTS>();
+        for (chunk, first) in chunks.iter().zip((0..).step_by(AV2_DECIDE_SEGMENTS)) {
+            if chunk.iter().all(Option::is_none) {
+                // Nothing to decide.
+            } else if batched {
+                let segments = Av2Segments {
+                    q0: coordinate * across + first * AV2_EDGE_LINES * along,
+                    across,
+                    along,
+                    filters: chunk.map(|filter| filter.unwrap_or(Av2EdgeFilter::OFF)),
+                };
+                let plane = dst.data_mut();
+                // SAFETY: the table matches a supported ISA (checked in
+                // `with_isa`); the kernel indexes the plane, and the checks
+                // above keep AV2_DECIDE_REACH samples on each side of every
+                // line inside it.
+                let widths = unsafe { (self.deblock.av2_decide)(plane, &segments) };
+                for (s, (&filter, &width)) in chunk.iter().zip(&widths).enumerate() {
+                    let Some(filter) = filter.filter(|_| width != 0) else {
+                        continue;
+                    };
+                    let q0 = segments.q0 + s * AV2_EDGE_LINES * along;
+                    if let Some(ramps) = deblock::av2::ramps_of_width(
+                        plane,
+                        q0,
+                        across,
+                        along,
+                        filter,
+                        usize::from(width),
+                    ) {
+                        // SAFETY: as in `av2_deblock_edge`; the ramps move
+                        // at most AV2_DECIDE_REACH samples on each side.
+                        unsafe { (self.deblock.av2_ramps)(plane, &ramps) };
+                    }
+                }
+            } else {
+                self.av2_deblock_segments(dst, coordinate, vertical, first, chunk);
+            }
+        }
+        let first = chunks.len() * AV2_DECIDE_SEGMENTS;
+        self.av2_deblock_segments(dst, coordinate, vertical, first, remainder);
+    }
+
+    /// [`Dsp::av2_deblock_edge`] on segments `first..` of an edge line
+    /// (arguments as [`Dsp::av2_deblock_line`]).
+    fn av2_deblock_segments(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        coordinate: usize,
+        vertical: bool,
+        first: usize,
+        filters: &[Option<Av2EdgeFilter>],
+    ) {
+        for (segment, filter) in (first..).zip(filters) {
+            if let Some(filter) = *filter {
+                let along = segment * AV2_EDGE_LINES;
+                let position = if vertical {
+                    (coordinate, along)
+                } else {
+                    (along, coordinate)
+                };
+                self.av2_deblock_edge(dst, position, vertical, filter);
+            }
         }
     }
 

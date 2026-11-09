@@ -35,6 +35,7 @@ pub(crate) fn check_filters(
         check_h264_deblock(candidate, reference, rng, report);
         check_hevc_deblock(candidate, reference, rng, report);
         check_av2_deblock(candidate, reference, rng, report);
+        check_av2_deblock_line(candidate, reference, rng, report);
     }
 }
 
@@ -320,7 +321,7 @@ fn check_av2_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &m
     let vertical = rng.below(2) == 0;
     let filter = Av2EdgeFilter {
         length_neg: AV2_LENGTHS[rng.below(AV2_LENGTHS.len())],
-        length_pos: AV2_LENGTHS[rng.below(AV2_LENGTHS.len())],
+        length_pos: AV2_Q_LENGTHS[rng.below(AV2_Q_LENGTHS.len())],
         q_threshold: rng.below(120) as u16,
         side_threshold: rng.below(120) as u16,
     };
@@ -348,5 +349,93 @@ fn check_av2_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &m
     }
     record(report, candidate.isa(), outputs[0] == outputs[1], || {
         format!("av2 deblock vertical {vertical} at {pos:?} {filter:?} extreme {extreme}")
+    });
+}
+
+/// Side of the AV2 edge-line test plane: twelve segments along each edge
+/// line (one batch of eight and a remainder), and edge lines from the
+/// border to the middle (batched and one by one).
+const AV2_LINE_PLANE: usize = 48;
+/// Spacing of AV2 edge lines and segments.
+const AV2_EDGE_STEP: usize = 4;
+/// Noise amplitudes of the edge-line content: flat sides reach the widest
+/// filters, rough ones each early exit of the decision.
+const AV2_NOISE: [u8; 5] = [1, 2, 3, 6, 40];
+/// AV2 q-side filter lengths: only p sides are ever shortened to 6 (a q
+/// side of 6 would let the decision read past its reach).
+const AV2_Q_LENGTHS: [u8; 5] = [4, 8, 10, 14, 18];
+
+fn check_av2_deblock_line(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let mut plane = vec![0u8; AV2_LINE_PLANE * AV2_LINE_PLANE];
+    let extreme = rng.below(8) == 0;
+    let noise = AV2_NOISE[rng.below(AV2_NOISE.len())];
+    let level = rng.byte();
+    for s in &mut plane {
+        *s = if extreme {
+            [0, u8::MAX][rng.below(2)]
+        } else {
+            level.saturating_add(rng.byte() % noise)
+        };
+    }
+    let vertical = rng.below(2) == 0;
+    let coordinate = AV2_EDGE_STEP * (1 + rng.below(AV2_LINE_PLANE / AV2_EDGE_STEP - 1));
+    if !extreme {
+        // A step across the edge, different per segment.
+        for (i, s) in plane.iter_mut().enumerate() {
+            let (r, c) = (i / AV2_LINE_PLANE, i % AV2_LINE_PLANE);
+            let (across, along) = if vertical { (c, r) } else { (r, c) };
+            if across >= coordinate {
+                *s = s.saturating_add((along / AV2_EDGE_STEP * 7 % 48) as u8);
+            }
+        }
+    }
+    let filters: Vec<Option<Av2EdgeFilter>> = (0..AV2_LINE_PLANE / AV2_EDGE_STEP)
+        .map(|_| {
+            let filter = Av2EdgeFilter {
+                length_neg: AV2_LENGTHS[rng.below(AV2_LENGTHS.len())],
+                length_pos: AV2_Q_LENGTHS[rng.below(AV2_Q_LENGTHS.len())],
+                q_threshold: rng.below(120) as u16,
+                side_threshold: rng.below(400) as u16,
+            };
+            let (reach_p, reach_q) = filter.reach();
+            let inside = coordinate >= reach_p && coordinate + reach_q <= AV2_LINE_PLANE;
+            (inside && rng.below(4) != 0).then_some(filter)
+        })
+        .collect();
+    let mut outputs = [plane.clone(), plane.clone(), plane];
+    for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+        let mut dst =
+            PlaneViewMut::new(out, AV2_LINE_PLANE, AV2_LINE_PLANE, AV2_LINE_PLANE).expect("plane");
+        dsp.av2_deblock_line(&mut dst, coordinate, vertical, &filters);
+    }
+    // The line equals its segments filtered one by one.
+    let mut dst = PlaneViewMut::new(
+        &mut outputs[2],
+        AV2_LINE_PLANE,
+        AV2_LINE_PLANE,
+        AV2_LINE_PLANE,
+    )
+    .expect("plane");
+    for (segment, filter) in filters.iter().enumerate() {
+        if let Some(filter) = *filter {
+            let along = segment * AV2_EDGE_STEP;
+            let pos = if vertical {
+                (coordinate, along)
+            } else {
+                (along, coordinate)
+            };
+            reference.av2_deblock_edge(&mut dst, pos, vertical, filter);
+        }
+    }
+    let agree = outputs[0] == outputs[1] && outputs[1] == outputs[2];
+    record(report, candidate.isa(), agree, || {
+        format!(
+            "av2 deblock line vertical {vertical} at {coordinate} noise {noise} extreme {extreme} {filters:?}"
+        )
     });
 }

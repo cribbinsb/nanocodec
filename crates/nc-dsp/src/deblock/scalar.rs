@@ -13,6 +13,7 @@ pub(crate) fn deblock_fns() -> DeblockFns {
         hevc_chroma: hevc_chroma_edge,
         av2_ramps: super::av2::apply_ramps,
         av1_edge: super::av1::filter_edge,
+        av2_decide: super::av2::decide_segments,
     }
 }
 
