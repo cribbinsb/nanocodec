@@ -47,6 +47,7 @@ use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
 use crate::scene::{FrameCosts, SceneDetector};
+use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::startup_lookahead::startup_camera_motion;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
@@ -1084,6 +1085,9 @@ impl<B: CodecBackend> Encoder<B> {
                     // superblock that cannot be split (H.264 macroblocks) has
                     // nothing to plan.
                     let splittable = sb_log2 > self.backend.min_block_log2();
+                    // Intra refresh constrains leaves by region; rectangular
+                    // shapes stay out of it (`CodecBackend::partition_shapes`).
+                    let shapes = self.window.is_none();
                     let planner = |motion, pre| Planner {
                         dsp: &self.dsp,
                         backend: &self.backend,
@@ -1094,6 +1098,7 @@ impl<B: CodecBackend> Encoder<B> {
                         width: self.coded_width,
                         height: self.coded_height,
                         params: planner_params,
+                        shapes,
                     };
                     let key_mode =
                         KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
@@ -1269,6 +1274,7 @@ impl<B: CodecBackend> Encoder<B> {
         let too_large = node.log2_size() > self.backend.max_leaf_log2();
         let split = match plan {
             Some(Partition::Split(children)) => return NodeSplit::Split(Some(children)),
+            Some(Partition::Shaped(shape, parts)) => return NodeSplit::Shaped(*shape, Some(parts)),
             Some(Partition::Leaf(_)) => straddles,
             // Outside the picture or across the refresh edge the split is
             // forced; elsewhere any legal size, chosen at random.
@@ -1291,10 +1297,29 @@ impl<B: CodecBackend> Encoder<B> {
             }
         };
         if split {
-            NodeSplit::Split(None)
-        } else {
-            NodeSplit::Leaf
+            return NodeSplit::Split(None);
         }
+        let random_shape = if inter
+            && self.window.is_none()
+            && node.is_inside(self.coded_width, self.coded_height)
+        {
+            let shapes = self.legal_shapes(node);
+            self.random.as_mut().and_then(|random| random.shape(shapes))
+        } else {
+            None
+        };
+        random_shape.map_or(NodeSplit::Leaf, |shape| NodeSplit::Shaped(shape, None))
+    }
+
+    /// The rectangular shapes the backend declares for `node` whose leaves
+    /// are no smaller than its minimum block.
+    fn legal_shapes(&self, node: &Block) -> ShapeSet {
+        let min = self.backend.min_block_log2();
+        self.backend
+            .partition_shapes(node)
+            .iter()
+            .filter(|shape| shape.log2_min_side(node.log2_size()) >= min)
+            .fold(ShapeSet::EMPTY, ShapeSet::with)
     }
 
     /// The mode of inter-frame leaf `node`, or `None` when the backend
@@ -1363,12 +1388,12 @@ impl<B: CodecBackend> Encoder<B> {
             Some(PredictionMode::Inter(Mv::ZERO))
         } else {
             let skip_vector = self.backend.skip_vector(node);
-            let search_mv = search_vector(frame.motion, node);
+            let search_mv =
+                planned.map_or_else(|| search_vector(frame.motion, node), |p| p.search_mv);
             // The pre-analysis moments give the source block's energy
             // exactly, saving a variance pass, where its 8x8 cells hold only
             // picture samples (not replicated border).
-            let n = node.size();
-            let inside = node.x + n <= self.config.width && node.y + n <= self.config.height;
+            let inside = node.is_inside(self.config.width, self.config.height);
             let source_moments = frame.pre.filter(|_| inside);
             let choice = choose_inter_mode(
                 &self.dsp,
@@ -1384,7 +1409,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &self.frame_decision_params,
                 refresh,
             );
-            if node.log2_size() > SUB_BLOCK_LOG2 {
+            if node.is_square() && node.log2_size() > SUB_BLOCK_LOG2 {
                 let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
                 let count = sub_block_vectors(frame.motion, node, &mut vectors);
                 if let Some(window) = refresh {
@@ -1418,23 +1443,61 @@ impl<B: CodecBackend> Encoder<B> {
             return; // entirely outside the frame: no syntax in any codec
         }
         let children = self.children(&node, plan, inter.is_some());
-        self.backend
-            .write_partition(&node, matches!(children, NodeSplit::Split(_)));
-        let planned = match plan {
-            Some(Partition::Leaf(stats)) => stats.as_ref(),
-            _ => None,
-        };
-        if let NodeSplit::Split(child_plans) = children {
-            for (i, child) in node.quadrants().into_iter().enumerate() {
+        match children {
+            NodeSplit::Split(child_plans) => {
+                self.backend.write_partition(&node, true);
+                for (i, child) in node.quadrants().into_iter().enumerate() {
+                    let pictures = FramePictures {
+                        source,
+                        reference,
+                        recon: &mut *recon,
+                    };
+                    self.code_node(child, child_plans.map(|c| &c[i]), pictures, inter);
+                }
+            }
+            NodeSplit::Shaped(shape, part_plans) => {
+                self.backend.write_shape(&node, shape);
+                let parts = shape.parts(&node);
+                for (i, part) in parts.into_iter().take(shape.part_count()).enumerate() {
+                    let pictures = FramePictures {
+                        source,
+                        reference,
+                        recon: &mut *recon,
+                    };
+                    let planned = part_plans.and_then(|p| p[i].as_ref());
+                    self.code_leaf(part, planned, pictures, inter);
+                }
+            }
+            NodeSplit::Leaf => {
+                self.backend.write_partition(&node, false);
+                let planned = match plan {
+                    Some(Partition::Leaf(stats)) => stats.as_ref(),
+                    _ => None,
+                };
                 let pictures = FramePictures {
                     source,
                     reference,
-                    recon: &mut *recon,
+                    recon,
                 };
-                self.code_node(child, child_plans.map(|c| &c[i]), pictures, inter);
+                self.code_leaf(node, planned, pictures, inter);
             }
-            return;
         }
+    }
+
+    /// Decide and code leaf `node`; `planned` are the residual statistics
+    /// the planner measured for it, if any.
+    fn code_leaf(
+        &mut self,
+        node: Block,
+        planned: Option<&LeafStats>,
+        pictures: FramePictures<'_>,
+        inter: Option<&FrameInputs<'_>>,
+    ) {
+        let FramePictures {
+            source,
+            reference,
+            recon,
+        } = pictures;
         let region = self
             .window
             .as_ref()
@@ -1530,7 +1593,7 @@ fn random_inter_leaf<B: CodecBackend>(
     candidates.push(Mv::ZERO);
     backend.mv_candidates(node, candidates);
     let mode = random.inter_mode(candidates, |mv| refresh.is_none_or(|w| w.allows(node, mv)));
-    if node.log2_size() > SUB_BLOCK_LOG2 {
+    if node.is_square() && node.log2_size() > SUB_BLOCK_LOG2 {
         let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
         let count = (node.size() >> SUB_BLOCK_LOG2).pow(2);
         random.sub_block_vectors(&mut vectors[..count]);
@@ -1576,6 +1639,12 @@ enum NodeSplit<'p> {
     Leaf,
     /// Split into four quadrants, following these plans if any.
     Split(Option<&'p [Partition; 4]>),
+    /// Coded as the rectangular leaves of a shape, with their planned
+    /// statistics if any.
+    Shaped(
+        PartitionShape,
+        Option<&'p [Option<LeafStats>; MAX_SHAPE_PARTS]>,
+    ),
 }
 
 /// Replace the sub-block vectors of clean `block` that intra refresh
@@ -1761,10 +1830,49 @@ struct FrameInputs<'a> {
 }
 
 /// The motion search's whole-sample vector for `block`: the field matching
-/// the block size (8x8 fine field, or the 16/32/64 aggregated fields). Zero
-/// where no search result exists (no analysis, or a block in the padded area
-/// outside the visible picture).
+/// the block size (8x8 fine field, or the 16/32/64 aggregated fields); for a
+/// rectangle, that of its top-left square of the shorter side. Zero where no
+/// search result exists (no analysis, or a block in the padded area outside
+/// the visible picture).
 pub(crate) fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
+    square_search_vector(
+        motion,
+        &Block::square(block.x, block.y, block.log2_min_side()),
+    )
+}
+
+/// The distinct motion-search vectors of the squares of `block`'s shorter
+/// side that tile it (one for a square; the first is [`search_vector`]),
+/// written to the front of `out`; returns how many.
+pub(crate) fn search_vectors(
+    motion: Option<&MotionAnalysis>,
+    block: &Block,
+    out: &mut [Mv; MAX_TILING_SQUARES],
+) -> usize {
+    let side = 1usize << block.log2_min_side();
+    let tiles = block.area() / (side * side);
+    let mut count = 0;
+    for tile in 0..tiles.min(MAX_TILING_SQUARES) {
+        let (x, y) = if block.log2_width > block.log2_height {
+            (block.x + tile * side, block.y)
+        } else {
+            (block.x, block.y + tile * side)
+        };
+        let mv = square_search_vector(motion, &Block::square(x, y, block.log2_min_side()));
+        if !out[..count].contains(&mv) {
+            out[count] = mv;
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Most squares of a block's shorter side that tile one engine block (a
+/// quarter-high ternary leaf).
+pub(crate) const MAX_TILING_SQUARES: usize = 4;
+
+/// [`search_vector`] of a square block.
+fn square_search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
     let Some(motion) = motion else {
         return Mv::ZERO;
     };

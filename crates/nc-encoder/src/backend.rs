@@ -14,7 +14,8 @@
 //!   for each superblock (raster order):
 //!     begin_superblock
 //!     partition walk (depth first, children in raster order):
-//!       write_partition for every node, then either recurse or:
+//!       write_partition for every node (write_shape instead for a node
+//!       coded as rectangular leaves), then either recurse or, per leaf:
 //!         (inter frames) mv_candidates, mode_bits for each candidate mode,
 //!                        sub_block_motion
 //!         encode_block
@@ -343,6 +344,33 @@ pub trait CodecBackend {
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         let _ = (node, split);
         0.0
+    }
+
+    /// The rectangular partitions (`shape.rs`) this backend can code for
+    /// square inter-frame `node` as leaves, besides the quadtree split.
+    /// The engine plans them only on inter frames, only for nodes wholly
+    /// inside the picture, and never under intra refresh. Rectangular
+    /// leaves are always predicted inter: the engine never chooses intra
+    /// for them. None by default, which keeps the square quadtree.
+    fn partition_shapes(&self, node: &Block) -> crate::ShapeSet {
+        let _ = node;
+        crate::ShapeSet::EMPTY
+    }
+
+    /// Estimated bits of coding square `node` as `shape` (every partition
+    /// symbol of the node and its leaves), for partition planning.
+    fn shape_bits(&self, node: &Block, shape: crate::PartitionShape) -> f32 {
+        let _ = (node, shape);
+        0.0
+    }
+
+    /// Record that square `node` is partitioned as `shape`; called instead
+    /// of [`CodecBackend::write_partition`] for such a node, and followed by
+    /// the leaves in [`crate::PartitionShape::parts`] order. Only shapes
+    /// from [`CodecBackend::partition_shapes`] are ever written.
+    fn write_shape(&mut self, node: &Block, shape: crate::PartitionShape) {
+        let _ = (node, shape);
+        unreachable!("the engine writes only declared shapes")
     }
 
     /// Estimated rate-distortion cost of coding key-frame `block` as one

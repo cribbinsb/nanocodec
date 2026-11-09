@@ -127,16 +127,17 @@ pub(crate) fn is_still(still: &StillMap, block: &Block) -> bool {
 /// Whether `test` holds for every cell of the 8x8 analysis `grid` that
 /// `block` covers (false if `block` reaches outside the grid).
 fn covers_all<T>(grid: &Grid<T>, block: &Block, test: impl Fn(&T) -> bool) -> bool {
-    let cells = 1usize << (block.log2_size().saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
+    let columns = 1usize << (block.log2_width.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
+    let rows = 1usize << (block.log2_height.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
     let (col0, row0) = (
         block.x >> PRE_ANALYSIS_BLOCK_LOG2,
         block.y >> PRE_ANALYSIS_BLOCK_LOG2,
     );
     // Whole rows of the grid at a time (a per-cell `try_get` cost ~47
     // instructions); a row clipped by the grid edge fails.
-    (0..cells).all(|r| {
-        let run = grid.row_run(col0, row0 + r, cells);
-        run.len() == cells && run.iter().all(&test)
+    (0..rows).all(|r| {
+        let run = grid.row_run(col0, row0 + r, columns);
+        run.len() == columns && run.iter().all(&test)
     })
 }
 
@@ -287,14 +288,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             four: &distortion_of_four,
         };
         let start = distortion_of(search_mv);
-        let area = (block.size() * block.size()) as f32;
+        let area = block.area() as f32;
         let integer = integer_probe_worth_trying(start.0, lambda, area, params)
             .then(|| best_integer_neighbor(search_mv, start.0, block, stats_of))
             .flatten();
         let (_, new_distortion, new) = refine_codec_seed(
             (start.0, start.1, search_mv),
             lambda,
-            (block.size() * block.size()) as f32,
+            block.area() as f32,
             params,
             refine_cost,
         );
@@ -420,7 +421,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     let best = rank(candidates, cost_of);
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
-    let area = (block.size() * block.size()) as f32;
+    let area = block.area() as f32;
     // The codec's skip vector winning with a negligible residual is final:
     // refining it would cost up to 8 evaluations to move a block that is
     // about to be coded as skip anyway.
@@ -815,8 +816,9 @@ fn intra_or_inter<B: CodecBackend>(
     params: &DecisionParams,
     inter: InterChoice,
 ) -> Choice {
-    let area = (block.size() * block.size()) as f32;
-    if inter.distortion + inter.dc > params.intra_gate_variance * area {
+    let area = block.area() as f32;
+    // Rectangular leaves are inter only (`CodecBackend::partition_shapes`).
+    if block.is_square() && inter.distortion + inter.dc > params.intra_gate_variance * area {
         // The DC prediction's residual is the source about its mean: its
         // distortion is the source's AC energy.
         let intra_distortion = measurer.source_energy() as f32;
@@ -893,7 +895,7 @@ fn refine_subpel(
 /// `n · variance` of residual statistics over `block`: the sum of squared
 /// residuals minus the squared residual sum over the area.
 pub(crate) fn n_variance(stats: Variance, block: &Block) -> u64 {
-    u64::from(stats.n_variance((block.size() * block.size()) as u32))
+    u64::from(stats.n_variance(block.area() as u32))
 }
 
 /// Residual statistics of one block at many vectors, with the source view
@@ -950,13 +952,13 @@ impl<'a> Measurer<'a> {
         reference: &'a Picture,
         block: &Block,
     ) -> Self {
-        let n = block.size();
+        let (w, h) = (block.width(), block.height());
         let plane = reference.plane(PlaneIndex::Y);
         Self {
             dsp,
             src: source
                 .plane(PlaneIndex::Y)
-                .region(block.x as isize, block.y as isize, n, n)
+                .region(block.x as isize, block.y as isize, w, h)
                 .expect("blocks lie inside the coded picture"),
             plane,
             padded: plane.padded_view(),
@@ -965,7 +967,7 @@ impl<'a> Measurer<'a> {
                 (block.y + plane.border_y()) as isize,
             ),
             block: *block,
-            size: BlockSize::new(n, n).expect("square engine block size"),
+            size: BlockSize::new(w, h).expect("engine blocks are kernel sizes"),
             refresh: None,
             prediction: None,
             energy: false,
@@ -978,9 +980,9 @@ impl<'a> Measurer<'a> {
     /// Whole-sample and exact distortions on every `row_step`th row only
     /// (1 or 2; blocks below 8x8 keep every row).
     pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
-        let n = self.block.size();
+        let (w, h) = (self.block.width(), self.block.height());
         self.even_rows = (row_step >= 1.5)
-            .then(|| BlockSize::new(n, n / 2))
+            .then(|| BlockSize::new(w, h / 2))
             .flatten();
         self
     }
@@ -1048,18 +1050,18 @@ impl<'a> Measurer<'a> {
         consume: impl FnOnce(Variance, &[u8], Option<u64>) -> R,
     ) -> R {
         debug_assert!(!mv.is_full_pel());
-        let n = self.block.size();
         let (dx, dy) = mv.full_pel();
         let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
         let (phase_x, phase_y) = mv.fraction();
         let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
         let before = filter.before() as isize;
-        let span = n + filter.taps() - 1;
+        let extra = filter.taps() - 1;
+        let span = (self.block.width() + extra, self.block.height() + extra);
         let (x0, y0) = (
             self.block.x as isize + dx as isize - before,
             self.block.y as isize + dy as isize - before,
         );
-        let area = n * n;
+        let area = self.block.area();
         if let Some(buffer) = self.prediction {
             let mut buffer = buffer.borrow_mut();
             if buffer.len() < area {
@@ -1084,20 +1086,20 @@ impl<'a> Measurer<'a> {
         filter: Filter,
         x0: isize,
         y0: isize,
-        span: usize,
+        (span_w, span_h): (usize, usize),
         fx: usize,
         fy: usize,
         pred: &mut [u8],
     ) -> (Variance, Option<u64>) {
-        let n = self.block.size();
-        let mut dst = PlaneViewMut::new(pred, n, n, n).expect("block fits");
-        if let Some(window) = self.plane.region(x0, y0, span, span) {
+        let (w, h) = (self.block.width(), self.block.height());
+        let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
+        if let Some(window) = self.plane.region(x0, y0, span_w, span_h) {
             self.dsp
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         } else {
-            let gathered = clamped_window(self.plane, x0, y0, span);
-            let window =
-                PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
+            let gathered = clamped_window(self.plane, x0, y0, span_w, span_h);
+            let window = PlaneView::new(&gathered, span_w, span_w, span_h)
+                .expect("window covers its samples");
             self.dsp
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         }
@@ -1105,7 +1107,7 @@ impl<'a> Measurer<'a> {
             let measured = self
                 .dsp
                 .variance_energy(self.size, &self.src, &dst.as_view());
-            let area = (n * n) as u32;
+            let area = self.block.area() as u32;
             (
                 measured.residual,
                 Some(u64::from(measured.prediction.n_variance(area))),
@@ -1132,7 +1134,8 @@ impl<'a> Measurer<'a> {
         let block = &self.block;
         let energy = self
             .source_moments
-            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_size()))
+            .filter(|_| block.is_square())
+            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_width))
             .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
         self.source_energy.set(Some(energy));
         energy
@@ -1142,10 +1145,10 @@ impl<'a> Measurer<'a> {
     /// caller holds them (exact sub-sample predictions), otherwise the
     /// whole-sample reference block; 0 for vectors intra refresh forbids.
     fn prediction_energy(&self, mv: Mv, pixels: Option<&[u8]>) -> u64 {
-        let n = self.block.size();
+        let (w, h) = (self.block.width(), self.block.height());
         let energy = |view: &PlaneView<'_>| ac_energy(self.dsp, self.size, view);
         if let Some(pixels) = pixels {
-            return energy(&PlaneView::new(pixels, n, n, n).expect("prediction covers the block"));
+            return energy(&PlaneView::new(pixels, w, w, h).expect("prediction covers the block"));
         }
         if !self.allows(mv) {
             return 0;
@@ -1155,11 +1158,11 @@ impl<'a> Measurer<'a> {
             self.block.x as isize + dx as isize,
             self.block.y as isize + dy as isize,
         );
-        if let Some(view) = self.plane.region(x, y, n, n) {
+        if let Some(view) = self.plane.region(x, y, w, h) {
             energy(&view)
         } else {
-            let gathered = clamped_window(self.plane, x, y, n);
-            energy(&PlaneView::new(&gathered, n, n, n).expect("window covers its samples"))
+            let gathered = clamped_window(self.plane, x, y, w, h);
+            energy(&PlaneView::new(&gathered, w, w, h).expect("window covers its samples"))
         }
     }
 
@@ -1188,7 +1191,7 @@ impl<'a> Measurer<'a> {
         (self.allows(mv) && inside && !even_rows_copy).then_some((x as usize, y as usize, fx, fy))
     }
 
-    /// Top-left of `mv`'s (n + 1)-square bilinear window in the padded
+    /// Top-left of `mv`'s (w + 1) x (h + 1) bilinear window in the padded
     /// reference and its eighth-sample phases.
     fn window_of(&self, mv: Mv) -> (isize, isize, usize, usize) {
         let (dx, dy) = mv.full_pel();
@@ -1203,14 +1206,13 @@ impl<'a> Measurer<'a> {
         )
     }
 
-    /// Whether the (n + 1)-square window at (`x`, `y`) lies in the padded
-    /// reference.
+    /// Whether the (w + 1) x (h + 1) window at (`x`, `y`) lies in the
+    /// padded reference.
     fn inside(&self, x: isize, y: isize) -> bool {
-        let span = self.block.size() + 1;
         x >= 0
             && y >= 0
-            && (x as usize) + span <= self.padded.width()
-            && (y as usize) + span <= self.padded.height()
+            && (x as usize) + self.block.width() < self.padded.width()
+            && (y as usize) + self.block.height() < self.padded.height()
     }
 
     /// Residual statistics of the block at `mv`.
@@ -1218,18 +1220,16 @@ impl<'a> Measurer<'a> {
         if !self.allows(mv) {
             return FORBIDDEN_STATS;
         }
-        let n = self.block.size();
+        let (w, h) = (self.block.width(), self.block.height());
         let (dx, dy) = mv.full_pel();
-        let span = n + 1;
-        // Every vector reads a (n + 1)-square window: within the padded
+        // Every vector reads a (w + 1) x (h + 1) window: within the padded
         // plane it is measured in place, otherwise from a clamped copy.
         let (x, y, fx, fy) = self.window_of(mv);
         let inside = self.inside(x, y);
         if inside && fx == 0 && fy == 0 && self.even_rows.is_some() {
-            let n = self.block.size();
             let window = self
                 .padded
-                .sub_view(x as usize, y as usize, n, n)
+                .sub_view(x as usize, y as usize, w, h)
                 .expect("inside the padded plane");
             self.residual_stats(&window)
         } else if inside {
@@ -1247,9 +1247,9 @@ impl<'a> Measurer<'a> {
                 self.block.x as isize + dx as isize,
                 self.block.y as isize + dy as isize,
             );
-            let gathered = clamped_window(self.plane, x0, y0, span);
+            let gathered = clamped_window(self.plane, x0, y0, w + 1, h + 1);
             let window =
-                PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
+                PlaneView::new(&gathered, w + 1, w + 1, h + 1).expect("window covers its samples");
             self.dsp
                 .prediction_variance(self.size, &window, 0, 0, fx, fy, &self.src)
         }
@@ -1267,13 +1267,13 @@ fn even_rows<'v>(view: &PlaneView<'v>) -> PlaneView<'v> {
     .expect("a view's even rows lie inside it")
 }
 
-/// A `span`x`span` copy of `plane` at (`x0`, `y0`) with coordinates clamped
-/// to the picture (for vectors reaching past the extended border).
-fn clamped_window(plane: &Plane, x0: isize, y0: isize, span: usize) -> Vec<u8> {
+/// A `width` x `height` copy of `plane` at (`x0`, `y0`) with coordinates
+/// clamped to the picture (for vectors reaching past the extended border).
+fn clamped_window(plane: &Plane, x0: isize, y0: isize, width: usize, height: usize) -> Vec<u8> {
     let view = plane.view();
     let (last_x, last_y) = (view.width() as isize - 1, view.height() as isize - 1);
-    let mut out = vec![0u8; span * span];
-    for (r, row) in out.chunks_exact_mut(span).enumerate() {
+    let mut out = vec![0u8; width * height];
+    for (r, row) in out.chunks_exact_mut(width).enumerate() {
         let src = view.row((y0 + r as isize).clamp(0, last_y) as usize);
         for (c, v) in row.iter_mut().enumerate() {
             *v = src[(x0 + c as isize).clamp(0, last_x) as usize];
@@ -1290,13 +1290,13 @@ static ZEROS: [u8; 64 * 64] = [0; 64 * 64];
 /// flat (DC) prediction, used as intra's distortion when ranking. The
 /// variance kernel against a zero block gives the plain sums of the source.
 pub(crate) fn source_variance(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
-    let n = block.size();
-    let size = BlockSize::new(n, n).expect("partition blocks are kernel sizes");
+    let (w, h) = (block.width(), block.height());
+    let size = BlockSize::new(w, h).expect("partition blocks are kernel sizes");
     let src = source
         .plane(PlaneIndex::Y)
-        .region(block.x as isize, block.y as isize, n, n)
+        .region(block.x as isize, block.y as isize, w, h)
         .expect("block inside the picture");
-    let zeros = PlaneView::new(&ZEROS, 64, n, n).expect("64x64 covers every block");
+    let zeros = PlaneView::new(&ZEROS, 64, w, h).expect("64x64 covers every block");
     n_variance(dsp.variance(size, &src, &zeros), block)
 }
 

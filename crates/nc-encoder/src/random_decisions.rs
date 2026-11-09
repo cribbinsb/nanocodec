@@ -16,10 +16,14 @@
 
 use crate::backend::PredictionMode;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
+use crate::shape::{PartitionShape, ShapeSet};
 
 /// Chance (in 1/256) that a splittable node is split: about one leaf in
 /// three at each depth, so every block size occurs and sizes mix.
 const SPLIT_CHANCE: u64 = 96;
+/// Chance (of 256) that a leaf whose node allows rectangular shapes stays
+/// square.
+const SHAPE_CHANCE: u64 = 128;
 /// Chance (in 1/256) that an inter-frame leaf is coded intra.
 const INTRA_CHANCE: u64 = 40;
 /// Chance (in 1/256) that an inter leaf takes one of the codec's cheap
@@ -119,6 +123,17 @@ impl RandomDecisions {
     /// Whether to split a node the walk may split (not a forced split).
     pub(crate) fn split(&mut self) -> bool {
         self.chance(SPLIT_CHANCE)
+    }
+
+    /// A rectangular shape from `shapes` for a node coded as a leaf, or
+    /// `None` (half the time, and always for an empty set, which draws
+    /// nothing).
+    pub(crate) fn shape(&mut self, shapes: ShapeSet) -> Option<PartitionShape> {
+        let count = shapes.iter().count() as u64;
+        if count == 0 || self.chance(SHAPE_CHANCE) {
+            return None;
+        }
+        shapes.iter().nth(self.rng.below(count) as usize)
     }
 
     /// The mode of an inter-frame leaf: intra, one of the codec's cheap

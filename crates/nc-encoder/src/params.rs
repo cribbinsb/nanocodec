@@ -283,6 +283,12 @@ param_group! {
             "key-frame parent cost multiplier (‰): higher favours smaller intra blocks, spending more work and partition bits for finer prediction",
         intra_min_log2: 3.0, [3.0, 6.0],
             "smallest planned key-frame block (log2): higher is faster and cheaper to signal, but predicts detail worse",
+        /// Rectangular leaves (`partition_plan.rs` "Rectangular shapes"),
+        /// only for backends declaring shapes.
+        rect_min_log2: 3.0, [2.0, 6.0],
+            "smallest side (log2) of a planned rectangular inter leaf: higher plans fewer, larger shapes at less planning work",
+        rect_motion_gate: 1.0, [0.0, 1.0],
+            "1 measures a rectangular shape only where its leaves' motion-search vectors differ; 0 measures every declared shape (slower)",
     }
 }
 

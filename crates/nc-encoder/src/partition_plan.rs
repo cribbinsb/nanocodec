@@ -25,6 +25,28 @@
 //!
 //! SVT's units: its `RDCOST(λ, R, D)` weighs a bit at λ/128 squared-error
 //! units, so its per-sample distortion cap `λ >> 10` is our λ/8.
+//!
+//! ## Rectangular shapes
+//!
+//! For a backend that declares rectangular partitions
+//! ([`CodecBackend::partition_shapes`]: VVC binary/ternary splits, AV1
+//! `PARTITION_HORZ/VERT`), a node that may be a leaf also prices its shapes
+//! with the same leaf-cost model: each rectangular leaf's capped
+//! prediction variance at its own best whole-sample vector, plus λ times the
+//! shape's partition bits and a leaf's mode bits per leaf. A shape replaces
+//! the square plan when it is cheaper than the plan it competes with: a
+//! leaf weighted by the parent bias (a shape is a kind of split), or the
+//! quad split's cost. Cheap in the real-time way (SVT-AV1 prunes its
+//! non-square shapes with similar gates; `VVenC`'s fast MTT modes likewise):
+//!
+//! - nothing is measured for static nodes, nodes the planner may not code
+//!   as leaves, or shapes whose leaves would be smaller than
+//!   `planner.rect_min_log2`;
+//! - a shape is measured only when its leaves' motion-search vectors differ
+//!   (`planner.rect_motion_gate`): leaves predicted by one vector rarely
+//!   repay the extra block's bits;
+//! - its measurement stops as soon as the summed cost reaches the plan it
+//!   competes with (costs are nonnegative, so this is exact).
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -33,10 +55,11 @@ use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
 use crate::decision::{Measurer, is_static, n_variance};
-use crate::encoder::search_vector;
+use crate::encoder::{MAX_TILING_SQUARES, search_vector, search_vectors};
 use crate::mv::Mv;
 use crate::params::PlannerParams;
 use crate::partition::Block;
+use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
 
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
@@ -70,6 +93,9 @@ pub(crate) enum Partition {
     Leaf(Option<LeafStats>),
     /// Split into four quadrants (raster order).
     Split(Box<[Partition; 4]>),
+    /// Coded as the rectangular leaves of a shape, with their measured
+    /// statistics (coding order; only the shape's part count are used).
+    Shaped(PartitionShape, Box<[Option<LeafStats>; MAX_SHAPE_PARTS]>),
 }
 
 /// Residual statistics of a planned leaf at its whole-sample search vector
@@ -77,6 +103,10 @@ pub(crate) enum Partition {
 /// again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeafStats {
+    /// The motion-search vector `search` was measured at: the block's
+    /// [`search_vector`], or for a rectangle the best of its tiling
+    /// squares' vectors ([`search_vectors`]).
+    pub search_mv: Mv,
     pub search: Variance,
     pub zero: Variance,
 }
@@ -95,6 +125,8 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub height: usize,
     /// Tunable thresholds.
     pub params: &'a PlannerParams,
+    /// Whether rectangular shapes may be planned (not under intra refresh).
+    pub shapes: bool,
 }
 
 /// Per-superblock limits derived from the motion statistics.
@@ -133,10 +165,19 @@ impl<B: CodecBackend> Planner<'_, B> {
                 stats,
             )
         });
-        if (leaf.is_some() && self.pre.is_some_and(|pre| is_static(pre, &node))) || !can_split {
+        let is_static = leaf.is_some() && self.pre.is_some_and(|pre| is_static(pre, &node));
+        if is_static {
             return leaf.map_or((0.0, Partition::Leaf(None)), |(cost, stats)| {
                 (cost, Partition::Leaf(Some(stats)))
             });
+        }
+        if !can_split {
+            return match leaf {
+                Some((cost, stats)) => {
+                    self.or_shape(&node, limits, cost, (cost, Partition::Leaf(Some(stats))))
+                }
+                None => (0.0, Partition::Leaf(None)),
+            };
         }
         let leaf_cost = leaf.map(|(cost, _)| cost);
         let mut split_cost =
@@ -151,7 +192,8 @@ impl<B: CodecBackend> Planner<'_, B> {
             if let Some(cost) = leaf_cost
                 && limits.bias * cost <= 1000.0 * split_cost
             {
-                return (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
+                let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
+                return self.or_shape(&node, limits, cost, best);
             }
             if child.x >= self.width || child.y >= self.height {
                 // Outside the frame: no syntax, no cost.
@@ -163,10 +205,85 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
         match leaf_cost {
             Some(cost) if limits.bias * cost <= 1000.0 * split_cost => {
-                (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)))
+                let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
+                self.or_shape(&node, limits, cost, best)
             }
-            _ => (split_cost, Partition::Split(Box::new(children))),
+            Some(cost) => self.or_shape(
+                &node,
+                limits,
+                cost,
+                (split_cost, Partition::Split(Box::new(children))),
+            ),
+            None => (split_cost, Partition::Split(Box::new(children))),
         }
+    }
+
+    /// `best`, the square plan of leaf-capable `node` (whose leaf costs
+    /// `leaf_cost`), or the cheapest rectangular shape of the node that
+    /// beats it (module docs, "Rectangular shapes").
+    fn or_shape(
+        &self,
+        node: &Block,
+        limits: Limits,
+        leaf_cost: f32,
+        best: (f32, Partition),
+    ) -> (f32, Partition) {
+        if !self.shapes {
+            return best;
+        }
+        let shapes = self.backend.partition_shapes(node);
+        if shapes.is_empty() || node.log2_size() < limits.min_log2 {
+            return best;
+        }
+        // A shape competes like a split: against the leaf with the parent
+        // bias, or against the split's own cost.
+        let mut bound = match best.1 {
+            Partition::Leaf(_) => limits.bias * leaf_cost / 1000.0,
+            _ => best.0,
+        };
+        let min_side = (self.params.rect_min_log2.round() as u8).max(self.backend.min_block_log2());
+        let lambda = self.backend.lambda() * self.params.lambda_scale;
+        let mut chosen = None;
+        for shape in shapes.iter() {
+            if shape.log2_min_side(node.log2_size()) < min_side {
+                continue;
+            }
+            let parts = shape.parts(node);
+            let parts = &parts[..shape.part_count()];
+            if self.params.rect_motion_gate >= 0.5 && !self.motion_differs(parts) {
+                continue;
+            }
+            let mut cost = lambda
+                * (self.backend.shape_bits(node, shape) + parts.len() as f32 * self.leaf_bits());
+            let mut stats = [None; MAX_SHAPE_PARTS];
+            for (slot, part) in stats.iter_mut().zip(parts) {
+                if cost >= bound {
+                    break;
+                }
+                let (distortion, part_stats) = self.distortion(part);
+                cost += distortion;
+                *slot = Some(part_stats);
+            }
+            if cost < bound {
+                bound = cost;
+                chosen = Some((cost, Partition::Shaped(shape, Box::new(stats))));
+            }
+        }
+        chosen.unwrap_or(best)
+    }
+
+    /// Whether the motion-search vectors of `parts` differ: some part's set
+    /// of tiling-square vectors is not another's.
+    fn motion_differs(&self, parts: &[Block]) -> bool {
+        let mut first = [Mv::ZERO; MAX_TILING_SQUARES];
+        let first_count = search_vectors(self.motion, &parts[0], &mut first);
+        let first = &first[..first_count];
+        parts[1..].iter().any(|part| {
+            let mut other = [Mv::ZERO; MAX_TILING_SQUARES];
+            let count = search_vectors(self.motion, part, &mut other);
+            let other = &other[..count];
+            other.len() != first.len() || other.iter().any(|mv| !first.contains(mv))
+        })
     }
 
     /// Mode and vector bits charged to every leaf: `planner.leaf_bits` when
@@ -191,7 +308,7 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// Capped prediction variance of `node` at its best whole-sample vector,
     /// and the residual statistics it was computed from.
     fn distortion(&self, node: &Block) -> (f32, LeafStats) {
-        let area = (node.size() * node.size()) as f32;
+        let area = node.area() as f32;
         let cap = self.backend.lambda()
             * self.params.lambda_scale
             * self.params.distortion_cap_per_lambda
@@ -199,21 +316,41 @@ impl<B: CodecBackend> Planner<'_, B> {
         // One measurer for both vectors: its setup costs about as much as
         // a small block's measurement.
         let measurer = Measurer::new(self.dsp, self.source, self.reference, node);
-        let search_mv = search_vector(self.motion, node);
-        let search = measurer.measure(search_mv);
+        let (search_mv, search) = if node.is_square() {
+            let mv = search_vector(self.motion, node);
+            (mv, measurer.measure(mv))
+        } else {
+            self.best_search_vector(&measurer, node)
+        };
         // A zero search vector (static content) is already measured.
         let zero = if search_mv == Mv::ZERO {
             search
         } else {
             measurer.measure(Mv::ZERO)
         };
-        let stats = LeafStats { search, zero };
+        let stats = LeafStats {
+            search_mv,
+            search,
+            zero,
+        };
         let distortion = [stats.search, stats.zero]
             .iter()
             .map(|&s| n_variance(s, node) as f32)
             .fold(f32::MAX, f32::min)
             .min(cap);
         (distortion, stats)
+    }
+
+    /// The best of rectangular `node`'s tiling-square search vectors
+    /// ([`search_vectors`]) by residual variance, with its statistics.
+    fn best_search_vector(&self, measurer: &Measurer<'_>, node: &Block) -> (Mv, Variance) {
+        let mut vectors = [Mv::ZERO; MAX_TILING_SQUARES];
+        let count = search_vectors(self.motion, node, &mut vectors);
+        vectors[..count]
+            .iter()
+            .map(|&mv| (mv, measurer.measure(mv)))
+            .min_by_key(|&(_, stats)| n_variance(stats, node))
+            .expect("a block has a tiling square")
     }
 
     fn limits(&self, sb: &Block) -> Limits {
@@ -302,6 +439,106 @@ fn remove_below_32(me_dist: [u32; 4], spread: f32, qp: f32, params: &PlannerPara
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::{BlockDecision, FramePlan};
+    use crate::shape::ShapeSet;
+    use nc_common::PlaneIndex;
+
+    /// A backend with one bit per partition symbol that declares binary
+    /// shapes when `shapes` is set.
+    struct ShapeBackend {
+        shapes: bool,
+    }
+    impl CodecBackend for ShapeBackend {
+        fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
+            Ok(Self { shapes: true })
+        }
+        fn superblock_log2(&self) -> u8 {
+            5
+        }
+        fn min_block_log2(&self) -> u8 {
+            3
+        }
+        fn lambda(&self) -> f32 {
+            1.0
+        }
+        fn partition_bits(&self, _: &Block, _: bool) -> f32 {
+            1.0
+        }
+        fn partition_shapes(&self, _: &Block) -> ShapeSet {
+            if self.shapes {
+                ShapeSet::of(&[PartitionShape::Horizontal, PartitionShape::Vertical])
+            } else {
+                ShapeSet::EMPTY
+            }
+        }
+        fn shape_bits(&self, _: &Block, _: PartitionShape) -> f32 {
+            1.0
+        }
+        fn begin_frame(&mut self, _: &FramePlan) {}
+        fn begin_superblock(&mut self, _: usize, _: usize) {}
+        fn write_partition(&mut self, _: &Block, _: bool) {}
+        fn encode_block(
+            &mut self,
+            _: &Block,
+            _: &BlockDecision,
+            _: &Picture,
+            _: Option<&Picture>,
+            _: &mut Picture,
+        ) {
+        }
+        fn end_frame(&mut self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    fn picture_with(f: impl Fn(usize, usize) -> u8) -> Picture {
+        let mut p = Picture::new(32, 32, 0).unwrap();
+        let mut y = p.plane_mut(PlaneIndex::Y).view_mut();
+        for r in 0..32 {
+            for (c, v) in y.row_mut(r).iter_mut().enumerate() {
+                *v = f(r, c);
+            }
+        }
+        p
+    }
+
+    /// The plan of a 32x32 block whose residual against the reference is
+    /// +40 in its top half and -40 in its bottom half.
+    fn plan_of_two_halves(shapes: bool) -> Partition {
+        let source = picture_with(|r, c| (100 + (r * 3 + c * 5) % 17) as u8);
+        let reference = picture_with(|r, c| {
+            let s = 100 + (r * 3 + c * 5) % 17;
+            (if r < 16 { s - 40 } else { s + 40 }) as u8
+        });
+        let params = PlannerParams {
+            rect_motion_gate: 0.0,
+            inter_min_log2: 3.0,
+            ..PlannerParams::default()
+        };
+        let planner = Planner {
+            dsp: &Dsp::new(),
+            backend: &ShapeBackend { shapes },
+            source: &source,
+            reference: &reference,
+            motion: None,
+            pre: None,
+            width: 32,
+            height: 32,
+            params: &params,
+            shapes: true,
+        };
+        planner.plan(Block::square(0, 0, 5))
+    }
+
+    #[test]
+    fn halves_with_different_residuals_plan_a_horizontal_shape() {
+        assert!(matches!(
+            plan_of_two_halves(true),
+            Partition::Shaped(PartitionShape::Horizontal, _)
+        ));
+        // Without declared shapes the quadtree splits instead.
+        assert!(matches!(plan_of_two_halves(false), Partition::Split(_)));
+    }
 
     #[test]
     fn depth_removal_needs_small_improvements() {

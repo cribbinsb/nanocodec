@@ -57,6 +57,7 @@ mod references;
 mod refinement_gain;
 mod refresh;
 mod scene;
+mod shape;
 mod startup_lookahead;
 mod still_skip;
 mod structure;
@@ -92,6 +93,7 @@ pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
 pub use psy::{ac_energy, psy_penalty};
 pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
+pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use still_skip::{
     MIN_STILL_SKIP_SIZE, PlaneZeroLimits, copy_zero_vector_prediction, zero_vector_residual_is_zero,
 };
