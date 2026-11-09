@@ -120,3 +120,76 @@ J_real: see "Screens" below.
   analysis share alone.
 - Release builds have no line info; `cargo build --profile profiling`
   (same codegen + debuginfo) for line-level annotation.
+
+## Mode decision (2026-11-09, second task)
+
+### Engine motion defaults (`5a5c30c`)
+
+The AV2 agent's proposal is done. AV1's measured motion-decision point is
+now the engine default in `DecisionParams`: subpel margins 1.0, integer
+probe 1, cheap-vector refinement 1 (gate 0.05), seed gate 0.03. AV1 and
+AV2 dropped their copies. HEVC keeps its 0.05 seed gate and pins the
+legacy 1.1 margins. H.264 and VP9 pin every legacy value until a J_real
+screen measures them, and `hevc-fast` pins the margins itself. Verified
+byte-identical by `nanocodec params --codec X` diffs (all five codecs)
+and stream identity (also for the built-in presets).
+
+### Profile (crowd_mot17_09 720p, 13 minus 1 frames, M instructions per P frame)
+
+Instrumented counts over 13 frames: AV1 q180 has 17,925 decisions with
+20.3 bilinear measurements and 2.9 exact predictions each; HEVC QP 36 has
+19,119 decisions with 21.7 and 1.9; AV2 q180 has 12,771 decisions with
+17.4 and 1.9. Bilinear measurements by stage (AV1): NEW refinement 109K,
+cheap-vector refinement 91K, integer probe 71K, cheap-vector distortion
+42K, planner 40K, exact ranking (whole-sample) 10K.
+
+Repeats within one block's decision: 7.7% of bilinear measurements (AV1),
+13.8% (HEVC), 5.5% (AV2). They come from the cheap refinement walking
+over NEW-refinement positions, from repeated merge vectors (HEVC 15K),
+and from the ranking re-measuring whole-sample cheap vectors. Exact
+predictions never repeat. A bilinear measurement costs ~600 instructions
+(~155 of them glue), and an exact AV1 16x16 prediction ~1.3K in the
+kernel (~3K with variance and setup).
+
+| function (inclusive) | AV1 before → after | HEVC | AV2 |
+|---|---|---|---|
+| P total | 103.68 → 103.98 | 114.01 → 113.16 | 155.40 → 155.63 |
+| `Measurer::measure` (bilinear) | 18.57 → 18.57 | 20.93 → 19.85 | 12.79 → 12.79 |
+| `Measurer::predict_into` (exact) | 13.71 → 13.71 | 10.96 → 10.96 | 7.81 → 7.81 |
+| `refine_codec_seed` | 11.54 → 11.54 | 13.35 → 13.35 | 7.39 → 7.39 |
+| `Dsp::predict` (all callers) | 14.62 | 11.62 | 10.21 |
+| `mode_bits` | 3.41 | 0.69 | 5.22 |
+| with `exact_rank_margin` 1.1: P total | 97.17 (-6.5%) | 108.78 (-3.8%) | 152.48 (-2.0%) |
+| with it: `predict_into` | 7.05 | 6.51 | 4.91 |
+
+### Exact cuts
+
+- `34cb816`: each distinct cheap vector is measured once. HEVC -0.77%;
+  AV1 +0.26% and AV2 +0.15% from code layout (AV1 has no repeated cheap
+  vectors).
+- Tried and dropped: a general per-block measurement memo (vector →
+  statistics, packed-key linear scan). It catches every repeat but costs
+  ~80 instructions per lookup, which is more than it saves: AV1 +1.3%,
+  HEVC +0.2%. The old engine note ("revisits too rare") still holds.
+- Nothing else exact was found. Exact predictions have no repeats; the
+  winner's exact luma is already cached for the block encode
+  (`CACHE_EXACT_LUMA`); kernels are AVX2.
+
+### Levers (defaults unchanged; `34cb816`)
+
+| param | setting | AV1 | HEVC |
+|---|---|---|---|
+| `decision.exact_rank_margin` (skip a sub-sample candidate's exact prediction when its known bilinear cost > margin x best exact cost so far) | 1.3 / 1.1 / 1.0 | -4.8 / -6.5 / -8.3% | -2.8 / -3.8 / -5.2% |
+| `decision.max_cheap_vectors` (rank only the codec's first N predicted vectors) | 2 / 1 | -5.0 / -10.5% | -1.7 / -7.6% |
+
+J_real, `exact_rank_margin` 1.1 on AV1, proxy-4 (`work/engine-cpu/screens/av1-prune11.log`):
+J-full -0.1%, J-low -0.1% (crowd +0.2%, pan -0.5%, static 0), worst-1% Y
+-1.1%, no guard. J_real -4.0% at k 0.6 (about -1.4% at k 0.2), AMBIGUOUS
+only because of the stage sigma. Quality-neutral for -6.5% CPU, so it is a
+Default candidate as well as a Fast lever. Proxy-6 was running at handoff
+(json `av1-prune11.json` when done). `max_cheap_vectors` is not screened.
+
+Next: the bilinear glue (~155 instructions per measurement, ~4.7M per AV1
+P frame) sits in `Measurer::measure` + the inlined `prediction_variance`
+checks. A batched "measure these N vectors" entry point in nc-dsp
+(SIMD agent's area) is the remaining exact lever.
