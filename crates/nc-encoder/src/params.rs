@@ -302,7 +302,10 @@ param_group! {
         // docs/handoff/engine-cpu.md.
         max_cheap_vectors: 16.0, [1.0, 16.0],
             "most codec-predicted (NEAREST/NEAR, merge) vectors ranked per block, in the codec's order (16 = all): lower is faster, misses cheap predictors",
-        exact_rank_margin: 0.0, [0.0, 4.0],
+        // Default 1.1 (2026-11-09): J_real (CBR ladder) AV1 proxy-6 150f
+        // J-full +0.1% / J-low -0.1%, no guard, -6.5% P instructions: BETTER.
+        // HEVC, AV2 and H.264 pin 0 (their screens at the backend).
+        exact_rank_margin: 1.1, [0.0, 4.0],
             "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",

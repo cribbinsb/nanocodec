@@ -193,3 +193,19 @@ Next: the bilinear glue (~155 instructions per measurement, ~4.7M per AV1
 P frame) sits in `Measurer::measure` + the inlined `prediction_variance`
 checks. A batched "measure these N vectors" entry point in nc-dsp
 (SIMD agent's area) is the remaining exact lever.
+
+### `exact_rank_margin` 1.1 as the engine default (per-codec screens)
+
+J_real screens (CBR ladder, `nceval.screen` staged, binary at `34cb816`;
+logs `work/engine-cpu/screens/<codec>-prune11.log`):
+
+| codec | dCPU (P instr.) | stage | J-full / J-low | J_real (k 0.6) | adopted |
+|---|---|---|---|---|---|
+| AV1 | -6.5% | proxy-6 150f | +0.1% / -0.1% | -3.9% BETTER | yes (engine default) |
+| HEVC | -3.8% | proxy-6 150f | +0.4% / +0.1% (6/6 clips worse) | -2.0% BETTER | no: pinned 0 (above the +/-0.2% near-free bar; J at k 0.2 about -0.5%) |
+| AV2 | -2.0% | proxy-4 60f | +0.3% / +0.3% (static clip no curve) | -0.9% BETTER | no: pinned 0 (same reason) |
+| H.264 | -0.3% | proxy-4 60f | +0.2% / +0.2% | 0.0% AMBIGUOUS | no: pinned 0 (no CPU to gain) |
+| VP9 | 0 | - | inert (no exact-filter ranking; streams identical) | - | default, no effect |
+
+HEVC and AV2 pass at k 0.6 (Fast's weight): the Fast presets can still
+turn it on there.

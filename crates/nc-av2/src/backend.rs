@@ -429,6 +429,12 @@ impl CodecBackend for Av2Backend {
     /// state crosses frames); `commit_frame` advances the order hint.
     const RECODE: bool = true;
 
+    /// Exact-rank pruning off: at 1.1, `J_real` proxy-4 J-full +0.3% /
+    /// J-low +0.3% (the static clip gave no curve) for -2.0% P
+    /// instructions; outside the near-free bar the engine default met on
+    /// AV1. `work/engine-cpu/screens/av2-prune11.log`.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.exact_rank_margin", 0.0)];
+
     // AV1's motion-decision quality point is the engine default (see
     // `nc_av1`'s `DEFAULT_PARAMS` for each value's AV1 measurement); AV2
     // keeps the engine's DC-aware intra test. Before AV2 took these values

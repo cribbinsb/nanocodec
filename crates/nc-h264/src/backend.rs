@@ -851,6 +851,10 @@ impl CodecBackend for H264Backend {
         ("decision.codec_fullpel_probe", 0.0),
         ("decision.refine_cheap_vector", 0.0),
         ("decision.refine_cheap_min_lambdas", 0.0),
+        // Exact-rank pruning off: at 1.1 it saves only 0.3% of P
+        // instructions (few sub-sample candidates) for J_real proxy-4
+        // +0.2% / +0.2%.
+        ("decision.exact_rank_margin", 0.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
