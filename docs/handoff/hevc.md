@@ -3,6 +3,75 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## HEVC CPU: exact cuts, luma-decided inter split, Fast levers (2026-11-09, worktree `hevc-cpu`)
+
+Tools in `~/nanocodec-data/work/hevc-cpu/`: `ident.sh A B` (byte identity
+of streams and reconstructions, HEVC Default + Fast x crowd09/pan0117 x
+QP 32/47 + CBR 600, 30 f), `prof/prof.sh` + `prof/pk.sh` (callgrind 13 − 1
+frames: key and per-P-frame instructions), `prof/pdiff.py` (function
+diff), `prof/lines.py --fn` (per-line self cost with the inlining function).
+On the Jetson: `~/nanocodec-data/work/hevc-cpu/jab.py OUT A B` (Default
+and Fast, A vs B and SVT M12, crowd09 + bodycam_bc1, rate-matched QP 47,
+core 3, rotated rounds; `B_ARGS` adds encoder args to B), always under
+`jetson-timed.sh`.
+
+**Exact cuts (landed, byte-identical Default and Fast):**
+
+| commit | change | x86 Fast P (callgrind, crowd09 QP 47) |
+|---|---|---|
+| `e4385dbf` | intra reference availability: one z-scan test per neighbouring region (`Grid::reference_availability`, unit-tested against `Grid::available`) | −1.0% (key −3.8%) |
+| `b2e86706` | block copies / reconstruction bounds-checked once per block (`block_mut`) | −1.9% (key −2.5%) |
+| `1ccdb570` | one vectorisable `scan::sub_block_coded` for residual coder, sign hiding, shaving | −2.2% (key −2.8%) |
+| `e3676ab7` | merge + AMVP share one neighbour/temporal derivation (`mvpred::candidate_lists`) | −1.2% |
+| total | | P 59.73M → 56.06M (−6.1%), key 312M → 284M (−8.9%) |
+
+Jetson (`b24f626e` → `e3676ab7`, 150 f, QP 47): Fast −2.8% crowd09 /
+−2.8% bodycam_bc1; Default −2.2% / −2.7%. Callgrind overstates these
+(bounds checks and short copies are cheap on the A78).
+
+**Luma-decided inter TU split (Default; landed
+with this note):** the inter tree is decided on luma only, chroma coded
+once along the leaves, the spread gate only on coded nodes. Default P
+instructions vs the 3-plane trials −6.0% crowd09 / −5.0% bc1 (QP 42);
+Jetson −4.0% / −1.9%; weighted 2:1 −3.8%. The split now costs +3.9% / +2.1%
+P instructions over no split (was +10.2% / +7.5%). J_real full TRAIN:
+quality +0.0% / +0.0%, no guard, BETTER; 300 f single key (homes390,
+crowd09, pan0223): −0.1% / −0.1%, BETTER. Logs:
+`work/hevc-cpu/screens/luma-split{,-long}.{log,json}`.
+
+**Fast levers (registered, default off, streams identical):**
+- `hevc.inter_intra_dc_only` (`e564cf39`): P-frame intra CUs coded with DC,
+  no mode search. Fast QP 47 P instructions −5.4% crowd09 / −4.6% bc1, +0.9%
+  / +0.3% bytes at the same QP. Preset agent: class J_real vs SVT still
+  −9..−35%, but bodycam worst-1% Y +29.9% vs shipped Fast's +24.7% (fails
+  the +5 allowance).
+- `hevc.inter_intra_dc_only_max_log2` 3..6 (`fdd2016a`): only CUs up to
+  that size are DC-only. Max 4: −4.8% / −2.4%. Handed to the preset agent.
+
+Before/after Jetson (ms/frame, core 3, ratio to SVT M12 in the same run):
+
+| row | before (`b24f626e`) | after exact (`e3676ab7`) | after luma split |
+|---|---|---|---|
+| Fast crowd09 | 13.78 (1.006x) | 13.39 (0.977x) | same streams |
+| Fast bc1 | 19.22 (1.057x) | 18.68 (1.027x) | same streams |
+| Default crowd09 | 17.91 (1.307x) | 17.52 (1.279x) | −4.0% |
+| Default bc1 | 22.21 (1.221x) | 21.60 (1.188x) | −1.9% |
+
+Notes:
+- The intra restructure (`1aeb9460`..`2e687d70`) cost Fast +1.0% P instructions (59.11M →
+  59.73M at `1b5414e1` vs `66f8237b`, identical streams): diffuse inlining
+  changes plus +0.3M memset of per-call `[0u8; MAX_COEFFS]` buffers in
+  `choose_intra_mode`/`code_luma_tree`. The cuts above more than recover
+  it; no single cause was worth a targeted fix.
+- What remains in Fast P frames (x86): `code_residual` ~19M inclusive (mostly
+  transforms and the residual/SAD kernels; codec glue ~2.5M spread thinly),
+  `write_transform_node` 3.6M (real CABAC work), P-frame intra ~7M
+  (→ the DC-only lever), deblock/SAO control (SIMD agent's area).
+- Next: a residual-energy gate for DC-only (keep the coarse search where the
+  inter residual is large); reuse the chosen intra prediction and refs from
+  `choose_intra_mode` in `code_luma_tree` (~0.3M); scratch buffers instead
+  of zeroed stack arrays in the intra search.
+
 ## Intra NxN, transform trees and planned key CUs (2026-11-09, worktree `hevc-tools`)
 
 **Adopted in HEVC Default** (intra bundle: `intra_leaf_cost` 1,
