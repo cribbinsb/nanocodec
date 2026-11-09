@@ -344,6 +344,7 @@ struct CodingTools {
     /// `hevc.inter_tu_split` and its spread gate.
     inter_tu_split: bool,
     inter_tu_split_spread: f32,
+    inter_tu_split_min_cost: f32,
 }
 
 impl CodingTools {
@@ -356,6 +357,7 @@ impl CodingTools {
             intra_tu_split_min_cost: params.intra_tu_split_min_cost,
             inter_tu_split: params.inter_tu_split >= 0.5,
             inter_tu_split_spread: params.inter_tu_split_spread,
+            inter_tu_split_min_cost: params.inter_tu_split_min_cost,
         }
     }
 }
@@ -497,6 +499,10 @@ nc_encoder::param_group! {
             "an intra transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster, splits less detail",
         inter_tu_split: 0.0, [0.0, 1.0],
             "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
+        // A gate at 1 λ/sample removes most of the gain (crowd09 QP 37: P
+        // +0.018 dB vs +0.150 dB ungated) for P instructions +4.5% vs +12%.
+        inter_tu_split_min_cost: 0.0, [0.0, 64.0],
+            "an inter transform split is tried only when the unsplit block costs more than this many λ per sample: higher is faster",
         inter_tu_split_spread: 1.0, [1.0, 4.0],
             "an inter transform split is tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy: higher is faster",
     }

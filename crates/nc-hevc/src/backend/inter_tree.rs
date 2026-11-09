@@ -100,7 +100,11 @@ impl HevcBackend {
         // A node the unsplit path leaves without residual (the zero bounds
         // and quantiser dropped it) is never split: four smaller transforms
         // would code what the whole one judged noise.
-        if !(try_split && tu.coded()) {
+        // Detail gate: a leaf already cheap per sample (below
+        // `inter_tu_split_min_cost` λ) gains little from a split.
+        let area = (node.size() * node.size()) as f32;
+        let detailed = leaf_cost >= self.tools.inter_tu_split_min_cost * self.rd_lambda() * area;
+        if !(try_split && tu.coded() && detailed) {
             tus.push(tu);
             return leaf_cost;
         }
