@@ -194,6 +194,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     crate::bench_extra::bench_extra(dsp, &mut push);
     crate::bench_filters::bench_filters(dsp, &mut push);
     crate::bench_av1_intra::bench_av1_intra(dsp, src, &mut push);
+    crate::bench_av2_intra::bench_av2_intra(dsp, src, &mut push);
     crate::bench_vp9_filter::bench(dsp, results);
 }
 

@@ -4,4 +4,4 @@
 
 use crate::simd::simd128::{I16x4, I16x8};
 
-super::generic::av2_intra_kernels!(; I16x4, I16x4, I16x8);
+super::runs::av2_intra_kernels!(; I16x4, I16x4, I16x8);

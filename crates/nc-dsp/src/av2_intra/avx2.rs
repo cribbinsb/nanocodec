@@ -3,4 +3,4 @@
 
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 
-super::generic::av2_intra_kernels!(#[target_feature(enable = "avx2")]; I16x4, I16x8, I16x16);
+super::runs::av2_intra_kernels!(#[target_feature(enable = "avx2")]; I16x4, I16x8, I16x16);

@@ -18,6 +18,9 @@ use crate::intra_prediction::av2::{self, Av2IntraKernels, SmoothEdges};
 
 pub(crate) mod generic;
 
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) mod runs;
+
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 pub(crate) mod avx2;

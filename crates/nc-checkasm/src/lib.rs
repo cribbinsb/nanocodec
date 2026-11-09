@@ -14,6 +14,7 @@
 
 pub mod bench;
 mod bench_av1_intra;
+mod bench_av2_intra;
 mod bench_extra;
 mod bench_filters;
 mod bench_rows;
