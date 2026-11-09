@@ -354,10 +354,28 @@ curves: patches in `work/ratecontrol/vp9av2/`). The actual size decides now.
     AV1/VP9 sit 0.1% over the +0.3% rule; kept at 1.4 (coordinator: under
     the rung-pairing rule the off arm's overshooting london_bus rungs drop
     out and count as compliance wins). No per-backend override.
-- **Still open:** the key-level floor lets a periodic key take a whole
-  1 s GOP's bits on static content (all codecs +13..+26% at GOP 30/60); a
-  GOP-share cap (`rate.key_floor_gop_share`, in the role-limit WIP patch)
-  removes the key part.
+- **Key-size cap (a88b231), both off:** one mechanism, `key_bits_cap()`:
+  `rate.key_cap_buffer` (key ≤ X × buffer; the rate-control agent's
+  first-key term) and `rate.key_cap_gop` (key ≤ share of its repayment
+  phase). The boost is lowered so the key budget meets the cap (loan and
+  repayment follow), and the key-level floor may not exceed it. Neither
+  wins: key_cap_buffer 0.3 J_real proxy-4 -2.9% but crowd +5.6% (guard),
+  0.2 -2.2% / crowd +9.2% (pan -12..-14%); key_cap_gop 0.3 at GOP 60 H.264
+  +1.8/+1.4%, VP9 +2.5/+1.5% (lowlight +6..+11%). The static short-GOP
+  key overshoot it targeted is mostly gone since recode 1.4 (chirla GOP 60
+  H.264 keys ~85 kbit vs 132-150 before). A per-class cap (pan wins, crowd
+  loses) needs motion knowledge: parked until the lookahead decision.
+
+### State for the next agent (rc-vp9av2, 2026-11-09)
+
+- VP9 and AV2 meet H.264/HEVC/AV1 rate accuracy; their calibration lives
+  in each backend's `CodecBackend::rate_model` (`RateModel`).
+- Re-code on overflow is on by default (1.4) for all five codecs; every
+  backend honours the recode contract with identity tests.
+- Parked: AV2 max step 13 (no gain before recode; re-check if AV2 rows
+  show QP pumping), per-class key cap (lookahead), role-refine limit and
+  learned per-role curves (patches in `work/ratecontrol/vp9av2/`).
+- Resume when the official VP9/AV2 J_real rows show RC-side weaknesses.
 
 ## VP9/AV2 calibration and static-burst overshoot (2026-11-08, rc-vp9av2 agent)
 
