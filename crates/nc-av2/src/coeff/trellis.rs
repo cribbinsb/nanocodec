@@ -102,11 +102,11 @@ impl TrellisQuantizer {
         (lambda, max_states): (f32, usize),
         coefficients: &[i32],
         levels: &mut [i32],
-    ) {
+    ) -> usize {
         let (tx, steps) = (block.tx, block.steps);
         let eob = super::end_of_block(levels, tx);
         if eob == 0 {
-            return;
+            return 0;
         }
         let scan = &super::scan(tx)[..eob];
         let error_scale = transform::coefficient_error_scale(tx);
@@ -145,6 +145,7 @@ impl TrellisQuantizer {
             let level = if i < coded { self.chosen[i] as i32 } else { 0 };
             levels[pos] = if coefficients[pos] < 0 { -level } else { level };
         }
+        coded
     }
 }
 

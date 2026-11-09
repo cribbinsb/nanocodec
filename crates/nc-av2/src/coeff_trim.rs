@@ -65,7 +65,8 @@ fn eob_offset_bits(eob: usize) -> f64 {
 impl Trim {
     /// Drop trailing ±1 `levels` of a luma or chroma transform of size `tx`
     /// (quantized at `qindex` from `coefficients`, both raster at the coded
-    /// side) while that lowers the estimated rate-distortion cost.
+    /// side) while that lowers the estimated rate-distortion cost. Returns
+    /// the resulting end of block when trimming ran (it finds it anyway).
     pub(crate) fn apply(
         self,
         luma: bool,
@@ -73,7 +74,7 @@ impl Trim {
         qindex: Qindices,
         coefficients: &[i32],
         levels: &mut [i32],
-    ) {
+    ) -> Option<usize> {
         let (rate_scale, lambda) = if luma {
             (self.options.luma_rate_scale, self.lambda)
         } else {
@@ -83,7 +84,7 @@ impl Trim {
             )
         };
         if rate_scale <= 0.0 {
-            return;
+            return None;
         }
         let scan = coeff::scan(tx);
         let error_scale = transform::coefficient_error_scale(tx);
@@ -91,12 +92,12 @@ impl Trim {
         // scattered walk back through the scan (most blocks are all zero
         // or end early).
         let Some(mut last) = coeff::end_of_block(levels, tx).checked_sub(1) else {
-            return;
+            return Some(0);
         };
         loop {
             let pos = usize::from(scan[last]);
             if levels[pos].abs() != 1 {
-                return;
+                return Some(last + 1);
             }
             let previous = scan[..last]
                 .iter()
@@ -114,12 +115,12 @@ impl Trim {
             let one = i64::from(transform::level_one_magnitude(tx, qindex.at(pos)));
             let added = (one * (2 * magnitude - one)) as f64 * error_scale;
             if added >= lambda * rate_scale * bits {
-                return;
+                return Some(last + 1);
             }
             levels[pos] = 0;
             match previous {
                 Some(p) => last = p,
-                None => return,
+                None => return Some(0),
             }
         }
     }

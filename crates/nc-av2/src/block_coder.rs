@@ -531,7 +531,8 @@ impl Quantizer {
             .trellis
             .and_then(|t| Some((t.of(plane)?, t.max_states)))
             .zip(rate);
-        if let Some((lambda_states, rate)) = trellis {
+        // The trellis and trimming find the end of block as they go.
+        let eob = if let Some((lambda_states, rate)) = trellis {
             let block = CodedBlock {
                 tx,
                 context: rate.context,
@@ -542,12 +543,19 @@ impl Quantizer {
                     tx_type,
                 },
             };
-            self.search
-                .quantize(rate.writer, block, lambda_states, coefficients, levels);
-        } else if let Some(trim) = self.trim {
-            trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels);
-        }
-        let stats = LevelStats::of(levels, tx)?;
+            Some(
+                self.search
+                    .quantize(rate.writer, block, lambda_states, coefficients, levels),
+            )
+        } else {
+            self.trim.and_then(|trim| {
+                trim.apply(plane == PlaneIndex::Y, tx, qindex, coefficients, levels)
+            })
+        };
+        let stats = match eob {
+            Some(eob) => LevelStats::with_eob(levels, tx, eob)?,
+            None => LevelStats::of(levels, tx)?,
+        };
         if stats.eob() == 0 {
             reconstructed.copy_from_slice(predicted);
             return Ok(stats);
@@ -2811,8 +2819,12 @@ pub(crate) fn plane_origin(plane: usize, (x, y): (usize, usize)) -> (usize, usiz
 
 /// Clamped sum of a prediction and a reconstructed residual.
 pub(crate) fn add_residual(predicted: &[u8], residual: &[i32], out: &mut [u8]) {
-    for ((o, &p), &r) in out.iter_mut().zip(predicted).zip(residual) {
-        *o = (i32::from(p) + r).clamp(0, i32::from(u8::MAX)) as u8;
+    // Equal-length slices indexed together vectorize; a three-way zip did
+    // not (about 1% of the encoder's instructions).
+    let n = out.len();
+    let (predicted, residual) = (&predicted[..n], &residual[..n]);
+    for i in 0..n {
+        out[i] = (i32::from(predicted[i]) + residual[i]).clamp(0, i32::from(u8::MAX)) as u8;
     }
 }
 
