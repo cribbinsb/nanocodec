@@ -408,11 +408,21 @@ impl CodecBackend for HevcBackend {
     ///   refinement when the seed residual is already small. On Default,
     ///   full TRAIN 150f +0.87%/+0.97% BD for -6.7% instructions (crowd09
     ///   Q47 / city Q42): J = -3.1.
+    /// - `refine_cheap_vector` 1 (gate 0.05) and `codec_fullpel_probe` 1, as
+    ///   AV1's quality-first Default: under coherent camera motion the
+    ///   merge/AMVP predictor refined to sub-sample precision beats the
+    ///   source search vector. `J_real` 15-clip TRAIN (CBR ladder, 150f):
+    ///   quality -2.4% full / -2.5% low, pan -3.7%, worst-1% Y -3.3%, one
+    ///   clip worse (homes432 +0.2%), for +11% instructions (crowd09 / bc1
+    ///   Q42): BETTER at k 0.2. Fast keeps both off.
     ///
     /// See docs/handoff/hevc.md.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.intra_gate_variance", 0.0),
         ("decision.codec_subpel_seed_lambdas", 0.05),
+        ("decision.refine_cheap_vector", 1.0),
+        ("decision.refine_cheap_min_lambdas", 0.05),
+        ("decision.codec_fullpel_probe", 1.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

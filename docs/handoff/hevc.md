@@ -3,6 +3,43 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Pan vs x265 superfast: diagnosis and Default cheap-vector refinement (2026-11-09)
+
+J_real board: HEVC Default loses pan to x265 superfast CBR (+8.4% full). The
+loss is `pan_bdd_00cef86b` (dashcam, Q +22.6%); `pan_jaad_0101` wins on
+PSNR-YUV. Reproduced with the harness's x265 4.2 at board settings (BD
+PSNR-YUV +15.9% vs board +17.0%). Scripts and data: session scratch
+`pan/` (fq.sh fixed QP, cbr.sh CBR, bd.py/cbd.py BD, custat.py CU stats from
+a temporary decoder print, diag.patch). Causes, largest first:
+- **Key overspend in CBR** (routed to the RC key-pulse agent): our key is
+  5x x265's (600k: 287 vs 56 kbit; QP 33 key, QP 47-50 P). A dashcam's key
+  quality is gone in a few frames. `rate.first_key_boost_scale` 1 alone:
+  bdd BD Y +27.5 -> +23.2, YUV +15.9 -> +11.8, worst-1% Y +38.8 -> +17.0.
+  `hevc.key_qp_offset_delta` has no effect in CBR.
+- **QP-51 rate floor** (routed to the floor agent): at 150/300 kbps every P
+  frame sits at QP 51 (12 kbit) and we land at ~370-387 kbps; x265 reaches
+  159. x265's RC QP keeps rising past 51 (mean 54.9) with coded QP clipped;
+  at fixed QP 51 its P frames are 6.9 vs our 10.7 kbit.
+- **Luma vs chroma**: at fixed QP with matched key offset, P-frame BD vs
+  x265 is PSNR-YUV +6% / -3% (bdd / jaad) but luma +15% / +3%. The chroma
+  offset moves bits to chroma that VMAF NEG and MS-SSIM do not see (routed
+  to the NEG re-check agent).
+- **Vectors**: refining the merge/AMVP predictor to sub-sample precision
+  (`decision.refine_cheap_vector`, gate 0.05) plus the integer probe
+  (`decision.codec_fullpel_probe`) gives P-frame BD -3.1/-4.5% on the pan
+  clips, -1.6/-2.9% handheld/airport. **Landed in HEVC Default**
+  (`DEFAULT_PARAMS`): J_real TRAIN BETTER, quality -2.4% full / -2.5% low,
+  pan -3.7%, worst-1% Y -3.3%, no guard, for +11% instructions
+  (refine +9.3%, probe +1.4-2.4%; crowd09/bc1 Q42); dCPU entered as 3.7 =
+  k 0.2. Fast pins both to 0 (streams identical to before).
+- Rejected: HME vertical range ±32 (bdd -2.5%, antare +2.1%, other pans
+  +0.2-0.4%); minimum inter CU 8x8 (bdd +8%); `hevc.lambda_scale` 0.7/1.4;
+  `decision.subpel_walk` 1; refine gate 0.5 (half the gain for +4.3%).
+- Mode mix at QP 42 (bdd P frames, area): ours skip 30 / merge 30 / AMVP 26
+  / intra 14%, no 8x8 CUs; x265 skip 9 / merge 39 / AMVP 27 / intra 25%,
+  34% of the area in 8x8 CUs. Our AMVP header bits are 18% of P bits
+  (median |MVD| 2-4 samples); intra concentrates at the picture edges.
+
 ## homes390 key sizing, key offsets and parked reuse QP (2026-11-08)
 
 Scoreboard outlier `static_otw_homes390` (VAL): HEVC trails SVT M12 by

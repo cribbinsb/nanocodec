@@ -35,5 +35,9 @@ hevc.fast_forward16 = 1
 hevc.fast_forward32 = 1
 hevc.pre_transform_zero_scale = 2.0
 decision.codec_subpel_seed_lambdas = 0.05
+# Default's cheap-vector refinement and integer probe (+11% instructions)
+# stay off on the speed point.
+decision.refine_cheap_vector = 0
+decision.codec_fullpel_probe = 0
 hevc.early_merge_lambdas = 0.03
 hevc.chroma_qp_offset = -3
