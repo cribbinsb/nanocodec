@@ -284,7 +284,7 @@ fn mb_strengths(mbs: &[Option<MbInfo>], mb_cols: usize, index: usize) -> Option<
             {
                 return [mv_strength(mb.mvs[0], n.mvs[0]); 4];
             }
-            core::array::from_fn(|seg| boundary_strength(mb, neighbour, dir, edge, seg))
+            edge_strengths(mb, neighbour, dir, edge)
         })
     }))
 }
@@ -305,52 +305,47 @@ fn mv_strength(q_mv: Mv, p_mv: Mv) -> u8 {
     u8::from(dx.abs() >= MV_DIFF_STRENGTH_THRESHOLD || dy.abs() >= MV_DIFF_STRENGTH_THRESHOLD)
 }
 
-/// bS of segment `seg` of luma edge `edge` (0..=3) of `mb` (§8.7.2.1).
+/// bS of the four segments of luma edge `edge` (0..=3) of `mb` (§8.7.2.1).
 /// `neighbour` is the macroblock across edge 0; `None` at the picture edge
-/// (bS 0: not filtered).
-fn boundary_strength(
-    mb: &MbInfo,
-    neighbour: Option<&MbInfo>,
-    dir: Direction,
-    edge: usize,
-    seg: usize,
-) -> u8 {
-    // Blocks on the q side (current macroblock) and p side, as (bx, by).
-    let q_blk = match dir {
-        Direction::Vertical => (edge, seg),
-        Direction::Horizontal => (seg, edge),
-    };
-    let (p_mb, p_blk) = if edge == 0 {
+/// (bS 0: not filtered). The intra tests and the vector comparisons are made
+/// once per edge (vectors are per 8x8 quadrant, so per half edge), not per
+/// segment; only the coded-coefficient test is per segment.
+fn edge_strengths(mb: &MbInfo, neighbour: Option<&MbInfo>, dir: Direction, edge: usize) -> [u8; 4] {
+    let p_mb = if edge == 0 {
         let Some(n) = neighbour else {
-            return 0;
+            return [0; 4];
         };
-        (
-            n,
-            match dir {
-                Direction::Vertical => (3, seg),
-                Direction::Horizontal => (seg, 3),
-            },
-        )
+        n
     } else {
-        (
-            mb,
-            match dir {
-                Direction::Vertical => (edge - 1, seg),
-                Direction::Horizontal => (seg, edge - 1),
-            },
-        )
+        mb
     };
     if mb.is_intra() || p_mb.is_intra() {
-        return if edge == 0 { 4 } else { 3 };
+        return [if edge == 0 { 4 } else { 3 }; 4];
     }
-    if mb.luma_block_coded(q_blk.0, q_blk.1) || p_mb.luma_block_coded(p_blk.0, p_blk.1) {
-        return 2;
-    }
-    // Vectors of the 8x8 quadrants holding the q and p blocks.
-    mv_strength(
-        mb.mvs[(q_blk.1 / 2) * 2 + q_blk.0 / 2],
-        p_mb.mvs[(p_blk.1 / 2) * 2 + p_blk.0 / 2],
-    )
+    // The p side's blocks: the neighbour's last column or row across the
+    // macroblock edge, the previous one inside it.
+    let p_edge = if edge == 0 { 3 } else { edge - 1 };
+    // (bx, by) of the block at `line` (edge column or row) and `seg`.
+    let block = |line: usize, seg: usize| match dir {
+        Direction::Vertical => (line, seg),
+        Direction::Horizontal => (seg, line),
+    };
+    let quadrant = |(bx, by): (usize, usize)| (by / 2) * 2 + bx / 2;
+    // Segments 0-1 and 2-3 each lie in one quadrant on either side.
+    let mv_bs = [0, 2].map(|seg| {
+        mv_strength(
+            mb.mvs[quadrant(block(edge, seg))],
+            p_mb.mvs[quadrant(block(p_edge, seg))],
+        )
+    });
+    core::array::from_fn(|seg| {
+        let (q, p) = (block(edge, seg), block(p_edge, seg));
+        if mb.luma_block_coded(q.0, q.1) || p_mb.luma_block_coded(p.0, p.1) {
+            2
+        } else {
+            mv_bs[seg / 2]
+        }
+    })
 }
 
 /// Thresholds of one edge at its average QP `qPav` (§8.7.2.2).
@@ -358,7 +353,9 @@ fn boundary_strength(
 struct Thresholds {
     alpha: u8,
     beta: u8,
-    index_a: usize,
+    /// `tC0` by bS (0..=4): the `indexA` row of Table 8-17 for bS 1..=3, 0
+    /// where bS is 0 or 4 (unused there).
+    tc0_by_bs: [u8; 5],
 }
 
 /// Largest `indexA` / `indexB` (§8.7.2.2, eqs. 8-461 and 8-462).
@@ -372,10 +369,11 @@ impl Thresholds {
             (i32::from(qp) + 2 * i32::from(offset_div2)).clamp(0, MAX_THRESHOLD_INDEX) as usize
         };
         let index_a = index(control.alpha_offset_div2);
+        let [tc1, tc2, tc3] = DEBLOCK_TC0[index_a];
         Self {
             alpha: DEBLOCK_ALPHA[index_a],
             beta: DEBLOCK_BETA[index(control.beta_offset_div2)],
-            index_a,
+            tc0_by_bs: [0, tc1, tc2, tc3, 0],
         }
     }
 
@@ -384,10 +382,7 @@ impl Thresholds {
     fn edge(self, bs: [u8; 4]) -> H264EdgeParams {
         H264EdgeParams {
             bs,
-            tc0: bs.map(|b| match b {
-                1..=3 => DEBLOCK_TC0[self.index_a][usize::from(b) - 1],
-                _ => 0,
-            }),
+            tc0: bs.map(|b| self.tc0_by_bs[usize::from(b)]),
             alpha: self.alpha,
             beta: self.beta,
         }
@@ -407,12 +402,116 @@ mod tests {
         };
         // indexA = Clip3(0, 51, qPav + 2 * alpha_div2), indexB likewise (§8.7.2.2).
         let t = Thresholds::at(30, control(3, -2));
-        assert_eq!(t.index_a, 36);
+        let [tc1, tc2, tc3] = DEBLOCK_TC0[36];
+        assert_eq!(t.tc0_by_bs, [0, tc1, tc2, tc3, 0]);
         assert_eq!(t.alpha, DEBLOCK_ALPHA[36]);
         assert_eq!(t.beta, DEBLOCK_BETA[26]);
         let high = Thresholds::at(48, control(6, 6));
-        assert_eq!((high.index_a, high.beta), (51, DEBLOCK_BETA[51]));
+        assert_eq!(
+            (high.alpha, high.beta),
+            (DEBLOCK_ALPHA[51], DEBLOCK_BETA[51])
+        );
         let low = Thresholds::at(4, control(-6, -6));
-        assert_eq!((low.index_a, low.beta), (0, DEBLOCK_BETA[0]));
+        assert_eq!((low.alpha, low.beta), (DEBLOCK_ALPHA[0], DEBLOCK_BETA[0]));
+    }
+
+    /// bS of segment `seg`, segment by segment as §8.7.2.1 states it: the
+    /// reference [`edge_strengths`] must match.
+    /// bS of segment `seg` of luma edge `edge` (0..=3) of `mb` (§8.7.2.1).
+    /// `neighbour` is the macroblock across edge 0; `None` at the picture edge
+    /// (bS 0: not filtered).
+    fn boundary_strength(
+        mb: &MbInfo,
+        neighbour: Option<&MbInfo>,
+        dir: Direction,
+        edge: usize,
+        seg: usize,
+    ) -> u8 {
+        // Blocks on the q side (current macroblock) and p side, as (bx, by).
+        let q_blk = match dir {
+            Direction::Vertical => (edge, seg),
+            Direction::Horizontal => (seg, edge),
+        };
+        let (p_mb, p_blk) = if edge == 0 {
+            let Some(n) = neighbour else {
+                return 0;
+            };
+            (
+                n,
+                match dir {
+                    Direction::Vertical => (3, seg),
+                    Direction::Horizontal => (seg, 3),
+                },
+            )
+        } else {
+            (
+                mb,
+                match dir {
+                    Direction::Vertical => (edge - 1, seg),
+                    Direction::Horizontal => (seg, edge - 1),
+                },
+            )
+        };
+        if mb.is_intra() || p_mb.is_intra() {
+            return if edge == 0 { 4 } else { 3 };
+        }
+        if mb.luma_block_coded(q_blk.0, q_blk.1) || p_mb.luma_block_coded(p_blk.0, p_blk.1) {
+            return 2;
+        }
+        // Vectors of the 8x8 quadrants holding the q and p blocks.
+        mv_strength(
+            mb.mvs[(q_blk.1 / 2) * 2 + q_blk.0 / 2],
+            p_mb.mvs[(p_blk.1 / 2) * 2 + p_blk.0 / 2],
+        )
+    }
+
+    #[test]
+    fn edge_strengths_match_the_per_segment_rule() {
+        use crate::mbinfo::MbKind;
+        use crate::predict::ChromaMode;
+        let mv = |x, y| Mv { x, y };
+        let vectors = [mv(0, 0), mv(3, 0), mv(4, 0), mv(0, -4), mv(9, 2)];
+        let mut state = 0x2545_f491_u32;
+        let mut next = |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % n
+        };
+        for _ in 0..2000 {
+            let mut random_mb = || MbInfo {
+                kind: match next(4) {
+                    0 => MbKind::Intra16x16,
+                    1 => MbKind::Skip,
+                    _ => MbKind::Inter,
+                },
+                cbp_luma: 0,
+                cbp_chroma: 0,
+                luma_dc_coded: false,
+                luma_coded: if next(2) == 0 {
+                    0
+                } else {
+                    next(1 << 16) as u16
+                },
+                chroma_dc_coded: [false; 2],
+                chroma_ac_coded: [0; 2],
+                mvs: core::array::from_fn(|_| vectors[next(5) as usize]),
+                abs_mvd: [[0; 2]; 4],
+                transform_8x8: false,
+                chroma_pred_mode: ChromaMode::Dc,
+                intra_4x4_modes: [2; 16],
+                qp: 0,
+            };
+            let (mb, neighbour) = (random_mb(), random_mb());
+            for dir in [Direction::Vertical, Direction::Horizontal] {
+                for edge in 0..4 {
+                    for n in [None, Some(&neighbour)] {
+                        let expected: [u8; 4] =
+                            core::array::from_fn(|seg| boundary_strength(&mb, n, dir, edge, seg));
+                        assert_eq!(edge_strengths(&mb, n, dir, edge), expected);
+                    }
+                }
+            }
+        }
     }
 }
