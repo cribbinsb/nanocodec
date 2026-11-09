@@ -29,7 +29,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::Result;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
@@ -469,8 +469,8 @@ impl Quantizer {
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
         (tx, tx_type): (TxSize, TxType),
-        predicted: &[u8],
-        (levels, reconstructed): (&mut [i32], &mut [u8]),
+        prediction: &PlaneView<'_>,
+        (levels, reconstructed): (&mut [i32], &mut PlaneViewMut<'_>),
         rate: Option<RateSource<'_>>,
         forward: Option<ForwardSlot<'_>>,
     ) -> Result<LevelStats> {
@@ -484,7 +484,6 @@ impl Quantizer {
             .view()
             .sub_view(x, y, side, side)
             .expect("transforms lie inside the picture");
-        let prediction = PlaneView::new(predicted, side, side, side).expect("square prediction");
         let known = forward
             .as_ref()
             .map(|slot| *slot.state)
@@ -495,7 +494,7 @@ impl Quantizer {
                 self.zero_test
                     && tx_type == TxType::DctDct
                     && qindex.ac != 0
-                    && self.settles_zero(tx, (qindex, rounding), &source, &prediction)
+                    && self.settles_zero(tx, (qindex, rounding), &source, prediction)
             }
         };
         let (state, coefficients) = match forward {
@@ -505,7 +504,7 @@ impl Quantizer {
         if known.is_none() && !zero {
             let residual = &mut self.residual[..side * side];
             self.dsp
-                .residual(block, &source, &prediction, residual, side);
+                .residual(block, &source, prediction, residual, side);
             transform::forward_samples(
                 &self.dsp,
                 (tx, tx_type),
@@ -523,7 +522,7 @@ impl Quantizer {
         }
         if zero {
             levels.fill(0);
-            reconstructed.copy_from_slice(predicted);
+            reconstructed.copy_from(prediction);
             return Ok(LevelStats::EMPTY);
         }
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
@@ -557,7 +556,7 @@ impl Quantizer {
             None => LevelStats::of(levels, tx)?,
         };
         if stats.eob() == 0 {
-            reconstructed.copy_from_slice(predicted);
+            reconstructed.copy_from(prediction);
             return Ok(stats);
         }
         let inverse = &mut self.inverse[..tx.width() * tx.width()];
@@ -569,7 +568,9 @@ impl Quantizer {
             &mut self.dequantized,
             inverse,
         )?;
-        add_residual(predicted, inverse, reconstructed);
+        for (row, residual) in inverse.chunks_exact(side).enumerate() {
+            add_residual(prediction.row(row), residual, reconstructed.row_mut(row));
+        }
         Ok(stats)
     }
 
@@ -987,8 +988,8 @@ impl BlockCoder {
                     .code(
                         (source, index, position),
                         (tx, TxType::DctDct),
-                        predicted,
-                        (levels, reconstructed),
+                        &square_view(predicted),
+                        (levels, &mut square_view_mut(reconstructed)),
                         None,
                         None,
                     )
@@ -1220,8 +1221,8 @@ impl BlockCoder {
         let coded = self.quantizer.code(
             (source, PlaneIndex::Y, (x, y)),
             (tx, TxType::DctDct),
-            predicted,
-            (&mut self.rank_levels, reconstructed),
+            &square_view(predicted),
+            (&mut self.rank_levels, &mut square_view_mut(reconstructed)),
             None,
             None,
         );
@@ -1476,8 +1477,8 @@ impl BlockCoder {
             let mut stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
-                predicted,
-                (levels, reconstructed),
+                &square_view(predicted),
+                (levels, &mut square_view_mut(reconstructed)),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
                     context,
@@ -1491,8 +1492,8 @@ impl BlockCoder {
                 stats = self.quantizer.code(
                     (source, index, position),
                     (tx, tx_type),
-                    predicted,
-                    (levels, reconstructed),
+                    &square_view(predicted),
+                    (levels, &mut square_view_mut(reconstructed)),
                     context.map(|context| RateSource {
                         writer: &mut self.writer,
                         context,
@@ -2091,8 +2092,8 @@ impl BlockCoder {
                 let trial_stats = self.quantizer.code(
                     (source, PlaneIndex::Y, position),
                     (tx, candidate),
-                    predicted,
-                    (trial_levels, reconstructed),
+                    &square_view(predicted),
+                    (trial_levels, &mut square_view_mut(reconstructed)),
                     None,
                     None,
                 )?;
@@ -2228,7 +2229,6 @@ impl BlockCoder {
         let side = 1 << layout.plane_log2(plane);
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
-        let area = tx.width() * tx.width();
         let set = self.options.tx_set;
         let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
@@ -2240,11 +2240,13 @@ impl BlockCoder {
             };
             let context =
                 self.trellis_context(coded, layout, plane, position, (true, quantisation))?;
+            // The transform reads its prediction from, and reconstructs into,
+            // the block-sized rasters in place (no per-transform copies).
             let offset = (position.0 - origin.0, position.1 - origin.1);
-            let predicted = &mut self.tx_prediction[..area];
-            copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
+            let prediction = block_window(&self.prediction[plane], side, offset, tx.width());
+            let mut reconstructed =
+                block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
-            let reconstructed = &mut self.tx_reconstruction[..area];
             let forward = ForwardSlot {
                 state: &mut coded.forward[plane][i],
                 coefficients: &mut coded.coefficients[plane][i * len..(i + 1) * len],
@@ -2252,8 +2254,8 @@ impl BlockCoder {
             let stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
-                predicted,
-                (levels, reconstructed),
+                &prediction,
+                (levels, &mut reconstructed),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
                     context,
@@ -2270,13 +2272,6 @@ impl BlockCoder {
                 let zero = stats.eob() == 0;
                 coded.luma_types[i] = if zero { TxType::DctDct } else { tx_type };
             }
-            copy_into_block(
-                &mut coded.pixels[plane],
-                side,
-                offset,
-                tx.width(),
-                reconstructed,
-            );
         }
         self.end_trellis_contexts(saved);
         Ok(())
@@ -2868,6 +2863,34 @@ pub(crate) fn copy_into_block(
         let start = (oy + row) * side + ox;
         nc_common::copy_row(&mut block[start..start + tx], values);
     }
+}
+
+/// A square raster (`samples.len()` a square) as a view.
+fn square_view(samples: &[u8]) -> PlaneView<'_> {
+    let side = samples.len().isqrt();
+    PlaneView::new(samples, side, side, side).expect("a square raster")
+}
+
+/// [`square_view`], writable.
+fn square_view_mut(samples: &mut [u8]) -> PlaneViewMut<'_> {
+    let side = samples.len().isqrt();
+    PlaneViewMut::new(samples, side, side, side).expect("a square raster")
+}
+
+/// The `tx`×`tx` window at `offset` of a block raster of side `side`.
+fn block_window(block: &[u8], side: usize, (ox, oy): (usize, usize), tx: usize) -> PlaneView<'_> {
+    PlaneView::new(&block[oy * side + ox..], side, tx, tx).expect("windows lie inside the block")
+}
+
+/// [`block_window`], writable.
+fn block_window_mut(
+    block: &mut [u8],
+    side: usize,
+    (ox, oy): (usize, usize),
+    tx: usize,
+) -> PlaneViewMut<'_> {
+    PlaneViewMut::new(&mut block[oy * side + ox..], side, tx, tx)
+        .expect("windows lie inside the block")
 }
 
 /// Copy a `tx`×`tx` window at `offset` out of a block raster of side `side`.
