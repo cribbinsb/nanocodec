@@ -75,6 +75,10 @@ pub struct VvcBackend {
     motion: MotionGrid,
     items: Vec<syntax::Item>,
     sao: Vec<crate::sao::CtuSao>,
+    /// The CTUs' SAO choice on the last frame that searched every class.
+    sao_searched: Vec<crate::sao::CtuSao>,
+    /// Whether this frame searches every SAO class (`sao::SEARCH_INTERVAL`).
+    sao_search: bool,
     contexts: Contexts,
     chroma_search: bool,
     sao_stats_row_step: usize,
@@ -125,6 +129,8 @@ impl CodecBackend for VvcBackend {
             angular_candidates: params.angular_candidates.round() as usize,
             items: Vec::new(),
             sao: Vec::new(),
+            sao_searched: Vec::new(),
+            sao_search: true,
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             poc: 0,
@@ -224,6 +230,7 @@ impl CodecBackend for VvcBackend {
         self.items.clear();
         self.sao.clear();
         self.inter = plan.frame_type == FrameType::Inter;
+        self.sao_search = !self.inter || plan.index.is_multiple_of(crate::sao::SEARCH_INTERVAL);
         self.poc = if self.inter { self.next_poc } else { 0 };
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts = Contexts::new(self.qp, self.inter);
@@ -362,7 +369,11 @@ impl CodecBackend for VvcBackend {
             recon,
             self.lambda,
             self.sao_stats_row_step,
+            (!self.sao_search).then_some(self.sao_searched.as_slice()),
         );
+        if self.sao_search {
+            self.sao_searched.clone_from(&self.sao);
+        }
         crate::sao::apply(&self.dsp, recon, &self.sao);
     }
     fn commit_frame(&mut self) {
