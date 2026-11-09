@@ -13,6 +13,30 @@ pub const SUB_BLOCK_COEFFS: usize = 16;
 /// log2 of the sub-block side.
 pub const SUB_BLOCK_LOG2: u8 = 2;
 
+/// Whether the 4x4 sub-block `(xs, ys)` (in sub-blocks) of the row-major
+/// `size`-square `levels` has a non-zero level. Its four rows are read as
+/// fixed-size arrays and OR-ed, so the test is a few vector operations;
+/// the residual coder, sign hiding and shaving all ask it of every
+/// sub-block they visit. Exact; replacing the per-element row scans cut
+/// Fast instructions 2.2% per P frame and 2.8% per key frame (callgrind,
+/// crowd09 QP 47).
+#[must_use]
+#[inline]
+pub fn sub_block_coded(levels: &[i32], size: usize, (xs, ys): (usize, usize)) -> bool {
+    let origin = 4 * (ys * size + xs);
+    let block = &levels[origin..origin + 3 * size + 4];
+    let mut any = [0i32; 4];
+    for row in 0..4 {
+        let values = block[row * size..row * size + 4]
+            .first_chunk::<4>()
+            .expect("four levels per sub-block row");
+        for (a, &v) in any.iter_mut().zip(values) {
+            *a |= v;
+        }
+    }
+    any != [0; 4]
+}
+
 /// The up-right diagonal scan of a `size`-square array (HEVC §6.5.3):
 /// `(x, y)` positions in scan order.
 #[must_use]

@@ -10,7 +10,7 @@ use crate::contexts::{
     CODED_SUB_BLOCK_CHROMA_OFFSET, Contexts, GREATER1_CHROMA_OFFSET, GREATER2_CHROMA_OFFSET,
     LAST_CHROMA_OFFSET, SIG_CHROMA_OFFSET,
 };
-use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan, ScanKind};
+use crate::scan::{SUB_BLOCK_COEFFS, SUB_BLOCK_LOG2, Scan, ScanKind, sub_block_coded};
 
 /// A sub-block hides a sign when its last and first non-zero levels are
 /// more than this many scan positions apart (`sbhThreshold`, §7.3.8.11).
@@ -56,11 +56,7 @@ pub fn write_residual(
     let mut coded = [false; MAX_SUB_BLOCKS];
     for ys in 0..sub_side {
         for xs in 0..sub_side {
-            let origin = 4 * ys * size + 4 * xs;
-            coded[ys * sub_side + xs] = (0..4).any(|r| {
-                let row = origin + r * size;
-                levels[row..row + 4].iter().any(|&l| l != 0)
-            });
+            coded[ys * sub_side + xs] = sub_block_coded(levels, size, (xs, ys));
         }
     }
     let last_coded = scan

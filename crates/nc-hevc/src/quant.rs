@@ -11,7 +11,7 @@
 //! tunable, `hevc.intra_rounding` / `hevc.inter_rounding`).
 
 use crate::residual::SIGN_HIDING_THRESHOLD;
-use crate::scan::{SUB_BLOCK_COEFFS, Scan};
+use crate::scan::{SUB_BLOCK_COEFFS, Scan, sub_block_coded};
 #[cfg(test)]
 use crate::transform::{COEFF_MAX, COEFF_MIN};
 
@@ -126,14 +126,9 @@ fn previous_nonzero(levels: &[i32], scan: &Scan, end: usize) -> Option<usize> {
     let mut end = end;
     while end > 0 {
         let sub_block = (end - 1) / SUB_BLOCK_COEFFS;
-        let (xs, ys) = scan.sub_blocks[sub_block];
-        let origin = 4 * ys * size + 4 * xs;
-        let empty = (0..4).all(|r| {
-            let row = origin + r * size;
-            levels[row..row + 4].iter().all(|&l| l == 0)
-        });
+        let coded = sub_block_coded(levels, size, scan.sub_blocks[sub_block]);
         let start = sub_block * SUB_BLOCK_COEFFS;
-        if !empty && let Some(i) = (start..end).rev().find(|&i| levels[scan.positions[i]] != 0) {
+        if coded && let Some(i) = (start..end).rev().find(|&i| levels[scan.positions[i]] != 0) {
             return Some(i);
         }
         end = start;
@@ -159,12 +154,7 @@ pub fn hide_signs(coeffs: &[i32], levels: &mut [i32], scan: &Scan, qp: i32) {
     for (span, &(xs, ys)) in spans.iter().zip(&scan.sub_blocks) {
         // Most sub-blocks of a coded block are empty: test the 4x4 in raster
         // order (four contiguous rows) before walking it in scan order.
-        let origin = 4 * ys * size + 4 * xs;
-        let empty = (0..4).all(|r| {
-            let row = origin + r * size;
-            levels[row..row + 4].iter().all(|&l| l == 0)
-        });
-        if empty {
+        if !sub_block_coded(levels, size, (xs, ys)) {
             continue;
         }
         let nonzero = |n: &usize| levels[span[*n]] != 0;
