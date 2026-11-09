@@ -25,6 +25,8 @@ profiles); whether it is freely available is still to be checked.
 | 2026-11-09 | 4f1b8d31 (suite) | 0 / 176 | subset header check: 174, spatial layers: 2 |
 | 2026-11-09 | e99fc54e (full headers) | 0 / 176 | 128x128 superblocks: 172, intra edge filter: 3, monochrome: 1 |
 | 2026-11-09 | partition walk | 0 / 176 | loop filter deltas: 167 (frame gate); with the frame gates lifted the walk reaches blocks in 128x128 SBs: 169, rectangular/4x4 blocks: 1 |
+| 2026-11-09 | 92c51f0d (loop filters) | 0 / 176 | loop restoration: 136, 128x128 superblocks: 31 |
+| 2026-11-09 | 41db64cf (intra blocks) | 0 / 176 | loop restoration: 136, filter intra on rectangular transforms: 24, OBMC/warp: 7 |
 
 ## Structure
 
@@ -319,3 +321,57 @@ square (`IntraEdges::predict_filter`); palette is not done.
    filter deltas, CDEF sets, loop restoration (`decoder/restoration.rs`,
    landed by the inter agent; call it after deblocking/CDEF as its module
    doc says), then the inter toolset.
+
+## Session 2026-11-09 (afternoon): coefficients, loop filters, intra blocks
+
+Landed: f031a272 (coefficient syntax of every transform size and type),
+92c51f0d (decoder-owned deblocking and CDEF state), 41db64cf (intra blocks
+of every size, 128x128 superblocks).
+
+| Change | crowd720 | static720 | pan360 |
+|---|---|---|---|
+| coefficients (base 1b3dcf0f) | 5.865G → 5.775G (−1.5%) | 2.984G → 2.945G (−1.3%) | 2.017G → 1.989G (−1.4%) |
+| loop filters (base 1b3dcf0f) | 5.865G → 5.693G (−2.9%) | 2.984G → 2.819G (−5.5%) | 2.017G → 1.949G (−3.4%) |
+| intra blocks (base 92c51f0d) | 5.693G → 5.744G (+0.9%) | 2.819G → 2.851G (+1.1%) | 1.949G → 1.965G (+0.9%) |
+
+Net against the session start: −2.1% / −4.5% / −2.6%, MD5s identical
+throughout. WASM not re-measured this session.
+
+What is where now:
+- `decoder/transform.rs`: `TxSize` (19 sizes, `largest`, `chroma`,
+  `split`), `TxSet`, `TxClass`, `intra_mode_tx_type`.
+- `decoder/coefficients.rs`: every size and class; dequantises while
+  reading into a buffer kept zero between blocks; `CoefficientCdfs`.
+- `decoder/cdf.rs`: the decoder's CDF set (`Cdfs`), saved per slot.
+- `decoder/deblock.rs`: one record per block (plus luma leaves of inter
+  transform trees); neighbour records only in each area's right column
+  (column-major) and bottom row; pending runs merged along each edge line
+  before the kernel is called (this merge is what made deblocking cheaper
+  than the encoder-shared filter). Reference/mode deltas supported.
+- `decoder/cdef.rs`: `cdef_idx` per 64x64, any `cdef_bits`.
+- `decoder/availability.rs`: decoded-unit bitmap per superblock and
+  chunk order inside a block, for `haveAboveRt` / `haveBelowLft`.
+- `decoder/tile.rs` + `tile/intra.rs` + `tile/residual.rs`: intra blocks
+  of every size (all modes, angle deltas, CfL, edge filter contexts,
+  tx_depth); inter blocks still square 8x8+, LAST only, 64x64 SBs.
+- `ModeInfoGrid` is filled only in inter frames and only in the bottom
+  and right five rows/columns (`find_mv_stack`'s reach).
+
+Conformance: 0/176. First blockers (vectors): loop restoration 136,
+filter intra on rectangular transforms 24, OBMC/warped motion 7, multiple
+tiles 3, frame-end CDF update 2, palette, monochrome, lossless, delta q.
+
+Next, in order:
+1. Loop restoration wiring (136): `read_lr` per superblock into
+   `RestorationUnits`, `StripeBoundaries::save` after deblocking, apply
+   after CDEF (superres between). Then the first key frames can match.
+2. Rectangular filter intra: nc-dsp's filter intra (`IntraEdges`,
+   `predict_filter_with`, the SIMD patch kernels) is square only; it needs
+   a w x h grid (patches are 4x2, so every AV1 shape works). Ask the
+   nc-dsp/intra owner or do it there.
+3. Decoder MV stack (§7.10.2, 7 refs, compound, temporal) on a decoder
+   refmvs store; then inter blocks of every size and the inter toolset.
+   The encoder `ModeInfoGrid` goes with it.
+4. Speed: `TxSplit::leaves` allocates a Vec per inter block; the CDF set
+   carries the encoder's cost caches (`Cdf<N>` is twice its size), so
+   per-frame CDF copies and `adapt` cost more than needed.

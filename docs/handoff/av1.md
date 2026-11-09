@@ -8,7 +8,7 @@ path), without slowing decode of our own streams. Suite:
 vectors MD5-compared per frame; **0 / 176** so far. Full sequence and frame
 header syntax is parsed (`decoder/sequence.rs`, `decoder/frame_header/`);
 `decoder/subset.rs` names the first tool the block layer lacks (today:
-128x128 superblocks in 172 vectors). Gap table with effort, order, speed
+loop restoration in 136 vectors; intra blocks of every size decode). Gap table with effort, order, speed
 log: [av1-decoder.md](av1-decoder.md).
 
 ## Trellis (2026-11-09, trellis agent)
