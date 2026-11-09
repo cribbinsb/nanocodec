@@ -949,7 +949,7 @@ fn unit_errors(
         let (width, height) = (unfiltered.width(), unfiltered.height());
         storage.fill_from(&unfiltered);
         let side = UNIT >> usize::from(plane != PlaneIndex::Y);
-        filtered.clear();
+        // Only refreshed rows are read, so earlier contents may stay.
         filtered.resize(width * height, 0);
         let measured_rows = unit_rows(units, plane, side);
         for (index, &candidate) in candidates.iter().enumerate() {
