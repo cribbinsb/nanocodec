@@ -174,19 +174,30 @@ class Runner:
 def point_terms(result: dict) -> dict:
     """One CBR point as J_real sees it: achieved rate, sequence and temporal quality."""
     terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "vmaf_neg", "ms_ssim",
-                                          "overruns", "max_fullness")}
+                                          "overruns", "max_fullness", "target_kbps")}
+    terms["reachable"] = reachable(result)
     terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_neg"],
                                       result["frame_key"]))
     return terms
 
 
 def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
-            min_points: int = jreal.BD_MIN_POINTS) -> dict[str, dict]:
-    return {c.name: {"class": c.content_class,
-                     "points": [len(curves[(anchor, c.name)]), len(curves[(test, c.name)])],
-                     **jreal.compare_clip(curves[(anchor, c.name)], curves[(test, c.name)],
-                                          min_points)}
-            for c in clips}
+            min_points: int = jreal.BD_MIN_POINTS, paired: bool = False) -> dict[str, dict]:
+    """Per-clip J_real terms of `test` vs `anchor`.
+
+    `paired` (ours vs ours: screens, and board rows whose bar is our own
+    encoder) drops the rungs either arm overshot (jreal.pair_rungs).
+    """
+    rows = {}
+    for clip in clips:
+        a, t = curves[(anchor, clip.name)], curves[(test, clip.name)]
+        wins = losses = 0
+        if paired:
+            a, t, wins, losses = jreal.pair_rungs(a, t)
+        rows[clip.name] = {"class": clip.content_class, "points": [len(a), len(t)],
+                           **jreal.compare_clip(a, t, min_points),
+                           "rate_wins": wins, "rate_losses": losses}
+    return rows
 
 
 #: The periodic-key pass: keys every PERIODIC_KEY_SECONDS (150 frames at
@@ -211,8 +222,10 @@ def add_periodic_pulse(runner: "Runner", anchor: Family, test: Family, clips: li
     curves = runner.measure(f"{label} periodic keys ({PERIODIC_KEY_SECONDS:g} s)",
                             [anchor, test], clips, frames, PERIODIC_RUNGS, PERIODIC_KEY_SECONDS)
     for clip in clips:
-        terms = jreal.compare_clip(curves[(anchor.name, clip.name)],
-                                   curves[(test.name, clip.name)], min_points=2)
+        a, t = curves[(anchor.name, clip.name)], curves[(test.name, clip.name)]
+        if anchor.own:
+            a, t, _, _ = jreal.pair_rungs(a, t)
+        terms = jreal.compare_clip(a, t, min_points=2)
         per_clip[clip.name]["d_periodic_pulse_psnr_y"] = terms["d_periodic_pulse_psnr_y"]
 
 
@@ -301,7 +314,7 @@ def screen(args: argparse.Namespace) -> dict:
         indices = stage.qp_indices if plan else None
         curves = runner.measure(f"real-use stage {stage.name}", [anchor, test], chosen, frames,
                                 indices)
-        per_clip = compare(curves, anchor.name, test.name, chosen)
+        per_clip = compare(curves, anchor.name, test.name, chosen, paired=True)
         summary = jreal.summarise(per_clip)
         verdict = jreal.objective(summary, args.dcpu, stage.sigma)
         stages.append({"stage": stage.name, "sigma": stage.sigma, "frames": frames,
@@ -373,9 +386,11 @@ def format_stage(stage: dict) -> str:
                      f" {pct(row.get('d_periodic_pulse_psnr_y'), 'dB'):>6s}")
     lines.append(format_summary(stage["summary"]))
     buffer = stage["summary"]["compliance"]
-    lines.append(f"buffer: overrun frames {buffer['test_overruns']} (anchor "
-                 f"{buffer['anchor_overruns']}), non-compliant points "
-                 f"{buffer['test_noncompliant']} (anchor {buffer['anchor_noncompliant']})")
+    lines.append(f"rate: rungs dropped as overshot (>10%), compliance wins "
+                 f"{buffer['rate_wins']} / losses {buffer['rate_losses']}; buffer: overrun frames "
+                 f"{buffer['test_overruns']} (anchor {buffer['anchor_overruns']}), "
+                 f"non-compliant points {buffer['test_noncompliant']} "
+                 f"(anchor {buffer['anchor_noncompliant']})")
     lines.append(f"J_real {pct(verdict['j_real'])} (full {pct(verdict['quality_full'])}, "
                  f"low {pct(verdict['quality_low'])}, dCPU "
                  f"{'not given' if verdict['dcpu_pct'] is None else pct(verdict['dcpu_pct'])})"
@@ -435,7 +450,7 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
               "refused": {f.name: sorted(runner.refused.get(f.name, ()))
                           for f in (ours, bar, *context) if runner.refused.get(f.name)}}
     for anchor in (bar, *context):
-        per_clip = compare(curves, anchor.name, ours.name, clips)
+        per_clip = compare(curves, anchor.name, ours.name, clips, paired=anchor.own)
         add_periodic_pulse(runner, anchor, ours, one_per_class(clips, VAL_PROXY), args.frames,
                            per_clip, f"board {label} vs {anchor.name}")
         summary = jreal.summarise(per_clip)

@@ -42,7 +42,7 @@ class FakeMeasure:
         q = 30 + 3 * math.log2(point.kbps / 100)
         step = self.flicker.get(point.family.name, 0.3)
         psnr_y = [q + 5] + [q + (step if i % 2 else 0) for i in range(bench.frames - 1)]
-        return {"kbps": kbps, "rate_error": 0.0, "overruns": 0, "max_fullness": 0.8, "psnr_yuv": q, "vmaf_v1": 2 * q,
+        return {"kbps": kbps, "target_kbps": point.kbps, "rate_error": 0.0, "overruns": 0, "max_fullness": 0.8, "psnr_yuv": q, "vmaf_v1": 2 * q,
                 "vmaf_neg": 2 * q - 5, "ms_ssim": 1 - 10 ** (-q / 20),
                 "frame_psnr_y": psnr_y, "frame_vmaf_neg": [2 * q - 5] * bench.frames,
                 "frame_key": [i % bench.intra == 0 for i in range(bench.frames)]}
@@ -111,18 +111,49 @@ def test_identical_sides_are_refused(world):
         run(world, FakeMeasure({}), param=[])
 
 
-def test_overshot_targets_stay_on_the_curve_and_are_reported(world):
-    fake = FakeMeasure({"nanocodec-h264@candidate": 0.9})
-    original = fake.__call__
-
-    def overshoot(bench, point):
-        result = original(bench, point)
-        if point.kbps == min(cbr.clip_targets(point.clip, realuse.LADDER_KBPS)):
-            result["rate_error"] = 0.5  # a rate floor
+def overshooting(fake, family_part, rung=0):
+    """`fake`, with every family containing `family_part` overshooting one rung by 50%."""
+    def measure(bench, point):
+        result = fake(bench, point)
+        if family_part in point.family.name and \
+                point.kbps == cbr.clip_targets(point.clip, realuse.LADDER_KBPS)[rung]:
+            result["rate_error"] = 0.5
+            result["kbps"] *= 1.5
         return result
-    result = run(world, overshoot, clips="pan_jaad_0117", staged=False)
+    return measure
+
+
+def test_a_rung_both_arms_overshoot_leaves_both_curves(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.9})
+    result = run(world, overshooting(fake, "nanocodec-h264"), clips="pan_jaad_0117",
+                 staged=False)
     row = result["stages"][-1]["per_clip"]["pan_jaad_0117"]
-    assert row["points"] == [4, 4] and row["bd_psnr_yuv"] == pytest.approx(-10.0, abs=0.5)
+    assert row["points"] == [3, 3] and row["bd_psnr_yuv"] == pytest.approx(-10.0, abs=0.5)
+    assert (row["rate_wins"], row["rate_losses"]) == (0, 0)
+
+
+def test_an_overshooting_candidate_is_rejected_whatever_its_bd(world):
+    # Like H.264 headroom off: the candidate lands far above its lowest target,
+    # which on achieved-rate curves would look like extra quality for free.
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.9})
+    result = run(world, overshooting(fake, "@candidate"), clips="pan_jaad_0117",
+                 staged=False)
+    stage = result["stages"][-1]
+    assert stage["per_clip"]["pan_jaad_0117"]["points"] == [3, 3]
+    assert stage["summary"]["compliance"]["rate_losses"] == 1
+    assert result["decision"] == "worse"
+    assert any(g.startswith("rate:") for g in stage["verdict"]["guards"])
+
+
+def test_an_overshooting_anchor_is_a_compliance_win(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 1.0})  # same quality: wins decide
+    measure = overshooting(fake, "nanocodec-h264", rung=0)
+
+    def anchor_only(bench, point):
+        return (measure if "@candidate" not in point.family.name else fake)(bench, point)
+    result = run(world, anchor_only, clips="pan_jaad_0117", staged=False)
+    assert result["stages"][-1]["summary"]["compliance"]["rate_wins"] == 1
+    assert result["decision"] == "better"
 
 
 def test_dominated_points_leave_only_that_metric_curve():

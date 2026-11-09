@@ -47,6 +47,18 @@ summed over the curve) and `test_noncompliant` / `anchor_noncompliant`
 (points); `compliance` totals them over clips and lists the clips whose
 anchor curve is non-compliant, so losses there are flagged, not acted on.
 
+Rate compliance in A/B screens (ours vs ours; coordinator, 2026-11-09): a
+point that overshoots its target by more than 10% (cbr.reachable, our key
+loan excluded) is not a valid real-use point, and on achieved-rate curves it
+would let the overshooting arm buy quality with bits it was not allowed.
+`paired_rungs` drops every ladder rung (target) where EITHER arm overshoots
+from both arms' curves before any term is computed, and counts it as a
+compliance win (only the anchor overshot) or loss (only the test overshot):
+`rate_wins` / `rate_losses` per clip, totalled in `compliance`. A test arm
+with more losses than wins is rejected (the rate guard); one with more wins,
+J_real <= 0 and no guard is BETTER even when its BD change is within noise. Against external
+anchors the rungs are not paired: an anchor's rate floor is a real point.
+
 Across clips every term is reported as its class-balanced mean (each content
 class weighted equally: the headline), plain mean, median clip, per-class
 means, the count of clips worse than the anchor and the clips it is missing
@@ -212,10 +224,25 @@ def noncompliant(point: dict) -> bool:
     return point.get("max_fullness", 0.0) > NONCOMPLIANT_FULLNESS
 
 
+def pair_rungs(anchor: list[dict], test: list[dict]) -> tuple[list[dict], list[dict], int, int]:
+    """Both curves without the rungs either arm overshot, plus (wins, losses).
+
+    Points carry `target_kbps` and `reachable`; a rung is valid only when
+    every point of both arms at that target is reachable.
+    """
+    def invalid(points: list[dict]) -> set:
+        return {p["target_kbps"] for p in points if not p["reachable"]}
+    bad_anchor, bad_test = invalid(anchor), invalid(test)
+    dropped = bad_anchor | bad_test
+    keep = lambda points: [p for p in points if p["target_kbps"] not in dropped]
+    return (keep(anchor), keep(test), len(bad_anchor - bad_test), len(bad_test - bad_anchor))
+
+
 def compliance(per_clip: dict[str, dict]) -> dict:
-    """Buffer compliance totals of both sides and the clips with a non-compliant anchor."""
+    """Buffer and rate compliance totals of both sides; clips with a non-compliant anchor."""
     total = lambda key: sum(row.get(key, 0) for row in per_clip.values())
-    return {"test_overruns": total("test_overruns"), "anchor_overruns": total("anchor_overruns"),
+    return {"rate_wins": total("rate_wins"), "rate_losses": total("rate_losses"),
+            "test_overruns": total("test_overruns"), "anchor_overruns": total("anchor_overruns"),
             "test_noncompliant": total("test_noncompliant"),
             "anchor_noncompliant": total("anchor_noncompliant"),
             "anchor_noncompliant_clips": sorted(c for c, row in per_clip.items()
@@ -290,6 +317,10 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
     check("d_periodic_pulse_psnr_y", summary["d_periodic_pulse_psnr_y"]["balanced"],
           PULSE_GUARD_DB, False)
     buffer = summary.get("compliance")
+    if buffer and buffer.get("rate_losses", 0) > buffer.get("rate_wins", 0):
+        guards.append(f"rate: overshoots {buffer['rate_losses']} rungs the anchor meets "
+                      f"(> {buffer['rate_wins']} the other way)")
+        hard.append("rate")  # a count, not an estimate: no stage margin
     if buffer and buffer["test_noncompliant"] > buffer["anchor_noncompliant"]:
         guards.append(f"buffer: {buffer['test_noncompliant']} non-compliant points > "
                       f"anchor's {buffer['anchor_noncompliant']}")
@@ -299,6 +330,11 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
     elif hard or j - margin > 0:
         decision = "worse"
     elif j + margin < 0 and not guards:
+        decision = "better"
+    elif j <= 0 and not guards and buffer and buffer.get("rate_wins", 0) > buffer.get(
+            "rate_losses", 0):
+        # Meets targets the anchor overshot at no measured quality cost: a
+        # strict real-use improvement even when the BD change is within noise.
         decision = "better"
     else:
         decision = "ambiguous" if sigma > 0 else "neutral"

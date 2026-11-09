@@ -290,7 +290,20 @@ this section together.
   failure but stays on the curve: it is a real (rate, quality) point, usually
   a rate floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p
   pans). Within a curve, a point with no more quality than a cheaper one is
-  dropped for that metric. Anchors
+  dropped for that metric. **In A/B comparisons of our own builds (every
+  screen, and board rows whose bar is our own encoder) the rungs are paired**
+  (coordinator, 2026-11-09): a rung where either arm overshoots its target by
+  more than 10 % (key loan excluded) is not a valid real-use point, so it is
+  dropped from both arms' curves before any term is computed, and counted as
+  a compliance win (only the anchor overshot) or loss (only the candidate
+  did). Otherwise the overshooting arm buys quality with bits it was not
+  allowed (H.264 headroom off reached 308/355 kbps for 150/300 targets and
+  scored as the better arm). A candidate with more compliance wins than
+  losses, J_real ≤ 0 and no guard tripped is BETTER even when its BD change
+  is within noise. Dropped rungs can leave a clip under 3 points at the
+  3-rung proxy-4 stage; it is then listed as missing for the BD terms.
+  Against external anchors the rungs stay unpaired.
+  Anchors
   use their own real-time rate control at the same targets:
   - openh264 (H.264 bar): openh264-harness `--bitrate K`, realtime, medium
     complexity, CAVLC, frame skip off;
@@ -360,7 +373,9 @@ this section together.
   - d_flicker > +0.05 dB;
   - d_periodic_pulse > +0.25 dB (the first-key pulse is never guarded);
   - buffer: more non-compliant points than the anchor (a count: decides at
-    every stage).
+    every stage);
+  - rate (paired comparisons): more compliance losses than wins (a count:
+    decides at every stage).
 - **Decision per stage** (sigma = the stage's error, margin = 2 sigma): WORSE when
   J_real − margin > 0 or a BD guard exceeds its limit by more than the margin;
   BETTER when J_real + margin < 0 and no guard trips; otherwise move on. The
