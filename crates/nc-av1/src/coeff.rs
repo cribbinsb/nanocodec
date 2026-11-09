@@ -11,7 +11,7 @@
 //! 64x64 transforms code their top-left 32x32 as a 32x32 block.
 
 use crate::cdf::{Cdf, FromDefaults, ResetCounters};
-use crate::range_coder::{BitCounter, SymbolSink};
+use crate::range_coder::SymbolSink;
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF, EOB_PT_16_CDF,
@@ -20,6 +20,7 @@ use crate::tables::{
     NZ_MAP_CTX_OFFSET_32X32, TXB_SKIP_CDF,
 };
 use crate::transform::TxSize;
+use nc_encoder::symbol_cost::BitCounter;
 
 /// Levels coded by `coeff_base` / `coeff_base_eob` (AV1 `NUM_BASE_LEVELS`).
 const NUM_BASE_LEVELS: i32 = 2;

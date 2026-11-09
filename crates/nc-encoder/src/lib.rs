@@ -54,6 +54,7 @@ mod refinement_gain;
 mod refresh;
 mod scene;
 mod structure;
+pub mod symbol_cost;
 mod timeline;
 mod zero_residual;
 

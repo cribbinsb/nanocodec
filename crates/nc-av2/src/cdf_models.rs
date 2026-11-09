@@ -1,9 +1,9 @@
 //! Mutable per-tile AV2 models for optional within-tile adaptation.
 //!
 //! Models preserve AVM identities even for equal defaults. Reset for each
-//! tile/frame while cross-frame context is disabled. Clone snapshots together
-//! with the entropy writer for speculative RD coding; never update live state
-//! during rejected trials. Chroma DC signs in the current subset are bypass:
+//! tile/frame while cross-frame context is disabled. RD trials price symbols
+//! from these models without adapting them (`entropy::Writer` estimates), so
+//! rejected trials never touch live state. Chroma DC signs in the current subset are bypass:
 //! the separate sign plane defaults are retained for explicit future use.
 use crate::entropy::Cdf;
 #[path = "cdf_defaults.rs"]
@@ -20,9 +20,6 @@ impl<const N: usize> Initial<N> {
 }
 /// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).
 /// Axes are named in field documentation; there is no pointer/value deduplication.
-/// `Copy`: a writer checkpoint/restore per RD trial is then one ~8 KiB copy
-/// instead of a field-by-field clone (callgrind: the clone and its memcpy
-/// calls were ~20% of AV2 encoder instructions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileCdfs {
     /// AVM `av2_default_txb_skip_cdfs[q][a][b][c]` (q selected at construction; a/b are array axes).

@@ -25,7 +25,7 @@ use nc_encoder::{
 };
 
 use crate::cdef::{self, CdefParams};
-use crate::cdf::{CdfContext, symbol_bits};
+use crate::cdf::CdfContext;
 use crate::cfl::ChromaFromLuma;
 use crate::coeff::{PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context};
 use crate::inter;
@@ -44,6 +44,7 @@ use crate::tables::{
 use crate::transform::{TxSize, forward_dct, inverse_dct_add_eob, inverse_dct_dc_add};
 use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
+use nc_encoder::symbol_cost::symbol_bits;
 
 mod stress;
 use stress::RandomSyntax;

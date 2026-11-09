@@ -459,11 +459,12 @@ fn encode_tile_impl(
                 })
             };
             if finalists != [(0, 0); 2] || (force_skip && !best.skip) {
-                let entropy_state = writer.checkpoint();
                 let contexts = tile.save_contexts(x, y);
-                let before = writer.bits();
+                // Candidates are priced from the current probabilities
+                // without coding (`entropy::Writer::start_estimate`).
                 let mut price = |candidate: &Prepared| -> Result<f64> {
-                    write_block(
+                    writer.start_estimate();
+                    let written = write_block(
                         writer,
                         &mut tile,
                         candidate,
@@ -471,11 +472,11 @@ fn encode_tile_impl(
                         (x, y),
                         qindex,
                         skip_context,
-                    )?;
-                    let cost = candidate.cost(writer.bits() - before, qindex, params);
-                    writer.restore(&entropy_state);
+                    );
+                    let bits = writer.finish_estimate();
                     tile.restore_contexts(x, y, contexts);
-                    Ok(cost)
+                    written?;
+                    Ok(candidate.cost(bits, qindex, params))
                 };
                 let mut select_residual = |candidate: Prepared| -> Result<(Prepared, f64)> {
                     let cost = price(&candidate)?;

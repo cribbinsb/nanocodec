@@ -170,8 +170,8 @@ avmdec, dav2d and our decoder.
     `cdef_index3..8`, and the `Copy` `TileCdfs` it had drifted from).
     - Deferral: the encoder chooses strengths after reconstruction, so the
       tile writer records its committed operations (`Writer::record`,
-      symbols keep the probabilities they were coded with; checkpoints
-      truncate the record) and `Writer::defer` reserves each index;
+      symbols keep the probabilities they were coded with; rate estimates
+      record nothing) and `Writer::defer` reserves each index;
       `BlockCoder::finish` replays the record into a fresh coder, coding the
       indices with the final (untouched) index models. No block is coded
       twice; the live coder's rate estimate just omits the ~1 bit/64×64.
@@ -238,8 +238,8 @@ avmdec, dav2d and our decoder.
   `BlockCoder::intra_leaf_cost` (the engine's `CodecBackend::intra_leaf_cost`,
   `planner.intra_plan = 2`, already the default): DC from the source
   neighbours, one transform per plane, exact quantize/reconstruct SSE plus
-  λ × the bits of a trial write (DC modes, transform partition,
-  coefficients with empty contexts), writer restored afterwards. Key leaves go
+  λ × the estimated bits (DC modes, transform partition, coefficients
+  with empty contexts; `Writer::start_estimate`, nothing coded). Key leaves go
   up to `av2.max_leaf_log2` (64×64 since 4f9f766).
   - Quick (MOT20-05 640×360, PSNR BD vs `planner.intra_plan=0`, i.e. the
     fixed key size): all-intra 6 f q80..200 YUV −7.26% / Y −4.16%, CPU
@@ -439,14 +439,58 @@ Where the cost is (e01a785, per P frame):
 - deblock decision and traversal ~20M (`choose_width` per segment and
   `edges.rs` grid walk); the ramps are ~5M after SIMD. A batched
   decision kernel (one lane per segment) is the next kernel.
-- `Quantizer::code`, `coeff::write`, the coefficient trial writes (owned
-  by the decision helper);
+- `Quantizer::code`, `coeff::write` (the coefficient trial writes are
+  replaced by the rate estimator, below);
 - AV2 transforms (SIMD kernel agent, task B2): forward32 ~7M, forward16
   ~3.5M, inverse32 ~3.5M;
-- memcpy/memset ~15M: entropy checkpoint copies of `TileCdfs` (~8 KB per
-  trial), `Coded` resizes, `reconstruct`'s zeroed stack scratch;
+- memcpy/memset ~15M: `Coded` resizes, `reconstruct`'s zeroed stack
+  scratch (the entropy checkpoint copies of `TileCdfs` go with the rate
+  estimator);
 - `LevelMap::base_context` ~3M: a padded level map would drop the
   per-neighbour bounds tests.
+
+### Rate estimator (branch `av2-rate`)
+
+RD trials no longer code. Between `Writer::start_estimate` and
+`Writer::finish_estimate` every symbol adds its table cost and adaptive
+models adapt in a scratch copy of `TileCdfs` (one ~8 KiB copy per
+estimate), so nothing is coded, the tile's models and record are
+untouched, and deferred CDEF indices are skipped. `BlockCoder::trial_bits`
+(skip trial, layout trials, intra candidates), `intra_leaf_cost` (key
+planning) and the legacy 8×8 coder in `inter.rs` price this way; only the
+chosen coding is written. Writer checkpoints are gone. The coefficient
+walk is unchanged (`coeff::code` over `SymbolCoder`), so estimates follow
+exactly the symbols and contexts that `coeff::write` codes.
+
+- Costs come from the coded interval, not the raw CDF
+  (`entropy::coded_cost_q9`: AV2 keeps 8 bits of each edge and adds a
+  minimum increment per symbol), through the shared table in
+  `nc_encoder::symbol_cost` (`probability_bits`, `probability_cost_q9`,
+  `symbol_bits`, `SymbolCosts`, `BitCounter`). nc-av1's `Cdf` cost cache
+  and `BitCounter` moved there byte-identically (AV1 q120/q200/CBR 1000
+  streams identical). AV2's fixed-CDF mode/partition ranking uses
+  `symbol_bits` (it used a float `log2`).
+- Why AV2 adapts within an estimate while AV1's `CoeffCdfs::cost` does
+  not: AV2 tiles start every frame from the default CDFs, which adapt
+  fast. A non-adapting estimate over-priced residual candidates by 2-4% in
+  static P frames (skip looked cheaper) and cost J_real +0.8% on proxy-6
+  clips, static_cam22 +2.3%. With adaptation, estimate/coded over every
+  trial is 0.993..1.001 by size bucket, key and P, from the first
+  superblock row (probe: a cloned writer codes each trial for real).
+- Rejected variant: a per-CDF cost cache without in-estimate adaptation
+  (key −5.6%, P −4.3% instructions), for the bias above.
+- To price coefficients from new code, call `coeff::write` (or any syntax
+  writer) between `start_estimate` and `finish_estimate`, or use
+  `BlockCoder::trial_bits`.
+- Instructions (crowd_mot17_09 720p, 11 frames, `--qp 180 --intra-period
+  300`, callgrind per frame, vs d17a560): key 1334.4M → 1284.7M (−3.7%),
+  P 221.8M → 214.3M (−3.4%). In the 11-frame profile (non-adapting
+  variant, vs d458cd7) `coeff::write` went 600M → 478M and memcpy 171M →
+  112M, and the entropy coder fell to ~1%. What remains in `coeff::write`
+  is the level walk itself (`LevelMap` contexts, its 1 KiB clear).
+- J_real (real-use CBR ladder, vs d17a560, proxy-6 clips, 150 frames, no
+  CPU credit): −0.1% class-balanced (bodycam −0.3%, crowd +0.3%, pan
+  −0.1%, static −0.4%; every clip within ±0.4%). Landed.
 
 ## Gotchas
 

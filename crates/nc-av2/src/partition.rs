@@ -5,8 +5,8 @@
 //! and `is_partition_implied_at_boundary`. Below 128×128, AV2 uses binary
 //! rectangular partitions: a four-way square split is not legal. Extended partitions, SDP, and screen-content modes must be disabled.
 use crate::entropy::{Reader, Writer};
-use crate::mv_refs::fixed_symbol_bits;
 use nc_common::decode::{DecodeError, Result};
+use nc_encoder::symbol_cost::symbol_bits;
 
 const SPLIT: [u16; 16] = [
     4684, 9013, 9134, 13_400, 7807, 17_827, 16_614, 26_863, 10_834, 22_328, 20_784, 29_294, 12_276,
@@ -335,10 +335,10 @@ impl PartitionWriter {
         }
         let mut bits = 0.0;
         if let Some(index) = syntax.split_context {
-            bits += fixed_symbol_bits(&[SPLIT[index], 0], usize::from(split));
+            bits += symbol_bits(&[SPLIT[index], 0], usize::from(split));
         }
         if split || syntax.split_context.is_none() {
-            bits += fixed_symbol_bits(
+            bits += symbol_bits(
                 &[RECT[syntax.rect_context], 0],
                 usize::from(preferred_vertical),
             );

@@ -10,9 +10,21 @@
 //! [`crate::cdef`]). Recorded symbols keep the probabilities they were coded
 //! with, so the replay codes exactly the tile the live writer measured, plus
 //! the deferred symbols, without coding any block twice.
+//!
+//! Rate-distortion trials price candidates without coding them: between
+//! [`Writer::start_estimate`] and [`Writer::finish_estimate`] every symbol
+//! adds its table rate ([`nc_encoder::symbol_cost`]) for the interval the
+//! coder would narrow to, and adapts a scratch copy of the models as coding
+//! would; nothing is coded and the tile's models and record are untouched.
+//! Only the chosen candidate is then coded. Unlike AV1, whose CDFs carry
+//! over between frames, AV2 tiles start from the defaults and adapt fast,
+//! so a non-adapting estimate over-priced residual candidates by 2-4% in
+//! static P frames; the scratch copy (one ~8 KiB block copy per estimate)
+//! removes that bias.
 
 use crate::cdf_models::TileCdfs;
 use nc_common::decode::{DecodeError, Result};
+use nc_encoder::symbol_cost::{BitCounter, probability_cost_q9};
 
 const TOP: u32 = 32768;
 
@@ -27,15 +39,43 @@ fn validate_cdf(cdf: &[u16]) -> Result<()> {
     Ok(())
 }
 
+/// Low bits of a 15-bit CDF edge that the coder drops.
+const EDGE_DROPPED_BITS: u32 = 7;
+/// Bits of a coded edge: the kept 8 bits scaled up to 12.
+const EDGE_BITS: u32 = 12;
+/// The minimum-probability increments are in 1/16 of an edge step.
+const INCREMENT_STEPS: usize = 16;
+
+/// The 12-bit edge the coder uses for inverse CDF value `probability` at
+/// `symbol` of `count`: its top 8 bits plus AVM's minimum-probability
+/// increment (`av2_prob_inc_tbl[n-2][s]`, `floor(16*(n-1-s)/n)`).
+fn coded_edge(probability: u16, symbol: usize, count: usize) -> u32 {
+    let increment = (INCREMENT_STEPS * (count - 1 - symbol) / count) as u32;
+    ((u32::from(probability) >> EDGE_DROPPED_BITS) << (EDGE_BITS - 8)) + increment
+}
+
 fn scaled(probability: u16, range: u32, symbol: usize, count: usize) -> u32 {
-    // AVM's av2_prob_inc_tbl[n-2][s] is floor(16*(n-1-s)/n).
-    let increment = (16 * (count - 1 - symbol) / count) as u32;
-    let adjusted = ((u32::from(probability) >> 7) << 4) + increment;
-    (((range >> 8) * adjusted) >> 7) << 3
+    (((range >> 8) * coded_edge(probability, symbol, count)) >> 7) << 3
+}
+
+/// Rate of `symbol` under inverse CDF `cdf` in 1/512 bit, from the interval
+/// the coder actually narrows to ([`coded_edge`]) rather than the raw CDF:
+/// the edge rounding and minimum increments make near-certain symbols cost
+/// several times the raw estimate (skip flags in static content) and cap
+/// rare ones at about 9 bits.
+fn coded_cost_q9(cdf: &[u16], symbol: usize) -> u32 {
+    let count = cdf.len();
+    let upper = if symbol == 0 {
+        1 << EDGE_BITS
+    } else {
+        coded_edge(cdf[symbol - 1], symbol - 1, count)
+    };
+    let width = upper - coded_edge(cdf[symbol], symbol, count);
+    probability_cost_q9(width << (15 - EDGE_BITS))
 }
 
 /// An inverse CDF and its three trained adaptation-rate offsets. `Copy`, so
-/// [`TileCdfs`](crate::cdf_models::TileCdfs) snapshots are one block copy.
+/// a rate estimate's scratch copy of [`TileCdfs`] is one block copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cdf<const N: usize> {
     inverse: [u16; N],
@@ -106,18 +146,12 @@ pub struct Writer {
     pending: i32,
     /// Committed operations, when recording for [`Writer::replay`].
     log: Option<Vec<Operation>>,
-}
-
-// Candidate pricing snapshots probabilities once; restores reuse their allocation.
-#[derive(Clone)]
-pub(crate) struct Checkpoint {
-    // Bounded <8 KiB inline snapshot: no per-block heap allocation.
-    models: Option<TileCdfs>,
-    length: usize,
-    log_length: usize,
-    low: u64,
-    range: u32,
-    pending: i32,
+    /// Rate of everything priced since [`Writer::start_estimate`], while
+    /// estimating instead of coding.
+    estimate: Option<BitCounter>,
+    /// The models an estimate prices and adapts: a copy of `models` taken
+    /// by [`Writer::start_estimate`], kept allocated between estimates.
+    scratch: Option<Box<TileCdfs>>,
 }
 
 impl Default for Writer {
@@ -137,7 +171,34 @@ impl Writer {
             range: TOP,
             pending: -9,
             log: None,
+            estimate: None,
+            scratch: None,
         }
+    }
+
+    /// Price instead of code until [`Self::finish_estimate`]: each symbol
+    /// and bypass bit adds its rate, and adaptive models adapt in a scratch
+    /// copy as they would when coded, so the estimate follows the coded
+    /// size within a candidate. The tile's own models, its output and its
+    /// record are untouched, and deferred symbols are skipped (they are
+    /// priced when they are filled in).
+    pub(crate) fn start_estimate(&mut self) {
+        debug_assert!(self.estimate.is_none(), "rate estimates do not nest");
+        self.estimate = Some(BitCounter::default());
+        if let Some(models) = self.models.as_deref() {
+            match self.scratch.as_deref_mut() {
+                Some(scratch) => *scratch = *models,
+                None => self.scratch = Some(Box::new(*models)),
+            }
+        }
+    }
+
+    /// Stop estimating and return the bits priced since
+    /// [`Self::start_estimate`].
+    pub(crate) fn finish_estimate(&mut self) -> f64 {
+        self.estimate
+            .take()
+            .map_or(0.0, |counter| f64::from(counter.bits()))
     }
 
     /// Record every committed operation so that [`Self::replay`] can code
@@ -152,6 +213,9 @@ impl Writer {
     /// Its probability models must not be used by any other syntax, so they
     /// are still untouched when the replay codes it.
     pub(crate) fn defer(&mut self) {
+        if self.estimate.is_some() {
+            return;
+        }
         self.log
             .as_mut()
             .expect("deferred symbols need a recording writer")
@@ -173,42 +237,29 @@ impl Writer {
         fixed: &[u16],
         select: impl FnOnce(&mut TileCdfs) -> &mut Cdf<N>,
     ) -> Result<()> {
+        if self.models.is_none() {
+            return self.fixed(symbol, fixed);
+        }
+        if let Some(counter) = self.estimate.as_mut() {
+            let scratch = self
+                .scratch
+                .as_deref_mut()
+                .expect("an adaptive estimate has its scratch models");
+            let cdf = select(scratch);
+            // Adaptive CDFs are valid by construction (`Cdf::new`).
+            if symbol >= N {
+                return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
+            }
+            counter.add_q9(coded_cost_q9(&cdf.inverse, symbol));
+            cdf.adapt(symbol);
+            return Ok(());
+        }
         let Some(mut models) = self.models.take() else {
             return self.fixed(symbol, fixed);
         };
         let result = self.symbol(symbol, select(&mut models));
         self.models = Some(models);
         result
-    }
-
-    pub(crate) fn checkpoint(&self) -> Checkpoint {
-        Checkpoint {
-            models: self.models.as_deref().copied(),
-            length: self.precarry.len(),
-            log_length: self.log.as_ref().map_or(0, Vec::len),
-            low: self.low,
-            range: self.range,
-            pending: self.pending,
-        }
-    }
-    pub(crate) fn restore(&mut self, checkpoint: &Checkpoint) {
-        match (&mut self.models, &checkpoint.models) {
-            (Some(current), Some(saved)) => **current = *saved,
-            (slot @ None, Some(saved)) => *slot = Some(Box::new(*saved)),
-            (slot, None) => *slot = None,
-        }
-        self.precarry.truncate(checkpoint.length);
-        if let Some(log) = self.log.as_mut() {
-            log.truncate(checkpoint.log_length);
-        }
-        self.low = checkpoint.low;
-        self.range = checkpoint.range;
-        self.pending = checkpoint.pending;
-    }
-    // Fractional bits consumed, including buffered arithmetic interval precision.
-    pub(crate) fn bits(&self) -> f64 {
-        (self.precarry.len() * 8) as f64 + f64::from(self.pending + 24)
-            - f64::from(self.range).log2()
     }
 
     /// Write a symbol without updating the CDF (`disable_cdf_update = 1`).
@@ -219,6 +270,10 @@ impl Writer {
         validate_cdf(cdf)?;
         if symbol >= cdf.len() {
             return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
+        }
+        if let Some(counter) = self.estimate.as_mut() {
+            counter.add_q9(coded_cost_q9(cdf, symbol));
+            return Ok(());
         }
         let upper = if symbol == 0 { 0 } else { cdf[symbol - 1] };
         self.code_interval(symbol, cdf.len(), upper, cdf[symbol]);
@@ -262,6 +317,14 @@ impl Writer {
     /// # Errors
     /// Rejects symbols outside the alphabet.
     pub fn symbol<const N: usize>(&mut self, symbol: usize, cdf: &mut Cdf<N>) -> Result<()> {
+        if let Some(counter) = self.estimate.as_mut() {
+            // A caller's own model is priced but left as it is.
+            if symbol >= N {
+                return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
+            }
+            counter.add_q9(coded_cost_q9(&cdf.inverse, symbol));
+            return Ok(());
+        }
         self.fixed(symbol, &cdf.inverse)?;
         cdf.adapt(symbol);
         Ok(())
@@ -273,6 +336,10 @@ impl Writer {
     pub fn literal(&mut self, value: u32, bits: u32) -> Result<()> {
         if bits > 32 || (bits < 32 && value >= (1 << bits)) {
             return Err(DecodeError::Malformed("AV2 bypass literal exceeds width"));
+        }
+        if let Some(counter) = self.estimate.as_mut() {
+            counter.add_bypass(bits);
+            return Ok(());
         }
         if self.log.is_some() {
             self.log_operation(Operation::Literal {
@@ -501,6 +568,7 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_encoder::symbol_cost::COST_UNITS_PER_BIT;
 
     #[test]
     fn grouped_literals_match_single_bits_at_carry_boundaries() {
@@ -533,81 +601,66 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_trials_restore_models_without_changing_final_bytes() {
-        // One nonrecursive snapshot per block; keep below an 8 KiB stack budget.
-        assert!(std::mem::size_of::<Checkpoint>() <= 8192);
+    fn estimates_leave_models_and_bytes_unchanged() {
+        let fixed = [22_725, 21_668, 0];
         let mut baseline = Writer::new();
         let mut trial = Writer::new();
         baseline.enable_adaptation(120);
         trial.enable_adaptation(120);
         for index in 0..80 {
             let symbol = index % 3;
-            let fixed = [22_725, 21_668, 0];
             baseline
                 .model(symbol, &fixed, |m| &mut m.inter_mode[0])
                 .unwrap();
             trial
                 .model(symbol, &fixed, |m| &mut m.inter_mode[0])
                 .unwrap();
-            let saved = trial.checkpoint();
-            let address = std::ptr::from_ref(trial.models.as_deref().unwrap());
-            for _ in 0..3 {
-                for step in 0..40 {
-                    trial
-                        .model(step % 3, &fixed, |m| &mut m.inter_mode[0])
-                        .unwrap();
-                    trial
-                        .model(step % 2, &[16_384, 0], |m| &mut m.dpcm_uv)
-                        .unwrap();
-                }
-                trial.restore(&saved);
-                assert_eq!(trial.models.as_deref(), saved.models.as_ref());
-                assert_eq!(
-                    std::ptr::from_ref(trial.models.as_deref().unwrap()),
-                    address
-                );
+            let models = trial.models.as_deref().copied();
+            trial.start_estimate();
+            for step in 0..40 {
+                trial
+                    .model(step % 3, &fixed, |m| &mut m.inter_mode[0])
+                    .unwrap();
+                trial.literal(step as u32, 6).unwrap();
             }
+            assert!(trial.finish_estimate() > 40.0 * 6.0);
+            assert_eq!(trial.models.as_deref().copied(), models);
         }
         assert_eq!(trial.models, baseline.models);
-        let packet = trial.finish();
-        assert_eq!(packet, baseline.finish());
-        let mut reader = Reader::new(&packet).unwrap();
-        reader.enable_adaptation(120);
-        for index in 0..80 {
-            assert_eq!(
-                reader
-                    .model(&[22_725, 21_668, 0], |m| &mut m.inter_mode[0])
-                    .unwrap(),
-                index % 3
-            );
-        }
-    }
-
-    #[test]
-    fn candidate_rewind_preserves_carries_and_fractional_rate() {
-        let cdf = [29000, 11000, 0];
-        let mut baseline = Writer::new();
-        let mut trial = Writer::new();
-        assert_eq!(trial.bits(), 0.0);
-        for index in 0..512 {
-            baseline.fixed(index % 3, &cdf).unwrap();
-            trial.fixed(index % 3, &cdf).unwrap();
-            let saved = trial.checkpoint();
-            let before = trial.bits();
-            trial.literal(0x1234_5678, 32).unwrap();
-            assert!((trial.bits() - before - 32.0).abs() < 1e-10);
-            for symbol in 0..32 {
-                trial.fixed(symbol % 3, &cdf).unwrap();
-            }
-            assert!(trial.bits() > before + 32.0);
-            trial.restore(&saved);
-            assert_eq!(trial.bits(), before);
-        }
         assert_eq!(trial.finish(), baseline.finish());
     }
 
     #[test]
-    fn replay_fills_deferred_symbols_and_drops_rewound_trials() {
+    fn estimates_price_from_cost_tables() {
+        let fixed = [29000, 11000, 0];
+        let mut writer = Writer::new();
+        writer.enable_adaptation(120);
+        for index in 0..64 {
+            writer
+                .model(index % 3, &fixed, |m| &mut m.inter_mode[0])
+                .unwrap();
+        }
+        let adapted = *writer.models.as_deref().unwrap().inter_mode[0].inverse();
+        writer.start_estimate();
+        writer.literal(0x1234_5678, 32).unwrap();
+        assert!((writer.finish_estimate() - 32.0).abs() < 1e-10);
+        for symbol in 0..3 {
+            writer.start_estimate();
+            writer
+                .model(symbol, &fixed, |m| &mut m.inter_mode[0])
+                .unwrap();
+            writer.fixed(symbol, &fixed).unwrap();
+            let expected = coded_cost_q9(&adapted, symbol) + coded_cost_q9(&fixed, symbol);
+            let expected = f64::from(expected) / f64::from(COST_UNITS_PER_BIT);
+            assert!((writer.finish_estimate() - expected).abs() < 1e-6);
+        }
+        writer.start_estimate();
+        assert!(writer.model(3, &fixed, |m| &mut m.inter_mode[0]).is_err());
+        writer.finish_estimate();
+    }
+
+    #[test]
+    fn replay_fills_deferred_symbols_and_skips_estimates() {
         let cdf = [29000, 11000, 0];
         let mut direct = Writer::new();
         direct.enable_adaptation(120);
@@ -619,10 +672,10 @@ mod tests {
             direct.fixed(symbol, &cdf).unwrap();
             recorded.fixed(symbol, &cdf).unwrap();
             if index % 7 == 0 {
-                let saved = recorded.checkpoint();
+                recorded.start_estimate();
                 recorded.defer();
                 recorded.literal(5, 3).unwrap();
-                recorded.restore(&saved);
+                recorded.finish_estimate();
                 direct
                     .model(index % 2, &[16_384, 0], |m| &mut m.cdef_index0[1])
                     .unwrap();

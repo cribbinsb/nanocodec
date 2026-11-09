@@ -19,6 +19,7 @@
 //! for reference terms.
 use crate::entropy::{Reader, Writer};
 use nc_common::decode::{DecodeError, Result};
+use nc_encoder::symbol_cost::symbol_bits;
 
 type Vector = (i32, i32);
 
@@ -340,26 +341,13 @@ pub fn read_mode(reader: &mut Reader<'_>, context: u8) -> Result<bool> {
     }
 }
 
-/// Approximate bits of `symbol` under fixed `cdf`, for mode ranking.
-#[must_use]
-pub(crate) fn fixed_symbol_bits(cdf: &[u16], symbol: usize) -> f32 {
-    const TOTAL: f32 = 32_768.0;
-    let upper = if symbol == 0 {
-        TOTAL
-    } else {
-        f32::from(cdf[symbol - 1])
-    };
-    let lower = f32::from(cdf[symbol]);
-    -((upper - lower).max(1.0) / TOTAL).log2()
-}
-
 /// Approximate bits of the inter mode and DRL syntax, for mode ranking.
 #[must_use]
 pub fn mode_bits(candidates: Candidates, mode: InterMode, index: usize) -> f32 {
     let context = usize::from(candidates.mode_context).min(MODE.len() - 1);
-    let mut bits = fixed_symbol_bits(&MODE[context], mode.symbol());
+    let mut bits = symbol_bits(&MODE[context], mode.symbol());
     if mode.has_drl() {
-        bits += fixed_symbol_bits(&[DRL[context], 0], index.min(1));
+        bits += symbol_bits(&[DRL[context], 0], index.min(1));
     }
     bits
 }

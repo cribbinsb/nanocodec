@@ -27,6 +27,7 @@ use nc_common::decode::Result;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp};
+use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{DebugRng, IntraModeSet, with_neighbours};
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
@@ -382,7 +383,7 @@ impl BlockCoder {
     /// `intra_inter`, plus DC modes for an intra block.
     pub fn prediction_type_bits(&self, x: usize, y: usize, size: usize, is_inter: bool) -> f32 {
         let context = self.state.intra_inter_context(x, y, size);
-        let mut bits = mv_refs::fixed_symbol_bits(&IS_INTER[context], usize::from(is_inter));
+        let mut bits = symbol_bits(&IS_INTER[context], usize::from(is_inter));
         if !is_inter {
             let (above, left) = self.state.mode_neighbours(x, y, size);
             bits += intra_modes::dc_bits(above, left);
@@ -550,9 +551,8 @@ impl BlockCoder {
     /// measured on `source` alone before its superblock is coded (the
     /// engine's transform-aware key-frame planning, `planner.intra_plan`):
     /// DC predicted from the source neighbours, transformed, quantized and
-    /// reconstructed exactly, with the mode, transform-partition and
-    /// coefficient bits of a trial write (neighbour contexts taken as empty)
-    /// weighted by λ. Leaves the coded state unchanged.
+    /// reconstructed exactly, with the estimated mode, transform-partition
+    /// and coefficient bits (neighbour contexts taken as empty) weighted by λ. Leaves the coded state unchanged.
     /// # Errors
     /// Propagates transform and syntax errors.
     pub fn intra_leaf_cost(
@@ -569,8 +569,7 @@ impl BlockCoder {
         };
         let lossless = self.lossless();
         let mut coded = self.take_coded(layout);
-        let checkpoint = self.writer.checkpoint();
-        let before = self.writer.bits();
+        self.writer.start_estimate();
         let no_neighbours = ModeContext {
             above: None,
             left: None,
@@ -647,8 +646,7 @@ impl BlockCoder {
                 );
             }
         }
-        let bits = self.writer.bits() - before;
-        self.writer.restore(&checkpoint);
+        let bits = self.writer.finish_estimate();
         self.recycle(coded);
         result?;
         Ok(distortion as f64 + self.lambda() * bits)
@@ -1325,7 +1323,10 @@ impl BlockCoder {
         ))
     }
 
-    /// Bits `write` adds from the current state, which is then restored.
+    /// Estimated bits of what `write` would code for the block at (`x`,
+    /// `y`) of side `size`, priced from the current probabilities without
+    /// coding anything ([`Writer::start_estimate`]). The coefficient
+    /// contexts and CDEF index that `write` updates are restored.
     fn trial_bits(
         &mut self,
         x: usize,
@@ -1333,16 +1334,14 @@ impl BlockCoder {
         size: usize,
         write: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<f64> {
-        let checkpoint = self.writer.checkpoint();
         let saved = self.state.save_coeff_contexts(x, y, size);
         let cdef_index = self.cdef_indices.get(x, y);
-        let before = self.writer.bits();
-        write(self)?;
-        let bits = self.writer.bits() - before;
-        self.writer.restore(&checkpoint);
+        self.writer.start_estimate();
+        let written = write(self);
+        let bits = self.writer.finish_estimate();
         self.state.restore_coeff_contexts(&saved);
         self.cdef_indices.set(x, y, cdef_index);
-        Ok(bits)
+        written.map(|()| bits)
     }
 
     /// `write_cdef` for the block at (`x`, `y`), after its skip flag: the

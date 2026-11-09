@@ -19,6 +19,7 @@ use crate::tables::{
     NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
     UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
+use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
 pub const PROB_TOP: u16 = 1 << 15;
@@ -31,25 +32,19 @@ const RATE_BASE: u32 = 3;
 /// Cap on the alphabet-size term of the rate (`Min(FloorLog2(N), 2)`).
 const RATE_ALPHABET_MAX: u32 = 2;
 
-/// Cost units per bit of [`Cdf::cost_q9`] (libaom `AV1_PROB_COST_SHIFT`).
-pub const COST_UNITS_PER_BIT: u32 = 1 << 9;
-
 /// One adaptive CDF of up to `N` symbols, with its counter (the spec's
 /// extra last array entry) and a cache of its symbol costs.
 ///
 /// Rate estimation prices far more symbols than are coded, so the cost of
-/// every symbol is computed once per CDF state, as integers in 1/512 bit
-/// (libaom `av1_cost_tokens_from_cdf`, SVT-AV1's per-context rate tables),
-/// and dropped whenever the CDF adapts. Equality ignores the cache.
+/// every symbol is computed once per CDF state ([`SymbolCosts`], shared with
+/// the other backends) and dropped whenever the CDF adapts. Equality ignores
+/// the cache.
 #[derive(Debug, Clone, Copy)]
 pub struct Cdf<const N: usize> {
     /// Inverse CDF; entries past the alphabet in use are zero padding.
     pub icdf: [u16; N],
     count: u8,
-    /// Whether `costs` matches `icdf`.
-    costed: bool,
-    /// [`Cdf::bits`] of each symbol in 1/512 bit, when `costed`.
-    costs: [u16; N],
+    costs: SymbolCosts<N>,
 }
 
 impl<const N: usize> PartialEq for Cdf<N> {
@@ -67,23 +62,15 @@ impl<const N: usize> Cdf<N> {
         Self {
             icdf,
             count: 0,
-            costed: false,
-            costs: [0; N],
+            costs: SymbolCosts::new(),
         }
     }
 
     /// Cost of coding `symbol` with this CDF as it stands, in 1/512 bit
-    /// ([`COST_UNITS_PER_BIT`]): [`Cdf::bits`] rounded, computed once per
-    /// CDF state.
+    /// ([`nc_encoder::symbol_cost::COST_UNITS_PER_BIT`]): [`Cdf::bits`]
+    /// rounded, computed once per CDF state.
     pub fn cost_q9(&mut self, symbol: usize) -> u32 {
-        if !self.costed {
-            for (s, cost) in self.costs.iter_mut().enumerate() {
-                let bits = symbol_bits(&self.icdf, s);
-                *cost = (bits * COST_UNITS_PER_BIT as f32).round() as u16;
-            }
-            self.costed = true;
-        }
-        u32::from(self.costs[symbol])
+        self.costs.cost_q9(&self.icdf, symbol)
     }
 
     /// Move the CDF towards `symbol` of an `nsyms`-symbol alphabet (AV1
@@ -103,7 +90,7 @@ impl<const N: usize> Cdf<N> {
             }
         }
         self.count += u8::from(self.count < COUNT_MAX);
-        self.costed = false;
+        self.costs.invalidate();
     }
 
     /// Cost in bits of coding `symbol` with this CDF as it stands.
@@ -111,62 +98,6 @@ impl<const N: usize> Cdf<N> {
     pub fn bits(&self, symbol: usize) -> f32 {
         symbol_bits(&self.icdf, symbol)
     }
-}
-
-/// Cost in bits of symbol `s` under inverse CDF `icdf`.
-#[must_use]
-pub fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
-    let high = if s == 0 { PROB_TOP } else { icdf[s - 1] };
-    probability_bits(u32::from(high - icdf[s]))
-}
-
-/// Mantissa bits of [`probability_bits`]'s table index.
-const MANTISSA_BITS: u32 = 7;
-/// `−log2(m / 2^MANTISSA_BITS)` at the centre of each mantissa bucket
-/// `m ∈ [2^7, 2^8)`, like libaom's `av1_prob_cost` table.
-const MANTISSA_COST: [f32; 1 << MANTISSA_BITS] = mantissa_cost_table();
-
-/// `−log2(p / 32768)` for a 15-bit probability `p`: normalise `p` to
-/// [2^14, 2^15), whole bits from the shift, the rest from a 128-entry
-/// table (libaom `av1_cost_symbol`). Mode decision calls this per candidate,
-/// where a floating-point `log2` showed up in profiles.
-#[must_use]
-pub fn probability_bits(p: u32) -> f32 {
-    let p = p.clamp(1, u32::from(PROB_TOP) - 1);
-    let shift = p.leading_zeros() - (u32::BITS - 15);
-    let normalised = p << shift;
-    let index = (normalised >> (14 - MANTISSA_BITS)) as usize - MANTISSA_COST.len();
-    shift as f32 + MANTISSA_COST[index]
-}
-
-const fn mantissa_cost_table() -> [f32; 1 << MANTISSA_BITS] {
-    let buckets = 1 << MANTISSA_BITS;
-    let mut table = [0.0; 1 << MANTISSA_BITS];
-    let mut i = 0;
-    while i < buckets {
-        let ratio = (buckets as f64 + i as f64 + 0.5) / buckets as f64;
-        table[i] = (1.0 - log2_unit(ratio)) as f32;
-        i += 1;
-    }
-    table
-}
-
-/// `log2(x)` for `x ∈ [1, 2)` by repeated squaring, one result bit per step.
-const fn log2_unit(mut x: f64) -> f64 {
-    const RESULT_BITS: u32 = 24;
-    let mut result = 0.0;
-    let mut bit = 0.5;
-    let mut i = 0;
-    while i < RESULT_BITS {
-        x *= x;
-        if x >= 2.0 {
-            x /= 2.0;
-            result += bit;
-        }
-        bit /= 2.0;
-        i += 1;
-    }
-    result
 }
 
 /// Clears adaptation counters (`av1_reset_cdf_symbol_counters`), for CDFs
@@ -318,15 +249,6 @@ impl ResetCounters for CdfContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn probability_bits_tracks_log2() {
-        for p in [1u32, 3, 100, 4096, 16384, 20000, 32767] {
-            let exact = 15.0 - (p as f32).log2();
-            let fast = probability_bits(p);
-            assert!((exact - fast).abs() < 0.01, "p {p}: {exact} vs {fast}");
-        }
-    }
 
     #[test]
     fn adaptation_follows_libaom() {

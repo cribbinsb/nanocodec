@@ -21,8 +21,8 @@
 //!
 //! Prediction itself is [`crate::intra_edges`].
 use crate::entropy::{Reader, Writer};
-use crate::mv_refs::fixed_symbol_bits;
 use nc_common::decode::{DecodeError, Result};
+use nc_encoder::symbol_cost::symbol_bits;
 
 /// The eight nominal prediction directions, in AVM's reordered luma order
 /// (`reordered_y_mode`), which is also their joint-mode order.
@@ -451,13 +451,11 @@ pub fn luma_bits(list: &LumaList, context: ModeContext, luma: Mode) -> f32 {
     let y_context = context.y_context();
     match LumaIndexCode::new(list.index(luma)) {
         LumaIndexCode::First { symbol, offset } => {
-            fixed_symbol_bits(&MODE_SET, 0)
-                + fixed_symbol_bits(&Y_MODE[y_context], symbol)
-                + offset.map_or(0.0, |o| fixed_symbol_bits(&Y_MODE_OFFSET[y_context], o))
+            symbol_bits(&MODE_SET, 0)
+                + symbol_bits(&Y_MODE[y_context], symbol)
+                + offset.map_or(0.0, |o| symbol_bits(&Y_MODE_OFFSET[y_context], o))
         }
-        LumaIndexCode::Later { set, .. } => {
-            fixed_symbol_bits(&MODE_SET, set) + SECOND_MODE_BITS as f32
-        }
+        LumaIndexCode::Later { set, .. } => symbol_bits(&MODE_SET, set) + SECOND_MODE_BITS as f32,
     }
 }
 
@@ -469,9 +467,9 @@ pub fn chroma_bits(luma: Mode, chroma: Mode) -> f32 {
     let index = chroma_index(chroma, luma).expect("chroma mode from the luma's list");
     let cdf = &UV_MODE[usize::from(luma.directional())];
     if index < CHROMA_FIRST_SYMBOLS {
-        fixed_symbol_bits(cdf, index)
+        symbol_bits(cdf, index)
     } else {
-        fixed_symbol_bits(cdf, CHROMA_FIRST_SYMBOLS) + CHROMA_ESCAPE_BITS as f32
+        symbol_bits(cdf, CHROMA_FIRST_SYMBOLS) + CHROMA_ESCAPE_BITS as f32
     }
 }
 
@@ -484,9 +482,9 @@ pub fn dc_bits(above: Option<Mode>, left: Option<Mode>) -> f32 {
         left,
         block_log2: 0,
     };
-    fixed_symbol_bits(&MODE_SET, 0)
-        + fixed_symbol_bits(&Y_MODE[context.y_context()], 0)
-        + fixed_symbol_bits(&UV_MODE[0], 0)
+    symbol_bits(&MODE_SET, 0)
+        + symbol_bits(&Y_MODE[context.y_context()], 0)
+        + symbol_bits(&UV_MODE[0], 0)
 }
 
 /// Write the luma and chroma modes of a block (DPCM, chroma-from-luma and MRL disabled).
