@@ -21,6 +21,7 @@ pub(crate) const REFS_PER_FRAME: usize = 7;
 /// `PRIMARY_REF_NONE`: no frame to inherit CDFs and parameters from.
 pub(crate) const PRIMARY_REF_NONE: u8 = 7;
 /// Reference frame names (AV1 §6.10.24): index into per-reference arrays.
+pub(crate) const INTRA_FRAME: usize = 0;
 pub(crate) const LAST_FRAME: usize = 1;
 pub(crate) const GOLDEN_FRAME: usize = 4;
 pub(crate) const ALTREF_FRAME: usize = 7;

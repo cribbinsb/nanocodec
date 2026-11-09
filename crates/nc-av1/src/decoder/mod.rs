@@ -9,6 +9,7 @@
 //! - `subset`: the frame-level gate naming tools the block layer does not
 //!   decode yet (the conformance gap list);
 //! - `block_size`: the 22 block sizes and `Partition_Subsize`;
+//! - `block_info`: the decoder's per-4x4 block state and its contexts;
 //! - `tile`: partitions, block syntax, reconstruction and loop filters;
 //! - `restoration`: superres upscaling and loop restoration (§7.16–17);
 //! - `film_grain`: film grain synthesis of shown frames (§7.18.3).
@@ -16,8 +17,9 @@
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
-use super::{CdfContext, Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
+use super::{CdfContext, Dsp, ModeInfoGrid, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use crate::decoder_range::SymbolReader;
+use block_info::BlockContexts;
 use block_size::BlockSize;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
 use nc_common::PictureRecycler;
@@ -25,6 +27,7 @@ use nc_common::decode::{BitReader, DecodeError};
 use sequence::Sequence;
 use std::rc::Rc;
 
+mod block_info;
 mod block_size;
 #[cfg_attr(
     not(test),
@@ -76,6 +79,11 @@ pub struct Decoder {
     /// outputs. Decoding writes every sample of the coded area before
     /// reading it, so their stale samples never reach the output.
     pictures: PictureRecycler,
+    /// Per-4x4 block state, reused by every frame.
+    blocks: BlockContexts,
+    /// The encoder-layout mode info the shared loop filters, CDEF and MV
+    /// stack read, reused by every frame.
+    mode_info: ModeInfoGrid,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -97,6 +105,8 @@ impl Decoder {
             slots: std::array::from_fn(|_| None),
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
+            blocks: BlockContexts::new(),
+            mode_info: ModeInfoGrid::new(0, 0),
         }
     }
     /// Return a picture [`Decoder::decode`] produced once the caller is done
@@ -265,6 +275,8 @@ impl Decoder {
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
             recon,
+            &mut self.blocks,
+            &mut self.mode_info,
             tile::SequenceTools {
                 superblock,
                 filter_intra: seq.enable_filter_intra,

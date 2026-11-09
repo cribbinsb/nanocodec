@@ -52,13 +52,19 @@ impl BlockSize {
     pub(crate) fn width(self) -> usize {
         1 << self.width_log2
     }
+    pub(crate) fn height(self) -> usize {
+        1 << self.height_log2
+    }
     /// `Num_4x4_Blocks_Wide`.
     pub(crate) fn width_mi(self) -> usize {
         1 << (self.width_log2 - MI_SIZE_LOG2)
     }
-    /// `Mi_Width_Log2`.
+    /// `Mi_Width_Log2`, `Mi_Height_Log2`.
     pub(crate) fn width_mi_log2(self) -> u8 {
         self.width_log2 - MI_SIZE_LOG2
+    }
+    pub(crate) fn height_mi_log2(self) -> u8 {
+        self.height_log2 - MI_SIZE_LOG2
     }
     pub(crate) fn is_square(self) -> bool {
         self.width_log2 == self.height_log2

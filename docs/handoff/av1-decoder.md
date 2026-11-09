@@ -51,6 +51,17 @@ profiles); whether it is freely available is still to be checked.
   Each tool the block layer lacks is rejected with its own name; the
   conformance runner's failure lines are therefore the live gap list.
 - `decoder/block_size.rs`: the 22 block sizes and `Partition_Subsize`.
+- `decoder/block_info.rs`: decoder-owned block state, kept dav1d-style only
+  along the above row and left column (`BlockContexts`, reused across
+  frames): a 4-byte cell (`BlockSize`, both `RefFrame`s as nibbles, `YMode`
+  and skip) written with fixed-size splats, and the §8.3.2 contexts read
+  from it: partition (width and height separately), skip, intra/inter,
+  key-frame y mode, `tx_depth` and all six `single_ref_p*` bits (the
+  neighbours' references are counted once per block as nibbles, so a
+  group count is a mask and a multiply). `tile.rs` reads every context
+  from it. The encoder-layout `ModeInfoGrid` is still filled, reused
+  across frames, for the shared loop filter, CDEF and MV stack; it goes
+  when those move onto decoder-owned state (below).
 - `decoder/tile.rs`: `decode_partition()` (§5.11.4) for 64x64 and 128x128
   superblocks, all ten partition types and the frame-edge folding
   (`split_or_horz`/`split_or_vert`); leaves other than squares of 8x8 and up
@@ -119,11 +130,24 @@ wasm32-wasip1 + SIMD128 under Node's WASI, interleaved best-of-N wall time.
 |---|---|---|---|---|
 | partition walk | 12.652G → 12.614G (−0.3%) | 8.802G → 8.787G (−0.2%) | 3.790G → 3.777G (−0.3%) | −6.4% / −1.4% / −5.1% (load 16) |
 | full headers | 12.640G → 12.618G (−0.2%) | 8.796G → 8.794G (−0.0%) | 3.779G → 3.779G (−0.0%) | +0.5% / −0.9% / +1.3% (load 16, noise) |
+| reference pictures recycled (`--output /dev/null` from here) | 6.158G → 6.073G (−1.4%) | 3.337G → 3.150G (−5.6%) | 2.158G → 2.070G (−4.1%) | |
+| block contexts (base: recycling + CLI output recycling) | 5.867G → 5.864G (−0.05%) | 2.993G → 2.984G (−0.3%) | 2.021G → 2.017G (−0.2%) | not resolved (load 18–20: spreads ±10%) |
 
 Identical output on all three in every row. WASM best of 6 interleaved runs, ms: crowd
 1453 → 1461, static 1007 → 999, pan 410 → 415. One Node process per
 stream: many WASI instances in one process crashed Node 22 (segfault);
-later rows run one Node process per decode, interleaved.
+later rows run one Node process per decode, interleaved
+(`~/nanocodec-data/work/av1-dec/wasi-decode.mjs`; native A/B script
+`~/nanocodec-data/work/av1-dec/ab.sh BASE CAND`).
+
+From the recycling row on, rows time `--output /dev/null` (`--frame-md5`
+spends ~40% in MD5 and dilutes deltas; MD5s are compared in a separate
+run). The decoder used to keep its hold on the LAST reference through the
+slot refresh, so replaced pictures were freed, not recycled, and every
+frame allocated and zeroed a reconstruction. The CLI's AV1 path now
+returns written pictures to the decoder as nc-web does; before that the
+output allocation's cost moved with unrelated heap layout (±20M on
+static 720p).
 
 ## Next: the block layer (design for the next session)
 
@@ -278,3 +302,20 @@ sizes x 400 cases: modes, deltas, availability, picture edges, edge filter
 on/off, filter type) and `cfl.c` (14 sizes x 200 cases):
 `crates/nc-checkasm/tests/av1_block_intra_golden.rs`. Filter intra stays
 square (`IntraEdges::predict_filter`); palette is not done.
+
+## Next steps (critical path, 2026-11-09)
+
+1. Rectangular and 4x4 blocks through the block layer: decoder-owned
+   transform-size state, coefficient contexts per tx class, chroma for
+   4xN; then the call sites for `av1_inverse_add` (landed 0addbd9d).
+2. Move the loop filter, CDEF and MV stack onto decoder-owned state and
+   drop the encoder `ModeInfoGrid` fill (~24M instructions on pan 360p,
+   the budget for the new tools): the loop filter as per-edge masks and
+   levels written per transform (dav1d), CDEF from a per-8x8 skip mask,
+   the MV stack (§7.10.2, 7 references, compound, temporal) from a
+   decoder refmvs grid written only in inter frames.
+3. Intra completion (`av1_block` above, d0e387db: `BlockEdges::read`
+   with the §7.11.2 availability from the block layer), loop
+   filter deltas, CDEF sets, loop restoration (`decoder/restoration.rs`,
+   landed by the inter agent; call it after deblocking/CDEF as its module
+   doc says), then the inter toolset.

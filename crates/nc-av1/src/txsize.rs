@@ -63,11 +63,13 @@ impl TxfmContexts {
         self.left[row..(row + side_mi).min(SB_MI)].fill(side);
     }
 
-    fn above(&self, mi_col: usize) -> u8 {
+    /// Width of the transform stored above 4x4 column `mi_col`.
+    pub(crate) fn above(&self, mi_col: usize) -> u8 {
         self.above[mi_col]
     }
 
-    fn left(&self, mi_row: usize) -> u8 {
+    /// Height of the transform stored left of 4x4 row `mi_row`.
+    pub(crate) fn left(&self, mi_row: usize) -> u8 {
         self.left[mi_row % SB_MI]
     }
 }
