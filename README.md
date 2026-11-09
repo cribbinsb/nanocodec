@@ -1,15 +1,25 @@
 # nanocodec
 
-**Fast, low-latency video encoders for live camera streams: H.264, HEVC, AV1, VP9 and AV2.
-One shared Rust engine, five standard-conformant codecs, single-core real time, and Rust decoders that run in the
-browser.**
+**Real-time video streaming from edge devices to the cloud and the browser.** Fast, low-latency encoders for live
+camera streams (H.264, HEVC, AV1, VP9 and AV2) on one shared Rust engine, with matching decoders that run in the
+browser via WebAssembly.
 
 **[▶ Try the live browser demo](https://cribbinsb.github.io/nanocodec/)**: compare any two codecs side by side on your
-webcam or the built-in test scene. Everything runs locally in your browser via WebAssembly.
+webcam or the built-in test scene. Everything, encoding included, runs locally in your browser via WebAssembly.
 
-nanocodec targets live, low-bitrate camera video (bodycams, CCTV, crowds, low light, pans) with forward prediction
-only and no lookahead. Every codec plugs into one shared engine for motion search, mode decision, rate control and
-temporal structure, so an improvement in the engine lands in every codec at once.
+nanocodec is built for one job: getting live video from small, power-limited devices (cameras, bodycams, drones,
+robots) to a server or straight into a web page, with low delay and few bits. That shapes everything:
+
+- **Encode on the edge.** Single-core real time on embedded ARM (NVIDIA Jetson class) as well as x86, with forward
+  prediction only, no lookahead, CBR within a strict buffer, and robustness features (temporal layers, long-term
+  references, keyframe on request) for lossy links.
+- **Decode anywhere, especially the browser.** Our own subset decoders compile to WebAssembly with SIMD, so a web page
+  can decode our streams directly, with no plugin and no dependency on the browser's built-in codecs. Fast WASM
+  decode is a first-class target. The encoders run in WASM too, which makes browser-to-browser or browser-to-cloud
+  capture possible.
+- **One engine, five codecs.** Every codec plugs into one shared engine for motion search, mode decision, rate
+  control and temporal structure, so an improvement in the engine lands in every codec at once. All streams are
+  strictly standard-conformant.
 
 ## Results
 
