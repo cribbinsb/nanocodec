@@ -643,6 +643,67 @@ CPU after the trellis (+12.8% weighted on AV2): re-measure the
 rate-matched ratio (jratio2.sh pattern: AV2 vs AV1 Default and vs AV1
 quant.trellis=0) after these; it was ~1.57x like for like at 8c3c2cc1.
 
+## Chroma and DC quantizers (branch `av2-next`, 2026-11-09)
+
+**Per-plane split of the f5bad49d board** (cached points; chroma
+C = (8·PSNR-YUV − 6·Y)/2 from the sequence means; script pattern in the
+session scratchpad `planes.py`). At equal rate vs our AV1, AV2's luma is
+level or better on 9/11 VAL clips (BD-Y static −11%, pan/crowd −3%;
+bodycam +10%, lowlight +3%), but chroma is 0.6..3.8 dB lower on 10/11
+(bodycam_airport is the exception: +3.4 dB, where AV2 over-spends chroma).
+Luma's share of the dB gap in PSNR-YUV (6dY/8) is +0.1..+0.25 dB in AV2's
+favour on crowd/pan/static/handheld; chroma's (2dC/8) is −0.4..−0.8 dB:
+the PSNR-YUV deficit is chroma. Key frames: AV2 key Y is −0.5 dB on
+crowd/static/bodycam, +1.7..2.1 dB on pan/handheld/lowlight_bdd.
+
+**Why.** P-frame chroma decays much faster than AV1's (crowd_mot20_06 CBR
+600, 60 f: key→frame 59 −7.0 dB vs AV1 −4.2), and AV2's chroma barely
+responds to a finer chroma qindex (−40: +0.8 dB P chroma; fixed q160 with
+−64: P chroma still ~44 dB against a 52 dB key). Not the cause (each
+measured on crowd/pan): noise attenuation (sigma 0 there), skip estimate,
+texture zero test, inter rounding 48, chroma deblock/CDEF, a chroma-only
+inter candidate (removed), interpolation (AVM regular/4-tap = AV1's). AV1
+at chroma delta 0 still has +1.5 dB chroma over AV2 at −16. Partly: the
+block decisions and chroma trimming priced chroma at the luma λ, undoing
+the finer step (fixed below); AV1 has much finer DC steps (its DC table
+is 0.61× AC at q200; chroma DC 0.39× luma AC with −32), but uniform DC
+deltas hurt bodycam (below). The rest is open: AV1 codes chroma whenever
+it quantizes nonzero (no RD against skip), AV2's block RD drops it with
+the luma decision; AV1's partitions are smaller on crowd.
+
+- **`av2.chroma_rd_by_step` (default 1, 8ac57fed):** chroma SSE in inter
+  block decisions (skip vs coded, layouts, skip estimate) and chroma
+  trimming weighted by (luma step / chroma step)², as the chroma trellis λ
+  already was. J_real proxy-6 −1.6% BETTER (PSNR-YUV −5.5%, NEG +0.6%,
+  MS-SSIM +0.1%, every clip better on J), no guard, pulse +0.01 dB;
+  callgrind −0.5%; long GOP +0.08..+0.19 dB YUV per 50 frames, no drift.
+  `av2.chroma_distortion_weight` (1) scales it.
+- **DC quantizer deltas (syntax, 8ac57fed):** engine sequences code
+  `equal_ac_dc_q = 0` (zero base DC deltas) and per-frame `y_dc_delta_q` /
+  `u_dc_delta_q` (`transform::QuantDeltas`, `Qindices` per plane; trellis
+  and trimming use the per-position step). `av2.dc_delta_q` −16 on every
+  frame: proxy-6 +0.5%, bodycam class guard (+3.2%): off.
+- **`av2.key_dc_delta_q` −16 (key frames only, default):** J_real TRAIN
+  −0.6% BETTER (full −0.5 / low −0.7; PSNR-YUV −0.8%, NEG −0.5%, MS-SSIM
+  −0.2%, worst-1% NEG −1.1%; every class better), periodic-key pulse
+  +0.05 dB, first key +0.04 dB; key frame instructions −0.2%.
+- **`av2.chroma_weight_adapt` (off, unscreened):** the content-adaptive
+  weight below, implemented in `chroma_weight.rs` (previous frame's
+  MSE_Y / MSE_C on a row subsample, × gain, clamped 0.25..16, replacing
+  the step weight). Quick CBR 600 60 f, gain 0.67: PSNR-YUV +0.09 dB crowd,
+  +0.08 pan, +0.06 bodycam (luma +0.16 there); gain 0.2: bodycam luma
+  +0.54 dB but crowd chroma −0.5 dB. Screen 0.67 / 0.4 next.
+- **Rejected:** `chroma_delta_q` −24 (with by-step): proxy-6 −0.5%
+  AMBIGUOUS, NEG +1.6%, MS-SSIM +1.5%, worst-1% worse on every clip;
+  stopped before TRAIN. The uniform offset trades luma metrics for
+  PSNR-YUV almost one for one.
+- **Rationale of the adaptive weight:** under PSNR-YUV the
+  marginal value of chroma SSE relative to luma is about
+  (4/6)·MSE_Y/MSE_C: ~10 on crowd/pan (chroma 12..18 dB above luma), ~0.7
+  on bodycam_airport (chroma 3 dB above). A per-frame weight from the
+  previous frame's plane errors pushes chroma where it is cheap and pulls
+  it back on bodycam.
+
 ## CPU target (2026-11-09)
 
 Target (Mark, via the coordinator): AV2 <= ~1.2x our AV1 Default's CPU,
