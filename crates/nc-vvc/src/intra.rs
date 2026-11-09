@@ -212,8 +212,12 @@ pub(crate) fn supported(mode: u8) -> Result<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirectionSearch {
     /// The four core modes and the cheapest `angular_candidates` others by
-    /// the SATD proxy ([`shortlist_directions`]).
-    Ranked { angular_candidates: usize },
+    /// the SATD proxy ([`shortlist_directions`]), whose first pass visits
+    /// every `coarse_step`-th angular direction (a power of two).
+    Ranked {
+        angular_candidates: usize,
+        coarse_step: u8,
+    },
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
     /// `hevc.coarse_inter_intra` for intra CUs in P frames.
     CoreAndMpm,
@@ -226,36 +230,47 @@ const MODES: u8 = 67;
 /// The directions given full RD: the four core modes plus the
 /// `angular_candidates` cheapest others by `proxy` (SATD plus signalling).
 ///
-/// Coarse to fine, as VTM's fast intra search: the proxy visits every second
-/// angular direction, then the two neighbours of each direction it kept,
-/// and the shortlist is taken over everything visited. Neighbouring
-/// directions predict nearly alike, so a direction whose neighbours both
-/// ranked poorly rarely wins; this skips about a quarter of the proxy
-/// predictions. A budget of 63 or more visits every mode exhaustively.
-fn shortlist_directions(angular_candidates: usize, mut proxy: impl FnMut(u8) -> f32) -> Vec<u8> {
+/// Coarse to fine, as VTM's fast intra search: the proxy visits every
+/// `coarse_step`-th angular direction, then, halving the step down to one,
+/// the two directions that far from each direction kept so far, and keeps
+/// the cheapest `angular_candidates` of those seen. Neighbouring directions
+/// predict nearly alike, so a direction whose neighbours both ranked poorly
+/// rarely wins: a step of 2 skips about a quarter of the proxy predictions,
+/// 4 about half. A budget of 63 or more visits every mode exhaustively.
+fn shortlist_directions(
+    angular_candidates: usize,
+    coarse_step: u8,
+    mut proxy: impl FnMut(u8) -> f32,
+) -> Vec<u8> {
     let exhaustive = usize::from(MODES) - CORE_MODES.len();
     if angular_candidates >= exhaustive {
         return nc_encoder::shortlist_intra(CORE_MODES, 0..MODES, angular_candidates, proxy);
     }
     let mut costs = [None; MODES as usize];
     let mut cost = |m: u8| *costs[usize::from(m)].get_or_insert_with(|| proxy(m));
-    let coarse = nc_encoder::shortlist_intra(
+    let mut kept = nc_encoder::shortlist_intra(
         CORE_MODES,
-        (FIRST_ANGULAR..MODES).step_by(2),
+        (FIRST_ANGULAR..MODES).step_by(usize::from(coarse_step.max(1))),
         angular_candidates,
         &mut cost,
     );
-    let neighbours: Vec<u8> = coarse[CORE_MODES.len()..]
-        .iter()
-        .flat_map(|&m| [m - 1, m + 1])
-        .filter(|m| (FIRST_ANGULAR..MODES).contains(m))
-        .collect();
-    nc_encoder::shortlist_intra(
-        CORE_MODES,
-        coarse[CORE_MODES.len()..].iter().copied().chain(neighbours),
-        angular_candidates,
-        &mut cost,
-    )
+    let mut distance = coarse_step / 2;
+    while distance > 0 {
+        let neighbours: Vec<u8> = kept[CORE_MODES.len()..]
+            .iter()
+            .flat_map(|&m| [m.checked_sub(distance), m.checked_add(distance)])
+            .flatten()
+            .filter(|m| (FIRST_ANGULAR..MODES).contains(m))
+            .collect();
+        kept = nc_encoder::shortlist_intra(
+            CORE_MODES,
+            kept[CORE_MODES.len()..].iter().copied().chain(neighbours),
+            angular_candidates,
+            &mut cost,
+        );
+        distance /= 2;
+    }
+    kept
 }
 
 /// The key-frame planner's leaf cost (`CodecBackend::intra_leaf_cost`):
@@ -353,18 +368,19 @@ pub(crate) fn choose(
             modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
             modes
         }
-        DirectionSearch::Ranked { angular_candidates } => {
-            shortlist_directions(angular_candidates, |m| {
-                references.predict(dsp, m, &mut proxy[..n * n]);
-                let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
-                dsp.satd(
-                    nc_dsp::BlockSize::new(n, n).unwrap(),
-                    &source_luma,
-                    &predicted,
-                ) as f32
-                    + lambda.sqrt() * mode_bits(contexts, candidates, m)
-            })
-        }
+        DirectionSearch::Ranked {
+            angular_candidates,
+            coarse_step,
+        } => shortlist_directions(angular_candidates, coarse_step, |m| {
+            references.predict(dsp, m, &mut proxy[..n * n]);
+            let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
+            dsp.satd(
+                nc_dsp::BlockSize::new(n, n).unwrap(),
+                &source_luma,
+                &predicted,
+            ) as f32
+                + lambda.sqrt() * mode_bits(contexts, candidates, m)
+        }),
     };
     selected
         .into_iter()
@@ -426,6 +442,7 @@ mod tests {
                 5.7,
                 DirectionSearch::Ranked {
                     angular_candidates: budget,
+                    coarse_step: 2,
                 },
             )
         };
