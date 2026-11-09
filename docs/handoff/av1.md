@@ -17,6 +17,92 @@ key frames off.
 - **Fast** pins `quant.trellis` = 0.
 - Details, rejected settings and next steps: [trellis.md](trellis.md).
 
+## Key-frame intra toolset (2026-11-09, av1-keyintra agent)
+
+SVT M8-M10's fuller key-frame intra set (preset-toolsets §3b), each tool a
+registered param, default off and byte-identical when off (Default and
+av1-fast streams checked against 04ac9c3e). All numbers below were measured
+on that base, before the P-frame trellis Default (cdd7bfba):
+
+- `av1.keyframe_directional` 1: the six oblique directions (D45/D67/D113/
+  D135/D157/D203; AV1 §7.11.2.4). Prediction reads above-right/below-left
+  as §5.11.35 makes them available (`crates/nc-av1/src/intra.rs`
+  `edge_extension`: Z order inside the superblock, exact for our square
+  quadtree with one transform per intra block). `enable_intra_edge_filter`
+  stays 0, so the kernel is the plain 2-tap one (no edge filter or
+  upsampling; SVT has the filter on, a possible follow-up).
+- `av1.keyframe_angle_deltas` 1 (±2, then ±1/±3 beside the better side, as
+  AV2's coarse-to-fine) or 2 (all six) around the best SATD direction.
+- `av1.keyframe_filter_intra` 1: sets `enable_filter_intra` in the sequence
+  header, so every DC intra block up to 32x32 codes `use_filter_intra`
+  (key and inter frames; P intra blocks code 0 and `mode_bits` prices it).
+- `av1.keyframe_directions` K (8 = all): only the K likeliest directions by
+  a histogram of oriented gradients (`nc_encoder::directions_by_orientation`,
+  shared engine) are predicted.
+- `av1.keyframe_intra_rd_candidates` N (3): the extras are ranked by SATD +
+  √λ·bits and the best N join the `keyframe_intra_modes` set in the
+  existing transform-cost ranking (that set itself is unchanged, so the
+  search can only gain in its own metric).
+- Kernels: `nc-dsp/src/intra_prediction/{directional,filter}.rs`, scalar,
+  directional checked sample-by-sample against a §7.11.2.4 oracle at every
+  angle. SIMD (AVX2/NEON/simd128 + checkasm) requested from the SIMD agent.
+- Decoder: nonzero angle deltas, every directional mode, filter intra. The
+  syntax stress randomises mode, delta and filter intra (new AV1 axis
+  `filter_intra` in `nceval/stress_matrix.py`); 192/192 AV1 streams over
+  seeds 1-48 match aomdec, dav1d and our decoder.
+
+**Key-frame-only BD** (one frame, 8 clips incl. texture x2 and homes390,
+q90-240, matched bits, every point through both standard decoders;
+`~/nanocodec-data/work/av1-keyintra/keybd.py`), vs Default:
+
+| tool | PSNR-YUV | PSNR-Y | VMAF NEG |
+|---|---|---|---|
+| directional | −0.37% | −0.37% | −0.65% |
+| + deltas 1 | −2.21% | −2.20% | −3.61% |
+| + deltas 2 | −2.24% | −2.24% | −3.78% |
+| filter intra | −0.76% | −0.85% | −1.73% |
+| key CfL (`keyframe_cfl` 1) | −0.90% | −0.54% | −0.62% (crowd +3.7%, bodycam +1.9% PSNR-YUV: mixed) |
+| dir + deltas 1 + filter | −2.64% | −2.68% | −4.32% |
+| all four | −3.46% | −3.16% | −4.97% (CfL mixed per clip) |
+
+Deltas carry most of it (they include V/H ± deltas). Exhaustive deltas buy
+nothing over coarse-to-fine. Key CfL hurts camera clips (crowd, bodycam,
+homes390) and helps lowlight/texture: its decision compares prediction SSE
+against λ·bits, not coded cost; left out of the bundle.
+
+**Key CPU** (x86 callgrind, q200, 720p, key = 1-frame run, P = mean of 12):
+
+| clip | Default key / P | dir+d1+fi (K 8) | K 3 | key/P |
+|---|---|---|---|---|
+| crowd_mot17_09 | 973M / 106.9M (9.1x) | 1822M (17.2x, scalar kernel v1) | 1621M | 15.2x |
+| bodycam_airport | 327M / 27.2M (12.0x) | 805M (29.5x, v1) / 638M (v2) | 604M | 22x |
+| bodycam_bc1 | 710M / 85.7M (8.3x) | | 1243M | 14.5x |
+
+The scalar directional kernel is the main cost (23% of the bodycam key at
+K 2 after the row-wise rewrite, 49% before); the rest is transform-costing
+three more candidates. Default already sits at 8-12x key/P, so the ~10x
+key guard cannot hold for any key tool until the kernels are SIMD.
+Amortised over a 10 s GOP (300 frames) the bundle costs +1.9% CPU
+(crowd09 +1.5%, bodycam_bc1 +2.2%).
+
+**J_real, AV1 Default + bundle** (directional 1, deltas 1, filter intra
+1, directions 3; staged TRAIN, real-use CBR ladder, 150 f, `--dcpu 1.9`):
+proxy-4 quality −2.1%, proxy-6 −1.25% (0/6 clips worse), full TRAIN-18
+quality −0.6% full / −0.6% low (PSNR-YUV −0.5%, NEG −0.9%, MS-SSIM
+−0.6%; static −1.9%, texture −0.6%, pan −0.6%, crowd −0.4%, lowlight
+−0.3%, bodycam −0.1% (low +0.5%: bodycam_bc1 low +1.8%)); no guard
+trips; key pulse +0.02 dB. J_real at the Default's k 0.1: **−0.4%**
+(the screen prints +0.5% at its built-in K_CPU 0.6). Logs:
+`~/nanocodec-data/work/av1-keyintra/screen_c1{,b}.log`.
+
+**Not adopted:** the brief's key guard (key ≤ ~10x the mean P frame)
+fails: 14-22x with the bundle against 8-12x today. Default stays as it
+was; Fast is untouched. Paths to adoption: the SIMD kernels (the scalar
+directional kernel is a quarter of the bundle's key cost), a cheaper
+costing of the shortlist (the extra transform costings are most of the
+rest), or a guard decision (Default already exceeds 10x on
+bodycam_airport at q200).
+
 ## Defaults chosen on VMAF v1, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
 
 Why: the realboard review (`reports/realboard-2026-11-08-2256.md`) found
