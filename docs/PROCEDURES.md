@@ -570,6 +570,26 @@ decoders.
 
   - openh264-baseline on the same command (via `openh264-harness`, `--complexity medium --cabac 0 --background-detection 1`, other features 0) is **44.3M instructions/frame**.
   - Callgrind counts each byte of a rep-store fill (`memset`) as an instruction, so confirm memset-driven "wins" with Jetson or perf timing (afaa553: -5.7% callgrind, +2.3% Jetson CPU, reverted).
+- **Jetson instruction and cycle counts (load-independent on ARM):**
+  `tools/dev/jperf.py` reads the hardware counters of each run
+  (`perf_event_open`; the Jetson has no perf or valgrind). From its repo copy:
+
+  ```sh
+  python3 tools/dev/jperf.py --rounds 3 --input s/static720.ivf --input s/crowd720.ivf \
+      bins/base bins/cand -- decode --codec av1 --input {} --output /dev/null
+  ```
+
+  Which number to use:
+  - **Instructions**: exact run to run for a deterministic command, so one
+    round shows a 0.05% change. Use them to judge small ARM CPU changes and
+    to bisect; they are the ARM counterpart of host callgrind.
+  - **Cycles** (minimum of 3+ rounds, ~0.5% spread): they also show cache,
+    branch and memory effects that instruction counts miss. Confirm a change
+    with them when it alters memory access or branching, not just
+    instruction count.
+  - **Wall time** (`jetson-timed`, `nceval speed`): for absolute speed and
+    final rate-matched comparisons only. On the shared board it moves ~1%
+    between runs, so it cannot settle a sub-1% question.
 - **Wall/CPU time:**
   - `python3 -m nceval speed --clip <clip> --encoders ... --core 6 --runs 5` on the PC;
   - the same on the Jetson with `--core 3` from its repo copy, with `NC_DATA_ROOT=/home/mark/nanocodec-data`;
