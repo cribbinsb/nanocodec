@@ -253,24 +253,23 @@ impl CodecBackend for Vp9Backend {
     /// context, segment map and features, previous grid, last key);
     /// `commit_frame` adapts and advances it.
     const RECODE: bool = true;
+
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
-    /// The legacy engine motion search: the engine defaults moved to AV1's
-    /// quality point, which VP9 keeps out of until a `J_real` screen measures
-    /// it.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        ("decision.codec_subpel_seed_lambdas", 0.0),
-        ("decision.subpel_move_bias", 1.1),
-        ("decision.subpel_move_bias_nonzero", 1.1),
-        ("decision.subpel_fractional_bias", 1.1),
-        ("decision.codec_fullpel_probe", 0.0),
-        ("decision.refine_cheap_vector", 0.0),
-        ("decision.refine_cheap_min_lambdas", 0.0),
-    ];
+    /// The engine's motion decisions (AV1's quality point: sub-sample move
+    /// margins 1, the four-neighbour integer probe, refining the best cheap
+    /// vector as a NEW candidate at gate 0.05) except the sub-sample seed
+    /// gate, which VP9's screen kept at 0. `J_real` TRAIN proxy-6 against
+    /// the legacy search (CBR ladder, 150 frames): -1.4% (full -1.8%, low
+    /// -1.1%), no clip worse (pan -3.7%, bodycam -2.2%), PSNR -3.2%,
+    /// MS-SSIM -2.2%, worst-1% Y -2.3%, VMAF NEG +0.2%; +4.3% instructions
+    /// (30 frames 720p crowd q200).
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] =
+        &[("decision.codec_subpel_seed_lambdas", 0.0)];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {

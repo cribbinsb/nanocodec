@@ -52,7 +52,7 @@ inter residual dropped when skipping costs less; deadzone quantization
 `vp9.intra_tx_depth` 2, `vp9.coef_updates` 1, `vp9.chroma_sse_weight` 4,
 `vp9.interp_filter` 3 (switchable per block), `vp9.tx_search_min_levels` 0,
 `vp9.skip_filter_off` 0 (filter-off segment for skipped blocks: the map
-costs more than it gains), `vp9.high_precision_qindex` 0 (1/8 vectors
+costs more than it gains), engine motion overrides as AV1 (DEFAULT_PARAMS: sub-pel margins 1, integer probe, cheap-vector refinement; J_real -1.4%), `vp9.high_precision_qindex` 0 (1/8 vectors
 off: mixed quality, +30-70% encode time), `vp9.leaf_cost_transform_domain` 1.
 
 Temporal layers and LTR recovery: every inter frame of a layered stream, and
