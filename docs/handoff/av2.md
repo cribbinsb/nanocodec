@@ -340,6 +340,20 @@ avmdec, dav2d and our decoder.
   - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
     `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
     large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.
+  - Inter transform types, plan (handed off): add `TxSetMode::Full`
+    (`reduced_tx_set_used = 0`) for P frames; extract
+    `default_inter_tx_type_set_cdf[2][3][4]`, `_idx_cdf[2][3]` (8),
+    `_offset_1_cdf[3]` (8), `_offset_2_cdf[3]` (4) and
+    `default_intra_ext_tx_cdf[1]` (7) through `gen_coeff_tables.py`. Inter
+    flow (`av2_write_tx_type`): eset 1 = ALL16 (TX4/8), 2 = DTT9_IDTX_1DDCT
+    (TX16); set flag (index < 8) then the idx CDF, else offset_1 / offset_2;
+    map with `av2_ext_tx_ind` / `av2_ext_tx_inv`. Intra blocks in such
+    frames code index 0 (always DCT_DCT in `av2_md_idx2type`), so no mode is
+    needed. AVM's defaults price inter DCT at ~3.5 bits per TX8 (ADST group
+    ~73% likely), so P frames need a search: retry the winning layout with
+    2-3 candidates (ADST_ADST, ADST_DCT, DCT_ADST) priced by the rate
+    estimator (`start_estimate` / `finish_estimate`), like
+    `refine_intra_type`. Kernels and decoder reconstruction exist.
   - Not done / next: inter transform types need `reduced_tx_set_used = 0`
     (inter `ALL16` CDFs `inter_tx_type_set/idx/offset_1/offset_2`, intra
     then signals the 7-type mode-dependent set: `av2_md_idx2type`); the
