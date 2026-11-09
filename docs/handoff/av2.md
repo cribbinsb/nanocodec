@@ -774,6 +774,18 @@ basis-aligned and random residuals). Byte-identical; P 168.33M → 159.79M
 almost none of luma TX32/TX64, whose zeros come from spread energy the
 norm bound cannot rule out.
 
+- Coefficient trimming finds its last nonzero level with
+  `coeff::end_of_block` (one raster pass over the inverse scan) instead of
+  walking the scan backwards: P −3.2% instructions, byte-identical.
+- Rejected (P frames, J_real proxy-6 clips with CPU credit): a relaxed zero
+  test (bound up to 3× the zero bound; P −7.5%) is J_real +0.1/+3.7% with
+  every class guard tripped (PSNR +8..28%: the bound zeroes real
+  coefficients); `inter_split_min_nonzero` 16 (P −2.7%) is J_real +0.0%,
+  quality +1.5%. SATD and residual-norm predictors of a zero large
+  transform catch only 10–35% of the zero TX32/TX64 at a 1% false-zero
+  rate, so a pre-transform layout prune cannot save much exactly or
+  safely.
+
 ## Interpolation filters (branch `av2-interp2`, 2026-11-09)
 
 Per-block switchable filters, landed off (`av2.interp_switchable` 0).

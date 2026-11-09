@@ -194,6 +194,13 @@ pub fn scan(tx: TxSize) -> &'static [u16] {
     levels::scan(tx)
 }
 
+/// One past the scan index of the last nonzero level of `levels` (laid out
+/// as for [`write()`]), or 0 for an all-zero block: one raster pass.
+#[must_use]
+pub fn end_of_block(levels: &[i32], tx: TxSize) -> usize {
+    levels::end_of_block(levels, tx)
+}
+
 /// Coefficient CDF quantizer category (AVM `get_q_ctx` in `entropy.c`).
 fn quantizer_category(qindex: u8) -> usize {
     match qindex {

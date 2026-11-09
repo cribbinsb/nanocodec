@@ -83,7 +83,10 @@ impl Trim {
         let scan = coeff::scan(tx);
         let one = i64::from(transform::level_one_magnitude(tx, qindex));
         let error_scale = transform::coefficient_error_scale(tx);
-        let Some(mut last) = scan.iter().rposition(|&pos| levels[usize::from(pos)] != 0) else {
+        // The last nonzero level from one vectorized raster pass, not a
+        // scattered walk back through the scan (most blocks are all zero
+        // or end early).
+        let Some(mut last) = coeff::end_of_block(levels, tx).checked_sub(1) else {
             return;
         };
         loop {
