@@ -778,11 +778,14 @@ impl CodecBackend for Vp9Backend {
             .random
             .as_mut()
             .is_some_and(RandomSyntax::drop_residual);
-        let tx = if inter.is_some() && !drop_residual {
+        let (tx, known_bits) = if inter.is_some() && !drop_residual {
             self.save_prediction(block, recon);
             self.code_inter_residuals(block, tx, source, recon)
         } else if let (Some(modes), false) = (intra_modes, drop_residual) {
-            self.code_intra_residuals(block, tx, modes, source, recon)
+            (
+                self.code_intra_residuals(block, tx, modes, source, recon),
+                None,
+            )
         } else {
             if inter.is_some() {
                 self.save_prediction(block, recon);
@@ -795,10 +798,10 @@ impl CodecBackend for Vp9Backend {
                 source,
                 recon,
             );
-            tx
+            (tx, None)
         };
         if inter.is_some() && self.params.residual_rd >= 0.5 {
-            self.drop_unprofitable_residual(block, source, recon);
+            self.drop_unprofitable_residual(block, source, recon, known_bits);
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
         let (segment_id, segment_predicted) =
@@ -1293,8 +1296,15 @@ impl Vp9Backend {
     /// Residual RD for an inter block: when the prediction alone costs no
     /// more than the coded residual (SSE + lambda * bits, with token bits at
     /// the current contexts and the skip flag), restore the prediction and
-    /// code the block as skipped.
-    fn drop_unprofitable_residual(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
+    /// code the block as skipped. `known_bits` are the coded blocks' token
+    /// bits when the transform-size search already priced them.
+    fn drop_unprofitable_residual(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        known_bits: Option<f32>,
+    ) {
         if self.scratch.coded.iter().all(|c| !c.eob_nonzero) {
             return;
         }
@@ -1302,7 +1312,8 @@ impl Vp9Backend {
         let skip_prob = self.context.skip[contexts::skip(&self.grid, row, col)];
         let lambda = self.lambda();
         let (coded_sse, skipped_sse) = self.block_sse(block, source, recon);
-        let coded = coded_sse + lambda * (self.token_bits(true) + tree::bit_cost(false, skip_prob));
+        let token_bits = known_bits.unwrap_or_else(|| self.token_bits(true));
+        let coded = coded_sse + lambda * (token_bits + tree::bit_cost(false, skip_prob));
         let skipped = skipped_sse + lambda * tree::bit_cost(true, skip_prob);
         if skipped <= coded {
             self.restore_prediction(block, recon, TrialPlanes::All);
@@ -1471,14 +1482,15 @@ impl Vp9Backend {
 
     /// The transform size of an inter block: from the largest down by up to
     /// `vp9.inter_tx_depth` sizes while each is cheaper than the last
-    /// (SSE + lambda * token bits); leaves the block coded with it.
+    /// (SSE + lambda * token bits); leaves the block coded with it and
+    /// returns its token bits when the search priced them.
     fn code_inter_residuals(
         &mut self,
         block: &Block,
         max: TxSize,
         source: &Picture,
         recon: &mut Picture,
-    ) -> TxSize {
+    ) -> (TxSize, Option<f32>) {
         self.code_residuals(block, (max, TrialPlanes::All), None, false, source, recon);
         let depth = self.params.inter_tx_depth.round() as u8;
         // Speed heuristic: a block whose largest transform codes nothing
@@ -1486,14 +1498,17 @@ impl Vp9Backend {
         // one rounds away). Measured with the search: see the commit.
         let coded = self.scratch.coded.iter().any(|c| c.eob_nonzero);
         if self.lossless || depth == 0 || !coded || self.sparse_residual(block) {
-            return max;
+            return (max, None);
         }
         let lambda = self.lambda();
         let cost = |backend: &Self, recon: &Picture| {
-            backend.reconstruction_sse(block, source, recon) as f32
-                + lambda * backend.token_bits(true)
+            let bits = backend.token_bits(true);
+            (
+                backend.reconstruction_sse(block, source, recon) as f32 + lambda * bits,
+                bits,
+            )
         };
-        let (mut best, mut best_cost) = (max, cost(self, recon));
+        let ((mut best_cost, mut best_bits), mut best) = (cost(self, recon), max);
         let mut last = max;
         let smallest = max.log2().saturating_sub(depth).max(TxSize::Tx4.log2());
         for log2 in (smallest..max.log2()).rev() {
@@ -1505,16 +1520,16 @@ impl Vp9Backend {
             self.restore_prediction(block, recon, planes);
             self.code_residuals(block, (candidate, planes), None, false, source, recon);
             last = candidate;
-            let candidate_cost = cost(self, recon);
+            let (candidate_cost, candidate_bits) = cost(self, recon);
             if candidate_cost >= best_cost {
                 break;
             }
-            (best, best_cost) = (candidate, candidate_cost);
+            (best, best_cost, best_bits) = (candidate, candidate_cost, candidate_bits);
         }
         if last != best {
             self.restore_best_trial(block, recon);
         }
-        best
+        (best, Some(best_bits))
     }
 
     /// The transform size of an intra block: from the largest down by up to
