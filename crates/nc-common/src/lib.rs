@@ -7,6 +7,8 @@
 //!   padded borders, the representation of every source and reference frame.
 //! - [`PlaneView`] / [`PlaneViewMut`]: borrowed, bounds-checked windows into a
 //!   plane. Kernels operate on views, never on raw pointers.
+//! - [`ShownPicture`]: a decoder's visible output, borrowed until its next
+//!   decode.
 //! - [`RawFrame`]: borrowed camera frames (I420, YV12, NV12) with any
 //!   stride, the encoder's input for frames it does not own.
 //! - [`yuv`]: raw I420 file reading and writing.
@@ -27,6 +29,7 @@ mod picture;
 mod plane;
 mod raw_frame;
 mod recycle;
+mod shown;
 mod view;
 pub mod yuv;
 
@@ -37,4 +40,5 @@ pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{Plane, ROW_ALIGNMENT};
 pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, chroma_len};
 pub use recycle::PictureRecycler;
+pub use shown::ShownPicture;
 pub use view::{PlaneView, PlaneViewMut, copy_row};

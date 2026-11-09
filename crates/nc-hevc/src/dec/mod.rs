@@ -33,7 +33,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use nc_common::decode::{DecodeError, annex_b_units, unescape_rbsp};
-use nc_common::{ColourInfo, Picture, PictureRecycler, PlaneIndex};
+use nc_common::{ColourInfo, Picture, PictureRecycler, PlaneIndex, ShownPicture};
 use nc_dsp::Dsp;
 
 use crate::scan::Scans;
@@ -80,23 +80,24 @@ impl Frame {
         }
     }
 
+    /// The samples inside the conformance window.
+    fn visible(&self) -> Result<ShownPicture<'_>, DecodeError> {
+        let [left, right, top, bottom] = self.crop;
+        let (w, h) = (self.samples.width(), self.samples.height());
+        let size = (w.checked_sub(left + right), h.checked_sub(top + bottom));
+        let (Some(width), Some(height)) = size else {
+            return Err(DecodeError::Malformed("conformance window"));
+        };
+        ShownPicture::window(&self.samples, (left, top), (width, height))
+            .ok_or(DecodeError::Malformed("conformance window"))
+    }
+
     /// The cropped output picture, in a buffer from `recycler` (every
     /// sample is written).
     fn output(&self, recycler: &mut PictureRecycler) -> Result<Picture, DecodeError> {
-        let [left, right, top, bottom] = self.crop;
-        let (w, h) = (self.samples.width(), self.samples.height());
-        let mut out = recycler.take(w - left - right, h - top - bottom, 0)?;
-        for plane in PlaneIndex::ALL {
-            let shift = usize::from(plane != PlaneIndex::Y);
-            let source = self.samples.plane(plane).view();
-            let mut dest = out.plane_mut(plane).view_mut();
-            let (x0, y0) = (left >> shift, top >> shift);
-            for y in 0..dest.height() {
-                let width = dest.width();
-                dest.row_mut(y)
-                    .copy_from_slice(&source.row(y0 + y)[x0..x0 + width]);
-            }
-        }
+        let visible = self.visible()?;
+        let mut out = recycler.take(visible.width(), visible.height(), 0)?;
+        visible.copy_to(&mut out);
         Ok(out)
     }
 }
@@ -154,10 +155,13 @@ pub struct Decoder {
     current: Option<Current>,
     /// Pictures bumped out of the DPB, in output order.
     output: VecDeque<Picture>,
-    /// The last picture finished, cropped, for [`Decoder::decode`].
-    last: Option<Picture>,
-    /// Set by [`Decoder::decode`]: pictures are returned in decoding order
-    /// and none are queued for output order.
+    /// The id of the last picture finished in decoding-order use, which
+    /// [`Decoder::shown`] shows: every picture stays in the DPB at least
+    /// until the next picture's reference picture set (§8.3.2), so it
+    /// outlives the decode that produced it.
+    shown: Option<u64>,
+    /// Set by [`Decoder::decode_shown`]: pictures are shown in decoding
+    /// order and none are queued for output order.
     decoding_order: bool,
     sequence: Sequence,
     next_id: u64,
@@ -203,7 +207,7 @@ impl Decoder {
             dpb: Vec::new(),
             current: None,
             output: VecDeque::new(),
-            last: None,
+            shown: None,
             decoding_order: false,
             sequence: Sequence {
                 new_cvs: true,
@@ -246,12 +250,32 @@ impl Decoder {
     /// # Errors
     /// Rejects malformed or truncated data and syntax outside the Main profile.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture, DecodeError> {
+        self.decode_shown(packet)?;
+        shown_frame(&self.dpb, self.shown)
+            .ok_or(DecodeError::Malformed("packet has no picture"))?
+            .output(&mut self.outputs)
+    }
+
+    /// [`Decoder::decode`] without the output copy: the picture is shown
+    /// by [`Decoder::shown`] until the next call.
+    /// # Errors
+    /// As [`Decoder::decode`].
+    pub fn decode_shown(&mut self, packet: &[u8]) -> Result<(), DecodeError> {
         self.decoding_order = true;
+        self.shown = None;
         self.push(packet)?;
         self.finish_picture()?;
-        self.last
-            .take()
-            .ok_or(DecodeError::Malformed("packet has no picture"))
+        if self.shown.is_none() {
+            return Err(DecodeError::Malformed("packet has no picture"));
+        }
+        Ok(())
+    }
+
+    /// The visible samples of the picture the last successful
+    /// [`Decoder::decode_shown`] decoded.
+    #[must_use]
+    pub fn shown(&self) -> Option<ShownPicture<'_>> {
+        shown_frame(&self.dpb, self.shown)?.visible().ok()
     }
 
     /// Feed Annex-B data holding whole NAL units.
@@ -738,7 +762,8 @@ impl Decoder {
             crop: sps.crop,
         };
         if self.decoding_order {
-            self.last = Some(frame.output(&mut self.outputs)?);
+            frame.visible()?;
+            self.shown = Some(id);
         }
         self.dpb.push(frame);
         let (_, reorder, _) = sps.dpb[sps.max_sub_layers - 1];
@@ -747,6 +772,12 @@ impl Decoder {
         }
         Ok(())
     }
+}
+
+/// The DPB picture with id `shown`.
+fn shown_frame(dpb: &[Frame], shown: Option<u64>) -> Option<&Frame> {
+    let id = shown?;
+    dpb.iter().find(|f| f.id == id)
 }
 
 /// A reference picture set by picture id (ids survive DPB removals).

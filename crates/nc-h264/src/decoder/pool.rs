@@ -1,8 +1,7 @@
-//! Picture buffers: reference pictures are shared with the DPB through
-//! `Arc`s that are also listed here; once the DPB releases one (the list
-//! holds its only reference) it goes to the shared [`PictureRecycler`],
-//! with non-reference reconstructions and the output pictures callers
-//! hand back. New reconstructions and output pictures come from the
+//! Picture buffers: decoded pictures are shared with the DPB and the shown
+//! picture through `Arc`s that are also listed here; once both release one
+//! (the list holds its only reference) it goes to the shared
+//! [`PictureRecycler`], with the output pictures callers hand back. New reconstructions and output pictures come from the
 //! recycler, skipping the allocation and zeroing of a frame: both are
 //! written in full before they are read.
 
@@ -11,7 +10,6 @@ use std::sync::Arc;
 use nc_common::{Picture, PictureRecycler};
 
 use super::Result;
-use super::sps::Sps;
 
 /// The decoder's picture buffers.
 #[derive(Debug, Default)]
@@ -38,13 +36,8 @@ impl PicturePool {
         Ok(self.recycler.take(width, height, border)?)
     }
 
-    /// A picture of the visible size of `sps` for output.
-    pub fn take_output(&mut self, sps: &Sps) -> Result<Picture> {
-        let (width, height) = sps.visible_size();
-        self.take(width, height, 0)
-    }
-
-    /// Share the reference picture `picture` with the DPB.
+    /// Share the decoded `picture` with the DPB (if it is a reference) and
+    /// the caller showing it; it is reused once neither holds it.
     pub fn share(&mut self, picture: Picture) -> Arc<Picture> {
         let shared = Arc::new(picture);
         self.shared.push(shared.clone());

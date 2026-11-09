@@ -6,7 +6,7 @@
 
 mod pixels;
 
-use nc_common::{Picture, RawFrame};
+use nc_common::{Picture, RawFrame, ShownPicture};
 use nc_encoder::{
     Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
     RateControlConfig, RateControlError, RateControlStats,
@@ -332,6 +332,8 @@ fn show(last: &mut Option<Picture>, picture: Picture, recycle: impl FnOnce(Pictu
 #[derive(Debug)]
 pub struct BrowserDecoder {
     inner: DecoderKind,
+    /// The latest AV1 or AV2 frame; the H.264, HEVC and VP9 decoders show
+    /// theirs in place (`shown`) until their next decode.
     last: Option<Picture>,
     /// Display kernels for the RGBA conversion.
     dsp: nc_dsp::Dsp,
@@ -370,19 +372,14 @@ impl BrowserDecoder {
         if packet.len() > 16 * 1024 * 1024 {
             return Err(js_error("Packet exceeds the16MiB browser limit"));
         }
-        // Each decoder gets the replaced frame back to reuse its buffer.
         let last = &mut self.last;
         match &mut self.inner {
-            DecoderKind::H264(d) => {
-                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
-            }
-            DecoderKind::Hevc(d) => {
-                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
-            }
+            // Shown in place: no output copy.
+            DecoderKind::H264(d) => d.decode_shown(packet).map_err(js_error)?,
+            DecoderKind::Hevc(d) => d.decode_shown(packet).map_err(js_error)?,
+            DecoderKind::Vp9(d) => d.decode_shown(packet).map_err(js_error)?,
+            // The decoder gets the replaced frame back to reuse its buffer.
             DecoderKind::Av1(d) => {
-                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
-            }
-            DecoderKind::Vp9(d) => {
                 show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
             }
             // Borrowed: copied into the previous frame's buffer instead of
@@ -394,6 +391,18 @@ impl BrowserDecoder {
         Ok(())
     }
 
+    /// The latest decoded frame's visible samples.
+    fn shown(&self) -> Option<ShownPicture<'_>> {
+        match &self.inner {
+            DecoderKind::H264(d) => d.shown(),
+            DecoderKind::Hevc(d) => d.shown(),
+            DecoderKind::Vp9(d) => d.shown(),
+            DecoderKind::Av1(_) | DecoderKind::Av2(_) => {
+                self.last.as_ref().map(ShownPicture::whole)
+            }
+        }
+    }
+
     /// Convert the latest frame to RGBA (`width * height * 4` bytes) in a
     /// buffer this decoder reuses, and return its byte offset in the module's
     /// WASM memory. JS reads it through a view of `memory.buffer`, which is
@@ -402,12 +411,12 @@ impl BrowserDecoder {
     /// # Errors
     /// Rejects calls made before a frame has been decoded.
     pub fn rgba_frame(&mut self) -> Result<usize, JsValue> {
-        let picture = self
-            .last
-            .as_ref()
-            .ok_or_else(|| js_error("No decoded frame"))?;
-        self.rgba.resize(picture.width() * picture.height() * 4, 0);
-        pixels::to_rgba(&self.dsp, picture, &mut self.rgba);
+        // Taken out so the frame can be borrowed while it is filled.
+        let mut rgba = std::mem::take(&mut self.rgba);
+        let picture = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
+        rgba.resize(picture.width() * picture.height() * 4, 0);
+        pixels::to_rgba(&self.dsp, picture, &mut rgba);
+        self.rgba = rgba;
         Ok(self.rgba.as_ptr() as usize)
     }
 
@@ -415,26 +424,28 @@ impl BrowserDecoder {
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn width(&self) -> usize {
-        self.last.as_ref().map_or(0, Picture::width)
+        self.shown().map_or(0, |p| p.width())
     }
 
     /// Visible height of the latest decoded frame, or zero before the first frame.
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn height(&self) -> usize {
-        self.last.as_ref().map_or(0, Picture::height)
+        self.shown().map_or(0, |p| p.height())
     }
 
     /// The latest decoded I420 samples, suitable for independent conformance checks.
     /// # Errors
     /// Rejects calls made before a frame has been decoded.
     pub fn decoded_i420(&self) -> Result<Vec<u8>, JsValue> {
-        let picture = self
-            .last
-            .as_ref()
-            .ok_or_else(|| js_error("No decoded frame"))?;
+        let picture = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
         let mut bytes = Vec::with_capacity(picture.packed_frame_len());
-        nc_common::yuv::write_frame(&mut bytes, picture).map_err(js_error)?;
+        for plane in nc_common::PlaneIndex::ALL {
+            picture
+                .plane(plane)
+                .rows()
+                .for_each(|row| bytes.extend_from_slice(row));
+        }
         Ok(bytes)
     }
 }
@@ -446,8 +457,7 @@ impl BrowserEncoder {
     /// Requires a decoded frame with the encoder's visible dimensions.
     pub fn quality(&self, decoder: &BrowserDecoder) -> Result<f64, JsValue> {
         let decoded = decoder
-            .last
-            .as_ref()
+            .shown()
             .ok_or_else(|| js_error("No decoded frame"))?;
         if (self.source.width(), self.source.height()) != (decoded.width(), decoded.height()) {
             return Err(js_error("Decoded frame dimensions differ from the source"));

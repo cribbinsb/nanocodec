@@ -24,7 +24,7 @@ mod recon;
 use std::sync::Arc;
 
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PictureRecycler, PlaneIndex};
+use nc_common::{Picture, PictureRecycler, PlaneIndex, ShownPicture};
 
 use self::block::{MvRef, REFS_PER_FRAME};
 use self::frame::{FrameDecoder, FrameInputs};
@@ -93,6 +93,8 @@ pub struct Decoder {
     /// [`Decoder::recycle`]), reused by later frames: a fresh zeroed picture
     /// per frame cost about 4% of decoding.
     pictures: PictureRecycler,
+    /// The frame the last successful [`Decoder::decode_shown`] showed.
+    shown: Option<Arc<StoredFrame>>,
     dsp: nc_dsp::Dsp,
 }
 
@@ -108,6 +110,7 @@ impl Default for Decoder {
             last: None,
             intra_only: false,
             pictures: PictureRecycler::default(),
+            shown: None,
             dsp: nc_dsp::Dsp::new(),
         }
     }
@@ -155,23 +158,13 @@ impl Decoder {
     /// Truncated or malformed data, a profile other than 0, or a frame
     /// whose references are missing.
     pub fn decode_packet(&mut self, packet: &[u8]) -> Result<Option<DecodedFrame>> {
-        let mut shown = None;
-        if let Some(frames) = split_superframe(packet) {
-            for frame in frames {
-                shown = self.decode_frame(frame)?.0;
-            }
-        } else {
-            let mut rest = packet;
-            while !rest.is_empty() {
-                let (picture, consumed) = self.decode_frame(rest)?;
-                shown = picture;
-                // Encoders may pad a frame with zero bytes.
-                rest = &rest[consumed..];
-                let padding = rest.iter().take_while(|&&b| b == 0).count();
-                rest = &rest[padding..];
-            }
-        }
-        Ok(shown)
+        self.release_shown();
+        let Some(frame) = self.decode_frames(packet)? else {
+            return Ok(None);
+        };
+        let decoded = visible(&frame, &mut self.pictures);
+        self.release(frame);
+        decoded.map(Some)
     }
 
     /// Decode one packet that shows a frame of even size.
@@ -188,6 +181,76 @@ impl Decoder {
             return Err(DecodeError::Unsupported("VP9 odd frame dimensions"));
         }
         Ok(frame.picture)
+    }
+
+    /// [`Self::decode`] without the output copy: the frame is shown by
+    /// [`Self::shown`] until the next call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode`].
+    pub fn decode_shown(&mut self, packet: &[u8]) -> Result<()> {
+        // Release the previous frame first, so this one can reuse it.
+        self.release_shown();
+        let frame = self
+            .decode_frames(packet)?
+            .ok_or(DecodeError::Unsupported("VP9 packet without a shown frame"))?;
+        if !(frame.width.is_multiple_of(2) && frame.height.is_multiple_of(2)) {
+            self.release(frame);
+            return Err(DecodeError::Unsupported("VP9 odd frame dimensions"));
+        }
+        self.shown = Some(frame);
+        Ok(())
+    }
+
+    /// The visible samples of the frame the last successful
+    /// [`Self::decode_shown`] showed.
+    #[must_use]
+    pub fn shown(&self) -> Option<ShownPicture<'_>> {
+        let frame = self.shown.as_ref()?;
+        ShownPicture::window(&frame.picture, (0, 0), (frame.width, frame.height))
+    }
+
+    /// Decode the frames of one packet; returns the one it shows last.
+    fn decode_frames(&mut self, packet: &[u8]) -> Result<Option<Arc<StoredFrame>>> {
+        let mut shown = None;
+        let mut show = |decoder: &mut Self, frame: Option<Arc<StoredFrame>>| {
+            if let Some(previous) = std::mem::replace(&mut shown, frame) {
+                decoder.release(previous);
+            }
+        };
+        if let Some(frames) = split_superframe(packet) {
+            for frame in frames {
+                let (frame, _) = self.decode_frame(frame)?;
+                show(self, frame);
+            }
+        } else {
+            let mut rest = packet;
+            while !rest.is_empty() {
+                let (frame, consumed) = self.decode_frame(rest)?;
+                show(self, frame);
+                // Encoders may pad a frame with zero bytes.
+                rest = &rest[consumed..];
+                let padding = rest.iter().take_while(|&&b| b == 0).count();
+                rest = &rest[padding..];
+            }
+        }
+        Ok(shown)
+    }
+
+    /// Drop the shown frame (see [`Self::release`]).
+    fn release_shown(&mut self) {
+        if let Some(frame) = self.shown.take() {
+            self.release(frame);
+        }
+    }
+
+    /// Drop a hold on `frame`, keeping its picture for reuse when nothing
+    /// else (a reference slot) holds it.
+    fn release(&mut self, frame: Arc<StoredFrame>) {
+        if let Ok(frame) = Arc::try_unwrap(frame) {
+            self.pictures.give(frame.picture);
+        }
     }
 
     /// Return a picture [`Self::decode`] or [`Self::decode_packet`] produced
@@ -269,17 +332,14 @@ impl Decoder {
         stored
     }
 
-    /// Decode one frame; returns its picture if shown and the bytes used.
-    fn decode_frame(&mut self, data: &[u8]) -> Result<(Option<DecodedFrame>, usize)> {
+    /// Decode one frame; returns it if shown, and the bytes used.
+    fn decode_frame(&mut self, data: &[u8]) -> Result<(Option<Arc<StoredFrame>>, usize)> {
         let header = FrameHeader::parse(data, &self.header_state())?;
         if let Some(slot) = header.show_existing {
             let frame = self.slots[slot]
                 .as_ref()
                 .ok_or(DecodeError::Malformed("VP9 empty slot"))?;
-            return Ok((
-                Some(visible(frame, &mut self.pictures)?),
-                SHOW_EXISTING_BYTES,
-            ));
+            return Ok((Some(Arc::clone(frame)), SHOW_EXISTING_BYTES));
         }
         if !header.is_intra() && self.last.is_none() {
             return Err(DecodeError::Malformed("VP9 inter frame before a key frame"));
@@ -362,16 +422,12 @@ impl Decoder {
             contexts[context_index] = fc;
         }
         let stored = self.commit(&header, contexts, (recon, mvs, segment_map), size_changed);
-        let shown = if header.show_frame {
-            Some(visible(&stored, &mut self.pictures)?)
-        } else {
-            None
-        };
-        // A frame refreshing no slot is not kept.
-        if let Ok(frame) = Arc::try_unwrap(stored) {
-            self.pictures.give(frame.picture);
+        if header.show_frame {
+            return Ok((Some(stored), data.len()));
         }
-        Ok((shown, data.len()))
+        // A hidden frame refreshing no slot is not kept.
+        self.release(stored);
+        Ok((None, data.len()))
     }
 }
 

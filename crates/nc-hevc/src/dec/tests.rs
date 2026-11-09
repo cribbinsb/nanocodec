@@ -582,6 +582,33 @@ mod browser_tests {
         }
     }
     #[test]
+    fn shown_pictures_equal_decoded_ones() {
+        // 36x20 is cropped from the coded 40x24 (conformance window).
+        for (w, h) in [(64, 64), (36, 20)] {
+            let mut encoder = Encoder::<HevcBackend>::new(config(w, h, 28, false)).unwrap();
+            let (mut owned, mut borrowed) = (Decoder::new(), Decoder::new());
+            for frame in 0..3 {
+                let mut source = Picture::new(w, h, 0).unwrap();
+                for p in PlaneIndex::ALL {
+                    let mut v = source.plane_mut(p).view_mut();
+                    for y in 0..v.height() {
+                        for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                            *s = ((x * 11 + y * 5 + frame * 9 + p as usize * 31) % 256) as u8;
+                        }
+                    }
+                }
+                let packet = encoder.encode(&source);
+                let decoded = owned.decode(&packet.data).unwrap();
+                borrowed.decode_shown(&packet.data).unwrap();
+                let shown = borrowed.shown().unwrap();
+                assert_eq!((shown.width(), shown.height()), (w, h));
+                for p in PlaneIndex::ALL {
+                    assert!(shown.plane(p).rows().eq(decoded.plane(p).view().rows()));
+                }
+            }
+        }
+    }
+    #[test]
     fn truncated_and_mutated_packets_never_panic() {
         let mut encoder = Encoder::<HevcBackend>::new(config(16, 16, 28, true)).unwrap();
         let source = Picture::new(16, 16, 0).unwrap();

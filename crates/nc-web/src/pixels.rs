@@ -1,6 +1,6 @@
 //! Explicit limited-range BT.601 conversion between browser RGBA and I420.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, ShownPicture};
 use nc_dsp::Dsp;
 
 /// Fill the visible samples of `picture` from packed RGBA (limited-range
@@ -38,17 +38,17 @@ pub(crate) fn copy_into(picture: &Picture, target: &mut Option<Picture>) {
 
 /// Display conversion of the visible picture into `rgba` (exactly
 /// `4 * width * height` bytes), with this instance's SIMD kernels.
-pub(crate) fn to_rgba(dsp: &Dsp, picture: &Picture, rgba: &mut [u8]) {
+pub(crate) fn to_rgba(dsp: &Dsp, picture: ShownPicture<'_>, rgba: &mut [u8]) {
     dsp.i420_to_rgba(
-        &picture.plane(PlaneIndex::Y).view(),
-        &picture.plane(PlaneIndex::U).view(),
-        &picture.plane(PlaneIndex::V).view(),
+        &picture.plane(PlaneIndex::Y),
+        &picture.plane(PlaneIndex::U),
+        &picture.plane(PlaneIndex::V),
         rgba,
     );
 }
 
 /// Match the harness's average of per-plane PSNR, weighted 6:1:1, capped at100dB.
-pub(crate) fn psnr(reference: &Picture, decoded: &Picture) -> f64 {
+pub(crate) fn psnr(reference: &Picture, decoded: ShownPicture<'_>) -> f64 {
     let mut score = 0.0;
     for (index, weight) in [
         (PlaneIndex::Y, 6.0),
@@ -56,7 +56,7 @@ pub(crate) fn psnr(reference: &Picture, decoded: &Picture) -> f64 {
         (PlaneIndex::V, 1.0),
     ] {
         let a = reference.plane(index).view();
-        let b = decoded.plane(index).view();
+        let b = decoded.plane(index);
         let sum: u64 = (0..a.height())
             .flat_map(|y| a.row(y).iter().zip(b.row(y)))
             .map(|(&x, &y)| i64::from(i32::from(x) - i32::from(y)).pow(2) as u64)
@@ -82,12 +82,12 @@ mod tests {
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [16; 4]);
         assert_eq!(p.plane(PlaneIndex::U).view().row(0), [128; 2]);
         let mut rgba = [0; 64];
-        to_rgba(&Dsp::new(), &p, &mut rgba);
+        to_rgba(&Dsp::new(), ShownPicture::whole(&p), &mut rgba);
         assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [0, 0, 0, 255]));
         from_rgba(&Dsp::new(), &[255; 64], &mut p);
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [235; 4]);
-        to_rgba(&Dsp::new(), &p, &mut rgba);
+        to_rgba(&Dsp::new(), ShownPicture::whole(&p), &mut rgba);
         assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [255; 4]));
-        assert_eq!(psnr(&p, &p), 100.0);
+        assert_eq!(psnr(&p, ShownPicture::whole(&p)), 100.0);
     }
 }

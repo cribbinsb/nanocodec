@@ -75,6 +75,30 @@ fn reconstruction_matches_across_geometry_and_quantizers() {
 }
 
 #[test]
+fn shown_frames_equal_decoded_ones() {
+    // 74x42 is cropped from whole 8x8 units.
+    for (width, height) in [(72, 40), (74, 42)] {
+        let mut encoder = Encoder::<Vp9Backend>::new(config(width, height, 100)).unwrap();
+        let (mut owned, mut borrowed) = (Decoder::new(), Decoder::new());
+        for frame in 0..4 {
+            let encoded = encoder.encode(&moving(width, height, frame));
+            let decoded = owned.decode(&encoded.data).unwrap();
+            borrowed.decode_shown(&encoded.data).unwrap();
+            let shown = borrowed.shown().unwrap();
+            assert_eq!((shown.width(), shown.height()), (width, height));
+            for plane in PlaneIndex::ALL {
+                assert!(
+                    shown
+                        .plane(plane)
+                        .rows()
+                        .eq(decoded.plane(plane).view().rows())
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn lossless_frames_are_exact() {
     let mut encoder = Encoder::<Vp9Backend>::new(config(72, 40, 0)).unwrap();
     let mut decoder = Decoder::new();

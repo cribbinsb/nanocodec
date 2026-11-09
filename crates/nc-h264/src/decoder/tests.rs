@@ -644,3 +644,27 @@ fn overflowing_frames_are_recoded_and_decode_exactly() {
         equal(&decoder.decode(packet).unwrap(), recon);
     }
 }
+#[test]
+fn shown_pictures_equal_decoded_ones() {
+    // 102x50 is cropped from the coded 112x64 (frame cropping).
+    for (width, height) in [(32, 32), (102, 50)] {
+        let cfg = config(width, height, 30, ParamOverrides::default());
+        let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+        let (mut owned, mut borrowed) = (Decoder::new(), Decoder::new());
+        for index in 0..6 {
+            let frame = enc.encode(&source(width, height, index));
+            let decoded = owned.decode(&frame.data).unwrap();
+            borrowed.decode_shown(&frame.data).unwrap();
+            let shown = borrowed.shown().unwrap();
+            assert_eq!((shown.width(), shown.height()), (width, height));
+            for plane in PlaneIndex::ALL {
+                assert!(
+                    shown
+                        .plane(plane)
+                        .rows()
+                        .eq(decoded.plane(plane).view().rows())
+                );
+            }
+        }
+    }
+}

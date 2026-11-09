@@ -20,7 +20,9 @@
 //! [`Decoder::decode_nal`] takes NAL units one at a time and returns each
 //! picture when its last macroblock is decoded; [`OutputQueue`] puts them
 //! in output order. [`Decoder::decode`] takes one access unit per call and
-//! returns its picture directly (decoding order: low delay).
+//! returns its picture directly (decoding order: low delay);
+//! [`Decoder::decode_shown`] does the same without the output copy, showing
+//! the picture through [`Decoder::shown`] until the next call.
 
 mod cabac;
 mod cabac_syntax;
@@ -52,7 +54,7 @@ use std::sync::Arc;
 
 pub use nc_common::decode::DecodeError;
 use nc_common::decode::{annex_b_units, unescape_rbsp};
-use nc_common::{ColourInfo, Picture, PlaneIndex};
+use nc_common::{ColourInfo, Picture, PlaneIndex, ShownPicture};
 use nc_dsp::Dsp;
 
 use cabac::Cabac;
@@ -114,6 +116,42 @@ struct CurrentPicture {
     decoded: usize,
 }
 
+/// The visible window of a decoded picture.
+#[derive(Debug)]
+struct Visible {
+    /// The deblocked picture, shared with the DPB when it is a reference.
+    picture: Arc<Picture>,
+    /// Top-left luma sample of the cropping window.
+    origin: (usize, usize),
+    /// Luma size of the cropping window.
+    size: (usize, usize),
+}
+
+impl Visible {
+    fn view(&self) -> Option<ShownPicture<'_>> {
+        ShownPicture::window(&self.picture, self.origin, self.size)
+    }
+
+    /// The window copied into a picture from `pool`.
+    fn copy(&self, pool: &mut PicturePool) -> Result<Picture> {
+        let view = self
+            .view()
+            .ok_or(DecodeError::Malformed("frame cropping window"))?;
+        let mut picture = pool.take(view.width(), view.height(), 0)?;
+        view.copy_to(&mut picture);
+        Ok(picture)
+    }
+}
+
+/// A finished picture and what its output order depends on.
+#[derive(Debug)]
+struct Finished {
+    visible: Visible,
+    poc: i64,
+    new_sequence: bool,
+    reorder_depth: usize,
+}
+
 /// A Constrained High decoder.
 #[derive(Debug)]
 pub struct Decoder {
@@ -134,6 +172,9 @@ pub struct Decoder {
     cavlc: CavlcTables,
     /// Identity of the next decoded picture.
     next_id: u32,
+    /// The picture of the last successful [`Decoder::decode_shown`]; its
+    /// buffer goes back to `pool` once the next call drops this.
+    shown: Option<Visible>,
 }
 
 impl Default for Decoder {
@@ -164,6 +205,7 @@ impl Decoder {
             kernels,
             cavlc: CavlcTables::new(),
             next_id: 1,
+            shown: None,
         }
     }
 
@@ -194,12 +236,31 @@ impl Decoder {
     /// Rejects truncated, malformed, unsupported or excessively large input,
     /// and packets that do not complete exactly one picture.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
+        self.shown = None;
+        self.decode_packet(packet)?.copy(&mut self.pool)
+    }
+
+    /// [`Decoder::decode`] without the output copy: the picture is shown
+    /// by [`Decoder::shown`] until the next call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Decoder::decode`].
+    pub fn decode_shown(&mut self, packet: &[u8]) -> Result<()> {
+        // Release the previous picture first, so this one can reuse it.
+        self.shown = None;
+        self.shown = Some(self.decode_packet(packet)?);
+        Ok(())
+    }
+
+    /// The picture of one access unit.
+    fn decode_packet(&mut self, packet: &[u8]) -> Result<Visible> {
         if packet.len() > MAX_PACKET_BYTES {
             return Err(DecodeError::Unsupported("H264 packet allocation limit"));
         }
         let mut frame = None;
         for unit in annex_b_units(packet)? {
-            if let Some(decoded) = self.decode_nal(unit)? {
+            if let Some(decoded) = self.decode_unit(unit)? {
                 if frame.is_some() {
                     return Err(DecodeError::Unsupported("several pictures in one packet"));
                 }
@@ -207,8 +268,15 @@ impl Decoder {
             }
         }
         frame
-            .map(|f| f.picture)
+            .map(|f| f.visible)
             .ok_or(DecodeError::Malformed("packet does not complete a picture"))
+    }
+
+    /// The visible samples of the picture the last successful
+    /// [`Decoder::decode_shown`] decoded.
+    #[must_use]
+    pub fn shown(&self) -> Option<ShownPicture<'_>> {
+        self.shown.as_ref()?.view()
     }
 
     /// Decode one NAL unit (header and payload, without start code).
@@ -218,6 +286,19 @@ impl Decoder {
     ///
     /// Malformed or unsupported syntax. A picture that fails is dropped.
     pub fn decode_nal(&mut self, nal: &[u8]) -> Result<Option<DecodedFrame>> {
+        let Some(finished) = self.decode_unit(nal)? else {
+            return Ok(None);
+        };
+        Ok(Some(DecodedFrame {
+            picture: finished.visible.copy(&mut self.pool)?,
+            poc: finished.poc,
+            new_sequence: finished.new_sequence,
+            reorder_depth: finished.reorder_depth,
+        }))
+    }
+
+    /// [`Decoder::decode_nal`] returning the picture uncopied.
+    fn decode_unit(&mut self, nal: &[u8]) -> Result<Option<Finished>> {
         let (&header, payload) = nal.split_first().ok_or(DecodeError::Truncated)?;
         if header & FORBIDDEN_ZERO_BIT != 0 {
             return Err(DecodeError::Malformed("forbidden_zero_bit"));
@@ -256,7 +337,7 @@ impl Decoder {
     }
 
     /// One slice NAL unit's RBSP.
-    fn slice(&mut self, rbsp: &[u8], idr: bool, nal_ref_idc: u32) -> Result<Option<DecodedFrame>> {
+    fn slice(&mut self, rbsp: &[u8], idr: bool, nal_ref_idc: u32) -> Result<Option<Finished>> {
         if idr && nal_ref_idc == 0 {
             return Err(DecodeError::Malformed("IDR picture with nal_ref_idc 0"));
         }
@@ -423,7 +504,7 @@ impl Decoder {
     }
 
     /// Deblock, mark and output the completed current picture.
-    fn finish_picture(&mut self) -> Result<DecodedFrame> {
+    fn finish_picture(&mut self) -> Result<Finished> {
         let CurrentPicture {
             sps,
             header,
@@ -441,22 +522,28 @@ impl Decoder {
             &slices,
             sps.monochrome,
         );
-        let visible = crop(&picture, &sps, self.pool.take_output(&sps)?);
         let reset = header.marking.resets();
         if header.reference {
             picture.extend_borders();
+        }
+        // Shared even when not a reference: the pool takes the buffer back
+        // once the caller is done with it.
+        let picture = self.pool.share(picture);
+        if header.reference {
             let reference = RefPicture {
                 id,
-                picture: self.pool.share(picture),
+                picture: picture.clone(),
             };
             self.dpb
                 .mark(header.frame_num, reference, &header.marking)?;
-        } else {
-            self.pool.give_back(picture);
         }
         self.poc.picture_done(&sps, &header, poc, reset);
-        Ok(DecodedFrame {
-            picture: visible,
+        Ok(Finished {
+            visible: Visible {
+                picture,
+                origin: (sps.crop.left, sps.crop.top),
+                size: sps.visible_size(),
+            },
             poc: if reset { 0 } else { poc.value() },
             new_sequence: header.idr || reset,
             reorder_depth: sps
@@ -464,24 +551,4 @@ impl Decoder {
                 .map_or_else(|| sps.dpb_frames(), |frames| frames as usize),
         })
     }
-}
-
-/// The visible part of a decoded picture (frame cropping, §7.4.2.1.1),
-/// copied into `visible` (of the visible size, samples stale).
-fn crop(picture: &Picture, sps: &Sps, mut visible: Picture) -> Picture {
-    for plane in PlaneIndex::ALL {
-        let (dx, dy) = if plane == PlaneIndex::Y {
-            (sps.crop.left, sps.crop.top)
-        } else {
-            (sps.crop.left / 2, sps.crop.top / 2)
-        };
-        let source = picture.plane(plane).view();
-        let mut dest = visible.plane_mut(plane).view_mut();
-        for y in 0..dest.height() {
-            let w = dest.width();
-            dest.row_mut(y)
-                .copy_from_slice(&source.row(y + dy)[dx..dx + w]);
-        }
-    }
-    visible
 }

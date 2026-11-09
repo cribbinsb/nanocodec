@@ -180,24 +180,30 @@ SIMD128 55-60 -> 65-77 ns per 8-line edge), so the decisions are not the cost; t
 16-line packed-byte rewrite (byte loads and transposes of 16 lines, i16 filter arithmetic
 in two halves, decoder handing over 16-line runs) remains to be done.
 
-## Open tasks (planned, not started)
+## Borrowed output frames and Jetson CABAC timing (2026-11-09, wasm-perf2)
 
-1. **Borrowed HEVC/H.264/VP9 output frames** (~6 % of HEVC WASM decode: `Frame::output`
-   plus `copy_from` copy every shown frame into a recycled buffer). Design: in
-   decoding-order use the decoder keeps the shown frame alive until the next `decode`
-   (a non-reference frame is recycled then, not at `finish_picture`), and exposes it as
-   cropped views: `decode_shown(&mut self, packet) -> Result<()>` plus
-   `shown(&self) -> Option<ShownPicture<'_>>` (three `PlaneView`s of the conformance
-   window, width, height). nc-web keeps no `Picture` for these codecs: `rgba_frame`
-   feeds the views to `Dsp::i420_to_rgba`, `decoded_i420` writes them,
-   `pixels::psnr` takes views. AV2 already has the borrowed form (`decode_ref`). The CLI
-   keeps the owned `decode`. Check H.264 (`decoder/mod.rs` output copy) and VP9
-   (`dec/mod.rs::visible`) for the same copy before porting.
-2. **Jetson timing of 9662b153** (branchless HEVC CABAC bin): not yet done. Native x86
-   wall time was neutral, WASM -1.5 to -3.5 %. Time HEVC decode of the 12 bench streams
-   before/after under `~/nanocodec-data/jetson-timed.sh`; revert if slower there (Jetson
-   counts 2:1 natively).
-3. **HEVC luma deblocking on a 16-line packed design** (native ~10 % of HEVC decode in
+| Commit | Change | Effect |
+|---|---|---|
+| (this) | `decode_shown()` / `shown()` in the HEVC, H.264 and VP9 decoders (`nc_common::ShownPicture`: cropped plane views of the decoder's own picture, valid until the next decode); nc-web shows, converts, dumps and scores from the views | WASM decode-only, interleaved A/B best of 5 (load ~15): 720p H.264 -13.4 %, HEVC -9.2 %, VP9 -6.5 %; 360p -1.1 to -1.5 % |
+
+- HEVC shows the DPB picture by id (every picture stays in the DPB at least until the
+  next picture's RPS); H.264 now shares every decoded picture through its pool
+  (non-reference ones too), so the shown `Arc` keeps it alive and the pool reuses it once
+  released; VP9 holds the shown `Arc<StoredFrame>` and releases it at the next decode.
+  The owned `decode()` is built on the same path (one copy), so the CLI and conformance
+  runners are unchanged in behaviour. AV1 and AV2 still go through nc-web's own `last`
+  (AV1 owned + recycle, AV2 `decode_ref` + copy): both could get `shown()` the same way.
+- Exact: all 60 bench streams identical (WASM vs native both ways), shown-vs-decoded tests
+  with cropping in each codec, conformance HEVC 136/136, H.264 65/65, VP9 303/303,
+  Chromium product smoke passes.
+- **9662b153 (branchless CABAC bin) on the Jetson:** HEVC decode CPU of the 12 bench
+  streams, core 3 under `jetson-timed.sh`, 25 interleaved rounds: -1.5 % (best) / -1.6 %
+  (median), every stream faster (-0.7 to -2.8 %). Kept: faster on the Jetson and in WASM,
+  neutral on x86 wall time. Evidence `work/wasm-perf2/jetson-cabac-ab.txt`.
+
+## Open tasks
+
+1. **HEVC luma deblocking on a 16-line packed design** (native ~10 % of HEVC decode in
    `hevc_luma`, WASM ~5 %). Plan:
    - Kernel `hevc_luma16` in nc-dsp on `lpf_bytes`-style lanes: horizontal edges load
      each position p3..q3 as one 16-byte row (16 lines); vertical edges load 16 rows of
