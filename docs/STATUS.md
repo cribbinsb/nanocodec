@@ -684,6 +684,12 @@ historical results; the overnight log records the current continuation.
   VMAF NEG +20.3%, MS-SSIM +54.8%), worse on every class (bodycam worst, +57.7%);
   VVC misses 8 of the lowest rungs (overshoot) that HEVC meets. Page:
   `~/nanocodec-data/reports/realboard-2026-11-09-1041.md`. CPU not yet measured.
+- After the vvc-next landing 0c19d3be (rate model to QP 63, dead zones, chroma
+  QP table +3, two merge candidates, CPU work; docs/handoff/vvc.md):
+  **J_real +17.5%** (PSNR-YUV +27.6%, NEG +10.6%, MS-SSIM +17.4%), no
+  rate-invalid points, overruns 34 vs HEVC 95. Page
+  `~/nanocodec-data/reports/realboard-2026-11-09-1811.md`. CPU: Jetson
+  3.4x (crowd) / 4.1x (bodycam) HEVC Default, rate-matched (bar 1.3x).
 - Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
   `eval/nceval/rows.py`). Experimental subset: one layer, no
   temporal layers, no HRD timing, not in the C ABI. Review and landing:

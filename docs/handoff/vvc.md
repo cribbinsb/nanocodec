@@ -77,6 +77,33 @@ statistics ~15M. Key frames: the 67-direction SATD sweep is ~45% of a key
 recomputes PDPC weights and side values per row and transposes horizontal
 modes with scalar stores), then 12 full RD candidates per leaf.
 
+### Board after landing (0c19d3be)
+
+J_real board, VAL natural 150 f, full gate, vs our HEVC Default (anchors
+re-measured with the same binary): **J_real +17.5%** (was +40.7% at
+772bc055); J full +18.5%, J low +16.5%; PSNR-YUV +27.6%, VMAF NEG +10.6%,
+MS-SSIM +17.4%; worst-1% Y +3.8%; by class bodycam +25.7%, lowlight +26.1%,
+static +18.7%, pan +14.6%, crowd +7.4%. Rate-invalid points 0 / 0 (was
+8 / 0), overrun frames 34 vs HEVC 95. Periodic-key pulse now measured
+(+0.38 dB on 5 clips). Page `~/nanocodec-data/reports/realboard-2026-11-09-1811.md`.
+Jetson (CBR 300 kbps, 150 f, user time): VVC/HEVC 3.36x crowd_mot17_09,
+4.10x bodycam_bc1 (from 5.3x / 5.8x).
+
+PSNR-YUV is the largest term: chroma. At 150 kbps luma is within about
+0.35 dB of HEVC on most clips, chroma 1.3-2.5 dB lower.
+
+### After the landing (vvc-next, not yet landed at the time of writing)
+
+- Exact: the engine's luma prediction reused (`CACHE_EXACT_LUMA`); SAD zero
+  bound before any residual work (`vvc.pre_transform_zero_scale`, exact 1
+  by default; 2 saved only 1.1% more).
+- Coarse-to-fine key-frame direction sweep (every second angular mode, then
+  neighbours of the kept ones): key frame 4.11G -> 3.38G.
+- `vvc.coarse_inter_intra` (HEVC Default's): P-frame intra CUs try core
+  modes and MPMs only: bodycam_bc1 20 f 7.28G -> 6.36G.
+- Together vs 0c19d3be: pan_jaad_0101 20 f 6.72G -> 5.71G, bodycam_bc1
+  8.42G -> 6.36G instructions.
+
 ### Next steps
 
 1. CPU to <= 1.3x HEVC: cache the engine's exact luma prediction; a
