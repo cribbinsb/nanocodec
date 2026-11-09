@@ -403,46 +403,61 @@ fn decide_component(
 }
 
 /// Apply `sao` to `recon` (deblocked on entry, SAO output on return).
-/// Classification reads the deblocked samples (§8.7.3.1), so a copy of
-/// each plane's samples is taken first.
+///
+/// Classification reads deblocked samples (§8.7.3.1), so each CTB row is
+/// filtered in place from a band holding its deblocked rows plus one row
+/// above and below: the row below is not filtered yet, and the row above is
+/// kept from the previous band before that row is filtered. A band (a CTB
+/// row) stays in cache, where a copy of the whole plane did not.
 pub fn apply(recon: &mut Picture, sao: &PictureSao) {
     let dsp = Dsp::new();
-    let ctb = 1usize << LOG2_CTB;
-    let mut deblocked = Vec::new();
+    let mut band = Vec::new();
+    let mut above = Vec::new();
     for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let view = recon.plane(plane).view();
-        let (width, height) = (view.width(), view.height());
-        deblocked.clear();
-        for row in view.rows() {
-            deblocked.extend_from_slice(row);
-        }
-        let input =
-            PlaneView::new(&deblocked, width, width, height).expect("a buffer of the plane's size");
-        let mut out = recon.plane_mut(plane).view_mut();
-        for (index, (params, _)) in sao.ctbs.iter().enumerate() {
-            let component = if plane == PlaneIndex::Y {
-                params.luma
-            } else {
-                params.chroma
-            };
-            let Some(e) = component else { continue };
-            let cr = usize::from(plane == PlaneIndex::V);
-            let offsets = e.offsets[cr];
-            let origin = (
-                ((index % sao.cols) * ctb) >> shift,
-                ((index / sao.cols) * ctb) >> shift,
-                ctb >> shift,
-            );
-            match e.kind {
-                SaoKind::Edge(class) => {
-                    let rect =
-                        class_rect(usize::from(class), (input.width(), input.height()), origin);
-                    dsp.sao_edge_apply(class, offsets, &input, &mut out, rect);
+        let side = (1usize << LOG2_CTB) >> shift;
+        let mut view = recon.plane_mut(plane).view_mut();
+        let (width, height, stride) = (view.width(), view.height(), view.stride());
+        for (row, ctbs) in sao.ctbs.chunks(sao.cols).enumerate() {
+            let (y0, y1) = (row * side, ((row + 1) * side).min(height));
+            // Band rows `top..bottom`: one deblocked row each side, where the
+            // plane has one.
+            let (top, bottom) = (y0.saturating_sub(1), (y1 + 1).min(height));
+            band.clear();
+            band.extend_from_slice(&above);
+            for y in y0..bottom {
+                band.extend_from_slice(&view.as_view().row(y)[..width]);
+            }
+            above.clear();
+            above.extend_from_slice(&band[(y1 - 1 - top) * width..][..width]);
+            let input = PlaneView::new(&band, width, width, bottom - top)
+                .expect("a band of the plane's width");
+            let rows = &mut view.data_mut()[top * stride..];
+            let mut out = PlaneViewMut::new(rows, stride, width, bottom - top)
+                .expect("the band's rows of the plane");
+            for (col, (params, _)) in ctbs.iter().enumerate() {
+                let component = if plane == PlaneIndex::Y {
+                    params.luma
+                } else {
+                    params.chroma
+                };
+                let Some(e) = component else { continue };
+                let cr = usize::from(plane == PlaneIndex::V);
+                let offsets = e.offsets[cr];
+                let origin = (col * side, y0 - top, side);
+                match e.kind {
+                    SaoKind::Edge(class) => {
+                        let rect =
+                            class_rect(usize::from(class), (input.width(), input.height()), origin);
+                        dsp.sao_edge_apply(class, offsets, &input, &mut out, rect);
+                    }
+                    SaoKind::Band(positions) => {
+                        apply_band(positions[cr], offsets, &mut out, origin);
+                    }
                 }
-                SaoKind::Band(positions) => apply_band(positions[cr], offsets, &mut out, origin),
             }
         }
+        above.clear();
     }
 }
 
