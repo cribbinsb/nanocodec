@@ -588,6 +588,18 @@ impl CodecBackend for Av1Backend {
     /// Single-key long GOP vs off at equal rate: airport 600 kbps YUV
     /// +0.09/+0.07/+0.02 dB per third, chirla 150 kbps −0.01/+0.05/+0.07,
     /// homes390 300 kbps −0.04/−0.05/−0.06. Fast keeps the trellis off.
+    ///
+    /// Key-frame intra set (`av1.keyframe_*`, SVT M8-M10 key frames;
+    /// `docs/handoff/av1.md`): oblique directions, coarse-to-fine angle
+    /// deltas and filter intra, the best 3 SATD-ranked extras transform
+    /// costed. Filter intra also adds a `use_filter_intra` flag to P-frame
+    /// DC blocks. `J_real` staged TRAIN (18 clips) BETTER: quality −0.6%
+    /// full / −0.4% low, static −1.3%, worst clip `bodycam_bc1` (low +4.0%),
+    /// no guard, periodic-key pulse +0.18 dB: J −0.3 at k 0.1 with dCPU
+    /// 2.5%. Key/P instructions (q200, x86) 8.3x → 13.3x crowd09, 7.7x →
+    /// 12.8x bc1, 12.0x → 20.8x airport; Jetson CPU 6.6x → 9.8x crowd09,
+    /// 8.7x → 13.3x airport (the Default's key/P guard is ~15x, Fast's
+    /// ~10x). Fast keeps all three off.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
@@ -595,6 +607,9 @@ impl CodecBackend for Av1Backend {
         ("quant.trellis_key", 0.0),
         ("quant.trellis_states", 1.0),
         ("quant.trellis_lambda_scale", 0.6),
+        ("av1.keyframe_directional", 1.0),
+        ("av1.keyframe_angle_deltas", 1.0),
+        ("av1.keyframe_filter_intra", 1.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

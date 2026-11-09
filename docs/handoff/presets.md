@@ -210,7 +210,18 @@ script `~/nanocodec-data/work/presets2-ratio_time.sh` on the Jetson), combined
 AV1 Default q220 bundle (trellis_states 2, tx-split energy 0.1, CDEF row
 step 2, refine_cheap_min 0; +6.9% q220): J_real 150f -0.7 / -0.0, no guard,
 J at k 0.1 about +0.34: dropped (no subset can pass). Remaining AV1 Default
-arm: the key-intra bundle (-0.4 J at k 0.1), pending Mark's key-spike call.
+arm: the key-intra bundle (-0.4 J at k 0.1), pending Mark's key-spike call
+(adopted 2026-11-09 under the Default's relaxed ~15x key/P guard; below).
+
+## AV1 Default key-intra bundle (2026-11-09, presets3 agent)
+
+Adopted into the AV1 Default: `av1.keyframe_directional` 1,
+`keyframe_angle_deltas` 1, `keyframe_filter_intra` 1 (3 RD candidates, 8
+directions); av1-fast pins them off. Coordinator: the key/P guard is ~15x
+for the Default only (Fast keeps ~10x). Key/P x86 12.8-13.3x on crowd09 /
+bc1 but 20.8x on bodycam_airport (Default 12.0x there); Jetson 9.8x /
+13.3x. TRAIN-18 J_real −0.3 at k 0.1 (quality −0.6% / −0.4%), no guard;
+long GOP better (PSNR-YUV −0.67%). Details in av1.md.
 
 ## H.264 Fast (2026-11-09, presets3 agent)
 

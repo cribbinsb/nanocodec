@@ -90,3 +90,9 @@ planner.depth_removal_min_quantizer = 0
 # Trellis quantisation is a Default quality arm (+15% P-frame instructions
 # for J_real quality -2.2% at k 0.1); Fast keeps the plain quantiser.
 quant.trellis = 0
+# The Default's fuller key-frame intra set (J_real TRAIN -0.3 at k 0.1, key
+# frames +60-75% instructions: key/P up to 21x on x86) stays off: Fast keeps
+# the ~10x key/P guard.
+av1.keyframe_directional = 0
+av1.keyframe_angle_deltas = 0
+av1.keyframe_filter_intra = 0

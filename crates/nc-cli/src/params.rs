@@ -214,6 +214,11 @@ mod tests {
         expected.set("planner.depth_removal_min_quantizer", 0.0);
         // Fast keeps the plain quantiser when the Default adopted the trellis.
         expected.set("quant.trellis", 0.0);
+        // Fast keeps the plain key-frame intra set when the Default adopted
+        // directions, angle deltas and filter intra.
+        expected.set("av1.keyframe_directional", 0.0);
+        expected.set("av1.keyframe_angle_deltas", 0.0);
+        expected.set("av1.keyframe_filter_intra", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

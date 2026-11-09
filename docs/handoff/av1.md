@@ -108,14 +108,41 @@ guard. J_real at the Default's k 0.1: **−0.4%**
 (the screen prints +0.5% at its built-in K_CPU 0.6). Logs:
 `~/nanocodec-data/work/av1-keyintra/screen_c1{,b}.log`.
 
-**Not adopted:** the brief's key guard (key ≤ ~10x the mean P frame)
-fails: 14-22x with the bundle against 8-12x today. Default stays as it
-was; Fast is untouched; the long-GOP check was not run (adoption only).
-Paths to adoption: the SIMD kernels (the scalar
-directional kernel is a quarter of the bundle's key cost), a cheaper
-costing of the shortlist (the extra transform costings are most of the
-rest), or a guard decision (Default already exceeds 10x on
-bodycam_airport at q200).
+**Adopted into the Default (2026-11-09, presets3 agent):** directional
+1, angle deltas 1, filter intra 1, 3 RD candidates, all 8 directions
+(Fast pins the three off). The coordinator relaxed the key/P guard to
+~15x for the Default only (Fast keeps ~10x).
+
+- **Key/P with today's kernels** (zone-2 directional f8aba615, filter intra
+  27af47db/92614e13; q200, 720p, key = 1-frame run, P = mean of 12):
+
+  | clip | x86 instr. Default | bundle (K 8) | K 3 | Jetson CPU Default | bundle (K 8) |
+  |---|---|---|---|---|---|
+  | crowd_mot17_09 | 949M / 114.8M (8.3x) | 1527M (13.3x) | 13.1x | 6.6x | 9.8x |
+  | bodycam_bc1 | 694M / 89.8M (7.7x) | 1168M (12.8x) | 12.7x | | |
+  | bodycam_airport | 324M / 27.0M (12.0x) | 560M (20.8x) | 20.3x | 8.7x | 13.3x |
+
+  K 3 no longer saves anything, so the Default keeps all 8 directions.
+  Airport stays over 15x on x86 (Default itself is 12x there): fewer RD
+  candidates do not fix it (1: 18.7x, 2: 19.7x), because the scalar
+  `IntraEdges::predict_angle` is 26% of that key frame (146M); its SIMD
+  version is the lever. P frames are unchanged within noise (filter intra
+  adds a flag on DC blocks: +0.2% crowd, +1.4% bc1, −0.4% airport).
+- **J_real, staged TRAIN at head** (k 0.1, dCPU 2.5% host, full gate,
+  `--all-stages`): proxy-4 −1.9 (ambiguous), proxy-6 −1.1 BETTER, TRAIN-18
+  **J −0.3, BETTER**: quality −0.6% full / −0.4% low (PSNR-YUV −0.5%, NEG
+  −0.8%, MS-SSIM −0.5%), static −1.3%, every class better on the full
+  curve; bodycam low +0.7% (bodycam_bc1 low +4.0%, under the +3% class
+  guard as a class); worst-1% Y / NEG −0.5% / −0.9%, flicker 0, no rate
+  or buffer losses, periodic-key pulse +0.18 dB (guard +0.25). Log:
+  `~/nanocodec-data/work/presets3/screen_k8.log`.
+- **Long GOP** (one key): 300 f cqp, 5 clips: PSNR-YUV −0.67%, VMAF v1
+  −1.98% (bc1 +0.66%, crowd09 −0.43%, lowlight_city_night −0.91%,
+  pan0223 −0.79%, homes390 −1.87%). CBR per third, YUV PSNR vs Default
+  at equal rate: long_bodycam_airport_seg2 600 kbps 811 f −0.00 / −0.02 /
+  +0.00 dB; long_static_chirla_s024c2 150 kbps 1800 f +0.05 / −0.02 /
+  −0.06 dB: no drift beyond noise
+  (`~/nanocodec-data/work/presets3/{long_k8.log,trend/}`).
 
 ## Defaults chosen on VMAF v1, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
 
