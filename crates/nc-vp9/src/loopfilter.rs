@@ -183,8 +183,10 @@ fn filter_superblock(
         }
     }
     let to_plane = |units: usize| (units * MI_SIZE) >> ss;
-    let rows: Vec<usize> = rows.collect();
-    let cols: Vec<usize> = cols().collect();
+    // Fixed arrays, not vectors: this runs per superblock and plane.
+    let (row_units, row_count) = collect_units(rows);
+    let (col_units, col_count) = collect_units(cols());
+    let (rows, cols) = (&row_units[..row_count], &col_units[..col_count]);
     // Exact batching: the pixels of an 8-line stripe are only touched by
     // that stripe's edges, filtered left to right (vertical) or top to
     // bottom (horizontal); so a run of identical edges along the other
@@ -192,9 +194,9 @@ fn filter_superblock(
     let key = |edges: &[[UnitEdges; MI_PER_SUPERBLOCK]; MI_PER_SUPERBLOCK], r: usize, c: usize| {
         (edges[r][c].edge, edges[r][c].internal, segment[r][c])
     };
-    for &c in &cols {
+    for &c in cols {
         let x = to_plane(sb_col + c);
-        for run in runs(&rows, |&r| key(&vertical, r, c)) {
+        for run in runs(rows, |&r| key(&vertical, r, c)) {
             let (r, units) = (run[0], run.len());
             let y = to_plane(sb_row + r);
             let edges = vertical[r][c];
@@ -209,9 +211,9 @@ fn filter_superblock(
             }
         }
     }
-    for &r in &rows {
+    for &r in rows {
         let y = to_plane(sb_row + r);
-        for run in runs(&cols, |&c| key(&horizontal, r, c)) {
+        for run in runs(cols, |&c| key(&horizontal, r, c)) {
             let (c, units) = (run[0], run.len());
             let x = to_plane(sb_col + c);
             let edges = horizontal[r][c];
@@ -227,6 +229,18 @@ fn filter_superblock(
         }
     }
 }
+/// The mode-info unit offsets of `units` (at most a superblock's) in a
+/// fixed array, with their count.
+fn collect_units(units: impl Iterator<Item = usize>) -> ([usize; MI_PER_SUPERBLOCK], usize) {
+    let mut out = [0; MI_PER_SUPERBLOCK];
+    let mut count = 0;
+    for unit in units {
+        out[count] = unit;
+        count += 1;
+    }
+    (out, count)
+}
+
 /// Maximal runs of consecutive `items` with equal `key`.
 fn runs<'a, T, K: PartialEq>(
     items: &'a [T],
