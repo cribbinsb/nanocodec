@@ -62,11 +62,22 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
   rows, rate-matched QPs, core 3): `~/nanocodec-data/work/simd2/jtime.py` on the
   Jetson, QPs from `work/simd2/timing/scan.py` (PC); rows in
   `results/jetson-timing.jsonl`. A/B of two binaries: `work/simd2/ab.py`.
-- **Jetson lock (all agents):** every Jetson timing run goes through
-  `~/nanocodec-data/jetson-timed.sh <cmd>`, which takes an exclusive `flock` on
-  `~/nanocodec-data/jetson.lock` and refuses to start when the 1-minute load is
-  above 1.5. Builds and perf sampling should hold it too. Timings taken without
-  it are re-run (VP9 and AV2 rows at 5fde251 were re-run under it and agreed).
+- **Jetson lock (all agents):** `~/nanocodec-data/jetson.lock`, two modes
+  (`--help` of either script prints the rules):
+  - timing and perf recording take it EXCLUSIVELY through
+    `~/nanocodec-data/jetson-timed.sh <cmd>`, which also refuses to start
+    when the 1-minute load is above 1.5, warns on stderr when a held run
+    passes 10 minutes and prints the held time;
+  - builds (and other heavy non-timing jobs) take it SHARED through
+    `~/nanocodec-data/jetson-build.sh nice -n 19 cargo build -j3 ...`: builds
+    overlap each other but never a timing run, and a timing run waits for
+    running builds (builds on other cores still contaminate timings through
+    the shared L3 and DRAM bandwidth);
+  - post-processing (`perf report` / `annotate`, `addr2line`, result
+    scripts) takes no lock and runs under `nice -n 19`.
+  Hold the exclusive lock only while recording or timing (one wait reached
+  14 min). Timings taken without it are re-run (VP9 and AV2 rows at 5fde251
+  were re-run under it and agreed).
 - Jetson AV2 gap (2.1× AV1 there vs 1.43× in PC instructions): NEON AV2
   transforms are ~13.6% of Jetson time, but three exact rewrites (lane MLA,
   four accumulators, a 16-bit 8-lane column pass with a guarded narrow row
