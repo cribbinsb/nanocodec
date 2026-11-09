@@ -313,9 +313,11 @@ leaf bits / lambda / parent bias (64x64 share 63% -> 39% changes nothing),
 engine psy term (0.5, 1). The gap is the format: HEVC's within-frame CABAC
 adaptation (VP9 probabilities are fixed per frame), SAO edge/band offsets
 after deblocking, and RD inter transform trees, plus HEVC's trellis share
-(the VP9 trellis is being re-screened by the trellis agent) and VP9's first
-key, about 30% larger than HEVC's at the same rate even with the 0.3
-lookahead (handed to the RC agent). Not decision tuning.
+(the VP9 trellis is being re-screened by the trellis agent). VP9's first
+key is about 30% larger than HEVC's at the same rate, but it lands on the
+codec-independent key budget (as AV1's does); HEVC's first-frame guess
+undershoots it (RC agent), and smaller VP9 crowd keys lost before. Not
+decision tuning.
 
 ## Next steps
 
