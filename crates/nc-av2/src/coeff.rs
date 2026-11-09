@@ -27,7 +27,7 @@ pub use crate::tx_type::{TxSetMode, TxType};
 pub use context::{Context, entropy_context};
 
 use crate::entropy::{Reader, Writer};
-use levels::{LevelMap, Region};
+use levels::{LevelMap, Region, ScanPosition};
 use nc_common::decode::{DecodeError, Result};
 use symbols::SymbolCoder;
 
@@ -243,30 +243,35 @@ fn code<C: SymbolCoder>(
     mut store: impl FnMut(usize, i32),
 ) -> Result<TxType> {
     let (tx, ctx) = (block.tx, block.ctx);
-    let scan = levels::scan(tx);
     if models::all_zero(coder, usize::from(source.eob == 0), block)? != 0 {
         return Ok(TxType::DctDct);
     }
     let eob = code_eob(coder, source.eob, block)?;
     let tx_type = code_tx_type(coder, eob, block, source.tx_type)?;
     let source = source.levels;
-    let mut map = LevelMap::new(tx);
-    for (index, &pos) in scan[..eob].iter().enumerate().rev() {
-        let pos = usize::from(pos);
+    let positions = &levels::scan_positions(tx)[..eob];
+    let mut map = LevelMap::new();
+    for (index, &at) in positions.iter().enumerate().rev() {
+        let region = at.region(ctx.plane);
         let last = index + 1 == eob;
         let base_context = if last {
             levels::last_base_context(index, tx)
         } else {
-            map.base_context(pos, ctx.plane)
+            map.base_context(at, region, ctx.plane)
         };
-        let target = source[pos].unsigned_abs();
-        let level = code_level(coder, &map, block, pos, target, last, base_context)?;
-        map.set(pos, level);
+        let coefficient = Coefficient {
+            at,
+            region,
+            target: source[at.pos()].unsigned_abs(),
+            last,
+        };
+        let level = code_level(coder, &map, block, coefficient, base_context)?;
+        map.set(at, level);
     }
     let mut average = 0;
-    for &pos in scan[..eob].iter().rev() {
-        let pos = usize::from(pos);
-        let coded = map.get(pos);
+    for &at in positions.iter().rev() {
+        let pos = at.pos();
+        let coded = map.get(at);
         if coded == 0 {
             continue;
         }
@@ -279,7 +284,7 @@ fn code<C: SymbolCoder>(
             coder.code_literal(u32::from(negative), 1)? != 0
         };
         let mut level = coded;
-        if coded == Region::of(pos, tx, ctx.plane).saturation() {
+        if coded == at.region(ctx.plane).saturation() {
             let remainder = source[pos].unsigned_abs().saturating_sub(coded);
             let high = coder.code_high_range(remainder, average)?;
             level += high;
@@ -294,19 +299,32 @@ fn code<C: SymbolCoder>(
     Ok(tx_type)
 }
 
-/// Code the base symbol and low-range increment of one coefficient whose
-/// source magnitude is `target`, returning its level saturated at the
-/// region's high-range start.
+/// One coefficient of the level pass: its scan position and region, the
+/// source magnitude to code (the reader's is zero), and whether it is the
+/// last (nonzero by definition).
+#[derive(Debug, Clone, Copy)]
+struct Coefficient {
+    at: ScanPosition,
+    region: Region,
+    target: u32,
+    last: bool,
+}
+
+/// Code the base symbol and low-range increment of one coefficient,
+/// returning its level saturated at the region's high-range start.
 fn code_level<C: SymbolCoder>(
     coder: &mut C,
     map: &LevelMap,
     block: Block,
-    pos: usize,
-    target: u32,
-    last: bool,
+    coefficient: Coefficient,
     base_context: usize,
 ) -> Result<u32> {
-    let region = Region::of(pos, block.tx, block.ctx.plane);
+    let Coefficient {
+        at,
+        region,
+        target,
+        last,
+    } = coefficient;
     let base_limit = region.base_levels() + 1;
     // The last coefficient is nonzero by definition, so its alphabet omits zero.
     let offset = u32::from(last);
@@ -314,7 +332,7 @@ fn code_level<C: SymbolCoder>(
     let mut level = models::base(coder, symbol, block, region, last, base_context)? as u32 + offset;
     if region.has_low_range() && level > region.base_levels() {
         let increment = target.saturating_sub(base_limit).min(levels::MAX_LOW_RANGE);
-        let context = map.low_range_context(pos, region);
+        let context = map.low_range_context(at, region);
         level += models::low_range(coder, increment as usize, block.q, region, context)? as u32;
     }
     Ok(level)

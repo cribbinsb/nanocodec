@@ -143,6 +143,69 @@ pub(super) fn scan(tx: TxSize) -> &'static [u16] {
     }
 }
 
+/// One position of a scan with what the context derivations need of it,
+/// precomputed per transform size: the coefficient walk reads it instead of
+/// re-deriving the row, column, diagonal and map index of every
+/// coefficient for every context.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ScanPosition {
+    /// Raster position in the coded region.
+    pos: u16,
+    /// Index in [`LevelMap`].
+    map: u16,
+    /// Anti-diagonal (row + column).
+    diagonal: u8,
+}
+
+impl ScanPosition {
+    /// Raster position in the coded region.
+    pub(super) fn pos(self) -> usize {
+        usize::from(self.pos)
+    }
+
+    /// The position's coding region in `plane`.
+    pub(super) fn region(self, plane: u8) -> Region {
+        Region::of_diagonal(usize::from(self.diagonal), plane)
+    }
+}
+
+/// [`ScanPosition`]s of `scan` (the scan of `tx`).
+const fn scan_positions_of<const N: usize>(scan: &[u16; N], tx: TxSize) -> [ScanPosition; N] {
+    let log2 = tx.coded_log2();
+    let mut positions = [ScanPosition {
+        pos: 0,
+        map: 0,
+        diagonal: 0,
+    }; N];
+    let mut i = 0;
+    while i < N {
+        let pos = scan[i] as usize;
+        let (row, col) = (pos >> log2, pos & ((1 << log2) - 1));
+        positions[i] = ScanPosition {
+            pos: pos as u16,
+            map: (row * MAP_STRIDE + col) as u16,
+            diagonal: (row + col) as u8,
+        };
+        i += 1;
+    }
+    positions
+}
+
+const POSITIONS4: [ScanPosition; 16] = scan_positions_of(&SCAN4, TxSize::Tx4);
+const POSITIONS8: [ScanPosition; 64] = scan_positions_of(&SCAN8, TxSize::Tx8);
+const POSITIONS16: [ScanPosition; 256] = scan_positions_of(&SCAN16, TxSize::Tx16);
+const POSITIONS32: [ScanPosition; 1024] = scan_positions_of(&SCAN32, TxSize::Tx32);
+
+/// [`ScanPosition`]s of a transform's scan, in scan order.
+pub(super) fn scan_positions(tx: TxSize) -> &'static [ScanPosition] {
+    match tx {
+        TxSize::Tx4 => &POSITIONS4,
+        TxSize::Tx8 => &POSITIONS8,
+        TxSize::Tx16 => &POSITIONS16,
+        TxSize::Tx32 | TxSize::Tx64 => &POSITIONS32,
+    }
+}
+
 /// The coding region of a coefficient, which picks its models and limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Region {
@@ -158,8 +221,13 @@ pub(super) enum Region {
 
 impl Region {
     /// Region of raster position `pos` (AVM `get_lf_limits`, 2D class).
-    pub(super) fn of(pos: usize, tx: TxSize, plane: u8) -> Self {
-        let diagonal = diagonal(pos, tx);
+    #[cfg(test)]
+    fn of(pos: usize, tx: TxSize, plane: u8) -> Self {
+        Self::of_diagonal(diagonal(pos, tx), plane)
+    }
+
+    /// Region of a position on anti-diagonal `diagonal` (row + column).
+    fn of_diagonal(diagonal: usize, plane: u8) -> Self {
         match (plane == PLANE_Y, diagonal) {
             (true, d) if d < LUMA_LOW_FREQUENCY_DIAGONALS => Self::LumaLow,
             (true, _) => Self::LumaDefault,
@@ -249,37 +317,30 @@ const NEIGHBOUR_OFFSETS: [usize; 5] = {
 /// padding right and below (AVM's padded level buffer), so the context
 /// templates read neighbours without bounds tests.
 pub(super) struct LevelMap {
-    tx: TxSize,
     levels: [u8; MAP_STRIDE * MAP_STRIDE],
 }
 
 impl LevelMap {
-    pub(super) fn new(tx: TxSize) -> Self {
+    /// An all-zero map (positions come with their map index, so the map
+    /// does not depend on the transform size).
+    pub(super) fn new() -> Self {
         Self {
-            tx,
             levels: [0; MAP_STRIDE * MAP_STRIDE],
         }
     }
 
-    /// Index of raster position `pos` (of the coded region) in the map.
-    fn index(&self, pos: usize) -> usize {
-        let log2 = self.tx.coded_log2();
-        (pos >> log2) * MAP_STRIDE + (pos & ((1 << log2) - 1))
-    }
-
     /// Record a coded level (at most [`Region::saturation`], so it fits a byte).
-    pub(super) fn set(&mut self, pos: usize, level: u32) {
-        let index = self.index(pos);
-        self.levels[index] = level.min(u32::from(u8::MAX)) as u8;
+    pub(super) fn set(&mut self, at: ScanPosition, level: u32) {
+        self.levels[usize::from(at.map)] = level.min(u32::from(u8::MAX)) as u8;
     }
 
-    pub(super) fn get(&self, pos: usize) -> u32 {
-        u32::from(self.levels[self.index(pos)])
+    pub(super) fn get(&self, at: ScanPosition) -> u32 {
+        u32::from(self.levels[usize::from(at.map)])
     }
 
     /// Half the clipped neighbour sum, rounded up.
-    fn magnitude(&self, pos: usize, template: usize, clip: u32) -> usize {
-        let index = self.index(pos);
+    fn magnitude(&self, at: ScanPosition, template: usize, clip: u32) -> usize {
+        let index = usize::from(at.map);
         let sum: u32 = NEIGHBOUR_OFFSETS[..template]
             .iter()
             .map(|&offset| u32::from(self.levels[index + offset]).min(clip))
@@ -287,9 +348,10 @@ impl LevelMap {
         sum.div_ceil(2) as usize
     }
 
-    /// Base-symbol context of a coefficient other than the last one.
-    pub(super) fn base_context(&self, pos: usize, plane: u8) -> usize {
-        let region = Region::of(pos, self.tx, plane);
+    /// Base-symbol context of a coefficient other than the last one, in
+    /// its `region` of `plane`.
+    pub(super) fn base_context(&self, at: ScanPosition, region: Region, plane: u8) -> usize {
+        let diagonal = usize::from(at.diagonal);
         match region {
             Region::ChromaLow | Region::ChromaDefault => {
                 let clip = if region == Region::ChromaLow {
@@ -297,14 +359,14 @@ impl LevelMap {
                 } else {
                     DEFAULT_CLIP
                 };
-                self.magnitude(pos, SMALL_TEMPLATE, clip).min(CHROMA_MAX)
+                self.magnitude(at, SMALL_TEMPLATE, clip).min(CHROMA_MAX)
                     + usize::from(plane == PLANE_V) * CHROMA_V_OFFSET
             }
             Region::LumaLow => {
-                let magnitude = self.magnitude(pos, LUMA_TEMPLATE, LOW_FREQUENCY_CLIP);
-                if pos == 0 {
+                let magnitude = self.magnitude(at, LUMA_TEMPLATE, LOW_FREQUENCY_CLIP);
+                if at.pos == 0 {
                     magnitude.min(LF_DC_MAX)
-                } else if diagonal(pos, self.tx) < LF_NEAR_DIAGONALS {
+                } else if diagonal < LF_NEAR_DIAGONALS {
                     magnitude.min(LF_NEAR_MAX) + LF_NEAR_OFFSET
                 } else {
                     magnitude.min(LF_FAR_MAX) + LF_FAR_OFFSET
@@ -312,9 +374,8 @@ impl LevelMap {
             }
             Region::LumaDefault => {
                 let magnitude = self
-                    .magnitude(pos, LUMA_TEMPLATE, DEFAULT_CLIP)
+                    .magnitude(at, LUMA_TEMPLATE, DEFAULT_CLIP)
                     .min(DEFAULT_MAX);
-                let diagonal = diagonal(pos, self.tx);
                 magnitude
                     + DEFAULT_BANDS
                         .iter()
@@ -326,10 +387,10 @@ impl LevelMap {
 
     /// Low-range context. For the last coefficient every neighbour is still
     /// zero, which reproduces AVM's fixed `get_br_ctx_lf_eob` / zero contexts.
-    pub(super) fn low_range_context(&self, pos: usize, region: Region) -> usize {
-        let magnitude = self.magnitude(pos, SMALL_TEMPLATE, LOW_RANGE_CLIP);
+    pub(super) fn low_range_context(&self, at: ScanPosition, region: Region) -> usize {
+        let magnitude = self.magnitude(at, SMALL_TEMPLATE, LOW_RANGE_CLIP);
         match region {
-            Region::LumaLow if pos != 0 => {
+            Region::LumaLow if at.pos != 0 => {
                 magnitude.min(LOW_RANGE_MAX) + LOW_FREQUENCY_AC_LOW_RANGE_OFFSET
             }
             Region::LumaLow | Region::LumaDefault => magnitude.min(LOW_RANGE_MAX),
