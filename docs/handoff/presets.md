@@ -1,0 +1,67 @@
+# Preset separation: Default = quality point, Fast = speed point (presets2 agent)
+
+Goal (Mark, 2026-11-08): Default must cost at least 1.5x Fast's single-core CPU
+and buy real quality for it. Roles are in PROCEDURES "Preset roles". Work dir:
+`~/nanocodec-data/work/presets2/` (screens/, costs.jsonl, study scripts).
+
+## Where it stands (2026-11-09 00:10)
+
+- **Before:** Default/Fast host P instructions differed by 2.6% (AV1, q180) and
+  2.7% (HEVC, QP 36); 8% / 5% at q220 / QP 42. HEVC Default already carried
+  every Fast setting except early merge.
+- **AV1 Default landed (ad3a648):** sub-pel margins 1, ungated full-pel probe,
+  cheap-vector refinement (gate 0.05), inter transform split (energy 0.25).
+  - cqp proxy-6: PSNR-YUV / VMAF v1 -6.53% / -6.22%, every class better;
+  - long GOP (300f, one key; crowd09, lowlight_city_night, pan0223): -6.89% / -6.51%;
+  - J_real proxy-4 vs the old Default: J-full -4.0%, J-low -2.9%, worst-1%
+    better, no guard; vs AV1 Fast: J-full -5.8%, J-low -3.9%;
+  - +29.7% P instructions (q180), +20% (q220). Fast is pinned (byte-identical),
+    so Default/Fast = 1.33 / 1.30. **Fast still has to come down ~12%.**
+- **HEVC:** nothing landed. Param-level quality arms are nearly exhausted:
+  seed 0 -0.93% at +4.8%; SAO row 1 -0.72% at +8%; the hevc-better planner
+  is neutral; 8x8 inter blocks hurt; a 7-arm bundle gave only -1.1% at +36%.
+  The HEVC pan agent is screening refine_cheap_vector + probe for HEVC Default
+  (-3..-4.5% on pans, +11%); fold that in rather than duplicate it.
+- **Param bundles for Fast lose too much** (AV1 seed .5/near 1/chroma skip 10/
+  no probe/pretx 100: -14.5% CPU, +23% BD; HEVC with SAO off -12%, +8%; seed .5
+  is the worst single lever, early merge .12 and 32x32 minimum blocks next). So
+  Fast is being found by search.
+
+## Pareto search (running, autonomous)
+
+`nceval.tune search` per codec, spaces and seeds in
+`work/presets2/{av1,hevc}_{space,seeds}.json` (24 / 23 params, including the
+parked arms and the new speed params), 6 clips (bodycam_bc1, crowd_mot17_09,
+crowd_pp22_027, lowlight_city_night, pan_jaad_0223, static_meva_hospital), 60
+frames, class guard 6, surrogate every 3rd trial, warm start from the -e
+studies. Driver: `work/presets2/loop_study.sh` (25-min resumable slices; stop
+with `touch work/presets2/STOP.<study>`), progress `python3 prog.py <study>`.
+
+- Studies: `presets2-hevc-f` (running), `presets2-av1-f` (starts when the
+  `presets2-av1-e` slice exits). The -e studies used `--ladder` before the
+  cost-QP fix (15a2af6): their CPU ratios are biased; divide by the default
+  trial's ratio (HEVC e: 0.898).
+- About 35-40 min per trial at load 30 (machine-bound), ~10 trials/h.
+- Early HEVC-e data (CPU normalised by the default trial): seed 0 + SAO row 1
+  -2.29% at x1.35; seed 0 -1.52% at x1.22; current Fast (early merge .03)
+  +2.66% at x0.93, worst class +7.5%. At this coarse cost QP the HEVC
+  Default/Fast ratio of seed0+SAO1 vs Fast is ~1.45.
+
+## Next steps
+
+1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
+   the smallest BD loss (no class over ~+6%). The search-infra agent's fidelity
+   data says 60f flatters lossy settings (high chroma_skip_sad_num and
+   intra_gate_variance drift most): confirm each candidate at 150f (screen
+   proxy-6, then TRAIN), then J_real real-use, then a long-GOP run.
+2. Land Fast presets via land.sh (update the nc-cli av1-fast pin test), record
+   the frontier data in docs, update STATUS. Confirm the ratio on the Jetson.
+3. HEVC Default: seed 0 + SAO row 1 (+ the pan agent's refine/probe if it
+   passes) is the candidate; judge it under J_real at k ~0.2.
+4. H.264 has no Fast preset yet (h264-balanced is an alias of Default); run the
+   same study once AV1/HEVC are done.
+
+Gotchas: `pgrep -f`/`pkill -f` with a pattern that appears in your own command
+line kills your shell (exit 144); select PIDs by `ps -eo comm,args` with
+`comm ~ python`. `nanocodec params` without `--codec` lists engine defaults,
+not the codec's (fixed in tune by 40b21e1).
