@@ -1787,6 +1787,11 @@ impl BlockCoder {
             }
             self.keep_cheaper(block, coded, layout, &mut best)?;
         }
+        // The trials priced chroma from its levels alone; only the kept
+        // coding needs the chroma samples and forward transforms.
+        if let Some((_, coded, _)) = &mut best {
+            copy_chroma_reconstruction(coded, &chroma);
+        }
         self.recycle(chroma);
         // A skipped luma has no transform whose type could change.
         if let Some((cost, coded, layout)) = &mut best
@@ -1964,20 +1969,21 @@ impl BlockCoder {
     }
 
     /// The current inter prediction as the luma of `coded` (no residual,
-    /// squared error `luma_sse`), with the chroma of `chroma`.
+    /// squared error `luma_sse`), with the chroma levels of `chroma`.
     fn prediction_luma(&self, coded: &mut Coded, luma_sse: u64, chroma: &Coded) {
         coded.levels[LUMA].fill(0);
         coded.stats[LUMA].fill(LevelStats::EMPTY);
         coded.pixels[LUMA].copy_from_slice(&self.prediction[LUMA]);
-        copy_chroma(coded, chroma);
+        copy_chroma_levels(coded, chroma);
         coded.distortion = luma_sse + chroma.distortion;
     }
 
     /// Quantize and reconstruct the residual of the current inter prediction
     /// with `layout`, whose luma prediction error is `luma_sse`. The chroma
-    /// planes are copied from `chroma`, the block's chroma coding
+    /// levels are copied from `chroma`, the block's chroma coding
     /// ([`Self::code_inter_chroma`]): chroma takes one transform at the
-    /// chroma block size under every luma layout, so it is coded once.
+    /// chroma block size under every luma layout, so it is coded once (the
+    /// winner gets the rest of it, [`Self::best_inter_coding`]).
     fn code_inter(
         &mut self,
         coded: &mut Coded,
@@ -1988,7 +1994,7 @@ impl BlockCoder {
     ) -> Result<()> {
         self.code_inter_plane(coded, layout, LUMA, (x, y), (source, Quantisation::Plain))?;
         let luma = self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse));
-        copy_chroma(coded, chroma);
+        copy_chroma_levels(coded, chroma);
         coded.distortion = luma + chroma.distortion;
         Ok(())
     }
@@ -2975,12 +2981,20 @@ fn prediction_distortion(
     })
 }
 
-/// Copy the chroma levels, samples and forward transforms of `chroma` into
-/// `coded`.
-fn copy_chroma(coded: &mut Coded, chroma: &Coded) {
+/// Copy the chroma levels of `chroma` into `coded`: all that pricing a
+/// trial coding reads.
+fn copy_chroma_levels(coded: &mut Coded, chroma: &Coded) {
     for plane in CHROMA {
         coded.levels[plane].clone_from(&chroma.levels[plane]);
         coded.stats[plane].clone_from(&chroma.stats[plane]);
+    }
+}
+
+/// Copy the chroma samples and forward transforms of `chroma` into
+/// `coded`, which [`copy_chroma_levels`] gave its levels: the rest of a
+/// coding that is kept.
+fn copy_chroma_reconstruction(coded: &mut Coded, chroma: &Coded) {
+    for plane in CHROMA {
         coded.pixels[plane].clone_from(&chroma.pixels[plane]);
         coded.forward[plane].clone_from(&chroma.forward[plane]);
         coded.coefficients[plane].clone_from(&chroma.coefficients[plane]);
