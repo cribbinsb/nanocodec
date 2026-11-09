@@ -610,7 +610,7 @@ impl CodecBackend for Vp9Backend {
                     coefficients,
                 );
                 let levels = &mut scratch.levels[..area];
-                transform::quantize(
+                let nonzero = transform::quantize(
                     &self.dsp,
                     plane_tx,
                     self.lossless,
@@ -619,6 +619,11 @@ impl CodecBackend for Vp9Backend {
                     (Rounding::Intra, 1),
                     levels,
                 );
+                let levels = if nonzero {
+                    &*levels
+                } else {
+                    &transform::ZERO_LEVELS[..area]
+                };
                 bits += coeff::cost(levels, model, probs, 0);
                 if transform_domain {
                     sse += transform::coefficient_sse(plane_tx, coefficients, levels, steps);
@@ -1478,16 +1483,23 @@ impl Vp9Backend {
     /// Speed heuristic (`vp9.tx_search_min_levels`): the coded block has
     /// at most that many nonzero levels, so smaller transforms (which pay
     /// more per coefficient) are not tried.
-    fn sparse_residual(&self, block: &Block) -> bool {
+    fn sparse_residual(&self) -> bool {
         let limit = self.params.tx_search_min_levels.round() as usize;
         if limit == 0 {
             return false;
         }
-        let used = block.size() * block.size() * 3 / 2;
-        self.scratch.levels[..used]
+        let scratch = &self.scratch;
+        scratch
+            .coded
             .iter()
-            .filter(|&&l| l != 0)
-            .count()
+            .filter(|c| c.eob_nonzero)
+            .map(|c| {
+                scratch.levels[c.levels()]
+                    .iter()
+                    .filter(|&&l| l != 0)
+                    .count()
+            })
+            .sum::<usize>()
             <= limit
     }
 
@@ -1595,7 +1607,7 @@ impl Vp9Backend {
         if self.lossless
             || depth == 0
             || !coded
-            || self.sparse_residual(block)
+            || self.sparse_residual()
             || self.evenly_spread_residual(block, source)
         {
             return (max, None);
@@ -1764,9 +1776,7 @@ impl Vp9Backend {
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
                     && transform::dct_levels_are_zero(plane_tx, sad, steps, (rounding, min_level));
-                if drop_residual || certainly_zero {
-                    levels.fill(0);
-                } else {
+                if !drop_residual && !certainly_zero {
                     transform::forward(
                         &self.dsp,
                         plane_tx,
@@ -1820,7 +1830,11 @@ impl Vp9Backend {
             let (ux, uy) = coded.units();
             let ctx = self.contexts.coefficient(coded.plane, ux, uy, coded.tx);
             let model = coded.model(inter);
-            let levels = &self.scratch.levels[coded.levels()];
+            let levels = if coded.eob_nonzero {
+                &self.scratch.levels[coded.levels()]
+            } else {
+                &transform::ZERO_LEVELS[..coded.tx.area()]
+            };
             let mut coder = coeff::Coder::new(model, &self.context, &mut self.counts);
             let eob = coeff::write(&mut self.writer, levels, model, &mut coder, ctx);
             self.contexts

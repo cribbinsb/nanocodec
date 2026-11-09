@@ -159,6 +159,10 @@ pub(crate) fn forward(
     );
 }
 
+/// The levels of a transform block that codes nothing, for callers whose
+/// level buffer was left unspecified ([`quantize`]).
+pub(crate) static ZERO_LEVELS: [i32; TxSize::Tx32.area()] = [0; TxSize::Tx32.area()];
+
 /// Margin for the forward transform's integer rounding in
 /// [`dct_levels_are_zero`] (each stage rounds; a few units at most).
 const ROUNDING_MARGIN: u32 = 16;
@@ -209,8 +213,9 @@ pub(crate) fn apply_planned_dead_zone(tx: TxSize, min_level: i32, levels: &mut [
 
 /// Quantize raster `coefficients` into `levels`; returns whether any level
 /// of at least `min_level` ([`planned_min_level`]; 1 counts every nonzero
-/// level) may be left. Lossless coefficients are copied (already
-/// quantized).
+/// level) may be left; when it returns false `levels` is unspecified (the
+/// caller codes [`ZERO_LEVELS`]): zero-filling every skipped block cost a
+/// memset per block. Lossless coefficients are copied (already quantized).
 pub(crate) fn quantize(
     dsp: &nc_dsp::Dsp,
     tx: TxSize,
@@ -236,7 +241,6 @@ pub(crate) fn quantize(
     let threshold = min_level * step - step / rounding.divisor();
     let largest = dsp.vp9_largest_magnitude(&coefficients[..area]);
     if ((largest as i32) << shift) < threshold {
-        levels[..area].fill(0);
         return false;
     }
     let dc = nc_dsp::Vp9QuantStep::new(steps.dc, rounding.divisor(), shift);
