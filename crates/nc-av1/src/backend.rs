@@ -1600,6 +1600,27 @@ impl Av1Backend {
     /// transforms beat the block transform on the estimated cost (current
     /// CDF coefficient bits plus the distortion left after quantisation, as
     /// [`Self::residual_rd_cost`] estimates it) plus the split flag's bits.
+    /// The largest quarter's prediction error exceeds
+    /// `inter_tx_split_concentration` times the quarters' mean.
+    fn error_concentrated(&self, n: usize, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> bool {
+        let half = n / 2;
+        let quarter = BlockSize::new(half, half).expect("square AV1 block size");
+        let quarters: [u32; 4] = std::array::from_fn(|i| {
+            let (qx, qy) = ((i % 2) * half, (i / 2) * half);
+            let s = src
+                .sub_view(qx, qy, half, half)
+                .expect("quarter inside block");
+            let p = pred
+                .sub_view(qx, qy, half, half)
+                .expect("quarter inside block");
+            self.dsp.variance(quarter, &s, &p).sse
+        });
+        let total: u64 = quarters.iter().map(|&q| u64::from(q)).sum();
+        let largest = quarters.iter().copied().max().unwrap_or(0);
+        f64::from(largest) * 4.0
+            > f64::from(self.params.inter_tx_split_concentration) * total as f64
+    }
+
     fn choose_tx_split(
         &mut self,
         block: &Block,
@@ -1631,31 +1652,25 @@ impl Av1Backend {
         if (sse as f32) < self.params.inter_tx_split_energy * self.lambda() * (n * n) as f32 {
             return TxSplit::NONE;
         }
+        // A block whose luma the unsplit path drops before the transform
+        // (`code_plane`'s light-PD1 skip) keeps one transform: a split would
+        // code a residual the encoder has already decided is not worth
+        // coding (static_otw_homes390: 4.45x P-frame bits for +0.6 dB).
+        if let Prediction::Inter { mv, .. } = prediction
+            && self.pre_tx_skip_enabled()
+            && self.skip_luma_before_transform(block, *mv, sse, &src, &pred)
+        {
+            return TxSplit::NONE;
+        }
         // Splitting pays where the error is concentrated in part of the
         // block: quarter transforms code that part and leave the rest
         // empty. With `inter_tx_split_concentration` > 0 only blocks whose
         // largest quarter error exceeds that multiple of the quarters' mean
         // get the trial transforms.
-        if self.params.inter_tx_split_concentration > 0.0 {
-            let half = n / 2;
-            let quarter = BlockSize::new(half, half).expect("square AV1 block size");
-            let quarters: [u32; 4] = std::array::from_fn(|i| {
-                let (qx, qy) = ((i % 2) * half, (i / 2) * half);
-                let s = src
-                    .sub_view(qx, qy, half, half)
-                    .expect("quarter inside block");
-                let p = pred
-                    .sub_view(qx, qy, half, half)
-                    .expect("quarter inside block");
-                self.dsp.variance(quarter, &s, &p).sse
-            });
-            let total: u64 = quarters.iter().map(|&q| u64::from(q)).sum();
-            let largest = quarters.iter().copied().max().unwrap_or(0);
-            let concentrated = f64::from(largest) * 4.0
-                > f64::from(self.params.inter_tx_split_concentration) * total as f64;
-            if !concentrated {
-                return TxSplit::NONE;
-            }
+        if self.params.inter_tx_split_concentration > 0.0
+            && !self.error_concentrated(n, &src, &pred)
+        {
+            return TxSplit::NONE;
         }
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.tree_residual, n);
@@ -1708,7 +1723,11 @@ impl Av1Backend {
         );
         let flag = &self.cdfs.txfm_split[ctx];
         let split_bits = flag.bits(1) - flag.bits(0);
-        if quarters + self.lambda() * split_bits < whole {
+        // The unsplit block may also drop its residual (distortion = the
+        // prediction SSE, as the residual RD checks in `code_plane` price
+        // it), so the split must beat the cheaper of coding and not coding.
+        let unsplit = whole.min(sse as f32);
+        if quarters + self.lambda() * split_bits < unsplit {
             TxSplit {
                 split: true,
                 quadrants: [false; 4],
@@ -2214,8 +2233,7 @@ impl Av1Backend {
             None
         };
         let pre_tx_skip = plane == PlaneIndex::Y
-            && self.params.pre_tx_skip > 0.0
-            && self.pre_tx_score_this_frame > 0.0
+            && self.pre_tx_skip_enabled()
             && match prediction {
                 Prediction::Inter { mv, .. } => {
                     let sse = pre_tx_sse
@@ -2388,6 +2406,11 @@ impl Av1Backend {
     /// Pinned SVT `lpd1_should_perform_tx` score with configurable controls.
     /// Rate units here are bits, not SVT's 1/512 bits. The current encoder's
     /// lambda and syntax CDFs supply the rate-distortion units.
+    /// The light-PD1 pre-transform luma skip runs this frame.
+    fn pre_tx_skip_enabled(&self) -> bool {
+        self.params.pre_tx_skip > 0.0 && self.pre_tx_score_this_frame > 0.0
+    }
+
     fn skip_luma_before_transform(
         &self,
         block: &Block,
