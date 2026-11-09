@@ -24,6 +24,7 @@ profiles); whether it is freely available is still to be checked.
 |---|---|---:|---|
 | 2026-11-09 | 4f1b8d31 (suite) | 0 / 176 | subset header check: 174, spatial layers: 2 |
 | 2026-11-09 | e99fc54e (full headers) | 0 / 176 | 128x128 superblocks: 172, intra edge filter: 3, monochrome: 1 |
+| 2026-11-09 | partition walk | 0 / 176 | loop filter deltas: 167 (frame gate); with the frame gates lifted the walk reaches blocks in 128x128 SBs: 169, rectangular/4x4 blocks: 1 |
 
 ## Structure
 
@@ -49,7 +50,13 @@ profiles); whether it is freely available is still to be checked.
 - `decoder/subset.rs`: the gate between full headers and the block layer.
   Each tool the block layer lacks is rejected with its own name; the
   conformance runner's failure lines are therefore the live gap list.
-- `decoder/tile.rs`: the block layer (unchanged subset decoder).
+- `decoder/block_size.rs`: the 22 block sizes and `Partition_Subsize`.
+- `decoder/tile.rs`: `decode_partition()` (§5.11.4) for 64x64 and 128x128
+  superblocks, all ten partition types and the frame-edge folding
+  (`split_or_horz`/`split_or_vert`); leaves other than squares of 8x8 and up
+  in 64x64 superblocks are rejected until the decoder-owned mode info
+  lands. The intra edge filter is now gated per block (directional modes
+  only), so non-directional blocks of such streams decode.
 
 ## Gap survey (2026-11-09)
 
@@ -110,11 +117,13 @@ wasm32-wasip1 + SIMD128 under Node's WASI, interleaved best-of-N wall time.
 
 | Change | crowd720 | static720 | pan360 | WASM |
 |---|---|---|---|---|
+| partition walk | 12.652G → 12.614G (−0.3%) | 8.802G → 8.787G (−0.2%) | 3.790G → 3.777G (−0.3%) | −6.4% / −1.4% / −5.1% (load 16) |
 | full headers | 12.640G → 12.618G (−0.2%) | 8.796G → 8.794G (−0.0%) | 3.779G → 3.779G (−0.0%) | +0.5% / −0.9% / +1.3% (load 16, noise) |
 
-Identical output on all three. WASM best of 6 interleaved runs, ms: crowd
+Identical output on all three in every row. WASM best of 6 interleaved runs, ms: crowd
 1453 → 1461, static 1007 → 999, pan 410 → 415. One Node process per
-stream: many WASI instances in one process crashed Node 22 (segfault).
+stream: many WASI instances in one process crashed Node 22 (segfault);
+later rows run one Node process per decode, interleaved.
 
 ## Next: the block layer (design for the next session)
 

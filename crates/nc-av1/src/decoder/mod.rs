@@ -8,19 +8,22 @@
 //!   (§5.5, §5.9) for 8-bit 4:2:0 Main streams;
 //! - `subset`: the frame-level gate naming tools the block layer does not
 //!   decode yet (the conformance gap list);
-//! - `tile`: block syntax, reconstruction and loop filters.
+//! - `block_size`: the 22 block sizes and `Partition_Subsize`;
+//! - `tile`: partitions, block syntax, reconstruction and loop filters.
 //!
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
 use super::{CdfContext, Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use crate::decoder_range::SymbolReader;
+use block_size::BlockSize;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
 use nc_common::PictureRecycler;
 use nc_common::decode::{BitReader, DecodeError};
 use sequence::Sequence;
 use std::rc::Rc;
 
+mod block_size;
 mod frame_header;
 mod obu;
 mod sequence;
@@ -198,7 +201,14 @@ impl Decoder {
         tiles: &[u8],
     ) -> Result<Option<Picture>, DecodeError> {
         let params = subset::frame_parameters(header)?;
-        let filter_intra = self.sequence.is_some_and(|s| s.enable_filter_intra);
+        let seq = self
+            .sequence
+            .ok_or(DecodeError::Malformed("AV1 frame before sequence header"))?;
+        let superblock = if seq.use_128x128_superblock {
+            BlockSize::BLOCK_128X128
+        } else {
+            BlockSize::BLOCK_64X64
+        };
         let reference = if header.frame_type.is_intra() {
             None
         } else {
@@ -237,7 +247,11 @@ impl Decoder {
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
             recon,
-            filter_intra,
+            tile::SequenceTools {
+                superblock,
+                filter_intra: seq.enable_filter_intra,
+                intra_edge_filter: seq.enable_intra_edge_filter,
+            },
         );
         let mut reader = SymbolReader::new(tile_data)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;

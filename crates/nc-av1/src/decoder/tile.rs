@@ -2,6 +2,7 @@
 //! syntax, prediction, residuals and the loop filters of one tile (AV1
 //! §5.11, §7.11–7.15). Frame headers outside it are rejected earlier by
 //! `subset`.
+use super::block_size::{BlockSize, MI_SIZE_LOG2};
 use crate::backend::{
     ANGLE_DELTA_SYMBOLS, Av1Mv, Block, BlockMode, CdfContext, Dsp, FrameHeader, FrameKind,
     HORZ_ALIKE, INTRA_MODE_CONTEXT, INTRA_MODES, IntraMode, ModeInfo, ModeInfoGrid, MvStack,
@@ -16,6 +17,7 @@ use crate::intra::{
 };
 use crate::loopfilter;
 use crate::predict::FilterIntraMode;
+use crate::tables::Partition;
 use crate::txsize::{self, TX_4X4_LOG2, TxSplit, TxfmContexts};
 use nc_common::decode::DecodeError;
 
@@ -35,12 +37,47 @@ pub(super) struct FrameDecoder<'a> {
     txfm: TxfmContexts,
     /// The sequence enables filter intra (`use_filter_intra` is coded).
     filter_intra: bool,
+    /// The sequence's superblock size (64x64 or 128x128).
+    superblock: BlockSize,
+    /// `enable_intra_edge_filter`: directional prediction filters its edges.
+    intra_edge_filter: bool,
     /// Per-transform-block scratch, reused rather than zeroed per block: the
     /// coefficient reader clears the block's coded area itself and
     /// dequantisation writes all of it (zeroing two 4 KiB arrays per block
     /// was the largest single cost of native AV1 decode).
     coefficients: Box<CoefficientScratch>,
 }
+
+/// The sequence-header tools the block layer follows.
+#[derive(Clone, Copy)]
+pub(super) struct SequenceTools {
+    pub superblock: BlockSize,
+    pub filter_intra: bool,
+    pub intra_edge_filter: bool,
+}
+
+/// Luma samples per mode-info unit (`MI_SIZE`).
+const MI_SIZE: usize = 1 << MI_SIZE_LOG2;
+/// Partition contexts per block size (§8.3.2: above and left flags).
+const PARTITION_CONTEXTS: usize = 4;
+/// `partition` alphabet sizes: 8x8 blocks have no T-shaped or 4-way
+/// splits, 128x128 blocks no 4-way splits (§5.11.4).
+const PARTITION_SYMBOLS_8X8: usize = 4;
+const PARTITION_SYMBOLS_128X128: usize = 8;
+const PARTITION_SYMBOLS: usize = 10;
+/// Partition types in symbol order.
+const PARTITIONS: [Partition; PARTITION_SYMBOLS] = [
+    Partition::None,
+    Partition::Horz,
+    Partition::Vert,
+    Partition::Split,
+    Partition::HorzA,
+    Partition::HorzB,
+    Partition::VertA,
+    Partition::VertB,
+    Partition::Horz4,
+    Partition::Vert4,
+];
 
 /// Coded coefficients of the largest coded transform area (32x32).
 const MAX_CODED_COEFFICIENTS: usize = 1024;
@@ -57,7 +94,7 @@ impl<'a> FrameDecoder<'a> {
         dsp: &'a Dsp,
         reference: Option<&'a Picture>,
         recon: Picture,
-        filter_intra: bool,
+        sequence_tools: SequenceTools,
     ) -> Self {
         let (w, h) = (header.width, header.height);
         let units = w / 4;
@@ -73,7 +110,9 @@ impl<'a> FrameDecoder<'a> {
             cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             cdef_seen: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             txfm: TxfmContexts::new(w / 4),
-            filter_intra,
+            filter_intra: sequence_tools.filter_intra,
+            superblock: sequence_tools.superblock,
+            intra_edge_filter: sequence_tools.intra_edge_filter,
             coefficients: Box::new(CoefficientScratch {
                 levels: [0; MAX_CODED_COEFFICIENTS],
                 dequantized: [0; MAX_CODED_COEFFICIENTS],
@@ -110,77 +149,161 @@ impl<'a> FrameDecoder<'a> {
         )
     }
     pub(super) fn tiles(&mut self, r: &mut SymbolReader<'_>) -> Result<(), DecodeError> {
-        for y in (0..self.header.height).step_by(64) {
+        let side = self.superblock.width();
+        for y in (0..self.header.height).step_by(side) {
             for left in &mut self.left {
                 left.fill(0);
             }
             self.txfm.start_sb_row();
-            for x in (0..self.header.width).step_by(64) {
-                self.partition(r, Block { x, y, log2_size: 6 })?;
+            for x in (0..self.header.width).step_by(side) {
+                self.partition(r, x / MI_SIZE, y / MI_SIZE, self.superblock)?;
             }
         }
         Ok(())
     }
-    fn partition(&mut self, r: &mut SymbolReader<'_>, b: Block) -> Result<(), DecodeError> {
-        if b.x >= self.header.width || b.y >= self.header.height {
+    /// `decode_partition()` (AV1 §5.11.4) of the square `size` block at
+    /// 4x4 unit (`mi_col`, `mi_row`).
+    fn partition(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        mi_col: usize,
+        mi_row: usize,
+        size: BlockSize,
+    ) -> Result<(), DecodeError> {
+        let (mi_cols, mi_rows) = (self.header.width / MI_SIZE, self.header.height / MI_SIZE);
+        if mi_row >= mi_rows || mi_col >= mi_cols {
             return Ok(());
         }
-        let size = b.size();
-        let half = size / 2;
-        let rows = b.y + half < self.header.height;
-        let cols = b.x + half < self.header.width;
-        let symbol = if rows && cols {
-            let (a, l) = self.neighbours(&b);
-            let smi = b.log2_size - 2;
-            let ctx = usize::from(b.log2_size - 3) * 4
-                + usize::from(l.is_some_and(|v| v.size_log2_mi < smi)) * 2
-                + usize::from(a.is_some_and(|v| v.size_log2_mi < smi));
-            r.symbol(
-                &mut self.cdfs.partition[ctx],
-                if b.log2_size == 3 { 4 } else { 10 },
-            )?
-        } else if !rows && !cols {
-            3
-        } else {
-            let (a, l) = self.neighbours(&b);
-            let smi = b.log2_size - 2;
-            let ctx = usize::from(b.log2_size - 3) * 4
-                + usize::from(l.is_some_and(|v| v.size_log2_mi < smi)) * 2
-                + usize::from(a.is_some_and(|v| v.size_log2_mi < smi));
-            let cdf = gather(
-                &self.cdfs.partition[ctx].icdf,
-                if rows { &HORZ_ALIKE } else { &VERT_ALIKE },
-            );
-            if r.fixed(&cdf, 2)? == 1 {
-                3
-            } else if rows {
-                2
-            } else {
-                1
+        let half = size.width_mi() / 2;
+        let quarter = half / 2;
+        let has_rows = mi_row + half < mi_rows;
+        let has_cols = mi_col + half < mi_cols;
+        let partition = self.partition_symbol(r, mi_col, mi_row, size, has_rows, has_cols)?;
+        let sub = size
+            .subsize(partition)
+            .ok_or(DecodeError::Malformed("AV1 partition of a block size"))?;
+        if partition == Partition::Split {
+            for (dy, dx) in [(0, 0), (0, half), (half, 0), (half, half)] {
+                self.partition(r, mi_col + dx, mi_row + dy, sub)?;
             }
-        };
-        match symbol {
-            0 => {
-                if b.x + size > self.header.width || b.y + size > self.header.height {
-                    return Err(DecodeError::Malformed("AV1 block outside frame"));
-                }
-                self.block(r, b)
-            }
-            3 if b.log2_size > 3 => {
-                for (dy, dx) in [(0, 0), (0, half), (half, 0), (half, half)] {
-                    self.partition(
-                        r,
-                        Block {
-                            x: b.x + dx,
-                            y: b.y + dy,
-                            log2_size: b.log2_size - 1,
-                        },
-                    )?;
-                }
-                Ok(())
-            }
-            _ => Err(DecodeError::Unsupported("AV1 nonsquare or sub8 partition")),
+            return Ok(());
         }
+        let split = size
+            .subsize(Partition::Split)
+            .ok_or(DecodeError::Malformed("AV1 partition of a block size"))?;
+        // (row offset, column offset, size) of each block, in coding order.
+        let blocks: &[(usize, usize, BlockSize)] = match partition {
+            Partition::None => &[(0, 0, sub)],
+            Partition::Horz => &[(0, 0, sub), (half, 0, sub)],
+            Partition::Vert => &[(0, 0, sub), (0, half, sub)],
+            Partition::HorzA => &[(0, 0, split), (0, half, split), (half, 0, sub)],
+            Partition::HorzB => &[(0, 0, sub), (half, 0, split), (half, half, split)],
+            Partition::VertA => &[(0, 0, split), (half, 0, split), (0, half, sub)],
+            Partition::VertB => &[(0, 0, sub), (0, half, split), (half, half, split)],
+            Partition::Horz4 => &[
+                (0, 0, sub),
+                (quarter, 0, sub),
+                (2 * quarter, 0, sub),
+                (3 * quarter, 0, sub),
+            ],
+            Partition::Vert4 => &[
+                (0, 0, sub),
+                (0, quarter, sub),
+                (0, 2 * quarter, sub),
+                (0, 3 * quarter, sub),
+            ],
+            Partition::Split => unreachable!("handled above"),
+        };
+        for &(dy, dx, block) in blocks {
+            // Blocks starting outside the frame are not coded: the second
+            // half of a HORZ/VERT at the frame edge (`hasRows`/`hasCols`)
+            // and the last strip of a 4-way split (§5.11.4).
+            if mi_row + dy < mi_rows && mi_col + dx < mi_cols {
+                self.leaf(r, mi_col + dx, mi_row + dy, block)?;
+            }
+        }
+        Ok(())
+    }
+    /// The partition type: `partition`, `split_or_horz` or `split_or_vert`
+    /// as the frame edge allows (§5.11.4), with the §8.3.2 context.
+    fn partition_symbol(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        mi_col: usize,
+        mi_row: usize,
+        size: BlockSize,
+        has_rows: bool,
+        has_cols: bool,
+    ) -> Result<Partition, DecodeError> {
+        if size.width_log2() < BlockSize::BLOCK_8X8.width_log2() {
+            return Ok(Partition::None);
+        }
+        if !has_rows && !has_cols {
+            return Ok(Partition::Split);
+        }
+        // Blocks decoded so far are square, so a neighbour's width and
+        // height are both its `size_log2_mi`.
+        let bsl = size.width_mi_log2();
+        let above = mi_row > 0 && self.mode_info.at(mi_row - 1, mi_col).size_log2_mi < bsl;
+        let left = mi_col > 0 && self.mode_info.at(mi_row, mi_col - 1).size_log2_mi < bsl;
+        let ctx =
+            usize::from(bsl - 1) * PARTITION_CONTEXTS + usize::from(left) * 2 + usize::from(above);
+        let cdf = &mut self.cdfs.partition[ctx];
+        if has_rows && has_cols {
+            let symbols = if size == BlockSize::BLOCK_8X8 {
+                PARTITION_SYMBOLS_8X8
+            } else if size == BlockSize::BLOCK_128X128 {
+                PARTITION_SYMBOLS_128X128
+            } else {
+                PARTITION_SYMBOLS
+            };
+            return Ok(PARTITIONS[r.symbol(cdf, symbols)?]);
+        }
+        // 128x128 blocks have no 4-way splits to fold in (§8.3.2).
+        let alike = if has_cols {
+            &VERT_ALIKE[..]
+        } else {
+            &HORZ_ALIKE[..]
+        };
+        let alike = if size == BlockSize::BLOCK_128X128 {
+            &alike[..alike.len() - 1]
+        } else {
+            alike
+        };
+        let split = r.fixed(&gather(&cdf.icdf, alike), 2)? == 1;
+        Ok(match (split, has_cols) {
+            (true, _) => Partition::Split,
+            (false, true) => Partition::Horz,
+            (false, false) => Partition::Vert,
+        })
+    }
+    /// One coded block: the square blocks of 8x8 and up in 64x64
+    /// superblocks go to the block layer; everything else is not decoded yet.
+    fn leaf(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        mi_col: usize,
+        mi_row: usize,
+        size: BlockSize,
+    ) -> Result<(), DecodeError> {
+        if self.superblock != BlockSize::BLOCK_64X64 {
+            return Err(DecodeError::Unsupported(
+                "AV1 blocks in 128x128 superblocks",
+            ));
+        }
+        if !size.is_square() || size.width_log2() < BlockSize::BLOCK_8X8.width_log2() {
+            return Err(DecodeError::Unsupported("AV1 rectangular and 4x4 blocks"));
+        }
+        let block = Block {
+            x: mi_col * MI_SIZE,
+            y: mi_row * MI_SIZE,
+            log2_size: size.width_log2(),
+        };
+        if block.x + block.size() > self.header.width || block.y + block.size() > self.header.height
+        {
+            return Err(DecodeError::Malformed("AV1 block outside frame"));
+        }
+        self.block(r, block)
     }
     fn block(&mut self, reader: &mut SymbolReader<'_>, block: Block) -> Result<(), DecodeError> {
         let (above, left) = self.neighbours(&block);
@@ -211,40 +334,9 @@ impl<'a> FrameDecoder<'a> {
             info.mv = mv;
             info.mode = kind;
         } else {
-            let symbol = if self.header.kind == FrameKind::Key {
-                let ctx = |v: Option<ModeInfo>| {
-                    v.map_or(0, |v| {
-                        usize::from(INTRA_MODE_CONTEXT[usize::from(v.intra_mode)])
-                    })
-                };
-                reader.symbol(&mut self.cdfs.kf_y_mode[ctx(above)][ctx(left)], INTRA_MODES)?
-            } else {
-                reader.symbol(&mut self.cdfs.y_mode[size_group(&block)], INTRA_MODES)?
-            };
-            let mode =
-                IntraMode::from_symbol(symbol).ok_or(DecodeError::Malformed("AV1 intra mode"))?;
-            luma = LumaIntra::plain(mode);
-            if let Some(ctx) = mode.angle_context() {
-                let delta = reader.symbol(&mut self.cdfs.angle_delta[ctx], ANGLE_DELTA_SYMBOLS)?;
-                luma.angle_delta = delta as i8 - MAX_ANGLE_DELTA;
-            }
-            let (allowed, symbols) = uv_mode_alphabet(&block);
-            let uv = reader.symbol(&mut self.cdfs.uv_mode[allowed][symbol], symbols)?;
-            if uv == UV_CFL_PRED {
-                alpha = Some(self.cfl_alpha(reader)?);
-            } else if uv != UV_DC_PRED {
-                return Err(DecodeError::Unsupported("AV1 chroma intra mode"));
-            }
-            // filter_intra_mode_info() (AV1 §5.11.24).
-            if self.filter_intra && mode == IntraMode::Dc && filter_intra_allowed(block.log2_size) {
-                let ctx = filter_intra_size_context(block.log2_size);
-                if reader.boolean(&mut self.cdfs.filter_intra[ctx])? {
-                    let filter =
-                        reader.symbol(&mut self.cdfs.filter_intra_mode, FILTER_INTRA_MODES)?;
-                    luma.filter = Some(FilterIntraMode::ALL[filter]);
-                }
-            }
-            info.intra_mode = symbol as u8;
+            let (symbol, intra, cfl) = self.intra_modes(reader, &block, above, left)?;
+            (luma, alpha) = (intra, cfl);
+            info.intra_mode = symbol;
         }
         let split = if self.header.tx_mode_select {
             self.tx_size(reader, &block, inter, skip, above, left)?
@@ -282,6 +374,54 @@ impl<'a> FrameDecoder<'a> {
             }
         }
         Ok(())
+    }
+    /// Luma and chroma intra modes of an intra block (§5.11.7, §5.11.22–24):
+    /// the luma mode symbol, its prediction and the `CfL` alphas.
+    fn intra_modes(
+        &mut self,
+        reader: &mut SymbolReader<'_>,
+        block: &Block,
+        above: Option<ModeInfo>,
+        left: Option<ModeInfo>,
+    ) -> Result<(u8, LumaIntra, Option<[i8; 2]>), DecodeError> {
+        let mut alpha = None;
+        let symbol = if self.header.kind == FrameKind::Key {
+            let ctx = |v: Option<ModeInfo>| {
+                v.map_or(0, |v| {
+                    usize::from(INTRA_MODE_CONTEXT[usize::from(v.intra_mode)])
+                })
+            };
+            reader.symbol(&mut self.cdfs.kf_y_mode[ctx(above)][ctx(left)], INTRA_MODES)?
+        } else {
+            reader.symbol(&mut self.cdfs.y_mode[size_group(block)], INTRA_MODES)?
+        };
+        let mode =
+            IntraMode::from_symbol(symbol).ok_or(DecodeError::Malformed("AV1 intra mode"))?;
+        let mut luma = LumaIntra::plain(mode);
+        if let Some(ctx) = mode.angle_context() {
+            if self.intra_edge_filter {
+                // Directional prediction reads filtered/upsampled edges.
+                return Err(DecodeError::Unsupported("AV1 intra edge filter"));
+            }
+            let delta = reader.symbol(&mut self.cdfs.angle_delta[ctx], ANGLE_DELTA_SYMBOLS)?;
+            luma.angle_delta = delta as i8 - MAX_ANGLE_DELTA;
+        }
+        let (allowed, symbols) = uv_mode_alphabet(block);
+        let uv = reader.symbol(&mut self.cdfs.uv_mode[allowed][symbol], symbols)?;
+        if uv == UV_CFL_PRED {
+            alpha = Some(self.cfl_alpha(reader)?);
+        } else if uv != UV_DC_PRED {
+            return Err(DecodeError::Unsupported("AV1 chroma intra mode"));
+        }
+        // filter_intra_mode_info() (AV1 §5.11.24).
+        if self.filter_intra && mode == IntraMode::Dc && filter_intra_allowed(block.log2_size) {
+            let ctx = filter_intra_size_context(block.log2_size);
+            if reader.boolean(&mut self.cdfs.filter_intra[ctx])? {
+                let filter = reader.symbol(&mut self.cdfs.filter_intra_mode, FILTER_INTRA_MODES)?;
+                luma.filter = Some(FilterIntraMode::ALL[filter]);
+            }
+        }
+        Ok((symbol as u8, luma, alpha))
     }
     /// Transform-size syntax of a block in a `TX_MODE_SELECT` frame (AV1
     /// §5.11.15–17), updating the transform-size contexts.

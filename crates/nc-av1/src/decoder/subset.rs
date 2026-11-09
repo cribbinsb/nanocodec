@@ -27,12 +27,6 @@ pub(super) fn check_sequence(seq: &Sequence) -> Result<(), DecodeError> {
     if seq.mono_chrome {
         unsupported("AV1 monochrome")?;
     }
-    if seq.use_128x128_superblock {
-        unsupported("AV1 128x128 superblocks")?;
-    }
-    if seq.enable_intra_edge_filter {
-        unsupported("AV1 intra edge filter")?;
-    }
     Ok(())
 }
 
