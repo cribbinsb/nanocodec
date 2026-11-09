@@ -78,3 +78,6 @@ hevc.intra_tu_depth = 0
 # the SVT bar but fails the long-GOP check (lowlight Q_low +3.8%), so it stays
 # off. Evidence: work/hevc-cpu/screens/{saoskip,saoskip-long,fastlevers-long}.log.
 hevc.sao_skip_unchanged = 1
+# Trellis quantisation is a Default quality arm (J_real quality -2.2% for
+# about +16% host / +23% Jetson CPU); Fast keeps the plain quantiser.
+quant.trellis = 0
