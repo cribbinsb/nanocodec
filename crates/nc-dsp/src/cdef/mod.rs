@@ -194,6 +194,10 @@ pub(crate) const MAX_WINDOW: usize = (8 + 2 * CDEF_PADDING) * (8 + 2 * CDEF_PADD
 /// reads while the plane itself is overwritten. Blocks away from the edges
 /// read it directly; the others get a padded 16-bit window of it (module
 /// docs). Reusable across frames.
+///
+/// The rows can be copied in a band at a time ([`Self::start`], then
+/// [`Self::fill_rows_to`]), just ahead of the blocks being filtered in place,
+/// so each band is copied while it is still in cache.
 #[derive(Debug, Clone, Default)]
 pub struct CdefSource {
     data: Vec<u8>,
@@ -210,13 +214,39 @@ impl CdefSource {
 
     /// Copy `plane` in. Storage only grows, for reuse across planes.
     pub fn fill_from(&mut self, plane: &nc_common::PlaneView<'_>) {
-        let (width, height) = (plane.width(), plane.height());
+        self.start(plane.width(), plane.height());
+        self.fill_rows_to(plane, plane.height());
+    }
+
+    /// Begin a `width` x `height` plane with no rows copied yet.
+    pub fn start(&mut self, width: usize, height: usize) {
         self.data.clear();
         self.data.reserve(width * height);
-        for row in plane.rows() {
-            self.data.extend_from_slice(row);
-        }
         (self.width, self.height) = (width, height);
+    }
+
+    /// Copy the rows of `plane` from the first not yet copied up to `end`
+    /// (exclusive, clamped to the plane). Rows already copied are kept: the
+    /// caller may have filtered the plane's own copy of them since.
+    ///
+    /// # Panics
+    ///
+    /// If `plane` is not the size given to [`Self::start`].
+    pub fn fill_rows_to(&mut self, plane: &nc_common::PlaneView<'_>, end: usize) {
+        assert_eq!(
+            (plane.width(), plane.height()),
+            (self.width, self.height),
+            "CDEF source and plane sizes differ"
+        );
+        for y in self.filled_rows()..end.min(self.height) {
+            self.data.extend_from_slice(plane.row(y));
+        }
+    }
+
+    /// Rows copied so far (all of them after [`Self::fill_from`]).
+    #[must_use]
+    pub fn filled_rows(&self) -> usize {
+        self.data.len().checked_div(self.width).unwrap_or(0)
     }
 
     /// Plane width in samples.

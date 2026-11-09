@@ -24,7 +24,7 @@
 //! `3 + (base_q_idx >> 6)`.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{CdefBlock, CdefSource, Dsp, Moments};
+use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSource, Dsp, Moments};
 
 use crate::modeinfo::ModeInfoGrid;
 
@@ -275,9 +275,7 @@ pub fn choose_superblocks(
     if !params.chroma_off() {
         for plane in [PlaneIndex::U, PlaneIndex::V] {
             let mut out = recon.plane_mut(plane).view_mut();
-            let input = &mut *storage;
-            input.fill_from(&out.as_view());
-            filter_plane(&dsp, input, &mut out, &units.list, params, plane);
+            filter_plane_in_place(&dsp, storage, &mut out, &units.list, params, plane);
         }
     }
     let mut out = recon.plane_mut(PlaneIndex::Y).view_mut();
@@ -323,14 +321,12 @@ pub fn apply_selected_with_source(
         .collect();
     for plane in PlaneIndex::ALL {
         let mut out = recon.plane_mut(plane).view_mut();
-        let input = &mut *storage;
-        input.fill_from(&out.as_view());
         let list = if plane == PlaneIndex::Y {
             &luma_units
         } else {
             &units.list
         };
-        filter_plane(&dsp, input, &mut out, list, params, plane);
+        filter_plane_in_place(&dsp, storage, &mut out, list, params, plane);
     }
 }
 
@@ -426,9 +422,7 @@ pub fn apply_with_source(
             );
             continue;
         }
-        let input = &mut *storage;
-        input.fill_from(&out.as_view());
-        filter_plane(&dsp, input, &mut out, &units.list, params, plane);
+        filter_plane_in_place(&dsp, storage, &mut out, &units.list, params, plane);
     }
 }
 
@@ -502,6 +496,68 @@ fn filter_plane(
     params: CdefParams,
     plane: PlaneIndex,
 ) {
+    let (filter, blocks) = plane_blocks(units, params, plane);
+    dsp.cdef_filter_blocks(
+        filter.size,
+        input,
+        &blocks,
+        filter.sec,
+        filter.damping,
+        output,
+    );
+}
+
+/// [`filter_plane`] in place: `plane` is both the unfiltered input and the
+/// output, with `storage` holding the unfiltered samples. The rows are
+/// copied into `storage` one 64x64 filter-block row at a time, just before
+/// that band is filtered, instead of the whole plane up front: each band is
+/// copied while it is in cache and read back soon after.
+fn filter_plane_in_place(
+    dsp: &Dsp,
+    storage: &mut CdefSource,
+    plane_view: &mut PlaneViewMut<'_>,
+    units: &[Unit],
+    params: CdefParams,
+    plane: PlaneIndex,
+) {
+    let (filter, blocks) = plane_blocks(units, params, plane);
+    // One filter-block row of this plane (64 luma rows, 32 chroma rows).
+    let band = FILTER_BLOCK_SIZE * filter.size / FILTER_UNIT_SIZE;
+    storage.start(plane_view.width(), plane_view.height());
+    let mut rest = blocks.as_slice();
+    while let Some(first) = rest.first() {
+        let band_end = (first.y / band + 1) * band;
+        let (now, later) = rest.split_at(rest.partition_point(|block| block.y < band_end));
+        // The band's blocks read up to CDEF_PADDING rows below it; rows
+        // above it were copied, still unfiltered, with the previous band.
+        storage.fill_rows_to(&plane_view.as_view(), band_end + CDEF_PADDING);
+        dsp.cdef_filter_blocks(
+            filter.size,
+            storage,
+            now,
+            filter.sec,
+            filter.damping,
+            plane_view,
+        );
+        rest = later;
+    }
+}
+
+/// Block size, secondary strength and damping shared by a plane's blocks.
+#[derive(Debug, Clone, Copy)]
+struct PlaneFilter {
+    size: usize,
+    sec: u8,
+    damping: u8,
+}
+
+/// The blocks of one plane that `params` changes, in raster order (as
+/// `units`), with their adjusted strengths and directions.
+fn plane_blocks(
+    units: &[Unit],
+    params: CdefParams,
+    plane: PlaneIndex,
+) -> (PlaneFilter, Vec<CdefBlock>) {
     let chroma = plane != PlaneIndex::Y;
     let shift = usize::from(chroma);
     let size = 8 >> shift;
@@ -511,7 +567,7 @@ fn filter_plane(
     } else {
         (i32::from(params.y_pri), secondary(params.y_sec))
     };
-    let blocks: Vec<CdefBlock> = units
+    let blocks = units
         .iter()
         .filter_map(|unit| {
             let adjusted = if chroma {
@@ -528,7 +584,12 @@ fn filter_plane(
             })
         })
         .collect();
-    dsp.cdef_filter_blocks(size, input, &blocks, sec as u8, damping, output);
+    let filter = PlaneFilter {
+        size,
+        sec: sec as u8,
+        damping,
+    };
+    (filter, blocks)
 }
 
 /// libaom `adjust_strength`: scale the luma primary strength by the block's

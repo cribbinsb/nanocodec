@@ -1006,6 +1006,10 @@ impl Dsp {
                 x + size <= width && y + size <= height,
                 "CDEF block outside the plane"
             );
+            assert!(
+                (y + size + reach).min(height) <= src.filled_rows(),
+                "CDEF block reads source rows not copied yet"
+            );
             let args = by_strength[usize::from(block.pri)]
                 .get_or_insert_with(|| CdefArgs::new(block.pri, sec, 0, damping))
                 .with_dir(block.dir);
