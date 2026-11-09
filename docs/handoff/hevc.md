@@ -3,6 +3,32 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Texture / VMAF NEG vs x265 superfast (2026-11-09)
+
+Pristine texture clips (adv12 held-out: Riverbed, TreesAndGrass,
+MountainBike 1080p), fixed QP with x265's key offset, P-frame BD vs x265
+superfast over 4 QPs, 40 frames: luma +23 / +17 / +18%, NEG +12 / +28 /
++17%. x265's settings (from its SEI): psy-rd 2, aq-mode 0, rdoq 0, no
+SAO, CTU 32 / min CU 8, TU depth 1 intra and inter.
+- **Structure is the gap.** On TreesAndGrass x265 puts 47% of the P area in
+  8x8 CUs and 36% in 16x16; we code ~90% as 32x32. Riverbed is 44% intra
+  for us, 69% for x265. Our HEVC has no NxN (4x4) intra PUs, no intra TU
+  split and an inter TU split only for 32x32 CUs; x265 uses all three (4x4
+  intra PUs: 20% of a bdd key's area). With 8x8 inter allowed
+  (`planner.inter_min_log2` 3) the new 8x8 blocks go to coarse intra and
+  lose (Riverbed +10%, pan_bdd +8%). A separate agent owns these features.
+- Ablations vs Default (Y / NEG BD): `hevc.sao_luma` 0 Y +2..+16%, NEG
+  -2..-5%; `hevc.shave_gap` 0 NEG +2..+8%; `hevc.chroma_qp_offset` 0 Y
+  and NEG -2..-4%, YUV +1..+7%; `planner.distortion_cap_per_lambda` 1
+  -1.2..-1.6% (Trees, MountainBike); exact transforms, pre-transform zero
+  1, full P intra, `planner.lambda_scale` 1, size cap off: within ±0.5%.
+- **Depth removal off** (`planner.depth_removal_th_32_16` = `_16_8` = 0):
+  TreesAndGrass -8.9% Y / -6.1% NEG at fixed QP, but J_real TRAIN
+  (18 clips incl. texture) WORSE: quality -1.3% full / +0.4% low (texture
+  low +2.8%), +3.1% instructions (AV1 +4.4 / +10.2%, not screened). It
+  helps at high rates and hurts low ones; a QP-dependent removal could keep
+  the high-rate half.
+
 ## Pan vs x265 superfast: diagnosis and Default cheap-vector refinement (2026-11-09)
 
 J_real board: HEVC Default loses pan to x265 superfast CBR (+8.4% full). The
