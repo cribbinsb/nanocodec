@@ -1570,10 +1570,9 @@ impl HevcBackend {
         let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
         let pred_block =
             PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
-        let abs_sum = self
-            .dsp
-            .residual_sad(size, &src_block, &pred_block, &mut residual[..], n);
-        let residual = &residual[..n * n];
+        // Most blocks are proven zero by the SAD bound below, so the SAD is
+        // taken first and the residual written only for the others.
+        let abs_sum = self.dsp.sad(size, &src_block, &pred_block);
         // 4x4 intra luma uses the DST (§8.6.4.2).
         let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
             .expect("transform sizes 4..32");
@@ -1584,12 +1583,14 @@ impl HevcBackend {
         // near-zero detail. Scale2 together with packed rows and SAO row4 saved
         // 12.71%/8.97% native bodycam/crowd CPU at +0.81% PSNR/+0.84% V1 BD-rate
         // over natural TRAIN; these are joint, not isolated, threshold results.
-        // See docs/handoff/overnight.md (control-fulltrain). Accumulating the
-        // bound during residual generation avoids another pass over the block.
+        // See docs/handoff/overnight.md (control-fulltrain).
         let mut nonzero = 0;
         let coded = if forward_bound(log2, u64::from(abs_sum))
             > quantization.pre_transform_zero_limit
         {
+            self.dsp
+                .residual(size, &src_block, &pred_block, &mut residual[..], n);
+            let residual = &residual[..n * n];
             // A second exact bound after the row pass skips column work
             // and quantisation on proven-zero blocks. Including the bound,
             // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
