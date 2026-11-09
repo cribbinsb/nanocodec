@@ -423,8 +423,25 @@ impl CodecBackend for Vp9Backend {
     /// -1.1%), no clip worse (pan -3.7%, bodycam -2.2%), PSNR -3.2%,
     /// MS-SSIM -2.2%, worst-1% Y -2.3%, VMAF NEG +0.2%; +4.3% instructions
     /// (30 frames 720p crowd q200).
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] =
-        &[("decision.codec_subpel_seed_lambdas", 0.0)];
+    ///
+    /// Trellis quantisation (`quant.*`, docs/handoff/trellis.md) of P-frame
+    /// luma, one survivor: `J_real` staged TRAIN (18 clips) at k 0.1 BETTER,
+    /// quality -1.3% full / -1.2% low, every class better (crowd -2.1%,
+    /// lowlight -2.0%, bodycam -1.4%, texture -1.1%, pan -0.9%, static
+    /// -0.5%), 1/18 clips worse (`static_meva_hospital` +0.4%), NEG -2.2%,
+    /// VMAF v1 -2.7%, no guard; periodic-key pulse 0.00 dB. CPU: P frames
+    /// +6.4% host (148.2 -> 157.7 M, q180), Jetson +11.2% (crowd q180): J
+    /// -0.3 with 2:1 weighting. Single-key long GOPs at equal rate, YUV per
+    /// third: airport 600 kbps +0.04/+0.07/+0.06 dB, chirla 150 kbps
+    /// +0.01/+0.04/-0.02, homes390 300 kbps -0.05/-0.08/-0.10. vp9-fast keeps
+    /// it off.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.codec_subpel_seed_lambdas", 0.0),
+        ("quant.trellis", 1.0),
+        ("quant.trellis_key", 0.0),
+        ("quant.trellis_states", 1.0),
+        ("quant.trellis_chroma", 0.0),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
