@@ -368,18 +368,20 @@ impl<B: CodecBackend> Encoder<B> {
         self.force_keyframe = true;
     }
 
+    /// `motion`: the frame's analysis, whose temporal noise only rate
+    /// control reads (measured here, so fixed QP skips it).
     fn frame_plan(
         &mut self,
         index: u64,
         frame_type: FrameType,
         references: FrameReferences,
         pre: Option<&PreAnalysis>,
-        residual_sigma: Option<f64>,
+        motion: Option<&MotionAnalysis>,
     ) -> FramePlan {
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
-            hint.residual_sigma = residual_sigma;
+            hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
             if let Some(aq) = self.aq.as_ref() {
                 hint.block_qp_offset = controller.effective_block_offset(aq.cells());
             }
@@ -787,7 +789,7 @@ impl<B: CodecBackend> Encoder<B> {
             frame_type,
             references,
             analysis.map(|a| &a.pre),
-            motion.and_then(|m| residual_sigma(&m.fine)),
+            motion,
         );
         self.frame_quantizer = plan.quantizer;
 

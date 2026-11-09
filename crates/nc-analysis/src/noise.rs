@@ -60,12 +60,15 @@ const FIRST_FRAME_FLAT_FRACTION: f32 = 0.1;
 /// (`matches`, the 8x8 motion field on the same grid).
 #[must_use]
 pub fn update(previous: f32, stats: &Grid<BlockStats>, matches: &Grid<MotionBlock>) -> f32 {
-    let mut candidates: Vec<(u32, u32)> = stats
+    // (variance, SAD) pairs packed into one integer that orders exactly as
+    // the pair does: the selection compares single `u64`s, about half the
+    // instructions of comparing tuples.
+    let mut candidates: Vec<u64> = stats
         .cells()
         .iter()
         .zip(matches.cells())
         .filter(|(s, _)| s.sum_sq_dev <= FLAT_MAX_VARIANCE * BLOCK_PIXELS as u32)
-        .map(|(s, m)| (s.sum_sq_dev, m.sad))
+        .map(|(s, m)| (u64::from(s.sum_sq_dev) << 32) | u64::from(m.sad))
         .collect();
     let wanted = (stats.cells().len() as f32 * FLAT_FRACTION) as usize;
     let count = wanted.min(candidates.len());
@@ -73,7 +76,7 @@ pub fn update(previous: f32, stats: &Grid<BlockStats>, matches: &Grid<MotionBloc
         return previous;
     }
     candidates.select_nth_unstable(count - 1);
-    let mut flat_sads: Vec<u32> = candidates[..count].iter().map(|&(_, sad)| sad).collect();
+    let mut flat_sads: Vec<u32> = candidates[..count].iter().map(|&key| key as u32).collect();
     let middle = flat_sads.len() / 2;
     let (_, &mut median, _) = flat_sads.select_nth_unstable(middle);
     let sigma = median as f32 / BLOCK_PIXELS / MEAN_ABS_DIFF_PER_SIGMA;
