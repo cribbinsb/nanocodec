@@ -278,9 +278,12 @@ avmdec, dav2d and our decoder.
     levels. 10-frame instructions −8.4% (P frames −13%); J_real proxy-4 vs
     0: −7.4% BETTER (full +0.3%, low +0.2%, dCPU −12.8%). Value 1 (only
     when the unsplit luma is all zero): −3.0% / BD ±0.
-    `av2.p_intra_{rd_candidates,delta_search,chroma_candidates}` (defaults
-    = key-frame search): {1, 1, 7} saves 4.7% of a P frame at +0.2% BD (pan),
-    unscreened. An early skip without residual trials when the prediction
+    `av2.p_intra_{rd_candidates,delta_search,chroma_candidates}`: P-frame
+    intra search. Default rd_candidates 1, chroma_candidates 7 (was 2 and
+    13): P −5.0% instructions, J_real proxy-6 clips −2.5% (quality +0.3%,
+    dCPU −4.7%, no guard). With `p_intra_modes=1` as well (−8.4%) J_real
+    is −4.4% but bodycam's worst-1% VMAF NEG is +19.8% (guard); modes 0
+    with chroma 1 saves 10.5%, unscreened. An early skip without residual trials when the prediction
     error is below k·λ saved under 1% and was dropped.
   - Shared intra candidates: `nc-encoder::IntraModeSet` (DC only,
     non-directional, extended; AV1's `av1.keyframe_intra_modes` now uses it,
