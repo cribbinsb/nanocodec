@@ -1300,6 +1300,13 @@ impl<B: CodecBackend> Encoder<B> {
                 recon,
             );
             None
+        } else if self.frame_decision_params.static_zero_vector >= 0.5
+            && frame.pre.is_some_and(|pre| is_static(pre, node))
+            && refresh.is_none_or(|w| w.allows(node, Mv::ZERO))
+        {
+            // A block pre-analysis finds unchanged since the reference's
+            // source: the zero vector, with no candidate or intra trials.
+            Some(PredictionMode::Inter(Mv::ZERO))
         } else {
             let skip_vector = self.backend.skip_vector(node);
             let search_mv = search_vector(frame.motion, node);

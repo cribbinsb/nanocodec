@@ -359,6 +359,12 @@ param_group! {
         // SAD per sample). A Fast lever; default off.
         intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
             "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
+        // A Fast lever (default off): static content should cost almost
+        // nothing to decide. Pre-analysis' static test is noise-aware
+        // (`nc_analysis::preanalysis`); the residual is still coded, so
+        // the backend's own skip tests decide whether anything is sent.
+        static_zero_vector: 0.0, [0.0, 1.0],
+            "1 codes inter blocks pre-analysis finds static with the zero vector, skipping candidate search, sub-sample refinement and the intra trial: faster on static content",
         // Encoder-side approximation (a Fast lever; default exact): the
         // ranking only needs relative distortions, and image rows are
         // strongly correlated. Sub-sample bilinear measurements keep every
