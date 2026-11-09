@@ -130,6 +130,21 @@ browser bench clips and settings, streams in `~/nanocodec-data/work/wasm-perf3/v
   J full +0.5%, J_real +0.2%, AMBIGUOUS, stopped before TRAIN (a Fast
   lever). An exact intra-RD rate bound (skip the inverse transform when
   lambda x bits already exceeds the best) saved only 0.04%: dropped.
+- Jetson at ff43987b (vvc-timing.sh, 2 reps): crowd_mot17_09 4.94 / 2.29 s
+  = **2.16x**, bodycam_bc1 6.96 / 2.98 s = **2.34x** HEVC (CTU 32; the
+  CTU64 agent measured CTU 64 a further -3.4% / -5.8%).
+- **Quantisation, for the successor** (crowd P frame, x86, 28.9M inclusive
+  in `recon::quantize`): forward DCT32 11.5M + DCT16 5.2M (exact
+  `hevc_forward_unless_zero`; the staged one is `vvc.fast_forward`,
+  AMBIGUOUS), quantize self 4.2M (SAD bound, residual, CodedGroups,
+  shave/SDH walk), level Vecs (`calloc` ~3.6M per frame: `quantize`
+  returns a `Vec<i32>` per plane per leaf, `intra::prediction` and the
+  inter prediction allocate too). Exact ideas: fixed-size level buffers
+  owned by the backend (no per-leaf allocation), chroma planes skipped by
+  the luma-scaled SAD bound before the residual, a 32x32 forward that
+  computes only the 16x16 low-frequency quadrant when the bound proves
+  the rest zero. Time every change on the Jetson (calloc/memset effects
+  differ there).
 - Next (CPU): fused 4-class SAO statistics in the quality agent's
   `sao::ctu_statistics` seam (once landed); a closed-form offset search
   and no picture clone in SAO; P-frame intra RD cost (exact: skip the
