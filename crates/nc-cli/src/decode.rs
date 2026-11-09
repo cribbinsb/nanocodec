@@ -157,6 +157,13 @@ impl Decoder {
             Codec::Vvc => Self::Vvc(Box::default()),
         }
     }
+    /// Hand a written picture back to decoders that reuse picture buffers
+    /// (as the browser player does); others drop it.
+    fn recycle(&mut self, picture: Picture) {
+        if let Self::Av1(decoder) = self {
+            decoder.recycle(picture);
+        }
+    }
     /// The picture a packet shows, if any (VP9 packets may hold only
     /// hidden frames).
     fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown>, String> {
@@ -196,6 +203,8 @@ fn decode_stream<R: BufRead>(
             if let Some(frame) = decoder.decode(frame.packet)? {
                 shown += 1;
                 output(&frame)?;
+                // The written buffer serves a later picture.
+                decoder.recycle(frame.picture);
             }
             Ok(())
         })?,
