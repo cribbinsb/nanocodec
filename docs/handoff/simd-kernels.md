@@ -41,6 +41,7 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | f8aba61 | AV1 directional zone 2: above part one interpolation run per row | scalar | Jetson 16x16 729 → 475 ns, 32x32 2733 → 1391, 64x64 10681 → 4650; exact |
 | av1-angle-simd | AV1 directional `Dsp::av1_intra_predict_angle`, all zones: byte 2-tap runs, zone-2/3 column runs + 8x8 register transposes | all | Jetson NEON vs old scalar, ns, 8/16/32/64: z1 92/185/340/874 → 66/100/199/699, z2 189/477/1396/4654 → 170/299/707/2305, z3 185/526/1730/5930 → 61/118/357/1398 (4x4 ≈ unchanged); AV1 airport key −21.5% Ir |
 | av1-angle-simd | AV1 smooth (per-ISA u16 lanes) and Paeth (generic `I16FilterLanes`), `Dsp::av1_intra_predict` | all | Jetson NEON vs scalar, ns, 8/16/32/64: smooth 86/196/697/2768 → 41/119/390/1396, Paeth 86/206/734/2744 → 51/136/487/1842; airport key −8.1% Ir |
+| 376d1c4 | NEON H.264 forward 4x4 in 16-bit lanes (two blocks per vector); 8x8 column pass widens after its first butterfly | NEON | 4x4 x16 247 → 144 ns; h264-fast crowd QP 39 Jetson −0.60% instr / −0.75% cycles (jperf), identical |
 | 27af47d | AV1 filter intra patch kernel, `Dsp::av1_intra_predict_filter` | all | NEON 1.4× (4x4) to 2.1× (16x16) over scalar |
 | 92614e1 | nc-av1 filter intra through the Dsp entry (encoder and decoder) | — | identical streams with the key-intra tools on |
 | c871d18 | AV2 directional runs as NEON byte kernels (u16 2-tap; 4-tap as split-sign u16 sums) | NEON | old generic NEON runs were 0.3–0.9x scalar; now luma 1.3–2.3x; Jetson AV2 −1.1% |
@@ -186,3 +187,31 @@ is per ISA in unsigned 16-bit lanes: `v = wy·top + (256−wy)·bottom` and
 average minus the carried bit). Now 1.5–2.8x scalar from 8x8; 4x4 smooth stays
 scalar (equal). Paeth is generic on `I16FilterLanes` (masks and blends), 4x4
 two rows per vector: 1.5–1.7x.
+
+## H.264 encoder kernels on the Jetson (av1-angle-simd, 2026-11-09)
+
+h264-fast self profile (Jetson perf, crowd QP 39, 150 f, head 3d2bd6f1):
+`decide_inter_leaf` 6.3%, `subpel<16>` 4.3%, CABAC `write_residual` 3.9%,
+`code_macroblock` 3.7%, `variance<16>` 3.5%, `sad_grid_best_64x64` 3.3%,
+`sad_4x4_macroblock` 3.2%, `h264_forward_8x8` 3.1%, `h264_forward_quantize_mb`
+2.9%, deblock luma 2.7% / chroma 1.6%, `sad_scan_16x16_even_rows` 2.4%, memcpy
+2.2%, `h264_luma` MC 1.7%. No hot kernel is scalar: SAD/SATD/variance/sub-pel
+(dotprod)/MC/residual are 4-25x scalar. Weak NEON kernels by checkasm ratio:
+`h264_quantize_4x4` / `_8x8` (1.0x: 32-bit products on `i32` buffers; a
+16-bit form would need `i16` coefficient storage through nc-h264, and the
+shared quantiser also serves HEVC with unbounded inputs), `h264_inverse_4x4`
+(1.3x), `h264_forward_4x4` (1.3x, fixed in 376d1c4).
+
+Tried and dropped (exact, identical streams, judged by `tools/dev/jperf.py`
+instructions and cycles, h264-fast QP 39, crowd + bodycam_bc1, 60 f):
+- quantising the 8x8 macroblock forward straight from the column-pass
+  registers (no coefficient store/reload): +0.13% instructions, cycles worse
+  (register pressure; the quantiser loads its factor table either way);
+- a whole-macroblock vertical-edge luma deblock kernel (three 8x8 tiles
+  transposed once for all four edges instead of each edge's own tile): bench
+  613 → 571 ns per fully filtered macroblock, but encode +0.8% instructions;
+  gated to macroblocks with 3+ filtered vertical edges it was instruction-flat
+  and +0.9% cycles. Most filtered macroblocks have one or two vertical edges.
+  `h264_deblock_mb_luma` / `_intra` stay in the checkasm bench for the next try.
+What is left in kernels is small (each candidate under ~0.5%); the large
+H.264 shares are decision and control code (h264-exact agent).

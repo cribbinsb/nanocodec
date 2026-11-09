@@ -78,9 +78,46 @@ pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, Block
     bench_av2_lines(dsp, push);
 }
 
+/// A whole H.264 luma macroblock, every edge filtered (bS 2; the
+/// macroblock edges bS 4 in the second run, as for intra).
+fn bench_h264_mb(
+    dsp: &Dsp,
+    input: &[u8; AREA],
+    push: &mut impl FnMut(&'static str, BlockSize, f64),
+) {
+    let mut output = *input;
+    let macroblock = BlockSize::new(16, 16).expect("block");
+    for (name, outer) in [
+        ("h264_deblock_mb_luma", 2),
+        ("h264_deblock_mb_luma_intra", 4),
+    ] {
+        let edge = |e: usize| nc_dsp::H264EdgeParams {
+            bs: [if e == 0 { outer } else { 2 }; 4],
+            tc0: [3; 4],
+            alpha: 40,
+            beta: 20,
+        };
+        let edges = nc_dsp::H264MbEdges {
+            mask: u8::MAX,
+            edges: [core::array::from_fn(edge), core::array::from_fn(edge)],
+        };
+        push(
+            name,
+            macroblock,
+            time(|| {
+                output.copy_from_slice(input);
+                let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                dsp.h264_deblock_mb_luma(&mut dst, EDGE, &edges);
+                u32::from(output[EDGE.1 * SIDE + EDGE.0])
+            }),
+        );
+    }
+}
+
 fn bench_edges(dsp: &Dsp, input: &[u8; AREA], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
     let block = BlockSize::new(8, 8).expect("block");
     let mut output = *input;
+    bench_h264_mb(dsp, input, push);
     for vertical in [false, true] {
         let names = if vertical {
             [
