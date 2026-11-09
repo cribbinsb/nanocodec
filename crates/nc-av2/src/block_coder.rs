@@ -1693,7 +1693,7 @@ impl BlockCoder {
                 &block,
                 source,
                 random_skip.is_some(),
-                (plane_sse[LUMA], luma_skipped.is_some()),
+                (plane_sse, luma_skipped.is_some()),
             )?
         };
         let keep_zero = random_skip.is_some();
@@ -1747,7 +1747,7 @@ impl BlockCoder {
     /// The cheapest residual coding of an inter block over its luma layouts,
     /// with its rate-distortion cost. An all-zero residual is dropped (it
     /// reconstructs as the skipped block, more cheaply) unless `keep_zero`.
-    /// `luma_sse` is the luma prediction error; `luma_skipped` codes no luma
+    /// `plane_sse` are the prediction's errors; `luma_skipped` codes no luma
     /// residual and tries only the unsplit layout
     /// ([`Self::skips_luma_before_transform`]).
     fn best_inter_coding(
@@ -1755,12 +1755,13 @@ impl BlockCoder {
         block: &InterBlock,
         source: &Picture,
         keep_zero: bool,
-        (luma_sse, luma_skipped): (u64, bool),
+        (plane_sse, luma_skipped): ([u64; 3], bool),
     ) -> Result<Option<(f64, Coded, Layout)>> {
         let (x, y, size) = (block.x, block.y, block.size);
+        let luma_sse = plane_sse[LUMA];
         let layouts = self.layouts(size.ilog2());
         let first = layouts[0].expect("at least one layout");
-        let chroma = self.code_inter_chroma(first, (x, y), source)?;
+        let chroma = self.code_inter_chroma(first, (x, y), (source, plane_sse))?;
         let mut best: Option<(f64, Coded, Layout)> = None;
         for (i, layout) in layouts.into_iter().enumerate() {
             let Some(layout) = layout else { continue };
@@ -1771,7 +1772,7 @@ impl BlockCoder {
             if luma_skipped {
                 self.prediction_luma(&mut coded, luma_sse, &chroma);
             } else {
-                self.code_inter(&mut coded, layout, (x, y), source, &chroma)?;
+                self.code_inter(&mut coded, layout, (x, y), (source, luma_sse), &chroma)?;
             }
             // Counted in u32 lanes: a usize count vectorizes two lanes wide
             // on aarch64, which perf showed hot on the Jetson.
@@ -1970,31 +1971,33 @@ impl BlockCoder {
     }
 
     /// Quantize and reconstruct the residual of the current inter prediction
-    /// with `layout`. The chroma planes are copied from `chroma`, the block's
-    /// chroma coding ([`Self::code_inter_chroma`]): chroma takes one transform
-    /// at the chroma block size under every luma layout, so it is coded once.
+    /// with `layout`, whose luma prediction error is `luma_sse`. The chroma
+    /// planes are copied from `chroma`, the block's chroma coding
+    /// ([`Self::code_inter_chroma`]): chroma takes one transform at the
+    /// chroma block size under every luma layout, so it is coded once.
     fn code_inter(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
-        source: &Picture,
+        (source, luma_sse): (&Picture, u64),
         chroma: &Coded,
     ) -> Result<()> {
         self.code_inter_plane(coded, layout, LUMA, (x, y), (source, Quantisation::Plain))?;
-        let luma = self.inter_plane_sse(coded, layout, LUMA, (x, y), source);
+        let luma = self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse));
         copy_chroma(coded, chroma);
         coded.distortion = luma + chroma.distortion;
         Ok(())
     }
 
-    /// The chroma planes of the current inter prediction coded with
-    /// `layout`'s chroma transforms, and their distortion.
+    /// The chroma planes of the current inter prediction (with errors
+    /// `plane_sse`, per plane) coded with `layout`'s chroma transforms, and
+    /// their distortion.
     fn code_inter_chroma(
         &mut self,
         layout: Layout,
         (x, y): (usize, usize),
-        source: &Picture,
+        (source, plane_sse): (&Picture, [u64; 3]),
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         let mut distortion = 0;
@@ -2006,7 +2009,8 @@ impl BlockCoder {
                 (x, y),
                 (source, Quantisation::Plain),
             )?;
-            distortion += self.inter_plane_sse(&chroma, layout, plane, (x, y), source);
+            distortion +=
+                self.inter_plane_sse(&chroma, layout, plane, (x, y), (source, plane_sse[plane]));
         }
         chroma.distortion = self.weighted_chroma(distortion);
         Ok(chroma)
@@ -2284,23 +2288,33 @@ impl BlockCoder {
 
     /// The squared error of `plane` of the inter coding `coded` (with
     /// `layout`) of the block at (`x`, `y`). Only the trials need it: the
-    /// final coding comes after the mode decision.
+    /// final coding comes after the mode decision. A plane without levels
+    /// reconstructs as the prediction, whose error `prediction_sse` the
+    /// coder already has (most trial planes code nothing).
     fn inter_plane_sse(
         &self,
         coded: &Coded,
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        source: &Picture,
+        (source, prediction_sse): (&Picture, u64),
     ) -> u64 {
-        sse(
-            &self.quantizer.dsp,
-            source,
-            PlaneIndex::ALL[plane],
-            plane_origin(plane, (x, y)),
-            1 << layout.plane_log2(plane),
-            &coded.pixels[plane],
-        )
+        let measure = || {
+            sse(
+                &self.quantizer.dsp,
+                source,
+                PlaneIndex::ALL[plane],
+                plane_origin(plane, (x, y)),
+                1 << layout.plane_log2(plane),
+                &coded.pixels[plane],
+            )
+        };
+        if coded.stats[plane].iter().all(|stats| stats.eob() == 0) {
+            debug_assert_eq!(prediction_sse, measure());
+            prediction_sse
+        } else {
+            measure()
+        }
     }
 
     /// Estimated bits of what `write` would code for the block at (`x`,
