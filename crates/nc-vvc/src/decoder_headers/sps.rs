@@ -247,7 +247,12 @@ mod tests {
         {
             let map = ChromaQpTable::hevc(3);
             let geometry = headers::Geometry::new(width, height, ctu_log2);
-            let bytes = headers::sps(&geometry, ColourInfo::default(), &map);
+            let bytes = headers::sps(
+                &geometry,
+                ColourInfo::default(),
+                &map,
+                headers::Tools::default(),
+            );
             let s = Sequence::parse(&bytes).unwrap();
             assert_eq!(
                 s.dimensions,

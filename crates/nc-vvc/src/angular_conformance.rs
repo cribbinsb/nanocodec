@@ -166,7 +166,7 @@ impl ForcedFrame {
         self.writer.encode_terminate(true);
         let mut coded = self.writer.finish();
         coded.trailing_bits();
-        let mut slice = headers::slice(self.qp, false, 0);
+        let mut slice = headers::slice(self.qp, false, 0, None);
         slice.extend(coded.into_bytes());
         let mut packet = Vec::new();
         headers::nal(
@@ -175,6 +175,7 @@ impl ForcedFrame {
                 &GEOMETRY,
                 nc_common::ColourInfo::default(),
                 &ChromaQpTable::identity(),
+                headers::Tools::default(),
             ),
             &mut packet,
         );

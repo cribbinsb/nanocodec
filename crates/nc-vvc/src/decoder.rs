@@ -32,6 +32,8 @@ pub struct Decoder {
     colour: nc_common::ColourInfo,
     /// The SPS's chroma QP map; `None` until an SPS arrives.
     chroma_qp: Option<ChromaQpTable>,
+    /// The SPS's optional tools.
+    tools: headers::Tools,
     reference: Option<Picture>,
     reference_border_ready: bool,
     next_poc: Option<u8>,
@@ -139,6 +141,7 @@ impl Decoder {
             let changed_profile = self.general_sequence.take().is_some();
             self.colour = info.colour;
             self.chroma_qp = Some(info.chroma_qp);
+            self.tools = info.tools;
             if changed_profile || self.geometry != Some(info.geometry) {
                 self.reference = None;
                 self.next_poc = None;
@@ -255,6 +258,7 @@ impl Decoder {
                         &rbsp,
                         &geometry,
                         &chroma_qp,
+                        self.tools,
                         predicted,
                         self.reference.as_ref(),
                         self.next_poc,
@@ -328,9 +332,13 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let mut r = BitReader::new(bytes);
     r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
-    let mut tools = nc_common::BitWriter::new();
-    headers::sps_tools(&mut tools);
-    r.skip_bits(tools.bit_len())?;
+    // `sps_sao_enabled_flag` then `sps_alf_enabled_flag` open the tools.
+    let tools = headers::Tools {
+        alf: r.read_bits(2)? & 1 != 0,
+    };
+    let mut written = nc_common::BitWriter::new();
+    headers::sps_tools(&mut written, tools);
+    r.skip_bits(written.bit_len() - 2)?;
     let mut colour = nc_common::ColourInfo::default();
     if r.read_bit()? {
         // The emitted colour-only VUI is exactly five bytes. Bound before reads.
@@ -342,13 +350,14 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
         colour.full_range = r.read_bit()?;
     }
-    if bytes != headers::sps(&geometry, colour, &chroma_qp) {
+    if bytes != headers::sps(&geometry, colour, &chroma_qp, tools) {
         return Err(DecodeError::Unsupported("VVC SPS tools"));
     }
     Ok(SequenceInfo {
         geometry,
         colour,
         chroma_qp,
+        tools,
     })
 }
 
@@ -357,12 +366,14 @@ struct SequenceInfo {
     geometry: headers::Geometry,
     colour: nc_common::ColourInfo,
     chroma_qp: ChromaQpTable,
+    tools: headers::Tools,
 }
 
 fn decode_slice(
     bytes: &[u8],
     geometry: &headers::Geometry,
     chroma_qp: &ChromaQpTable,
+    tools: headers::Tools,
     inter_frame: bool,
     reference: Option<&Picture>,
     next_poc: Option<u8>,
@@ -377,12 +388,23 @@ fn decode_slice(
                 "missing or out-of-order VVC reference",
             ));
         }
-        r.skip_bits(10)?; // L1-zero flag, P slice type, local RPL0/RPL1
+        r.skip_bits(4)?; // L1-zero flag, P slice type
+    } else if poc != 0 {
+        return Err(DecodeError::Malformed("VVC IDR POC"));
     } else {
-        if poc != 0 {
-            return Err(DecodeError::Malformed("VVC IDR POC"));
-        }
         r.skip_bits(1)?; // no-output flag
+    }
+    let alf = if tools.alf {
+        let enabled = r.read_bit()?;
+        if enabled {
+            r.skip_bits(headers::SLICE_ALF_BITS)?; // validated by the canonical header
+        }
+        Some(enabled)
+    } else {
+        None
+    };
+    if inter_frame {
+        r.skip_bits(6)?; // local RPL0/RPL1
     }
     let qp = 26i64 + i64::from(r.read_se()?);
     if !(0..=i64::from(headers::MAX_QP)).contains(&qp) {
@@ -391,7 +413,7 @@ fn decode_slice(
     let qp = qp as u32;
     r.skip_bits(3)?; // SAO luma/chroma and sign hiding flags, validated by canonical header
     r.trailing_bits()?;
-    let prefix = headers::slice(qp, inter_frame, poc);
+    let prefix = headers::slice(qp, inter_frame, poc, alf);
     if !bytes.starts_with(&prefix) {
         return Err(DecodeError::Unsupported("VVC slice header"));
     }
@@ -404,6 +426,7 @@ fn decode_slice(
     let mut picture = Picture::new(cw, ch, border)?;
     let mut motion = MotionGrid::new(cw, ch, geometry.ctu_log2);
     let mut sao = Vec::new();
+    let mut alf_decisions: Vec<crate::alf::CtbAlf> = Vec::new();
     let mut slice = SliceDecoder {
         reader: &mut reader,
         contexts: &mut contexts,
@@ -426,6 +449,18 @@ fn decode_slice(
                 left,
                 up,
             )?);
+            if alf == Some(true) {
+                let index = alf_decisions.len();
+                let left = (x > 0).then(|| alf_decisions[index - 1]);
+                let up = (y > 0).then(|| alf_decisions[index - columns]);
+                alf_decisions.push(crate::alf::code(
+                    slice.reader,
+                    slice.contexts,
+                    None,
+                    left,
+                    up,
+                )?);
+            }
             slice.motion.begin_ctu(x);
             slice.block(nc_encoder::Block::square(x, y, geometry.ctu_log2))?;
         }
@@ -435,6 +470,9 @@ fn decode_slice(
     }
     crate::filter::apply(dsp, &mut picture, &motion, [qp, chroma_qp.map(qp)]);
     crate::sao::apply(dsp, &mut picture, &sao, ctu);
+    if alf_decisions.iter().any(Option::is_some) {
+        crate::alf::Analysis::new(&picture, ctu).apply(&mut picture, &alf_decisions);
+    }
     Ok((picture, poc))
 }
 

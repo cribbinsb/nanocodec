@@ -42,6 +42,8 @@ nc_encoder::param_group! {
         // HEVC Default's 4: there, +0.5% / +0.75% PSNR-YUV / VMAF BD vs 2
         // for -2.7% instructions; SAO statistics are 18% of a VVC P frame
         // at every row (pan_jaad_0101 300 kbps, callgrind).
+        alf: 0.0, [0.0, 1.0],
+            "1 enables the luma adaptive loop filter with its 16 fixed filter sets, chosen per CTB by squared error and rate: sharper, more filter work",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
         sao_stats_row_step: 4.0, [1.0, 4.0],
@@ -143,6 +145,10 @@ pub struct VvcBackend {
     motion: MotionGrid,
     items: Vec<syntax::Item>,
     sao: Vec<crate::sao::CtuSao>,
+    /// The SPS's optional tools (`vvc.alf`).
+    tools: headers::Tools,
+    /// Each CTB's luma ALF decision this picture.
+    alf: Vec<crate::alf::CtbAlf>,
     /// The predictors of the block the engine is deciding (set by
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
     /// CTU starts): the engine prices many modes of one block on one grid.
@@ -253,6 +259,10 @@ impl CodecBackend for VvcBackend {
             quant_scratch: Box::default(),
             items: Vec::new(),
             sao: Vec::new(),
+            tools: headers::Tools {
+                alf: params.alf >= 0.5,
+            },
+            alf: Vec::new(),
             current: None,
             cached_luma: None,
             cached_luma_samples: Vec::new(),
@@ -377,6 +387,7 @@ impl CodecBackend for VvcBackend {
         };
         self.items.clear();
         self.sao.clear();
+        self.alf.clear();
         self.inter = plan.frame_type == FrameType::Inter;
         self.poc = if self.inter { self.next_poc } else { 0 };
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
@@ -520,12 +531,21 @@ impl CodecBackend for VvcBackend {
             self.geometry.ctu_size(),
         );
         crate::sao::apply(&self.dsp, recon, &self.sao, self.geometry.ctu_size());
+        self.alf.clear();
+        if self.tools.alf {
+            let ctu = self.geometry.ctu_size();
+            let analysis = crate::alf::Analysis::new(recon, ctu);
+            self.alf = analysis.decide(source, self.lambda, &self.contexts);
+            analysis.apply(recon, &self.alf);
+        }
     }
     fn commit_frame(&mut self) {
         // Recode attempts and dropped frames must not advance the reference POC.
         self.next_poc = self.poc.wrapping_add(1);
     }
     fn end_frame(&mut self) -> Vec<u8> {
+        // A picture whose CTBs all leave ALF off disables it in its slice.
+        let alf_enabled = self.alf.iter().any(Option::is_some);
         let mut cabac = CabacWriter::new();
         let mut contexts = Contexts::new(self.qp, self.inter);
         for item in &self.items {
@@ -543,6 +563,17 @@ impl CodecBackend for VvcBackend {
                         (*y > 0).then(|| params(index - columns)),
                     )
                     .expect("valid SAO");
+                    if alf_enabled {
+                        let decision = |i: usize| self.alf[i];
+                        crate::alf::code(
+                            &mut cabac,
+                            &mut contexts,
+                            decision(index),
+                            (*x > 0).then(|| decision(index - 1)),
+                            (*y > 0).then(|| decision(index - columns)),
+                        )
+                        .expect("valid ALF");
+                    }
                 }
                 syntax::Item::Split { context, split } => {
                     cabac.encode_bin(&mut contexts.split[*context], *split);
@@ -555,13 +586,18 @@ impl CodecBackend for VvcBackend {
         cabac.encode_terminate(true);
         let mut coded = cabac.finish();
         coded.trailing_bits();
-        let mut slice = headers::slice(self.qp, self.inter, self.poc);
+        let mut slice = headers::slice(
+            self.qp,
+            self.inter,
+            self.poc,
+            self.tools.alf.then_some(alf_enabled),
+        );
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();
         if !self.inter {
             headers::nal(
                 headers::SPS_NUT,
-                &headers::sps(&self.geometry, self.colour, &self.chroma_qp),
+                &headers::sps(&self.geometry, self.colour, &self.chroma_qp, self.tools),
                 &mut out,
             );
             headers::nal(headers::PPS_NUT, &headers::pps(&self.geometry), &mut out);

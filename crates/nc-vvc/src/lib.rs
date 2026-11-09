@@ -3,6 +3,7 @@
 //! Native 8-bit 4:2:0, quadtree intra/forward inter prediction, full DCT-II
 //! residuals, deblocking and SAO. Experimental, without a tuned quality preset.
 #![forbid(unsafe_code)]
+mod alf;
 mod backend;
 mod cabac;
 mod chroma;

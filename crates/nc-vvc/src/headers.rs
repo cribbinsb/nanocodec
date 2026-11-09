@@ -64,12 +64,23 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
     nal::write_nal_unit(&[0, (kind << 3) | 1], rbsp, out);
 }
 
+/// The optional coding tools a stream's SPS enables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tools {
+    /// `sps_alf_enabled_flag` (luma, fixed filter sets: `alf.rs`).
+    pub alf: bool,
+}
+
 /// The SPS up to the VUI flag, around the chroma QP table: [`sps_head`],
 /// the table, then [`sps_tools`].
-pub(crate) fn sps_prefix(geometry: &Geometry, chroma_qp: &ChromaQpTable) -> BitWriter {
+pub(crate) fn sps_prefix(
+    geometry: &Geometry,
+    chroma_qp: &ChromaQpTable,
+    tools: Tools,
+) -> BitWriter {
     let mut w = sps_head(geometry);
     chroma_qp.write(&mut w);
-    sps_tools(&mut w);
+    sps_tools(&mut w, tools);
     w
 }
 
@@ -141,9 +152,12 @@ pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
 }
 
 /// The SPS's fixed tool flags after the chroma QP table, up to the VUI flag.
-pub(crate) fn sps_tools(w: &mut BitWriter) {
+pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_bit(true); // SAO
-    w.put_bit(false); // ALF
+    w.put_bit(tools.alf); // sps_alf_enabled_flag
+    if tools.alf {
+        w.put_bit(false); // sps_ccalf_enabled_flag
+    }
     w.put_bit(false); // LMCS
     w.put_bit(false); // weighted prediction
     w.put_bit(false); // weighted biprediction
@@ -189,8 +203,9 @@ pub(crate) fn sps(
     geometry: &Geometry,
     colour: nc_common::ColourInfo,
     chroma_qp: &ChromaQpTable,
+    tools: Tools,
 ) -> Vec<u8> {
-    let mut w = sps_prefix(geometry, chroma_qp);
+    let mut w = sps_prefix(geometry, chroma_qp, tools);
     w.put_bit(colour.is_signalled());
     if colour.is_signalled() {
         let mut vui = BitWriter::new();
@@ -259,7 +274,13 @@ pub(crate) fn pps(geometry: &Geometry) -> Vec<u8> {
     w.into_bytes()
 }
 
-pub(crate) fn slice(qp: u32, inter: bool, poc: u8) -> Vec<u8> {
+/// Bits of the slice's ALF syntax after `sh_alf_enabled_flag` 1: no luma
+/// APS (`sh_num_alf_aps_ids_luma` 0, CTBs choose fixed sets), Cb and Cr off.
+pub(crate) const SLICE_ALF_BITS: usize = 5;
+
+/// The slice header with its embedded picture header. `alf`: `None` when
+/// the SPS has no ALF, else `sh_alf_enabled_flag` (luma only).
+pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<bool>) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
     w.put_bit(!inter); // IRAP
@@ -276,12 +297,14 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8) -> Vec<u8> {
     if inter {
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
         w.put_ue(1); // P slice
+        slice_alf(&mut w, alf);
         w.put_ue(1); // one entry in local RPL0
         w.put_ue(0); // abs_delta_poc_st minus one: previous coded picture
         w.put_bit(true); // negative POC delta
         w.put_ue(0); // empty local RPL1
     } else {
         w.put_bit(false); // no_output_of_prior_pics_flag
+        slice_alf(&mut w, alf);
     }
     w.put_se(qp as i32 - 26);
     w.put_bit(true); // luma SAO enabled
@@ -289,4 +312,16 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8) -> Vec<u8> {
     w.put_bit(true); // sh_sign_data_hiding_used_flag (no dependent quantization)
     w.trailing_bits(); // byte_alignment before CABAC
     w.into_bytes()
+}
+
+/// `sh_alf_enabled_flag` and, when set, [`SLICE_ALF_BITS`] more.
+fn slice_alf(w: &mut BitWriter, alf: Option<bool>) {
+    if let Some(enabled) = alf {
+        w.put_bit(enabled);
+        if enabled {
+            w.put_bits(0, 3); // sh_num_alf_aps_ids_luma
+            w.put_bit(false); // sh_alf_cb_enabled_flag
+            w.put_bit(false); // sh_alf_cr_enabled_flag
+        }
+    }
 }
