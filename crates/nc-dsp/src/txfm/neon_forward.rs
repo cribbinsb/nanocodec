@@ -15,12 +15,13 @@ use crate::codec_txfm::generic::as_uninit;
 use crate::simd::I32Lanes;
 use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
-    int16x8_t, int32x4_t, vabsq_s16, vaddq_s16, vcombine_s16, vdupq_n_s16, vdupq_n_s32,
-    vdupq_n_u16, vget_high_s16, vget_low_s16, vld1q_s16, vmaxvq_u16, vmlal_n_s16, vmovl_s16,
-    vmovn_s32, vmull_n_s16, vmulq_n_s32, vqaddq_u16, vqrdmulhq_n_s16, vreinterpretq_s16_s64,
-    vreinterpretq_s32_s16, vreinterpretq_s64_s32, vreinterpretq_u16_s16, vrshlq_s32,
-    vrshrn_high_n_s32, vrshrn_n_s32, vrshrq_n_s16, vrshrq_n_s32, vshlq_n_s16, vst1q_s16, vst1q_s32,
-    vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+    int16x8_t, int32x4_t, vabsq_s16, vaddq_s16, vaddq_s32, vcombine_s16, vdupq_n_s16, vdupq_n_s32,
+    vdupq_n_u16, vget_high_s16, vget_low_s16, vld1q_s16, vld1q_s32, vmaxq_s32, vmaxvq_u16,
+    vminq_s32, vmlal_n_s16, vmovl_s16, vmovn_s32, vmull_n_s16, vmulq_n_s32, vqaddq_u16, vqmovn_s32,
+    vqrdmulhq_n_s16, vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s32,
+    vreinterpretq_u16_s16, vrshlq_s32, vrshrn_high_n_s32, vrshrn_n_s32, vrshrq_n_s16, vrshrq_n_s32,
+    vshlq_n_s16, vst1q_s16, vst1q_s32, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16,
+    vtrn2q_s32, vtrn2q_s64,
 };
 use core::mem::MaybeUninit;
 
@@ -207,6 +208,87 @@ pub(crate) unsafe fn hevc_rows<const N: usize>(
         unsafe { vst1q_s16(dc_lanes.as_mut_ptr(), dc.0) };
         for (i, value) in dc_lanes.into_iter().enumerate() {
             out[(r0 + i) * N].write(i32::from(value) << (5 - N.ilog2()));
+        }
+    }
+}
+
+/// Approximate HEVC column pass in eight 16-bit lanes (eight columns per
+/// vector), with the results of the generic staged columns
+/// (`codec_txfm::generic::staged_hevc_pass`): inputs clamped to
+/// `STAGED_COLUMN_LIMIT` and scaled by the block's `2^input_scale`
+/// (`generic::column_input_scale`, rounded) stay within the staged rows'
+/// range, so every stage fits i16; outputs are scaled by 181, rounded by
+/// `pass_shift + 1 + input_scale` and clamped to 16 bits; the DC row is
+/// exact.
+/// # Safety
+/// NEON is enabled; N is 16/32; `m` and `out` hold N * N values.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn hevc_columns<const N: usize>(m: &[i32], pass_shift: u32, out: &mut [i32]) {
+    use crate::codec_txfm::generic::{STAGED_COLUMN_LIMIT, column_input_scale};
+    assert!(matches!(N, 16 | 32));
+    let (m, out) = (&m[..N * N], &mut out[..N * N]);
+    let input_scale = column_input_scale(m);
+    let input_shift = vdupq_n_s32(input_scale);
+    let (low_limit, high_limit) = (
+        vdupq_n_s32(-STAGED_COLUMN_LIMIT),
+        vdupq_n_s32(STAGED_COLUMN_LIMIT),
+    );
+    let output_shift = vdupq_n_s32(-(pass_shift as i32 + 1 + input_scale));
+    let dc_shift = vdupq_n_s32(-(pass_shift as i32));
+    let mut output = [Column::splat(0); N];
+    for c0 in (0..N).step_by(8) {
+        let mut dc = [vdupq_n_s32(0); 2];
+        let input: [Column; N] = core::array::from_fn(|r| {
+            let row = &m[r * N + c0..][..8];
+            // SAFETY: `row` holds eight values; NEON is enabled.
+            unsafe {
+                let halves = [vld1q_s32(row.as_ptr()), vld1q_s32(row.as_ptr().add(4))];
+                dc[0] = vaddq_s32(dc[0], halves[0]);
+                dc[1] = vaddq_s32(dc[1], halves[1]);
+                let clamped = halves.map(|h| vminq_s32(vmaxq_s32(h, low_limit), high_limit));
+                // A rounding shift by `input_scale` (left when positive);
+                // the result fits 16 bits.
+                let scaled = clamped.map(|h| vrshlq_s32(h, input_shift));
+                Column(vcombine_s16(vmovn_s32(scaled[0]), vmovn_s32(scaled[1])))
+            }
+        });
+        match N {
+            16 => dct::fdct16::<Column>(
+                input.as_slice().try_into().unwrap(),
+                output.as_mut_slice().try_into().unwrap(),
+                cospi(12),
+                12,
+            ),
+            _ => dct::fdct32::<Column>(
+                input.as_slice().try_into().unwrap(),
+                output.as_mut_slice().try_into().unwrap(),
+                cospi(12),
+                12,
+            ),
+        }
+        for (k, coefficient) in output.iter().enumerate() {
+            let dest = &mut out[k * N + c0..][..8];
+            let halves = if k == 0 {
+                // Exact DC: the mean of each column, as the exact pass.
+                dc.map(|d| vrshlq_s32(vmulq_n_s32(d, 64), dc_shift))
+            } else {
+                [
+                    vrshlq_s32(
+                        vmulq_n_s32(vmovl_s16(vget_low_s16(coefficient.0)), 181),
+                        output_shift,
+                    ),
+                    vrshlq_s32(
+                        vmulq_n_s32(vmovl_s16(vget_high_s16(coefficient.0)), 181),
+                        output_shift,
+                    ),
+                ]
+            };
+            // SAFETY: two stores fill `dest`; the saturating narrow and
+            // widen clamp to 16 bits, as the exact pass does.
+            unsafe {
+                vst1q_s32(dest.as_mut_ptr(), vmovl_s16(vqmovn_s32(halves[0])));
+                vst1q_s32(dest.as_mut_ptr().add(4), vmovl_s16(vqmovn_s32(halves[1])));
+            }
         }
     }
 }

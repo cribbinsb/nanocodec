@@ -67,7 +67,9 @@ pub use av2_txfm::Av2TxSize;
 pub use av2_txfm::typed::{Av2Kernel, Av2TxType};
 pub use block::BlockSize;
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefBlock, CdefSource};
-pub use codec_txfm::{H264Quantizer, HevcQuantizer, HevcTransform, VvcQuantizer};
+pub use codec_txfm::{
+    H264Quantizer, HevcForwardStaging, HevcQuantizer, HevcTransform, VvcQuantizer,
+};
 pub use cpu::Isa;
 pub use deblock::av1::{AV1_EDGE_LINES, AV1_EDGE_REACH, Av1EdgeFilter, Av1FilterLength};
 pub use deblock::av2::{AV2_EDGE_LINES, Av2EdgeFilter};

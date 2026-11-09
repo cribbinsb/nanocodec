@@ -26,7 +26,7 @@
 use std::cell::RefCell;
 
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
-use nc_dsp::{BlockSize, Dsp, HevcQuantizer, HevcTransform};
+use nc_dsp::{BlockSize, Dsp, HevcForwardStaging, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, RefreshWindow, long_term_slot,
@@ -212,17 +212,40 @@ impl FrameQuantization {
     }
 }
 
-/// Which forward transform sizes use the staged row approximation
-/// (`hevc.fast_forward16`, `hevc.fast_forward32`).
+/// The staged (AV1-butterfly) passes of the 16- and 32-point forwards:
+/// rows (`hevc.fast_forward16`, `hevc.fast_forward32`) and, on top of the
+/// 32-point rows, columns (`hevc.fast_forward32_columns`).
 #[derive(Debug, Clone, Copy)]
 struct FastForward {
-    rows16: bool,
-    rows32: bool,
+    staging16: HevcForwardStaging,
+    staging32: HevcForwardStaging,
 }
 
 impl FastForward {
-    fn applies(self, n: usize) -> bool {
-        (n == 16 && self.rows16) || (n == 32 && self.rows32)
+    fn new(params: &HevcParams) -> Self {
+        Self {
+            // No 16-point column lever: see `fast_forward32_columns`.
+            staging16: Self::staging_of(params.fast_forward16, 0.0),
+            staging32: Self::staging_of(params.fast_forward32, params.fast_forward32_columns),
+        }
+    }
+
+    /// From the rows and columns levers of one size.
+    fn staging_of(rows: f32, columns: f32) -> HevcForwardStaging {
+        match (rows >= 0.5, columns >= 0.5) {
+            (false, _) => HevcForwardStaging::Exact,
+            (true, false) => HevcForwardStaging::Rows,
+            (true, true) => HevcForwardStaging::RowsAndColumns,
+        }
+    }
+
+    /// The staging of an `n`-point forward.
+    fn staging(self, n: usize) -> HevcForwardStaging {
+        match n {
+            16 => self.staging16,
+            32 => self.staging32,
+            _ => HevcForwardStaging::Exact,
+        }
     }
 }
 
@@ -500,6 +523,15 @@ nc_encoder::param_group! {
             "encoder-only staged16-point row approximation retaining column zero bound",
         fast_forward32: 1.0, [0.0, 1.0],
             "encoder-only staged32-point row approximation retaining column zero bound",
+        // Staged 32-point columns on top of staged rows (needs the rows
+        // lever on): relative coefficient error 1.0% against 0.73% for rows
+        // alone (codec_txfm tests); the 2-D DC stays exact. Jetson
+        // (crowd 720p hevc-fast QP 47): staged32_bounded 2.69% -> 1.72% of
+        // cycles. Staged 16-point columns saved nothing there (6.46% ->
+        // 6.56%), so they have no lever. Default off (byte-identical)
+        // until screened.
+        fast_forward32_columns: 0.0, [0.0, 1.0],
+            "encoder-only staged32-point column approximation on top of staged rows",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
         // Full21 TRAIN PSNR/V1 BD+1.525%/+1.161%; held-out+.771%/+.011%.
@@ -693,10 +725,7 @@ impl CodecBackend for HevcBackend {
             rounding,
             frame_quantization,
             column_zero_scale: params.column_zero_scale,
-            fast_forward: FastForward {
-                rows16: params.fast_forward16 >= 0.5,
-                rows32: params.fast_forward32 >= 0.5,
-            },
+            fast_forward: FastForward::new(&params),
             pre_transform_zero_scale: params.pre_transform_zero_scale,
             tu16_chroma_concentration_q16: (params.tu16_chroma_concentration * 65536.0).round()
                 as u32,
@@ -1457,9 +1486,10 @@ impl HevcBackend {
         out: &mut [i32],
     ) -> bool {
         let n = transform.side();
-        if self.fast_forward.applies(n) {
+        let staging = self.fast_forward.staging(n);
+        if staging != HevcForwardStaging::Exact {
             self.dsp
-                .hevc_forward_approx_rows_unless_zero(transform, residual, n, limit, out)
+                .hevc_forward_staged_unless_zero(transform, residual, n, limit, staging, out)
         } else if n >= 16 {
             self.dsp
                 .hevc_forward_unless_zero(transform, residual, n, limit, out)

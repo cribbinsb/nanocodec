@@ -3,7 +3,9 @@
 //! the best ISA against scalar. `nc-checkasm` repeats the ISA comparison on
 //! many more inputs.
 
-use super::{DCT32, DST4, H264Quantizer, HevcQuantizer, HevcTransform, QUANT_MF_8X8_POS};
+use super::{
+    DCT32, DST4, H264Quantizer, HevcForwardStaging, HevcQuantizer, HevcTransform, QUANT_MF_8X8_POS,
+};
 use crate::{Dsp, Isa};
 
 /// xorshift64 values in `-amplitude..=amplitude`.
@@ -615,76 +617,93 @@ fn hevc_separate_quantisation_matches_in_place_at_all_qps() {
     }
 }
 
+/// The encoder-side staged forwards under test.
+const STAGINGS: [HevcForwardStaging; 2] =
+    [HevcForwardStaging::Rows, HevcForwardStaging::RowsAndColumns];
+
 #[test]
 fn hevc_staged_rows_bound_matches_full_approximation_and_isa() {
     let [scalar, best] = dsps();
     let mut rng = Rng(0x6b0f_c011_2026_55aa);
-    for log2 in [4, 5] {
-        let n = 1usize << log2;
-        let transform = HevcTransform::dct(log2).unwrap();
-        for (bias, amplitude) in [
-            (-255, 0),
-            (-1, 0),
-            (0, 0),
-            (1, 0),
-            (255, 0),
-            (0, 1),
-            (0, 16),
-            (0, 255),
-            (32, 2),
-            (-32, 2),
-        ] {
-            let stride = n + 5;
-            let mut input = vec![0i16; stride * n];
-            for row in input.chunks_exact_mut(stride) {
-                for value in &mut row[..n] {
-                    *value = (bias + rng.next(amplitude)).clamp(-255, 255) as i16;
+    for staging in STAGINGS {
+        for log2 in [4, 5] {
+            let n = 1usize << log2;
+            let transform = HevcTransform::dct(log2).unwrap();
+            for (bias, amplitude) in [
+                (-255, 0),
+                (-1, 0),
+                (0, 0),
+                (1, 0),
+                (255, 0),
+                (0, 1),
+                (0, 16),
+                (0, 255),
+                (32, 2),
+                (-32, 2),
+            ] {
+                let stride = n + 5;
+                let mut input = vec![0i16; stride * n];
+                for row in input.chunks_exact_mut(stride) {
+                    for value in &mut row[..n] {
+                        *value = (bias + rng.next(amplitude)).clamp(-255, 255) as i16;
+                    }
                 }
-            }
-            let mut raw = vec![0; n * n];
-            scalar.hevc_forward(transform, &input, stride, &mut raw);
-            let mut expected = vec![0; n * n];
-            scalar.hevc_forward_approx_rows_unless_zero(
-                transform,
-                &input,
-                stride,
-                0,
-                &mut expected,
-            );
-            for limit in [0, 1, 7, 31, 127, 511, 4095] {
-                let mut reference = vec![i32::MIN; n * n];
-                let survives = scalar.hevc_forward_approx_rows_unless_zero(
+                let mut raw = vec![0; n * n];
+                scalar.hevc_forward(transform, &input, stride, &mut raw);
+                let mut expected = vec![0; n * n];
+                scalar.hevc_forward_staged_unless_zero(
                     transform,
                     &input,
                     stride,
-                    limit,
-                    &mut reference,
+                    0,
+                    staging,
+                    &mut expected,
                 );
-                let mut scalar_approx = None;
-                for dsp in [&scalar, &best] {
-                    let mut got = vec![i32::MIN; n * n + 3];
-                    assert_eq!(
-                        dsp.hevc_forward_approx_rows_unless_zero(
-                            transform, &input, stride, limit, &mut got
-                        ),
-                        survives
+                for limit in [0, 1, 7, 31, 127, 511, 4095] {
+                    let mut reference = vec![i32::MIN; n * n];
+                    let survives = scalar.hevc_forward_staged_unless_zero(
+                        transform,
+                        &input,
+                        stride,
+                        limit,
+                        staging,
+                        &mut reference,
                     );
-                    if survives {
-                        for row in 0..n {
-                            assert_eq!(got[row * n], raw[row * n], "horizontal DC column, n={n}");
-                        }
-                        assert_eq!(&got[..n * n], &expected);
-                        assert!(got[..n * n].iter().all(|&v| (-32768..=32767).contains(&v)));
-                        if let Some(ref reference) = scalar_approx {
-                            assert_eq!(&got[..n * n], reference);
+                    let mut scalar_approx = None;
+                    for dsp in [&scalar, &best] {
+                        let mut got = vec![i32::MIN; n * n + 3];
+                        assert_eq!(
+                            dsp.hevc_forward_staged_unless_zero(
+                                transform, &input, stride, limit, staging, &mut got
+                            ),
+                            survives
+                        );
+                        if survives {
+                            // Staged rows keep the horizontal-DC column exact,
+                            // staged columns the 2-D DC.
+                            if staging == HevcForwardStaging::Rows {
+                                for row in 0..n {
+                                    assert_eq!(
+                                        got[row * n],
+                                        raw[row * n],
+                                        "horizontal DC column, n={n}"
+                                    );
+                                }
+                            }
+                            assert_eq!(got[0], raw[0], "DC, n={n}");
+                            assert_eq!(&got[..n * n], &expected);
+                            assert!(got[..n * n].iter().all(|&v| (-32768..=32767).contains(&v)));
+                            if let Some(ref reference) = scalar_approx {
+                                assert_eq!(&got[..n * n], reference);
+                            } else {
+                                scalar_approx = Some(got[..n * n].to_vec());
+                            }
                         } else {
-                            scalar_approx = Some(got[..n * n].to_vec());
+                            assert!(expected.iter().all(|&v| v.unsigned_abs() <= limit));
+                            assert!(got[..n * n].iter().all(|&v| v == i32::MIN));
                         }
-                    } else {
-                        assert!(expected.iter().all(|&v| v.unsigned_abs() <= limit));
-                        assert!(got[..n * n].iter().all(|&v| v == i32::MIN));
+                        assert!(got[n * n..].iter().all(|&v| v == i32::MIN));
                     }
-                    assert!(got[n * n..].iter().all(|&v| v == i32::MIN));
                 }
             }
         }
@@ -695,43 +714,46 @@ fn hevc_staged_rows_bound_matches_full_approximation_and_isa() {
 fn hevc_staged_rows_report_small_coefficient_error() {
     let [scalar, best] = dsps();
     let mut rng = Rng(0x32c0_16c0_2026_9933);
-    for log2 in [4, 5] {
-        let n = 1usize << log2;
-        let transform = HevcTransform::dct(log2).unwrap();
-        for amplitude in [1, 4, 16, 64, 255] {
-            let (mut energy, mut error, mut max_error) = (0i64, 0i64, 0i32);
-            for _ in 0..16 {
-                let input: Vec<i16> = (0..n * n).map(|_| rng.next(amplitude) as i16).collect();
-                let mut exact = vec![0; n * n];
-                let mut approximate = vec![0; n * n];
-                scalar.hevc_forward(transform, &input, n, &mut exact);
-                best.hevc_forward_approx_rows_unless_zero(
-                    transform,
-                    &input,
-                    n,
-                    0,
-                    &mut approximate,
-                );
-                for (&a, &b) in exact.iter().zip(&approximate) {
-                    let delta = a - b;
-                    energy += i64::from(a) * i64::from(a);
-                    error += i64::from(delta) * i64::from(delta);
-                    max_error = max_error.max(delta.abs());
+    for staging in STAGINGS {
+        for log2 in [4, 5] {
+            let n = 1usize << log2;
+            let transform = HevcTransform::dct(log2).unwrap();
+            for amplitude in [1, 4, 16, 64, 255] {
+                let (mut energy, mut error, mut max_error) = (0i64, 0i64, 0i32);
+                for _ in 0..16 {
+                    let input: Vec<i16> = (0..n * n).map(|_| rng.next(amplitude) as i16).collect();
+                    let mut exact = vec![0; n * n];
+                    let mut approximate = vec![0; n * n];
+                    scalar.hevc_forward(transform, &input, n, &mut exact);
+                    best.hevc_forward_staged_unless_zero(
+                        transform,
+                        &input,
+                        n,
+                        0,
+                        staging,
+                        &mut approximate,
+                    );
+                    for (&a, &b) in exact.iter().zip(&approximate) {
+                        let delta = a - b;
+                        energy += i64::from(a) * i64::from(a);
+                        error += i64::from(delta) * i64::from(delta);
+                        max_error = max_error.max(delta.abs());
+                    }
                 }
-            }
-            eprintln!(
-                "HEVC_STAGED_ROWS n={n} amplitude={amplitude} max_error={max_error} relative_l2={}",
-                (error as f64 / energy as f64).sqrt()
-            );
-            if amplitude >= 16 {
-                assert!(
-                    error * 400 < energy,
-                    "scale or axis mismatch, n={n}, amplitude={amplitude}"
+                eprintln!(
+                    "HEVC_STAGED {staging:?} n={n} amplitude={amplitude} max_error={max_error} relative_l2={}",
+                    (error as f64 / energy as f64).sqrt()
                 );
-            } else {
-                // Unit-sized rounding changes have unstable relative error
-                // close to zero; retain an absolute coefficient guard there.
-                assert!(max_error <= 2);
+                if amplitude >= 16 {
+                    assert!(
+                        error * 400 < energy,
+                        "scale or axis mismatch, n={n}, amplitude={amplitude}"
+                    );
+                } else {
+                    // Unit-sized rounding changes have unstable relative error
+                    // close to zero; retain an absolute coefficient guard there.
+                    assert!(max_error <= 2);
+                }
             }
         }
     }
@@ -741,57 +763,59 @@ fn hevc_staged_rows_report_small_coefficient_error() {
 fn hevc_staged_rows_handle_maximum_row_dc_and_high_contrast() {
     let [scalar, best] = dsps();
     let mut rng = Rng(0x1f2f_3f4f_5f6f_7f8f);
-    for log2 in [4, 5] {
-        let n = 1usize << log2;
-        let transform = HevcTransform::dct(log2).unwrap();
-        // Every HEVC row basis has L1 norm at most64*N, hence first-pass
-        // samples from8-bit residuals have magnitude at most32640.
-        for row in 0..n {
-            let norm: i32 = DCT32[row << (5 - log2)][..n]
-                .iter()
-                .map(|&v| i32::from(v).abs())
-                .sum();
-            assert!(norm <= (64 * n) as i32);
-        }
-        for pattern in 0..6 {
-            let mut input = vec![0i16; n * n];
-            for (row, dst) in input.chunks_exact_mut(n).enumerate() {
-                let negative = match pattern {
-                    0 => false,
-                    1 => row % 2 != 0,
-                    2 => row >= n / 2,
-                    3 => row / 4 % 2 != 0,
-                    _ => rng.next(1) < 0,
-                };
-                for (col, value) in dst.iter_mut().enumerate() {
-                    *value = if negative ^ (pattern == 5 && col % 2 != 0) {
-                        -255
-                    } else {
-                        255
-                    };
-                }
-            }
-            let mut exact = vec![0; n * n];
-            let mut a = vec![0; n * n];
-            let mut b = vec![0; n * n];
-            scalar.hevc_forward(transform, &input, n, &mut exact);
-            scalar.hevc_forward_approx_rows_unless_zero(transform, &input, n, 0, &mut a);
-            best.hevc_forward_approx_rows_unless_zero(transform, &input, n, 0, &mut b);
-            assert_eq!(a, b);
-            let (energy, error) =
-                exact
+    for staging in STAGINGS {
+        for log2 in [4, 5] {
+            let n = 1usize << log2;
+            let transform = HevcTransform::dct(log2).unwrap();
+            // Every HEVC row basis has L1 norm at most64*N, hence first-pass
+            // samples from8-bit residuals have magnitude at most32640.
+            for row in 0..n {
+                let norm: i32 = DCT32[row << (5 - log2)][..n]
                     .iter()
-                    .zip(&a)
-                    .fold((0i64, 0i64), |(energy, error), (&x, &y)| {
-                        (
-                            energy + i64::from(x) * i64::from(x),
-                            error + i64::from(x - y) * i64::from(x - y),
-                        )
-                    });
-            assert!(
-                error * 400 < energy,
-                "extreme column scale/overflow n={n}, pattern={pattern}"
-            );
+                    .map(|&v| i32::from(v).abs())
+                    .sum();
+                assert!(norm <= (64 * n) as i32);
+            }
+            for pattern in 0..6 {
+                let mut input = vec![0i16; n * n];
+                for (row, dst) in input.chunks_exact_mut(n).enumerate() {
+                    let negative = match pattern {
+                        0 => false,
+                        1 => row % 2 != 0,
+                        2 => row >= n / 2,
+                        3 => row / 4 % 2 != 0,
+                        _ => rng.next(1) < 0,
+                    };
+                    for (col, value) in dst.iter_mut().enumerate() {
+                        *value = if negative ^ (pattern == 5 && col % 2 != 0) {
+                            -255
+                        } else {
+                            255
+                        };
+                    }
+                }
+                let mut exact = vec![0; n * n];
+                let mut a = vec![0; n * n];
+                let mut b = vec![0; n * n];
+                scalar.hevc_forward(transform, &input, n, &mut exact);
+                scalar.hevc_forward_staged_unless_zero(transform, &input, n, 0, staging, &mut a);
+                best.hevc_forward_staged_unless_zero(transform, &input, n, 0, staging, &mut b);
+                assert_eq!(a, b);
+                let (energy, error) =
+                    exact
+                        .iter()
+                        .zip(&a)
+                        .fold((0i64, 0i64), |(energy, error), (&x, &y)| {
+                            (
+                                energy + i64::from(x) * i64::from(x),
+                                error + i64::from(x - y) * i64::from(x - y),
+                            )
+                        });
+                assert!(
+                    error * 400 < energy,
+                    "extreme column scale/overflow n={n}, pattern={pattern}"
+                );
+            }
         }
     }
 }
