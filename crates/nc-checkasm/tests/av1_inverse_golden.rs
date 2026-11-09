@@ -1,7 +1,8 @@
 //! Bit-exactness of `Dsp::av1_inverse_add` against libaom v3.15.3's
 //! `av1_inv_txfm2d_add_{W}x{H}_c` (BSD-2-Clause, see `THIRD_PARTY.md`), the
 //! reference behind the AV1 conformance MD5s, for every size and every
-//! transform type that fits it, on every ISA this machine supports.
+//! transform type that fits it, on every ISA this machine supports; and of
+//! the lossless WHT against `av1_highbd_iwht4x4_16_add_c`.
 //!
 //! The inputs come from a seeded generator (below); [`GOLDEN`] holds, per
 //! (size, type), the FNV-1a 64 hash of libaom's reconstructed pixels over
@@ -113,6 +114,34 @@ fn every_size_and_type_matches_libaom() {
             );
         }
     }
+}
+
+/// libaom `av1_highbd_iwht4x4_16_add_c` over [`WHT_TRIALS`] seeded trials
+/// (full-range, small and DC-only coefficients, by `trial % 3`).
+const WHT_GOLDEN: u64 = 0x61e9_8a2f_e6e8_2fc4;
+const WHT_TRIALS: u64 = 64;
+const WHT_SEED_BASE: u64 = 0x3A_7000;
+
+#[test]
+fn lossless_wht_matches_libaom() {
+    let dsp = Dsp::with_isa(Isa::Scalar).expect("scalar");
+    let mut hash = FNV_OFFSET;
+    for trial in 0..WHT_TRIALS {
+        let mut rng = Rng::new(WHT_SEED_BASE + trial);
+        let coeffs: [i32; 16] = core::array::from_fn(|i| match trial % 3 {
+            0 => i32::from(rng.next_u64() as u16 as i16),
+            1 => (rng.next_u64() % 1024) as i32 - 512,
+            _ if i == 0 => i32::from(rng.next_u64() as u16 as i16),
+            _ => 0,
+        });
+        let mut pixels: Vec<u8> = (0..16).map(|_| rng.next_u64() as u8).collect();
+        let mut dst = PlaneViewMut::new(&mut pixels, 4, 4, 4).expect("block plane");
+        dsp.av1_inverse_wht_add(&coeffs, &mut dst);
+        for &p in &pixels {
+            hash = (hash ^ u64::from(p)).wrapping_mul(FNV_PRIME);
+        }
+    }
+    assert_eq!(hash, WHT_GOLDEN);
 }
 
 /// (index into `Av1TxSize::ALL`, `TxType` value, libaom hash).

@@ -50,6 +50,7 @@ mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod kernels;
 mod one_d;
+pub(crate) mod wht;
 
 /// Inverse transforms use 12-bit cosines throughout (libaom `INV_COS_BIT`).
 const COS_BIT: u32 = 12;

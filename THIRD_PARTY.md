@@ -38,7 +38,7 @@ Used in `crates/nc-dsp`:
   rounding, clamping, flips and 64-point zero-out of `inv_txfm2d_add_c`
   with its per-size row shifts (`av1/common/av1_inv_txfm2d.c`). Golden
   hashes in `crates/nc-checkasm/tests/av1_inverse_golden.rs` come from
-  libaom's `av1_inv_txfm2d_add_*_c`.
+  libaom's `av1_inv_txfm2d_add_*_c` and `av1_highbd_iwht4x4_16_add_c`.
 - `src/mc/mod.rs`: the regular `EIGHTTAP` interpolation filters
   (`av1/common/filter.h`); `src/diff/mod.rs`: the bilinear sub-pixel
   variance definition (`aom_dsp/variance.c`).

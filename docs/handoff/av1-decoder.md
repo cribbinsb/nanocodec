@@ -237,7 +237,8 @@ on one `i32` lane. Bit-exact with libaom's `av1_inv_txfm2d_add_*_c`:
 `crates/nc-checkasm/tests/av1_inverse_golden.rs` (seeded generator +
 FNV hashes over 12 trials per pair: full-range, small, sparse, DC-only,
 low-triangle eob 36, ±32768 extremes), on every ISA; nc-checkasm compares
-every ISA with scalar. Not yet: the lossless WHT (`reversible_wht4.rs`).
+every ISA with scalar. Lossless: `Dsp::av1_inverse_wht_add(&[i32; 16], dst)`
+(same layout; scalar, golden-tested against `av1_highbd_iwht4x4_16_add_c`).
 Our streams (callgrind, `decode --frame-md5`, identical MD5s): crowd720
 12.613347G → 12.613296G, static720 8.786402G → 8.786379G, pan360
 3.777242G → 3.777248G (all ±0.0004%).

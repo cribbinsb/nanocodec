@@ -2064,6 +2064,22 @@ impl Dsp {
         }
     }
 
+    /// AV1 lossless inverse 4x4 Walsh–Hadamard transform (§7.13.2.10) of
+    /// column-major `coeffs` (as [`Self::av1_inverse_add`]), added to the
+    /// top-left 4x4 of `dst` with 8-bit clipping. Coefficients are
+    /// dequantised values (16 bits, §7.12.3).
+    ///
+    /// # Panics
+    ///
+    /// If `dst` is smaller than 4x4.
+    pub fn av1_inverse_wht_add(&self, coeffs: &[i32; 16], dst: &mut PlaneViewMut<'_>) {
+        assert!(
+            dst.width() >= 4 && dst.height() >= 4,
+            "WHT destination below 4x4"
+        );
+        crate::av1_inverse::wht::inverse_wht_add(coeffs, dst);
+    }
+
     /// AV1 forward 64x64 `DCT_DCT` of `residual` (row-major at `stride`),
     /// keeping the top-left 32x32 coefficients, column-major, in
     /// `out[..1024]` (libaom `fwd_txfm2d_c` with `TX_64X64`).
