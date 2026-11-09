@@ -23,7 +23,7 @@ profiles); whether it is freely available is still to be checked.
 | Date | Commit | Vectors bit-exact | First blocker (vectors) |
 |---|---|---:|---|
 | 2026-11-09 | 4f1b8d31 (suite) | 0 / 176 | subset header check: 174, spatial layers: 2 |
-| 2026-11-09 | full headers | 0 / 176 | 128x128 superblocks: 172, intra edge filter: 3, monochrome: 1 |
+| 2026-11-09 | e99fc54e (full headers) | 0 / 176 | 128x128 superblocks: 172, intra edge filter: 3, monochrome: 1 |
 
 ## Structure
 
@@ -115,3 +115,38 @@ wasm32-wasip1 + SIMD128 under Node's WASI, interleaved best-of-N wall time.
 Identical output on all three. WASM best of 6 interleaved runs, ms: crowd
 1453 → 1461, static 1007 → 999, pan 410 → 415. One Node process per
 stream: many WASI instances in one process crashed Node 22 (segfault).
+
+## Next: the block layer (design for the next session)
+
+The block layer (`decoder/tile.rs`) shares `ModeInfo`, `ModeInfoGrid`,
+`find_mv_stack` and `CdfContext` with the encoder, whose 10-byte square
+mode-info cell cannot describe rectangular blocks, two references or
+per-block filters. Generalising it in place would slow the encoder, so the
+decoder gets its own block layer, replacing `tile.rs` once it decodes our
+streams bit-exactly at least as fast:
+
+- `decoder/block/size.rs`: `BlockSize` (22 sizes) with the §9.3 tables
+  (`Num_4x4_Blocks_Wide/High`, `Partition_Subsize`, `Max_Tx_Size_Rect`,
+  `Split_Tx_Size`); `decoder/block/info.rs`: decoder-owned per-4x4 cell
+  (size, skip, skip mode, segment, refs[2], mvs[2], y/uv mode, filters[2],
+  motion mode, palette sizes, tx size), written once per block.
+- `decoder/block/partition.rs`: §5.11.4 walk from 64 or 128 superblocks,
+  all ten partition types, `has_rows`/`has_cols` CDF folding.
+- `decoder/block/contexts.rs`: the §8.3.2 context derivations.
+- `decoder/cdf.rs`: decoder-owned CDF set with every default table
+  (extend `tools/codegen/gen_av1_tables.py`, which already extracts libaom's
+  tables), per-tile init, frame-end save from `context_update_tile_id`.
+- `decoder/residual.rs`: §5.11.34–39 transform walk for rectangular and
+  64-point sizes, chroma tx sizes, tx-type sets; coefficient contexts per tx
+  class (2-D/horizontal/vertical).
+- nc-dsp scalar reference kernels (checkasm-tested): the §7.13.2 1-D
+  inverse transforms (DCT4–64, ADST4/8/16, identity4–32, flips) with the
+  §7.13.3 2-D wrapper; intra edge filter/upsample; the four interpolation
+  filter families, scaled MC, masks, OBMC blend, warp filter; Wiener and
+  self-guided restoration; superres; film grain. Our streams keep using
+  today's DCT/regular-8tap SIMD kernels through the same dispatch (they are
+  the special cases), so the common path stays as fast.
+
+Parallelisable once `BlockSize`, the cell and the CDF set exist: transform
+kernels, inter kernels, loop restoration, film grain and palette/intrabc are
+independent of each other.
