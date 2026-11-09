@@ -48,10 +48,11 @@ summed over the curve) and `test_noncompliant` / `anchor_noncompliant`
 anchor curve is non-compliant, so losses there are flagged, not acted on.
 
 Rate compliance in A/B screens (ours vs ours; coordinator, 2026-11-09): a
-point that overshoots its target by more than 10% (cbr.reachable, our key
-loan excluded) is not a valid real-use point, and on achieved-rate curves it
-would let the overshooting arm buy quality with bits it was not allowed.
-`paired_rungs` drops every ladder rung (target) where EITHER arm overshoots
+point that breaks the strict leaky bucket or overshoots its target by more
+than 10% + buffer/window (realuse.rate_valid; our key loan excluded) is not a
+valid real-use point, and on achieved-rate curves it would let that arm buy
+quality with bits it was not allowed. `pair_rungs` drops every ladder rung
+(target) where EITHER arm's point is invalid
 from both arms' curves before any term is computed, and counts it as a
 compliance win (only the anchor overshot) or loss (only the test overshot):
 `rate_wins` / `rate_losses` per clip, totalled in `compliance`. A test arm
@@ -227,11 +228,11 @@ def noncompliant(point: dict) -> bool:
 def pair_rungs(anchor: list[dict], test: list[dict]) -> tuple[list[dict], list[dict], int, int]:
     """Both curves without the rungs either arm overshot, plus (wins, losses).
 
-    Points carry `target_kbps` and `reachable`; a rung is valid only when
-    every point of both arms at that target is reachable.
+    Points carry `target_kbps` and `rate_valid`; a rung is kept only when
+    every point of both arms at that target is rate-valid.
     """
     def invalid(points: list[dict]) -> set:
-        return {p["target_kbps"] for p in points if not p["reachable"]}
+        return {p["target_kbps"] for p in points if not p["rate_valid"]}
     bad_anchor, bad_test = invalid(anchor), invalid(test)
     dropped = bad_anchor | bad_test
     keep = lambda points: [p for p in points if p["target_kbps"] not in dropped]

@@ -6,9 +6,10 @@ capped at half the source bitrate, cbr.clip_targets); the anchors run their
 own best real-time rate control at the same targets (cbr.anchor_families:
 openh264 RC, SVT M12 --rtc CBR, x264 veryfast / x265 superfast ABR+VBV with
 --tune zerolatency, no B-frames, their default AQ). BD-rate is over the
-achieved-rate curves, so fixed-QP cadence tricks earn nothing. A target an
-encoder overshoots by more than 10% (cbr.reachable; ours net of the key
-loan) is a rate-control failure and is reported as such, but its point stays
+achieved-rate curves, so fixed-QP cadence tricks earn nothing. A point that
+breaks the strict leaky bucket, or overshoots its target (ours net of the key
+loan) by more than 10% + buffer/window (rate_valid), is a rate-control
+failure and is reported as such, but against external anchors its point stays
 on the curve: it is a real (rate, quality) point, usually the encoder's rate
 floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p pans).
 
@@ -47,7 +48,7 @@ from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_min
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
                   clip_targets, write_atomic,
-                  curve_points, reachable)
+                  curve_points, overshoot)
 from .cbr_stats import replay_buffer
 from .framepipe import ProcessFailed
 from .framestats import probe_frames
@@ -90,8 +91,8 @@ class Runner:
         self.paths, self.policy = paths, policy
         self.workers, self.over_budget = min(workers, DEFAULT_WORKERS), over_budget
         self._benches: dict[int, Bench] = {}
-        #: Targets the encoder overshot by more than cbr.UNREACHABLE_RATE_ERROR
-        #: (a rate floor, e.g. openh264 RC on fast pans), per family.
+        #: Points that are not rate-valid (rate_valid: buffer broken, or average
+        #: rate too far over the target, e.g. openh264 RC's floor on fast pans).
         self.unreachable: dict[str, set[str]] = {}
         #: Points our encoder refused to code (it exited non-zero, e.g. VP9 on
         #: a width that is not a multiple of 8), per family: listed on the
@@ -151,8 +152,9 @@ class Runner:
         for (_, point), result in zip(jobs, results):
             if result is None:
                 continue
-            curves[(point.family.name, point.clip.name)].append(point_terms(result))
-            if not reachable(result):
+            terms = point_terms(result, len(result["frame_key"]) / point.clip.fps)
+            curves[(point.family.name, point.clip.name)].append(terms)
+            if not terms["rate_valid"]:
                 self.unreachable.setdefault(point.family.name, set()).add(
                     f"{point.clip.name}@{point.kbps}")
         return curves
@@ -171,11 +173,29 @@ class Runner:
             return None
 
 
-def point_terms(result: dict) -> dict:
+#: Average-rate overshoot every window may show, before the buffer allowance.
+RATE_TOLERANCE = 0.10
+
+
+def rate_valid(result: dict, window_seconds: float) -> bool:
+    """Whether a CBR point is a valid real-use point (coordinator, 2026-11-09).
+
+    Invalid when it breaks the strict leaky bucket (jreal.noncompliant: peak
+    above 1.5x the buffer) or when its loan-adjusted average rate overshoots
+    the target by more than RATE_TOLERANCE + buffer / window. The allowance is
+    the debt a 1 s buffer may legitimately carry at the end of the window: a
+    controller funding a static refinement burst from the buffer can read
+    +8..+16% over 150 frames (5 s) and converge to +0.7% over 300 frames.
+    """
+    allowance = RATE_TOLERANCE + BUFFER_MS / 1000.0 / window_seconds
+    return not jreal.noncompliant(result) and overshoot(result) <= allowance
+
+
+def point_terms(result: dict, window_seconds: float) -> dict:
     """One CBR point as J_real sees it: achieved rate, sequence and temporal quality."""
     terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "vmaf_neg", "ms_ssim",
                                           "overruns", "max_fullness", "target_kbps")}
-    terms["reachable"] = reachable(result)
+    terms["rate_valid"] = rate_valid(result, window_seconds)
     terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_neg"],
                                       result["frame_key"]))
     return terms
@@ -534,9 +554,11 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
              "J_real = (J full + J low) / 2. Worst-1%: lowest 1% of P frames. Δflicker / "
              "Δ|key pulse|: ours minus anchor, PSNR-Y dB; first key (report only) from the "
              "main pass, periodic keys (guarded) from a 2 s key-period pass on one clip per "
-             "class at the two lowest rungs. A target overshot by more than 10% "
-             "is a rate-control failure (overshoot column) but stays on the curve as a real "
-             "rate-quality point; clips without a reliable BD are listed under the weaknesses. "
+             "class at the two lowest rungs. A point that breaks the buffer (peak > 1.5x) or "
+             "overshoots its target by more than 10% + buffer/window (+30% at 150 frames, "
+             "30 fps) is a rate-control failure (rate-invalid column); against external "
+             "anchors it stays on the curve as a real rate-quality point, ours-vs-ours rows "
+             "drop the rung from both arms; clips without a reliable BD are listed under the weaknesses. "
              "Buffer: overrun frames on the strict 1 s leaky bucket (drain = target) and points "
              f"whose bucket peaks above {jreal.NONCOMPLIANT_FULLNESS:g}x the buffer "
              "(non-compliant), ours / anchor; BD is computed without regard to them, and a "
@@ -545,7 +567,7 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
              "Binaries: " + "; ".join(f"{r['encoder']} {r.get('binary_commit') or 'commit unrecorded'}"
                                       f" ({r['date']})" for r in records) + ".", "",
              "| Codec | Preset | Anchor | J_real | " + " | ".join(h for _, h, _ in BOARD_COLUMNS)
-             + " | worse clips (J full) | guards | overshot targets >10% (ours / anchor) "
+             + " | worse clips (J full) | guards | rate-invalid points (ours / anchor) "
              "| buffer overrun frames (ours / anchor) | non-compliant points (ours / anchor) |",
              "|---|---|---|---|" + "---|" * len(BOARD_COLUMNS) + "---|---|---|---|---|"]
     for record in records:

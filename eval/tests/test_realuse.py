@@ -234,3 +234,16 @@ def test_board_parts_only_cache_and_a_final_run_writes_the_row(world):
     assert not (board / "nanocodec-h264.json").exists()
     ours = {c for f, c, *_ in fake.calls if f == "nanocodec-h264"}
     assert 0 < len(ours) < len(realuse.natural_val(realuse.load_paths()))
+
+
+def test_rate_validity_allows_buffer_debt_over_a_short_window():
+    five_seconds = 150 / 30.0
+    funded_burst = {"rate_error": 0.16, "max_fullness": 1.2}  # london_bus at 150 frames
+    assert realuse.rate_valid(funded_burst, five_seconds)  # allowance 10% + 1 s / 5 s = 30%
+    assert not realuse.rate_valid(funded_burst, 60.0)  # the same over a minute: 11.7%
+    floor = {"rate_error": 0.5, "max_fullness": 1.2}
+    assert not realuse.rate_valid(floor, five_seconds)
+    breaks_buffer = {"rate_error": 0.0, "max_fullness": 1.8}
+    assert not realuse.rate_valid(breaks_buffer, five_seconds)
+    loan = {"rate_error": 0.4, "loan_adjusted_rate_error": 0.05, "max_fullness": 1.0}
+    assert realuse.rate_valid(loan, five_seconds)  # our key loan is excluded

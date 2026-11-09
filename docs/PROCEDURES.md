@@ -285,18 +285,24 @@ this section together.
 - **Mode: real-use rate control.** Both sides run in CBR at the target ladder
   150/300/600/1200 kbps at 720p30, scaled by pixel rate (`cbr.clip_targets`:
   exponent `sweep.PIXEL_RATE_EXPONENT`) and capped at half the source bitrate;
-  1 s buffer, intra period 300, 150 frames. A target overshot by more than
-  10 % (our key loan excluded; `cbr.reachable`) is reported as a rate-control
-  failure but stays on the curve: it is a real (rate, quality) point, usually
+  1 s buffer, intra period 300, 150 frames. A point is **rate-invalid**
+  (`realuse.rate_valid`; coordinator, 2026-11-09) when it breaks the strict
+  leaky bucket (peak > 1.5× the buffer) or when its average rate, our key
+  loan excluded, overshoots the target by more than 10 % + buffer/window
+  (+30 % for 150 frames at 30 fps). The allowance is the debt a 1 s buffer may
+  legitimately carry at the end of a short window: static refinement bursts
+  funded by the buffer read +8..+16 % over 150 frames on static_london_bus and
+  converge to +0.7 % over 300 frames, in every codec. A rate-invalid point is
+  reported as a rate-control failure (the board's rate-invalid column) but,
+  against external anchors, stays on the curve: it is a real (rate, quality) point, usually
   a rate floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p
   pans). Within a curve, a point with no more quality than a cheaper one is
   dropped for that metric. **In A/B comparisons of our own builds (every
   screen, and board rows whose bar is our own encoder) the rungs are paired**
-  (coordinator, 2026-11-09): a rung where either arm overshoots its target by
-  more than 10 % (key loan excluded) is not a valid real-use point, so it is
-  dropped from both arms' curves before any term is computed, and counted as
-  a compliance win (only the anchor overshot) or loss (only the candidate
-  did). Otherwise the overshooting arm buys quality with bits it was not
+  (coordinator, 2026-11-09): a rung where either arm's point is rate-invalid
+  is not a valid real-use point, so it is dropped from both arms' curves
+  before any term is computed, and counted as a compliance win (only the
+  anchor's point was invalid) or loss (only the candidate's). Otherwise the overshooting arm buys quality with bits it was not
   allowed (H.264 headroom off reached 308/355 kbps for 150/300 targets and
   scored as the better arm). A candidate with more compliance wins than
   losses, J_real ≤ 0 and no guard tripped is BETTER even when its BD change
