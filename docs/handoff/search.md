@@ -191,6 +191,12 @@ Recommended search hierarchy (per codec):
 
 ## Gotchas
 
+- Horizon-dependent parameters (QP cadence, rate-control horizon) are
+  understated about 10x at 30 frames: rc-flicker-av1b point #11 (cadence
+  base 0.84 / leaf 0.84) read +0.32% J_real at 30 frames and +3.2% at 150
+  (the generic 30-frame compression is ~0.7x). Use >= 150-frame trials for
+  them; a 30-frame front of such parameters is not a shortlist.
+
 - Changing `eval/nceval/tune.py` changes the study protocol hash, so a running
   study cannot resume on the new code; new options apply to new studies.
 - Dedup trusts the first rung's streams: a parameter that acts only after the

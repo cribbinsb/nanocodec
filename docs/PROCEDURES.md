@@ -568,6 +568,11 @@ decoders.
   hand-tuned value), range and a one-line "what raising it trades". Read it
   once per encoder into the typed struct, never per call. Defaults must keep
   output byte-identical when a constant is migrated.
+- **Horizon-dependent parameters need long trials.** The QP cadence and other
+  rate-control horizon parameters pay back over many frames: a 30-frame
+  realuse trial understated an AV1 cadence change about 10x (+0.32% J_real at
+  30 frames, +3.2% at 150), far beyond the ~0.7x BD compression measured for
+  generic configs. Tune and screen them with trials of 150 frames or more.
 - **List them:** `nanocodec params`.
 - **Set them:** `--preset NAME` (built-in files in `presets/`), then
   `--params FILE` (`name = value` lines), then `--param name=value`; later
