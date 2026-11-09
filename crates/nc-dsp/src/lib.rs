@@ -55,7 +55,9 @@ mod vp9_txfm;
 pub use hevc_intra::PlanarEdges as HevcPlanarEdges;
 pub use vp9_deblock::{Vp9FilterLimits, Vp9FilterWidth, vp9_filter_edge};
 pub use vp9_intra::{Vp9IntraEdges, Vp9IntraMode};
-pub use vp9_mc::{VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter, vp9_convolve};
+pub use vp9_mc::{
+    VP9_MAX_SCALED_STEP, VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter, vp9_convolve, vp9_convolve_scaled,
+};
 pub use vp9_quant::Vp9QuantStep;
 pub use vp9_txfm::{
     Vp9Pass, vp9_forward_dct8, vp9_forward_transform, vp9_inverse_dct8, vp9_inverse_transform,

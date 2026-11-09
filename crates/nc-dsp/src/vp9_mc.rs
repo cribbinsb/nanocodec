@@ -188,9 +188,81 @@ pub fn vp9_convolve(
     }
 }
 
+/// Largest scaled reference step (`x_step_q4`): a reference at most twice
+/// the frame size advances at most 2 samples per output sample.
+pub const VP9_MAX_SCALED_STEP: usize = 32;
+
+/// Scaled prediction from a reference of a different size (libvpx
+/// `vpx_scaled_2d_c` / `convolve`): output sample `x` filters at
+/// 1/16-sample position `x0_q4 + x * x_step` (likewise vertically), a
+/// horizontal pass rounded to 8 bits over every row the vertical pass
+/// reads, then the vertical pass. `window` starts [`VP9_TAPS_BEFORE`] up
+/// and left of the integer start and covers
+/// `((phase + (size - 1) * step) >> 4) + 8` samples on each axis.
+///
+/// # Panics
+///
+/// If a size exceeds 64, a step is zero or exceeds
+/// [`VP9_MAX_SCALED_STEP`], a phase is 16 or more, or a buffer is too small.
+pub fn vp9_convolve_scaled(
+    filter_kind: Vp9Filter,
+    window: &[u8],
+    stride: usize,
+    (x0_q4, x_step): (usize, usize),
+    (y0_q4, y_step): (usize, usize),
+    (width, height): (usize, usize),
+    dst: &mut [u8],
+) {
+    const SUBPEL_BITS: usize = 4;
+    const SUBPEL_MASK: usize = VP9_POSITIONS - 1;
+    assert!(width <= 64 && height <= 64);
+    assert!(
+        (1..=VP9_MAX_SCALED_STEP).contains(&x_step) && (1..=VP9_MAX_SCALED_STEP).contains(&y_step)
+    );
+    assert!(x0_q4 < VP9_POSITIONS && y0_q4 < VP9_POSITIONS);
+    let kernel = filter_kind.kernel();
+    let rows = (((height - 1) * y_step + y0_q4) >> SUBPEL_BITS) + VP9_TAPS;
+    let mut temp = vec![0u8; rows * width];
+    for (row, line) in temp.chunks_exact_mut(width).enumerate() {
+        let source = &window[row * stride..];
+        for (x, out) in line.iter_mut().enumerate() {
+            let q4 = x0_q4 + x * x_step;
+            *out = filter(&source[q4 >> SUBPEL_BITS..], &kernel[q4 & SUBPEL_MASK], 1);
+        }
+    }
+    for y in 0..height {
+        let q4 = y0_q4 + y * y_step;
+        let taps = &kernel[q4 & SUBPEL_MASK];
+        for x in 0..width {
+            dst[y * width + x] = filter(&temp[(q4 >> SUBPEL_BITS) * width + x..], taps, width);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_steps_scale_like_the_plain_convolution() {
+        let window: Vec<u8> = (0..23 * 23).map(|i| (i * 37 % 251) as u8).collect();
+        for kind in [Vp9Filter::Regular, Vp9Filter::Sharp, Vp9Filter::Bilinear] {
+            for phase in [(0, 0), (5, 0), (0, 9), (3, 15)] {
+                let (mut plain, mut scaled) = ([0u8; 256], [0u8; 256]);
+                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain);
+                vp9_convolve_scaled(
+                    kind,
+                    &window,
+                    23,
+                    (phase.0, 16),
+                    (phase.1, 16),
+                    (16, 16),
+                    &mut scaled,
+                );
+                assert_eq!(plain, scaled);
+            }
+        }
+    }
 
     #[test]
     fn every_kernel_phase_sums_to_unity() {
