@@ -20,10 +20,11 @@ static_otw_homes390 P frames 4.45x for +0.6 dB at q146 (+155% PSNR BD vs
 SVT on that clip; static class -14% -> +38%); the split's RD costing is
 being fixed before it returns.
 
-**Preset ratio (2026-11-09 06:50):** Default (quality point, k 0.1) /
-Fast host P instructions: AV1 1.49x (q180) / 1.35x (q220), HEVC 1.40x
-(QP 36) / 1.35x (QP 42), after the inter transform splits joined both
-Defaults (94f12451, b13beab8). Structural Fast-only levers are next.
+**Preset ratio (2026-11-09 09:00):** Default (quality point, k 0.1) /
+Fast host P instructions: AV1 1.49x (q180) / 1.35x (q220), HEVC 1.48x
+(QP 36) / 1.44x (QP 42) (HEVC Fast e523a2cc: DC-only P intra, exact-rank
+1.1). The parameter front is exhausted; structural Fast levers are next
+(docs/handoff/presets.md).
 
 **Engine weakness: bodycam worst frames under CBR (2026-11-09).** On
 bodycam_bc1 our worst-1% P-frame PSNR-Y is +20–24% vs SVT M12 (BD on the

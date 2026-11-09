@@ -130,6 +130,25 @@ studies), so the rest must come from structural Fast-only levers on CDEF /
 loop-filter apply and the coefficient path (coordinator routes them to the
 SIMD and codec agents; add them to the next study space when registered).
 
+## Conclusion of the parameter search (2026-11-09 09:00)
+
+Studies -e..-j (stopped; Optuna data in `~/nanocodec-data/tuning/presets2-*`):
+the parameter front is exhausted for Fast. AV1-j (150 trials): the cheapest
+front points (#97 x0.726, #146 x0.742 of the study anchor, +13% BD, worst
+class +21..24%) cost 83-85M P instructions on HEAD, slower than today's AV1
+Fast (78.7M = 0.67x Default). Stacked speed levers stop near 0.70x Default at
+14-46% BD. HEVC: the levers that pass the Fast bar are now in HEVC Fast
+(e523a2cc: DC-only P intra + exact-rank 1.1); chroma SAO off fails it.
+
+Ratios (host P instructions, crowd09 + bc1): AV1 1.49x (q180) / 1.35x
+(q220); HEVC 1.48x (QP 36) / 1.44x (QP 42). The rest must come from the
+structural Fast levers (Fast-levers agent: non-base effort cadence,
+CDF-update skipping, cheap rate estimate, HEVC P-intra gating). Restart a
+study only when they are registered (fresh frozen build, new study name,
+spaces `{av1,hevc}_space4.json` plus the new params), then pick Fast with
+`fastcheck.py` (decide the bodycam class at 150f on all three bodycam
+clips: the 60f single-clip worst-1% swings by about 2 points).
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
