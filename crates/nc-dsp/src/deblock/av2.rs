@@ -24,6 +24,31 @@ const WEIGHT_SHIFT: u32 = 8;
 const RAMP_SHIFT: u32 = 3 + WEIGHT_SHIFT;
 /// `w_mult`: ramp weight per modification width (index width − 1).
 const RAMP_WEIGHT: [i32; MAX_WIDTH] = [85, 51, 37, 28, 23, 20, 17, 15];
+/// A ramp offset `(step · weight · f + 2^10) >> RAMP_SHIFT` equals the
+/// rounding Q15 multiply `(step · (weight · f · 2^4) + 2^14) >> 15`: with
+/// |step| <= 4080 (`4 · (3 · 255 + 255)`) and `weight(w) · w <= 120`, both
+/// factors fit `i16` (the scaled one at most 1920), so 16-bit lanes compute
+/// every offset exactly.
+pub(crate) const AV2_Q15_RAMP_SCALE: i32 = 1 << (15 - RAMP_SHIFT);
+
+/// The Q15 factor of a ramp of width `width` (1..=8) at `distance` samples
+/// from the edge (0 at p0/q0): `weight(width) · (width − distance) ·`
+/// [`AV2_Q15_RAMP_SCALE`], 0 beyond the ramp.
+pub(crate) fn q15_ramp_factor(width: usize, distance: usize) -> i16 {
+    if distance >= width {
+        return 0;
+    }
+    (RAMP_WEIGHT[width - 1] * (width - distance) as i32 * AV2_Q15_RAMP_SCALE) as i16
+}
+
+/// [`q15_ramp_factor`] of one width per lane is `weight · max(width − i, 0)`
+/// scaled: the per-width multiplier `weight(width) · AV2_Q15_RAMP_SCALE`.
+pub(crate) fn q15_ramp_weight(width: usize) -> i16 {
+    if width == 0 {
+        return 0;
+    }
+    (RAMP_WEIGHT[width - 1] * AV2_Q15_RAMP_SCALE) as i16
+}
 /// `q_thresh_mults`: clamp of the edge step per width, in units of the
 /// quantizer threshold.
 const STEP_CLAMP: [i32; MAX_WIDTH] = [32, 25, 19, 19, 18, 18, 17, 17];
@@ -275,8 +300,9 @@ pub(crate) struct Av2ChunkRamps {
     pub along: usize,
     /// Per segment, the samples moved on the p and q sides.
     pub widths: [(usize, usize); AV2_DECIDE_SEGMENTS],
-    /// Per segment and line, the clamped step times each side's weight.
-    pub scaled: [[(i32, i32); AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
+    /// Per segment and line, the clamped edge step (|step| <= 4080, see
+    /// [`AV2_Q15_RAMP_SCALE`]); the ramp weights follow from the widths.
+    pub steps: [[i16; AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
 }
 
 impl Av2ChunkRamps {
@@ -287,7 +313,7 @@ impl Av2ChunkRamps {
             across: self.across,
             along: self.along,
             widths: self.widths[s],
-            scaled: self.scaled[s],
+            scaled: scaled_steps(self.widths[s], self.steps[s]),
         })
     }
 }
@@ -424,24 +450,44 @@ pub(crate) fn ramps_from_steps(
     width_pos: usize,
     steps: [i32; AV2_EDGE_LINES],
 ) -> Option<Av2Ramps> {
+    let (widths, steps) = clamped_steps(filter, width_pos, steps)?;
+    Some(Av2Ramps {
+        q0,
+        across,
+        along,
+        widths,
+        scaled: scaled_steps(widths, steps),
+    })
+}
+
+/// A segment's ramp widths `(p side, q side)` and clamped edge steps, or
+/// `None` when it is left alone (arguments as [`ramps_from_steps`]).
+pub(crate) fn clamped_steps(
+    filter: Av2EdgeFilter,
+    width_pos: usize,
+    steps: [i32; AV2_EDGE_LINES],
+) -> Option<((usize, usize), [i16; AV2_EDGE_LINES])> {
     let width_neg = width_pos.min(max_samples(filter.length_neg));
     if width_neg < 1 || width_pos < 1 {
         return None;
     }
     let clamp = i32::from(filter.q_threshold) * STEP_CLAMP[width_neg.max(width_pos) - 1];
-    let scaled = steps.map(|step| {
-        let step = step.clamp(-clamp, clamp);
+    // The unclamped step is within ±4080, so the clamped one fits i16.
+    let steps = steps.map(|step| step.clamp(-clamp, clamp) as i16);
+    Some(((width_neg, width_pos), steps))
+}
+
+/// Per line, a clamped step times each side's ramp weight.
+fn scaled_steps(
+    (width_neg, width_pos): (usize, usize),
+    steps: [i16; AV2_EDGE_LINES],
+) -> [(i32, i32); AV2_EDGE_LINES] {
+    steps.map(|step| {
+        let step = i32::from(step);
         (
             step * RAMP_WEIGHT[width_neg - 1],
             step * RAMP_WEIGHT[width_pos - 1],
         )
-    });
-    Some(Av2Ramps {
-        q0,
-        across,
-        along,
-        widths: (width_neg, width_pos),
-        scaled,
     })
 }
 

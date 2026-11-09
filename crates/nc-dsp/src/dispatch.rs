@@ -1430,23 +1430,17 @@ impl Dsp {
                     across,
                     along,
                     widths: [(0, 0); AV2_DECIDE_SEGMENTS],
-                    scaled: [[(0, 0); AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
+                    steps: [[0; AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
                 };
                 for (s, (&filter, &width)) in chunk.iter().zip(&decisions.widths).enumerate() {
                     let Some(filter) = filter.filter(|_| width != 0) else {
                         continue;
                     };
-                    let q0 = segments.q0 + s * AV2_EDGE_LINES * along;
-                    if let Some(segment) = deblock::av2::ramps_from_steps(
-                        q0,
-                        across,
-                        along,
-                        filter,
-                        usize::from(width),
-                        decisions.steps[s],
-                    ) {
-                        ramps.widths[s] = segment.widths;
-                        ramps.scaled[s] = segment.scaled;
+                    if let Some((widths, steps)) =
+                        deblock::av2::clamped_steps(filter, usize::from(width), decisions.steps[s])
+                    {
+                        ramps.widths[s] = widths;
+                        ramps.steps[s] = steps;
                     }
                 }
                 if ramps.widths.iter().any(|&w| w != (0, 0)) {

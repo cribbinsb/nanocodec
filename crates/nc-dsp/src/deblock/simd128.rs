@@ -86,13 +86,13 @@ unsafe fn av2_decide(plane: &[u8], segments: &super::av2::Av2Segments) -> super:
 }
 
 unsafe fn av2_chunk_ramps(plane: &mut [u8], ramps: &super::av2::Av2ChunkRamps) {
-    use crate::simd::simd128::I32x4;
+    use crate::simd::simd128::I16x8;
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
         if ramps.along == 1 {
-            super::av2_ramp::chunk_horizontal::<I32x4>(plane, ramps);
+            super::av2_ramp::chunk_horizontal::<I16x8>(plane, ramps);
         } else {
-            super::av2_ramp::chunk_vertical::<I32x4>(plane, ramps);
+            super::av2_ramp::chunk_vertical::<I16x8>(plane, ramps);
         }
     }
 }
