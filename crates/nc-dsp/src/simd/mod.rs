@@ -285,6 +285,50 @@ pub(crate) trait I16FilterLanes: I16Lanes {
 /// Byte-shuffle pattern entry that yields a zero byte.
 pub(crate) const ZERO_BYTE: u8 = 0x80;
 
+/// Byte pattern moving every 16-bit lane up by `n` lanes (zero-filled).
+const fn lanes_up_pattern(n: usize) -> [u8; 16] {
+    let mut pattern = [ZERO_BYTE; 16];
+    let mut b = 2 * n;
+    while b < 16 {
+        pattern[b] = (b - 2 * n) as u8;
+        b += 1;
+    }
+    pattern
+}
+
+/// Byte pattern moving every 16-bit lane down by `n` lanes (zero-filled).
+const fn lanes_down_pattern(n: usize) -> [u8; 16] {
+    let mut pattern = [ZERO_BYTE; 16];
+    let mut b = 0;
+    while b + 2 * n < 16 {
+        pattern[b] = (b + 2 * n) as u8;
+        b += 1;
+    }
+    pattern
+}
+
+/// [`I16x8Shuffles::lanes_up`] patterns for 0..=8 lanes.
+const LANES_UP: [[u8; 16]; 9] = {
+    let mut table = [[0; 16]; 9];
+    let mut n = 0;
+    while n < table.len() {
+        table[n] = lanes_up_pattern(n);
+        n += 1;
+    }
+    table
+};
+
+/// [`I16x8Shuffles::lanes_down`] patterns for 0..=8 lanes.
+const LANES_DOWN: [[u8; 16]; 9] = {
+    let mut table = [[0; 16]; 9];
+    let mut n = 0;
+    while n < table.len() {
+        table[n] = lanes_down_pattern(n);
+        n += 1;
+    }
+    table
+};
+
 /// Lane rearrangements on eight 16-bit lanes, and a pairwise multiply-add
 /// into four 32-bit lanes: what the CDEF direction search needs.
 pub(crate) trait I16x8Shuffles: I16Lanes {
@@ -295,6 +339,20 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
     /// `pattern[i]` is [`ZERO_BYTE`] (every entry is below 16 or
     /// [`ZERO_BYTE`]).
     fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self;
+    /// Lane `i + n` of the result is lane `i` of `self`; lanes below `n`
+    /// are zero (`n <= 8`).
+    #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
+    #[inline(always)]
+    fn lanes_up(self, n: usize) -> Self {
+        self.shuffle_bytes(&LANES_UP[n])
+    }
+    /// Lane `i` of the result is lane `i + n` of `self`; lanes from `8 − n`
+    /// are zero (`n <= 8`).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn lanes_down(self, n: usize) -> Self {
+        self.shuffle_bytes(&LANES_DOWN[n])
+    }
     /// Lanes `0..4` of `self` and `other`, interleaved: `s0 o0 s1 o1 ..`.
     fn zip_lo(self, other: Self) -> Self;
     /// Lanes `4..8` of `self` and `other`, interleaved.

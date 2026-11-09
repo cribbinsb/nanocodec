@@ -13,15 +13,15 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::wasm32::{
-    i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_eq, i16x8_gt, i16x8_lt, i16x8_max, i16x8_min,
-    i16x8_mul, i16x8_narrow_i32x4, i16x8_neg, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub,
-    i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq, i32x4_extadd_pairwise_i16x8,
-    i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_extract_lane,
-    i32x4_gt, i32x4_max, i32x4_min, i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat,
-    i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8,
-    u16x8_min, u16x8_sub_sat, u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_andnot,
-    v128_load, v128_load32_zero, v128_load64_zero, v128_or, v128_store, v128_store32_lane,
-    v128_store64_lane, v128_xor,
+    i8x16_shuffle, i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_eq, i16x8_gt, i16x8_lt, i16x8_max,
+    i16x8_min, i16x8_mul, i16x8_narrow_i32x4, i16x8_neg, i16x8_shr, i16x8_shuffle, i16x8_splat,
+    i16x8_sub, i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_dot_i16x8, i32x4_eq,
+    i32x4_extadd_pairwise_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
+    i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_gt, i32x4_max, i32x4_min, i32x4_mul,
+    i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
+    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_min, u16x8_sub_sat,
+    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_andnot, v128_load, v128_load32_zero,
+    v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
 };
 
 use core::mem::MaybeUninit;
@@ -642,8 +642,68 @@ impl I16FilterLanes for I16x8 {
     }
 }
 
+/// Bytes `K..K + 16` of the 32-byte concatenation `lo ‖ hi`: a constant
+/// `i8x16.shuffle` with consecutive indices, which engines lower to one
+/// byte-align instruction (`palignr`, `ext`) instead of a table shuffle.
+macro_rules! concat_bytes {
+    ($lo:expr, $hi:expr, $k:literal) => {
+        i8x16_shuffle::<
+            { $k },
+            { $k + 1 },
+            { $k + 2 },
+            { $k + 3 },
+            { $k + 4 },
+            { $k + 5 },
+            { $k + 6 },
+            { $k + 7 },
+            { $k + 8 },
+            { $k + 9 },
+            { $k + 10 },
+            { $k + 11 },
+            { $k + 12 },
+            { $k + 13 },
+            { $k + 14 },
+            { $k + 15 },
+        >($lo, $hi)
+    };
+}
+
 impl I16x8Shuffles for I16x8 {
     type Wide = I32x4;
+
+    #[inline(always)]
+    fn lanes_up(self, n: usize) -> Self {
+        // `n` is a constant wherever the CDEF direction search's unrolled
+        // loops inline this, so the match folds to one shuffle.
+        let zero = i16x8_splat(0);
+        Self(match n {
+            0 => self.0,
+            1 => concat_bytes!(zero, self.0, 14),
+            2 => concat_bytes!(zero, self.0, 12),
+            3 => concat_bytes!(zero, self.0, 10),
+            4 => concat_bytes!(zero, self.0, 8),
+            5 => concat_bytes!(zero, self.0, 6),
+            6 => concat_bytes!(zero, self.0, 4),
+            7 => concat_bytes!(zero, self.0, 2),
+            _ => zero,
+        })
+    }
+
+    #[inline(always)]
+    fn lanes_down(self, n: usize) -> Self {
+        let zero = i16x8_splat(0);
+        Self(match n {
+            0 => self.0,
+            1 => concat_bytes!(self.0, zero, 2),
+            2 => concat_bytes!(self.0, zero, 4),
+            3 => concat_bytes!(self.0, zero, 6),
+            4 => concat_bytes!(self.0, zero, 8),
+            5 => concat_bytes!(self.0, zero, 10),
+            6 => concat_bytes!(self.0, zero, 12),
+            7 => concat_bytes!(self.0, zero, 14),
+            _ => zero,
+        })
+    }
 
     #[inline(always)]
     fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {

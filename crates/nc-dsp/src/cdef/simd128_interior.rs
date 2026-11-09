@@ -7,8 +7,8 @@
 use super::{CDEF_PADDING, CdefArgs, DIRECTIONS, SEC_TAPS};
 use core::arch::wasm32::{
     i8x16_add, i8x16_splat, i8x16_sub, i16x8_add, i16x8_extmul_high_i8x16, i16x8_extmul_low_i8x16,
-    i16x8_shr, i16x8_splat, u8x16_max, u8x16_min, u8x16_narrow_i16x8, u8x16_shr, u8x16_splat,
-    u8x16_sub_sat, u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u32x4_extract_lane,
+    i16x8_shr, i16x8_splat, u8x16_max, u8x16_min, u8x16_narrow_i16x8, u8x16_splat, u8x16_sub_sat,
+    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_shr, u32x4_extract_lane,
     u64x2_extract_lane, v128, v128_and, v128_load32_lane, v128_load32_zero, v128_load64_lane,
     v128_load64_zero, v128_or,
 };
@@ -74,10 +74,13 @@ fn constrain(pixel: v128, centre: v128, strength: i16, shift: u32) -> v128 {
     let positive = u8x16_sub_sat(pixel, centre);
     let negative = u8x16_sub_sat(centre, pixel);
     let magnitude = v128_or(positive, negative);
-    // Byte shifts mask their count modulo eight. A mask derived from the
-    // original count also zeros shifts >= 8, without a per-tap v128 select.
-    let mask = u8x16_splat((u16::from(u8::MAX) >> shift.min(8)) as u8);
-    let shifted = v128_and(u8x16_shr(magnitude, shift), mask);
+    // Engines have no byte shift on x86 or ARM and widen, shift and narrow
+    // for `u8x16_shr`. One 16-bit shift spills high-byte bits into the low
+    // byte; the byte mask removes them, giving exact logical byte shifts,
+    // including shifts >= 8 (the mask is then zero).
+    let shift = shift.min(8);
+    let mask = u8x16_splat((u16::from(u8::MAX) >> shift) as u8);
+    let shifted = v128_and(u16x8_shr(magnitude, shift), mask);
     let bound = u8x16_sub_sat(u8x16_splat(strength as u8), shifted);
     // Only one difference is nonzero; subtracting their constrained unsigned
     // magnitudes applies the sign without a compare/negate/bitselect sequence.

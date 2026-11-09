@@ -16,50 +16,6 @@ use crate::simd::{I16x8Shuffles, I32Lanes, ZERO_BYTE};
 /// Block side.
 const N: usize = 8;
 
-/// Byte pattern moving every 16-bit lane up by `n` lanes (zero-filled).
-const fn shift_up(n: usize) -> [u8; 16] {
-    let mut pattern = [ZERO_BYTE; 16];
-    let mut b = 2 * n;
-    while b < 16 {
-        pattern[b] = (b - 2 * n) as u8;
-        b += 1;
-    }
-    pattern
-}
-
-/// Byte pattern moving every 16-bit lane down by `n` lanes (zero-filled).
-const fn shift_down(n: usize) -> [u8; 16] {
-    let mut pattern = [ZERO_BYTE; 16];
-    let mut b = 0;
-    while b + 2 * n < 16 {
-        pattern[b] = (b + 2 * n) as u8;
-        b += 1;
-    }
-    pattern
-}
-
-/// [`shift_up`] patterns for 0..=8 lanes.
-const UP: [[u8; 16]; N + 1] = {
-    let mut table = [[0; 16]; N + 1];
-    let mut n = 0;
-    while n <= N {
-        table[n] = shift_up(n);
-        n += 1;
-    }
-    table
-};
-
-/// [`shift_down`] patterns for 0..=8 lanes.
-const DOWN: [[u8; 16]; N + 1] = {
-    let mut table = [[0; 16]; N + 1];
-    let mut n = 0;
-    while n <= N {
-        table[n] = shift_down(n);
-        n += 1;
-    }
-    table
-};
-
 /// Lane `i` from lane `6 - i` for `i < 7`, lane 7 zero: lines up the `hi`
 /// half of a partial-sum pair with the `lo` lines of equal length.
 const MIRROR_HI: [u8; 16] = {
@@ -97,8 +53,8 @@ impl<V: I16x8Shuffles> Partial<V> {
     #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
     #[inline(always)]
     fn add(&mut self, row: V, offset: usize) {
-        self.lo = self.lo.add(row.shuffle_bytes(&UP[offset]));
-        self.hi = self.hi.add(row.shuffle_bytes(&DOWN[N - offset]));
+        self.lo = self.lo.add(row.lanes_up(offset));
+        self.hi = self.hi.add(row.lanes_down(N - offset));
     }
 
     /// `sum(partial^2 * weight)`, with each line paired with its mirror.
