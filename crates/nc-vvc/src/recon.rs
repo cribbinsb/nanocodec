@@ -3,7 +3,7 @@
 //! Normative arithmetic checked against `VVenC` Quant
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`). Codec control is safe Rust; arithmetic uses shared DSP dispatch.
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, VvcQuantizer};
+use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer};
 
 /// Samples of the largest transform block (32x32).
 const MAX_SAMPLES: usize = 32 * 32;
@@ -29,7 +29,18 @@ pub(crate) struct Quant {
     pub(crate) zero_bound_percent: u32,
     /// [`shave_isolated_ones`]' minimum scan gap (0: never shave).
     pub(crate) shave_gap: usize,
+    /// The 16- and 32-point forward DCT ([`HevcForwardMode::EXACT`], or
+    /// HEVC's staged rows: `vvc.fast_forward`).
+    pub(crate) forward: HevcForwardMode,
 }
+
+/// The staged forward of `vvc.fast_forward` 1: HEVC Default's
+/// (`hevc.fast_forward16` / `hevc.fast_forward32` 1, exact columns that skip
+/// proven-zero column groups).
+pub(crate) const FAST_FORWARD: HevcForwardMode = HevcForwardMode {
+    staging: HevcForwardStaging::Rows,
+    zero_columns: true,
+};
 
 /// [`Quant::zero_bound_percent`] of an exact bound.
 pub(crate) const EXACT_ZERO_BOUND_PERCENT: u32 = 100;
@@ -52,6 +63,8 @@ pub(crate) struct Quantizers {
     pub(crate) inter_zero_bound_percent: u32,
     /// [`Quant::shave_gap`] of every block.
     pub(crate) shave_gap: usize,
+    /// [`Quant::forward`] of every block.
+    pub(crate) forward: HevcForwardMode,
 }
 
 impl Quantizers {
@@ -81,6 +94,7 @@ impl Quantizers {
                 self.inter_zero_bound_percent
             },
             shave_gap: self.shave_gap,
+            forward: self.forward,
         }
     }
 }
@@ -95,9 +109,13 @@ impl Quantizers {
             inter_rounding: [INTER_ROUNDING_512THS as i32; 2],
             inter_zero_bound_percent: EXACT_ZERO_BOUND_PERCENT,
             shave_gap: 0,
+            forward: HevcForwardMode::EXACT,
         }
     }
 }
+
+/// The staged forward exists for the 16- and 32-point DCTs only.
+const STAGED_MIN_SIDE: usize = 16;
 
 /// Largest DCT-II basis magnitude (the 8-bit `transMatrix` entries are <= 90).
 const MAX_BASIS: u64 = 90;
@@ -164,13 +182,20 @@ fn quantize_sized<const N: usize>(
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
     let mut coefficients = [0; N];
-    if !dsp.hevc_forward_unless_zero(
-        tx,
-        &residual,
-        side,
-        quantizer.largest_zero_coefficient(),
-        &mut coefficients,
-    ) {
+    let limit = quantizer.largest_zero_coefficient();
+    let coded = if side >= STAGED_MIN_SIDE && quant.forward.staging != HevcForwardStaging::Exact {
+        dsp.hevc_forward_staged_unless_zero(
+            tx,
+            &residual,
+            side,
+            limit,
+            quant.forward,
+            &mut coefficients,
+        )
+    } else {
+        dsp.hevc_forward_unless_zero(tx, &residual, side, limit, &mut coefficients)
+    };
+    if !coded {
         return Vec::new();
     }
     let mut levels = coefficients;

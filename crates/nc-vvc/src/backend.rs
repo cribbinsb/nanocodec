@@ -52,6 +52,8 @@ nc_encoder::param_group! {
             "1 gives P-frame intra CUs full RD over planar, DC, pure horizontal/vertical and the MPMs only (no angular sweep): faster, coarser intra",
         pre_transform_zero_scale: recon::PRE_TRANSFORM_ZERO_SCALE, [1.0, 4.0],
             "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
+        fast_forward: 0.0, [0.0, 1.0],
+            "1 computes 16- and 32-point forward DCT rows with staged butterflies and skips proven-zero column groups (HEVC Default's hevc.fast_forward16/32): faster, approximate coefficients",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff, HEVC's hevc.shave_gap; 0 off): lower drops more",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
@@ -98,6 +100,7 @@ pub struct VvcBackend {
     /// `vvc.pre_transform_zero_scale` in percent (`recon::Quant`).
     inter_zero_bound_percent: u32,
     shave_gap: usize,
+    forward: nc_dsp::HevcForwardMode,
     /// The SPS's luma-to-chroma QP map.
     chroma_qp: ChromaQpTable,
     colour: nc_common::ColourInfo,
@@ -159,6 +162,11 @@ impl CodecBackend for VvcBackend {
             qp: config.quantizer,
             inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
             shave_gap: params.shave_gap.round() as usize,
+            forward: if params.fast_forward >= 0.5 {
+                recon::FAST_FORWARD
+            } else {
+                nc_dsp::HevcForwardMode::EXACT
+            },
             rounding: Rounding {
                 intra: params.intra_rounding.round() as i32,
                 inter: [
@@ -560,6 +568,7 @@ impl VvcBackend {
             inter_rounding: self.rounding.inter,
             inter_zero_bound_percent: self.inter_zero_bound_percent,
             shave_gap: self.shave_gap,
+            forward: self.forward,
         }
     }
 
