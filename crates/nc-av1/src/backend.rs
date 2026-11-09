@@ -869,7 +869,7 @@ impl CodecBackend for Av1Backend {
             PredictionMode::IntraDc => {
                 let cdfs = &self.cdfs;
                 let filter_flag = if self.codes_filter_intra(block, IntraMode::Dc) {
-                    cdfs.filter_intra[filter_intra_size_context(block.log2_size)].bits(0)
+                    cdfs.filter_intra[filter_intra_size_context(block.log2_size())].bits(0)
                 } else {
                     0.0
                 };
@@ -885,7 +885,7 @@ impl CodecBackend for Av1Backend {
                     .map_or_else(
                         || {
                             (
-                                find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size),
+                                find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size()),
                                 self.cdfs.intra_inter[intra_inter].bits(1)
                                     + ref_frame_bits(&self.cdfs, above, left),
                             )
@@ -1119,10 +1119,10 @@ impl CodecBackend for Av1Backend {
             .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
         self.write_cdef_index(block, skip);
         let mut info = ModeInfo {
-            size_log2_mi: block.log2_size - MI_LOG2 as u8,
+            size_log2_mi: block.log2_size() - MI_LOG2 as u8,
             skip,
             intra_mode: intra_mode.mode.symbol() as u8,
-            tx_log2: block.log2_size,
+            tx_log2: block.log2_size(),
             ..ModeInfo::default()
         };
         match (self.kind, inter) {
@@ -1654,7 +1654,7 @@ impl Av1Backend {
         if let Some(c) = self.current.filter(|c| (c.x, c.y) == (block.x, block.y)) {
             return c.stack;
         }
-        let stack = find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size);
+        let stack = find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size());
         let (above, left) = self.neighbours(block);
         let inter_base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
             + ref_frame_bits(&self.cdfs, above, left);
@@ -1710,7 +1710,7 @@ impl Av1Backend {
             .residual(size, &src, &pred, &mut self.scratch.residual, n);
         let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
         let shift = u8::from(plane != PlaneIndex::Y);
-        let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
+        let tx = TxSize::from_log2(block.log2_size() - shift).expect("supported transform size");
         self.residual_rd_cost(tx, plane, false, DC_PRED, sse).0
     }
 
@@ -1824,8 +1824,8 @@ impl Av1Backend {
     fn record_block(&mut self, block: &Block, info: ModeInfo, tx_split: TxSplit) {
         self.mode_info
             .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
-        for &(dx, dy, tx_log2) in &tx_split.leaves(block.log2_size) {
-            if tx_log2 != block.log2_size {
+        for &(dx, dy, tx_log2) in &tx_split.leaves(block.log2_size()) {
+            if tx_log2 != block.log2_size() {
                 let leaf = ModeInfo { tx_log2, ..info };
                 let (row, col) = ((block.y + dy) >> MI_LOG2, (block.x + dx) >> MI_LOG2);
                 self.mode_info
@@ -1855,7 +1855,7 @@ impl Av1Backend {
             return (luma, split, Vec::new());
         }
         let leaves = self.code_luma_tree(block, prediction, source, recon, split);
-        let tx = TxSize::from_log2(block.log2_size).expect("supported transform size");
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let mut luma = PlaneResidual::uncoded(tx);
         luma.eob = usize::from(leaves.iter().any(|leaf| leaf.eob > 0));
         (luma, split, leaves)
@@ -1894,7 +1894,7 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> TxSplit {
-        if self.tx_mode != TxMode::Select || block.log2_size < MIN_TX_SPLIT_LOG2 {
+        if self.tx_mode != TxMode::Select || block.log2_size() < MIN_TX_SPLIT_LOG2 {
             return TxSplit::NONE;
         }
         if let Some(random) = self.random.as_mut() {
@@ -1940,9 +1940,9 @@ impl Av1Backend {
         }
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.tree_residual, n);
-        let (whole, whole_nonzero) = self.tree_transform_cost(n, (0, 0), block.log2_size);
+        let (whole, whole_nonzero) = self.tree_transform_cost(n, (0, 0), block.log2_size());
         // `code_plane` reuses these levels if the block keeps one transform.
-        let coded = TxSize::from_log2(block.log2_size)
+        let coded = TxSize::from_log2(block.log2_size())
             .expect("supported transform size")
             .coded_size();
         let originals = self.trial_coefficients_reusable();
@@ -1965,7 +1965,7 @@ impl Av1Backend {
         if whole_nonzero == 0 {
             return TxSplit::NONE;
         }
-        let half = block.log2_size - 1;
+        let half = block.log2_size() - 1;
         let step = 1 << half;
         let quarter_area = {
             let coded = TxSize::from_log2(half)
@@ -1996,8 +1996,8 @@ impl Av1Backend {
             &self.txfm,
             block.x >> MI_LOG2,
             block.y >> MI_LOG2,
-            block.log2_size,
-            block.log2_size,
+            block.log2_size(),
+            block.log2_size(),
         );
         let flag = &self.cdfs.txfm_split[ctx];
         let split_bits = flag.bits(1) - flag.bits(0);
@@ -2062,7 +2062,7 @@ impl Av1Backend {
             .filter(|&(_, _, originals)| originals || self.trellis.is_none());
         let mut offset = 0;
         let mut leaves = Vec::with_capacity(4);
-        for (index, (dx, dy, log2)) in split.leaves(block.log2_size).into_iter().enumerate() {
+        for (index, (dx, dy, log2)) in split.leaves(block.log2_size()).into_iter().enumerate() {
             let tx = TxSize::from_log2(log2).expect("supported transform size");
             let t = tx.size();
             let coded_area = tx.coded_size() * tx.coded_size();
@@ -2076,11 +2076,7 @@ impl Av1Backend {
                 .plane_mut(PlaneIndex::Y)
                 .region_mut(x, y, t, t)
                 .expect("transform inside reconstruction");
-            let leaf = Block {
-                x: block.x + dx,
-                y: block.y + dy,
-                log2_size: log2,
-            };
+            let leaf = Block::square(block.x + dx, block.y + dy, log2);
             let trellis = self.trellis_block(&leaf, PlaneIndex::Y, prediction, false);
             let scratch = &mut self.scratch;
             let quantizer = self.steps.quantizer(tx, self.rounding_q7);
@@ -2174,31 +2170,36 @@ impl Av1Backend {
             return;
         }
         if !is_inter {
-            let category = txsize::tx_size_category(block.log2_size);
+            let category = txsize::tx_size_category(block.log2_size());
             let ctx =
-                txsize::tx_size_context(&self.txfm, above, left, mi_col, mi_row, block.log2_size);
+                txsize::tx_size_context(&self.txfm, above, left, mi_col, mi_row, block.log2_size());
             self.writer.write_symbol(
                 0,
                 &mut self.cdfs.tx_depth[category][ctx],
-                txsize::tx_depth_symbols(block.log2_size),
+                txsize::tx_depth_symbols(block.log2_size()),
             );
             self.txfm.fill(mi_col, mi_row, side_mi, side);
             return;
         }
-        let ctx =
-            txsize::split_context(&self.txfm, mi_col, mi_row, block.log2_size, block.log2_size);
+        let ctx = txsize::split_context(
+            &self.txfm,
+            mi_col,
+            mi_row,
+            block.log2_size(),
+            block.log2_size(),
+        );
         self.writer
             .write_bool(split.split, &mut self.cdfs.txfm_split[ctx]);
         if !split.split {
             self.txfm.fill(mi_col, mi_row, side_mi, side);
             return;
         }
-        let half = block.log2_size - 1;
+        let half = block.log2_size() - 1;
         let half_mi = side_mi / 2;
         for (i, &quadrant) in split.quadrants.iter().enumerate() {
             let (col, row) = (mi_col + (i % 2) * half_mi, mi_row + (i / 2) * half_mi);
             if TxSplit::flag_coded(1, half) {
-                let ctx = txsize::split_context(&self.txfm, col, row, block.log2_size, half);
+                let ctx = txsize::split_context(&self.txfm, col, row, block.log2_size(), half);
                 self.writer
                     .write_bool(quadrant, &mut self.cdfs.txfm_split[ctx]);
             }
@@ -2255,7 +2256,7 @@ impl Av1Backend {
     ) -> LumaIntra {
         let filter_intra = self.filter_intra_enabled();
         match self.random.as_mut() {
-            Some(random) => random.luma_intra(block.log2_size, filter_intra),
+            Some(random) => random.luma_intra(block.log2_size(), filter_intra),
             None if self.kind == FrameKind::Key => self.choose_key_intra_mode(block, source, recon),
             None => LumaIntra::DC,
         }
@@ -2294,7 +2295,7 @@ impl Av1Backend {
         source: &Picture,
         recon: &Picture,
     ) -> Option<ChromaFromLuma> {
-        if self.kind != FrameKind::Key || self.params.keyframe_cfl < 0.5 || block.log2_size > 5 {
+        if self.kind != FrameKind::Key || self.params.keyframe_cfl < 0.5 || block.log2_size() > 5 {
             return None;
         }
         let cfl = ChromaFromLuma::search(block, source, recon);
@@ -2340,7 +2341,7 @@ impl Av1Backend {
             .chain(shortlist)
             .collect();
         let lambda = self.lambda() * self.params.intra_rate_scale;
-        let key_tx = TxSize::from_log2(block.log2_size).expect("supported transform size");
+        let key_tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let mut best = (f32::INFINITY, LumaIntra::DC);
         for luma in candidates {
             self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
@@ -2543,7 +2544,7 @@ impl Av1Backend {
             bits += self.cdfs.angle_delta[ctx].bits(luma.angle_delta_symbol());
         }
         if self.codes_filter_intra(block, luma.mode) {
-            let ctx = filter_intra_size_context(block.log2_size);
+            let ctx = filter_intra_size_context(block.log2_size());
             bits += self.cdfs.filter_intra[ctx].bits(usize::from(luma.filter.is_some()));
             if let Some(filter) = luma.filter {
                 bits += self.cdfs.filter_intra_mode.bits(filter.symbol());
@@ -2579,7 +2580,7 @@ impl Av1Backend {
     ) {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y) = (block.x >> shift, block.y >> shift);
-        let n = 1usize << (block.log2_size - shift as u8);
+        let n = 1usize << (block.log2_size() - shift as u8);
         if plane == PlaneIndex::Y && self.cached_luma_stats(block, prediction).is_some() {
             let cached = PlaneView::new(&self.scratch.luma_prediction[..n * n], n, n, n)
                 .expect("cached prediction is tightly packed");
@@ -2672,7 +2673,7 @@ impl Av1Backend {
     ) -> PlaneResidual {
         self.predict_plane(block, plane, prediction, recon);
         let shift = u8::from(plane != PlaneIndex::Y);
-        let tx = TxSize::from_log2(block.log2_size - shift).expect("supported transform size");
+        let tx = TxSize::from_log2(block.log2_size() - shift).expect("supported transform size");
         PlaneResidual::uncoded(tx)
     }
 
@@ -2687,7 +2688,7 @@ impl Av1Backend {
     ) -> PlaneResidual {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y) = (block.x >> shift, block.y >> shift);
-        let log2 = block.log2_size - shift as u8;
+        let log2 = block.log2_size() - shift as u8;
         let tx = TxSize::from_log2(log2).expect("block sizes map to supported transforms");
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
@@ -3232,7 +3233,7 @@ impl Av1Backend {
             }
         }
         if self.codes_filter_intra(block, luma.mode) {
-            let ctx = filter_intra_size_context(block.log2_size);
+            let ctx = filter_intra_size_context(block.log2_size());
             self.writer
                 .write_bool(luma.filter.is_some(), &mut self.cdfs.filter_intra[ctx]);
             if let Some(filter) = luma.filter {
@@ -3254,7 +3255,7 @@ impl Av1Backend {
     fn codes_filter_intra(&self, block: &Block, mode: IntraMode) -> bool {
         self.filter_intra_enabled()
             && mode == IntraMode::Dc
-            && filter_intra_allowed(block.log2_size)
+            && filter_intra_allowed(block.log2_size())
     }
 
     /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
@@ -3301,7 +3302,7 @@ impl Av1Backend {
     fn plane_units(block: &Block, plane: usize) -> (usize, usize, usize) {
         let shift = MI_LOG2 + usize::from(plane > 0);
         let sb_rows_mask = (1usize << (SUPERBLOCK_LOG2 as usize - shift)) - 1;
-        let units = 1usize << (usize::from(block.log2_size) - shift);
+        let units = 1usize << (usize::from(block.log2_size()) - shift);
         (block.x >> shift, (block.y >> shift) & sb_rows_mask, units)
     }
 
@@ -3321,7 +3322,7 @@ impl Av1Backend {
     /// including the reduced forms used where the frame edge cuts the node
     /// (libaom `write_partition`). `partition` must be valid for the node.
     fn partition_symbol(&self, node: &Block, partition: Partition) -> PartitionSymbol {
-        let size_log2_mi = node.log2_size - MI_LOG2 as u8;
+        let size_log2_mi = node.log2_size() - MI_LOG2 as u8;
         let (mi_row, mi_col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
         let half = 1usize << (size_log2_mi - 1);
         let has_rows = mi_row + half < self.mode_info.mi_rows;
@@ -3329,13 +3330,13 @@ impl Av1Backend {
         // Context: whether the above / left neighbours are smaller than this node.
         let above = mi_row > 0 && self.mode_info.at(mi_row - 1, mi_col).size_log2_mi < size_log2_mi;
         let left = mi_col > 0 && self.mode_info.at(mi_row, mi_col - 1).size_log2_mi < size_log2_mi;
-        let bsl = usize::from(node.log2_size - MIN_BLOCK_LOG2);
+        let bsl = usize::from(node.log2_size() - MIN_BLOCK_LOG2);
         let ctx = bsl * 4 + usize::from(left) * 2 + usize::from(above);
         let cdf = &self.cdfs.partition[ctx].icdf;
         match (has_rows, has_cols) {
             (true, true) => PartitionSymbol::Full {
                 ctx,
-                nsyms: if node.log2_size == MIN_BLOCK_LOG2 {
+                nsyms: if node.log2_size() == MIN_BLOCK_LOG2 {
                     4
                 } else {
                     10
@@ -3560,7 +3561,7 @@ fn single_ref_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize 
 /// 32x32 (AV1 §5.11.24 `is_cfl_allowed`). Returns the CDF index and the
 /// number of symbols.
 fn uv_mode_alphabet(block: &Block) -> (usize, usize) {
-    if block.log2_size <= 5 {
+    if block.log2_size() <= 5 {
         (CFL_ALLOWED, UV_INTRA_MODES_CFL_ALLOWED)
     } else {
         (CFL_NOT_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED)
@@ -3569,7 +3570,7 @@ fn uv_mode_alphabet(block: &Block) -> (usize, usize) {
 
 /// `size_group_lookup` of a square block (8x8 → 1, 16x16 → 2, 32x32 → 3).
 fn size_group(block: &Block) -> usize {
-    usize::from(block.log2_size - 2).min(3)
+    usize::from(block.log2_size() - 2).min(3)
 }
 
 fn to_av1_mv(mv: Mv) -> Av1Mv {
@@ -3889,11 +3890,7 @@ mod parameter_tests {
     #[test]
     fn exact_luma_cache_is_keyed_and_invalidated_at_frame_boundary() {
         let mut backend = prediction_backend();
-        let block = Block {
-            x: 16,
-            y: 16,
-            log2_size: 4,
-        };
+        let block = Block::square(16, 16, 4);
         let mv = Mv { x: -1, y: 3 };
         let reference = Picture::new(128, 128, 0).unwrap();
         let prediction = Prediction::Inter {
@@ -3903,13 +3900,7 @@ mod parameter_tests {
         let stats = nc_dsp::Variance { sse: 99, sum: -7 };
         backend.cache_exact_luma(&block, mv, nc_dsp::Filter::Av1, &[47; 256], stats);
         assert_eq!(backend.cached_luma_stats(&block, &prediction), Some(stats));
-        for other in [
-            Block { x: 32, ..block },
-            Block {
-                log2_size: 5,
-                ..block
-            },
-        ] {
+        for other in [Block { x: 32, ..block }, Block::square(block.x, block.y, 5)] {
             assert_eq!(backend.cached_luma_stats(&other, &prediction), None);
         }
         let other_mv = Prediction::Inter {
@@ -3955,7 +3946,7 @@ mod parameter_tests {
             }
         }
         let mut split_and_whole = |x: usize, y: usize| {
-            let sb = Block { x, y, log2_size: 6 };
+            let sb = Block::square(x, y, 6);
             let whole = backend.intra_leaf_cost(&source, &sb).unwrap();
             let split: f32 = sb
                 .quadrants()
@@ -3994,11 +3985,7 @@ mod parameter_tests {
                 Mv { x: 5, y: -7 },
                 Mv { x: -300, y: 350 },
             ] {
-                let block = Block {
-                    x: 0,
-                    y: 0,
-                    log2_size,
-                };
+                let block = Block::square(0, 0, log2_size);
                 let prediction = Prediction::Inter {
                     reference: &reference,
                     mv: to_av1_mv(mv),

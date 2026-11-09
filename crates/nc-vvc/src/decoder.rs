@@ -427,11 +427,7 @@ fn decode_slice(
                 up,
             )?);
             slice.motion.begin_ctu(x);
-            slice.block(nc_encoder::Block {
-                x,
-                y,
-                log2_size: geometry.ctu_log2,
-            })?;
+            slice.block(nc_encoder::Block::square(x, y, geometry.ctu_log2))?;
         }
     }
     if !reader.terminate()? {
@@ -476,7 +472,7 @@ impl SliceDecoder<'_, '_> {
             return Ok(());
         }
         let split = if block.is_inside(width, height) {
-            block.log2_size > headers::MIN_QT_LOG2
+            block.log2_size() > headers::MIN_QT_LOG2
                 && self
                     .reader
                     .bin(&mut self.contexts.split[self.motion.split_ctx(&block)])?
@@ -495,7 +491,7 @@ impl SliceDecoder<'_, '_> {
             self.contexts,
             self.inter_frame,
             &p,
-            block.log2_size,
+            block.log2_size(),
         )?;
         for plane in PlaneIndex::ALL {
             self.reconstruct(&block, &coding, plane)?;
@@ -540,7 +536,7 @@ impl SliceDecoder<'_, '_> {
             }
         };
         let mut unit_prediction = Vec::new();
-        let samples = (cu.size() >> shift).pow(2) / crate::transform_tree::count(cu.log2_size);
+        let samples = (cu.size() >> shift).pow(2) / crate::transform_tree::count(cu.log2_size());
         for (index, tu) in crate::transform_tree::units(cu).enumerate() {
             let pred = match &inter {
                 Some(pred) if tu == *cu => pred,

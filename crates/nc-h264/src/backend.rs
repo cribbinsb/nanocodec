@@ -358,11 +358,7 @@ impl H264Backend {
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
         // Intra_4x4 may read the macroblock above-right (§8.3.1.2), which
         // is dirty on intra refresh's dirty edge; Intra_16x16 never does.
-        let block = Block {
-            x,
-            y,
-            log2_size: MB_LOG2,
-        };
+        let block = Block::square(x, y, MB_LOG2);
         let refresh_edge = self
             .refresh
             .as_ref()
@@ -1292,7 +1288,7 @@ impl CodecBackend for H264Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
-        debug_assert_eq!(block.log2_size, MB_LOG2);
+        debug_assert_eq!(block.log2_size(), MB_LOG2);
         let sub_vectors = self.sub_vectors.take();
         let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
         self.use_qp(mb_qp as u8);

@@ -176,9 +176,9 @@ impl RandomSyntax {
     ) {
         // A split adds three units.
         const ADDED: usize = 3;
-        let split = node.log2_size > limits.max_log2
+        let split = node.log2_size() > limits.max_log2
             || (level < limits.depth
-                && node.log2_size > limits.min_log2
+                && node.log2_size() > limits.min_log2
                 && forced + *extra + ADDED <= MAX_TUS
                 && self.rng.chance(TU_SPLIT_CHANCE)
                 && {
@@ -190,7 +190,7 @@ impl RandomSyntax {
                 self.split_node(&child, level + 1, limits, forced, extra, out);
             }
         } else {
-            out.push((node.x, node.y, node.log2_size));
+            out.push((node.x, node.y, node.log2_size()));
         }
     }
 }
@@ -251,7 +251,7 @@ impl HevcBackend {
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(block));
         let quarters =
-            !dirty_edge && block.log2_size == LOG2_MIN_CB as u8 && self.rng().chance(NXN_CHANCE);
+            !dirty_edge && block.log2_size() == LOG2_MIN_CB as u8 && self.rng().chance(NXN_CHANCE);
         let mut modes = [predict::DC; 4];
         let mut codes = [ModeCode::Mpm(0); 4];
         let units = if quarters { 4 } else { 1 };
@@ -385,7 +385,7 @@ impl HevcBackend {
     ) {
         let predictors = self
             .current
-            .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
+            .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size()))
             .unwrap_or_else(|| self.predictors(block));
         self.predict_inter_cu(block, mv, reference);
         let (max_log2, depth) = (
@@ -399,7 +399,7 @@ impl HevcBackend {
         for &(x, y, log2) in positions.as_slice() {
             let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
                 let (px, py, size) = plane_rect(plane, x, y, log2);
-                let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+                let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size());
                 let start = (py - cu_y) * cu_n + px - cu_x;
                 // The prediction is copied out: `code_residual` and the drop
                 // both read it while `self` is borrowed.

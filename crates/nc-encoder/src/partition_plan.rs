@@ -118,8 +118,9 @@ impl<B: CodecBackend> Planner<'_, B> {
     fn plan_node(&self, node: Block, limits: Limits) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_block = self.backend.min_block_log2();
-        let can_split = node.log2_size > min_block && (!inside || node.log2_size > limits.min_log2);
-        let may_be_leaf = inside && node.log2_size <= limits.max_log2;
+        let can_split =
+            node.log2_size() > min_block && (!inside || node.log2_size() > limits.min_log2);
+        let may_be_leaf = inside && node.log2_size() <= limits.max_log2;
         let lambda = self.backend.lambda() * self.params.lambda_scale;
 
         // A static node is never split: splitting only spends partition and
@@ -228,7 +229,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let max_log2 = if spread > self.params.high_8x8_cost_variance * qp_weight(qp) {
             CAPPED_MAX_LOG2
         } else {
-            sb.log2_size
+            sb.log2_size()
         };
 
         let floor = self.params.inter_min_log2.round() as u8;

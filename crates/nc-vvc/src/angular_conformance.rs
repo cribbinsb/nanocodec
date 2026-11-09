@@ -59,8 +59,8 @@ impl ForcedFrame {
         }
     }
     fn block(&mut self, block: Block) {
-        if block.log2_size > 3 {
-            let split = block.log2_size > self.leaf_log2;
+        if block.log2_size() > 3 {
+            let split = block.log2_size() > self.leaf_log2;
             self.writer
                 .encode_bin(&mut self.contexts.split[self.grid.split_ctx(&block)], split);
             if split {
@@ -133,7 +133,7 @@ impl ForcedFrame {
             &self.grid.predictors(&block),
             &syntax::Coding {
                 mode: PredictionMode::IntraDc,
-                log2_size: block.log2_size,
+                log2_size: block.log2_size(),
                 levels,
                 merge: None,
                 skip: false,
@@ -159,7 +159,7 @@ impl ForcedFrame {
                     (y > 0).then_some(neighbour),
                 )
                 .unwrap();
-                self.block(Block { x, y, log2_size: 5 });
+                self.block(Block::square(x, y, 5));
             }
         }
         self.writer.encode_terminate(true);

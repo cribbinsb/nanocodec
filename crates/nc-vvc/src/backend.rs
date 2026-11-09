@@ -402,7 +402,7 @@ impl CodecBackend for VvcBackend {
             });
         } else {
             // Inferred: split across the picture edge, never at 8x8.
-            assert_eq!(split, node.log2_size > headers::MIN_QT_LOG2);
+            assert_eq!(split, node.log2_size() > headers::MIN_QT_LOG2);
         }
     }
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
@@ -423,7 +423,7 @@ impl CodecBackend for VvcBackend {
         let (intra_mode, chroma_mode) =
             self.intra_directions(block, decision.mode, source, reconstruction);
         let mut levels: [Vec<i32>; 3] = Default::default();
-        let count = transform_tree::count(block.log2_size);
+        let count = transform_tree::count(block.log2_size());
         let quantizers = self.quantizers();
         let mut unit_prediction = Vec::new();
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
@@ -497,7 +497,7 @@ impl CodecBackend for VvcBackend {
             predictors: p,
             coding: syntax::Coding {
                 mode: decision.mode,
-                log2_size: block.log2_size,
+                log2_size: block.log2_size(),
                 levels,
                 merge,
                 skip,
@@ -639,7 +639,7 @@ impl VvcBackend {
     /// minimum quadtree size, nor across the picture's right or bottom edge
     /// (split implicitly).
     fn signals_split(&self, node: &Block) -> bool {
-        node.log2_size > headers::MIN_QT_LOG2
+        node.log2_size() > headers::MIN_QT_LOG2
             && node.is_inside(self.geometry.coded_width, self.geometry.coded_height)
     }
 

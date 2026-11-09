@@ -255,11 +255,7 @@ mod tests {
         let mut sweep = RefreshSweep::new(IntraRefresh { period: 3 }, 320, 64, 16);
         sweep.next_window();
         let window = sweep.next_window(); // intra 112..256, limit 112
-        let block = |x| Block {
-            x,
-            y: 0,
-            log2_size: 4,
-        };
+        let block = |x| Block::square(x, 0, 4);
         assert_eq!(window.region(&block(80)), RefreshRegion::Clean);
         assert_eq!(window.region(&block(104)), RefreshRegion::Intra);
         assert_eq!(window.region(&block(256)), RefreshRegion::Dirty);

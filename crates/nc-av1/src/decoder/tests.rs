@@ -433,11 +433,7 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
         });
         let input = source(64, 64, index as usize);
         let mut expected = Picture::new(64, 64, 64).unwrap();
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 6,
-        };
+        let block = Block::square(0, 0, 6);
         encoder.begin_superblock(0, 0);
         encoder.write_partition(&block, false);
         encoder.encode_block(
@@ -547,11 +543,7 @@ fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
     let input = source(128, 64, 0);
     let mut expected = Picture::new(128, 64, 64).unwrap();
     for x in [0, 64] {
-        let block = Block {
-            x,
-            y: 0,
-            log2_size: 6,
-        };
+        let block = Block::square(x, 0, 6);
         encoder.begin_superblock(x, 0);
         encoder.write_partition(&block, false);
         encoder.encode_block(

@@ -173,7 +173,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
             for y in (0..96).step_by(32) {
                 for x in (0..128).step_by(32) {
                     backend.begin_superblock(x, y);
-                    let block = Block { x, y, log2_size: 5 };
+                    let block = Block::square(x, y, 5);
                     let i = x / 32 + y / 32 * 4 + frame;
                     let mode = if frame == 0 || i % 7 == 0 {
                         PredictionMode::IntraDc

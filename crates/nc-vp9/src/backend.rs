@@ -613,7 +613,7 @@ impl CodecBackend for Vp9Backend {
         if !node.is_inside(self.grid.cols * MI_SIZE, self.grid.rows * MI_SIZE) {
             return 0.0;
         }
-        let probs = self.partition_probs(row, col, node.log2_size);
+        let probs = self.partition_probs(row, col, node.log2_size());
         let symbol = if split {
             tree::PARTITION_SPLIT
         } else {
@@ -635,7 +635,7 @@ impl CodecBackend for Vp9Backend {
         let tx = if self.lossless {
             TxSize::Tx4
         } else {
-            max_tx_size(block.log2_size)
+            max_tx_size(block.log2_size())
         };
         let mut bits = tree::cost(
             tree::INTRA_MODE,
@@ -656,7 +656,7 @@ impl CodecBackend for Vp9Backend {
             let plane_tx = if plane == PlaneIndex::Y || self.lossless {
                 tx
             } else {
-                uv_tx_size(block.log2_size, tx)
+                uv_tx_size(block.log2_size(), tx)
             };
             let ss = usize::from(plane != PlaneIndex::Y);
             let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
@@ -745,20 +745,20 @@ impl CodecBackend for Vp9Backend {
             PredictionMode::IntraDc => {
                 let costs = &self.mode_costs;
                 tree::bit_cost(false, intra_inter)
-                    + costs.y[size_group(block.log2_size)][IntraMode::Dc as usize]
+                    + costs.y[size_group(block.log2_size())][IntraMode::Dc as usize]
                     + costs.uv[IntraMode::Dc as usize][IntraMode::Dc as usize]
             }
             PredictionMode::Inter(mv) => {
                 let refs = self
                     .refs
-                    .filter(|(key, _)| *key == (row, col, block.log2_size))
+                    .filter(|(key, _)| *key == (row, col, block.log2_size()))
                     .map_or_else(
                         || {
                             mvref::find(
                                 &self.grid,
                                 self.previous_vectors(),
                                 &self.position(block),
-                                block.log2_size,
+                                block.log2_size(),
                                 self.header.allow_hp,
                             )
                         },
@@ -873,12 +873,12 @@ impl CodecBackend for Vp9Backend {
 
     fn write_partition(&mut self, node: &Block, split: bool) {
         let (row, col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
-        let probs = self.partition_probs(row, col, node.log2_size);
+        let probs = self.partition_probs(row, col, node.log2_size());
         // An 8x8 node has no half: it always codes the full tree (VP9 `hbs`).
-        let half = if node.log2_size == MIN_BLOCK_LOG2 {
+        let half = if node.log2_size() == MIN_BLOCK_LOG2 {
             0
         } else {
-            1usize << (node.log2_size - MI_LOG2 - 1)
+            1usize << (node.log2_size() - MI_LOG2 - 1)
         };
         let has_rows = row + half < self.grid.rows;
         let has_cols = col + half < self.grid.cols;
@@ -887,7 +887,7 @@ impl CodecBackend for Vp9Backend {
         } else {
             tree::PARTITION_NONE
         };
-        self.counts.partition[self.contexts.partition(row, col, node.log2_size)][symbol] += 1;
+        self.counts.partition[self.contexts.partition(row, col, node.log2_size())][symbol] += 1;
         match (has_rows, has_cols) {
             (true, true) => tree::write(&mut self.writer, tree::PARTITION, &probs, symbol),
             // The other halves are outside the frame: SPLIT versus HORZ/VERT.
@@ -896,7 +896,7 @@ impl CodecBackend for Vp9Backend {
             (false, false) => debug_assert!(split, "a straddling node must split"),
         }
         if !split {
-            self.contexts.set_partition(row, col, node.log2_size);
+            self.contexts.set_partition(row, col, node.log2_size());
         }
     }
 
@@ -913,7 +913,7 @@ impl CodecBackend for Vp9Backend {
         let tx = if self.lossless {
             TxSize::Tx4
         } else {
-            max_tx_size(block.log2_size)
+            max_tx_size(block.log2_size())
         };
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
@@ -975,9 +975,9 @@ impl CodecBackend for Vp9Backend {
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
         let (segment_id, segment_predicted) =
-            self.segment_of(row, col, block.log2_size, inter.is_some() && skip);
+            self.segment_of(row, col, block.log2_size(), inter.is_some() && skip);
         let info = ModeInfo {
-            size_log2: block.log2_size,
+            size_log2: block.log2_size(),
             inter: inter.map(|(mode, mv, _, _)| (mode, mv)),
             y_mode: intra_modes.map_or(IntraMode::Dc, |(y, _)| y),
             uv_mode: intra_modes.map_or(IntraMode::Dc, |(_, uv)| uv),
@@ -985,7 +985,7 @@ impl CodecBackend for Vp9Backend {
             // A skipped inter block codes no size: the decoder takes the
             // largest (its residual is empty either way).
             tx_size: if skip && inter.is_some() {
-                max_tx_size(block.log2_size)
+                max_tx_size(block.log2_size())
             } else {
                 tx
             },
@@ -1070,7 +1070,7 @@ impl Vp9Backend {
 
     /// The block's reference vectors, cached until it is coded.
     fn refs_for(&mut self, block: &Block) -> MvRefs {
-        let key = (block.y >> MI_LOG2, block.x >> MI_LOG2, block.log2_size);
+        let key = (block.y >> MI_LOG2, block.x >> MI_LOG2, block.log2_size());
         if let Some((cached, refs)) = self.refs
             && cached == key
         {
@@ -1080,7 +1080,7 @@ impl Vp9Backend {
             &self.grid,
             self.previous_vectors(),
             &self.position(block),
-            block.log2_size,
+            block.log2_size(),
             self.header.allow_hp,
         );
         self.refs = Some((key, refs));
@@ -1425,12 +1425,12 @@ impl Vp9Backend {
             let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
             (&costs.kf_y[above as usize][left as usize], &costs.kf_uv)
         } else {
-            (&costs.y[size_group(block.log2_size)], &costs.uv)
+            (&costs.y[size_group(block.log2_size())], &costs.uv)
         };
         let uv_tx = if self.lossless {
             tx
         } else {
-            uv_tx_size(block.log2_size, tx)
+            uv_tx_size(block.log2_size(), tx)
         };
         let y = pick(PlaneIndex::Y, tx, y_costs);
         let uv = pick(PlaneIndex::U, uv_tx, &uv_costs[y as usize]);
@@ -1854,7 +1854,7 @@ impl Vp9Backend {
             let plane_tx = if plane == PlaneIndex::Y || self.lossless {
                 tx
             } else {
-                uv_tx_size(block.log2_size, tx)
+                uv_tx_size(block.log2_size(), tx)
             };
             for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
                 let mode = intra.map(|(y, uv)| if plane == PlaneIndex::Y { y } else { uv });
@@ -1929,7 +1929,7 @@ impl Vp9Backend {
     /// chroma whose transform size does not change would code exactly as
     /// before (its prediction and quantization do not depend on luma).
     fn trial_planes(&self, block: &Block, last: TxSize, candidate: TxSize) -> TrialPlanes {
-        let chroma = |tx| uv_tx_size(block.log2_size, tx);
+        let chroma = |tx| uv_tx_size(block.log2_size(), tx);
         if !self.lossless && chroma(last) == chroma(candidate) {
             TrialPlanes::LumaOnly
         } else {

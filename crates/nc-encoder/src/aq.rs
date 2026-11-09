@@ -163,11 +163,7 @@ mod tests {
             static_fraction: 0.,
             mean_luma: 0.,
         });
-        let block = |x| Block {
-            x,
-            y: 0,
-            log2_size: 3,
-        };
+        let block = |x| Block::square(x, 0, 3);
         assert!((aq.offset_qp(&block(0)) + 3.).abs() < 1e-9);
         assert!((aq.offset_qp(&block(8)) - 3.).abs() < 1e-9);
         let steps: Vec<f64> = (0..52).map(|q| step_ratio(f64::from(q))).collect();

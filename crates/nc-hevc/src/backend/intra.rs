@@ -342,17 +342,17 @@ impl HevcBackend {
         // +10.9% instructions with trials, +2.0% without).
         let trials = !dirty_edge
             && (self.inter_intra == InterIntraSearch::Full || self.slice != SliceKind::Predicted);
-        let try_quarters = trials && self.tools.intra_nxn && block.log2_size == LOG2_MIN_CB as u8;
+        let try_quarters = trials && self.tools.intra_nxn && block.log2_size() == LOG2_MIN_CB as u8;
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
         let dc_only = self.slice == SliceKind::Predicted
-            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2 } if block.log2_size <= max_log2);
+            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2 } if block.log2_size() <= max_log2);
         let mode = if dirty_edge || dc_only {
             predict::DC
         } else {
             self.choose_intra_mode(
-                (block.x, block.y, block.log2_size),
+                (block.x, block.y, block.log2_size()),
                 source,
                 recon,
                 mpm,
@@ -364,7 +364,7 @@ impl HevcBackend {
             cu: *block,
             mode,
             min_log2: min_transform_log2(
-                block.log2_size,
+                block.log2_size(),
                 self.info.intra_transform_depth,
                 self.info.max_transform_log2,
             ),
@@ -382,7 +382,7 @@ impl HevcBackend {
         if !costed {
             return whole;
         }
-        let part_bits = if block.log2_size == LOG2_MIN_CB as u8 {
+        let part_bits = if block.log2_size() == LOG2_MIN_CB as u8 {
             self.bin_bits(self.contexts.part_mode, true)
         } else {
             0.0
@@ -475,21 +475,21 @@ impl HevcBackend {
         leaves: &mut LumaLeaves,
     ) -> f32 {
         let max_log2 = self.info.max_transform_log2;
-        if node.log2_size > max_log2 {
+        if node.log2_size() > max_log2 {
             return node
                 .quadrants()
                 .into_iter()
                 .map(|child| self.code_luma_tree(tree, child, source, recon, leaves))
                 .sum();
         }
-        let depth = usize::from(tree.cu.log2_size - node.log2_size);
+        let depth = usize::from(tree.cu.log2_size() - node.log2_size());
         let n = node.size();
         let refs = self.intra_refs(recon, PlaneIndex::Y, node.x, node.y, n);
         let mut pred = [0u8; MAX_COEFFS];
         predict::predict(&self.dsp, &refs, tree.mode, true, &mut pred);
-        let scan = ScanKind::for_intra(tree.mode, node.log2_size, true);
+        let scan = ScanKind::for_intra(tree.mode, node.log2_size(), true);
         let flag_present =
-            split_transform_flag_present(node.log2_size, depth, tree.min_log2, max_log2, false);
+            split_transform_flag_present(node.log2_size(), depth, tree.min_log2, max_log2, false);
         // Split gate: an evenly spread residual gains little from four
         // smaller transforms predicted from nearer samples.
         let try_split = tree.try_splits
@@ -522,7 +522,7 @@ impl HevcBackend {
         let leaf = LumaLeaf {
             x: node.x,
             y: node.y,
-            log2: node.log2_size,
+            log2: node.log2_size(),
             residual,
         };
         let leaf_cost = if tree.costed {
@@ -530,7 +530,7 @@ impl HevcBackend {
                 self.contexts.cbf_luma[usize::from(depth == 0)],
                 residual.coded,
             ) + self.residual_bits(&residual, true)
-                + self.split_transform_bits(node.log2_size, flag_present, false);
+                + self.split_transform_bits(node.log2_size(), flag_present, false);
             self.reconstruction_sse(source, recon, PlaneIndex::Y, (node.x, node.y, n)) as f32
                 + self.rd_lambda() * bits
         } else {
@@ -547,7 +547,7 @@ impl HevcBackend {
         }
         let saved = SavedSquare::save(recon, PlaneIndex::Y, (node.x, node.y, n));
         let start = leaves.len;
-        let split_cost = self.rd_lambda() * self.split_transform_bits(node.log2_size, true, true)
+        let split_cost = self.rd_lambda() * self.split_transform_bits(node.log2_size(), true, true)
             + node
                 .quadrants()
                 .into_iter()

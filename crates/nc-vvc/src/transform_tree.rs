@@ -28,16 +28,18 @@ pub(crate) fn count(cu_log2: u8) -> usize {
 /// The luma transform units of coding unit `cu`, in decoding order
 /// (§7.3.11.9: quadrants while larger than `MaxTbSizeY`; square CUs only).
 pub(crate) fn units(cu: &Block) -> impl Iterator<Item = Block> {
-    let log2_size = unit_log2(cu.log2_size);
-    let per_side = 1usize << (cu.log2_size - log2_size);
+    let log2_size = unit_log2(cu.log2_size());
+    let per_side = 1usize << (cu.log2_size() - log2_size);
     let side = 1usize << log2_size;
     // Two levels at most (64 -> 32), so raster order within the CU is the
     // quadtree's z-order.
-    debug_assert!(count(cu.log2_size) <= MAX_UNITS);
-    (0..per_side * per_side).map(move |i| Block {
-        x: cu.x + i % per_side * side,
-        y: cu.y + i / per_side * side,
-        log2_size,
+    debug_assert!(count(cu.log2_size()) <= MAX_UNITS);
+    (0..per_side * per_side).map(move |i| {
+        Block::square(
+            cu.x + i % per_side * side,
+            cu.y + i / per_side * side,
+            log2_size,
+        )
     })
 }
 
@@ -54,7 +56,7 @@ pub(crate) fn splits(cu_log2: u8) -> bool {
 pub(crate) fn decoded_before(cu: &Block, tu: &Block, x: usize, y: usize) -> bool {
     let inside = (cu.x..cu.x + cu.size()).contains(&x) && (cu.y..cu.y + cu.size()).contains(&y);
     let order = |x: usize, y: usize| {
-        let per_side = cu.size() >> tu.log2_size;
+        let per_side = cu.size() >> tu.log2_size();
         (y - cu.y) / tu.size() * per_side + (x - cu.x) / tu.size()
     };
     inside && order(x, y) < order(tu.x, tu.y)
@@ -103,8 +105,8 @@ impl CodedUnits {
 
 /// The coded planes of each transform unit of CU `cu` from its `levels`.
 pub(crate) fn coded_units(cu: &Block, levels: &[Vec<i32>; 3]) -> CodedUnits {
-    let count = count(cu.log2_size);
-    let luma_samples = 1 << (2 * unit_log2(cu.log2_size));
+    let count = count(cu.log2_size());
+    let luma_samples = 1 << (2 * unit_log2(cu.log2_size()));
     let mut flags = [[false; 3]; MAX_UNITS];
     for (index, unit) in flags.iter_mut().enumerate().take(count) {
         for (plane, coded) in unit.iter_mut().enumerate() {
@@ -135,34 +137,22 @@ mod tests {
 
     #[test]
     fn a_64_cu_codes_four_32_tus_in_z_order() {
-        let cu = Block {
-            x: 64,
-            y: 128,
-            log2_size: 6,
-        };
-        let tus: Vec<(usize, usize, u8)> = units(&cu).map(|b| (b.x, b.y, b.log2_size)).collect();
+        let cu = Block::square(64, 128, 6);
+        let tus: Vec<(usize, usize, u8)> = units(&cu).map(|b| (b.x, b.y, b.log2_size())).collect();
         assert_eq!(
             tus,
             [(64, 128, 5), (96, 128, 5), (64, 160, 5), (96, 160, 5)]
         );
-        assert!(splits(cu.log2_size));
-        assert_eq!(count(cu.log2_size), 4);
-        let small = Block {
-            x: 8,
-            y: 8,
-            log2_size: 5,
-        };
+        assert!(splits(cu.log2_size()));
+        assert_eq!(count(cu.log2_size()), 4);
+        let small = Block::square(8, 8, 5);
         assert_eq!(units(&small).count(), 1);
-        assert!(!splits(small.log2_size));
+        assert!(!splits(small.log2_size()));
     }
 
     #[test]
     fn earlier_units_of_the_cu_are_decoded() {
-        let cu = Block {
-            x: 0,
-            y: 0,
-            log2_size: 6,
-        };
+        let cu = Block::square(0, 0, 6);
         let [first, second, third, _] =
             <[Block; 4]>::try_from(units(&cu).collect::<Vec<_>>()).expect("four units");
         // Above-right of the third unit is the second: decoded.
@@ -187,11 +177,7 @@ mod tests {
 
     #[test]
     fn extracts_a_quadrant() {
-        let cu = Block {
-            x: 0,
-            y: 0,
-            log2_size: 6,
-        };
+        let cu = Block::square(0, 0, 6);
         let chroma: Vec<u8> = (0..32 * 32).map(|i| (i % 251) as u8).collect();
         let tu = units(&cu).nth(3).unwrap();
         let mut out = Vec::new();

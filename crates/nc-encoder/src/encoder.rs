@@ -1077,11 +1077,7 @@ impl<B: CodecBackend> Encoder<B> {
             for y in (0..self.coded_height).step_by(sb) {
                 for x in (0..self.coded_width).step_by(sb) {
                     self.backend.begin_superblock(x, y);
-                    let sb = Block {
-                        x,
-                        y,
-                        log2_size: sb_log2,
-                    };
+                    let sb = Block::square(x, y, sb_log2);
                     // Inter frames choose their partition per superblock first
                     // (VLPD0); key frames code the configured fixed size, or
                     // with `planner.intra_plan` a planned one (`key_plan`). A
@@ -1264,13 +1260,13 @@ impl<B: CodecBackend> Encoder<B> {
         inter: bool,
     ) -> NodeSplit<'p> {
         let straddles = inter
-            && node.log2_size > self.backend.min_block_log2()
+            && node.log2_size() > self.backend.min_block_log2()
             && self
                 .window
                 .as_ref()
                 .is_some_and(|w| w.straddles_intra_edge(node));
-        let splittable = node.log2_size > self.backend.min_block_log2();
-        let too_large = node.log2_size > self.backend.max_leaf_log2();
+        let splittable = node.log2_size() > self.backend.min_block_log2();
+        let too_large = node.log2_size() > self.backend.max_leaf_log2();
         let split = match plan {
             Some(Partition::Split(children)) => return NodeSplit::Split(Some(children)),
             Some(Partition::Leaf(_)) => straddles,
@@ -1388,7 +1384,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &self.frame_decision_params,
                 refresh,
             );
-            if node.log2_size > SUB_BLOCK_LOG2 {
+            if node.log2_size() > SUB_BLOCK_LOG2 {
                 let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
                 let count = sub_block_vectors(frame.motion, node, &mut vectors);
                 if let Some(window) = refresh {
@@ -1534,7 +1530,7 @@ fn random_inter_leaf<B: CodecBackend>(
     candidates.push(Mv::ZERO);
     backend.mv_candidates(node, candidates);
     let mode = random.inter_mode(candidates, |mv| refresh.is_none_or(|w| w.allows(node, mv)));
-    if node.log2_size > SUB_BLOCK_LOG2 {
+    if node.log2_size() > SUB_BLOCK_LOG2 {
         let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
         let count = (node.size() >> SUB_BLOCK_LOG2).pow(2);
         random.sub_block_vectors(&mut vectors[..count]);
@@ -1774,9 +1770,9 @@ pub(crate) fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> M
     };
     let size = block.size();
     let (col, row) = ((block.x / size) as isize, (block.y / size) as isize);
-    let mv = match block.log2_size {
+    let mv = match block.log2_size() {
         3 => motion.fine.try_get(col, row).map(|b| b.mv),
-        4..=6 => motion.aggregated[usize::from(block.log2_size - 4)]
+        4..=6 => motion.aggregated[usize::from(block.log2_size() - 4)]
             .blocks
             .try_get(col, row)
             .map(|b| b.mv),

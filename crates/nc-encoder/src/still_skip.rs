@@ -142,11 +142,7 @@ mod tests {
     #[test]
     fn small_changes_pass_and_the_prediction_is_copied() {
         let (source, reference) = (picture(101), picture(100));
-        let block = Block {
-            x: 16,
-            y: 16,
-            log2_size: 4,
-        };
+        let block = Block::square(16, 16, 4);
         assert!(zero_vector_residual_is_zero(
             &Dsp::new(),
             &block,
@@ -166,20 +162,12 @@ mod tests {
         let reference = picture(100);
         let mut source = picture(100);
         source.plane_mut(PlaneIndex::V).view_mut().fill(140);
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 5,
-        };
+        let block = Block::square(0, 0, 5);
         let dsp = Dsp::new();
         assert!(!zero_vector_residual_is_zero(
             &dsp, &block, &source, &reference, LIMITS
         ));
-        let small = Block {
-            x: 0,
-            y: 0,
-            log2_size: 3,
-        };
+        let small = Block::square(0, 0, 3);
         assert!(!zero_vector_residual_is_zero(
             &dsp, &small, &reference, &reference, LIMITS
         ));

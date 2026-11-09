@@ -34,7 +34,7 @@ impl HevcBackend {
     /// Chroma follows the luma partition and adds little to its choice;
     /// leaving it out cut planning instructions by about a third.
     pub(super) fn key_leaf_cost(&self, source: &Picture, block: &Block) -> f32 {
-        let part_bits = if block.log2_size == LOG2_MIN_CB as u8 {
+        let part_bits = if block.log2_size() == LOG2_MIN_CB as u8 {
             self.bin_bits(self.contexts.part_mode, true)
         } else {
             0.0

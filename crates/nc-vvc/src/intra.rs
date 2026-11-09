@@ -528,11 +528,7 @@ mod tests {
             }
         }
         let dsp = Dsp::new();
-        let block = Block {
-            x: 16,
-            y: 16,
-            log2_size: 4,
-        };
+        let block = Block::square(16, 16, 4);
         let contexts = Contexts::new(22, false);
         let evaluate = |budget| {
             choose(

@@ -302,14 +302,14 @@ pub fn write_slice_data(
 /// the minimum size (§7.3.8.4); otherwise it is inferred.
 #[must_use]
 pub fn split_flag_present(grid: &Grid, node: &Block) -> bool {
-    node.log2_size > LOG2_MIN_CB as u8 && node.is_inside(grid.width(), grid.height())
+    node.log2_size() > LOG2_MIN_CB as u8 && node.is_inside(grid.width(), grid.height())
 }
 
 /// `ctxInc` of `split_cu_flag` (§9.3.4.2.2): one for each available left /
 /// above neighbour that is deeper than `node`.
 #[must_use]
 pub fn split_ctx_inc(grid: &Grid, node: &Block) -> usize {
-    let depth = LOG2_CTB as u8 - node.log2_size;
+    let depth = LOG2_CTB as u8 - node.log2_size();
     let deeper = |xn: isize, yn: isize| {
         grid.available(node.x, node.y, xn, yn)
             .is_some_and(|c| c.depth > depth)
@@ -365,7 +365,7 @@ fn write_cu(
             if slice == SliceKind::Predicted {
                 w.encode_bin(&mut ctx.pred_mode_flag, true); // MODE_INTRA
             }
-            if block.log2_size == LOG2_MIN_CB as u8 {
+            if block.log2_size() == LOG2_MIN_CB as u8 {
                 // part_mode: 1 for PART_2Nx2N, 0 for PART_NxN.
                 w.encode_bin(&mut ctx.part_mode, !luma.split());
             }
@@ -476,7 +476,7 @@ fn write_transform_tree(
 ) {
     debug_assert!(!tus.is_empty());
     let min_log2 = min_transform_log2(
-        block.log2_size,
+        block.log2_size(),
         tree.max_depth(&tables.transform),
         tables.transform.max_log2,
     );
@@ -530,20 +530,20 @@ fn write_transform_node(
         depth,
         parent_chroma,
     } = node;
-    let split = tus.len() != 1 || tus[0].log2 != block.log2_size;
+    let split = tus.len() != 1 || tus[0].log2 != block.log2_size();
     if split_transform_flag_present(
-        block.log2_size,
+        block.log2_size(),
         depth,
         min_log2,
         tables.transform.max_log2,
         tree.forced_first_split(),
     ) {
         w.encode_bin(
-            &mut ctx.transform_split[usize::from(5 - block.log2_size)],
+            &mut ctx.transform_split[usize::from(5 - block.log2_size())],
             split,
         );
     }
-    let (cb, cr) = if block.log2_size > LOG2_MIN_TB as u8 {
+    let (cb, cr) = if block.log2_size() > LOG2_MIN_TB as u8 {
         let cb = tus.iter().any(|tu| tu.cb.coded);
         let cr = tus.iter().any(|tu| tu.cr.coded);
         if depth == 0 || parent_chroma.0 {

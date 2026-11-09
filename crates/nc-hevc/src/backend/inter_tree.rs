@@ -50,7 +50,7 @@ impl HevcBackend {
         recon: &mut Picture,
     ) -> TransformUnits {
         let min_log2 = min_transform_log2(
-            block.log2_size,
+            block.log2_size(),
             self.info.inter_transform_depth,
             self.info.max_transform_log2,
         );
@@ -92,8 +92,8 @@ impl HevcBackend {
     ) -> f32 {
         let cu = &tree.cu;
         let max_log2 = self.info.max_transform_log2;
-        let forced = node.log2_size > max_log2
-            || (node.log2_size == TU16_PARENT_LOG2
+        let forced = node.log2_size() > max_log2
+            || (node.log2_size() == TU16_PARENT_LOG2
                 && self.tu16_chroma_concentration_q16 > 0
                 && self.prefer_tu16(cu, source, node.x, node.y));
         if forced {
@@ -103,14 +103,14 @@ impl HevcBackend {
                 .map(|child| self.code_luma_node(tree, child, costed, source, recon, tus))
                 .sum();
         }
-        let depth = usize::from(cu.log2_size - node.log2_size);
+        let depth = usize::from(cu.log2_size() - node.log2_size());
         let flag_present =
-            split_transform_flag_present(node.log2_size, depth, tree.min_log2, max_log2, false);
-        let area = (node.x, node.y, node.log2_size);
+            split_transform_flag_present(node.log2_size(), depth, tree.min_log2, max_log2, false);
+        let area = (node.x, node.y, node.log2_size());
         let tu = TransformUnit {
             x: node.x,
             y: node.y,
-            log2: node.log2_size,
+            log2: node.log2_size(),
             // A node outside any parent's trial is final unless its own
             // split wins (then its leaves are re-coded below).
             luma: self.code_inter_plane(
@@ -136,10 +136,10 @@ impl HevcBackend {
         // the split fell from +10.2% / +7.5% to +3.9% / +2.1% (crowd09 /
         // bodycam_bc1, QP 42, spread 2).
         let try_split = flag_present
-            && node.log2_size > MIN_INTER_TU_LOG2
+            && node.log2_size() > MIN_INTER_TU_LOG2
             && tu.luma.coded
             && self.luma_residual_spread(cu, &node, source) >= self.tools.inter_tu_split_spread;
-        let flag_bits = |split| self.split_transform_bits(node.log2_size, flag_present, split);
+        let flag_bits = |split| self.split_transform_bits(node.log2_size(), flag_present, split);
         let leaf_cost = if costed || try_split {
             self.inter_luma_cost(&tu, depth, source, recon) + self.rd_lambda() * flag_bits(false)
         } else {
@@ -161,7 +161,7 @@ impl HevcBackend {
         let saved = SavedSquare::save(
             recon,
             PlaneIndex::Y,
-            plane_rect(PlaneIndex::Y, node.x, node.y, node.log2_size),
+            plane_rect(PlaneIndex::Y, node.x, node.y, node.log2_size()),
         );
         let start = tus.as_slice().len();
         let split_cost = self.rd_lambda() * flag_bits(true)

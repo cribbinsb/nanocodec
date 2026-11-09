@@ -1055,7 +1055,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let min_size = block.log2_size == LOG2_MIN_CB as u8;
+        let min_size = block.log2_size() == LOG2_MIN_CB as u8;
         match *mode {
             PredictionMode::IntraDc => {
                 // part_mode is only coded for minimum-size intra CUs.
@@ -1065,7 +1065,7 @@ impl CodecBackend for HevcBackend {
             PredictionMode::Inter(mv) => {
                 let p = self
                     .current
-                    .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
+                    .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size()))
                     .unwrap_or_else(|| self.predictors(block));
                 if p.merge.contains(&mv) {
                     // Skip, or merge with residual: `merge_idx` is one bin
@@ -1376,7 +1376,7 @@ impl HevcBackend {
         Predictors {
             x: block.x,
             y: block.y,
-            log2: block.log2_size,
+            log2: block.log2_size(),
             merge,
             amvp,
         }
@@ -1434,7 +1434,7 @@ impl HevcBackend {
 
     fn early_merge_chroma_confident(&self, block: &Block, source: &Picture, limit: f32) -> bool {
         [PlaneIndex::U, PlaneIndex::V].into_iter().all(|plane| {
-            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
             let source = source.plane(plane).view();
             let src = source.sub_view(x, y, n, n).expect("CU inside picture");
             let pred =
@@ -1455,7 +1455,7 @@ impl HevcBackend {
     ) {
         let predictors = self
             .current
-            .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
+            .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size()))
             .unwrap_or_else(|| self.predictors(block));
         if self.still_skipped.take() == Some((block.x, block.y)) {
             // `try_static_skip` wrote the reconstruction (the co-located
@@ -1570,7 +1570,7 @@ impl HevcBackend {
     /// Copy the inter prediction of `block` (all planes) into `recon`.
     fn place_prediction(&self, block: &Block, recon: &mut Picture) {
         for plane in PlaneIndex::ALL {
-            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
             let mut out = recon.plane_mut(plane).view_mut();
             copy_square(&mut out, (x, y), n, &self.inter_pred[plane as usize], n);
         }
@@ -1620,7 +1620,7 @@ impl HevcBackend {
     ) -> PlaneResidual {
         let (px, py, size) = plane_rect(plane, x, y, log2);
         // The transform unit's part of the CU prediction.
-        let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+        let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size());
         let start = (py - cu_y) * cu_n + px - cu_x;
         let pred = &self.inter_pred[plane as usize][start..];
         self.code_residual(
@@ -1648,14 +1648,14 @@ impl HevcBackend {
     /// is the default; both controls remain tunable.
     fn inter_transform_units(&self, block: &Block, source: &Picture) -> TuPositions {
         let base = transform_units(block, self.info.max_transform_log2);
-        if self.info.inter_transform_depth == 0 || block.log2_size < 5 {
+        if self.info.inter_transform_depth == 0 || block.log2_size() < 5 {
             return base;
         }
         let mut out = TuPositions::default();
         for &(x, y, log2) in base.as_slice() {
             if log2 == 5 && self.prefer_tu16(block, source, x, y) {
-                for child in (Block { x, y, log2_size: 5 }).quadrants() {
-                    out.push((child.x, child.y, child.log2_size));
+                for child in (Block::square(x, y, 5)).quadrants() {
+                    out.push((child.x, child.y, child.log2_size()));
                 }
             } else {
                 out.push((x, y, log2));
@@ -1671,7 +1671,7 @@ impl HevcBackend {
         let mut negligible = true;
         for (slot, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
             let (px, py, _) = plane_rect(plane, x, y, 5);
-            let (cu_x, cu_y, stride) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let (cu_x, cu_y, stride) = plane_rect(plane, block.x, block.y, block.log2_size());
             let offset = (py - cu_y) * stride + px - cu_x;
             let src = source
                 .plane(plane)
@@ -1912,7 +1912,7 @@ impl HevcBackend {
 
     /// Store what later CUs and the deblocking filter need about a CU.
     fn record_cu(&mut self, block: &Block, mut cell: Cell, tus: &[TransformUnit]) {
-        cell.depth = LOG2_CTB as u8 - block.log2_size;
+        cell.depth = LOG2_CTB as u8 - block.log2_size();
         cell.cu = self.next_cu;
         self.next_cu += 1;
         self.grid.fill(block.x, block.y, block.size(), cell);
@@ -2052,8 +2052,8 @@ fn chroma_coarse_energy(dsp: &Dsp, src: &PlaneView<'_>, pred: &PlaneView<'_>) ->
 /// (z) order.
 fn transform_units(block: &Block, max_log2: u8) -> TuPositions {
     fn append(block: &Block, max_log2: u8, out: &mut TuPositions) {
-        if block.log2_size <= max_log2 {
-            out.push((block.x, block.y, block.log2_size));
+        if block.log2_size() <= max_log2 {
+            out.push((block.x, block.y, block.log2_size()));
         } else {
             for child in block.quadrants() {
                 append(&child, max_log2, out);
@@ -2130,7 +2130,7 @@ fn predict_cu(
         if plane == PlaneIndex::Y && reuse_luma {
             continue;
         }
-        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size);
+        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
         let predict = if plane == PlaneIndex::Y {
             predict_luma
         } else {
@@ -2280,11 +2280,7 @@ mod transform_unit_tests {
     fn transform_tiles_follow_morton_order_and_cover_each_cu() {
         for max_log2 in [4, 5] {
             for log2_size in 3..=6 {
-                let block = Block {
-                    x: 8,
-                    y: 24,
-                    log2_size,
-                };
+                let block = Block::square(8, 24, log2_size);
                 let positions = transform_units(&block, max_log2);
                 let leaf_log2 = log2_size.min(max_log2);
                 let depth = log2_size - leaf_log2;
@@ -2315,7 +2311,7 @@ mod transform_unit_tests {
                 return;
             }
             if !block.is_inside(width, height) {
-                assert!(block.log2_size > 3);
+                assert!(block.log2_size() > 3);
                 for child in block.quadrants() {
                     visit(child, width, height, cap, coverage);
                 }
@@ -2336,13 +2332,7 @@ mod transform_unit_tests {
                 let mut coverage = vec![0; width * height];
                 for y in (0..height).step_by(64) {
                     for x in (0..width).step_by(64) {
-                        visit(
-                            Block { x, y, log2_size: 6 },
-                            width,
-                            height,
-                            cap,
-                            &mut coverage,
-                        );
+                        visit(Block::square(x, y, 6), width, height, cap, &mut coverage);
                     }
                 }
                 assert!(
@@ -2460,11 +2450,7 @@ mod mixed_transform_tests {
                 }
             }
         }
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 6,
-        };
+        let block = Block::square(0, 0, 6);
         let positions = backend.inter_transform_units(&block, &source);
         assert_eq!(
             positions.as_slice(),
@@ -2546,7 +2532,7 @@ mod exact_prediction_cache_tests {
         for log2_size in 3..=6 {
             let n = 1 << log2_size;
             for (x, y) in [(0, 0), (128 - n, 128 - n)] {
-                let block = Block { x, y, log2_size };
+                let block = Block::square(x, y, log2_size);
                 for mv in [
                     Mv::ZERO,
                     Mv { x: -1, y: 3 },
@@ -2577,11 +2563,7 @@ mod exact_prediction_cache_tests {
     fn cache_hits_skip_luma_and_misses_restore_canonical_prediction() {
         let mut backend = backend();
         let reference = reference();
-        let block = Block {
-            x: 16,
-            y: 16,
-            log2_size: 4,
-        };
+        let block = Block::square(16, 16, 4);
         let mv = Mv { x: -1, y: 3 };
         let mut expected = backend.inter_pred.clone();
         predict_cu(&backend.dsp, &block, mv, &reference, &mut expected, false);
@@ -2597,7 +2579,10 @@ mod exact_prediction_cache_tests {
             match miss {
                 0 => {}
                 1 => cached.block.x += 16,
-                2 => cached.block.log2_size += 1,
+                2 => {
+                    cached.block.log2_width += 1;
+                    cached.block.log2_height += 1;
+                }
                 3 => cached.mv.x += 1,
                 4 => cached.filter = Filter::Av1,
                 _ => cached.frame_index += 1,
@@ -2621,11 +2606,7 @@ mod exact_prediction_cache_tests {
     #[test]
     fn every_new_frame_invalidates_matching_cache_even_when_poc_resets() {
         let mut backend = backend();
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 4,
-        };
+        let block = Block::square(0, 0, 4);
         for (index, frame_type) in [(1, FrameType::Inter), (2, FrameType::Key)] {
             backend.cache_exact_luma(
                 &block,
@@ -2680,11 +2661,7 @@ mod early_merge_tests {
     #[test]
     fn early_merge_cached_sse_boundary_and_prediction_keys() {
         let mut backend = backend();
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 4,
-        };
+        let block = Block::square(0, 0, 4);
         backend.mv_candidates(&block, &mut Vec::new());
         let stats = nc_dsp::Variance { sse: 256, sum: 256 };
         assert!(!backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));
@@ -2715,11 +2692,7 @@ mod early_merge_tests {
 
     #[test]
     fn chroma_confidence_retains_residuals_and_consumes_hint() {
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 5,
-        };
+        let block = Block::square(0, 0, 5);
         for chroma_changed in [false, true] {
             let mut backend = backend();
             backend.early_merge_lambdas = 0.03;

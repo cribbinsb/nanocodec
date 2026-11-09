@@ -100,8 +100,8 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
         let inside = node.is_inside(self.width, self.height);
         let min_log2 = self.backend.min_block_log2();
         let floor = (self.params.intra_min_log2.round() as u8).max(min_log2);
-        let may_be_leaf = inside && node.log2_size <= self.backend.max_leaf_log2();
-        let can_split = node.log2_size > min_log2 && (!may_be_leaf || node.log2_size > floor);
+        let may_be_leaf = inside && node.log2_size() <= self.backend.max_leaf_log2();
+        let can_split = node.log2_size() > min_log2 && (!may_be_leaf || node.log2_size() > floor);
         // Uncapped: with the inter cap (λ/8 per sample) every textured
         // superblock looked as cheap as a flat one and stayed 64x64 (AV1
         // low-light key frame: −6.5 dB for −24% bytes).

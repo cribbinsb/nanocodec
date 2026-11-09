@@ -127,7 +127,7 @@ pub(crate) fn is_still(still: &StillMap, block: &Block) -> bool {
 /// Whether `test` holds for every cell of the 8x8 analysis `grid` that
 /// `block` covers (false if `block` reaches outside the grid).
 fn covers_all<T>(grid: &Grid<T>, block: &Block, test: impl Fn(&T) -> bool) -> bool {
-    let cells = 1usize << (block.log2_size.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
+    let cells = 1usize << (block.log2_size().saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
     let (col0, row0) = (
         block.x >> PRE_ANALYSIS_BLOCK_LOG2,
         block.y >> PRE_ANALYSIS_BLOCK_LOG2,
@@ -1132,7 +1132,7 @@ impl<'a> Measurer<'a> {
         let block = &self.block;
         let energy = self
             .source_moments
-            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_size))
+            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_size()))
             .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
         self.source_energy.set(Some(energy));
         energy
@@ -1351,11 +1351,7 @@ mod tests {
 
     #[test]
     fn integer_probe_skips_overflow_and_keeps_full_pel_coordinates() {
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 4,
-        };
+        let block = Block::square(0, 0, 4);
         let max_full_pel = i16::MAX - (MV_UNITS_PER_SAMPLE as i16 - 1);
         for edge in [i16::MIN, max_full_pel] {
             let mut calls = 0;
@@ -1371,11 +1367,7 @@ mod tests {
 
     #[test]
     fn integer_probe_stops_when_zero_variance_cannot_be_improved() {
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 4,
-        };
+        let block = Block::square(0, 0, 4);
         assert!(
             best_integer_neighbor(Mv::ZERO, 0.0, &block, |_| {
                 panic!("zero-variance seed must not probe")
@@ -1395,11 +1387,7 @@ mod tests {
 
     #[test]
     fn integer_probe_keeps_strict_ties_and_returns_measured_statistics() {
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 4,
-        };
+        let block = Block::square(0, 0, 4);
         let mut calls = Vec::new();
         let best = best_integer_neighbor(Mv::ZERO, 100.0, &block, |mv| {
             calls.push(mv);
@@ -1518,11 +1506,7 @@ mod tests {
         let reference = picture_with(|r, c| ((r * 7 + c * 13) % 251) as u8);
         // The source is the reference moved left by 3, up by 2.
         let source = picture_with(|r, c| (((r + 2) * 7 + (c + 3) * 13) % 251) as u8);
-        let block = Block {
-            x: 8,
-            y: 8,
-            log2_size: 3,
-        };
+        let block = Block::square(8, 8, 3);
         assert_eq!(
             residual_variance(&source, &reference, &block, Mv::from_full_pel(3, 2)),
             0
@@ -1533,11 +1517,7 @@ mod tests {
     #[test]
     fn out_of_picture_references_are_clamped() {
         let flat = picture_with(|_, _| 77);
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 3,
-        };
+        let block = Block::square(0, 0, 3);
         assert_eq!(
             residual_variance(&flat, &flat, &block, Mv::from_full_pel(-40, -40)),
             0
@@ -1602,11 +1582,7 @@ mod tests {
         let reference = picture_with(|y, x| ((x * 13 + y * 7 + (x ^ y) * 3) % 251) as u8);
         let source = picture_with(|y, x| (((x + 1) * 13 + y * 7 + ((x + 1) ^ y) * 3) % 251) as u8);
         let dsp = Dsp::new();
-        let block = Block {
-            x: 8,
-            y: 8,
-            log2_size: 3,
-        };
+        let block = Block::square(8, 8, 3);
         let measurer = Measurer::new(&dsp, &source, &reference, &block);
         assert_eq!(measurer.measure(Mv { x: 4, y: 0 }).sse, 0);
         let mut backend = RankingCacheBackend { saved: None };

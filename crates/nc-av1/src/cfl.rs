@@ -182,11 +182,7 @@ mod tests {
                 source.plane_mut(PlaneIndex::V).view_mut().row_mut(y)[x] = 152 - 16 * x as u8;
             }
         }
-        let block = Block {
-            x: 0,
-            y: 0,
-            log2_size: 3,
-        };
+        let block = Block::square(0, 0, 3);
         let cfl = ChromaFromLuma::search(&block, &source, &recon);
         assert_eq!(&cfl.ac[..4], &[-192, -64, 64, 192]);
         assert_eq!(cfl.alpha, [8, -8]);
@@ -221,7 +217,7 @@ mod tests {
                             }
                         }
                     }
-                    let block = Block { x, y, log2_size };
+                    let block = Block::square(x, y, log2_size);
                     let bounded = ChromaFromLuma::search(&block, &source, &recon);
                     let mut improvement = 0;
                     for plane in 0..2 {

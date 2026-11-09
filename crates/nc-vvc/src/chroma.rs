@@ -116,11 +116,7 @@ mod tests {
                 view.row_mut(y).fill(40 + (y / 4 % 2) as u8 * 160);
             }
         }
-        let block = Block {
-            x: 16,
-            y: 16,
-            log2_size: 4,
-        };
+        let block = Block::square(16, 16, 4);
         let choice = choose(
             &dsp,
             &source,
