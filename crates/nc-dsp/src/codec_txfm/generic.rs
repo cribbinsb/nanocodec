@@ -22,9 +22,10 @@
 #![allow(clippy::inline_always)]
 #![allow(unsafe_code)]
 
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
-use super::{DCT32, DST4, H264Forward8Fn, H264Quantizer, HevcQuantizer, QUANT_MF_8X8_POS};
+use super::{DCT32, DST4, H264Quantizer, HevcQuantizer, QUANT_MF_8X8_POS};
 use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 
@@ -914,17 +915,37 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
     }
 }
 
+/// An ISA's H.264 8x8 forward transform, as a type so that drivers inline
+/// it ([`h264_forward_quantize_mb`]).
+pub(crate) trait H264Forward8x8 {
+    /// The transform, as [`super::H264Forward8Fn`].
+    ///
+    /// # Safety
+    ///
+    /// As [`h264_forward_8x8`], with the implementation's ISA available.
+    unsafe fn forward(residual: &[i16], stride: usize, out: &mut [i32; 64]);
+}
+
+/// [`h264_forward_8x8`] on `V` lanes.
+pub(crate) struct LanesForward8x8<V>(PhantomData<V>);
+
+impl<V: I32Lanes> H264Forward8x8 for LanesForward8x8<V> {
+    #[inline(always)]
+    unsafe fn forward(residual: &[i16], stride: usize, out: &mut [i32; 64]) {
+        // SAFETY: forwarded contract.
+        unsafe { h264_forward_8x8::<V>(residual, stride, out) }
+    }
+}
+
 /// Four inter 8x8 blocks, retaining the caller's proven-zero shortcuts.
-/// Resolve the ISA and quantisation terms once per macroblock. `forward` is
-/// the ISA's [`H264Forward8Fn`] (the caller's constant, inlined).
+/// Resolve the ISA and quantisation terms once per macroblock.
 ///
 /// # Safety
 ///
-/// `Q`'s ISA and `forward`'s must be available. `residual` covers a 16x16
+/// The ISAs of `Q` and `F` must be available. `residual` covers a 16x16
 /// block at `stride`.
 #[inline(always)]
-pub(crate) unsafe fn h264_forward_quantize_mb<Q: I32Lanes>(
-    forward: H264Forward8Fn,
+pub(crate) unsafe fn h264_forward_quantize_mb<F: H264Forward8x8, Q: I32Lanes>(
     residual: &[i16],
     stride: usize,
     zero_mask: u8,
@@ -942,7 +963,7 @@ pub(crate) unsafe fn h264_forward_quantize_mb<Q: I32Lanes>(
         let start = (i / 2) * 8 * stride + (i % 2) * 8;
         // SAFETY: the caller covers all four quadrants and both ISAs.
         unsafe {
-            forward(&residual[start..], stride, block);
+            F::forward(&residual[start..], stride, block);
             counts[i] = quantize::<Q>(block, mf, offset, qbits, i32::MAX);
         }
     }
@@ -1162,13 +1183,8 @@ macro_rules! codec_txfm_kernels {
         ) -> [u32; 4] {
             // SAFETY: see the module docs.
             unsafe {
-                g::h264_forward_quantize_mb::<$v>(
-                    h264_forward_8x8,
-                    residual,
-                    stride,
-                    zero_mask,
-                    q,
-                    out,
+                g::h264_forward_quantize_mb::<g::LanesForward8x8<$v8>, $v>(
+                    residual, stride, zero_mask, q, out,
                 )
             }
         }

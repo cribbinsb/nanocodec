@@ -10,7 +10,7 @@ use core::arch::aarch64::{
     vqshlq_s32, vrshlq_s32, vshlq_n_s16, vst1q_s32, vsubq_s16,
 };
 
-use super::generic::HEVC_DEQUANT_LEVEL_LIMIT;
+use super::generic::{H264Forward8x8, HEVC_DEQUANT_LEVEL_LIMIT};
 use super::{H264Quantizer, HevcQuantizer};
 use crate::simd::neon::I32x4;
 use crate::txfm::neon_forward::transpose;
@@ -94,6 +94,17 @@ fn h264_fdct8_rows(x: [int16x8_t; 8]) -> [int16x8_t; 8] {
     ]
 }
 
+/// [`h264_forward_8x8`] for the macroblock driver.
+struct NarrowForward8x8;
+
+impl H264Forward8x8 for NarrowForward8x8 {
+    #[inline(always)]
+    unsafe fn forward(residual: &[i16], stride: usize, out: &mut [i32; 64]) {
+        // SAFETY: forwarded contract (NEON is always present on AArch64).
+        unsafe { h264_forward_8x8(residual, stride, out) }
+    }
+}
+
 /// `generic::h264_forward_quantize_mb` with [`h264_forward_8x8`].
 #[target_feature(enable = "neon")]
 unsafe fn h264_forward_quantize_mb(
@@ -105,13 +116,8 @@ unsafe fn h264_forward_quantize_mb(
 ) -> [u32; 4] {
     // SAFETY: NEON is enabled here and the caller's contract is forwarded.
     unsafe {
-        super::generic::h264_forward_quantize_mb::<I32x4>(
-            h264_forward_8x8,
-            residual,
-            stride,
-            zero_mask,
-            q,
-            out,
+        super::generic::h264_forward_quantize_mb::<NarrowForward8x8, I32x4>(
+            residual, stride, zero_mask, q, out,
         )
     }
 }
