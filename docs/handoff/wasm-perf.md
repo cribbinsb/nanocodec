@@ -379,11 +379,38 @@ not attempted. The larger target is the glue: x86 `filter_picture` (nc-av2's edg
 `Dsp::av2_deblock_line` inlined: chunk set-up, `clamped_steps`, the `Av2ChunkRamps` build) is
 864M Ir, more than `av2_decide` (568M) or `av2_chunk_ramps` (674M).
 
+## AV2 deblocking walk and ramps (2026-11-09 night, wasm-perf3)
+
+| Commit | Change | Effect |
+|---|---|---|
+| de32406b | nc-av2 `deblock::edges`: an `EdgeMap` per plane and direction built block by block (each block marks only its own transform edges; internal edges need no neighbour lookup), then filtered line by line in the same order. `EdgeGrid::record` asserts blocks never overlap; a test checks the map against the per-segment definition on random partitions | Jetson AV2 decode -3.76 %; x86 -1.75 % Ir |
+| d7ebb495 | nc-dsp AV2 chunk ramps: Q15 factors and weights from const tables by width (`Q15_RAMP_FACTORS`, `_REVERSED`, `Q15_RAMP_WEIGHTS`) instead of per position | Jetson a further -3.97 %; SIMD128 relaxed edge line v 364 -> 283 ns |
+
+Together: Jetson -7.6 % AV2 decode (12 streams, core 3, 5 interleaved rounds each), WASM
+relaxed decode-only 720p -4.2 %, 360p -6.0 % (`ab.py`, 5 rounds), x86 crowd 720p 1200k
+8.662G -> 8.256G Ir (-4.7 %). Exact: checkasm AVX2 / NEON (Jetson) / SIMD128 / relaxed,
+the 12 AV2 streams identical natively and in both WASM modules, AV2 encoder output
+identical (two clips, QP; the deblocking code is shared).
+
+Where AV2 decode time goes on the Jetson (timing probes that skip work, wrong output;
+`work/wasm-perf3/jprobe*.sh`, results `jprobe-ab.txt`, `jtab-ab.txt` on the Jetson): all
+deblocking was 27.4 % of decode at 05da8cfd, of which the old edge walk 6.6 %. After both
+commits the ramps are ~4 % and the decisions plus the `Dsp::av2_deblock_line` glue
+(`LaneFilters` set-up, `Av2Segments` / `Av2ChunkRamps` builds, `clamped_steps` per segment,
+the steps transpose at the end of `av2_decide::decide`) ~14 %: the next target. Plan: let
+the decision kernel emit the clamped i16 steps and both widths itself (`min(width, max_neg)`,
+the clamp `q · STEP_CLAMP[width − 1]` as lane min/max), keeping the steps in line-major
+order so neither the decision nor the ramps transpose; Jetson first.
+
+16-bit CDEF border kernel (SIMD128 `block8` / `block4`, `generic::filter_any_dir` on I16x8):
+not done, low value. It already runs at the vector-width ratio to AVX2 (8x8 100-109 vs 53 ns,
+4x4 41-47 vs 35) and serves only blocks near the frame border (AV2 crowd 720p: 10.9k border
+`block8` calls against 1.67M interior 8x8/4x4 calls), so it is ~1 % of CDEF time.
+
 ## Next (by value)
 
-- AV2 deblocking glue: `filter_picture` + the inlined `Dsp::av2_deblock_line` set-up is
-  the largest AV2 deblocking cost on x86 (864M Ir vs `av2_decide` 568M, `av2_chunk_ramps`
-  674M); measure on the Jetson before vectorising decisions further (wasm-perf3 section).
+- AV2 deblocking decisions plus glue: ~14 % of Jetson AV2 decode after de32406b /
+  d7ebb495; fuse the clamp into the decision kernel (plan in "AV2 deblocking walk and ramps").
 - Decoder picture recycling: reuse evicted reference pictures as the next reconstruction and
   let the caller return the previous output (`Decoder::recycle`), avoiding ~2-3 zeroed
   frame allocations per frame in every decoder (~6-8 % of WASM decode).
