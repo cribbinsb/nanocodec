@@ -98,6 +98,12 @@ pub struct RateModel {
     /// Default `rate.first_key_lookahead`: the buffers of bits the first key
     /// may take when the start-up lookahead sees camera motion (0 = off).
     pub first_key_lookahead: f64,
+    /// Default `rate.periodic_key_boost_scale`: multiple of
+    /// [`RateControlConfig::keyframe_boost`] for keys after the first.
+    /// Codecs whose intra coding is efficient relative to their inter
+    /// coding turn the same budget into keys standing further above the P
+    /// frames before them (the periodic-key pulse), and need less.
+    pub periodic_key_boost_scale: f64,
 }
 impl RateModel {
     /// H.264/HEVC QP scale (step doubles every 6 QP).
@@ -108,6 +114,7 @@ impl RateModel {
         bootstrap_bits_per_pixel: 0.08,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
+        periodic_key_boost_scale: 1.,
     };
     /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
     pub const AC_LOOKUP_QINDEX: Self = Self {
@@ -117,6 +124,7 @@ impl RateModel {
         bootstrap_bits_per_pixel: 0.03,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
+        periodic_key_boost_scale: 1.,
     };
 }
 /// The first-key cap of the start-up lookahead in force (0 = off):
@@ -131,6 +139,16 @@ pub(crate) fn first_key_lookahead(params: &RateParams, model: &RateModel) -> f64
         explicit
     } else {
         model.first_key_lookahead
+    }
+}
+/// The periodic-key boost scale in force: `rate.periodic_key_boost_scale`
+/// when set, else the backend's (`RateModel::periodic_key_boost_scale`).
+pub(crate) fn periodic_key_boost_scale(params: &RateParams, model: &RateModel) -> f64 {
+    let explicit = f64::from(params.periodic_key_boost_scale);
+    if explicit > 0. {
+        explicit
+    } else {
+        model.periodic_key_boost_scale
     }
 }
 /// The cadence scale in force: `rate.cadence_scale` when set, else the
@@ -391,6 +409,8 @@ pub(crate) struct RateController {
     /// GOP may get a larger key (`rate.first_key_boost_scale`), later GOPs
     /// use the configured boost. Inter budgets amortize the same value.
     gop_key_boost: f64,
+    /// [`periodic_key_boost_scale`] in force.
+    periodic_key_boost_scale: f64,
     /// `rate.key_level_offset` in QP units; 0 leaves keys to their budget.
     key_level_offset: f64,
     /// `rate.key_level_static_scaling`: how much the offset follows the static share.
@@ -491,6 +511,7 @@ impl RateController {
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
             cadence: QpCadence::from_params(params).scaled(cadence_scale(params, &calibration)),
             gop_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
+            periodic_key_boost_scale: periodic_key_boost_scale(params, &calibration),
             key_level_offset: f64::from(params.key_level_offset),
             key_level_static_scaling: f64::from(params.key_level_static_scaling),
             last_static_fraction: 0.,
@@ -906,7 +927,8 @@ impl RateController {
                 GopKey::None
             };
             if self.stats.frames > 0 && self.gop_key == GopKey::Current {
-                self.gop_key_boost = self.settings.config.keyframe_boost;
+                self.gop_key_boost =
+                    self.settings.config.keyframe_boost * self.periodic_key_boost_scale;
                 self.first_key_cap_buffer = 0.;
             }
             self.last_key_index = index;
