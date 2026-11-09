@@ -31,9 +31,14 @@ nc_encoder::param_group! {
     }
 }
 
-/// Default `vvc.chroma_qp_offset`: HEVC Default's `hevc.chroma_qp_offset`,
-/// on the same (HEVC) luma-to-chroma map.
-const CHROMA_QP_OFFSET: f32 = -3.;
+/// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of QP + 3, which gives
+/// chroma 3 QP finer than luma above QP 46 and the identity below 33.
+/// J_real staged TRAIN (18 clips, 150 f) vs the identity (6): J_real -1.2%
+/// (full -1.1%, low -1.4%; PSNR-YUV -5.3%, NEG +1.0%, MS-SSIM +1.1%), no
+/// guard. HEVC Default's -3 cut PSNR-YUV 16% but tripped the worst-1% luma
+/// guards (proxy-6: worst-1% Y +4.5%, NEG +6.4%: chroma took luma's bits),
+/// as did 0 (proxy-4: worst-1% NEG +5.3%).
+const CHROMA_QP_OFFSET: f32 = 3.;
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
 /// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
