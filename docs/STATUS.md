@@ -232,8 +232,12 @@ strength cap is the next prototype; accepted AV1 Fast is unchanged.
 
 Independent Rust decoders now handle the syntax emitted by all three encoders,
 natively and in browser WASM. They parse compressed packets and maintain their
-own reference state, reusing normative reconstruction kernels. They are subset
-decoders, not general-purpose decoders for arbitrary external streams.
+own reference state, reusing normative reconstruction kernels. The HEVC, AV1,
+VP9 and AV2 ones are subset decoders, not general-purpose decoders for
+arbitrary external streams. The H.264 decoder is a Constrained High decoder
+(8-bit 4:2:0/4:0:0 I/P, CAVLC and CABAC): all 65 conformance streams of that
+profile pass MD5-exact (`tools/ci/h264_conformance.sh`; details in
+[H.264 handoff](handoff/h264.md), "Decoder conformance").
 
 The static browser demo supports webcam, local video and a built-in scene, with
 two independently configured codec/QP/preset/keyframe pipelines. It displays
