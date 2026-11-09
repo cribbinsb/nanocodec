@@ -61,6 +61,15 @@ const CODED_INTRA_MODES: [IntraMode; 10] = [
     IntraMode::D63,
     IntraMode::Tm,
 ];
+/// VP9's rate model: the shared qindex calibration, plus the start-up
+/// lookahead's first-key cap (`rate.first_key_lookahead`) of 0.3 buffers
+/// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.2% (pan -0.9%,
+/// lowlight -0.9%, bodycam -0.5%, texture +0.3%, worst-1% Y -1.2%; crowd
+/// and static byte-identical, no guard tripped).
+const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    first_key_lookahead: 0.3,
+    ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
+};
 /// Lowest and highest `base_q_idx`.
 const QINDEX_MAX: u32 = 255;
 /// VP9 vectors are in 1/8 samples, the engine's in 1/4.
@@ -563,7 +572,7 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
-        nc_encoder::RateModel::AC_LOOKUP_QINDEX
+        RATE_MODEL
     }
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
