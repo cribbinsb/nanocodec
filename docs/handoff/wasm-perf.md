@@ -304,6 +304,24 @@ gain at 360p. The hand-off in the worker drops from 1.1-1.5 to 0.15-0.3 ms at 72
 0.25-0.3 to 0.03 ms at 360p; the page's draw call from 0.3-0.7 to 0.15-0.25 ms at 720p.
 Evidence: `work/webgl/vulkan-{synced,async}.{txt,json}`.
 
+## AV2 decoder (2026-11-09 night, wasm-perf2)
+
+| Commit | Change | Effect |
+|---|---|---|
+| 69a84cb8 | AV2 decoder `Workspace` (tile_decoder): recycled reconstructions, one `Dsp` and `CdefSource` across pictures; coefficient-free transforms store the prediction (no zero residual add) | Jetson AV2 decode -4.1 %; WASM 720p -2.6 %, 360p -1.6 %; x86 -2.5 % Ir; exact (poisoned-picture check, encoder streams unchanged) |
+| c97fb683 | `deblock::edges`: runs without a q-side transform edge skip the p-side lookup; lines without a filtered segment skip `Dsp::av2_deblock_line` (shared with the encoder) | Jetson -0.65 %; WASM 720p -1.9 %; x86 -2.2 % Ir |
+
+Deblocking after these (x86 callgrind, crowd 720p 1200k, 8.73G Ir): `av2_chunk_ramps` ~660M,
+`av2_decide` ~590M, the `av2_deblock_line` glue ~400M, `filter_picture`'s run walk ~450M.
+
+Planned structural step (not started): ramps on 16-bit lanes. Every ramp offset is
+`round(step · weight(w) · (w − i) / 2^11)` with the clamped edge step |step| <= 4080 and
+`weight(w) · w <= 120`, so `q15_mul_round(step, 16 · weight · (w − i))` gives it exactly
+(`pmulhrsw` / `vqrdmulh` / `i16x8.q15mulr_sat`, never `i16::MIN²`). Carry `steps` and the
+widths in `Av2ChunkRamps` instead of i32 `scaled` products and run the chunk ramps on
+`I16Lanes` (8/16 lines per vector instead of 4/8): ~2x on the ramp kernels. Then the
+decisions (`av2_decide`, i32 lanes today) the same way where their sums fit 16 bits.
+
 ## Next (by value)
 
 - Decoder picture recycling: reuse evicted reference pictures as the next reconstruction and
