@@ -44,7 +44,7 @@ use crate::headers::{
     sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
-use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
+use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, candidate_lists};
 use crate::predict::{Refs, most_probable};
 use crate::quant::{
     INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
@@ -1089,12 +1089,13 @@ impl HevcBackend {
             .motion
             .collocated(reference.slot, reference.distance as i32);
         let collocated = self.temporal_mvp().then_some(&collocated);
+        let (merge, amvp) = candidate_lists(&self.grid, collocated, block.x, block.y, size);
         Predictors {
             x: block.x,
             y: block.y,
             log2: block.log2_size,
-            merge: merge_candidates(&self.grid, collocated, block.x, block.y, size),
-            amvp: amvp_candidates(&self.grid, collocated, block.x, block.y, size),
+            merge,
+            amvp,
         }
     }
 

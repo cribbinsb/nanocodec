@@ -217,6 +217,23 @@ impl Grid {
         }
     }
 
+    /// The cell at `(xn, yn)`, a neighbour of the block `availability`
+    /// describes, if it is inside the picture and available: the same as
+    /// [`Grid::available`] for that block.
+    #[must_use]
+    pub fn reference_cell(
+        &self,
+        availability: &ReferenceAvailability,
+        xn: isize,
+        yn: isize,
+    ) -> Option<&Cell> {
+        if xn < 0 || yn < 0 || xn as usize >= self.width || yn as usize >= self.height {
+            return None;
+        }
+        let (xn, yn) = (xn as usize, yn as usize);
+        availability.at(xn, yn).then(|| self.at(xn, yn))
+    }
+
     /// [`Grid::set_transform`] of a 4x4 block: the cell's first one sets
     /// the id, any coded one makes the cell coded.
     #[cold]
@@ -309,6 +326,10 @@ mod tests {
                     let corner = (x > 0 && y > 0).then(|| (x - 1, y - 1));
                     let units = left.into_iter().flatten().step_by(UNIT);
                     let units = units.chain(above.into_iter().flatten().step_by(UNIT));
+                    // Neighbours outside the picture are never available.
+                    for (xn, yn) in [(-1, 0), (0, -1), (width as isize, 0), (0, height as isize)] {
+                        assert!(g.reference_cell(&fast, xn, yn).is_none());
+                    }
                     for (xn, yn) in units
                         .chain(corner)
                         .filter(|&(xn, yn)| xn < width && yn < height)
@@ -319,6 +340,8 @@ mod tests {
                             slow,
                             "block ({x},{y}) side {side}, unit ({xn},{yn})"
                         );
+                        let cell = g.reference_cell(&fast, xn as isize, yn as isize);
+                        assert_eq!(cell.is_some(), slow);
                     }
                 }
             }
