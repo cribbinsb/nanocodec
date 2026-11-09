@@ -138,6 +138,28 @@ Candidates considered and not used: `relaxed_swizzle` (our swizzles rely on
 out-of-range indices giving zero), `relaxed_dot_i8x16_i7x16` (MC taps exceed the i7
 range and pixels are unsigned), `relaxed_madd` (floating point only).
 
+## Kernel round 2 (2026-11-09 afternoon)
+
+| Commit | Change | Effect |
+|---|---|---|
+| 51afb6e3 | SIMD128 HEVC 8/16/32 inverses on 16-bit coefficient pairs (`codec_txfm/simd128_inverse.rs`, `i32x4.dot_i16x8_s`; range proof in the module docs). The generic zero-skipping inverses stay in `generic.rs`, compiled for AVX2/NEON only. | 32x32 4.5-6.8 -> 2.4 us, 16x16 0.75 -> 0.41 us (node) |
+| 9307dcc3 | nc-web hands every replaced frame back (`recycle`) to H.264, HEVC, AV1 and VP9 | with 51afb6e3: HEVC WASM -4 % (720p A/B) |
+| d7459df8 | I420 to RGBA channels from `dot_i16x8_s` pairs | 720p frame 0.67 -> 0.57-0.62 ms |
+| b0044dfd | SIMD128 8x8 byte transpose from standard unpacks (VP9/AV1 vertical loop-filter edges) | av1_deblock*_v 91-97 -> 38-43 ns; WASM decode AV1 -11.5 %, VP9 -16 % |
+| (driver) | nc-av1 loop filter lists transforms once per subsampling | `loopfilter::apply` 376M -> 269M Ir (native AV1 decode -1.6 %) |
+
+Tried and dropped (slower under V8, kept out): fully unrolled bucketed HEVC inverse
+(0.7x scalar at 32x32: 256 live terms spill), and CDEF `find_dir` lane shifts as constant
+`i16x8.shuffle` against zero (74 -> 127-223 ns: V8 lowers them to pshufb pairs; the
+run-time swizzle from a pattern table is cheaper). The SIMD128 CDEF filter is the same
+packed-byte design as AVX2 at half the width (116 vs 45 ns per 8x8), with no obvious gap.
+
+Profiles at 720p after these (decode-only ms/frame): H.264 4.2, HEVC 4.4, AV1 6.0.
+Largest remaining: display (RGBA conversion plus the JS copy, ~2 ms per frame, the
+WebGL question), HEVC `SegmentDecoder::block` (CABAC residual parsing, decoder code)
+and HEVC luma deblocking (native 10 % of HEVC decode in the kernel: one 8-line edge per
+call on 16-bit lanes; a packed-byte 16-line version like `lpf_bytes` is the candidate).
+
 ## Next (by value)
 
 - Display path at 720p (~2.3 ms/frame, 20-35 % of the demo's decode cost): render I420
