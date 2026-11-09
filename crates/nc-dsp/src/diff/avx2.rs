@@ -4,7 +4,7 @@
 //! Kernel contract: see the `diff` module docs.
 
 use super::generic;
-use super::{DiffFns, Variance};
+use super::{DiffFns, Variance, VarianceEnergy};
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 
 /// The residual table.
@@ -42,6 +42,13 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             variance_w32,
             variance_w64,
         ],
+        variance_energy: [
+            variance_energy_w4,
+            variance_energy_w8,
+            variance_energy_w16,
+            variance_energy_w32,
+            variance_energy_w64,
+        ],
         sub_pixel_variance: [
             sub_pixel_variance_w4,
             sub_pixel_variance_w8,
@@ -54,7 +61,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
 
 /// Defines the four kernels of one width on one lane type.
 macro_rules! width_kernels {
-    ($lanes:ty, $width:literal, $residual:ident, $add:ident, $variance:ident, $subpel:ident) => {
+    ($lanes:ty, $width:literal, $residual:ident, $add:ident, $variance:ident, $energy:ident, $subpel:ident) => {
         #[target_feature(enable = "avx2")]
         unsafe fn $residual<const SUM_ABS: bool>(
             src: &[u8],
@@ -112,6 +119,20 @@ macro_rules! width_kernels {
         }
 
         #[target_feature(enable = "avx2")]
+        unsafe fn $energy(
+            src: &[u8],
+            src_stride: usize,
+            pred: &[u8],
+            pred_stride: usize,
+            h: usize,
+        ) -> VarianceEnergy {
+            // SAFETY: AVX2 is enabled for this function.
+            unsafe {
+                generic::variance_energy::<$lanes, $width>(src, src_stride, pred, pred_stride, h)
+            }
+        }
+
+        #[target_feature(enable = "avx2")]
         unsafe fn $subpel(
             rf: &[u8],
             ref_stride: usize,
@@ -137,6 +158,7 @@ width_kernels!(
     residual_w4,
     add_residual_w4,
     variance_w4,
+    variance_energy_w4,
     sub_pixel_variance_w4
 );
 width_kernels!(
@@ -145,6 +167,7 @@ width_kernels!(
     residual_w8,
     add_residual_w8,
     variance_w8,
+    variance_energy_w8,
     sub_pixel_variance_w8
 );
 width_kernels!(
@@ -153,6 +176,7 @@ width_kernels!(
     residual_w16,
     add_residual_w16,
     variance_w16,
+    variance_energy_w16,
     sub_pixel_variance_w16
 );
 width_kernels!(
@@ -161,6 +185,7 @@ width_kernels!(
     residual_w32,
     add_residual_w32,
     variance_w32,
+    variance_energy_w32,
     sub_pixel_variance_w32
 );
 width_kernels!(
@@ -169,5 +194,6 @@ width_kernels!(
     residual_w64,
     add_residual_w64,
     variance_w64,
+    variance_energy_w64,
     sub_pixel_variance_w64
 );

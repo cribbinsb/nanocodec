@@ -28,7 +28,7 @@ use crate::deblock::av2::{
     AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, Av2EdgeFilter, Av2Segments,
 };
 use crate::deblock::{self, DeblockFns, Edge, HEVC_LINES, HEVC_REACH, HevcEdge};
-use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance};
+use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
 use crate::mc::{self, ConvolveFn, Filter, McFns};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
@@ -1617,6 +1617,33 @@ impl Dsp {
         // SAFETY: as for `residual`.
         unsafe {
             (self.diff.variance[size.width_class()])(
+                src.data(),
+                src.stride(),
+                pred.data(),
+                pred.stride(),
+                size.height(),
+            )
+        }
+    }
+
+    /// [`Self::variance`] of `src - pred` and the sums of `pred` itself
+    /// ([`VarianceEnergy`]) in one pass.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than `size`.
+    #[must_use]
+    pub fn variance_energy(
+        &self,
+        size: BlockSize,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+    ) -> VarianceEnergy {
+        check_covers(size, src, "source");
+        check_covers(size, pred, "prediction");
+        // SAFETY: as for `residual`.
+        unsafe {
+            (self.diff.variance_energy[size.width_class()])(
                 src.data(),
                 src.stride(),
                 pred.data(),

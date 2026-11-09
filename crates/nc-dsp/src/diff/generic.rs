@@ -6,7 +6,7 @@
 
 #![allow(clippy::inline_always)]
 
-use super::{Variance, bilinear_taps};
+use super::{Variance, VarianceEnergy, bilinear_taps};
 use crate::simd::I16Lanes;
 
 /// Most column chunks of any block: 64 samples in vectors of at least 8
@@ -132,6 +132,51 @@ pub(crate) unsafe fn variance<V: I16Lanes, const W: usize>(
     Variance {
         sse: V::acc_sum(sse) as u32,
         sum: V::acc_sum(sum) as i32,
+    }
+}
+
+/// [`variance`] of `src - pred` and the sums of `pred` itself, in one pass.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+///
+/// # Panics
+///
+/// If either buffer does not hold `h` rows of `W` samples at its stride.
+#[inline(always)]
+pub(crate) unsafe fn variance_energy<V: I16Lanes, const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    h: usize,
+) -> VarianceEnergy {
+    assert!(covers(src.len(), src_stride, h, W) && covers(pred.len(), pred_stride, h, W));
+    let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
+    let (mut pred_sum, mut pred_sq) = (V::acc_zero(), V::acc_zero());
+    for r in 0..h {
+        // SAFETY: the assertion above covers rows `0..h` of `W` samples.
+        let (source, prediction) =
+            unsafe { (row::<W>(src, src_stride, r), row::<W>(pred, pred_stride, r)) };
+        for c0 in (0..W).step_by(V::LANES) {
+            let p = V::load_u8(&prediction[c0..]);
+            let difference = V::load_u8(&source[c0..]).sub(p);
+            sum = V::acc_add(sum, difference);
+            sse = V::acc_add_sq(sse, difference);
+            pred_sum = V::acc_add(pred_sum, p);
+            pred_sq = V::acc_add_sq(pred_sq, p);
+        }
+    }
+    VarianceEnergy {
+        residual: Variance {
+            sse: V::acc_sum(sse) as u32,
+            sum: V::acc_sum(sum) as i32,
+        },
+        prediction: Variance {
+            sse: V::acc_sum(pred_sq) as u32,
+            sum: V::acc_sum(pred_sum) as i32,
+        },
     }
 }
 

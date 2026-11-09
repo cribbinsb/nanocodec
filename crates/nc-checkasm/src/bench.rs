@@ -169,6 +169,11 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             }),
         );
         push("variance", size, time(|| dsp.variance(size, &s, &p).sse));
+        push(
+            "variance_energy",
+            size,
+            time(|| dsp.variance_energy(size, &s, &p).residual.sse),
+        );
         let window = PlaneView::new(rf, STRIDE, w + 1, h + 1).expect("plane covers window");
         push(
             "sub_pixel_variance",

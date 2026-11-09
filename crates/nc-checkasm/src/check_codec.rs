@@ -200,6 +200,14 @@ fn check_residuals(
         format!("variance {w}x{h} {pattern:?}: got {got:?}, want {want:?}")
     });
 
+    let (got, want) = (
+        candidate.variance_energy(size, &s, &p),
+        reference.variance_energy(size, &s, &p),
+    );
+    record(report, isa, got == want, || {
+        format!("variance_energy {w}x{h} {pattern:?}: got {got:?}, want {want:?}")
+    });
+
     let (xo, yo) = (rng.below(VARIANCE_POSITIONS), rng.below(VARIANCE_POSITIONS));
     let window =
         PlaneView::new(&pred_data[pred.start..], pred.stride, w + 1, h + 1).expect("covers");

@@ -1,6 +1,6 @@
 //! Scalar reference residual and variance kernels.
 
-use super::{DiffFns, Variance, bilinear_taps};
+use super::{DiffFns, Variance, VarianceEnergy, bilinear_taps};
 
 pub(crate) fn diff_fns() -> DiffFns {
     DiffFns {
@@ -31,6 +31,13 @@ pub(crate) fn diff_fns() -> DiffFns {
             variance::<16>,
             variance::<32>,
             variance::<64>,
+        ],
+        variance_energy: [
+            variance_energy::<4>,
+            variance_energy::<8>,
+            variance_energy::<16>,
+            variance_energy::<32>,
+            variance_energy::<64>,
         ],
         sub_pixel_variance: [
             sub_pixel_variance::<4>,
@@ -96,6 +103,33 @@ fn variance<const W: usize>(
         }
     }
     Variance { sse, sum }
+}
+
+fn variance_energy<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    h: usize,
+) -> VarianceEnergy {
+    let (mut sse, mut sum, mut pred_sq, mut pred_sum) = (0u32, 0i32, 0u32, 0i32);
+    for r in 0..h {
+        for c in 0..W {
+            let p = i32::from(pred[r * pred_stride + c]);
+            let d = i32::from(src[r * src_stride + c]) - p;
+            sum += d;
+            sse += (d * d) as u32;
+            pred_sum += p;
+            pred_sq += (p * p) as u32;
+        }
+    }
+    VarianceEnergy {
+        residual: Variance { sse, sum },
+        prediction: Variance {
+            sse: pred_sq,
+            sum: pred_sum,
+        },
+    }
 }
 
 /// One libaom bilinear tap pair applied to two samples.

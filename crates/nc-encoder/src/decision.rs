@@ -161,7 +161,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     }
     let measurer = Measurer::new(dsp, source, reference, block)
         .with_refresh(refresh)
-        .with_prediction_scratch(prediction);
+        .with_prediction_scratch(prediction)
+        .with_prediction_energy(params.psy_strength > 0.0);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
@@ -601,7 +602,7 @@ fn rank_cached_exact<B: CodecBackend>(
         if exact && prune.skips(mv, rate, cached_best_cost) {
             return PRUNED;
         }
-        let mut consider = |stats: Variance, pixels: Option<&[u8]>| {
+        let mut consider = |stats: Variance, pixels: Option<&[u8]>, energy: Option<u64>| {
             let distortion = n_variance(stats, block) as f32;
             let base = distortion + rate;
             // The penalty is never negative: a candidate already at or above
@@ -610,7 +611,8 @@ fn rank_cached_exact<B: CodecBackend>(
             // needed. The ranking is unchanged.
             let cost = match psy {
                 Some(psy) if cached_best_cost.is_none_or(|best| base < best) => {
-                    base + psy.penalty(measurer.prediction_energy(mv, pixels))
+                    let energy = energy.unwrap_or_else(|| measurer.prediction_energy(mv, pixels));
+                    base + psy.penalty(energy)
                 }
                 _ => base,
             };
@@ -625,10 +627,11 @@ fn rank_cached_exact<B: CodecBackend>(
             (cost, distortion, stats)
         };
         if exact {
-            measurer
-                .with_exact_prediction(mv, filter, |stats, pixels| consider(stats, Some(pixels)))
+            measurer.with_exact_prediction(mv, filter, |stats, pixels, energy| {
+                consider(stats, Some(pixels), energy)
+            })
         } else {
-            consider(stats_of(mv), None)
+            consider(stats_of(mv), None, None)
         }
     })
 }
@@ -804,6 +807,9 @@ pub(crate) struct Measurer<'a> {
     refresh: Option<&'a RefreshWindow>,
     /// Reused buffer for exact predictions; a local one is used without it.
     prediction: Option<&'a RefCell<Vec<u8>>>,
+    /// Exact predictions also report their AC energy ([`crate::psy`]),
+    /// measured in the residual variance pass.
+    energy: bool,
 }
 
 /// Statistics of a vector intra refresh forbids: a larger distortion than
@@ -839,6 +845,7 @@ impl<'a> Measurer<'a> {
             size: BlockSize::new(n, n).expect("square engine block size"),
             refresh: None,
             prediction: None,
+            energy: false,
         }
     }
 
@@ -860,6 +867,12 @@ impl<'a> Measurer<'a> {
         self.refresh.is_none_or(|w| w.allows(&self.block, mv))
     }
 
+    /// Exact predictions also measure their AC energy when `on`.
+    pub(crate) fn with_prediction_energy(mut self, on: bool) -> Self {
+        self.energy = on;
+        self
+    }
+
     /// Residual statistics of the block predicted at `mv` with the codec's
     /// own luma interpolation `filter` (the prediction the codec will code).
     pub(crate) fn measure_exact(&self, mv: Mv, filter: Filter) -> Variance {
@@ -872,7 +885,7 @@ impl<'a> Measurer<'a> {
             // Whole-sample vectors are copies under any filter.
             return self.measure(mv);
         }
-        self.with_exact_prediction(mv, filter, |stats, _| stats)
+        self.with_exact_prediction(mv, filter, |stats, _, _| stats)
     }
 
     /// Borrow the exact samples while they are alive, avoiding a second filter
@@ -881,7 +894,7 @@ impl<'a> Measurer<'a> {
         &self,
         mv: Mv,
         filter: Filter,
-        consume: impl FnOnce(Variance, &[u8]) -> R,
+        consume: impl FnOnce(Variance, &[u8], Option<u64>) -> R,
     ) -> R {
         debug_assert!(!mv.is_full_pel());
         let n = self.block.size();
@@ -903,16 +916,18 @@ impl<'a> Measurer<'a> {
                 buffer.resize(area, 0);
             }
             let pred = &mut buffer[..area];
-            let stats = self.predict_into(filter, x0, y0, span, fx, fy, pred);
-            consume(stats, pred)
+            let (stats, energy) = self.predict_into(filter, x0, y0, span, fx, fy, pred);
+            consume(stats, pred, energy)
         } else {
             let mut pred = vec![0; area];
-            let stats = self.predict_into(filter, x0, y0, span, fx, fy, &mut pred);
-            consume(stats, &pred)
+            let (stats, energy) = self.predict_into(filter, x0, y0, span, fx, fy, &mut pred);
+            consume(stats, &pred, energy)
         }
     }
 
-    /// [`Self::measure_exact`]'s prediction into `pred` (the block's area).
+    /// [`Self::measure_exact`]'s prediction into `pred` (the block's area):
+    /// its residual statistics and, when the measurer measures energy, the
+    /// prediction's AC energy from the same pass.
     #[allow(clippy::too_many_arguments)]
     fn predict_into(
         &self,
@@ -923,7 +938,7 @@ impl<'a> Measurer<'a> {
         fx: usize,
         fy: usize,
         pred: &mut [u8],
-    ) -> Variance {
+    ) -> (Variance, Option<u64>) {
         let n = self.block.size();
         let mut dst = PlaneViewMut::new(pred, n, n, n).expect("block fits");
         if let Some(window) = self.plane.region(x0, y0, span, span) {
@@ -936,7 +951,21 @@ impl<'a> Measurer<'a> {
             self.dsp
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         }
-        self.dsp.variance(self.size, &self.src, &dst.as_view())
+        if self.energy {
+            let measured = self
+                .dsp
+                .variance_energy(self.size, &self.src, &dst.as_view());
+            let area = (n * n) as u32;
+            (
+                measured.residual,
+                Some(u64::from(measured.prediction.n_variance(area))),
+            )
+        } else {
+            (
+                self.dsp.variance(self.size, &self.src, &dst.as_view()),
+                None,
+            )
+        }
     }
 
     /// The source block's AC energy ([`crate::psy::ac_energy`]).
@@ -1373,7 +1402,7 @@ mod tests {
         assert_eq!(choice.mode, PredictionMode::Inter(Mv { x: -1, y: 0 }));
         let (mv, pixels, stats) = backend.saved.unwrap();
         assert_eq!(mv, Mv { x: -1, y: 0 });
-        measurer.with_exact_prediction(mv, Filter::Av1, |expected_stats, expected_pixels| {
+        measurer.with_exact_prediction(mv, Filter::Av1, |expected_stats, expected_pixels, _| {
             assert_eq!(stats, expected_stats);
             assert_eq!(pixels, expected_pixels);
         });

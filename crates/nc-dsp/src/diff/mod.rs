@@ -8,6 +8,10 @@
 //! - **Variance:** the sum and sum of squares of `src - pred`
 //!   ([`Variance`]); `n · variance` is `sse - sum^2 / n` (libaom
 //!   `aom_variance`).
+//! - **Variance with energy:** the [`Variance`] of `src - pred` and, in
+//!   the same pass, the prediction's own sums ([`VarianceEnergy`]), whose
+//!   `n · variance` is the prediction's AC energy (the engine's psychovisual
+//!   term, `nc_encoder::psy`).
 //! - **Sub-pixel variance:** the variance of `src` against a bilinear
 //!   prediction at 1/8-sample offsets, exactly libaom's
 //!   `aom_sub_pixel_variance` (two passes, each `(a * f0 + b * f1 + 64) >> 7`
@@ -64,6 +68,17 @@ impl Variance {
     }
 }
 
+/// The [`Variance`] of `src - pred` and the prediction's own sums, from one
+/// pass over the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VarianceEnergy {
+    /// Sums of `src - pred`.
+    pub residual: Variance,
+    /// Sums of `pred` itself (`sse` its sum of squares, at most
+    /// `4096 * 255^2`): `prediction.n_variance(area)` is its AC energy.
+    pub prediction: Variance,
+}
+
 /// Positions of the bilinear sub-pixel filter (1/8 sample).
 pub const SUBPEL_VARIANCE_POSITIONS: usize = 8;
 
@@ -94,6 +109,14 @@ pub(crate) type AddResidualFn = unsafe fn(
 /// Variance of `src - pred` (`w` wide).
 pub(crate) type VarianceFn =
     unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, h: usize) -> Variance;
+/// [`VarianceEnergy`] of `src` and `pred` (`w` wide).
+pub(crate) type VarianceEnergyFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    h: usize,
+) -> VarianceEnergy;
 /// Variance of `src` against a bilinear sub-pixel prediction from `rf`.
 pub(crate) type SubpelVarianceFn = unsafe fn(
     rf: &[u8],
@@ -112,5 +135,6 @@ pub(crate) struct DiffFns {
     pub residual_sad: [ResidualFn; 5],
     pub add_residual: [AddResidualFn; 5],
     pub variance: [VarianceFn; 5],
+    pub variance_energy: [VarianceEnergyFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
 }
