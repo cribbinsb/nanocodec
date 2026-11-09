@@ -694,12 +694,15 @@ the luma decision; AV1's partitions are smaller on crowd.
   still tripped: bodycam class (+6.4% low), static worst-1% (Y +8.4%, NEG
   +9.6%), periodic-key pulse (lowlight +0.91, crowd +0.62, bodycam +0.49
   dB). The adaptive weight below targets bodycam directly.
-- **`av2.chroma_weight_adapt` (off, unscreened):** the content-adaptive
-  weight below, implemented in `chroma_weight.rs` (previous frame's
-  MSE_Y / MSE_C on a row subsample, × gain, clamped 0.25..16, replacing
-  the step weight). Quick CBR 600 60 f, gain 0.67: PSNR-YUV +0.09 dB crowd,
-  +0.08 pan, +0.06 bodycam (luma +0.16 there); gain 0.2: bodycam luma
-  +0.54 dB but crowd chroma −0.5 dB. Screen 0.67 / 0.4 next.
+- **`av2.chroma_weight_adapt` 0.67 (default):** the chroma weight from the
+  previous frame's MSE_Y / MSE_C (row subsample after the loop filters) ×
+  gain, clamped 0.25..16, in place of the step weight (`chroma_weight.rs`).
+  J_real TRAIN vs 0: −0.4% BETTER (full −0.4 / low −0.5; PSNR-YUV −2.2%,
+  NEG +0.7%, MS-SSIM +0.4%; pan −1.2%, lowlight +0.3%, texture +0.2%), no
+  guard, periodic-key pulse −0.07 dB; callgrind +0.2%; long GOP (300 f
+  one key, 360p CBR 300) +0.03..+0.08 dB YUV per 50 frames, no drift. It is
+  aimed at bodycam_airport (VAL), where chroma is near luma's error; the
+  next board shows whether it pulls that clip back. Gain 0.4 is untried.
 - **Rejected:** `chroma_delta_q` −24 (with by-step): proxy-6 −0.5%
   AMBIGUOUS, NEG +1.6%, MS-SSIM +1.5%, worst-1% worse on every clip;
   stopped before TRAIN. The uniform offset trades luma metrics for
