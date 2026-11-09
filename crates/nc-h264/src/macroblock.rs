@@ -88,20 +88,22 @@ pub fn predict_intra(
     let (cx, cy) = (x / 2, y / 2);
     let planes = [PlaneIndex::U, PlaneIndex::V];
     let chroma_edges = planes.map(|p| Edges::gather(&recon.plane(p).view(), cx, cy));
+    let src_chroma = planes.map(|p| {
+        source
+            .plane(p)
+            .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
+            .expect("macroblock inside the picture")
+    });
     let (chroma_mode, chroma) = ChromaMode::usable(avail)
         .map(|mode| (mode, chroma_edges.map(|edges| chroma_8x8(&edges, mode))))
         .min_by_key(|(_, preds)| {
-            planes
+            src_chroma
                 .iter()
                 .zip(preds)
-                .map(|(&p, pred)| {
-                    let src = source
-                        .plane(p)
-                        .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
-                        .expect("macroblock inside the picture");
+                .map(|(src, pred)| {
                     let view = PlaneView::new(pred, MB_CHROMA, MB_CHROMA, MB_CHROMA)
                         .expect("prediction covers the block");
-                    dsp.satd(size_8, &src, &view)
+                    dsp.satd(size_8, src, &view)
                 })
                 .sum::<u32>()
         })
