@@ -11,6 +11,11 @@ pub(crate) struct Context {
     rate: [u32; 2],
 }
 impl Context {
+    /// Filler for the unused tail of a fixed-size context array.
+    pub(crate) const UNUSED: Self = Self {
+        state: [0; 2],
+        rate: [0; 2],
+    };
     pub(crate) fn new(init: u8, window: u8, qp: u32) -> Self {
         let slope = i32::from(init >> 3) - 4;
         let offset = i32::from(init & 7) * 18 + 1;

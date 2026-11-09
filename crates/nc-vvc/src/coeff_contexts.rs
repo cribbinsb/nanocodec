@@ -3,14 +3,22 @@
 use crate::contexts::Context;
 #[derive(Debug, Clone)]
 pub(crate) struct CoeffContexts {
-    pub group: [Vec<Context>; 2],
-    pub sig: [Vec<Context>; 2],
-    pub parity: [Vec<Context>; 2],
-    pub gt1: [Vec<Context>; 2],
-    pub gt2: [Vec<Context>; 2],
-    pub last_x: [Vec<Context>; 2],
-    pub last_y: [Vec<Context>; 2],
+    pub group: [[Context; GROUP_CONTEXTS]; 2],
+    pub sig: [[Context; SIG_CONTEXTS]; 2],
+    pub parity: [[Context; LEVEL_CONTEXTS]; 2],
+    pub gt1: [[Context; LEVEL_CONTEXTS]; 2],
+    pub gt2: [[Context; LEVEL_CONTEXTS]; 2],
+    pub last_x: [[Context; LAST_CONTEXTS]; 2],
+    pub last_y: [[Context; LAST_CONTEXTS]; 2],
 }
+
+// Per-channel context counts: luma's, the larger. Chroma's sets are shorter
+// and leave the tail of each array unused. Fixed arrays make the per-candidate
+// snapshots of the RD searches a copy rather than fourteen allocations.
+const GROUP_CONTEXTS: usize = 2;
+const SIG_CONTEXTS: usize = 12;
+const LEVEL_CONTEXTS: usize = 21;
+const LAST_CONTEXTS: usize = 20;
 impl CoeffContexts {
     #[allow(
         clippy::too_many_lines,
@@ -143,17 +151,18 @@ impl CoeffContexts {
         }
     }
 }
-fn init<const N: usize>(
+fn init<const N: usize, const M: usize>(
     intra: [u8; N],
     predicted: [u8; N],
     windows: [u8; N],
     qp: u32,
     inter: bool,
-) -> Vec<Context> {
+) -> [Context; M] {
+    const { assert!(N <= M) };
     let values = if inter { predicted } else { intra };
-    values
-        .into_iter()
-        .zip(windows)
-        .map(|(v, w)| Context::new(v, w, qp))
-        .collect()
+    let mut contexts = [Context::UNUSED; M];
+    for ((context, value), window) in contexts.iter_mut().zip(values).zip(windows) {
+        *context = Context::new(value, window, qp);
+    }
+    contexts
 }
