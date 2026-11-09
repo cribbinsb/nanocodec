@@ -466,7 +466,16 @@ impl CodecBackend for Av1Backend {
     /// - the four-neighbour integer probe, ungated: -1.76% / -2.10%, +2.6%;
     /// - refining the best cheap (NEAREST/NEAR) vector as a NEW candidate,
     ///   gate 0.05 λ: -1.41% / -0.82%, +10.1%.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_test_dc", 0.0)];
+    ///
+    /// `planner.depth_removal_min_quantizer` 0.8: no depth removal at
+    /// `base_q_idx` <= 204, so fine texture can split below 32x32.
+    /// `J_real` TRAIN (18 clips incl. texture): BETTER, quality -3.5% full /
+    /// -1.5% low, no clip worse on the full curve, no guards, for +4.6%
+    /// (crowd09) / +9.7% (bc1) instructions at q160. Fast keeps 0.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.intra_test_dc", 0.0),
+        ("planner.depth_removal_min_quantizer", 0.8),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {

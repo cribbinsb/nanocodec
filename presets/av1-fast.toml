@@ -84,3 +84,5 @@ av1.cdef_local_strong_model_scale = 3
 # Deblocking stays off in Fast when the Default adopted it (J_real TRAIN
 # quality -5.1%, but +9.0% Fast instructions: J_real about 0 at k 0.6).
 av1.loop_filter = 0
+# Default's depth removal threshold (+5-10% instructions) stays off.
+planner.depth_removal_min_quantizer = 0

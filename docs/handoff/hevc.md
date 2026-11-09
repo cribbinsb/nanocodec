@@ -131,6 +131,10 @@ SAO, CTU 32 / min CU 8, TU depth 1 intra and inter.
   Fast 0. Fixed-QP proxy (8 clips incl. texture, 60f): off -3.23%, 0.86
   -2.52%, 0.78 -0.78%, 0.70 -0.06% PSNR-YUV. J_real TRAIN at 0.86: BETTER,
   quality -1.7% full / -0.0% low (texture -2.1 / +1.4%), no guards.
+  AV1 Default 0.8 (no removal at base_q_idx <= 204; fixed-QP proxy: off
+  -3.47%, 0.8 -3.00%, 0.7 -0.97%, 0.6 -0.07%): J_real TRAIN BETTER,
+  quality -3.5% full / -1.5% low, every class better, +4.6 / +9.7%
+  instructions (crowd09 / bc1 q160); AV1 Fast 0.
 - **Block QP (cu_qp_delta) not implemented** (AQ failed J_real on H.264, so
   no proven payoff yet). Where it plugs in: `FrameQuantization` (λ, dead
   zones, quantizers for one QP per frame) needs a per-QP cache and
