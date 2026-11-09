@@ -68,16 +68,28 @@ const QUANT_BASE: [u16; 25] = [
     78,
 ];
 
+/// [`quantizer_step_q3`] of every qindex: the trellis prices several
+/// dequantized levels per coefficient, and the curve's division and
+/// remainder by 24 were ~0.5% of an encode's instructions.
+const QUANTIZER_STEPS_Q3: [i32; 256] = {
+    let mut steps = [0; 256];
+    let mut q = 0;
+    while q < steps.len() {
+        steps[q] = if q < QUANT_BASE.len() {
+            QUANT_BASE[q] as i32
+        } else {
+            (QUANT_BASE[(q - 1) % 24 + 1] as i32) << ((q - 1) / 24)
+        };
+        q += 1;
+    }
+    steps
+};
+
 /// Native equal-DC/AC quantizer in Q3 units for an 8-bit frame without deltas.
 /// Qindex zero is the special lossless value 64, not the curve extrapolation.
 #[must_use]
 pub fn quantizer_step_q3(qindex: u8) -> i32 {
-    let q = usize::from(qindex);
-    if q < QUANT_BASE.len() {
-        i32::from(QUANT_BASE[q])
-    } else {
-        i32::from(QUANT_BASE[(q - 1) % 24 + 1]) << ((q - 1) / 24)
-    }
+    QUANTIZER_STEPS_Q3[usize::from(qindex)]
 }
 
 /// Smallest frame-level quantizer delta (AVM `read_delta_q`: a present
