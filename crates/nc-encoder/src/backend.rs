@@ -374,12 +374,21 @@ pub trait CodecBackend {
         None
     }
 
+    /// The vector a static skip ([`CodecBackend::try_static_skip`]) of
+    /// `block` would code, or `None` when the backend takes no static
+    /// skips. The default is [`CodecBackend::skip_vector`] (H.264 `P_Skip`).
+    fn static_skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        self.skip_vector(block)
+    }
+
     /// Offered for inter blocks that pre-analysis marks static (unchanged
     /// since the previous source frame, against a noise-aware bound), before
-    /// any mode decision: return true to code `block` in the codec's skip
-    /// mode with its [`CodecBackend::skip_vector`], which the engine then
-    /// passes to [`CodecBackend::encode_block`] as the inter vector without
-    /// measuring candidates. A backend should accept only when its own
+    /// any mode decision; `still` says whether the stillness detector
+    /// (`nc_analysis::still`: static for several frames, away from motion)
+    /// also marks the whole block. Return true to code `block` in the
+    /// codec's skip mode with its [`CodecBackend::static_skip_vector`], which
+    /// the engine then passes to [`CodecBackend::encode_block`] as the inter
+    /// vector without measuring candidates. A backend should accept only when its own
     /// residual test of the skip prediction passes, so the shortcut saves
     /// decision work without forcing skips on blocks that need a residual
     /// (the forced static skip removed in `ac3cd9d` hurt clean content).
@@ -392,8 +401,9 @@ pub trait CodecBackend {
         source: &Picture,
         reference: &Picture,
         recon: &mut Picture,
+        still: bool,
     ) -> bool {
-        let _ = (block, source, reference, recon);
+        let _ = (block, source, reference, recon, still);
         false
     }
 

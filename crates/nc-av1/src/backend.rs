@@ -20,8 +20,9 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ZeroLimits,
-    directions_by_orientation, residual_quantises_to_zero,
+    FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
+    ZeroLimits, copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
+    zero_vector_residual_is_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -262,6 +263,9 @@ pub struct Av1Backend {
     writer: SymbolWriter,
     dsp: Dsp,
     scratch: Scratch,
+    /// The block `try_static_skip` accepted (`av1.still_skip`): the next
+    /// `encode_block` codes it with no residual.
+    still_skipped: Option<(usize, usize)>,
     params: Av1Params,
     /// This frame's deblocking levels (`loop_filter_params()`).
     loop_filter: LoopFilterParams,
@@ -463,6 +467,13 @@ nc_encoder::param_group! {
             "pre-transform RD signal: 0 prices coding with a fixed guess (SVT), 1 tests whether the residual would quantise to zero",
         pre_tx_texture_scale: 8.0, [1.0, 16.0],
             "zero-residual test (pre_tx_skip_model 1): AC energy allowance in squared zero limits; higher skips more texture",
+        // Static-content Fast lever (static-detect, 2026-11-09; default off,
+        // screen in docs/handoff/static-detect.md): see
+        // `nc_encoder::still_skip`.
+        still_skip: 0.0, [0.0, 1.0],
+            "1 codes blocks of at least 16x16 that the stillness detector marks still with the zero vector and no residual, without mode decision or transforms, when every plane's zero-vector residual would quantise to zero",
+        still_skip_limit_scale: 1.0, [1.0, 8.0],
+            "still_skip's zero-residual test: multiple of the quantiser's zero limits (DC and AC; 1 is nearly a proof that nothing would be coded): higher skips more",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0],
             "conservative low-qindex protection: 1 treats every input as luma-dominant; 0 uses SVT nondominant penalties",
         shave_min_zero_run: 8.0, [0.0, 32.0],
@@ -685,6 +696,7 @@ impl CodecBackend for Av1Backend {
             writer: SymbolWriter::new(),
             dsp: Dsp::new(),
             scratch: Scratch::new(),
+            still_skipped: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
@@ -803,6 +815,37 @@ impl CodecBackend for Av1Backend {
             .map(|plane| self.intra_plane_cost(source, block, plane))
             .sum::<f32>();
         Some(cost + self.lambda() * mode_bits)
+    }
+
+    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
+        (self.params.still_skip >= 0.5).then_some(Mv::ZERO)
+    }
+
+    /// `av1.still_skip`: a still block whose zero-vector residual would
+    /// quantise to zero in every plane is coded as the zero vector with no
+    /// residual (`nc_encoder::still_skip`).
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        still: bool,
+    ) -> bool {
+        if !still || self.params.still_skip < 0.5 {
+            return false;
+        }
+        let limits = PlaneZeroLimits {
+            luma: self.zero_limits(PlaneIndex::Y),
+            chroma: self.zero_limits(PlaneIndex::U),
+        }
+        .scaled(self.params.still_skip_limit_scale);
+        let accepted = zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits);
+        if accepted {
+            copy_zero_vector_prediction(block, reference, recon);
+            self.still_skipped = Some((block.x, block.y));
+        }
+        accepted
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -1039,9 +1082,15 @@ impl CodecBackend for Av1Backend {
             None => Prediction::Intra(intra_mode),
             Some((mv, reference)) => Prediction::Inter { reference, mv },
         };
+        let still_skipped =
+            inter.is_some() && self.still_skipped.take() == Some((block.x, block.y));
         // CfL depends on reconstructed luma, so choose it after coding Y.
-        let (luma, tx_split, luma_leaves) =
-            self.code_luma(block, &prediction, inter.is_some(), source, recon);
+        let (luma, tx_split, luma_leaves) = if still_skipped {
+            let luma = self.predict_without_residual(block, PlaneIndex::Y, &prediction, recon);
+            (luma, TxSplit::NONE, Vec::new())
+        } else {
+            self.code_luma(block, &prediction, inter.is_some(), source, recon)
+        };
         let cfl = self.choose_cfl(block, intra_mode.mode, inter.is_none(), source, recon);
         let chroma_prediction = cfl.as_ref().map_or_else(
             || match inter {
@@ -1050,7 +1099,7 @@ impl CodecBackend for Av1Backend {
             },
             Prediction::ChromaFromLuma,
         );
-        let skip_chroma = self.bypass_uv_residual(&luma);
+        let skip_chroma = still_skipped || self.bypass_uv_residual(&luma);
         let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
         let mut residuals = [luma, u, v];
         if !tx_split.split {
@@ -2910,7 +2959,7 @@ impl Av1Backend {
                 block.size(),
                 src,
                 pred,
-                self.luma_zero_limits(),
+                self.zero_limits(PlaneIndex::Y),
                 self.params.pre_tx_texture_scale,
             )
         } else if self.params.pre_tx_skip_rd > 0.0 {
@@ -3011,10 +3060,6 @@ impl Av1Backend {
         }
     }
 
-    /// The largest orthonormal luma coefficients that quantise to zero:
-    /// AV1 transforms scale orthonormal coefficients by 8 (with `dqDenom`
-    /// folded into the step), and a level is zero below
-    /// `(1 − rounding) · step`.
     /// The smallest level that survives quantisation at the planned step
     /// past qindex 255 (√ of [`FramePlan::lambda_scale`] times the coded
     /// one): a coefficient needs `(1 − rounding) · planned step`, i.e.
@@ -3029,14 +3074,22 @@ impl Av1Backend {
         (keep * self.lambda_scale.sqrt()).ceil() as i32
     }
 
-    /// Past qindex 255 the limits follow the planned step (√ of
-    /// [`FramePlan::lambda_scale`] times the coded one).
-    fn luma_zero_limits(&self) -> ZeroLimits {
-        let keep = (1.0 - self.rounding_q7 as f32 / ROUNDING_Q7_ONE) * self.lambda_scale.sqrt();
+    /// The largest orthonormal coefficients of `plane` that quantise to
+    /// zero: AV1 transforms scale orthonormal coefficients by 8 (with
+    /// `dqDenom` folded into the step), and a level is zero below
+    /// `(1 − rounding) · step`. Past qindex 255 the limits follow the
+    /// planned step (√ of [`FramePlan::lambda_scale`] times the coded one).
+    fn zero_limits(&self, plane: PlaneIndex) -> ZeroLimits {
+        let (steps, rounding) = if plane == PlaneIndex::Y {
+            (&self.steps, self.rounding_q7)
+        } else {
+            (&self.chroma_steps, self.chroma_rounding_q7)
+        };
+        let keep = (1.0 - rounding as f32 / ROUNDING_Q7_ONE) * self.lambda_scale.sqrt();
         let limit = |step: i32| keep * step as f32 / AC_Q_PER_SAMPLE_STEP;
         ZeroLimits {
-            dc: limit(self.steps.dc),
-            ac: limit(self.steps.ac),
+            dc: limit(steps.dc),
+            ac: limit(steps.ac),
         }
     }
 

@@ -29,8 +29,9 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, RefreshWindow,
-    long_term_slot, reference_slots,
+    FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
+    RefreshWindow, ZeroLimits, copy_zero_vector_prediction, long_term_slot, reference_slots,
+    zero_vector_residual_is_zero,
 };
 
 use crate::collocated::MotionStore;
@@ -145,6 +146,9 @@ struct FrameQuantization {
 struct PlaneQuantization {
     qp: i32,
     transforms: [[TransformQuantization; 4]; 2],
+    /// Largest orthonormal inter coefficient that quantises to zero
+    /// (`hevc.still_skip`'s zero test).
+    inter_zero_limit: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -199,6 +203,7 @@ impl FrameQuantization {
             ]
             .map(|(qp, rounding)| PlaneQuantization {
                 qp,
+                inter_zero_limit: quant::orthonormal_zero_limit(qp, rounding.1),
                 transforms: std::array::from_fn(|intra| {
                     let rounding = [rounding.1, rounding.0][intra];
                     std::array::from_fn(|index| {
@@ -220,6 +225,15 @@ impl FrameQuantization {
                 }),
             }),
         }
+    }
+}
+
+/// `hevc.still_skip_limit_scale` while `hevc.still_skip` is on, else 0.
+fn still_skip_limit_scale(params: &HevcParams) -> f32 {
+    if params.still_skip >= 0.5 {
+        params.still_skip_limit_scale
+    } else {
+        0.0
     }
 }
 
@@ -357,6 +371,11 @@ pub struct HevcBackend {
     /// (`hevc.key_intra_coarse`).
     key_intra: InterIntraSearch,
     early_merge: Option<EarlyMergeHint>,
+    /// `hevc.still_skip` and its limit scale (0 = off).
+    still_skip_limit_scale: f32,
+    /// The CU `try_static_skip` accepted: the next `encode_block` codes it
+    /// with no residual.
+    still_skipped: Option<(usize, usize)>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
     scratch: RefCell<Scratch>,
@@ -652,6 +671,13 @@ nc_encoder::param_group! {
             "with hevc.inter_intra_dc_only, the largest P-frame intra CU (log2 side) coded DC-only; larger ones keep the coarse search: higher is faster",
         early_merge_lambdas: 0.0, [0.0, 1.0],
             "cached integer merge SSE/sample lambda threshold for early mode and all-plane residual bypass: 0 disables",
+        // Static-content Fast lever (static-detect, 2026-11-09; default off,
+        // screen in docs/handoff/static-detect.md): see
+        // `nc_encoder::still_skip`.
+        still_skip: 0.0, [0.0, 1.0],
+            "1 codes CUs of at least 16x16 that the stillness detector marks still with the zero vector and no residual, without mode decision or transforms, when every plane's zero-vector residual would quantise to zero",
+        still_skip_limit_scale: 1.0, [1.0, 8.0],
+            "still_skip's zero-residual test: multiple of the quantiser's zero limit (1 is nearly a proof that nothing would be coded): higher skips more",
         // Scale2: native CPU -3.56% body/-4.16% crowd; natural TRAIN
         // PSNR/V1 BD -0.017%/+0.338%, held-out +0.039%/+0.129%.
         pre_transform_zero_scale: 2.0, [1.0, 4.0],
@@ -853,6 +879,8 @@ impl CodecBackend for HevcBackend {
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
             early_merge: None,
+            still_skip_limit_scale: still_skip_limit_scale(&params),
+            still_skipped: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
             deblocking: SliceDeblocking::Fixed,
@@ -981,6 +1009,41 @@ impl CodecBackend for HevcBackend {
         self.tools
             .intra_leaf_cost
             .then(|| self.key_leaf_cost(source, block))
+    }
+
+    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
+        (self.still_skip_limit_scale > 0.0).then_some(Mv::ZERO)
+    }
+
+    /// `hevc.still_skip`: a still CU whose zero-vector residual would
+    /// quantise to zero in every plane is coded as the zero vector with no
+    /// residual (`nc_encoder::still_skip`).
+    fn try_static_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        still: bool,
+    ) -> bool {
+        if !still || self.still_skip_limit_scale <= 0.0 || self.random.is_some() {
+            return false;
+        }
+        let [luma, chroma] = self
+            .frame_quantization
+            .planes
+            .each_ref()
+            .map(|plane| ZeroLimits {
+                dc: plane.inter_zero_limit,
+                ac: plane.inter_zero_limit,
+            });
+        let limits = PlaneZeroLimits { luma, chroma }.scaled(self.still_skip_limit_scale);
+        let accepted = zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits);
+        if accepted {
+            copy_zero_vector_prediction(block, reference, recon);
+            self.still_skipped = Some((block.x, block.y));
+        }
+        accepted
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -1394,6 +1457,13 @@ impl HevcBackend {
             .current
             .filter(|c| (c.x, c.y, c.log2) == (block.x, block.y, block.log2_size))
             .unwrap_or_else(|| self.predictors(block));
+        if self.still_skipped.take() == Some((block.x, block.y)) {
+            // `try_static_skip` wrote the reconstruction (the co-located
+            // reference samples); only the syntax remains.
+            let tus = self.uncoded_transform_units(block);
+            self.record_inter_cu(block, mv, &predictors, tus);
+            return;
+        }
         self.predict_inter_cu(block, mv, reference);
         let hint = self
             .early_merge
@@ -1437,6 +1507,35 @@ impl HevcBackend {
             }
             tus
         };
+        self.record_inter_cu(block, mv, &predictors, tus);
+    }
+
+    /// The transform units of an inter CU coded with no residual (as the
+    /// residual path lays them out, every block uncoded).
+    fn uncoded_transform_units(&self, block: &Block) -> TransformUnits {
+        let mut tus = TransformUnits::default();
+        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
+            tus.push(TransformUnit {
+                x,
+                y,
+                log2,
+                luma: PlaneResidual::default(),
+                cb: PlaneResidual::default(),
+                cr: PlaneResidual::default(),
+            });
+        }
+        tus
+    }
+
+    /// Choose the syntax of an inter CU with vector `mv` and residual `tus`
+    /// (skip, merge or AMVP) and record it.
+    fn record_inter_cu(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        predictors: &Predictors,
+        tus: TransformUnits,
+    ) {
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
         let merge_idx = predictors.merge.iter().position(|&m| m == mv);
 

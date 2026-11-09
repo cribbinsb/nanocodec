@@ -1333,16 +1333,21 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let skip_allowed = refresh.is_none_or(|w| {
             self.backend
-                .skip_vector(node)
+                .static_skip_vector(node)
                 .is_some_and(|mv| w.allows(node, mv))
         });
         let mode = if skip_allowed
             && frame.pre.is_some_and(|pre| is_static(pre, node))
-            && self.backend.try_static_skip(node, source, reference, recon)
-        {
+            && self.backend.try_static_skip(
+                node,
+                source,
+                reference,
+                recon,
+                frame.still.is_some_and(|still| is_still(still, node)),
+            ) {
             let skip = self
                 .backend
-                .skip_vector(node)
+                .static_skip_vector(node)
                 .expect("a backend accepting static skips has a skip vector");
             self.backend.encode_block(
                 node,

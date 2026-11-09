@@ -62,6 +62,18 @@ pub fn largest_zero_coefficient(qp: i32, log2: u8, rounding: i32) -> u64 {
     (((1i64 << qbits) - offset - 1) / scale).max(0) as u64
 }
 
+/// The largest orthonormal-DCT coefficient (residual sample units) that
+/// quantises to level 0 at `qp` with `rounding`: the core transform of a
+/// `2^log2` block scales orthonormal coefficients by
+/// `2^(TRANSFORM_RANGE − BIT_DEPTH − log2)` (HEVC §8.6.4.2), the same
+/// limit for every size up to integer rounding; taken at 8x8.
+#[must_use]
+pub fn orthonormal_zero_limit(qp: i32, rounding: i32) -> f32 {
+    const LOG2: u8 = 3;
+    let gain = 1i64 << (TRANSFORM_RANGE - BIT_DEPTH - i32::from(LOG2));
+    largest_zero_coefficient(qp, LOG2, rounding) as f32 / gain as f32
+}
+
 /// `(qbits, scale, rounding offset)` of the forward quantiser, for a
 /// rounding offset of `rounding` 512ths of a step.
 fn quant_params(qp: i32, log2: u8, rounding: i32) -> (i32, i64, i64) {

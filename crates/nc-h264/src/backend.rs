@@ -1145,6 +1145,7 @@ impl CodecBackend for H264Backend {
         source: &Picture,
         reference: &Picture,
         recon: &mut Picture,
+        _still: bool,
     ) -> bool {
         if self.tuning.static_skip < 0.5 {
             return false;

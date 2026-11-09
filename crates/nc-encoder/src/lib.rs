@@ -58,6 +58,7 @@ mod refinement_gain;
 mod refresh;
 mod scene;
 mod startup_lookahead;
+mod still_skip;
 mod structure;
 pub mod symbol_cost;
 mod timeline;
@@ -91,6 +92,9 @@ pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
 pub use psy::{ac_energy, psy_penalty};
 pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
+pub use still_skip::{
+    MIN_STILL_SKIP_SIZE, PlaneZeroLimits, copy_zero_vector_prediction, zero_vector_residual_is_zero,
+};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use timeline::MICROS_PER_SECOND;
 pub use trellis::{

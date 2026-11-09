@@ -107,15 +107,62 @@ BETTER, no guard (crowd -1.9, pan -2.0, lowlight -1.1, bodycam -0.7, static
 +0.8 / +1.0; flicker +0.03 dB, periodic pulse -0.21 dB). Flat (TL1) streams
 are byte-identical to before in all five codecs (CQP and CBR, Fast presets).
 
+## Still-block zero-residual skip (`av1.still_skip`, `hevc.still_skip`; default off)
+
+`nc_encoder::still_skip`: on an inter leaf of at least 16x16 that the
+stillness detector marks still, `try_static_skip` (now told whether the
+block is still) tests the zero-vector residual of all three planes with the
+shared pre-transform zero test (`residual_quantises_to_zero`, texture scale
+1) against the backend's own quantisers, scaled by
+`{av1,hevc}.still_skip_limit_scale`. On a pass the block is coded as the zero
+vector with no residual (AV1 `skip`, HEVC skip or AMVP with `rqt_root_cbf`
+0) without mode decision or transforms. Streams decode bit-exactly in our
+decoders, dav1d, aomdec, HM and ffmpeg; with the params off every stream is
+byte-identical (H.264/HEVC/AV1, Default and Fast).
+
+CPU (host P instructions, static_cam22 300 kbps, frames 31-61, vs Fast;
+detector `still.guard` 0 / `still.min_run` 4 unless noted):
+
+| limit scale | AV1 Fast | HEVC Fast |
+|---|---|---|
+| 1 | +0.5% | +0.8% |
+| 2 | -0.2% | +0.3% |
+| 4 | -3.7% (-1.2% with the default detector) | -6.2% |
+| 8 | -6.7% (-2.1% default detector) | -12.7% |
+
+At scale 1 (the test nearly proves the residual is zero) only ~12% of the
+offered still area passes (1.3% of the frame on cam22) and the test costs
+more than it saves; the savings need scales of 4 or more. AV1 at scale 8 on
+the cost protocol (frames 1-13): crowd09 -0.4%, bc1 +0.4%, cam22 -4.9%,
+geometric mean -1.7%.
+
+Quality, 150 f J_real (full / low) vs Fast on crowd_pp22_027 (cam22 stays
+within +0.3%):
+
+| limit scale | AV1 | HEVC |
+|---|---|---|
+| 1 | +1.1 / +2.5 | +3.4 / +2.9 |
+| 2 | +3.6 / +4.6 | +5.5 / +4.7 |
+| 4 | +7.2 / +7.9 | +7.2 / +5.4 |
+
+AV1 at scale 8 on the staged TRAIN screen, proxy-4: J +1.6 / +1.3, crowd
+class +4.2 / +3.6 (guard), pp22_027 +8.0: stopped. crowd_pp22_027 is the
+clip the gated zero-vector shortcut also lost on: even residuals that
+would quantise to zero are better served there by the full decision
+(another vector, or sub-sample smoothing). With at most -1.7% CPU (x0.6 =
+-1 J point) against a +1 to +8 crowd loss, the lever fails Fast at every
+scale, and Default (k 0.1, the same quality loss for a sixth of the CPU
+credit) is dominated, so it was not screened. Jetson not measured (nothing
+to confirm). Not adopted; the params stay registered for the preset search.
+
 ## Next steps
 
 1. Static-scene CPU needs a static-weighted dCPU (or a per-class CPU term)
    before any static-only lever can pass J_real; ask the coordinator.
-2. The cost on static P frames is residual coding (fast-levers): a
-   per-backend `try_static_skip` for AV1/HEVC (zero-vector skip only when the
-   residual quantises to zero, as H.264 does), restricted to still blocks,
-   is the lever with real headroom. The plain zero-vector shortcut loses on
-   crowd even when gated (+3.3 on crowd_pp22_027).
+2. Built and screened (above): the still-block zero-residual skip fails on
+   crowd_pp22_027. Understanding why the zero vector is wrong there (camera
+   vibration? sub-sample smoothing of a compressed source?) is the open
+   question for any static shortcut.
 3. The frame-level still fraction separates static from crowd/lowlight/pan
    with little margin (0.5 vs up to 0.49); MEVA hospital (noisy source)
    reads 0.05-0.11 because the noise estimate is low there.
