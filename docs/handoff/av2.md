@@ -779,6 +779,24 @@ No drift (per-100-frame means track within 0.17 dB). Three-decoder gate
 every second, q180, random decisions: 6/6.
 
 
+**First-key boost (av2-next3, adopted):** at the engine's
+`rate.first_key_boost_scale` 2.5 AV2's first key lands ~15% smaller than
+AV1's on the same loan (board points, static_cam29 262: 26.9 vs 31.6 kB,
+key Y −0.42 dB; lowlight_pp22_049 254: 19.3 vs 22.6 kB, −0.37 dB) and P
+frames of still scenes inherit it: static_cam29's worst-1% frames (49, 99,
+149) sit at the clip's mean luma deficit, so the static worst-1% guard is
+the key's quality spread over a steep static RD curve. AV2 override 3.0:
+J_real TRAIN 150 f vs 2.5 −1.4% BETTER (full −1.2 / low −1.6; static
+−3.8%, lowlight −1.6%, texture −1.6%, bodycam +0.5%; worst-1% Y static
+−6.5%, NEG −6.7%), no guard, periodic pulse −0.02 dB, first-key pulse
++0.40 dB (report only); buffer overrun frames 49 vs 13 (no non-compliant
+point). 3.5: −2.7% (static −8.4%) but bodycam +1.1%, overrun frames 138:
+kept at 3.0 since CBR is a ceiling; 3.5 is the coordinator's call. Long GOP
+(600 f, one key, CBR 300): long_static_chirla 2.5/3.0/3.5 PSNR-YUV
+39.60/39.59/39.52, long_crowd_mot20_02 33.71/33.76/33.78; no drift. Gate
+(recon, ours, avmdec, dav2d) 4/4; default streams byte-identical to
+`--param rate.first_key_boost_scale=3` on the previous build.
+
 **Lowlight class (+5.6% / +2.7% vs AV1):** at bb2e8022, lowlight_pp22_049's
 loss is luma (BD-Y +6.7%, −0.29 dB at equal rate; chroma level),
 lowlight_bdd_00ce95b0 is chroma (−1.0 dB) plus key frames. AV2

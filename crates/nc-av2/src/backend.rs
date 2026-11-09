@@ -539,6 +539,16 @@ impl CodecBackend for Av2Backend {
     /// costs ~0.1–0.2 dB at equal rate on 2 s key periods only; real use
     /// keys every ~10 s, where the visible pulse matters more (coordinator
     /// decision, 2026-11-09; `docs/handoff/av2.md`).
+    ///
+    /// First-key boost `rate.first_key_boost_scale` 3 (engine 2.5): at the
+    /// engine value AV2's first key landed ~15% smaller than AV1's (static
+    /// and lowlight clips, same loan) and 0.4–0.6 dB lower, and static
+    /// scenes inherit it. `J_real` TRAIN 150 f vs 2.5: −1.4% BETTER (full
+    /// −1.2% / low −1.6%; static −3.8%, lowlight −1.6%, bodycam +0.5%;
+    /// worst-1% Y static −6.5%), no guard, periodic pulse −0.02 dB; buffer
+    /// overrun frames 49 vs 13, no non-compliant point. 3.5 was −2.7% but
+    /// bodycam +1.1% and 138 overrun frames. Long GOP (600 f, one key):
+    /// within ±0.05 dB, no drift.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.exact_rank_margin", 0.0),
         ("quant.trellis", 1.0),
@@ -546,6 +556,7 @@ impl CodecBackend for Av2Backend {
         ("quant.trellis_states", 1.0),
         ("quant.trellis_lambda_scale", 1.0),
         ("rate.key_level_offset", 3.0),
+        ("rate.first_key_boost_scale", 3.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see
