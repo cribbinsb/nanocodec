@@ -312,12 +312,15 @@ nc_encoder::param_group! {
         lambda_per_step_squared: 0.135, [0.01, 1.0],
             "bit cost per squared quantizer sample step: higher favours cheaper modes and residual skipping",
         /// Encoder-side forward approximation (SVT's TX shortcut): 32x32
-        /// and 64x64 blocks compute and code only their low 16x16
-        /// frequencies. Default off (byte-identical) until screened.
-        partial_forward: 0.0, [0.0, 1.0],
-            "1 transforms 32x32/64x64 residuals to their low 16x16 frequencies only (faster, approximate)",
-        /// The same for 16x16 blocks (low 8x8), from this frame q_idx up;
-        /// 256 never applies it.
+        /// and 64x64 residuals are transformed to their low 16x16
+        /// frequencies only. 1 applies it to the RD-cost trials only (the
+        /// coded residual stays exact); 2 also to the coded residual, which
+        /// failed the worst-1% guard on AV1 Fast (+6.1% balanced, static and
+        /// pan worst; preset agent, 150 f). Default off (byte-identical).
+        partial_forward: 0.0, [0.0, 2.0],
+            "low-frequency forward of 32x32/64x64 residuals: 1 in RD trials only, 2 also in coding",
+        /// The same for 16x16 residuals (low 8x8), from this frame q_idx up,
+        /// in the scope `partial_forward` sets; 256 never applies it.
         partial_forward16_min_q: 256.0, [0.0, 256.0],
             "frame q_idx from which 16x16 residuals keep only their low 8x8 frequencies (256: never)",
         /// SVT CQP `cqp_qindex_calc` boosts key references by q · (1 − 0.76).
@@ -1332,11 +1335,14 @@ impl Scratch {
 
 impl Av1Backend {
     /// This frame's forward approximation (`av1.partial_forward`,
-    /// `av1.partial_forward16_min_q`).
-    fn forward_policy(&self) -> ForwardPolicy {
+    /// `av1.partial_forward16_min_q`) for an RD-cost trial or (`coding`)
+    /// the residual that is coded.
+    fn forward_policy(&self, coding: bool) -> ForwardPolicy {
+        let scope = if coding { 1.5 } else { 0.5 };
+        let applies = self.params.partial_forward >= scope;
         ForwardPolicy {
-            large: self.params.partial_forward >= 0.5,
-            medium: self.frame_q_idx as f32 >= self.params.partial_forward16_min_q,
+            large: applies,
+            medium: applies && self.frame_q_idx as f32 >= self.params.partial_forward16_min_q,
         }
     }
 
@@ -1629,7 +1635,7 @@ impl Av1Backend {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let quantizer = self.plane_quantizer(plane, tx);
-        let policy = self.forward_policy();
+        let policy = self.forward_policy(false);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         if scratch.original_coefficients.is_empty() {
@@ -1935,7 +1941,7 @@ impl Av1Backend {
         split: TxSplit,
     ) -> Vec<LumaLeaf> {
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
-        let policy = self.forward_policy();
+        let policy = self.forward_policy(true);
         // Quarter levels the split decision already quantised, if this tree
         // is exactly its one-level split.
         let trial = self
@@ -2556,7 +2562,7 @@ impl Av1Backend {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let size = BlockSize::new(n, n).expect("square AV1 block size");
-        let policy = self.forward_policy();
+        let policy = self.forward_policy(true);
 
         // Prediction goes straight into the reconstruction; the residual is
         // added on top of it.
