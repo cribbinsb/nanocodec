@@ -442,7 +442,7 @@ impl MbQuantizers {
             chroma: [H264Quantizer::new(qpc, true), chroma_inter],
             elimination,
             inter_zero_limits,
-            planned_min_level: [1; 2],
+            planned_min_level: [NO_DEAD_ZONE; 2],
         }
     }
 
@@ -458,7 +458,7 @@ impl MbQuantizers {
             min_level(INTRA_ROUNDING_DIVISOR),
             min_level(inter_rounding_divisor),
         ]
-        .map(|level| level.max(1));
+        .map(|level| level.max(NO_DEAD_ZONE));
         self
     }
 
@@ -532,10 +532,11 @@ pub fn transform_macroblock(
             luma_q,
             &mut out.luma_8x8,
         );
-        if min_level > 1 {
+        if min_level > NO_DEAD_ZONE {
             for (block, count) in out.luma_8x8.iter_mut().zip(&mut nonzero) {
                 if *count > 0 {
-                    *count = apply_planned_dead_zone(block, min_level);
+                    apply_planned_dead_zone(block, min_level);
+                    *count = block.iter().map(|&level| u32::from(level != 0)).sum();
                 }
             }
         }
@@ -1128,18 +1129,23 @@ fn coefficient_cost_8x8(levels: &[i32; 64], nonzero: u32) -> u32 {
 /// per-8x8 and per-macroblock thresholds. `nonzero` holds each block's
 /// count of non-zero levels (from the quantiser).
 /// Zero the levels below `min_level` in magnitude (the planned step's dead
-/// zone, [`MbQuantizers::with_planned_step`]; nothing when it is 1);
-/// returns how many remain non-zero.
-fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) -> u32 {
-    let mut nonzero = 0;
+/// zone, [`MbQuantizers::with_planned_step`]). Below the λ-headroom cap
+/// `min_level` is 1, which zeroes nothing, so the pass is skipped (it was
+/// ~1% of P-frame instructions, run over every coded block).
+fn apply_planned_dead_zone(levels: &mut [i32], min_level: i32) {
+    if min_level <= NO_DEAD_ZONE {
+        return;
+    }
     for level in levels.iter_mut() {
         if level.abs() < min_level {
             *level = 0;
         }
-        nonzero += u32::from(*level != 0);
     }
-    nonzero
 }
+
+/// The smallest `min_level` of [`apply_planned_dead_zone`]: every non-zero
+/// level is kept.
+const NO_DEAD_ZONE: i32 = 1;
 
 fn eliminate_sparse_luma_8x8(
     levels: &mut [[i32; 64]; 4],
