@@ -119,11 +119,13 @@ nc_encoder::param_group! {
             "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best",
         /// 4 with `shave_gap` 8 (HEVC's pair): J_real TRAIN proxy-6 -1.2%
         /// (full -1.5%, low -1.0%; NEG -3.3%, MS-SSIM -1.4%, VMAF -1.3%;
-        /// every class better), no guards, but +8.2% Jetson / +5.3% x86
-        /// CPU (more coded levels, more transform trials), so it stays a
-        /// quality lever. Shaving alone measured +0.1%; rounding 4 alone
-        /// -1.0% on crowd and low-light, -0.1% on TRAIN.
-        inter_rounding_divisor: 6.0, [2.0, 6.0],
+        /// every class better), no guards; +8.2% Jetson / +5.3% x86 CPU
+        /// (more coded levels, more transform trials): -0.5% at Default's
+        /// CPU weight (k 0.1). Long GOP (one key, 300 frames, crowd and
+        /// low-light at 400 kbps) holds its trend. Shaving alone measured
+        /// +0.1%; rounding 4 alone -1.0% on crowd and low-light, -0.1% on
+        /// TRAIN.
+        inter_rounding_divisor: 4.0, [2.0, 6.0],
             "inter luma quantizer rounding offset 1/n of the step (HM 6; HEVC's encoder uses 4)",
         filter_sharpness: 0.0, [0.0, 7.0],
             "loop-filter sharpness (VP9 sharpness_level): higher filters textured edges less",
@@ -136,7 +138,7 @@ nc_encoder::param_group! {
         inter_tx_depth: 2.0, [0.0, 3.0],
             "inter blocks try this many smaller transforms below the largest (TX_MODE_SELECT)",
         /// See `inter_rounding_divisor`.
-        shave_gap: 0.0, [0.0, 16.0],
+        shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",

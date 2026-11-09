@@ -147,6 +147,10 @@ kept across transform-size trials, and residual-RD SSEs through
 5.7% x86 callgrind instructions (mostly the zero fill's rep stores) but cost
 +2.3% Jetson CPU (afaa553, reverted).
 
+At 20d0133 (HEVC itself sped up meanwhile) VP9 is 3.78 s vs HEVC 2.47 s
+(1.53x) before the inter dead-zone pair (rounding 1/4 + `shave_gap` 8,
+adopted at Default's k 0.1 for J_real -0.5%) and 4.09 s (1.65x) with it.
+
 Jetson CPU of existing speed params at the same QP (crowd, 150 frames):
 `inter_tx_depth` 0 -14.8%, `tx_search_min_levels` 4 -11.6%,
 `inter_tx_depth` 1 -5.3%, `intra_tx_depth` 1 -2.3%, `intra_mode_search` 1
