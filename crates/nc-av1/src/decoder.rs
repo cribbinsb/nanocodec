@@ -13,8 +13,13 @@ use super::{
 use crate::decoder_range::SymbolReader;
 use crate::loopfilter;
 use crate::txsize::{self, TX_4X4_LOG2, TxSplit, TxfmContexts};
+use nc_common::PictureRecycler;
 use nc_common::decode::DecodeError;
 use std::rc::Rc;
+
+/// Luma border of reconstructed (reference) pictures: motion vectors may
+/// point this far outside the frame.
+const RECON_BORDER: usize = 64;
 #[path = "decoder_headers.rs"]
 mod headers;
 
@@ -40,6 +45,11 @@ pub struct Decoder {
     /// Reference slots; a key frame fills all eight with one frame.
     slots: [Option<Rc<SavedFrame>>; NUM_REF_FRAMES],
     dsp: Dsp,
+    /// Released pictures: replaced references and outputs the caller
+    /// returns ([`Decoder::recycle`]) become later reconstructions and
+    /// outputs. Decoding writes every sample of the coded area before
+    /// reading it, so their stale samples never reach the output.
+    pictures: PictureRecycler,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -70,7 +80,13 @@ impl Decoder {
             sequence: None,
             slots: std::array::from_fn(|_| None),
             dsp: Dsp::new(),
+            pictures: PictureRecycler::default(),
         }
+    }
+    /// Return a picture [`Decoder::decode`] produced once the caller is done
+    /// with it, so a later frame reuses its buffer instead of allocating.
+    pub fn recycle(&mut self, picture: Picture) {
+        self.pictures.give(picture);
     }
     /// Colour signalling of the active sequence header (`None` before the
     /// first one).
@@ -136,12 +152,16 @@ impl Decoder {
             height: coded_height,
             ..header
         };
+        let recon = self
+            .pictures
+            .take(coded_width, coded_height, RECON_BORDER)?;
         let mut state = FrameDecoder::new(
             coded,
             cdfs,
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
-        )?;
+            recon,
+        );
         let mut reader = SymbolReader::new(tile)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;
         // Deblocking precedes CDEF (§7.14, §7.15).
@@ -169,44 +189,50 @@ impl Decoder {
         }
         state.recon.extend_borders();
         let FrameDecoder { recon, cdfs, .. } = state;
-        let output = visible(&recon, header.width, header.height)?;
+        let mut output = self.pictures.take(header.width, header.height, 0)?;
+        copy_visible(&recon, &mut output);
         // Key frames refresh every slot (refresh_frame_flags = 0xFF implied).
         let refresh = if header.kind == FrameKind::Key {
             u8::MAX
         } else {
             header.references.refresh
         };
-        if refresh != 0 {
-            let saved = Rc::new(SavedFrame {
-                picture: recon.clone(),
-                cdfs: cdfs.saved(),
-            });
-            for (slot, held) in self.slots.iter_mut().enumerate() {
-                if refresh & (1 << slot) != 0 {
-                    *held = Some(Rc::clone(&saved));
-                }
-            }
-        }
+        self.store_references(recon, &cdfs, refresh);
         self.sequence = sequence;
         Ok(output)
     }
+    /// Keep the reconstruction and final CDFs in the slots `refresh` names
+    /// (§7.20); pictures no slot holds any more are released for reuse.
+    fn store_references(&mut self, recon: Picture, cdfs: &CdfContext, refresh: u8) {
+        if refresh == 0 {
+            self.pictures.give(recon);
+            return;
+        }
+        let saved = Rc::new(SavedFrame {
+            picture: recon,
+            cdfs: cdfs.saved(),
+        });
+        for (slot, held) in self.slots.iter_mut().enumerate() {
+            if refresh & (1 << slot) != 0
+                && let Some(replaced) = held.replace(Rc::clone(&saved))
+                && let Ok(frame) = Rc::try_unwrap(replaced)
+            {
+                self.pictures.give(frame.picture);
+            }
+        }
+    }
 }
 
-/// The top-left `width` x `height` of a decoded picture.
-fn visible(picture: &Picture, width: usize, height: usize) -> Result<Picture, DecodeError> {
-    if (picture.width(), picture.height()) == (width, height) {
-        return Ok(picture.clone());
-    }
-    let mut out = Picture::new(width, height, 0)?;
+/// Copy the top-left `output`-sized part of a decoded picture into `output`.
+fn copy_visible(picture: &Picture, output: &mut Picture) {
     for plane in PlaneIndex::ALL {
         let source = picture.plane(plane).view();
-        let mut dest = out.plane_mut(plane).view_mut();
+        let mut dest = output.plane_mut(plane).view_mut();
         for y in 0..dest.height() {
             let w = dest.width();
             dest.row_mut(y).copy_from_slice(&source.row(y)[..w]);
         }
     }
-    Ok(out)
 }
 
 /// The temporal layer of an emitted temporal unit: its frame OBU's
@@ -259,16 +285,17 @@ impl<'a> FrameDecoder<'a> {
         cdfs: Box<CdfContext>,
         dsp: &'a Dsp,
         reference: Option<&'a Picture>,
-    ) -> Result<Self, DecodeError> {
+        recon: Picture,
+    ) -> Self {
         let (w, h) = (header.width, header.height);
         let units = w / 4;
-        Ok(Self {
+        Self {
             header,
             cdfs,
             mode_info: ModeInfoGrid::new(w / 4, h / 4),
             above: [vec![0; units], vec![0; units / 2], vec![0; units / 2]],
             left: [vec![0; 16], vec![0; 8], vec![0; 8]],
-            recon: Picture::new(w, h, 64)?,
+            recon,
             reference,
             dsp,
             cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
@@ -278,7 +305,7 @@ impl<'a> FrameDecoder<'a> {
                 levels: [0; MAX_CODED_COEFFICIENTS],
                 dequantized: [0; MAX_CODED_COEFFICIENTS],
             }),
-        })
+        }
     }
     fn neighbours(&self, b: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
         let (x, y) = (b.x / 4, b.y / 4);
