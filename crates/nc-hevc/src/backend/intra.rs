@@ -158,10 +158,15 @@ impl HevcBackend {
             }
         };
         let mut best = (f32::MAX, predict::DC);
-        if self.inter_intra != InterIntraSearch::Full && self.slice == SliceKind::Predicted {
+        let search = match self.slice {
+            SliceKind::Predicted => self.inter_intra,
+            SliceKind::Intra => self.key_intra,
+        };
+        if search != InterIntraSearch::Full {
             // P-frame intra mostly repairs brightness changes and occlusions,
             // where a smooth prediction does most of the work; the angular
-            // sweep (about 16 SATD evaluations) is kept for key frames.
+            // sweep (about 16 SATD evaluations) is kept for key frames
+            // unless `hevc.key_intra_coarse` (a Fast speed lever).
             for mode in [
                 predict::PLANAR,
                 predict::DC,

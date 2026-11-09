@@ -309,6 +309,9 @@ pub struct HevcBackend {
     /// How P-frame intra CUs choose their luma mode
     /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).
     inter_intra: InterIntraSearch,
+    /// How key-frame intra CUs choose their luma mode: `Full`, or `Coarse`
+    /// (`hevc.key_intra_coarse`).
+    key_intra: InterIntraSearch,
     early_merge: Option<EarlyMergeHint>,
     /// Transform-block scratch (allocated once; only the `n * n` prefix a
     /// block uses is touched, so no per-block clearing of 32x32 buffers).
@@ -330,7 +333,8 @@ pub struct HevcBackend {
     tools: CodingTools,
 }
 
-/// The luma mode search of intra CUs in P frames.
+/// The luma mode search of intra CUs (P frames; key frames use `Full` or
+/// `Coarse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InterIntraSearch {
     /// The key frames' search (angular sweep and refinement).
@@ -343,6 +347,15 @@ enum InterIntraSearch {
 }
 
 impl InterIntraSearch {
+    /// The key-frame search (`hevc.key_intra_coarse`).
+    fn key(params: &HevcParams) -> Self {
+        if params.key_intra_coarse >= 0.5 {
+            Self::Coarse
+        } else {
+            Self::Full
+        }
+    }
+
     fn new(params: &HevcParams) -> Self {
         if params.inter_intra_dc_only >= 0.5 {
             Self::DcOnly {
@@ -503,6 +516,12 @@ nc_encoder::param_group! {
         // QP (callgrind, 13 frames). J_real (preset agent, CBR TRAIN-6 60f vs
         // SVT M12): every class -9..-35%, but bodycam worst-1% Y +29.9% vs
         // shipped Fast's +24.7% (allowance +5).
+        // A Fast lever (default off, streams unchanged). Fast key-frame
+        // instructions (callgrind) -19% lowlight_city_night QP 43 / -26%
+        // bodycam_bc1 / -24% crowd09 QP 47, for key bytes +1.6% / +2.4% /
+        // +8.8% at the same QP.
+        key_intra_coarse: 0.0, [0.0, 1.0],
+            "1 gives key-frame intra CUs the coarse P-frame mode search (planar, DC, pure horizontal/vertical, MPMs): faster key frames, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes P-frame intra CUs with DC, the mode the engine's intra test priced, without a mode search: faster, coarser intra",
         // 6 (every CU size) keeps `inter_intra_dc_only` as measured; lower
@@ -699,6 +718,7 @@ impl CodecBackend for HevcBackend {
             cached_luma: None,
             early_merge_lambdas: params.early_merge_lambdas,
             inter_intra: InterIntraSearch::new(&params),
+            key_intra: InterIntraSearch::key(&params),
             early_merge: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
