@@ -605,6 +605,44 @@ has measured: H.264 keeps 1.1 margins if its screen says so, and HEVC its
 pinning them explicitly. Each codec's change needs a byte-identity check,
 or a J_real screen where its effective value changes (H.264, VP9).
 
+## Quality vs our AV1: board status and next levers (2026-11-09, handover)
+
+The objective "AV2 <= our AV1" (J_real board row) is failing again since
+AV1 gained its P-frame trellis (cdd7bfba) and other Default changes the
+same day. Board history (VAL 11 clips, 150 f, CBR ladder 150-1200;
+`python3 -m nceval.realuse board --rows nanocodec-av2` with a private
+NC_WORK, 4 parts plus a final pass; script pattern in
+~/nanocodec-data/work/av2-quality/board.sh):
+
+| AV2 build | J_real vs AV1 | Notes |
+|---|---|---|
+| b34173d (morning) | -9.3% full | only flicker failed |
+| d0e3304 (cadence 0.7) | -6.9% | every guard passed |
+| 8c3c2cc1 | +6.9% | AV1 +0.2..0.9 dB per point; AV2 unchanged (per-point check) |
+| f5bad49d | +3.9% (full +3.9 / low +3.8) | page reports/realboard-2026-11-09-1507.md |
+
+Landed for quality since 8c3c2cc1: chroma_delta_q -16 (99852568), first-
+key lookahead 0.5 (b00557f8, RC agent), frozen estimates (6eabb4af), P-
+frame trellis on the coded block, lambda x1 (f5bad49d, see trellis.md).
+
+At f5bad49d: NEG -0.8%, MS-SSIM +0.3% (level), PSNR-YUV +12.3%, worst-1%
+Y -1.1%, worst-1% NEG +3.5%, first key +0.54 dB, periodic key +0.36 dB
+behind; classes static -4.0%, bodycam +3.6%, crowd +5.3%, lowlight
++6.6%, pan +8.2%. The deficit is PSNR-YUV (chroma-weighted) and key
+frames. Next levers, each J_real-screened with the 2:1 weighted dCPU:
+
+1. Stronger chroma: chroma_delta_q -20/-24 and/or chroma_noise_scale 0
+   (the -16 default is noise-attenuated, likely why lowlight and pan keep
+   the chroma gap). Trades against NEG/MS-SSIM.
+2. Key-frame quality: keyframe_step_permille (fixed-QP key boost 240) and
+   how rate control picks AV2's key QP vs AV1's; AV1 also gained key
+   directional tools today.
+3. Per-plane PSNR on the board points (Y vs U/V) to size chroma vs luma.
+
+CPU after the trellis (+12.8% weighted on AV2): re-measure the
+rate-matched ratio (jratio2.sh pattern: AV2 vs AV1 Default and vs AV1
+quant.trellis=0) after these; it was ~1.57x like for like at 8c3c2cc1.
+
 ## CPU target (2026-11-09)
 
 Target (Mark, via the coordinator): AV2 <= ~1.2x our AV1 Default's CPU,
