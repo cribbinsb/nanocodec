@@ -440,6 +440,10 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
     runner.measure(f"board {label} anchors", [bar, *context], clips, args.frames)
     if args.phase == "anchors":
         return None
+    part = getattr(args, "part", None)
+    if part:
+        measure_part(runner, row, ours, [bar, *context], clips, args.frames, part)
+        return None
     curves = runner.measure(f"board {label} ours", [ours, bar, *context], clips, args.frames)
     record = {"codec": row.codec.value, "preset": row.preset, "encoder": row.encoder,
               "binary": str(args.binary),
@@ -465,6 +469,25 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
     return record
 
 
+def measure_part(runner: Runner, row: Row, ours: Family, anchors: list[Family],
+                 clips: list[Clip], frames: int, part: str) -> None:
+    """Measure (cache) part I of N of a row's clips, main and periodic-key passes.
+
+    Each invocation stays under the 30-minute rule; a final invocation without
+    --part then finds every point cached and writes the row in seconds.
+    """
+    index, count = (int(x) for x in part.split("/"))
+    if not 1 <= index <= count:
+        raise SystemExit(f"--part {part}: need 1 <= I <= N")
+    chosen = balanced_parts(clips, count)[index - 1]
+    label = f"board {row.codec.value} {row.preset} part {part}"
+    runner.measure(f"{label} ours", [ours], chosen, frames)
+    periodic = [c for c in one_per_class(clips, VAL_PROXY) if c in chosen]
+    if periodic:
+        runner.measure(f"{label} periodic keys", [ours, *anchors], periodic, frames,
+                       PERIODIC_RUNGS, PERIODIC_KEY_SECONDS)
+
+
 def board(args: argparse.Namespace) -> Path | None:
     paths = load_paths()
     wanted = set(args.rows.split(",")) if args.rows else None
@@ -475,7 +498,7 @@ def board(args: argparse.Namespace) -> Path | None:
     name = clipset_path(clipset, paths).stem if clipset else None
     for row in rows:
         board_row(args, row, paths, runner, clips, name)
-    if args.phase == "anchors":
+    if args.phase == "anchors" or getattr(args, "part", None):
         return None
     page = render_board(paths, name)
     print(f"page: {page}")
@@ -651,6 +674,8 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--over-budget", action="store_true")
     b.add_argument("--presets-dir", default=str(PRESETS_DIR),
                    help="preset files for the rows (a frozen build: its own commit's presets/)")
+    b.add_argument("--part", help="I/N: only measure (cache) part I of N class-balanced clip "
+                                  "parts of each row; a run without --part then writes the rows")
     b.add_argument("--binary-commit", help="the commit --binary was built from (shown on the page)")
     b.add_argument("--clipset", help="a clip set by name (adv12: the held-out pristine "
                                      "robustness set) or JSON path, instead of VAL natural")

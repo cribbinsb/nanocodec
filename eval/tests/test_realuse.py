@@ -215,3 +215,21 @@ def test_an_encoder_refusal_is_recorded_not_fatal(world):
     rows = result["stages"][-1]["per_clip"]
     assert rows["crowd_mot20_02"]["points"][1] == 0 and rows["crowd_mot20_02"]["quality"] is None
     assert rows["pan_jaad_0117"]["quality"] == pytest.approx(-10.0, abs=0.5)
+
+
+def test_board_parts_only_cache_and_a_final_run_writes_the_row(world):
+    tool = world / "tool"
+    tool.write_bytes(b"anchor")
+    (world / "nanocodec").write_bytes(b"encoder")
+    fake = FakeMeasure({})
+    args = argparse.Namespace(binary=str(world / "nanocodec"), rows="nanocodec-h264",
+                              phase="all", frames=150, workers=2, over_budget=False,
+                              presets_dir=str(realuse.PRESETS_DIR), clipset=None, part="1/2")
+    with patch.object(cbr, "find_tool", return_value=tool), \
+         patch.object(realuse, "OPENH264_HARNESS", tool), \
+         patch.object(cbr.Bench, "measure", autospec=True, side_effect=fake):
+        assert realuse.board(args) is None
+    board = realuse.board_dir(realuse.load_paths())
+    assert not (board / "nanocodec-h264.json").exists()
+    ours = {c for f, c, *_ in fake.calls if f == "nanocodec-h264"}
+    assert 0 < len(ours) < len(realuse.natural_val(realuse.load_paths()))

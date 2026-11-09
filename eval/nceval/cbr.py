@@ -61,7 +61,6 @@ from .framestats import probe_frames
 from .metrics import (REAL_METRICS_REVISION, MetricSession, PsnrMetric, StreamSpec,
                       VmafV1Metric, real_metrics)
 from .point import run_point
-from .screen import STAGES, decide
 from .slots import cpu_slots
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
 from .yuv import YuvFormat
@@ -591,6 +590,9 @@ def run_staged(args: argparse.Namespace, bench: Bench, fams: list[Family],
     comparison against base CBR is clearly better or any is clearly worse.
     The stage sigmas are nceval.screen's fixed-QP ones (provisional for CBR).
     """
+    # screen -> tune -> tune_realuse -> realuse -> cbr: imported here, not at
+    # module level, so that chain never meets a half-initialised cbr.
+    from .screen import STAGES, decide
     if not any(f.variant for f in fams):
         raise ValueError("--staged needs a candidate (--baseline-binary and --label)")
     report: dict = {}
