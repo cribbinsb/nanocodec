@@ -716,3 +716,26 @@ mod rate_control_header_tests {
         assert!(encoder.rate_control_stats().is_none());
     }
 }
+#[test]
+fn shown_frames_equal_decoded_ones() {
+    // 66x42 is cropped from the coded 72x48 (whole 8x8 units).
+    for (width, height) in [(64, 64), (66, 42)] {
+        let mut encoder = Encoder::<Av1Backend>::new(config(width, height, 120, 4)).unwrap();
+        let (mut owned, mut borrowed) = (Decoder::new(), Decoder::new());
+        for frame in 0..4 {
+            let packet = encoder.encode(&source(width, height, frame));
+            let decoded = owned.decode(&packet.data).unwrap();
+            borrowed.decode_shown(&packet.data).unwrap();
+            let shown = borrowed.shown().unwrap();
+            assert_eq!((shown.width(), shown.height()), (width, height));
+            for plane in PlaneIndex::ALL {
+                assert!(
+                    shown
+                        .plane(plane)
+                        .rows()
+                        .eq(decoded.plane(plane).view().rows())
+                );
+            }
+        }
+    }
+}

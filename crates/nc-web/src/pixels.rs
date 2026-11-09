@@ -17,25 +17,6 @@ pub(crate) fn from_rgba(dsp: &Dsp, rgba: &[u8], picture: &mut Picture) {
     picture.extend_borders();
 }
 
-/// Copy `picture`'s visible samples into `target`, reusing its buffer when
-/// the size matches.
-pub(crate) fn copy_into(picture: &Picture, target: &mut Option<Picture>) {
-    let reusable = target
-        .as_ref()
-        .is_some_and(|t| (t.width(), t.height()) == (picture.width(), picture.height()));
-    if !reusable {
-        *target = Some(picture.clone());
-        return;
-    }
-    let target = target.as_mut().expect("checked above");
-    for plane in PlaneIndex::ALL {
-        target
-            .plane_mut(plane)
-            .view_mut()
-            .copy_from(&picture.plane(plane).view());
-    }
-}
-
 /// Display conversion of the visible picture into `rgba` (exactly
 /// `4 * width * height` bytes), with this instance's SIMD kernels.
 pub(crate) fn to_rgba(dsp: &Dsp, picture: ShownPicture<'_>, rgba: &mut [u8]) {

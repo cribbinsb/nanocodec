@@ -319,22 +319,13 @@ enum DecoderKind {
     Av2(Box<nc_av2::Decoder>),
 }
 
-/// Make `picture` the latest frame and hand the replaced one to `recycle`
-/// (the decoder's `recycle`, which reuses its buffer for a later frame).
-fn show(last: &mut Option<Picture>, picture: Picture, recycle: impl FnOnce(Picture)) {
-    if let Some(previous) = last.replace(picture) {
-        recycle(previous);
-    }
-}
-
 /// An independent subset decoder; no encoder instance or reconstruction is needed.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct BrowserDecoder {
+    /// Every decoder shows its latest frame in place (`shown`) until its
+    /// next decode: no output copy.
     inner: DecoderKind,
-    /// The latest AV1 or AV2 frame; the H.264, HEVC and VP9 decoders show
-    /// theirs in place (`shown`) until their next decode.
-    last: Option<Picture>,
     /// Display kernels for the RGBA conversion.
     dsp: nc_dsp::Dsp,
     /// The latest frame as RGBA, reused across frames so the display path
@@ -359,7 +350,6 @@ impl BrowserDecoder {
         };
         Ok(Self {
             inner,
-            last: None,
             dsp: nc_dsp::Dsp::new(),
             rgba: Vec::new(),
         })
@@ -372,23 +362,14 @@ impl BrowserDecoder {
         if packet.len() > 16 * 1024 * 1024 {
             return Err(js_error("Packet exceeds the16MiB browser limit"));
         }
-        let last = &mut self.last;
         match &mut self.inner {
-            // Shown in place: no output copy.
-            DecoderKind::H264(d) => d.decode_shown(packet).map_err(js_error)?,
-            DecoderKind::Hevc(d) => d.decode_shown(packet).map_err(js_error)?,
-            DecoderKind::Vp9(d) => d.decode_shown(packet).map_err(js_error)?,
-            // The decoder gets the replaced frame back to reuse its buffer.
-            DecoderKind::Av1(d) => {
-                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
-            }
-            // Borrowed: copied into the previous frame's buffer instead of
-            // allocating a clone.
-            DecoderKind::Av2(d) => {
-                pixels::copy_into(d.decode_ref(packet).map_err(js_error)?, last);
-            }
+            DecoderKind::H264(d) => d.decode_shown(packet),
+            DecoderKind::Hevc(d) => d.decode_shown(packet),
+            DecoderKind::Av1(d) => d.decode_shown(packet),
+            DecoderKind::Vp9(d) => d.decode_shown(packet),
+            DecoderKind::Av2(d) => d.decode_shown(packet),
         }
-        Ok(())
+        .map_err(js_error)
     }
 
     /// The latest decoded frame's visible samples.
@@ -396,10 +377,9 @@ impl BrowserDecoder {
         match &self.inner {
             DecoderKind::H264(d) => d.shown(),
             DecoderKind::Hevc(d) => d.shown(),
+            DecoderKind::Av1(d) => d.shown(),
             DecoderKind::Vp9(d) => d.shown(),
-            DecoderKind::Av1(_) | DecoderKind::Av2(_) => {
-                self.last.as_ref().map(ShownPicture::whole)
-            }
+            DecoderKind::Av2(d) => d.shown(),
         }
     }
 

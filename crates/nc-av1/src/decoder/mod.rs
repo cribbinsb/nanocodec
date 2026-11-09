@@ -22,13 +22,15 @@
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
-use super::{Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
+#[cfg(test)]
+use super::PlaneIndex;
+use super::{Dsp, Picture, coeff_cdf_q_ctx};
 use crate::decoder_range::SymbolReader;
 use block_size::BlockSize;
 use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
-use nc_common::PictureRecycler;
 use nc_common::decode::{BitReader, DecodeError};
+use nc_common::{PictureRecycler, ShownPicture};
 use sequence::Sequence;
 use std::rc::Rc;
 
@@ -85,6 +87,9 @@ pub struct Decoder {
     pictures: PictureRecycler,
     /// The block layer's per-frame state, reused by every frame.
     maps: tile::FrameMaps,
+    /// The frame the last successful [`Decoder::decode_shown`] showed,
+    /// held until the next decode.
+    shown: Option<Rc<SavedFrame>>,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -107,6 +112,7 @@ impl Decoder {
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
             maps: tile::FrameMaps::new(),
+            shown: None,
         }
     }
     /// Return a picture [`Decoder::decode`] produced once the caller is done
@@ -128,6 +134,45 @@ impl Decoder {
     /// Returns [`DecodeError`] for malformed, truncated or unsupported syntax,
     /// missing references, or dimensions beyond the supported allocation limit.
     pub fn decode(&mut self, temporal_unit: &[u8]) -> Result<Picture, DecodeError> {
+        self.release_shown();
+        let saved = self.decode_unit(temporal_unit)?;
+        let size = &saved.header.size;
+        let mut output = self.pictures.take(size.upscaled_width, size.height, 0)?;
+        visible(&saved).copy_to(&mut output);
+        self.shown = Some(saved);
+        self.release_shown();
+        Ok(output)
+    }
+
+    /// [`Decoder::decode`] without the output copy: the frame is shown by
+    /// [`Decoder::shown`] until the next call.
+    ///
+    /// # Errors
+    /// As [`Decoder::decode`].
+    pub fn decode_shown(&mut self, temporal_unit: &[u8]) -> Result<(), DecodeError> {
+        // Release the previous frame first, so this one can reuse it.
+        self.release_shown();
+        self.shown = Some(self.decode_unit(temporal_unit)?);
+        Ok(())
+    }
+
+    /// The visible samples (the upscaled frame size) of the frame the last
+    /// successful [`Decoder::decode_shown`] showed.
+    #[must_use]
+    pub fn shown(&self) -> Option<ShownPicture<'_>> {
+        self.shown.as_deref().map(visible)
+    }
+
+    /// Drop the hold on the shown frame; its picture is reused once no
+    /// slot holds it either.
+    fn release_shown(&mut self) {
+        if let Some(frame) = self.shown.take().and_then(|f| Rc::try_unwrap(f).ok()) {
+            self.pictures.give(frame.picture);
+        }
+    }
+
+    /// The frame one temporal unit shows.
+    fn decode_unit(&mut self, temporal_unit: &[u8]) -> Result<Rc<SavedFrame>, DecodeError> {
         if temporal_unit.len() > MAX_TEMPORAL_UNIT_BYTES {
             return Err(DecodeError::Unsupported("AV1 temporal unit size limit"));
         }
@@ -205,29 +250,23 @@ impl Decoder {
         &mut self,
         index: usize,
         header: &FrameHeader,
-    ) -> Result<Picture, DecodeError> {
+    ) -> Result<Rc<SavedFrame>, DecodeError> {
         if header.film_grain.apply_grain {
             return Err(DecodeError::Unsupported("AV1 film grain"));
         }
         let saved = Rc::clone(self.slot(index as u8)?);
-        let mut output = self.pictures.take(
-            saved.header.size.upscaled_width,
-            saved.header.size.height,
-            0,
-        )?;
-        copy_visible(&saved.picture, &mut output);
         if header.refresh_frame_flags != 0 {
             self.refresh(&saved, header.refresh_frame_flags);
         }
-        Ok(output)
+        Ok(saved)
     }
 
-    /// Decode one frame from its tile data; returns its picture if shown.
+    /// Decode one frame from its tile data; returns it if shown.
     fn decode_frame(
         &mut self,
         header: &FrameHeader,
         tiles: &[u8],
-    ) -> Result<Option<Picture>, DecodeError> {
+    ) -> Result<Option<Rc<SavedFrame>>, DecodeError> {
         let params = subset::frame_parameters(header)?;
         let seq = self
             .sequence
@@ -315,13 +354,6 @@ impl Decoder {
             recon.replicate_beyond(width, height);
         }
         recon.extend_borders();
-        let output = if header.show_frame {
-            let mut output = self.pictures.take(width, height, 0)?;
-            copy_visible(&recon, &mut output);
-            Some(output)
-        } else {
-            None
-        };
         let saved = Rc::new(SavedFrame {
             picture: recon,
             cdfs: cdfs.saved(),
@@ -332,10 +364,13 @@ impl Decoder {
         // it (with the hold, every frame allocated and zeroed a new one).
         drop(reference);
         self.refresh(&saved, header.refresh_frame_flags);
+        if header.show_frame {
+            return Ok(Some(saved));
+        }
         if let Ok(unused) = Rc::try_unwrap(saved) {
             self.pictures.give(unused.picture);
         }
-        Ok(output)
+        Ok(None)
     }
 
     /// The frame `coded` (after CDEF) at its upscaled width (§7.16): itself
@@ -428,16 +463,12 @@ fn slot_header(h: &FrameHeader) -> SlotHeader {
     }
 }
 
-/// Copy the top-left `output`-sized part of a decoded picture into `output`.
-fn copy_visible(picture: &Picture, output: &mut Picture) {
-    for plane in PlaneIndex::ALL {
-        let source = picture.plane(plane).view();
-        let mut dest = output.plane_mut(plane).view_mut();
-        for y in 0..dest.height() {
-            let w = dest.width();
-            dest.row_mut(y).copy_from_slice(&source.row(y)[..w]);
-        }
-    }
+/// The visible samples of a decoded frame: its upscaled size, from the
+/// top left of the (8x8-padded) picture.
+fn visible(saved: &SavedFrame) -> ShownPicture<'_> {
+    let size = &saved.header.size;
+    ShownPicture::window(&saved.picture, (0, 0), (size.upscaled_width, size.height))
+        .expect("the picture covers the frame")
 }
 
 /// The temporal layer of an emitted temporal unit: its frame OBU's
