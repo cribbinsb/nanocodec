@@ -185,6 +185,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     bench_av1_64(dsp, src, &mut push);
     bench_av1_sparse(dsp, src, &mut push);
     bench_vp9_intra(dsp, src, &mut push);
+    bench_hevc_intra(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
     bench_av2(dsp, src, &mut push);
     bench_vp9_quantize(dsp, src, &mut push);
@@ -657,6 +658,42 @@ fn bench_deinterleave(dsp: &Dsp, isa: Isa, src: &[u8]) -> BenchResult {
         size: (w, h),
         isa,
         ns_per_call,
+    }
+}
+
+fn bench_hevc_intra(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    for n in [4, 8, 16, 32] {
+        let size = BlockSize::new(n, n).expect("transform sizes are block sizes");
+        let mut out = vec![0u8; n * n];
+        let refs = &src[..=3 * n];
+        // A fractional angle (every line blends) and a negative one.
+        for (name, angle) in [
+            ("hevc_intra_angular_p13", 13),
+            ("hevc_intra_angular_m21", -21),
+        ] {
+            push(
+                name,
+                size,
+                time(|| {
+                    dsp.hevc_intra_angular(refs, n, angle, &mut out);
+                    u32::from(out[n * n - 1])
+                }),
+            );
+        }
+        let edges = nc_dsp::HevcPlanarEdges {
+            above: &src[..n],
+            left: &src[n..2 * n],
+            top_right: src[2 * n],
+            bottom_left: src[2 * n + 1],
+        };
+        push(
+            "hevc_intra_planar",
+            size,
+            time(|| {
+                dsp.hevc_intra_planar(&edges, n, &mut out);
+                u32::from(out[n * n - 1])
+            }),
+        );
     }
 }
 

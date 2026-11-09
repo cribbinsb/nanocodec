@@ -11,6 +11,8 @@
 //! edge filters apply to luma only; `strong_intra_smoothing_enabled_flag`
 //! is 0.
 
+use nc_dsp::{Dsp, HevcPlanarEdges};
+
 /// Reference value when no neighbour is available: `1 << (BitDepth − 1)`.
 const NO_NEIGHBOURS: u8 = 128;
 /// Largest intra transform block side.
@@ -174,9 +176,9 @@ fn needs_filter(mode: u8, n: usize) -> bool {
 
 /// Predict the `n`x`n` block from `refs` with `mode` into `out` (row-major).
 /// `luma` enables filtering and the luma edge filters.
-pub fn predict(refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) {
+pub fn predict(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) {
     let n = refs.n;
-    if predict_oriented(refs, mode, luma, out) {
+    if predict_oriented(dsp, refs, mode, luma, out) {
         let mut lines = [0u8; MAX_SIZE * MAX_SIZE];
         lines[..n * n].copy_from_slice(&out[..n * n]);
         transpose(&lines[..n * n], n, &mut out[..n * n]);
@@ -189,7 +191,7 @@ pub fn predict(refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) {
 /// transposed difference equals the SATD of the difference, so a mode search
 /// can compare against a transposed source instead of transposing every
 /// candidate.
-pub fn predict_oriented(refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) -> bool {
+pub fn predict_oriented(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) -> bool {
     let n = refs.n;
     let filtered;
     let p = if luma && needs_filter(mode, n) {
@@ -201,14 +203,14 @@ pub fn predict_oriented(refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) -> bo
     let out = &mut out[..n * n];
     match mode {
         PLANAR => {
-            planar(p, n, out);
+            planar(dsp, p, n, out);
             false
         }
         DC => {
             dc(p, n, luma, out);
             false
         }
-        _ => angular(p, mode, n, luma, out),
+        _ => angular(dsp, p, mode, n, luma, out),
     }
 }
 
@@ -221,28 +223,21 @@ pub fn transpose(src: &[u8], n: usize, dst: &mut [u8]) {
     }
 }
 
-/// §8.4.4.2.5.
-fn planar(p: &Refs, n: usize, out: &mut [u8]) {
-    let shift = n.trailing_zeros() + 1;
-    let (top_right, bottom_left) = (p.top(n as isize), p.left(n as isize));
-    let mut top = [0i32; MAX_SIZE];
-    for (col, t) in top[..n].iter_mut().enumerate() {
-        *t = p.top(col as isize);
+/// §8.4.4.2.5, by the planar kernel.
+fn planar(dsp: &Dsp, p: &Refs, n: usize, out: &mut [u8]) {
+    let mut above = [0u8; MAX_SIZE];
+    let mut left = [0u8; MAX_SIZE];
+    for i in 0..n {
+        above[i] = p.top(i as isize) as u8;
+        left[i] = p.left(i as isize) as u8;
     }
-    let side = n as i32;
-    for (row, line) in out.chunks_exact_mut(n).enumerate() {
-        let left = p.left(row as isize);
-        let row = row as i32;
-        let vertical_base = (row + 1) * bottom_left + side;
-        for (col, (o, &above)) in line.iter_mut().zip(&top[..n]).enumerate() {
-            let col = col as i32;
-            let v = (side - 1 - col) * left
-                + (col + 1) * top_right
-                + (side - 1 - row) * above
-                + vertical_base;
-            *o = (v >> shift) as u8;
-        }
-    }
+    let edges = HevcPlanarEdges {
+        above: &above[..n],
+        left: &left[..n],
+        top_right: p.top(n as isize) as u8,
+        bottom_left: p.left(n as isize) as u8,
+    };
+    dsp.hevc_intra_planar(&edges, n, out);
 }
 
 /// §8.4.4.2.6 (DC), with the luma edge filter for blocks below 32x32.
@@ -262,7 +257,7 @@ fn dc(p: &Refs, n: usize, luma: bool, out: &mut [u8]) {
 
 /// §8.4.4.2.6 (angular modes 2..=34), in line order: returns `true` (the
 /// block is transposed) for horizontal modes.
-fn angular(p: &Refs, mode: u8, n: usize, luma: bool, out: &mut [u8]) -> bool {
+fn angular(dsp: &Dsp, p: &Refs, mode: u8, n: usize, luma: bool, out: &mut [u8]) -> bool {
     let angle = ANGLE[usize::from(mode) - 2];
     let vertical = mode >= 18;
     // The main reference ("ref[]" of the specification), indexed from -n.
@@ -270,10 +265,10 @@ fn angular(p: &Refs, mode: u8, n: usize, luma: bool, out: &mut [u8]) -> bool {
     // left column; a negative angle extends it with the other side.
     let main = |i: isize| if vertical { p.top(i) } else { p.left(i) };
     let side = |i: isize| if vertical { p.left(i) } else { p.top(i) };
-    let mut buf = [0u16; 3 * MAX_SIZE + 1];
+    let mut buf = [0u8; 3 * MAX_SIZE + 1];
     let origin = n; // buf[origin + i] is ref[i]
     for i in 0..=n {
-        buf[origin + i] = main(i as isize - 1) as u16;
+        buf[origin + i] = main(i as isize - 1) as u8;
     }
     let reach = (n as i32 * angle) >> 5;
     if angle < 0 {
@@ -281,32 +276,17 @@ fn angular(p: &Refs, mode: u8, n: usize, luma: bool, out: &mut [u8]) -> bool {
             let inv = INV_ANGLE[usize::from(mode) - 11];
             for i in reach..=-1 {
                 buf[(origin as i32 + i) as usize] =
-                    side((((i * inv + 128) >> 8) - 1) as isize) as u16;
+                    side((((i * inv + 128) >> 8) - 1) as isize) as u8;
             }
         }
     } else {
         for i in n + 1..=2 * n {
-            buf[origin + i] = main(i as isize - 1) as u16;
+            buf[origin + i] = main(i as isize - 1) as u8;
         }
     }
     // Project one line at a time: rows for vertical modes, columns for
     // horizontal ones (written as rows, i.e. transposed).
-    for (j, line) in out.chunks_exact_mut(n).enumerate() {
-        let pos = (j as i32 + 1) * angle;
-        let (idx, fact) = (pos >> 5, (pos & 31) as u16);
-        let start = (origin as i32 + idx + 1) as usize;
-        if fact == 0 {
-            // A whole-sample position reads n references (it may end at
-            // the last one, ref[2n]).
-            for (o, &v) in line.iter_mut().zip(&buf[start..start + n]) {
-                *o = v as u8;
-            }
-        } else {
-            for (o, w) in line.iter_mut().zip(buf[start..=start + n].windows(2)) {
-                *o = (((32 - fact) * w[0] + fact * w[1] + 16) >> 5) as u8;
-            }
-        }
-    }
+    dsp.hevc_intra_angular(&buf[..=3 * n], n, angle, out);
     // Pure vertical / horizontal luma: smooth the first column (vertical) or
     // row (horizontal) towards the side references; in line order both are
     // the first sample of every line.
@@ -411,7 +391,7 @@ mod tests {
         let refs = Refs::gather(&plane, (0, 0), 8, 4, |_, _| true);
         let mut out = [0u8; 64];
         for mode in 0..MODES {
-            predict(&refs, mode, true, &mut out);
+            predict(&Dsp::new(), &refs, mode, true, &mut out);
             assert!(out.iter().all(|&v| v == NO_NEIGHBOURS), "mode {mode}");
         }
     }
@@ -423,11 +403,11 @@ mod tests {
         let view = plane.view();
         let mut out = [0u8; 64];
         // Chroma rules (no edge filter) make the copies exact.
-        predict(&refs, VERTICAL, false, &mut out);
+        predict(&Dsp::new(), &refs, VERTICAL, false, &mut out);
         for y in 0..8 {
             assert_eq!(&out[y * 8..y * 8 + 8], &view.row(15)[16..24]);
         }
-        predict(&refs, HORIZONTAL, false, &mut out);
+        predict(&Dsp::new(), &refs, HORIZONTAL, false, &mut out);
         for y in 0..8 {
             assert!(
                 out[y * 8..y * 8 + 8]
@@ -444,8 +424,8 @@ mod tests {
         for n in [4, 8, 16, 32] {
             let refs = Refs::gather(&plane, (16, 16), n, 4, |_, _| true);
             for mode in 0..MODES {
-                predict(&refs, mode, true, &mut out);
-                predict(&refs, mode, false, &mut out);
+                predict(&Dsp::new(), &refs, mode, true, &mut out);
+                predict(&Dsp::new(), &refs, mode, false, &mut out);
             }
         }
     }

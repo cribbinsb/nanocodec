@@ -148,7 +148,7 @@ impl HevcBackend {
             if std::mem::replace(&mut tried[usize::from(mode)], true) {
                 return;
             }
-            let transposed = predict::predict_oriented(&refs, mode, true, &mut pred);
+            let transposed = predict::predict_oriented(&self.dsp, &refs, mode, true, &mut pred);
             let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
             let reference = if transposed { &src_t } else { &src };
             let satd = self.dsp.satd(size, reference, &view) as f32;
@@ -266,7 +266,7 @@ impl HevcBackend {
         let luma = plane == PlaneIndex::Y;
         let refs = self.intra_refs(recon, plane, x, y, n);
         let mut pred = [0u8; MAX_COEFFS];
-        predict::predict(&refs, mode, luma, &mut pred);
+        predict::predict(&self.dsp, &refs, mode, luma, &mut pred);
         let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, luma);
         self.code_residual(plane, x, y, n, (&pred, n), source, recon, true, scan)
     }
@@ -428,7 +428,7 @@ impl HevcBackend {
         let n = node.size();
         let refs = self.intra_refs(recon, PlaneIndex::Y, node.x, node.y, n);
         let mut pred = [0u8; MAX_COEFFS];
-        predict::predict(&refs, tree.mode, true, &mut pred);
+        predict::predict(&self.dsp, &refs, tree.mode, true, &mut pred);
         let scan = ScanKind::for_intra(tree.mode, node.log2_size, true);
         let flag_present =
             split_transform_flag_present(node.log2_size, depth, tree.min_log2, max_log2, false);

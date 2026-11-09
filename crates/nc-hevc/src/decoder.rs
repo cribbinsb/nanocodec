@@ -743,7 +743,7 @@ impl Frame<'_> {
                         .available(lx, ly, (xn << shift) as isize, (yn << shift) as isize)
                         .is_some()
                 });
-            predict::predict(&refs, mode, shift == 0, &mut pred);
+            predict::predict(self.dsp, &refs, mode, shift == 0, &mut pred);
         } else {
             let view = self.recon.plane(plane).view();
             for row in 0..n {

@@ -58,6 +58,7 @@ pub struct Dsp {
     av2_intra: crate::av2_intra::Av2IntraFns,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
+    hevc_intra: crate::hevc_intra::HevcIntraFns,
 }
 
 impl Default for Dsp {
@@ -176,6 +177,7 @@ impl Dsp {
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
+            hevc_intra: crate::hevc_intra::kernels(isa),
         })
     }
 
@@ -2792,6 +2794,48 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within `out` and the fixed-size edge arrays.
         unsafe { (self.vp9_intra)(mode, side, edges, out) }
+    }
+
+    /// HEVC angular intra lines (§8.4.4.2.6) of an `n`x`n` block: `refs[n +
+    /// i]` is the main reference `ref[i]` for `i` in `−n..=2n`; line `j` of
+    /// `out` (a row for vertical modes, a column for horizontal ones) is the
+    /// main reference projected at `(j + 1) · angle / 32`.
+    ///
+    /// # Panics
+    ///
+    /// If `n` is not 4, 8, 16 or 32, `angle` is outside −32..=32, `refs` is
+    /// not `3n + 1` samples long, or `out` is shorter than `n * n`.
+    pub fn hevc_intra_angular(&self, refs: &[u8], n: usize, angle: i32, out: &mut [u8]) {
+        use crate::hevc_intra::MAX_ANGLE;
+        assert!(matches!(n, 4 | 8 | 16 | 32), "HEVC intra side {n}");
+        assert!(
+            (-MAX_ANGLE..=MAX_ANGLE).contains(&angle),
+            "HEVC angle {angle}"
+        );
+        assert_eq!(refs.len(), 3 * n + 1, "HEVC main reference length");
+        let out = &mut out[..n * n];
+        // SAFETY: the table matches the checked CPU ISA; kernels index only
+        // within the checked slices.
+        unsafe { (self.hevc_intra.angular)(refs, n, angle, out) }
+    }
+
+    /// HEVC planar intra prediction (§8.4.4.2.5) of an `n`x`n` block into
+    /// `out` (row stride `n`).
+    ///
+    /// # Panics
+    ///
+    /// If `n` is not 4, 8, 16 or 32, an edge is shorter than `n`, or `out`
+    /// is shorter than `n * n`.
+    pub fn hevc_intra_planar(&self, edges: &crate::HevcPlanarEdges<'_>, n: usize, out: &mut [u8]) {
+        assert!(matches!(n, 4 | 8 | 16 | 32), "HEVC intra side {n}");
+        let edges = crate::HevcPlanarEdges {
+            above: &edges.above[..n],
+            left: &edges.left[..n],
+            ..*edges
+        };
+        let out = &mut out[..n * n];
+        // SAFETY: as for `hevc_intra_angular`.
+        unsafe { (self.hevc_intra.planar)(&edges, n, out) }
     }
 
     /// VP9 interpolation with byte rounding and clipping after each pass.

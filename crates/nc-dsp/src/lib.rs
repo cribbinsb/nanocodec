@@ -25,6 +25,7 @@ mod cpu;
 mod deblock;
 mod diff;
 mod dispatch;
+mod hevc_intra;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -51,6 +52,7 @@ mod vp9_mc_simd;
 #[allow(unsafe_code)]
 mod vp9_quant;
 mod vp9_txfm;
+pub use hevc_intra::PlanarEdges as HevcPlanarEdges;
 pub use vp9_deblock::{Vp9FilterLimits, Vp9FilterWidth, vp9_filter_edge};
 pub use vp9_intra::{Vp9IntraEdges, Vp9IntraMode};
 pub use vp9_mc::{VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter, vp9_convolve};

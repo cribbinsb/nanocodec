@@ -354,7 +354,7 @@ impl HevcBackend {
         let is_luma = plane == PlaneIndex::Y;
         let refs = self.intra_refs(recon, plane, x, y, n);
         let mut pred = [0u8; crate::transform::MAX_COEFFS];
-        predict::predict(&refs, mode, is_luma, &mut pred);
+        predict::predict(&self.dsp, &refs, mode, is_luma, &mut pred);
         let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, is_luma);
         let residual = self.code_residual(plane, x, y, n, (&pred, n), source, recon, true, scan);
         self.maybe_drop(residual, plane, (x, y, n), (&pred, n), recon)
