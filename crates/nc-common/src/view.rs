@@ -5,6 +5,34 @@
 //! so code taking a view (including SIMD kernels) can rely on
 //! `data.len() >= (height - 1) * stride + width` without re-checking.
 
+/// Copy one block row: `dst.copy_from_slice(src)`, with the block widths
+/// (4 to 64 samples) as fixed-size copies.
+///
+/// A slice copy of unknown length is a `memcpy` call, and block rows are a
+/// few bytes, so the call costs more than the copy. aarch64 glibc uses a
+/// generic, non-SIMD `memcpy`, which made these copies 6.6% of AV2 encode
+/// time on the Jetson (perf, 2026-11-09). A match on the length lets the
+/// compiler inline each width as a few vector loads and stores.
+///
+/// # Panics
+/// If the lengths differ, like `copy_from_slice`.
+#[inline]
+pub fn copy_row(dst: &mut [u8], src: &[u8]) {
+    fn fixed<const N: usize>(dst: &mut [u8], src: &[u8]) {
+        let src: &[u8; N] = src.try_into().expect("copy_row: source length");
+        let dst: &mut [u8; N] = dst.try_into().expect("copy_row: lengths differ");
+        *dst = *src;
+    }
+    match src.len() {
+        4 => fixed::<4>(dst, src),
+        8 => fixed::<8>(dst, src),
+        16 => fixed::<16>(dst, src),
+        32 => fixed::<32>(dst, src),
+        64 => fixed::<64>(dst, src),
+        _ => dst.copy_from_slice(src),
+    }
+}
+
 /// Bytes a `width` x `height` window with the given stride occupies.
 #[allow(
     clippy::inline_always,
@@ -201,7 +229,23 @@ impl<'a> PlaneViewMut<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaneView, PlaneViewMut};
+    use super::{PlaneView, PlaneViewMut, copy_row};
+
+    #[test]
+    fn copy_row_copies_every_length() {
+        for len in 0..=80 {
+            let src: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            let mut dst = vec![0u8; len];
+            copy_row(&mut dst, &src);
+            assert_eq!(dst, src, "length {len}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "lengths differ")]
+    fn copy_row_rejects_mismatched_lengths() {
+        copy_row(&mut [0u8; 7], &[0u8; 8]);
+    }
 
     #[test]
     fn rejects_short_data_and_narrow_stride() {

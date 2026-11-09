@@ -207,7 +207,7 @@ pub(crate) fn predict(
                     Extension::Samples(n) => n,
                     Extension::Unused => 0,
                 };
-            above[..available].copy_from_slice(&view.row(y - 1)[x..x + available]);
+            nc_common::copy_row(&mut above[..available], &view.row(y - 1)[x..x + available]);
             let last = above[available - 1];
             above[available..].fill(last);
         } else if n_left > 0 {

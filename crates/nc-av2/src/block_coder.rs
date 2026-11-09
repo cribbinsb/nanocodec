@@ -2173,7 +2173,7 @@ pub(crate) fn store(
 ) {
     let mut view = picture.plane_mut(plane).view_mut();
     for (row, values) in samples.chunks_exact(side).enumerate() {
-        view.row_mut(y + row)[x..x + side].copy_from_slice(values);
+        nc_common::copy_row(&mut view.row_mut(y + row)[x..x + side], values);
     }
 }
 
@@ -2201,7 +2201,7 @@ pub(crate) fn copy_into_block(
 ) {
     for (row, values) in samples.chunks_exact(tx).enumerate() {
         let start = (oy + row) * side + ox;
-        block[start..start + tx].copy_from_slice(values);
+        nc_common::copy_row(&mut block[start..start + tx], values);
     }
 }
 
@@ -2215,7 +2215,7 @@ pub(crate) fn copy_from_block(
 ) {
     for (row, values) in out.chunks_exact_mut(tx).enumerate() {
         let start = (oy + row) * side + ox;
-        values.copy_from_slice(&block[start..start + tx]);
+        nc_common::copy_row(values, &block[start..start + tx]);
     }
 }
 
