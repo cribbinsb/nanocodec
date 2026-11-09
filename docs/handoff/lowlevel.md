@@ -83,6 +83,9 @@ Verified with `syntax_stress.py --quick` (256/256) as well as the identity set.
   slack must stay replicated. The 720p identity test did not catch it: border changes need
   `tools/ci/syntax_stress.py --quick` (odd sizes, extreme vectors). It also measured +2 %
   on HEVC. Not landed.
+- Per-superblock CDEF search (`choose_superblocks`) filtering luma in place band by band
+  instead of into a picture-sized trial copy: Jetson AV1 +0.02 %, AV1 Fast 0.00 % (7
+  rounds). The trial copy is not what costs. Not landed.
 - Reading a raw frame with one vectored read straight into the rows (no BufReader row
   copies): user time +0.7 %, system time -0.03 ms/frame on AV1 Fast. The `BufReader`
   copy also warms the caches for the analysis that follows. Not landed.
@@ -106,6 +109,9 @@ above).
 - AV1 `residual_rd_cost` copies the coefficients before the in-place quantize (0.4 %
   of x86 instructions). An out-of-place `av1_quantize_from` kernel would remove it (the
   SIMD agent agreed to the shape; not started).
-- AV1 memcpy on the Jetson (AV1 Fast 3.9 % before the band copy): copies inside
-  `filter_frame` 1.0 % (CDEF search trial planes), input reading 0.8 % (see rejected),
-  `residual_rd_cost` 0.4 % (SIMD agent: `av1_quantize_from`).
+- AV1 memcpy on the Jetson: what remains after the band copy and the SIMD agent's
+  `av1_quantize_from` is input reading (0.8 %, see rejected) and small copies; removing
+  the CDEF search's trial plane measured nothing.
+- Shared-load `prediction_variance_x4` kernels: parked by the SIMD agent (refinement
+  subpel is ~1.9 % of Jetson cycles, so at most ~0.5 %); the engine already calls the
+  entry, so a kernel drops in without engine changes.
