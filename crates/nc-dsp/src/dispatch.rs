@@ -1658,6 +1658,28 @@ impl Dsp {
         }
     }
 
+    /// [`Self::prediction_variance`] at four positions `(x, y, x_offset,
+    /// y_offset)` of one block (a sub-sample cross around one centre),
+    /// in one call: the windows are checked up front. The result equals four
+    /// separate calls; a shared-load kernel can replace the four kernel
+    /// calls behind this entry.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prediction_variance`] for any of the positions.
+    #[must_use]
+    pub fn prediction_variance_x4(
+        &self,
+        size: BlockSize,
+        reference: &PlaneView<'_>,
+        positions: [(usize, usize, usize, usize); 4],
+        src: &PlaneView<'_>,
+    ) -> [Variance; 4] {
+        positions.map(|(x, y, x_offset, y_offset)| {
+            self.prediction_variance(size, reference, x, y, x_offset, y_offset, src)
+        })
+    }
+
     /// Sum and sum of squares of `src - pred` over a `size` block.
     ///
     /// # Panics
