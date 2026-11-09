@@ -71,6 +71,9 @@ relative to the reference):
 | 60 f x 3 QP | 0.30 | 0.98 / 1.00 / 2.0 % | 0.96 / 0.91 / 2.4 % | 0.98 / 1.00 / 2.0 % | 0.70 / 1.00 / 4.3 % |
 | 150 f x 3 QP | 0.75 | 0.99 / 1.00 / 0.4 % | 0.96 / 1.00 / 1.0 % | 0.99 / 1.00 / 1.2 % | 0.80 / 1.00 / 3.6 % |
 | 60 f x 4 QP, VMAF every 4th frame | 0.40 | 0.98 | 0.90 / 1.00 / 2.1 % | | |
+| 360p (Lanczos) 30 f x 4 QP | 0.05 | 0.90 / 0.91 / 4.9 % | 0.89 / 0.91 / 3.8 % | 0.94 / 1.00 / 5.6 % | 0.93 / 1.00 / 8.0 % |
+| 360p 60 f x 4 QP | 0.10 | 0.98 / 1.00 / 4.0 % | 0.93 / 1.00 / 3.2 % | 0.93 / 1.00 / 5.5 % | 0.90 / 1.00 / 9.4 % |
+| 360p 150 f x 4 QP | 0.25 | 0.95 / 1.00 / 3.2 % | 0.86 / 1.00 / 4.1 % | 0.92 / 0.91 / 9.7 % | 0.65 / 0.91 / 17.1 % |
 
 Against the preset study's own fidelity (60 f x 4 QP), which is what a
 ladder rung must predict: 30 f x 3 QP Spearman 0.96 PSNR / 0.80 VMAF,
@@ -95,6 +98,13 @@ Conclusions:
   whose errors accumulate over a P chain. Treat skip/zero-residual gates
   like GOP, key and rate-control parameters: confirm at >= 150 frames
   (single-key full length for the latter).
+- **360p sources rank but do not measure.** 360p at 60 frames keeps rank
+  correlation (0.98 / 0.93) at a tenth of the cost, but its pairwise error
+  (3-4 %) is twice native 60 frames' and its class guards are unusable
+  (5-9 %; 17 % at 150 frames: the decisions move with resolution). As a
+  rung it is worse value than native 30x3 (sigma 2.8-3.0 % at 0.25 of a
+  trial vs 1.66 % at 0.375). Use it only to rank a very large candidate
+  pool (e.g. surrogate candidates), never for guards or adoption.
 - **VMAF subsampling** saves little (VMAF is one of several costs per point)
   and costs rank fidelity (0.90 vs 0.96): not recommended.
 - **Ladder economics.** A 30x3 rung costs 0.375 of a 60x4 trial, so it pays
