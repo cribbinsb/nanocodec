@@ -3,7 +3,8 @@
 //! samples above and two to the left, which come from the edges or from
 //! patches already predicted.
 //!
-//! Scalar reference. The taps are libaom `av1_filter_intra_taps`
+//! Scalar reference; the SIMD patch kernels are in `crate::av1_intra`. The
+//! taps are libaom `av1_filter_intra_taps`
 //! (`av1/common/reconintra.c`, BSD-2-Clause, Copyright (c) 2016, Alliance
 //! for Open Media; see `THIRD_PARTY.md`).
 
@@ -16,10 +17,16 @@ pub const FILTER_INTRA_MAX_SIZE: usize = 32;
 /// Patch width and height.
 const PATCH_W: usize = 4;
 const PATCH_H: usize = 2;
+/// Outputs per patch.
+pub(crate) const PATCH_SAMPLES: usize = PATCH_W * PATCH_H;
 /// Inputs per patch: corner, four above, two left.
-const TAPS: usize = 7;
+pub(crate) const TAPS: usize = 7;
 /// Filter taps have four fractional bits (`FILTER_INTRA_SCALE_BITS`).
-const SCALE_BITS: u32 = 4;
+pub(crate) const SCALE_BITS: u32 = 4;
+
+/// The prediction's working grid: row 0 is the corner and the above edge,
+/// column 0 the corner and the left edge; the patches fill the rest.
+pub(crate) type FilterGrid = [[u8; FILTER_INTRA_MAX_SIZE + 1]; FILTER_INTRA_MAX_SIZE + 1];
 
 /// The five filter intra modes, with their `filter_intra_mode` symbols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +132,63 @@ const FILTER_TAPS: [[[i32; TAPS]; PATCH_W * PATCH_H]; 5] = [
     ],
 ];
 
+/// [`FILTER_TAPS`] per mode and input, across the patch's outputs: one
+/// vector of weights per input, for kernels that compute a patch at once.
+pub(crate) const FILTER_TAP_COLUMNS: [[[i16; PATCH_SAMPLES]; TAPS]; 5] = {
+    let mut columns = [[[0; PATCH_SAMPLES]; TAPS]; 5];
+    let mut mode = 0;
+    while mode < 5 {
+        let mut input = 0;
+        while input < TAPS {
+            let mut output = 0;
+            while output < PATCH_SAMPLES {
+                columns[mode][input][output] = FILTER_TAPS[mode][output][input] as i16;
+                output += 1;
+            }
+            input += 1;
+        }
+        mode += 1;
+    }
+    columns
+};
+
+/// The inputs of the patch whose top-left output is `grid[r][c]`: the
+/// corner, four above and two to the left.
+pub(crate) fn patch_inputs(grid: &FilterGrid, r: usize, c: usize) -> [u8; TAPS] {
+    [
+        grid[r - 1][c - 1],
+        grid[r - 1][c],
+        grid[r - 1][c + 1],
+        grid[r - 1][c + 2],
+        grid[r - 1][c + 3],
+        grid[r][c - 1],
+        grid[r + 1][c - 1],
+    ]
+}
+
+/// Write a patch's outputs (row-major) at `grid[r][c]`.
+pub(crate) fn store_patch(grid: &mut FilterGrid, r: usize, c: usize, values: [u8; PATCH_SAMPLES]) {
+    grid[r][c..c + PATCH_W].copy_from_slice(&values[..PATCH_W]);
+    grid[r + 1][c..c + PATCH_W].copy_from_slice(&values[PATCH_W..]);
+}
+
+/// The scalar patches of an `n`-sided block (see [`FilterGrid`]).
+pub(crate) fn predict_patches(grid: &mut FilterGrid, n: usize, mode: FilterIntraMode) {
+    let taps = &FILTER_TAPS[mode.symbol()];
+    for r in (1..=n).step_by(PATCH_H) {
+        for c in (1..=n).step_by(PATCH_W) {
+            let inputs = patch_inputs(grid, r, c);
+            let values = taps.map(|tap| {
+                let sum: i32 = tap.iter().zip(inputs).map(|(&t, p)| t * i32::from(p)).sum();
+                // Clip1(Round2Signed(sum, 4)): negative sums clip to 0
+                // either way, so the unsigned rounding is exact.
+                ((sum + (1 << (SCALE_BITS - 1))) >> SCALE_BITS).clamp(0, 255) as u8
+            });
+            store_patch(grid, r, c, values);
+        }
+    }
+}
+
 impl IntraEdges {
     /// Predict the square with filter intra `mode`.
     ///
@@ -133,37 +197,25 @@ impl IntraEdges {
     /// If the block is larger than 32x32 or the destination does not match
     /// the edge size.
     pub fn predict_filter(&self, mode: FilterIntraMode, dst: &mut PlaneViewMut<'_>) {
+        self.predict_filter_with(predict_patches, mode, dst);
+    }
+
+    /// [`Self::predict_filter`] with `patches` computing the patches.
+    pub(crate) fn predict_filter_with(
+        &self,
+        patches: impl FnOnce(&mut FilterGrid, usize, FilterIntraMode),
+        mode: FilterIntraMode,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
         let n = self.size;
         assert!(n <= FILTER_INTRA_MAX_SIZE && dst.width() == n && dst.height() == n);
-        // Row 0 is the corner and the above edge, column 0 the corner and
-        // the left edge; the prediction fills the rest.
-        let mut grid = [[0u8; FILTER_INTRA_MAX_SIZE + 1]; FILTER_INTRA_MAX_SIZE + 1];
+        let mut grid: FilterGrid = [[0; FILTER_INTRA_MAX_SIZE + 1]; FILTER_INTRA_MAX_SIZE + 1];
         grid[0][0] = self.corner;
         grid[0][1..=n].copy_from_slice(&self.above[..n]);
         for (r, &sample) in self.left[..n].iter().enumerate() {
             grid[r + 1][0] = sample;
         }
-        let taps = &FILTER_TAPS[mode.symbol()];
-        for r in (1..=n).step_by(PATCH_H) {
-            for c in (1..=n).step_by(PATCH_W) {
-                let inputs = [
-                    grid[r - 1][c - 1],
-                    grid[r - 1][c],
-                    grid[r - 1][c + 1],
-                    grid[r - 1][c + 2],
-                    grid[r - 1][c + 3],
-                    grid[r][c - 1],
-                    grid[r + 1][c - 1],
-                ];
-                for (k, tap) in taps.iter().enumerate() {
-                    let sum: i32 = tap.iter().zip(inputs).map(|(&t, p)| t * i32::from(p)).sum();
-                    // Clip1(Round2Signed(sum, 4)): negative sums clip to 0
-                    // either way, so the unsigned rounding is exact.
-                    let value = ((sum + (1 << (SCALE_BITS - 1))) >> SCALE_BITS).clamp(0, 255);
-                    grid[r + k / PATCH_W][c + k % PATCH_W] = value as u8;
-                }
-            }
-        }
+        patches(&mut grid, n, mode);
         for (r, row) in grid[1..=n].iter().enumerate() {
             dst.row_mut(r)[..n].copy_from_slice(&row[1..=n]);
         }

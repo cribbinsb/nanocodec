@@ -66,6 +66,7 @@ pub(crate) fn check_codec_kernels(
         check_quantize_from(candidate, reference, rng, report);
     }
     crate::check_codec_txfm::check_codec_txfm(candidate, reference, iterations, rng, report);
+    crate::check_av1_intra::check_av1_intra(candidate, reference, iterations, rng, report);
     crate::check_av2_intra::check_av2_intra(candidate, reference, iterations, rng, report);
 }
 

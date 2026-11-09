@@ -60,6 +60,7 @@ pub struct Dsp {
     av1_inverse: crate::av1_inverse::Av1InverseFns,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
+    av1_filter_intra: crate::av1_intra::FilterPatchesFn,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
@@ -174,6 +175,7 @@ impl Dsp {
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
+            av1_filter_intra: crate::av1_intra::filter_patches(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
@@ -201,6 +203,29 @@ impl Dsp {
         dst: &mut [u8],
     ) {
         edges.predict_with(&self.av2_intra, predictor, side, dst);
+    }
+
+    /// AV1 filter intra prediction, as
+    /// [`IntraEdges::predict_filter`](crate::intra_prediction::IntraEdges::predict_filter)
+    /// but with this ISA's patch kernel.
+    ///
+    /// # Panics
+    ///
+    /// As `IntraEdges::predict_filter`.
+    pub fn av1_intra_predict_filter(
+        &self,
+        edges: &crate::intra_prediction::IntraEdges,
+        mode: crate::intra_prediction::filter::FilterIntraMode,
+        dst: &mut nc_common::PlaneViewMut<'_>,
+    ) {
+        let kernel = self.av1_filter_intra;
+        edges.predict_filter_with(
+            // SAFETY: the table was built for a supported ISA; the kernel
+            // indexes the grid, whose side `predict_filter_with` checked.
+            |grid, n, mode| unsafe { kernel(grid, n, mode) },
+            mode,
+            dst,
+        );
     }
 
     /// VP9 deblocking with the same arguments as [`crate::vp9_filter_edge`].

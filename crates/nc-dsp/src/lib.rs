@@ -16,6 +16,7 @@
 //! - SIMD modules contain kernels only, never control logic.
 
 pub mod av1_film_grain;
+mod av1_intra;
 mod av1_inverse;
 pub mod av1_mc;
 pub mod av1_restoration;
