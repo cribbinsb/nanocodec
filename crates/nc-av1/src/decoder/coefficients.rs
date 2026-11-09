@@ -10,9 +10,9 @@
 //! coefficients in its column-major layout (`col * coded_height + row`),
 //! which the inverse transforms take.
 use super::transform::{TX_SIZE_CONTEXTS, TxClass, TxSet, TxSize};
-use crate::cdf::{Cdf, FromDefaults, ResetCounters};
+use crate::cdf::ResetCounters;
 use crate::coeff::{PlaneType, TxbContext};
-use crate::decoder_range::SymbolReader;
+use crate::decoder_range::{Cdf, DecoderDefaults, SymbolReader};
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
     DEFAULT_SCAN_4X8, DEFAULT_SCAN_4X16, DEFAULT_SCAN_8X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_8X16,

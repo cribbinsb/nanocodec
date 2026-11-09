@@ -1,13 +1,21 @@
 //! Independent AV1 signed motion-difference parsing (AV1 §5.11.32
-//! `read_mv`, §5.11.33 `read_mv_component`).
-use super::{Av1Mv, ComponentCdfs, MvCdfs};
-use crate::decoder_range::SymbolReader;
+//! `read_mv`, §5.11.33 `read_mv_component`) with the decoder's own MV CDFs
+//! (the encoder's [`super::MvCdfs`] carry symbol-cost caches and no
+//! high-precision bits).
+use super::{
+    Av1Mv, BITS_CDF, CLASS_CDF, CLASS0_CDF, CLASS0_FR_CDF, FR_CDF, JOINT_CDF, MV_CLASSES,
+    MV_FR_SYMBOLS, MV_JOINTS, SIGN_CDF,
+};
+use crate::cdf::ResetCounters;
+use crate::decoder_range::{Cdf, DecoderDefaults, SymbolReader};
 use nc_common::decode::DecodeError;
 
-/// `mv_class` symbols.
-const MV_CLASSES: usize = 11;
-/// `mv_class0_fr` / `mv_fr` symbols (quarter samples).
-const MV_FR_SYMBOLS: usize = 4;
+/// `mv_class0_hp` and `mv_hp` inverse CDFs (libaom `default_nmv_context`;
+/// our encoder never allows high precision, so only the decoder has them).
+const CLASS0_HP_CDF: [u16; 2] = [12288, 0];
+const HP_CDF: [u16; 2] = [16384, 0];
+/// `mv_bit[i]`: one per integer bit of the largest class.
+const MV_BITS: usize = 10;
 /// `mv_fr` of a vector coded in whole samples (`force_integer_mv`).
 const INTEGER_FR: i32 = 3;
 
@@ -22,7 +30,73 @@ pub(crate) enum MvPrecision {
     Eighth,
 }
 
-impl MvCdfs {
+/// The decoder's CDFs of one vector component (`MvClassCdf[MvCtx][comp]`
+/// etc.).
+#[derive(Debug, Clone)]
+struct ComponentCdfs {
+    sign: Cdf<2>,
+    class: Cdf<MV_CLASSES>,
+    class0: Cdf<2>,
+    bits: [Cdf<2>; MV_BITS],
+    class0_fr: [Cdf<MV_FR_SYMBOLS>; 2],
+    fr: Cdf<MV_FR_SYMBOLS>,
+    class0_hp: Cdf<2>,
+    hp: Cdf<2>,
+}
+
+impl Default for ComponentCdfs {
+    fn default() -> Self {
+        Self {
+            sign: SIGN_CDF.cdfs(),
+            class: CLASS_CDF.cdfs(),
+            class0: CLASS0_CDF.cdfs(),
+            bits: BITS_CDF.cdfs(),
+            class0_fr: CLASS0_FR_CDF.cdfs(),
+            fr: FR_CDF.cdfs(),
+            class0_hp: CLASS0_HP_CDF.cdfs(),
+            hp: HP_CDF.cdfs(),
+        }
+    }
+}
+
+impl ResetCounters for ComponentCdfs {
+    fn reset_counters(&mut self) {
+        self.sign.reset_counters();
+        self.class.reset_counters();
+        self.class0.reset_counters();
+        self.bits.reset_counters();
+        self.class0_fr.reset_counters();
+        self.fr.reset_counters();
+        self.class0_hp.reset_counters();
+        self.hp.reset_counters();
+    }
+}
+
+/// The decoder's motion-vector difference CDFs for `MvCtx` 0: the joint,
+/// and each component (row first, §5.11.32).
+#[derive(Debug, Clone)]
+pub(crate) struct DecoderMvCdfs {
+    joint: Cdf<MV_JOINTS>,
+    components: [ComponentCdfs; 2],
+}
+
+impl Default for DecoderMvCdfs {
+    fn default() -> Self {
+        Self {
+            joint: JOINT_CDF.cdfs(),
+            components: [ComponentCdfs::default(), ComponentCdfs::default()],
+        }
+    }
+}
+
+impl ResetCounters for DecoderMvCdfs {
+    fn reset_counters(&mut self) {
+        self.joint.reset_counters();
+        self.components.reset_counters();
+    }
+}
+
+impl DecoderMvCdfs {
     /// `read_mv`: a difference at `precision` added to `pred`.
     pub(crate) fn read(
         &mut self,

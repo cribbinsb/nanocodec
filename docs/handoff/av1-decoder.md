@@ -515,3 +515,34 @@ Next, in order:
 3. The 5 edge mismatches above; then multiple tiles, frame-end CDF
    update off, delta q/lf, segmentation, lossless, monochrome, palette
    and intrabc.
+
+## Session 2026-11-09 (evening): our-stream speed recovered, slice 1
+
+Exact (frame MD5s identical on crowd720/static720/pan360), conformance
+160/176. Changes:
+- Skipped inter blocks reset their coefficient contexts once
+  (`reset_block_contexts`, §5.11.5 `reset_block_context`) instead of
+  walking every transform block with `skip` set: -96M static, -100M crowd.
+- Decoder-own adaptive CDF (`decoder_range::Cdf`, no symbol-cost cache;
+  `DecoderDefaults`; decoder MV CDFs in `decoder_mv.rs` with the hp bits,
+  which the encoder's `MvCdfs` no longer carry). The §8.2.6 update is one
+  shared function (`cdf::adapt`). -16M static, -11M crowd, -18M pan.
+- `MotionCell` padded to 16 bytes and `SavedMv` to 8 (vector stores per
+  unit), motion grid fill split into inner rows (right 5 columns) and
+  bottom rows: -20M static, -16M crowd.
+- MV stack: whether each reference's global model warps is checked once
+  per block, not per candidate: -5M static, -7M crowd.
+
+Callgrind vs f2f7ed68 (d25ca45b in brackets): crowd 5.721G → 5.821G
++1.7% (+4.0%), static 2.849G → 2.857G +0.3% (+5.1%), pan 1.965G →
+1.970G +0.3% (+3.9%). Jetson (core 3, jetson-timed, best of 7,
+interleaved): crowd 1253.3 → 1253.0 ms (-0.0%; d25ca45b +3.0%), static
+590.2 → 593.4 ms (+0.5%; +3.6%), pan 391.1 → 391.1 ms (0.0%; +2.7%).
+
+Tried and rejected: hoisting the candidate row slice in `Scan::row`
+(+5M static, +8M crowd). Remaining crowd excess is diffuse per inter
+block (~380 instructions): prediction set-up (~40 per plane over the old
+shared `inter::predict`: region checks, `Av1McAxis`, `simd_case`), the
+var-tx tree reader (+18M over `TxSplit::leaves`), MV row/column scans.
+Jetson timing helper: `~/nanocodec-data/work/av1-dec/jtime.py` on the
+Jetson (bins in its `work/av1-dec/bins`).

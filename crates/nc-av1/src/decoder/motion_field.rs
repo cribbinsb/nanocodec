@@ -41,8 +41,10 @@ const BWDREF_FRAME: usize = 5;
 const ALTREF2_FRAME: usize = 6;
 
 /// One 8x8 unit's kept vector: its reference (`MfRefFrames`, or
-/// `INTRA_FRAME` for none) and vector.
+/// `INTRA_FRAME` for none) and vector, aligned to 8 bytes so a block's
+/// units are filled with one 64-bit store each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C, align(8))]
 pub(crate) struct SavedMv {
     reference: i8,
     mv: Av1Mv,

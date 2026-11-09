@@ -233,6 +233,10 @@ struct Scan<'a> {
     stack: MvStack,
     /// `RefFrame[1]` is a reference.
     compound: bool,
+    /// The global model of `RefFrame[list]` is more than a translation:
+    /// large `GLOBALMV` candidates then contribute the block's own global
+    /// vector (checked once per block, not per candidate).
+    warped_global: [bool; 2],
     /// `NewMvCount` of the nearest candidates.
     new_mv_count: u32,
     /// The temporal scan set `ZeroMvContext`.
@@ -265,6 +269,9 @@ pub(crate) fn find_mv_stack(
             mode_context: 0,
         },
         compound: block.refs[1] > INTRA_FRAME,
+        warped_global: block.refs.map(|name| {
+            name > INTRA_FRAME && frame.global_motion[name as usize].kind > WarpType::Translation
+        }),
         new_mv_count: 0,
         zero_mv: false,
     };
@@ -580,11 +587,9 @@ impl<'a> Scan<'a> {
     /// block's own global vector for large global-motion candidates
     /// (libaom `is_global_mv_block`).
     fn candidate_mv(&self, cand: &MotionCell, list: usize, target: usize) -> Av1Mv {
-        let name = self.block.refs[target];
-        let large = cand.width_mi().min(cand.height_mi()) >= MI_8X8 as usize;
-        if cand.mode().is_global()
-            && large
-            && self.frame.global_motion[name as usize].kind > WarpType::Translation
+        if self.warped_global[target]
+            && cand.mode().is_global()
+            && cand.width_mi().min(cand.height_mi()) >= MI_8X8 as usize
         {
             self.stack.global[target]
         } else {

@@ -193,6 +193,24 @@ impl FrameDecoder<'_> {
         })
     }
 
+    /// `reset_block_context()` (§5.11.5) of a skipped inter block: the
+    /// coefficient contexts along the block read 0 in every plane it
+    /// carries. This is what its transform blocks would leave one by one
+    /// (units beyond the frame always hold 0).
+    pub(super) fn reset_block_contexts(&mut self, block: BlockPos) {
+        let planes = if block.has_chroma() { 3 } else { 1 };
+        let (w4, h4) = block.units();
+        for index in 0..planes {
+            let ss = usize::from(index > 0);
+            let span = |at: usize, units: usize| (at >> ss)..((at + units - 1) >> ss) + 1;
+            let columns = span(block.mi_col, w4);
+            let rows = span(block.mi_row, h4);
+            let first = rows.start % (self.superblock.height_mi() >> ss);
+            self.above[index][columns].fill(0);
+            self.left[index][first..first + rows.len()].fill(0);
+        }
+    }
+
     /// Set the coefficient contexts a transform block leaves over `w4` x
     /// `h4` units from plane unit (`x4`, `y4`); units outside the frame
     /// hold 0 (libaom `av1_set_entropy_contexts`).

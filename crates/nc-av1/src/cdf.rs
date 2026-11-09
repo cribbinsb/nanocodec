@@ -77,20 +77,7 @@ impl<const N: usize> Cdf<N> {
     /// §8.2.6, the update at the end of `read_symbol`).
     #[inline]
     pub fn adapt(&mut self, symbol: usize, nsyms: usize) {
-        let rate = RATE_BASE
-            + u32::from(self.count > COUNT_SLOW)
-            + u32::from(self.count >= COUNT_MAX)
-            + nsyms.ilog2().min(RATE_ALPHABET_MAX);
-        // In the inverse convention the entries below the coded symbol move
-        // towards 32768 and the others towards 0.
-        for (i, p) in self.icdf[..nsyms - 1].iter_mut().enumerate() {
-            if i < symbol {
-                *p += (PROB_TOP - *p) >> rate;
-            } else {
-                *p -= *p >> rate;
-            }
-        }
-        self.count += u8::from(self.count < COUNT_MAX);
+        adapt(&mut self.icdf, &mut self.count, symbol, nsyms);
         self.costs.invalidate();
     }
 
@@ -99,6 +86,27 @@ impl<const N: usize> Cdf<N> {
     pub fn bits(&self, symbol: usize) -> f32 {
         symbol_bits(&self.icdf, symbol)
     }
+}
+
+/// Move inverse CDF `icdf` with adaptation counter `count` towards
+/// `symbol` of an `nsyms`-symbol alphabet (AV1 §8.2.6): the update of the
+/// encoder's [`Cdf`] and of the decoder's own CDF type.
+#[inline]
+pub(crate) fn adapt(icdf: &mut [u16], count: &mut u8, symbol: usize, nsyms: usize) {
+    let rate = RATE_BASE
+        + u32::from(*count > COUNT_SLOW)
+        + u32::from(*count >= COUNT_MAX)
+        + nsyms.ilog2().min(RATE_ALPHABET_MAX);
+    // In the inverse convention the entries below the coded symbol move
+    // towards 32768 and the others towards 0.
+    for (i, p) in icdf[..nsyms - 1].iter_mut().enumerate() {
+        if i < symbol {
+            *p += (PROB_TOP - *p) >> rate;
+        } else {
+            *p -= *p >> rate;
+        }
+    }
+    *count += u8::from(*count < COUNT_MAX);
 }
 
 /// Clears adaptation counters (`av1_reset_cdf_symbol_counters`), for CDFs

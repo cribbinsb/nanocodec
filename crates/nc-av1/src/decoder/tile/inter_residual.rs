@@ -19,6 +19,8 @@ use nc_dsp::Av1TxType;
 const MAX_VARTX_DEPTH: usize = 2;
 /// 4x4 units per 64x64 chunk, which large blocks code one at a time.
 const CHUNK_MI: usize = 16;
+/// The `skip` of every block [`FrameDecoder::inter_residual`] decodes.
+const NOT_SKIPPED: bool = false;
 
 /// One luma transform of an inter block: its offset in the block (4x4
 /// units), size and decoded type.
@@ -166,13 +168,14 @@ impl FrameDecoder<'_> {
             .block(at, edge_block, whole, block.has_chroma());
     }
 
-    /// `residual()` of an inter block (§5.11.34): per 64x64 chunk, the luma
-    /// leaves inside it, then each chroma plane's transforms.
+    /// `residual()` of a non-skipped inter block (§5.11.34): per 64x64
+    /// chunk, the luma leaves inside it, then each chroma plane's
+    /// transforms. Skipped blocks code no residual and only reset their
+    /// contexts ([`Self::reset_block_contexts`]).
     pub(super) fn inter_residual(
         &mut self,
         r: &mut SymbolReader<'_>,
         block: BlockPos,
-        skip: bool,
     ) -> Result<(), DecodeError> {
         let (max_w4, max_h4) = self.visible_units(block);
         let luma_block = (block.size.width(), block.size.height());
@@ -193,7 +196,7 @@ impl FrameDecoder<'_> {
                     let kind = self.transform_block(
                         r,
                         PlaneIndex::Y,
-                        skip,
+                        NOT_SKIPPED,
                         leaf.tx,
                         fills,
                         (x, y),
@@ -203,7 +206,7 @@ impl FrameDecoder<'_> {
                 }
                 if block.has_chroma() {
                     for plane in [PlaneIndex::U, PlaneIndex::V] {
-                        self.inter_chroma_chunk(r, block, plane, skip, (col, row))?;
+                        self.inter_chroma_chunk(r, block, plane, (col, row))?;
                     }
                 }
             }
@@ -218,7 +221,6 @@ impl FrameDecoder<'_> {
         r: &mut SymbolReader<'_>,
         block: BlockPos,
         plane: PlaneIndex,
-        skip: bool,
         (col, row): (usize, usize),
     ) -> Result<(), DecodeError> {
         let (max_w4, max_h4) = self.visible_units(block);
@@ -237,7 +239,7 @@ impl FrameDecoder<'_> {
                     (origin.0 + blk_col) * MI_SIZE,
                     (origin.1 + blk_row) * MI_SIZE,
                 );
-                self.transform_block(r, plane, skip, tx, fills, at, source)?;
+                self.transform_block(r, plane, NOT_SKIPPED, tx, fills, at, source)?;
             }
         }
         Ok(())

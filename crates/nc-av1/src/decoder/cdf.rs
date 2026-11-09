@@ -4,8 +4,9 @@
 //! the encoder's [`crate::cdf::CdfContext`] it holds the coefficient CDFs
 //! of every transform size.
 use super::coefficients::CoefficientCdfs;
-use crate::cdf::{Cdf, FromDefaults, ResetCounters};
-use crate::mvcoding::MvCdfs;
+use crate::cdf::ResetCounters;
+use crate::decoder_range::{Cdf, DecoderDefaults};
+use crate::mvcoding::DecoderMvCdfs;
 use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF,
     INTERINTRA_CDF, INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF,
@@ -54,7 +55,7 @@ pub(super) struct Cdfs {
     /// `tx_depth`, by size category and neighbour context.
     pub tx_depth: [[Cdf<3>; 3]; 4],
     /// Motion-vector difference CDFs (`MvCtx` 0).
-    pub mv: MvCdfs,
+    pub mv: DecoderMvCdfs,
     /// `use_wiener`, `use_sgrproj` and `restoration_type` of restoration
     /// units.
     pub use_wiener: Cdf<2>,
@@ -98,7 +99,7 @@ impl Cdfs {
             drl: DRL_CDF.cdfs(),
             txfm_split: TXFM_PARTITION_CDF.cdfs(),
             tx_depth: TX_SIZE_CDF.cdfs(),
-            mv: MvCdfs::default(),
+            mv: DecoderMvCdfs::default(),
             use_wiener: Cdf::new(WIENER_RESTORE_CDF),
             use_sgrproj: Cdf::new(SGRPROJ_RESTORE_CDF),
             restoration_type: Cdf::new(SWITCHABLE_RESTORE_CDF),

@@ -40,10 +40,6 @@ const CLASS0_FR_CDF: [[u16; MV_FR_SYMBOLS]; 2] = [[16384, 8192, 6144, 0], [20480
 const FR_CDF: [u16; MV_FR_SYMBOLS] = [24576, 15360, 11520, 0];
 /// `mv_sign` inverse CDF.
 const SIGN_CDF: [u16; 2] = [16384, 0];
-/// `mv_class0_hp` and `mv_hp` inverse CDFs (libaom `default_nmv_context`;
-/// read only by the decoder: our frames never allow high precision).
-const CLASS0_HP_CDF: [u16; 2] = [12288, 0];
-const HP_CDF: [u16; 2] = [16384, 0];
 
 /// Size of class 0 in integer samples (libaom `CLASS0_SIZE`).
 const CLASS0_SIZE: i32 = 2;
@@ -64,8 +60,6 @@ struct ComponentCdfs {
     bits: [Cdf<2>; 10],
     class0_fr: [Cdf<MV_FR_SYMBOLS>; 2],
     fr: Cdf<MV_FR_SYMBOLS>,
-    class0_hp: Cdf<2>,
-    hp: Cdf<2>,
 }
 
 impl Default for ComponentCdfs {
@@ -77,8 +71,6 @@ impl Default for ComponentCdfs {
             bits: BITS_CDF.cdfs(),
             class0_fr: CLASS0_FR_CDF.cdfs(),
             fr: FR_CDF.cdfs(),
-            class0_hp: CLASS0_HP_CDF.cdfs(),
-            hp: HP_CDF.cdfs(),
         }
     }
 }
@@ -91,8 +83,6 @@ impl ResetCounters for ComponentCdfs {
         self.bits.reset_counters();
         self.class0_fr.reset_counters();
         self.fr.reset_counters();
-        self.class0_hp.reset_counters();
-        self.hp.reset_counters();
     }
 }
 
@@ -241,7 +231,7 @@ impl ComponentCdfs {
 #[path = "decoder_mv.rs"]
 mod decoder;
 
-pub(crate) use decoder::MvPrecision;
+pub(crate) use decoder::{DecoderMvCdfs, MvPrecision};
 
 #[cfg(test)]
 mod tests {

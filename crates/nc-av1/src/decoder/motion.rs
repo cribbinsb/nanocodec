@@ -65,10 +65,11 @@ const SIZE_MASK: u16 = 7;
 const MODE_MASK: u16 = 15;
 const FILTER_MASK: u16 = 3;
 
-/// One 4x4 unit: the block covering it, in 12 aligned bytes (three
-/// 32-bit stores per unit when a block is recorded).
+/// One 4x4 unit: the block covering it, in 12 bytes padded to 16 so that
+/// recording a block stores one 128-bit vector per unit (three scalar
+/// stores per unit at 12 bytes cost ~40M instructions on static 720p).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C, align(4))]
+#[repr(C, align(16))]
 pub(crate) struct MotionCell {
     /// `Mvs[][][list]`; zero for unused lists.
     pub mv: [Av1Mv; 2],
@@ -159,12 +160,15 @@ impl MotionGrid {
     pub(crate) fn fill(&mut self, (mi_col, mi_row): (usize, usize), cell: MotionCell) {
         let w4 = cell.width_mi().min(self.mi_cols - mi_col);
         let h4 = cell.height_mi().min(self.mi_rows - mi_row);
-        let bottom = h4.saturating_sub(CANDIDATE_REACH);
+        let inner_rows = h4.saturating_sub(CANDIDATE_REACH);
         let right = w4.saturating_sub(CANDIDATE_REACH);
-        for row in mi_row..mi_row + h4 {
-            let start = row * self.mi_cols + mi_col;
-            let first = if row < mi_row + bottom { right } else { 0 };
-            self.cells[start + first..start + w4].fill(cell);
+        let start = mi_row * self.mi_cols + mi_col;
+        let mut rows = self.cells[start..].chunks_mut(self.mi_cols).take(h4);
+        for row in rows.by_ref().take(inner_rows) {
+            row[right..w4].fill(cell);
+        }
+        for row in rows {
+            row[..w4].fill(cell);
         }
     }
 }

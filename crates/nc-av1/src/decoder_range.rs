@@ -1,5 +1,6 @@
-//! Independent AV1 arithmetic decoder, inverse of AV1 §8.2 symbol intervals.
-use crate::cdf::Cdf;
+//! Independent AV1 arithmetic decoder, inverse of AV1 §8.2 symbol intervals,
+//! and the adaptive CDFs it reads with (§8.2.6).
+use crate::cdf::{ResetCounters, adapt};
 use nc_common::decode::DecodeError;
 
 /// Bits dropped from a probability before the interval split
@@ -8,6 +9,59 @@ const PROBABILITY_SHIFT: u32 = 6;
 /// The interval each symbol keeps at least (`EC_MIN_PROB`, per symbol
 /// above the coded one).
 const MIN_PROBABILITY: u32 = 4;
+
+/// One adaptive CDF of up to `N` symbols as the decoder keeps it: the
+/// inverse CDF (entries past the alphabet in use are zero padding) and its
+/// adaptation counter. Unlike the encoder's [`crate::cdf::Cdf`] it carries
+/// no symbol-cost cache, so a tile's CDF set is half the size to copy and
+/// to keep in cache, and adapting stores nothing beyond the CDF (about 20M
+/// instructions per stream).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cdf<const N: usize> {
+    pub icdf: [u16; N],
+    count: u8,
+}
+
+impl<const N: usize> Cdf<N> {
+    /// A fresh CDF (counter 0) with inverse CDF `icdf`.
+    pub(crate) const fn new(icdf: [u16; N]) -> Self {
+        Self { icdf, count: 0 }
+    }
+    /// Move the CDF towards `symbol` of an `nsyms`-symbol alphabet (the
+    /// update at the end of `read_symbol`).
+    #[inline]
+    fn adapt(&mut self, symbol: usize, nsyms: usize) {
+        adapt(&mut self.icdf, &mut self.count, symbol, nsyms);
+    }
+}
+
+impl<const N: usize> ResetCounters for Cdf<N> {
+    fn reset_counters(&mut self) {
+        self.count = 0;
+    }
+}
+
+/// Builds the decoder's adaptive CDFs from a (nested) default table.
+pub(crate) trait DecoderDefaults {
+    /// The same nesting with each inverse CDF made a [`Cdf`].
+    type Cdfs;
+    /// Fresh CDFs with these defaults.
+    fn cdfs(&self) -> Self::Cdfs;
+}
+
+impl<const N: usize> DecoderDefaults for [u16; N] {
+    type Cdfs = Cdf<N>;
+    fn cdfs(&self) -> Cdf<N> {
+        Cdf::new(*self)
+    }
+}
+
+impl<T: DecoderDefaults, const M: usize> DecoderDefaults for [T; M] {
+    type Cdfs = [T::Cdfs; M];
+    fn cdfs(&self) -> Self::Cdfs {
+        std::array::from_fn(|i| self[i].cdfs())
+    }
+}
 
 pub(crate) struct SymbolReader<'a> {
     data: &'a [u8],
@@ -123,11 +177,12 @@ impl<'a> SymbolReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cdf::Cdf as EncoderCdf;
     use crate::range_coder::SymbolWriter;
     #[test]
     fn independent_adaptive_and_literal_roundtrip() {
         let mut w = SymbolWriter::new();
-        let mut cdf = Cdf::new([30000, 16000, 5000, 0]);
+        let mut cdf = EncoderCdf::new([30000, 16000, 5000, 0]);
         let mut state = 12345u32;
         let mut symbols = Vec::new();
         for _ in 0..10000 {
@@ -144,6 +199,6 @@ mod tests {
             assert_eq!(r.symbol(&mut decoded, 4).unwrap(), s);
             assert_eq!(r.literal(1).unwrap(), b);
         }
-        assert_eq!(cdf, decoded);
+        assert_eq!(cdf.icdf, decoded.icdf);
     }
 }

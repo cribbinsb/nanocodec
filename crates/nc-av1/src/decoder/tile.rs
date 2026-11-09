@@ -529,7 +529,11 @@ impl<'a> FrameDecoder<'a> {
         };
         self.record_inter_edges(block, edge_block);
         self.predict_inter(block, &modes)?;
-        self.inter_residual(r, block, skip)?;
+        if skip {
+            self.reset_block_contexts(block);
+        } else {
+            self.inter_residual(r, block)?;
+        }
         self.maps.blocks.fill(
             block.mi_col,
             block.mi_row,
