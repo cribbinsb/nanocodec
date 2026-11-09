@@ -25,3 +25,5 @@ mod intra;
 mod filter;
 
 mod sao;
+
+mod scan;

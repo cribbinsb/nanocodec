@@ -10,8 +10,12 @@ interpolation and SAO reuse shared DSP. VVC prediction/PDPC and deblocking now
 have AVX2/NEON/SIMD128 dispatch; quantization, reconstruction and planner SSE
 reuse shared SIMD kernels (see [SIMD handoff](handoff/vvc-simd.md)). Colour VUI
 and key QP offsets work.
-The streamed eval harness has VVC adapters and FFmpeg/VVdeC gates, but there is
-no performance result or tuned preset. It is not landed.
+The streamed eval harness has VVC adapters and FFmpeg/VVdeC gates. Native NEON
+correctness checks now pass. Instruction profiling found repeated scan-table
+construction; precomputing scans cuts the measured static key cost by 23.24%
+and estimated P cost by 10.06%, with identical stream/reconstruction hashes
+([profile details](handoff/vvc-instructions.md)). No wall-clock speed, quality
+parity or tuned preset is claimed. It is not landed.
 See [VVC handoff](handoff/vvc.md) for limitations, decoder gates and next steps.
 
 **Preset separation (2026-11-08, presets2 agent):** Default and Fast are now

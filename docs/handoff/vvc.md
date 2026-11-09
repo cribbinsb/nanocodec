@@ -42,6 +42,9 @@ normal backend callbacks, including transform-based `intra_leaf_cost`.
 - CLI `encode` / `decode --codec vvc` (alias `h266`), default maximum block 32.
   The streamed eval harness registers `nanocodec-vvc` and FFmpeg/VVdeC gates.
 
+Instruction profiling and the exact scan-table optimization are recorded in
+[vvc-instructions.md](vvc-instructions.md).
+
 This remains experimental: no performance parity, BD-rate result or tuned
 preset is claimed. There are no other angular modes, MTT/rectangular blocks,
 transform skip, dependent quantization, ALF, SAO band/merge, B pictures, temporal
@@ -102,9 +105,11 @@ Latest full VVC test log: `~/nanocodec-data/work/h266/all-tools.log`.
 `tools/ci/check.sh --quick` passes (workspace format/clippy/tests, host
 checkasm, layering and browser WASM smoke); log `work/h266/check-tools.log`.
 The complete eval suite passes: 318 tests and 22 subtests; log
-`work/h266/eval-tools.log`. Additional VVC cross-platform/CLI/fuzz checks
-are pending for this milestone.
-No native ARM execution or performance claim.
+`work/h266/eval-tools.log`. Baseline cross-platform clippy, streamed CLI
+colour validation and seeded fuzz smoke also passed; details and logs are in
+[the SIMD handoff](vvc-simd.md).
+Native ARM SIMD correctness checks now pass; see [SIMD handoff](vvc-simd.md).
+No wall-clock performance claim.
 
 Run the external gate:
 
@@ -127,9 +132,9 @@ implementation was copied.
 
 ## Next steps
 
-1. Measure this baseline through streamed full-gated points; profile allocations
-   and coefficient/intra costs before tuning shared engine parameters. No speed
-   claim should be inferred from small synthetic conformance cases.
+1. Follow the [instruction profile](vvc-instructions.md): reduce repeated intra
+   reference preparation for key latency and exact SAO/filter traversal work for
+   P throughput. Quality benchmarking remains deferred at the user's request.
 2. Extend angular intra and inter candidate/refinement quality; use the normal
    shared engine decision hooks. Evaluate rate/distortion before adding tools.
 3. Add temporal layers and reference signalling through the shared GOP/reference

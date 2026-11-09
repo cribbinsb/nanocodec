@@ -30,25 +30,6 @@ impl Bins for Reader<'_> {
     }
 }
 
-fn diagonal(side: usize) -> Vec<usize> {
-    let mut scan = Vec::with_capacity(side * side);
-    for sum in 0..2 * side - 1 {
-        for x in sum.saturating_sub(side - 1)..=sum.min(side - 1) {
-            scan.push((sum - x) * side + x);
-        }
-    }
-    scan
-}
-fn scan(side: usize) -> Vec<usize> {
-    diagonal(side / 4)
-        .into_iter()
-        .flat_map(|g| {
-            diagonal(4)
-                .into_iter()
-                .map(move |p| (g / (side / 4) * 4 + p / 4) * side + g % (side / 4) * 4 + p % 4)
-        })
-        .collect()
-}
 const GROUP_START: [usize; 10] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 24];
 fn position_group(pos: usize) -> usize {
     GROUP_START.iter().rposition(|&p| p <= pos).unwrap()
@@ -190,10 +171,10 @@ pub(crate) fn code(
     side: usize,
     ch: usize,
 ) -> Result<Vec<i32>> {
-    let scan = scan(side);
-    let last = last_position(io, c, source, side, ch, &scan)?;
+    let scan = crate::scan::positions(side);
+    let last = last_position(io, c, source, side, ch, scan)?;
     let mut values = vec![0i32; side * side];
-    let groups = diagonal(side / 4);
+    let groups = crate::scan::groups(side);
     let mut significant = vec![false; groups.len()];
     // H.266 caps context-coded bins per TU at 1.75 times its sample count.
     let mut budget = side * side * 28 / 16;

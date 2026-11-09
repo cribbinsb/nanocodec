@@ -45,9 +45,10 @@ and random edges, and guard bytes around output. Deblocking checks cover all
 chroma CTU restrictions and random middle lines with smooth decision endpoints.
 The normal nc-checkasm runner executes these for every supported ISA.
 
-No speedup, BD-rate result or native NEON execution is claimed. The new paths
-remove scalar pixel loops, but allocation, coefficient coding and reference
-preparation still need profiling through the normal streamed evaluation path.
+No wall-clock speedup or BD-rate result is claimed. Native NEON correctness
+is now checked on the Jetson, as recorded below. The new paths
+remove scalar pixel loops. Follow-up instruction profiling and the exact scan
+optimization are recorded in [vvc-instructions.md](vvc-instructions.md).
 
 Completed parent-baseline validation (before this SIMD change):
 
@@ -64,8 +65,8 @@ SIMD checks completed:
 - Host clippy, VVC tests and nc-checkasm pass; full AVX2 checkasm: 676,175 cases.
 - Required `tools/ci/check.sh --quick` passes: workspace format/clippy/tests,
   host checkasm, crate layering and browser WASM smoke tests.
-- aarch64 all-target clippy passes for `nc-vvc` and `nc-checkasm`; no native
-  ARM execution was performed.
+- aarch64 all-target clippy passes for `nc-vvc` and `nc-checkasm`; native
+  correctness results are recorded below.
 - wasm32-wasip1 (+simd128) all-target clippy passes; direct SIMD128 checkasm
   under Node passes all 676,175 cases.
 - Encoder/own-decoder/FFmpeg/VVdeC conformance passes all 73 streams / 662
@@ -75,6 +76,19 @@ SIMD checks completed:
 Final codec wiring (including shared reconstruction/SSE in intra refinement)
 passes quick CI, all 73 external conformance streams and aarch64/WASM clippy.
 Logs: `simd-ci-final.log`, `simd-conformance-final.log`, `simd-cross-final.log`.
-DSP/checkasm commit: `fed6ec9f`; backend wiring follows as a separate commit.
+Original SIMD commits: `fed6ec9f` and `9c9870f8`. Reviewed and integrated into
+`feature/h266-experimental` as `778d9598` and `b8c3cbf4`; the resulting tracked
+codec/DSP trees match the tested SIMD branch exactly. Main is untouched.
+
+Native Jetson validation of `9c9870f8` (2026-11-09):
+
+- aarch64 NEON checkasm passes all 676,175 cases.
+- Release VVC tests pass: 2 unit tests and 8 roundtrip tests; checkasm tests pass.
+- Isolated source `~/nanocodec-data/work/vvc-simd-native-9c9870f8`, target
+  `~/nanocodec-data/targets/vvc-simd-native-9c9870f8`, nice 19 and two build jobs.
+- Installed FFmpeg lacks VVC and VVdeC was unavailable, so external conformance
+  remains host-validated. No native timing result.
+- Logs: `work/h266/simd-native-neon-{tests,checkasm}.log`; details in
+  `work/h266/simd-native-neon-result.txt`.
 
 
