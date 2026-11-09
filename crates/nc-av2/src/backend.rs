@@ -373,6 +373,26 @@ impl CodecBackend for Av2Backend {
     /// state crosses frames); `commit_frame` advances the order hint.
     const RECODE: bool = true;
 
+    /// AV1's motion-decision quality point (see `nc_av1`'s `DEFAULT_PARAMS`
+    /// for each value's AV1 measurement); AV2 keeps the engine's DC-aware
+    /// intra test. Without them AV2 under-uses sub-sample vectors on camera
+    /// pans: `pan_jaad_0101` q174, 45% of NEAR/NEW area had integer vectors
+    /// in both components (AV1 at equal rate: 37%); with them 33%.
+    /// CBR ladder 150..1200 kbps, 4 pan clips, 150 f: luma +0.10..+0.30 dB
+    /// at equal rate on every point, worst frame up alike. The seed gate
+    /// (0.03 λ) is AV1's speed heuristic: it skips sub-sample refinement
+    /// of seeds that already predict within 0.03 λ per sample, at no
+    /// measurable pan quality cost.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.codec_subpel_seed_lambdas", 0.03),
+        ("decision.subpel_move_bias", 1.0),
+        ("decision.subpel_move_bias_nonzero", 1.0),
+        ("decision.subpel_fractional_bias", 1.0),
+        ("decision.codec_fullpel_probe", 1.0),
+        ("decision.refine_cheap_vector", 1.0),
+        ("decision.refine_cheap_min_lambdas", 0.05),
+    ];
+
     fn new(config: &EncoderConfig) -> std::result::Result<Self, ConfigError> {
         if config.codec != Codec::Av2 {
             return Err(ConfigError::Unsupported("AV2 backend requires AV2 codec"));

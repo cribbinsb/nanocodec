@@ -523,6 +523,72 @@ J_real against the same binary with the item off.
     allowance is not the whole loss (the energy + neighbour path also
     skips there). Left off, for joint tuning with the score and energy.
 
+## Pan content (branch `av2-pan`, 2026-11-09)
+
+The J_real board (938eb78) had AV2 vs our AV1 at −2.2% overall, but with
+pan J +5.0% / +4.4%, worst-1% PSNR-Y +2.8% and NEG +4.6%. The evidence is
+per-frame QP, bytes and Y/U/V PSNR on the board's CBR ladder: pan_jaad_0101,
+pan_bdd_00cef86b, pan_jaad_0117 and pan_jaad_0223, 150 frames.
+
+- **PSNR-YUV is mostly chroma.** At equal rate AV2's luma is −0.25..+1.2 dB
+  vs AV1, but U/V are 2.5–3.8 dB lower on every pan point (AV1 codes
+  `av1.chroma_delta_q = −32`). Since PSNR-YUV = (6Y+U+V)/8, that is most
+  of the +37% pan_jaad_0101 PSNR-YUV BD. See "AV1 parity" for why no fixed
+  chroma offset passes the guards.
+- **Sub-sample vectors (landed): AV1's motion-decision defaults.** AV2 had
+  no `DEFAULT_PARAMS`, so it ran the engine's legacy values: 1.1 sub-pel
+  move margins, no integer-neighbour probe, no cheap-vector refinement,
+  no seed gate. Fixed-QP profile, pan_jaad_0101 P frames (AV2 q174 vs AV1
+  q216, equal rate), shares by area:
+  - mode mix: AV2 NEAR 81% / NEW 18%; AV1 NEAREST+NEAR 82% / NEW 17%.
+    About 75–80% is skipped in both. MV syntax is 10% of AV2's bits, so a
+    deeper DRL would not help;
+  - integer vectors (both components): 45% in AV2 against 37% in AV1.
+    With AV1's values AV2 goes to 33%;
+  - block sizes: AV2 16×16 / 32×32 / 64×64 = 4 / 60 / 36%; AV1 33 / 13 / 54%.
+    `planner.lambda_scale = 1` (more splits) lost 0.1–0.3 dB.
+
+  CBR ladder, 4 pans × 4 rates: luma +0.10..+0.30 dB at equal rate on every
+  point, and the worst frame up as much. The biases alone give about half;
+  the seed gate (0.03) costs nothing measurable. Long GOP (pan_jaad_0117,
+  300 f, one key, CBR 300/600): +0.09..+0.17 dB per 50 frames at equal
+  bytes, no drift. Callgrind, 10 frames 720p q180 (key + 9 P):
+  crowd_mot17_09 +1.7%, pan_jaad_0117 +2.4% instructions.
+  J_real proxy-4 vs f6880a5: −2.5% (full −2.7%, low −2.3%), every clip and
+  every metric better, no guard (pan_jaad_0117 J −5.1%, PSNR −7.1%).
+  Proxy-6 (150 f): J_real −3.1% (full −3.1%, low −3.0%) BETTER, every
+  clip better on J (pan_jaad_0223 −7.7%, static_cam22 −0.7%), VMAF v1
+  −2.1%, worst-1% Y −3.4%, no guard. Not counted in that: about +3% P-frame
+  instructions, which at 0.6·dCPU is about +2% J.
+- **Flicker: the cadence and a period-2 rate-control loop (handed to
+  rate control).** At fixed qindex, AV2's per-frame bytes are as steady
+  as AV1's. Under CBR, a frame coded coarser than its fine reference
+  collapses to near-skip: about 400 B where the fixed-QP curve says about
+  2000 B, and Y drops about 1 dB. So AV2 responds to the cadence's base/leaf
+  offsets much more strongly than AV1 does (pan_jaad_0101 at 600k: flicker
+  0.49 against AV1's 0.36). With `rate.cadence_period = 1` the loop still
+  alternates QP 174/182 with bytes 3900/400 (flicker 0.54, while AV1 with
+  the same setting is stable at 0.23). The rate-control agent's
+  `rate.level_step_scale` 0.25 damps the loop with the cadence off
+  (0.54 → 0.40) and does nothing with it on. A per-codec or
+  response-aware cadence amplitude looks like the lever.
+
+### Proposal: engine motion defaults in nc-encoder
+
+AV2 (until this landing) and VP9 drifted from AV1 because each codec copies
+AV1's engine-parameter values into its own `DEFAULT_PARAMS`, and a codec
+without the copy silently runs the legacy values. The fix: make the
+measured quality point the engine's own default in `nc-encoder`
+(`params.rs`: `subpel_move_bias`, `subpel_move_bias_nonzero` and
+`subpel_fractional_bias` 1.0, `codec_fullpel_probe` 1,
+`refine_cheap_vector` 1 with `refine_cheap_min_lambdas` 0.05, and
+`codec_subpel_seed_lambdas` 0.03). Each codec then overrides only what it
+has measured: H.264 keeps 1.1 margins if its screen says so, and HEVC its
+0.05 seed gate. The AV1 and AV2 `DEFAULT_PARAMS` lose these entries
+(byte-identical streams). Fast presets that pin the legacy values keep
+pinning them explicitly. Each codec's change needs a byte-identity check,
+or a J_real screen where its effective value changes (H.264, VP9).
+
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
 Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key
