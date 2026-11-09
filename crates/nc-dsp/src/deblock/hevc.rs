@@ -10,10 +10,11 @@
 //! The luma decisions of a 4-line segment read its lines 0 and 3: their
 //! inputs are computed in every lane, the two lanes' values are taken out to
 //! decide per segment, and the decisions are spread back over the
-//! segment's lanes as 0/1 masks.
+//! segment's lanes as all-ones masks, applied with `blend` (no multiplies).
+//! The strong filter is only computed when a segment chose it.
 
 use super::{HEVC_LINES, HEVC_SEGMENT, HevcEdge};
-use crate::simd::I16x8Shuffles;
+use crate::simd::{I16FilterLanes, I16x8Shuffles};
 
 /// Lanes per vector, lines per call.
 const LANES: usize = HEVC_LINES;
@@ -22,18 +23,16 @@ const POSITIONS: usize = 8;
 /// Segments per call.
 const SEGMENTS: usize = HEVC_LINES / HEVC_SEGMENT;
 
-/// 1 in the lanes where `a < b`, else 0 (inputs far from overflow).
+/// −1 in the lanes where `a < b`, else 0.
 #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
 #[inline(always)]
-fn less<V: I16x8Shuffles>(a: V, b: V) -> V {
-    b.sub(a).max(V::splat(0)).min(V::splat(1))
+fn less<V: I16FilterLanes>(a: V, b: V) -> V {
+    b.gt_mask(a)
 }
 
-/// `new` in the lanes where `mask` is 1, `old` where it is 0.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn select<V: I16x8Shuffles>(mask: V, new: V, old: V) -> V {
-    old.add(mask.mul(new.sub(old)))
+/// The lane mask value of a decision: −1 (all bits set) if taken, else 0.
+fn lane_mask(taken: bool) -> i16 {
+    -i16::from(taken)
 }
 
 /// `Clip3(−t, t, x)` per lane.
@@ -124,10 +123,12 @@ fn store<V: I16x8Shuffles>(
     }
 }
 
-/// One segment's luma decisions as 0/1 per lane flags: strong filter,
-/// normal filter, normal filter of p1, of q1, and its `tC`.
+/// The segments' luma decisions as per-lane masks (−1 taken, 0 not):
+/// strong filter, normal filter, normal filter of p1, of q1; and `tC`.
 #[derive(Clone, Copy, Default)]
 struct Decisions {
+    /// Some segment takes the strong filter.
+    any_strong: bool,
     strong: [i16; LANES],
     normal: [i16; LANES],
     filter_p1: [i16; LANES],
@@ -176,10 +177,11 @@ fn decide(e: &HevcEdge, inputs: &DecisionInputs) -> Option<Decisions> {
         let strong = strong_line(dpq0, a) && strong_line(dpq3, b);
         let side_threshold = (beta + (beta >> 1)) >> 3;
         let lanes = a..=b;
-        out.strong[lanes.clone()].fill(i16::from(strong));
-        out.normal[lanes.clone()].fill(i16::from(!strong));
-        out.filter_p1[lanes.clone()].fill(i16::from(dp0 + dp3 < side_threshold));
-        out.filter_q1[lanes.clone()].fill(i16::from(dq0 + dq3 < side_threshold));
+        out.any_strong |= strong;
+        out.strong[lanes.clone()].fill(lane_mask(strong));
+        out.normal[lanes.clone()].fill(lane_mask(!strong));
+        out.filter_p1[lanes.clone()].fill(lane_mask(dp0 + dp3 < side_threshold));
+        out.filter_q1[lanes.clone()].fill(lane_mask(dq0 + dq3 < side_threshold));
         out.tc[lanes].fill(e.tc[segment]);
         any = true;
     }
@@ -191,7 +193,7 @@ fn decide(e: &HevcEdge, inputs: &DecisionInputs) -> Option<Decisions> {
 #[allow(clippy::inline_always)]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn strong_side<V: I16x8Shuffles>([x3, x2, x1, x0]: [V; 4], [y0, y1]: [V; 2], tc2: V) -> [V; 3] {
+fn strong_side<V: I16FilterLanes>([x3, x2, x1, x0]: [V; 4], [y0, y1]: [V; 2], tc2: V) -> [V; 3] {
     let (two, four) = (V::splat(2), V::splat(4));
     let limit = |v: V, orig: V| v.max(orig.sub(tc2)).min(orig.add(tc2));
     [
@@ -223,7 +225,7 @@ fn strong_side<V: I16x8Shuffles>([x3, x2, x1, x0]: [V; 4], [y0, y1]: [V; 2], tc2
 #[allow(clippy::inline_always)]
 #[inline(always)]
 #[allow(clippy::similar_names)]
-pub(crate) unsafe fn luma<V: I16x8Shuffles>(plane: &mut [u8], e: &HevcEdge) {
+pub(crate) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &HevcEdge) {
     let samples = load::<V>(plane, e);
     let [p3, p2, p1, p0, q0, q1, q2, q3] = samples;
     let two = V::splat(2);
@@ -247,16 +249,13 @@ pub(crate) unsafe fn luma<V: I16x8Shuffles>(plane: &mut [u8], e: &HevcEdge) {
     let (filter_p1, filter_q1) = (V::load(&d.filter_p1), V::load(&d.filter_q1));
     let tc = V::load(&d.tc);
 
-    let [sp0, sp1, sp2] = strong_side([p3, p2, p1, p0], [q0, q1], tc.mul(two));
-    let [sq0, sq1, sq2] = strong_side([q3, q2, q1, q0], [p0, p1], tc.mul(two));
-
     let raw = q0
         .sub(p0)
         .mul(V::splat(9))
         .sub(q1.sub(p1).mul(V::splat(3)))
         .add(V::splat(8))
         .sra(4);
-    let normal = normal.mul(less(raw.abs(), tc.mul(V::splat(10))));
+    let normal = normal.and(less(raw.abs(), tc.mul(V::splat(10))));
     let delta = clip(raw, tc);
     let half = tc.sra(1);
     let np1 = p1.add(clip(
@@ -267,18 +266,24 @@ pub(crate) unsafe fn luma<V: I16x8Shuffles>(plane: &mut [u8], e: &HevcEdge) {
         q2.add(q0).add(V::splat(1)).sra(1).sub(q1).sub(delta).sra(1),
         half,
     ));
-    let (normal_p1, normal_q1) = (normal.mul(filter_p1), normal.mul(filter_q1));
-
-    let out = [
+    let (normal_p1, normal_q1) = (normal.and(filter_p1), normal.and(filter_q1));
+    let mut out = [
         p3,
-        select(strong, sp2, p2),
-        select(strong, sp1, select(normal_p1, np1, p1)),
-        select(strong, sp0, select(normal, p0.add(delta), p0)),
-        select(strong, sq0, select(normal, q0.sub(delta), q0)),
-        select(strong, sq1, select(normal_q1, nq1, q1)),
-        select(strong, sq2, q2),
+        p2,
+        normal_p1.blend(np1, p1),
+        normal.blend(p0.add(delta), p0),
+        normal.blend(q0.sub(delta), q0),
+        normal_q1.blend(nq1, q1),
+        q2,
         q3,
     ];
+    if d.any_strong {
+        let [sp0, sp1, sp2] = strong_side([p3, p2, p1, p0], [q0, q1], tc.add(tc));
+        let [sq0, sq1, sq2] = strong_side([q3, q2, q1, q0], [p0, p1], tc.add(tc));
+        for (k, filtered) in [(1, sp2), (2, sp1), (3, sp0), (4, sq0), (5, sq1), (6, sq2)] {
+            out[k] = strong.blend(filtered, out[k]);
+        }
+    }
     // Positions p2..q2 (1..7) change.
     store(plane, e, out, (1, POSITIONS - 1));
 }
