@@ -250,12 +250,11 @@ fn quantize_into(
         return false;
     }
     let levels = &mut scratch.levels[..samples];
-    levels.copy_from_slice(coefficients);
-    dsp.vvc_quantize(levels, &quantizer);
+    if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
+        return false;
+    }
     let mut coded = CodedGroups::of(levels, side);
-    if coded.0 == 0
-        || (quant.shave_gap > 0 && !shave_isolated_ones(levels, side, coded, quant.shave_gap))
-    {
+    if quant.shave_gap > 0 && !shave_isolated_ones(levels, side, coded, quant.shave_gap) {
         return false;
     }
     if let Some(Trellis { search, block }) = trellis {

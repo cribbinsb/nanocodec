@@ -2686,6 +2686,21 @@ impl Dsp {
         self.hevc_quantize(coeffs, &q.0)
     }
 
+    /// [`Self::vvc_quantize`] into `out`, keeping `coeffs` (for sign hiding
+    /// and the trellis). Returns the nonzero count.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `coeffs`.
+    pub fn vvc_quantize_from(
+        &self,
+        coeffs: &[i32],
+        q: &crate::VvcQuantizer,
+        out: &mut [i32],
+    ) -> u32 {
+        self.hevc_quantize_from(coeffs, &q.0, out)
+    }
+
     /// VVC inverse scaling, clamped to signed 16 bits. The shared HEVC
     /// kernels implement the same scaling, including VVC's extended QP range.
     /// # Panics
