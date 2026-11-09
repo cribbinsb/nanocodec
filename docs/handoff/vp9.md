@@ -137,11 +137,37 @@ allocation-free tree paths, per-frame mode costs, SIMD SSE). Key frame
 deblocking, interpolation and inverse-transform kernels are now SIMD on
 AVX2 / NEON / SIMD128 (Astra: about -25% more on x86).
 
+Jetson (core 3, crowd_mot17_09 150 frames, rate-matched vp9 q230 / hevc
+q47, native builds): VP9 was 1.86x HEVC at 644e8c1 and is 1.55x at 33fc7bc
+(3.84 s vs 2.48 s). Exact cuts since then: inter scratch and per-frame
+vector costs, batched loop-filter runs, dispatched quantizer and intra
+kernels, edge-window row slices, luma reused from the filter choice, chroma
+kept across transform-size trials, and residual-RD SSEs through
+`Dsp::variance`. The quantizer's all-zero pre-scan stays: removing it saved
+5.7% x86 callgrind instructions (mostly the zero fill's rep stores) but cost
++2.3% Jetson CPU (afaa553, reverted).
+
+Jetson CPU of existing speed params at the same QP (crowd, 150 frames):
+`inter_tx_depth` 0 -14.8%, `tx_search_min_levels` 4 -11.6%,
+`inter_tx_depth` 1 -5.3%, `intra_tx_depth` 1 -2.3%, `intra_mode_search` 1
+-1.2%.
+
+A greedy level RDO (cheap trellis: each level steps toward zero in its own
+context, then trailing ±1 levels dropped on whole-block token bits, at 0.5x
+the mode lambda) lost on J_real proxy-4: +1.8% (PSNR-YUV +8.5%, VMAF
++14.8%, NEG and MS-SSIM -2.1%; pan and static quality_low guards tripped),
+although fixed-QP crowd showed -3.1% bytes for -0.003 dB. Not landed.
+
+Forward mode/vector probability updates: upper bound 0.01-0.64% of bytes
+(the best possible update of every mode and vector model, header cost
+ignored), so they were dropped.
+
 ## Next steps
 
 1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth
    positions, or a SAD gate) and a J_real screen of the qindex threshold.
-2. Forward mode/vector probability updates in the compressed header.
+2. Inter transform-size search cost (see the Jetson numbers above): screen
+   `tx_search_min_levels` / `inter_tx_depth` on J_real with dCPU.
 3. Per-block QP: the engine's block-QP map clustered onto up to eight
    segment `SEG_LVL_ALT_Q` deltas.
 4. The bodycam P-frame efficiency gap to HEVC/AV1 (airport).
