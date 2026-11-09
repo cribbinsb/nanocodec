@@ -60,12 +60,10 @@ unsafe fn inverse4(coeffs: &[i32], nonzero: usize, out: &mut [i32]) {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn inverse<const C: usize>(coeffs: &[i32], _nonzero: usize, out: &mut [i32]) {
-    // The paired kernel transforms every row; skipping zero rows is a
-    // later step for x86 (the Jetson's NEON kernels skip them).
+unsafe fn inverse<const C: usize>(coeffs: &[i32], nonzero: usize, out: &mut [i32]) {
     let shifts = const { size_of_side(C) }.inverse_shifts();
     // SAFETY: AVX2 is enabled for this function.
-    unsafe { paired::inverse::<C>(coeffs, shifts, out) }
+    unsafe { paired::inverse::<C>(coeffs, nonzero, shifts, out) }
 }
 
 #[target_feature(enable = "avx2")]

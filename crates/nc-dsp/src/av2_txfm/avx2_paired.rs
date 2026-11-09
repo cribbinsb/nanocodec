@@ -218,20 +218,30 @@ fn forward_dct<const N: usize, const PAIRED: bool>(
     y[0] = sums[0].mul_scalar(DC_WEIGHT);
 }
 
-/// `generic::inverse` on paired butterflies (`C >= 8`).
+/// `generic::inverse` on paired butterflies (`C >= 8`), skipping as it
+/// does the row groups from `nonzero` on (all-zero coefficient rows).
 ///
 /// # Safety
 ///
 /// AVX2 must be available.
 #[inline(always)]
-pub(crate) unsafe fn inverse<const C: usize>(coeffs: &[i32], shifts: (u32, u32), out: &mut [i32]) {
+pub(crate) unsafe fn inverse<const C: usize>(
+    coeffs: &[i32],
+    nonzero: usize,
+    shifts: (u32, u32),
+    out: &mut [i32],
+) {
     let mut x = [I32x8::splat(0); C];
     let mut y = [I32x8::splat(0); C];
     let mut t = [MaybeUninit::<i32>::uninit(); MAX_CODED_AREA];
     for r0 in (0..C).step_by(LANES) {
         for k0 in (0..C).step_by(LANES) {
             for (i, lane) in x[..LANES].iter_mut().enumerate() {
-                *lane = I32x8::load(&coeffs[(r0 + i) * C + k0..]).clamp16();
+                *lane = if r0 < nonzero && k0 < nonzero {
+                    I32x8::load(&coeffs[(r0 + i) * C + k0..]).clamp16()
+                } else {
+                    I32x8::splat(0)
+                };
             }
             I32x8::store_transposed(&x[..LANES], &mut t[k0 * C + r0..], C);
         }
@@ -240,12 +250,16 @@ pub(crate) unsafe fn inverse<const C: usize>(coeffs: &[i32], shifts: (u32, u32),
     let t = unsafe { written(&t, C * C) };
     let mut m = [MaybeUninit::<i32>::uninit(); MAX_CODED_AREA];
     for r0 in (0..C).step_by(LANES) {
-        for (k, lane) in x.iter_mut().enumerate() {
-            *lane = I32x8::load(&t[k * C + r0..]);
-        }
-        inverse_dct(&x, &mut y);
-        for lane in &mut y {
-            *lane = lane.round_shift(shifts.0).clamp16();
+        if r0 < nonzero {
+            for (k, lane) in x.iter_mut().enumerate() {
+                *lane = I32x8::load(&t[k * C + r0..]);
+            }
+            inverse_dct(&x, &mut y);
+            for lane in &mut y {
+                *lane = lane.round_shift(shifts.0).clamp16();
+            }
+        } else {
+            y = [I32x8::splat(0); C];
         }
         store_pass::<I32x8>(&y, r0, C, &mut m);
     }
