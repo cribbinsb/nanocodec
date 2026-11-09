@@ -350,7 +350,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             Some((key, stats)) if mv == key => stats,
             _ => stats_of(mv),
         };
-        let (cheap, new_rate_scale) = (&candidates[..cheap], params.new_rate_scale);
+        let new_rate_scale = params.new_rate_scale;
         let prune = ExactPrune {
             margin: params.exact_rank_margin,
             known: bilinear,
@@ -371,13 +371,9 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             )
         } else {
             let mut best_cost: Option<f32> = None;
-            rank_with_stats(candidates, |mv| {
+            rank_with_stats(candidates, |i, mv| {
                 let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-                let scale = if holds(cheap, mv) {
-                    1.0
-                } else {
-                    new_rate_scale
-                };
+                let scale = if i < cheap { 1.0 } else { new_rate_scale };
                 let rate = lambda * scale * bits;
                 // Isolated legal-rate P probes: HEVC/AV1 −1.2%, parity identical
                 // (zero BD-rate change).
@@ -637,7 +633,7 @@ fn holds(list: &[Mv], mv: Mv) -> bool {
 /// The cheapest of `candidates` (duplicates measured once) by `cost`, which
 /// gives (cost, distortion) of a vector. Returns (cost, distortion, vector).
 fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32, Mv) {
-    rank_with_stats(candidates, |mv| {
+    rank_with_stats(candidates, |_, mv| {
         let (c, d) = cost(mv);
         (c, d, Variance::default())
     })
@@ -645,17 +641,20 @@ fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32,
 }
 
 /// [`rank`] for costs that also report the vector's residual statistics;
-/// returns the winner and its statistics.
+/// returns the winner and its statistics. `cost` also gets the index of the
+/// vector's first occurrence, so callers can tell which part of the list
+/// (e.g. the codec's cheap vectors at its start) the vector belongs to
+/// without searching it.
 fn rank_with_stats(
     candidates: &[Mv],
-    mut cost: impl FnMut(Mv) -> (f32, f32, Variance),
+    mut cost: impl FnMut(usize, Mv) -> (f32, f32, Variance),
 ) -> ((f32, f32, Mv), Variance) {
     let mut best: Option<((f32, f32, Mv), Variance)> = None;
     for (i, &mv) in candidates.iter().enumerate() {
         if holds(&candidates[..i], mv) {
             continue;
         }
-        let (c, d, stats) = cost(mv);
+        let (c, d, stats) = cost(i, mv);
         if best.is_none_or(|((b, _, _), _)| c < b) {
             best = Some(((c, d, mv), stats));
         }
@@ -692,13 +691,14 @@ impl ExactPrune<'_> {
 const PRUNED: (f32, f32, Variance) = (f32::INFINITY, f32::INFINITY, FORBIDDEN_STATS);
 
 /// Cache improving exact pixels with the same rate-weighted ordering as rank.
+/// The first `cheap` candidates are the codec's cheap vectors (rate scale 1).
 #[allow(clippy::too_many_arguments)]
 fn rank_cached_exact<B: CodecBackend>(
     backend: &mut B,
     block: &Block,
     (measurer, psy): (&Measurer<'_>, Option<Psy>),
     candidates: &[Mv],
-    cheap: &[Mv],
+    cheap: usize,
     filter: Filter,
     lambda: f32,
     new_rate_scale: f32,
@@ -706,13 +706,9 @@ fn rank_cached_exact<B: CodecBackend>(
     mut stats_of: impl FnMut(Mv) -> Variance,
 ) -> ((f32, f32, Mv), Variance) {
     let mut cached_best_cost = None;
-    rank_with_stats(candidates, |mv| {
+    rank_with_stats(candidates, |i, mv| {
         let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-        let scale = if holds(cheap, mv) {
-            1.0
-        } else {
-            new_rate_scale
-        };
+        let scale = if i < cheap { 1.0 } else { new_rate_scale };
         let rate = lambda * scale * bits;
         let exact = !mv.is_full_pel() && measurer.allows(mv);
         if exact && prune.skips(mv, rate, cached_best_cost) {
