@@ -12,7 +12,8 @@
 
 use nc_common::{PlaneView, PlaneViewMut};
 
-use crate::av2_txfm::typed::{self as av2_typed, Av2TxType};
+use crate::av2_txfm::typed::Av2TxType;
+use crate::av2_txfm::typed_lanes::Av2TypedFns;
 use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
@@ -42,6 +43,7 @@ pub struct Dsp {
     txfm: TxfmFns,
     codec_txfm: CodecTxfmFns,
     av2_txfm: Av2TxfmFns,
+    av2_typed: Av2TypedFns,
     mc: McFns,
     diff: DiffFns,
     cdef: CdefFns,
@@ -157,6 +159,7 @@ impl Dsp {
             txfm,
             codec_txfm,
             av2_txfm: av2_txfm_fns(isa),
+            av2_typed: av2_typed_fns(isa),
             mc,
             diff,
             cdef,
@@ -1828,7 +1831,9 @@ impl Dsp {
         } else {
             check_square_i16(size.side(), residual.len(), stride);
             check_coeffs(size.coded_side(), out.len());
-            av2_typed::forward(size, tx_type, residual, stride, out);
+            // SAFETY: the table matches a supported ISA; `tx_type` exists at
+            // `size` (which excludes 64x64) and the slices were checked above.
+            unsafe { (self.av2_typed.forward[size as usize])(tx_type, residual, stride, out) }
         }
     }
 
@@ -1849,7 +1854,8 @@ impl Dsp {
         } else {
             check_coeffs(size.coded_side(), coeffs.len());
             check_coeffs(size.side(), out.len());
-            av2_typed::inverse(size, tx_type, coeffs, out);
+            // SAFETY: as for `av2_forward_typed`.
+            unsafe { (self.av2_typed.inverse[size as usize])(tx_type, coeffs, out) }
         }
     }
 }
@@ -2478,6 +2484,21 @@ impl H264Predictor {
                 frac_y,
             );
         }
+    }
+}
+
+/// The typed AV2 transform table of `isa` (as [`av2_txfm_fns`]).
+fn av2_typed_fns(isa: Isa) -> Av2TypedFns {
+    match isa {
+        Isa::Scalar => av2_txfm::typed_lanes::scalar_fns(),
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => av2_txfm::avx2::av2_typed_fns(),
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => av2_txfm::neon::av2_typed_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => av2_txfm::simd128::av2_typed_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
     }
 }
 

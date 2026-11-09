@@ -108,7 +108,7 @@ const DCT32: [[i32; 32]; 32] = dct_matrix::<32>();
 /// A kernel at one size: a dense matrix (row `k` is basis vector `k`, row
 /// major) or the identity's gain.
 #[derive(Clone, Copy)]
-enum Matrix {
+pub(super) enum Matrix {
     Dense(&'static [i32]),
     Gain(i32),
 }
@@ -116,7 +116,7 @@ enum Matrix {
 impl Matrix {
     /// # Panics
     /// If `kernel` does not exist at `size` (or `size` is 64x64).
-    fn of(kernel: Av2Kernel, size: Av2TxSize) -> Self {
+    pub(super) fn of(kernel: Av2Kernel, size: Av2TxSize) -> Self {
         let n = size.side();
         assert!(
             n <= MAX_SIDE && kernel.supports(size),

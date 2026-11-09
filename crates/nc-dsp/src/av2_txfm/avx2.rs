@@ -6,6 +6,8 @@ use super::generic as g;
 use super::{Av2TxSize, Av2TxfmFns, avx2_paired as paired};
 use crate::simd::avx2::{I32x4, I32x8};
 
+super::typed_lanes::typed_fns!(av2_typed_fns, #[target_feature(enable = "avx2")]; I32x4, I32x8);
+
 /// The AV2 transform table of AVX2.
 pub(crate) fn av2_txfm_fns() -> Av2TxfmFns {
     Av2TxfmFns {

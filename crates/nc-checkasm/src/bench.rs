@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{
-    Av1Quantizer, Av2TxSize, BlockSize, DctSize, Dsp, Filter, GridBest, GridRows, H264Quantizer,
-    HevcQuantizer, HevcTransform, Isa, Moments,
+    Av1Quantizer, Av2Kernel, Av2TxSize, Av2TxType, BlockSize, DctSize, Dsp, Filter, GridBest,
+    GridRows, H264Quantizer, HevcQuantizer, HevcTransform, Isa, Moments,
 };
 
 use crate::rng::Rng;
@@ -302,6 +302,35 @@ fn bench_av2(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSiz
             size,
             time(|| {
                 dsp.av2_inverse(transform, &coeffs, &mut out);
+                out[0] as u32
+            }),
+        );
+        if transform == Av2TxSize::Tx64 {
+            continue;
+        }
+        // ADST where it exists (up to 16x16), else the identity.
+        let kernel = if Av2Kernel::Adst.supports(transform) {
+            Av2Kernel::Adst
+        } else {
+            Av2Kernel::Identity
+        };
+        let tx_type = Av2TxType {
+            vertical: kernel,
+            horizontal: Av2Kernel::Dct,
+        };
+        push(
+            "av2_forward_typed",
+            size,
+            time(|| {
+                dsp.av2_forward_typed(transform, tx_type, &residual, n, &mut coeffs);
+                coeffs[0] as u32
+            }),
+        );
+        push(
+            "av2_inverse_typed",
+            size,
+            time(|| {
+                dsp.av2_inverse_typed(transform, tx_type, &coeffs, &mut out);
                 out[0] as u32
             }),
         );

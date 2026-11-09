@@ -53,6 +53,7 @@ pub(crate) mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 pub(crate) mod typed;
+pub(crate) mod typed_lanes;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
