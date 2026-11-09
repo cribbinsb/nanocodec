@@ -21,24 +21,24 @@ use crate::types::{MI_PER_SUPERBLOCK, MI_SIZE, ModeInfo, ModeInfoGrid, uv_tx_siz
 /// Largest filter level (6 bits).
 pub(crate) const MAX_LEVEL: u8 = 63;
 
-/// Filter the (up to) 8 lines across the edge at plane sample `(x, y)`;
+/// Filter the `units` x 8 lines across the edge at plane sample `(x, y)`;
 /// lines beyond the plane are skipped.
 fn filter_edge(
     dsp: &nc_dsp::Dsp,
     plane: &mut Plane,
-    x: usize,
-    y: usize,
-    vertical: bool,
+    (x, y): (usize, usize),
+    (vertical, units): (bool, usize),
     width: Width,
     limits: Limits,
 ) {
     let (plane_w, plane_h) = (plane.width(), plane.height());
     let mut view = plane.view_mut();
     let stride = view.stride();
+    let span = units * MI_SIZE;
     let (step, along, lines) = if vertical {
-        (1, stride, MI_SIZE.min(plane_h - y))
+        (1, stride, span.min(plane_h - y))
     } else {
-        (stride, 1, MI_SIZE.min(plane_w - x))
+        (stride, 1, span.min(plane_w - x))
     };
     dsp.vp9_filter_edge(
         view.data_mut(),
@@ -183,34 +183,54 @@ fn filter_superblock(
         }
     }
     let to_plane = |units: usize| (units * MI_SIZE) >> ss;
-    for r in rows.clone() {
-        for c in cols() {
-            let (x, y) = (to_plane(sb_col + c), to_plane(sb_row + r));
+    let rows: Vec<usize> = rows.collect();
+    let cols: Vec<usize> = cols().collect();
+    // Exact batching: the pixels of an 8-line stripe are only touched by
+    // that stripe's edges, filtered left to right (vertical) or top to
+    // bottom (horizontal); so a run of identical edges along the other
+    // axis is one kernel call, in the same per-line order.
+    let key = |edges: &[[UnitEdges; MI_PER_SUPERBLOCK]; MI_PER_SUPERBLOCK], r: usize, c: usize| {
+        (edges[r][c].edge, edges[r][c].internal, segment[r][c])
+    };
+    for &c in &cols {
+        let x = to_plane(sb_col + c);
+        for run in runs(&rows, |&r| key(&vertical, r, c)) {
+            let (r, units) = (run[0], run.len());
+            let y = to_plane(sb_row + r);
             let edges = vertical[r][c];
             let limits = limits[usize::from(segment[r][c])];
             if let Some(width) = edges.edge
                 && x != 0
             {
-                filter_edge(dsp, plane, x, y, true, width, limits);
+                filter_edge(dsp, plane, (x, y), (true, units), width, limits);
             }
             if edges.internal {
-                filter_edge(dsp, plane, x + 4, y, true, Width::Four, limits);
+                filter_edge(dsp, plane, (x + 4, y), (true, units), Width::Four, limits);
             }
         }
     }
-    for r in rows {
-        for c in cols() {
-            let (x, y) = (to_plane(sb_col + c), to_plane(sb_row + r));
+    for &r in &rows {
+        let y = to_plane(sb_row + r);
+        for run in runs(&cols, |&c| key(&horizontal, r, c)) {
+            let (c, units) = (run[0], run.len());
+            let x = to_plane(sb_col + c);
             let edges = horizontal[r][c];
             let limits = limits[usize::from(segment[r][c])];
             if let Some(width) = edges.edge
                 && y != 0
             {
-                filter_edge(dsp, plane, x, y, false, width, limits);
+                filter_edge(dsp, plane, (x, y), (false, units), width, limits);
             }
             if edges.internal {
-                filter_edge(dsp, plane, x, y + 4, false, Width::Four, limits);
+                filter_edge(dsp, plane, (x, y + 4), (false, units), Width::Four, limits);
             }
         }
     }
+}
+/// Maximal runs of consecutive `items` with equal `key`.
+fn runs<'a, T, K: PartialEq>(
+    items: &'a [T],
+    key: impl Fn(&T) -> K + 'a,
+) -> impl Iterator<Item = &'a [T]> + 'a {
+    items.chunk_by(move |a, b| key(a) == key(b))
 }
