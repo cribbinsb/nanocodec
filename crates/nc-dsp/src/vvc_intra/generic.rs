@@ -14,6 +14,18 @@ pub(super) unsafe fn predict<V: I32Lanes>(
     corner: i32,
     out: &mut [u8],
 ) {
+    let mode = match mode {
+        VvcIntraMode::Angular { direction: 18, .. } => VvcIntraMode::Horizontal,
+        VvcIntraMode::Angular { direction: 50, .. } => VvcIntraMode::Vertical,
+        VvcIntraMode::Angular { direction, luma } => {
+            // SAFETY: forwarded ISA and validated buffer contract.
+            unsafe {
+                super::angular_generic::predict::<V>(n, direction, luma, top, left, corner, out);
+            }
+            return;
+        }
+        mode => mode,
+    };
     let dc = (top[..n].iter().chain(&left[..n]).sum::<i32>() + n as i32) / (2 * n as i32);
     let scale = (2 * n.ilog2() - 2) >> 2;
     let distances: [i32; 32] = std::array::from_fn(|i| i as i32 + 1);
@@ -25,6 +37,7 @@ pub(super) unsafe fn predict<V: I32Lanes>(
             let above = V::load(&top[x..]);
             let wl = V::load(&weights[x..]);
             let value = match mode {
+                VvcIntraMode::Angular { .. } => unreachable!("handled above"),
                 VvcIntraMode::Planar => {
                     let distance = V::load(&distances[x..]);
                     let horizontal = V::splat(n as i32)
@@ -44,6 +57,7 @@ pub(super) unsafe fn predict<V: I32Lanes>(
                 VvcIntraMode::Vertical => above,
             };
             let correction = match mode {
+                VvcIntraMode::Angular { .. } => unreachable!("handled above"),
                 VvcIntraMode::Planar | VvcIntraMode::Dc => {
                     wl.mul(side.sub(value)).add(wt.mul(above.sub(value)))
                 }

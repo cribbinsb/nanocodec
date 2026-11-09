@@ -3001,10 +3001,12 @@ fn codec_txfm_fns(isa: Isa) -> CodecTxfmFns {
 }
 
 impl Dsp {
-    /// VVC planar/DC/axis prediction and PDPC using prepared (possibly smoothed)
-    /// references. `top` and `left` include the far endpoint at index `side`.
+    /// VVC planar/DC/angular prediction and PDPC using prepared (possibly smoothed)
+    /// references. `top` and `left` exclude the corner and include the far
+    /// endpoint at index `side`. Angular modes require `2*side` samples per edge;
+    /// the codec must apply any required integer-slope reference smoothing.
     /// # Panics
-    /// If the side is not 4/8/16/32, buffers are short or references are not bytes.
+    /// If side/direction is unsupported, buffers are short or references are not bytes.
     pub fn vvc_intra_predict(
         &self,
         side: usize,
@@ -3015,11 +3017,18 @@ impl Dsp {
         out: &mut [u8],
     ) {
         assert!([4, 8, 16, 32].contains(&side));
-        assert!(out.len() >= side * side && top.len() > side && left.len() > side);
+        let required = match mode {
+            crate::VvcIntraMode::Angular { direction, .. } => {
+                assert!((2..=66).contains(&direction));
+                2 * side
+            }
+            _ => side + 1,
+        };
+        assert!(out.len() >= side * side && top.len() >= required && left.len() >= required);
         assert!(
-            top[..=side]
+            top[..required]
                 .iter()
-                .chain(&left[..=side])
+                .chain(&left[..required])
                 .chain(std::iter::once(&corner))
                 .all(|&v| (0..=255).contains(&v))
         );

@@ -1,8 +1,10 @@
-//! H.266 planar/DC/axis pixel prediction and PDPC, after reference preparation.
+//! H.266 planar/DC/angular pixel prediction and PDPC, after reference preparation.
 //! Shared lane kernels instantiate AVX2, NEON and SIMD128; reference availability
 //! and smoothing remain in the codec. Equations follow `VVenC` (`THIRD_PARTY.md`).
 use crate::Isa;
 
+mod angular;
+mod angular_generic;
 mod generic;
 
 /// Supported VVC intra pixel predictors.
@@ -16,6 +18,14 @@ pub enum VvcIntraMode {
     Horizontal,
     /// Vertical axis with PDPC.
     Vertical,
+    /// Square-block direction 2–66. Luma uses cubic/Gaussian interpolation;
+    /// chroma uses linear interpolation. References contain `2*side` samples.
+    Angular {
+        /// H.266 intra direction index (2–66).
+        direction: u8,
+        /// True for luma, false for chroma.
+        luma: bool,
+    },
 }
 
 pub(crate) type PredictFn = unsafe fn(usize, VvcIntraMode, &[i32], &[i32], i32, &mut [u8]);
@@ -35,6 +45,15 @@ pub(crate) fn kernel(isa: Isa) -> PredictFn {
 }
 
 fn scalar(n: usize, mode: VvcIntraMode, top: &[i32], left: &[i32], corner: i32, out: &mut [u8]) {
+    let mode = match mode {
+        VvcIntraMode::Angular { direction: 18, .. } => VvcIntraMode::Horizontal,
+        VvcIntraMode::Angular { direction: 50, .. } => VvcIntraMode::Vertical,
+        VvcIntraMode::Angular { direction, luma } => {
+            angular::predict(n, direction, luma, top, left, corner, out);
+            return;
+        }
+        mode => mode,
+    };
     let dc = (top[..n].iter().chain(&left[..n]).sum::<i32>() + n as i32) / (2 * n as i32);
     let scale = (2 * n.ilog2() - 2) >> 2;
     for dy in 0..n {
@@ -42,6 +61,7 @@ fn scalar(n: usize, mode: VvcIntraMode, top: &[i32], left: &[i32], corner: i32, 
             let wl = 32 >> ((2 * dx) >> scale).min(31);
             let wt = 32 >> ((2 * dy) >> scale).min(31);
             let value = match mode {
+                VvcIntraMode::Angular { .. } => unreachable!("handled above"),
                 VvcIntraMode::Planar => {
                     let value = (((n - 1 - dx) as i32 * left[dy] + (dx + 1) as i32 * top[n])
                         + ((n - 1 - dy) as i32 * top[dx] + (dy + 1) as i32 * left[n])
