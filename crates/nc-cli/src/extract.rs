@@ -111,6 +111,7 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
         Codec::Av1 => nc_av1::temporal_unit_layer(unit),
         Codec::Av2 => nc_av2::temporal_unit_layer(unit),
         Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
+        Codec::Vvc => return Err("experimental VVC does not support temporal layers".into()),
     }
     .map_err(|e| e.to_string())
 }
@@ -126,6 +127,7 @@ fn layers(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
         Codec::Av1 | Codec::Av2 => read_ivf(&mut Cursor::new(input), |_, frame| add(frame.packet))?,
         Codec::H264 | Codec::Hevc => read_annex_b(args.codec, &mut Cursor::new(input), add)?,
         Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
+        Codec::Vvc => return Err("experimental VVC does not support temporal layers".into()),
     };
     Ok(layers)
 }
@@ -137,6 +139,7 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
     };
     match args.codec {
         Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
+        Codec::Vvc => return Err("experimental VVC does not support temporal layers".into()),
         Codec::Av1 | Codec::Av2 => {
             let fourcc = ivf_fourcc(args.codec).expect("AV1 and AV2 streams are IVF");
             let mut kept = 0u32;

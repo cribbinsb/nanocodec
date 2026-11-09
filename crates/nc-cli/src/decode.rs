@@ -38,6 +38,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
                     "av2" => Codec::Av2,
                     "h264" => Codec::H264,
                     "hevc" => Codec::Hevc,
+                    "vvc" | "h266" => Codec::Vvc,
                     _ => return Err(format!("unsupported decode codec '{value}'")),
                 });
             }
@@ -142,6 +143,7 @@ enum Decoder {
     Av2(Box<nc_av2::Decoder>),
     H264(Box<nc_h264::Decoder>),
     Hevc(Box<nc_hevc::Decoder>),
+    Vvc(Box<nc_vvc::Decoder>),
 }
 impl Decoder {
     fn new(codec: Codec) -> Self {
@@ -151,6 +153,7 @@ impl Decoder {
             Codec::Av2 => Self::Av2(Box::default()),
             Codec::H264 => Self::H264(Box::default()),
             Codec::Hevc => Self::Hevc(Box::default()),
+            Codec::Vvc => Self::Vvc(Box::default()),
         }
     }
     /// The picture a packet shows, if any (VP9 packets may hold only
@@ -168,6 +171,7 @@ impl Decoder {
             Self::Av2(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::H264(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Hevc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+            Self::Vvc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
         };
         result.map_err(|error: DecodeError| error.to_string())
     }
@@ -213,7 +217,7 @@ fn decode_stream<R: BufRead>(
             write(hevc)?;
             0
         }
-        Codec::H264 => read_annex_b(codec, input, |packet| {
+        Codec::H264 | Codec::Vvc => read_annex_b(codec, input, |packet| {
             if let Some(frame) = decoder.decode(packet)? {
                 shown += 1;
                 output(&frame)?;
@@ -378,5 +382,40 @@ mod tests {
             .unwrap_err()
             .contains("identifier")
         );
+    }
+    #[test]
+    fn native_vvc_annex_b_dispatch_roundtrip() {
+        let config = nc_encoder::EncoderConfig {
+            codec: Codec::Vvc,
+            width: 34,
+            height: 66,
+            frame_rate: nc_encoder::FrameRate { num: 30, den: 1 },
+            quantizer: 22,
+            intra_period: 30,
+            temporal_layers: 1,
+            block_log2: 5,
+            key_qp_offset: None,
+            signal: nc_encoder::StreamSignal::default(),
+            params: nc_encoder::ParamOverrides::default(),
+        };
+        let mut encoder = nc_encoder::Encoder::<nc_vvc::VvcBackend>::new(config).unwrap();
+        let source = Picture::new(34, 66, 0).unwrap();
+        let mut stream = Vec::new();
+        let mut expected = Vec::new();
+        for _ in 0..3 {
+            stream.extend(encoder.encode(&source).data);
+            yuv::write_frame(&mut expected, encoder.reconstruction()).unwrap();
+        }
+        let mut decoded = Vec::new();
+        assert_eq!(
+            decode_stream(
+                Codec::Vvc,
+                &mut Cursor::new(stream),
+                &mut yuv_sink(&mut decoded)
+            )
+            .unwrap(),
+            3
+        );
+        assert_eq!(decoded, expected);
     }
 }

@@ -1,0 +1,143 @@
+//! Engine integration, bounded subset decoding and unsupported configurations.
+use nc_common::{Picture, PlaneIndex, yuv};
+use nc_encoder::{
+    Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
+    RateControlConfig, StreamSignal,
+};
+use nc_vvc::{Decoder, VvcBackend};
+
+fn config(width: usize, height: usize, quantizer: u32) -> EncoderConfig {
+    EncoderConfig {
+        codec: Codec::Vvc,
+        width,
+        height,
+        quantizer,
+        frame_rate: FrameRate { num: 30, den: 1 },
+        intra_period: 30,
+        temporal_layers: 1,
+        block_log2: 5,
+        key_qp_offset: None,
+        signal: StreamSignal::default(),
+        params: ParamOverrides::default(),
+    }
+}
+fn source(w: usize, h: usize, frame: usize) -> Picture {
+    let mut p = Picture::new(w, h, 0).unwrap();
+    for plane in PlaneIndex::ALL {
+        let mut view = p.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            for (x, s) in view.row_mut(y).iter_mut().enumerate() {
+                *s = match frame {
+                    0 => 0,
+                    1 => 255,
+                    _ => ((x * 23 + y * 7 + frame * 31 + plane as usize * 53) ^ (x * y)) as u8,
+                };
+            }
+        }
+    }
+    p
+}
+fn bytes(p: &Picture) -> Vec<u8> {
+    let mut out = Vec::new();
+    yuv::write_frame(&mut out, p).unwrap();
+    out
+}
+
+#[test]
+fn shared_engine_roundtrips_crops_extremes_and_quantizers() {
+    assert!(!std::hint::black_box(VvcBackend::OWN_PICTURE_PIPELINE));
+    for (w, h) in [(2, 2), (32, 32), (34, 66), (128, 96)] {
+        for qp in [0, 1, 22, 37, 51, 63] {
+            let mut encoder = Encoder::<VvcBackend>::new(config(w, h, qp)).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..4 {
+                let packet = encoder.encode(&source(w, h, frame));
+                assert_eq!(packet.metadata.frame_type, FrameType::Key);
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(encoder.reconstruction()),
+                    "{w}x{h} QP{qp} frame{frame}"
+                );
+                // Every packet is an independently decodable IDR.
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(&Decoder::new().decode(&packet.data).unwrap())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn residuals_represent_source_and_qp() {
+    let mut encoder = Encoder::<VvcBackend>::new(config(32, 32, 0)).unwrap();
+    let black = source(32, 32, 0);
+    let white = source(32, 32, 1);
+    let a = encoder.encode(&black);
+    assert_eq!(bytes(encoder.reconstruction()), bytes(&black));
+    let b = encoder.encode(&white);
+    assert_eq!(bytes(encoder.reconstruction()), bytes(&white));
+    assert_ne!(a.data, b.data);
+    let mut coarse = Encoder::<VvcBackend>::new(config(32, 32, 63)).unwrap();
+    assert_ne!(a.data, coarse.encode(&black).data);
+}
+
+#[test]
+fn unsupported_configurations_fail_before_encoding() {
+    let mut c = config(64, 64, 64);
+    assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
+    c.quantizer = 32;
+    c.temporal_layers = 2;
+    assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
+    c.temporal_layers = 1;
+    c.block_log2 = 4;
+    assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
+    c.block_log2 = 5;
+    c.width = 63;
+    assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
+    c.width = 4098;
+    assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
+    c.width = 64;
+    c.codec = Codec::Hevc;
+    assert!(Encoder::<VvcBackend>::new(c).is_err());
+}
+
+#[test]
+fn truncated_packets_are_rejected_without_panicking() {
+    let mut encoder = Encoder::<VvcBackend>::new(config(64, 64, 22)).unwrap();
+    let packet = encoder.encode(&source(64, 64, 2)).data;
+    for end in 0..packet.len() {
+        assert!(
+            Decoder::new().decode(&packet[..end]).is_err(),
+            "accepted prefix {end}"
+        );
+    }
+    for len in 0..128 {
+        let garbage: Vec<_> = (0..len).map(|i| (i * 71 + len * 17) as u8).collect();
+        assert!(Decoder::new().decode(&garbage).is_err());
+    }
+}
+
+#[test]
+fn shared_rate_control_and_resolution_change_remain_decodable() {
+    let mut encoder = Encoder::<VvcBackend>::new(config(64, 64, 32)).unwrap();
+    encoder
+        .set_rate_control(RateControlConfig::new(30_000))
+        .unwrap();
+    let mut decoder = Decoder::new();
+    for frame in 0..8 {
+        let packet = encoder.encode(&source(64, 64, frame));
+        assert_eq!(
+            bytes(&decoder.decode(&packet.data).unwrap()),
+            bytes(encoder.reconstruction())
+        );
+        assert!(encoder.rate_control_stats().is_some());
+    }
+    encoder.set_resolution(66, 34).unwrap();
+    let packet = encoder.encode(&source(66, 34, 2));
+    assert_eq!(
+        bytes(&decoder.decode(&packet.data).unwrap()),
+        bytes(encoder.reconstruction())
+    );
+}

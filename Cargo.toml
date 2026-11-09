@@ -13,6 +13,7 @@ members = [
     "crates/nc-av2",
     "crates/nc-h264",
     "crates/nc-hevc",
+    "crates/nc-vvc",
     "crates/nc-capi",
     "crates/nc-cli",
     "crates/nc-web",
@@ -35,6 +36,7 @@ nc-av2 = { path = "crates/nc-av2" }
 nc-vp9 = { path = "crates/nc-vp9" }
 nc-h264 = { path = "crates/nc-h264" }
 nc-hevc = { path = "crates/nc-hevc" }
+nc-vvc = { path = "crates/nc-vvc" }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`, so that nc-dsp can allow it on its kernel modules

@@ -69,3 +69,21 @@ cmp encoder.yuv decoded.yuv
 ```
 
 `nanocodec params` lists encoder controls. Decoder controls are limited to codec, input and output; no encoder settings are needed to reconstruct a saved stream.
+
+## Experimental H.266 / VVC
+
+The native CLI accepts `--codec vvc` (alias `h266`) for encode and decode:
+
+```sh
+nanocodec encode --codec vvc --input input.yuv --width 640 --height 480 \
+  --fps 30 --qp 32 --frames 30 --output output.vvc
+nanocodec decode --codec vvc --input output.vvc --output /dev/null
+```
+
+This initial subset codes every picture as an independent IDR using fixed
+32x32 DC-predicted blocks and DC-only residuals. Expect coarse images: it
+does not yet preserve texture and is not competitive with the other codecs.
+It accepts even sizes up to 4096 per axis and QP 0–63; the default block is
+32. There are no inter frames, temporal layers, loop filters, colour/timing
+VUI or key-QP offsets. Output is Annex B. See
+[the VVC handoff](../../docs/handoff/vvc.md) for validation and next steps.

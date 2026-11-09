@@ -1,5 +1,13 @@
 # Status (updated 2026-11-08)
 
+**Experimental H.266/VVC (2026-11-09, isolated branch):**
+`feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine
+block path, native CLI encode/decode, and a bounded subset decoder. Initial
+scope is all-IDR 8-bit 4:2:0, fixed 32x32 DC prediction/DC-only residuals,
+QP 0–63 and conformance cropping. This is a conformance foundation with coarse
+image quality, not an inter codec or performance result. It is not landed.
+See [VVC handoff](handoff/vvc.md) for limitations, decoder gates and next steps.
+
 **Preset separation (2026-11-08, presets2 agent):** Default and Fast are now
 two Pareto points (PROCEDURES "Preset roles"): Default is the quality point
 (k ≈ 0.2, no CPU cap), Fast the speed point that carries the SVT M12 rtc CPU

@@ -1,0 +1,175 @@
+//! H.266 §7.3.2 parameter sets and §7.3.7/8 picture/slice headers.
+//!
+//! The field order was checked against `VVenC`'s `VLCWriter` (BSD-3-Clause-Clear;
+//! see `THIRD_PARTY.md`). Optional coding tools are disabled explicitly.
+use nc_common::{BitWriter, nal};
+
+pub(crate) const CTU_LOG2: u8 = 5;
+pub(crate) const CTU_SIZE: usize = 1 << CTU_LOG2;
+pub(crate) const MAX_QP: u32 = 63;
+/// Bounded native subset geometry, within the signalled level.
+pub(crate) const MAX_DIMENSION: usize = 4096;
+pub(crate) const SPS_NUT: u8 = 15;
+pub(crate) const PPS_NUT: u8 = 16;
+pub(crate) const IDR_N_LP: u8 = 8;
+const MAIN_10_PROFILE: u32 = 1;
+const LEVEL_6: u32 = 96;
+const POC_BITS: u32 = 8;
+
+pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
+    // forbidden_zero_bit, reserved_zero_bit, layer_id=0, type, temporal_id_plus1=1.
+    nal::write_nal_unit(&[0, (kind << 3) | 1], rbsp, out);
+}
+
+pub(crate) fn sps(width: usize, height: usize) -> Vec<u8> {
+    let (coded_w, coded_h) = coded_size(width, height);
+    let mut w = BitWriter::new();
+    w.put_bits(0, 4); // sps_seq_parameter_set_id
+    w.put_bits(0, 4); // sps_video_parameter_set_id: no VPS
+    w.put_bits(0, 3); // max sublayers minus one
+    w.put_bits(1, 2); // 4:2:0
+    w.put_bits(u32::from(CTU_LOG2 - 5), 2);
+    w.put_bit(true); // PTL/DPB/HRD present
+    w.put_bits(MAIN_10_PROFILE, 7);
+    w.put_bit(false); // main tier
+    w.put_bits(LEVEL_6, 8);
+    w.put_bit(true); // frame only
+    w.put_bit(false); // multilayer
+    w.put_bit(false); // general constraints absent
+    w.byte_align_zero();
+    w.put_bits(0, 8); // subprofiles
+    w.put_bit(false); // GDR
+    w.put_bit(false); // reference picture resampling
+    w.put_ue(coded_w as u32);
+    w.put_ue(coded_h as u32);
+    let cropped = (coded_w, coded_h) != (width, height);
+    w.put_bit(cropped);
+    if cropped {
+        w.put_ue(0);
+        w.put_ue(((coded_w - width) / 2) as u32);
+        w.put_ue(0);
+        w.put_ue(((coded_h - height) / 2) as u32);
+    }
+    w.put_bit(false); // subpicture info
+    w.put_ue(0); // bitdepth minus eight
+    w.put_bit(false); // entropy sync
+    w.put_bit(false); // entry points
+    w.put_bits(POC_BITS - 4, 4);
+    w.put_bit(false); // POC MSB
+    w.put_bits(0, 4); // extra PH/SH bytes
+    w.put_ue(0); // max_dec_pic_buffering_minus1
+    w.put_ue(0); // max_num_reorder_pics
+    w.put_ue(0); // max_latency_increase_plus1
+    w.put_ue(0); // min CB 4x4
+    w.put_bit(false); // partition override
+    w.put_ue(u32::from(CTU_LOG2 - 2)); // min QT equals CTU
+    w.put_ue(0); // intra MTT depth
+    w.put_bit(false); // dual tree
+    w.put_ue(u32::from(CTU_LOG2 - 2)); // inter min QT
+    w.put_ue(0); // inter MTT depth
+    w.put_bit(false); // transform skip
+    w.put_bit(false); // MTS
+    w.put_bit(false); // LFNST
+    w.put_bit(false); // joint CbCr
+    w.put_bit(true); // same chroma QP table
+    w.put_se(0); // table starts at 26
+    w.put_ue(0); // one mapping interval
+    w.put_ue(0); // input delta minus one
+    w.put_ue(1); // output delta 1 XOR input-minus-one 0: identity map
+    w.put_bit(false); // SAO
+    w.put_bit(false); // ALF
+    w.put_bit(false); // LMCS
+    w.put_bit(false); // weighted prediction
+    w.put_bit(false); // weighted biprediction
+    w.put_bit(false); // long term references
+    w.put_bit(false); // IDR RPL
+    w.put_bit(true); // RPL1 copies RPL0
+    w.put_ue(0); // no SPS RPLs
+    w.put_bit(false); // wraparound
+    w.put_bit(false); // temporal MVP
+    w.put_bit(false); // AMVR
+    w.put_bit(false); // BDOF
+    w.put_bit(false); // SMVD
+    w.put_bit(false); // DMVR
+    w.put_bit(false); // MMVD
+    w.put_ue(5); // one merge candidate
+    w.put_bit(false); // SBT
+    w.put_bit(false); // affine
+    w.put_bit(false); // BCW
+    w.put_bit(false); // CIIP
+    w.put_ue(0); // parallel merge level minus two
+    w.put_bit(false); // ISP
+    w.put_bit(false); // MRL
+    w.put_bit(false); // MIP
+    w.put_bit(false); // CCLM
+    w.put_bit(false); // horizontal chroma collocation
+    w.put_bit(true); // vertical chroma collocation
+    w.put_bit(false); // palette
+    w.put_bit(false); // IBC
+    w.put_bit(false); // LADF
+    w.put_bit(false); // scaling lists
+    w.put_bit(false); // dependent quantization
+    w.put_bit(false); // sign hiding
+    w.put_bit(false); // virtual boundaries
+    w.put_bit(false); // HRD
+    w.put_bit(false); // field sequence
+    w.put_bit(false); // VUI
+    w.put_bit(false); // extensions
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+pub(crate) fn coded_size(width: usize, height: usize) -> (usize, usize) {
+    (
+        width.div_ceil(CTU_SIZE) * CTU_SIZE,
+        height.div_ceil(CTU_SIZE) * CTU_SIZE,
+    )
+}
+
+pub(crate) fn pps(width: usize, height: usize) -> Vec<u8> {
+    let (width, height) = coded_size(width, height);
+    let mut w = BitWriter::new();
+    w.put_bits(0, 6); // PPS id
+    w.put_bits(0, 4); // SPS id
+    w.put_bit(false); // mixed NAL types
+    w.put_ue(width as u32);
+    w.put_ue(height as u32);
+    w.put_bit(false); // crop inherited from SPS
+    w.put_bit(false); // scaling window
+    w.put_bit(false); // output flag present
+    w.put_bit(true); // no picture partition
+    w.put_bit(false); // subpicture ID mapping
+    w.put_bit(false); // CABAC init present
+    w.put_ue(0); // default active L0 minus one
+    w.put_ue(0); // default active L1 minus one
+    w.put_bit(false); // RPL1 index present
+    w.put_bit(false); // weighted prediction
+    w.put_bit(false); // weighted biprediction
+    w.put_bit(false); // wraparound
+    w.put_se(0); // initial QP minus 26
+    w.put_bit(false); // CU QP deltas
+    w.put_bit(false); // chroma tool offsets
+    w.put_bit(true); // deblocking control present
+    w.put_bit(false); // deblocking override
+    w.put_bit(true); // deblocking disabled
+    w.put_bit(false); // PH extension
+    w.put_bit(false); // SH extension
+    w.put_bit(false); // PPS extension
+    w.trailing_bits();
+    w.into_bytes()
+}
+
+pub(crate) fn slice(qp: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put_bit(true); // PH embedded in slice header
+    w.put_bit(true); // IRAP
+    w.put_bit(false); // reference picture
+    w.put_bit(false); // not GDR
+    w.put_bit(false); // inter slices forbidden, intra inferred
+    w.put_ue(0); // PPS id
+    w.put_bits(0, POC_BITS); // IDR POC
+    w.put_bit(false); // no_output_of_prior_pics_flag
+    w.put_se(qp as i32 - 26);
+    w.trailing_bits(); // byte_alignment before CABAC
+    w.into_bytes()
+}

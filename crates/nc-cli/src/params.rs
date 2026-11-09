@@ -64,6 +64,7 @@ pub fn listing(codec: Option<&str>) -> Result<String, String> {
         None => &[],
         Some("av1") => Av1Backend::DEFAULT_PARAMS,
         Some("hevc") => HevcBackend::DEFAULT_PARAMS,
+        Some("vvc" | "h266") => nc_vvc::VvcBackend::DEFAULT_PARAMS,
         Some("h264") => H264Backend::DEFAULT_PARAMS,
         Some("vp9") => nc_vp9::Vp9Backend::DEFAULT_PARAMS,
         Some("av2") => nc_av2::Av2Backend::DEFAULT_PARAMS,

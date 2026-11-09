@@ -1,12 +1,12 @@
 //! `nanocodec`: the command-line encoder and subset decoder.
 //!
 //! ```text
-//! nanocodec encode --codec av1|h264|hevc|vp9|av2 --input in.yuv --width W --height H
-//!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc}
+//! nanocodec encode --codec av1|h264|hevc|vvc|vp9|av2 --input in.yuv --width W --height H
+//!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc,vvc}
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
 //!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
 //!                  [--param name=value]...
-//! nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream [--output decoded.yuv]
+//! nanocodec decode --codec av1|h264|hevc|vvc|vp9|av2 --input stream [--output decoded.yuv]
 //!                  [--frame-md5 frames.md5]
 //! nanocodec params      # list tunable parameters, defaults, ranges
 //! ```
@@ -58,6 +58,8 @@ use nc_vp9::Vp9Backend;
 const DEFAULT_BLOCK_LOG2: u8 = 4;
 /// The AV2 backend accepts only 8x8 leaves (`docs/handoff/vp9-av2.md`).
 const AV2_BLOCK_LOG2: u8 = 3;
+/// The experimental VVC subset has one 32x32 leaf per CTU.
+const VVC_BLOCK_LOG2: u8 = 5;
 /// Default key-frame interval in seconds when `--intra-period` is not given:
 /// the live-stream setting the evaluation uses (10 s).
 const DEFAULT_INTRA_PERIOD_SECONDS: u32 = 10;
@@ -97,9 +99,9 @@ struct EncodeArgs {
 }
 
 const USAGE: &str = concat!(
-    "usage: nanocodec encode --codec av1|h264|hevc|vp9|av2 --input in.yuv --width W --height H\n",
+    "usage: nanocodec encode --codec av1|h264|hevc|vvc|vp9|av2 --input in.yuv --width W --height H\n",
     "       [--input-format i420|yv12|nv12]\n",
-    "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc}\n",
+    "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc,vvc}\n",
     "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
@@ -110,11 +112,11 @@ const USAGE: &str = concat!(
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
     "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]... [--resize FRAME:WxH]...\n",
-    "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream [--output decoded.yuv]\n",
+    "       nanocodec decode --codec av1|h264|hevc|vvc|vp9|av2 --input stream [--output decoded.yuv]\n",
     "                 [--frame-md5 frames.md5]\n",
     "       nanocodec extract --codec av1|av2|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
-    "       nanocodec params [--codec av1|h264|hevc|vp9|av2]"
+    "       nanocodec params [--codec av1|h264|hevc|vvc|vp9|av2]"
 );
 
 fn main() -> ExitCode {
@@ -182,10 +184,11 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         "vp9" => Codec::Vp9,
         "av2" => Codec::Av2,
         "hevc" => Codec::Hevc,
+        "vvc" | "h266" => Codec::Vvc,
         "h264" => Codec::H264,
         other => {
             return Err(format!(
-                "unsupported codec '{other}' (implemented: av1, h264, hevc, vp9, av2)"
+                "unsupported codec '{other}' (implemented: av1, h264, hevc, vvc, vp9, av2)"
             ));
         }
     };
@@ -199,6 +202,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         .transpose()?;
     let block_log2 = match get("--block").as_deref() {
         None if codec == Codec::Av2 => AV2_BLOCK_LOG2,
+        None if codec == Codec::Vvc => VVC_BLOCK_LOG2,
         None => DEFAULT_BLOCK_LOG2,
         Some("8") => 3,
         Some("16") => 4,
@@ -380,6 +384,7 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
             }
         }
         Codec::Hevc => run::<HevcBackend, _>(args, config, AnnexB(output)),
+        Codec::Vvc => run::<nc_vvc::VvcBackend, _>(args, config, AnnexB(output)),
         Codec::H264 => run::<H264Backend, _>(args, config, AnnexB(output)),
     }
 }

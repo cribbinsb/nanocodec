@@ -19,6 +19,8 @@ pub enum Codec {
     Vp9,
     /// AV2 final v1.0.0 (experimental native subset).
     Av2,
+    /// H.266 / VVC (experimental intra subset).
+    Vvc,
 }
 
 /// A frame rate as an exact rational number (e.g. 30000/1001).
@@ -68,7 +70,7 @@ pub struct EncoderConfig {
     /// Nominal frame rate (signalled in containers and timing info).
     pub frame_rate: FrameRate,
     /// Fixed quantiser in the codec's native scale: QP 0–51 for H.264 and
-    /// HEVC, `base_q_idx` 1–255 for AV1, qindex 0–255 for VP9.
+    /// HEVC, QP 0–63 for VVC, `base_q_idx` 1–255 for AV1, qindex 0–255 for VP9.
     pub quantizer: u32,
     /// Frames between intra (key/IDR) frames: frame `i` is a key frame when
     /// `i % intra_period == 0`, otherwise an inter frame (if the backend

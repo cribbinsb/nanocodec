@@ -45,7 +45,7 @@ pub(crate) const fn ivf_fourcc(codec: Codec) -> Option<&'static [u8; 4]> {
         Codec::Av1 => Some(b"AV01"),
         Codec::Vp9 => Some(b"VP90"),
         Codec::Av2 => Some(b"AV02"),
-        Codec::H264 | Codec::Hevc => None,
+        Codec::H264 | Codec::Hevc | Codec::Vvc => None,
     }
 }
 
@@ -140,6 +140,16 @@ pub(crate) fn read_annex_b<R: BufRead>(
                     0 | 1 | 19 => true,
                     32..=34 => false,
                     _ => return Err("unsupported HEVC NAL type outside emitted subset".into()),
+                }
+            }
+            Codec::Vvc => {
+                if nal.len() < 2 {
+                    return Err("truncated VVC NAL header".into());
+                }
+                match nal[1] >> 3 {
+                    8 => true,
+                    15 | 16 => false,
+                    _ => return Err("unsupported VVC NAL type outside emitted subset".into()),
                 }
             }
             Codec::Av1 | Codec::Vp9 | Codec::Av2 => {

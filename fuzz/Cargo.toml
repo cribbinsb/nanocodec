@@ -15,6 +15,7 @@ members = ["."]
 libfuzzer-sys = "0.4"
 nc-h264 = { path = "../crates/nc-h264" }
 nc-hevc = { path = "../crates/nc-hevc" }
+nc-vvc = { path = "../crates/nc-vvc" }
 nc-av1 = { path = "../crates/nc-av1" }
 nc-vp9 = { path = "../crates/nc-vp9" }
 nc-av2 = { path = "../crates/nc-av2" }
@@ -50,6 +51,13 @@ bench = false
 [[bin]]
 name = "decode_av2"
 path = "fuzz_targets/decode_av2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_vvc"
+path = "fuzz_targets/decode_vvc.rs"
 test = false
 doc = false
 bench = false

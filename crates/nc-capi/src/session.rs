@@ -205,8 +205,10 @@ impl Session {
             Codec::H264 => AnyEncoder::H264(Box::new(Encoder::new(engine)?)),
             Codec::Hevc => AnyEncoder::Hevc(Box::new(Encoder::new(engine)?)),
             Codec::Av1 => AnyEncoder::Av1(Box::new(Encoder::new(engine)?)),
-            Codec::Vp9 | Codec::Av2 => {
-                return Err(ConfigError::Unsupported("the C API does not offer VP9 or AV2").into());
+            Codec::Vp9 | Codec::Av2 | Codec::Vvc => {
+                return Err(
+                    ConfigError::Unsupported("the C API does not offer VP9, AV2 or VVC").into(),
+                );
             }
         };
         let rate = config.rate_control();

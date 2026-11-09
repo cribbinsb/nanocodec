@@ -103,6 +103,9 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
         Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
         Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
         Codec::Vp9 | Codec::Av2 => "",
+        Codec::Vvc => {
+            return Err("experimental VVC is available through the native CLI only".into());
+        }
     };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -165,6 +168,11 @@ impl BrowserEncoder {
             params: preset(codec, fast).map_err(js_error)?,
         };
         let inner = match codec {
+            Codec::Vvc => {
+                return Err(js_error(
+                    "experimental VVC is available through the native CLI only",
+                ));
+            }
             Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Hevc => EncoderKind::Hevc(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Av1 => EncoderKind::Av1(Box::new(Encoder::new(config).map_err(js_error)?)),

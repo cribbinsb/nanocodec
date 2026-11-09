@@ -20,7 +20,7 @@ CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/astra-fuzz" \
     -max_total_time=1800 -timeout=5 -rss_limit_mb=700 -max_len=262144
 ```
 
-Repeat for `decode_hevc`, `decode_av1`, `decode_vp9`, and `decode_av2`.
+Repeat for `decode_hevc`, `decode_av1`, `decode_vp9`, `decode_av2`, and `decode_vvc`.
 At most four fuzz workers may run together under the shared 4 GiB scope.
 Use a dedicated corpus and artifact directory per target. Keep crash inputs;
 minimise with `cargo +nightly fuzz tmin TARGET INPUT`, then replay with
@@ -28,7 +28,7 @@ minimise with `cargo +nightly fuzz tmin TARGET INPUT`, then replay with
 also evidence to report, not permission to modify the decoder.
 
 An empty corpus mostly exercises header rejection. Seed real public-API packets
-(IVF frame payloads for AV1/VP9/AV2, Annex-B access units for H.264/HEVC) to reach
+(IVF frame payloads for AV1/VP9/AV2, Annex-B access units for H.264/HEVC/VVC) to reach
 valid parsing paths. Do not pass the IVF container header as an AV1/VP9/AV2 packet.
 Campaign results and owner handoff belong in `docs/handoff/astra-fuzz.md`.
 

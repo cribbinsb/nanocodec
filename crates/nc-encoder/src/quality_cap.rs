@@ -72,7 +72,7 @@ pub(crate) fn residual_sigma(fine: &Grid<MotionBlock>) -> Option<f64> {
 fn pixel_step_per_unit(codec: Codec) -> f64 {
     match codec {
         // `CodecBackend::rate_control_quantizer_step` default: 2^(q/6).
-        Codec::H264 | Codec::Hevc => H264_STEP_AT_QP0,
+        Codec::H264 | Codec::Hevc | Codec::Vvc => H264_STEP_AT_QP0,
         Codec::Av1 | Codec::Vp9 => 1. / AC_LOOKUP_STEPS_PER_PIXEL_STEP,
         // nc-av2 already divides its Q3 step by eight.
         Codec::Av2 => 1.,

@@ -1777,10 +1777,11 @@ fn bit_count(data: &[u8]) -> u64 {
     (data.len() as u64).saturating_mul(8)
 }
 
-/// Largest native quantizer: AV1/VP9/AV2 qindex 255, H.264/HEVC QP 51.
+/// Largest native quantizer: AV1/VP9/AV2 qindex 255, H.264/HEVC QP 51, VVC QP 63.
 const fn max_quantizer(codec: Codec) -> u32 {
     match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => 255,
+        Codec::Vvc => 63,
         _ => 51,
     }
 }

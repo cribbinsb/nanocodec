@@ -109,6 +109,7 @@ dependencies = [
  "nc-h264",
  "nc-hevc",
  "nc-vp9",
+ "nc-vvc",
 ]
 
 [[package]]
@@ -151,6 +152,14 @@ version = "0.1.0"
 dependencies = [
  "nc-common",
  "nc-dsp",
+ "nc-encoder",
+]
+
+[[package]]
+name = "nc-vvc"
+version = "0.1.0"
+dependencies = [
+ "nc-common",
  "nc-encoder",
 ]
 

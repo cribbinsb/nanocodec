@@ -27,6 +27,7 @@ LAYERS = {
     "nc-encoder": 3,
     "nc-h264": 4,
     "nc-hevc": 4,
+    "nc-vvc": 4,
     "nc-av1": 4,
     "nc-vp9": 4,
     "nc-av2": 4,
