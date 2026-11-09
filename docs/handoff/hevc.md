@@ -5,11 +5,33 @@ notes below describe the initial angular-intra implementation.
 
 ## Intra NxN, transform trees and planned key CUs (2026-11-09, worktree `hevc-tools`)
 
+**Adopted in HEVC Default** (intra bundle: `intra_leaf_cost` 1,
+`intra_nxn` 1, `intra_tu_depth` 2; Fast pins all three to 0, streams
+unchanged). J_real full TRAIN (18 clips, CBR ladder, 150f, frozen
+`c89c0ac`): Q_full −1.1%, Q_low −0.8% class-balanced; per class lowlight
+−1.8, static −2.6, pan −1.2, texture −0.7, crowd −0.4, bodycam +0.1%; worse
+on 5/18 (worst homes432 +1.4%, tunnelflag +1.0%); worst-1% Y −1.2%, NEG
+−1.0%; flicker +0.00 dB; periodic-key pulse +0.25 dB (exactly at the
+guard); buffer 0 non-compliant (anchor 0), overrun frames 10 vs 20. dCPU
++2.9% per frame (keys 2.2x: 750M vs 341M on crowd09 Q42, ≈8x a P frame):
+J_real −0.4% at k 0.2, BETTER (WORSE at the screen's default 0.6 weight,
++0.8%). Long GOP (300f, single key, 3 long TRAIN clips, fixed QP, full
+gate): PSNR-YUV −2.7% (static −8.3, pan +0.6, crowd −0.4), VMAF v1 −0.3%.
+CBR turns most of the fixed-QP key gain (−7%) into key quality (+0.22 dB
+first key) rather than bits, so the CBR win is much smaller. Syntax stress
+seeds 1–120 (480 streams) and the conformance matrix pass.
+
+Inter TU split (not adopted yet): homes390 fixed QP 32 P +3.4% bytes for
++0.11 dB (no balloon; AV1's regression cause is guarded: a TU the unsplit
+path zeroed is never split, and a split must beat min(coded, uncoded)).
+cqp proxy-4 (before those guards, spread 2): PSNR −1.9%, VMAF v1 −2.3% for
++12% P instructions (crowd09 Q42; spread 1 +26%, Q32 +49%). Next: a
+Default-only J_real arm at k 0.2.
+
 Diagnosis (HEVC pan agent): our intra was 11–14% worse than x265
 superfast's at matched key bits. Key frames were coded as fixed 16x16 CUs
 (`--block`, `planner.intra_plan` 2 applied only to AV1), with no NxN and no
-intra transform splits. Four registered tools, all default off, streams
-byte-identical when off. Each is in the encoder and our subset decoder:
+intra transform splits. Four registered tools, each byte-identical when off. Each is in the encoder and our subset decoder:
 - `hevc.intra_leaf_cost` (`backend/key_cost.rs`): HEVC's
   `CodecBackend::intra_leaf_cost`. It lets the engine's key planner choose
   key CU sizes from 64x64 down to 8x8. The cost is luma only: DC from the

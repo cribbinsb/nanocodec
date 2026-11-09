@@ -478,16 +478,21 @@ nc_encoder::param_group! {
         // Intra and inter coding tools (`backend/intra.rs`,
         // `backend/inter_tree.rs`, `backend/key_cost.rs`); measurements in
         // docs/handoff/hevc.md.
-        intra_leaf_cost: 0.0, [0.0, 1.0],
+        // Default on (planned keys + NxN + intra depth 2, the intra
+        // bundle): J_real full TRAIN (18 clips, CBR ladder, 150f) quality
+        // -1.1% full / -0.8% low, BETTER at k 0.2 (J -0.4%, dCPU +2.9%: key
+        // frames 2.2x, about 8x a P frame), no guard; long-GOP (300f single
+        // key) PSNR-YUV / VMAF v1 -2.7% / -0.3%. Fast pins all three off.
+        intra_leaf_cost: 1.0, [0.0, 1.0],
             "1 plans key-frame CU sizes by transform cost (the engine's planner.intra_plan 2) instead of the fixed --block size: finer CUs on detail, at extra planning work",
-        intra_nxn: 0.0, [0.0, 1.0],
+        intra_nxn: 1.0, [0.0, 1.0],
             "1 lets 8x8 intra CUs code four 4x4 prediction units (PART_NxN) when that is cheaper: finer intra prediction of detail, at extra search work",
         // 2 vs 0 (with planned keys and intra depth 2): key-frame BD-YUV
         // -7.61% vs -7.67% (6 clips, frame 0, QP 22-37) for -11% key
         // instructions (crowd09 QP 42: 1184M -> 1049M).
         intra_nxn_min_cost: 2.0, [0.0, 64.0],
             "NxN is tried only on 8x8 CUs whose 2Nx2N cost exceeds this many λ per sample: higher is faster, tries NxN on less detail",
-        intra_tu_depth: 0.0, [0.0, 2.0],
+        intra_tu_depth: 2.0, [0.0, 2.0],
             "max_transform_hierarchy_depth_intra: intra transform blocks may split this many levels below the CU when cheaper (finer prediction of detail, more search work)",
         // 1 (no gate): 1.5 gives key BD -7.27% vs -7.67% for -7% key
         // instructions; 2 saves -15%.

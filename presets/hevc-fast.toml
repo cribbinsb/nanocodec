@@ -48,3 +48,8 @@ decision.subpel_fractional_bias = 1.1
 planner.depth_removal_min_quantizer = 0
 hevc.early_merge_lambdas = 0.03
 hevc.chroma_qp_offset = -3
+# Default's intra bundle (planned key CUs, PART_NxN, intra transform splits;
+# key frames 2.2x instructions) stays off on the speed point.
+hevc.intra_leaf_cost = 0
+hevc.intra_nxn = 0
+hevc.intra_tu_depth = 0
