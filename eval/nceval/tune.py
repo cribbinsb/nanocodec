@@ -957,13 +957,24 @@ def storage_of(study: str) -> str:
     return f"sqlite:///{TUNING_DIR / (study + '.sqlite')}"
 
 
+#: Running trials beat every HEARTBEAT_SECONDS; one silent for STALE_SECONDS
+#: (its slice was stopped by --timeout's process limit) is failed and
+#: re-enqueued with the same parameters, up to TRIAL_RETRIES times, so the
+#: next slice finishes it (real-use points are cached by parameters).
+HEARTBEAT_SECONDS = 60
+STALE_SECONDS = 300
+TRIAL_RETRIES = 2
+
+
 def study_storage(study: str) -> optuna.storages.RDBStorage:
     """WAL lets reports read during trial writes; wait for brief writer contention."""
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(TUNING_DIR / (study + ".sqlite"), timeout=60) as connection:
         connection.execute("PRAGMA journal_mode=WAL")
-    return optuna.storages.RDBStorage(storage_of(study),
-                                    engine_kwargs={"connect_args": {"timeout": 60}})
+    return optuna.storages.RDBStorage(
+        storage_of(study), engine_kwargs={"connect_args": {"timeout": 60}},
+        heartbeat_interval=HEARTBEAT_SECONDS, grace_period=STALE_SECONDS,
+        failed_trial_callback=optuna.storages.RetryFailedTrialCallback(max_retry=TRIAL_RETRIES))
 
 
 def serialize_trial_acquisition(study: optuna.Study) -> optuna.Study:
@@ -1145,19 +1156,32 @@ def search(args: argparse.Namespace) -> None:
         evaluation_options["cost_p_frames"] = cost_p_frames
     # Multi-fidelity: a shorter proxy explores cheaply; promoted candidates
     # are re-measured at PROXY_FRAMES (or by nceval.screen) before selection.
-    frames = getattr(args, "frames", PROXY_FRAMES)
-    if frames != PROXY_FRAMES:
+    objective_kind = getattr(args, "objective", CQP_OBJECTIVE)
+    realuse_study = objective_kind == REALUSE_OBJECTIVE
+    frames = getattr(args, "frames", None) or (tune_realuse.DEFAULT_FRAMES if realuse_study
+                                               else PROXY_FRAMES)
+    if frames != PROXY_FRAMES and not realuse_study:
         evaluation_options["frames"] = frames
     class_guard = getattr(args, "class_guard", MAX_CLASS_REGRESSION)
-    objective_kind = getattr(args, "objective", CQP_OBJECTIVE)
     real_targets = (tuple(int(i) for i in args.real_targets.split(","))
-                    if getattr(args, "real_targets", None) else None)
-    if objective_kind == REALUSE_OBJECTIVE and (include_noise or getattr(args, "ladder", None)
-                                                or metric_profile != V1_METRIC_PROFILE):
-        raise SystemExit("--objective realuse takes no noise options, --ladder (its rung "
-                         "errors are not measured yet) or --metric-profile")
+                    if getattr(args, "real_targets", None) else tune_realuse.DEFAULT_TARGETS)
+    flicker_objective = getattr(args, "flicker_objective", False)
+    flicker_anchor = getattr(args, "flicker_anchor", None)
+    if realuse_study and (include_noise or metric_profile != V1_METRIC_PROFILE):
+        raise SystemExit("--objective realuse takes no noise options or --metric-profile")
+    if (flicker_objective or flicker_anchor) and not realuse_study:
+        raise SystemExit("--flicker-objective and --flicker-anchor need --objective realuse")
+    real_fidelities = [tune_realuse.Fidelity(frames, real_targets)]
+    real_rungs = None
+    if realuse_study and getattr(args, "ladder", None):
+        try:
+            real_rungs = ladder.parse_ladder(args.ladder, frames, tune_realuse.REAL_RUNG_SIGMAS,
+                                             tune_realuse.TARGET_SUBSETS, real_targets)
+        except ValueError as error:
+            raise SystemExit(f"invalid --ladder: {error}") from error
+        real_fidelities = [tune_realuse.Fidelity(r.frames, r.qp_indices) for r in real_rungs]
     rungs = None
-    if getattr(args, "ladder", None):
+    if getattr(args, "ladder", None) and not realuse_study:
         if include_noise:
             raise SystemExit("--ladder screens natural clips only: drop the noise options")
         try:
@@ -1199,9 +1223,12 @@ def search(args: argparse.Namespace) -> None:
         **({"class_guard": class_guard} if class_guard != MAX_CLASS_REGRESSION else {}),
         **({"ladder": [[r.label, r.sigma, r.sigma_cpu] for r in rungs]} if rungs else {}),
         **({"objective": objective_kind, "real_targets": real_targets,
+            "flicker_objective": flicker_objective, "flicker_anchor": flicker_anchor,
+            "real_ladder": ([[r.label, r.sigma, r.sigma_cpu] for r in real_rungs]
+                            if real_rungs else None),
             "real_protocol": hashlib.sha256(
                 Path(__file__).with_name("jreal.py").read_bytes()).hexdigest()}
-           if objective_kind == REALUSE_OBJECTIVE else {}),
+           if realuse_study else {}),
         "noise_report": hashlib.sha256(Path(__file__).with_name("report.py").read_bytes()).hexdigest(),
         "clean_references": {c.name: clip_fingerprint(replace(c, yuv=c.clean_reference))
                              for c in clips if c.clean_reference},
@@ -1255,9 +1282,10 @@ def search(args: argparse.Namespace) -> None:
     for metric in ("psnr", secondary_metric) if objective_kind == CQP_OBJECTIVE else ():
         bd_by_clip(natural_anchor, natural_anchor, metric)
         noise_deltas(anchor, anchor, clips, metric)
-    real = (tune_realuse.RealUseObjective(binary, codec, [c.name for c in clips], frames,
-                                          real_targets, args.workers, class_guard)
-            if objective_kind == REALUSE_OBJECTIVE else None)
+    real = (tune_realuse.RealUseObjective(binary, codec, [c.name for c in clips],
+                                          real_fidelities, args.workers, class_guard,
+                                          flicker_objective, flicker_anchor)
+            if realuse_study else None)
     base_instructions = data["p_instructions"]
     base_cost = InstructionCost(base_instructions, data["key_instructions"])
     base_objective_cost = cpu_objective_cost(base_cost, cost_gop)
@@ -1285,6 +1313,7 @@ def search(args: argparse.Namespace) -> None:
     study.set_user_attr("extend_noise_range", extend_noise_range)
     study.set_user_attr("frames", frames)
     study.set_user_attr("objective", objective_kind)
+    study.set_user_attr("flicker_objective", flicker_objective)
     study.set_user_attr("class_guard", class_guard)
     if (metric_profile == V1_METRIC_PROFILE and len(study.trials) == 0
             and all(domain_contains(domains[n], specs[n][0]) for n in names)):
@@ -1368,8 +1397,7 @@ def search(args: argparse.Namespace) -> None:
 
     def real_use_trial(trial: optuna.Trial, overrides: dict[str, float]
                        ) -> tuple[float, float, float]:
-        """Q_full, Q_low (J_real, CBR ladder) and the CPU ratio; guards as constraints."""
-        result = real.evaluate(f"trial{trial.number}", overrides)
+        """J_real terms (CBR ladder) and the CPU ratio, up the real-use rungs; guards as constraints."""
         work = TUNING_DIR / "work" / f"{study_name}-{trial.number}-cost"
         work.mkdir(parents=True, exist_ok=True)
         try:
@@ -1382,17 +1410,39 @@ def search(args: argparse.Namespace) -> None:
                 f.unlink(missing_ok=True)
             work.rmdir()
         ratio = cpu_objective_cost(cost, cost_gop) / base_objective_cost
+        trial.set_user_attr("instruction_cost", {"p_million": cost.p, "key_million": cost.key,
+                                                 "objective_ratio": ratio})
+        reached = {}
+        for rung, fidelity in zip(real_rungs or (None,), real_fidelities):
+            result = real.evaluate(overrides, fidelity)
+            values = result.objectives(ratio, flicker_objective)
+            if rung is None or rung is real_rungs[-1]:
+                break
+            reached[rung.label] = list(values)
+            trial.set_user_attr(ladder.RUNG_VALUES_ATTR, reached)
+            finished = [t.user_attrs[ladder.RUNG_VALUES_ATTR][rung.label]
+                        for t in trial.study.get_trials(deepcopy=False,
+                                                        states=(optuna.trial.TrialState.COMPLETE,))
+                        if not t.user_attrs.get(ladder.PRUNED_ATTR)
+                        and rung.label in t.user_attrs.get(ladder.RUNG_VALUES_ATTR, {})
+                        and max(constraints(t)) <= 0]
+            if (ladder.clearly_infeasible(result.constraints, rung)
+                    or ladder.clearly_dominated(values, finished, rung)):
+                trial.set_user_attr(ladder.PRUNED_ATTR, rung.label)
+                trial.set_user_attr("constraint", result.constraints)
+                return values
         verdict = jreal.objective(result.summary, (ratio - 1) * 100)
         trial.set_user_attr("real_use", {
             "j_real": verdict["j_real"], "guards": verdict["guards"],
             "class_quality": result.summary["quality"]["classes"],
             "class_quality_low": result.summary["quality_low"]["classes"],
+            "class_flicker": result.summary["d_flicker_psnr_y"]["classes"],
             **{term: result.summary[term]["balanced"] for term, _ in tune_realuse.GUARDS},
+            **({f"flicker_vs_{flicker_anchor}": result.summary[f"flicker_vs_{flicker_anchor}"]
+                ["balanced"]} if flicker_anchor else {}),
             "compliance": result.summary["compliance"], "refused": result.refused})
-        trial.set_user_attr("instruction_cost", {"p_million": cost.p, "key_million": cost.key,
-                                                 "objective_ratio": ratio})
         trial.set_user_attr("constraint", result.constraints)
-        return result.quality_full, result.quality_low, ratio
+        return values
 
     def objective(trial: optuna.Trial) -> tuple[float, float, float]:
         overrides = suggest_parameters(trial, domains)
@@ -1504,7 +1554,9 @@ def print_front(study: optuna.Study, details: bool = False) -> None:
               else study_vmaf_metric(study))
     label = "MS-SSIM (screen only)" if metric == "ms_ssim" else vmaf_label(metric)
     first = "PSNR"
-    if study.user_attrs.get("objective") == REALUSE_OBJECTIVE:
+    if study.user_attrs.get("flicker_objective"):
+        first, label = "J_real Q", "dFlicker (dB)"
+    elif study.user_attrs.get("objective") == REALUSE_OBJECTIVE:
         first, label = "J_real Q_full", "Q_low"
     for t in sorted(feasible, key=lambda t: t.values[2]):
         params = ", ".join(f"{k}={v:.4g}" for k, v in sorted(t.params.items()))
@@ -1585,7 +1637,9 @@ def write_presets(args: argparse.Namespace) -> None:
     if study.user_attrs.get("metric_profile") == SCREEN_METRIC_PROFILE:
         raise SystemExit("screen-only study: rescore a frozen shortlist with VMAF v1 before exporting presets")
     metric = study_vmaf_metric(study)
-    objective_labels = (("J_real Q_full (CB BD)", "J_real Q_low (CB BD)")
+    objective_labels = (("J_real Q (CB BD)", "dFlicker vs default (dB)")
+                        if study.user_attrs.get("flicker_objective") else
+                        ("J_real Q_full (CB BD)", "J_real Q_low (CB BD)")
                         if study.user_attrs.get("objective") == REALUSE_OBJECTIVE
                         else ("PSNR-YUV BD", vmaf_label(metric) + " BD"))
     for spec in args.trials.split(","):
@@ -1679,8 +1733,9 @@ def main() -> None:
                    help="standard decoders on every point (full) or a per-curve sample, with our own decoder on every point (sample; default for screens)")
     s.add_argument("--keep-streams", action="store_true", help="retain gated compressed streams and hash manifests for shortlist rescoring, never raw reconstructions")
     s.add_argument("--search-space", help="JSON domains for exactly --params: {low,high,log?} or {choices:[...]}")
-    s.add_argument("--frames", type=int, default=PROXY_FRAMES,
-                   help="frames per clip: fewer is a cheaper exploration fidelity (re-measure promoted trials)")
+    s.add_argument("--frames", type=int,
+                   help="frames per clip (default 150; 30 with --objective realuse): fewer is a "
+                   "cheaper exploration fidelity (re-measure promoted trials)")
     s.add_argument("--class-guard", type=float, default=MAX_CLASS_REGRESSION,
                    help="largest allowed per-class BD regression (percent, either metric)")
     s.add_argument("--seed-trials", help="JSON list of {param: value} points enqueued in a new study")
@@ -1688,7 +1743,12 @@ def main() -> None:
     s.add_argument("--objective", choices=[CQP_OBJECTIVE, REALUSE_OBJECTIVE], default=CQP_OBJECTIVE,
                    help="cqp: fixed-QP BD proxy; realuse: CBR ladder judged by J_real terms, "
                    "guards as constraints (nceval.tune_realuse)")
-    s.add_argument("--real-targets", help="realuse: ladder rungs to code, e.g. 0,1,3 (default all four)")
+    s.add_argument("--real-targets", help="realuse: ladder targets to code (indices into "
+                   "realuse.LADDER_KBPS; default 0,3: lowest and highest)")
+    s.add_argument("--flicker-objective", action="store_true",
+                   help="realuse: objectives J_real quality, class-balanced dFlicker vs the default, CPU")
+    s.add_argument("--flicker-anchor", help="realuse: also require flicker no worse than this "
+                   "encoder's own rate control at matched rate (e.g. svtav1-m12, x265-superfast)")
     s.add_argument("--surrogate-every", type=int, default=SURROGATE_EVERY,
                    help="every Nth trial (after 20 finished) is the surrogate model's proposal "
                    "(nceval.surrogate); 0 = TPE only")

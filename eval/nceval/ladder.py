@@ -66,29 +66,35 @@ class Rung:
         return f"{self.frames}fx{len(self.qp_indices)}"
 
 
-def parse_ladder(text: str, final_frames: int, sigmas: dict[str, tuple[float, float]]
-                 ) -> tuple[Rung, ...]:
-    """'30x3,60x4' -> rungs; NxQ is N frames on Q quantizers (3 = the outer three).
+#: Quantizer subsets of a fixed-QP rung, by count (indices into the anchor grid).
+QP_SUBSETS = {"3": (0, 1, 3), "4": (0, 1, 2, 3)}
 
-    The last rung must be the study's own fidelity (`final_frames`, 4 QPs).
-    `sigmas` maps a rung label to its measured (quality, CPU) error; a rung
-    without a measured error is refused, since its margin would be a guess.
+
+def parse_ladder(text: str, final_frames: int, sigmas: dict[str, tuple[float, float]],
+                 subsets: dict[str, tuple[int, ...]] = QP_SUBSETS,
+                 final: tuple[int, ...] = (0, 1, 2, 3)) -> tuple[Rung, ...]:
+    """'30x3,60x4' -> rungs; NxQ is N frames on Q points (`subsets`: 3 = the outer three).
+
+    The last rung must be the study's own fidelity (`final_frames` on the
+    `final` points). `sigmas` maps a rung label to its measured (quality,
+    CPU) error; a rung without a measured error is refused, since its margin
+    would be a guess.
     """
     rungs = []
     for item in text.split(","):
-        frames, _, qps = item.partition("x")
-        indices = {"3": (0, 1, 3), "4": (0, 1, 2, 3)}.get(qps)
+        frames, _, count = item.partition("x")
+        indices = subsets.get(count)
         if indices is None or not frames.isdigit():
-            raise ValueError(f"bad rung {item!r}: use FRAMESx3 or FRAMESx4")
+            raise ValueError(f"bad rung {item!r}: use FRAMESxN, N in {sorted(subsets)}")
         rungs.append(Rung(int(frames), indices))
     last = rungs[-1]
-    if (last.frames, last.qp_indices) != (final_frames, (0, 1, 2, 3)):
-        raise ValueError(f"the last rung must be {final_frames}x4 (the study's fidelity)")
+    if (last.frames, last.qp_indices) != (final_frames, final):
+        raise ValueError(f"the last rung must be {final_frames}x{len(final)} "
+                         "(the study's fidelity)")
     out = []
     for rung in rungs[:-1]:
         if rung.label not in sigmas:
-            raise ValueError(f"rung {rung.label} has no measured error (nceval.fidelity); "
-                             f"known: {sorted(sigmas)}")
+            raise ValueError(f"rung {rung.label} has no measured error; known: {sorted(sigmas)}")
         sigma, sigma_cpu = sigmas[rung.label]
         out.append(Rung(rung.frames, rung.qp_indices, sigma, sigma_cpu))
     return (*out, last)

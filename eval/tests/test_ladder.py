@@ -167,14 +167,14 @@ class RealUseSearch(unittest.TestCase):
             def __init__(self, *args):
                 self.labels = []
 
-            def evaluate(self, label, overrides):
-                self.labels.append(label)
+            def evaluate(self, overrides, fidelity):
+                self.labels.append(fidelity)
                 x = overrides["x"]
                 summary = {"quality": {"classes": {"pan": 2.0 * x}},
                            "quality_low": {"classes": {"pan": 3.0 * x}},
                            "compliance": {"test_noncompliant": 0, "anchor_noncompliant": 0},
-                           **{t: {"balanced": 0.0} for t, _ in tune_realuse.GUARDS}}
-                return tune_realuse.RealUseResult(x, 1.5 * x, [3.0 * x - 3.0], summary, [])
+                           **{t: {"balanced": 0.0, "classes": {}} for t, _ in tune_realuse.GUARDS}}
+                return tune_realuse.RealUseResult(x, 1.5 * x, 0.0, [3.0 * x - 3.0], summary, [])
         fake = FakeReal()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -212,6 +212,7 @@ class RealUseGuards(unittest.TestCase):
     def test_every_guard_is_a_constraint(self):
         objective = tune_realuse.RealUseObjective.__new__(tune_realuse.RealUseObjective)
         objective.class_guard = 3.0
+        objective.flicker_objective = False
         summary = {"quality": {"classes": {"pan": 4.0, "static": -1.0}},
                    "quality_low": {"classes": {"pan": 1.0}},
                    "bd_worst_psnr_y": {"balanced": 2.5}, "bd_worst_vmaf_neg": {"balanced": None},
@@ -219,3 +220,32 @@ class RealUseGuards(unittest.TestCase):
                    "compliance": {"test_noncompliant": 2, "anchor_noncompliant": 1}}
         self.assertEqual([round(v, 6) for v in objective.constraints(summary)],
                          [1.0, -2.0, 0.5, -2.0, -0.04, 1.0])
+
+
+class RealUseOptions(unittest.TestCase):
+    def test_flicker_objective_replaces_the_flicker_guard(self):
+        result = tune_realuse.RealUseResult(2.0, 4.0, -0.03, [], {}, [])
+        self.assertEqual(result.objectives(0.9, False), (2.0, 4.0, 0.9))
+        self.assertEqual(result.objectives(0.9, True), (3.0, -0.03, 0.9))
+        objective = tune_realuse.RealUseObjective.__new__(tune_realuse.RealUseObjective)
+        objective.class_guard, objective.flicker_objective = 3.0, True
+        summary = {"quality": {"classes": {"pan": 1.0}}, "quality_low": {"classes": {"pan": 1.0}},
+                   "bd_worst_psnr_y": {"balanced": 0.0}, "bd_worst_vmaf_neg": {"balanced": 0.0},
+                   "d_flicker_psnr_y": {"balanced": 9.0},
+                   "compliance": {"test_noncompliant": 0, "anchor_noncompliant": 0}}
+        self.assertEqual(len(objective.constraints(summary)), 5)
+
+    def test_points_are_keyed_by_parameters_not_trial(self):
+        objective = tune_realuse.RealUseObjective.__new__(tune_realuse.RealUseObjective)
+        objective.codec, objective.binary = tune.Codec.AV1, Path("bin")
+        a = objective.family({"x": 1.0, "y": 2.0})
+        self.assertEqual(a.name, objective.family({"y": 2.0, "x": 1.0}).name)
+        self.assertNotEqual(a.name, objective.family({"x": 1.5, "y": 2.0}).name)
+        self.assertEqual(objective.family({}).name, "nanocodec-av1@default")
+
+    def test_real_ladder_uses_target_subsets(self):
+        rungs = ladder.parse_ladder("30x2,60x4", 60, {"30fx2": (1.0, 0.0)},
+                                    tune_realuse.TARGET_SUBSETS, (0, 1, 2, 3))
+        self.assertEqual(rungs[0].qp_indices, tune_realuse.DEFAULT_TARGETS)
+        with self.assertRaisesRegex(ValueError, "no measured error"):
+            ladder.parse_ladder("30x2,60x4", 60, {}, tune_realuse.TARGET_SUBSETS, (0, 1, 2, 3))

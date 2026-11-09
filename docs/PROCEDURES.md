@@ -613,16 +613,24 @@ decoders.
     (after 20 finished) is the surrogate model's proposal instead of TPE's (`nceval/surrogate.py`;
     `python3 -m nceval.surrogate validate --study NAME` reports its held-out
     error on any study).
-  - `--objective realuse [--real-targets 0,1,3]` searches with the adoption
-    rule's measurement (`nceval/tune_realuse.py`): each trial codes the
-    clips in CBR on the target ladder (the default configuration is the
-    anchor, cached per point), objectives are class-balanced J_real Q_full
-    and Q_low and the CPU ratio, and every J_real guard is a constraint
-    (class Q within `--class-guard`, worst-1 % BD, flicker, buffer
-    compliance; the periodic-key pulse is left to the J_real screen of the
-    selected presets). No noise options or `--ladder` yet (its rung errors
-    are unmeasured for CBR). A trial costs about REAL_COST_FACTOR (3) times
-    a fixed-QP point per ladder point; see docs/handoff/search.md.
+  - `--objective realuse` searches with the adoption rule's measurement
+    (`nceval/tune_realuse.py`): each trial codes the clips in CBR on ladder
+    targets (default 30 frames on targets 0,3, the lowest and highest;
+    `--frames`, `--real-targets 0,1,2,3` for more), the default
+    configuration is the anchor (measured once, cached per point);
+    objectives are class-balanced J_real Q_full and Q_low and the CPU ratio,
+    and every J_real guard is a constraint (class Q within `--class-guard`,
+    worst-1 % BD, flicker, buffer compliance; the periodic-key pulse is left
+    to the J_real screen of the selected presets).
+    `--flicker-objective` makes the objectives J_real quality, dFlicker vs
+    the default (dB) and CPU; `--flicker-anchor svtav1-m12` (or another
+    anchor family) adds the constraint "flicker no worse than that encoder
+    at matched rate". Trial points are cached by parameters and a trial a
+    slice cut short is retried with the same parameters by the next slice
+    (Optuna heartbeat, `tune.TRIAL_RETRIES`), so slices always progress.
+    `--ladder` takes real-use rungs (e.g. `30x2,60x4`) once their errors
+    are in `tune_realuse.REAL_RUNG_SIGMAS`. Cost per trial: see
+    docs/handoff/search.md.
   - `--warm-start STUDY,...` seeds the sampler with earlier studies'
     finished trials (marked `warm_start`, never on a front).
   - **Fidelity (AV1, 2026-11-08):** 60 frames on 6 clips ranks like 150 frames
