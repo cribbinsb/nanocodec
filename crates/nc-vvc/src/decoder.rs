@@ -225,7 +225,7 @@ fn decode_slice(
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("missing VVC end of slice"));
     }
-    crate::filter::apply(&mut picture, &motion, qp);
+    crate::filter::apply(dsp, &mut picture, &motion, qp);
     crate::sao::apply(dsp, &mut picture, &sao);
     Ok((picture, poc))
 }
@@ -285,6 +285,7 @@ impl SliceDecoder<'_, '_> {
             let (px, py) = (x >> shift, y >> shift);
             let pred = match coding.mode {
                 PredictionMode::IntraDc => crate::intra::prediction(
+                    dsp,
                     picture,
                     Some(motion),
                     plane,

@@ -29,7 +29,7 @@ normal backend callbacks, including transform-based `intra_leaf_cost`.
   Rice escape coding, native QP 0–63 and identity chroma QP. DCT-II uses the
   existing shared HEVC transform kernels: integer matrices and scaling match
   for this square 8-bit subset. QP 0 is not generally lossless.
-- Normative short/long deblocking with safe scalar kernels in `nc-dsp`, followed
+- Normative short/long deblocking through shared `nc-dsp` scalar/SIMD dispatch, followed
   by four-class edge-offset SAO using shared DSP statistics/application kernels.
 - CABAC dual-window probability estimates and I/P context initialization.
   Like HEVC, decisions are recorded, filtering chooses SAO, and final syntax is
@@ -61,14 +61,15 @@ are not guaranteed.
 | `coeff.rs`, `coeff_contexts.rs` | Shared encode/decode/cost coefficient walk and tables |
 | `motion.rs`, `inter.rs` | Motion/neighbor grid, merge/AMVP, shared DSP interpolation |
 | `intra.rs`, `recon.rs` | Intra prediction/refinement and shared DSP transforms |
-| `filter.rs`, `nc-dsp/src/vvc_deblock.rs` | Boundary strengths and deblocking kernels |
+| `filter.rs`, `nc-dsp/src/vvc_deblock/` | Boundary strengths and deblocking kernels |
 | `sao.rs` | Edge-offset choice/syntax, shared DSP SAO calls |
 | `decoder.rs` | Bounded parser, reconstruction and reference lifecycle |
 
 The decoder bounds dimensions/QP before allocation and compares headers against
 its supported configuration. Extending headers requires extending validation.
-Neither the shared engine nor VVC depends on another codec crate. Shared DSP
-additions are safe scalar Rust; existing SIMD kernels remain unchanged.
+Neither the shared engine nor VVC depends on another codec crate. VVC pixel kernels use the existing generic SIMD lane framework with scalar
+references and AVX2/NEON/SIMD128 implementations. Quantization, residual addition
+and planner SSE reuse existing shared kernels. See [SIMD handoff](vvc-simd.md).
 
 Two important conformance details: VVC history is oldest-first with five stored
 entries (AMVP examines up to four), and reconstructed reference stride padding

@@ -7,7 +7,7 @@ use crate::{
     recon,
 };
 use nc_common::{
-    Picture, PlaneIndex,
+    Picture, PlaneIndex, PlaneViewMut,
     decode::{DecodeError, Result},
 };
 use nc_dsp::Dsp;
@@ -84,6 +84,7 @@ pub(crate) fn mode(
 }
 
 pub(crate) fn prediction(
+    dsp: &Dsp,
     picture: &Picture,
     grid: Option<&MotionGrid>,
     plane: PlaneIndex,
@@ -131,29 +132,15 @@ pub(crate) fn prediction(
     let corner = r[2 * n];
     let top = &r[2 * n + 1..];
     let left: Vec<_> = r[..2 * n].iter().rev().copied().collect();
-    let dc = (top[..n].iter().chain(&left[..n]).sum::<i32>() + n as i32) / (2 * n as i32);
-    let scale = (2 * n.ilog2() - 2) >> 2;
     let mut out = vec![0; n * n];
-    for dy in 0..n {
-        for dx in 0..n {
-            let wl = 32 >> ((2 * dx) >> scale).min(31);
-            let wt = 32 >> ((2 * dy) >> scale).min(31);
-            let value = match mode {
-                PLANAR => {
-                    let value = (((n - 1 - dx) as i32 * left[dy] + (dx + 1) as i32 * top[n])
-                        + ((n - 1 - dy) as i32 * top[dx] + (dy + 1) as i32 * left[n])
-                        + n as i32)
-                        >> (n.ilog2() + 1);
-                    value + ((wl * (left[dy] - value) + wt * (top[dx] - value) + 32) >> 6)
-                }
-                DC => dc + ((wl * (left[dy] - dc) + wt * (top[dx] - dc) + 32) >> 6),
-                VERTICAL => top[dx] + ((wl * (left[dy] - corner) + 32) >> 6),
-                HORIZONTAL => left[dy] + ((wt * (top[dx] - corner) + 32) >> 6),
-                _ => unreachable!("supported intra prediction mode"),
-            };
-            out[dy * n + dx] = value.clamp(0, 255) as u8;
-        }
-    }
+    let mode = match mode {
+        PLANAR => nc_dsp::VvcIntraMode::Planar,
+        DC => nc_dsp::VvcIntraMode::Dc,
+        HORIZONTAL => nc_dsp::VvcIntraMode::Horizontal,
+        VERTICAL => nc_dsp::VvcIntraMode::Vertical,
+        _ => unreachable!("supported intra mode"),
+    };
+    dsp.vvc_intra_predict(n, mode, top, &left, corner, &mut out);
     out
 }
 
@@ -189,18 +176,22 @@ pub(crate) fn choose(
             for plane in PlaneIndex::ALL {
                 let shift = usize::from(plane != PlaneIndex::Y);
                 let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
-                let pred = prediction(recon, grid, plane, block, selected);
+                let mut pred = prediction(dsp, recon, grid, plane, block, selected);
                 let levels = recon::quantize(dsp, source, plane, x, y, &pred, qp);
-                let residual = recon::inverse(dsp, &levels, qp);
-                let view = source.plane(plane).view();
-                for dy in 0..n {
-                    for dx in 0..n {
-                        let e = (i32::from(pred[dy * n + dx]) + residual[dy * n + dx])
-                            .clamp(0, 255)
-                            - i32::from(view.row(y + dy)[x + dx]);
-                        distortion += (e * e) as u64;
-                    }
-                }
+                let mut predicted = PlaneViewMut::new(&mut pred, n, n, n).unwrap();
+                recon::add(dsp, &mut predicted, &levels, qp);
+                let source = source
+                    .plane(plane)
+                    .region(x as isize, y as isize, n, n)
+                    .unwrap();
+                distortion += u64::from(
+                    dsp.variance(
+                        nc_dsp::BlockSize::new(n, n).unwrap(),
+                        &source,
+                        &predicted.as_view(),
+                    )
+                    .sse,
+                );
                 if levels.iter().any(|&v| v != 0) {
                     crate::coeff::code(&mut bits, &mut snapshot.coeff, &levels, n, shift)
                         .expect("valid coefficients");

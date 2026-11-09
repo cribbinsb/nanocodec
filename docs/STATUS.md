@@ -6,7 +6,10 @@ block path, native CLI encode/decode, and a bounded subset decoder. Initial
 scope is 8-bit 4:2:0, 8–32 quadtree blocks, planar/DC/axis intra, forward inter,
 skip/merge/AMVP, full DCT-II residuals, deblocking and edge-offset SAO. Shared
 engine motion/mode/partition planning and CBR remain in use; transforms,
-interpolation and SAO reuse shared DSP. Colour VUI and key QP offsets work.
+interpolation and SAO reuse shared DSP. VVC prediction/PDPC and deblocking now
+have AVX2/NEON/SIMD128 dispatch; quantization, reconstruction and planner SSE
+reuse shared SIMD kernels (see [SIMD handoff](handoff/vvc-simd.md)). Colour VUI
+and key QP offsets work.
 The streamed eval harness has VVC adapters and FFmpeg/VVdeC gates, but there is
 no performance result or tuned preset. It is not landed.
 See [VVC handoff](handoff/vvc.md) for limitations, decoder gates and next steps.

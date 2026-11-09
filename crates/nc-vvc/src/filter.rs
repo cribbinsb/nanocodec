@@ -14,7 +14,7 @@ const BETA: [i32; 64] = [
     68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88,
 ];
 
-pub(crate) fn apply(picture: &mut Picture, grid: &MotionGrid, qp: u32) {
+pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: u32) {
     for horizontal in [false, true] {
         for y in (0..picture.height()).step_by(4) {
             for x in (0..picture.width()).step_by(4) {
@@ -35,7 +35,7 @@ pub(crate) fn apply(picture: &mut Picture, grid: &MotionGrid, qp: u32) {
                             if sizes[1] >= 32 { 7 } else { 3 },
                         ];
                         let mut samples = gather::<4, 16>(picture, plane, x, y, horizontal);
-                        nc_dsp::vvc_deblock_luma(&mut samples, beta, tc, lengths);
+                        dsp.vvc_deblock_luma(&mut samples, beta, tc, lengths);
                         store(picture, plane, x, y, horizontal, &samples);
                     } else {
                         let perp = if horizontal { y } else { x };
@@ -44,7 +44,7 @@ pub(crate) fn apply(picture: &mut Picture, grid: &MotionGrid, qp: u32) {
                             continue;
                         }
                         let mut samples = gather::<2, 8>(picture, plane, x / 2, y / 2, horizontal);
-                        nc_dsp::vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
+                        dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
                         store(picture, plane, x / 2, y / 2, horizontal, &samples);
                     }
                 }

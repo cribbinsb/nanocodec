@@ -222,6 +222,7 @@ impl CodecBackend for VvcBackend {
             let (x, y) = (block.x >> shift, block.y >> shift);
             let prediction = match decision.mode {
                 PredictionMode::IntraDc => crate::intra::prediction(
+                    &self.dsp,
                     reconstruction,
                     Some(&self.motion),
                     plane,
@@ -300,7 +301,7 @@ impl CodecBackend for VvcBackend {
             .record(block, decision.mode, skip, intra_mode, nonzero);
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        crate::filter::apply(recon, &self.motion, self.qp);
+        crate::filter::apply(&self.dsp, recon, &self.motion, self.qp);
     }
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
