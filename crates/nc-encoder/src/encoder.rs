@@ -1368,6 +1368,12 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             let skip_vector = self.backend.skip_vector(node);
             let search_mv = search_vector(frame.motion, node);
+            // The pre-analysis moments give the source block's energy
+            // exactly, saving a variance pass, where its 8x8 cells hold only
+            // picture samples (not replicated border).
+            let n = node.size();
+            let inside = node.x + n <= self.config.width && node.y + n <= self.config.height;
+            let source_moments = frame.pre.filter(|_| inside);
             let choice = choose_inter_mode(
                 &self.dsp,
                 &mut self.backend,
@@ -1378,6 +1384,7 @@ impl<B: CodecBackend> Encoder<B> {
                 planned,
                 &mut self.decision_scratch,
                 skip_vector,
+                source_moments,
                 &self.frame_decision_params,
                 refresh,
             );

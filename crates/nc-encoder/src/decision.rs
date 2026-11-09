@@ -21,7 +21,7 @@ use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -174,6 +174,8 @@ impl DecisionScratch {
 /// residual statistics the partition planner already measured for this
 /// block (at `search_mv` and the zero vector), if any. `skip_vector` is
 /// the codec's skip-mode vector ([`CodecBackend::skip_vector`]), if any.
+/// `source_moments` is the frame's pre-analysis where its 8x8 moments
+/// cover the block's source samples exactly.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
@@ -185,6 +187,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
     skip_vector: Option<Mv>,
+    source_moments: Option<&PreAnalysis>,
     params: &DecisionParams,
     refresh: Option<&RefreshWindow>,
 ) -> Choice {
@@ -227,7 +230,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         .with_refresh(refresh)
         .with_prediction_scratch(prediction)
         .with_prediction_energy(params.psy_strength > 0.0)
-        .with_row_step(params.distortion_row_step);
+        .with_row_step(params.distortion_row_step)
+        .with_source_moments(source_moments);
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
@@ -400,7 +404,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             dc: dc_error(params, inter_stats, block),
             mv: inter_mv,
         };
-        return intra_or_inter(backend, dsp, source, block, lambda, params, inter);
+        return intra_or_inter(backend, &measurer, block, lambda, params, inter);
     }
 
     let cost = |mv: Mv, stats: Variance| -> (f32, f32) {
@@ -454,7 +458,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         dc,
         mv: inter_mv,
     };
-    intra_or_inter(backend, dsp, source, block, lambda, params, inter)
+    intra_or_inter(backend, &measurer, block, lambda, params, inter)
 }
 
 /// Optional work/quality tradeoff, using already measured seed variance.
@@ -805,8 +809,7 @@ fn dc_error(params: &DecisionParams, stats: Variance, block: &Block) -> f32 {
 /// +0.35dB PSNR-YUV; crowd09 Q47 -1.2% rate at +0.20dB.
 fn intra_or_inter<B: CodecBackend>(
     backend: &B,
-    dsp: &Dsp,
-    source: &Picture,
+    measurer: &Measurer<'_>,
     block: &Block,
     lambda: f32,
     params: &DecisionParams,
@@ -814,7 +817,9 @@ fn intra_or_inter<B: CodecBackend>(
 ) -> Choice {
     let area = (block.size() * block.size()) as f32;
     if inter.distortion + inter.dc > params.intra_gate_variance * area {
-        let intra_distortion = source_variance(dsp, source, block) as f32;
+        // The DC prediction's residual is the source about its mean: its
+        // distortion is the source's AC energy.
+        let intra_distortion = measurer.source_energy() as f32;
         // The DC prediction keeps none of the source's AC energy: its whole
         // energy is the psy penalty ([`crate::psy`]).
         let intra_cost = intra_distortion * (1. + params.psy_strength)
@@ -922,6 +927,12 @@ pub(crate) struct Measurer<'a> {
     /// distortions are measured on the even rows only, at this half-height
     /// size (`None`: every row).
     even_rows: Option<BlockSize>,
+    /// The source block's AC energy once known ([`Self::source_energy`]):
+    /// both the psy term and the intra gate need it.
+    source_energy: Cell<Option<u64>>,
+    /// Pre-analysis whose 8x8 moments give that energy without a variance
+    /// pass, where they cover the block.
+    source_moments: Option<&'a PreAnalysis>,
 }
 
 /// Statistics of a vector intra refresh forbids: a larger distortion than
@@ -959,6 +970,8 @@ impl<'a> Measurer<'a> {
             prediction: None,
             energy: false,
             even_rows: None,
+            source_energy: Cell::new(None),
+            source_moments: None,
         }
     }
 
@@ -1102,9 +1115,27 @@ impl<'a> Measurer<'a> {
         }
     }
 
-    /// The source block's AC energy ([`crate::psy::ac_energy`]).
+    /// Take the source block's AC energy from `pre`'s 8x8 moments, which
+    /// must describe exactly the source samples the block covers.
+    pub(crate) fn with_source_moments(mut self, pre: Option<&'a PreAnalysis>) -> Self {
+        self.source_moments = pre;
+        self
+    }
+
+    /// The source block's AC energy ([`crate::psy::ac_energy`]), found once
+    /// and only when asked for: from the pre-analysis moments where they
+    /// cover the block (the same value), else with a variance pass.
     fn source_energy(&self) -> u64 {
-        ac_energy(self.dsp, self.size, &self.src)
+        if let Some(energy) = self.source_energy.get() {
+            return energy;
+        }
+        let block = &self.block;
+        let energy = self
+            .source_moments
+            .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_size))
+            .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
+        self.source_energy.set(Some(energy));
+        energy
     }
 
     /// AC energy of the prediction at `mv` ([`crate::psy`]): `pixels` when the
@@ -1589,6 +1620,7 @@ mod tests {
             Mv { x: 4, y: 0 },
             None,
             &mut DecisionScratch::default(),
+            None,
             None,
             &params,
             None,

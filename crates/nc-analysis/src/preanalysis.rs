@@ -30,6 +30,8 @@ use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
 
 /// Edge of an analysis block, in luma samples.
 pub const BLOCK: usize = 8;
+/// `BLOCK` as a power of two.
+const BLOCK_LOG2: u8 = 3;
 const BLOCK_PIXELS: u32 = (BLOCK * BLOCK) as u32;
 const SUB_BLOCK: usize = 4;
 const SUB_BLOCK_PIXELS: u32 = (SUB_BLOCK * SUB_BLOCK) as u32;
@@ -54,6 +56,9 @@ const STATIC_SUB_BLOCK_FACTOR: f32 = 2.0;
 pub struct BlockStats {
     /// Mean sample value.
     pub mean: u8,
+    /// Sum of the block's samples, exact (`mean` is rounded). With
+    /// `sum_sq_dev` it gives the block's exact moments ([`Self::sum_sq`]).
+    pub sum: u16,
     /// Sum of squared deviations from the mean (64 x the variance).
     pub sum_sq_dev: u32,
     /// SAD against the co-located block of the previous frame (`None` for
@@ -74,7 +79,44 @@ pub struct PreAnalysis {
     pub mean_luma: f32,
 }
 
+impl BlockStats {
+    /// Sum of the block's squared samples. `sum_sq_dev` is
+    /// `floor((64 * sum_sq - sum^2) / 64)`, which is `sum_sq - ceil(sum^2 / 64)`
+    /// since `64 * sum_sq` is a multiple of 64, so this inverts it exactly.
+    #[must_use]
+    pub fn sum_sq(&self) -> u32 {
+        let sum = u32::from(self.sum);
+        self.sum_sq_dev + (sum * sum).div_ceil(BLOCK_PIXELS)
+    }
+}
+
 impl PreAnalysis {
+    /// `n · variance` of the source luma of the `2^log2_size`-square block
+    /// at (`x`, `y`) (multiples of 8), from the 8x8 moments: the same value
+    /// as measuring the block with the variance kernel against zero. `None`
+    /// for blocks below 8x8 or reaching past the grid.
+    /// Cells overhanging the picture edge hold replicated border samples, so
+    /// callers use it only for blocks inside the analysed picture.
+    #[must_use]
+    pub fn luma_energy(&self, x: usize, y: usize, log2_size: u8) -> Option<u64> {
+        let cells = 1usize << log2_size.checked_sub(BLOCK_LOG2)?;
+        let (col0, row0) = (x / BLOCK, y / BLOCK);
+        let (mut sum, mut sum_sq) = (0u64, 0u64);
+        for r in 0..cells {
+            let run = self.blocks.row_run(col0, row0 + r, cells);
+            if run.len() != cells {
+                return None;
+            }
+            for b in run {
+                sum += u64::from(b.sum);
+                sum_sq += u64::from(b.sum_sq());
+            }
+        }
+        // `Variance::n_variance`: the squared-sum term divides rounding down.
+        let area = 1u64 << (2 * log2_size);
+        Some(sum_sq - sum * sum / area)
+    }
+
     /// Mean 8x8 luma variance of the frame (SVT's `pic_avg_variance`).
     #[must_use]
     pub fn mean_variance(&self) -> f32 {
@@ -135,6 +177,7 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
                         let sad = quad.iter().sum();
                         BlockStats {
                             mean: m.mean_8x8(),
+                            sum: m.sum as u16,
                             sum_sq_dev: m.sum_sq_dev_8x8(),
                             sad_prev: Some(sad),
                             is_static: sad <= limits.block
@@ -146,6 +189,7 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
             }
             _ => blocks.extend(moments.iter().map(|m| BlockStats {
                 mean: m.mean_8x8(),
+                sum: m.sum as u16,
                 sum_sq_dev: m.sum_sq_dev_8x8(),
                 sad_prev: None,
                 is_static: false,
@@ -225,8 +269,8 @@ fn chroma_sads(
 
 #[cfg(test)]
 mod tests {
-    use nc_common::{Picture, PlaneIndex};
-    use nc_dsp::Dsp;
+    use nc_common::{Picture, PlaneIndex, PlaneView};
+    use nc_dsp::{BlockSize, Dsp};
 
     use super::analyze;
 
@@ -272,5 +316,28 @@ mod tests {
         let changed = analyze(&dsp, &b, Some(&a), 0.0);
         assert!(!changed.blocks.get(2, 1).is_static);
         assert!(changed.blocks.get(3, 1).is_static);
+    }
+
+    #[test]
+    fn luma_energy_matches_the_variance_kernel() {
+        let dsp = Dsp::new();
+        let picture = textured(64, 32, 5);
+        let pre = analyze(&dsp, &picture, None, 0.0);
+        let zeros = [0u8; 32 * 32];
+        for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (32, 0, 5)] {
+            let n = 1usize << log2_size;
+            let size = BlockSize::new(n, n).unwrap();
+            let block = picture
+                .plane(PlaneIndex::Y)
+                .region(x as isize, y as isize, n, n)
+                .unwrap();
+            let zeros = PlaneView::new(&zeros, n, n, n).unwrap();
+            let expected = dsp
+                .variance(size, &block, &zeros)
+                .n_variance((n * n) as u32);
+            assert_eq!(pre.luma_energy(x, y, log2_size), Some(u64::from(expected)));
+        }
+        assert_eq!(pre.luma_energy(48, 16, 5), None, "past the grid");
+        assert_eq!(pre.luma_energy(0, 0, 2), None, "below 8x8");
     }
 }
