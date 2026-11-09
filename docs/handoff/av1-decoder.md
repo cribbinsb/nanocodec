@@ -617,7 +617,22 @@ style: synthetic y4m, `aomenc --cpu-used=6 --end-usage=q --cq-level=40
 +0.1% (the lossless transform-size choice per block, `HasChroma`'s mono
 test), MD5s identical.
 
-Remaining 6: multiple tiles (svc-L1T2, L2T1-2, L2T2-2), block quantizer
-deltas (film_grain-50, then film grain), palette (monochrome) and
-palette + intrabc (intra_only-intrabc-extreme-dv).
+Slice 4b (171/176): block quantizer deltas (`read_delta_qindex`,
+§5.11.12, `#[cold]`; `CurrentQIndex` re-derives the dequantiser steps;
+an aomenc `--deltaq-mode=1` stream matches aomdec) and film grain on
+the shown output (`Decoder::grain`, `film_grain::apply` from the saved
+header's parameters, references stay grain-free; `decode` copies the
+grain picture, `decode_shown`/`shown` show it): film_grain-50 passes.
+Loop filter deltas (`delta_lf_present`) are still rejected ("AV1 block
+loop filter deltas"; no vector uses them). Our streams: callgrind
++0.1% (the per-block `ReadDeltas` test), MD5s identical.
 
+Remaining 5: multiple tiles (svc-L1T2, L2T1-2, L2T2-2; the L2 ones are
+two spatial layers, so they may also need scaled references), palette
+(monochrome) and intra-only frames + palette + intrabc
+(intra_only-intrabc-extreme-dv). Tiles need: per-tile symbol readers
+(`tile_size_minus_1`), each tile starting from the frame's CDFs with
+`context_update_tile_id`'s kept, above contexts cleared per tile, and
+tile bounds (not frame bounds) in every availability test (AvailU/L,
+corners, MV stack `is_inside`, OBMC/warp neighbours, CfL/edge filter
+contexts), LR reference coefficients and delta state reset per tile.

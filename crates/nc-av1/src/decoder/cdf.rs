@@ -9,11 +9,11 @@ use crate::decoder_range::{Cdf, DecoderDefaults};
 use crate::mvcoding::DecoderMvCdfs;
 use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, COMP_BWDREF_CDF, COMP_GROUP_IDX_CDF,
-    COMP_INTER_CDF, COMP_REF_CDF, COMP_REF_TYPE_CDF, COMPOUND_IDX_CDF, COMPOUND_TYPE_CDF, DRL_CDF,
-    FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF, INTERINTRA_CDF,
-    INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF, NEWMV_CDF, OBMC_CDF,
-    PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF, SKIP_MODE_CDF,
-    SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
+    COMP_INTER_CDF, COMP_REF_CDF, COMP_REF_TYPE_CDF, COMPOUND_IDX_CDF, COMPOUND_TYPE_CDF,
+    DELTA_Q_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF,
+    INTERINTRA_CDF, INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF,
+    NEWMV_CDF, OBMC_CDF, PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF,
+    SKIP_MODE_CDF, SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
     UNI_COMP_REF_CDF, UV_MODE_CDF, WEDGE_IDX_CDF, WEDGE_INTERINTRA_CDF, WIENER_RESTORE_CDF,
     Y_MODE_CDF, ZEROMV_CDF,
 };
@@ -94,6 +94,8 @@ pub(super) struct Cdfs {
     /// `use_obmc` and `motion_mode`, by block size.
     pub obmc: [Cdf<2>; 22],
     pub motion_mode: [Cdf<3>; 22],
+    /// `delta_q_abs`.
+    pub delta_q: Cdf<4>,
     /// Transform-type and coefficient CDFs.
     pub coefficients: CoefficientCdfs,
 }
@@ -142,6 +144,7 @@ impl Cdfs {
             wedge_index: WEDGE_IDX_CDF.cdfs(),
             obmc: OBMC_CDF.cdfs(),
             motion_mode: MOTION_MODE_CDF.cdfs(),
+            delta_q: Cdf::new(DELTA_Q_CDF),
             coefficients: CoefficientCdfs::new(q_ctx),
         }
     }
@@ -197,6 +200,7 @@ impl ResetCounters for Cdfs {
         self.wedge_index.reset_counters();
         self.obmc.reset_counters();
         self.motion_mode.reset_counters();
+        self.delta_q.reset_counters();
         self.coefficients.reset_counters();
     }
 }

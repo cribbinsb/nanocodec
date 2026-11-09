@@ -49,6 +49,9 @@ pub(super) struct FrameParameters {
     pub reference_select: bool,
     /// `SkipModeFrame[]` when `skip_mode_present`.
     pub skip_mode_frames: Option<[i8; 2]>,
+    /// `delta_q_res` (a shift) when superblocks code `delta_q_abs`
+    /// (`delta_q_present`).
+    pub delta_q_res: Option<u8>,
 }
 
 /// The block layer's frame parameters for `h`.
@@ -64,7 +67,6 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         FrameType::Switch => return Err(DecodeError::Unsupported("AV1 switch frames")),
     };
     check_coding_tools(h)?;
-    check_filters(h)?;
     let q = &h.quant;
     if q.qm.is_some() {
         unsupported("AV1 quantizer matrices")?;
@@ -94,6 +96,7 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         skip_mode_frames: h
             .skip_mode_frames
             .map(|frames| frames.map(|name| name as i8)),
+        delta_q_res: h.delta.q_present.then_some(h.delta.q_res),
     })
 }
 
@@ -111,16 +114,8 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     if h.segmentation.enabled {
         unsupported("AV1 segmentation")?;
     }
-    if h.delta.q_present {
-        unsupported("AV1 block quantizer deltas")?;
-    }
-    Ok(())
-}
-
-/// Output filters.
-fn check_filters(h: &FrameHeader) -> Result<(), DecodeError> {
-    if h.film_grain.apply_grain {
-        unsupported("AV1 film grain")?;
+    if h.delta.lf_present {
+        unsupported("AV1 block loop filter deltas")?;
     }
     Ok(())
 }

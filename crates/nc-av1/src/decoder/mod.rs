@@ -42,13 +42,6 @@ mod cdef;
 mod cdf;
 mod coefficients;
 mod deblock;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "film grain is wired in with the output path (AV1 decoder handoff, piece 4)"
-    )
-)]
 mod film_grain;
 mod frame_header;
 mod motion;
@@ -101,6 +94,9 @@ pub struct Decoder {
     /// The frame the last successful [`Decoder::decode_shown`] showed,
     /// held until the next decode.
     shown: Option<Rc<SavedFrame>>,
+    /// That frame with film grain (§7.18.3), when its parameters apply
+    /// grain: what is shown in its place (references stay grain-free).
+    grain: Option<Picture>,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -125,6 +121,7 @@ impl Decoder {
             maps: tile::FrameMaps::new(),
             field: MotionField::default(),
             shown: None,
+            grain: None,
         }
     }
     /// Return a picture [`Decoder::decode`] produced once the caller is done
@@ -146,12 +143,15 @@ impl Decoder {
     /// Returns [`DecodeError`] for malformed, truncated or unsupported syntax,
     /// missing references, or dimensions beyond the supported allocation limit.
     pub fn decode(&mut self, temporal_unit: &[u8]) -> Result<Picture, DecodeError> {
-        self.release_shown();
-        let saved = self.decode_unit(temporal_unit)?;
-        let size = &saved.header.size;
-        let mut output = self.pictures.take(size.upscaled_width, size.height, 0)?;
-        visible(&saved).copy_to(&mut output);
-        self.shown = Some(saved);
+        self.decode_shown(temporal_unit)?;
+        let (width, height) = self
+            .shown()
+            .map(|shown| (shown.width(), shown.height()))
+            .expect("a frame was just shown");
+        let mut output = self.pictures.take(width, height, 0)?;
+        if let Some(shown) = self.shown() {
+            shown.copy_to(&mut output);
+        }
         self.release_shown();
         Ok(output)
     }
@@ -164,7 +164,9 @@ impl Decoder {
     pub fn decode_shown(&mut self, temporal_unit: &[u8]) -> Result<(), DecodeError> {
         // Release the previous frame first, so this one can reuse it.
         self.release_shown();
-        self.shown = Some(self.decode_unit(temporal_unit)?);
+        let saved = self.decode_unit(temporal_unit)?;
+        self.grain = self.add_grain(&saved)?;
+        self.shown = Some(saved);
         Ok(())
     }
 
@@ -172,12 +174,32 @@ impl Decoder {
     /// successful [`Decoder::decode_shown`] showed.
     #[must_use]
     pub fn shown(&self) -> Option<ShownPicture<'_>> {
-        self.shown.as_deref().map(visible)
+        let saved = self.shown.as_deref()?;
+        Some(match &self.grain {
+            Some(grain) => frame_window(grain, &saved.header.size),
+            None => visible(saved),
+        })
+    }
+
+    /// `saved` with film grain added (§7.18.3), or `None` when its
+    /// parameters apply none.
+    fn add_grain(&mut self, saved: &SavedFrame) -> Result<Option<Picture>, DecodeError> {
+        let params = &saved.header.film_grain;
+        if !params.apply_grain {
+            return Ok(None);
+        }
+        let size = (saved.header.size.upscaled_width, saved.header.size.height);
+        let mut output = self.pictures.take(size.0, size.1, 0)?;
+        film_grain::apply(params, &saved.picture, size, &mut output)?;
+        Ok(Some(output))
     }
 
     /// Drop the hold on the shown frame; its picture is reused once no
     /// slot holds it either.
     fn release_shown(&mut self) {
+        if let Some(grain) = self.grain.take() {
+            self.pictures.give(grain);
+        }
         if let Some(frame) = self.shown.take().and_then(|f| Rc::try_unwrap(f).ok()) {
             self.pictures.give(frame.picture);
         }
@@ -324,9 +346,6 @@ impl Decoder {
         index: usize,
         header: &FrameHeader,
     ) -> Result<Rc<SavedFrame>, DecodeError> {
-        if header.film_grain.apply_grain {
-            return Err(DecodeError::Unsupported("AV1 film grain"));
-        }
         let saved = Rc::clone(self.slot(index as u8)?);
         if header.refresh_frame_flags != 0 {
             self.refresh(&saved, header.refresh_frame_flags);
@@ -543,8 +562,12 @@ fn slot_header(h: &FrameHeader) -> SlotHeader {
 /// The visible samples of a decoded frame: its upscaled size, from the
 /// top left of the (8x8-padded) picture.
 fn visible(saved: &SavedFrame) -> ShownPicture<'_> {
-    let size = &saved.header.size;
-    ShownPicture::window(&saved.picture, (0, 0), (size.upscaled_width, size.height))
+    frame_window(&saved.picture, &saved.header.size)
+}
+
+/// The visible samples (the upscaled frame size) of `picture`.
+fn frame_window<'a>(picture: &'a Picture, size: &frame_header::FrameSize) -> ShownPicture<'a> {
+    ShownPicture::window(picture, (0, 0), (size.upscaled_width, size.height))
         .expect("the picture covers the frame")
 }
 

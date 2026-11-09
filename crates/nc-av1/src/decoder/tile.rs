@@ -86,6 +86,10 @@ pub(super) struct FrameDecoder<'a> {
     left: [Vec<u8>; 3],
     /// Dequantiser steps of each plane.
     steps: [Steps; 3],
+    /// `CurrentQIndex`, which `delta_q_abs` moves (§5.11.12).
+    current_q: u32,
+    /// `ReadDeltas`: the superblock's first block codes its deltas.
+    read_deltas: bool,
     pub(super) recon: Picture,
     /// The reference pictures by reference name (`LAST_FRAME` ..
     /// `ALTREF_FRAME`; index 0 unused).
@@ -134,6 +138,13 @@ pub(super) struct SequenceTools {
 
 /// Luma samples per mode-info unit (`MI_SIZE`).
 const MI_SIZE: usize = 1 << MI_SIZE_LOG2;
+/// `DELTA_Q_SMALL`: `delta_q_abs` values coded directly; the largest
+/// escapes to `delta_q_rem_bits` (3 bits) and `delta_q_abs_bits`.
+const DELTA_Q_SMALL: usize = 3;
+const DELTA_Q_REM_BITS: u32 = 3;
+/// The range of `CurrentQIndex` (§5.11.12: `Clip3(1, 255, ...)`).
+const MIN_DELTA_QINDEX: i32 = 1;
+const MAX_QINDEX: i32 = 255;
 /// Smallest side of skip-mode blocks (8 samples), 4x4 units.
 const SKIP_MODE_MIN_MI: usize = 2;
 /// 4x4 units per side of the largest superblock.
@@ -253,6 +264,7 @@ impl<'a> FrameDecoder<'a> {
             .saved_sides
             .filter(|_| header.kind == FrameKind::Inter)
             .map(|_| SavedMotion::new(mi_cols, mi_rows));
+        let base_q_idx = header.base_q_idx;
         let plane_steps = header
             .quant_deltas
             .map(|deltas| steps(header.base_q_idx, deltas));
@@ -272,6 +284,8 @@ impl<'a> FrameDecoder<'a> {
             ],
             left: [vec![0; sb_mi], vec![0; sb_mi / 2], vec![0; sb_mi / 2]],
             steps: plane_steps,
+            current_q: base_q_idx,
+            read_deltas: false,
             recon,
             references,
             inter_tools,
@@ -321,6 +335,7 @@ impl<'a> FrameDecoder<'a> {
             for x in (0..self.header.width).step_by(side) {
                 let (mi_col, mi_row) = (x / MI_SIZE, y / MI_SIZE);
                 self.decoded.start_superblock(mi_col, mi_row);
+                self.read_deltas = self.header.delta_q_res.is_some();
                 if let Some(lr) = &mut self.restoration {
                     lr.read_superblock(r, &mut self.cdfs, (mi_col, mi_row), side / MI_SIZE)?;
                 }
@@ -462,6 +477,10 @@ impl<'a> FrameDecoder<'a> {
         if !skip {
             self.read_cdef(r, (mi_col, mi_row), block.units())?;
         }
+        if self.read_deltas {
+            self.read_delta_qindex(r, size, skip)?;
+            self.read_deltas = false;
+        }
         let inter = skip_mode
             || inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
         if inter {
@@ -484,6 +503,45 @@ impl<'a> FrameDecoder<'a> {
     ) -> Result<bool, DecodeError> {
         Ok(size.width_mi().min(size.height_mi()) >= SKIP_MODE_MIN_MI
             && r.boolean(&mut self.cdfs.skip_mode[near.skip_mode_context()])?)
+    }
+    /// `read_delta_qindex()` (§5.11.12) of a superblock's first block: a
+    /// new `CurrentQIndex`, and the dequantiser steps that follow it
+    /// (§7.12.2 `get_qindex`).
+    // Out of line: our own streams code no quantizer deltas.
+    #[cold]
+    #[inline(never)]
+    fn read_delta_qindex(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        size: BlockSize,
+        skip: bool,
+    ) -> Result<(), DecodeError> {
+        let Some(res) = self.header.delta_q_res else {
+            return Ok(());
+        };
+        if size == self.superblock && skip {
+            return Ok(());
+        }
+        let mut abs = r.symbol(&mut self.cdfs.delta_q, DELTA_Q_SMALL + 1)? as u32;
+        if abs == DELTA_Q_SMALL as u32 {
+            let rem_bits = r.literal(DELTA_Q_REM_BITS)? + 1;
+            abs = r.literal(rem_bits)? + (1 << rem_bits) + 1;
+        }
+        if abs != 0 {
+            let delta = if r.literal(1)? == 1 {
+                -(abs as i32)
+            } else {
+                abs as i32
+            };
+            let q = self.current_q as i32 + (delta << res);
+            self.current_q = q.clamp(MIN_DELTA_QINDEX, MAX_QINDEX) as u32;
+            let current_q = self.current_q;
+            self.steps = self
+                .header
+                .quant_deltas
+                .map(|deltas| steps(current_q, deltas));
+        }
+        Ok(())
     }
     /// An intra block (§5.11.7, §5.11.22): its modes, transform size and
     /// residual, then the state later blocks and the loop filters read.
