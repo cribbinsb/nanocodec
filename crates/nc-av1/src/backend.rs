@@ -410,7 +410,16 @@ nc_encoder::param_group! {
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
         inter_tx_split_concentration: 0.0, [0.0, 4.0],
             "try the transform split only where the largest quarter's prediction error exceeds this multiple of the quarters' mean (0 tries every block): higher is faster",
-        loop_filter: 0.0, [0.0, 1.0],
+        // Default 1 (was 0, rejected on VMAF v1 alone): J_real staged TRAIN
+        // (18 clips, real-use CBR, PSNR-YUV / VMAF NEG / MS-SSIM BD) -6.8% /
+        // -1.2% / -6.9%, quality -5.1%, 0/18 clips worse, no guard; VMAF v1
+        // +0.2% is what rejected it before. Callgrind +4.5% (crowd09) /
+        // +10.5% (bodycam_airport) at q200 after the SIMD kernel, so J_real
+        // -3.6% at the Default's k 0.2. VAL (11 clips, full gate) -6.6%,
+        // 0/11 worse; long-GOP single-key gain holds over 900 frames. Fast
+        // pins 0 (+9.0% there, J ≈ 0 at k 0.6). Evidence
+        // `docs/handoff/av1.md` (J_real recheck).
+        loop_filter: 1.0, [0.0, 1.0],
             "deblocking loop filter: 1 filters block edges at libaom's pick-from-Q level before CDEF (AV1 §7.14)",
         loop_filter_level_scale: 1.0, [0.0, 2.0],
             "multiplier on the pick-from-Q deblocking level: lower smooths block edges less (keeps more texture)",

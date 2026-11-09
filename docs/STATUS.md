@@ -54,6 +54,12 @@ checkpoints were preserved. Start with [next-agent handover](handoff/next-agent.
 for accepted state, experimental branches and exact resume instructions. Historical
 “running” statements below are superseded by that handover.
 
+**2026-11-09 (VMAF-v1 defaults rechecked under J_real):** AV1 Default now
+deblocks (`av1.loop_filter = 1`): full TRAIN J_real quality −5.1%, 0/18 clips
+worse, +7.5% instructions (J_real −3.6% at k 0.2). It was rejected on VMAF v1
+alone; Fast keeps it off. HEVC rounding/chroma offset/SAO/shave and AV1 rounding,
+chroma delta-q and CDEF secondary are all kept: see the HEVC and AV1 handoffs.
+
 **2026-11-08 (AV1 transform trees, deblocking):** both landed default off
 and registered for the joint search. Inter transform trees
 (`av1.inter_tx_split`): −3% BD ungated but +15–25% CPU; the best gate

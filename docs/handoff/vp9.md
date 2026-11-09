@@ -147,6 +147,17 @@ AVX2 / NEON / SIMD128 (Astra: about -25% more on x86).
 4. The bodycam P-frame efficiency gap to HEVC/AV1 (airport).
 5. With AV2 ported, delete `OWN_PICTURE_PIPELINE` and add a tools/ci check
    that every backend uses the engine's block path.
+6. Defaults that were adopted on VMAF v1 or on PSNR plus VMAF v1, and that
+   still need a J_real screen. Re-check list from 2026-11-09; HEVC and AV1
+   results are in their handoffs.
+   - `vp9.chroma_rounding` 2 → 0: it was chosen for VMAF's chroma feature.
+     The vmafneg-recheck screen was interrupted before a stage finished.
+   - `vp9.chroma_sse_weight` 4 → 1: not run.
+   - `vp9.chroma_delta_q` −8 → 0: the vp9-quality agent's J_real queue
+     covers it.
+   The HEVC and AV1 chroma screens point the same way. Finer chroma buys
+   PSNR-YUV, and NEG / MS-SSIM / PSNR-Y pay for it. So expect neutral
+   results, and judge them on J_real, not on VMAF v1.
 
 ## Gotchas
 

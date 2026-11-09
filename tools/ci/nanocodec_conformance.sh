@@ -147,7 +147,8 @@ for entry in "${AV1_INTER_MATRIX[@]}"; do
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
   refresh_args=()
   [[ ${refresh:-0} != 0 ]] && refresh_args+=(--intra-refresh "$refresh")
-  [[ ${loop_filter:-0} != 0 ]] && refresh_args+=(--param av1.loop_filter=1)
+  # Explicit both ways: the AV1 Default filters (av1.loop_filter = 1).
+  refresh_args+=(--param "av1.loop_filter=${loop_filter:-0}")
   [[ ${tx_split:-0} != 0 ]] && refresh_args+=(--param av1.inter_tx_split=1)
   "$NANOCODEC" encode --codec av1 --input "$src" --width "$w" --height "$h" --fps 30 \
     --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \

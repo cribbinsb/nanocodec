@@ -151,6 +151,7 @@ class StressCase:
             flags += ["--bitrate", kbps(CBR_HIGH), "--rate-change", f"{RATE_STEP_FRAME}:{kbps(CBR_LOW)}"]
         else:
             flags += ["--bitrate", kbps(CBR_LOW if f.rate == "cbr-low" else CBR_HIGH)]
-        if f.loop_filter:
-            flags += ["--param", "av1.loop_filter=1"]
+        if self.codec == Codec.AV1:
+            # Explicit both ways: the AV1 Default filters (av1.loop_filter = 1).
+            flags += ["--param", f"av1.loop_filter={int(f.loop_filter)}"]
         return flags

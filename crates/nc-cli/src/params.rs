@@ -200,6 +200,8 @@ mod tests {
         expected.set("decision.subpel_move_bias_nonzero", 1.1);
         expected.set("decision.subpel_fractional_bias", 1.1);
         expected.set("decision.refine_cheap_vector", 0.0);
+        // Fast keeps deblocking off when the Default adopted it.
+        expected.set("av1.loop_filter", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

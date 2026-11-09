@@ -1,5 +1,76 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Defaults chosen on VMAF v1, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
+
+Why: the realboard review (`reports/realboard-2026-11-08-2256.md`) found
+that our lead over SVT under VMAF v1 is mostly VMAF's enhancement gain.
+Under VMAF NEG we are about level with SVT. So defaults adopted on VMAF v1
+(alone, or with PSNR) were re-screened.
+
+Metric: J_real throughout (`nceval.screen`, real-use CBR ladder; PSNR-YUV,
+VMAF NEG and MS-SSIM BD; worst-1%, flicker and pulse guards), staged on
+TRAIN. Values below are class-balanced J_real / PSNR-YUV / NEG / MS-SSIM,
+and PSNR-Y is luma-only BD from the same cached points. The fixed-QP proxy
+(`--mode cqp`) was not used, because it scores VMAF v1, the very metric
+in doubt.
+
+Binaries: 9b55ae3 (old) or 644e8c1 / 1b59d89 (new). Each screen compares
+two settings on one binary.
+
+- **`av1.loop_filter` 0 → 1: ADOPTED in Default.** It was rejected
+  before only because VMAF v1 penalised it (TRAIN v1 +0.2% here;
+  bodycam_airport VAL v1 +103% while every other metric gains).
+  - Full TRAIN, 18 clips, 150 frames: quality −5.1% (J_real full
+    −5.0%, low −5.2%), PSNR-YUV −6.8%, NEG −1.2%, MS-SSIM −6.9%,
+    worst-1% Y −5.9%. 0/18 clips worse; every class better (bodycam
+    −10.3%, texture −2.7%); flicker +0.00 dB, key pulse −0.11 dB, no
+    guard trips.
+  - Periodic-key (2 s) pulse: −0.20 dB.
+  - VAL (full gate, all 11 natural clips): quality −6.6%, PSNR-YUV
+    −9.3%, NEG −1.3%, MS-SSIM −8.9%. 0/11 clips worse, no guard trips,
+    J_real −5.1% at k 0.2. Every class better; homes390 −4.7% (PSNR
+    −7.1%, NEG −2.3%). VMAF v1 +12.0% (bodycam_airport +103%): that is
+    the artefact the old verdict rested on.
+  - Long GOP: one key frame, CBR 300/600 kbps, on
+    long_bodycam_airport_seg3 (720 frames) and long_crowd_mot20_02 (900
+    frames). Same rate; PSNR-Y +0.2 to +0.6 dB in every tenth of the clip
+    with no decay, and NEG and MS-SSIM up at every point.
+  - Evidence: `~/nanocodec-data/work/vmafneg/` holds the screen logs
+    (`av1_lf1_h.log`, `av1_lf1_val.log`), `av1_lf1_longgop.log`, and the
+    scripts `longgop.py` and `luma_bd.py` (luma-only BD from cached
+    points).
+  - Cost after the SIMD kernel (fd0d0c8) and edge-walk refactor (16ee850):
+    callgrind on 20 frames at q200 (720p), Default +4.5% on crowd_mot17_09
+    and +10.5% on bodycam_airport (mean +7.5%), so J_real at k 0.2 is
+    −3.6%. Streams from 1b59d89 and 7f2766c are byte-identical, so the
+    quality terms carry over.
+  - Fast: +5.4% / +12.6% (mean +9.0%). With a similar quality gain, J_real
+    at k 0.6 is about +0.3%, so Fast pins `av1.loop_filter = 0`. This was
+    not screened on the Fast preset itself.
+  - Earlier screens on the portable kernel agree (proxy-4 −4.8% old,
+    −4.4% new).
+- **`av1.inter_rounding_q7` 48 (exact old default):**
+  - → 32 (old, proxy-6): −1.8 / −3.1 / +2.2 / −3.9. Worst-1% NEG +5.2%
+    (bodycam +14%) trips a guard, so WORSE.
+  - → 56 (new, proxy-4): +3.6, with six class/worst guards. KEEP 48.
+- **`av1.chroma_delta_q` −32 (Default; Fast −24):** neither direction
+  pays. The trade is chroma bits (PSNR-YUV) against luma (NEG, MS-SSIM,
+  PSNR-Y):
+
+  | value | stage | J_real | PSNR-YUV | NEG | MS-SSIM | PSNR-Y |
+  |---|---|---|---|---|---|---|
+  | −40 (new) | proxy-6 | +0.3 | −1.6 | +1.4 | +1.0 | +1.1 |
+  | −24 (old) | proxy-6 | −0.2 | +1.8 | −1.2 | −1.4 | −1.1 |
+  | −16 (new) | proxy-4 | +1.1 | +5.7 | −1.5 | −1.1 | −1.3 |
+  | 0 (new) | proxy-4 | +2.5 (pan class guard) | +12.7 | −3.4 | −2.6 | −2.7 |
+
+  KEEP −32. A −24 Default would be neutral, within the proxy-6 sigma
+  (1.0%).
+- **`av1.cdef_local_strong_secondary` 2 → 1** (old, proxy-4): +1.0, the
+  worst-1% Y guard trips (+2.7%). KEEP 2.
+- Not run (queue stopped for the loop-filter re-screen):
+  `av1.cdef_per_superblock` 1 → 0. Callgrind −1.7% / −1.9%.
+
 ## Fine-quantiser level cap (2026-11-08, av1-fineq agent)
 
 Bug (adversarial review): flat frames alternating Y=0/255 reconstructed white
@@ -419,7 +490,8 @@ CDEF. Levels: libaom pick-from-Q, `av1.loop_filter_level_scale`,
 `av1.loop_filter_sharpness`. Bit-exact with aomdec/dav1d/our decoder; four
 conformance cases. Cost: about +20% instructions (crowd 720p q200).
 
-Not adopted: it wins PSNR everywhere but loses VMAF on textured/noisy clips
+Superseded 2026-11-09: adopted in Default under J_real (see the recheck section at the top);
+the loss below is VMAF v1 only. Original verdict, not adopted: it wins PSNR everywhere but loses VMAF on textured/noisy clips
 at every strength. Staged TRAIN 60f PSNR-YUV/V1 BD: full level −5.46/+1.53,
 ×0.5 −4.64/+1.85, sharpness 4 −3.94/+2.37, ×0.5+sharp4 −3.36/+2.10; meva
 +8 to +12% V1, pan0223/pp22_004/bdd_c497 +5 to +8%. ×0.25 on meva+pp22 still

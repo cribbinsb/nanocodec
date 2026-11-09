@@ -3,6 +3,37 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Defaults chosen on VMAF, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
+
+Metric: J_real (`nceval.screen` real-use CBR ladder; PSNR-YUV, VMAF NEG
+and MS-SSIM BD, plus the worst-1%, flicker and pulse guards), staged on
+TRAIN. The fixed-QP proxy was skipped because it scores VMAF v1. Values are
+class-balanced J_real / PSNR-YUV / NEG / MS-SSIM; PSNR-Y is luma-only BD
+from the same points. Binaries: 9b55ae3 (old) or 644e8c1 (new), one binary
+per screen. dCPU is callgrind on 20 frames at qp36 (crowd_mot17_09 /
+bodycam_airport). No HEVC default changed.
+
+- **`hevc.inter_rounding` 128** (adopted 954ad5e on legacy NEG):
+  - → 85 (old, proxy-4): +1.5 / +0.6 / +3.8 / +0.5. Every clip is worse
+    and worst-1% Y is +6.2%. KEEP.
+  - → 160 (old, proxy-4): +0.3, NEG −1.6, but worst-1% Y +12.8% and
+    worst-1% NEG +2.5% (guards); +1.8% / +2.0% instructions. KEEP.
+- **`hevc.chroma_qp_offset` −3:** the trade is chroma bits against luma.
+  KEEP −3.
+  - → 0 (old, proxy-4): +1.6 / +6.5 / −1.5 / −1.2, PSNR-Y −1.1%. Guards:
+    pan class Q_low +3.4, worst-1% Y +3.9.
+  - → −6 (new, proxy-6): +1.4 / −2.4 / +3.4 / +2.9, PSNR-Y +3.5%. Guards:
+    bodycam class and worst-1% Y/NEG.
+  - +3 queued, not run.
+- **`hevc.sao_luma` 1 → 0** (old, proxy-4): +4.4 / +13.7 / −6.6 / +10.6,
+  worst-1% Y +25.9%. NEG prefers no luma SAO, but everything else loses
+  heavily. KEEP on.
+- **`hevc.sao_chroma` 1 → 0** (new, proxy-6): −0.2, every term within
+  ±0.4, no guard. Instructions −1.6% / −3.2%: quality-neutral, so a
+  Fast-preset speed candidate. Default stays on.
+- **`hevc.shave_gap` 8 → 0** (new, proxy-4): +1.7 / +1.0 / +2.6 / +1.3.
+  Guards: pan class Q_low, worst-1% NEG. KEEP 8.
+
 ## Texture / VMAF NEG vs x265 superfast (2026-11-09)
 
 Pristine texture clips (adv12 held-out: Riverbed, TreesAndGrass,
