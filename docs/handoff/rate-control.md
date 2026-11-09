@@ -199,6 +199,18 @@ still and keep the boost. Product paths: the C API has
 worker holds frame 0 and returns it with frame 1 (`previous`), checked by
 `web/tests/browser-product-smoke.py`.
 
+Landed: f5f97b2e (mechanism, H.264/AV1/HEVC), f1063f0c (C API, WASM,
+demo), aa548993 (VP9), b00557f8 (AV2).
+
+**VP9 first key vs HEVC (checked, no change).** The VP9 agent saw VP9's
+first key ~30% above HEVC's on crowd/lowlight (single key, 300 kb/s). The
+lookahead does not fire there (still camera). crowd_pp22_027 frame 0:
+HEVC 15.9 kB (QP 35, buffer 0.68), VP9 21.2 kB (qindex 147, 0.96), AV1
+20.9 kB (147, 0.95). The key budget is codec-independent; VP9 and AV1 land
+on it and HEVC's bootstrap undershoots it, so VP9's key is not oversized.
+Shrinking crowd keys lost before (blanket cap +2..+11%, VP9 bootstrap 0.04
++4%); the VP9-vs-HEVC crowd gap is more likely in the inter frames.
+
 ### Quality ceiling: targets are ceilings (2026-11-08)
 
 Policy (Mark): the CBR target is a ceiling; bits that stop buying quality are
