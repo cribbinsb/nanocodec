@@ -13,9 +13,10 @@
 - Shared files (`backend.rs`, `sao.rs`): small, separate hunks; say here
   before restructuring one. Decoder changes go through Astra.
 
-## 64x64 CTUs: decoder support needed (for Astra; encoder work deferred)
+## 64x64 CTUs: decoder support needed
 
-Deferred until the decoder conformance work lands more. An encoder with
+Now owned by the dedicated CTU64 agent (worktree `vvc-ctu64`, encoder and
+our decoder, `vvc.ctu_size`). An encoder with
 64x64 CTUs (`sps_log2_ctu_size_minus5` 1, QT from 64, max TB 32) needs the
 decoder to handle: CTU size 64 in the SPS and the CTU/SAO/ALF-off loops
 (SAO parameters per 64x64 CTB, `sao_merge_left/up` across 64-wide CTBs);
@@ -49,6 +50,31 @@ browser bench clips and settings, streams in `~/nanocodec-data/work/wasm-perf3/v
   and chroma 203M. The nc-dsp kernels are wasm-perf3's from 2026-11-09 night. The CPU agent
   is landing an in-place 8-line luma kernel (`vvc_deblock/inplace.rs`).
 - `inter::predict` 1.29G (10.8 %), `sao::apply` 512M, `intra::prediction` 465M.
+
+## vvc-next2 (2026-11-09, fourth session): deblocking, process gap
+
+- **Process gap (a), proxy-4 adoptions**: the full staged TRAIN
+  confirmation exists (`gap-a.log`: TRAIN J_real -21.0%, no BD guard); the
+  one open item is its periodic-key pulse (+0.84 dB). `rate.key_level_offset`
+  3 vs 6 gave byte-identical streams through proxy-6 (`klo3.log`, J 0.0%):
+  that floor never binds for VVC, so the pulse needs another lever (key QP
+  offset / key budget; quality agent's board will show the current value).
+- **Deblocking** (exact): `filter::apply` walks coded blocks
+  (`MotionGrid::block_side`, a7472f59, P -0.4%) and filters luma 8 lines
+  in place (`Dsp::vvc_deblock_luma_edge`, df5c8263, P -2.5%; checkasm
+  AVX2/NEON/SIMD128). The nc-dsp `vvc_deblock` kernels now belong to the
+  wasm-perf3 agent; chroma still gathers in `filter::edge`.
+- Jetson (vvc-timing.sh) at df5c8263: crowd_mot17_09 4.91 / 2.25 s =
+  **2.19x**, bodycam_bc1 6.99 / 2.96 s = **2.36x** HEVC (were 2.39x / 2.62x).
+- Crowd P frame now 165M (x86 callgrind): encode_block 76M (quantise 29M,
+  P-frame intra luma RD 17.6M + direction proxy 13.7M), SAO ~27M (stats
+  17.6M; `code_picture` self 9.9M is the inlined `sao::decide`/`apply`:
+  the 8-value offset search per category and class, and the whole-picture
+  clone in `sao::apply`), deblocking 13.1M, engine decision 29M.
+- Next (CPU): fused 4-class SAO statistics in the quality agent's
+  `sao::ctu_statistics` seam (once landed); a closed-form offset search
+  and no picture clone in SAO; P-frame intra RD cost (exact: skip the
+  inverse transform for candidates whose bits alone exceed the best cost).
 
 ## vvc-next2 (2026-11-09, third session): intra CPU
 
