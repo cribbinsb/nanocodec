@@ -375,6 +375,17 @@ avmdec, dav2d and our decoder.
   `OWN_PICTURE_PIPELINE` hook (with the VP9 agent), plus a CI check that no
   backend bypasses the block path.
 
+## Key-frame guard (branch `av2-keyguard`, 2026-11-09)
+
+The coordinator's guard is a key frame ≤ 10 P frames (crowd_mot17_09 720p,
+q180, intra period 300, callgrind). At b7622be: key 2310M, P 202.8M
+(11.4x). New defaults `av2.intra_chroma_candidates=7`,
+`av2.key_plan_chroma=0`, `av2.intra_layouts_per_candidate=0`: key 1917M,
+P 198.0M (9.7x); J_real proxy-4 vs the old defaults −2.1% (quality full
+−0.0%, low −0.1%, dCPU −3.4%, no guard). Rejected: `planner.intra_min_log2=4`
++ chroma 7 (9.7x too) failed the class guard: static +4.2% (the key frame
+carries a static sequence; 8×8 key leaves matter there).
+
 ## Real-use features (branch `av2-layers`, 2026-11-09)
 
 - **Temporal layers L1T2/L1T3.** The sequence header carries
