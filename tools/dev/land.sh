@@ -47,9 +47,9 @@ root=$(git rev-parse --show-toplevel)
 # (HEAD, on top of $2) changes.
 overlaps() {
     local arrived mine
-    arrived=$(git diff --name-only "$1" "$2" | sort)
-    mine=$(git diff --name-only "$2" HEAD | sort)
-    [[ -n "$(comm -12 <(printf '%s\n' "$arrived") <(printf '%s\n' "$mine") | sed '/^$/d')" ]]
+    arrived=$(git diff --name-only "$1" "$2" | LC_ALL=C sort -u)
+    mine=$(git diff --name-only "$2" HEAD | LC_ALL=C sort -u)
+    [[ -n "$(LC_ALL=C comm -12 <(printf '%s\n' "$arrived") <(printf '%s\n' "$mine") | sed '/^$/d')" ]]
 }
 
 checked_base=""  # the integration commit the last full checks ran on top of
