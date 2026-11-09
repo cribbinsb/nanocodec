@@ -26,7 +26,10 @@ use nc_common::decode::DecodeError;
 use nc_dsp::{Av1TxType, CdefSource};
 
 mod intra;
+mod lr_units;
 mod residual;
+
+pub(super) use lr_units::LrUnitReader;
 
 /// The decoder's per-frame block state, reused by every frame.
 #[derive(Debug)]
@@ -92,6 +95,8 @@ pub(super) struct FrameDecoder<'a> {
     /// clears only the positions it coded (zeroing whole arrays per block
     /// was once the largest single cost of native AV1 decode).
     coefficients: Box<CoefficientBuffer>,
+    /// The restoration units superblocks code, when a plane is restored.
+    pub(super) restoration: Option<LrUnitReader>,
 }
 
 /// The sequence-header tools the block layer follows.
@@ -217,6 +222,10 @@ impl<'a> FrameDecoder<'a> {
         let plane_steps = header
             .quant_deltas
             .map(|deltas| steps(header.base_q_idx, deltas));
+        let restoration = header
+            .restoration
+            .any()
+            .then(|| LrUnitReader::new(header.restoration, header.size));
         Self {
             levels: LevelTable::new(&header.loop_filter),
             header,
@@ -239,12 +248,12 @@ impl<'a> FrameDecoder<'a> {
             superblock: sequence_tools.superblock,
             intra_edge_filter: sequence_tools.intra_edge_filter,
             cdef: sequence_tools.cdef,
+            restoration,
             coefficients: CoefficientBuffer::new(),
         }
     }
-    /// Deblocking, then CDEF (§7.14, §7.15) of the `width` x `height`
-    /// frame.
-    pub(super) fn loop_filters(&mut self, (width, height): (usize, usize)) {
+    /// Deblocking (§7.14) of the `width` x `height` frame.
+    pub(super) fn deblock(&mut self, (width, height): (usize, usize)) {
         deblock::apply(
             self.dsp,
             &mut self.recon,
@@ -252,6 +261,9 @@ impl<'a> FrameDecoder<'a> {
             &self.header.loop_filter,
             (width, height),
         );
+    }
+    /// CDEF (§7.15) of the deblocked frame.
+    pub(super) fn cdef(&mut self) {
         cdef::apply(
             self.dsp,
             &mut self.recon,
@@ -270,6 +282,9 @@ impl<'a> FrameDecoder<'a> {
             for x in (0..self.header.width).step_by(side) {
                 let (mi_col, mi_row) = (x / MI_SIZE, y / MI_SIZE);
                 self.decoded.start_superblock(mi_col, mi_row);
+                if let Some(lr) = &mut self.restoration {
+                    lr.read_superblock(r, &mut self.cdfs, (mi_col, mi_row), side / MI_SIZE)?;
+                }
                 self.partition(r, mi_col, mi_row, self.superblock)?;
             }
         }

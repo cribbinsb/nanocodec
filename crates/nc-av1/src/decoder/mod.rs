@@ -49,13 +49,6 @@ mod deblock;
 mod film_grain;
 mod frame_header;
 mod obu;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "loop restoration and superres are wired in by the block layer (AV1 decoder handoff, piece 3)"
-    )
-)]
 mod restoration;
 mod sequence;
 mod subset;
@@ -248,7 +241,12 @@ impl Decoder {
             None
         } else {
             let saved = Rc::clone(self.slot(header.ref_frame_idx[0])?);
-            if saved.header.size != header.size {
+            // Motion vectors scale from the reference's upscaled size to
+            // this frame's coded size (§7.11.3.3).
+            let reference = &saved.header.size;
+            if (reference.upscaled_width, reference.height)
+                != (header.size.width, header.size.height)
+            {
                 return Err(DecodeError::Unsupported("AV1 scaled references"));
             }
             Some(saved)
@@ -292,15 +290,33 @@ impl Decoder {
         );
         let mut reader = SymbolReader::new(tile_data)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;
-        state.loop_filters((params.width, params.height));
-        // References clamp to the frame size (§7.11.3.3).
-        if (coded_width, coded_height) != (params.width, params.height) {
-            state.recon.replicate_beyond(params.width, params.height);
+        // The post-decode filters (§7.14–7.17): deblocking, CDEF,
+        // superres, loop restoration, which also reads deblocked rows.
+        state.deblock((params.width, params.height));
+        let boundaries = state
+            .restoration
+            .as_ref()
+            .map(|_| restoration::StripeBoundaries::save(&state.recon, &header.size))
+            .transpose()?;
+        state.cdef();
+        let tile::FrameDecoder {
+            recon,
+            cdfs,
+            restoration: units,
+            ..
+        } = state;
+        let mut recon = self.upscale(recon, &header.size)?;
+        if let (Some(boundaries), Some(units)) = (&boundaries, &units) {
+            restoration::apply(&mut recon, boundaries, units.units(), &header.size)?;
         }
-        state.recon.extend_borders();
-        let tile::FrameDecoder { recon, cdfs, .. } = state;
+        // References clamp to the frame size (§7.11.3.3).
+        let (width, height) = (header.size.upscaled_width, header.size.height);
+        if (recon.width(), recon.height()) != (width, height) {
+            recon.replicate_beyond(width, height);
+        }
+        recon.extend_borders();
         let output = if header.show_frame {
-            let mut output = self.pictures.take(params.width, params.height, 0)?;
+            let mut output = self.pictures.take(width, height, 0)?;
             copy_visible(&recon, &mut output);
             Some(output)
         } else {
@@ -320,6 +336,23 @@ impl Decoder {
             self.pictures.give(unused.picture);
         }
         Ok(output)
+    }
+
+    /// The frame `coded` (after CDEF) at its upscaled width (§7.16): itself
+    /// without superres, else a new picture, `coded` going back for reuse.
+    fn upscale(
+        &mut self,
+        coded: Picture,
+        size: &frame_header::FrameSize,
+    ) -> Result<Picture, DecodeError> {
+        if size.width == size.upscaled_width {
+            return Ok(coded);
+        }
+        let (width, height) = super::coded_picture_size(size.upscaled_width, size.height);
+        let mut upscaled = self.pictures.take(width, height, RECON_BORDER)?;
+        restoration::superres_upscale(&coded, size, &mut upscaled)?;
+        self.pictures.give(coded);
+        Ok(upscaled)
     }
 
     /// Keep `saved` in the slots `refresh` names (§7.20); pictures no slot

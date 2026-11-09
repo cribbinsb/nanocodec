@@ -12,6 +12,14 @@ use crate::tables::{
     TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 
+/// libaom `default_wiener_restore_cdf`, `default_sgrproj_restore_cdf`
+/// and `default_switchable_restore_cdf`, as inverse CDFs (§9.3
+/// `Default_Use_Wiener_Cdf`, `Default_Use_Sgrproj_Cdf`,
+/// `Default_Restoration_Type_Cdf`).
+const USE_WIENER_CDF: [u16; 2] = [21198, 0];
+const USE_SGRPROJ_CDF: [u16; 2] = [15913, 0];
+const RESTORATION_TYPE_CDF: [u16; 3] = [23355, 10187, 0];
+
 /// Every CDF of a tile.
 #[derive(Debug, Clone)]
 pub(super) struct Cdfs {
@@ -53,6 +61,11 @@ pub(super) struct Cdfs {
     pub tx_depth: [[Cdf<3>; 3]; 4],
     /// Motion-vector difference CDFs (`MvCtx` 0).
     pub mv: MvCdfs,
+    /// `use_wiener`, `use_sgrproj` and `restoration_type` of restoration
+    /// units.
+    pub use_wiener: Cdf<2>,
+    pub use_sgrproj: Cdf<2>,
+    pub restoration_type: Cdf<3>,
     /// Transform-type and coefficient CDFs.
     pub coefficients: CoefficientCdfs,
 }
@@ -81,6 +94,9 @@ impl Cdfs {
             txfm_split: TXFM_PARTITION_CDF.cdfs(),
             tx_depth: TX_SIZE_CDF.cdfs(),
             mv: MvCdfs::default(),
+            use_wiener: Cdf::new(USE_WIENER_CDF),
+            use_sgrproj: Cdf::new(USE_SGRPROJ_CDF),
+            restoration_type: Cdf::new(RESTORATION_TYPE_CDF),
             coefficients: CoefficientCdfs::new(q_ctx),
         }
     }
@@ -116,6 +132,9 @@ impl ResetCounters for Cdfs {
         self.txfm_split.reset_counters();
         self.tx_depth.reset_counters();
         self.mv.reset_counters();
+        self.use_wiener.reset_counters();
+        self.use_sgrproj.reset_counters();
+        self.restoration_type.reset_counters();
         self.coefficients.reset_counters();
     }
 }

@@ -27,6 +27,7 @@ profiles); whether it is freely available is still to be checked.
 | 2026-11-09 | partition walk | 0 / 176 | loop filter deltas: 167 (frame gate); with the frame gates lifted the walk reaches blocks in 128x128 SBs: 169, rectangular/4x4 blocks: 1 |
 | 2026-11-09 | 92c51f0d (loop filters) | 0 / 176 | loop restoration: 136, 128x128 superblocks: 31 |
 | 2026-11-09 | 41db64cf (intra blocks) | 0 / 176 | loop restoration: 136, filter intra on rectangular transforms: 24, OBMC/warp: 7 |
+| 2026-11-09 | loop restoration wiring | 0 / 176 (first frame right: 9) | filter intra on rectangular transforms: 158, OBMC/warp: 9, multiple tiles: 3 |
 
 ## Structure
 
@@ -375,3 +376,45 @@ Next, in order:
 4. Speed: `TxSplit::leaves` allocates a Vec per inter block; the CDF set
    carries the encoder's cost caches (`Cdf<N>` is twice its size), so
    per-frame CDF copies and `adapt` cost more than needed.
+
+## Session 2026-11-09 (evening): loop restoration wired
+
+Landed: loop restoration and superres in the frame pipeline.
+- `decoder/tile/lr_units.rs`: `read_lr` / `read_lr_unit` (§5.11.57–58)
+  per superblock before its partition, with the subexponential
+  reference coding; `RefLrWiener` / `RefSgrXqd` reset per frame (= per
+  tile while frames are one tile: move the reset to the tile start with
+  multiple tiles). Restoration CDFs (`use_wiener`, `use_sgrproj`,
+  `restoration_type`) are in `Cdfs`.
+- `decoder/mod.rs` `decode_frame`: deblock, `StripeBoundaries::save`
+  (only when a plane is restored), CDEF, `upscale` (superres, a new
+  picture from the recycler), `restoration::apply`, then edge
+  replication at the upscaled size. Superres frames whose references
+  would need scaled prediction are rejected as "AV1 scaled references"
+  (the reference's upscaled size must equal this frame's coded size).
+- nc-dsp: `Av1SgrProj::passes(set)` tells the syntax which projection
+  weights are coded.
+
+Speed (callgrind, base 9cc9895c): crowd720 5.724G → 5.741G (+0.3%),
+static720 −0.1%, pan360 −0.1%; MD5s identical. Our streams use no
+restoration; the delta is layout noise.
+
+Conformance: 0/176; first frames now match in 9 vectors (the two new
+ones, size-32x32 and 34x66, use restoration). 158 vectors now stop at
+rectangular filter intra (being built in nc-dsp by the SIMD agent, who
+sends the entry point), 9 at OBMC/warp, 3 at multiple tiles.
+
+Next, in order:
+1. Rectangular filter intra: wire the nc-dsp entry point when it
+   arrives (remove the `subset`/block-level rejection).
+2. Decoder MV stack (§7.10.2) on a decoder refmvs store, then inter
+   blocks of every size and the inter toolset (nc_dsp::av1_mc).
+3. Speed debts: `TxSplit::leaves` allocates a Vec per inter block;
+   `Cdf<N>` carries the encoder cost caches (twice its size: per-frame
+   CDF copies and `adapt`); `EdgeMap::block` is the largest new
+   per-block cost of 41db64cf (96M Ir on crowd720, 66M static720, 34M
+   pan360); splitting the old `FrameDecoder::block` into `leaf` +
+   `transform_block` lost some inlining (coordinator's callgrind diff
+   92c51f0d→41db64cf).
+4. `restoration::apply` copies each restored plane per frame (a Vec);
+   reuse a buffer when restoration matters for speed.

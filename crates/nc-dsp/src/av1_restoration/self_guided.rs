@@ -44,6 +44,13 @@ const SGR_PARAMS: [[u32; 4]; 16] = [
     [2, 22, 0, 0],
 ];
 
+/// Whether pass 0 (radius 2) and pass 1 (radius 1) of parameter set
+/// `set` run: a set with a zero radius skips that pass.
+pub(super) fn passes(set: u8) -> [bool; 2] {
+    let [r0, _, r1, _] = SGR_PARAMS[usize::from(set)];
+    [r0 > 0, r1 > 0]
+}
+
 /// `x / (x + 1)` in 1/256, with 0 mapped to 1 (libaom
 /// `av1_x_by_xplus1`; equals the spec's `((z << 8) + z / 2) / (z + 1)`
 /// formula for `0 < z < 255`).

@@ -49,6 +49,20 @@ pub struct Av1SgrProj {
     pub xqd: [i8; 2],
 }
 
+impl Av1SgrProj {
+    /// Whether each of the two passes of parameter set `set` (0 to 15)
+    /// runs; the syntax codes a projection weight only for a pass that
+    /// runs (AV1 §5.11.58).
+    ///
+    /// # Panics
+    ///
+    /// If `set` is 16 or more.
+    #[must_use]
+    pub fn passes(set: u8) -> [bool; 2] {
+        self_guided::passes(set)
+    }
+}
+
 /// The filter of one restoration unit (`LrType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Av1LrFilter {

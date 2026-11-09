@@ -4,8 +4,8 @@
 //! `tools/ci/av1_conformance.sh` reports per vector, so they double as the
 //! conformance gap list.
 use super::frame_header::{
-    CdefParams, FrameHeader, FrameType, INTERP_SWITCHABLE, LoopFilter, SUPERRES_NUM, TxMode,
-    WarpType,
+    CdefParams, FrameHeader, FrameSize, FrameType, INTERP_SWITCHABLE, LoopFilter, Restoration,
+    TxMode, WarpType,
 };
 use super::sequence::Sequence;
 use crate::obu::FrameKind;
@@ -46,6 +46,10 @@ pub(super) struct FrameParameters {
     pub tx_mode_select: bool,
     pub loop_filter: LoopFilter,
     pub cdef: CdefParams,
+    /// The frame's size, including its superres upscaling.
+    pub size: FrameSize,
+    /// `lr_params()`: each plane's restoration type and unit size.
+    pub restoration: Restoration,
 }
 
 /// The block layer's frame parameters for `h`.
@@ -80,14 +84,13 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         tx_mode_select: h.tx_mode == TxMode::Select,
         loop_filter: h.loop_filter,
         cdef: h.cdef,
+        size: h.size,
+        restoration: h.restoration,
     })
 }
 
 /// Prediction and coefficient tools.
 fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
-    if h.size.superres_denom != SUPERRES_NUM {
-        unsupported("AV1 superres")?;
-    }
     if !h.size.width.is_multiple_of(2) || !h.size.height.is_multiple_of(2) {
         unsupported("AV1 odd frame size")?;
     }
@@ -136,11 +139,8 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Loop filter, restoration and output filters.
+/// Output filters.
 fn check_filters(h: &FrameHeader) -> Result<(), DecodeError> {
-    if h.restoration.any() {
-        unsupported("AV1 loop restoration")?;
-    }
     if h.film_grain.apply_grain {
         unsupported("AV1 film grain")?;
     }
