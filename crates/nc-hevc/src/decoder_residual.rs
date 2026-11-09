@@ -7,6 +7,8 @@ use crate::contexts::{
 use crate::residual::{SIGN_HIDING_THRESHOLD, neighbour_coded, sig_ctx_inc, sig_pattern};
 use crate::scan::{Scan, ScanKind};
 use nc_common::decode::DecodeError;
+/// Coefficients in one 4x4 coefficient sub-block (HEVC §7.3.8.11).
+const SUB_BLOCK_COEFFICIENTS: usize = 16;
 const MIN_GROUP: [u32; 10] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 24];
 fn last(
     r: &mut Reader<'_>,
@@ -139,16 +141,20 @@ fn levels(
     }
     Ok(())
 }
+/// Read one transform block's levels (§7.3.8.11) into the first
+/// `size * size` entries of `out`, raster order, clearing the rest of them.
 pub(super) fn read(
     r: &mut Reader<'_>,
     ctx: &mut Contexts,
     scan: &Scan,
     luma: bool,
     sign_hiding: bool,
-) -> Result<Vec<i32>, DecodeError> {
+    out: &mut [i32],
+) -> Result<(), DecodeError> {
     let size = 1usize << scan.log2;
     let side = size / 4;
-    let mut out = vec![0; size * size];
+    let out = &mut out[..size * size];
+    out.fill(0);
     let last = last(r, ctx, scan, luma)?;
     let last_group = last / 16;
     let mut coded = [false; 64];
@@ -157,9 +163,12 @@ pub(super) fn read(
     for group in (0..=last_group).rev() {
         let (xs, ys) = scan.sub_blocks[group];
         let first = group * 16;
-        let mut positions = Vec::with_capacity(16);
+        // At most the 16 positions of one sub-block, without a heap vector.
+        let mut found = [0usize; SUB_BLOCK_COEFFICIENTS];
+        let mut count = 0;
         if position == last as isize {
-            positions.push(scan.positions[last]);
+            found[count] = scan.positions[last];
+            count += 1;
             position -= 1;
         }
         let flag = if group == last_group || group == 0 {
@@ -174,17 +183,13 @@ pub(super) fn read(
             r.bin(&mut ctx.coded_sub_block_flag[base + i])?
         };
         coded[ys * side + xs] = flag;
-        let mut lowest = if positions.is_empty() { 0 } else { last };
-        let mut highest = if positions.is_empty() {
-            None
-        } else {
-            Some(last)
-        };
+        let mut lowest = if count == 0 { 0 } else { last };
+        let mut highest = if count == 0 { None } else { Some(last) };
         if flag {
             let pattern = sig_pattern(&coded, side, xs, ys);
             while position >= first as isize {
                 let p = scan.positions[position as usize];
-                let inferred = position as usize == first && group > 0 && positions.is_empty();
+                let inferred = position as usize == first && group > 0 && count == 0;
                 let significant = if inferred {
                     true
                 } else {
@@ -193,7 +198,8 @@ pub(super) fn read(
                     r.bin(&mut ctx.sig_coeff_flag[base + i])?
                 };
                 if significant {
-                    positions.push(p);
+                    found[count] = p;
+                    count += 1;
                     highest.get_or_insert(position as usize);
                     lowest = position as usize;
                 }
@@ -205,11 +211,18 @@ pub(super) fn read(
         if let Some(high) = highest {
             let hidden = sign_hiding && high - lowest > SIGN_HIDING_THRESHOLD;
             levels(
-                r, ctx, &positions, group, luma, hidden, &mut state, &mut out,
+                r,
+                ctx,
+                &found[..count],
+                group,
+                luma,
+                hidden,
+                &mut state,
+                out,
             )?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -256,7 +269,8 @@ mod tests {
                     let bytes = b.into_bytes();
                     let mut r = Reader::new(&bytes).unwrap();
                     let mut ctx = Contexts::for_slice(SliceKind::Predicted, 28);
-                    let decoded = read(&mut r, &mut ctx, &scan, luma, true).unwrap();
+                    let mut decoded = vec![i32::MAX; coeff.len()];
+                    read(&mut r, &mut ctx, &scan, luma, true, &mut decoded).unwrap();
                     assert_eq!(decoded, coeff, "{log2} {kind:?} {luma}");
                     assert!(r.terminate().unwrap());
                 }

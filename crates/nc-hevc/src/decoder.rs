@@ -236,6 +236,20 @@ struct Frame<'a> {
     scans: Scans,
     next_cu: u32,
     next_tu: u32,
+    /// Per-transform-block buffers, reused instead of four heap vectors per
+    /// block.
+    scratch: Box<BlockScratch>,
+}
+
+/// Samples of the largest transform block (32x32).
+const MAX_BLOCK_SAMPLES: usize = 32 * 32;
+
+/// One transform block's levels, prediction and residual stages.
+struct BlockScratch {
+    levels: [i32; MAX_BLOCK_SAMPLES],
+    pred: [u8; MAX_BLOCK_SAMPLES],
+    scaled: [i32; MAX_BLOCK_SAMPLES],
+    residual: [i32; MAX_BLOCK_SAMPLES],
 }
 fn decode_picture<'a>(
     seq: headers::Sequence,
@@ -262,6 +276,12 @@ fn decode_picture<'a>(
         scans: Scans::new(),
         next_cu: 0,
         next_tu: 0,
+        scratch: Box::new(BlockScratch {
+            levels: [0; MAX_BLOCK_SAMPLES],
+            pred: [0; MAX_BLOCK_SAMPLES],
+            scaled: [0; MAX_BLOCK_SAMPLES],
+            residual: [0; MAX_BLOCK_SAMPLES],
+        }),
     };
     let mut r = Reader::new(slice.data)?;
     let mut ctx = Contexts::for_slice(slice.kind, slice.qp);
@@ -712,29 +732,41 @@ impl Frame<'_> {
         let scan = intra_mode.map_or(ScanKind::Diagonal, |mode| {
             ScanKind::for_intra(mode, log2, luma)
         });
-        let levels = if coded {
-            Some(decoder_residual::read(
+        if coded {
+            decoder_residual::read(
                 r,
                 ctx,
                 self.scans.get(log2, scan),
                 luma,
                 self.pps.sign_hiding,
-            )?)
-        } else {
-            None
-        };
-        self.reconstruct(b, plane, intra_mode, levels.as_deref())
+                &mut self.scratch.levels,
+            )?;
+        }
+        self.reconstruct(b, plane, intra_mode, coded)
     }
+    /// Predict (intra) and add the residual of the levels in the scratch
+    /// (when `coded`) to one plane's block of `b`. Inter prediction is
+    /// already in `recon`, so an uncoded inter block is complete.
     fn reconstruct(
         &mut self,
         b: &Block,
         plane: PlaneIndex,
         intra_mode: Option<u8>,
-        levels: Option<&[i32]>,
+        coded: bool,
     ) -> Result<(), DecodeError> {
+        if intra_mode.is_none() && !coded {
+            return Ok(());
+        }
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (b.x >> shift, b.y >> shift, b.size() >> shift);
-        let mut pred = vec![0; n * n];
+        let area = n * n;
+        let BlockScratch {
+            levels,
+            pred,
+            scaled,
+            residual,
+        } = &mut *self.scratch;
+        let pred = &mut pred[..area];
         if let Some(mode) = intra_mode {
             let (lx, ly) = (x << shift, y << shift);
             let refs =
@@ -743,33 +775,41 @@ impl Frame<'_> {
                         .available(lx, ly, (xn << shift) as isize, (yn << shift) as isize)
                         .is_some()
                 });
-            predict::predict(self.dsp, &refs, mode, shift == 0, &mut pred);
+            predict::predict(self.dsp, &refs, mode, shift == 0, pred);
         } else {
             let view = self.recon.plane(plane).view();
-            for row in 0..n {
-                pred[row * n..(row + 1) * n].copy_from_slice(&view.row(y + row)[x..x + n]);
+            for (row, out) in pred.chunks_exact_mut(n).enumerate() {
+                out.copy_from_slice(&view.row(y + row)[x..x + n]);
             }
         }
-        let mut decoded = vec![0; n * n];
-        if let Some(levels) = levels {
-            let qp = if shift == 0 {
-                self.qp
-            } else {
-                quant::chroma_qp(self.qp + self.pps.chroma_offset)
-            };
-            let mut scaled = vec![0; n * n];
-            let log2 = n.trailing_zeros() as u8;
-            let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, 0);
-            self.dsp.hevc_dequantize(levels, &quantizer, &mut scaled);
-            let transform = crate::transform::kind(log2, intra_mode.is_some() && shift == 0)
-                .ok_or(DecodeError::Unsupported("transform size"))?;
-            self.dsp.hevc_inverse(transform, &scaled, &mut decoded);
-        }
         let mut view = self.recon.plane_mut(plane).view_mut();
-        for row in 0..n {
-            for col in 0..n {
-                view.row_mut(y + row)[x + col] =
-                    (i32::from(pred[row * n + col]) + decoded[row * n + col]).clamp(0, 255) as u8;
+        if !coded {
+            for (row, samples) in pred.chunks_exact(n).enumerate() {
+                view.row_mut(y + row)[x..x + n].copy_from_slice(samples);
+            }
+            return Ok(());
+        }
+        let qp = if shift == 0 {
+            self.qp
+        } else {
+            quant::chroma_qp(self.qp + self.pps.chroma_offset)
+        };
+        let log2 = n.trailing_zeros() as u8;
+        let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, 0);
+        let residual = &mut residual[..area];
+        self.dsp
+            .hevc_dequantize(&levels[..area], &quantizer, &mut scaled[..area]);
+        let transform = crate::transform::kind(log2, intra_mode.is_some() && shift == 0)
+            .ok_or(DecodeError::Unsupported("transform size"))?;
+        self.dsp.hevc_inverse(transform, &scaled[..area], residual);
+        for (row, (samples, deltas)) in pred
+            .chunks_exact(n)
+            .zip(residual.chunks_exact(n))
+            .enumerate()
+        {
+            let out = &mut view.row_mut(y + row)[x..x + n];
+            for ((out, &p), &d) in out.iter_mut().zip(samples).zip(deltas) {
+                *out = (i32::from(p) + d).clamp(0, 255) as u8;
             }
         }
         Ok(())
