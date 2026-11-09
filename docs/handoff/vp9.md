@@ -286,6 +286,15 @@ real). Low-priority follow-up: a low-kernel contract that writes only the
 kept 16x16 into a caller buffer whose high part stays zero; it matters for
 WASM encode, where memset is not free.
 
+Fast close-out (040bb80): ratios above (STATUS "VP9 presets"). Fast levers
+screened alone at k 0.6 against vp9-fast: adopted tx_search_min_levels 4
+(full TRAIN BETTER, J -4.9%); rejected a fixed regular filter (crowd/pan
+guards), inter_tx_depth 1 on top of min_levels 4 (overlaps: -1.6% Jetson,
+-0.15% x86), intra_tx_depth 0 (static +11.7%), key planner by variance (pan
+guard), and the filter choice on a centred 16x16 sample (x86 -2.5%, Jetson
+-0.2%, quality +0.9%). No exact shared pass exists for the switchable filter
+trials (each filter has its own taps in both passes).
+
 ## Next steps
 
 1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth

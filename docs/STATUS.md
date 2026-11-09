@@ -631,7 +631,14 @@ historical results; the overnight log records the current continuation.
   Fast with no class guard failing; Default >= 1.5x Fast. At 4b30e6d Fast is
   1.87x HEVC Fast on the Jetson (3.54 s vs 1.89 s): the Fast bar is unmet.
   Parameter levers reaching ~1.4x cost +13-15% J_real quality with every
-  class guard tripped; structural CPU work comes first (docs/handoff/vp9.md).
+  class guard tripped. After the exact cuts and the quality-safe Fast levers
+  (040bb80; crowd 150 f Jetson / 30 f x86 callgrind, weighted 2:1): VP9
+  Default / HEVC Default 1.54x / 1.53x (weighted 1.54x), VP9 Fast / HEVC Fast
+  1.65x / 2.13x (1.81x), VP9 Default / VP9 Fast 1.34x / 1.18x. The remaining
+  gap is algorithmic (transform-size trials, the three-filter interpolation
+  choice, VP9's wider loop filter, key-frame search), not missing SIMD: VP9
+  MC, loop filter and transforms all have AVX2/NEON kernels. Fast bar under
+  review with Mark (docs/handoff/vp9.md).
 - Tracked by the scoreboard's VP9 and AV2 rows below. VP9/AV2 reject --intra-refresh for
   now and are not in the C ABI.
 
