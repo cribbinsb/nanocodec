@@ -187,14 +187,31 @@ its picture out, decoding order; nothing queued). `nanocodec decode --codec
 hevc` now streams NAL units and writes output order, so it decodes any Main
 stream.
 
-**Speed on our own streams** (callgrind instructions, 30 frames, QP 32; the
-machine was at load 30–40 so wall times were noise): 720p Default 2.208G →
-2.114G (−4%), 720p Fast 2.160G → 1.959G (−9%), 1080p Default 3.921G →
-4.138G (+5.5%). Wall time, 300-frame 720p (best of 3, loaded machine): native
-3.06 s → 3.12 s, WASM (wasip1 + SIMD128 under node) 5.41 s → 5.98 s. The fast
-paths: default uni-prediction through nc-dsp MC (blocks split into power-of-
-two pieces), the nc-dsp SAO edge kernel for CTBs without slice/tile/PCM
-restrictions, sparse dequantisation, reused buffers.
+**Speed on our own streams** (after the follow-up speed work, against the
+subset decoder at 137c6413, which already had efc4a26d's speedups):
+
+| Stream | Subset decoder | Main decoder | Change |
+|---|---|---|---|
+| crowd 720p QP32 Default, 30 f (callgrind Ir) | 1.750G | 1.600G | −8.6% |
+| crowd 720p QP32 Fast, 30 f | 1.656G | 1.507G | −9.0% |
+| crowd_pp22 1080p QP32 Default, 30 f | 3.263G | 3.022G | −7.4% |
+| crowd 720p 1200k CBR, 150 f (WASM harness stream) | 4.900G | 4.444G | −9.3% |
+| WASM decode (`tools/web/bench.py` streams, nc-web, interleaved best of 3) 720p | 57.45 ms | 49.32 ms | −14% |
+| WASM 360p | 10.43 ms | 9.59 ms | −8% |
+
+What made the difference (in order of effect): uni-prediction straight
+into the picture (`inter::predict_into`, no buffer + row copies); output
+pictures recycled (`Decoder::recycle`, `nc_common::PictureRecycler`; the CLI
+hands them back, nc-web can too) and every per-picture/per-block buffer
+pooled (reconstructions, motion fields, block state, CTB layout, block
+scratch, MC sources); the deblocking strength pass on row slices with a
+single-slice fast path and per-slice β/tC tables; SAO from a reused
+deblocked copy; availability shortcuts (left/above need only the slice
+test); merge lists built only up to `merge_idx`; a 64-sample border (80
+was rounded up to 128 by the row alignment, doubling `extend_borders`).
+Bi-prediction and explicit weighting use the new nc-dsp kernel
+`Dsp::hevc_weighted_prediction` (`nc-dsp/src/hevc_weight/`, checkasm on
+AVX2, NEON and SIMD128).
 
 **Implementation notes / gotchas:**
 - CABAC engine (`dec/cabac.rs`) reads bytes exactly as HM does; PCM samples
@@ -214,11 +231,11 @@ restrictions, sparse dequantisation, reused buffers.
   makes output earlier, never changes its order.
 - Missing references are generated as grey pictures without motion (§8.3.3).
 
-**Next steps:** 1080p Default is 5.5% over the subset decoder: the deblocking
-boundary-strength pass walks every 4x4 block twice and SAO copies the whole
-picture (the encoder's band-wise SAO avoids that); bi-prediction and weighted
-prediction use scalar 14-bit interpolation (`dec/mc.rs`), which needs nc-dsp
-kernels (with checkasm) before B-frame streams are fast.
+**Next steps:** the 14-bit interpolation of bi-predicted and weighted
+blocks (`dec/mc.rs` `interpolate`) is still scalar: an nc-dsp kernel with
+checkasm would make B-frame streams fast (our own streams never use it).
+The deblocking strength pass is now the largest decoder-only cost
+(per 4x4 segment; the subset decoder worked per 8x8 cell).
 
 **Fuzzing:** `decode_hevc` seeded with the 96 conformance bitstreams under
 256 KiB (corpus `~/nanocodec-data/fuzz/hevc-dec/corpus`), 2 x 15 min, 4
