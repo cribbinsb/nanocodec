@@ -66,6 +66,29 @@ only 33.5M instructions (x86, QP 43) while the key frame is 348M (about 6.5% of
 150 frames), and SAO decision is about 11% of the P frame. Lowlight is the
 next HEVC Fast target.
 
+**Lowlight Fast levers (landed, default off, byte-identical):**
+- Where lowlight goes (x86, Fast QP 43): P frame 33.5M, key frame 348M
+  (choose_intra_mode 111M, CABAC writing 93M, luma tree 62M). On the Jetson
+  (`ll-report.txt`): `staged16_bounded` (16-point forward) 9.0%, SAO stats
+  4.5%, `__memcpy_generic` 4.5%, `code_residual` 3.9%.
+- `hevc.sao_skip_unchanged` (`4ec13a89`): CTBs whose CUs are all skipped get
+  SAO off without statistics (merged from an off neighbour where possible);
+  their classes from the last search are kept. Fast P instructions −8.4%
+  lowlight / −2.5% bc1 / −2.8% crowd09 (x86); Jetson −2.4% / 0.0% / −1.9%.
+  J_real in Fast (vs Fast, same binary, x86 dCPU −4.6 entered): proxy-4
+  −0.3% / −0.2%; proxy-6 Q +0.0% / −0.1%, worst-1% Y +0.6% (bodycam_antare
+  Y +1.1%, NEG +2.2%), periodic-key pulse −0.00 dB, BETTER. Log:
+  `work/hevc-cpu/screens/saoskip.log`.
+- `hevc.key_intra_coarse` (`3acdc703`): key frames use the coarse intra mode
+  search. Key instructions −19% lowlight / −26% bc1 / −24% crowd09, key bytes
+  +1.6% / +2.4% / +8.8% at the same QP. Not screened alone.
+- Jetson, Fast at `3acdc703` vs SVT M12 (3 clips, `t7.log`): without levers
+  1.178x / 0.938x / 0.955x, mean 1.024x; **with both 1.141x / 0.908x / 0.929x,
+  mean 0.993x**. Lowlight alone stays over SVT (next: its 16-point forward
+  transforms and the SAO/whole-plane copies).
+- Fast preset unchanged: the preset agent runs the 150 f Fast-bar check vs
+  SVT (bodycam worst-1% is the risk) for both levers and for SAO skip alone.
+
 **DC-fit gate for DC-only (not landed; branch `hevc-dc-gate`, `acbd8460`):**
 `hevc.inter_intra_dc_max_sse` keeps the coarse intra search where DC's luma
 SSE exceeds the value in λ per sample. At 0.5 it gives back +1.0% bc1 / +1.9%
