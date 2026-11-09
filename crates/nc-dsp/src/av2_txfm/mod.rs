@@ -214,7 +214,9 @@ pub(crate) const DCT_BASIS: [[i8; MAX_POINTS / 2]; MAX_POINTS] = {
 /// coefficients.
 pub(crate) type Av2ForwardFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Inverse AV2 DCT: coded row-major coefficients to the row-major residual.
-pub(crate) type Av2InverseFn = unsafe fn(coeffs: &[i32], out: &mut [i32]);
+/// Coefficient rows and columns from `nonzero` (at most the coded side) on
+/// are zero; kernels may skip them.
+pub(crate) type Av2InverseFn = unsafe fn(coeffs: &[i32], nonzero: usize, out: &mut [i32]);
 
 /// One ISA's AV2 transform kernels, indexed by [`Av2TxSize`].
 #[derive(Debug, Clone, Copy)]

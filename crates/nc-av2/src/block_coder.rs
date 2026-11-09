@@ -568,7 +568,7 @@ impl Quantizer {
         transform::reconstruct_into(
             &self.dsp,
             (tx, tx_type),
-            levels,
+            (levels, stats.eob()),
             qindex,
             &mut self.dequantized,
             inverse,

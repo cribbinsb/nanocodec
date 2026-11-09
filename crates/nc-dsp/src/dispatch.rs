@@ -2374,10 +2374,42 @@ impl Dsp {
     ///
     /// If `coeffs.len() < size.coded_area()` or `out.len() < n * n`.
     pub fn av2_inverse(&self, size: Av2TxSize, coeffs: &[i32], out: &mut [i32]) {
+        self.av2_inverse_corner(size, coeffs, size.coded_side(), out);
+    }
+
+    /// [`Self::av2_inverse`] of coefficients that are zero in every row and
+    /// column from `nonzero` on (a low-rate block's end of block bounds
+    /// them), which the kernels may skip.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av2_inverse`], and if `nonzero` exceeds the coded side.
+    pub fn av2_inverse_corner(
+        &self,
+        size: Av2TxSize,
+        coeffs: &[i32],
+        nonzero: usize,
+        out: &mut [i32],
+    ) {
         check_coeffs(size.coded_side(), coeffs.len());
         check_coeffs(size.side(), out.len());
-        // SAFETY: as for `av2_forward`.
-        unsafe { (self.av2_txfm.inverse[size as usize])(coeffs, out) }
+        assert!(
+            nonzero <= size.coded_side(),
+            "nonzero corner beyond the coded side"
+        );
+        debug_assert!(
+            coeffs[..size.coded_side() * size.coded_side()]
+                .chunks_exact(size.coded_side())
+                .enumerate()
+                .all(|(r, row)| row
+                    .iter()
+                    .enumerate()
+                    .all(|(k, &c)| c == 0 || (r < nonzero && k < nonzero))),
+            "coefficients outside the nonzero corner"
+        );
+        // SAFETY: as for `av2_forward`; the corner bound only lets the
+        // kernel skip rows it would compute as zeros.
+        unsafe { (self.av2_txfm.inverse[size as usize])(coeffs, nonzero, out) }
     }
 
     /// [`Self::av2_forward`] of any transform type: `DCT_DCT` takes the DCT
@@ -2419,8 +2451,25 @@ impl Dsp {
         coeffs: &[i32],
         out: &mut [i32],
     ) {
+        self.av2_inverse_typed_corner(size, tx_type, coeffs, size.coded_side(), out);
+    }
+
+    /// [`Self::av2_inverse_typed`] with a nonzero corner bound as for
+    /// [`Self::av2_inverse_corner`] (only the DCT kernels use it).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av2_inverse_typed`] and [`Self::av2_inverse_corner`].
+    pub fn av2_inverse_typed_corner(
+        &self,
+        size: Av2TxSize,
+        tx_type: Av2TxType,
+        coeffs: &[i32],
+        nonzero: usize,
+        out: &mut [i32],
+    ) {
         if tx_type == Av2TxType::DCT {
-            self.av2_inverse(size, coeffs, out);
+            self.av2_inverse_corner(size, coeffs, nonzero, out);
         } else {
             check_coeffs(size.coded_side(), coeffs.len());
             check_coeffs(size.side(), out.len());

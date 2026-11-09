@@ -54,20 +54,22 @@ unsafe fn forward<const N: usize, const C: usize>(
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn inverse4(coeffs: &[i32], out: &mut [i32]) {
+unsafe fn inverse4(coeffs: &[i32], nonzero: usize, out: &mut [i32]) {
     // SAFETY: AVX2 is enabled for this function.
-    unsafe { g::inverse::<I32x4, 4>(coeffs, Av2TxSize::Tx4.inverse_shifts(), out) }
+    unsafe { g::inverse::<I32x4, 4>(coeffs, nonzero, Av2TxSize::Tx4.inverse_shifts(), out) }
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn inverse<const C: usize>(coeffs: &[i32], out: &mut [i32]) {
+unsafe fn inverse<const C: usize>(coeffs: &[i32], _nonzero: usize, out: &mut [i32]) {
+    // The paired kernel transforms every row; skipping zero rows is a
+    // later step for x86 (the Jetson's NEON kernels skip them).
     let shifts = const { size_of_side(C) }.inverse_shifts();
     // SAFETY: AVX2 is enabled for this function.
     unsafe { paired::inverse::<C>(coeffs, shifts, out) }
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn inverse64(coeffs: &[i32], out: &mut [i32]) {
+unsafe fn inverse64(coeffs: &[i32], nonzero: usize, out: &mut [i32]) {
     // SAFETY: AVX2 is enabled for this function.
-    unsafe { g::inverse64::<I32x8>(coeffs, Av2TxSize::Tx64.inverse_shifts(), out) }
+    unsafe { g::inverse64::<I32x8>(coeffs, nonzero, Av2TxSize::Tx64.inverse_shifts(), out) }
 }

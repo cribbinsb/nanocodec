@@ -576,15 +576,25 @@ pub fn reconstruct(
     residual: &mut [i32],
 ) -> Result<()> {
     let qindex = qindex.into();
+    let eob = crate::coeff::end_of_block(&levels[..transform.0.coded_len()], transform.0);
     with_scratch(transform.0.coded_len(), |coefficients: &mut [i32]| {
-        reconstruct_into(dsp, transform, levels, qindex, coefficients, residual)
+        reconstruct_into(
+            dsp,
+            transform,
+            (levels, eob),
+            qindex,
+            coefficients,
+            residual,
+        )
     })
 }
 
-/// [`reconstruct`] with the caller's dequantization scratch
-/// `coefficients` (at least `size.coded_len()` values, overwritten), so a
-/// coder reconstructing many transforms does not clear a stack scratch for
-/// each.
+/// [`reconstruct`] of levels whose end of block `eob` (in the coefficient
+/// scan) is known, with the caller's dequantization scratch `coefficients`
+/// (at least `size.coded_len()` values, overwritten), so a coder
+/// reconstructing many transforms does not clear a stack scratch for each.
+/// The end of block bounds the nonzero corner, whose zero rows the inverse
+/// DCT skips.
 ///
 /// # Errors
 /// As [`reconstruct`].
@@ -594,7 +604,7 @@ pub fn reconstruct(
 pub fn reconstruct_into(
     dsp: &Dsp,
     (size, tx_type): (TxSize, TxType),
-    levels: &[i32],
+    (levels, eob): (&[i32], usize),
     qindex: impl Into<Qindices>,
     coefficients: &mut [i32],
     residual: &mut [i32],
@@ -606,9 +616,28 @@ pub fn reconstruct_into(
     if lossless {
         residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
     } else {
-        dsp.av2_inverse_typed(kernel_size(size), tx_type.kernels(), coefficients, residual);
+        dsp.av2_inverse_typed_corner(
+            kernel_size(size),
+            tx_type.kernels(),
+            coefficients,
+            nonzero_corner(size, eob),
+            residual,
+        );
     }
     Ok(())
+}
+
+/// The side of the top-left corner holding every nonzero coefficient of a
+/// block whose end of block is `eob`: the default scans walk anti-diagonals
+/// from the DC, so no coded position lies past the last one's diagonal.
+fn nonzero_corner(size: TxSize, eob: usize) -> usize {
+    let Some(last) = eob.checked_sub(1) else {
+        return 0;
+    };
+    let pos = usize::from(crate::coeff::scan(size)[last]);
+    let log2 = size.coded_log2();
+    let diagonal = (pos >> log2) + (pos & ((1 << log2) - 1));
+    (diagonal + 1).min(size.coded_width())
 }
 
 #[cfg(test)]

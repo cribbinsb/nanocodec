@@ -164,6 +164,28 @@ fn check_av2_transform(
     record(report, isa, same, || {
         format!("av2_inverse {size:?} mode={mode}")
     });
+    // A nonzero corner (as an end of block gives it): the kernel may skip
+    // the zero rows, and must still equal the reference's full inverse.
+    let side = size.coded_side();
+    let corner = rng.below(side + 1);
+    let cornered: Vec<i32> = coeffs
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            if i / side < corner && i % side < corner {
+                c
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut partial = vec![0i32; n * n];
+    candidate.av2_inverse_corner(size, &cornered, corner, &mut partial);
+    let mut full = vec![0i32; n * n];
+    reference.av2_inverse(size, &cornered, &mut full);
+    record(report, isa, partial == full, || {
+        format!("av2_inverse_corner {size:?} mode={mode} corner={corner}")
+    });
 }
 
 fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {

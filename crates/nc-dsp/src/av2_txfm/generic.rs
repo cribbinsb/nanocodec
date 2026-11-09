@@ -161,6 +161,10 @@ fn forward_dct<V: I32Lanes, const N: usize>(x: &[V; N], y: &mut [V; N], outputs:
 
 /// Inverse 2-D DCT of side `C` (AVM `inv_txfm_c` without the pixel add):
 /// row-major `coeffs` (`C * C`) to the row-major residual `out` (`C * C`).
+/// Rows and columns from `nonzero` on must be all zero (`C` when nothing
+/// is known): a row of zeros transforms to zeros, so those rows skip their
+/// pass. Low-rate blocks end early in the scan, so most of a large
+/// transform's rows are zero.
 ///
 /// # Safety
 ///
@@ -168,6 +172,7 @@ fn forward_dct<V: I32Lanes, const N: usize>(x: &[V; N], y: &mut [V; N], outputs:
 #[inline(always)]
 pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
     coeffs: &[i32],
+    nonzero: usize,
     shifts: (u32, u32),
     out: &mut [i32],
 ) {
@@ -175,12 +180,17 @@ pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
     let mut x = [V::splat(0); C];
     let mut y = [V::splat(0); C];
     // The input transposed, `t[k * C + r] = coeffs[r][k]`, so that the row
-    // pass is lane-parallel; clamped to 16 bits (AVM `clamp_buf`).
+    // pass is lane-parallel; clamped to 16 bits (AVM `clamp_buf`). Tiles
+    // outside the nonzero corner are stored as zeros without loading.
     let mut t = [MaybeUninit::<i32>::uninit(); MAX_CODED_AREA];
     for r0 in (0..C).step_by(lanes) {
         for k0 in (0..C).step_by(lanes) {
             for (i, lane) in x[..lanes].iter_mut().enumerate() {
-                *lane = V::load(&coeffs[(r0 + i) * C + k0..]).clamp16();
+                *lane = if r0 < nonzero && k0 < nonzero {
+                    V::load(&coeffs[(r0 + i) * C + k0..]).clamp16()
+                } else {
+                    V::splat(0)
+                };
             }
             V::store_transposed(&x[..lanes], &mut t[k0 * C + r0..], C);
         }
@@ -190,12 +200,16 @@ pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
     // The row pass's output, row-major.
     let mut m = [MaybeUninit::<i32>::uninit(); MAX_CODED_AREA];
     for r0 in (0..C).step_by(lanes) {
-        for (k, lane) in x.iter_mut().enumerate() {
-            *lane = V::load(&t[k * C + r0..]);
-        }
-        inverse_dct(&x, &mut y);
-        for lane in &mut y {
-            *lane = lane.round_shift(shifts.0).clamp16();
+        if r0 < nonzero {
+            for (k, lane) in x.iter_mut().enumerate() {
+                *lane = V::load(&t[k * C + r0..]);
+            }
+            inverse_dct(&x, &mut y);
+            for lane in &mut y {
+                *lane = lane.round_shift(shifts.0).clamp16();
+            }
+        } else {
+            y = [V::splat(0); C];
         }
         store_pass::<V>(&y, r0, C, &mut m);
     }
@@ -222,11 +236,16 @@ pub(crate) unsafe fn inverse<V: I32Lanes, const C: usize>(
 ///
 /// As [`inverse`].
 #[inline(always)]
-pub(crate) unsafe fn inverse64<V: I32Lanes>(coeffs: &[i32], shifts: (u32, u32), out: &mut [i32]) {
+pub(crate) unsafe fn inverse64<V: I32Lanes>(
+    coeffs: &[i32],
+    nonzero: usize,
+    shifts: (u32, u32),
+    out: &mut [i32],
+) {
     const SIDE: usize = 2 * MAX_CODED_SIDE;
     let mut coded = [0; MAX_CODED_AREA];
     // SAFETY: forwarded contract.
-    unsafe { inverse::<V, MAX_CODED_SIDE>(coeffs, shifts, &mut coded) };
+    unsafe { inverse::<V, MAX_CODED_SIDE>(coeffs, nonzero, shifts, &mut coded) };
     let (pairs, _) = out[..SIDE * SIDE].as_chunks_mut::<{ 2 * SIDE }>();
     let (rows, _) = coded.as_chunks::<MAX_CODED_SIDE>();
     for (pair, row) in pairs.iter_mut().zip(rows) {
@@ -316,9 +335,9 @@ macro_rules! av2_txfm_kernels {
         }
 
         $(#[$attr])*
-        unsafe fn inverse64(coeffs: &[i32], out: &mut [i32]) {
+        unsafe fn inverse64(coeffs: &[i32], nonzero: usize, out: &mut [i32]) {
             // SAFETY: see the module docs.
-            unsafe { g::inverse64::<$v>(coeffs, Av2TxSize::Tx64.inverse_shifts(), out) }
+            unsafe { g::inverse64::<$v>(coeffs, nonzero, Av2TxSize::Tx64.inverse_shifts(), out) }
         }
     };
     (@size [$(#[$attr:meta])*]
@@ -334,9 +353,11 @@ macro_rules! av2_txfm_kernels {
         }
 
         $(#[$attr])*
-        unsafe fn $inverse(coeffs: &[i32], out: &mut [i32]) {
+        unsafe fn $inverse(coeffs: &[i32], nonzero: usize, out: &mut [i32]) {
             // SAFETY: see the module docs.
-            unsafe { g::inverse::<$lanes, $n>(coeffs, Av2TxSize::$size.inverse_shifts(), out) }
+            unsafe {
+                g::inverse::<$lanes, $n>(coeffs, nonzero, Av2TxSize::$size.inverse_shifts(), out)
+            }
         }
     };
 }
