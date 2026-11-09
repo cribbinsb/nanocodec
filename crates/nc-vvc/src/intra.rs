@@ -229,10 +229,12 @@ pub(crate) fn supported(mode: u8) -> Result<u8> {
 pub(crate) enum DirectionSearch {
     /// The four core modes and the cheapest `angular_candidates` others by
     /// the SATD proxy ([`shortlist_directions`]), whose first pass visits
-    /// every `coarse_step`-th angular direction (a power of two).
+    /// every `coarse_step`-th angular direction (a power of two); with a
+    /// non-zero `rd_candidates`, only that many of them, cheapest first.
     Ranked {
         angular_candidates: usize,
         coarse_step: u8,
+        rd_candidates: usize,
     },
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
     /// `hevc.coarse_inter_intra` for intra CUs in P frames.
@@ -244,31 +246,54 @@ const FIRST_ANGULAR: u8 = 2;
 const MODES: u8 = 67;
 
 /// The directions given full RD: the four core modes plus the
-/// `angular_candidates` cheapest others by `proxy` (SATD plus signalling).
-///
-/// Coarse to fine, as VTM's fast intra search: the proxy visits every
+/// `angular_candidates` cheapest others by `proxy` (SATD plus signalling),
+/// and of those only the `rd_candidates` cheapest by `proxy` when it is
+/// non-zero (core modes included: a smooth block's angular proxies, or an
+/// edge's core ones, rarely win the full RD).
+fn shortlist_directions(
+    angular_candidates: usize,
+    coarse_step: u8,
+    rd_candidates: usize,
+    mut proxy: impl FnMut(u8) -> f32,
+) -> Vec<u8> {
+    let mut costs = [None; MODES as usize];
+    let mut cost = |m: u8| *costs[usize::from(m)].get_or_insert_with(|| proxy(m));
+    let exhaustive = usize::from(MODES) - CORE_MODES.len();
+    let kept = if angular_candidates >= exhaustive {
+        nc_encoder::shortlist_intra(CORE_MODES, 0..MODES, angular_candidates, &mut cost)
+    } else {
+        coarse_to_fine(angular_candidates, coarse_step, &mut cost)
+    };
+    if rd_candidates == 0 || kept.len() <= rd_candidates {
+        return kept;
+    }
+    let mut ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked
+        .into_iter()
+        .take(rd_candidates)
+        .map(|(m, _)| m)
+        .collect()
+}
+
+/// The core modes and the `angular_candidates` cheapest angular directions,
+/// coarse to fine as VTM's fast intra search: the proxy visits every
 /// `coarse_step`-th angular direction, then, halving the step down to one,
 /// the two directions that far from each direction kept so far, and keeps
 /// the cheapest `angular_candidates` of those seen. Neighbouring directions
 /// predict nearly alike, so a direction whose neighbours both ranked poorly
 /// rarely wins: a step of 2 skips about a quarter of the proxy predictions,
-/// 4 about half. A budget of 63 or more visits every mode exhaustively.
-fn shortlist_directions(
+/// 4 about half.
+fn coarse_to_fine(
     angular_candidates: usize,
     coarse_step: u8,
-    mut proxy: impl FnMut(u8) -> f32,
+    cost: &mut impl FnMut(u8) -> f32,
 ) -> Vec<u8> {
-    let exhaustive = usize::from(MODES) - CORE_MODES.len();
-    if angular_candidates >= exhaustive {
-        return nc_encoder::shortlist_intra(CORE_MODES, 0..MODES, angular_candidates, proxy);
-    }
-    let mut costs = [None; MODES as usize];
-    let mut cost = |m: u8| *costs[usize::from(m)].get_or_insert_with(|| proxy(m));
     let mut kept = nc_encoder::shortlist_intra(
         CORE_MODES,
         (FIRST_ANGULAR..MODES).step_by(usize::from(coarse_step.max(1))),
         angular_candidates,
-        &mut cost,
+        &mut *cost,
     );
     let mut distance = coarse_step / 2;
     while distance > 0 {
@@ -282,7 +307,7 @@ fn shortlist_directions(
             CORE_MODES,
             kept[CORE_MODES.len()..].iter().copied().chain(neighbours),
             angular_candidates,
-            &mut cost,
+            &mut *cost,
         );
         distance /= 2;
     }
@@ -387,6 +412,7 @@ pub(crate) fn choose(
         DirectionSearch::Ranked {
             angular_candidates,
             coarse_step,
+            rd_candidates,
         } => {
             // SATD is transpose invariant, so horizontal directions are
             // ranked in the kernel's transposed layout against the
@@ -399,7 +425,7 @@ pub(crate) fn choose(
             }
             let source_transposed =
                 nc_common::PlaneView::new(&transposed_samples, n, n, n).unwrap();
-            shortlist_directions(angular_candidates, coarse_step, |m| {
+            shortlist_directions(angular_candidates, coarse_step, rd_candidates, |m| {
                 let transposed = references.predict_oriented(dsp, m, &mut proxy[..n * n]);
                 let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
                 let source = if transposed {
@@ -473,6 +499,7 @@ mod tests {
                 DirectionSearch::Ranked {
                     angular_candidates: budget,
                     coarse_step: 2,
+                    rd_candidates: 0,
                 },
             )
         };

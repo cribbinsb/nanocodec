@@ -26,6 +26,10 @@ nc_encoder::param_group! {
             "vvc.angular_candidates for intra CUs in P frames",
         inter_angular_step: 4.0, [1.0, 8.0],
             "vvc.angular_step for intra CUs in P frames",
+        rd_candidates: 0.0, [0.0, 16.0],
+            "full-RD directions per key-frame intra leaf: the cheapest this many by the SATD proxy among the core modes and the angular shortlist (0: all of them): lower is faster",
+        inter_rd_candidates: 0.0, [0.0, 16.0],
+            "vvc.rd_candidates for intra CUs in P frames",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
             "intra quantiser rounding offset (1/512 step, HM 171; 256 rounds to nearest): lower widens the dead zone",
         inter_rounding: recon::INTER_ROUNDING_512THS, [0.0, 256.0],
@@ -168,6 +172,7 @@ impl CodecBackend for VvcBackend {
             key_intra_search: crate::intra::DirectionSearch::Ranked {
                 angular_candidates: params.angular_candidates.round() as usize,
                 coarse_step: params.angular_step.round() as u8,
+                rd_candidates: params.rd_candidates.round() as usize,
             },
             inter_intra_search: if params.coarse_inter_intra >= 0.5 {
                 crate::intra::DirectionSearch::CoreAndMpm
@@ -175,6 +180,7 @@ impl CodecBackend for VvcBackend {
                 crate::intra::DirectionSearch::Ranked {
                     angular_candidates: params.inter_angular_candidates.round() as usize,
                     coarse_step: params.inter_angular_step.round() as u8,
+                    rd_candidates: params.inter_rd_candidates.round() as usize,
                 }
             },
             items: Vec::new(),
