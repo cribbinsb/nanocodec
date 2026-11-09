@@ -1007,6 +1007,27 @@ transforms +3.0, MV candidates +2.0; mode decision −2.5. The key frame
 costs the same as AV1's (1.38G vs 1.33G incl. start-up). No single
 remaining item is above ~5% of a P frame.
 
+**Copies and inverse transforms (Jetson-first, 2026-11-09 late).** Jetson
+`perf` (60 f CBR 600, `perf record` at
+`~/nanocodec-tools/profiling/perf/extracted/usr/lib/linux-tools-5.15.0-203/perf`,
+`--call-graph dwarf` for callers): `__memcpy_generic` is a real 4.8%
+there (memset only 1.1%, so callgrind's memset is mostly an artefact).
+memcpy callers: `encode_inter` 1.0% (moves of the ~400-byte `Coded`),
+`Quantizer::code` 0.5% (prediction copied into zero transforms), plane
+`copy_from` in inter prediction 0.3%, `CdefSource::fill_rows_to` 0.4%,
+`take_coded` 0.4%. Landed (exact): `Coded` is boxed (x86 −0.8%), and
+the AV2 inverse DCT skips the zero rows past the end of block's corner
+(`Av2InverseFn` takes the corner side; generic NEON/SIMD128/scalar
+kernels skip, the AVX2 paired kernel ignores it for now; checkasm
+`av2_inverse_corner` passes on avx2 and neon). Jetson together −3.0%
+(60 f CBR 600, 5 rounds). Next: the same skip in `avx2_paired::inverse`
+for x86; the zero-transform prediction copy (`Quantizer::code`) could
+leave the reconstruction aliased to the prediction; the trellis search
+(`Quantizer::code` self 5% on the Jetson) and `level_rates` 2.5%;
+`forward32` 2.9% / `forward64` 1.7% (dense input, no corner to skip).
+Use `tools/dev/jperf.py` (deterministic Jetson instruction counts) for
+small changes; wall-time A/B moves ~1%.
+
 **Rate cadence 0.5 rejected (pan worst-1% NEG):** `rate.cadence_scale`
 0.5 J_real TRAIN proxy-6 +1.5% WORSE (every clip worse, MS-SSIM +2.7%);
 pan worst-1% NEG did not improve (+0.2%). The pan worst-1% guard stays
