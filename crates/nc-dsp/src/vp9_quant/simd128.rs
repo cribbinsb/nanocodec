@@ -3,9 +3,9 @@
 
 use super::{Vp9QuantStep, split};
 use core::arch::wasm32::{
-    i32x4_abs, i32x4_add, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_sub, u32x4_min, u32x4_splat,
-    u64x2_extmul_high_u32x4, u64x2_extmul_low_u32x4, v128_any_true, v128_load, v128_or, v128_store,
-    v128_xor,
+    i32x4_abs, i32x4_add, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_sub, u32x4_extract_lane,
+    u32x4_max, u32x4_min, u32x4_splat, u64x2_extmul_high_u32x4, u64x2_extmul_low_u32x4,
+    v128_any_true, v128_load, v128_or, v128_store, v128_xor,
 };
 
 /// Arithmetic shift giving each lane's sign mask (all ones if negative).
@@ -43,4 +43,24 @@ pub(super) unsafe fn quantize(
         }
         v128_any_true(any)
     })
+}
+
+/// SIMD128 [`super::MagnitudeFn`]: four absolute values per vector and an
+/// unsigned running maximum, reduced lane by lane.
+pub(super) unsafe fn largest_magnitude(coefficients: &[i32]) -> u32 {
+    let (whole, tail) = coefficients.as_chunks::<4>();
+    // SAFETY: simd128 is enabled at compile time; every load is one whole
+    // four-lane chunk.
+    let vector = unsafe {
+        let mut largest = u32x4_splat(0);
+        for chunk in whole {
+            largest = u32x4_max(largest, i32x4_abs(v128_load(chunk.as_ptr().cast())));
+        }
+        u32x4_extract_lane::<0>(largest)
+            .max(u32x4_extract_lane::<1>(largest))
+            .max(u32x4_extract_lane::<2>(largest))
+            .max(u32x4_extract_lane::<3>(largest))
+    };
+    // SAFETY: the scalar reference has no preconditions.
+    vector.max(unsafe { super::largest_magnitude(tail) })
 }

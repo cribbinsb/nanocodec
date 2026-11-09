@@ -115,6 +115,32 @@ pub(crate) unsafe fn quantize(
     nonzero
 }
 
+/// The largest coefficient magnitude `max |c|` (0 for none): the encoder's
+/// all-zero test before quantizing.
+pub(crate) type MagnitudeFn = unsafe fn(&[i32]) -> u32;
+
+/// The scalar reference of [`MagnitudeFn`].
+pub(crate) unsafe fn largest_magnitude(coefficients: &[i32]) -> u32 {
+    coefficients
+        .iter()
+        .map(|c| c.unsigned_abs())
+        .max()
+        .unwrap_or(0)
+}
+
+/// The largest-magnitude kernel of `isa`.
+pub(crate) fn magnitude_kernel(isa: Isa) -> MagnitudeFn {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => avx2::largest_magnitude,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => neon::largest_magnitude,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::largest_magnitude,
+        _ => largest_magnitude,
+    }
+}
+
 /// The kernel of `isa`.
 pub(crate) fn kernel(isa: Isa) -> QuantizeFn {
     match isa {

@@ -59,6 +59,7 @@ pub struct Dsp {
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
+    vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
     hevc_intra: crate::hevc_intra::HevcIntraFns,
     vvc_intra: crate::vvc_intra::PredictFn,
@@ -180,6 +181,7 @@ impl Dsp {
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
+            vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
             hevc_intra: crate::hevc_intra::kernels(isa),
             vvc_intra: crate::vvc_intra::kernel(isa),
@@ -2985,6 +2987,15 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within the equal-length slices.
         unsafe { (self.vp9_quantize)(coefficients, dc, ac, levels) }
+    }
+
+    /// The largest magnitude `max |c|` of `coefficients` (0 when empty): the
+    /// VP9 encoder's test for blocks that certainly quantize to zero.
+    #[must_use]
+    pub fn vp9_largest_magnitude(&self, coefficients: &[i32]) -> u32 {
+        // SAFETY: the table matches the checked CPU ISA; kernels read only
+        // within the slice.
+        unsafe { (self.vp9_largest_magnitude)(coefficients) }
     }
 
     /// VP9 intra prediction of a `side`x`side` transform block (4, 8, 16 or

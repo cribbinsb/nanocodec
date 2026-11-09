@@ -234,11 +234,7 @@ pub(crate) fn quantize(
     // callgrind counts it, with the zero fill, as a loss.
     let step = steps.dc.min(steps.ac);
     let threshold = min_level * step - step / rounding.divisor();
-    let largest = coefficients[..area]
-        .iter()
-        .map(|c| c.unsigned_abs())
-        .max()
-        .unwrap_or(0);
+    let largest = dsp.vp9_largest_magnitude(&coefficients[..area]);
     if ((largest as i32) << shift) < threshold {
         levels[..area].fill(0);
         return false;

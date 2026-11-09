@@ -15,6 +15,7 @@ const DIVISORS: [i32; 3] = [3, 6, 2];
 const RANDOM_SETS: usize = 24;
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    check_largest_magnitude(candidate, reference, rng, report);
     for len in [1, 7, 16, 17, 64, 256, 1024] {
         for _ in 0..RANDOM_SETS {
             let step = |rng: &mut Rng| (MIN_STEP + rng.below(MAX_STEP - MIN_STEP + 1)) as i32;
@@ -56,6 +57,40 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         candidate.isa()
                     ));
                 }
+            }
+        }
+    }
+}
+
+/// `vp9_largest_magnitude` on random, single-spike and empty blocks of
+/// lengths with and without a vector tail.
+fn check_largest_magnitude(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for len in [0, 1, 3, 4, 7, 8, 9, 16, 17, 64, 256, 1024] {
+        for pattern in 0..4 {
+            let mut coefficients: Vec<i32> = (0..len)
+                .map(|_| match pattern {
+                    0 => rng.below(2 * MAX_MAGNITUDE as usize + 1) as i32 - MAX_MAGNITUDE,
+                    1 => rng.below(7) as i32 - 3,
+                    _ => 0,
+                })
+                .collect();
+            if pattern == 3 && len > 0 {
+                // One spike anywhere, including the scalar tail.
+                coefficients[rng.below(len)] = -MAX_MAGNITUDE;
+            }
+            report.cases += 1;
+            if candidate.vp9_largest_magnitude(&coefficients)
+                != reference.vp9_largest_magnitude(&coefficients)
+            {
+                report.failures.push(format!(
+                    "{} vp9_largest_magnitude len={len} pattern={pattern}",
+                    candidate.isa()
+                ));
             }
         }
     }

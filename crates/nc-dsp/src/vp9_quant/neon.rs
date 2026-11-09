@@ -4,9 +4,9 @@
 
 use super::{Vp9QuantStep, split};
 use core::arch::aarch64::{
-    vabsq_s32, vaddq_u32, vdupq_n_s32, vdupq_n_u32, veorq_s32, vld1q_s32, vmaxvq_u32, vminq_u32,
-    vorrq_u32, vqdmulhq_s32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32, vshrq_n_s32,
-    vst1q_s32, vsubq_s32,
+    vabsq_s32, vaddq_u32, vdupq_n_s32, vdupq_n_u32, veorq_s32, vld1q_s32, vmaxq_u32, vmaxvq_u32,
+    vminq_u32, vorrq_u32, vqdmulhq_s32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32,
+    vshrq_n_s32, vst1q_s32, vsubq_s32,
 };
 
 /// Arithmetic shift giving each lane's sign mask (all ones if negative).
@@ -47,4 +47,22 @@ pub(super) unsafe fn quantize(
             vmaxvq_u32(any) != 0
         }
     })
+}
+
+/// NEON [`super::MagnitudeFn`]: four absolute values per vector, an
+/// unsigned running maximum, then `umaxv`.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn largest_magnitude(coefficients: &[i32]) -> u32 {
+    let (whole, tail) = coefficients.as_chunks::<4>();
+    // SAFETY: NEON is enabled; every load is one whole four-lane chunk.
+    let vector = unsafe {
+        let mut largest = vdupq_n_u32(0);
+        for chunk in whole {
+            let magnitude = vreinterpretq_u32_s32(vabsq_s32(vld1q_s32(chunk.as_ptr())));
+            largest = vmaxq_u32(largest, magnitude);
+        }
+        vmaxvq_u32(largest)
+    };
+    // SAFETY: the scalar reference has no preconditions.
+    vector.max(unsafe { super::largest_magnitude(tail) })
 }
