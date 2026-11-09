@@ -868,8 +868,18 @@ crowd +0.2%), worst-1% Y −0.3% / NEG −0.4%, no guard, periodic-key pulse
 600 kbps YUV per 200 f −0.04/+0.06/+0.09 dB, long_crowd_mot20_02 300 kbps
 −0.03/−0.05/−0.04 dB, luma identical, no drift. Gate (recon, ours, avmdec,
 dav2d): pan/airport CBR, crowd q160, lowlight keys every 10, random
-decisions: 5/5. Slope 2 is the next screen (probes: pan YUV +0.20 dB at
-2% less rate, airport luma +0.30 dB).
+decisions: 5/5 (landed d47c885f at slope 1).
+
+**Slope 2 (default since the next landing):** J_real vs slope 1, TRAIN
+**−0.4% BETTER** (full −0.4 / low −0.3; PSNR-YUV −0.8%, NEG −0.2%,
+MS-SSIM −0.2%; pan −1.2%, static −1.0%, lowlight −0.4%, texture +0.4%),
+worst-1% +0.1% / +0.1%, no guard, periodic-key pulse −0.07 dB; proxy-6
+−0.5%. Long GOP (one key, 600 f), YUV per 200 f vs slope 1:
+long_pan_bdd_00c12bd0 600 kbps −0.03/+0.05/+0.11 dB, long_crowd_mot20_02
+300 kbps −0.06/−0.05/−0.06 dB (luma +0.00..+0.04), long_bodycam_airport_seg2
+300 kbps +0.05/0.00/+0.04 dB; no drift. Slope 3 probes: crowd chroma keeps
+falling with no luma gain (its gap sits just under the 10 dB pivot); pivot
+8 is untried by screen (probes: crowd YUV +0.10 dB, airport −0.04 dB).
 
 **AV2 loop-filter tools AV1 lacks: oracles say no.** Both oracles stream
 our CBR recon through a FIFO (nothing on disk) and fit the best case per
