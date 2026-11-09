@@ -9,12 +9,6 @@ use nc_common::{
 };
 use nc_dsp::{Dsp, SaoStats};
 
-/// Edge-offset classes: horizontal, vertical, 135° and 45° (§7.4.9.3.2).
-const CLASSES: u8 = 4;
-/// Classes are searched on key frames and every this many frames, and
-/// reused in between (HEVC's `sao::SEARCH_INTERVAL`).
-pub(crate) const SEARCH_INTERVAL: u64 = 4;
-
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CtuSao {
     pub classes: [Option<u8>; 2],
@@ -60,39 +54,25 @@ fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
 /// Choose each CTU's edge-offset classes and offsets. Statistics read every
 /// `row_step`-th row (1..=4, weighted back to the full count: HEVC's
 /// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
-///
-/// `reuse` (HEVC's search/reuse split, after SVT-AV1's CDEF strength reuse):
-/// on frames between searches, each CTU only re-derives offsets for the
-/// class its co-located CTU chose on the last search frame, and stays off
-/// where that one was off.
 pub(crate) fn decide(
     dsp: &Dsp,
     source: &Picture,
     recon: &Picture,
     lambda: f32,
     row_step: usize,
-    reuse: Option<&[CtuSao]>,
 ) -> Vec<CtuSao> {
-    let ctus = recon.width().div_ceil(CTU_SIZE) * recon.height().div_ceil(CTU_SIZE);
-    // A search from another picture size cannot be reused: search again.
-    let reuse = reuse.filter(|previous| previous.len() == ctus);
-    let mut all = Vec::with_capacity(ctus);
+    let mut all = Vec::new();
     for y in (0..recon.height()).step_by(CTU_SIZE) {
         for x in (0..recon.width()).step_by(CTU_SIZE) {
             let mut ctu = CtuSao::default();
-            let reused = reuse.map(|previous| previous[all.len()].classes);
             for channel in 0..2 {
-                let classes = match reused {
-                    None => 0..CLASSES,
-                    Some(previous) => previous[channel].map_or(0..0, |c| c..c + 1),
-                };
                 let planes: &[PlaneIndex] = if channel == 0 {
                     &[PlaneIndex::Y]
                 } else {
                     &[PlaneIndex::U, PlaneIndex::V]
                 };
                 let mut best = 0.;
-                for class in classes {
+                for class in 0..4 {
                     let mut cost = lambda * 3.; // EO selector and two class bits beyond off.
                     let mut values = [[0; 4]; 3];
                     for &plane in planes {
