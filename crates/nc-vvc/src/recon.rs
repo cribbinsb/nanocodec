@@ -175,12 +175,13 @@ fn quantize_sized<const N: usize>(
     }
     let mut levels = coefficients;
     dsp.vvc_quantize(&mut levels, &quantizer);
-    if levels.iter().all(|&level| level == 0)
-        || (quant.shave_gap > 0 && !shave_isolated_ones(&mut levels, side, quant.shave_gap))
+    let coded = CodedGroups::of(&levels, side);
+    if coded.0 == 0
+        || (quant.shave_gap > 0 && !shave_isolated_ones(&mut levels, side, coded, quant.shave_gap))
     {
         return Vec::new();
     }
-    hide_signs(&coefficients, &mut levels, side, &quantizer);
+    hide_signs(&coefficients, &mut levels, side, coded, &quantizer);
     levels.to_vec()
 }
 
@@ -207,10 +208,16 @@ pub(crate) fn hide_signs(
     coefficients: &[i32],
     levels: &mut [i32],
     side: usize,
+    coded: CodedGroups,
     quantizer: &VvcQuantizer,
 ) {
     use crate::coeff::{GROUP_SIZE, SIGN_HIDING_THRESHOLD};
-    for span in crate::scan::positions(side).as_chunks::<GROUP_SIZE>().0 {
+    let spans = crate::scan::positions(side).as_chunks::<GROUP_SIZE>().0;
+    for (index, span) in spans.iter().enumerate() {
+        // Most groups of a coded block are empty.
+        if !coded.contains(index) {
+            continue;
+        }
         let nonzero = |n: &usize| levels[span[*n]] != 0;
         let (Some(first), Some(last)) = (
             (0..GROUP_SIZE).find(nonzero),
@@ -277,14 +284,17 @@ pub(crate) fn hide_signs(
 /// level is always kept. `levels` are raster order, scanned in the §9.3
 /// grouped diagonal order the syntax codes. Returns whether any level
 /// remains.
-pub(crate) fn shave_isolated_ones(levels: &mut [i32], side: usize, min_gap: usize) -> bool {
+pub(crate) fn shave_isolated_ones(
+    levels: &mut [i32],
+    side: usize,
+    coded: CodedGroups,
+    min_gap: usize,
+) -> bool {
     let positions = crate::scan::positions(side);
-    let previous_nonzero =
-        |levels: &[i32], end: usize| (0..end).rev().find(|&i| levels[positions[i]] != 0);
-    let Some(mut last) = previous_nonzero(levels, positions.len()) else {
+    let Some(mut last) = previous_nonzero(levels, side, coded, positions.len()) else {
         return false;
     };
-    while let Some(previous) = previous_nonzero(levels, last) {
+    while let Some(previous) = previous_nonzero(levels, side, coded, last) {
         if levels[positions[last]].abs() != 1 || last - previous < min_gap {
             break;
         }
@@ -292,6 +302,58 @@ pub(crate) fn shave_isolated_ones(levels: &mut [i32], side: usize, min_gap: usiz
         last = previous;
     }
     true
+}
+
+/// The coefficient groups (by scan order index, one bit each) that may hold
+/// a nonzero level. Built once per block from each group's four contiguous
+/// raster rows, which is much cheaper than walking scan positions; a set bit
+/// may go stale when a level is zeroed (walks then simply find nothing).
+#[derive(Clone, Copy)]
+pub(crate) struct CodedGroups(u64);
+
+impl CodedGroups {
+    pub(crate) fn of(levels: &[i32], side: usize) -> Self {
+        let columns = side / 4;
+        let mut mask = 0;
+        for (index, &group) in crate::scan::groups(side).iter().enumerate() {
+            let (x, y) = (group % columns * 4, group / columns * 4);
+            if (y..y + 4).any(|row| levels[row * side + x..][..4].iter().any(|&v| v != 0)) {
+                mask |= 1 << index;
+            }
+        }
+        Self(mask)
+    }
+
+    fn contains(self, index: usize) -> bool {
+        self.0 >> index & 1 != 0
+    }
+
+    /// The highest group index below `end` (a group index) that may be coded.
+    fn last_below(self, end: usize) -> Option<usize> {
+        let below = if end >= 64 {
+            self.0
+        } else {
+            self.0 & ((1 << end) - 1)
+        };
+        (below != 0).then(|| 63 - below.leading_zeros() as usize)
+    }
+}
+
+/// The highest scan index below `end` whose level is nonzero; groups not in
+/// `coded` are skipped whole.
+fn previous_nonzero(levels: &[i32], side: usize, coded: CodedGroups, end: usize) -> Option<usize> {
+    use crate::coeff::GROUP_SIZE;
+    let positions = crate::scan::positions(side);
+    let mut end = end;
+    while let Some(index) = coded.last_below(end.div_ceil(GROUP_SIZE)) {
+        let start = index * GROUP_SIZE;
+        let stop = end.min(start + GROUP_SIZE);
+        if let Some(i) = (start..stop).rev().find(|&i| levels[positions[i]] != 0) {
+            return Some(i);
+        }
+        end = start;
+    }
+    None
 }
 
 pub(crate) fn store(
@@ -361,7 +423,7 @@ fn add_sized<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use super::shave_isolated_ones;
+    use super::{CodedGroups, shave_isolated_ones};
 
     #[test]
     fn isolated_trailing_ones_are_dropped_and_the_first_level_kept() {
@@ -370,7 +432,8 @@ mod tests {
         levels[positions[0]] = 3;
         levels[positions[20]] = -1;
         levels[positions[40]] = 1;
-        assert!(shave_isolated_ones(&mut levels, 8, 8));
+        let coded = CodedGroups::of(&levels, 8);
+        assert!(shave_isolated_ones(&mut levels, 8, coded, 8));
         assert_eq!(levels.iter().filter(|&&v| v != 0).count(), 1);
         assert_eq!(levels[positions[0]], 3);
 
@@ -380,12 +443,14 @@ mod tests {
         levels[positions[5]] = 2;
         levels[positions[30]] = 1;
         levels[positions[33]] = -1;
-        assert!(shave_isolated_ones(&mut levels, 8, 8));
+        let coded = CodedGroups::of(&levels, 8);
+        assert!(shave_isolated_ones(&mut levels, 8, coded, 8));
         assert_eq!(levels.iter().filter(|&&v| v != 0).count(), 4);
 
         let mut lone = [0i32; 64];
         lone[positions[63]] = 1;
-        assert!(shave_isolated_ones(&mut lone, 8, 8));
+        let coded = CodedGroups::of(&lone, 8);
+        assert!(shave_isolated_ones(&mut lone, 8, coded, 8));
         assert_eq!(lone[positions[63]], 1);
     }
 }
