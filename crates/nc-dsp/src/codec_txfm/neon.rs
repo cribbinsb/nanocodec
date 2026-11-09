@@ -1,15 +1,19 @@
 //! NEON transforms; staged HEVC rows reuse eight narrow AV1 butterfly lanes,
-//! and HEVC dequantisation runs four independent vectors per step.
+//! HEVC dequantisation runs four independent vectors per step, and the
+//! H.264 8x8 forward runs its row pass in eight 16-bit lanes.
 
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int32x4_t, vdupq_n_s32, vld1q_s32, vmaxq_s32, vminq_s32, vmovl_s16, vmulq_s32, vqmovn_s32,
-    vqshlq_s32, vrshlq_s32, vst1q_s32,
+    int16x8_t, int32x4_t, vaddq_s16, vdupq_n_s32, vget_high_s16, vget_low_s16, vld1q_s16,
+    vld1q_s32, vmaxq_s32, vminq_s32, vmlaq_n_s16, vmovl_s16, vmulq_n_s16, vmulq_s32, vqmovn_s32,
+    vqshlq_s32, vrshlq_s32, vshlq_n_s16, vst1q_s32, vsubq_s16,
 };
 
-use super::HevcQuantizer;
 use super::generic::HEVC_DEQUANT_LEVEL_LIMIT;
+use super::{H264Quantizer, HevcQuantizer};
+use crate::simd::neon::I32x4;
+use crate::txfm::neon_forward::transpose;
 
 mod wide {
     use crate::simd::neon::I32x4;
@@ -21,7 +25,95 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.hevc_dequantize = hevc_dequantize;
+    table.h264_forward_8x8 = h264_forward_8x8;
+    table.h264_forward_quantize_mb = h264_forward_quantize_mb;
     table
+}
+
+/// H.264 forward 8x8, as `generic::h264_forward_8x8`. With `|r| <= 255`
+/// (module docs) every row-pass output stays within ±16320 (DC: 64 · 255),
+/// so the row pass runs on eight 16-bit lanes between two in-register
+/// transposes; the column pass (outputs up to 64 times larger) widens to 32
+/// bits and is the generic one.
+#[target_feature(enable = "neon")]
+unsafe fn h264_forward_8x8(residual: &[i16], stride: usize, out: &mut [i32; 64]) {
+    let rows: [int16x8_t; 8] = core::array::from_fn(|r| {
+        let row = &residual[r * stride..][..8];
+        // SAFETY: NEON is enabled here; `row` holds 8 values.
+        unsafe { vld1q_s16(row.as_ptr()) }
+    });
+    // SAFETY: NEON is enabled here.
+    unsafe {
+        // Lane r of columns[c] is residual (r, c); lane j of coefficients[r]
+        // is row r's coefficient j.
+        let columns = transpose(rows);
+        let coefficients = transpose(h264_fdct8_rows(columns));
+        for half in 0..2 {
+            let widened: [I32x4; 8] = core::array::from_fn(|r| {
+                let lanes = if half == 0 {
+                    vget_low_s16(coefficients[r])
+                } else {
+                    vget_high_s16(coefficients[r])
+                };
+                I32x4::from_raw(vmovl_s16(lanes))
+            });
+            let y = super::generic::h264_forward_8x8_columns(&widened);
+            for (u, lanes) in y.iter().enumerate() {
+                let dst = &mut out[u * 8 + 4 * half..][..4];
+                vst1q_s32(dst.as_mut_ptr(), lanes.into_raw());
+            }
+        }
+    }
+}
+
+/// `generic::H264Fdct8` on eight 16-bit lanes: `x[c]` holds sample `c` of
+/// eight lines, the result holds their coefficients `0..8`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn h264_fdct8_rows(x: [int16x8_t; 8]) -> [int16x8_t; 8] {
+    let s = [0, 1, 2, 3].map(|i| vaddq_s16(x[i], x[7 - i]));
+    let d = [0, 1, 2, 3].map(|i| vsubq_s16(x[i], x[7 - i]));
+    let (e0, e1) = (vaddq_s16(s[0], s[3]), vaddq_s16(s[1], s[2]));
+    let (e2, e3) = (vsubq_s16(s[0], s[3]), vsubq_s16(s[1], s[2]));
+    let dot4 = |w: [i16; 4]| {
+        let mut sum = vmulq_n_s16(d[0], w[0]);
+        for k in 1..4 {
+            sum = vmlaq_n_s16(sum, d[k], w[k]);
+        }
+        sum
+    };
+    [
+        vshlq_n_s16::<3>(vaddq_s16(e0, e1)),
+        dot4([12, 10, 6, 3]),
+        vaddq_s16(vshlq_n_s16::<3>(e2), vshlq_n_s16::<2>(e3)),
+        dot4([10, -3, -12, -6]),
+        vshlq_n_s16::<3>(vsubq_s16(e0, e1)),
+        dot4([6, -12, 3, 10]),
+        vsubq_s16(vshlq_n_s16::<2>(e2), vshlq_n_s16::<3>(e3)),
+        dot4([3, -6, 10, -12]),
+    ]
+}
+
+/// `generic::h264_forward_quantize_mb` with [`h264_forward_8x8`].
+#[target_feature(enable = "neon")]
+unsafe fn h264_forward_quantize_mb(
+    residual: &[i16],
+    stride: usize,
+    zero_mask: u8,
+    q: &H264Quantizer,
+    out: &mut [[i32; 64]; 4],
+) -> [u32; 4] {
+    // SAFETY: NEON is enabled here and the caller's contract is forwarded.
+    unsafe {
+        super::generic::h264_forward_quantize_mb::<I32x4>(
+            h264_forward_8x8,
+            residual,
+            stride,
+            zero_mask,
+            q,
+            out,
+        )
+    }
 }
 
 /// Levels per step: four independent vectors.

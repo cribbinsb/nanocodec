@@ -102,7 +102,7 @@ fn round_narrow(low: int32x4_t, high: int32x4_t, bit: u32) -> int16x8_t {
 /// Transpose one 8x8 i16 tile in registers.
 #[inline]
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn transpose(rows: [int16x8_t; 8]) -> [int16x8_t; 8] {
+pub(crate) unsafe fn transpose(rows: [int16x8_t; 8]) -> [int16x8_t; 8] {
     let a = [
         vtrn1q_s16(rows[0], rows[1]),
         vtrn2q_s16(rows[0], rows[1]),

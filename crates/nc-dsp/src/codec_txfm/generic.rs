@@ -24,7 +24,7 @@
 
 use core::mem::MaybeUninit;
 
-use super::{DCT32, DST4, H264Quantizer, HevcQuantizer, QUANT_MF_8X8_POS};
+use super::{DCT32, DST4, H264Forward8Fn, H264Quantizer, HevcQuantizer, QUANT_MF_8X8_POS};
 use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 
@@ -849,6 +849,19 @@ pub(crate) unsafe fn h264_forward_8x8<V: I32Lanes>(
     }
 }
 
+/// The column pass of [`h264_forward_8x8`] on `V` lanes: lane `j` of
+/// `rows[r]` is row `r`'s row-pass coefficient `j` (for `LANES`
+/// consecutive `j`); lane `j` of output `u` is coefficient `(u, j)`,
+/// rounded as the full transform rounds it.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub(crate) fn h264_forward_8x8_columns<V: I32Lanes>(rows: &[V; 8]) -> [V; 8] {
+    let mut y = [V::splat(0); 8];
+    H264Fdct8::apply(rows, &mut y);
+    ROUND_6.apply(&mut y);
+    y
+}
+
 /// H.264 inverse 8x8 (§8.5.13.2).
 ///
 /// # Safety
@@ -902,14 +915,16 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
 }
 
 /// Four inter 8x8 blocks, retaining the caller's proven-zero shortcuts.
-/// Resolve the ISA and quantisation terms once per macroblock.
+/// Resolve the ISA and quantisation terms once per macroblock. `forward` is
+/// the ISA's [`H264Forward8Fn`] (the caller's constant, inlined).
 ///
 /// # Safety
 ///
-/// Both lane types' ISAs must be available. `residual` covers a 16x16
-/// block at `stride`, and `T::LANES <= 8`.
+/// `Q`'s ISA and `forward`'s must be available. `residual` covers a 16x16
+/// block at `stride`.
 #[inline(always)]
-pub(crate) unsafe fn h264_forward_quantize_mb<T: I32Lanes, Q: I32Lanes>(
+pub(crate) unsafe fn h264_forward_quantize_mb<Q: I32Lanes>(
+    forward: H264Forward8Fn,
     residual: &[i16],
     stride: usize,
     zero_mask: u8,
@@ -927,7 +942,7 @@ pub(crate) unsafe fn h264_forward_quantize_mb<T: I32Lanes, Q: I32Lanes>(
         let start = (i / 2) * 8 * stride + (i % 2) * 8;
         // SAFETY: the caller covers all four quadrants and both ISAs.
         unsafe {
-            h264_forward_8x8::<T>(&residual[start..], stride, block);
+            forward(&residual[start..], stride, block);
             counts[i] = quantize::<Q>(block, mf, offset, qbits, i32::MAX);
         }
     }
@@ -1146,7 +1161,16 @@ macro_rules! codec_txfm_kernels {
             out: &mut [[i32; 64]; 4],
         ) -> [u32; 4] {
             // SAFETY: see the module docs.
-            unsafe { g::h264_forward_quantize_mb::<$v8, $v>(residual, stride, zero_mask, q, out) }
+            unsafe {
+                g::h264_forward_quantize_mb::<$v>(
+                    h264_forward_8x8,
+                    residual,
+                    stride,
+                    zero_mask,
+                    q,
+                    out,
+                )
+            }
         }
 
         $(#[$attr])*
