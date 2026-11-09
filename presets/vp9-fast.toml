@@ -21,3 +21,9 @@ decision.subpel_quarter_needs_half_move = 1
 # TRAIN quality vs Default +0.2% full / +0.3% low (proxy-6, no guards),
 # J at Fast's k 0.6 about -1.0%.
 vp9.partial_forward = 1
+# Inter blocks whose largest transform codes at most 4 levels skip the
+# smaller transform sizes: Jetson -9.4%, x86 -7.4% (weighted -8.7%); J_real
+# full TRAIN at k 0.6 BETTER, -4.9% (quality +0.6% full / +0.1% low, no
+# guards); long GOP (one key, 300 frames, crowd and pan at 400 kbps) holds
+# its trend.
+vp9.tx_search_min_levels = 4
