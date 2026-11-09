@@ -1,5 +1,35 @@
 # Experimental H.266 / VVC handoff
 
+## Ownership (two VVC encoder agents, from 2026-11-09 evening)
+
+- **CPU agent (worktree `vvc-next2`)**: deblocking (`nc-vvc/src/filter.rs`,
+  `nc-dsp/src/vvc_deblock/`), SAO statistics and decision speed
+  (`sao::decide`, `nc-dsp/src/sao/`), block coding speed (`recon.rs`
+  quantise/store paths, `backend.rs::encode_block`), the proxy-4
+  confirmation screens, Jetson timing.
+- **Quality agent**: the VVC trellis (`coeff.rs`, a new trellis module on
+  the shared nc-encoder core), SAO merge syntax (`sao::code` and the
+  decoder's SAO parse), chroma, board re-runs.
+- Shared files (`backend.rs`, `sao.rs`): small, separate hunks; say here
+  before restructuring one. Decoder changes go through Astra.
+
+## 64x64 CTUs: decoder support needed (for Astra; encoder work deferred)
+
+Deferred until the decoder conformance work lands more. An encoder with
+64x64 CTUs (`sps_log2_ctu_size_minus5` 1, QT from 64, max TB 32) needs the
+decoder to handle: CTU size 64 in the SPS and the CTU/SAO/ALF-off loops
+(SAO parameters per 64x64 CTB, `sao_merge_left/up` across 64-wide CTBs);
+partition at 64 (`split_cu_flag` contexts for a 64 node, implicit split of
+CTUs crossing the picture's right/bottom edge, coded size a multiple of 8);
+**implicit transform split** of a 64x64 CU into four 32x32 TUs
+(§7.3.11.8 with `sps_max_luma_transform_size_64_flag` 0), each TU with its
+own `tu_cbf_cb/cr/luma`, `cu_qp_delta` placement unchanged (off), chroma
+TBs 32x32; intra prediction of a 64x64 intra CU per 32x32 TU, in TU order,
+from reconstructed neighbours; deblocking at the internal 32-sample TU
+edges (transform edges, bS by coefficients) and long filters for 64-wide
+sides; merge/HMVP/AMVP neighbour positions with 64x64 CUs; the motion and
+MPM grid sized per 64-CTU rows.
+
 ## vvc-next2 (2026-11-09, third session): intra CPU
 
 Same worktree/targets; frozen binaries `targets/vvc-n2-c9..c13`, logs
