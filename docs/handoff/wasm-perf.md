@@ -314,13 +314,20 @@ Evidence: `work/webgl/vulkan-{synced,async}.{txt,json}`.
 Deblocking after these (x86 callgrind, crowd 720p 1200k, 8.73G Ir): `av2_chunk_ramps` ~660M,
 `av2_decide` ~590M, the `av2_deblock_line` glue ~400M, `filter_picture`'s run walk ~450M.
 
-Planned structural step (not started): ramps on 16-bit lanes. Every ramp offset is
-`round(step · weight(w) · (w − i) / 2^11)` with the clamped edge step |step| <= 4080 and
-`weight(w) · w <= 120`, so `q15_mul_round(step, 16 · weight · (w − i))` gives it exactly
-(`pmulhrsw` / `vqrdmulh` / `i16x8.q15mulr_sat`, never `i16::MIN²`). Carry `steps` and the
-widths in `Av2ChunkRamps` instead of i32 `scaled` products and run the chunk ramps on
-`I16Lanes` (8/16 lines per vector instead of 4/8): ~2x on the ramp kernels. Then the
-decisions (`av2_decide`, i32 lanes today) the same way where their sums fit 16 bits.
+| 694fabad | Chunk ramps on 16-bit lanes: `Av2ChunkRamps` carries clamped i16 steps; each offset is one `mul_q15_round(step, 16 · weight · max(w − i, 0))` (exact: |step| <= 4080, weight · w <= 120); I16x8 on NEON/SIMD128, I16x16 for AVX2 horizontal edges | Jetson AV2 decode -2.94 %; x86 -0.6 % Ir; WASM neutral (720p +0.5 %, 360p -0.9 %, load ~10); exact, encoder streams unchanged |
+
+Open:
+- WASM did not gain from the 16-bit ramps; check the SIMD128 `I16x8::load_u8` /
+  `store_u8_sat` lowering under V8 (node `--cpu-prof` of AV2 720p) before more 16-bit work
+  aimed at WASM.
+- Decision kernel (`av2_decide`, ~590M Ir of 8.7G on x86, i32 lanes, 4 per vector on
+  NEON/SIMD128): every value fits 16 bits (side threshold <= 52, q threshold <= ~42 from
+  `thresholds.rs`, curvatures <= 1020 per line pair, the wide-test transition `<< 4` <=
+  32640, `q · 45` < 2000, `side · distance >> 4` small), so the cascade can run 8 segments
+  per I16x8. Needs `or`/`and_not`/`select`/count on 16-bit lanes (`I16FilterLanes` has
+  `and`, `blend`, `gt_mask`, `eq_mask`) and new sample gathering (8 segments' first/last
+  lines per row instead of 4-byte quads). Measure on the Jetson first.
+- AV1 SIMD128 CDEF (~14 % of AV1 WASM decode; primary-only 8x8 4.6x AVX2): not started.
 
 ## Next (by value)
 
