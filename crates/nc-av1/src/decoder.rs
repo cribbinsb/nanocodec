@@ -238,6 +238,20 @@ struct FrameDecoder<'a> {
     cdef_seen: Vec<bool>,
     /// Transform-size contexts (frames with `TX_MODE_SELECT`).
     txfm: TxfmContexts,
+    /// Per-transform-block scratch, reused rather than zeroed per block: the
+    /// coefficient reader clears the block's coded area itself and
+    /// dequantisation writes all of it (zeroing two 4 KiB arrays per block
+    /// was the largest single cost of native AV1 decode).
+    coefficients: Box<CoefficientScratch>,
+}
+
+/// Coded coefficients of the largest coded transform area (32x32).
+const MAX_CODED_COEFFICIENTS: usize = 1024;
+
+/// Levels and dequantised coefficients of one transform block.
+struct CoefficientScratch {
+    levels: [i32; MAX_CODED_COEFFICIENTS],
+    dequantized: [i32; MAX_CODED_COEFFICIENTS],
 }
 impl<'a> FrameDecoder<'a> {
     fn new(
@@ -260,6 +274,10 @@ impl<'a> FrameDecoder<'a> {
             cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             cdef_seen: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             txfm: TxfmContexts::new(w / 4),
+            coefficients: Box::new(CoefficientScratch {
+                levels: [0; MAX_CODED_COEFFICIENTS],
+                dequantized: [0; MAX_CODED_COEFFICIENTS],
+            }),
         })
     }
     fn neighbours(&self, b: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
@@ -646,8 +664,11 @@ impl<'a> FrameDecoder<'a> {
         let units = side / 4;
         let x4 = x / 4;
         let y4 = (y / 4) % (16 >> shift);
-        let mut levels = [0i32; 1024];
         let area = tx.coded_size() * tx.coded_size();
+        let CoefficientScratch {
+            levels,
+            dequantized,
+        } = &mut *self.coefficients;
         let eob = if skip {
             0
         } else {
@@ -672,7 +693,8 @@ impl<'a> FrameDecoder<'a> {
                 &mut levels[..area],
             )?
         };
-        let context = entropy_context(tx, &levels, eob);
+        // With `eob == 0` the context reads no level (stale scratch is fine).
+        let context = entropy_context(tx, levels, eob);
         self.above[plane_index][x4..x4 + units].fill(context);
         self.left[plane_index][y4..y4 + units].fill(context);
         if eob > 0 {
@@ -682,15 +704,14 @@ impl<'a> FrameDecoder<'a> {
                 (self.header.base_q_idx as i32 + self.header.chroma_delta_q).clamp(0, 255) as u32
             };
             let quant = QuantSteps::for_qindex(qindex).quantizer(tx, 0);
-            let mut dequant = [0i32; 1024];
             self.dsp
-                .av1_dequantize(&levels[..area], &quant, &mut dequant[..area]);
+                .av1_dequantize(&levels[..area], &quant, &mut dequantized[..area]);
             let mut dst = self
                 .recon
                 .plane_mut(plane)
                 .region_mut(x as isize, y as isize, side, side)
                 .ok_or(DecodeError::Malformed("AV1 inverse rectangle"))?;
-            inverse_dct_add_eob(self.dsp, tx, &dequant[..area], eob, &mut dst);
+            inverse_dct_add_eob(self.dsp, tx, &dequantized[..area], eob, &mut dst);
         }
         Ok(())
     }
