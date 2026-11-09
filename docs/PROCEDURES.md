@@ -598,6 +598,16 @@ decoders.
     (after 20 finished) is the surrogate model's proposal instead of TPE's (`nceval/surrogate.py`;
     `python3 -m nceval.surrogate validate --study NAME` reports its held-out
     error on any study).
+  - `--objective realuse [--real-targets 0,1,3]` searches with the adoption
+    rule's measurement (`nceval/tune_realuse.py`): each trial codes the
+    clips in CBR on the target ladder (the default configuration is the
+    anchor, cached per point), objectives are class-balanced J_real Q_full
+    and Q_low and the CPU ratio, and every J_real guard is a constraint
+    (class Q within `--class-guard`, worst-1 % BD, flicker, buffer
+    compliance; the periodic-key pulse is left to the J_real screen of the
+    selected presets). No noise options or `--ladder` yet (its rung errors
+    are unmeasured for CBR). A trial costs about REAL_COST_FACTOR (3) times
+    a fixed-QP point per ladder point; see docs/handoff/search.md.
   - `--warm-start STUDY,...` seeds the sampler with earlier studies'
     finished trials (marked `warm_start`, never on a front).
   - **Fidelity (AV1, 2026-11-08):** 60 frames on 6 clips ranks like 150 frames

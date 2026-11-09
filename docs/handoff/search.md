@@ -13,6 +13,7 @@ target `~/nanocodec-data/targets/search-infra`, data
 | Ladder: rung pruning and stream-hash dedup | `eval/nceval/ladder.py`, `tune search --ladder` | landed; sigmas measured (AV1) |
 | Surrogate model and sampler | `eval/nceval/surrogate.py`, `tune search --surrogate-every N` | landed |
 | Warm start from earlier studies | `tune search --warm-start A,B` | landed |
+| Real-use objective (CBR ladder, J_real terms, guards as constraints) | `eval/nceval/tune_realuse.py`, `tune search --objective realuse` | landed |
 
 ## Facts measured
 

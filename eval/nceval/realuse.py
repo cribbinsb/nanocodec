@@ -125,13 +125,15 @@ class Runner:
 
     def measure(self, label: str, families: list[Family], clips: list[Clip], frames: int,
                 indices: tuple[int, ...] | None = None,
-                key_seconds: float | None = None) -> dict:
+                key_seconds: float | None = None, budgeted: bool = True) -> dict:
         """{(family, clip): [point terms]}, run in class-balanced parts if over budget.
 
         `key_seconds` sets a key period (default: one key, DEFAULT_INTRA_PERIOD).
+        `budgeted` False skips the wall-time check and split: a tune trial is
+        one unit of a study whose slices are bounded by `tune --timeout`.
         """
         jobs = self.points(families, clips, frames, indices, key_seconds)
-        minutes = estimate_minutes(self.price(jobs))
+        minutes = estimate_minutes(self.price(jobs)) if budgeted else 0.0
         if len(clips) > 1 and minutes > MAX_MINUTES:
             count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
             curves: dict = {}
@@ -140,8 +142,9 @@ class Runner:
                 curves.update(self.measure(label, families, part, frames, indices,
                                            key_seconds))
             return curves
-        check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
-                     "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+        if budgeted:
+            check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
+                         "fewer --clips, --frames 60, or the staged screen", self.over_budget)
         with ThreadPoolExecutor(self.workers) as pool:
             results = list(pool.map(self._measure_one, jobs))
         curves = {(f.name, c.name): [] for f in families for c in clips}

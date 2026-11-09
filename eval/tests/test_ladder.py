@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import ladder, tune
+from nceval import ladder, tune, tune_realuse
 
 SIGMAS = {"30fx3": (0.5, 0.01)}
 
@@ -159,3 +159,63 @@ class AnchorResume(unittest.TestCase):
                                        cost=cost, clip_workers=4, checkpoint=True)
                 self.assertEqual(sorted(result.curves), sorted(c.name for c in clips))
         self.assertEqual(sorted(measured), sorted(c.name for c in clips))
+
+
+class RealUseSearch(unittest.TestCase):
+    def test_realuse_objectives_constraints_and_cost(self):
+        class FakeReal:
+            def __init__(self, *args):
+                self.labels = []
+
+            def evaluate(self, label, overrides):
+                self.labels.append(label)
+                x = overrides["x"]
+                summary = {"quality": {"classes": {"pan": 2.0 * x}},
+                           "quality_low": {"classes": {"pan": 3.0 * x}},
+                           "compliance": {"test_noncompliant": 0, "anchor_noncompliant": 0},
+                           **{t: {"balanced": 0.0} for t, _ in tune_realuse.GUARDS}}
+                return tune_realuse.RealUseResult(x, 1.5 * x, [3.0 * x - 3.0], summary, [])
+        fake = FakeReal()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "nanocodec"
+            binary.write_bytes(b"build")
+            space = root / "space.json"
+            space.write_text('{"x": {"choices": [0, 1, 2]}}')
+            args = argparse.Namespace(codec="av1", binary=str(binary), params="x",
+                                      search_space=str(space), study="real-test", seed=3,
+                                      trials=4, workers=1, frames=60, objective="realuse")
+            with patch.object(tune, "TUNING_DIR", root), \
+                 patch.object(tune, "specs_of", return_value={"x": (0, 0, 2)}), \
+                 patch.object(tune, "proxy_clips", return_value=CLIPS), \
+                 patch.object(tune, "clip_fingerprint", side_effect=lambda c: c.name), \
+                 patch.object(tune, "evaluate", side_effect=AssertionError("no fixed-QP curves")), \
+                 patch.object(tune, "instruction_cost", side_effect=lambda b, c, overrides, w, **_:
+                              tune.InstructionCost(1.1 if overrides else 1.0, 10.0)), \
+                 patch.object(tune_realuse, "RealUseObjective", return_value=fake), \
+                 patch.object(tune.jreal, "objective", return_value={"j_real": 0.0, "guards": []}), \
+                 patch.object(tune, "print_front"):
+                tune.search(args)
+                study = tune.optuna.load_study(study_name="real-test",
+                                               storage=tune.storage_of("real-test"))
+        done = [t for t in study.trials if t.state.name == "COMPLETE"]
+        self.assertEqual(len(done), 4)
+        for t in done:
+            x = t.params["x"]
+            self.assertEqual(t.values[:2], [x, 1.5 * x])
+            self.assertAlmostEqual(t.values[2], 1.1)
+            self.assertEqual(t.user_attrs["constraint"], [3.0 * x - 3.0])
+        self.assertEqual(study.user_attrs["objective"], "realuse")
+
+
+class RealUseGuards(unittest.TestCase):
+    def test_every_guard_is_a_constraint(self):
+        objective = tune_realuse.RealUseObjective.__new__(tune_realuse.RealUseObjective)
+        objective.class_guard = 3.0
+        summary = {"quality": {"classes": {"pan": 4.0, "static": -1.0}},
+                   "quality_low": {"classes": {"pan": 1.0}},
+                   "bd_worst_psnr_y": {"balanced": 2.5}, "bd_worst_vmaf_neg": {"balanced": None},
+                   "d_flicker_psnr_y": {"balanced": 0.01},
+                   "compliance": {"test_noncompliant": 2, "anchor_noncompliant": 1}}
+        self.assertEqual([round(v, 6) for v in objective.constraints(summary)],
+                         [1.0, -2.0, 0.5, -2.0, -0.04, 1.0])
