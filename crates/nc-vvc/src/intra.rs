@@ -98,6 +98,8 @@ pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 
 
 /// The longest emitted luma reference edge is twice a 32-sample block.
 const MAX_EDGE: usize = 64;
+/// Samples of the largest (32x32) intra block.
+const MAX_BLOCK_SAMPLES: usize = 1024;
 #[derive(Clone)]
 struct Edges {
     top: [i32; MAX_EDGE],
@@ -168,6 +170,20 @@ impl References {
     }
 
     pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
+        let (mode, edges) = self.mode(selected);
+        dsp.vvc_intra_predict(self.side, mode, &edges.top, &edges.left, edges.corner, out);
+    }
+
+    /// [`Self::predict`] in the kernel's natural orientation: true when
+    /// `out` holds the block transposed (horizontal directions), for
+    /// transpose-invariant costs such as SATD.
+    fn predict_oriented(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) -> bool {
+        let (mode, edges) = self.mode(selected);
+        dsp.vvc_intra_predict_oriented(self.side, mode, &edges.top, &edges.left, edges.corner, out)
+    }
+
+    /// The DSP mode of direction `selected` and the references it reads.
+    fn mode(&self, selected: u8) -> (nc_dsp::VvcIntraMode, &Edges) {
         // Square-block integer diagonals exceed the normative filter threshold
         // from 8x8 upward. Fractional luma interpolation is handled by DSP.
         let filtered = self.luma && self.side >= 8 && matches!(selected, PLANAR | 2 | 34 | 66);
@@ -182,7 +198,7 @@ impl References {
                 luma: self.luma,
             },
         };
-        dsp.vvc_intra_predict(self.side, mode, &edges.top, &edges.left, edges.corner, out);
+        (mode, edges)
     }
 }
 
@@ -316,7 +332,7 @@ fn luma_cost(
     contexts: &mut Contexts,
 ) -> u64 {
     let (x, y, n) = (block.x, block.y, block.size());
-    let mut buffer = [0u8; 1024];
+    let mut buffer = [0u8; MAX_BLOCK_SAMPLES];
     let pred = &mut buffer[..n * n];
     references.predict(dsp, selected, pred);
     let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant);
@@ -361,7 +377,7 @@ pub(crate) fn choose(
         .plane(PlaneIndex::Y)
         .region(block.x as isize, block.y as isize, n, n)
         .unwrap();
-    let mut proxy = [0u8; 1024];
+    let mut proxy = [0u8; MAX_BLOCK_SAMPLES];
     let selected = match search {
         DirectionSearch::CoreAndMpm => {
             let mut modes = CORE_MODES.to_vec();
@@ -371,16 +387,30 @@ pub(crate) fn choose(
         DirectionSearch::Ranked {
             angular_candidates,
             coarse_step,
-        } => shortlist_directions(angular_candidates, coarse_step, |m| {
-            references.predict(dsp, m, &mut proxy[..n * n]);
-            let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
-            dsp.satd(
-                nc_dsp::BlockSize::new(n, n).unwrap(),
-                &source_luma,
-                &predicted,
-            ) as f32
-                + lambda.sqrt() * mode_bits(contexts, candidates, m)
-        }),
+        } => {
+            // SATD is transpose invariant, so horizontal directions are
+            // ranked in the kernel's transposed layout against the
+            // transposed source, without transposing each prediction.
+            let mut transposed_samples = [0u8; MAX_BLOCK_SAMPLES];
+            for (row, out) in transposed_samples[..n * n].chunks_exact_mut(n).enumerate() {
+                for (column, sample) in out.iter_mut().enumerate() {
+                    *sample = source_luma.row(column)[row];
+                }
+            }
+            let source_transposed =
+                nc_common::PlaneView::new(&transposed_samples, n, n, n).unwrap();
+            shortlist_directions(angular_candidates, coarse_step, |m| {
+                let transposed = references.predict_oriented(dsp, m, &mut proxy[..n * n]);
+                let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
+                let source = if transposed {
+                    &source_transposed
+                } else {
+                    &source_luma
+                };
+                dsp.satd(nc_dsp::BlockSize::new(n, n).unwrap(), source, &predicted) as f32
+                    + lambda.sqrt() * mode_bits(contexts, candidates, m)
+            })
+        }
     };
     selected
         .into_iter()

@@ -3398,6 +3398,40 @@ impl Dsp {
         corner: i32,
         out: &mut [u8],
     ) {
+        self.vvc_intra_predict_checked(side, mode, top, left, corner, false, out);
+    }
+
+    /// [`Self::vvc_intra_predict`] in the kernel's natural orientation:
+    /// horizontal angular directions (2..=33) may come out transposed,
+    /// which the result reports. For costs that are transpose invariant
+    /// (SATD of square blocks against the transposed source), this skips
+    /// the transposing store.
+    /// # Panics
+    /// As [`Self::vvc_intra_predict`].
+    #[must_use]
+    pub fn vvc_intra_predict_oriented(
+        &self,
+        side: usize,
+        mode: crate::VvcIntraMode,
+        top: &[i32],
+        left: &[i32],
+        corner: i32,
+        out: &mut [u8],
+    ) -> bool {
+        self.vvc_intra_predict_checked(side, mode, top, left, corner, true, out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn vvc_intra_predict_checked(
+        &self,
+        side: usize,
+        mode: crate::VvcIntraMode,
+        top: &[i32],
+        left: &[i32],
+        corner: i32,
+        transposed_ok: bool,
+        out: &mut [u8],
+    ) -> bool {
         assert!([4, 8, 16, 32].contains(&side));
         let required = match mode {
             crate::VvcIntraMode::Angular { direction, .. } => {
@@ -3415,9 +3449,7 @@ impl Dsp {
                 .all(|&v| (0..=255).contains(&v))
         );
         // SAFETY: the table matches the supported ISA, all slice bounds checked above.
-        unsafe {
-            (self.vvc_intra)(side, mode, top, left, corner, out);
-        }
+        unsafe { (self.vvc_intra)(side, mode, top, left, corner, transposed_ok, out) }
     }
 }
 

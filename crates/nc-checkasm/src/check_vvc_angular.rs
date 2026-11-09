@@ -1,5 +1,6 @@
 //! Every square VVC angular mode: scalar/SIMD equality, orientation symmetry,
-//! constant preservation, axis aliases and exact-sized/unaligned edge buffers.
+//! constant preservation, axis aliases, the oriented (possibly transposed)
+//! form and exact-sized/unaligned edge buffers.
 use crate::{check::CheckReport, rng::Rng};
 use nc_dsp::{Dsp, VvcIntraMode};
 
@@ -31,6 +32,49 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                     let guard = actual[0] == 91 && actual[side * side + 1] == 91;
                     record(
                         report, guard, candidate, side, direction, luma, pattern, "guard",
+                    );
+                    // The oriented form is the same block, transposed exactly
+                    // for the horizontal directions, as the reference says.
+                    let mut oriented = vec![0; side * side];
+                    let mut oriented_reference = vec![0; side * side];
+                    let transposed = candidate.vvc_intra_predict_oriented(
+                        side,
+                        mode,
+                        top,
+                        left,
+                        corner,
+                        &mut oriented,
+                    );
+                    let reference_transposed = reference.vvc_intra_predict_oriented(
+                        side,
+                        mode,
+                        top,
+                        left,
+                        corner,
+                        &mut oriented_reference,
+                    );
+                    let natural = (0..side).all(|y| {
+                        (0..side).all(|x| {
+                            let at = if transposed {
+                                x * side + y
+                            } else {
+                                y * side + x
+                            };
+                            oriented[at] == actual[1 + y * side + x]
+                        })
+                    });
+                    record(
+                        report,
+                        natural
+                            && transposed == (direction < 34 && direction != 18)
+                            && transposed == reference_transposed
+                            && oriented == oriented_reference,
+                        candidate,
+                        side,
+                        direction,
+                        luma,
+                        pattern,
+                        "oriented",
                     );
                     if pattern < 3 {
                         record(

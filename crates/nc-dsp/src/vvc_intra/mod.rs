@@ -28,7 +28,11 @@ pub enum VvcIntraMode {
     },
 }
 
-pub(crate) type PredictFn = unsafe fn(usize, VvcIntraMode, &[i32], &[i32], i32, &mut [u8]);
+/// `(side, mode, top, left, corner, transposed_ok, out) -> transposed`: with
+/// `transposed_ok`, horizontal angular directions may be written transposed
+/// (their natural computation order), which the result reports.
+pub(crate) type PredictFn =
+    unsafe fn(usize, VvcIntraMode, &[i32], &[i32], i32, bool, &mut [u8]) -> bool;
 
 pub(crate) fn kernel(isa: Isa) -> PredictFn {
     match isa {
@@ -44,13 +48,20 @@ pub(crate) fn kernel(isa: Isa) -> PredictFn {
     }
 }
 
-fn scalar(n: usize, mode: VvcIntraMode, top: &[i32], left: &[i32], corner: i32, out: &mut [u8]) {
+fn scalar(
+    n: usize,
+    mode: VvcIntraMode,
+    top: &[i32],
+    left: &[i32],
+    corner: i32,
+    transposed_ok: bool,
+    out: &mut [u8],
+) -> bool {
     let mode = match mode {
         VvcIntraMode::Angular { direction: 18, .. } => VvcIntraMode::Horizontal,
         VvcIntraMode::Angular { direction: 50, .. } => VvcIntraMode::Vertical,
         VvcIntraMode::Angular { direction, luma } => {
-            angular::predict(n, direction, luma, top, left, corner, out);
-            return;
+            return angular::predict(n, direction, luma, top, left, corner, transposed_ok, out);
         }
         mode => mode,
     };
@@ -76,23 +87,24 @@ fn scalar(n: usize, mode: VvcIntraMode, top: &[i32], left: &[i32], corner: i32, 
             out[dy * n + dx] = value.clamp(0, 255) as u8;
         }
     }
+    false
 }
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod avx2 {
-    use crate::simd::avx2::{I32x4, I32x8};
-    super::generic::kernels!(#[target_feature(enable = "avx2")]; I32x4, I32x8);
+    use crate::simd::avx2::{I16x4, I16x8, I16x16, I32x4, I32x8};
+    super::generic::kernels!(#[target_feature(enable = "avx2")]; I32x4, I32x8; I16x4, I16x8, I16x16);
 }
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon {
-    use crate::simd::neon::I32x4;
-    super::generic::kernels!(#[target_feature(enable = "neon")]; I32x4, I32x4);
+    use crate::simd::neon::{I16x4, I16x8, I32x4};
+    super::generic::kernels!(#[target_feature(enable = "neon")]; I32x4, I32x4; I16x4, I16x8, I16x8);
 }
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 mod simd128 {
-    use crate::simd::simd128::I32x4;
-    super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4, I32x4);
+    use crate::simd::simd128::{I16x4, I16x8, I32x4};
+    super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4, I32x4; I16x4, I16x8, I16x8);
 }

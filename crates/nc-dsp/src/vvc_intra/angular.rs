@@ -3,6 +3,9 @@
 //! `IntraPrediction`/`InterpolationFilter`; see `THIRD_PARTY.md`.
 
 pub(super) const MAX_SIDE: usize = 32;
+/// Length of the extended main reference: a negative margin of one side,
+/// the corner and two sides, plus the last interpolation taps.
+pub(super) const MAIN_LEN: usize = 3 * MAX_SIDE + 3;
 const MAIN_ORIGIN: usize = MAX_SIDE;
 const ANGLES: [i32; 17] = [0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 29, 32];
 const INVERSE: [i32; 17] = [
@@ -53,7 +56,7 @@ pub(super) struct Angular {
     pub pdpc_scale: Option<u32>,
     pub inverse: i32,
     gaussian: bool,
-    main: [i32; 3 * MAX_SIDE + 3],
+    main: [i32; MAIN_LEN],
     side: [i32; 2 * MAX_SIDE + 1],
 }
 impl Angular {
@@ -83,7 +86,7 @@ impl Angular {
         let diff = direction.abs_diff(18).min(direction.abs_diff(50));
         let gaussian = luma && diff > FILTER_THRESHOLD[n.ilog2() as usize - 2];
         let (main_edge, side_edge) = if vertical { (top, left) } else { (left, top) };
-        let mut main = [main_edge[2 * n - 1]; 3 * MAX_SIDE + 3];
+        let mut main = [main_edge[2 * n - 1]; MAIN_LEN];
         let mut side = [side_edge[2 * n - 1]; 2 * MAX_SIDE + 1];
         main[MAIN_ORIGIN] = corner;
         main[MAIN_ORIGIN + 1..MAIN_ORIGIN + 1 + 2 * n].copy_from_slice(&main_edge[..2 * n]);
@@ -106,8 +109,16 @@ impl Angular {
         }
     }
     pub fn row(&self, y: usize) -> &[i32] {
+        &self.main[self.row_start(y)..]
+    }
+    /// Where row `y`'s interpolation window starts in [`Self::main`].
+    pub fn row_start(&self, y: usize) -> usize {
         let offset = ((y as i32 + 1) * self.angle) >> 5;
-        &self.main[(MAIN_ORIGIN as i32 + offset) as usize..]
+        (MAIN_ORIGIN as i32 + offset) as usize
+    }
+    /// The extended main reference every row interpolates from.
+    pub fn main(&self) -> &[i32] {
+        &self.main
     }
     pub fn phase(&self, y: usize) -> i32 {
         ((y as i32 + 1) * self.angle) & 31
@@ -134,6 +145,9 @@ impl Angular {
     }
 }
 
+/// Scalar reference; returns whether `out` holds the transposed block
+/// (horizontal directions with `transposed_ok`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn predict(
     n: usize,
     direction: u8,
@@ -141,8 +155,9 @@ pub(super) fn predict(
     top: &[i32],
     left: &[i32],
     corner: i32,
+    transposed_ok: bool,
     out: &mut [u8],
-) {
+) -> bool {
     let angular = Angular::new(n, direction, luma, top, left, corner);
     for y in 0..n {
         let row = angular.row(y);
@@ -163,7 +178,7 @@ pub(super) fn predict(
                 let weight = 32 >> ((2 * x) >> scale);
                 value += (weight * (angular.side_value(y, x) - value) + 32) >> 6;
             }
-            let index = if angular.vertical {
+            let index = if angular.vertical || transposed_ok {
                 y * n + x
             } else {
                 x * n + y
@@ -171,4 +186,5 @@ pub(super) fn predict(
             out[index] = value as u8;
         }
     }
+    !angular.vertical && transposed_ok
 }
