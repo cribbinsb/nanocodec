@@ -724,6 +724,50 @@ the luma decision; AV1's partitions are smaller on crowd.
   previous frame's plane errors pushes chroma where it is cheap and pulls
   it back on bodycam.
 
+## Periodic-key pulse and lowlight (2026-11-09, av2-next)
+
+**Pulse breakdown** (`~/nanocodec-data/work/av2-next/tools/pulse.py` on the
+bb2e8022 board's periodic-key pass, `realwork6/realuse/f150-ip48|ip60`;
+pulse = key PSNR-Y − median of the 8 P frames before it):
+
+| Clip, rung | AV1 pulse / key:P bits | AV2 pulse / key:P bits |
+|---|---|---|
+| lowlight_pp22_049 127 / 254 | +1.98 / +2.39 dB, 12.4x / 11.4x | +2.73 / +3.48 dB, 14.2x / 13.6x |
+| crowd_pp22_051 127 / 254 | +0.28 / +0.17 dB, 12.8x / 11.6x | +0.79 / +0.93 dB, 14.3x / 13.9x |
+| bodycam_airport 150 / 300 / 600 | +2.86 / +2.29 / +2.31 dB, 21 / 16 / 12x | +2.87 / +2.86 / +2.99 dB, 21 / 21 / 18x |
+| pan_bdd_00cef86b 150 / 300 | +4.43 / +4.38 dB | +4.01 / +4.27 dB |
+
+AV2's periodic keys take ~15-50% more bits relative to its P frames, so they
+stand further above them; the first P frame after a key drops about as
+much as AV1's (−0.3..−1.4 dB). The knob is the rate controller's key floor
+`rate.key_level_offset` (6 QP units: later keys never coarser than the
+inter level minus 6, scaled by the static-block share). Quick 150 f runs
+at 254 kbps, key every 48 (lowlight / crowd pulse, PSNR-YUV, kbps):
+
+| key_level_offset | lowlight | crowd |
+|---|---|---|
+| 6 (default) | +3.48 dB, 40.888, 269.7 | +0.93 dB, 35.762, 271.8 |
+| 4.5 | +2.59, 40.786, 266.8 | +0.76, 35.711, 270.7 |
+| 3 | +1.88, 40.652, 264.4 | +0.52, 35.655, 269.5 |
+| 0 | +1.35, 40.548, 262.9 | −0.46, 35.473, 266.9 |
+| static scaling 0 | +4.02, 40.938, 271.8 | +3.01, 36.236, 287.3 |
+
+Lower floors cut the pulse but give up some quality at equal rate on
+2 s GOPs (the main J_real pass has no later key, so only the periodic pass
+sees it). `key_dc_delta_q` is not the cause (0: +3.41 vs +3.48 dB).
+J_real screen of 3 (TRAIN, k 0.1): main pass identical (+0.0%, no later
+key in a 150-frame clip with a 10 s key period), periodic-key pulse −0.29 dB:
+NEUTRAL by the screen rule. Against the board's +0.36 dB pulse vs AV1 that
+would pass the 0.25 dB guard, but it costs quality on 2 s GOPs that J_real
+does not score (the 150 f runs above: about −0.1..−0.2 dB at equal rate).
+Not adopted; a coordinator call (an AV2 override in `DEFAULT_PARAMS`).
+
+**Lowlight class (+5.6% / +2.7% vs AV1):** at bb2e8022, lowlight_pp22_049's
+loss is luma (BD-Y +6.7%, −0.29 dB at equal rate; chroma level),
+lowlight_bdd_00ce95b0 is chroma (−1.0 dB) plus key frames. AV2
+`inter_rounding_q7` 44 and trellis λ 0.6 do nothing measurable on
+lowlight_pp22_049 at 254 kbps. Open.
+
 ## CPU target (2026-11-09)
 
 Target (Mark, via the coordinator): AV2 <= ~1.2x our AV1 Default's CPU,
