@@ -656,3 +656,33 @@ of `InterModes` on the single-reference path (e.g. a separate cold
 compound record); lossless as its own transform-block entry chosen once
 per frame.
 
+## Session 2026-11-09 (night 2): speed recovery
+
+Jetson measurement: `~/nanocodec-data/work/av1-dec/jperf.py` (on the
+Jetson, `python3 jperf.py ROUNDS BIN...`) counts user-space instructions
+and cycles of each decode through `perf_event_open` (ctypes; no perf or
+valgrind there). Instruction counts are exact run to run, cycles within
+~0.5%; wall time (jtime.py) moved by ~1% between runs while other agents
+used the board, which is what showed static +1.1% before.
+
+Kept: the AV1 MC kernel (`nc-dsp/src/mc/generic.rs`, every ISA) copies
+whole-sample blocks before setting up any filter taps: static720
+callgrind -0.9%, crowd -0.3%, pan -0.1% (MD5s identical; on the A78
+-0.04% instructions only: the tap set-up was cheap there).
+
+Tried and rejected: a const-generic `EXTENDED` block walk (skip mode,
+compound refs, deltas compiled out of the common walk): +0.6-0.8%
+callgrind, because two instantiations split the inlined block walk into
+out-of-line functions. Shift-based (`leading_zeros`) renormalisation of
+the symbol reader: +3% callgrind, Jetson time +0.5%. `#[inline]` removed
+from `PlanePass::run`: +0.1% ARM instructions.
+
+ARM bisect (instructions, static): compound +0.59%, deblock edge fix
++0.32%, lossless/mono/deltas +0.13%.
+
+At this head vs f2f7ed68 on the Jetson (min of 6): instructions crowd
++0.74%, static -0.02%, pan +0.34%; cycles crowd -0.3%, static +0.2%,
+pan +0.9%. Callgrind (x86): crowd +0.5%, static -1.0%, pan -0.3%.
+The ARM crowd/pan instruction excess is the general inter-block path
+(MV stack scans, motion store, mode info); see the ideas above.
+

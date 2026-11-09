@@ -54,6 +54,15 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     (w, h): (usize, usize),
     (frac_x, frac_y): (usize, usize),
 ) {
+    // Whole-sample vectors (most blocks of static content) copy the window
+    // centre; the filter set-up below would be wasted on them.
+    if (frac_x, frac_y) == (0, 0) {
+        for r in 0..h {
+            let from = (r + TAP_CENTRE) * src_stride + TAP_CENTRE;
+            dst[r * dst_stride..r * dst_stride + w].copy_from_slice(&src[from..from + w]);
+        }
+        return;
+    }
     let lead = (TAPS - N) / 2;
     let (taps_x, taps_y) = (F::taps(w, frac_x), F::taps(h, frac_y));
     let mut fx = [0_i16; N];
@@ -66,12 +75,6 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
         (*x, *y) = (tx / 2, ty / 2);
     }
     match (frac_x, frac_y) {
-        (0, 0) => {
-            for r in 0..h {
-                let from = (r + TAP_CENTRE) * src_stride + TAP_CENTRE;
-                dst[r * dst_stride..r * dst_stride + w].copy_from_slice(&src[from..from + w]);
-            }
-        }
         (_, 0) => {
             for r in 0..h {
                 let row = &src[(r + TAP_CENTRE) * src_stride + lead..];
