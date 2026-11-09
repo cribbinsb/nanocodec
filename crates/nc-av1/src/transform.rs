@@ -111,7 +111,7 @@ pub fn forward_dct(dsp: &Dsp, tx: TxSize, residual: &[i16], stride: usize, out: 
 /// [`nc_dsp::av1_low_keep`] lowest frequencies per dimension are computed,
 /// the rest are coded as zero. Encoder-side only: the decoder inverts what
 /// was coded, exactly.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ForwardPolicy {
     /// 32x32 and 64x64 blocks keep their low 16x16.
     pub large: bool,

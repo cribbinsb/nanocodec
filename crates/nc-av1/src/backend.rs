@@ -1271,6 +1271,9 @@ struct Scratch {
     flat_prediction: Vec<u8>,
     /// Quantised luma levels of the intra mode search's winner.
     intra_levels: Vec<i32>,
+    /// Their unquantised coefficients, where `CachedIntraLevels::originals`
+    /// says they were kept (for the trellis).
+    intra_originals: Vec<i32>,
     cached_intra: Option<CachedIntraLevels>,
     /// Luma prediction residual of a whole block, for the transform-split
     /// decision.
@@ -1278,8 +1281,12 @@ struct Scratch {
     /// Quantised levels of every leaf of a split luma transform tree.
     tree_levels: Vec<i32>,
     /// The block whose one-level split the decision quantised into
-    /// `tree_levels`, with each quarter's nonzero count.
-    tree_trial: Option<(Block, [u32; 4])>,
+    /// `tree_levels`, with each quarter's nonzero count and whether
+    /// `tree_originals` holds the quarters' unquantised coefficients.
+    tree_trial: Option<(Block, [u32; 4], bool)>,
+    /// Unquantised coefficients of the trial's quarters, laid out as
+    /// `tree_levels` (for the trellis).
+    tree_originals: Vec<i32>,
     /// `quant.trellis` search buffers.
     trellis: TrellisQuantizer,
 }
@@ -1319,6 +1326,9 @@ struct CachedIntraLevels {
     block: Block,
     mode: Option<LumaIntra>,
     nonzero: u32,
+    /// `Scratch::intra_originals` holds the levels' unquantised
+    /// coefficients ([`Av1Backend::trial_coefficients_reusable`]).
+    originals: bool,
 }
 
 /// Largest block and largest coded coefficient array.
@@ -1336,9 +1346,11 @@ impl Scratch {
             original_coefficients: Vec::new(),
             flat_prediction: vec![0; MAX_BLOCK_AREA],
             intra_levels: vec![0; MAX_CODED_AREA],
+            intra_originals: vec![0; MAX_CODED_AREA],
             cached_intra: None,
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
+            tree_originals: vec![0; MAX_BLOCK_AREA],
             tree_trial: None,
             trellis: TrellisQuantizer::default(),
         }
@@ -1349,6 +1361,15 @@ impl Av1Backend {
     /// This frame's forward approximation (`av1.partial_forward`,
     /// `av1.partial_forward16_min_q`) for an RD-cost trial or (`coding`)
     /// the residual that is coded.
+    /// Whether a trial's unquantised coefficients can stand in for the
+    /// coding transform's, so the trellis can reuse them: the trellis is
+    /// configured and trials transform as coding does (exact: same residual,
+    /// same forward). Recomputing them cost the trellis path a second
+    /// forward transform per coded block.
+    fn trial_coefficients_reusable(&self) -> bool {
+        self.trellis.is_some() && self.forward_policy(false) == self.forward_policy(true)
+    }
+
     fn forward_policy(&self, coding: bool) -> ForwardPolicy {
         let scope = if coding { 1.5 } else { 0.5 };
         let applies = self.params.partial_forward >= scope;
@@ -1860,12 +1881,18 @@ impl Av1Backend {
         let coded = TxSize::from_log2(block.log2_size)
             .expect("supported transform size")
             .coded_size();
+        let originals = self.trial_coefficients_reusable();
         let scratch = &mut self.scratch;
         scratch.intra_levels[..coded * coded].copy_from_slice(&scratch.levels[0][..coded * coded]);
+        if originals {
+            scratch.intra_originals[..coded * coded]
+                .copy_from_slice(&scratch.original_coefficients[..coded * coded]);
+        }
         scratch.cached_intra = Some(CachedIntraLevels {
             block: *block,
             mode: None,
             nonzero: whole_nonzero,
+            originals,
         });
         // Where the block transform quantises to nothing, the quarters are not
         // tried: a split only pays for coefficients the block transform
@@ -1889,12 +1916,18 @@ impl Av1Backend {
                 self.tree_transform_cost(n, ((i % 2) * step, (i / 2) * step), half);
             quarters += cost;
             *count = n_quarter;
-            // `code_luma_tree` reuses each quarter's levels if the split wins.
+            // `code_luma_tree` reuses each quarter's levels (and, for the
+            // trellis, coefficients) if the split wins.
             let scratch = &mut self.scratch;
-            scratch.tree_levels[i * quarter_area..(i + 1) * quarter_area]
+            let quarter = i * quarter_area..(i + 1) * quarter_area;
+            scratch.tree_levels[quarter.clone()]
                 .copy_from_slice(&scratch.levels[0][..quarter_area]);
+            if originals {
+                scratch.tree_originals[quarter]
+                    .copy_from_slice(&scratch.original_coefficients[..quarter_area]);
+            }
         }
-        self.scratch.tree_trial = Some((*block, nonzero));
+        self.scratch.tree_trial = Some((*block, nonzero, originals));
         let ctx = txsize::split_context(
             &self.txfm,
             block.x >> MI_LOG2,
@@ -1960,9 +1993,9 @@ impl Av1Backend {
             .scratch
             .tree_trial
             .take()
-            .filter(|(b, _)| *b == *block && split.quadrants == [false; 4])
+            .filter(|(b, _, _)| *b == *block && split.quadrants == [false; 4])
             // The trellis needs the unquantised coefficients.
-            .filter(|_| self.trellis.is_none());
+            .filter(|&(_, _, originals)| originals || self.trellis.is_none());
         let mut offset = 0;
         let mut leaves = Vec::with_capacity(4);
         for (index, (dx, dy, log2)) in split.leaves(block.log2_size).into_iter().enumerate() {
@@ -1987,8 +2020,23 @@ impl Av1Backend {
             let trellis = self.trellis_block(&leaf, PlaneIndex::Y, prediction, false);
             let scratch = &mut self.scratch;
             let quantizer = self.steps.quantizer(tx, self.rounding_q7);
-            let nonzero = if let Some((_, counts)) = trial {
-                counts[index]
+            let nonzero = if let Some((_, counts, _)) = trial {
+                match trellis {
+                    // The split decision's coefficients (a fresh transform
+                    // of the same residual under the same forward policy),
+                    // quantised by the trellis.
+                    Some(leaf_trellis) => trellis_quantize(
+                        &self.dsp,
+                        (&mut self.cdfs.coeff, &self.contexts),
+                        &mut scratch.trellis,
+                        leaf_trellis,
+                        tx,
+                        &quantizer,
+                        &scratch.tree_originals[offset..offset + coded_area],
+                        &mut scratch.tree_levels[offset..offset + coded_area],
+                    ),
+                    None => counts[index],
+                }
             } else {
                 self.dsp
                     .residual(size, &src, &dst.as_view(), &mut scratch.residual, t);
@@ -2253,13 +2301,19 @@ impl Av1Backend {
                 // `code_plane` reuses the winner's levels instead of
                 // transforming and quantising the same residual again.
                 let coded = key_tx.coded_size();
+                let originals = self.trial_coefficients_reusable();
                 let scratch = &mut self.scratch;
                 scratch.intra_levels[..coded * coded]
                     .copy_from_slice(&scratch.levels[0][..coded * coded]);
+                if originals {
+                    scratch.intra_originals[..coded * coded]
+                        .copy_from_slice(&scratch.original_coefficients[..coded * coded]);
+                }
                 scratch.cached_intra = Some(CachedIntraLevels {
                     block: *block,
                     mode: Some(luma),
                     nonzero,
+                    originals,
                 });
             }
         }
@@ -2645,10 +2699,25 @@ impl Av1Backend {
             _ => None,
         };
         // The trellis needs the unquantised coefficients too.
-        let cached = cached.filter(|_| trellis.is_none());
+        let cached = cached.filter(|c| c.originals || trellis.is_none());
         let nonzero = if let Some(cached) = cached {
-            levels.copy_from_slice(&scratch.intra_levels[..coded_area]);
-            cached.nonzero
+            if let Some(t) = trellis {
+                // The trial's coefficients (a fresh transform: same
+                // residual and forward policy), quantised by the trellis.
+                trellis_quantize(
+                    &self.dsp,
+                    (&mut self.cdfs.coeff, &self.contexts),
+                    &mut scratch.trellis,
+                    t,
+                    tx,
+                    &quantizer,
+                    &scratch.intra_originals[..coded_area],
+                    levels,
+                )
+            } else {
+                levels.copy_from_slice(&scratch.intra_levels[..coded_area]);
+                cached.nonzero
+            }
         } else {
             self.dsp
                 .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
