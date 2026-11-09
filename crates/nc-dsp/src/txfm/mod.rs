@@ -178,6 +178,9 @@ pub(crate) struct TxfmFns {
     pub dequantize: DequantizeFn,
     /// Column-major <-> raster coefficient layout, indexed by [`DctSize`].
     pub transpose: [TransposeFn; 4],
+    /// Forward DCTs storing raster coefficients directly, where an ISA has
+    /// them (otherwise the forward kernel and [`Self::transpose`]).
+    pub forward_dct_raster: [Option<ForwardDctFn>; 4],
 }
 
 /// libaom `av1_cospi_arr_data` for 10, 12 and 13 bits:

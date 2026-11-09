@@ -1717,6 +1717,17 @@ impl Dsp {
         stride: usize,
         out: &mut [i32],
     ) {
+        if let Some(raster) = self.txfm.forward_dct_raster[size as usize] {
+            let n = size.side();
+            assert!(
+                stride >= n && residual.len() >= (n - 1) * stride + n && out.len() >= n * n,
+                "AV1 forward DCT slices do not cover {n}x{n}"
+            );
+            // SAFETY: the table matches a supported ISA; the slices cover
+            // the block (as `av1_forward_dct`).
+            unsafe { raster(residual, stride, out) };
+            return;
+        }
         // Exact-size scratch: clearing a 32x32 buffer for every 8x8 block
         // would cost more than the transpose saves.
         match size {

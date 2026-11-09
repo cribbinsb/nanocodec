@@ -49,6 +49,12 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             transpose::<16>,
             transpose::<32>,
         ],
+        forward_dct_raster: [
+            None,
+            Some(super::neon_forward::forward_8_raster),
+            Some(super::neon_forward::forward_16_raster),
+            Some(super::neon_forward::forward_32_raster),
+        ],
     }
 }
 

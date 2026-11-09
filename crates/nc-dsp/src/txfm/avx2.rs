@@ -35,6 +35,7 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
             transpose::<I32x8, 16>,
             transpose::<I32x8, 32>,
         ],
+        forward_dct_raster: [None; 4],
     }
 }
 

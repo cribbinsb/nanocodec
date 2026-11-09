@@ -31,6 +31,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             transpose::<16>,
             transpose::<32>,
         ],
+        forward_dct_raster: [None; 4],
     }
 }
 

@@ -11,6 +11,7 @@ use super::{
     cospi, dct,
     forward_lanes::{ForwardLanes, NARROW_ROW_L1_LIMIT},
 };
+use crate::codec_txfm::generic::as_uninit;
 use crate::simd::I32Lanes;
 use crate::simd::neon::I32x4;
 use core::arch::aarch64::{
@@ -292,7 +293,17 @@ unsafe fn forward_32_wide_reference(residual: &[i16], stride: usize, out: &mut [
 pub(crate) unsafe fn forward_16(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<16>(residual, stride, out);
+        forward_narrow_rows::<16, false>(residual, stride, out);
+    }
+}
+
+/// [`forward_16`] with raster coefficients (output tiles transposed in
+/// registers).
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_16_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: as for `forward_16`.
+    unsafe {
+        forward_narrow_rows::<16, true>(residual, stride, out);
     }
 }
 
@@ -302,6 +313,20 @@ pub(crate) unsafe fn forward_16(residual: &[i16], stride: usize, out: &mut [i32]
 /// fit the row graph's amplitude envelope. No runtime row guard is needed.
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn forward_8(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_8_layout::<false>(residual, stride, out) }
+}
+
+/// [`forward_8`] with raster (row-major) coefficients, the layout VP9 uses:
+/// the output tile is transposed in registers before the stores.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_8_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: forwarded contract.
+    unsafe { forward_8_layout::<true>(residual, stride, out) }
+}
+
+#[inline(always)]
+unsafe fn forward_8_layout<const RASTER: bool>(residual: &[i16], stride: usize, out: &mut [i32]) {
     const SIDE: usize = 8;
     const INPUT_SHIFT: i32 = 2;
     const MID_SHIFT: i32 = 1;
@@ -319,12 +344,18 @@ pub(crate) unsafe fn forward_8(residual: &[i16], stride: usize, out: &mut [i32])
         let rows = transpose(output.map(|v| vrshrq_n_s16::<MID_SHIFT>(v.0)));
         input = rows.map(Column);
         dct::fdct8(&input, &mut output, cospi(COS_BIT), COS_BIT);
-        for (column, lane) in output.iter().enumerate() {
-            let dst = &mut out[column * SIDE..][..SIDE];
-            vst1q_s32(dst.as_mut_ptr(), vmovl_s16(vget_low_s16(lane.0)));
+        // Lane `v` of `output[h]` is coefficient (v, h).
+        let vectors = if RASTER {
+            transpose(output.map(|v| v.0))
+        } else {
+            output.map(|v| v.0)
+        };
+        for (line, lane) in vectors.iter().enumerate() {
+            let dst = &mut out[line * SIDE..][..SIDE];
+            vst1q_s32(dst.as_mut_ptr(), vmovl_s16(vget_low_s16(*lane)));
             vst1q_s32(
                 dst.as_mut_ptr().add(SIDE / 2),
-                vmovl_s16(vget_high_s16(lane.0)),
+                vmovl_s16(vget_high_s16(*lane)),
             );
         }
     }
@@ -336,7 +367,17 @@ pub(crate) unsafe fn forward_8(residual: &[i16], stride: usize, out: &mut [i32])
 pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<32>(residual, stride, out);
+        forward_narrow_rows::<32, false>(residual, stride, out);
+    }
+}
+
+/// [`forward_32`] with raster coefficients (output tiles transposed in
+/// registers).
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn forward_32_raster(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: as for `forward_32`.
+    unsafe {
+        forward_narrow_rows::<32, true>(residual, stride, out);
     }
 }
 
@@ -346,7 +387,7 @@ pub(crate) unsafe fn forward_32(residual: &[i16], stride: usize, out: &mut [i32]
 pub(crate) unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: dispatcher guarantees NEON and complete8-bit residual windows.
     unsafe {
-        forward_narrow_rows::<64>(residual, stride, out);
+        forward_narrow_rows::<64, false>(residual, stride, out);
     }
 }
 
@@ -427,10 +468,10 @@ fn row_dct<V: ForwardLanes, const N: usize>(x: &[V; MAX_POINTS], y: &mut [V; MAX
 }
 
 /// Exact eight-lane forward `N`x`N` DCT (16, 32 or 64): 16-bit columns,
-/// then the guarded 16-bit row pass. Returns the number of narrow row
-/// batches.
+/// then the guarded 16-bit row pass, storing column-major coefficients or
+/// (`RASTER`) row-major ones. Returns the number of narrow row batches.
 #[target_feature(enable = "neon")]
-unsafe fn forward_narrow_rows<const N: usize>(
+unsafe fn forward_narrow_rows<const N: usize, const RASTER: bool>(
     residual: &[i16],
     stride: usize,
     out: &mut [i32],
@@ -459,13 +500,13 @@ unsafe fn forward_narrow_rows<const N: usize>(
         }
         // Columns 0..N each stored all `kept` outputs above.
         let initialized = core::slice::from_raw_parts(buf.as_ptr().cast::<i16>(), N * kept);
-        narrow_rows::<N>(initialized, out)
+        narrow_rows::<N, RASTER>(initialized, out)
     }
 }
 
 /// The row pass: `buf` holds column `c`'s kept outputs at `c * kept`.
 #[target_feature(enable = "neon")]
-unsafe fn narrow_rows<const N: usize>(buf: &[i16], out: &mut [i32]) -> u32 {
+unsafe fn narrow_rows<const N: usize, const RASTER: bool>(buf: &[i16], out: &mut [i32]) -> u32 {
     let kept = kept(N);
     let mut input = [Column::splat(0); MAX_POINTS];
     let mut output = input;
@@ -485,18 +526,28 @@ unsafe fn narrow_rows<const N: usize>(buf: &[i16], out: &mut [i32]) -> u32 {
         if i32::from(vmaxvq_u16(l1)) <= NARROW_ROW_L1_LIMIT {
             narrow_batches += 1;
             row_dct::<Column, N>(&input, &mut output);
-            for (k, value) in output[..kept].iter().enumerate() {
-                // libaom `fwd_shift_64x64[2]`; the smaller sizes have none.
-                let row = if N == 64 {
+            // libaom `fwd_shift_64x64[2]`; the smaller sizes have none.
+            let shifted = |value: Column| {
+                if N == 64 {
                     vrshrq_n_s16::<2>(value.0)
                 } else {
                     value.0
-                };
-                let dest = &mut out[k * kept + r0..][..8];
-                // SAFETY: both four-lane stores stay in the checked output row.
-                unsafe {
-                    vst1q_s32(dest.as_mut_ptr(), vmovl_s16(vget_low_s16(row)));
-                    vst1q_s32(dest.as_mut_ptr().add(4), vmovl_s16(vget_high_s16(row)));
+                }
+            };
+            if RASTER {
+                // Lane i of output[k] is coefficient (r0 + i, k): transpose
+                // each 8x8 tile so that a vector is one coefficient row.
+                for k0 in (0..kept).step_by(8) {
+                    // SAFETY: NEON is enabled; register-only transpose.
+                    let tile =
+                        unsafe { transpose(core::array::from_fn(|i| shifted(output[k0 + i]))) };
+                    for (i, row) in tile.into_iter().enumerate() {
+                        store_widened(&mut out[(r0 + i) * kept + k0..], row);
+                    }
+                }
+            } else {
+                for (k, value) in output[..kept].iter().enumerate() {
+                    store_widened(&mut out[k * kept + r0..], shifted(*value));
                 }
             }
         } else {
@@ -507,18 +558,41 @@ unsafe fn narrow_rows<const N: usize>(buf: &[i16], out: &mut [i32]) -> u32 {
                     *column = I32x4::load_i16(&buf[c * kept + first..]);
                 }
                 row_dct::<I32x4, N>(&x, &mut y);
-                for (k, value) in y[..kept].iter().enumerate() {
-                    let value = if N == 64 {
+                let shifted = |value: &I32x4| {
+                    if N == 64 {
                         value.round_shift(2)
                     } else {
                         *value
-                    };
-                    value.store(&mut out[k * kept + first..]);
+                    }
+                };
+                if RASTER {
+                    // Lane j of y[k] is coefficient (first + j, k).
+                    let view = as_uninit(&mut out[..kept * kept]);
+                    for k0 in (0..kept).step_by(4) {
+                        let rows: [I32x4; 4] = core::array::from_fn(|i| shifted(&y[k0 + i]));
+                        I32x4::store_transposed(&rows, &mut view[first * kept + k0..], kept);
+                    }
+                } else {
+                    for (k, value) in y[..kept].iter().enumerate() {
+                        shifted(value).store(&mut out[k * kept + first..]);
+                    }
                 }
             }
         }
     }
     narrow_batches
+}
+
+/// Store eight i16 lanes widened to i32 at the start of `dest`.
+#[inline(always)]
+fn store_widened(dest: &mut [i32], row: int16x8_t) {
+    let dest = &mut dest[..8];
+    // SAFETY: NEON kernels only; both four-lane stores stay in the checked
+    // eight-element slice.
+    unsafe {
+        vst1q_s32(dest.as_mut_ptr(), vmovl_s16(vget_low_s16(row)));
+        vst1q_s32(dest.as_mut_ptr().add(4), vmovl_s16(vget_high_s16(row)));
+    }
 }
 
 #[cfg(test)]
@@ -570,15 +644,27 @@ mod tests {
                         match n {
                             16 => {
                                 generic::forward_16::<i32>(&residual[1..], stride, &mut expected);
-                                forward_narrow_rows::<16>(&residual[1..], stride, &mut actual)
+                                forward_narrow_rows::<16, false>(
+                                    &residual[1..],
+                                    stride,
+                                    &mut actual,
+                                )
                             }
                             32 => {
                                 generic::forward_32::<i32>(&residual[1..], stride, &mut expected);
-                                forward_narrow_rows::<32>(&residual[1..], stride, &mut actual)
+                                forward_narrow_rows::<32, false>(
+                                    &residual[1..],
+                                    stride,
+                                    &mut actual,
+                                )
                             }
                             _ => {
                                 generic::forward_64::<i32>(&residual[1..], stride, &mut expected);
-                                forward_narrow_rows::<64>(&residual[1..], stride, &mut actual)
+                                forward_narrow_rows::<64, false>(
+                                    &residual[1..],
+                                    stride,
+                                    &mut actual,
+                                )
                             }
                         }
                     };
@@ -642,9 +728,9 @@ mod tests {
                                 let input = std::hint::black_box(&residual);
                                 if narrow {
                                     hits += if n == 32 {
-                                        forward_narrow_rows::<32>(input, n, &mut out)
+                                        forward_narrow_rows::<32, false>(input, n, &mut out)
                                     } else {
-                                        forward_narrow_rows::<64>(input, n, &mut out)
+                                        forward_narrow_rows::<64, false>(input, n, &mut out)
                                     };
                                 } else if n == 32 {
                                     forward_32_wide_reference(input, n, &mut out);

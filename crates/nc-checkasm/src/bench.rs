@@ -246,6 +246,15 @@ fn bench_av1_transforms(
             size,
             time(|| dsp.av1_coefficient_gain(&coeffs, &dequantized) as u32),
         );
+        let mut raster_out = vec![0i32; n * n];
+        push(
+            "av1_forward_dct_raster",
+            size,
+            time(|| {
+                dsp.av1_forward_dct_raster(dct, &residual, n, &mut raster_out);
+                raster_out[1] as u32
+            }),
+        );
         let mut recon = vec![128u8; n * n];
         push(
             "av1_inverse_dct_add",
