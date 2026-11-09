@@ -56,6 +56,8 @@ The AV2/VP9/HEVC items were routed to their owners by the coordinator.
 | f6d00fcb | AV1 `Av1Mv` i16 (`ModeInfo` 16 -> 10 B, `MvStack` smaller) | AV1 -0.9 % Default, -1.6 % Fast (5 rounds) | 0.0 % |
 | (this landing) | analysed pictures keep an 8-sample chroma border (`Picture::with_borders`), not 98: ~0.45 MB fewer border stores per 720p frame | 5 rounds: H.264 +0.6, HEVC 0.0, HEVC Fast -0.1, AV1 0.0, AV1 Fast +0.1 % (noise) | memset/memcpy bytes only |
 
+| (this landing) | AV1 CDEF copies the unfiltered plane one 64-row band at a time, interleaved with in-place filtering (`CdefSource::start`/`fill_rows_to`) | AV1 -1.2 % Default, -1.7 % Fast (7 rounds) | +0.1 % instructions (same bytes copied; the gain is cache locality) |
+
 The chroma-border change is neutral on the Jetson at 720p (`extend_borders` is only
 0.2-0.3 % of HEVC Fast cycles on crowd); it is landed for WASM, where the WASM agent
 measured `extend_borders` at ~7 % of a 360p H.264 encode (analyser ingest 43 % of that).
@@ -76,6 +78,9 @@ Verified with `syntax_stress.py --quick` (256/256) as well as the identity set.
   slack must stay replicated. The 720p identity test did not catch it: border changes need
   `tools/ci/syntax_stress.py --quick` (odd sizes, extreme vectors). It also measured +2 %
   on HEVC. Not landed.
+- Reading a raw frame with one vectored read straight into the rows (no BufReader row
+  copies): user time +0.7 %, system time -0.03 ms/frame on AV1 Fast. The `BufReader`
+  copy also warms the caches for the analysis that follows. Not landed.
 - Reading an unpadded plane in one call (`yuv::read_frame`): the encoder reads into the
   analyzer's padded picture, so the path never triggers. Dropped.
 
@@ -88,12 +93,14 @@ above).
 ## Next
 
 - Batched sub-sample refinement: `refine_subpel` evaluates 4 independent positions per
-  stage; a `Measurer::measure_many` plus the SIMD agent's offered
-  `prediction_variance_x4` kernel (source rows loaded once, ±1/2-sample windows overlap)
-  is worth about 0.5-1 %.
+  stage. Agreed with the SIMD agent: `Dsp::prediction_variance_x4(size, reference,
+  [(x, y, fx, fy); 4], src) -> [Variance; 4]`, contract = four `prediction_variance`
+  calls. It adds the reference entry first; the engine side then measures the glue
+  saving, and the shared-load kernels follow if the subpel kernels under refinement are
+  still above ~2 % of Jetson cycles. Worth about 0.5-1 %.
 - AV1 `residual_rd_cost` copies the coefficients before the in-place quantize (0.4 %
   of x86 instructions). An out-of-place `av1_quantize_from` kernel would remove it (the
   SIMD agent agreed to the shape; not started).
-- AV1 memcpy on the Jetson (AV1 Fast 3.9 %): CDEF `CdefSource::fill_from` 1.2 %
-  (one picture copy per frame), copies inside `filter_frame` 1.0 %, input reading 0.8 %
-  (BufReader row copies), `residual_rd_cost` 0.4 %.
+- AV1 memcpy on the Jetson (AV1 Fast 3.9 % before the band copy): copies inside
+  `filter_frame` 1.0 % (CDEF search trial planes), input reading 0.8 % (see rejected),
+  `residual_rd_cost` 0.4 % (SIMD agent: `av1_quantize_from`).
