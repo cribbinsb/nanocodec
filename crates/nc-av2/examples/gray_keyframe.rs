@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         crop: sequence::CropWindow::NONE,
         layering: nc_av2::sequence::Layering::FLAT,
         chroma_delta_q: false,
+        dc_delta_q: false,
     };
     let mut packet = Vec::new();
     obu::write(
@@ -49,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             adaptive_cdf: false,
             order_hint: (index % 256) as u16,
             quantizer: 255,
-            chroma_delta_q: 0,
+            quant_deltas: nc_av2::transform::QuantDeltas::NONE,
             transform_select: false,
             tx_set: nc_av2::tx_type::TxSetMode::IntraDct,
             deblock: nc_av2::deblock::DeblockParams::OFF,

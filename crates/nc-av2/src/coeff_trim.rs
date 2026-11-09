@@ -23,7 +23,7 @@
 //! −0.9% (worst clip +1.7%).
 
 use crate::coeff;
-use crate::transform;
+use crate::transform::{self, Qindices};
 use crate::tx_size::TxSize;
 
 /// Estimated bits of a trailing level of one: its bypass sign bit plus the
@@ -51,6 +51,8 @@ pub(crate) struct TrimOptions {
 pub(crate) struct Trim {
     /// Squared pixel error per bit.
     pub lambda: f64,
+    /// Chroma squared error in luma units: divides the chroma λ.
+    pub chroma_weight: f64,
     pub options: TrimOptions,
 }
 
@@ -68,20 +70,22 @@ impl Trim {
         self,
         luma: bool,
         tx: TxSize,
-        qindex: u8,
+        qindex: Qindices,
         coefficients: &[i32],
         levels: &mut [i32],
     ) {
-        let rate_scale = if luma {
-            self.options.luma_rate_scale
+        let (rate_scale, lambda) = if luma {
+            (self.options.luma_rate_scale, self.lambda)
         } else {
-            self.options.chroma_rate_scale
+            (
+                self.options.chroma_rate_scale,
+                self.lambda / self.chroma_weight,
+            )
         };
         if rate_scale <= 0.0 {
             return;
         }
         let scan = coeff::scan(tx);
-        let one = i64::from(transform::level_one_magnitude(tx, qindex));
         let error_scale = transform::coefficient_error_scale(tx);
         // The last nonzero level from one vectorized raster pass, not a
         // scattered walk back through the scan (most blocks are all zero
@@ -107,8 +111,9 @@ impl Trim {
             // Zeroing moves the reconstruction from `one` to zero:
             // c² − (|c| − one)² = one · (2|c| − one).
             let magnitude = i64::from(coefficients[pos].unsigned_abs());
+            let one = i64::from(transform::level_one_magnitude(tx, qindex.at(pos)));
             let added = (one * (2 * magnitude - one)) as f64 * error_scale;
-            if added >= self.lambda * rate_scale * bits {
+            if added >= lambda * rate_scale * bits {
                 return;
             }
             levels[pos] = 0;
@@ -130,6 +135,7 @@ mod tests {
         let step = f64::from(transform::quantizer_step_q3(QINDEX)) / 64.0;
         Trim {
             lambda: 0.135 * step * step,
+            chroma_weight: 1.0,
             options: TrimOptions {
                 luma_rate_scale: 1.0,
                 chroma_rate_scale: 0.0,
@@ -147,16 +153,16 @@ mod tests {
         levels[0] = 3;
         coefficients[63] = one * 3 / 4;
         levels[63] = 1;
-        trim().apply(true, tx, QINDEX, &coefficients, &mut levels);
+        trim().apply(true, tx, QINDEX.into(), &coefficients, &mut levels);
         assert_eq!((levels[0], levels[63]), (3, 0));
         // Chroma is not trimmed at a zero rate scale.
         levels[63] = 1;
-        trim().apply(false, tx, QINDEX, &coefficients, &mut levels);
+        trim().apply(false, tx, QINDEX.into(), &coefficients, &mut levels);
         assert_eq!(levels[63], 1);
         // A trailing level above one stops the trimming.
         levels[63] = -2;
         coefficients[63] = -2 * one;
-        trim().apply(true, tx, QINDEX, &coefficients, &mut levels);
+        trim().apply(true, tx, QINDEX.into(), &coefficients, &mut levels);
         assert_eq!(levels[63], -2);
     }
 }

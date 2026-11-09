@@ -4,6 +4,7 @@
 //! prediction and keeps coefficient/edge scratch storage per picture. A bounded
 //! predictor search selects DC/H/V/Paeth without speculative transforms.
 //! Loop filters and frame CDF adaptation remain disabled.
+use crate::transform::QuantDeltas;
 use crate::{
     coeff, entropy, frame_header, intra_modes, obu, partition, sequence, transform, tx_partition,
 };
@@ -403,11 +404,12 @@ fn keyframe_packet(
         crop: sequence::CropWindow::NONE,
         layering: crate::sequence::Layering::FLAT,
         chroma_delta_q: false,
+        dc_delta_q: false,
     };
     let frame = frame_header::KeyframeHeader {
         order_hint: 0,
         quantizer: qindex,
-        chroma_delta_q: 0,
+        quant_deltas: QuantDeltas::NONE,
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
         adaptive_cdf,

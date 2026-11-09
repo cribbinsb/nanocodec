@@ -36,6 +36,10 @@ pub struct SequenceHeader {
     /// Frames code their chroma quantizer delta (AVM `uv_ac_delta_q_enabled`;
     /// with equal AC/DC steps the delta moves both).
     pub chroma_delta_q: bool,
+    /// Frames code luma and chroma DC quantizer deltas (AVM `equal_ac_dc_q =
+    /// 0`, zero base DC deltas, `y_dc_delta_q_enabled` and
+    /// `uv_dc_delta_q_enabled`).
+    pub dc_delta_q: bool,
 }
 
 /// The sequence's temporal layers and how frames name their reference.
@@ -165,6 +169,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             crop: CropWindow::NONE,
             layering: Layering::FLAT,
             chroma_delta_q: false,
+            dc_delta_q: false,
         },
     )?;
     let Syntax::Read(mut reader) = syntax else {
@@ -274,7 +279,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         s.off("AV2 adaptive screen-content tools")?;
         s.off("AV2 screen-content tools")?;
     }
-    let chroma_delta_q = transform(s, single, h.chroma_delta_q)?;
+    let (chroma_delta_q, dc_delta_q) = transform(s, single, (h.chroma_delta_q, h.dc_delta_q))?;
     filters(s, single)?;
     s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
     s.off("AV2 film grain")?;
@@ -292,6 +297,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
             explicit_references,
         },
         chroma_delta_q,
+        dc_delta_q,
     })
 }
 
@@ -403,8 +409,17 @@ fn inter(
     Ok((order_hint_bits, explicit))
 }
 
-/// The transform and quantizer tools; returns `uv_ac_delta_q_enabled`.
-fn transform(s: &mut Syntax<'_>, single: bool, chroma_delta_q: bool) -> Result<bool> {
+/// A zero base quantizer delta: the 5-bit literal offset by
+/// `DELTA_DCQUANT_MIN` (−23).
+const BASE_DELTA_ZERO: u32 = 23;
+
+/// The transform and quantizer tools; returns whether frames code the
+/// chroma AC delta (`uv_ac_delta_q_enabled`) and the DC deltas.
+fn transform(
+    s: &mut Syntax<'_>,
+    single: bool,
+    (chroma_delta_q, dc_delta_q): (bool, bool),
+) -> Result<(bool, bool)> {
     for name in [
         "AV2 forward skip coding",
         "AV2 intra identity transform",
@@ -426,9 +441,15 @@ fn transform(s: &mut Syntax<'_>, single: bool, chroma_delta_q: bool) -> Result<b
     }
     // Single pictures infer enable_avg_cdf=avg_cdf_type=1, not zero.
     s.off("AV2 separate UV delta quantizers")?;
-    s.fixed(1, 1, "AV2 unequal AC/DC quantizers")?;
-    s.fixed(23, 5, "AV2 base UV AC quantizer delta")?; // DELTA_DCQUANT_MIN = -23
-    Ok(s.field(u32::from(chroma_delta_q), 1)? != 0)
+    let dc_delta_q = s.field(u32::from(!dc_delta_q), 1)? == 0; // equal_ac_dc_q
+    if dc_delta_q {
+        s.fixed(BASE_DELTA_ZERO, 5, "AV2 base luma DC quantizer delta")?;
+        s.fixed(1, 1, "AV2 frames without a luma DC delta")?;
+        s.fixed(BASE_DELTA_ZERO, 5, "AV2 base UV DC quantizer delta")?;
+        s.fixed(1, 1, "AV2 frames without a UV DC delta")?;
+    }
+    s.fixed(BASE_DELTA_ZERO, 5, "AV2 base UV AC quantizer delta")?;
+    Ok((s.field(u32::from(chroma_delta_q), 1)? != 0, dc_delta_q))
 }
 
 fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
@@ -468,6 +489,7 @@ mod tests {
                     crop: CropWindow::NONE,
                     layering: Layering::FLAT,
                     chroma_delta_q: false,
+                    dc_delta_q: false,
                 };
                 let payload = write(&h).unwrap();
                 assert_eq!(parse(&payload).unwrap(), h);
@@ -502,6 +524,7 @@ mod tests {
                 explicit_references: true,
             },
             chroma_delta_q: true,
+            dc_delta_q: true,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
         assert_eq!(h.visible_size(), (1884, 714));
@@ -540,6 +563,7 @@ mod tests {
                         explicit_references,
                     },
                     chroma_delta_q: explicit_references,
+                    dc_delta_q: explicit_references,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
             }
@@ -562,6 +586,7 @@ mod tests {
                     crop: CropWindow::NONE,
                     layering: Layering::FLAT,
                     chroma_delta_q: false,
+                    dc_delta_q: false,
                 };
                 let hex = vectors.next().unwrap();
                 let oracle: Vec<u8> = (0..hex.len())
@@ -587,6 +612,7 @@ mod tests {
             crop: CropWindow::NONE,
             layering: Layering::FLAT,
             chroma_delta_q: false,
+            dc_delta_q: false,
         };
         for bad in [
             SequenceHeader { id: 16, ..h },

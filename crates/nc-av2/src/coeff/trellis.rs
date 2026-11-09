@@ -41,7 +41,7 @@ use super::{
     Block, Context, Kind, MAX_LEVEL, PLANE_Y, TxSize, TxType, code_eob, code_tx_type, models,
 };
 use crate::entropy::Writer;
-use crate::transform;
+use crate::transform::{self, Qindices};
 
 /// Diagonals the context state holds: the current one and the two its
 /// contexts read.
@@ -67,7 +67,11 @@ const _: () = {
 pub(crate) struct CodedBlock {
     pub tx: TxSize,
     pub context: Context,
+    /// The frame's base qindex, which selects the coefficient models.
     pub qindex: u8,
+    /// The quantizer of the block's plane, which sets the dequantized
+    /// magnitude of each level.
+    pub steps: Qindices,
     pub kind: Kind,
 }
 
@@ -99,14 +103,14 @@ impl TrellisQuantizer {
         coefficients: &[i32],
         levels: &mut [i32],
     ) {
-        let (tx, qindex) = (block.tx, block.qindex);
+        let (tx, steps) = (block.tx, block.steps);
         let eob = super::end_of_block(levels, tx);
         if eob == 0 {
             return;
         }
         let scan = &super::scan(tx)[..eob];
         let error_scale = transform::coefficient_error_scale(tx);
-        let distortion = |magnitude: i64, level: u32| {
+        let distortion = |qindex: u8, magnitude: i64, level: u32| {
             let error = magnitude - i64::from(transform::dequantized_magnitude(tx, qindex, level));
             ((error * error) as f64 * error_scale) as f32
         };
@@ -115,16 +119,17 @@ impl TrellisQuantizer {
             let pos = usize::from(p);
             let magnitude = i64::from(coefficients[pos].unsigned_abs());
             let plain = levels[pos].unsigned_abs();
+            let qindex = steps.at(pos);
             // The dead zone rounds down by less than one step, so the
             // nearest level is the plain one or the next.
             let nearest = if plain < MAX_LEVEL
-                && distortion(magnitude, plain + 1) < distortion(magnitude, plain)
+                && distortion(qindex, magnitude, plain + 1) < distortion(qindex, magnitude, plain)
             {
                 plain + 1
             } else {
                 plain
             };
-            Candidates::around(nearest, |level| distortion(magnitude, level))
+            Candidates::around(nearest, |level| distortion(qindex, magnitude, level))
         }));
         self.chosen.resize(eob, 0);
         let mut model = RateModel::new(writer, &mut self.costs, block, coefficients[0] < 0);
@@ -513,6 +518,7 @@ mod tests {
                                 tx,
                                 context: ctx,
                                 qindex,
+                                steps: Qindices::uniform(qindex),
                                 kind,
                             };
                             let mut model =
@@ -560,6 +566,7 @@ mod tests {
             tx: TxSize::Tx8,
             context: ctx,
             qindex: 120,
+            steps: Qindices::uniform(120),
             kind,
         };
         let mut model = RateModel::new(&mut writer, &mut cache, block, false);
@@ -601,6 +608,7 @@ mod tests {
             tx,
             context: ctx,
             qindex,
+            steps: Qindices::uniform(qindex),
             kind,
         };
         search.quantize(&mut writer, block, (0.0, 1), &coefficients, &mut levels);

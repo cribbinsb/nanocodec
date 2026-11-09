@@ -8,8 +8,8 @@
 //! AOM patent terms; see `THIRD_PARTY.md`). The DCT kernels live in `nc-dsp`
 //! (`Dsp::av2_forward` / `Dsp::av2_inverse`, module `av2_txfm`); this module
 //! adds the lossless path, quantization and dequantization. The WHT (at
-//! qindex zero, 4×4 `DCT_DCT` only), equal AC/DC steps, one frame-level
-//! chroma delta ([`PlaneQindex`]), no matrices, TCQ or secondary transforms
+//! qindex zero, 4×4 `DCT_DCT` only), frame-level luma DC, chroma AC and
+//! chroma DC deltas ([`QuantDeltas`], [`PlaneQindex`]), no matrices, TCQ or secondary transforms
 //! are supported. Quantization is
 //! nearest-step, not an RD search.
 //!
@@ -88,38 +88,112 @@ pub const MAX_DELTA_Q: i8 = 63;
 /// Largest native 8-bit qindex (`MAXQ_8_BITS`).
 const MAX_QINDEX: i32 = 255;
 
-/// The AC qindex of each plane of a frame (AVM `final_qindex_ac`): it sets
-/// the plane's quantizer step (`get_q`) and its deblocking thresholds. With
-/// equal AC/DC steps the DC qindex is the same, and V shares U's.
+/// A frame's quantizer offsets from its base qindex, in qindex units (AVM
+/// `setup_quantization` with `separate_uv_delta_q = 0`: V shares U's).
+/// Each is `y_dc_delta_q`, `u_ac_delta_q` or `u_dc_delta_q`, coded only
+/// when the sequence enables it; all are zero on lossless frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuantDeltas {
+    /// Luma DC offset (`y_dc_delta_q`).
+    pub luma_dc: i8,
+    /// Chroma AC offset (`u_ac_delta_q`).
+    pub chroma_ac: i8,
+    /// Chroma DC offset (`u_dc_delta_q`).
+    pub chroma_dc: i8,
+}
+
+impl QuantDeltas {
+    /// No offsets: every coefficient of every plane at the base qindex.
+    pub const NONE: Self = Self {
+        luma_dc: 0,
+        chroma_ac: 0,
+        chroma_dc: 0,
+    };
+
+    /// Every offset, in header order.
+    #[must_use]
+    pub const fn all(self) -> [i8; 3] {
+        [self.luma_dc, self.chroma_dc, self.chroma_ac]
+    }
+}
+
+/// The AC and DC qindex of one plane (AVM `final_qindex_ac` /
+/// `final_qindex_dc`): each sets its coefficients' quantizer step
+/// (`get_q`); the AC one also sets the plane's deblocking thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Qindices {
+    /// Every coefficient but the first.
+    pub ac: u8,
+    /// The first (DC) coefficient.
+    pub dc: u8,
+}
+
+impl Qindices {
+    /// The same qindex for DC and AC.
+    #[must_use]
+    pub const fn uniform(qindex: u8) -> Self {
+        Self {
+            ac: qindex,
+            dc: qindex,
+        }
+    }
+
+    /// The qindex of the coefficient at raster position `position`.
+    #[must_use]
+    pub const fn at(self, position: usize) -> u8 {
+        if position == 0 { self.dc } else { self.ac }
+    }
+}
+
+impl From<u8> for Qindices {
+    fn from(qindex: u8) -> Self {
+        Self::uniform(qindex)
+    }
+}
+
+/// The qindices of each plane of a frame; V shares U's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaneQindex {
-    /// The frame's base qindex.
-    pub luma: u8,
-    /// U and V: the base plus the frame chroma delta, clamped.
-    pub chroma: u8,
+    /// Y: the frame's base qindex for AC, offset by the luma DC delta.
+    pub luma: Qindices,
+    /// U and V: the base plus the chroma deltas.
+    pub chroma: Qindices,
 }
 
 impl PlaneQindex {
-    /// A frame at `base` with chroma delta `chroma_delta` (AVM
-    /// `av2_q_clamped`): lossy planes never reach the lossless qindex zero.
+    /// A frame at `base` with `deltas`.
     #[must_use]
-    pub fn new(base: u8, chroma_delta: i8) -> Self {
-        let chroma = if base == 0 && chroma_delta <= 0 {
-            0
-        } else {
-            (i32::from(base) + i32::from(chroma_delta)).clamp(1, MAX_QINDEX) as u8
-        };
-        Self { luma: base, chroma }
+    pub fn new(base: u8, deltas: QuantDeltas) -> Self {
+        Self {
+            luma: Qindices {
+                ac: base,
+                dc: offset_qindex(base, deltas.luma_dc),
+            },
+            chroma: Qindices {
+                ac: offset_qindex(base, deltas.chroma_ac),
+                dc: offset_qindex(base, deltas.chroma_dc),
+            },
+        }
     }
 
-    /// The qindex of `plane`.
+    /// The qindices of `plane`.
     #[must_use]
-    pub fn of(self, plane: PlaneIndex) -> u8 {
+    pub fn of(self, plane: PlaneIndex) -> Qindices {
         if plane == PlaneIndex::Y {
             self.luma
         } else {
             self.chroma
         }
+    }
+}
+
+/// AVM `get_q` / `av2_q_clamped`: `base` offset by `delta`; a lossy
+/// coefficient never reaches the lossless qindex zero.
+fn offset_qindex(base: u8, delta: i8) -> u8 {
+    if base == 0 && delta <= 0 {
+        0
+    } else {
+        (i32::from(base) + i32::from(delta)).clamp(1, MAX_QINDEX) as u8
     }
 }
 
@@ -278,17 +352,18 @@ pub fn quantize(
     dsp: &Dsp,
     size: TxSize,
     coefficients: &[i32],
-    (qindex, rounding): (u8, Rounding),
+    (qindex, rounding): (impl Into<Qindices>, Rounding),
     levels: &mut [i32],
 ) {
+    let qindex = qindex.into();
     let area = size.coded_len();
     let levels = &mut levels[..area];
     levels.copy_from_slice(&coefficients[..area]);
-    let step = quantizer_step_q3(qindex);
+    let step = quantizer_step_q3(qindex.ac);
     dsp.av1_quantize(
         levels,
         &Av1Quantizer {
-            dc_step: step,
+            dc_step: quantizer_step_q3(qindex.dc),
             ac_step: step,
             rounding_q7: rounding.ac_q7,
             max_level: MAX_LEVEL,
@@ -296,7 +371,7 @@ pub fn quantize(
         },
     );
     // The kernel has one rounding offset; DC has its own.
-    levels[0] = LevelQuantizer::new(size, qindex, rounding.dc_q7).level(coefficients[0]);
+    levels[0] = LevelQuantizer::new(size, qindex.dc, rounding.dc_q7).level(coefficients[0]);
 }
 
 /// Largest squared Euclidean norm of a `DCT_DCT` basis row (one coded
@@ -316,10 +391,16 @@ const DCT_ROUNDING_SLACK: u64 = 2;
 /// below the quantizer's zero bound (the smaller of DC's and AC's) every
 /// level is zero. Exact: it only skips work whose output is known.
 #[must_use]
-pub fn dct_quantizes_to_zero(size: TxSize, qindex: u8, rounding: Rounding, sse: u64) -> bool {
-    let zero_below = LevelQuantizer::new(size, qindex, rounding.dc_q7)
+pub fn dct_quantizes_to_zero(
+    size: TxSize,
+    qindex: impl Into<Qindices>,
+    rounding: Rounding,
+    sse: u64,
+) -> bool {
+    let qindex = qindex.into();
+    let zero_below = LevelQuantizer::new(size, qindex.dc, rounding.dc_q7)
         .zero_below
-        .min(LevelQuantizer::new(size, qindex, rounding.ac_q7).zero_below);
+        .min(LevelQuantizer::new(size, qindex.ac, rounding.ac_q7).zero_below);
     let Some(room) = u64::from(zero_below).checked_sub(DCT_ROUNDING_SLACK) else {
         return false;
     };
@@ -429,7 +510,13 @@ pub fn quantize_residual(
 ///
 /// # Panics
 /// If `levels` or `out` holds fewer than `size.coded_len()` values.
-pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> Result<()> {
+pub fn dequantize(
+    size: TxSize,
+    levels: &[i32],
+    qindex: impl Into<Qindices>,
+    out: &mut [i32],
+) -> Result<()> {
+    let qindex = qindex.into();
     let area = size.coded_len();
     let levels = &levels[..area];
     // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
@@ -440,7 +527,7 @@ pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> 
             "AV2 coefficient exceeds 20-bit level range",
         ));
     }
-    let step = quantizer_step_q3(qindex).unsigned_abs();
+    let step = quantizer_step_q3(qindex.ac).unsigned_abs();
     let shift = dequant_shift(size);
     // Sparse levels: all-zero chunks dequantize to zero without arithmetic.
     for (coefficients, levels) in out[..area]
@@ -461,6 +548,12 @@ pub fn dequantize(size: TxSize, levels: &[i32], qindex: u8, out: &mut [i32]) -> 
             *coefficient = (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX);
         }
     }
+    // DC has its own step (`dequant[pos != 0]` in AVM `av2_read_coeffs_txb`).
+    if qindex.dc != qindex.ac {
+        let level = levels[0];
+        let magnitude = dequantized_magnitude(size, qindex.dc, level.unsigned_abs());
+        out[0] = (magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX);
+    }
     Ok(())
 }
 
@@ -479,9 +572,10 @@ pub fn reconstruct(
     dsp: &Dsp,
     transform: (TxSize, TxType),
     levels: &[i32],
-    qindex: u8,
+    qindex: impl Into<Qindices>,
     residual: &mut [i32],
 ) -> Result<()> {
+    let qindex = qindex.into();
     with_scratch(transform.0.coded_len(), |coefficients: &mut [i32]| {
         reconstruct_into(dsp, transform, levels, qindex, coefficients, residual)
     })
@@ -501,11 +595,12 @@ pub fn reconstruct_into(
     dsp: &Dsp,
     (size, tx_type): (TxSize, TxType),
     levels: &[i32],
-    qindex: u8,
+    qindex: impl Into<Qindices>,
     coefficients: &mut [i32],
     residual: &mut [i32],
 ) -> Result<()> {
-    let lossless = is_lossless(size, tx_type, qindex)?;
+    let qindex = qindex.into();
+    let lossless = is_lossless(size, tx_type, qindex.ac)?;
     let coefficients = &mut coefficients[..size.coded_len()];
     dequantize(size, levels, qindex, coefficients)?;
     if lossless {
@@ -670,18 +765,41 @@ mod tests {
     }
 
     #[test]
-    fn chroma_qindex_follows_av2_q_clamped() {
+    fn plane_qindices_follow_av2_q_clamped() {
+        let chroma = |base, delta| {
+            PlaneQindex::new(
+                base,
+                QuantDeltas {
+                    chroma_ac: delta,
+                    ..QuantDeltas::NONE
+                },
+            )
+            .chroma
+            .ac
+        };
+        assert_eq!(chroma(120, -20), 100);
+        assert_eq!(chroma(10, -20), 1);
+        assert_eq!(chroma(250, 20), 255);
+        assert_eq!(chroma(0, -5), 0);
+        let deltas = QuantDeltas {
+            luma_dc: -12,
+            chroma_ac: -16,
+            chroma_dc: -30,
+        };
         assert_eq!(
-            PlaneQindex::new(120, -20),
+            PlaneQindex::new(120, deltas),
             PlaneQindex {
-                luma: 120,
-                chroma: 100
+                luma: Qindices { ac: 120, dc: 108 },
+                chroma: Qindices { ac: 104, dc: 90 },
             }
         );
-        assert_eq!(PlaneQindex::new(10, -20).chroma, 1);
-        assert_eq!(PlaneQindex::new(250, 20).chroma, 255);
-        assert_eq!(PlaneQindex::new(0, -5).chroma, 0);
-        assert_eq!(PlaneQindex::new(0, 0), PlaneQindex { luma: 0, chroma: 0 });
+        assert_eq!(
+            PlaneQindex::new(0, deltas),
+            PlaneQindex {
+                luma: Qindices::uniform(0),
+                chroma: Qindices::uniform(0),
+            }
+        );
     }
 
     /// Every kernel set this machine runs: the scalar reference and the best.

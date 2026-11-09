@@ -2,8 +2,8 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, EstimateModels, FilterSearch,
-    InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy, TrellisOptions,
+    self, BlockCoder, CdefMode, ChromaWeight, CoderOptions, DeltaSearch, EstimateModels,
+    FilterSearch, InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy, TrellisOptions,
 };
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
@@ -15,7 +15,7 @@ use crate::packet;
 use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader};
-use crate::transform;
+use crate::transform::{self, QuantDeltas};
 use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
 use nc_common::Picture;
@@ -63,6 +63,7 @@ nc_encoder::param_group! {
         intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
         chroma_delta_q: -16.0, [-64.0, 63.0], "chroma qindex offset (u_ac_delta_q, shared by V and DC): negative codes chroma finer. AV2's step doubles every 24 qindex, so AV1's chroma_delta_q -32 is about -16 here at qindex 100 and -21 at 255. Default -16 (as AV1's -32), noise-attenuated by chroma_noise_scale: J_real TRAIN vs 0 -0.4% (PSNR-YUV -2.7%, NEG +1.0%, MS-SSIM +0.9%; full -0.2% / low -0.5%), no guards, periodic-key pulse -0.09 dB",
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
+        dc_delta_q: 0.0, [-64.0, 63.0], "DC quantizer offset of every plane below its AC qindex (y_dc_delta_q; u_dc_delta_q is the chroma AC offset plus this): negative codes the DC coefficient finer, as AV1's DC table does (its DC step is 0.83x the AC step at qindex 100 and 0.61x at 200, about -6 and -17 in AV2 units). Default 0: -16 on every frame is J_real proxy-6 +0.5% (pan -0.5%, static -0.6%, but bodycam +3.0% / +3.2%, a class guard)",
         inter_tx_types: 0.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0, default); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions, a net loss once CPU is weighed (J_real with dCPU about +3.8%), so off until cheaper; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
         inter_tx_min_nonzero: 2.0, [1.0, 16.0], "inter transforms whose DCT coding has fewer nonzero levels skip the type search (inter_tx_types 1 and 2); rounded",
         pre_tx_skip: 0.0, [0.0, 1.0], "inter luma pre-transform skip (SVT light-PD1, as av1.pre_tx_skip with av1.pre_tx_skip_model=1): a block whose score reaches pre_tx_skip_score codes no luma residual and skips its luma transform trials",
@@ -71,6 +72,8 @@ nc_encoder::param_group! {
         pre_tx_texture_scale: 8.0, [1.0, 16.0], "pre-transform zero-residual test: AC energy allowance in squared zero limits; higher skips more texture",
         pre_tx_luma_dominant: 1.0, [0.0, 1.0], "pre-transform low-quantizer protection: 1 treats every input as luma-dominant (stronger), 0 uses SVT's nondominant penalties",
         skip_estimate: 4.0, [0.0, 80.0], "inter blocks whose prediction error (all planes) is below this many lambda per 256 luma samples are coded as skipped without any residual trial or rate estimate; 0 off. Jetson (crowd q181 60 f) -2.3% at 4; J_real vs 0 (proxy-6, dCPU = x86 P instructions): 4 (default) -2.4% (-1.3% with the 2:1 Jetson:x86 dCPU of -3.3%) (quality full +0.5% / low +0.8%, bodycam +1.7% / +2.5%; P instructions -5.2%), no guards, periodic-key pulse +0.07 dB; 10 -2.6% but WORSE (bodycam quality +9.7% / +11.9% trips the class guards; P instructions -10.6%); 2: P instructions -2.4%",
+        chroma_distortion_weight: 1.0, [0.25, 16.0], "weight of chroma squared error against luma in inter block decisions (skip, layouts) and the chroma trellis λ: higher keeps more chroma residual",
+        chroma_rd_by_step: 1.0, [0.0, 1.0], "chroma squared error in inter block decisions and chroma trimming is weighted by the squared luma/chroma step ratio, as the chroma trellis λ is (1, default), or by chroma_distortion_weight alone (0). J_real proxy-6 vs 0: -1.6% (PSNR-YUV -5.5%, NEG +0.6%, MS-SSIM +0.1%; every clip better on J), no guard, periodic-key pulse +0.01 dB; callgrind (crowd_mot17_09 720p CBR 600, 11 f) -0.5%",
         zero_test_texture_scale: 4.0, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (default): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
@@ -111,8 +114,8 @@ const RANDOM_SWITCHABLE_CHANCE: u64 = 128;
 
 /// Parts per thousand.
 const PERMILLE: f64 = 1000.0;
-/// Chance (in 1/256) that a random-decision frame codes a random chroma delta.
-const RANDOM_CHROMA_DELTA_CHANCE: u64 = 128;
+/// Chance (in 1/256) that a random-decision frame codes each quantizer delta at random.
+const RANDOM_DELTA_Q_CHANCE: u64 = 128;
 
 /// The finest lossy qindex whose step is at least `scale` times `qindex`'s
 /// (lossless qindex 0 stays lossless).
@@ -217,8 +220,8 @@ pub struct Av2Backend {
     trellis: Option<TrellisSettings>,
     order_hint: u16,
     qindex: u8,
-    /// The current frame's chroma qindex offset.
-    chroma_delta_q: i8,
+    /// The current frame's quantizer offsets.
+    quant_deltas: QuantDeltas,
     /// The analyzer's latest sensor-noise estimate.
     noise_sigma: f32,
     key: bool,
@@ -392,29 +395,46 @@ impl Av2Backend {
         })
     }
 
-    /// The frame's chroma offset: the noise-attenuated parameter on every
-    /// frame type. Unlike AV1 (`av1.keyframe_chroma_scaled`), key frames
-    /// need no rescaling: AV2's step doubles every 24 qindex, so the same
-    /// offset keeps the inter chroma/luma step ratio at the finer key qindex.
-    /// Lossless frames code none. Random-decision frames code random deltas.
-    fn frame_chroma_delta_q(&mut self) -> i8 {
+    /// The frame's quantizer offsets. Chroma AC: the noise-attenuated
+    /// `av2.chroma_delta_q` on every frame type. Unlike AV1
+    /// (`av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
+    /// step doubles every 24 qindex, so the same offset keeps the inter
+    /// chroma/luma step ratio at the finer key qindex. DC: `av2.dc_delta_q`
+    /// below each plane's AC qindex, so a plane's DC/AC step ratio does not
+    /// depend on its AC offset. Lossless frames code none. Random-decision
+    /// frames code random deltas.
+    fn frame_quant_deltas(&mut self) -> QuantDeltas {
         if self.qindex == 0 {
-            return 0;
+            return QuantDeltas::NONE;
         }
         let range = i32::from(transform::MIN_DELTA_Q)..=i32::from(transform::MAX_DELTA_Q);
+        let clamp = |delta: f32| (delta.round() as i32).clamp(*range.start(), *range.end()) as i8;
         if let Some(random) = self.random.as_mut() {
-            if !random.chance(RANDOM_CHROMA_DELTA_CHANCE) {
-                return 0;
-            }
             let span = (range.end() - range.start() + 1) as u64;
-            return (range.start() + random.below(span) as i32) as i8;
+            let mut draw = || {
+                if random.chance(RANDOM_DELTA_Q_CHANCE) {
+                    (range.start() + random.below(span) as i32) as i8
+                } else {
+                    0
+                }
+            };
+            return QuantDeltas {
+                luma_dc: draw(),
+                chroma_ac: draw(),
+                chroma_dc: draw(),
+            };
         }
-        let offset = nc_encoder::noise_attenuated_chroma_offset(
+        let chroma_ac = nc_encoder::noise_attenuated_chroma_offset(
             self.params.chroma_delta_q,
             self.noise_sigma,
             self.params.chroma_noise_scale,
         );
-        (offset.round() as i32).clamp(*range.start(), *range.end()) as i8
+        let dc = self.params.dc_delta_q;
+        QuantDeltas {
+            luma_dc: clamp(dc),
+            chroma_ac: clamp(chroma_ac),
+            chroma_dc: clamp(chroma_ac + dc),
+        }
     }
 
     fn coder(&mut self) -> &mut BlockCoder {
@@ -545,7 +565,7 @@ impl CodecBackend for Av2Backend {
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             order_hint: 0,
             qindex: 0,
-            chroma_delta_q: 0,
+            quant_deltas: QuantDeltas::NONE,
             noise_sigma: 0.0,
             key: true,
             rate_control: false,
@@ -729,7 +749,7 @@ impl CodecBackend for Av2Backend {
         } else {
             planned
         };
-        self.chroma_delta_q = self.frame_chroma_delta_q();
+        self.quant_deltas = self.frame_quant_deltas();
         self.frame_filter = self.choose_frame_filter();
         let inter_tx = InterTxTypes::from_param(self.params.inter_tx_types);
         // Lossless intra blocks infer DCT (WHT) whatever the set.
@@ -769,7 +789,7 @@ impl CodecBackend for Av2Backend {
             },
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
-            chroma_delta_q: self.chroma_delta_q,
+            quant_deltas: self.quant_deltas,
             filter: self.frame_filter,
             filter_search: FilterSearch {
                 candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
@@ -797,6 +817,10 @@ impl CodecBackend for Av2Backend {
                 luma_dominant: self.params.pre_tx_luma_dominant >= 0.5,
             }),
             skip_estimate: (self.params.skip_estimate > 0.0).then_some(self.params.skip_estimate),
+            chroma_weight: ChromaWeight {
+                scale: self.params.chroma_distortion_weight,
+                by_step: self.params.chroma_rd_by_step >= 0.5,
+            },
             zero_test_texture_scale: (self.params.zero_test_texture_scale > 0.0)
                 .then_some(self.params.zero_test_texture_scale),
         };
@@ -806,7 +830,7 @@ impl CodecBackend for Av2Backend {
                 self.coded_height,
                 self.qindex,
                 self.key,
-                options,
+                &options,
                 self.random.take(),
             )
             .expect("validated AV2 dimensions"),
@@ -872,7 +896,7 @@ impl CodecBackend for Av2Backend {
                 KeyframeHeader {
                     order_hint: 0,
                     quantizer: self.qindex,
-                    chroma_delta_q: self.chroma_delta_q,
+                    quant_deltas: self.quant_deltas,
                     transform_select: self.qindex != 0,
                     tx_set: self.tx_set,
                     adaptive_cdf,
@@ -894,7 +918,7 @@ impl CodecBackend for Av2Backend {
             let header = InterHeader {
                 order_hint: self.order_hint,
                 quantizer: self.qindex,
-                chroma_delta_q: self.chroma_delta_q,
+                quant_deltas: self.quant_deltas,
                 transform_select: self.qindex != 0,
                 tx_set: self.tx_set,
                 refresh_flags,

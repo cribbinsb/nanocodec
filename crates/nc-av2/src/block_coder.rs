@@ -22,7 +22,7 @@ use crate::mv_refs::{self, Candidates, InterMode};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::{LumaBlock, PreTxSkip};
 use crate::prediction::InterpFilter;
-use crate::transform::PlaneQindex;
+use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
@@ -139,8 +139,8 @@ pub(crate) struct CoderOptions {
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
     /// by transform size.
     pub rounding: [transform::Rounding; TxSize::ALL.len()],
-    /// The frame's chroma qindex offset (header `chroma_delta_q`).
-    pub chroma_delta_q: i8,
+    /// The frame's quantizer offsets (header `quant_deltas`).
+    pub quant_deltas: QuantDeltas,
     /// The frame's interpolation filter mode (inter pictures).
     pub filter: FrameFilter,
     /// How a switchable frame's blocks choose their filter.
@@ -157,6 +157,8 @@ pub(crate) struct CoderOptions {
     /// without residual trials, or `None` to always run them
     /// (`av2.skip_estimate`).
     pub skip_estimate: Option<f32>,
+    /// How chroma squared error weighs against luma.
+    pub chroma_weight: ChromaWeight,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
@@ -352,6 +354,31 @@ impl Coded {
     }
 }
 
+/// The weight of chroma squared error against luma in the inter block
+/// decisions, chroma trimming and the chroma trellis.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChromaWeight {
+    /// Multiplier on the weight (`av2.chroma_distortion_weight`).
+    pub scale: f32,
+    /// The weight also grows as the chroma step shrinks below the luma step,
+    /// by their squared ratio, as x264's and HM's chroma λ and our trellis's
+    /// do (`av2.chroma_rd_by_step`): a finer chroma step then buys chroma
+    /// quality instead of being undone by luma-λ decisions.
+    pub by_step: bool,
+}
+
+impl ChromaWeight {
+    /// The weight in a frame quantized at `qindex`.
+    fn of(self, qindex: PlaneQindex) -> f64 {
+        let scale = f64::from(self.scale);
+        if self.by_step {
+            scale / chroma_step_ratio(qindex).powi(2)
+        } else {
+            scale
+        }
+    }
+}
+
 /// Forward and inverse transform of one transform block, with its scratch.
 #[derive(Debug)]
 struct Quantizer {
@@ -392,8 +419,8 @@ impl Quantizer {
             dsp: Dsp::new(),
             qindex,
             rounding,
-            trim: trim.filter(|_| qindex.luma != 0),
-            trellis: trellis.filter(|_| qindex.luma != 0),
+            trim: trim.filter(|_| qindex.luma.ac != 0),
+            trellis: trellis.filter(|_| qindex.luma.ac != 0),
             search: TrellisQuantizer::default(),
             zero_test,
             texture_zero_scale,
@@ -428,7 +455,7 @@ impl Quantizer {
             .expect("transforms lie inside the picture");
         let prediction = PlaneView::new(predicted, side, side, side).expect("square prediction");
         let rounding = self.rounding[tx.index()];
-        if self.zero_test && tx_type == TxType::DctDct && qindex != 0 {
+        if self.zero_test && tx_type == TxType::DctDct && qindex.ac != 0 {
             // One SSE pass settles transforms that provably quantize to
             // zero, skipping the residual, forward transform and quantizer.
             let sse = self.dsp.variance(block, &source, &prediction).sse;
@@ -458,7 +485,7 @@ impl Quantizer {
         self.dsp
             .residual(block, &source, &prediction, residual, side);
         let coefficients = &mut self.coefficients[..tx.coded_len()];
-        transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex, coefficients)?;
+        transform::forward_samples(&self.dsp, (tx, tx_type), residual, qindex.ac, coefficients)?;
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
         let trellis = self
             .trellis
@@ -468,7 +495,8 @@ impl Quantizer {
             let block = CodedBlock {
                 tx,
                 context: rate.context,
-                qindex,
+                qindex: self.qindex.luma.ac,
+                steps: qindex,
                 kind: coeff::Kind {
                     set: rate.set,
                     tx_type,
@@ -503,6 +531,9 @@ pub(crate) struct BlockCoder {
     qindex: u8,
     key: bool,
     options: CoderOptions,
+    /// Chroma squared error in luma units for the block decisions
+    /// ([`CoderOptions::chroma_weight`]).
+    chroma_weight: f64,
     writer: Writer,
     partitions: PartitionWriter,
     state: BlockState,
@@ -552,9 +583,10 @@ impl BlockCoder {
         height: usize,
         qindex: u8,
         key: bool,
-        options: CoderOptions,
+        options: &CoderOptions,
         random: Option<DebugRng>,
     ) -> Result<Self> {
+        let options = *options;
         let mut writer = Writer::new();
         if options.adaptive_cdf {
             writer.enable_adaptation(qindex);
@@ -566,12 +598,14 @@ impl BlockCoder {
         if matches!(options.cdef, CdefMode::Search(_)) && qindex != 0 {
             writer.record();
         }
-        let plane_qindex = PlaneQindex::new(qindex, options.chroma_delta_q);
+        let plane_qindex = PlaneQindex::new(qindex, options.quant_deltas);
         let lambda = options.lambda_per_step_squared * pixel_step(qindex) * pixel_step(qindex);
+        let chroma_weight = options.chroma_weight.of(plane_qindex);
         Ok(Self {
             qindex,
             key,
             options,
+            chroma_weight,
             writer,
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height)?,
@@ -581,11 +615,12 @@ impl BlockCoder {
                 (
                     options.trim.map(|trim| Trim {
                         lambda,
+                        chroma_weight,
                         options: trim,
                     }),
-                    options
-                        .trellis
-                        .map(|trellis| trellis_lambdas(trellis, lambda, plane_qindex)),
+                    options.trellis.map(|trellis| {
+                        trellis_lambdas(trellis, lambda, plane_qindex, options.chroma_weight.scale)
+                    }),
                 ),
                 !key,
                 options.zero_test_texture_scale.filter(|_| !key),
@@ -1484,7 +1519,7 @@ impl BlockCoder {
             filter_context,
         };
         let block_log2 = size.ilog2();
-        let skipped = plane_sse.iter().sum::<u64>();
+        let skipped = plane_sse[LUMA] + self.weighted_chroma(plane_sse[1] + plane_sse[2]);
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
         let luma_skipped = (random_skip.is_none()
             && self.skips_luma_before_transform((x, y), size, source, plane_sse[LUMA]))
@@ -1514,7 +1549,12 @@ impl BlockCoder {
         let best = if random_skip == Some(true) || estimated_skip {
             None
         } else {
-            self.best_inter_coding(&block, source, random_skip.is_some(), luma_skipped)?
+            self.best_inter_coding(
+                &block,
+                source,
+                random_skip.is_some(),
+                (plane_sse[LUMA], luma_skipped.is_some()),
+            )?
         };
         let keep_zero = random_skip.is_some();
         let chosen = self.choose_inter_coding(best, skip_cost, (x, y), source, keep_zero)?;
@@ -1567,14 +1607,15 @@ impl BlockCoder {
     /// The cheapest residual coding of an inter block over its luma layouts,
     /// with its rate-distortion cost. An all-zero residual is dropped (it
     /// reconstructs as the skipped block, more cheaply) unless `keep_zero`.
-    /// `luma_skipped` (the luma prediction error) codes no luma residual and
-    /// tries only the unsplit layout ([`Self::skips_luma_before_transform`]).
+    /// `luma_sse` is the luma prediction error; `luma_skipped` codes no luma
+    /// residual and tries only the unsplit layout
+    /// ([`Self::skips_luma_before_transform`]).
     fn best_inter_coding(
         &mut self,
         block: &InterBlock,
         source: &Picture,
         keep_zero: bool,
-        luma_skipped: Option<u64>,
+        (luma_sse, luma_skipped): (u64, bool),
     ) -> Result<Option<(f64, Coded, Layout)>> {
         let (x, y, size) = (block.x, block.y, block.size);
         let layouts = self.layouts(size.ilog2());
@@ -1583,13 +1624,14 @@ impl BlockCoder {
         let mut best: Option<(f64, Coded, Layout)> = None;
         for (i, layout) in layouts.into_iter().enumerate() {
             let Some(layout) = layout else { continue };
-            if i > 0 && (luma_skipped.is_some() || self.split_pointless()) {
+            if i > 0 && (luma_skipped || self.split_pointless()) {
                 break;
             }
             let mut coded = self.take_coded(layout);
-            match luma_skipped {
-                Some(luma_sse) => self.prediction_luma(&mut coded, luma_sse, &chroma),
-                None => self.code_inter(&mut coded, layout, (x, y), source, &chroma)?,
+            if luma_skipped {
+                self.prediction_luma(&mut coded, luma_sse, &chroma);
+            } else {
+                self.code_inter(&mut coded, layout, (x, y), source, &chroma)?;
             }
             // Counted in u32 lanes: a usize count vectorizes two lanes wide
             // on aarch64, which perf showed hot on the Jetson.
@@ -1599,23 +1641,12 @@ impl BlockCoder {
                 self.recycle(coded);
                 continue;
             }
-            let cost = self.trial_bits(x, y, size, |coder| {
-                coder.write_inter(block, Some((&coded, layout)))
-            })? * self.lambda()
-                + coded.distortion as f64;
-            match &best {
-                Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
-                _ => {
-                    if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
-                        self.recycle(previous);
-                    }
-                }
-            }
+            self.keep_cheaper(block, coded, layout, &mut best)?;
         }
         self.recycle(chroma);
         // A skipped luma has no transform whose type could change.
         if let Some((cost, coded, layout)) = &mut best
-            && luma_skipped.is_none()
+            && !luma_skipped
             && self.refine_inter_types(coded, *layout, (x, y), source)?
         {
             *cost = self.trial_bits(x, y, size, |coder| {
@@ -1624,6 +1655,36 @@ impl BlockCoder {
                 + coded.distortion as f64;
         }
         Ok(best)
+    }
+
+    /// Chroma squared error `sse` in luma units for the block decisions.
+    fn weighted_chroma(&self, sse: u64) -> u64 {
+        (sse as f64 * self.chroma_weight).round() as u64
+    }
+
+    /// Price the inter coding `coded` with `layout` (bits × λ plus its
+    /// distortion) and keep it in `best` if it is cheaper; the loser's
+    /// buffers are recycled.
+    fn keep_cheaper(
+        &mut self,
+        block: &InterBlock,
+        coded: Coded,
+        layout: Layout,
+        best: &mut Option<(f64, Coded, Layout)>,
+    ) -> Result<()> {
+        let cost = self.trial_bits(block.x, block.y, block.size, |coder| {
+            coder.write_inter(block, Some((&coded, layout)))
+        })? * self.lambda()
+            + coded.distortion as f64;
+        match best {
+            Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
+            _ => {
+                if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
+                    self.recycle(previous);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The residual coding of an inter block at `(x, y)`: the `best` one
@@ -1755,7 +1816,7 @@ impl BlockCoder {
         policy.skips_luma(
             &self.quantizer.dsp,
             &block,
-            self.qindex,
+            self.quantizer.qindex.luma,
             self.options.rounding[tx.index()],
         )
     }
@@ -1797,8 +1858,9 @@ impl BlockCoder {
         source: &Picture,
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
+        let mut distortion = 0;
         for plane in CHROMA {
-            chroma.distortion += self.code_inter_plane(
+            distortion += self.code_inter_plane(
                 &mut chroma,
                 layout,
                 plane,
@@ -1806,6 +1868,7 @@ impl BlockCoder {
                 (source, Quantisation::Plain),
             )?;
         }
+        chroma.distortion = self.weighted_chroma(distortion);
         Ok(chroma)
     }
 
@@ -2528,8 +2591,8 @@ pub(crate) fn block_edges(
         luma_tx: layout.luma,
         chroma_tx: layout.chroma,
         skipped_inter,
-        luma_qindex: qindex.luma,
-        chroma_qindex: qindex.chroma,
+        luma_qindex: qindex.luma.ac,
+        chroma_qindex: qindex.chroma.ac,
     }
 }
 
@@ -2572,17 +2635,28 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
 /// quality that step buys only if its λ scales with the step squared, as
 /// x264 and HM scale chroma λ by the chroma QP offset (nc-av1's trellis,
 /// where the luma λ crushed chroma: −2.9 dB U on crowd).
-fn trellis_lambdas(options: TrellisOptions, lambda: f64, qindex: PlaneQindex) -> TrellisLambdas {
+/// The chroma weight's scale `chroma_scale` divides the chroma λ (which
+/// already follows the chroma step).
+fn trellis_lambdas(
+    options: TrellisOptions,
+    lambda: f64,
+    qindex: PlaneQindex,
+    chroma_scale: f32,
+) -> TrellisLambdas {
     let luma = lambda as f32 * options.lambda_scale;
-    let step_ratio =
-        (pixel_step(qindex.of(PlaneIndex::U)) / pixel_step(qindex.of(PlaneIndex::Y))) as f32;
+    let step_ratio = chroma_step_ratio(qindex) as f32;
     TrellisLambdas {
         luma,
         chroma: options
             .chroma_scale
-            .map(|scale| luma * scale * step_ratio * step_ratio),
+            .map(|scale| luma * scale * step_ratio * step_ratio / chroma_scale),
         max_states: options.max_states,
     }
+}
+
+/// The chroma AC step over the luma AC step.
+fn chroma_step_ratio(qindex: PlaneQindex) -> f64 {
+    pixel_step(qindex.chroma.ac) / pixel_step(qindex.luma.ac)
 }
 
 /// Quantizer step in reconstructed-sample units (AV2 transforms carry an

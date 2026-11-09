@@ -4,6 +4,7 @@
 //! Every block is predicted from the previous reconstructed picture; a block
 //! whose quantized residuals vanish carries skip syntax and no coefficients.
 use crate::prediction::NATIVE_FILTER;
+use crate::transform::QuantDeltas;
 use crate::{
     coeff, entropy,
     intra::{self, Tile},
@@ -701,11 +702,12 @@ fn encode_inter_impl(
         crop: crate::sequence::CropWindow::NONE,
         layering: crate::sequence::Layering::FLAT,
         chroma_delta_q: false,
+        dc_delta_q: false,
     };
     let header = crate::frame_header::InterHeader {
         order_hint,
         quantizer: qindex,
-        chroma_delta_q: 0,
+        quant_deltas: QuantDeltas::NONE,
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
         refresh_flags: 255,

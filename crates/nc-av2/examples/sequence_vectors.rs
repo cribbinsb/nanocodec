@@ -14,6 +14,7 @@ fn main() {
                 crop: nc_av2::sequence::CropWindow::NONE,
                 layering: nc_av2::sequence::Layering::FLAT,
                 chroma_delta_q: false,
+                dc_delta_q: false,
             };
             let payload = write(&header).expect("valid fixture");
             for byte in payload {

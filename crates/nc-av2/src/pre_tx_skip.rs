@@ -19,7 +19,7 @@
 //! - protection band: from the AC step on AV1's scale
 //!   ([`nc_encoder::QuantizerBand::from_av1_step`]).
 
-use crate::transform;
+use crate::transform::{self, Qindices};
 use nc_common::PlaneView;
 use nc_dsp::Dsp;
 use nc_encoder::{QuantizerBand, ZeroLimits, pre_tx_skip_score, residual_quantises_to_zero};
@@ -33,14 +33,14 @@ const AV1_STEP_PER_SAMPLE: f32 = 8.0;
 /// The largest orthonormal-DCT coefficients (in residual sample units)
 /// that quantize to zero at `qindex` with `rounding`: a coefficient below
 /// (1 − rounding) of a step does.
-pub(crate) fn zero_limits(qindex: u8, rounding: transform::Rounding) -> ZeroLimits {
-    let step = transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP;
-    let keep = |q7: i32| {
+pub(crate) fn zero_limits(qindex: Qindices, rounding: transform::Rounding) -> ZeroLimits {
+    let keep = |qindex: u8, q7: i32| {
+        let step = transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP;
         (1.0 - q7 as f32 / transform::ROUNDING_Q7_ONE as f32) * step / AV1_STEP_PER_SAMPLE
     };
     ZeroLimits {
-        dc: keep(rounding.dc_q7),
-        ac: keep(rounding.ac_q7),
+        dc: keep(qindex.dc, rounding.dc_q7),
+        ac: keep(qindex.ac, rounding.ac_q7),
     }
 }
 
@@ -70,18 +70,18 @@ pub(crate) struct LumaBlock<'a> {
 }
 
 impl PreTxSkip {
-    /// Whether `block`, at frame qindex `qindex` with the luma AC rounding
-    /// offset `rounding_q7`, skips its luma transforms.
+    /// Whether `block`, at the luma qindices `qindex` with the luma
+    /// rounding offsets `rounding`, skips its luma transforms.
     pub fn skips_luma(
         &self,
         dsp: &Dsp,
         block: &LumaBlock<'_>,
-        qindex: u8,
+        qindex: Qindices,
         rounding: transform::Rounding,
     ) -> bool {
         let area = (block.side * block.side) as f32;
-        let low_energy = 100.0 * (block.sse as f32) < self.energy * area * f32::from(qindex);
-        let step = transform::quantizer_step_q3(qindex) as f32 / Q3_PER_AV1_STEP;
+        let low_energy = 100.0 * (block.sse as f32) < self.energy * area * f32::from(qindex.ac);
+        let step = transform::quantizer_step_q3(qindex.ac) as f32 / Q3_PER_AV1_STEP;
         let limits = zero_limits(qindex, rounding);
         let quantizes_to_zero = residual_quantises_to_zero(
             dsp,

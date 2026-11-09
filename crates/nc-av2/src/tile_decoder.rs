@@ -19,7 +19,7 @@ use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, InterMode};
 use crate::partition::{PartitionReader, SUPERBLOCK};
-use crate::transform::PlaneQindex;
+use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
@@ -36,8 +36,8 @@ const MAX_PLANE_AREA: usize = 64 * 64;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TileParams {
     pub qindex: u8,
-    /// The frame's chroma qindex offset.
-    pub chroma_delta_q: i8,
+    /// The frame's quantizer offsets.
+    pub quant_deltas: QuantDeltas,
     pub adaptive_cdf: bool,
     /// Applied to the picture after its last block.
     pub deblock: DeblockParams,
@@ -109,7 +109,7 @@ pub(crate) fn decode(
     }
     let mut decoder = TileDecoder {
         qindex: params.qindex,
-        plane_qindex: PlaneQindex::new(params.qindex, params.chroma_delta_q),
+        plane_qindex: PlaneQindex::new(params.qindex, params.quant_deltas),
         tx_set: params.tx_set,
         reference,
         filter_symbols: FilterSymbols::new(),

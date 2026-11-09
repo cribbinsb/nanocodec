@@ -51,6 +51,7 @@ pub fn sequence_header(
         },
         layering,
         chroma_delta_q: true,
+        dc_delta_q: true,
     }
 }
 
