@@ -2274,7 +2274,7 @@ impl Av1Backend {
         let headroom = self.lambda_scale > 1.0;
         let needs_distortion = plane == PlaneIndex::Y
             && matches!(prediction, Prediction::Inter { mv, .. }
-                if headroom || (mv.row.abs() <= max_mv && mv.col.abs() <= max_mv));
+                if headroom || (i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv));
         // Full SSE preserves mean residual energy; variance is unsafe here.
         let mut pre_tx_sse = if plane == PlaneIndex::Y {
             self.cached_luma_stats(block, prediction)
@@ -2981,18 +2981,19 @@ fn size_group(block: &Block) -> usize {
 }
 
 fn to_av1_mv(mv: Mv) -> Av1Mv {
-    Av1Mv {
-        row: i32::from(mv.y) * AV1_MV_PER_ENGINE_MV,
-        col: i32::from(mv.x) * AV1_MV_PER_ENGINE_MV,
-    }
+    Av1Mv::checked(
+        i32::from(mv.y) * AV1_MV_PER_ENGINE_MV,
+        i32::from(mv.x) * AV1_MV_PER_ENGINE_MV,
+    )
+    .expect("engine vectors stay within AV1's vector range")
 }
 
 /// An AV1 vector in engine units. List vectors in this encoder are always
 /// whole samples, so the division is exact.
 fn to_engine_mv(mv: Av1Mv) -> Mv {
     Mv {
-        x: (mv.col / AV1_MV_PER_ENGINE_MV) as i16,
-        y: (mv.row / AV1_MV_PER_ENGINE_MV) as i16,
+        x: (i32::from(mv.col) / AV1_MV_PER_ENGINE_MV) as i16,
+        y: (i32::from(mv.row) / AV1_MV_PER_ENGINE_MV) as i16,
     }
 }
 

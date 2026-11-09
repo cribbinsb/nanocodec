@@ -111,8 +111,8 @@ impl ResetCounters for MvCdfs {
 }
 
 /// Which components of a difference are non-zero (AV1 `MvJoint`).
-fn joint(diff: Av1Mv) -> usize {
-    match (diff.row != 0, diff.col != 0) {
+fn joint([row, col]: [i32; 2]) -> usize {
+    match (row != 0, col != 0) {
         (false, false) => 0, // MV_JOINT_ZERO
         (false, true) => 1,  // MV_JOINT_HNZVZ
         (true, false) => 2,  // MV_JOINT_HZVNZ
@@ -161,7 +161,7 @@ impl MvCdfs {
     pub fn write(&mut self, w: &mut SymbolWriter, mv: Av1Mv, pred: Av1Mv) {
         let diff = difference(mv, pred);
         w.write_symbol(joint(diff), &mut self.joint, MV_JOINTS);
-        for (cdfs, comp) in self.components.iter_mut().zip([diff.row, diff.col]) {
+        for (cdfs, comp) in self.components.iter_mut().zip(diff) {
             if comp != 0 {
                 cdfs.write(w, comp);
             }
@@ -173,7 +173,7 @@ impl MvCdfs {
     pub fn bits(&self, mv: Av1Mv, pred: Av1Mv) -> f32 {
         let diff = difference(mv, pred);
         let mut bits = self.joint.bits(joint(diff));
-        for (cdfs, comp) in self.components.iter().zip([diff.row, diff.col]) {
+        for (cdfs, comp) in self.components.iter().zip(diff) {
             if comp != 0 {
                 bits += cdfs.bits(comp);
             }
@@ -182,11 +182,13 @@ impl MvCdfs {
     }
 }
 
-fn difference(mv: Av1Mv, pred: Av1Mv) -> Av1Mv {
-    Av1Mv {
-        row: mv.row - pred.row,
-        col: mv.col - pred.col,
-    }
+/// `mv - pred` per component (row, column). Widened: the difference of two
+/// valid vectors can reach twice their range.
+fn difference(mv: Av1Mv, pred: Av1Mv) -> [i32; 2] {
+    [
+        i32::from(mv.row) - i32::from(pred.row),
+        i32::from(mv.col) - i32::from(pred.col),
+    ]
 }
 
 impl ComponentCdfs {

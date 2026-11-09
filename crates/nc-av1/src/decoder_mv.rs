@@ -19,14 +19,8 @@ impl MvCdfs {
         } else {
             0
         };
-        let mv = Av1Mv {
-            row: pred.row + row,
-            col: pred.col + col,
-        };
-        if mv.row.abs() > 32768 || mv.col.abs() > 32768 {
-            return Err(DecodeError::Malformed("AV1 motion vector range"));
-        }
-        Ok(mv)
+        Av1Mv::checked(i32::from(pred.row) + row, i32::from(pred.col) + col)
+            .ok_or(DecodeError::Malformed("AV1 motion vector range"))
     }
 }
 impl ComponentCdfs {

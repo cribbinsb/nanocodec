@@ -447,13 +447,20 @@ fn clamp_mv_ref(mv: Av1Mv, target: Target, grid: &ModeInfoGrid) -> Av1Mv {
     let to_top = -px(target.mi_row);
     let to_bottom = px(grid.mi_rows as i32 - target.size - target.mi_row);
     let block = px(target.size);
+    // Clamping only moves a component towards zero's side of its bounds,
+    // so the result still fits the component type.
+    let clamp = |v: i16, low: i32, high: i32| i32::from(v).clamp(low, high) as i16;
     Av1Mv {
-        row: mv
-            .row
-            .clamp(to_top - block - MV_BORDER, to_bottom + block + MV_BORDER),
-        col: mv
-            .col
-            .clamp(to_left - block - MV_BORDER, to_right + block + MV_BORDER),
+        row: clamp(
+            mv.row,
+            to_top - block - MV_BORDER,
+            to_bottom + block + MV_BORDER,
+        ),
+        col: clamp(
+            mv.col,
+            to_left - block - MV_BORDER,
+            to_right + block + MV_BORDER,
+        ),
     }
 }
 
@@ -461,7 +468,7 @@ fn clamp_mv_ref(mv: Av1Mv, target: Target, grid: &ModeInfoGrid) -> Av1Mv {
 mod tests {
     use super::*;
 
-    fn inter(size_log2_mi: u8, row: i32, col: i32, new_mv: bool) -> ModeInfo {
+    fn inter(size_log2_mi: u8, row: i16, col: i16, new_mv: bool) -> ModeInfo {
         ModeInfo {
             size_log2_mi,
             skip: false,
@@ -513,11 +520,11 @@ mod tests {
         // Four 8x8 blocks (2x2 cells) above the 32x32 block at luma (0, 32),
         // each with its own vector.
         for i in 0..4 {
-            grid.fill(6, 2 * i, inter(1, 8 * (i as i32 + 1), 0, false));
+            grid.fill(6, 2 * i, inter(1, 8 * (i as i16 + 1), 0, false));
         }
         let stack = find_mv_stack(&grid, 0, 32, 5);
         assert_eq!(stack.count, 4);
-        let mut found: Vec<i32> = stack.mvs[..stack.count].iter().map(|m| m.row).collect();
+        let mut found: Vec<i16> = stack.mvs[..stack.count].iter().map(|m| m.row).collect();
         found.sort_unstable();
         assert_eq!(found, [8, 16, 24, 32]);
     }

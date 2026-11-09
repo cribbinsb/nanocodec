@@ -34,8 +34,8 @@ pub fn predict(
 ) {
     // Position in 1/16 samples of this plane (`(2 * mv) >> subX`).
     let shift = u32::from(subsampled);
-    let pos_x = ((x as i32) << 4) + ((2 * mv.col) >> shift);
-    let pos_y = ((y as i32) << 4) + ((2 * mv.row) >> shift);
+    let pos_x = ((x as i32) << 4) + ((2 * i32::from(mv.col)) >> shift);
+    let pos_y = ((y as i32) << 4) + ((2 * i32::from(mv.row)) >> shift);
     let frac_x = (pos_x & (SUBPEL_SHIFTS - 1)) as usize;
     let frac_y = (pos_y & (SUBPEL_SHIFTS - 1)) as usize;
     let before = Filter::Av1.before() as isize;

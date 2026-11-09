@@ -9,18 +9,40 @@ pub const MI_LOG2: usize = 2;
 
 /// A motion vector in AV1 units: eighths of a luma sample, row first
 /// (AV1 `Mv[]`).
+///
+/// Components are `i16`: a conforming vector lies strictly between
+/// [`MV_LOW`] and [`MV_UPP`] (AV1 §6.10.25 `is_mv_valid`), and the
+/// mode-info grid stores one per 4x4 cell (10 bytes a cell instead of 16).
+/// Arithmetic on components widens to `i32` first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Av1Mv {
     /// Vertical component, 1/8 luma sample.
-    pub row: i32,
+    pub row: i16,
     /// Horizontal component, 1/8 luma sample.
-    pub col: i32,
+    pub col: i16,
 }
+
+/// Exclusive lower bound of a valid vector component (AV1 `MV_LOW`).
+pub const MV_LOW: i32 = -(1 << 14);
+
+/// Exclusive upper bound of a valid vector component (AV1 `MV_UPP`).
+pub const MV_UPP: i32 = 1 << 14;
 
 impl Av1Mv {
     /// The zero vector (also the `GLOBALMV` vector: global motion is never
     /// signalled, so every reference has the identity model).
     pub const ZERO: Av1Mv = Av1Mv { row: 0, col: 0 };
+
+    /// The vector `(row, col)`, or `None` unless both components are valid
+    /// (strictly between [`MV_LOW`] and [`MV_UPP`]).
+    #[must_use]
+    pub fn checked(row: i32, col: i32) -> Option<Self> {
+        let valid = |v: i32| (MV_LOW + 1..MV_UPP).contains(&v);
+        (valid(row) && valid(col)).then_some(Self {
+            row: row as i16,
+            col: col as i16,
+        })
+    }
 }
 
 /// How a coded block was predicted, as far as later contexts care.
@@ -134,5 +156,30 @@ impl ModeInfoGrid {
             let start = r * self.mi_cols;
             self.cells[start + col..start + (col + side).min(self.mi_cols)].fill(info);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_info_cell_stays_compact() {
+        // One cell per 4x4 block: 57,600 at 720p, read for every block's
+        // contexts and vector list.
+        assert_eq!(size_of::<ModeInfo>(), 10);
+    }
+
+    #[test]
+    fn checked_vectors_are_strictly_inside_the_range() {
+        assert_eq!(
+            Av1Mv::checked(MV_UPP - 1, MV_LOW + 1),
+            Some(Av1Mv {
+                row: (MV_UPP - 1) as i16,
+                col: (MV_LOW + 1) as i16
+            })
+        );
+        assert_eq!(Av1Mv::checked(MV_UPP, 0), None);
+        assert_eq!(Av1Mv::checked(0, MV_LOW), None);
     }
 }
