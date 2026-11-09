@@ -197,8 +197,10 @@ fn filter_direction(
     // horizontal edge's segments of different columns. The picture border
     // (coordinate 0) is not filtered.
     for coordinate in (EDGE_STEP..lines.across_extent).step_by(EDGE_STEP) {
-        lines.filters(coordinate, thresholds, &mut filters);
-        dsp.av2_deblock_line(&mut view, coordinate, vertical, &filters);
+        // Most lines inside large transforms filter nothing.
+        if lines.filters(coordinate, thresholds, &mut filters) {
+            dsp.av2_deblock_line(&mut view, coordinate, vertical, &filters);
+        }
     }
 }
 
@@ -249,14 +251,15 @@ impl EdgeLines<'_> {
     }
 
     /// The filter of every segment of the edge line at `coordinate` (q0's
-    /// index across it), into `filters`. Segments between the same two
-    /// blocks have the same filter, so it is derived once per such run.
+    /// index across it), into `filters`; whether any segment is filtered.
+    /// Segments between the same two blocks have the same filter, so it is
+    /// derived once per such run.
     fn filters(
         &self,
         coordinate: usize,
         thresholds: &ThresholdTable,
         filters: &mut [Option<Av2EdgeFilter>],
-    ) {
+    ) -> bool {
         let position = EdgePosition {
             coordinate,
             extent: self.across_extent,
@@ -264,27 +267,31 @@ impl EdgeLines<'_> {
             superblock_row: !self.vertical
                 && (coordinate << self.shift).is_multiple_of(SUPERBLOCK_ROW),
         };
+        let mut any = false;
         let mut along = 0;
         while along < self.along_extent {
-            let current = self.block_at(coordinate, along);
+            let block = self.block_at(coordinate, along);
+            let current = self.plane_block(block);
+            // Segment starts are multiples of EDGE_STEP, so a run covers
+            // each segment whose start lies inside its blocks.
+            let run_end = |end: usize| end.next_multiple_of(EDGE_STEP).min(self.along_extent);
+            if !(coordinate - current.origin).is_multiple_of(current.tx) {
+                // Not a transform edge of the q-side block: nothing along
+                // it is filtered, whatever lies on the p side.
+                let end = run_end(self.along_end(block));
+                filters[along / EDGE_STEP..end / EDGE_STEP].fill(None);
+                along = end;
+                continue;
+            }
             let previous = self.block_at(coordinate - 1, along);
-            // The run ends where either block ends; segment starts are
-            // multiples of EDGE_STEP, so it covers each segment whose start
-            // lies inside both blocks.
-            let end = self
-                .along_end(current)
-                .min(self.along_end(previous))
-                .next_multiple_of(EDGE_STEP)
-                .min(self.along_extent);
-            let current = self.plane_block(current);
-            let filter = if (coordinate - current.origin).is_multiple_of(current.tx) {
-                edge_filter(current, self.plane_block(previous), position, thresholds)
-            } else {
-                None
-            };
+            // The run ends where either block ends.
+            let end = run_end(self.along_end(block).min(self.along_end(previous)));
+            let filter = edge_filter(current, self.plane_block(previous), position, thresholds);
+            any |= filter.is_some();
             filters[along / EDGE_STEP..end / EDGE_STEP].fill(filter);
             along = end;
         }
+        any
     }
 }
 
