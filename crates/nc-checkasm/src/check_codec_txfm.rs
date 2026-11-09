@@ -167,42 +167,6 @@ fn check_av2_transform(
     });
 }
 
-/// The AV2 inverse DCT of coefficients confined to a random top-left corner
-/// (as an end of block bounds them), told the corner: the kernel may skip
-/// the zero rows, and must still equal the reference's full inverse.
-fn check_av2_inverse_corner(
-    candidate: &Dsp,
-    reference: &Dsp,
-    size: Av2TxSize,
-    rng: &mut Rng,
-    report: &mut CheckReport,
-) {
-    let (n, coded) = (size.side(), size.coded_area());
-    let isa = candidate.isa();
-    let mode = rng.below(4);
-    let coeffs = coefficients(coded, mode, rng);
-    let side = size.coded_side();
-    let corner = rng.below(side + 1);
-    let cornered: Vec<i32> = coeffs
-        .iter()
-        .enumerate()
-        .map(|(i, &c)| {
-            if i / side < corner && i % side < corner {
-                c
-            } else {
-                0
-            }
-        })
-        .collect();
-    let mut partial = vec![0i32; n * n];
-    candidate.av2_inverse_corner(size, &cornered, corner, &mut partial);
-    let mut full = vec![0i32; n * n];
-    reference.av2_inverse(size, &cornered, &mut full);
-    record(report, isa, partial == full, || {
-        format!("av2_inverse_corner {size:?} mode={mode} corner={corner}")
-    });
-}
-
 fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     let isa = candidate.isa();
     let qp = rng.below(52) as u8;
@@ -372,4 +336,40 @@ fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
     };
     let same = dequantize(candidate) == dequantize(reference);
     record(report, isa, same, || format!("h264_dequantize qp={qp}"));
+}
+
+/// The AV2 inverse DCT of coefficients confined to a random top-left corner
+/// (as an end of block bounds them), told the corner: the kernel may skip
+/// the zero rows, and must still equal the reference's full inverse.
+fn check_av2_inverse_corner(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: Av2TxSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (n, coded) = (size.side(), size.coded_area());
+    let isa = candidate.isa();
+    let mode = rng.below(4);
+    let coeffs = coefficients(coded, mode, rng);
+    let side = size.coded_side();
+    let corner = rng.below(side + 1);
+    let cornered: Vec<i32> = coeffs
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            if i / side < corner && i % side < corner {
+                c
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut partial = vec![0i32; n * n];
+    candidate.av2_inverse_corner(size, &cornered, corner, &mut partial);
+    let mut full = vec![0i32; n * n];
+    reference.av2_inverse(size, &cornered, &mut full);
+    record(report, isa, partial == full, || {
+        format!("av2_inverse_corner {size:?} mode={mode} corner={corner}")
+    });
 }
