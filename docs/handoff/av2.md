@@ -489,6 +489,22 @@ block, a copy-on-write estimate scratch instead of an 8 KB `TileCdfs` copy
 per estimate, fewer intra trials on P frames). Largest remaining exact
 item: a batched AV2 deblock decision kernel (~21M/P in `filter_picture`).
 
+Batched deblock decision kernel (design, not started):
+- Order: AVM only orders edges along each line. Vertical edges may run
+  column by column (all 4-row segments of column x, then x + 4), and
+  horizontal edges row by row. Segments of one edge column (or row) are
+  independent, so they can be decided together; neighbouring columns
+  depend on each other (filters reach 8 samples), so keep them in order.
+- Kernel: `choose_width` over `V::LANES` segments, one lane per segment.
+  Lane inputs are the first and last line's p7..q7 (fewer near borders)
+  and each segment's lengths and q/side thresholds. Each early return of
+  the scalar cascade becomes a "decided" mask with a select of the width.
+  Keep `deblock::av2::segment_ramps` as the scalar reference, add a
+  checkasm case per lane count, then apply the existing `av2_ramps`.
+- Horizontal edges are the easy start: the 4 lines of 8 segments are 32
+  contiguous bytes per row. Vertical edges need a 4-row transpose per
+  segment.
+
 Where the cost was (e01a785, per P frame):
 - deblock decision and traversal ~20M (`choose_width` per segment and
   `edges.rs` grid walk); the ramps are ~5M after SIMD. A batched
