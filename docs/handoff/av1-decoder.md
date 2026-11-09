@@ -1,0 +1,117 @@
+# AV1 decoder conformance (Main profile, 8-bit 4:2:0) — handoff
+
+Goal (Mark, 2026-11-09): the AV1 decoder (`crates/nc-av1/src/decoder/`,
+also the WASM browser decode path) decodes any AV1 Main-profile 8-bit
+4:2:0 stream, as H.264 (Constrained High, 65/65) and VP9 (Profile 0,
+303/303) already do. No 10-bit, no 4:4:4/4:2:2; monochrome only if cheap.
+Hard constraint: decoding our own streams must not get slower (native
+callgrind and WASM), so new tools sit behind per-frame/per-block flags.
+
+## Conformance suite
+
+`tools/ci/av1_conformance.sh [--fetch] [--jobs N] [NAME_FILTER]`: the 176
+libaom v3.15.3 8-bit vectors (`av1-1-b8-*`, `test/test_vectors.cc`;
+manifest `tools/conformance/av1_manifest.txt` with both SHA-1s from
+`test/test-data.sha1`), downloaded from the libaom test-data bucket into
+`~/nanocodec-data/conformance/av1` (untrusted data, 8.9 MB, never in the
+repo). Each vector's `.md5` has one MD5 per output frame (`aomdec --rawvideo
+--md5`); the runner compares `nanocodec decode --frame-md5` and reports how
+many leading frames match, so partial progress shows. Argon was not used in
+this pass (a far larger corner-case suite, much of it 10-bit or other
+profiles); whether it is freely available is still to be checked.
+
+| Date | Commit | Vectors bit-exact | First blocker (vectors) |
+|---|---|---:|---|
+| 2026-11-09 | 4f1b8d31 (suite) | 0 / 176 | subset header check: 174, spatial layers: 2 |
+| 2026-11-09 | full headers | 0 / 176 | 128x128 superblocks: 172, intra edge filter: 3, monochrome: 1 |
+
+## Structure
+
+- `decoder/obu.rs`: OBU framing with layer ids, tile group header (§5.3,
+  §5.11.1). Operating point 0 is decoded (§7.18); OBUs of other layers are
+  dropped; temporal delimiters, metadata, padding and reserved OBUs ignored.
+- `decoder/sequence.rs`: every sequence header field (§5.5), including
+  timing/decoder model, operating points, frame ids, all tool flags,
+  order hints, colour config (10-bit and 4:4:4 rejected).
+- `decoder/frame_header/`: every frame header field (§5.9): show-existing,
+  frame ids, buffer removal times, error resilience, `ref_order_hint`,
+  short reference signalling (`set_frame_refs`, §7.8), frame size with
+  references, superres, render size, `tile_info`, quantiser (incl. matrices),
+  segmentation (with `load_previous`), delta q/lf, loop filter deltas,
+  CDEF sets, loop restoration, tx mode, reference select, skip mode frames,
+  warped motion, reduced tx set, global motion (subexponential coding with
+  the primary reference's parameters), film grain parameters.
+- `decoder/mod.rs`: temporal units (`OBU_FRAME`, or `OBU_FRAME_HEADER` +
+  `OBU_TILE_GROUP`, redundant headers), `show_existing_frame` (a shown key
+  frame refreshes every slot), hidden frames, reference slots keeping the
+  picture, CDFs and the header state later headers inherit (§7.20).
+  CDFs load from `ref_frame_idx[primary_ref_frame]` or the defaults.
+- `decoder/subset.rs`: the gate between full headers and the block layer.
+  Each tool the block layer lacks is rejected with its own name; the
+  conformance runner's failure lines are therefore the live gap list.
+- `decoder/tile.rs`: the block layer (unchanged subset decoder).
+
+## Gap survey (2026-11-09)
+
+What the vectors use: header census over all 176 first frames (each count
+is vectors) plus `aom-inspect` block census over the first 10 frames of 10
+representative vectors (quantizer 00/20/40/63, size 66x66, allintra,
+sizeup, cdfupdate, mv, mfmv).
+
+| Tool (spec) | Use in vectors | Block layer today | Effort |
+|---|---|---|---|
+| 128x128 superblocks, all 10 partition types, rectangular and 4:1 blocks, 4xN (§5.11.4, §9.3) | 172 vectors; every block size occurs | 64x64 SB, square splits only | L: generalises mode info, contexts, block walk |
+| Intra edge filter and upsampling (§7.11.2.11–12) | 176 | none | M |
+| Chroma intra modes beyond DC/CfL, CfL for all sizes, rectangular intra (§7.11.2) | all key frames | DC, CfL ≤ 32 square | M (kernels exist for luma) |
+| All 16 transform types, all 19 sizes (rect, 64 zero-out), tx-type sets incl. reduced, intra tx depth, var-tx on rect blocks (§7.13, §5.11.47–48) | 16 types, every size | DCT_DCT square only | L: scalar kernels in nc-dsp + syntax |
+| Loop filter ref/mode deltas, rectangular tx edges, delta-lf (§7.14) | 174 | levels only | M |
+| CDEF with up to 8 strength sets, 128-SB index (§7.15) | 140 | 1 set or our 2-set layout | S |
+| Loop restoration: Wiener, self-guided, switchable, unit coefficients (§5.11.57–58, §7.17) | 142 | none | L |
+| Inter: 7 references, single/compound ref syntax and contexts (§5.11.25) | all inter frames | LAST only | M |
+| Full MV stack (§7.10.2): spatial + temporal (motion field estimation §7.9), compound stacks, global candidates; high-precision and integer MVs | all inter frames; `06-mfmv` | single-ref spatial subset | L |
+| Interpolation: regular/smooth/sharp/bilinear, dual filter, 4-tap ≤4 wide, switchable (§7.11.3.4) | 23% of blocks non-regular | regular 8-tap | M |
+| Compound: average, distance (jnt), wedge, difference-weighted; inter-intra (smooth, wedge) (§7.11.3.11–15) | 9% of blocks | none | L |
+| OBMC, local warped motion (warp estimation, shear), global motion warp (§7.11.3.5–10) | 6% / 5% of blocks | none | L |
+| Skip mode (§5.11.10) | compound frames | none | S |
+| Scaled references / frame size changes (§7.11.3.3) | `03-sizeup/sizedown` | same size only | M |
+| Multiple tiles, tile groups, `context_update_tile_id` | 3 | one tile | M |
+| Segmentation map/features, block delta q and delta lf | 1 (delta q) | none | M |
+| Frame-end CDF update disabled while adapting | 5 | gated | S |
+| Palette with colour cache, intra block copy | 2 | none | L |
+| Lossless (WHT) | 1 | none | S |
+| Film grain synthesis (§7.18.3) | 1 | none | M |
+| Monochrome | 1 | none | S |
+| Spatial layers (L2T1, L2T2): output the top layer | 2 | parsed, untested | S |
+
+Because the libaom vectors switch nearly every tool on (even
+`av1-1-b8-02-allintra` needs 128x128 superblocks, rectangular partitions,
+all transform types, the edge filter, loop restoration and loop filter
+deltas), the first whole vector passes only when the intra toolset, the
+loop filters and the common inter tools are all in. Progress is therefore
+also reported as matching leading frames per vector.
+
+**Order:** (1) block-layer generalisation: 128x128 superblocks, all
+partitions and rectangular blocks, own decoder mode-info; (2) all transform
+types/sizes and their syntax; (3) intra completion (edge filter, upsampling,
+chroma modes, CfL sizes); (4) loop filter deltas, general CDEF, loop
+restoration: first key frames bit-exact; (5) inter: references, MV stack
+with temporal MVs, filters, compound and masks, OBMC, warp/global, skip
+mode: first full vectors; (6) segmentation and deltas; (7) tiles; (8)
+scaled references; (9) palette/intrabc, lossless, film grain, monochrome,
+spatial-layer output.
+
+## Speed on our streams
+
+Streams (`~/nanocodec-data/work/av1-dec/streams`, Default, CBR, 150
+frames): crowd 720p 1200k, static 720p 300k, pan 360p 300k. Native:
+callgrind instructions of `nanocodec decode --frame-md5`
+(`decspeed.sh`-style A/B, outputs compared). WASM: `nanocodec` built for
+wasm32-wasip1 + SIMD128 under Node's WASI, interleaved best-of-N wall time.
+
+| Change | crowd720 | static720 | pan360 | WASM |
+|---|---|---|---|---|
+| full headers | 12.640G → 12.618G (−0.2%) | 8.796G → 8.794G (−0.0%) | 3.779G → 3.779G (−0.0%) | +0.5% / −0.9% / +1.3% (load 16, noise) |
+
+Identical output on all three. WASM best of 6 interleaved runs, ms: crowd
+1453 → 1461, static 1007 → 999, pan 410 → 415. One Node process per
+stream: many WASI instances in one process crashed Node 22 (segfault).

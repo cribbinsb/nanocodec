@@ -1,5 +1,16 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Decoder conformance (2026-11-09, AV1 decoder-compliance agent)
+
+Goal: AV1 Main 8-bit 4:2:0 compliance for our decoder (also the WASM
+path), without slowing decode of our own streams. Suite:
+`tools/ci/av1_conformance.sh [--fetch]`, the 176 libaom `av1-1-b8-*`
+vectors MD5-compared per frame; **0 / 176** so far. Full sequence and frame
+header syntax is parsed (`decoder/sequence.rs`, `decoder/frame_header/`);
+`decoder/subset.rs` names the first tool the block layer lacks (today:
+128x128 superblocks in 172 vectors). Gap table with effort, order, speed
+log: [av1-decoder.md](av1-decoder.md).
+
 ## Trellis (2026-11-09, trellis agent)
 
 The Default trellis-quantises P frames (cdd7bfba). The shared trellis

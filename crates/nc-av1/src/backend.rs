@@ -3472,7 +3472,7 @@ fn gather(icdf: &[u16], parts: &[Partition]) -> [u16; 2] {
     [sum as u16, 0]
 }
 
-#[path = "decoder.rs"]
+#[path = "decoder/mod.rs"]
 pub(crate) mod decoder;
 
 /// A cap only: preserve the configured candidate when the optional scale is0.

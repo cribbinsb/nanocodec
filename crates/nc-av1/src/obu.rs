@@ -230,14 +230,6 @@ pub struct SlotUse {
     pub refresh: u8,
 }
 
-impl SlotUse {
-    /// A flat chain: read and replace slot 0.
-    pub const FLAT: SlotUse = SlotUse {
-        reference: 0,
-        refresh: 0b0000_0001,
-    };
-}
-
 impl FrameHeader {
     /// Write `frame_header_obu()` for a shown frame (AV1 §5.9.2), followed by
     /// `byte_alignment()` as required inside `OBU_FRAME`.
