@@ -621,8 +621,13 @@ historical results; the overnight log records the current continuation.
   and x86 weighted 2:1.
 - Decoder: bit-exact with the external VVC decoders (FFmpeg native vvc and
   VVdeC) on our own streams. Full Main 10 conformance is out of scope: no 10-bit.
+- Baseline (J_real board, 772bc055, VAL natural 150 f, full gate with pinned VVdeC):
+  **J_real +40.7%** vs our HEVC Default (J full +41.6%, J low +39.7%; PSNR-YUV +56.3%,
+  VMAF NEG +20.3%, MS-SSIM +54.8%), worse on every class (bodycam worst, +57.7%);
+  VVC misses 8 of the lowest rungs (overshoot) that HEVC meets. Page:
+  `~/nanocodec-data/reports/realboard-2026-11-09-1041.md`. CPU not yet measured.
 - Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
-  `eval/nceval/rows.py`; not yet measured). Experimental subset: one layer, no
+  `eval/nceval/rows.py`). Experimental subset: one layer, no
   temporal layers, no HRD timing, not in the C ABI. Review and landing:
   docs/handoff/vvc-review.md.
 
