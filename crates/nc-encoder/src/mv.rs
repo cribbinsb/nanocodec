@@ -43,6 +43,13 @@ impl Mv {
         self.fraction() == (0, 0)
     }
 
+    /// Both components in one word: equal vectors have equal bits, and one
+    /// integer comparison needs no branch between the components.
+    #[must_use]
+    pub fn bits(self) -> u32 {
+        u32::from(self.x as u16) | (u32::from(self.y as u16) << 16)
+    }
+
     /// The whole-sample displacement `(x, y)`, rounding towards minus
     /// infinity for sub-sample vectors.
     #[must_use]

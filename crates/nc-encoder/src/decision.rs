@@ -228,7 +228,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             let best_cheap = cheap_vectors
                 .iter()
                 .enumerate()
-                .filter(|&(i, mv)| *mv != search_mv && !cheap_vectors[..i].contains(mv))
+                .filter(|&(i, mv)| *mv != search_mv && !holds(&cheap_vectors[..i], *mv))
                 .map(|(_, &mv)| {
                     let distortion = distortion_of(mv).0;
                     bilinear.push((mv, distortion));
@@ -249,7 +249,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                     &mut distortion_of,
                 );
                 bilinear.push((refined, refined_distortion));
-                if !candidates.contains(&refined) {
+                if !holds(candidates, refined) {
                     candidates.push(refined);
                 }
             }
@@ -282,7 +282,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             let mut best_cost: Option<f32> = None;
             rank_with_stats(candidates, |mv| {
                 let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-                let scale = if cheap.contains(&mv) {
+                let scale = if holds(cheap, mv) {
                     1.0
                 } else {
                     new_rate_scale
@@ -518,6 +518,16 @@ fn refine_codec_subpel(
     best
 }
 
+/// Whether `list` holds `mv`. Candidate lists are a few vectors long and
+/// where (or whether) a vector repeats depends on the content, so an
+/// early-exit search mispredicts its exit about once per call; this scans
+/// the whole list without branches.
+fn holds(list: &[Mv], mv: Mv) -> bool {
+    list.iter().fold(false, |found, candidate| {
+        found | (candidate.bits() == mv.bits())
+    })
+}
+
 /// The cheapest of `candidates` (duplicates measured once) by `cost`, which
 /// gives (cost, distortion) of a vector. Returns (cost, distortion, vector).
 fn rank(candidates: &[Mv], mut cost: impl FnMut(Mv) -> (f32, f32)) -> (f32, f32, Mv) {
@@ -536,7 +546,7 @@ fn rank_with_stats(
 ) -> ((f32, f32, Mv), Variance) {
     let mut best: Option<((f32, f32, Mv), Variance)> = None;
     for (i, &mv) in candidates.iter().enumerate() {
-        if candidates[..i].contains(&mv) {
+        if holds(&candidates[..i], mv) {
             continue;
         }
         let (c, d, stats) = cost(mv);
@@ -592,7 +602,7 @@ fn rank_cached_exact<B: CodecBackend>(
     let mut cached_best_cost = None;
     rank_with_stats(candidates, |mv| {
         let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
-        let scale = if cheap.contains(&mv) {
+        let scale = if holds(cheap, mv) {
             1.0
         } else {
             new_rate_scale
