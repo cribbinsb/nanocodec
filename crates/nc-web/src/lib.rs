@@ -319,9 +319,22 @@ impl BrowserDecoder {
         let picture = match &mut self.inner {
             DecoderKind::H264(d) => d.decode(packet),
             DecoderKind::Hevc(d) => d.decode(packet),
-            DecoderKind::Av1(d) => d.decode(packet),
+            DecoderKind::Av1(d) => {
+                let picture = d.decode(packet).map_err(js_error)?;
+                // Hand the replaced frame back for the decoder to reuse.
+                if let Some(previous) = self.last.replace(picture) {
+                    d.recycle(previous);
+                }
+                return Ok(());
+            }
             DecoderKind::Vp9(d) => d.decode(packet),
-            DecoderKind::Av2(d) => d.decode(packet),
+            DecoderKind::Av2(d) => {
+                // Borrowed: copy into the previous frame's buffer instead of
+                // allocating a clone.
+                let picture = d.decode_ref(packet).map_err(js_error)?;
+                pixels::copy_into(picture, &mut self.last);
+                return Ok(());
+            }
         }
         .map_err(js_error)?;
         self.last = Some(picture);
