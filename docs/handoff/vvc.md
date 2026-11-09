@@ -1,5 +1,65 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-next2 (2026-11-09, second session)
+
+Worktree `~/nanocodec-data/worktrees/vvc-next2`, targets `targets/vvc-next2*`,
+frozen binaries `targets/vvc-n2-c<N>/`, logs `work/vvc/n2/`. Tools in
+`work/vvc/tools/` (new: `cost.py A B [--a-param/--b-param k=v]`, the
+tune.COST_CLIPS instruction cost per frame at intra period 300 and dCPU).
+
+**Decoder-side note for the VVC decoder agent (Astra):** 161f6e5c turned on
+sign data hiding (§7.3.11.11): SPS `sps_sign_data_hiding_enabled_flag` 1,
+every slice `sh_sign_data_hiding_used_flag` 1 (after the SAO flags). The
+shared coefficient walk (`coeff::code` -> `coeff::signs`) infers the first
+significant level's sign of a group whose nonzero scan span is > 3 from
+the parity of the group's level sum; `decoder.rs` skips 3 slice-header
+flags instead of 2. VVdeC + FFmpeg + ours bit-exact on the conformance
+suite and on full-gate CBR streams.
+
+### Process gaps closed (head 51fc282e = 4c0e7952 code)
+
+- **(a) Earlier proxy-4 adoptions together** (`gap-a.log`): head vs the same
+  build with the rate model (QP <= 51), dead zones (rounding 256), SAO
+  statistics every row, three-plane intra RD + full key planner and the
+  exhaustive direction sweep put back (diagnostic anchor branch
+  `vvc-next2-revert`, never landed). Full staged TRAIN, k 0.1: quality
+  **-21.0%** (full -20.6 / low -21.3), all 12 scored clips better, 14
+  compliance wins / 0 losses (6 clips lose all anchor rungs to its QP-51
+  overshoot), no BD guard; dCPU -27.0% (P -25%, key -47%) -> J_real -23.7%.
+  But the periodic-key pulse is **+0.84 dB (guard)**: lowlight_bdd_00c497ae
+  +1.68, static_cam22 +1.16, bodycam_antare_0815 +0.44, texture +0.09: our
+  periodic keys now stand further above the P frames before them (also on
+  the board vs HEVC: +0.38 dB, bodycam +1.41). Open lever: `rate.key_level_offset`
+  (AV2 adopted 3). Long GOP (900 f single key, 300 kbps, Y by thirds):
+  pan_bdd 32.47/27.43/30.69 vs 30.76/26.27/27.28 (anchor overshoots to
+  319 kbps); chirla 36.09/37.83/37.27 vs 35.11/36.52/36.06 at equal rate: no
+  drift.
+- **(b) Decoder gates on head:** conformance suite (5 tests) and 9 full-gate
+  CBR streams (4 clips x 150/600 kbps + 1 at intra period 30) bit-exact in
+  VVdeC, FFmpeg and ours.
+- **(c) Jetson at head** (vvc-timing.sh, CBR 300, 150 f, rate within 0.3%):
+  crowd_mot17_09 6.73 / 2.24 s = **3.00x**, bodycam_bc1 10.44 / 2.94 s =
+  **3.55x** HEVC (was 3.4-4.1x at 0c19d3be).
+
+### Landed: SDH, shave, chroma λ (161f6e5c, eebfb296, 5a775a36, a7780822)
+
+- Sign data hiding with HM's parity fix, priced by squared error plus
+  λ x approximate bins (`recon::hide_signs`); `vvc.shave_gap` 8 (HEVC's
+  trailing ±1 shave); chroma intra RD and chroma SAO at λ scaled by the
+  squared chroma/luma step (`Quantizers::chroma_lambda`; alone it moved
+  probes by < 0.05 dB: in VVC chroma error is not priced at the luma λ
+  anywhere that matters, as the engine's inter decisions are luma only and
+  residuals are coded without RD).
+- Bundle vs head, staged TRAIN, k 0.1: proxy-6 **BETTER, J_real -1.8%**
+  (full -1.8 / low -1.8; PSNR-YUV -1.4, NEG -2.6, MS-SSIM -1.5, worst-1%
+  NEG -2.8), every clip better, no guard, periodic pulse -0.03 dB. dCPU
+  +3.3% after eebfb296 (the group-mask walk; +6.0% before). Long GOP (as
+  above): pan_bdd 32.46/27.48/30.73 (YUV 32.74 vs 32.69), chirla
+  36.23/37.94/37.39 (YUV 39.08 vs 38.96): no drift.
+- `vvc.angular_step` / `vvc.inter_angular_candidates` / `vvc.inter_angular_step`:
+  params only (defaults reproduce the old search). Per P frame the intra
+  direction search of intra CUs is ~40% of encode_block (crowd 300 kbps).
+
 ## vvc-next: rate control, quality and CPU (2026-11-09)
 
 Worktree `~/nanocodec-data/worktrees/vvc-next` (branch `vvc-next`), target
