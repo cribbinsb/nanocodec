@@ -32,12 +32,15 @@ use crate::coeff::{
     CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context,
 };
 use crate::inter;
+use crate::intra::{
+    FILTER_INTRA_MODES, LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed, filter_intra_size_context,
+};
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{FrameHeader, FrameKind, ObuType, SlotUse, sequence_header, write_obu};
-use crate::predict::{IntraEdges, IntraMode, dc_value};
+use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
 use crate::range_coder::{LiteralSlot, SymbolWriter};
 use crate::tables::{
@@ -83,9 +86,8 @@ const KEY_STEP_SCALE_DENOMINATOR: f64 = 1000.0;
 /// Range of a coded `delta_q` value (AV1 §5.9.13: `su(1+6)`).
 const DELTA_Q_MIN: i32 = -64;
 const DELTA_Q_MAX: i32 = 63;
-/// `angle_delta_y = 0` is symbol 3 of the seven-symbol alphabet (−3..=3).
-const ZERO_ANGLE_SYMBOL: usize = 3;
-const ANGLE_DELTA_SYMBOLS: usize = 7;
+/// `angle_delta_y` symbols: deltas −3..=3.
+const ANGLE_DELTA_SYMBOLS: usize = 2 * MAX_ANGLE_DELTA as usize + 1;
 /// Selects equivalent forward/reverse EOB scans for sparse coefficient blocks.
 /// This TRAIN-derived speed cutoff changes scan work, never encoding decisions.
 const SPARSE_EOB_MAX_NONZERO: u32 = 8;
@@ -386,6 +388,21 @@ nc_encoder::param_group! {
         /// +172M instructions per 720p key frame at q200 (key ~1.9x).
         keyframe_intra_modes: 2.0, [0.0, 2.0],
             "key-frame intra set: 0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal; higher spends more mode-search effort",
+        /// The fuller key-frame intra set (SVT M8-M10): the extra candidates
+        /// below are ranked by prediction SATD plus √λ · mode bits, and the
+        /// best `keyframe_intra_rd_candidates` of them join the
+        /// `keyframe_intra_modes` set in the transform-cost ranking.
+        keyframe_directional: 0.0, [0.0, 1.0],
+            "key-frame oblique directional modes: 1 adds D45/D67/D113/D135/D157/D203 as SATD-ranked candidates (AV1 §7.11.2.4)",
+        keyframe_angle_deltas: 0.0, [0.0, 2.0],
+            "key-frame angle deltas around the best SATD-ranked direction: 0 off, 1 ±2 then ±1/±3 beside the better side, 2 all six; rounded",
+        /// Also sets `enable_filter_intra` in the sequence header, so every
+        /// DC intra block up to 32x32 (key or inter frame) codes
+        /// `use_filter_intra`.
+        keyframe_filter_intra: 0.0, [0.0, 1.0],
+            "key-frame filter intra: 1 enables the tool in the sequence header and adds its five modes as SATD-ranked candidates on blocks up to 32x32 (AV1 §7.11.2.3)",
+        keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
+            "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         intra_rate_scale: 1.0, [0.25, 4.0],
             "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
         transform_rd_skip: 0.0, [0.0, 2.0],
@@ -776,9 +793,15 @@ impl CodecBackend for Av1Backend {
         match *mode {
             PredictionMode::IntraDc => {
                 let cdfs = &self.cdfs;
+                let filter_flag = if self.codes_filter_intra(block, IntraMode::Dc) {
+                    cdfs.filter_intra[filter_intra_size_context(block.log2_size)].bits(0)
+                } else {
+                    0.0
+                };
                 cdfs.intra_inter[intra_inter].bits(0)
                     + cdfs.y_mode[size_group(block)].bits(DC_PRED)
                     + cdfs.uv_mode[uv_mode_alphabet(block).0][DC_PRED].bits(UV_DC_PRED)
+                    + filter_flag
             }
             PredictionMode::Inter(mv) => {
                 let (stack, base_bits) = self
@@ -976,7 +999,7 @@ impl CodecBackend for Av1Backend {
             }
         };
         let intra_mode = if inter.is_some() {
-            IntraMode::Dc
+            LumaIntra::DC
         } else {
             self.choose_intra_mode(block, source, recon)
         };
@@ -987,7 +1010,7 @@ impl CodecBackend for Av1Backend {
         // CfL depends on reconstructed luma, so choose it after coding Y.
         let (luma, tx_split, luma_leaves) =
             self.code_luma(block, &prediction, inter.is_some(), source, recon);
-        let cfl = self.choose_cfl(block, intra_mode, inter.is_none(), source, recon);
+        let cfl = self.choose_cfl(block, intra_mode.mode, inter.is_none(), source, recon);
         let chroma_prediction = cfl.as_ref().map_or_else(
             || match inter {
                 None => Prediction::Intra(intra_mode),
@@ -1017,7 +1040,7 @@ impl CodecBackend for Av1Backend {
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size - MI_LOG2 as u8,
             skip,
-            intra_mode: intra_mode as u8,
+            intra_mode: intra_mode.mode.symbol() as u8,
             tx_log2: block.log2_size,
             ..ModeInfo::default()
         };
@@ -1121,6 +1144,7 @@ impl CodecBackend for Av1Backend {
                     self.temporal_layers,
                     self.signal,
                     self.frame_rate,
+                    self.filter_intra_enabled(),
                 ),
             );
         }
@@ -1160,9 +1184,13 @@ struct CdefMemory {
 
 /// How one plane of a block is predicted.
 enum Prediction<'a> {
-    Intra(IntraMode),
+    /// Luma intra; chroma intra is DC in our subset (or `CfL`, below).
+    Intra(LumaIntra),
     ChromaFromLuma(&'a ChromaFromLuma),
-    Inter { reference: &'a Picture, mv: Av1Mv },
+    Inter {
+        reference: &'a Picture,
+        mv: Av1Mv,
+    },
 }
 
 /// One plane's quantised residual for a block (levels in `Scratch`).
@@ -1272,7 +1300,7 @@ const SB_MI_UNITS: usize = 16;
 #[derive(Debug, Clone, Copy)]
 struct CachedIntraLevels {
     block: Block,
-    mode: Option<IntraMode>,
+    mode: Option<LumaIntra>,
     nonzero: u32,
 }
 
@@ -1647,7 +1675,7 @@ impl Av1Backend {
         skip: bool,
         luma_leaves: &[LumaLeaf],
         info: &ModeInfo,
-        intra_mode: IntraMode,
+        intra_mode: LumaIntra,
     ) {
         for (plane, residual) in residuals.iter().enumerate() {
             let tx = residual.tx;
@@ -1670,7 +1698,7 @@ impl Av1Backend {
                     tx,
                     plane_type,
                     info.is_inter(),
-                    intra_mode.symbol(),
+                    intra_mode.intra_dir(),
                     ctx,
                     &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
                     residual.eob,
@@ -2091,11 +2119,12 @@ impl Av1Backend {
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
-    ) -> IntraMode {
+    ) -> LumaIntra {
+        let filter_intra = self.filter_intra_enabled();
         match self.random.as_mut() {
-            Some(random) => random.intra_mode(),
+            Some(random) => random.luma_intra(block.log2_size, filter_intra),
             None if self.kind == FrameKind::Key => self.choose_key_intra_mode(block, source, recon),
-            None => IntraMode::Dc,
+            None => LumaIntra::DC,
         }
     }
 
@@ -2157,23 +2186,31 @@ impl Av1Backend {
     /// reconstruction then run once for the winner. Ranking by prediction
     /// SATD instead picked SMOOTH/PAETH where their residual cost more to code
     /// and lost more to the quantiser than DC's (`bodycam_airport` key, planned
-    /// partition: +7% bytes at −1.6 dB luma with the non-directional set).
+    /// partition: +7% bytes at −1.6 dB luma with the non-directional set), so
+    /// SATD only shortlists the fuller set's extra candidates
+    /// ([`Self::key_intra_shortlist`]).
     fn choose_key_intra_mode(
         &mut self,
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
-    ) -> IntraMode {
+    ) -> LumaIntra {
         let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
-        if set == IntraModeSet::DcOnly {
-            return IntraMode::Dc;
+        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
+        if set == IntraModeSet::DcOnly && shortlist.is_empty() {
+            return LumaIntra::DC;
         }
-        let modes = set.modes();
+        let candidates: Vec<LumaIntra> = set
+            .modes()
+            .iter()
+            .map(|&mode| LumaIntra::plain(mode))
+            .chain(shortlist)
+            .collect();
         let lambda = self.lambda() * self.params.intra_rate_scale;
         let key_tx = TxSize::from_log2(block.log2_size).expect("supported transform size");
-        let mut best = (f32::INFINITY, IntraMode::Dc);
-        for &mode in modes {
-            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(mode), recon);
+        let mut best = (f32::INFINITY, LumaIntra::DC);
+        for luma in candidates {
+            self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
             let n = block.size();
             let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
             let src = source
@@ -2188,21 +2225,19 @@ impl Av1Backend {
                 .residual(size, &src, &pred, &mut self.scratch.residual, n);
             let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
             let (coefficient_cost, nonzero) =
-                self.residual_rd_cost(key_tx, PlaneIndex::Y, false, mode.symbol(), sse);
-            let cost = coefficient_cost + lambda * self.key_mode_bits(block, mode);
+                self.residual_rd_cost(key_tx, PlaneIndex::Y, false, luma.intra_dir(), sse);
+            let cost = coefficient_cost + lambda * self.key_mode_bits(block, luma);
             if cost < best.0 {
-                best = (cost, mode);
+                best = (cost, luma);
                 // `code_plane` reuses the winner's levels instead of
                 // transforming and quantising the same residual again.
-                let coded = TxSize::from_log2(block.log2_size)
-                    .expect("supported transform size")
-                    .coded_size();
+                let coded = key_tx.coded_size();
                 let scratch = &mut self.scratch;
                 scratch.intra_levels[..coded * coded]
                     .copy_from_slice(&scratch.levels[0][..coded * coded]);
                 scratch.cached_intra = Some(CachedIntraLevels {
                     block: *block,
-                    mode: Some(mode),
+                    mode: Some(luma),
                     nonzero,
                 });
             }
@@ -2210,15 +2245,143 @@ impl Av1Backend {
         best.1
     }
 
-    /// Key-frame luma mode bits: `y_mode`, a zero angle delta and `uv_mode`
-    /// DC under this mode.
-    fn key_mode_bits(&self, block: &Block, mode: IntraMode) -> f32 {
+    /// The fuller key-frame set's extra candidates worth transform costing
+    /// (SVT M8-M10 key frames): oblique directions
+    /// (`av1.keyframe_directional`), angle deltas around the best direction
+    /// (`av1.keyframe_angle_deltas`) and filter intra
+    /// (`av1.keyframe_filter_intra`), ranked by prediction SATD plus
+    /// √λ · mode bits (as AV2 ranks its full set), best
+    /// `av1.keyframe_intra_rd_candidates` first. Candidates already in
+    /// `base` are left out. Empty when every tool is off.
+    fn key_intra_shortlist(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        base: &[IntraMode],
+    ) -> Vec<LumaIntra> {
+        let directional = self.params.keyframe_directional >= 0.5;
+        let delta_search = self.params.keyframe_angle_deltas.round() as i32;
+        let filter = self.codes_filter_intra(block, IntraMode::Dc);
+        if !directional && delta_search == 0 && !filter {
+            return Vec::new();
+        }
+        let mut ranked: Vec<(f32, LumaIntra)> = Vec::new();
+        let mut score = |this: &mut Self, luma: LumaIntra| {
+            let cost = this.key_intra_satd_cost(block, source, recon, luma);
+            ranked.push((cost, luma));
+            cost
+        };
+        // Every direction the search allows, nominal angles first: the best
+        // of them anchors the delta search.
+        let mut best_direction = (f32::INFINITY, IntraMode::Vertical);
+        let axes = [IntraMode::Vertical, IntraMode::Horizontal];
+        let directions = axes
+            .into_iter()
+            .chain(IntraMode::OBLIQUE.into_iter().filter(|_| directional));
+        for mode in directions {
+            let cost = score(self, LumaIntra::plain(mode));
+            if cost < best_direction.0 {
+                best_direction = (cost, mode);
+            }
+        }
+        let (nominal_cost, direction) = best_direction;
+        let mut try_delta = |this: &mut Self, angle_delta: i8| {
+            score(
+                this,
+                LumaIntra {
+                    angle_delta,
+                    ..LumaIntra::plain(direction)
+                },
+            )
+        };
+        match delta_search {
+            0 => {}
+            1 => {
+                // Delta costs are roughly convex (AV2 `DeltaSearch::
+                // CoarseToFine`): refine beside the better of −2, 0, +2.
+                let (lower, upper) = (try_delta(self, -2), try_delta(self, 2));
+                let refine: [i8; 2] = if lower < nominal_cost && lower <= upper {
+                    [-1, -3]
+                } else if upper < nominal_cost {
+                    [1, 3]
+                } else {
+                    [-1, 1]
+                };
+                for delta in refine {
+                    try_delta(self, delta);
+                }
+            }
+            _ => {
+                for delta in (-MAX_ANGLE_DELTA..=MAX_ANGLE_DELTA).filter(|&d| d != 0) {
+                    try_delta(self, delta);
+                }
+            }
+        }
+        if filter {
+            for mode in FilterIntraMode::ALL {
+                score(
+                    self,
+                    LumaIntra {
+                        filter: Some(mode),
+                        ..LumaIntra::DC
+                    },
+                );
+            }
+        }
+        let in_base =
+            |luma: &LumaIntra| *luma == LumaIntra::plain(luma.mode) && base.contains(&luma.mode);
+        ranked.retain(|(_, luma)| !in_base(luma));
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let keep = self.params.keyframe_intra_rd_candidates.round().max(1.0) as usize;
+        ranked
+            .into_iter()
+            .take(keep)
+            .map(|(_, luma)| luma)
+            .collect()
+    }
+
+    /// Prediction SATD of `luma` on the block plus √λ · its mode bits (the
+    /// prediction is written into `recon`, which coding overwrites).
+    fn key_intra_satd_cost(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        luma: LumaIntra,
+    ) -> f32 {
+        self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+        let n = block.size();
+        let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside source");
+        let pred = recon
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside reconstruction");
+        let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
+        self.dsp.satd(size, &src, &pred) as f32 + bit_cost * self.key_mode_bits(block, luma)
+    }
+
+    /// Key-frame luma mode bits: `y_mode`, its angle delta, `uv_mode` DC
+    /// under it and the filter intra syntax.
+    fn key_mode_bits(&self, block: &Block, luma: LumaIntra) -> f32 {
         let (above, left) = self.key_mode_context(block);
         let (cfl, _) = uv_mode_alphabet(block);
-        let mut bits = self.cdfs.kf_y_mode[above][left].bits(mode.symbol())
-            + self.cdfs.uv_mode[cfl][mode.symbol()].bits(UV_DC_PRED);
-        if let Some(ctx) = mode.angle_context() {
-            bits += self.cdfs.angle_delta[ctx].bits(ZERO_ANGLE_SYMBOL);
+        let symbol = luma.mode.symbol();
+        let mut bits = self.cdfs.kf_y_mode[above][left].bits(symbol)
+            + self.cdfs.uv_mode[cfl][symbol].bits(UV_DC_PRED);
+        if let Some(ctx) = luma.mode.angle_context() {
+            bits += self.cdfs.angle_delta[ctx].bits(luma.angle_delta_symbol());
+        }
+        if self.codes_filter_intra(block, luma.mode) {
+            let ctx = filter_intra_size_context(block.log2_size);
+            bits += self.cdfs.filter_intra[ctx].bits(usize::from(luma.filter.is_some()));
+            if let Some(filter) = luma.filter {
+                bits += self.cdfs.filter_intra_mode.bits(filter.symbol());
+            }
         }
         bits
     }
@@ -2262,13 +2425,13 @@ impl Av1Backend {
             return;
         }
         match prediction {
-            Prediction::Intra(mode) => {
-                let mode = if plane == PlaneIndex::Y {
-                    *mode
+            Prediction::Intra(luma) => {
+                let luma = if plane == PlaneIndex::Y {
+                    *luma
                 } else {
-                    IntraMode::Dc
+                    LumaIntra::DC
                 };
-                if mode == IntraMode::Dc {
+                if luma == LumaIntra::DC {
                     let value = dc_value(recon.plane(plane), x, y, n, y > 0, x > 0);
                     recon
                         .plane_mut(plane)
@@ -2276,12 +2439,12 @@ impl Av1Backend {
                         .expect("blocks lie inside the picture")
                         .fill(value);
                 } else {
-                    let edges = IntraEdges::new(recon.plane(plane), x, y, n);
+                    let edges = luma.edges(recon.plane(plane), x, y, n);
                     let mut dst = recon
                         .plane_mut(plane)
                         .region_mut(x as isize, y as isize, n, n)
                         .expect("blocks lie inside the picture");
-                    edges.predict(mode, &mut dst);
+                    luma.predict(&edges, &mut dst);
                 }
             }
             Prediction::ChromaFromLuma(cfl) => {
@@ -2675,7 +2838,7 @@ impl Av1Backend {
             plane: plane_type,
             is_inter: matches!(prediction, Prediction::Inter { .. }),
             intra_mode: match prediction {
-                Prediction::Intra(mode) => mode.symbol(),
+                Prediction::Intra(luma) => luma.intra_dir(),
                 _ => DC_PRED,
             },
             ctx: TxbContext::derive(plane_type, fills_block, above, left),
@@ -2815,12 +2978,12 @@ impl Av1Backend {
     fn write_key_frame_intra_modes(
         &mut self,
         block: &Block,
-        mode: IntraMode,
+        mode: LumaIntra,
         cfl: Option<&ChromaFromLuma>,
     ) {
         let (above, left) = self.key_mode_context(block);
         self.writer.write_symbol(
-            mode.symbol(),
+            mode.mode.symbol(),
             &mut self.cdfs.kf_y_mode[above][left],
             INTRA_MODES,
         );
@@ -2830,26 +2993,28 @@ impl Av1Backend {
     /// `y_mode` and the chroma mode of an intra block in an inter frame
     /// (AV1 §5.11.22 `intra_block_mode_info`). The encoder's own choice is DC
     /// for both.
-    fn write_intra_modes(&mut self, block: &Block, mode: IntraMode, cfl: Option<&ChromaFromLuma>) {
+    fn write_intra_modes(&mut self, block: &Block, mode: LumaIntra, cfl: Option<&ChromaFromLuma>) {
         self.writer.write_symbol(
-            mode.symbol(),
+            mode.mode.symbol(),
             &mut self.cdfs.y_mode[size_group(block)],
             INTRA_MODES,
         );
         self.write_angle_and_uv_modes(block, mode, cfl);
     }
 
-    /// A zero `angle_delta_y` for directional luma modes, `uv_mode` (DC, or
-    /// `CfL` with its slopes; chroma angles are never coded for these).
+    /// `angle_delta_y` for directional luma modes, `uv_mode` (DC, or `CfL`
+    /// with its slopes; chroma angles are never coded for these), then
+    /// filter intra where the sequence enables it (AV1 §5.11.7: palette is
+    /// off, so `filter_intra_mode_info` follows the chroma syntax).
     fn write_angle_and_uv_modes(
         &mut self,
         block: &Block,
-        mode: IntraMode,
+        luma: LumaIntra,
         cfl: Option<&ChromaFromLuma>,
     ) {
-        if let Some(ctx) = mode.angle_context() {
+        if let Some(ctx) = luma.mode.angle_context() {
             self.writer.write_symbol(
-                ZERO_ANGLE_SYMBOL,
+                luma.angle_delta_symbol(),
                 &mut self.cdfs.angle_delta[ctx],
                 ANGLE_DELTA_SYMBOLS,
             );
@@ -2861,7 +3026,7 @@ impl Av1Backend {
             } else {
                 UV_DC_PRED
             },
-            &mut self.cdfs.uv_mode[allowed][mode.symbol()],
+            &mut self.cdfs.uv_mode[allowed][luma.mode.symbol()],
             nsyms,
         );
         if let Some(cfl) = cfl {
@@ -2877,6 +3042,30 @@ impl Av1Backend {
                 }
             }
         }
+        if self.codes_filter_intra(block, luma.mode) {
+            let ctx = filter_intra_size_context(block.log2_size);
+            self.writer
+                .write_bool(luma.filter.is_some(), &mut self.cdfs.filter_intra[ctx]);
+            if let Some(filter) = luma.filter {
+                self.writer.write_symbol(
+                    filter.symbol(),
+                    &mut self.cdfs.filter_intra_mode,
+                    FILTER_INTRA_MODES,
+                );
+            }
+        }
+    }
+
+    /// The sequence enables filter intra (`av1.keyframe_filter_intra`).
+    fn filter_intra_enabled(&self) -> bool {
+        self.params.keyframe_filter_intra >= 0.5
+    }
+
+    /// Whether an intra block with luma `mode` codes `use_filter_intra`.
+    fn codes_filter_intra(&self, block: &Block, mode: IntraMode) -> bool {
+        self.filter_intra_enabled()
+            && mode == IntraMode::Dc
+            && filter_intra_allowed(block.log2_size)
     }
 
     /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:

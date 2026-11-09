@@ -66,6 +66,9 @@ pub(super) struct Sequence {
     pub temporal_layers: u8,
     /// Colour signalling from `color_config()`.
     pub colour: ColourInfo,
+    /// `enable_filter_intra`: DC intra blocks up to 32x32 code
+    /// `use_filter_intra`.
+    pub filter_intra: bool,
 }
 
 pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
@@ -98,9 +101,12 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
             "AV1 dimensions must be even within 4096x2304",
         ));
     }
-    // Frame IDs, 128x128 SBs, filter/edge intra, compound/warped/dual
-    // filtering, order hints, screen content and superresolution are off.
-    for _ in 0..12 {
+    expect(&mut r, 1, 0)?; // frame_id_numbers_present_flag
+    expect(&mut r, 1, 0)?; // use_128x128_superblock
+    let filter_intra = r.read_bit()?; // enable_filter_intra
+    // The intra edge filter, compound/warped/dual filtering, order hints,
+    // screen content and superresolution are off.
+    for _ in 0..9 {
         expect(&mut r, 1, 0)?;
     }
     expect(&mut r, 1, 1)?; // enable_cdef
@@ -134,6 +140,7 @@ pub(super) fn sequence(payload: &[u8]) -> Result<Sequence, DecodeError> {
         height,
         temporal_layers,
         colour,
+        filter_intra,
     })
 }
 /// Skip `timing_info()` (AV1 §5.5.3): informative only.

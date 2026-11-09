@@ -3,15 +3,19 @@
 //! Reference slots (§7.20) carry each frame's picture and CDFs, so layered
 //! (hierarchical-P) streams and their lower operating points decode.
 use super::{
-    Av1Mv, Block, BlockMode, CdfContext, Dsp, FrameHeader, FrameKind, HORZ_ALIKE,
-    INTRA_MODE_CONTEXT, INTRA_MODES, IntraEdges, IntraMode, ModeInfo, ModeInfoGrid, MvStack,
+    ANGLE_DELTA_SYMBOLS, Av1Mv, Block, BlockMode, CdfContext, Dsp, FrameHeader, FrameKind,
+    HORZ_ALIKE, INTRA_MODE_CONTEXT, INTRA_MODES, IntraMode, ModeInfo, ModeInfoGrid, MvStack,
     Picture, PlaneIndex, PlaneType, QuantSteps, SINGLE_REF_SYMBOLS_FOR_LAST, TxSize, TxbContext,
     UV_CFL_PRED, UV_DC_PRED, VERT_ALIKE, cdef, coeff_cdf_q_ctx, dc_value, entropy_context,
     find_mv_stack, gather, inter, intra_inter_context, inverse_dct_add_eob, single_ref_context,
     size_group, skip_context, uv_mode_alphabet,
 };
 use crate::decoder_range::SymbolReader;
+use crate::intra::{
+    FILTER_INTRA_MODES, LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed, filter_intra_size_context,
+};
 use crate::loopfilter;
+use crate::predict::FilterIntraMode;
 use crate::txsize::{self, TX_4X4_LOG2, TxSplit, TxfmContexts};
 use nc_common::PictureRecycler;
 use nc_common::decode::DecodeError;
@@ -161,28 +165,11 @@ impl Decoder {
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
             recon,
+            seq.filter_intra,
         );
         let mut reader = SymbolReader::new(tile)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;
-        // Deblocking precedes CDEF (§7.14, §7.15).
-        loopfilter::apply(
-            &self.dsp,
-            &mut state.recon,
-            &state.mode_info,
-            header.loop_filter,
-            header.width,
-            header.height,
-        );
-        if let Some(alternate) = header.cdef_alternate {
-            cdef::apply_selected(
-                &mut state.recon,
-                &state.mode_info,
-                alternate,
-                &state.cdef_selection,
-            );
-        } else {
-            cdef::apply(&mut state.recon, &state.mode_info, header.cdef, None);
-        }
+        state.loop_filters(&header);
         // References clamp to the frame size (§7.11.3.3).
         if (coded_width, coded_height) != (header.width, header.height) {
             state.recon.replicate_beyond(header.width, header.height);
@@ -264,6 +251,8 @@ struct FrameDecoder<'a> {
     cdef_seen: Vec<bool>,
     /// Transform-size contexts (frames with `TX_MODE_SELECT`).
     txfm: TxfmContexts,
+    /// The sequence enables filter intra (`use_filter_intra` is coded).
+    filter_intra: bool,
     /// Per-transform-block scratch, reused rather than zeroed per block: the
     /// coefficient reader clears the block's coded area itself and
     /// dequantisation writes all of it (zeroing two 4 KiB arrays per block
@@ -286,6 +275,7 @@ impl<'a> FrameDecoder<'a> {
         dsp: &'a Dsp,
         reference: Option<&'a Picture>,
         recon: Picture,
+        filter_intra: bool,
     ) -> Self {
         let (w, h) = (header.width, header.height);
         let units = w / 4;
@@ -301,10 +291,33 @@ impl<'a> FrameDecoder<'a> {
             cdef_selection: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             cdef_seen: vec![false; w.div_ceil(64) * h.div_ceil(64)],
             txfm: TxfmContexts::new(w / 4),
+            filter_intra,
             coefficients: Box::new(CoefficientScratch {
                 levels: [0; MAX_CODED_COEFFICIENTS],
                 dequantized: [0; MAX_CODED_COEFFICIENTS],
             }),
+        }
+    }
+    /// Deblocking, then CDEF (§7.14, §7.15), as `header` (with the true
+    /// frame size) sets them.
+    fn loop_filters(&mut self, header: &FrameHeader) {
+        loopfilter::apply(
+            self.dsp,
+            &mut self.recon,
+            &self.mode_info,
+            header.loop_filter,
+            header.width,
+            header.height,
+        );
+        if let Some(alternate) = header.cdef_alternate {
+            cdef::apply_selected(
+                &mut self.recon,
+                &self.mode_info,
+                alternate,
+                &self.cdef_selection,
+            );
+        } else {
+            cdef::apply(&mut self.recon, &self.mode_info, header.cdef, None);
         }
     }
     fn neighbours(&self, b: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
@@ -403,7 +416,7 @@ impl<'a> FrameDecoder<'a> {
             tx_log2: block.log2_size,
             ..ModeInfo::default()
         };
-        let mut mode = IntraMode::Dc;
+        let mut luma = LumaIntra::DC;
         let mut alpha = None;
         if inter {
             for p in SINGLE_REF_SYMBOLS_FOR_LAST {
@@ -426,20 +439,12 @@ impl<'a> FrameDecoder<'a> {
             } else {
                 reader.symbol(&mut self.cdfs.y_mode[size_group(&block)], INTRA_MODES)?
             };
-            mode = match symbol {
-                0 => IntraMode::Dc,
-                1 => IntraMode::Vertical,
-                2 => IntraMode::Horizontal,
-                9 => IntraMode::Smooth,
-                10 => IntraMode::SmoothVertical,
-                11 => IntraMode::SmoothHorizontal,
-                12 => IntraMode::Paeth,
-                _ => return Err(DecodeError::Unsupported("AV1 directional intra mode")),
-            };
-            if let Some(ctx) = mode.angle_context()
-                && reader.symbol(&mut self.cdfs.angle_delta[ctx], 7)? != 3
-            {
-                return Err(DecodeError::Unsupported("AV1 nonzero angle delta"));
+            let mode =
+                IntraMode::from_symbol(symbol).ok_or(DecodeError::Malformed("AV1 intra mode"))?;
+            luma = LumaIntra::plain(mode);
+            if let Some(ctx) = mode.angle_context() {
+                let delta = reader.symbol(&mut self.cdfs.angle_delta[ctx], ANGLE_DELTA_SYMBOLS)?;
+                luma.angle_delta = delta as i8 - MAX_ANGLE_DELTA;
             }
             let (allowed, symbols) = uv_mode_alphabet(&block);
             let uv = reader.symbol(&mut self.cdfs.uv_mode[allowed][symbol], symbols)?;
@@ -447,6 +452,15 @@ impl<'a> FrameDecoder<'a> {
                 alpha = Some(self.cfl_alpha(reader)?);
             } else if uv != UV_DC_PRED {
                 return Err(DecodeError::Unsupported("AV1 chroma intra mode"));
+            }
+            // filter_intra_mode_info() (AV1 §5.11.24).
+            if self.filter_intra && mode == IntraMode::Dc && filter_intra_allowed(block.log2_size) {
+                let ctx = filter_intra_size_context(block.log2_size);
+                if reader.boolean(&mut self.cdfs.filter_intra[ctx])? {
+                    let filter =
+                        reader.symbol(&mut self.cdfs.filter_intra_mode, FILTER_INTRA_MODES)?;
+                    luma.filter = Some(FilterIntraMode::ALL[filter]);
+                }
             }
             info.intra_mode = symbol as u8;
         }
@@ -467,7 +481,7 @@ impl<'a> FrameDecoder<'a> {
                 &block,
                 plane,
                 &info,
-                mode,
+                luma,
                 alpha,
                 skip,
                 plane_leaves,
@@ -609,7 +623,7 @@ impl<'a> FrameDecoder<'a> {
         block: &Block,
         plane: PlaneIndex,
         info: &ModeInfo,
-        mode: IntraMode,
+        luma: LumaIntra,
         alpha: Option<[i8; 2]>,
         skip: bool,
         leaves: &[(usize, usize, u8)],
@@ -640,18 +654,19 @@ impl<'a> FrameDecoder<'a> {
         } else if plane_index > 0 && alpha.is_some() {
             self.predict_cfl(block, plane, alpha.unwrap()[plane_index - 1])?;
         } else {
-            let mode = if plane_index == 0 {
-                mode
+            // Chroma intra is DC (or CfL, above) in our subset.
+            let luma = if plane_index == 0 {
+                luma
             } else {
-                IntraMode::Dc
+                LumaIntra::DC
             };
-            let edges = IntraEdges::new(self.recon.plane(plane), x, y, side);
+            let edges = luma.edges(self.recon.plane(plane), x, y, side);
             let mut dst = self
                 .recon
                 .plane_mut(plane)
                 .region_mut(x as isize, y as isize, side, side)
                 .ok_or(DecodeError::Malformed("AV1 intra rectangle"))?;
-            edges.predict(mode, &mut dst);
+            luma.predict(&edges, &mut dst);
         }
         for &(dx, dy, tx_log2) in leaves {
             let tx = TxSize::from_log2(tx_log2 - shift as u8)
@@ -662,7 +677,7 @@ impl<'a> FrameDecoder<'a> {
                 reader,
                 plane,
                 info,
-                mode,
+                luma.intra_dir(),
                 skip,
                 tx,
                 fills_block,
@@ -679,7 +694,7 @@ impl<'a> FrameDecoder<'a> {
         reader: &mut SymbolReader<'_>,
         plane: PlaneIndex,
         info: &ModeInfo,
-        mode: IntraMode,
+        intra_dir: usize,
         skip: bool,
         tx: TxSize,
         fills_block: bool,
@@ -715,7 +730,7 @@ impl<'a> FrameDecoder<'a> {
                 tx,
                 pt,
                 info.is_inter(),
-                mode.symbol(),
+                intra_dir,
                 ctx,
                 &mut levels[..area],
             )?
@@ -1300,6 +1315,31 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn full_key_intra_set_roundtrips() {
+        // Oblique directions, angle deltas and filter intra on key frames
+        // (filter intra also makes inter-frame intra blocks code the flag),
+        // at a size whose last superblock row and column are partial.
+        for (deltas, candidates) in [(1.0, 3.0), (2.0, 16.0)] {
+            let mut cfg = config(200, 136, 150, 5);
+            cfg.params.set("av1.keyframe_directional", 1.0);
+            cfg.params.set("av1.keyframe_angle_deltas", deltas);
+            cfg.params.set("av1.keyframe_filter_intra", 1.0);
+            cfg.params.set("av1.keyframe_cfl", 1.0);
+            cfg.params
+                .set("av1.keyframe_intra_rd_candidates", candidates);
+            let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..3 {
+                let packet = encoder.encode(&moving(200, 136, frame));
+                let decoded = decoder
+                    .decode(&packet.data)
+                    .unwrap_or_else(|e| panic!("deltas {deltas} frame {frame}: {e}"));
+                assert_picture(&decoded, encoder.reconstruction());
+            }
+        }
+    }
+
     #[test]
     fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
         let mut cfg = config(128, 64, 240, 6);

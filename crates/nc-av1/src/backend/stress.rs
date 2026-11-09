@@ -8,8 +8,9 @@
 //! - per frame: the chroma `delta_q`, the deblocking levels and sharpness
 //!   (when `av1.loop_filter` is on), and the CDEF damping and strengths with
 //!   a random per-superblock `cdef_idx`;
-//! - intra blocks (key and inter frames): any supported luma mode, and
-//!   `CfL` with random slopes where allowed;
+//! - intra blocks (key and inter frames): any luma mode with any angle
+//!   delta, filter intra where the sequence enables it, and `CfL` with
+//!   random slopes where allowed;
 //! - inter blocks: `NEARESTMV`, `NEARMV` (any matching list position),
 //!   `GLOBALMV` or `NEWMV` from any reachable list position, whichever
 //!   denote the engine's vector;
@@ -27,10 +28,11 @@ use super::{
 };
 use crate::cdef::{self, CdefParams};
 use crate::cfl::ChromaFromLuma;
+use crate::intra::{LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed};
 use crate::loopfilter::{LoopFilterParams, MAX_LOOP_FILTER};
 use crate::modeinfo::Av1Mv;
 use crate::mvref::MvStack;
-use crate::predict::IntraMode;
+use crate::predict::{FilterIntraMode, IntraMode};
 use crate::tables::CFL_ALLOWED;
 use crate::txsize::TxSplit;
 
@@ -97,10 +99,26 @@ impl RandomSyntax {
         }
     }
 
-    /// Any luma intra mode the subset codes.
-    pub(super) fn intra_mode(&mut self) -> IntraMode {
-        let modes = IntraMode::EXTENDED;
-        modes[self.rng.below(modes.len() as u64) as usize]
+    /// Any luma intra prediction the subset codes: every mode, any angle
+    /// delta of a directional one, and (where the sequence enables it)
+    /// filter intra on half the DC blocks it is allowed on.
+    pub(super) fn luma_intra(&mut self, log2_size: u8, filter_intra: bool) -> LumaIntra {
+        let modes = IntraMode::ALL;
+        let mode = modes[self.rng.below(modes.len() as u64) as usize];
+        let mut luma = LumaIntra::plain(mode);
+        if mode.nominal_angle().is_some() {
+            let deltas = 2 * MAX_ANGLE_DELTA as u64 + 1;
+            luma.angle_delta = self.rng.below(deltas) as i8 - MAX_ANGLE_DELTA;
+        }
+        if filter_intra
+            && mode == IntraMode::Dc
+            && filter_intra_allowed(log2_size)
+            && self.rng.below(2) == 0
+        {
+            let filters = FilterIntraMode::ALL;
+            luma.filter = Some(filters[self.rng.below(filters.len() as u64) as usize]);
+        }
+        luma
     }
 
     /// A random one of the inter modes that denote `mv` with `stack`.

@@ -36,6 +36,7 @@ mod cfl;
 mod coeff;
 mod decoder_range;
 mod inter;
+mod intra;
 mod loopfilter;
 mod mds3;
 mod modeinfo;

@@ -15,9 +15,9 @@
 use crate::coeff::CoeffCdfs;
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
-    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF,
-    NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
-    UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF,
+    INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF,
+    TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
 
@@ -151,8 +151,12 @@ pub struct CdfContext {
     pub skip: [Cdf<2>; 3],
     /// `intra_frame_y_mode`, by above and left mode context.
     pub kf_y_mode: [[Cdf<13>; 5]; 5],
-    /// `angle_delta_y`, by directional mode (zero delta for V/H).
+    /// `angle_delta_y`, by directional mode.
     pub angle_delta: [Cdf<7>; 8],
+    /// `use_filter_intra`, by block size (`MiSize`).
+    pub filter_intra: [Cdf<2>; 22],
+    /// `filter_intra_mode`.
+    pub filter_intra_mode: Cdf<5>,
     /// `y_mode` of intra blocks in inter frames, by size group.
     pub y_mode: [Cdf<13>; 4],
     /// `uv_mode`, by `CfL` allowed and luma mode.
@@ -193,6 +197,8 @@ impl CdfContext {
             skip: SKIP_CDF.cdfs(),
             kf_y_mode: KF_Y_MODE_CDF.cdfs(),
             angle_delta: ANGLE_DELTA_CDF.cdfs(),
+            filter_intra: FILTER_INTRA_CDF.cdfs(),
+            filter_intra_mode: Cdf::new(FILTER_INTRA_MODE_CDF),
             y_mode: Y_MODE_CDF.cdfs(),
             uv_mode: UV_MODE_CDF.cdfs(),
             cfl_sign: Cdf::new(CFL_SIGN_CDF),
@@ -229,6 +235,8 @@ impl ResetCounters for CdfContext {
         self.skip.reset_counters();
         self.kf_y_mode.reset_counters();
         self.angle_delta.reset_counters();
+        self.filter_intra.reset_counters();
+        self.filter_intra_mode.reset_counters();
         self.y_mode.reset_counters();
         self.uv_mode.reset_counters();
         self.cfl_sign.reset_counters();

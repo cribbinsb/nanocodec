@@ -86,6 +86,7 @@ pub fn sequence_header(
     temporal_layers: u8,
     signal: StreamSignal,
     frame_rate: FrameRate,
+    filter_intra: bool,
 ) -> Vec<u8> {
     let colour = signal.colour;
     let mut w = BitWriter::new();
@@ -114,7 +115,7 @@ pub fn sequence_header(
     w.put_bits((height - 1) as u32, height_bits); // max_frame_height_minus_1
     w.put_bit(false); // frame_id_numbers_present_flag
     w.put_bit(false); // use_128x128_superblock
-    w.put_bit(false); // enable_filter_intra
+    w.put_bit(filter_intra); // enable_filter_intra
     w.put_bit(false); // enable_intra_edge_filter
     w.put_bit(false); // enable_interintra_compound
     w.put_bit(false); // enable_masked_compound

@@ -306,6 +306,8 @@ def test_stress_matrix_seeds_cover_every_combination():
         seen = {features_for(codec, seed) for seed in range(1, len(combos) + 1)}
         assert seen == set(combos)
     assert any(f.loop_filter for f in combinations(Codec.AV1))
+    assert any(f.filter_intra for f in combinations(Codec.AV1))
+    assert not any(f.filter_intra for f in combinations(Codec.HEVC))
     assert not any(f.loop_filter for f in combinations(Codec.H264))
 
 

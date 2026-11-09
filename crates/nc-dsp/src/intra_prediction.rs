@@ -1,5 +1,7 @@
-//! Shared DC, axis-aligned, AV1 smooth and Paeth intra prediction.
-//! The AV2 kernels (all modes, AVM edge rules) are in [`av2`].
+//! Shared DC, axis-aligned, AV1 smooth and Paeth intra prediction, and the
+//! edges every AV1 predictor reads. AV1's directional modes at any angle are
+//! in [`directional`], its recursive filter intra in [`filter`]. The AV2
+//! kernels (all modes, AVM edge rules) are in [`av2`].
 //!
 //! Prediction formulas, edge defaults and smooth weights follow libaom
 //! `aom_dsp/intrapred.c`, `intrapred_common.h` and `av1/common/reconintra.c`
@@ -7,6 +9,10 @@
 //! see `THIRD_PARTY.md`).
 
 pub mod av2;
+pub mod directional;
+pub mod filter;
+
+pub use filter::FilterIntraMode;
 
 use nc_common::{Plane, PlaneViewMut};
 
@@ -14,6 +20,9 @@ use nc_common::{Plane, PlaneViewMut};
 const DC_NO_NEIGHBOURS: u8 = 128;
 /// Largest square AV1 intra block in our subset.
 const MAX_INTRA_SIZE: usize = 64;
+/// Edge samples kept per side: the block's own and as many beyond it
+/// (above-right, below-left), which directional prediction reads.
+const EDGE_LEN: usize = 2 * MAX_INTRA_SIZE;
 /// Smooth weights have eight fractional bits (AV1 §7.11.2).
 const SMOOTH_SHIFT: u32 = 8;
 const SMOOTH_SCALE: u32 = 1 << SMOOTH_SHIFT;
@@ -61,6 +70,18 @@ pub enum IntraMode {
     Vertical = 1,
     /// Copy the left edge across each row (180 degrees).
     Horizontal = 2,
+    /// Directional, 45 degrees (from the above-right).
+    D45 = 3,
+    /// Directional, 135 degrees (from the above-left).
+    D135 = 4,
+    /// Directional, 113 degrees.
+    D113 = 5,
+    /// Directional, 157 degrees.
+    D157 = 6,
+    /// Directional, 203 degrees (from the below-left).
+    D203 = 7,
+    /// Directional, 67 degrees.
+    D67 = 8,
     /// Blend both edges toward the opposite corner estimates.
     Smooth = 9,
     /// Smooth interpolation down each column.
@@ -91,70 +112,161 @@ impl IntraMode {
         Self::Paeth,
     ];
 
+    /// The six directional modes that are neither vertical nor horizontal.
+    pub const OBLIQUE: [Self; 6] = [
+        Self::D45,
+        Self::D135,
+        Self::D113,
+        Self::D157,
+        Self::D203,
+        Self::D67,
+    ];
+    /// Every mode, in symbol order.
+    pub const ALL: [Self; 13] = [
+        Self::Dc,
+        Self::Vertical,
+        Self::Horizontal,
+        Self::D45,
+        Self::D135,
+        Self::D113,
+        Self::D157,
+        Self::D203,
+        Self::D67,
+        Self::Smooth,
+        Self::SmoothVertical,
+        Self::SmoothHorizontal,
+        Self::Paeth,
+    ];
+
     /// The mode's `YMode` symbol.
     #[must_use]
     pub const fn symbol(self) -> usize {
         self as usize
     }
 
-    /// Directional-mode CDF index for the zero angle delta, if needed.
+    /// The mode with `YMode` symbol `symbol`, if it is one.
     #[must_use]
-    pub const fn angle_context(self) -> Option<usize> {
+    pub fn from_symbol(symbol: usize) -> Option<Self> {
+        Self::ALL.get(symbol).copied()
+    }
+
+    /// The nominal angle in degrees of a directional mode (AV1
+    /// `Mode_To_Angle`).
+    #[must_use]
+    pub const fn nominal_angle(self) -> Option<u16> {
         match self {
-            Self::Vertical => Some(0),
-            Self::Horizontal => Some(1),
+            Self::Vertical => Some(90),
+            Self::Horizontal => Some(180),
+            Self::D45 => Some(45),
+            Self::D135 => Some(135),
+            Self::D113 => Some(113),
+            Self::D157 => Some(157),
+            Self::D203 => Some(203),
+            Self::D67 => Some(67),
             _ => None,
         }
     }
+
+    /// The `angle_delta_y` CDF index of a directional mode
+    /// (`YMode - V_PRED`), or `None` for modes without an angle.
+    #[must_use]
+    pub const fn angle_context(self) -> Option<usize> {
+        match self.nominal_angle() {
+            Some(_) => Some(self.symbol() - Self::Vertical.symbol()),
+            None => None,
+        }
+    }
+}
+
+/// Which edge samples beyond the block's own side are available (AV1
+/// §5.11.35 `haveAboveRt` / `haveBelowLft`). Unavailable ones repeat the
+/// last available sample.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EdgeExtension {
+    /// The row above continues to the right of the block.
+    pub above_right: bool,
+    /// The column to the left continues below the block.
+    pub below_left: bool,
 }
 
 /// Reconstructed neighbours for a square prediction, extended exactly as
 /// AV1 specifies when the above or left tile edge is missing.
 #[derive(Debug)]
 pub struct IntraEdges {
-    above: [u8; MAX_INTRA_SIZE],
-    left: [u8; MAX_INTRA_SIZE],
+    /// `AboveRow[0..2n]`, clamped to the picture as AV1 §7.11.2 reads it.
+    above: [u8; EDGE_LEN],
+    /// `LeftCol[0..2n]`.
+    left: [u8; EDGE_LEN],
     corner: u8,
     dc: u8,
     size: usize,
 }
 
 impl IntraEdges {
-    /// Read the available neighbours of the square at `(x, y)`.
+    /// Read the available neighbours of the square at `(x, y)`, with no
+    /// samples beyond its own side (enough for every non-directional mode
+    /// and for vertical and horizontal).
     ///
     /// # Panics
     ///
     /// If `size` is not 4/8/16/32/64 or the block lies outside `plane`.
     #[must_use]
     pub fn new(plane: &Plane, x: usize, y: usize, size: usize) -> Self {
+        Self::extended(plane, x, y, size, EdgeExtension::default())
+    }
+
+    /// Read the neighbours of the square at `(x, y)` as AV1 §7.11.2 forms
+    /// `AboveRow` and `LeftCol`: `2 * size` samples each, the part beyond
+    /// the block read only where `extension` says it is decoded, and every
+    /// read clamped to the picture (whose size is the coded `MiCols` /
+    /// `MiRows` area).
+    ///
+    /// # Panics
+    ///
+    /// If `size` is not 4/8/16/32/64 or the block lies outside `plane`.
+    #[must_use]
+    pub fn extended(
+        plane: &Plane,
+        x: usize,
+        y: usize,
+        size: usize,
+        extension: EdgeExtension,
+    ) -> Self {
         assert!([4, 8, 16, 32, 64].contains(&size));
         let view = plane.view();
         assert!(x + size <= view.width() && y + size <= view.height());
+        let (have_above, have_left) = (y > 0, x > 0);
         let mut edges = Self {
-            above: [DC_NO_NEIGHBOURS - 1; MAX_INTRA_SIZE],
-            left: [DC_NO_NEIGHBOURS + 1; MAX_INTRA_SIZE],
+            above: [DC_NO_NEIGHBOURS - 1; EDGE_LEN],
+            left: [DC_NO_NEIGHBOURS + 1; EDGE_LEN],
             corner: DC_NO_NEIGHBOURS,
-            dc: dc_value(plane, x, y, size, y > 0, x > 0),
+            dc: dc_value(plane, x, y, size, have_above, have_left),
             size,
         };
-        if y > 0 {
-            edges.above[..size].copy_from_slice(&view.row(y - 1)[x..x + size]);
-        }
-        if x > 0 {
-            for (r, sample) in edges.left[..size].iter_mut().enumerate() {
-                *sample = view.row(y + r)[x - 1];
+        let reach = |extended: bool| if extended { 2 * size } else { size };
+        if have_above {
+            let row = view.row(y - 1);
+            let limit = (x + reach(extension.above_right) - 1).min(view.width() - 1);
+            for (i, sample) in edges.above[..2 * size].iter_mut().enumerate() {
+                *sample = row[(x + i).min(limit)];
             }
         }
-        if y == 0 && x > 0 {
-            edges.above.fill(edges.left[0]);
+        if have_left {
+            let limit = (y + reach(extension.below_left) - 1).min(view.height() - 1);
+            for (i, sample) in edges.left[..2 * size].iter_mut().enumerate() {
+                *sample = view.row((y + i).min(limit))[x - 1];
+            }
         }
-        if x == 0 && y > 0 {
-            edges.left.fill(edges.above[0]);
+        if !have_above && have_left {
+            edges.above.fill(view.row(y)[x - 1]);
         }
-        edges.corner = match (y > 0, x > 0) {
+        if !have_left && have_above {
+            edges.left.fill(view.row(y - 1)[x]);
+        }
+        edges.corner = match (have_above, have_left) {
             (true, true) => view.row(y - 1)[x - 1],
-            (true, false) => edges.above[0],
-            (false, true) => edges.left[0],
+            (true, false) => view.row(y - 1)[x],
+            (false, true) => view.row(y)[x - 1],
             (false, false) => DC_NO_NEIGHBOURS,
         };
         edges
@@ -170,6 +282,12 @@ impl IntraEdges {
         assert!(dst.width() == n && dst.height() == n);
         if mode == IntraMode::Dc {
             dst.fill(self.dc);
+            return;
+        }
+        if let Some(angle) = mode.nominal_angle()
+            && !matches!(mode, IntraMode::Vertical | IntraMode::Horizontal)
+        {
+            self.predict_angle(angle, dst);
             return;
         }
         let weights = &SMOOTH_WEIGHTS[n - 4..2 * n - 4];
@@ -202,7 +320,7 @@ impl IntraEdges {
                         };
                     }
                 }
-                IntraMode::Dc => unreachable!("DC handled above"),
+                _ => unreachable!("DC and oblique directions handled above"),
             }
         }
     }
