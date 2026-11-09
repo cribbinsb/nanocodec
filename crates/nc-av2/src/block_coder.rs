@@ -341,6 +341,8 @@ pub(crate) struct BlockCoder {
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
+    /// Levels of one ranked intra candidate's transform.
+    rank_levels: Vec<i32>,
     /// Nonzero luma levels of the most recent inter coding (split gate).
     last_luma_nonzero: usize,
     /// Reusable codings, so trials do not allocate.
@@ -399,6 +401,7 @@ impl BlockCoder {
             type_best_pixels: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
+            rank_levels: Vec::new(),
             last_luma_nonzero: 0,
             pool: Vec::new(),
             random,
@@ -723,6 +726,16 @@ impl BlockCoder {
         let mut ranked: Vec<(f64, Mode)> = if modes.len() == 1 {
             // Nothing to rank.
             vec![(0.0, modes[0])]
+        } else if set.is_some() && !self.lossless() {
+            // The shared set is ranked as AV1's key search ranks it: by the
+            // rate and distortion of each prediction's coded residual.
+            let mut ranked = Vec::with_capacity(modes.len());
+            for mode in modes {
+                let mode_bits = f64::from(intra_modes::luma_bits(&list, context, mode));
+                let cost = self.luma_transform_cost(pictures, (x, y), size, mode);
+                ranked.push((cost + self.lambda() * mode_bits, mode));
+            }
+            ranked
         } else {
             modes
                 .into_iter()
@@ -820,6 +833,81 @@ impl BlockCoder {
                 (luma, chroma)
             })
             .collect()
+    }
+
+    /// Rate and distortion of coding `mode`'s luma prediction of the block
+    /// as one transform (the unsplit layout, DCT): the reconstruction's
+    /// squared error plus λ times the estimated coefficient bits under the
+    /// block's real coefficient contexts. Codes nothing.
+    fn luma_transform_cost(
+        &mut self,
+        (source, recon): (&Picture, &Picture),
+        (x, y): (usize, usize),
+        size: usize,
+        mode: Mode,
+    ) -> f64 {
+        let block_log2 = size.ilog2();
+        let tx = Layout::lossy(block_log2, false).tx(LUMA);
+        let side = tx.width();
+        let area = side * side;
+        let target = IntraTarget {
+            plane: LUMA,
+            block: (x, y),
+            block_size: size,
+            tx: (x, y),
+            side,
+        };
+        let predicted = &mut self.tx_prediction[..area];
+        intra_edges::predict(
+            recon.plane(PlaneIndex::Y),
+            &self.state,
+            target,
+            mode,
+            &self.quantizer.dsp,
+            &mut self.edges,
+            predicted,
+        );
+        self.rank_levels.resize(tx.coded_len(), 0);
+        let reconstructed = &mut self.tx_reconstruction[..area];
+        let coded = self.quantizer.code(
+            (source, PlaneIndex::Y, (x, y)),
+            (tx, TxType::DctDct),
+            predicted,
+            &mut self.rank_levels,
+            reconstructed,
+        );
+        let context = self
+            .state
+            .coeff_context(LUMA, (x, y), tx, block_log2, false, false);
+        let (Ok(()), Ok(context)) = (coded, context) else {
+            return f64::INFINITY;
+        };
+        let distortion = sse(
+            &self.quantizer.dsp,
+            source,
+            PlaneIndex::Y,
+            (x, y),
+            side,
+            reconstructed,
+        );
+        let kind = coeff::Kind {
+            set: self.options.tx_set,
+            tx_type: TxType::DctDct,
+        };
+        self.writer.start_estimate();
+        let written = coeff::write_typed(
+            &mut self.writer,
+            &self.rank_levels,
+            tx,
+            context,
+            self.qindex,
+            kind,
+        );
+        let bits = self.writer.finish_estimate();
+        if written.is_err() {
+            return f64::INFINITY;
+        }
+        distortion as f64 + self.lambda() * bits
     }
 
     /// SATD of `mode`'s whole-block prediction of `plane` (one transform of

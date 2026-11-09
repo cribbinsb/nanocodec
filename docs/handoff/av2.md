@@ -405,6 +405,23 @@ P 198.0M (9.7x); J_real proxy-4 vs the old defaults −2.1% (quality full
 + chroma 7 (9.7x too) failed the class guard: static +4.2% (the key frame
 carries a static sequence; 8×8 key leaves matter there).
 
+## Shared intra candidates, transform-costed (branch `av2-shared-intra`, 2026-11-09)
+
+`av2.intra_modes` / `p_intra_modes` 0..2 now rank the shared set plus the
+neighbours' modes as AV1's key search does: each candidate's luma
+prediction transformed, quantized and priced with the rate estimator
+(`luma_transform_cost`), plus mode bits. Key frames (crowd_mot17_09 720p
+q180, default 1398M): `intra_modes=2` 1843M (+32%) at all-intra BD crowd
++2.28% / pan −0.68%; `=1` 1655M, +2.76% / −0.26%: costing 7–9 candidates
+by transform is dearer than SATD-ranking 19 directions, and AV2 needs its
+directional modes. The key default stays 3 (every direction). P frames:
+`p_intra_modes=0` (DC-only intra, AV1's P policy) is the new default. Vs
+the old P search (two candidates, 13 chroma): P −6.6% instructions, J_real
+proxy-4 −3.4% (quality +0.3% / +0.4%). Vs f06dd10's one-candidate,
+7-chroma P search: P 167.6M → 160.1M (−4.4%), J_real proxy-4 −2.7%
+(quality full −0.1%, low −0.2%, dCPU −4.2%, no guard). `=2` costs +3.7%
+per P frame.
+
 ## Real-use features (branch `av2-layers`, 2026-11-09)
 
 - **Temporal layers L1T2/L1T3.** The sequence header carries
