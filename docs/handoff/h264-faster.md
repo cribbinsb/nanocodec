@@ -85,6 +85,18 @@ residual accumulates over P chains. The 150-frame screens do not see it.
 The luma bound at 1.25 and the bundle zl 1.25 + qhm stay flat (pan -0.17 /
 -0.15 / -0.19, static -0.15 / -0.20 / -0.20, crowd and bodycam ~0).
 
+## Board row vs openh264 (VAL natural, 150 f, CBR ladder, full gate)
+
+`nanocodec-h264@h264-faster` at 11d9c020 (page
+`reports/realboard-2026-11-09-2141.md`): J_real **-21.6%** (J full -22.2%,
+J low -21.1%; Default row at 58b3314: -21.2%), PSNR-YUV -22.8%, VMAF NEG
+-28.5%, MS-SSIM -15.2%, worst-1% Y / NEG -12.2% / -24.2%, 0/11 clips
+worse on J full. Per class J full / J low: bodycam -24.4 / -24.8, crowd
+-26.2 / -28.4, lowlight -21.3 / -28.7, pan -31.8 / -35.2, static -7.2 /
+**+11.8%** (Default +9.4%; anchor non-compliant on 3/3 static clips),
+flicker +0.18 dB (Default +0.19). vs x264 veryfast (context): -15.6%.
+Same weaknesses as the Default (static low rates, flicker), none new.
+
 ## Conclusion and next steps
 
 Registered parameters do not close the gap: everything that saves more than
