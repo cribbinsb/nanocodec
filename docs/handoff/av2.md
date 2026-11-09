@@ -626,6 +626,16 @@ How to measure:
 | Build | Jetson 300 / 600 / 1200 | x86 300 / 600 / 1200 | Weighted |
 |---|---|---|---|
 | 6c8529bf | 1.71 / 1.70 / 1.67 | 1.80 / 1.78 / 1.68 | ~1.72x |
+| 1227521a (narrow records cd3cbdd1, skip estimate) | 1.65 / 1.68 / 1.66 | 1.73 / 1.75 / 1.69 | ~1.69x |
+
+The skip estimate gave -2.3% Jetson / -5.2% x86 at q181 but moves the
+rate-matched ratio less: at equal rate AV2 runs a finer quantizer, so the
+lambda-relative threshold fires on fewer blocks (AV1 also gained about 1%
+from f6d00fcb in between). Next lever: a cheaper residual estimate
+(Hadamard or partial-frequency vs the dead zone) for trial coding of
+blocks that do get coded, and for the blocks just above the skip
+threshold (raw prediction error cannot tell texture: threshold 10 failed
+the bodycam guard).
 
 Today's cuts before the baseline (crowd 720p q181, 60 f, Jetson core 3):
 de9ec951 edge grid indices -4.2%; f5a63a7e quantizer through the SIMD
