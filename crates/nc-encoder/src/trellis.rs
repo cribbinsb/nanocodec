@@ -136,6 +136,15 @@ struct Step {
     level: u32,
 }
 
+/// A survivor extended by one level, before its state is built: `from` is
+/// the survivor's index, or [`NO_PARENT`] for the all-zero tail.
+#[derive(Debug, Clone, Copy)]
+struct Extension {
+    from: u32,
+    level: u32,
+    cost: f64,
+}
+
 /// A survivor of the search: its context state, its cost so far and its
 /// latest decision.
 #[derive(Debug, Clone)]
@@ -150,6 +159,7 @@ struct Node<S> {
 pub struct Trellis<S> {
     nodes: Vec<Node<S>>,
     next: Vec<Node<S>>,
+    extensions: Vec<Extension>,
     steps: Vec<Step>,
 }
 
@@ -158,6 +168,7 @@ impl<S> Default for Trellis<S> {
         Self {
             nodes: Vec::new(),
             next: Vec::new(),
+            extensions: Vec::new(),
             steps: Vec::new(),
         }
     }
@@ -192,20 +203,17 @@ impl<S: Clone + PartialEq> Trellis<S> {
                 tail = tail.map(|t| t + f64::from(cands.distortion[0]));
                 continue;
             }
-            self.next.clear();
+            self.extensions.clear();
             let mut rates = [0.0; MAX_CANDIDATES];
-            for node in &self.nodes {
+            for (from, node) in self.nodes.iter().enumerate() {
                 model.level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
                 for ((level, distortion), &rate) in cands.iter().zip(&rates) {
                     let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
-                    let mut state = node.state.clone();
-                    model.advance(&mut state, pos, level);
-                    self.steps.push(Step {
-                        parent: node.step,
+                    self.extensions.push(Extension {
+                        from: from as u32,
                         level,
+                        cost,
                     });
-                    let step = self.steps.len() as u32 - 1;
-                    self.next.push(Node { state, cost, step });
                 }
             }
             if let Some(tail_cost) = tail {
@@ -219,18 +227,15 @@ impl<S: Clone + PartialEq> Trellis<S> {
                 }
                 for ((level, distortion), &rate) in cands.iter().zip(&rates).take(nonzero) {
                     let cost = tail_cost + f64::from(distortion) + lambda * f64::from(rate);
-                    let mut state = initial.clone();
-                    model.advance(&mut state, pos, level);
-                    self.steps.push(Step {
-                        parent: NO_PARENT,
+                    self.extensions.push(Extension {
+                        from: NO_PARENT,
                         level,
+                        cost,
                     });
-                    let step = self.steps.len() as u32 - 1;
-                    self.next.push(Node { state, cost, step });
                 }
             }
             tail = tail.zip(cands.zero()).map(|(t, d)| t + f64::from(d));
-            self.select_survivors(max_states);
+            self.select_survivors(model, pos, max_states);
         }
 
         let n = candidates.len();
@@ -289,22 +294,45 @@ impl<S: Clone + PartialEq> Trellis<S> {
     }
 }
 
-impl<S: PartialEq> Trellis<S> {
+impl<S: Clone + PartialEq> Trellis<S> {
     /// Keep the `max_states` cheapest of the extended nodes whose states
     /// differ: of two equal states only the cheaper survives, since every
-    /// later price is the same for both. Sorting first means each node is
-    /// compared with the survivors only.
-    fn select_survivors(&mut self, max_states: usize) {
-        self.next.sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost));
-        self.nodes.clear();
-        for node in self.next.drain(..) {
-            if self.nodes.len() == max_states {
+    /// later price is the same for both. Extensions are ranked by cost
+    /// first, so only the ones that might survive build their state, and
+    /// each is compared with the survivors only.
+    fn select_survivors<M: CoeffRateModel<State = S>>(
+        &mut self,
+        model: &M,
+        pos: usize,
+        max_states: usize,
+    ) {
+        self.extensions
+            .sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost));
+        self.next.clear();
+        for ext in &self.extensions {
+            if self.next.len() == max_states {
                 break;
             }
-            if !self.nodes.iter().any(|kept| kept.state == node.state) {
-                self.nodes.push(node);
+            let (mut state, parent) = match self.nodes.get(ext.from as usize) {
+                Some(node) => (node.state.clone(), node.step),
+                None => (model.initial_state(), NO_PARENT),
+            };
+            model.advance(&mut state, pos, ext.level);
+            if self.next.iter().any(|kept| kept.state == state) {
+                continue;
             }
+            self.steps.push(Step {
+                parent,
+                level: ext.level,
+            });
+            let step = self.steps.len() as u32 - 1;
+            self.next.push(Node {
+                state,
+                cost: ext.cost,
+                step,
+            });
         }
+        std::mem::swap(&mut self.nodes, &mut self.next);
     }
 }
 

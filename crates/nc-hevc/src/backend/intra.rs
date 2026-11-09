@@ -28,7 +28,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, InterIntraSearch, plane_rect};
+use super::{HevcBackend, InterIntraSearch, Quantisation, plane_rect};
 use crate::contexts::SliceKind;
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_MIN_CB, LOG2_MIN_TB};
@@ -84,6 +84,10 @@ impl LumaLeaves {
     fn iter(&self) -> impl Iterator<Item = LumaLeaf> + '_ {
         self.leaves[..self.len].iter().flatten().copied()
     }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut LumaLeaf> + '_ {
+        self.leaves[..self.len].iter_mut().flatten()
+    }
 }
 
 /// One way of coding an intra CU's luma, with its estimated cost.
@@ -95,6 +99,8 @@ struct LumaChoice {
     leaves: LumaLeaves,
     /// `SSE + λ · bits`; 0 when no alternative needed it.
     cost: f32,
+    /// The leaves were coded in a trial, with the plain quantiser.
+    trial: bool,
 }
 
 /// What a luma transform tree shares while it is coded.
@@ -206,7 +212,10 @@ impl HevcBackend {
     /// reconstructed, then chroma (DM: the first unit's luma mode) is coded
     /// along the same tree.
     pub(super) fn encode_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
-        let choice = self.choose_intra_luma(block, source, recon);
+        let mut choice = self.choose_intra_luma(block, source, recon);
+        if choice.trial && self.trellis_for(PlaneIndex::Y).is_some() {
+            self.finalise_intra_luma(&mut choice, source, recon);
+        }
         let chroma_mode = predict::chroma_mode(predict::CHROMA_DM, choice.modes[0]);
         let mut tus = TransformUnits::default();
         for leaf in choice.leaves.iter() {
@@ -227,6 +236,7 @@ impl HevcBackend {
                         chroma_mode,
                         source,
                         recon,
+                        Quantisation::Final,
                     )
                 })
             });
@@ -267,13 +277,47 @@ impl HevcBackend {
         mode: u8,
         source: &Picture,
         recon: &mut Picture,
+        quantisation: Quantisation,
     ) -> PlaneResidual {
         let luma = plane == PlaneIndex::Y;
         let refs = self.intra_refs(recon, plane, x, y, n);
         let mut pred = [0u8; MAX_COEFFS];
         predict::predict(&self.dsp, &refs, mode, luma, &mut pred);
         let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, luma);
-        self.code_residual(plane, x, y, n, (&pred, n), source, recon, true, scan)
+        self.code_residual(
+            plane,
+            x,
+            y,
+            n,
+            (&pred, n),
+            source,
+            recon,
+            true,
+            scan,
+            quantisation,
+        )
+    }
+
+    /// Re-code the luma leaves of `choice`, decided in a trial with the plain
+    /// quantiser, as final blocks (the trellis), in coding order: each
+    /// leaf predicts from the reconstruction of the ones before it.
+    fn finalise_intra_luma(&self, choice: &mut LumaChoice, source: &Picture, recon: &mut Picture) {
+        let (luma, modes) = (choice.luma, choice.modes);
+        for leaf in choice.leaves.iter_mut() {
+            let mode = match luma {
+                IntraLuma::Quarters(_) => modes[quadrant(leaf.x, leaf.y)],
+                IntraLuma::Whole(_) => modes[0],
+            };
+            leaf.residual = self.code_intra_block(
+                PlaneIndex::Y,
+                (leaf.x, leaf.y, 1 << leaf.log2),
+                mode,
+                source,
+                recon,
+                Quantisation::Final,
+            );
+        }
+        choice.trial = false;
     }
 
     /// Decide and reconstruct the luma of intra `block`.
@@ -332,6 +376,7 @@ impl HevcBackend {
             modes: [mode; 4],
             leaves: LumaLeaves::default(),
             cost: 0.0,
+            trial: costed,
         };
         let tree_cost = self.code_luma_tree(&tree, *block, source, recon, &mut whole.leaves);
         if !costed {
@@ -388,7 +433,14 @@ impl HevcBackend {
             modes[index] = mode;
             codes[index] = ModeCode::of(mode, mpm);
             self.grid.set_intra_cell(block.x, block.y, modes);
-            let residual = self.code_intra_block(PlaneIndex::Y, (x, y, unit), mode, source, recon);
+            let residual = self.code_intra_block(
+                PlaneIndex::Y,
+                (x, y, unit),
+                mode,
+                source,
+                recon,
+                Quantisation::Plain,
+            );
             distortion +=
                 self.reconstruction_sse(source, recon, PlaneIndex::Y, (x, y, unit)) as f32;
             bits += self.intra_mode_bits(codes[index])
@@ -406,6 +458,7 @@ impl HevcBackend {
             modes,
             leaves,
             cost: distortion + self.rd_lambda() * bits,
+            trial: true,
         }
     }
 
@@ -460,6 +513,11 @@ impl HevcBackend {
             recon,
             true,
             scan,
+            if tree.costed {
+                Quantisation::Plain
+            } else {
+                Quantisation::Final
+            },
         );
         let leaf = LumaLeaf {
             x: node.x,

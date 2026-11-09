@@ -84,6 +84,15 @@ impl PartialEq for ContextState {
     }
 }
 
+/// A position `state` has entered: the bits of closing the previous
+/// sub-block, and the `sig_coeff_flag` context (`None` where the flag is
+/// implied or inferred).
+struct Position {
+    bits: f32,
+    significance: Option<Context>,
+    sub_block: usize,
+}
+
 /// Prices one transform block's levels.
 pub struct RateModel<'a> {
     contexts: &'a Contexts,
@@ -148,6 +157,14 @@ impl<'a> RateModel<'a> {
     /// Code `level` at `scan_pos` in `state`: its bits, and `state` moved
     /// past it.
     fn step(&self, state: &mut ContextState, scan_pos: usize, level: u32) -> f32 {
+        let position = self.enter(state, scan_pos);
+        position.bits + self.code_level(state, &position, level)
+    }
+
+    /// Move `state` to `scan_pos` before its level is chosen: close the
+    /// previous sub-block on entering a new one, and find the
+    /// `sig_coeff_flag` context, which every candidate level shares.
+    fn enter(&self, state: &mut ContextState, scan_pos: usize) -> Position {
         let sub_block = scan_pos / SUB_BLOCK_COEFFS;
         let is_last = state.sub_block.is_none();
         let mut bits = 0.0;
@@ -166,24 +183,32 @@ impl<'a> RateModel<'a> {
         // DC of a coded sub-block (not the first) with no other level.
         let inferred =
             scan_pos.is_multiple_of(SUB_BLOCK_COEFFS) && sub_block > 0 && state.count == 0;
-        if !is_last && !inferred {
-            let size = 1usize << self.scan.log2;
+        let significance = (!is_last && !inferred).then(|| {
             let p = self.scan.positions[scan_pos];
+            let log2 = self.scan.log2;
             let (xs, ys) = self.scan.sub_blocks[sub_block];
             let pattern = (self.side() > 1).then(|| {
                 usize::from(self.is_coded(state, xs + 1, ys))
                     | (usize::from(self.is_coded(state, xs, ys + 1)) << 1)
             });
-            let ctx = sig_ctx_inc(
-                pattern,
-                p % size,
-                p / size,
-                self.scan.log2,
-                self.luma,
-                self.scan.kind,
-            );
+            let (x, y) = (p & ((1 << log2) - 1), p >> log2);
+            let ctx = sig_ctx_inc(pattern, x, y, log2, self.luma, self.scan.kind);
             let base = if self.luma { 0 } else { SIG_CHROMA_OFFSET };
-            let sig = self.bin(self.contexts.sig_coeff_flag[base + ctx], level != 0);
+            self.contexts.sig_coeff_flag[base + ctx]
+        });
+        Position {
+            bits,
+            significance,
+            sub_block,
+        }
+    }
+
+    /// Code `level` at the position `state` has entered: its bits after
+    /// the transition's, and `state` moved past it.
+    fn code_level(&self, state: &mut ContextState, position: &Position, level: u32) -> f32 {
+        let mut bits = 0.0;
+        if let Some(ctx) = position.significance {
+            let sig = self.bin(ctx, level != 0);
             bits += sig;
             if level == 0 {
                 state.zero_bits += sig;
@@ -192,6 +217,7 @@ impl<'a> RateModel<'a> {
         if level == 0 {
             return bits;
         }
+        let sub_block = position.sub_block;
 
         if state.count == 0 {
             // First level of the sub-block: its context set (§9.3.4.2.6).
@@ -324,8 +350,10 @@ impl CoeffRateModel for RateModel<'_> {
         levels: &[u32],
         bits: &mut [f32],
     ) {
+        let mut entered = state.clone();
+        let position = self.enter(&mut entered, scan_pos);
         for (&level, bits) in levels.iter().zip(bits) {
-            *bits = self.step(&mut state.clone(), scan_pos, level);
+            *bits = position.bits + self.code_level(&mut entered.clone(), &position, level);
         }
     }
 

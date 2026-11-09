@@ -360,6 +360,18 @@ pub struct HevcBackend {
     trellis: Option<TrellisQuant>,
 }
 
+/// Which quantiser codes a transform block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Quantisation {
+    /// The plain dead-zone quantiser: a rate-distortion trial whose result
+    /// may be discarded.
+    Plain,
+    /// The block as it will be coded: the trellis where `quant.trellis`
+    /// enables it for the slice and plane (winner only, as x264's
+    /// `trellis 1`; trials keep the plain quantiser).
+    Final,
+}
+
 /// The QP whose quantisation step is one sample (`Qstep = 2^((qp − 4) / 6)`,
 /// HEVC §8.6.2 with flat scaling lists).
 const QSTEP_UNIT_QP: i32 = 4;
@@ -1404,8 +1416,16 @@ impl HevcBackend {
         source: &Picture,
         recon: &mut Picture,
     ) -> TransformUnit {
-        let [luma, cb, cr] = PlaneIndex::ALL
-            .map(|plane| self.code_inter_plane(block, plane, (x, y, log2), source, recon));
+        let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
+            self.code_inter_plane(
+                block,
+                plane,
+                (x, y, log2),
+                source,
+                recon,
+                Quantisation::Final,
+            )
+        });
         TransformUnit {
             x,
             y,
@@ -1426,6 +1446,7 @@ impl HevcBackend {
         (x, y, log2): (usize, usize, u8),
         source: &Picture,
         recon: &mut Picture,
+        quantisation: Quantisation,
     ) -> PlaneResidual {
         let (px, py, size) = plane_rect(plane, x, y, log2);
         // The transform unit's part of the CU prediction.
@@ -1442,6 +1463,7 @@ impl HevcBackend {
             recon,
             false,
             ScanKind::Diagonal,
+            quantisation,
         )
     }
 
@@ -1550,6 +1572,7 @@ impl HevcBackend {
         recon: &mut Picture,
         intra: bool,
         scan: ScanKind,
+        quantisation: Quantisation,
     ) -> PlaneResidual {
         let log2 = n.trailing_zeros() as u8;
         let plane_quantization =
@@ -1610,7 +1633,10 @@ impl HevcBackend {
                 let kept = nonzero > 0
                     && (self.shave_gap == 0
                         || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap));
-                if kept && let Some(trellis) = self.trellis_for(plane) {
+                let trellis = (quantisation == Quantisation::Final)
+                    .then(|| self.trellis_for(plane))
+                    .flatten();
+                if kept && let Some(trellis) = trellis {
                     nonzero =
                         self.trellis_quantize(trellis, plane, &coeffs[..n * n], log2, scan, levels);
                 }

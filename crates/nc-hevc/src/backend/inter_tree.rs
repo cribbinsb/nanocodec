@@ -22,7 +22,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::Block;
 
 use super::rd::SavedSquare;
-use super::{HevcBackend, plane_rect};
+use super::{HevcBackend, Quantisation, plane_rect};
 use crate::syntax::{
     TransformUnit, TransformUnits, min_transform_log2, split_transform_flag_present,
 };
@@ -62,8 +62,11 @@ impl HevcBackend {
         self.code_luma_node(&tree, *block, false, source, recon, &mut tus);
         for tu in tus.as_mut_slice() {
             let area = (tu.x, tu.y, tu.log2);
-            tu.cb = self.code_inter_plane(block, PlaneIndex::U, area, source, recon);
-            tu.cr = self.code_inter_plane(block, PlaneIndex::V, area, source, recon);
+            let mut final_plane = |plane| {
+                self.code_inter_plane(block, plane, area, source, recon, Quantisation::Final)
+            };
+            tu.cb = final_plane(PlaneIndex::U);
+            tu.cr = final_plane(PlaneIndex::V);
         }
         tus
     }
@@ -101,7 +104,20 @@ impl HevcBackend {
             x: node.x,
             y: node.y,
             log2: node.log2_size,
-            luma: self.code_inter_plane(cu, PlaneIndex::Y, area, source, recon),
+            // A node outside any parent's trial is final unless its own
+            // split wins (then its leaves are re-coded below).
+            luma: self.code_inter_plane(
+                cu,
+                PlaneIndex::Y,
+                area,
+                source,
+                recon,
+                if costed {
+                    Quantisation::Plain
+                } else {
+                    Quantisation::Final
+                },
+            ),
             ..TransformUnit::default()
         };
         // A node the unsplit path leaves without luma residual (the zero
@@ -148,12 +164,36 @@ impl HevcBackend {
                 .map(|child| self.code_luma_node(tree, child, true, source, recon, tus))
                 .sum::<f32>();
         if split_cost < leaf_cost.min(uncoded_cost) {
+            if !costed {
+                self.finalise_luma(cu, &mut tus.as_mut_slice()[start..], source, recon);
+            }
             return split_cost;
         }
         saved.restore(recon);
         tus.truncate(start);
         tus.push(tu);
         leaf_cost
+    }
+
+    /// Re-code the luma of `tus`, decided inside a split trial with the
+    /// plain quantiser, as final blocks (the trellis, where it is on). Inter
+    /// luma transform blocks predict from the CU's motion compensation, not
+    /// from each other's reconstruction, so each re-codes on its own.
+    fn finalise_luma(
+        &self,
+        cu: &Block,
+        tus: &mut [TransformUnit],
+        source: &Picture,
+        recon: &mut Picture,
+    ) {
+        if self.trellis_for(PlaneIndex::Y).is_none() {
+            return;
+        }
+        for tu in tus {
+            let area = (tu.x, tu.y, tu.log2);
+            tu.luma =
+                self.code_inter_plane(cu, PlaneIndex::Y, area, source, recon, Quantisation::Final);
+        }
     }
 
     /// Luma `SSE + λ · bits` of `node` coded without residual: the

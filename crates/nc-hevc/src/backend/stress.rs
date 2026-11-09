@@ -25,7 +25,7 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
-use super::{HevcBackend, TuPositions, copy_square, plane_rect, transform_units};
+use super::{HevcBackend, Quantisation, TuPositions, copy_square, plane_rect, transform_units};
 use crate::grid::{Cell, quadrant};
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SliceDeblocking};
 use crate::predict::{self, CHROMA_DM, ModeCode};
@@ -356,7 +356,18 @@ impl HevcBackend {
         let mut pred = [0u8; crate::transform::MAX_COEFFS];
         predict::predict(&self.dsp, &refs, mode, is_luma, &mut pred);
         let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, is_luma);
-        let residual = self.code_residual(plane, x, y, n, (&pred, n), source, recon, true, scan);
+        let residual = self.code_residual(
+            plane,
+            x,
+            y,
+            n,
+            (&pred, n),
+            source,
+            recon,
+            true,
+            scan,
+            Quantisation::Final,
+        );
         self.maybe_drop(residual, plane, (x, y, n), (&pred, n), recon)
     }
 
@@ -401,6 +412,7 @@ impl HevcBackend {
                     recon,
                     false,
                     ScanKind::Diagonal,
+                    Quantisation::Final,
                 );
                 self.maybe_drop(residual, plane, (px, py, size), (&pred, cu_n), recon)
             });
