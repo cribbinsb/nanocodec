@@ -32,6 +32,30 @@ pub(crate) struct Predictors {
     pub intra_ctx: usize,
     pub mpm: [u8; 6],
 }
+/// A two-entry candidate list (merge and AMVP both hold two), filled in
+/// order and padded with zero vectors, without allocating.
+#[derive(Debug, Default, Clone, Copy)]
+struct Candidates {
+    mvs: [Mv; 2],
+    len: usize,
+}
+impl Candidates {
+    fn push(&mut self, mv: Mv) {
+        self.mvs[self.len] = mv;
+        self.len += 1;
+    }
+    fn full(&self) -> bool {
+        self.len == self.mvs.len()
+    }
+    fn first(&self) -> Option<Mv> {
+        (self.len > 0).then_some(self.mvs[0])
+    }
+    /// The list, its unfilled entries the zero vector.
+    fn padded(self) -> [Mv; 2] {
+        self.mvs
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     mv: Option<Mv>,
@@ -136,30 +160,30 @@ impl MotionGrid {
         let corner = self.get(x - 1, y - 1);
         let mv = |cell: Option<Cell>| cell.and_then(|c| c.mv);
         let merge = self.merge_list([mv(above), mv(left), mv(right), mv(below), mv(corner)]);
-        let mut candidates = Vec::with_capacity(2);
+        let mut candidates = Candidates::default();
         if let Some(v) = mv(below).or(mv(left)) {
             candidates.push(v);
         }
         if let Some(v) = mv(right).or(mv(above)).or(mv(corner))
-            && candidates.first() != Some(&v)
+            && candidates.first() != Some(v)
         {
             candidates.push(v);
         }
         // Normative HMVP-to-AMVP insertion does NOT deduplicate against spatial
         // predictors. Only already coded spatial cells are available.
         for &v in self.history.iter().take(4) {
-            if candidates.len() == 2 {
+            if candidates.full() {
                 break;
             }
             candidates.push(v);
         }
-        candidates.resize(2, Mv::ZERO);
+        let candidates = candidates.padded();
         let left = self.get(x - 1, y);
         let above = self.get(x, y - 1);
         Predictors {
             mpm: self.intra_mpm(block),
             merge,
-            amvp: [candidates[0], candidates[1]],
+            amvp: candidates,
             skip_ctx: usize::from(left.is_some_and(|c| c.skip))
                 + usize::from(above.is_some_and(|c| c.skip)),
             intra_ctx: usize::from(
@@ -174,25 +198,26 @@ impl MotionGrid {
     fn merge_list(&self, [b1, a1, b0, a0, b2]: [Option<Mv>; 5]) -> [Mv; MAX_MERGE_CANDIDATES] {
         let differs =
             |candidate: Option<Mv>, other: Option<Mv>| candidate.filter(|&v| other != Some(v));
-        let mut spatial = vec![b1, differs(a1, b1), differs(b0, b1), differs(a0, a1)];
-        if spatial.iter().flatten().count() < SPATIAL_BEFORE_B2 {
-            spatial.push(differs(differs(b2, a1), b1));
+        let spatial = [b1, differs(a1, b1), differs(b0, b1), differs(a0, a1)];
+        let b2 = (spatial.iter().flatten().count() < SPATIAL_BEFORE_B2)
+            .then(|| differs(differs(b2, a1), b1))
+            .flatten();
+        let mut list = Candidates::default();
+        for v in spatial.into_iter().chain([b2]).flatten() {
+            if list.full() {
+                break;
+            }
+            list.push(v);
         }
-        let mut list: Vec<Mv> = spatial
-            .into_iter()
-            .flatten()
-            .take(MAX_MERGE_CANDIDATES)
-            .collect();
         for (age, &v) in self.history.iter().rev().enumerate() {
-            if list.len() >= MAX_MERGE_CANDIDATES - 1 {
+            if list.len >= MAX_MERGE_CANDIDATES - 1 {
                 break;
             }
             if age >= HISTORY_PRUNED_ENTRIES || (a1 != Some(v) && b1 != Some(v)) {
                 list.push(v);
             }
         }
-        list.resize(MAX_MERGE_CANDIDATES, Mv::ZERO);
-        std::array::from_fn(|i| list[i])
+        list.padded()
     }
 
     pub(crate) fn record(
