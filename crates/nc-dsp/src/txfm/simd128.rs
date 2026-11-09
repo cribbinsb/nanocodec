@@ -23,6 +23,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
         coefficient_gain: super::scalar::coefficient_gain,
         quantize,
+        quantize_from,
         dequantize,
         // A single 4x4 tile is slower in vectors than scalar (measured).
         transpose: [
@@ -87,26 +88,34 @@ unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 4 AC
-/// coefficients at a time.
-unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
-    if coeffs.is_empty() {
+/// coefficients at a time, from `src` into `dst`.
+///
+/// # Safety
+///
+/// `src` and `dst` hold `len` values; they are either disjoint or equal
+/// (in place): each vector is loaded before its levels are stored.
+unsafe fn quantize_levels(src: *const i32, dst: *mut i32, len: usize, q: &Av1Quantizer) -> u32 {
+    if len == 0 {
         return 0;
     }
-    let mut nonzero = 0;
-    coeffs[0] = quantize_one(coeffs[0], 0, q);
-    nonzero += u32::from(coeffs[0] != 0);
+    // SAFETY: `len >= 1` (caller contract for both pointers).
+    let dc = unsafe { quantize_one(*src, 0, q) };
+    // SAFETY: as above.
+    unsafe { *dst = dc };
+    let mut nonzero = u32::from(dc != 0);
     let (offset, divisor) = quant_terms(q, q.ac_step);
     let Some(reciprocal) = Reciprocal::new(divisor) else {
-        return nonzero + quantize_tail(coeffs, 1, q);
+        // SAFETY: forwarded contract.
+        return nonzero + unsafe { quantize_tail(src, dst, 1, len, q) };
     };
     let input_shift = 7 + q.log_scale;
     let multiplier = u32x4_splat(reciprocal.multiplier);
     let offset = u32x4_splat(offset);
     let max_level = u32x4_splat(q.max_level as u32);
-    let done = 1 + (coeffs.len() - 1) / 4 * 4;
-    for chunk in coeffs[1..done].as_chunks_mut::<4>().0 {
-        // SAFETY: `chunk` holds 4 values (16 bytes).
-        let c = unsafe { v128_load(chunk.as_ptr().cast()) };
+    let done = 1 + (len - 1) / 4 * 4;
+    for i in (1..done).step_by(4) {
+        // SAFETY: `i + 4 <= len` (16 bytes); loaded before the store below.
+        let c = unsafe { v128_load(src.add(i).cast()) };
         let numerator = i32x4_add(i32x4_shl(i32x4_abs(c), input_shift), offset);
         let low = u64x2_shr(
             u64x2_extmul_low_u32x4(numerator, multiplier),
@@ -120,19 +129,50 @@ unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
         // Negate where c < 0: (level ^ m) - m with m = c >> 31.
         let sign = i32x4_shr(c, 31);
         let signed = i32x4_sub(v128_xor(level, sign), sign);
-        // SAFETY: as above.
-        unsafe { v128_store(chunk.as_mut_ptr().cast(), signed) };
+        // SAFETY: `i + 4 <= len`.
+        unsafe { v128_store(dst.add(i).cast(), signed) };
         nonzero += 4 - u32::from(i32x4_bitmask(i32x4_eq(signed, i32x4_splat(0)))).count_ones();
     }
-    nonzero + quantize_tail(coeffs, done, q)
+    // SAFETY: forwarded contract.
+    nonzero + unsafe { quantize_tail(src, dst, done, len, q) }
 }
 
-/// The reference quantiser on `coeffs[first..]`; returns the non-zero count.
-fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
+/// [`quantize_levels`] in place.
+unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+    let (len, coeffs) = (coeffs.len(), coeffs.as_mut_ptr());
+    // SAFETY: source and destination are the same slice; every value is
+    // read before its level is written (`quantize_levels`).
+    unsafe { quantize_levels(coeffs.cast_const(), coeffs, len, q) }
+}
+
+/// [`quantize_levels`] from `coeffs` into `out`, which keeps `coeffs`.
+unsafe fn quantize_from(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+    let out = &mut out[..coeffs.len()];
+    // SAFETY: both slices hold `coeffs.len()` values.
+    unsafe { quantize_levels(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
+}
+
+/// The reference quantiser on `src[i]` into `dst[i]` for `i` in
+/// `first..len`; returns the non-zero count.
+///
+/// # Safety
+///
+/// As [`quantize_levels`].
+unsafe fn quantize_tail(
+    src: *const i32,
+    dst: *mut i32,
+    first: usize,
+    len: usize,
+    q: &Av1Quantizer,
+) -> u32 {
     let mut nonzero = 0;
-    for (i, c) in coeffs.iter_mut().enumerate().skip(first) {
-        *c = quantize_one(*c, i, q);
-        nonzero += u32::from(*c != 0);
+    for i in first..len {
+        // SAFETY: `i < len` (caller contract).
+        unsafe {
+            let level = quantize_one(*src.add(i), i, q);
+            *dst.add(i) = level;
+            nonzero += u32::from(level != 0);
+        }
     }
     nonzero
 }

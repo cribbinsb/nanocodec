@@ -41,6 +41,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         ],
         coefficient_gain,
         quantize,
+        quantize_from,
         dequantize,
         // A single 4x4 tile is slower in vectors than scalar (measured).
         transpose: [
@@ -94,50 +95,56 @@ unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 8 AC
-/// coefficients at a time (then 4).
+/// coefficients at a time (then 4), from `src` into `dst`.
+///
+/// # Safety
+///
+/// `src` and `dst` hold `len` values; they are either disjoint or equal
+/// (in place): each vector is loaded before its levels are stored.
 #[target_feature(enable = "neon")]
-unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
-    if coeffs.is_empty() {
+unsafe fn quantize_levels(src: *const i32, dst: *mut i32, len: usize, q: &Av1Quantizer) -> u32 {
+    if len == 0 {
         return 0;
     }
-    coeffs[0] = quantize_one(coeffs[0], 0, q);
-    let dc_nonzero = u32::from(coeffs[0] != 0);
+    // SAFETY: `len >= 1` (caller contract for both pointers).
+    let dc = unsafe { quantize_one(*src, 0, q) };
+    // SAFETY: as above.
+    unsafe { *dst = dc };
+    let dc_nonzero = u32::from(dc != 0);
     let (offset, divisor) = quant_terms(q, q.ac_step);
     let Some(reciprocal) = Reciprocal::new(divisor) else {
-        return dc_nonzero + quantize_tail(coeffs, 1, q);
+        // SAFETY: forwarded contract.
+        return dc_nonzero + unsafe { quantize_tail(src, dst, 1, len, q) };
     };
     let ac = AcQuantizer::new(q, offset, divisor, reciprocal);
     let mut nonzero_lanes = vdupq_n_u32(0);
-    let (octets, rest) = coeffs[1..].as_chunks_mut::<8>();
-    let mut done = 1 + octets.len() * 8;
-    for chunk in octets {
-        // SAFETY: `chunk` holds 8 values.
-        let (c0, c1) = unsafe { (vld1q_s32(chunk.as_ptr()), vld1q_s32(chunk.as_ptr().add(4))) };
+    let octets_end = 1 + (len - 1) / 8 * 8;
+    for i in (1..octets_end).step_by(8) {
+        // SAFETY: `i + 8 <= len`; loaded before the stores below.
+        let (c0, c1) = unsafe { (vld1q_s32(src.add(i)), vld1q_s32(src.add(i + 4))) };
         let (n0, n1) = (ac.numerator(c0), ac.numerator(c1));
         // Coefficients below one quantizer divisor all produce zero levels:
         // skip the reciprocal products and the nonzero count. Exact (the
         // scalar reference defines the threshold). Isolated native AV1 CPU
         // fell 2.14% bodycam / 2.92% crowd with identical streams when this
         // skip was introduced on 4 lanes.
-        if vmaxvq_u32(vmaxq_u32(n0, n1)) < divisor {
-            // SAFETY: `chunk` holds 8 writable values.
-            unsafe {
-                vst1q_s32(chunk.as_mut_ptr(), vdupq_n_s32(0));
-                vst1q_s32(chunk.as_mut_ptr().add(4), vdupq_n_s32(0));
-            }
-            continue;
-        }
-        let (l0, l1) = (ac.level(n0, c0), ac.level(n1, c1));
-        // SAFETY: as above.
+        let (l0, l1) = if vmaxvq_u32(vmaxq_u32(n0, n1)) < divisor {
+            (vdupq_n_s32(0), vdupq_n_s32(0))
+        } else {
+            let levels = (ac.level(n0, c0), ac.level(n1, c1));
+            nonzero_lanes = count_nonzero(count_nonzero(nonzero_lanes, levels.0), levels.1);
+            levels
+        };
+        // SAFETY: `i + 8 <= len`.
         unsafe {
-            vst1q_s32(chunk.as_mut_ptr(), l0);
-            vst1q_s32(chunk.as_mut_ptr().add(4), l1);
+            vst1q_s32(dst.add(i), l0);
+            vst1q_s32(dst.add(i + 4), l1);
         }
-        nonzero_lanes = count_nonzero(count_nonzero(nonzero_lanes, l0), l1);
     }
-    if let Some(chunk) = rest.first_chunk_mut::<4>() {
-        // SAFETY: `chunk` holds 4 values.
-        let c = unsafe { vld1q_s32(chunk.as_ptr()) };
+    let mut done = octets_end;
+    if done + 4 <= len {
+        // SAFETY: `done + 4 <= len`.
+        let c = unsafe { vld1q_s32(src.add(done)) };
         let n = ac.numerator(c);
         let level = if vmaxvq_u32(n) < divisor {
             vdupq_n_s32(0)
@@ -145,11 +152,54 @@ unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
             ac.level(n, c)
         };
         // SAFETY: as above.
-        unsafe { vst1q_s32(chunk.as_mut_ptr(), level) };
+        unsafe { vst1q_s32(dst.add(done), level) };
         nonzero_lanes = count_nonzero(nonzero_lanes, level);
         done += 4;
     }
-    dc_nonzero + vaddvq_u32(nonzero_lanes) + quantize_tail(coeffs, done, q)
+    // SAFETY: forwarded contract.
+    dc_nonzero + vaddvq_u32(nonzero_lanes) + unsafe { quantize_tail(src, dst, done, len, q) }
+}
+
+/// [`quantize_levels`] in place.
+#[target_feature(enable = "neon")]
+unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+    let (len, coeffs) = (coeffs.len(), coeffs.as_mut_ptr());
+    // SAFETY: source and destination are the same slice; every value is
+    // read before its level is written (`quantize_levels`).
+    unsafe { quantize_levels(coeffs.cast_const(), coeffs, len, q) }
+}
+
+/// [`quantize_levels`] from `coeffs` into `out`, which keeps `coeffs`.
+#[target_feature(enable = "neon")]
+unsafe fn quantize_from(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+    let out = &mut out[..coeffs.len()];
+    // SAFETY: both slices hold `coeffs.len()` values.
+    unsafe { quantize_levels(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
+}
+
+/// The reference quantiser on `src[i]` into `dst[i]` for `i` in
+/// `first..len`; returns the non-zero count.
+///
+/// # Safety
+///
+/// As [`quantize_levels`].
+unsafe fn quantize_tail(
+    src: *const i32,
+    dst: *mut i32,
+    first: usize,
+    len: usize,
+    q: &Av1Quantizer,
+) -> u32 {
+    let mut nonzero = 0;
+    for i in first..len {
+        // SAFETY: `i < len` (caller contract).
+        unsafe {
+            let level = quantize_one(*src.add(i), i, q);
+            *dst.add(i) = level;
+            nonzero += u32::from(level != 0);
+        }
+    }
+    nonzero
 }
 
 /// Add 1 to each lane of `counts` where `levels` is nonzero.
@@ -225,16 +275,6 @@ impl AcQuantizer {
             vsubq_s32(veorq_s32(level, sign), sign)
         }
     }
-}
-
-/// The reference quantiser on `coeffs[first..]`; returns the non-zero count.
-fn quantize_tail(coeffs: &mut [i32], first: usize, q: &Av1Quantizer) -> u32 {
-    let mut nonzero = 0;
-    for (i, c) in coeffs.iter_mut().enumerate().skip(first) {
-        *c = quantize_one(*c, i, q);
-        nonzero += u32::from(*c != 0);
-    }
-    nonzero
 }
 
 #[target_feature(enable = "neon")]

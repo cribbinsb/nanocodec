@@ -160,6 +160,10 @@ pub(crate) type SparseInverseDctAddFn = unsafe fn(&[i32], &mut [u8], usize, usiz
 pub(crate) type CoefficientGainFn = unsafe fn(&[i32], &[i32]) -> i64;
 /// Quantise in place; returns the number of non-zero levels.
 pub(crate) type QuantizeFn = unsafe fn(coeffs: &mut [i32], q: &Av1Quantizer) -> u32;
+/// Quantise `coeffs` into `out` (at least as long), keeping `coeffs`;
+/// returns the number of non-zero levels.
+pub(crate) type QuantizeFromFn =
+    unsafe fn(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32;
 /// Dequantise `levels` into `out` (same length).
 pub(crate) type DequantizeFn = unsafe fn(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]);
 
@@ -175,6 +179,7 @@ pub(crate) struct TxfmFns {
     pub inverse_dct_add_sparse: [SparseInverseDctAddFn; 2],
     pub coefficient_gain: CoefficientGainFn,
     pub quantize: QuantizeFn,
+    pub quantize_from: QuantizeFromFn,
     pub dequantize: DequantizeFn,
     /// Column-major <-> raster coefficient layout, indexed by [`DctSize`].
     pub transpose: [TransposeFn; 4],

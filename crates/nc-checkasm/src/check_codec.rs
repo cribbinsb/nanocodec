@@ -62,6 +62,7 @@ pub(crate) fn check_codec_kernels(
     }
     for _ in 0..iterations {
         check_quantize(candidate, reference, rng, report);
+        check_quantize_from(candidate, reference, rng, report);
     }
     crate::check_codec_txfm::check_codec_txfm(candidate, reference, iterations, rng, report);
     crate::check_av2_intra::check_av2_intra(candidate, reference, iterations, rng, report);
@@ -566,4 +567,35 @@ fn check_forward_low(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &m
             format!("av1_forward_dct_low {side} mode={mode} stride={stride}")
         });
     }
+}
+
+/// The out-of-place AV1 quantiser against the reference's in-place one;
+/// the source stays unchanged and guard values past the levels untouched.
+fn check_quantize_from(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let isa = candidate.isa();
+    let q = Av1Quantizer {
+        dc_step: 4 + rng.below(MAX_STEP - 3) as i32,
+        ac_step: 4 + rng.below(MAX_STEP - 3) as i32,
+        rounding_q7: rng.below(128) as i32,
+        max_level: 1 + rng.below(MAX_LEVEL) as i32,
+        log_scale: rng.below(MAX_LOG_SCALE + 1) as u32,
+    };
+    let len = 1 + rng.below(1024);
+    let coeffs: Vec<i32> = (0..len)
+        .map(|_| match rng.below(3) {
+            0 => rng.below(2 * MAX_COEFF + 1) as i32 - MAX_COEFF as i32,
+            1 => rng.below(8 * q.ac_step as usize + 1) as i32 - 4 * q.ac_step,
+            _ => 0,
+        })
+        .collect();
+    let mut expected = coeffs.clone();
+    let expected_nonzero = reference.av1_quantize(&mut expected, &q);
+    expected.extend([i32::MIN; 3]);
+    let source = coeffs.clone();
+    let mut levels = vec![i32::MIN; len + 3];
+    let nonzero = candidate.av1_quantize_from(&source, &q, &mut levels[..len]);
+    let same = nonzero == expected_nonzero && levels == expected && source == coeffs;
+    record(report, isa, same, || {
+        format!("av1_quantize_from len={len} {q:?}")
+    });
 }

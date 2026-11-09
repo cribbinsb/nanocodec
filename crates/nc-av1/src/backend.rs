@@ -1632,13 +1632,14 @@ impl Av1Backend {
         let policy = self.forward_policy();
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
-        forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
         if scratch.original_coefficients.is_empty() {
             scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
         }
+        // The RD cost keeps the unquantised coefficients: transform into
+        // them and quantise out of place (no copy).
         let original = &mut scratch.original_coefficients[..coded_area];
-        original.copy_from_slice(levels);
-        let nonzero = self.dsp.av1_quantize(levels, &quantizer);
+        forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, original);
+        let nonzero = self.dsp.av1_quantize_from(original, &quantizer, levels);
         let eob = quantized_eob(tx, levels, nonzero);
         let plane_type = if plane == PlaneIndex::Y {
             PlaneType::Luma
@@ -2640,28 +2641,33 @@ impl Av1Backend {
             {
                 return uncoded;
             }
-            forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
             if transform_rd_context.is_some() || trellis.is_some() {
+                // The RD paths keep the unquantised coefficients: transform
+                // into them and quantise out of place (no copy).
                 if scratch.original_coefficients.is_empty() {
                     scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
                 }
-                scratch.original_coefficients[..coded_area].copy_from_slice(levels);
-            }
-            match trellis {
-                Some(t) => trellis_quantize(
-                    &self.dsp,
-                    &mut self.cdfs.coeff,
-                    &mut scratch.trellis,
-                    t,
-                    tx,
-                    &quantizer,
-                    &scratch.original_coefficients[..coded_area],
-                    levels,
-                ),
+                let original = &mut scratch.original_coefficients[..coded_area];
+                forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, original);
+                match trellis {
+                    Some(t) => trellis_quantize(
+                        &self.dsp,
+                        &mut self.cdfs.coeff,
+                        &mut scratch.trellis,
+                        t,
+                        tx,
+                        &quantizer,
+                        original,
+                        levels,
+                    ),
+                    None => self.dsp.av1_quantize_from(original, &quantizer, levels),
+                }
+            } else {
+                forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
                 // Quantization already counts every nonzero level. Avoid
                 // walking the diagonal scan again for all-zero and DC-only
                 // blocks.
-                None => self.dsp.av1_quantize(levels, &quantizer),
+                self.dsp.av1_quantize(levels, &quantizer)
             }
         };
         let nonzero = if headroom {

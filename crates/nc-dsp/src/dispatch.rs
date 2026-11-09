@@ -2018,6 +2018,25 @@ impl Dsp {
         unsafe { (self.txfm.quantize)(coeffs, q) }
     }
 
+    /// [`Self::av1_quantize`] of `coeffs` into `out`, keeping `coeffs` (the
+    /// RD paths need the unquantised coefficients): no copy first.
+    ///
+    /// # Panics
+    ///
+    /// If `out` is shorter than `coeffs` or a step is zero.
+    pub fn av1_quantize_from(&self, coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+        assert!(
+            q.dc_step > 0 && q.ac_step > 0,
+            "quantiser steps must be positive"
+        );
+        assert!(
+            out.len() >= coeffs.len(),
+            "quantise output shorter than input"
+        );
+        // SAFETY: as for `av1_forward_dct`; `out` covers `coeffs`.
+        unsafe { (self.txfm.quantize_from)(coeffs, q, out) }
+    }
+
     /// AV1 dequantisation (AV1 §7.12.3) of `levels` into `out`.
     ///
     /// # Panics

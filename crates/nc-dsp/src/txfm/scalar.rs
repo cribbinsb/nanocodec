@@ -13,6 +13,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
         coefficient_gain,
         quantize,
+        quantize_from,
         dequantize,
         transpose: [
             transpose::<4>,
@@ -50,6 +51,15 @@ unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
     for (i, c) in coeffs.iter_mut().enumerate() {
         *c = quantize_one(*c, i, q);
         nonzero += u32::from(*c != 0);
+    }
+    nonzero
+}
+
+unsafe fn quantize_from(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+    let mut nonzero = 0;
+    for (i, (&c, level)) in coeffs.iter().zip(out.iter_mut()).enumerate() {
+        *level = quantize_one(c, i, q);
+        nonzero += u32::from(*level != 0);
     }
     nonzero
 }
