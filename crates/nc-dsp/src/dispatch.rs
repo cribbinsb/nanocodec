@@ -57,6 +57,7 @@ pub struct Dsp {
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
+    vp9_intra: crate::vp9_intra::PredictFn,
 }
 
 impl Default for Dsp {
@@ -174,6 +175,7 @@ impl Dsp {
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
+            vp9_intra: crate::vp9_intra::kernel(isa),
         })
     }
 
@@ -2713,6 +2715,34 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within the equal-length slices.
         unsafe { (self.vp9_quantize)(coefficients, dc, ac, levels) }
+    }
+
+    /// VP9 intra prediction of a `side`x`side` transform block (4, 8, 16 or
+    /// 32) from its gathered `edges` into `out` (row stride `side`).
+    ///
+    /// # Panics
+    ///
+    /// If `side` is not a VP9 transform side or `out` is shorter than
+    /// `side * side`.
+    pub fn vp9_intra_predict(
+        &self,
+        mode: crate::Vp9IntraMode,
+        side: usize,
+        edges: &crate::Vp9IntraEdges,
+        out: &mut [u8],
+    ) {
+        assert!(matches!(side, 4 | 8 | 16 | 32), "VP9 transform side {side}");
+        assert!(
+            side == 4
+                || edges.above[side + 1..=2 * side]
+                    .iter()
+                    .all(|&s| s == edges.above[side]),
+            "VP9 above-right samples must repeat the last above sample past 4x4"
+        );
+        let out = &mut out[..side * side];
+        // SAFETY: the table matches the checked CPU ISA; kernels index only
+        // within `out` and the fixed-size edge arrays.
+        unsafe { (self.vp9_intra)(mode, side, edges, out) }
     }
 
     /// VP9 interpolation with byte rounding and clipping after each pass.

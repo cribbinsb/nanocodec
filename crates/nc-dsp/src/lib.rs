@@ -40,6 +40,7 @@ mod sao;
 mod simd;
 mod txfm;
 mod vp9_deblock;
+mod vp9_intra;
 #[allow(unsafe_code)]
 mod vp9_inverse;
 #[allow(unsafe_code)]
@@ -51,6 +52,7 @@ mod vp9_mc_simd;
 mod vp9_quant;
 mod vp9_txfm;
 pub use vp9_deblock::{Vp9FilterLimits, Vp9FilterWidth, vp9_filter_edge};
+pub use vp9_intra::{Vp9IntraEdges, Vp9IntraMode};
 pub use vp9_mc::{VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter, vp9_convolve};
 pub use vp9_quant::Vp9QuantStep;
 pub use vp9_txfm::{

@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{
     Av1Quantizer, Av2Kernel, Av2TxSize, Av2TxType, BlockSize, DctSize, Dsp, Filter, GridBest,
-    GridRows, H264Quantizer, HevcQuantizer, HevcTransform, Isa, Moments, Vp9QuantStep,
+    GridRows, H264Quantizer, HevcQuantizer, HevcTransform, Isa, Moments, Vp9IntraEdges,
+    Vp9IntraMode, Vp9QuantStep,
 };
 
 use crate::rng::Rng;
@@ -176,6 +177,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     bench_av1_transforms(dsp, src, &mut push);
     bench_av1_64(dsp, src, &mut push);
     bench_av1_sparse(dsp, src, &mut push);
+    bench_vp9_intra(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
     bench_av2(dsp, src, &mut push);
     bench_vp9_quantize(dsp, src, &mut push);
@@ -639,5 +641,43 @@ fn bench_deinterleave(dsp: &Dsp, isa: Isa, src: &[u8]) -> BenchResult {
         size: (w, h),
         isa,
         ns_per_call,
+    }
+}
+
+fn bench_vp9_intra(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    let mut edges = Vp9IntraEdges {
+        above: [0; 65],
+        left: [0; 32],
+        has_above: true,
+        has_left: true,
+    };
+    edges.above.copy_from_slice(&src[..65]);
+    edges.left.copy_from_slice(&src[65..97]);
+    for side in [4, 8, 16, 32] {
+        let size = BlockSize::new(side, side).expect("transform sizes are block sizes");
+        let mut out = vec![0u8; side * side];
+        let mut edges = edges;
+        if side > 4 {
+            let last = edges.above[side];
+            edges.above[side + 1..=2 * side].fill(last);
+        }
+        for (name, mode) in [
+            ("vp9_intra_dc", Vp9IntraMode::Dc),
+            ("vp9_intra_tm", Vp9IntraMode::Tm),
+            ("vp9_intra_d45", Vp9IntraMode::D45),
+            ("vp9_intra_d63", Vp9IntraMode::D63),
+            ("vp9_intra_d117", Vp9IntraMode::D117),
+            ("vp9_intra_d153", Vp9IntraMode::D153),
+            ("vp9_intra_d207", Vp9IntraMode::D207),
+        ] {
+            push(
+                name,
+                size,
+                time(|| {
+                    dsp.vp9_intra_predict(mode, side, &edges, &mut out);
+                    u32::from(out[side * side - 1])
+                }),
+            );
+        }
     }
 }

@@ -28,6 +28,7 @@ mod check_codec_txfm;
 mod check_filters;
 mod check_transpose;
 mod check_vp9_filter;
+mod check_vp9_intra;
 mod check_vp9_inverse;
 mod check_vp9_mc;
 mod check_vp9_quant;
