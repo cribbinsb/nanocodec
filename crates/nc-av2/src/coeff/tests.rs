@@ -242,3 +242,93 @@ fn entropy_context_caps_level_and_records_dc_sign() {
     assert_eq!(entropy_context(&[4, 0, 0, 0]), 4 | 2 << 3);
     assert_eq!(entropy_context(&[i32::MIN, i32::MAX]), 7 | 1 << 3);
 }
+
+/// Luma blocks of every set mode round-trip with each type our encoder may
+/// give them, through both the fixed and the adaptive models.
+#[test]
+fn typed_luma_blocks_round_trip_in_every_set() {
+    let mut rng = Lcg(23);
+    for set in [
+        TxSetMode::Full,
+        TxSetMode::IntraDctAdst,
+        TxSetMode::IntraDct,
+    ] {
+        for adaptive in [false, true] {
+            let mut cases = Vec::new();
+            for tx in TxSize::ALL {
+                for is_inter in [false, true] {
+                    for _ in 0..12 {
+                        let ctx = contexts(&mut rng, PLANE_Y, is_inter);
+                        let block = random_block(&mut rng, tx);
+                        let eob = levels::end_of_block(&block, tx);
+                        let types = set.luma_types(tx, is_inter);
+                        let tx_type = if eob == 0 || !(is_inter || eob > 1) || types.is_empty() {
+                            TxType::DctDct
+                        } else {
+                            types[rng.next() as usize % types.len()]
+                        };
+                        cases.push((tx, ctx, block, tx_type));
+                    }
+                }
+            }
+            let mut writer = Writer::new();
+            if adaptive {
+                writer.enable_adaptation(100);
+            }
+            for (tx, ctx, block, tx_type) in &cases {
+                let kind = Kind {
+                    set,
+                    tx_type: *tx_type,
+                };
+                write_typed(&mut writer, block, *tx, *ctx, 100, kind).unwrap();
+            }
+            let packet = writer.finish();
+            let mut reader = Reader::new(&packet).unwrap();
+            if adaptive {
+                reader.enable_adaptation(100);
+            }
+            for (tx, ctx, block, tx_type) in &cases {
+                let mut decoded = vec![0; tx.coded_len()];
+                let read_type = read_typed(&mut reader, &mut decoded, *tx, *ctx, 100, set).unwrap();
+                assert_eq!(
+                    (&decoded, read_type),
+                    (block, *tx_type),
+                    "{set:?} {tx:?} {ctx:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The full sets' 1-D inter types and non-DCT intra types are outside our
+/// subset; chroma stays DCT-only.
+#[test]
+fn full_set_rejects_types_outside_the_subset() {
+    let mut block = vec![0; TxSize::Tx8.coded_len()];
+    block[..3].copy_from_slice(&[5, -2, 1]);
+    let full = |tx_type| Kind {
+        set: TxSetMode::Full,
+        tx_type,
+    };
+    let inter = Context {
+        is_inter: true,
+        ..Context::default()
+    };
+    let intra = Context::default();
+    let chroma = Context {
+        plane: PLANE_U,
+        ..inter
+    };
+    let mut writer = Writer::new();
+    for (ctx, tx_type) in [
+        (inter, TxType::VDct),
+        (inter, TxType::HFlipadst),
+        (intra, TxType::AdstAdst),
+        (chroma, TxType::AdstAdst),
+    ] {
+        assert!(write_typed(&mut writer, &block, TxSize::Tx8, ctx, 100, full(tx_type)).is_err());
+    }
+    for tx_type in [TxType::FlipadstAdst, TxType::Idtx, TxType::DctDct] {
+        write_typed(&mut writer, &block, TxSize::Tx8, inter, 100, full(tx_type)).unwrap();
+    }
+}

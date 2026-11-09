@@ -24,6 +24,8 @@ mod symbols;
 
 pub use crate::tx_size::TxSize;
 pub use crate::tx_type::{TxSetMode, TxType};
+
+use crate::tx_type::{INTER_TX_TYPE_INDEX_COUNT, InterSet, Signalling};
 pub use context::{Context, entropy_context};
 
 use crate::entropy::{Reader, Writer};
@@ -46,6 +48,9 @@ const FIRST_EOB_CLASS_WITH_OFFSET: usize = 3;
 const EOB_CAPPED_SYMBOL: usize = 7;
 /// Lossless inter TX4 type symbol meaning WHT rather than IDTX.
 const LOSSLESS_WHT_SYMBOL: usize = 0;
+/// `EXT_NEW_TX_SET` index of `DCT_DCT` for every intra mode
+/// (AVM `av2_md_idx2type`).
+const INTRA_DCT_INDEX: usize = 0;
 /// Source used by the reader, which derives no symbols from it.
 const NO_SOURCE: [i32; TxSize::Tx64.coded_len()] = [0; TxSize::Tx64.coded_len()];
 
@@ -379,9 +384,10 @@ fn eob_overflow_bits(tx: TxSize) -> u32 {
 }
 
 /// Luma transform type (AVM `av2_write_tx_type` / `av2_read_tx_type`):
-/// the lossless inter TX4 WHT/IDTX flag (we always choose the WHT), or the
-/// symbol of `source` in the set [`TxSetMode::luma_types`] gives the block.
-/// Returns the coded type; blocks that signal nothing infer `DCT_DCT`.
+/// the lossless inter TX4 WHT/IDTX flag (we always choose the WHT), or
+/// `source` coded as [`TxSetMode::signalling`] gives the block. Returns the
+/// coded type; blocks that signal nothing infer `DCT_DCT`. 1-D types and
+/// intra mode-dependent indices other than `DCT_DCT` are outside our subset.
 fn code_tx_type<C: SymbolCoder>(
     coder: &mut C,
     eob: usize,
@@ -407,23 +413,59 @@ fn code_tx_type<C: SymbolCoder>(
         }
         return unsignalled(source);
     }
-    if !block.set.signals(tx, ctx.is_inter, eob) {
-        return unsignalled(source);
+    let outside = DecodeError::Unsupported("AV2 transform type outside the frame's set");
+    let eob_context = levels::tx_type_eob_context(eob, tx);
+    match block.set.signalling(tx, ctx.is_inter, eob) {
+        Signalling::Inferred => unsignalled(source),
+        Signalling::Symbol(types) => {
+            let source_symbol = types.iter().position(|&t| t == source).ok_or(outside)?;
+            let symbol = if ctx.is_inter {
+                models::inter_tx_type(coder, source_symbol, tx, eob_context)?
+            } else {
+                models::intra_tx_type(coder, source_symbol, tx)?
+            };
+            Ok(types[symbol])
+        }
+        Signalling::SetIndex(set) => {
+            let types = set.types();
+            let source_index = types.iter().position(|&t| t == source).ok_or(outside)?;
+            let index = code_inter_set_index(coder, source_index, set, tx, eob_context)?;
+            let tx_type = types[index];
+            if tx_type.is_two_dimensional() {
+                Ok(tx_type)
+            } else {
+                Err(DecodeError::Unsupported("AV2 1-D transform type"))
+            }
+        }
+        Signalling::IntraModeDependent => {
+            unsignalled(source)?;
+            match models::intra_full_tx_type(coder, INTRA_DCT_INDEX, tx)? {
+                INTRA_DCT_INDEX => Ok(TxType::DctDct),
+                _ => Err(DecodeError::Unsupported(
+                    "AV2 intra mode-dependent transform type",
+                )),
+            }
+        }
     }
-    let types = block.set.luma_types(tx, ctx.is_inter);
-    let source_symbol = types
-        .iter()
-        .position(|&t| t == source)
-        .ok_or(DecodeError::Unsupported(
-            "AV2 transform type outside the frame's set",
-        ))?;
-    let symbol = if ctx.is_inter {
-        let eob_context = levels::tx_type_eob_context(eob, tx);
-        models::inter_tx_type(coder, source_symbol, tx, eob_context)?
-    } else {
-        models::intra_tx_type(coder, source_symbol, tx)?
-    };
-    Ok(types[symbol])
+}
+
+/// The index of an inter type in `set` (AVM `eset` 1 and 2): a flag says
+/// whether it lies below [`INTER_TX_TYPE_INDEX_COUNT`], then an index or the
+/// offset past that count is coded.
+fn code_inter_set_index<C: SymbolCoder>(
+    coder: &mut C,
+    source_index: usize,
+    set: InterSet,
+    tx: TxSize,
+    eob_context: usize,
+) -> Result<usize> {
+    let offset = usize::from(source_index >= INTER_TX_TYPE_INDEX_COUNT);
+    if models::inter_tx_set_flag(coder, offset, set, tx, eob_context)? == 0 {
+        return models::inter_tx_index(coder, source_index, set, eob_context);
+    }
+    let source_offset = source_index.saturating_sub(INTER_TX_TYPE_INDEX_COUNT);
+    let offset = models::inter_tx_offset(coder, source_offset, set, eob_context)?;
+    Ok(INTER_TX_TYPE_INDEX_COUNT + offset)
 }
 
 #[cfg(test)]

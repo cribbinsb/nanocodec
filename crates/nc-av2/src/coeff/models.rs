@@ -5,11 +5,13 @@
 //! (`TileCdfs`) identically, so the two never select different identities.
 //! Families and axes follow AVM v1.0.0 `av2/common/entropymode.h`
 //! (`txb_skip_cdf`, `eob_flag_cdf*`, `coeff_base*_cdf`, `coeff_br*_cdf`,
-//! `dc_sign_cdf`, `inter_ext_tx_cdf`, `intra_ext_tx_cdf`).
+//! `dc_sign_cdf`, `inter_ext_tx_cdf`, `inter_tx_type_set`, `inter_tx_type_idx`,
+//! `inter_tx_type_offset_1/2`, `intra_ext_tx_cdf`).
 use super::levels::Region;
 use super::symbols::SymbolCoder;
 use super::{Block, PLANE_V, PLANE_Y, TxSize};
 use crate::coeff_tables as t;
+use crate::tx_type::InterSet;
 use nc_common::decode::Result;
 
 /// End-of-block plane contexts: intra luma, inter luma, chroma
@@ -73,6 +75,71 @@ pub(super) fn inter_tx_type<C: SymbolCoder>(
     let size = tx.index();
     coder.code_model(symbol, &t::INTER_TX[eob_context][size], |m| {
         &mut m.inter_tx[eob_context][size]
+    })
+}
+
+/// Inter luma set flag of `reduced_tx_set_used = 0` (TX4..TX16): whether
+/// the type's index lies past `INTER_TX_TYPE_INDEX_COUNT`
+/// (AVM `inter_tx_type_set[eset - 1][eob_context][size]`).
+pub(super) fn inter_tx_set_flag<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    set: InterSet,
+    tx: TxSize,
+    eob_context: usize,
+) -> Result<usize> {
+    let (s, size) = (set.model_index(), tx.index());
+    coder.code_model(symbol, &t::INTER_TX_SET[s][eob_context][size], |m| {
+        &mut m.inter_tx_set[s][eob_context][size]
+    })
+}
+
+/// Inter luma type index below `INTER_TX_TYPE_INDEX_COUNT`
+/// (AVM `inter_tx_type_idx[eset - 1][eob_context]`).
+pub(super) fn inter_tx_index<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    set: InterSet,
+    eob_context: usize,
+) -> Result<usize> {
+    let s = set.model_index();
+    coder.code_model(symbol, &t::INTER_TX_IDX[s][eob_context], |m| {
+        &mut m.inter_tx_idx[s][eob_context]
+    })
+}
+
+/// Inter luma type offset past `INTER_TX_TYPE_INDEX_COUNT`
+/// (AVM `inter_tx_type_offset_1` for `EXT_TX_SET_ALL16`, `_offset_2` for
+/// `EXT_TX_SET_DTT9_IDTX_1DDCT`).
+pub(super) fn inter_tx_offset<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    set: InterSet,
+    eob_context: usize,
+) -> Result<usize> {
+    match set {
+        InterSet::All16 => coder.code_model(symbol, &t::INTER_TX_OFFSET1[eob_context], |m| {
+            &mut m.inter_tx_offset1[eob_context]
+        }),
+        InterSet::Dtt9Idtx1dDct => {
+            coder.code_model(symbol, &t::INTER_TX_OFFSET2[eob_context], |m| {
+                &mut m.inter_tx_offset2[eob_context]
+            })
+        }
+    }
+}
+
+/// Intra luma `EXT_NEW_TX_SET` index for TX4..TX16 under
+/// `reduced_tx_set_used = 0`, by size: AVM's `intra_ext_tx_cdf[1]`
+/// (seven symbols).
+pub(super) fn intra_full_tx_type<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    tx: TxSize,
+) -> Result<usize> {
+    let size = tx.index();
+    coder.code_model(symbol, &t::INTRA_TX_FULL[size], |m| {
+        &mut m.intra_tx_full[size]
     })
 }
 

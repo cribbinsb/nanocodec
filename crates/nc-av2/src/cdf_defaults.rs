@@ -8400,6 +8400,178 @@ pub(super) const INTER_TX: [[Initial<2>; 4]; 3] = [
         },
     ],
 ];
+pub(super) const INTER_TX_SET: [[[Initial<2>; 4]; 3]; 2] = [
+    [
+        [
+            Initial {
+                inverse: [18646, 0],
+                rates: [1, 3, 4],
+            },
+            Initial {
+                inverse: [23806, 0],
+                rates: [1, 2, 3],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+        ],
+        [
+            Initial {
+                inverse: [16345, 0],
+                rates: [1, 3, 3],
+            },
+            Initial {
+                inverse: [9322, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+        ],
+        [
+            Initial {
+                inverse: [9416, 0],
+                rates: [1, 3, 4],
+            },
+            Initial {
+                inverse: [15699, 0],
+                rates: [0, 2, 3],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [11933, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+        ],
+        [
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [2048, 0],
+                rates: [2, 3, 5],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+        ],
+        [
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [3911, 0],
+                rates: [2, 4, 2],
+            },
+            Initial {
+                inverse: [16384, 0],
+                rates: [2, 3, 4],
+            },
+        ],
+    ],
+];
+pub(super) const INTER_TX_IDX: [[Initial<8>; 3]; 2] = [
+    [
+        Initial {
+            inverse: [23854, 22036, 20498, 17946, 15640, 13182, 10804, 0],
+            rates: [2, 4, 5],
+        },
+        Initial {
+            inverse: [31608, 31213, 30796, 29354, 28806, 27617, 26860, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [9949, 8430, 7176, 5767, 4373, 3120, 1778, 0],
+            rates: [2, 4, 5],
+        },
+    ],
+    [
+        Initial {
+            inverse: [31628, 31043, 30444, 18115, 13696, 9150, 4659, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [32710, 32507, 32181, 451, 212, 142, 60, 0],
+            rates: [3, 4, 3],
+        },
+        Initial {
+            inverse: [15364, 15099, 14365, 8716, 6375, 4262, 2092, 0],
+            rates: [1, 3, 3],
+        },
+    ],
+];
+pub(super) const INTER_TX_OFFSET1: [Initial<8>; 3] = [
+    Initial {
+        inverse: [29647, 26298, 23577, 20488, 14957, 10180, 5071, 0],
+        rates: [4, 5, 6],
+    },
+    Initial {
+        inverse: [32430, 32391, 32197, 32025, 24836, 20908, 15244, 0],
+        rates: [3, 4, 4],
+    },
+    Initial {
+        inverse: [29454, 25143, 22129, 18562, 13405, 9312, 4735, 0],
+        rates: [4, 5, 6],
+    },
+];
+pub(super) const INTER_TX_OFFSET2: [Initial<4>; 3] = [
+    Initial {
+        inverse: [24099, 16235, 7913, 0],
+        rates: [4, 5, 6],
+    },
+    Initial {
+        inverse: [23327, 16355, 7492, 0],
+        rates: [4, 5, 5],
+    },
+    Initial {
+        inverse: [24001, 15157, 7892, 0],
+        rates: [3, 2, 5],
+    },
+];
 pub(super) const INTRA_TX: [Initial<2>; 4] = [
     Initial {
         inverse: [16384, 0],
@@ -8416,6 +8588,24 @@ pub(super) const INTRA_TX: [Initial<2>; 4] = [
     Initial {
         inverse: [16384, 0],
         rates: [2, 3, 4],
+    },
+];
+pub(super) const INTRA_TX_FULL: [Initial<7>; 4] = [
+    Initial {
+        inverse: [27742, 15952, 12794, 9364, 5923, 2269, 0],
+        rates: [3, 3, 6],
+    },
+    Initial {
+        inverse: [17858, 7511, 5804, 3445, 2531, 1233, 0],
+        rates: [3, 4, 5],
+    },
+    Initial {
+        inverse: [19009, 6660, 5080, 2975, 2503, 1192, 0],
+        rates: [2, 2, 5],
+    },
+    Initial {
+        inverse: [28087, 23406, 18725, 14043, 9362, 4681, 0],
+        rates: [3, 4, 5],
     },
 ];
 pub(super) const TX_SPLIT: [[Initial<2>; 9]; 2] = [
@@ -9130,8 +9320,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    8_076_192_378_200_285_972,
-    12_894_998_917_177_964_012,
-    3_679_161_674_996_443_850,
-    13_883_138_795_136_467_972,
+    12_024_814_417_337_292_826,
+    14_394_363_972_522_323_490,
+    5_105_773_789_153_086_572,
+    1_746_852_612_573_797_290,
 ];

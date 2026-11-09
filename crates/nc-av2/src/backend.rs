@@ -2,7 +2,8 @@
 //! modes and owns rate control and references; this backend writes AVM v1.0.0
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
-    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, IntraSearch, LumaCandidates, SplitPolicy,
+    self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, InterTxSearch, IntraSearch,
+    LumaCandidates, SplitPolicy,
 };
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
@@ -14,7 +15,7 @@ use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader};
 use crate::transform;
 use crate::tx_size::TxSize;
-use crate::tx_type::TxSetMode;
+use crate::tx_type::{TxSetMode, TxType};
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
@@ -54,6 +55,8 @@ nc_encoder::param_group! {
         intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
         chroma_delta_q: 0.0, [-64.0, 63.0], "chroma qindex offset (u_ac_delta_q, shared by V and DC): negative codes chroma finer. AV2's step doubles every 24 qindex, so AV1's chroma_delta_q -32 is about -16 here at qindex 100 and -21 at 255",
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
+        inter_tx_types: 2.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2, default: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
+        inter_tx_min_nonzero: 2.0, [1.0, 16.0], "inter transforms whose DCT coding has fewer nonzero levels skip the type search (inter_tx_types 1 and 2); rounded",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -115,6 +118,44 @@ impl TrimScope {
             1 => Self::AllFrames,
             2 => Self::KeyFrames,
             _ => Self::PFrames,
+        }
+    }
+}
+
+/// The P-frame inter luma transform types (`av2.inter_tx_types`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterTxTypes {
+    /// `DCT_DCT` only.
+    DctOnly,
+    /// `DCT_DCT` or `IDTX`, the reduced sets' inter choice.
+    DctIdtx,
+    /// The full sets (`reduced_tx_set_used = 0`), searched over the
+    /// [`FULL_SET_CANDIDATES`].
+    Full,
+}
+
+/// The types inter transforms of a [`InterTxTypes::Full`] frame retry
+/// besides `DCT_DCT`: the 2-D ADST combinations, which suit residuals
+/// growing away from a predicted edge. The FLIPADST types, IDTX and the
+/// 1-D types are left out to bound the search.
+const FULL_SET_CANDIDATES: [TxType; 3] = [TxType::AdstAdst, TxType::AdstDct, TxType::DctAdst];
+/// The type inter transforms of a [`InterTxTypes::DctIdtx`] frame retry.
+const IDTX_CANDIDATE: [TxType; 1] = [TxType::Idtx];
+
+impl InterTxTypes {
+    fn from_param(value: f32) -> Self {
+        match value.round() as u8 {
+            0 => Self::DctOnly,
+            1 => Self::DctIdtx,
+            _ => Self::Full,
+        }
+    }
+
+    fn candidates(self) -> &'static [TxType] {
+        match self {
+            Self::DctOnly => &[],
+            Self::DctIdtx => &IDTX_CANDIDATE,
+            Self::Full => &FULL_SET_CANDIDATES,
         }
     }
 }
@@ -520,8 +561,13 @@ impl CodecBackend for Av2Backend {
             planned
         };
         self.chroma_delta_q = self.frame_chroma_delta_q();
+        let inter_tx = InterTxTypes::from_param(self.params.inter_tx_types);
         // Lossless intra blocks infer DCT (WHT) whatever the set.
-        self.tx_set = if self.params.intra_tx_types >= 0.5 && self.qindex != 0 {
+        self.tx_set = if self.qindex == 0 {
+            TxSetMode::IntraDct
+        } else if !self.key && inter_tx == InterTxTypes::Full {
+            TxSetMode::Full
+        } else if self.params.intra_tx_types >= 0.5 {
             TxSetMode::IntraDctAdst
         } else {
             TxSetMode::IntraDct
@@ -543,6 +589,10 @@ impl CodecBackend for Av2Backend {
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             tx_set: self.tx_set,
+            inter_tx: InterTxSearch {
+                candidates: inter_tx.candidates(),
+                min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
+            },
             trim: self.trim_options(),
         };
         self.coder = Some(

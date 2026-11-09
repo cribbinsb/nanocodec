@@ -343,36 +343,51 @@ avmdec, dav2d and our decoder.
   - Rounding knobs (identity defaults): `av2.dc_rounding_delta_q7`,
     `av2.large_tx_rounding_delta_q7` (TX16+ AC). Quick PSNR: DC +16 and
     large +8 neutral, DC −8 +1.0%, large −8 +1.8%. Left for joint tuning.
-  - Inter transform types, plan (handed off): add `TxSetMode::Full`
-    (`reduced_tx_set_used = 0`) for P frames; extract
-    `default_inter_tx_type_set_cdf[2][3][4]`, `_idx_cdf[2][3]` (8),
-    `_offset_1_cdf[3]` (8), `_offset_2_cdf[3]` (4) and
-    `default_intra_ext_tx_cdf[1]` (7) through `gen_coeff_tables.py`. Inter
-    flow (`av2_write_tx_type`): eset 1 = ALL16 (TX4/8), 2 = DTT9_IDTX_1DDCT
-    (TX16); set flag (index < 8) then the idx CDF, else offset_1 / offset_2;
-    map with `av2_ext_tx_ind` / `av2_ext_tx_inv`. Intra blocks in such
-    frames code index 0 (always DCT_DCT in `av2_md_idx2type`), so no mode is
-    needed. AVM's defaults price inter DCT at ~3.5 bits per TX8 (ADST group
-    ~73% likely), so P frames need a search: retry the winning layout with
-    2-3 candidates (ADST_ADST, ADST_DCT, DCT_ADST) priced by the rate
-    estimator (`start_estimate` / `finish_estimate`), like
-    `refine_intra_type`. Kernels and decoder reconstruction exist.
-  - Not done / next: inter transform types need `reduced_tx_set_used = 0`
-    (inter `ALL16` CDFs `inter_tx_type_set/idx/offset_1/offset_2`, intra
-    then signals the 7-type mode-dependent set: `av2_md_idx2type`); the
-    kernels and decoder reconstruction exist. Inter IDTX is already legal
-    (set 1/2) but not searched (camera content rarely gains). TCQ and
+  - Inter transform types (branch `av2-intertx`, `av2.inter_tx_types`,
+    default 2): P frames code `reduced_tx_set_used = 0` (`TxSetMode::Full`).
+    Inter luma TX4/TX8 then signal `EXT_TX_SET_ALL16`, TX16
+    `EXT_TX_SET_DTT9_IDTX_1DDCT` (AVM `av2_write_tx_type` eset 1/2: set flag
+    `inter_tx_type_set`, then `inter_tx_type_idx` below 8 or
+    `inter_tx_type_offset_1/2`, mapped by `av2_ext_tx_inv`); TX32 keeps
+    `DCT_IDTX`. Intra blocks of those frames code `EXT_NEW_TX_SET` index 0
+    (`intra_ext_tx_cdf[1]`, 7 symbols; `DCT_DCT` in every
+    `av2_md_idx2type` row), so P-frame intra loses ADST_ADST. The five CDF
+    families come from `gen_coeff_tables.py` / `check_av2_cdf_models.py`.
+    Our decoder rejects the 1-D types (V_*/H_*: mrow/mcol scans) and other
+    intra indices; the encoder never emits them (`TxType::is_two_dimensional`).
+    - Cost caveat: under the full sets inter DCT is expensive (eob context
+      0: ~2.8 bits; far context: IDTX favoured), so mode 2 needs the search.
+    - Search (`refine_inter_types`): after the layout choice, each luma
+      transform of the winning layout with >= `av2.inter_tx_min_nonzero`
+      (2) DCT levels is recoded with ADST_ADST, ADST_DCT, DCT_ADST and
+      priced alone (`coeff::write_typed` in a rate estimate, contexts of
+      the earlier choices); the cheapest by λ·bits + SSE stays, then the
+      block is repriced against skip. Random decisions draw any 2-D type.
+    - Results (vs 0, same binary): J_real proxy-4 −0.7% (every clip
+      better on J; VMAF v1 static_cam22 +1.3%), proxy-6 −0.7% (full −0.8%,
+      low −0.5%; PSNR −0.5%, NEG −1.2%, MS-SSIM −0.7%, VMAF v1 +0.2%,
+      worst bodycam_antare +0.8%; every clip better on J). P frame
+      instructions +13% on the screened base (203M -> 229M), +7.5% after
+      rebasing on f3acd77 (160M -> 172M; key 1380M).
+    - Mode 1 (stay on set 1, search inter IDTX), proxy-4 vs 0: J_real
+      +0.3% (static_cam22 +0.9%, VMAF v1 +4.9%): IDTX alone does not pay
+      on camera content; kept as an option, not screened further.
+    - The typed kernels (`nc-dsp av2_txfm::typed`) were made per-side
+      monomorphic with zero-skipping inverses: key 2519M -> 2222M, P
+      217M -> 203M, byte-identical. They are still scalar and are most of
+      the search's cost; SIMD (generic over `I32Lanes`) is the next CPU cut,
+      then FLIPADST/IDTX candidates or a cheaper gate.
+  - Not done / next: TCQ and
     parity hiding: off; TCQ changes the dequantizer and coefficient
     contexts (a state machine), parity hiding drops one sign per block
     above `PHTHRESH` (cheap to decode, needs an encoder sign-hiding pass);
-    neither looks clearly worthwhile before a real RDOQ. SIMD for the typed
-    kernels if their CPU shows (non-DCT is a small share now).
+    neither looks clearly worthwhile before a real RDOQ.
 - **I5:** decision refinements:
   - regular 8-tap luma interpolation instead of bilinear, if AVM's regular
     filter equals AV1's (likely a large, cheap gain);
   - CfL;
   - delta-q / block QP;
-  - transform RD (intra ADST and trimming in I5e; inter types next).
+  - transform RD (intra ADST and trimming in I5e; inter types landed).
 - **I6:** delete the standalone picture encoders (`intra.rs`/`inter.rs`
   picture paths, `search.rs`, `motion.rs` search, `stream::Encoder`) and the
   `OWN_PICTURE_PIPELINE` hook (with the VP9 agent), plus a CI check that no

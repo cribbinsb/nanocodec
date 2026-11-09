@@ -1,9 +1,9 @@
 //! Mutable per-tile AV2 models for optional within-tile adaptation.
 //!
 //! Models preserve AVM identities even for equal defaults. Reset for each
-//! tile/frame while cross-frame context is disabled. RD trials price symbols
-//! from these models without adapting them (`entropy::Writer` estimates), so
-//! rejected trials never touch live state. Chroma DC signs in the current subset are bypass:
+//! tile/frame while cross-frame context is disabled. RD trials price and adapt
+//! a scratch copy of these models (`entropy::Writer` estimates), so rejected
+//! trials never touch live state. Chroma DC signs in the current subset are bypass:
 //! the separate sign plane defaults are retained for explicit future use.
 use crate::entropy::Cdf;
 #[path = "cdf_defaults.rs"]
@@ -20,6 +20,8 @@ impl<const N: usize> Initial<N> {
 }
 /// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).
 /// Axes are named in field documentation; there is no pointer/value deduplication.
+/// `Copy`: a rate estimate's scratch copy is then one ~8 KiB block copy
+/// instead of a field-by-field clone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileCdfs {
     /// AVM `av2_default_txb_skip_cdfs[q][a][b][c]` (q selected at construction; a/b are array axes).
@@ -62,8 +64,18 @@ pub struct TileCdfs {
     pub uv_br: [Cdf<4>; 4],
     /// AVM `default_inter_ext_tx_cdf[3][a][b]` (q selected at construction; a/b are array axes).
     pub inter_tx: [[Cdf<2>; 4]; 3],
+    /// AVM `default_inter_tx_type_set_cdf[a][b][c]` (q selected at construction; a/b are array axes).
+    pub inter_tx_set: [[[Cdf<2>; 4]; 3]; 2],
+    /// AVM `default_inter_tx_type_idx_cdf[a][b]` (q selected at construction; a/b are array axes).
+    pub inter_tx_idx: [[Cdf<8>; 3]; 2],
+    /// AVM `default_inter_tx_type_offset_1_cdf[a]` (q selected at construction; a/b are array axes).
+    pub inter_tx_offset1: [Cdf<8>; 3],
+    /// AVM `default_inter_tx_type_offset_2_cdf[a]` (q selected at construction; a/b are array axes).
+    pub inter_tx_offset2: [Cdf<4>; 3],
     /// AVM `default_intra_ext_tx_cdf[2][a]` (q selected at construction; a/b are array axes).
     pub intra_tx: [Cdf<2>; 4],
+    /// AVM `default_intra_ext_tx_cdf[1][a]` (q selected at construction; a/b are array axes).
+    pub intra_tx_full: [Cdf<7>; 4],
     /// AVM `default_txfm_do_partition_cdf[0][a][b]` (q selected at construction; a/b are array axes).
     pub tx_split: [[Cdf<2>; 9]; 2],
     /// AVM `default_txfm_4way_partition_type_reduced_cdf[0][a][b]` (q selected at construction; a/b are array axes).
@@ -161,7 +173,13 @@ impl TileCdfs {
             br_lf: defaults::BR_LF[q].map(Initial::build),
             uv_br: defaults::UV_BR[q].map(Initial::build),
             inter_tx: defaults::INTER_TX.map(|value| value.map(Initial::build)),
+            inter_tx_set: defaults::INTER_TX_SET
+                .map(|value| value.map(|value| value.map(Initial::build))),
+            inter_tx_idx: defaults::INTER_TX_IDX.map(|value| value.map(Initial::build)),
+            inter_tx_offset1: defaults::INTER_TX_OFFSET1.map(Initial::build),
+            inter_tx_offset2: defaults::INTER_TX_OFFSET2.map(Initial::build),
             intra_tx: defaults::INTRA_TX.map(Initial::build),
+            intra_tx_full: defaults::INTRA_TX_FULL.map(Initial::build),
             tx_split: defaults::TX_SPLIT.map(|value| value.map(Initial::build)),
             tx_partition: defaults::TX_PARTITION.map(|value| value.map(Initial::build)),
             split: defaults::SPLIT.map(Initial::build),
@@ -290,7 +308,28 @@ mod tests {
                     trace(v1, &mut hash);
                 }
             }
+            for v0 in &mut models.inter_tx_set {
+                for v1 in v0 {
+                    for v2 in v1 {
+                        trace(v2, &mut hash);
+                    }
+                }
+            }
+            for v0 in &mut models.inter_tx_idx {
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
+            }
+            for v0 in &mut models.inter_tx_offset1 {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.inter_tx_offset2 {
+                trace(v0, &mut hash);
+            }
             for v0 in &mut models.intra_tx {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.intra_tx_full {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.tx_split {

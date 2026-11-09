@@ -111,8 +111,20 @@ pub(crate) struct CoderOptions {
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
+    /// The inter luma transform-type search.
+    pub inter_tx: InterTxSearch,
     /// Trailing-level trimming ([`Trim`]), or `None` for none.
     pub trim: Option<TrimOptions>,
+}
+
+/// The luma transform types an inter block's winning layout retries per
+/// transform after its `DCT_DCT` coding, where the frame's set allows them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InterTxSearch {
+    /// The types tried besides `DCT_DCT` (empty: no search).
+    pub candidates: &'static [TxType],
+    /// Transforms whose `DCT_DCT` coding has fewer nonzero levels keep it.
+    pub min_nonzero: usize,
 }
 
 /// The intra mode and transform-layout search of a block.
@@ -308,6 +320,10 @@ pub(crate) struct BlockCoder {
     tx_prediction: Vec<u8>,
     /// One intra mode candidate's prediction, reused across candidates.
     mode_trial: Vec<u8>,
+    /// One inter transform-type candidate's levels, and the best type's
+    /// reconstruction ([`Self::refine_inter_types`]).
+    type_trial_levels: Vec<i32>,
+    type_best_pixels: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
@@ -364,6 +380,8 @@ impl BlockCoder {
             prediction: Default::default(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
             mode_trial: vec![0; MAX_PLANE_AREA],
+            type_trial_levels: vec![0; TxSize::Tx64.coded_len()],
+            type_best_pixels: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             last_luma_nonzero: 0,
@@ -1228,6 +1246,14 @@ impl BlockCoder {
             }
         }
         self.recycle(chroma);
+        if let Some((cost, coded, layout)) = &mut best
+            && self.refine_inter_types(coded, *layout, (x, y), source)?
+        {
+            *cost = self.trial_bits(x, y, size, |coder| {
+                coder.write_inter(block, Some((coded, *layout)))
+            })? * self.lambda()
+                + coded.distortion as f64;
+        }
         Ok(best)
     }
 
@@ -1276,6 +1302,148 @@ impl BlockCoder {
         Ok(chroma)
     }
 
+    /// The type of the next luma transform of an inter block: `DCT_DCT`, or
+    /// for random-decision blocks any type the frame's set allows at `tx`
+    /// (the search, [`Self::refine_inter_types`], runs afterwards).
+    fn random_inter_luma_type(&mut self, tx: TxSize) -> TxType {
+        let allowed = self.options.tx_set.luma_types(tx, true);
+        let lossless = self.lossless();
+        match self.random.as_mut() {
+            Some(random) if !allowed.is_empty() && !lossless => {
+                allowed[random.below(allowed.len() as u64) as usize]
+            }
+            _ => TxType::DctDct,
+        }
+    }
+
+    /// Retry each luma transform of an inter coding with the search's
+    /// candidate types ([`InterTxSearch`]), keeping per transform the
+    /// cheapest by its coefficient bits and squared error. Transforms are
+    /// visited in coding order with the entropy contexts of the earlier
+    /// choices, then the contexts are restored. Returns whether any type
+    /// changed. Only the winning layout is searched, as for intra
+    /// ([`Self::refine_intra_type`]).
+    fn refine_inter_types(
+        &mut self,
+        coded: &mut Coded,
+        layout: Layout,
+        (x, y): (usize, usize),
+        source: &Picture,
+    ) -> Result<bool> {
+        let tx = layout.tx(LUMA);
+        let allowed = self.options.tx_set.luma_types(tx, true);
+        let search = self.options.inter_tx;
+        if self.random.is_some()
+            || self.lossless()
+            || !search.candidates.iter().any(|t| allowed.contains(t))
+        {
+            return Ok(false);
+        }
+        let size = 1 << layout.block_log2;
+        let side = 1 << layout.plane_log2(LUMA);
+        let (len, width) = (tx.coded_len(), tx.width());
+        let area = width * width;
+        let saved = self.state.save_coeff_contexts(x, y, size);
+        let mut changed = false;
+        // Taken so the trials can borrow the coder; errors end the encode.
+        let mut level_buffer = std::mem::take(&mut self.type_trial_levels);
+        let trial_levels = &mut level_buffer[..len];
+        let mut pixel_buffer = std::mem::take(&mut self.type_best_pixels);
+        let best_pixels = &mut pixel_buffer[..area];
+        for (i, position) in layout.positions(LUMA, (x, y)).enumerate() {
+            let offset = (position.0 - x, position.1 - y);
+            let context = self.state.coeff_context(
+                LUMA,
+                position,
+                tx,
+                layout.plane_log2(LUMA),
+                true,
+                false,
+            )?;
+            let levels = &coded.levels[LUMA][i * len..(i + 1) * len];
+            let nonzero = levels.iter().filter(|&&l| l != 0).count();
+            if nonzero < search.min_nonzero.max(1) {
+                self.state.update_coeff_context(LUMA, position, tx, levels);
+                continue;
+            }
+            copy_from_block(&coded.pixels[LUMA], side, offset, width, best_pixels);
+            let dct_distortion = sse(
+                &self.quantizer.dsp,
+                source,
+                PlaneIndex::Y,
+                position,
+                width,
+                best_pixels,
+            );
+            let mut best = (
+                self.tx_rd_cost(levels, tx, context, TxType::DctDct, dct_distortion)?,
+                TxType::DctDct,
+                dct_distortion,
+            );
+            for &candidate in search.candidates.iter().filter(|t| allowed.contains(t)) {
+                let predicted = &mut self.tx_prediction[..area];
+                copy_from_block(&self.prediction[LUMA], side, offset, width, predicted);
+                let reconstructed = &mut self.tx_reconstruction[..area];
+                self.quantizer.code(
+                    (source, PlaneIndex::Y, position),
+                    (tx, candidate),
+                    predicted,
+                    trial_levels,
+                    reconstructed,
+                )?;
+                if trial_levels.iter().all(|&l| l == 0) {
+                    continue;
+                }
+                let distortion = sse(
+                    &self.quantizer.dsp,
+                    source,
+                    PlaneIndex::Y,
+                    position,
+                    width,
+                    &self.tx_reconstruction[..area],
+                );
+                let cost = self.tx_rd_cost(trial_levels, tx, context, candidate, distortion)?;
+                if cost < best.0 {
+                    best = (cost, candidate, distortion);
+                    coded.levels[LUMA][i * len..(i + 1) * len].copy_from_slice(trial_levels);
+                    best_pixels.copy_from_slice(&self.tx_reconstruction[..area]);
+                }
+            }
+            if best.1 != coded.luma_types[i] {
+                changed = true;
+                coded.luma_types[i] = best.1;
+                coded.distortion = coded.distortion - dct_distortion + best.2;
+                copy_into_block(&mut coded.pixels[LUMA], side, offset, width, best_pixels);
+            }
+            let levels = &coded.levels[LUMA][i * len..(i + 1) * len];
+            self.state.update_coeff_context(LUMA, position, tx, levels);
+        }
+        self.state.restore_coeff_contexts(&saved);
+        self.type_trial_levels = level_buffer;
+        self.type_best_pixels = pixel_buffer;
+        Ok(changed)
+    }
+
+    /// Rate-distortion cost of one luma transform's coefficients coded as
+    /// `tx_type` in `context`, with squared error `distortion`.
+    fn tx_rd_cost(
+        &mut self,
+        levels: &[i32],
+        tx: TxSize,
+        context: coeff::Context,
+        tx_type: TxType,
+        distortion: u64,
+    ) -> Result<f64> {
+        let kind = coeff::Kind {
+            set: self.options.tx_set,
+            tx_type,
+        };
+        self.writer.start_estimate();
+        let written = coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind);
+        let bits = self.writer.finish_estimate();
+        written.map(|()| bits * self.lambda() + distortion as f64)
+    }
+
     /// Quantize and reconstruct one plane of the current inter prediction
     /// into `coded`, returning that plane's squared error.
     fn code_inter_plane(
@@ -1293,6 +1461,11 @@ impl BlockCoder {
         let len = tx.coded_len();
         let area = tx.width() * tx.width();
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+            let tx_type = if plane == LUMA {
+                self.random_inter_luma_type(tx)
+            } else {
+                TxType::DctDct
+            };
             let offset = (position.0 - origin.0, position.1 - origin.1);
             let predicted = &mut self.tx_prediction[..area];
             copy_from_block(&self.prediction[plane], side, offset, tx.width(), predicted);
@@ -1300,11 +1473,16 @@ impl BlockCoder {
             let reconstructed = &mut self.tx_reconstruction[..area];
             self.quantizer.code(
                 (source, index, position),
-                (tx, TxType::DctDct),
+                (tx, tx_type),
                 predicted,
                 levels,
                 reconstructed,
             )?;
+            if plane == LUMA {
+                // All-zero transforms code no type and infer `DCT_DCT`.
+                let zero = levels.iter().fold(0, |bits, &c| bits | c) == 0;
+                coded.luma_types[i] = if zero { TxType::DctDct } else { tx_type };
+            }
             copy_into_block(
                 &mut coded.pixels[plane],
                 side,

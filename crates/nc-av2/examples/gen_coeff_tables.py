@@ -14,7 +14,8 @@ revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD
 assert revision == '966a7d7cd6fcf60360caf5dc413b2aeeb65e144d', revision
 # (name, dims, expression): dims start with the four quantizer categories
 # except for UNQUANTIZED; letters a, b, c, d index the dims in order.
-UNQUANTIZED = ('INTER_TX', 'INTRA_TX', 'TX_SPLIT', 'TX_PARTITION')
+UNQUANTIZED = ('INTER_TX', 'INTER_TX_SET', 'INTER_TX_IDX', 'INTER_TX_OFFSET1',
+               'INTER_TX_OFFSET2', 'INTRA_TX', 'INTRA_TX_FULL', 'TX_SPLIT', 'TX_PARTITION')
 specs = [
  ('SKIP', [4,2,5,10,2], 'av2_default_txb_skip_cdfs[a][b][c][d]'),
  ('V_SKIP', [4,12,2], 'av2_default_v_txb_skip_cdfs[a][b]'),
@@ -36,7 +37,12 @@ specs = [
  ('BR_LF', [4,14,4], 'av2_default_coeff_lps_lf_multi_cdfs[a][b]'),
  ('UV_BR', [4,4,4], 'av2_default_coeff_lps_multi_uv_cdfs[a][b]'),
  ('INTER_TX', [3,4,2], 'default_inter_ext_tx_cdf[3][a][b]'),
+ ('INTER_TX_SET', [2,3,4,2], 'default_inter_tx_type_set_cdf[a][b][c]'),
+ ('INTER_TX_IDX', [2,3,8], 'default_inter_tx_type_idx_cdf[a][b]'),
+ ('INTER_TX_OFFSET1', [3,8], 'default_inter_tx_type_offset_1_cdf[a]'),
+ ('INTER_TX_OFFSET2', [3,4], 'default_inter_tx_type_offset_2_cdf[a]'),
  ('INTRA_TX', [4,2], 'default_intra_ext_tx_cdf[2][a]'),
+ ('INTRA_TX_FULL', [4,7], 'default_intra_ext_tx_cdf[1][a]'),
  ('TX_SPLIT', [2,9,2], 'default_txfm_do_partition_cdf[0][a][b]'),
  ('TX_PARTITION', [2,14,7], 'default_txfm_4way_partition_type_reduced_cdf[0][a][b]'),
 ]
