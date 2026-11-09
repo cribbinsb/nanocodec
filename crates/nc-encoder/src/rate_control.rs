@@ -269,6 +269,19 @@ const CAP_STEP_FRAMES: u32 = 8;
 /// analyzer smooths its sensor-noise estimate): keys, which have no motion
 /// analysis of their own, keep the estimate of the frames before them.
 const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
+/// Re-codes `rate.recode_overflow` may spend on one frame.
+const MAX_RECODES: u32 = 2;
+/// Bits-versus-step slope the first re-code of a frame assumes. Static
+/// refinement bursts, which cause most overflows, are steep: VP9
+/// `static_chirla_s000c3_360p` qindex 177 -> 92 took 74 -> 12075 bytes, an
+/// exponent near 4. With the model's 1.1 the re-code came out 26x smaller
+/// than its room (H.264 `static_cam22` frame 4: 52.8 kbit, room 14.9 kbit,
+/// QP 44 -> 54, 2.0 kbit), wasting the refinement.
+const RECODE_FIRST_EXPONENT: f64 = 3.;
+/// Range of the slope a second re-code measures between two codings.
+const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
+/// Share of the buffer room a re-code aims at, a margin for the slope's error.
+const RECODE_FILL: f64 = 0.9;
 /// Model slot of key frames; inter roles follow at `INTER_MODEL + role`.
 const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
@@ -349,8 +362,13 @@ pub(crate) struct RateController {
     block_ratio: f64,
     /// `rate.key_repay_seconds`.
     key_repay_seconds: f64,
-    /// `rate.recode_overflow`.
-    recode_overflow: bool,
+    /// `rate.recode_overflow`: the buffer fullness re-codes keep frames
+    /// under, as a multiple of the capacity; 0 is off.
+    recode_ceiling: f64,
+    /// Re-codes of the current frame so far, and the (step, bits) of its
+    /// previous coding (`recode_quantizer`).
+    recodes_this_frame: u32,
+    recode_trial: Option<(f64, f64)>,
     last_key_index: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
@@ -367,6 +385,10 @@ pub(crate) struct RateController {
     /// The same leaky bucket drained at the target rather than the peak
     /// rate: what a strict-CBR receiver holds. Only frame dropping reads it.
     target_occupancy: f64,
+    /// That bucket replayed as `nceval`'s strict-CBR check does: not
+    /// clipped at the capacity, so its peak is the buffer fullness a
+    /// receiver sees (`rate.recode_overflow`).
+    strict_occupancy: f64,
     last_hint: f64,
     /// Complexity hint of the most recent inter frame (drop prediction).
     last_inter_hint: Option<f64>,
@@ -423,7 +445,9 @@ impl RateController {
             frames_since_key: 0,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
-            recode_overflow: params.recode_overflow >= 0.5,
+            recode_ceiling: f64::from(params.recode_overflow),
+            recodes_this_frame: 0,
+            recode_trial: None,
             ladder,
             last_key_index: 0,
             current_slot: KEY_MODEL,
@@ -433,6 +457,7 @@ impl RateController {
             last_index: 0,
             occupancy: 0.,
             target_occupancy: 0.,
+            strict_occupancy: 0.,
             last_hint: 1.,
             last_inter_hint: None,
             last_budget: 1.,
@@ -489,6 +514,7 @@ impl RateController {
         // it does not claim to preserve bytes already queued by a transport.
         self.occupancy = self.occupancy.min(s.capacity);
         self.target_occupancy = self.target_occupancy.min(s.capacity);
+        self.strict_occupancy = self.strict_occupancy.min(s.capacity);
         if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
             self.model = [None; MODEL_CLASSES];
         }
@@ -558,15 +584,14 @@ impl RateController {
             .min(self.strict_room())
             .max(1.)
     }
-    /// Bits the next frame may take without overflowing the buffer drained
-    /// at the target rate (what a strict-CBR receiver holds) when
-    /// `rate.recode_overflow` keeps that buffer; unbounded otherwise.
-    /// Budgeting into it, not only re-coding past it, keeps re-codes rare:
-    /// `static_london_bus` 150 kbps re-coded 56 of 150 frames when only the
-    /// re-code respected it.
+    /// Bits the next frame may take, with `rate.recode_overflow`, before the
+    /// buffer drained at the target rate (what a strict-CBR receiver holds)
+    /// would pass `recode_ceiling` times its capacity; unbounded otherwise.
+    /// The frame budget stays within it too, so a planned frame never aims
+    /// past the room that a re-code would enforce.
     fn strict_room(&self) -> f64 {
-        if self.recode_overflow {
-            self.settings.capacity - self.target_occupancy + self.uniform_budget()
+        if self.recode_ceiling > 0. {
+            self.recode_ceiling * self.settings.capacity - self.strict_occupancy
         } else {
             f64::INFINITY
         }
@@ -816,6 +841,8 @@ impl RateController {
             self.last_inter_hint = Some(h);
         }
         self.current = q;
+        self.recodes_this_frame = 0;
+        self.recode_trial = None;
         self.current_slot = slot;
         self.last_hint = h;
         self.last_index = index;
@@ -836,27 +863,42 @@ impl RateController {
     /// prediction (VP9 `static_chirla_s000c3_360p`: qindex 177 -> 92, 74 ->
     /// 12075 bytes); no model saw those bursts coming, and they caused most
     /// strict-CBR overruns, but they also buy real quality, so the frame is
-    /// re-coded only when the buffer cannot absorb it. The new step assumes
-    /// bits ∝ step^-rate_exponent, which overstates how far it must move
-    /// for such steep bursts: one re-code always fits or reaches the
-    /// maximum quantizer.
+    /// re-coded only when the buffer cannot absorb it, and only as much
+    /// coarser as it needs: the first re-code assumes the steep slope of
+    /// such bursts (`RECODE_FIRST_EXPONENT`), a second one (rare) the slope
+    /// measured between the two codings. At most `MAX_RECODES` per frame.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
         let room = self.strict_room();
         let size = bits as f64;
-        if !self.recode_overflow || size <= room || self.current >= self.settings.max {
+        if self.recode_ceiling <= 0.
+            || size <= room
+            || self.current >= self.settings.max
+            || self.recodes_this_frame >= MAX_RECODES
+        {
             return None;
         }
-        let step = self.steps[self.current as usize]
-            * (size / room.max(1.)).powf(1. / self.settings.config.rate_exponent);
+        let current_step = self.steps[self.current as usize];
+        let exponent = self
+            .recode_trial
+            .map_or(RECODE_FIRST_EXPONENT, |(step, trial_bits)| {
+                ((trial_bits / size).ln() / (current_step / step).ln())
+                    .clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
+            });
+        let goal = RECODE_FILL * room.max(1.);
+        let step = current_step * (size / goal).powf(1. / exponent);
         let quantizer = self.quantizer_for(step).max(self.current + 1);
         // The discarded coding is a real observation at its quantizer:
         // without it the models saw only the cheap re-codes and kept
         // planning frames that overflow (static_london_bus H.264 150 kbps
         // re-coded every frame from 37 on).
         self.learn(bits);
+        if self.recodes_this_frame == 0 {
+            self.stats.recoded_frames += 1;
+        }
+        self.recodes_this_frame += 1;
+        self.recode_trial = Some((current_step, size));
         self.current = quantizer;
-        self.last_predicted = room;
-        self.stats.recoded_frames += 1;
+        self.last_predicted = goal;
         Some(quantizer)
     }
 
@@ -946,6 +988,7 @@ impl RateController {
         self.frames_since_key = self.frames_since_key.saturating_add(1);
         self.occupancy = (self.occupancy - self.settings.peak / self.frame_fps).max(0.);
         self.target_occupancy = (self.target_occupancy - uniform).max(0.);
+        self.strict_occupancy = (self.strict_occupancy - uniform).max(0.);
         self.elapsed += 1. / self.frame_fps;
         self.stats.dropped_frames += 1;
         self.stats.key_loan_bits = self.scheduled_key_debt;
@@ -1021,6 +1064,7 @@ impl RateController {
         self.occupancy = self.occupancy.clamp(0., self.settings.capacity);
         self.target_occupancy =
             (self.target_occupancy + bits as f64 - uniform).clamp(0., self.settings.capacity);
+        self.strict_occupancy = (self.strict_occupancy + bits as f64 - uniform).max(0.);
         // Keep actual target debt even when it exceeds the physical buffer.
         // Clipping it independently of a large scheduled key loan invents
         // negative excess (and undeserved extra P budget). Response is already

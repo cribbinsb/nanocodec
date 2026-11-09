@@ -829,8 +829,10 @@ impl<B: CodecBackend> Encoder<B> {
         let first = self.identity_trial(plan).unwrap_or(plan);
         self.frame_quantizer = first.quantizer;
         let mut data = self.code_picture(&first, pictures, inter.as_ref(), &planner_params);
-        if let Some(recode) = self.recode_plan(plan, bit_count(&data)) {
-            // The frame would overflow the buffer: code it once more,
+        let mut codings = 1;
+        while let Some(recode) = self.recode_plan(plan, bit_count(&data), codings) {
+            codings += 1;
+            // The frame would overflow the buffer: code it again,
             // coarser (`RateController::recode_quantizer`).
             plan = recode;
             self.frame_quantizer = plan.quantizer;
@@ -900,17 +902,18 @@ impl<B: CodecBackend> Encoder<B> {
         Some(FramePlan { quantizer, ..plan })
     }
 
-    /// The quantizer to code the current frame at once more, if any: a
-    /// coarser one when rate control finds that its `bits` would overflow
-    /// the buffer, or the real `plan` after `identity_trial`.
+    /// The plan to code the current frame at once more, after `codings`
+    /// codings, if any: a coarser one when rate control finds that its
+    /// `bits` would overflow the buffer (`RateController::recode_quantizer`
+    /// bounds how often), or the real `plan` after `identity_trial`.
     /// Only backends that honour the recode contract are re-coded, and
     /// never under random decisions (whose generator has moved on).
-    fn recode_plan(&mut self, plan: FramePlan, bits: u64) -> Option<FramePlan> {
+    fn recode_plan(&mut self, plan: FramePlan, bits: u64, codings: u32) -> Option<FramePlan> {
         if !B::RECODE || self.random.is_some() {
             return None;
         }
         if self.recode_identity {
-            return Some(plan);
+            return (codings == 1).then_some(plan);
         }
         let planned = self.rate_control.as_mut()?.recode_quantizer(bits)?;
         let (quantizer, lambda_scale) = self.coded_quantizer(planned);
