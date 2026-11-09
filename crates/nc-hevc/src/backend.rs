@@ -26,7 +26,7 @@
 use std::cell::RefCell;
 
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
-use nc_dsp::{BlockSize, Dsp, HevcForwardStaging, HevcQuantizer, HevcTransform};
+use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, RefreshWindow,
@@ -225,19 +225,29 @@ impl FrameQuantization {
 
 /// The staged (AV1-butterfly) passes of the 16- and 32-point forwards:
 /// rows (`hevc.fast_forward16`, `hevc.fast_forward32`) and, on top of the
-/// 32-point rows, columns (`hevc.fast_forward32_columns`).
+/// 32-point rows, columns (`hevc.fast_forward32_columns`); and whether the
+/// exact column pass skips proven-zero column groups
+/// (`hevc.forward_zero_columns`, [`HevcForwardMode::zero_columns`]).
 #[derive(Debug, Clone, Copy)]
 struct FastForward {
-    staging16: HevcForwardStaging,
-    staging32: HevcForwardStaging,
+    mode16: HevcForwardMode,
+    mode32: HevcForwardMode,
 }
 
 impl FastForward {
     fn new(params: &HevcParams) -> Self {
+        let zero_columns = params.forward_zero_columns >= 0.5;
+        let mode = |staging| HevcForwardMode {
+            staging,
+            zero_columns,
+        };
         Self {
             // No 16-point column lever: see `fast_forward32_columns`.
-            staging16: Self::staging_of(params.fast_forward16, 0.0),
-            staging32: Self::staging_of(params.fast_forward32, params.fast_forward32_columns),
+            mode16: mode(Self::staging_of(params.fast_forward16, 0.0)),
+            mode32: mode(Self::staging_of(
+                params.fast_forward32,
+                params.fast_forward32_columns,
+            )),
         }
     }
 
@@ -250,12 +260,12 @@ impl FastForward {
         }
     }
 
-    /// The staging of an `n`-point forward.
-    fn staging(self, n: usize) -> HevcForwardStaging {
+    /// The mode of an `n`-point forward.
+    fn mode(self, n: usize) -> HevcForwardMode {
         match n {
-            16 => self.staging16,
-            32 => self.staging32,
-            _ => HevcForwardStaging::Exact,
+            16 => self.mode16,
+            32 => self.mode32,
+            _ => HevcForwardMode::EXACT,
         }
     }
 }
@@ -601,6 +611,14 @@ nc_encoder::param_group! {
         // until screened.
         fast_forward32_columns: 0.0, [0.0, 1.0],
             "encoder-only staged32-point column approximation on top of staged rows",
+        // Skip the exact column pass's 8-column groups the bound proves
+        // all quantise to zero, writing zero coefficients (levels unchanged;
+        // sign hiding and the trellis see zeros there). Applies with staged
+        // rows (`fast_forward16/32`). Lowlight 360p hevc-fast: the upper
+        // eight columns of 57-85% of transformed 16x16 blocks qualify.
+        // Default off (byte-identical) until screened.
+        forward_zero_columns: 0.0, [0.0, 1.0],
+            "encoder-only: zero proven-zero column groups of the staged-row forward instead of computing them",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
         // Full21 TRAIN PSNR/V1 BD+1.525%/+1.161%; held-out+.771%/+.011%.
@@ -1595,10 +1613,10 @@ impl HevcBackend {
         out: &mut [i32],
     ) -> bool {
         let n = transform.side();
-        let staging = self.fast_forward.staging(n);
-        if staging != HevcForwardStaging::Exact {
+        let mode = self.fast_forward.mode(n);
+        if mode.staging != HevcForwardStaging::Exact {
             self.dsp
-                .hevc_forward_staged_unless_zero(transform, residual, n, limit, staging, out)
+                .hevc_forward_staged_unless_zero(transform, residual, n, limit, mode, out)
         } else if n >= 16 {
             self.dsp
                 .hevc_forward_unless_zero(transform, residual, n, limit, out)

@@ -512,7 +512,7 @@ pub(crate) const DST4: [[i32; 4]; 4] = [
 pub(crate) type HevcForwardFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Forward DCT, returning false if every coefficient provably quantizes to zero.
 pub(crate) type HevcForwardBoundedFn =
-    unsafe fn(&[i16], usize, u32, &mut [i32], HevcForwardStaging) -> bool;
+    unsafe fn(&[i16], usize, u32, &mut [i32], HevcForwardMode) -> bool;
 
 /// Which passes of an encoder-side HEVC 16/32-point forward DCT run AV1's
 /// staged butterflies instead of HEVC's exact matrix (`generic::
@@ -528,6 +528,35 @@ pub enum HevcForwardStaging {
     /// Staged rows and columns.
     RowsAndColumns,
 }
+/// An encoder-side HEVC forward DCT: its [`HevcForwardStaging`], and
+/// whether the exact column pass writes zeros for every group of columns
+/// (one lane vector wide) whose coefficients the proven-zero bound shows
+/// all quantise to zero, instead of computing them (`zero_columns`). The
+/// quantised levels are unchanged; the raw coefficients there (all within
+/// the zero limit) become zero, which only steers sign hiding and the
+/// trellis, so it is an encoder approximation like staging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HevcForwardMode {
+    /// Which passes run AV1's staged butterflies.
+    pub staging: HevcForwardStaging,
+    /// Skip proven-zero column groups of the exact column pass.
+    pub zero_columns: bool,
+}
+
+impl HevcForwardMode {
+    /// HEVC's exact forward.
+    pub const EXACT: Self = Self::staged(HevcForwardStaging::Exact);
+
+    /// `staging` alone, every column computed.
+    #[must_use]
+    pub const fn staged(staging: HevcForwardStaging) -> Self {
+        Self {
+            staging,
+            zero_columns: false,
+        }
+    }
+}
+
 /// Inverse HEVC transform: row-major coefficients to row-major residual.
 pub(crate) type HevcInverseFn = unsafe fn(coeffs: &[i32], out: &mut [i32]);
 /// Forward H.264 4x4 transform of `out.len()` blocks, `blocks_wide` per row

@@ -4,7 +4,8 @@
 //! many more inputs.
 
 use super::{
-    DCT32, DST4, H264Quantizer, HevcForwardStaging, HevcQuantizer, HevcTransform, QUANT_MF_8X8_POS,
+    DCT32, DST4, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform,
+    QUANT_MF_8X8_POS,
 };
 use crate::{Dsp, Isa};
 
@@ -618,8 +619,10 @@ fn hevc_separate_quantisation_matches_in_place_at_all_qps() {
 }
 
 /// The encoder-side staged forwards under test.
-const STAGINGS: [HevcForwardStaging; 2] =
-    [HevcForwardStaging::Rows, HevcForwardStaging::RowsAndColumns];
+const STAGINGS: [HevcForwardMode; 2] = [
+    HevcForwardMode::staged(HevcForwardStaging::Rows),
+    HevcForwardMode::staged(HevcForwardStaging::RowsAndColumns),
+];
 
 #[test]
 fn hevc_staged_rows_bound_matches_full_approximation_and_isa() {
@@ -681,7 +684,7 @@ fn hevc_staged_rows_bound_matches_full_approximation_and_isa() {
                         if survives {
                             // Staged rows keep the horizontal-DC column exact,
                             // staged columns the 2-D DC.
-                            if staging == HevcForwardStaging::Rows {
+                            if staging.staging == HevcForwardStaging::Rows {
                                 for row in 0..n {
                                     assert_eq!(
                                         got[row * n],
@@ -703,6 +706,66 @@ fn hevc_staged_rows_bound_matches_full_approximation_and_isa() {
                             assert!(got[..n * n].iter().all(|&v| v == i32::MIN));
                         }
                         assert!(got[n * n..].iter().all(|&v| v == i32::MIN));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `zero_columns` changes only coefficients the bound proves quantise to
+/// zero (to zero), in whole lane groups, identically on every ISA, and
+/// never the proven-zero decision.
+#[test]
+fn hevc_zero_columns_only_zero_proven_coefficients() {
+    let [scalar, best] = dsps();
+    let mut rng = Rng(0x2c0f_5e11_2026_1109);
+    for log2 in [4, 5] {
+        let n = 1usize << log2;
+        let transform = HevcTransform::dct(log2).unwrap();
+        for amplitude in [2, 8, 40, 255] {
+            let mut input = vec![0i16; n * n];
+            for (r, row) in input.chunks_exact_mut(n).enumerate() {
+                for (c, value) in row.iter_mut().enumerate() {
+                    // Smooth horizontally on the right half, so high
+                    // column groups are often proven zero.
+                    let noise = if c < n / 2 {
+                        rng.next(amplitude)
+                    } else {
+                        rng.next(2)
+                    };
+                    *value = (noise + (r as i32 % 3)).clamp(-255, 255) as i16;
+                }
+            }
+            for limit in [0, 7, 31, 127, 511] {
+                for staging in STAGINGS {
+                    let skipping = HevcForwardMode {
+                        zero_columns: true,
+                        ..staging
+                    };
+                    let mut full = vec![0; n * n];
+                    let survives = scalar.hevc_forward_staged_unless_zero(
+                        transform, &input, n, limit, staging, &mut full,
+                    );
+                    let mut reference = None;
+                    for dsp in [&scalar, &best] {
+                        let mut got = vec![0; n * n];
+                        assert_eq!(
+                            dsp.hevc_forward_staged_unless_zero(
+                                transform, &input, n, limit, skipping, &mut got
+                            ),
+                            survives
+                        );
+                        if !survives {
+                            continue;
+                        }
+                        for (&g, &f) in got.iter().zip(&full) {
+                            assert!(g == f || (g == 0 && f.unsigned_abs() <= limit));
+                        }
+                        match &reference {
+                            Some(reference) => assert_eq!(&got, reference),
+                            None => reference = Some(got),
+                        }
                     }
                 }
             }

@@ -11,7 +11,7 @@ use core::arch::aarch64::{
 };
 
 use super::generic::{H264Forward8x8, HEVC_DEQUANT_LEVEL_LIMIT};
-use super::{H264Quantizer, HevcForwardStaging, HevcQuantizer};
+use super::{H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer};
 use crate::simd::neon::I32x4;
 use crate::txfm::neon_forward::transpose;
 
@@ -209,24 +209,17 @@ unsafe fn staged16_bounded(
     stride: usize,
     limit: u32,
     out: &mut [i32],
-    staging: HevcForwardStaging,
+    mode: HevcForwardMode,
 ) -> bool {
     use super::generic::{self as g, HevcFdct16};
     // SAFETY: checked caller slices and this entry enables NEON.
     unsafe {
-        if staging == HevcForwardStaging::Exact {
+        if mode.staging == HevcForwardStaging::Exact {
             g::hevc_forward_bounded::<crate::simd::neon::I32x4, HevcFdct16, 16, 4>(
-                residual, stride, limit, out, staging,
+                residual, stride, limit, out, mode,
             )
         } else {
-            let staged_columns = staging == HevcForwardStaging::RowsAndColumns;
-            g::hevc_forward_neon_rows::<HevcFdct16, 16, 4>(
-                residual,
-                stride,
-                limit,
-                out,
-                staged_columns,
-            )
+            g::hevc_forward_neon_rows::<HevcFdct16, 16, 4>(residual, stride, limit, out, mode)
         }
     }
 }
@@ -237,24 +230,17 @@ unsafe fn staged32_bounded(
     stride: usize,
     limit: u32,
     out: &mut [i32],
-    staging: HevcForwardStaging,
+    mode: HevcForwardMode,
 ) -> bool {
     use super::generic::{self as g, HevcFdct32};
     // SAFETY: checked caller slices and this entry enables NEON.
     unsafe {
-        if staging == HevcForwardStaging::Exact {
+        if mode.staging == HevcForwardStaging::Exact {
             g::hevc_forward_bounded::<crate::simd::neon::I32x4, HevcFdct32, 32, 5>(
-                residual, stride, limit, out, staging,
+                residual, stride, limit, out, mode,
             )
         } else {
-            let staged_columns = staging == HevcForwardStaging::RowsAndColumns;
-            g::hevc_forward_neon_rows::<HevcFdct32, 32, 5>(
-                residual,
-                stride,
-                limit,
-                out,
-                staged_columns,
-            )
+            g::hevc_forward_neon_rows::<HevcFdct32, 32, 5>(residual, stride, limit, out, mode)
         }
     }
 }

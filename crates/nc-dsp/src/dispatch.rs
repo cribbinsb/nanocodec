@@ -19,8 +19,9 @@ use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
 use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
-    self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardStaging, HevcQuantizer,
-    HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+    self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcForwardStaging,
+    HevcQuantizer, HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS,
+    QUANT_MF_8X8_POS,
 };
 use crate::convert::{self, ConvertFns};
 use crate::cpu::Isa;
@@ -2433,18 +2434,19 @@ impl Dsp {
                 stride,
                 zero_limit,
                 out,
-                HevcForwardStaging::Exact,
+                HevcForwardMode::EXACT,
             )
         }
     }
 
-    /// Encoder-only staged forward ([`HevcForwardStaging`]: rows, or rows and
-    /// columns) with the usual proven-zero certificate between the passes.
+    /// Encoder-only staged forward ([`HevcForwardMode`]: rows, or rows and
+    /// columns, optionally skipping proven-zero column groups) with the
+    /// usual proven-zero certificate between the passes.
     /// True writes approximate raw coefficients with an exact DC row and
     /// column; false leaves output untouched.
     ///
     /// # Panics
-    /// If the transform is not DCT16/32, `staging` is
+    /// If the transform is not DCT16/32, `mode.staging` is
     /// [`HevcForwardStaging::Exact`], or slices do not cover the block.
     pub fn hevc_forward_staged_unless_zero(
         &self,
@@ -2452,13 +2454,13 @@ impl Dsp {
         residual: &[i16],
         stride: usize,
         zero_limit: u32,
-        staging: HevcForwardStaging,
+        mode: HevcForwardMode,
         out: &mut [i32],
     ) -> bool {
         let n = transform.side();
         assert!(matches!(n, 16 | 32), "staged passes require DCT16/32");
         assert!(
-            staging != HevcForwardStaging::Exact,
+            mode.staging != HevcForwardStaging::Exact,
             "staged forward requires staging"
         );
         check_square_i16(n, residual.len(), stride);
@@ -2466,7 +2468,7 @@ impl Dsp {
         // SAFETY: supported ISA and checked slices; only 16/32-point DCTs.
         unsafe {
             (self.codec_txfm.hevc_forward_bounded[usize::from(transform.log2() - 2)])(
-                residual, stride, zero_limit, out, staging,
+                residual, stride, zero_limit, out, mode,
             )
         }
     }
