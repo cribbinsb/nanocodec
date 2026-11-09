@@ -255,11 +255,16 @@ Node profiles at head (crowd 720p 1200k, relaxed module, demo path incl. display
   (16x16 397 vs 150 ns, 8x8 129 vs 32), CDEF primary-only 8x8 4.6x, `find_dir` 3.6x,
   AV2 inverse DCT 32x32 5.5x / 16x16 4.8x.
 
-Next for AV1: a SIMD128 port of the guarded 16-bit inverse (`txfm/neon_inverse.rs`: L1-norm
-guard from `range_probe`, so every 8-bit stage clamp is the identity): `half_btf` as
-`i32x4.dot_i16x8_s` on interleaved pairs, single and equal weights as
-`i16x8.q15mulr_sat_s` (same rounding as `vqrdmulh`), 16/32/64; also covers the 8x8 inverse
-if the guard holds there. For AV2: its inverses the same way, and the deblocking path.
+| e9992b20 | Guarded 16-bit AV1 inverse DCTs written once (`txfm/narrow_inverse.rs`, trait `NarrowLanes`) with NEON and SIMD128 lanes; SIMD128 rotations by `i32x4.dot_i16x8_s` on interleaved pairs, single/equal weights by the rounding Q15 multiply; SIMD128 table uses it for 16x16..64x64 and the sparse forms | WASM AV1 decode-only 720p -3.9 %, 360p -2.8 %; kernels 16x16 397 -> 263 ns, 32x32 3306 -> 1626, 64 low8 14831 -> 2201; Jetson AV1 decode unchanged (-0.04 %); exact (checkasm all ISAs, 60 streams) |
+
+Next:
+- AV1 4x4/8x8 and the non-DCT 1-D types still run the 4-lane i32 generic (8x8 DCT 94 ns vs
+  AVX2 32); the narrow guard would need its own `range_probe` bound for idct8/adst.
+- AV2: deblocking ~20 % of WASM decode (`av2_decide`, `av2_chunk_ramps`, the
+  `av2_deblock_line` glue, `filter_picture`), then its inverses (32x32 5.5x / 16x16 4.8x
+  slower than AVX2; the same narrow treatment if AV2's ranges allow) and the per-frame
+  allocations in `tile_decoder::decode` (AV2 agent's code).
+- CDEF on SIMD128 (both codecs ~10-15 %): primary-only 8x8 is 4.6x AVX2.
 
 ## Next (by value)
 
