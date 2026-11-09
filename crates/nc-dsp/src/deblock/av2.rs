@@ -268,6 +268,8 @@ pub(crate) const AV2_RAMP_SHIFT: u32 = RAMP_SHIFT;
 /// Most samples a ramp moves on one side.
 pub(crate) const AV2_MAX_RAMP: usize = MAX_WIDTH;
 
+/// Scale of the edge step (the `· 4` of `step = (3 · Δ0 − Δ1) · 4`).
+pub(crate) const EDGE_STEP_SCALE: i32 = 4;
 /// Segments one [`Av2DecideFn`] call decides.
 pub(crate) const AV2_DECIDE_SEGMENTS: usize = 8;
 /// Samples a batched decision reads on each side of the edge, whatever the
@@ -291,24 +293,37 @@ pub(crate) struct Av2Segments {
     pub filters: [Av2EdgeFilter; AV2_DECIDE_SEGMENTS],
 }
 
-/// Decides the q-side width ([`choose_width`]) of every segment of an
-/// [`Av2Segments`]. The caller guarantees that [`AV2_DECIDE_REACH`] samples
-/// on each side of every line lie inside the plane.
-pub(crate) type Av2DecideFn =
-    unsafe fn(plane: &[u8], segments: &Av2Segments) -> [u8; AV2_DECIDE_SEGMENTS];
+/// What an [`Av2DecideFn`] returns for every segment of an [`Av2Segments`]:
+/// its q-side width ([`choose_width`]) and its lines' edge steps
+/// ([`edge_steps`]), which the ramps scale. The steps of a segment whose
+/// width is 0 are unspecified (it is never ramped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Av2Decisions {
+    pub widths: [u8; AV2_DECIDE_SEGMENTS],
+    pub steps: [[i32; AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
+}
 
-/// Scalar reference of [`Av2DecideFn`]: [`choose_width`] per segment.
-pub(crate) fn decide_segments(plane: &[u8], segments: &Av2Segments) -> [u8; AV2_DECIDE_SEGMENTS] {
-    core::array::from_fn(|s| {
-        let q0 = segments.q0 + s * AV2_EDGE_LINES * segments.along;
-        let line_at = |line: usize| Line::new(plane, q0 + line * segments.along, segments.across);
+/// Decides every segment of an [`Av2Segments`] ([`Av2Decisions`]). The
+/// caller guarantees that [`AV2_DECIDE_REACH`] samples on each side of every
+/// line lie inside the plane.
+pub(crate) type Av2DecideFn = unsafe fn(plane: &[u8], segments: &Av2Segments) -> Av2Decisions;
+
+/// Scalar reference of [`Av2DecideFn`]: [`choose_width`] and [`edge_steps`]
+/// per segment.
+pub(crate) fn decide_segments(plane: &[u8], segments: &Av2Segments) -> Av2Decisions {
+    let q0 = |s: usize| segments.q0 + s * AV2_EDGE_LINES * segments.along;
+    let widths = core::array::from_fn(|s| {
+        let line_at =
+            |line: usize| Line::new(plane, q0(s) + line * segments.along, segments.across);
         let width = choose_width(
             &line_at(0),
             &line_at(AV2_EDGE_LINES - 1),
             segments.filters[s],
         );
         width as u8
-    })
+    });
+    let steps = core::array::from_fn(|s| edge_steps(plane, q0(s), segments.across, segments.along));
+    Av2Decisions { widths, steps }
 }
 
 /// Decide the [`AV2_EDGE_LINES`] lines across one edge of `plane` (`q0`:
@@ -339,16 +354,40 @@ pub(crate) fn ramps_of_width(
     filter: Av2EdgeFilter,
     width_pos: usize,
 ) -> Option<Av2Ramps> {
+    let steps = edge_steps(plane, q0, across, along);
+    ramps_from_steps(q0, across, along, filter, width_pos, steps)
+}
+
+/// Per line of the segment at `q0`, the edge step `4 · (3 · (q0 − p0) −
+/// (q1 − p1))` before its clamp (it reads only p1..q1).
+pub(crate) fn edge_steps(
+    plane: &[u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+) -> [i32; AV2_EDGE_LINES] {
+    core::array::from_fn(|line| {
+        let line_q0 = q0 + line * along;
+        let at = |i: isize| i32::from(plane[line_q0.wrapping_add_signed(i * across as isize)]);
+        (3 * (at(0) - at(-1)) - (at(1) - at(-2))) * EDGE_STEP_SCALE
+    })
+}
+
+/// [`ramps_of_width`] from the segment's [`edge_steps`].
+pub(crate) fn ramps_from_steps(
+    q0: usize,
+    across: usize,
+    along: usize,
+    filter: Av2EdgeFilter,
+    width_pos: usize,
+    steps: [i32; AV2_EDGE_LINES],
+) -> Option<Av2Ramps> {
     let width_neg = width_pos.min(max_samples(filter.length_neg));
     if width_neg < 1 || width_pos < 1 {
         return None;
     }
     let clamp = i32::from(filter.q_threshold) * STEP_CLAMP[width_neg.max(width_pos) - 1];
-    let scaled = core::array::from_fn(|line| {
-        // The edge step reads only p1..q1: no `Line`, whose cache reads p2..q2.
-        let line_q0 = q0 + line * along;
-        let at = |i: isize| i32::from(plane[line_q0.wrapping_add_signed(i * across as isize)]);
-        let step = (3 * (at(0) - at(-1)) - (at(1) - at(-2))) * 4;
+    let scaled = steps.map(|step| {
         let step = step.clamp(-clamp, clamp);
         (
             step * RAMP_WEIGHT[width_neg - 1],

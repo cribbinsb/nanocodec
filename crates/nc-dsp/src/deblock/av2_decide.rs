@@ -19,15 +19,19 @@
 //!   four positions of each segment's line are gathered into one quad per
 //!   lane and split into position vectors by shifts.
 //!
+//! The segments' edge steps (`deblock::av2::edge_steps`, which the ramps
+//! scale) come from the same kind of loads: p1..q1 of each line.
+//!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs).
 
 #![allow(clippy::inline_always)]
 
 use super::av2::{
-    AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, Av2Segments, END_SHIFT, MAX_WIDTH,
-    THREE_SAMPLE_DISTANCE, THREE_SAMPLE_SIDE_SHIFT, THREE_SAMPLE_TRANSITION, TWO_SAMPLE_SIDE_SHIFT,
-    TWO_SAMPLE_TRANSITION, WIDE_TESTS, WIDE_TRANSITION_SHIFT, max_samples,
+    AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, Av2Decisions, Av2Segments,
+    EDGE_STEP_SCALE, END_SHIFT, MAX_WIDTH, THREE_SAMPLE_DISTANCE, THREE_SAMPLE_SIDE_SHIFT,
+    THREE_SAMPLE_TRANSITION, TWO_SAMPLE_SIDE_SHIFT, TWO_SAMPLE_TRANSITION, WIDE_TESTS,
+    WIDE_TRANSITION_SHIFT, max_samples,
 };
 use crate::simd::I32Lanes;
 
@@ -47,6 +51,10 @@ const BYTE_BITS: u32 = 8;
 const LAST_LINE_SHIFT: u32 = (AV2_EDGE_LINES as u32 - 1) * BYTE_BITS;
 /// Mask lanes: every bit set.
 const ALL_LANES: i32 = -1;
+/// The edge step reads p1..q1: positions −2..2 relative to q0.
+const STEP_FIRST: isize = -2;
+/// Weight of `q0 − p0` in the edge step.
+const STEP_CENTRE_WEIGHT: i32 = 3;
 
 /// Where a batch's samples are: per quad of positions, the vectors of the
 /// segments' first and last lines.
@@ -54,6 +62,8 @@ trait SegmentSamples<V> {
     /// `(first, last)` lines at positions `QUAD * quad − AV2_DECIDE_REACH`
     /// onwards (p8 is position 0 of quad 0).
     fn quad(&self, quad: usize) -> ([V; QUAD], [V; QUAD]);
+    /// p1, p0, q0, q1 of line `line` of every lane's segment.
+    fn step_samples(&self, line: usize) -> [V; QUAD];
 }
 
 /// The samples of a horizontal edge's segments (`along == 1`).
@@ -78,6 +88,17 @@ impl<V: I32Lanes> SegmentSamples<V> for RowSamples<'_> {
         }
         (first, last)
     }
+
+    #[inline(always)]
+    fn step_samples(&self, line: usize) -> [V; QUAD] {
+        core::array::from_fn(|j| {
+            let position = j as isize + STEP_FIRST;
+            let row = self.q0.wrapping_add_signed(position * self.across as isize);
+            V::load_u8_quads(&self.plane[row..])
+                .shr_logical(line as u32 * BYTE_BITS)
+                .and(V::splat(BYTE_MASK))
+        })
+    }
 }
 
 /// The samples of a vertical edge's segments (`across == 1`).
@@ -92,6 +113,13 @@ impl ColumnSamples<'_> {
     /// One quad of positions of line `line` of every lane's segment.
     #[inline(always)]
     fn gather<V: I32Lanes>(&self, quad: usize, line: usize) -> [V; QUAD] {
+        self.gather_at((quad * QUAD) as isize - AV2_DECIDE_REACH as isize, line)
+    }
+
+    /// Four positions from `first` (relative to q0) of line `line` of every
+    /// lane's segment.
+    #[inline(always)]
+    fn gather_at<V: I32Lanes>(&self, first: isize, line: usize) -> [V; QUAD] {
         let mut bytes = [0u8; QUAD * AV2_DECIDE_SEGMENTS];
         for (lane, lane_bytes) in bytes
             .as_chunks_mut::<QUAD>()
@@ -100,8 +128,8 @@ impl ColumnSamples<'_> {
             .take(V::LANES)
             .enumerate()
         {
-            let start = self.q0 + (lane * AV2_EDGE_LINES + line) * self.along + quad * QUAD
-                - AV2_DECIDE_REACH;
+            let start =
+                (self.q0 + (lane * AV2_EDGE_LINES + line) * self.along).wrapping_add_signed(first);
             lane_bytes.copy_from_slice(&self.plane[start..start + QUAD]);
         }
         let quads = V::load_u8_quads(&bytes);
@@ -119,6 +147,11 @@ impl<V: I32Lanes> SegmentSamples<V> for ColumnSamples<'_> {
     #[inline(always)]
     fn quad(&self, quad: usize) -> ([V; QUAD], [V; QUAD]) {
         (self.gather(quad, 0), self.gather(quad, AV2_EDGE_LINES - 1))
+    }
+
+    #[inline(always)]
+    fn step_samples(&self, line: usize) -> [V; QUAD] {
+        self.gather_at(STEP_FIRST, line)
     }
 }
 
@@ -338,19 +371,43 @@ fn bent<V: I32Lanes>(lines: &Lines<V>, f: &LaneFilters<V>, distance: usize, test
         .or(lines.bend(tested, false).gt(end))
 }
 
-/// Widths of all segments, `V::LANES` per step.
+/// The edge steps `4 · (3 · (q0 − p0) − (q1 − p1))` of line `line` of
+/// every lane's segment.
+#[inline(always)]
+fn edge_steps<V: I32Lanes, S: SegmentSamples<V>>(samples: &S, line: usize) -> V {
+    let [p1, p0, q0, q1] = samples.step_samples(line);
+    q0.sub(p0)
+        .mul_scalar(STEP_CENTRE_WEIGHT)
+        .sub(q1.sub(p1))
+        .mul_scalar(EDGE_STEP_SCALE)
+}
+
+/// Widths and edge steps of all segments, `V::LANES` per step. Steps are
+/// only computed for groups with a nonzero width (the others are never
+/// ramped, so their steps are left zero).
 #[inline(always)]
 fn decide<V: I32Lanes, S: SegmentSamples<V>>(
     segments: &Av2Segments,
     samples_at: impl Fn(usize) -> S,
-) -> [u8; AV2_DECIDE_SEGMENTS] {
+) -> Av2Decisions {
     let mut widths = [0i32; AV2_DECIDE_SEGMENTS];
+    let mut steps_by_line = [[0i32; AV2_DECIDE_SEGMENTS]; AV2_EDGE_LINES];
     for first in (0..AV2_DECIDE_SEGMENTS).step_by(V::LANES) {
         let q0 = segments.q0 + first * AV2_EDGE_LINES * segments.along;
         let lanes = LaneFilters::new(segments, first);
-        choose_widths(&samples_at(q0), &lanes).store(&mut widths[first..]);
+        let samples = samples_at(q0);
+        let group = choose_widths(&samples, &lanes);
+        group.store(&mut widths[first..]);
+        if group.count_nonzero() != 0 {
+            for (line, steps) in steps_by_line.iter_mut().enumerate() {
+                edge_steps(&samples, line).store(&mut steps[first..]);
+            }
+        }
     }
-    widths.map(|width| width as u8)
+    Av2Decisions {
+        widths: widths.map(|width| width as u8),
+        steps: core::array::from_fn(|s| core::array::from_fn(|line| steps_by_line[line][s])),
+    }
 }
 
 /// Decisions of a horizontal edge's segments (`along == 1`).
@@ -359,10 +416,7 @@ fn decide<V: I32Lanes, S: SegmentSamples<V>>(
 ///
 /// `V`'s ISA must be available.
 #[inline(always)]
-pub(crate) unsafe fn horizontal<V: I32Lanes>(
-    plane: &[u8],
-    segments: &Av2Segments,
-) -> [u8; AV2_DECIDE_SEGMENTS] {
+pub(crate) unsafe fn horizontal<V: I32Lanes>(plane: &[u8], segments: &Av2Segments) -> Av2Decisions {
     debug_assert!(segments.along == 1 && AV2_DECIDE_SEGMENTS.is_multiple_of(V::LANES));
     decide::<V, _>(segments, |q0| RowSamples {
         plane,
@@ -377,10 +431,7 @@ pub(crate) unsafe fn horizontal<V: I32Lanes>(
 ///
 /// `V`'s ISA must be available.
 #[inline(always)]
-pub(crate) unsafe fn vertical<V: I32Lanes>(
-    plane: &[u8],
-    segments: &Av2Segments,
-) -> [u8; AV2_DECIDE_SEGMENTS] {
+pub(crate) unsafe fn vertical<V: I32Lanes>(plane: &[u8], segments: &Av2Segments) -> Av2Decisions {
     debug_assert!(segments.across == 1 && AV2_DECIDE_SEGMENTS.is_multiple_of(V::LANES));
     decide::<V, _>(segments, |q0| ColumnSamples {
         plane,

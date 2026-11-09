@@ -73,10 +73,7 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
 }
 
 #[target_feature(enable = "neon")]
-unsafe fn av2_decide(
-    plane: &[u8],
-    segments: &super::av2::Av2Segments,
-) -> [u8; super::av2::AV2_DECIDE_SEGMENTS] {
+unsafe fn av2_decide(plane: &[u8], segments: &super::av2::Av2Segments) -> super::av2::Av2Decisions {
     use crate::simd::neon::I32x4;
     // SAFETY: NEON is enabled for this function (dispatch contract).
     unsafe {

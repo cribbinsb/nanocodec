@@ -1366,19 +1366,19 @@ impl Dsp {
                 // `with_isa`); the kernel indexes the plane, and the checks
                 // above keep AV2_DECIDE_REACH samples on each side of every
                 // line inside it.
-                let widths = unsafe { (self.deblock.av2_decide)(plane, &segments) };
-                for (s, (&filter, &width)) in chunk.iter().zip(&widths).enumerate() {
+                let decisions = unsafe { (self.deblock.av2_decide)(plane, &segments) };
+                for (s, (&filter, &width)) in chunk.iter().zip(&decisions.widths).enumerate() {
                     let Some(filter) = filter.filter(|_| width != 0) else {
                         continue;
                     };
                     let q0 = segments.q0 + s * AV2_EDGE_LINES * along;
-                    if let Some(ramps) = deblock::av2::ramps_of_width(
-                        plane,
+                    if let Some(ramps) = deblock::av2::ramps_from_steps(
                         q0,
                         across,
                         along,
                         filter,
                         usize::from(width),
+                        decisions.steps[s],
                     ) {
                         // SAFETY: as in `av2_deblock_edge`; the ramps move
                         // at most AV2_DECIDE_REACH samples on each side.

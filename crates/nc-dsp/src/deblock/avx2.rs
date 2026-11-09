@@ -75,10 +75,7 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn av2_decide(
-    plane: &[u8],
-    segments: &super::av2::Av2Segments,
-) -> [u8; super::av2::AV2_DECIDE_SEGMENTS] {
+unsafe fn av2_decide(plane: &[u8], segments: &super::av2::Av2Segments) -> super::av2::Av2Decisions {
     use crate::simd::avx2::I32x8;
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe {
