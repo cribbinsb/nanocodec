@@ -616,8 +616,10 @@ nc_encoder::param_group! {
         // sign hiding and the trellis see zeros there). Applies with staged
         // rows (`fast_forward16/32`). Lowlight 360p hevc-fast: the upper
         // eight columns of 57-85% of transformed 16x16 blocks qualify.
-        // Default off (byte-identical) until screened.
-        forward_zero_columns: 0.0, [0.0, 1.0],
+        // Default on: on vs off was byte-identical in 48/48 encodes (HEVC
+        // Default and Fast, 8 clips, QP 32/40/47, 60f); P instructions at
+        // QP 42 -1.0% Default / -1.7% Fast (x86), Jetson Fast -0.9..-1.8%.
+        forward_zero_columns: 1.0, [0.0, 1.0],
             "encoder-only: zero proven-zero column groups of the staged-row forward instead of computing them",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
