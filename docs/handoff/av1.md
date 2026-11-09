@@ -2,13 +2,20 @@
 
 ## Trellis (2026-11-09, trellis agent)
 
-`quant.trellis` = 1 runs the shared trellis (`nc-encoder` `trellis.rs`) on
-every coded transform block, with the exact AV1 coefficient contexts
-(`coeff_trellis.rs`). It is off in every preset. Details, numbers and next
-steps are in [trellis.md](trellis.md).
-- TRAIN J_real: with λ×1, 2 states and key frames off it was +0.3 at
-  k = 0.1 (quality −1.85%, dCPU +21.7%), so WORSE.
-- The loser is bodycam NEG; the gains are on lowlight, pan and crowd.
+The Default trellis-quantises P frames (cdd7bfba). The shared trellis
+(`nc-encoder` `trellis.rs`) runs with the exact AV1 coefficient contexts
+(`coeff_trellis.rs`) at λ×0.6, one survivor per position, chroma at 0.25,
+key frames off.
+
+| screen | quality (full / low) | J_real at k 0.1 | decision |
+|---|---|---|---|
+| TRAIN | −2.2% / −2.2% | −0.7 | BETTER, no guard |
+| VAL | −2.4% / −2.6% | −1.0 | BETTER, no guard |
+
+- **Cost:** P-frame CPU +15% host, +20% Jetson.
+- **Static clips are the weak class:** london_bus +3.3%, homes390 +1.1%.
+- **Fast** pins `quant.trellis` = 0.
+- Details, rejected settings and next steps: [trellis.md](trellis.md).
 
 ## Defaults chosen on VMAF v1, rechecked under J_real (2026-11-09, vmafneg-recheck agent)
 

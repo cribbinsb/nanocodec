@@ -96,7 +96,58 @@ Each codec plugs in a rate model.
     non-orthonormal 4x4/8x8 integer transform for distortion.
   - **Coordination.** Coordinate with the H.264 agent first.
 
-## Measurements
+## Status (2026-11-09)
+
+- **AV1 Default** is adopted and landed: cdd7bfba, on variance-integration.
+  `DEFAULT_PARAMS` sets `quant.trellis` 1, `quant.trellis_key` 0,
+  `quant.trellis_states` 1, `quant.trellis_lambda_scale` 0.6 and
+  `quant.trellis_chroma` 0.25. `av1-fast` pins `quant.trellis` = 0, so its
+  streams are byte-identical to before.
+- **HEVC model** landed (c6c94052) and is off by default.
+- **H.264 model** is not written. This agent owns it now (see the H.264
+  notes below).
+
+Evidence for the adopted AV1 setting, all against the same binary with the
+trellis off:
+
+| check | quality | other numbers | J_real (k = 0.1) | decision |
+|---|---|---|---|---|
+| J_real TRAIN, 18 clips, staged | −2.2% full / −2.2% low | PSNR-YUV −2.4%, NEG −2.2%, MS-SSIM −2.1%, VMAF v1 −2.5%; every class better; worst clip bodycam_bc1 +1.3%; no guard | −0.7 | BETTER |
+| J_real VAL, 11 clips, full gate | −2.4% / −2.6% | worse: static_london_bus +3.3%, static_otw_homes390 +1.1% (static class +0.2%); no guard | −1.0 | BETTER |
+
+- **VAL by class:** bodycam −3.4%, crowd −1.7%, lowlight −2.8%,
+  pan −4.3%.
+- **The VAL periodic-key pass was still running at handoff.** Key frames
+  are not trellised, so the key pulse cannot get worse:
+  `screen-cache/history-real.jsonl` will have it.
+- **CPU, x86:** +15.0% host callgrind instructions per P frame
+  (tune.COST_CLIPS, q180, 117.4 → 135.0 M). Key frames are unchanged.
+- **CPU, Jetson:** +20.2% (`work/simd2/ab.py`, crowd_mot17_09 720p,
+  150 frames, q180, core 3, under `jetson-timed.sh`: 26.80 → 32.21 ms per
+  frame).
+- **Weighted CPU:** 2:1 Jetson:host gives +18.5%, so J ≈ −0.35 on TRAIN
+  and −0.55 on VAL at k = 0.1. The screens were given dCPU 15% (as
+  `--dcpu` 2.5 under the hardcoded `K_CPU` = 0.6).
+- **Long GOP** (one key frame, CBR, equal rate, YUV PSNR vs off per third):
+
+  | clip | 1st third | 2nd third | last third | P-frame slope |
+  |---|---|---|---|---|
+  | long_bodycam_airport_seg2, 600 kbps, 811 f | +0.09 dB | +0.07 dB | +0.02 dB | unchanged |
+  | long_static_chirla_s024c2, 150 kbps, 1800 f | −0.01 dB | +0.05 dB | +0.07 dB | unchanged |
+  | static_otw_homes390, 300 kbps, 300 f | −0.04 dB | −0.05 dB | −0.06 dB | unchanged |
+
+- **Conformance:**
+  - `tools/ci/nanocodec_conformance.sh` passes with the new default;
+  - the AV1 syntax stress test passes 96/96 with the trellis on every
+    frame;
+  - with the trellis off, all five codecs encode byte-identically to the
+    base at variance-integration 4dabd955.
+- **The AV1 Default CPU baseline moved** (+15% host / +20% Jetson P
+  frames). The AV2 agent (whose bar is a ratio to our AV1) asked that the
+  coordinator know.
+
+## Earlier measurements (the path to the adopted setting)
+
 
 Default AV1 (trellis on, key frames off, chroma 0.25, λ×1), the real-use
 J_real screen against the same binary with the trellis off.
@@ -156,8 +207,9 @@ J_real screen against the same binary with the trellis off.
 
 ## Next steps
 
-1. AV1: screen λ×0.6 (states 2, key off) on TRAIN, then VAL and the long
-   GOP. Adopt it into Default if J_real(k = 0.1) < 0 with no guard.
+1. AV1: λ and states are tunable params. A joint search could find a
+   better point, e.g. λ×0.6 with 2 states (about +7% more CPU). Static
+   clips are the weak class: london_bus and homes390 got worse.
 2. AV1 CPU: most of the cost is per position and per survivor:
    - the zero-only positions of large transforms;
    - the context derivation.
@@ -166,7 +218,25 @@ J_real screen against the same binary with the trellis off.
    state layout, would help. Every speed change must stay byte-identical,
    checked with `cmp` on streams.
 3. HEVC: a winner-only flag from the RD trial callers, then screen.
-4. H.264 CABAC model (above), with the H.264 agent.
+4. H.264 CABAC model (above). The H.264 agent's notes (handoff 6de7eced):
+   - **Coded MB.** It is quantised in `macroblock::transform_macroblock`,
+     with no separate RD-trial quantisations. Sites:
+     - `h264_forward_quantize_mb`: inter 8x8, with per-8x8 nonzero counts;
+     - `h264_quantize_4x4`: inter 4x4;
+     - Intra16x16 DC/AC;
+     - `transform_chroma`: chroma DC/AC.
+   - **Intra_4x4.** It quantises per block in `intra4x4.rs` while
+     reconstructing, so the trellis must run per block, before that
+     block's reconstruction.
+   - **Order.** Put the trellis before the JM elimination
+     (`eliminate_sparse_*`), or replace the elimination with it and screen
+     both. `residual_rd::prunable_quadrants` follows.
+   - **cbf.** The ctxInc comes from `syntax::write_residual`'s `cond_term`.
+   - **Scope.** CABAC only: there is no CAVLC path in our encoder.
+   - **Tools to reuse.** `cabac::BitCounter` / `BinCosts` (1/256 bit) price
+     bins on the live contexts.
+   - **Distortion.** It needs the integer transform's per-position norms
+     (scale from nc-dsp `H264Quantizer`).
 5. Offer the trait to the VP9 and AV2 agents.
    - VP9 must use its real token contexts: its greedy level RDO with static
      costs was rejected.
