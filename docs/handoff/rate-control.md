@@ -197,6 +197,37 @@ keeps gaining ~0.06 dB per 16 frames, below what a 16-vs-16 test resolves),
 so a bit-saving cap costs quality there; the "noise-coding" waste only
 appears at much higher rates, where `rate.max_quality_qp` is the simple cap.
 
+### Flicker: what is free and what it costs (2026-11-09, for Mark's decision)
+
+Landed: `rate.level_step_scale` 0.5 (413ab20; J_real -0.0..-0.3%, flicker
+-0.03..-0.05 dB, bodycam worst-1% -26..-31%), AV2 `cadence_scale` 0.7
+(d0e3304; its board row now passes the flicker guard at J_real -6.9% vs our
+AV1), H.264 fixed-QP key offset 6 (da0fef0). Lowlight flicker is cadence
+plus per-frame RC jitter, not skip toggling (AV1 lowlight_pp22_004 cadence
+on/off/off+step 2: 0.19 / 0.12 / 0.06 dB).
+
+Beyond that, flicker costs J_real. CBR flicker set (lowlight_pp22_004,
+lowlight_city_night, lowlight_bdd_00c497ae, bodycam_antare_0815,
+crowd_mot20_02, pan_jaad_0117; AV2 with 3 pans), 150 f, vs the current
+default, best shape per codec:
+
+| Codec | Best cheap shape | dFlicker | J_real | J per -0.05 dB |
+|---|---|---:|---:|---:|
+| H.264 | cadence leaf penalty 0 | -0.04 dB | +1.0% | ~1.2% |
+| HEVC | cadence leaf penalty 0 | -0.04 dB | +0.8% | ~1.0% |
+| AV1 | cadence leaf penalty 0 | -0.06 dB | +1.0% | ~0.8% |
+| AV2 | cadence scale 0.7 (landed) | -0.08 dB | +1.8% | ~1.1% |
+
+Steeper shapes cost more per dB (AV1 base 2 / leaf 0: -0.11 dB at +2.8%;
+base 0.84 / leaf 0.84: -0.07..-0.11 dB at +3.2..+3.4%, guards fail). The
+board's remaining guards (H.264 vs openh264 +0.19 dB, AV1 lowlight vs SVT
++0.14..0.16, HEVC vs x265) would need roughly 0.15 dB more, i.e. ~3-5%
+J_real with the temporal cadence alone. Tried and parked: spatial cadence
+(rotating tiles; fixed QP -0.2 dB at +2.4..3.8%, CBR +7.6..9.2%), first-key
+size changes (matching, cap 0.2/0.3: pan -12..-15%, crowd +2..+11%, need
+motion information before frame 0). A 30-frame realuse study understated
+cadence changes ~10x (PROCEDURES "Horizon-dependent parameters").
+
 ### Content-adaptive periodic key boost (rejected, 2026-11-08)
 
 A periodic key's boost scaled by (intra/inter cost ratio / 10)^0.5, the ratio
