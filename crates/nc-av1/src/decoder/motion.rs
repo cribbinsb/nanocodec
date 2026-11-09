@@ -1,7 +1,9 @@
-//! The decoder's motion store: the references, vectors, inter mode and
-//! size of the block covering each 4x4 unit (AV1 §6.10 `RefFrames`,
-//! `Mvs`, `YModes`, `MiSizes`), as the reference MV stack
-//! (`super::mv_stack`, §7.10.2) reads them from blocks decoded earlier.
+//! The decoder's motion store: the references, vectors, inter mode,
+//! interpolation filters and size of the block covering each 4x4 unit
+//! (AV1 §6.10 `RefFrames`, `Mvs`, `YModes`, `InterpFilters`, `MiSizes`),
+//! as the reference MV stack (`super::mv_stack`, §7.10.2), the filter
+//! contexts, OBMC and warped motion read them from blocks decoded
+//! earlier.
 //!
 //! The stack reads only rows 1 to 5 above a block and columns 1 to 5 to
 //! its left (§7.10.2.2–3 scan rows -1, -3, -5, shifted by one for blocks
@@ -13,6 +15,7 @@
 //! is reused across frames without clearing.
 use super::block_size::BlockSize;
 use crate::backend::Av1Mv;
+use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
 
 /// `NONE` in `RefFrame[1]` (single prediction, §6.10.24).
 pub(crate) const NONE_FRAME: i8 = -1;
@@ -30,13 +33,16 @@ const CANDIDATE_REACH: usize = 5;
 )]
 pub(crate) enum InterMode {
     #[default]
-    NearestMv,
-    NearMv,
-    GlobalMv,
-    NewMv,
+    NearestMv = 0,
+    NearMv = 1,
+    GlobalMv = 2,
+    NewMv = 3,
 }
 
 impl InterMode {
+    /// Every mode, by discriminant.
+    const ALL: [Self; 4] = [Self::NearestMv, Self::NearMv, Self::GlobalMv, Self::NewMv];
+
     /// A mode that codes a vector difference (libaom
     /// `have_newmv_in_inter_mode`): counted for the `new_mv` context.
     pub(crate) fn has_new_mv(self) -> bool {
@@ -48,9 +54,16 @@ impl InterMode {
     }
 }
 
-/// Bits of the height in [`MotionCell`]'s packed size.
-const HEIGHT_BITS: u32 = 4;
-const HEIGHT_MASK: u8 = (1 << HEIGHT_BITS) - 1;
+/// Fields of [`MotionCell`]'s packed `info`: block width and height
+/// (log2 of 4x4 units), inter mode, vertical and horizontal filter.
+const WIDTH_SHIFT: u32 = 0;
+const HEIGHT_SHIFT: u32 = 3;
+const MODE_SHIFT: u32 = 6;
+const FILTER_Y_SHIFT: u32 = 10;
+const FILTER_X_SHIFT: u32 = 12;
+const SIZE_MASK: u16 = 7;
+const MODE_MASK: u16 = 15;
+const FILTER_MASK: u16 = 3;
 
 /// One 4x4 unit: the block covering it, in 12 aligned bytes (three
 /// 32-bit stores per unit when a block is recorded).
@@ -60,23 +73,27 @@ pub(crate) struct MotionCell {
     /// `Mvs[][][list]`; zero for unused lists.
     pub mv: [Av1Mv; 2],
     /// `RefFrames[][][list]`: [`INTRA_FRAME`] and [`NONE_FRAME`] for
-    /// intra blocks.
+    /// intra blocks, [`INTRA_FRAME`] second for inter-intra.
     pub refs: [i8; 2],
-    /// The inter mode (meaningless for intra blocks).
-    pub mode: InterMode,
-    /// log2 of the block's width and height in 4x4 units, packed.
-    size_mi_log2: u8,
+    /// Size, mode and filters, packed (`*_SHIFT`).
+    info: u16,
 }
 
 impl MotionCell {
     /// An inter block of `size`.
-    pub(crate) fn inter(size: BlockSize, refs: [i8; 2], mode: InterMode, mv: [Av1Mv; 2]) -> Self {
-        Self {
-            mv,
-            refs,
-            mode,
-            size_mi_log2: (size.width_mi_log2() << HEIGHT_BITS) | size.height_mi_log2(),
-        }
+    pub(crate) fn inter(
+        size: BlockSize,
+        refs: [i8; 2],
+        mode: InterMode,
+        mv: [Av1Mv; 2],
+        filters: Av1Filters,
+    ) -> Self {
+        let info = (u16::from(size.width_mi_log2()) << WIDTH_SHIFT)
+            | (u16::from(size.height_mi_log2()) << HEIGHT_SHIFT)
+            | ((mode as u16) << MODE_SHIFT)
+            | ((filters.y as u16) << FILTER_Y_SHIFT)
+            | ((filters.x as u16) << FILTER_X_SHIFT);
+        Self { mv, refs, info }
     }
     /// An intra block of `size`.
     pub(crate) fn intra(size: BlockSize) -> Self {
@@ -85,6 +102,7 @@ impl MotionCell {
             [INTRA_FRAME, NONE_FRAME],
             InterMode::default(),
             [Av1Mv::ZERO; 2],
+            Av1Filters::both(Av1Filter::Regular),
         )
     }
     pub(crate) fn is_inter(&self) -> bool {
@@ -92,11 +110,23 @@ impl MotionCell {
     }
     /// `Num_4x4_Blocks_Wide` of the block.
     pub(crate) fn width_mi(&self) -> usize {
-        1 << (self.size_mi_log2 >> HEIGHT_BITS)
+        1 << ((self.info >> WIDTH_SHIFT) & SIZE_MASK)
     }
     /// `Num_4x4_Blocks_High` of the block.
     pub(crate) fn height_mi(&self) -> usize {
-        1 << (self.size_mi_log2 & HEIGHT_MASK)
+        1 << ((self.info >> HEIGHT_SHIFT) & SIZE_MASK)
+    }
+    /// The block's inter mode (meaningless for intra blocks).
+    pub(crate) fn mode(&self) -> InterMode {
+        InterMode::ALL[usize::from((self.info >> MODE_SHIFT) & MODE_MASK)]
+    }
+    /// The block's interpolation filters (`InterpFilters`).
+    pub(crate) fn filters(&self) -> Av1Filters {
+        let filter = |shift: u32| Av1Filter::ALL[usize::from((self.info >> shift) & FILTER_MASK)];
+        Av1Filters {
+            x: filter(FILTER_X_SHIFT),
+            y: filter(FILTER_Y_SHIFT),
+        }
     }
 }
 

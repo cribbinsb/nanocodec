@@ -77,10 +77,6 @@ impl TxSize {
         };
         Self::new(w, h)
     }
-    /// The square transform of side `1 << side_log2`.
-    pub(crate) fn square(side_log2: u8) -> Option<Self> {
-        Self::new(side_log2, side_log2)
-    }
     /// The size as the inverse-transform kernels take it.
     pub(crate) fn dsp(self) -> Av1TxSize {
         self.0

@@ -4,15 +4,12 @@
 //! `tools/ci/av1_conformance.sh` reports per vector, so they double as the
 //! conformance gap list.
 use super::frame_header::{
-    CdefParams, FrameHeader, FrameSize, FrameType, GlobalMotion, INTERP_SWITCHABLE, LoopFilter,
-    Restoration, TOTAL_REFS, TxMode, WarpType,
+    CdefParams, FrameHeader, FrameSize, FrameType, GlobalMotion, LoopFilter, Restoration,
+    TOTAL_REFS, TxMode,
 };
 use super::sequence::Sequence;
 use crate::obu::FrameKind;
 use nc_common::decode::DecodeError;
-
-/// Interpolation filter the block layer predicts with (`EIGHTTAP`).
-const INTERP_EIGHTTAP: u8 = 0;
 
 fn unsupported(tool: &'static str) -> Result<(), DecodeError> {
     Err(DecodeError::Unsupported(tool))
@@ -128,24 +125,6 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     }
     if h.reference_select {
         unsupported("AV1 compound prediction")?;
-    }
-    if h.is_motion_mode_switchable {
-        unsupported("AV1 OBMC and warped motion")?;
-    }
-    if h.interpolation_filter == INTERP_SWITCHABLE || h.interpolation_filter != INTERP_EIGHTTAP {
-        unsupported("AV1 interpolation filters other than EIGHTTAP")?;
-    }
-    if h.allow_high_precision_mv {
-        unsupported("AV1 high-precision motion vectors")?;
-    }
-    if h.use_ref_frame_mvs {
-        unsupported("AV1 temporal motion vectors")?;
-    }
-    if h.global_motion
-        .iter()
-        .any(|gm| gm.kind != WarpType::Identity)
-    {
-        unsupported("AV1 global motion")?;
     }
     Ok(())
 }

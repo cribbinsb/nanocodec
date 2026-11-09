@@ -354,7 +354,7 @@ pub fn av1_setup_shear(m: &[i32; 6]) -> Option<Av1Shear> {
 /// block relative to the current block's top-left sample, before
 /// (`source`) and after (`destination`) the neighbour's motion vector, as
 /// (x, y) in 1/8 luma samples.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Av1WarpSample {
     /// Neighbour centre (x, y).
     pub source: (i32, i32),

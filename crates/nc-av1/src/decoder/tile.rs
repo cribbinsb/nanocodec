@@ -1,9 +1,9 @@
 //! Tile decoding: the partition walk, block syntax, prediction and
 //! residuals of one tile (AV1 §5.11, §7.11–7.13), and the loop filters
-//! run on the result. Intra blocks of every size are decoded
-//! (`intra`, `residual`); inter blocks are the square ones of 8x8 and up
-//! that reference `LAST_FRAME`. Frame headers outside the subset are
-//! rejected earlier by `subset`.
+//! run on the result. Intra blocks (`intra`, `residual`) and
+//! single-reference inter blocks (`inter`, `inter_pred`,
+//! `inter_residual`) of every size are decoded. Frame headers outside the
+//! subset are rejected earlier by `subset`.
 use super::availability::DecodedUnits;
 use super::block_info::{BlockContexts, BlockInfo, ChromaSmooth, Neighbours, TxContexts};
 use super::block_size::{BlockSize, MI_SIZE_LOG2};
@@ -11,25 +11,26 @@ use super::cdef::{self, CdefMap};
 use super::cdf::Cdfs;
 use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
-use super::frame_header::{INTRA_FRAME, LAST_FRAME};
-use super::motion::{InterMode, MotionCell, MotionGrid, NONE_FRAME};
-use super::mv_stack::{MvBlock, MvFrame, MvStack, find_mv_stack};
+use super::frame_header::{INTRA_FRAME, TOTAL_REFS};
+use super::motion::{InterMode, MotionCell, MotionGrid};
+use super::motion_field::{MotionField, SavedMotion};
+use super::mv_stack::MvFrame;
 use super::subset::FrameParameters;
-use super::transform::TxSize;
-use crate::backend::{
-    Av1Mv, Block, Dsp, FrameKind, HORZ_ALIKE, Picture, PlaneIndex, SINGLE_REF_SYMBOLS_FOR_LAST,
-    VERT_ALIKE, gather, inter,
-};
+use crate::backend::{Dsp, FrameKind, HORZ_ALIKE, Picture, PlaneIndex, VERT_ALIKE, gather};
 use crate::decoder_range::SymbolReader;
 use crate::tables::Partition;
 use crate::tables::{AC_QLOOKUP, DC_QLOOKUP};
-use crate::txsize::{TX_4X4_LOG2, TxSplit};
 use nc_common::decode::DecodeError;
-use nc_dsp::{Av1TxType, CdefSource};
+use nc_dsp::CdefSource;
 
+mod inter;
+mod inter_pred;
+mod inter_residual;
 mod intra;
 mod lr_units;
 mod residual;
+
+pub(super) use inter::InterTools;
 
 pub(super) use lr_units::LrUnitReader;
 
@@ -48,6 +49,10 @@ pub(super) struct FrameMaps {
     cdef: CdefMap,
     /// The unfiltered samples CDEF reads.
     cdef_source: CdefSource,
+    /// The luma transforms of the inter block being decoded.
+    tx_leaves: Vec<inter_residual::TxLeaf>,
+    /// Inter prediction scratch.
+    prediction: inter_pred::PredictionScratch,
 }
 
 impl FrameMaps {
@@ -58,6 +63,8 @@ impl FrameMaps {
             edges: EdgeMap::default(),
             cdef: CdefMap::default(),
             cdef_source: CdefSource::new(),
+            tx_leaves: Vec::new(),
+            prediction: inter_pred::PredictionScratch::default(),
         }
     }
 }
@@ -79,7 +86,15 @@ pub(super) struct FrameDecoder<'a> {
     /// Dequantiser steps of each plane.
     steps: [Steps; 3],
     pub(super) recon: Picture,
-    reference: Option<&'a Picture>,
+    /// The reference pictures by reference name (`LAST_FRAME` ..
+    /// `ALTREF_FRAME`; index 0 unused).
+    references: [Option<&'a Picture>; TOTAL_REFS],
+    /// The frame's inter tools.
+    inter_tools: InterTools,
+    /// The projected motion field (`use_ref_frame_mvs`).
+    field: &'a MotionField,
+    /// The vectors the frame keeps for later frames.
+    pub(super) saved_motion: Option<SavedMotion>,
     dsp: &'a Dsp,
     /// Transform-size contexts.
     txfm: TxContexts,
@@ -185,10 +200,12 @@ impl<'a> FrameDecoder<'a> {
         header: FrameParameters,
         cdfs: Box<Cdfs>,
         dsp: &'a Dsp,
-        reference: Option<&'a Picture>,
+        references: [Option<&'a Picture>; TOTAL_REFS],
         recon: Picture,
         maps: &'a mut FrameMaps,
         sequence_tools: SequenceTools,
+        inter_tools: InterTools,
+        field: &'a MotionField,
     ) -> Self {
         let (w, h) = (header.width, header.height);
         let (mi_cols, mi_rows) = (w / MI_SIZE, h / MI_SIZE);
@@ -207,7 +224,13 @@ impl<'a> FrameDecoder<'a> {
             force_integer_mv: header.force_integer_mv,
             global_motion: header.global_motion,
             sign_bias: header.sign_bias,
+            use_ref_frame_mvs: inter_tools.use_ref_frame_mvs,
+            ref_offsets: inter_tools.ref_offsets,
         };
+        let saved_motion = inter_tools
+            .saved_sides
+            .filter(|_| header.kind == FrameKind::Inter)
+            .map(|_| SavedMotion::new(mi_cols, mi_rows));
         let plane_steps = header
             .quant_deltas
             .map(|deltas| steps(header.base_q_idx, deltas));
@@ -228,7 +251,10 @@ impl<'a> FrameDecoder<'a> {
             left: [vec![0; sb_mi], vec![0; sb_mi / 2], vec![0; sb_mi / 2]],
             steps: plane_steps,
             recon,
-            reference,
+            references,
+            inter_tools,
+            field,
+            saved_motion,
             dsp,
             txfm: TxContexts::new(mi_cols),
             decoded: DecodedUnits::new(mi_cols, mi_rows, sequence_tools.superblock),
@@ -409,15 +435,6 @@ impl<'a> FrameDecoder<'a> {
             size,
         };
         let inter_frame = self.header.kind == FrameKind::Inter;
-        if inter_frame
-            && (self.superblock != BlockSize::BLOCK_64X64
-                || !size.is_square()
-                || size.width_log2() < BlockSize::BLOCK_8X8.width_log2())
-        {
-            return Err(DecodeError::Unsupported(
-                "AV1 rectangular, 4xN and 128x128-superblock blocks in inter frames",
-            ));
-        }
         let near = self.maps.blocks.neighbours(mi_col, mi_row);
         let skip = r.boolean(&mut self.cdfs.skip[near.skip_context()])?;
         if !skip {
@@ -426,12 +443,7 @@ impl<'a> FrameDecoder<'a> {
         let inter =
             inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
         if inter {
-            let square = Block {
-                x: mi_col * MI_SIZE,
-                y: mi_row * MI_SIZE,
-                log2_size: size.width_log2(),
-            };
-            self.inter_block(r, square, near, skip)
+            self.inter_block(r, block, near, skip)
         } else {
             self.intra_block(r, block, near, skip)
         }
@@ -477,97 +489,66 @@ impl<'a> FrameDecoder<'a> {
         }
         self.decoded.mark(at, units);
         if !intra_frame {
-            self.maps.motion.fill(at, MotionCell::intra(block.size));
+            self.record_motion(block, MotionCell::intra(block.size));
         }
         Ok(())
     }
-    /// A square inter block predicted from `LAST_FRAME` (§5.11.23): its
-    /// reference, mode and vector, transform tree, prediction and residual.
+    /// A single-reference inter block (§5.11.23): its mode info,
+    /// transform sizes, prediction and residual, then the state later
+    /// blocks and the loop filters read.
     fn inter_block(
         &mut self,
-        reader: &mut SymbolReader<'_>,
-        block: Block,
+        r: &mut SymbolReader<'_>,
+        block: BlockPos,
         near: Neighbours,
         skip: bool,
     ) -> Result<(), DecodeError> {
-        let (mi_col, mi_row) = (block.x / MI_SIZE, block.y / MI_SIZE);
-        let size = BlockSize::square(block.log2_size);
-        let counts = near.reference_counts();
-        for p in SINGLE_REF_SYMBOLS_FOR_LAST {
-            if reader.boolean(&mut self.cdfs.single_ref[counts.single_ref_context(p)][p])? {
-                return Err(DecodeError::Unsupported("AV1 reference other than LAST"));
-            }
-        }
-        let refs = [LAST_FRAME as i8, NONE_FRAME];
-        let top_right = (mi_row as isize - 1, (mi_col + size.width_mi()) as isize);
-        let stack = find_mv_stack(
-            &self.maps.motion,
-            &self.mv_frame,
-            MvBlock {
-                mi_col,
-                mi_row,
-                size,
-                refs,
-                top_right_decoded: self.decoded.luma_decoded(top_right.0, top_right.1),
-            },
-        );
-        let (mv, mode) = self.inter_mode(reader, &stack)?;
-        let split = if self.header.tx_mode_select {
-            self.inter_tx_split(reader, &block, skip)?
-        } else {
-            TxSplit::NONE
-        };
-        let leaves = split.leaves(block.log2_size);
+        let modes = self.inter_modes(r, block, near)?;
+        let at = (block.mi_col, block.mi_row);
+        // Recorded first: the chroma of 4-sample-wide blocks reads it.
+        self.record_motion(block, modes.cell(block.size));
+        self.read_inter_tx(r, block, skip)?;
+        let reference = modes.refs[0] as usize;
         // `GLOBALMV` is mode type 0, the other inter modes 1.
         let levels = self
             .levels
-            .get(LAST_FRAME, usize::from(mode != InterMode::GlobalMv));
+            .get(reference, usize::from(modes.mode != InterMode::GlobalMv));
         let edge_block = EdgeBlock {
-            size: (block.log2_size, block.log2_size),
+            size: (block.size.width_log2(), block.size.height_log2()),
             skipped_inter: skip,
             levels,
         };
-        let luma_tx = if let [(_, _, tx)] = leaves[..] {
-            Some((tx, tx))
-        } else {
-            for &(dx, dy, tx) in &leaves {
-                let origin = ((block.x + dx) / MI_SIZE, (block.y + dy) / MI_SIZE);
-                self.maps.edges.leaf(origin, (tx, tx), edge_block);
-            }
-            None
-        };
-        self.maps
-            .edges
-            .block((mi_col, mi_row), edge_block, luma_tx, true);
-        // Chroma takes the type of the luma transform at its position (the
-        // block's first: one chroma transform covers the block here).
-        let mut chroma_kind = Av1TxType::DctDct;
-        for plane in PlaneIndex::ALL {
-            let plane_leaves = if plane == PlaneIndex::Y {
-                &leaves[..]
-            } else {
-                &[(0, 0, block.log2_size)][..]
-            };
-            let first =
-                self.inter_plane(reader, &block, plane, mv, skip, plane_leaves, chroma_kind)?;
-            if plane == PlaneIndex::Y {
-                chroma_kind = first;
-            }
-        }
-        self.maps.motion.fill(
-            (mi_col, mi_row),
-            MotionCell::inter(size, refs, mode, [mv, Av1Mv::ZERO]),
+        self.record_inter_edges(block, edge_block);
+        self.predict_inter(block, &modes)?;
+        self.inter_residual(r, block, skip)?;
+        self.maps.blocks.fill(
+            block.mi_col,
+            block.mi_row,
+            BlockInfo::single(block.size, skip, reference),
         );
-        self.maps
-            .blocks
-            .fill(mi_col, mi_row, BlockInfo::single(size, skip, LAST_FRAME));
-        let side_mi = block.size() / MI_SIZE;
-        self.decoded.mark((mi_col, mi_row), (side_mi, side_mi));
-        if self.intra_edge_filter {
-            self.uv_smooth
-                .fill((mi_col, mi_row), (side_mi, side_mi), false);
+        let units = block.units();
+        self.decoded.mark(at, units);
+        if self.intra_edge_filter && block.has_chroma() {
+            let origin = (block.mi_col & !1, block.mi_row & !1);
+            let span = (units.0.max(2), units.1.max(2));
+            self.uv_smooth.fill(origin, span, false);
         }
         Ok(())
+    }
+    /// Record a block of an inter frame in the motion store, and its
+    /// vectors for later frames.
+    fn record_motion(&mut self, block: BlockPos, cell: MotionCell) {
+        let at = (block.mi_col, block.mi_row);
+        self.maps.motion.fill(at, cell);
+        if let (Some(saved), Some(sides)) = (&mut self.saved_motion, &self.inter_tools.saved_sides)
+        {
+            let (mi_cols, mi_rows) = (self.header.width / MI_SIZE, self.header.height / MI_SIZE);
+            let units = (
+                block.size.width_mi().min(mi_cols - block.mi_col),
+                block.size.height_mi().min(mi_rows - block.mi_row),
+            );
+            saved.record(at, units, &cell, *sides);
+        }
     }
     /// `read_cdef()` (§5.11.56) of a non-skipped block of `w4` x `h4`
     /// units: the first in its 64x64 filter block codes `cdef_idx`.
@@ -586,146 +567,5 @@ impl<'a> FrameDecoder<'a> {
             self.maps.cdef.set_index((mi_col, mi_row), (w4, h4), index);
         }
         Ok(())
-    }
-    /// The transform tree of a square inter block in a `TX_MODE_SELECT`
-    /// frame (§5.11.17 `read_var_tx_size`), updating the transform-size
-    /// contexts; a skipped block uses its largest transform.
-    fn inter_tx_split(
-        &mut self,
-        reader: &mut SymbolReader<'_>,
-        block: &Block,
-        skip: bool,
-    ) -> Result<TxSplit, DecodeError> {
-        let at = (block.x / MI_SIZE, block.y / MI_SIZE);
-        let side_mi = block.size() / MI_SIZE;
-        let side = block.size() as u8;
-        let fill =
-            |txfm: &mut TxContexts, at, mi: usize, side: u8| txfm.fill(at, (mi, mi), (side, side));
-        let block_log2 = block.log2_size;
-        let full = (block_log2, block_log2);
-        if skip {
-            fill(&mut self.txfm, at, side_mi, side);
-            return Ok(TxSplit::NONE);
-        }
-        let ctx = self.txfm.split_context(at, block_log2, full);
-        let mut split = TxSplit::NONE;
-        split.split = reader.boolean(&mut self.cdfs.txfm_split[ctx])?;
-        if !split.split {
-            fill(&mut self.txfm, at, side_mi, side);
-            return Ok(split);
-        }
-        let half = block_log2 - 1;
-        let half_mi = side_mi / 2;
-        if half == TX_4X4_LOG2 {
-            // An 8x8 block split into 4x4 transforms.
-            fill(&mut self.txfm, at, side_mi, 1 << half);
-            return Ok(split);
-        }
-        for i in 0..4 {
-            let quadrant = (at.0 + (i % 2) * half_mi, at.1 + (i / 2) * half_mi);
-            if TxSplit::flag_coded(1, half) {
-                let ctx = self.txfm.split_context(quadrant, block_log2, (half, half));
-                split.quadrants[i] = reader.boolean(&mut self.cdfs.txfm_split[ctx])?;
-            }
-            if split.quadrants[i] {
-                let quarter_mi = half_mi / 2;
-                for j in 0..4 {
-                    let leaf = (
-                        quadrant.0 + (j % 2) * quarter_mi,
-                        quadrant.1 + (j / 2) * quarter_mi,
-                    );
-                    fill(&mut self.txfm, leaf, quarter_mi.max(1), 1 << (half - 1));
-                }
-            } else {
-                fill(&mut self.txfm, quadrant, half_mi, 1 << half);
-            }
-        }
-        Ok(split)
-    }
-    fn inter_mode(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        stack: &MvStack,
-    ) -> Result<(Av1Mv, InterMode), DecodeError> {
-        if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()])? {
-            let index = self.drl_index(r, stack, 0)?;
-            let mv = self.cdfs.mv.read(r, stack.vector(index, 0))?;
-            return Ok((mv, InterMode::NewMv));
-        }
-        if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()])? {
-            return Ok((stack.global(0), InterMode::GlobalMv));
-        }
-        if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()])? {
-            return Ok((stack.vector(0, 0), InterMode::NearestMv));
-        }
-        let index = self.drl_index(r, stack, 1)?;
-        Ok((stack.vector(index, 0), InterMode::NearMv))
-    }
-    /// `RefMvIdx` from the `drl_mode` run starting at list position `first`
-    /// (0 for `NEWMV`, 1 for `NEARMV`; AV1 §5.11.23 `read_drl_mode`).
-    fn drl_index(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        stack: &MvStack,
-        first: usize,
-    ) -> Result<usize, DecodeError> {
-        let mut index = first;
-        for position in first..first + 2 {
-            if stack.count > position + 1 {
-                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(position)])? {
-                    break;
-                }
-                index = position + 1;
-            }
-        }
-        Ok(index)
-    }
-    /// Predict and reconstruct one plane of a square inter block with
-    /// vector `mv`; returns the type of its first transform. Chroma
-    /// transforms take `chroma_kind` where their set allows it.
-    #[allow(clippy::too_many_arguments)]
-    fn inter_plane(
-        &mut self,
-        reader: &mut SymbolReader<'_>,
-        block: &Block,
-        plane: PlaneIndex,
-        mv: Av1Mv,
-        skip: bool,
-        leaves: &[(usize, usize, u8)],
-        chroma_kind: Av1TxType,
-    ) -> Result<Av1TxType, DecodeError> {
-        let shift = usize::from(plane != PlaneIndex::Y);
-        let side = block.size() >> shift;
-        let (x, y) = (block.x >> shift, block.y >> shift);
-        let reference = self
-            .reference
-            .ok_or(DecodeError::Malformed("AV1 missing reference"))?;
-        let mut dst = self
-            .recon
-            .plane_mut(plane)
-            .region_mut(x as isize, y as isize, side, side)
-            .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
-        inter::predict(
-            self.dsp,
-            reference.plane(plane),
-            x,
-            y,
-            side,
-            mv,
-            shift != 0,
-            &mut dst,
-        );
-        let mut first = None;
-        for &(dx, dy, tx_log2) in leaves {
-            let tx = TxSize::square(tx_log2 - shift as u8)
-                .ok_or(DecodeError::Unsupported("AV1 transform size"))?;
-            let fills_block = tx_log2 == block.log2_size;
-            let (tx_x, tx_y) = (x + (dx >> shift), y + (dy >> shift));
-            let source = self.tx_type_source(plane, tx, true, 0, chroma_kind);
-            let kind =
-                self.transform_block(reader, plane, skip, tx, fills_block, (tx_x, tx_y), source)?;
-            first.get_or_insert(kind);
-        }
-        Ok(first.unwrap_or(Av1TxType::DctDct))
     }
 }

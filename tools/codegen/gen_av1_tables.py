@@ -35,6 +35,14 @@ CONSTANTS = {
     "INTRA_INTER_CONTEXTS": 4, "REF_CONTEXTS": 3, "SINGLE_REFS": 7,
     "TXFM_PARTITION_CONTEXTS": 21, "MAX_TX_CATS": 4, "TX_SIZE_CONTEXTS": 3, "MAX_TX_DEPTH": 2,
     "FILTER_INTRA_MODES": 5, "BLOCK_SIZES_ALL": 22,
+    "SWITCHABLE_FILTER_CONTEXTS": 16, "SWITCHABLE_FILTERS": 3, "INTER_MODE_CONTEXTS": 8,
+    "INTER_COMPOUND_MODES": 8, "INTERINTRA_MODES": 4, "MOTION_MODES": 3,
+    "MASKED_COMPOUND_TYPES": 2, "COMP_INTER_CONTEXTS": 5, "COMP_REF_TYPE_CONTEXTS": 5,
+    "UNI_COMP_REF_CONTEXTS": 3, "UNIDIR_COMP_REFS": 4, "FWD_REFS": 4, "BWD_REFS": 3,
+    "SKIP_MODE_CONTEXTS": 3, "COMP_INDEX_CONTEXTS": 6, "COMP_GROUP_IDX_CONTEXTS": 6,
+    "MAX_WEDGE_TYPES": 16, "RESTORE_SWITCHABLE_TYPES": 3, "DELTA_Q_PROBS": 3,
+    "DELTA_LF_PROBS": 3, "FRAME_LF_COUNT": 4, "SEG_TEMPORAL_PRED_CTXS": 3,
+    "SPATIAL_PREDICTION_PROBS": 3, "MAX_SEGMENTS": 8,
 }
 
 # (C name, source file, Rust name). CDF tables.
@@ -73,6 +81,34 @@ CDF_TABLES = [
      "COEFF_BASE_EOB_CDF"),
     ("av1_default_coeff_base_multi_cdfs", "av1/common/token_cdfs.h", "COEFF_BASE_CDF"),
     ("av1_default_coeff_lps_multi_cdfs", "av1/common/token_cdfs.h", "COEFF_BR_CDF"),
+    # Inter, segmentation, block delta and restoration syntax (the decoder).
+    ("default_switchable_interp_cdf", "av1/common/entropymode.c", "SWITCHABLE_INTERP_CDF"),
+    ("default_inter_compound_mode_cdf", "av1/common/entropymode.c",
+     "INTER_COMPOUND_MODE_CDF"),
+    ("default_interintra_cdf", "av1/common/entropymode.c", "INTERINTRA_CDF"),
+    ("default_interintra_mode_cdf", "av1/common/entropymode.c", "INTERINTRA_MODE_CDF"),
+    ("default_wedge_interintra_cdf", "av1/common/entropymode.c", "WEDGE_INTERINTRA_CDF"),
+    ("default_compound_type_cdf", "av1/common/entropymode.c", "COMPOUND_TYPE_CDF"),
+    ("default_wedge_idx_cdf", "av1/common/entropymode.c", "WEDGE_IDX_CDF"),
+    ("default_motion_mode_cdf", "av1/common/entropymode.c", "MOTION_MODE_CDF"),
+    ("default_obmc_cdf", "av1/common/entropymode.c", "OBMC_CDF"),
+    ("default_comp_inter_cdf", "av1/common/entropymode.c", "COMP_INTER_CDF"),
+    ("default_comp_ref_type_cdf", "av1/common/entropymode.c", "COMP_REF_TYPE_CDF"),
+    ("default_uni_comp_ref_cdf", "av1/common/entropymode.c", "UNI_COMP_REF_CDF"),
+    ("default_comp_ref_cdf", "av1/common/entropymode.c", "COMP_REF_CDF"),
+    ("default_comp_bwdref_cdf", "av1/common/entropymode.c", "COMP_BWDREF_CDF"),
+    ("default_skip_mode_cdfs", "av1/common/entropymode.c", "SKIP_MODE_CDF"),
+    ("default_compound_idx_cdfs", "av1/common/entropymode.c", "COMPOUND_IDX_CDF"),
+    ("default_comp_group_idx_cdfs", "av1/common/entropymode.c", "COMP_GROUP_IDX_CDF"),
+    ("default_switchable_restore_cdf", "av1/common/entropymode.c", "SWITCHABLE_RESTORE_CDF"),
+    ("default_wiener_restore_cdf", "av1/common/entropymode.c", "WIENER_RESTORE_CDF"),
+    ("default_sgrproj_restore_cdf", "av1/common/entropymode.c", "SGRPROJ_RESTORE_CDF"),
+    ("default_delta_q_cdf", "av1/common/entropymode.c", "DELTA_Q_CDF"),
+    ("default_delta_lf_multi_cdf", "av1/common/entropymode.c", "DELTA_LF_MULTI_CDF"),
+    ("default_delta_lf_cdf", "av1/common/entropymode.c", "DELTA_LF_CDF"),
+    ("default_segment_pred_cdf", "av1/common/entropymode.c", "SEGMENT_PRED_CDF"),
+    ("default_spatial_pred_seg_tree_cdf", "av1/common/entropymode.c",
+     "SPATIAL_PRED_SEG_TREE_CDF"),
 ]
 
 # (C name, source file, Rust name, Rust element type). Plain integer tables.
@@ -150,6 +186,7 @@ def find_initializer(text: str, name: str) -> tuple[list[int], str]:
 
 
 def evaluate(expr: str) -> int:
+    expr = " ".join(expr.split())  # declarations wrap across lines
     expr = re.sub(r"CDF_SIZE\(([^)]*)\)", r"(\1 + 1)", expr)
     for key, value in CONSTANTS.items():
         expr = re.sub(rf"\b{key}\b", str(value), expr)

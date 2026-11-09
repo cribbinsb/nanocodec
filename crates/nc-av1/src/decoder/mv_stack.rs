@@ -1,9 +1,8 @@
 //! The reference motion-vector stack of a block (AV1 §7.10.2
 //! `find_mv_stack`), read from the decoder's [`MotionGrid`]: single and
 //! compound references, blocks of every size, global motion candidates,
-//! the extra search of §7.10.2.12 and the contexts of the inter mode
-//! symbols. Temporal candidates (`use_ref_frame_mvs`) are not built yet;
-//! `subset` rejects frames that use them.
+//! temporal candidates from the motion field (§7.10.2.5–6), the extra
+//! search of §7.10.2.12 and the contexts of the inter mode symbols.
 //!
 //! The scan follows libaom `setup_ref_mv_list` (`av1/common/mvref_common.c`,
 //! BSD-2-Clause, see `THIRD_PARTY.md`), whose merged row/column weights
@@ -11,6 +10,7 @@
 use super::block_size::BlockSize;
 use super::frame_header::{GlobalMotion, TOTAL_REFS, WARPEDMODEL_PREC_BITS, WarpType};
 use super::motion::{INTRA_FRAME, MotionCell, MotionGrid};
+use super::motion_field::{MotionField, project_mv};
 use crate::backend::Av1Mv;
 
 /// `MAX_REF_MV_STACK_SIZE`.
@@ -42,6 +42,14 @@ const REFMV_CTX_MASK: u16 = 15;
 const GM_TRANS_ONLY_PREC_DIFF: u32 = WARPEDMODEL_PREC_BITS - 3;
 /// Eighths per sample.
 const SUBPEL_PER_SAMPLE: i32 = 8;
+/// Weight of a temporal candidate.
+const TEMPORAL_WEIGHT: u16 = 2;
+/// A temporal candidate this far (1/8 samples) from the global vector in
+/// a component sets `ZeroMvContext`.
+const TEMPORAL_GLOBAL_DISTANCE: i32 = 16;
+/// The superblock the temporal extension stays inside (64x64), 4x4
+/// units.
+const TEMPORAL_SUPERBLOCK_MI: i32 = 16;
 
 /// What a frame's MV stacks depend on beyond the motion store.
 #[derive(Debug, Clone)]
@@ -54,6 +62,10 @@ pub(crate) struct MvFrame {
     pub global_motion: [GlobalMotion; TOTAL_REFS],
     /// `RefFrameSignBias` per reference name.
     pub sign_bias: [bool; TOTAL_REFS],
+    /// `use_ref_frame_mvs`: temporal candidates from the motion field.
+    pub use_ref_frame_mvs: bool,
+    /// Order-hint distance from the frame to each reference.
+    pub ref_offsets: [i32; TOTAL_REFS],
 }
 
 /// The block a stack is built for.
@@ -134,6 +146,21 @@ fn round2_signed(value: i32, bits: u32) -> i32 {
     }
 }
 
+/// `lower_mv_precision` (§7.10.2.10).
+fn lower_precision(frame: &MvFrame, mv: Av1Mv) -> Av1Mv {
+    if frame.force_integer_mv {
+        return integer_precision(mv);
+    }
+    if frame.allow_high_precision_mv {
+        return mv;
+    }
+    let even = |v: i16| if v & 1 == 0 { v } else { v - v.signum() };
+    Av1Mv {
+        row: even(mv.row),
+        col: even(mv.col),
+    }
+}
+
 /// `lower_mv_precision` with `force_integer_mv` (§7.10.2.10): round
 /// each component to a whole sample, halves toward zero.
 fn integer_precision(mv: Av1Mv) -> Av1Mv {
@@ -197,6 +224,7 @@ fn global_mv(frame: &MvFrame, block: &MvBlock, name: i8) -> Av1Mv {
 /// The running state of one stack's scan.
 struct Scan<'a> {
     grid: &'a MotionGrid,
+    field: &'a MotionField,
     frame: &'a MvFrame,
     block: MvBlock,
     /// Block size in 4x4 units.
@@ -207,16 +235,24 @@ struct Scan<'a> {
     compound: bool,
     /// `NewMvCount` of the nearest candidates.
     new_mv_count: u32,
+    /// The temporal scan set `ZeroMvContext`.
+    zero_mv: bool,
 }
 
 /// The reference MV stack of `block` (§7.10.2).
-pub(crate) fn find_mv_stack(grid: &MotionGrid, frame: &MvFrame, block: MvBlock) -> MvStack {
+pub(crate) fn find_mv_stack(
+    grid: &MotionGrid,
+    field: &MotionField,
+    frame: &MvFrame,
+    block: MvBlock,
+) -> MvStack {
     let global = [
         global_mv(frame, &block, block.refs[0]),
         global_mv(frame, &block, block.refs[1]),
     ];
     let mut scan = Scan {
         grid,
+        field,
         frame,
         block,
         w4: block.size.width_mi() as i32,
@@ -230,6 +266,7 @@ pub(crate) fn find_mv_stack(grid: &MotionGrid, frame: &MvFrame, block: MvBlock) 
         },
         compound: block.refs[1] > INTRA_FRAME,
         new_mv_count: 0,
+        zero_mv: false,
     };
     scan.run();
     scan.stack
@@ -280,6 +317,9 @@ impl<'a> Scan<'a> {
         for weight in &mut self.stack.weights[..nearest_count] {
             *weight += REF_CAT_LEVEL;
         }
+        if self.frame.use_ref_frame_mvs {
+            self.temporal();
+        }
 
         // The top-left corner, then rows and columns 3 and 5 away.
         row_matches += self.corner(-1, -1, false);
@@ -294,7 +334,8 @@ impl<'a> Scan<'a> {
             }
         }
         let ref_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
-        self.stack.mode_context = mode_context(nearest_match, ref_match, self.new_mv_count);
+        self.stack.mode_context = mode_context(nearest_match, ref_match, self.new_mv_count)
+            | (u16::from(self.zero_mv) << GLOBALMV_OFFSET);
 
         let count = self.stack.count;
         sort_by_weight(&mut self.stack, 0, nearest_count);
@@ -341,6 +382,88 @@ impl<'a> Scan<'a> {
             }
             i += cand.height_mi();
         }
+    }
+
+    /// The temporal scan (§7.10.2.5, libaom's `allow_ref_frame_mvs` part
+    /// of `setup_ref_mv_list`): the motion field over the block, then
+    /// three positions below and right of it.
+    fn temporal(&mut self) {
+        let (w4, h4) = (self.w4, self.h4);
+        let rows = h4.min(MI_64X64);
+        let cols = w4.min(MI_64X64);
+        let step_h = if h4 >= MI_64X64 { MI_16X16 } else { MI_8X8 };
+        let step_w = if w4 >= MI_64X64 { MI_16X16 } else { MI_8X8 };
+        let mut first_available = false;
+        for row in (0..rows).step_by(step_h as usize) {
+            for col in (0..cols).step_by(step_w as usize) {
+                let found = self.add_temporal((row, col));
+                if (row, col) == (0, 0) {
+                    first_available = found;
+                }
+            }
+        }
+        if !first_available {
+            self.zero_mv = true;
+        }
+        let extend = (MI_8X8..MI_64X64).contains(&h4) && (MI_8X8..MI_64X64).contains(&w4);
+        if !extend {
+            return;
+        }
+        let (down, right) = (h4.max(MI_8X8), w4.max(MI_8X8));
+        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
+        let inside_superblock = |offset: i32, at: i32| {
+            (0..TEMPORAL_SUPERBLOCK_MI).contains(&((at & (TEMPORAL_SUPERBLOCK_MI - 1)) + offset))
+        };
+        for (row, col) in [(down, -2), (down, right), (down - 2, right)] {
+            if inside_superblock(row, mi_row) && inside_superblock(col, mi_col) {
+                self.add_temporal((row, col));
+            }
+        }
+    }
+
+    /// Add the temporal candidate of the 8x8 unit at 4x4 offset (`row`,
+    /// `col`) (§7.10.2.6, libaom `add_tpl_ref_mv`); returns whether the
+    /// field has one there.
+    fn add_temporal(&mut self, (row, col): (i32, i32)) -> bool {
+        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
+        // The odd 4x4 unit of each 8x8 unit.
+        let at_row = mi_row + if mi_row & 1 == 1 { row } else { row + 1 };
+        let at_col = mi_col + if mi_col & 1 == 1 { col } else { col + 1 };
+        let inside = (0..self.frame.mi_rows as i32).contains(&at_row)
+            && (0..self.frame.mi_cols as i32).contains(&at_col);
+        if !inside {
+            return false;
+        }
+        let Some(projected) = self.field.at(at_col as usize, at_row as usize) else {
+            return false;
+        };
+        let to_reference = |name: i8| {
+            let mv = project_mv(
+                projected.mv,
+                self.frame.ref_offsets[name as usize],
+                projected.offset,
+            );
+            lower_precision(self.frame, mv)
+        };
+        let lists = if self.compound { 2 } else { 1 };
+        let mut pair = [Av1Mv::ZERO; 2];
+        for (list, mv) in pair.iter_mut().enumerate().take(lists) {
+            *mv = to_reference(self.block.refs[list]);
+        }
+        if (row, col) == (0, 0) {
+            let far = |list: usize| {
+                let global = self.stack.global[list];
+                (i32::from(pair[list].row) - i32::from(global.row)).abs()
+                    >= TEMPORAL_GLOBAL_DISTANCE
+                    || (i32::from(pair[list].col) - i32::from(global.col)).abs()
+                        >= TEMPORAL_GLOBAL_DISTANCE
+            };
+            if (0..lists).any(far) {
+                self.zero_mv = true;
+            }
+        }
+        self.push(pair, TEMPORAL_WEIGHT);
+        true
     }
 
     /// The candidate at `(row_offset, col_offset)` from the block.
@@ -459,7 +582,7 @@ impl<'a> Scan<'a> {
     fn candidate_mv(&self, cand: &MotionCell, list: usize, target: usize) -> Av1Mv {
         let name = self.block.refs[target];
         let large = cand.width_mi().min(cand.height_mi()) >= MI_8X8 as usize;
-        if cand.mode.is_global()
+        if cand.mode().is_global()
             && large
             && self.frame.global_motion[name as usize].kind > WarpType::Translation
         {
@@ -489,7 +612,7 @@ impl<'a> Scan<'a> {
                 let mv = self.candidate_mv(cand, list, 0);
                 self.push([mv, Av1Mv::ZERO], weight);
                 matched = 1;
-                if count_new && cand.mode.has_new_mv() {
+                if count_new && cand.mode().has_new_mv() {
                     self.new_mv_count += 1;
                 }
             }
@@ -506,7 +629,7 @@ impl<'a> Scan<'a> {
         }
         let pair = [self.candidate_mv(cand, 0, 0), self.candidate_mv(cand, 1, 1)];
         self.push(pair, weight);
-        if count_new && cand.mode.has_new_mv() {
+        if count_new && cand.mode().has_new_mv() {
             self.new_mv_count += 1;
         }
         1

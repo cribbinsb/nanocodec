@@ -10,7 +10,7 @@ mod quant;
 mod tiles;
 
 pub(crate) use filters::{CdefParams, LoopFilter, LrType, Restoration};
-pub(crate) use motion::{GlobalMotion, WARPEDMODEL_PREC_BITS, WarpType};
+pub(crate) use motion::{GlobalMotion, WARPEDMODEL_PREC_BITS, WarpType, relative_distance};
 pub(crate) use quant::{DeltaParams, Quantization, Segmentation};
 pub(crate) use tiles::TileInfo;
 

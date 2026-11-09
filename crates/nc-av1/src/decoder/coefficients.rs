@@ -716,7 +716,7 @@ mod tests {
         ];
         for q in 0..4 {
             for encoder_tx in sizes {
-                let tx = TxSize::square(encoder_tx.log2()).unwrap();
+                let tx = TxSize::new(encoder_tx.log2(), encoder_tx.log2()).unwrap();
                 let mut encoder = CoeffCdfs::new(q);
                 let mut decoder = CoefficientCdfs::new(q);
                 let mut buffer = CoefficientBuffer::new();

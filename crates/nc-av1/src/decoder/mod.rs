@@ -31,6 +31,7 @@ use crate::decoder_range::SymbolReader;
 use block_size::BlockSize;
 use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
+use motion_field::{MotionField, ProjectionSource, SavedMotion};
 use nc_common::decode::{BitReader, DecodeError};
 use nc_common::{PictureRecycler, ShownPicture};
 use sequence::Sequence;
@@ -53,6 +54,7 @@ mod deblock;
 mod film_grain;
 mod frame_header;
 mod motion;
+mod motion_field;
 mod mv_stack;
 mod obu;
 mod restoration;
@@ -75,6 +77,9 @@ struct SavedFrame {
     picture: Picture,
     cdfs: Cdfs,
     header: SlotHeader,
+    /// The vectors kept for temporal prediction (empty unless the
+    /// sequence uses it).
+    motion: SavedMotion,
 }
 
 /// Stateful AV1 decoder: one temporal unit (low-overhead OBU format, as in
@@ -91,6 +96,8 @@ pub struct Decoder {
     pictures: PictureRecycler,
     /// The block layer's per-frame state, reused by every frame.
     maps: tile::FrameMaps,
+    /// The current frame's projected motion field.
+    field: MotionField,
     /// The frame the last successful [`Decoder::decode_shown`] showed,
     /// held until the next decode.
     shown: Option<Rc<SavedFrame>>,
@@ -116,6 +123,7 @@ impl Decoder {
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
             maps: tile::FrameMaps::new(),
+            field: MotionField::default(),
             shown: None,
         }
     }
@@ -242,6 +250,66 @@ impl Decoder {
         std::array::from_fn(|i| self.slots[i].as_deref().map(|s| &s.header))
     }
 
+    /// The inter tools of the frame of `header`, after projecting its
+    /// motion field (§7.9) when it uses temporal vectors.
+    fn inter_tools(
+        &mut self,
+        header: &FrameHeader,
+        seq: &Sequence,
+        references: &[Option<Rc<SavedFrame>>; frame_header::TOTAL_REFS],
+    ) -> tile::InterTools {
+        if header.use_ref_frame_mvs {
+            let sources = std::array::from_fn(|name| {
+                references[name].as_ref().map(|saved| ProjectionSource {
+                    header: &saved.header,
+                    motion: &saved.motion,
+                })
+            });
+            let mi = (header.size.mi_cols(), header.size.mi_rows());
+            self.field.estimate(seq, mi, header.order_hint, &sources);
+        }
+        tile::InterTools {
+            interpolation_filter: header.interpolation_filter,
+            switchable_motion_mode: header.is_motion_mode_switchable,
+            allow_warped_motion: header.allow_warped_motion,
+            interintra: seq.enable_interintra_compound,
+            dual_filter: seq.enable_dual_filter,
+            use_ref_frame_mvs: header.use_ref_frame_mvs,
+            ref_offsets: std::array::from_fn(|name| {
+                frame_header::relative_distance(seq, header.order_hint, header.order_hints[name])
+            }),
+            saved_sides: seq.enable_ref_frame_mvs.then(|| {
+                motion_field::reference_sides(seq, header.order_hint, &header.order_hints)
+            }),
+        }
+    }
+
+    /// The reference frames of an inter frame by reference name (index 0,
+    /// `INTRA_FRAME`, empty); none for intra frames.
+    ///
+    /// # Errors
+    /// An empty slot, or a reference whose size would need scaled
+    /// prediction: vectors scale from the reference's upscaled size to
+    /// this frame's coded size (§7.11.3.3).
+    fn references(
+        &self,
+        header: &FrameHeader,
+    ) -> Result<[Option<Rc<SavedFrame>>; frame_header::TOTAL_REFS], DecodeError> {
+        let mut references: [Option<Rc<SavedFrame>>; frame_header::TOTAL_REFS] = Default::default();
+        if header.frame_type.is_intra() {
+            return Ok(references);
+        }
+        for (name, &index) in header.ref_frame_idx.iter().enumerate() {
+            let saved = Rc::clone(self.slot(index)?);
+            let size = &saved.header.size;
+            if (size.upscaled_width, size.height) != (header.size.width, header.size.height) {
+                return Err(DecodeError::Unsupported("AV1 scaled references"));
+            }
+            references[name + 1] = Some(saved);
+        }
+        Ok(references)
+    }
+
     fn slot(&self, index: u8) -> Result<&Rc<SavedFrame>, DecodeError> {
         self.slots[usize::from(index)]
             .as_ref()
@@ -280,20 +348,8 @@ impl Decoder {
         } else {
             BlockSize::BLOCK_64X64
         };
-        let reference = if header.frame_type.is_intra() {
-            None
-        } else {
-            let saved = Rc::clone(self.slot(header.ref_frame_idx[0])?);
-            // Motion vectors scale from the reference's upscaled size to
-            // this frame's coded size (§7.11.3.3).
-            let reference = &saved.header.size;
-            if (reference.upscaled_width, reference.height)
-                != (header.size.width, header.size.height)
-            {
-                return Err(DecodeError::Unsupported("AV1 scaled references"));
-            }
-            Some(saved)
-        };
+        let references = self.references(header)?;
+        let inter_tools = self.inter_tools(header, &seq, &references);
         let cdfs = Box::new(if header.primary_ref_frame == PRIMARY_REF_NONE {
             Cdfs::new(coeff_cdf_q_ctx(params.base_q_idx))
         } else {
@@ -321,7 +377,7 @@ impl Decoder {
             coded,
             cdfs,
             &self.dsp,
-            reference.as_ref().map(|saved| &saved.picture),
+            std::array::from_fn(|name| references[name].as_ref().map(|saved| &saved.picture)),
             recon,
             &mut self.maps,
             tile::SequenceTools {
@@ -330,6 +386,8 @@ impl Decoder {
                 intra_edge_filter: seq.enable_intra_edge_filter,
                 cdef: seq.enable_cdef,
             },
+            inter_tools,
+            &self.field,
         );
         let mut reader = SymbolReader::new(tile_data)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;
@@ -346,6 +404,7 @@ impl Decoder {
             recon,
             cdfs,
             restoration: units,
+            saved_motion,
             ..
         } = state;
         let mut recon = self.upscale(recon, &header.size)?;
@@ -362,11 +421,12 @@ impl Decoder {
             picture: recon,
             cdfs: cdfs.saved(),
             header: slot_header(header),
+            motion: saved_motion.unwrap_or_default(),
         });
-        // Our hold on the reference ends here, so a slot the refresh
+        // Our hold on the references ends here, so a slot the refresh
         // replaces can hand its picture back for reuse instead of freeing
         // it (with the hold, every frame allocated and zeroed a new one).
-        drop(reference);
+        drop(references);
         self.refresh(&saved, header.refresh_frame_flags);
         if header.show_frame {
             return Ok(Some(saved));
@@ -421,6 +481,7 @@ impl Decoder {
                 picture,
                 cdfs: slot.cdfs.clone(),
                 header: slot.header.clone(),
+                motion: slot.motion.clone(),
             });
         }
     }

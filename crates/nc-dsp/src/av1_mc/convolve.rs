@@ -124,6 +124,35 @@ fn block_inter_prediction(
     }
 }
 
+/// [`Dsp::av1_predict`] by the scalar reference passes: shapes and
+/// filter combinations the SIMD kernels do not cover (kept out of line,
+/// away from the common case).
+#[inline(never)]
+fn predict_scalar(
+    filters: Av1Filters,
+    window: &PlaneView<'_>,
+    (w, h): (usize, usize),
+    (x, y): (Av1McAxis, Av1McAxis),
+    dst: &mut PlaneViewMut<'_>,
+) {
+    assert!(
+        dst.width() >= w && dst.height() >= h,
+        "AV1 prediction destination {}x{} is smaller than {w}x{h}",
+        dst.width(),
+        dst.height()
+    );
+    block_inter_prediction(
+        filters,
+        window,
+        (w, h),
+        (x, y),
+        INTER_ROUND1_FINAL,
+        |r, c, v| {
+            dst.row_mut(r)[c] = clip_pixel(v);
+        },
+    );
+}
+
 /// Panics unless the block size, positions and window are in range.
 fn check_prediction(
     window: &PlaneView<'_>,
@@ -191,6 +220,7 @@ impl Dsp {
     ///
     /// If a block edge is not 1 to 128, a position or step is out of range,
     /// the window is too small or `dst` does not cover the block.
+    #[inline]
     pub fn av1_predict(
         &self,
         filters: Av1Filters,
@@ -201,24 +231,9 @@ impl Dsp {
     ) {
         if let Some((filter, size, frac_x, frac_y)) = simd_case(filters, (w, h), (x, y)) {
             self.predict(filter, size, window, frac_x, frac_y, dst);
-            return;
+        } else {
+            predict_scalar(filters, window, (w, h), (x, y), dst);
         }
-        assert!(
-            dst.width() >= w && dst.height() >= h,
-            "AV1 prediction destination {}x{} is smaller than {w}x{h}",
-            dst.width(),
-            dst.height()
-        );
-        block_inter_prediction(
-            filters,
-            window,
-            (w, h),
-            (x, y),
-            INTER_ROUND1_FINAL,
-            |r, c, v| {
-                dst.row_mut(r)[c] = clip_pixel(v);
-            },
-        );
     }
 
     /// Predict a `w`x`h` block from `window` at compound precision (AV1

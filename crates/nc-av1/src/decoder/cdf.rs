@@ -8,17 +8,11 @@ use crate::cdf::{Cdf, FromDefaults, ResetCounters};
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF,
-    INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF,
-    TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    INTERINTRA_CDF, INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF,
+    NEWMV_CDF, OBMC_CDF, PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF,
+    SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF,
+    WEDGE_IDX_CDF, WEDGE_INTERINTRA_CDF, WIENER_RESTORE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
-
-/// libaom `default_wiener_restore_cdf`, `default_sgrproj_restore_cdf`
-/// and `default_switchable_restore_cdf`, as inverse CDFs (§9.3
-/// `Default_Use_Wiener_Cdf`, `Default_Use_Sgrproj_Cdf`,
-/// `Default_Restoration_Type_Cdf`).
-const USE_WIENER_CDF: [u16; 2] = [21198, 0];
-const USE_SGRPROJ_CDF: [u16; 2] = [15913, 0];
-const RESTORATION_TYPE_CDF: [u16; 3] = [23355, 10187, 0];
 
 /// Every CDF of a tile.
 #[derive(Debug, Clone)]
@@ -66,6 +60,17 @@ pub(super) struct Cdfs {
     pub use_wiener: Cdf<2>,
     pub use_sgrproj: Cdf<2>,
     pub restoration_type: Cdf<3>,
+    /// `interp_filter`, by filter context.
+    pub interp_filter: [Cdf<3>; 16],
+    /// `interintra` and `interintra_mode`, by size group.
+    pub interintra: [Cdf<2>; 4],
+    pub interintra_mode: [Cdf<4>; 4],
+    /// `wedge_interintra` and `wedge_index`, by block size.
+    pub wedge_interintra: [Cdf<2>; 22],
+    pub wedge_index: [Cdf<16>; 22],
+    /// `use_obmc` and `motion_mode`, by block size.
+    pub obmc: [Cdf<2>; 22],
+    pub motion_mode: [Cdf<3>; 22],
     /// Transform-type and coefficient CDFs.
     pub coefficients: CoefficientCdfs,
 }
@@ -94,9 +99,16 @@ impl Cdfs {
             txfm_split: TXFM_PARTITION_CDF.cdfs(),
             tx_depth: TX_SIZE_CDF.cdfs(),
             mv: MvCdfs::default(),
-            use_wiener: Cdf::new(USE_WIENER_CDF),
-            use_sgrproj: Cdf::new(USE_SGRPROJ_CDF),
-            restoration_type: Cdf::new(RESTORATION_TYPE_CDF),
+            use_wiener: Cdf::new(WIENER_RESTORE_CDF),
+            use_sgrproj: Cdf::new(SGRPROJ_RESTORE_CDF),
+            restoration_type: Cdf::new(SWITCHABLE_RESTORE_CDF),
+            interp_filter: SWITCHABLE_INTERP_CDF.cdfs(),
+            interintra: INTERINTRA_CDF.cdfs(),
+            interintra_mode: INTERINTRA_MODE_CDF.cdfs(),
+            wedge_interintra: WEDGE_INTERINTRA_CDF.cdfs(),
+            wedge_index: WEDGE_IDX_CDF.cdfs(),
+            obmc: OBMC_CDF.cdfs(),
+            motion_mode: MOTION_MODE_CDF.cdfs(),
             coefficients: CoefficientCdfs::new(q_ctx),
         }
     }
@@ -135,6 +147,13 @@ impl ResetCounters for Cdfs {
         self.use_wiener.reset_counters();
         self.use_sgrproj.reset_counters();
         self.restoration_type.reset_counters();
+        self.interp_filter.reset_counters();
+        self.interintra.reset_counters();
+        self.interintra_mode.reset_counters();
+        self.wedge_interintra.reset_counters();
+        self.wedge_index.reset_counters();
+        self.obmc.reset_counters();
+        self.motion_mode.reset_counters();
         self.coefficients.reset_counters();
     }
 }
