@@ -207,6 +207,9 @@ pub struct FrameHeader {
     /// `TX_MODE_SELECT` (blocks signal transform sizes) rather than
     /// `TX_MODE_LARGEST`.
     pub tx_mode_select: bool,
+    /// `disable_cdf_update`: symbols do not adapt their CDFs within the
+    /// frame, and the frame saves the CDFs it loaded (frame-end update off).
+    pub disable_cdf_update: bool,
     /// CDEF strengths of the frame.
     pub cdef: CdefParams,
     /// Optional second strength set, selected by one literal per filter block.
@@ -248,7 +251,7 @@ impl FrameHeader {
             // their reference's CDFs.
             w.put_bit(false); // error_resilient_mode
         }
-        w.put_bit(false); // disable_cdf_update: CDFs adapt within the tile
+        w.put_bit(self.disable_cdf_update); // disable_cdf_update
         // allow_screen_content_tools = seq_force_screen_content_tools (0): not
         // coded, so force_integer_mv = 0 is not coded either.
         w.put_bit(false); // frame_size_override_flag
@@ -275,8 +278,11 @@ impl FrameHeader {
             w.put_bit(false); // render_and_frame_size_different
             // allow_intrabc: not coded without screen content tools.
         }
-        // The tile's final CDFs are saved with the frame for the next one.
-        w.put_bit(false); // disable_frame_end_update_cdf
+        // The tile's final CDFs are saved with the frame for the next one;
+        // with disable_cdf_update the flag is implied 1 and not coded.
+        if !self.disable_cdf_update {
+            w.put_bit(false); // disable_frame_end_update_cdf
+        }
         self.write_tile_info(w);
         // quantization_params()
         w.put_bits(self.base_q_idx, 8); // base_q_idx

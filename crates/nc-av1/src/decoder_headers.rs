@@ -181,7 +181,7 @@ pub(super) fn frame(
     if inter {
         expect(&mut r, 1, 0)?;
     }
-    expect(&mut r, 1, 0)?;
+    let disable_cdf_update = r.read_bit()?;
     expect(&mut r, 1, 0)?;
     let mut references = SlotUse::FLAT;
     if inter {
@@ -200,7 +200,9 @@ pub(super) fn frame(
     } else {
         expect(&mut r, 1, 0)?;
     }
-    expect(&mut r, 1, 0)?;
+    if !disable_cdf_update {
+        expect(&mut r, 1, 0)?; // disable_frame_end_update_cdf
+    }
     expect(&mut r, 1, 1)?;
     if width > 64 {
         expect(&mut r, 1, 0)?;
@@ -252,6 +254,7 @@ pub(super) fn frame(
         chroma_delta_q: udc,
         loop_filter,
         tx_mode_select,
+        disable_cdf_update,
         cdef,
         cdef_alternate: alternate,
         references,

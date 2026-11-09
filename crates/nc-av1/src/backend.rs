@@ -427,6 +427,11 @@ nc_encoder::param_group! {
             "deblocking sharpness (rounded): higher lowers the inner-edge limit, filtering textured edges less",
         near_count: 3.0, [0.0, 3.0],
             "NEARMV list positions offered to mode decision (SVT near_count; AV1 allows 3): higher tries more vectors",
+        /// SVT M11+ sets `disable_cdf_update` on 7 of 8 real-time frames
+        /// (`enc_mode_config.c`, `rtc` CDF control); a Fast preset applies it
+        /// to non-base frames with `nonbase.av1.cdf_update = 0`.
+        cdf_update: 1.0, [0.0, 1.0],
+            "1 adapts every CDF per coded symbol within the frame; 0 codes the frame with disable_cdf_update (AV1 §5.9.2): symbols are priced and coded with the CDFs the frame loaded, which it passes on unchanged (faster encode and decode, less adapted probabilities)",
     }
 }
 
@@ -847,6 +852,9 @@ impl CodecBackend for Av1Backend {
         } else {
             SymbolWriter::new()
         };
+        if !self.adapts_cdfs() {
+            self.writer = std::mem::take(&mut self.writer).without_adaptation();
+        }
         self.mode_info.clear();
         self.current = None;
         for above in &mut self.contexts.above {
@@ -1011,6 +1019,7 @@ impl CodecBackend for Av1Backend {
             chroma_delta_q: self.chroma_delta_q(),
             loop_filter: self.loop_filter,
             tx_mode_select: self.tx_mode == TxMode::Select,
+            disable_cdf_update: !self.adapts_cdfs(),
             cdef: self.cdef,
             cdef_alternate: self.cdef_alternate,
             references: SlotUse {
@@ -2493,6 +2502,11 @@ impl Av1Backend {
     }
 
     /// The frame kind's registered luma and chroma rounding offsets.
+    /// Whether this frame's symbols adapt their CDFs (`av1.cdf_update`).
+    fn adapts_cdfs(&self) -> bool {
+        self.params.cdf_update >= 0.5
+    }
+
     fn set_rounding(&mut self) {
         let (luma, chroma) = match self.kind {
             FrameKind::Key => (

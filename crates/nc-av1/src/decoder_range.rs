@@ -8,6 +8,8 @@ pub(crate) struct SymbolReader<'a> {
     padding: usize,
     range: u32,
     value: u32,
+    /// Whether decoded symbols adapt their CDFs (`disable_cdf_update = 0`).
+    adapt: bool,
 }
 impl<'a> SymbolReader<'a> {
     pub(crate) fn new(data: &'a [u8]) -> Result<Self, DecodeError> {
@@ -20,11 +22,17 @@ impl<'a> SymbolReader<'a> {
             padding: 0,
             range: 32768,
             value: 0,
+            adapt: true,
         };
         for _ in 0..15 {
             result.value = (result.value << 1) | result.bit()?;
         }
         Ok(result)
+    }
+    /// This reader with symbols adapting their CDFs (`adapt`) or not (a
+    /// frame with `disable_cdf_update = 1`, AV1 §5.9.2).
+    pub(crate) fn adapting(self, adapt: bool) -> Self {
+        Self { adapt, ..self }
     }
     fn bit(&mut self) -> Result<u32, DecodeError> {
         let bit = if let Some(&byte) = self.data.get(self.position / 8) {
@@ -71,7 +79,9 @@ impl<'a> SymbolReader<'a> {
         symbols: usize,
     ) -> Result<usize, DecodeError> {
         let symbol = self.fixed(&cdf.icdf, symbols)?;
-        cdf.adapt(symbol, symbols);
+        if self.adapt {
+            cdf.adapt(symbol, symbols);
+        }
         Ok(symbol)
     }
     pub(crate) fn boolean(&mut self, cdf: &mut Cdf<2>) -> Result<bool, DecodeError> {

@@ -142,7 +142,7 @@ impl Decoder {
             &self.dsp,
             reference.as_ref().map(|saved| &saved.picture),
         )?;
-        let mut reader = SymbolReader::new(tile)?;
+        let mut reader = SymbolReader::new(tile)?.adapting(!header.disable_cdf_update);
         state.tiles(&mut reader)?;
         // Deblocking precedes CDEF (§7.14, §7.15).
         loopfilter::apply(
@@ -865,6 +865,17 @@ mod tests {
         // Frame 0 is key and base; frame 1 is the first non-base frame.
         assert_eq!(plain[0], cheap[0]);
         assert_ne!(plain[1], cheap[1]);
+    }
+    #[test]
+    fn frames_without_cdf_adaptation_decode() {
+        const FRAMES: usize = 6;
+        let adapted = overlay_packets(&[], FRAMES);
+        // Every frame, key frames included, and non-base frames only.
+        let frozen = overlay_packets(&[("av1.cdf_update", 0.0)], FRAMES);
+        let nonbase = overlay_packets(&[("nonbase.av1.cdf_update", 0.0)], FRAMES);
+        assert_ne!(adapted[0], frozen[0]);
+        assert_eq!(adapted[0], nonbase[0]);
+        assert_ne!(adapted[1], nonbase[1]);
     }
     #[test]
     fn nonbase_base_period_is_rejected() {

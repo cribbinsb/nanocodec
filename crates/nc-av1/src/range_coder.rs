@@ -6,8 +6,9 @@
 //! carries resolved once in [`SymbolWriter::finish`].
 //!
 //! CDFs are in libaom's inverse convention (`32768 - cdf`, last entry 0).
-//! Symbols coded with a [`Cdf`] adapt it afterwards (`disable_cdf_update =
-//! 0`); booleans and literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
+//! Symbols coded with a [`Cdf`] adapt it afterwards unless the frame sets
+//! `disable_cdf_update` ([`SymbolWriter::without_adaptation`]); booleans and
+//! literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
 
 use crate::cdf::Cdf;
 use nc_encoder::symbol_cost::BitCounter;
@@ -110,6 +111,8 @@ pub struct SymbolWriter {
     rng: u32,
     /// Bits in `low` not yet ready for output, offset by −9 (see `new`).
     cnt: i32,
+    /// Whether coded symbols adapt their CDFs (`disable_cdf_update = 0`).
+    adapt: bool,
 }
 
 impl Default for SymbolWriter {
@@ -129,6 +132,18 @@ impl SymbolWriter {
             low: 0,
             rng: 0x8000,
             cnt: -9,
+            adapt: true,
+        }
+    }
+
+    /// This writer for a frame with `disable_cdf_update = 1` (AV1 §5.9.2):
+    /// symbols leave their CDFs as they were, so the frame codes and prices
+    /// every symbol with the CDFs it started from.
+    #[must_use]
+    pub fn without_adaptation(self) -> Self {
+        Self {
+            adapt: false,
+            ..self
         }
     }
 
@@ -165,7 +180,9 @@ impl SymbolWriter {
     /// adapt the CDF (the inverse of AV1 §8.2.6 `read_symbol`).
     pub fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize) {
         self.write_fixed(s, &cdf.icdf, nsyms);
-        cdf.adapt(s, nsyms);
+        if self.adapt {
+            cdf.adapt(s, nsyms);
+        }
     }
 
     /// Code a binary symbol with `cdf`, then adapt it.
