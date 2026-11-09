@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Rewrap the VP9 track of a WebM file as IVF, packet for packet.
+"""Rewrap the video track of a WebM/Matroska file as IVF, packet for packet.
 
-The libvpx VP9 test vectors are mostly WebM; nanocodec's tools read IVF. This
+The libvpx VP9 test vectors are mostly WebM, and two libaom AV1 vectors are
+Matroska; nanocodec's tools read IVF. This
 is a minimal EBML walker (Segment > Cluster > SimpleBlock / BlockGroup >
 Block, unlaced blocks of the first video track), enough for those vectors.
 Unlike `ffmpeg -c copy`, it keeps every packet: ffmpeg drops the leading
 packets of streams that start with an intra-only frame instead of a key frame.
 
-Usage: webm_to_ivf.py INPUT.webm OUTPUT.ivf
+Usage: webm_to_ivf.py INPUT.webm OUTPUT.ivf [FOURCC]  (FOURCC default VP90; AV1: AV01)
 """
 
 import struct
@@ -66,6 +67,7 @@ def walk(data, start, end, out):
 
 def main():
     source, target = sys.argv[1], sys.argv[2]
+    fourcc = sys.argv[3].encode() if len(sys.argv) > 3 else b"VP90"
     with open(source, "rb") as f:
         data = f.read()
     out = {"blocks": []}
@@ -73,7 +75,7 @@ def main():
     track = out.get(TRACK_NUMBER, 1)
     packets = [payload for number, payload in out["blocks"] if number == track]
     header = struct.pack(
-        "<4sHH4sHHIIII", b"DKIF", 0, 32, b"VP90",
+        "<4sHH4sHHIIII", b"DKIF", 0, 32, fourcc,
         out.get(PIXEL_WIDTH, 0), out.get(PIXEL_HEIGHT, 0), 1000, 1, len(packets), 0,
     )
     with open(target, "wb") as f:

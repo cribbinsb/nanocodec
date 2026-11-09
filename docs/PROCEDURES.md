@@ -98,6 +98,7 @@ tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating poi
 tools/ci/capi_check.sh                     # C API: example built against the header reproduces the CLI's streams
 tools/ci/realuse_conformance.sh            # opt-in deployment features (colour, timing/VFR, frame drop, scene cuts, intra refresh, loss recovery), all decoders + ours
 tools/ci/vp9_conformance.sh [--fetch]      # VP9 decoder: all 303 libvpx Profile 0 vectors MD5-exact
+tools/ci/av1_conformance.sh [--fetch]      # AV1 decoder: 176 libaom 8-bit Main vectors (av1-1-b8-*) vs their .md5
 ```
 
 Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
