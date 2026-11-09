@@ -58,6 +58,11 @@ The AV2/VP9/HEVC items were routed to their owners by the coordinator.
 
 | (this landing) | AV1 CDEF copies the unfiltered plane one 64-row band at a time, interleaved with in-place filtering (`CdefSource::start`/`fill_rows_to`) | AV1 -1.2 % Default, -1.7 % Fast (7 rounds) | +0.1 % instructions (same bytes copied; the gain is cache locality) |
 
+| (this landing) | refinement stages measure their four cross vectors in one `prediction_variance_x4` call (`RefineCost`, `Measurer::measure_four`) | H.264 -0.35, HEVC -0.1, HEVC Fast -0.05, AV1 -0.2, AV1 Fast -0.5, VP9 0.0, AV2 -0.1 % | -0.06 / +0.02 / +0.01 % |
+
+The batched measure is the engine side for the SIMD agent's shared-load x4 kernels; with
+the reference dispatch (four kernel calls) it is neutral, as expected.
+
 The chroma-border change is neutral on the Jetson at 720p (`extend_borders` is only
 0.2-0.3 % of HEVC Fast cycles on crowd); it is landed for WASM, where the WASM agent
 measured `extend_borders` at ~7 % of a 360p H.264 encode (analyser ingest 43 % of that).
