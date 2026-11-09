@@ -147,13 +147,13 @@ fn plane(recon: &PlaneView<'_>, x: usize, y: usize, size: usize, out: &mut [u8])
     let slope_x = (scale * grad_h + 32) >> 6; // b
     let slope_y = (scale * grad_v + 32) >> 6; // c
     let centre = half as i32 - 1;
-    // Same values as evaluating the formula per sample, accumulated
-    // incrementally along each row (no multiply per sample).
+    // The formula per sample (eq. 8-119 / 8-142) with the row's terms
+    // hoisted: independent samples, so the row loop vectorises (the
+    // previous running sum was one serial add chain per row).
     for (row, line) in out.chunks_exact_mut(size).take(size).enumerate() {
-        let mut value = base + slope_y * (row as i32 - centre) - slope_x * centre + 16;
-        for sample in line {
-            *sample = (value >> 5).clamp(0, 255) as u8;
-            value += slope_x;
+        let start = base + slope_y * (row as i32 - centre) - slope_x * centre + 16;
+        for (i, sample) in line.iter_mut().enumerate() {
+            *sample = ((start + slope_x * i as i32) >> 5).clamp(0, 255) as u8;
         }
     }
 }
@@ -168,13 +168,15 @@ fn directional(
     vertical: bool,
     out: &mut [u8],
 ) {
-    for j in 0..n {
-        for i in 0..n {
-            out[j * n + i] = if vertical {
-                recon.row(y - 1)[x + i]
-            } else {
-                recon.row(y + j)[x - 1]
-            };
+    let lines = out.chunks_exact_mut(n).take(n);
+    if vertical {
+        let above = &recon.row(y - 1)[x..x + n];
+        for line in lines {
+            line.copy_from_slice(above);
+        }
+    } else {
+        for (j, line) in lines.enumerate() {
+            line.fill(recon.row(y + j)[x - 1]);
         }
     }
 }
