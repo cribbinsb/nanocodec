@@ -256,11 +256,17 @@ param_group! {
             "1 adds the best inter residual's DC error to the intra gate and the intra-vs-inter cost (brightness changes, flashes, fades): more intra",
         skip_no_refine_lambdas: 0.25, [0.0, 1.0],
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
-        codec_fullpel_probe: 0.0, [0.0, 1.0],
+        // Engine motion defaults (2026-11-09): the measured quality point
+        // AV1 and AV2 had each copied into their own `DEFAULT_PARAMS`
+        // (measurements in `nc_av1`'s `DEFAULT_PARAMS`). A codec overrides
+        // only what it has measured or not yet screened (H.264, VP9 and
+        // HEVC's margins keep the legacy values), so a new codec no longer
+        // silently runs the legacy search.
+        codec_fullpel_probe: 1.0, [0.0, 1.0],
             "exact-filter codecs: test four neighboring integer predictors on reconstruction and retain the best as an extra NEW candidate; 0 disables",
         codec_fullpel_probe_min_lambdas: 0.0, [0.0, 64.0],
             "skip integer-neighbor probes below this seed residual variance/sample lambda multiple: 0 preserves unrestricted probes; higher saves work and can lose prediction quality",
-        codec_subpel_seed_lambdas: 0.0, [0.0, 64.0],
+        codec_subpel_seed_lambdas: 0.03, [0.0, 64.0],
             "exact-filter codecs: skip NEW sub-pel refinement when seed residual variance/sample is below this lambda multiple (0 disables)",
         codec_subpel_seed_lambdas_large: 0.0, [0.0, 64.0],
             "exact-filter codecs: the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
@@ -270,11 +276,11 @@ param_group! {
             "retain the legacy sub-pel search above this estimated sensor-noise sigma: lower limits coordinate-walk refinement to cleaner input",
         subpel_walk: 0.0, [0.0, 2.0],
             "exact-filter motion search: 0 fixed crosses, 1 quarter-pel coordinate walk, 2 SVT initial-offset bias and walk",
-        subpel_move_bias: 1.1, [1.0, 1.5],
+        subpel_move_bias: 1.0, [1.0, 1.5],
             "initial-move margin: legacy search biases absolute-zero moves; SVT walk biases the first move from the ME seed",
-        subpel_move_bias_nonzero: 1.1, [1.0, 1.5],
+        subpel_move_bias_nonzero: 1.0, [1.0, 1.5],
             "legacy search factor for moves from a non-zero vector; source-correct SVT walk does not use this field",
-        subpel_fractional_bias: 1.1, [1.0, 1.5],
+        subpel_fractional_bias: 1.0, [1.0, 1.5],
             "legacy search factor for moves from a sub-sample position (no added interpolation work); lower accepts more quarter-sample refinements",
         lambda_scale: 1.0, [0.5, 2.0],
             "mode-decision λ multiple: higher favours cheap (predicted) vectors and DC intra less",
@@ -282,9 +288,9 @@ param_group! {
             "every Nth frame is a 'base' frame (SVT flat-IPP pseudo-layers): `base_lambda_scale` applies there",
         base_lambda_scale: 1.0, [0.5, 1.0],
             "decision and planner λ multiple on base frames: lower spends more bits on them (finer references for the next frames)",
-        refine_cheap_vector: 0.0, [0.0, 1.0],
+        refine_cheap_vector: 1.0, [0.0, 1.0],
             "exact-filter codecs: 1 also refines the best cheap (NEAREST/NEAR) vector to sub-sample precision and ranks it as a NEW candidate; 0 refines only the search seed",
-        refine_cheap_min_lambdas: 0.0, [0.0, 64.0],
+        refine_cheap_min_lambdas: 0.05, [0.0, 64.0],
             "with the cheap-vector refinement on, refine the cheap vector only when its residual variance/sample is at least this lambda multiple: higher is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",

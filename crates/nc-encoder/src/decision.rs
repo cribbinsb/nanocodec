@@ -41,9 +41,10 @@ use crate::refresh::RefreshWindow;
 // H.264 (crowd 720p, QP 36): 5.6M fewer instructions per frame and BD-rate
 // -8.4% -> -8.7% vs openh264-baseline on the quick clips; 0.5 λ/sample
 // breaks low-light (+24%), so 0.25.
-// `subpel_move_bias` (1.1): a sub-sample step is taken only if it costs
-// less than the current best divided by this (SVT's `bias_fp = 110`: moving
-// off a position must win by 10%).
+// `subpel_move_bias`: a sub-sample step is taken only if it costs less than
+// the current best divided by this. SVT's `bias_fp = 110` (moving off a
+// position must win by 10%) is the legacy 1.1 that H.264, HEVC and VP9
+// keep; the engine default is AV1's measured 1.0 (no margin).
 
 /// The fixed-stage search: half-sample then quarter-sample crosses, in
 /// quarter-sample units.
@@ -939,9 +940,10 @@ mod tests {
     fn integer_probe_variance_gate_preserves_disabled_and_strict_boundary() {
         let mut params = DecisionParams::default();
         assert_eq!(params.codec_fullpel_probe_min_lambdas, 0.0);
+        assert!(integer_probe_worth_trying(0.0, 2.0, 200.0, &params));
+        params.codec_fullpel_probe = 0.0;
         assert!(!integer_probe_worth_trying(1000.0, 2.0, 200.0, &params));
         params.codec_fullpel_probe = 1.0;
-        assert!(integer_probe_worth_trying(0.0, 2.0, 200.0, &params));
         params.codec_fullpel_probe_min_lambdas = 0.25;
         assert!(!integer_probe_worth_trying(99.0, 2.0, 200.0, &params));
         assert!(integer_probe_worth_trying(100.0, 2.0, 200.0, &params));
@@ -1040,7 +1042,7 @@ mod tests {
                 .is_none()
         );
         let defaults = DecisionParams::default();
-        assert_eq!(defaults.codec_fullpel_probe, 0.0);
+        assert_eq!(defaults.codec_fullpel_probe, 1.0);
         for (value, valid) in [
             (0.0, true),
             (1.0, true),

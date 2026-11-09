@@ -437,6 +437,9 @@ impl CodecBackend for Av1Backend {
     /// +24.5% V1); with the default gate: -0.92% / +0.26% on all 11 natural
     /// clips. H.264 and HEVC keep it (see docs/handoff/hevc.md).
     ///
+    /// The motion-decision values below are now the engine's defaults
+    /// (`nc_encoder` `DecisionParams`); their AV1 measurements stay here.
+    ///
     /// NEW sub-sample refinement is skipped when the search seed already
     /// predicts within 0.03 λ per sample (a speed heuristic: it saves the
     /// bilinear refinement evaluations on blocks whose residual is already
@@ -454,16 +457,7 @@ impl CodecBackend for Av1Backend {
     /// - the four-neighbour integer probe, ungated: -1.76% / -2.10%, +2.6%;
     /// - refining the best cheap (NEAREST/NEAR) vector as a NEW candidate,
     ///   gate 0.05 λ: -1.41% / -0.82%, +10.1%.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        ("decision.intra_test_dc", 0.0),
-        ("decision.codec_subpel_seed_lambdas", 0.03),
-        ("decision.subpel_move_bias", 1.0),
-        ("decision.subpel_move_bias_nonzero", 1.0),
-        ("decision.subpel_fractional_bias", 1.0),
-        ("decision.codec_fullpel_probe", 1.0),
-        ("decision.refine_cheap_vector", 1.0),
-        ("decision.refine_cheap_min_lambdas", 0.05),
-    ];
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[("decision.intra_test_dc", 0.0)];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if !(QINDEX_MIN..=QINDEX_MAX).contains(&config.quantizer) {

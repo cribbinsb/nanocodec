@@ -39,5 +39,10 @@ decision.codec_subpel_seed_lambdas = 0.05
 # stay off on the speed point.
 decision.refine_cheap_vector = 0
 decision.codec_fullpel_probe = 0
+# The legacy sub-pel move margins, pinned here since the engine default
+# moved to 1.0 (HEVC's own defaults still carry 1.1 as well).
+decision.subpel_move_bias = 1.1
+decision.subpel_move_bias_nonzero = 1.1
+decision.subpel_fractional_bias = 1.1
 hevc.early_merge_lambdas = 0.03
 hevc.chroma_qp_offset = -3

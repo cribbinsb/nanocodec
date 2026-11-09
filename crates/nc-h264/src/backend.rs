@@ -845,6 +845,12 @@ impl CodecBackend for H264Backend {
         // QP37) but keeps only about two thirds of the BD gain (150-frame
         // screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
         ("decision.codec_subpel_seed_lambdas", 0.1),
+        // The legacy engine motion search (the engine defaults moved to
+        // AV1's quality point): kept until a J_real screen measures H.264.
+        ("decision.subpel_fractional_bias", 1.1),
+        ("decision.codec_fullpel_probe", 0.0),
+        ("decision.refine_cheap_vector", 0.0),
+        ("decision.refine_cheap_min_lambdas", 0.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

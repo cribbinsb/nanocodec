@@ -259,6 +259,19 @@ impl CodecBackend for Vp9Backend {
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
+    /// The legacy engine motion search: the engine defaults moved to AV1's
+    /// quality point, which VP9 keeps out of until a `J_real` screen measures
+    /// it.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("decision.codec_subpel_seed_lambdas", 0.0),
+        ("decision.subpel_move_bias", 1.1),
+        ("decision.subpel_move_bias_nonzero", 1.1),
+        ("decision.subpel_fractional_bias", 1.1),
+        ("decision.codec_fullpel_probe", 0.0),
+        ("decision.refine_cheap_vector", 0.0),
+        ("decision.refine_cheap_min_lambdas", 0.0),
+    ];
+
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
             return Err(ConfigError::Unsupported("VP9 backend requires VP9 codec"));

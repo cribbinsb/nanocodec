@@ -575,6 +575,13 @@ pan_bdd_00cef86b, pan_jaad_0117 and pan_jaad_0223, 150 frames.
 
 ### Proposal: engine motion defaults in nc-encoder
 
+**Done (engine-cpu agent, 2026-11-09):** these are now the engine defaults
+in `params.rs`; AV1 and AV2 dropped their copies, HEVC keeps its 0.05 seed
+gate and pins the legacy 1.1 margins, H.264 and VP9 pin every legacy value,
+and `hevc-fast` pins the margins itself. `nanocodec params --codec X` is
+unchanged for all five codecs and streams are byte-identical (5 codecs x 2
+clips x 2 QPs + CBR; av1-fast, hevc-fast, hevc-better, h264-balanced).
+
 AV2 (until this landing) and VP9 drifted from AV1 because each codec copies
 AV1's engine-parameter values into its own `DEFAULT_PARAMS`, and a codec
 without the copy silently runs the legacy values. The fix: make the
