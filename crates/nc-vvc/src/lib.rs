@@ -11,6 +11,7 @@ mod contexts;
 mod headers;
 mod recon;
 mod syntax;
+mod transform_tree;
 pub use backend::{VvcBackend, VvcParams};
 mod decoder;
 mod decoder_blocks;

@@ -2,10 +2,8 @@
 //!
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! No temporal MVP, affine, subblock prediction or multiple reference indices.
-use crate::headers::CTU_SIZE;
 use nc_encoder::Block;
 const GRID_SIZE: usize = 8;
-const CELLS_PER_CTU: usize = CTU_SIZE / GRID_SIZE;
 use nc_encoder::{Mv, PredictionMode};
 
 /// `MaxNumMergeCand`, signalled in the SPS (`sps_six_minus_max_num_merge_cand`).
@@ -60,26 +58,37 @@ impl Candidates {
 struct Cell {
     mv: Option<Mv>,
     skip: bool,
+    /// The CU's side (split contexts).
     side: usize,
+    /// The side of the transform unit holding this cell (deblocking edges
+    /// and lengths, §8.8.3: `transform_tree`).
+    tu_side: usize,
     intra_mode: u8,
+    /// Coded coefficients of this cell's transform unit, by plane.
     nonzero: [bool; 3],
 }
 
 #[derive(Debug)]
 pub(crate) struct MotionGrid {
+    ctu_log2: u8,
     cols: usize,
     cells: Vec<Option<Cell>>,
     // Normative five-entry history, oldest first. AMVP examines up to four.
     history: Vec<Mv>,
 }
 impl MotionGrid {
-    pub(crate) fn new(width: usize, height: usize) -> Self {
-        let cols = width.div_ceil(CTU_SIZE) * CELLS_PER_CTU;
+    /// A grid for a `width` x `height` coded picture of `1 << ctu_log2` CTUs.
+    pub(crate) fn new(width: usize, height: usize, ctu_log2: u8) -> Self {
+        let cols = width.div_ceil(GRID_SIZE);
         Self {
+            ctu_log2,
             cols,
-            cells: vec![None; cols * height.div_ceil(CTU_SIZE) * CELLS_PER_CTU],
+            cells: vec![None; cols * height.div_ceil(GRID_SIZE)],
             history: Vec::with_capacity(5),
         }
+    }
+    pub(crate) fn ctu_size(&self) -> usize {
+        1 << self.ctu_log2
     }
     pub(crate) fn reset(&mut self) {
         self.cells.fill(None);
@@ -114,16 +123,18 @@ impl MotionGrid {
                 .map_or(crate::intra::PLANAR, |c| c.intra_mode)
         };
         let left = mode(self.get(x - 1, y + n - 1));
-        let above = if block.y.is_multiple_of(CTU_SIZE) {
+        // §8.4.2: the above candidate is not taken from the CTU row above.
+        let above = if block.y.is_multiple_of(self.ctu_size()) {
             crate::intra::PLANAR
         } else {
             mode(self.get(x + n - 1, y - 1))
         };
         crate::intra::mpm(left, above)
     }
-    /// Side of the coded block covering luma sample `(x, y)`, if any.
+    /// Side of the transform unit covering luma sample `(x, y)`, if coded
+    /// (deblocking edges are TU edges, §8.8.3).
     pub(crate) fn block_side(&self, x: usize, y: usize) -> Option<usize> {
-        self.get(x as isize, y as isize).map(|c| c.side)
+        self.get(x as isize, y as isize).map(|c| c.tu_side)
     }
     pub(crate) fn deblocking_edge(
         &self,
@@ -132,7 +143,7 @@ impl MotionGrid {
         horizontal: bool,
     ) -> Option<([usize; 2], [u8; 3])> {
         let q = self.get(x as isize, y as isize)?;
-        if !(if horizontal { y } else { x }).is_multiple_of(q.side) {
+        if !(if horizontal { y } else { x }).is_multiple_of(q.tu_side) {
             return None;
         }
         let p = self.get(
@@ -148,7 +159,7 @@ impl MotionGrid {
         } else {
             [2; 3]
         };
-        Some(([p.side, q.side], strengths))
+        Some(([p.tu_side, q.tu_side], strengths))
     }
     pub(crate) fn split_ctx(&self, block: &Block) -> usize {
         let (x, y) = (block.x as isize, block.y as isize);
@@ -224,27 +235,32 @@ impl MotionGrid {
         list.padded()
     }
 
+    /// Record coded CU `block`; `tu_nonzero` holds each transform unit's
+    /// coded planes, in `transform_tree::units` order.
     pub(crate) fn record(
         &mut self,
         block: &Block,
         mode: PredictionMode,
         skip: bool,
         intra_mode: u8,
-        nonzero: [bool; 3],
+        tu_nonzero: &[[bool; 3]],
     ) {
         let mv = match mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => Some(mv),
         };
-        for y in block.y / GRID_SIZE..(block.y + block.size()) / GRID_SIZE {
-            for x in block.x / GRID_SIZE..(block.x + block.size()) / GRID_SIZE {
-                self.cells[y * self.cols + x] = Some(Cell {
-                    mv,
-                    skip,
-                    side: block.size(),
-                    intra_mode,
-                    nonzero,
-                });
+        for (tu, &nonzero) in crate::transform_tree::units(block).zip(tu_nonzero) {
+            for y in tu.y / GRID_SIZE..(tu.y + tu.size()) / GRID_SIZE {
+                for x in tu.x / GRID_SIZE..(tu.x + tu.size()) / GRID_SIZE {
+                    self.cells[y * self.cols + x] = Some(Cell {
+                        mv,
+                        skip,
+                        side: block.size(),
+                        tu_side: tu.size(),
+                        intra_mode,
+                        nonzero,
+                    });
+                }
             }
         }
         if let Some(mv) = mv {

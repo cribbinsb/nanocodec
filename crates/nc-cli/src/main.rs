@@ -58,7 +58,8 @@ use nc_vp9::Vp9Backend;
 const DEFAULT_BLOCK_LOG2: u8 = 4;
 /// The AV2 backend accepts only 8x8 leaves (`docs/handoff/vp9-av2.md`).
 const AV2_BLOCK_LOG2: u8 = 3;
-/// The experimental VVC subset supports quadtree leaves up to 32x32.
+/// VVC's fixed-partition leaf size (32x32, the smaller CTU); the default
+/// planners choose leaves up to the CTU size (`vvc.ctu_size`).
 const VVC_BLOCK_LOG2: u8 = 5;
 /// Default key-frame interval in seconds when `--intra-period` is not given:
 /// the live-stream setting the evaluation uses (10 s).

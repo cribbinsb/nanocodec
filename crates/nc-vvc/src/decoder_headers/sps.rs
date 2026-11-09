@@ -240,18 +240,21 @@ mod tests {
 
     #[test]
     fn encoder_sps_has_equivalent_semantics() {
-        for (width, height) in [(32, 32), (34, 66), (640, 360)] {
+        let sizes = [(32, 32), (34, 66), (640, 360)];
+        for ((width, height), ctu_log2) in sizes
+            .into_iter()
+            .flat_map(|size| headers::CTU_LOG2_RANGE.map(move |ctu| (size, ctu)))
+        {
             let map = ChromaQpTable::hevc(3);
-            let bytes = headers::sps(width, height, ColourInfo::default(), &map);
+            let geometry = headers::Geometry::new(width, height, ctu_log2);
+            let bytes = headers::sps(&geometry, ColourInfo::default(), &map);
             let s = Sequence::parse(&bytes).unwrap();
             assert_eq!(
                 s.dimensions,
-                [
-                    width.div_ceil(32) as u32 * 32,
-                    height.div_ceil(32) as u32 * 32
-                ]
+                [geometry.coded_width as u32, geometry.coded_height as u32]
             );
-            assert_eq!(s.ctu_log2, 5);
+            assert_eq!(s.ctu_log2, ctu_log2);
+            assert_eq!(s.max_transform_log2, crate::transform_tree::MAX_TB_LOG2);
             assert!(!s.dual_tree);
             assert_eq!(s.partitions[0].mtt_depth, 0);
             for qp in 0..64 {

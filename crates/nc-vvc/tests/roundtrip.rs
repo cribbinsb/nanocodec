@@ -262,3 +262,28 @@ fn independent_chroma_search_roundtrips_and_validates() {
         assert!(Encoder::<VvcBackend>::new(cfg).is_err());
     }
 }
+
+#[test]
+fn ctu_size_is_validated_and_64_codes_flat_pictures_in_fewer_bytes() {
+    // A flat picture of whole 64x64 CTUs: CTU 64 codes a quarter of the
+    // CUs and SAO parameter sets, so its key frame is smaller.
+    let flat = source(128, 128, 0);
+    let key_bytes = |ctu: f32| {
+        let mut cfg = config(128, 128, 37);
+        cfg.params.set("vvc.ctu_size", ctu);
+        cfg.block_log2 = (ctu as usize).ilog2() as u8;
+        let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
+        let packet = encoder.encode(&flat);
+        assert_eq!(
+            bytes(&Decoder::new().decode(&packet.data).unwrap()),
+            bytes(encoder.reconstruction())
+        );
+        packet.data.len()
+    };
+    assert!(key_bytes(64.) < key_bytes(32.));
+    for invalid in [16., 48., 128.] {
+        let mut cfg = config(32, 32, 37);
+        cfg.params.set("vvc.ctu_size", invalid);
+        assert!(Encoder::<VvcBackend>::new(cfg).is_err());
+    }
+}

@@ -4,7 +4,7 @@ use crate::{
     coeff::{Bins, BitCost},
     contexts::Contexts,
     motion::MotionGrid,
-    recon,
+    recon, transform_tree,
 };
 use nc_common::{
     Picture, PlaneIndex, PlaneViewMut,
@@ -113,21 +113,30 @@ pub(crate) struct References {
     luma: bool,
 }
 impl References {
+    /// The references of transform unit `tu` (luma coordinates) of coding
+    /// unit `cu` in `plane`: samples of coded CUs (`grid`; `None`: every
+    /// sample in the picture, for source-based estimates) and of the TUs
+    /// of `cu` decoded before `tu`.
     pub(crate) fn new(
         picture: &Picture,
         grid: Option<&MotionGrid>,
         plane: PlaneIndex,
-        block: &Block,
+        tu: &Block,
+        cu: &Block,
     ) -> Self {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let (x, y, n) = (block.x >> shift, block.y >> shift, block.size() >> shift);
+        let (x, y, n) = (tu.x >> shift, tu.y >> shift, tu.size() >> shift);
         let view = picture.plane(plane).view();
         let available = |px: isize, py: isize| {
+            let (luma_x, luma_y) = ((px as usize) << shift, (py as usize) << shift);
             px >= 0
                 && py >= 0
                 && (px as usize) < view.width()
                 && (py as usize) < view.height()
-                && grid.is_none_or(|g| g.available(px << shift, py << shift))
+                && grid.is_none_or(|g| {
+                    g.available(luma_x as isize, luma_y as isize)
+                        || transform_tree::decoded_before(cu, tu, luma_x, luma_y)
+                })
         };
         // Substitution proceeds bottom-left through the corner to top-right.
         let mut refs = [None; 2 * MAX_EDGE + 1];
@@ -202,15 +211,17 @@ impl References {
     }
 }
 
+/// The prediction of transform unit `tu` of `cu` (§8.4.5.1: intra
+/// prediction runs per transform block).
 pub(crate) fn prediction(
     dsp: &Dsp,
     picture: &Picture,
     grid: Option<&MotionGrid>,
     plane: PlaneIndex,
-    block: &Block,
+    (tu, cu): (&Block, &Block),
     mode: u8,
 ) -> Vec<u8> {
-    let references = References::new(picture, grid, plane, block);
+    let references = References::new(picture, grid, plane, tu, cu);
     let mut out = vec![0; references.side * references.side];
     references.predict(dsp, mode, &mut out);
     out
@@ -318,6 +329,7 @@ fn coarse_to_fine(
 /// luma only, DC predicted from the source neighbours (the reconstruction
 /// does not exist yet), transformed, quantised and priced as coded, as
 /// HEVC's `key_leaf_cost`. The direction search refines the chosen leaves.
+/// A CU of several transform units sums them.
 pub(crate) fn leaf_cost(
     dsp: &Dsp,
     source: &Picture,
@@ -326,20 +338,24 @@ pub(crate) fn leaf_cost(
     quant: recon::Quant,
     lambda: f32,
 ) -> f32 {
-    let references = References::new(source, None, PlaneIndex::Y, block);
     let mut snapshot = contexts.clone();
     let mut bits = BitCost::default();
     mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC).expect("valid intra mode");
-    let distortion = luma_cost(
-        dsp,
-        source,
-        &references,
-        block,
-        DC,
-        quant,
-        &mut bits,
-        &mut snapshot,
-    );
+    let distortion: u64 = transform_tree::units(block)
+        .map(|tu| {
+            let references = References::new(source, None, PlaneIndex::Y, &tu, block);
+            luma_cost(
+                dsp,
+                source,
+                &references,
+                &tu,
+                DC,
+                quant,
+                &mut bits,
+                &mut snapshot,
+            )
+        })
+        .sum();
     distortion as f32 + lambda * bits.0
 }
 
@@ -382,6 +398,11 @@ fn luma_cost(
 
 /// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
 /// bit estimates. Chroma follows separately (`chroma::choose`).
+///
+/// A CU of several transform units (64x64) is priced on its first, whose
+/// references all lie outside the CU: pricing the others would need each
+/// candidate's earlier units reconstructed first. (Not measured separately;
+/// screened with the 64x64 CTUs, docs/handoff/vvc.md.)
 /// The shared engine decides intra versus inter; this selects the codec's intra
 /// direction, like the codec-local intra choices in the other backends.
 pub(crate) fn choose(
@@ -396,7 +417,11 @@ pub(crate) fn choose(
     search: DirectionSearch,
 ) -> (u8, f32) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
-    let references = References::new(recon, grid, PlaneIndex::Y, block);
+    let cu = block;
+    let block = &transform_tree::units(cu)
+        .next()
+        .expect("a CU has a transform unit");
+    let references = References::new(recon, grid, PlaneIndex::Y, block, cu);
     let n = block.size();
     let source_luma = source
         .plane(PlaneIndex::Y)

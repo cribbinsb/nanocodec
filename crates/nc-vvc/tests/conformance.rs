@@ -4,6 +4,9 @@ use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, Strea
 use nc_vvc::VvcBackend;
 use std::process::Command;
 
+/// The CTU sizes we code (`vvc.ctu_size`).
+const CTU_SIZES: [usize; 2] = [32, 64];
+
 fn config(width: usize, height: usize, qp: u32) -> EncoderConfig {
     EncoderConfig {
         codec: Codec::Vvc,
@@ -20,13 +23,26 @@ fn config(width: usize, height: usize, qp: u32) -> EncoderConfig {
     }
 }
 
+/// [`config`] with `ctu`-sample CTUs, partitions down from the CTU.
+fn config_ctu(width: usize, height: usize, qp: u32, ctu: usize) -> EncoderConfig {
+    let mut c = config(width, height, qp);
+    c.params.set("vvc.ctu_size", ctu as f32);
+    c.block_log2 = ctu.ilog2() as u8;
+    c
+}
+
 #[test]
 #[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
 fn standard_decoders_match_reconstruction() {
     let vvdec = std::env::var("NC_VVDEC").expect("NC_VVDEC must point to vvdecapp");
-    for (width, height) in [(2, 2), (32, 32), (64, 64), (66, 34), (128, 96)] {
+    let sizes = [(2, 2), (32, 32), (64, 64), (66, 34), (128, 96), (136, 72)];
+    for ((width, height), ctu) in sizes
+        .into_iter()
+        .flat_map(|size| CTU_SIZES.map(|ctu| (size, ctu)))
+    {
         for qp in [0, 1, 2, 3, 4, 5, 22, 37, 51, 63] {
-            let mut encoder = Encoder::<VvcBackend>::new(config(width, height, qp)).unwrap();
+            let mut encoder =
+                Encoder::<VvcBackend>::new(config_ctu(width, height, qp, ctu)).unwrap();
             let mut decoder = nc_vvc::Decoder::new();
             let mut stream = Vec::new();
             let mut expected = Vec::new();
@@ -56,7 +72,7 @@ fn standard_decoders_match_reconstruction() {
                 yuv::write_frame(&mut recon_bytes, encoder.reconstruction()).unwrap();
                 assert!(
                     own_bytes == recon_bytes,
-                    "own mismatch {width}x{height} qp{qp} frame{frame}: {:?}",
+                    "own mismatch {width}x{height} ctu{ctu} qp{qp} frame{frame}: {:?}",
                     own_bytes.iter().zip(&recon_bytes).position(|(a, b)| a != b)
                 );
                 stream.extend(packet);
@@ -220,9 +236,14 @@ fn skip_chain_poc_wrap_and_key_recovery_match_standard_decoders() {
 #[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
 fn small_partitions_and_texture_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
-    for log2 in [3, 4, 5] {
+    let cases = [(3, 32), (4, 32), (5, 32), (4, 64), (5, 64), (6, 64)];
+    // 200x136: several 64x64 CTUs, partial ones on the right and bottom.
+    for ((width, height), (log2, ctu)) in [(66, 34), (200, 136)]
+        .into_iter()
+        .flat_map(|size| cases.map(|case| (size, case)))
+    {
         for qp in [0, 22, 37, 63] {
-            let mut c = config(66, 34, qp);
+            let mut c = config_ctu(width, height, qp, ctu);
             c.block_log2 = log2;
             c.intra_period = 3;
             let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
@@ -230,7 +251,7 @@ fn small_partitions_and_texture_match_standard_decoders() {
             let mut stream = Vec::new();
             let mut expected = Vec::new();
             for frame in 0..7 {
-                let mut source = Picture::new(66, 34, 0).unwrap();
+                let mut source = Picture::new(width, height, 0).unwrap();
                 for plane in PlaneIndex::ALL {
                     let mut v = source.plane_mut(plane).view_mut();
                     for y in 0..v.height() {
@@ -253,11 +274,14 @@ fn small_partitions_and_texture_match_standard_decoders() {
                 let mut b = Vec::new();
                 yuv::write_frame(&mut a, &own).unwrap();
                 yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
-                assert!(a == b, "log2{log2} qp{qp} frame{frame}");
+                assert!(
+                    a == b,
+                    "{width}x{height} log2{log2} ctu{ctu} qp{qp} frame{frame}"
+                );
                 stream.extend(packet);
                 expected.extend(b);
             }
-            check_external(&vvdec, &stream, &expected, 66, 34, qp);
+            check_external(&vvdec, &stream, &expected, width, height, qp);
         }
     }
 }

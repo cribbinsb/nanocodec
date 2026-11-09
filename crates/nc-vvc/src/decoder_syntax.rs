@@ -4,24 +4,31 @@ use crate::{
     decoder_cabac::Reader,
     motion::Predictors,
     syntax::{Coding, merge_index},
+    transform_tree,
 };
 use nc_common::decode::{DecodeError, Result};
 use nc_encoder::{Mv, PredictionMode};
 
+/// Zero levels for the coefficient walk's encoder-side input, which a
+/// decoding walk reads but does not use: the largest TU's samples.
+const ZERO_LEVELS: [i32; 1 << (2 * transform_tree::MAX_TB_LOG2)] =
+    [0; 1 << (2 * transform_tree::MAX_TB_LOG2)];
+
+/// One CU of luma side `1 << log2_size`; coefficient-free planes keep
+/// empty levels.
 pub(crate) fn block(
     r: &mut Reader<'_>,
     c: &mut Contexts,
     inter: bool,
     p: &Predictors,
-    side: usize,
+    log2_size: u8,
 ) -> Result<Coding> {
     if inter && r.bin(&mut c.skip[p.skip_ctx])? {
         let index = merge_index(r, c, 0)?;
         return Ok(Coding {
             mode: PredictionMode::Inter(p.merge[index]),
-            levels: std::array::from_fn(|p| {
-                vec![0; if p == 0 { side * side } else { side * side / 4 }]
-            }),
+            log2_size,
+            levels: Default::default(),
             merge: Some(index),
             skip: true,
             mvp: 0,
@@ -32,9 +39,8 @@ pub(crate) fn block(
     let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
     let mut coding = Coding {
         mode: PredictionMode::IntraDc,
-        levels: std::array::from_fn(|p| {
-            vec![0; if p == 0 { side * side } else { side * side / 4 }]
-        }),
+        log2_size,
+        levels: Default::default(),
         merge: None,
         skip: false,
         mvp: 0,
@@ -69,22 +75,42 @@ pub(crate) fn block(
             return Ok(coding);
         }
     }
+    let luma_flag = intra || transform_tree::splits(log2_size);
+    let side = 1 << transform_tree::unit_log2(log2_size);
+    let count = transform_tree::count(log2_size);
+    for index in 0..count {
+        let unit = transform_unit(r, c, side, luma_flag)?;
+        for (levels, unit) in coding.levels.iter_mut().zip(unit) {
+            transform_tree::place(levels, count, index, unit);
+        }
+    }
+    Ok(coding)
+}
+
+/// §7.3.11.10 `transform_unit` of luma side `side`, as `syntax::transform_unit`.
+fn transform_unit(
+    r: &mut Reader<'_>,
+    c: &mut Contexts,
+    side: usize,
+    luma_flag: bool,
+) -> Result<[Vec<i32>; 3]> {
     let cb = r.bin(&mut c.cbf_cb)?;
     let cr = r.bin(&mut c.cbf_cr[usize::from(cb)])?;
-    let y = (!intra && !cb && !cr) || r.bin(&mut c.cbf_y)?;
+    let y = (!luma_flag && !cb && !cr) || r.bin(&mut c.cbf_y)?;
+    let mut levels: [Vec<i32>; 3] = Default::default();
     for (plane, present) in [y, cb, cr].into_iter().enumerate() {
         if present {
             let side = side >> usize::from(plane != 0);
-            coding.levels[plane] = crate::coeff::code(
+            levels[plane] = crate::coeff::code(
                 r,
                 &mut c.coeff,
-                &coding.levels[plane],
+                &ZERO_LEVELS[..side * side],
                 side,
                 usize::from(plane != 0),
             )?;
         }
     }
-    Ok(coding)
+    Ok(levels)
 }
 
 fn read_mvd(r: &mut Reader<'_>, c: &mut Contexts) -> Result<[i32; 2]> {

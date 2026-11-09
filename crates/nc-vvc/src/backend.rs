@@ -1,7 +1,7 @@
 //! VVC backend callbacks for the ordinary shared-engine partition walk.
 use crate::{
     cabac::CabacWriter, chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter,
-    motion::MotionGrid, recon, syntax,
+    motion::MotionGrid, recon, syntax, transform_tree,
 };
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
@@ -58,8 +58,13 @@ nc_encoder::param_group! {
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff, HEVC's hevc.shave_gap; 0 off): lower drops more",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
+        ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
+            "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
     }
 }
+
+/// Default `vvc.ctu_size`.
+const DEFAULT_CTU_SIZE: f32 = 32.;
 
 /// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of QP + 3, which gives
 /// chroma 3 QP finer than luma above QP 46 and the identity below 33.
@@ -86,14 +91,14 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     ..nc_encoder::RateModel::QP
 };
 
-/// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 CTUs.
+/// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 or
+/// 64x64 CTUs (`vvc.ctu_size`).
 ///
 /// The shared engine owns traversal, frame planning, rate control and padding.
 /// Prediction arithmetic uses shared DSP; syntax and reference state are VVC-specific.
 #[derive(Debug)]
 pub struct VvcBackend {
-    width: usize,
-    height: usize,
+    geometry: headers::Geometry,
     qp: u32,
     /// Forward rounding offsets (dead zones) by prediction type and plane.
     rounding: Rounding,
@@ -156,9 +161,14 @@ impl CodecBackend for VvcBackend {
             ));
         }
         let params = VvcParams::from_overrides(&config.params);
+        let ctu_size = params.ctu_size.round() as usize;
+        let ctu_log2 = ctu_size.ilog2() as u8;
+        if !ctu_size.is_power_of_two() || !headers::CTU_LOG2_RANGE.contains(&ctu_log2) {
+            return Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"));
+        }
+        let geometry = headers::Geometry::new(config.width, config.height, ctu_log2);
         Ok(Self {
-            width: config.width,
-            height: config.height,
+            geometry,
             qp: config.quantizer,
             inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
             shave_gap: params.shave_gap.round() as usize,
@@ -205,17 +215,18 @@ impl CodecBackend for VvcBackend {
             next_poc: 0,
             lambda: 1.,
             dsp: Dsp::new(),
-            motion: MotionGrid::new(config.width, config.height),
+            motion: MotionGrid::new(geometry.coded_width, geometry.coded_height, ctu_log2),
         })
     }
     fn superblock_log2(&self) -> u8 {
-        headers::CTU_LOG2
+        self.geometry.ctu_log2
     }
     fn min_block_log2(&self) -> u8 {
-        3
+        headers::MIN_QT_LOG2
     }
     fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
-        headers::coded_size(width, height)
+        let geometry = headers::Geometry::new(width, height, self.geometry.ctu_log2);
+        (geometry.coded_width, geometry.coded_height)
     }
     fn loop_filter_reach(&self) -> usize {
         nc_encoder::DEFAULT_LOOP_FILTER_REACH
@@ -335,17 +346,18 @@ impl CodecBackend for VvcBackend {
         self.current = None;
     }
     fn write_partition(&mut self, node: &Block, split: bool) {
-        if node.log2_size > 3 {
+        if self.signals_split(node) {
             self.items.push(syntax::Item::Split {
                 context: self.motion.split_ctx(node),
                 split,
             });
         } else {
-            assert!(!split, "minimum VVC QT is 8x8");
+            // Inferred: split across the picture edge, never at 8x8.
+            assert_eq!(split, node.log2_size > headers::MIN_QT_LOG2);
         }
     }
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
-        if node.log2_size > 3 {
+        if self.signals_split(node) {
             self.contexts.split[self.motion.split_ctx(node)].bits(split)
         } else {
             0.
@@ -361,69 +373,65 @@ impl CodecBackend for VvcBackend {
     ) {
         let (intra_mode, chroma_mode) =
             self.intra_directions(block, decision.mode, source, reconstruction);
-        let mut levels: [Vec<i32>; 3] = std::array::from_fn(|_| Vec::new());
+        let mut levels: [Vec<i32>; 3] = Default::default();
+        let count = transform_tree::count(block.log2_size);
         let quantizers = self.quantizers();
+        let mut unit_prediction = Vec::new();
         for plane in PlaneIndex::ALL {
             let shift = usize::from(plane != PlaneIndex::Y);
-            let (x, y) = (block.x >> shift, block.y >> shift);
-            let prediction = match decision.mode {
-                PredictionMode::IntraDc => crate::intra::prediction(
-                    &self.dsp,
-                    reconstruction,
-                    Some(&self.motion),
-                    plane,
+            let inter_prediction = match decision.mode {
+                PredictionMode::IntraDc => None,
+                PredictionMode::Inter(mv) => Some(self.inter_prediction(
                     block,
-                    if plane == PlaneIndex::Y {
-                        intra_mode
-                    } else {
-                        chroma_mode
-                    },
-                ),
-                PredictionMode::Inter(mv) => {
-                    let side = block.size() >> shift;
-                    let mut prediction = vec![0; side * side];
-                    let ref_plane = reference.expect("inter frame reference").plane(plane);
-                    if plane == PlaneIndex::Y && self.take_cached_luma(block, mv, &mut prediction) {
-                        // The engine's exact ranking already interpolated it.
-                    } else if plane == PlaneIndex::Y {
-                        inter::predict_luma(
-                            &self.dsp,
-                            ref_plane,
-                            x,
-                            y,
-                            side,
-                            side,
-                            mv,
-                            &mut prediction,
-                        );
-                    } else {
-                        inter::predict_chroma(
-                            &self.dsp,
-                            ref_plane,
-                            x,
-                            y,
-                            side,
-                            side,
-                            mv,
-                            &mut prediction,
-                        );
-                    }
-                    prediction
-                }
+                    mv,
+                    plane,
+                    reference.expect("inter frame reference"),
+                )),
             };
             let quant = quantizers.plane(plane, decision.mode == PredictionMode::IntraDc);
-            let level = recon::quantize(&self.dsp, source, plane, x, y, &prediction, quant);
-            recon::store(
-                &self.dsp,
-                reconstruction,
-                plane,
-                x,
-                y,
-                &prediction,
-                &level,
-                quant.qp,
-            );
-            levels[plane as usize] = level;
+            for (index, tu) in transform_tree::units(block).enumerate() {
+                let prediction = match &inter_prediction {
+                    Some(prediction) if tu == *block => prediction,
+                    Some(prediction) => {
+                        transform_tree::extract(
+                            prediction,
+                            block,
+                            &tu,
+                            shift,
+                            &mut unit_prediction,
+                        );
+                        &unit_prediction
+                    }
+                    None => {
+                        unit_prediction = crate::intra::prediction(
+                            &self.dsp,
+                            reconstruction,
+                            Some(&self.motion),
+                            plane,
+                            (&tu, block),
+                            if plane == PlaneIndex::Y {
+                                intra_mode
+                            } else {
+                                chroma_mode
+                            },
+                        );
+                        &unit_prediction
+                    }
+                };
+                let (x, y) = (tu.x >> shift, tu.y >> shift);
+                let level = recon::quantize(&self.dsp, source, plane, x, y, prediction, quant);
+                recon::store(
+                    &self.dsp,
+                    reconstruction,
+                    plane,
+                    x,
+                    y,
+                    prediction,
+                    &level,
+                    quant.qp,
+                );
+                transform_tree::place(&mut levels[plane as usize], count, index, level);
+            }
         }
         let p = self.motion.predictors(block);
         let (merge, mvp) = match decision.mode {
@@ -437,12 +445,13 @@ impl CodecBackend for VvcBackend {
                 ),
             ),
         };
-        let skip = merge.is_some() && levels.iter().flatten().all(|&v| v == 0);
-        let nonzero = levels.each_ref().map(|c| c.iter().any(|&v| v != 0));
+        let coded = transform_tree::coded_units(block, &levels);
+        let skip = merge.is_some() && !coded.any();
         self.items.push(syntax::Item::Leaf {
             predictors: p,
             coding: syntax::Coding {
                 mode: decision.mode,
+                log2_size: block.log2_size,
                 levels,
                 merge,
                 skip,
@@ -452,7 +461,7 @@ impl CodecBackend for VvcBackend {
             },
         });
         self.motion
-            .record(block, decision.mode, skip, intra_mode, nonzero);
+            .record(block, decision.mode, skip, intra_mode, coded.as_slice());
         self.current = None;
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
@@ -466,8 +475,9 @@ impl CodecBackend for VvcBackend {
             recon,
             [self.lambda, self.quantizers().chroma_lambda(self.lambda)],
             self.sao_stats_row_step,
+            self.geometry.ctu_size(),
         );
-        crate::sao::apply(&self.dsp, recon, &self.sao);
+        crate::sao::apply(&self.dsp, recon, &self.sao, self.geometry.ctu_size());
     }
     fn commit_frame(&mut self) {
         // Recode attempts and dropped frames must not advance the reference POC.
@@ -479,8 +489,8 @@ impl CodecBackend for VvcBackend {
         for item in &self.items {
             match item {
                 syntax::Item::Ctu { x, y } => {
-                    let index = y / headers::CTU_SIZE * self.width.div_ceil(headers::CTU_SIZE)
-                        + x / headers::CTU_SIZE;
+                    let ctu = self.geometry.ctu_size();
+                    let index = y / ctu * self.geometry.coded_width.div_ceil(ctu) + x / ctu;
                     crate::sao::code(
                         &mut cabac,
                         &mut contexts,
@@ -507,14 +517,10 @@ impl CodecBackend for VvcBackend {
         if !self.inter {
             headers::nal(
                 headers::SPS_NUT,
-                &headers::sps(self.width, self.height, self.colour, &self.chroma_qp),
+                &headers::sps(&self.geometry, self.colour, &self.chroma_qp),
                 &mut out,
             );
-            headers::nal(
-                headers::PPS_NUT,
-                &headers::pps(self.width, self.height),
-                &mut out,
-            );
+            headers::nal(headers::PPS_NUT, &headers::pps(&self.geometry), &mut out);
         }
         headers::nal(
             if self.inter {
@@ -543,6 +549,14 @@ struct Rounding {
 }
 
 impl VvcBackend {
+    /// Whether `node` codes a `split_cu_flag` (§7.3.11.4): not at the
+    /// minimum quadtree size, nor across the picture's right or bottom edge
+    /// (split implicitly).
+    fn signals_split(&self, node: &Block) -> bool {
+        node.log2_size > headers::MIN_QT_LOG2
+            && node.is_inside(self.geometry.coded_width, self.geometry.coded_height)
+    }
+
     /// Copy the engine's cached luma prediction of `block` at `mv` into
     /// `out` if there is one; the cache is consumed either way.
     fn take_cached_luma(&mut self, block: &Block, mv: Mv, out: &mut [u8]) -> bool {
@@ -551,6 +565,29 @@ impl VvcBackend {
             out.copy_from_slice(&self.cached_luma_samples);
         }
         hit
+    }
+
+    /// The inter prediction of `plane` of CU `block` at `mv`: the engine's
+    /// cached luma when it matches.
+    fn inter_prediction(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        plane: PlaneIndex,
+        reference: &Picture,
+    ) -> Vec<u8> {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let (x, y, side) = (block.x >> shift, block.y >> shift, block.size() >> shift);
+        let mut prediction = vec![0; side * side];
+        let ref_plane = reference.plane(plane);
+        if plane == PlaneIndex::Y && self.take_cached_luma(block, mv, &mut prediction) {
+            // The engine's exact ranking already interpolated it.
+        } else if plane == PlaneIndex::Y {
+            inter::predict_luma(&self.dsp, ref_plane, x, y, side, side, mv, &mut prediction);
+        } else {
+            inter::predict_chroma(&self.dsp, ref_plane, x, y, side, side, mv, &mut prediction);
+        }
+        prediction
     }
 
     /// `block`'s predictors, kept for the engine's following `mode_bits`.

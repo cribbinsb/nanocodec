@@ -1,7 +1,6 @@
 //! H.266 §8.8 deblocking control through the shared engine's frame-filter hook.
 //! Threshold tables/strength rules checked against `VVenC` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Pixel arithmetic lives in `nc-dsp`.
-use crate::headers::CTU_SIZE;
 use crate::motion::MotionGrid;
 use nc_common::{Picture, PlaneIndex};
 
@@ -30,14 +29,14 @@ const BETA: [i32; 64] = [
 /// QP, which therefore indexes the chroma thresholds).
 pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: [u32; 2]) {
     for horizontal in [false, true] {
-        // Edges lie on CU (= TU) boundaries, and CUs are at least 8x8, so
+        // Edges lie on TU boundaries, and TUs are at least 8x8, so
         // only every second 4-sample column (vertical edges) or row
         // (horizontal edges) can hold one. Along each line of positions the
-        // walk jumps from one coded block to the next: a vertical edge is a
-        // block's left side, a horizontal one its top side, so the positions
-        // inside a block are never visited.
+        // walk jumps from one transform unit to the next: a vertical edge is
+        // a unit's left side, a horizontal one its top side, so the positions
+        // inside a unit are never visited.
         // Lines go in pairs of segments: both halves of an 8-line run lie
-        // between the same two coded blocks.
+        // between the same two transform units.
         for y in (0..picture.height()).step_by(MIN_CU) {
             let mut x = 0;
             while x < picture.width() {
@@ -76,7 +75,7 @@ fn edge(
     let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
         return;
     };
-    let boundary = horizontal && y.is_multiple_of(CTU_SIZE);
+    let boundary = horizontal && y.is_multiple_of(grid.ctu_size());
     for plane in PlaneIndex::ALL {
         let bs = strength[plane as usize];
         if bs == 0 {

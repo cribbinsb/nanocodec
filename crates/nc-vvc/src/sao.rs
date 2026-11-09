@@ -1,7 +1,6 @@
 //! H.266 §8.8 edge-offset SAO using the existing shared DSP statistics/kernels.
 //! Syntax follows `VVenC` (BSD-3-Clause-Clear; `THIRD_PARTY.md`). Four EO classes,
 //! independent luma/chroma choices; band offsets and CTU merges are not emitted.
-use crate::headers::CTU_SIZE;
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{
     Picture, PlaneIndex,
@@ -14,11 +13,13 @@ pub(crate) struct CtuSao {
     pub classes: [Option<u8>; 2],
     pub offsets: [[i8; 4]; 3],
 }
+/// The samples of the CTB at luma `(x, y)` (`ctu` luma samples square,
+/// clipped to the picture) whose `class` neighbours lie in the picture.
 fn bounds(
     picture: &Picture,
     plane: PlaneIndex,
-    x: usize,
-    y: usize,
+    (x, y): (usize, usize),
+    ctu: usize,
     class: u8,
 ) -> (usize, usize, usize, usize) {
     let shift = usize::from(plane != PlaneIndex::Y);
@@ -28,8 +29,8 @@ fn bounds(
     (
         (x >> shift).max(horizontal),
         (y >> shift).max(vertical),
-        ((x + CTU_SIZE) >> shift).min(width - horizontal),
-        ((y + CTU_SIZE) >> shift).min(height - vertical),
+        ((x + ctu) >> shift).min(width - horizontal),
+        ((y + ctu) >> shift).min(height - vertical),
     )
 }
 /// Largest edge-offset magnitude (`sao_offset_abs`, 8-bit).
@@ -76,18 +77,20 @@ fn offsets(stats: SaoStats, lambda: f32) -> ([i8; 4], f32) {
 /// Choose each CTU's edge-offset classes and offsets. Statistics read every
 /// `row_step`-th row (1..=4, weighted back to the full count: HEVC's
 /// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
-/// `lambdas` are the luma and chroma channels' (`Quantizers::chroma_lambda`).
+/// `lambdas` are the luma and chroma channels' (`Quantizers::chroma_lambda`);
+/// CTUs are `ctu` luma samples square, in raster order.
 pub(crate) fn decide(
     dsp: &Dsp,
     source: &Picture,
     recon: &Picture,
     lambdas: [f32; 2],
     row_step: usize,
+    ctu: usize,
 ) -> Vec<CtuSao> {
     let mut all = Vec::new();
-    for y in (0..recon.height()).step_by(CTU_SIZE) {
-        for x in (0..recon.width()).step_by(CTU_SIZE) {
-            let mut ctu = CtuSao::default();
+    for y in (0..recon.height()).step_by(ctu) {
+        for x in (0..recon.width()).step_by(ctu) {
+            let mut chosen = CtuSao::default();
             for (channel, lambda) in lambdas.into_iter().enumerate() {
                 let planes: &[PlaneIndex] = if channel == 0 {
                     &[PlaneIndex::Y]
@@ -103,7 +106,7 @@ pub(crate) fn decide(
                             class,
                             &source.plane(plane).view(),
                             &recon.plane(plane).view(),
-                            bounds(recon, plane, x, y, class),
+                            bounds(recon, plane, (x, y), ctu, class),
                             row_step,
                         );
                         let (offsets, rd) = offsets(stats, lambda);
@@ -112,29 +115,30 @@ pub(crate) fn decide(
                     }
                     if cost < best {
                         best = cost;
-                        ctu.classes[channel] = Some(class);
+                        chosen.classes[channel] = Some(class);
                         for &plane in planes {
-                            ctu.offsets[plane as usize] = values[plane as usize];
+                            chosen.offsets[plane as usize] = values[plane as usize];
                         }
                     }
                 }
             }
-            all.push(ctu);
+            all.push(chosen);
         }
     }
     all
 }
-pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtuSao]) {
+/// Apply `params`, one per `ctu`-sample CTU in raster order.
+pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtuSao], ctu: usize) {
     let input = picture.clone();
-    let cols = picture.width() / CTU_SIZE;
-    for (index, ctu) in params.iter().enumerate() {
-        let (x, y) = (index % cols * CTU_SIZE, index / cols * CTU_SIZE);
+    let cols = picture.width().div_ceil(ctu);
+    for (index, sao) in params.iter().enumerate() {
+        let position = (index % cols * ctu, index / cols * ctu);
         for plane in PlaneIndex::ALL {
-            if let Some(class) = ctu.classes[usize::from(plane != PlaneIndex::Y)] {
-                let rect = bounds(&input, plane, x, y, class);
+            if let Some(class) = sao.classes[usize::from(plane != PlaneIndex::Y)] {
+                let rect = bounds(&input, plane, position, ctu, class);
                 dsp.sao_edge_apply(
                     class,
-                    ctu.offsets[plane as usize],
+                    sao.offsets[plane as usize],
                     &input.plane(plane).view(),
                     &mut picture.plane_mut(plane).view_mut(),
                     rect,

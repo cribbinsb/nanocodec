@@ -269,14 +269,14 @@ mod tests {
     use nc_common::ColourInfo;
     #[test]
     fn encoder_headers_end_at_exact_cabac_boundary() {
+        let geometry = headers::Geometry::new(64, 64, headers::MIN_CTU_LOG2);
         let s = Sequence::parse(&headers::sps(
-            64,
-            64,
+            &geometry,
             ColourInfo::default(),
             &ChromaQpTable::hevc(0),
         ))
         .unwrap();
-        let p = PictureParameters::parse(&headers::pps(64, 64), &s).unwrap();
+        let p = PictureParameters::parse(&headers::pps(&geometry), &s).unwrap();
         for inter in [false, true] {
             for qp in [0, 22, 48, 63] {
                 let poc = if inter { 255 } else { 0 };

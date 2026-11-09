@@ -18,11 +18,16 @@ use nc_encoder::PredictionMode;
 // than allocate and gather the same clamped samples for every boundary CU.
 const REFERENCE_BORDER: usize = 4;
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+/// Our SPS's fixed prefix (`headers::sps_head`): IDs, chroma format, CTU
+/// size and PTL without GCI or sub-profiles; the CTU size follows the IDs
+/// and chroma format (§7.3.2.4).
+const SPS_PREFIX_BITS: usize = 48;
+const SPS_BITS_BEFORE_CTU_SIZE: usize = 13;
 
 /// Decoder for this crate's experimental VVC streams.
 #[derive(Debug, Default)]
 pub struct Decoder {
-    dimensions: Option<(usize, usize)>,
+    geometry: Option<headers::Geometry>,
     pps_ready: bool,
     colour: nc_common::ColourInfo,
     /// The SPS's chroma QP map; `None` until an SPS arrives.
@@ -134,11 +139,11 @@ impl Decoder {
             let changed_profile = self.general_sequence.take().is_some();
             self.colour = info.colour;
             self.chroma_qp = Some(info.chroma_qp);
-            if changed_profile || self.dimensions != Some(info.dimensions) {
+            if changed_profile || self.geometry != Some(info.geometry) {
                 self.reference = None;
                 self.next_poc = None;
             }
-            self.dimensions = Some(info.dimensions);
+            self.geometry = Some(info.geometry);
         } else {
             let sequence = crate::decoder_headers::Sequence::parse(rbsp)?;
             if self.general_sequence.as_deref() != Some(&sequence) {
@@ -157,10 +162,10 @@ impl Decoder {
             self.general_picture = Some(Box::new(parameters));
             return Ok(());
         }
-        let (w, h) = self
-            .dimensions
+        let geometry = self
+            .geometry
             .ok_or(DecodeError::Malformed("PPS before SPS"))?;
-        if rbsp != headers::pps(w, h) {
+        if rbsp != headers::pps(&geometry) {
             return Err(DecodeError::Unsupported("VVC PPS tools"));
         }
         self.pps_ready = true;
@@ -233,8 +238,8 @@ impl Decoder {
                     if unit[1] & 7 != 1 {
                         return Err(DecodeError::Unsupported("VVC subset temporal layer"));
                     }
-                    let (w, h) = self
-                        .dimensions
+                    let geometry = self
+                        .geometry
                         .ok_or(DecodeError::Malformed("slice before SPS"))?;
                     let predicted = kind == headers::TRAIL_NUT;
                     if predicted && !self.reference_border_ready {
@@ -248,8 +253,7 @@ impl Decoder {
                         .ok_or(DecodeError::Malformed("slice before SPS"))?;
                     let (decoded, poc) = decode_slice(
                         &rbsp,
-                        w,
-                        h,
+                        &geometry,
                         &chroma_qp,
                         predicted,
                         self.reference.as_ref(),
@@ -266,10 +270,10 @@ impl Decoder {
             }
         }
         let (coded, poc) = picture.ok_or(DecodeError::Malformed("missing VVC picture"))?;
-        let (width, height) = self
-            .dimensions
+        let geometry = self
+            .geometry
             .ok_or(DecodeError::Malformed("missing VVC SPS"))?;
-        let visible = crop(&coded, width, height)?;
+        let visible = crop(&coded, geometry.width, geometry.height)?;
         // Extend only when a later inter picture actually uses this reference.
         // All-intra streams and the final output need no border work.
         self.reference = Some(coded);
@@ -281,17 +285,24 @@ impl Decoder {
 
 fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let mut r = BitReader::new(bytes);
-    // The subset has a fixed 48-bit prefix (IDs, PTL without GCI/subprofiles).
-    r.skip_bits(48)?;
+    // The subset has a fixed 48-bit prefix (IDs, PTL without GCI/subprofiles),
+    // which holds `sps_log2_ctu_size_minus5` after its first 13 bits.
+    r.skip_bits(SPS_BITS_BEFORE_CTU_SIZE)?;
+    let ctu_log2 = r.read_bits(2)? as u8 + headers::MIN_CTU_LOG2;
+    if !headers::CTU_LOG2_RANGE.contains(&ctu_log2) {
+        return Err(DecodeError::Unsupported("VVC CTU size"));
+    }
+    r.skip_bits(SPS_PREFIX_BITS - SPS_BITS_BEFORE_CTU_SIZE - 2)?;
     r.skip_bits(2)?; // GDR and resampling
     let cw = r.read_ue()? as usize;
     let ch = r.read_ue()? as usize;
+    // CTUs crossing the right or bottom edge split implicitly (§7.3.11.4).
     if cw == 0
         || ch == 0
         || cw > headers::MAX_DIMENSION
         || ch > headers::MAX_DIMENSION
-        || !cw.is_multiple_of(headers::CTU_SIZE)
-        || !ch.is_multiple_of(headers::CTU_SIZE)
+        || !cw.is_multiple_of(headers::CODED_SIZE_MULTIPLE)
+        || !ch.is_multiple_of(headers::CODED_SIZE_MULTIPLE)
     {
         return Err(DecodeError::Unsupported("VVC coded dimensions"));
     }
@@ -307,8 +318,15 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         width -= 2 * right;
         height -= 2 * bottom;
     }
+    let geometry = headers::Geometry {
+        width,
+        height,
+        coded_width: cw,
+        coded_height: ch,
+        ctu_log2,
+    };
     let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_head(width, height).bit_len())?;
+    r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     let mut tools = nc_common::BitWriter::new();
     headers::sps_tools(&mut tools);
@@ -324,11 +342,11 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
         colour.full_range = r.read_bit()?;
     }
-    if bytes != headers::sps(width, height, colour, &chroma_qp) {
+    if bytes != headers::sps(&geometry, colour, &chroma_qp) {
         return Err(DecodeError::Unsupported("VVC SPS tools"));
     }
     Ok(SequenceInfo {
-        dimensions: (width, height),
+        geometry,
         colour,
         chroma_qp,
     })
@@ -336,15 +354,14 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
 
 /// What the decoder keeps from an accepted SPS.
 struct SequenceInfo {
-    dimensions: (usize, usize),
+    geometry: headers::Geometry,
     colour: nc_common::ColourInfo,
     chroma_qp: ChromaQpTable,
 }
 
 fn decode_slice(
     bytes: &[u8],
-    width: usize,
-    height: usize,
+    geometry: &headers::Geometry,
     chroma_qp: &ChromaQpTable,
     inter_frame: bool,
     reference: Option<&Picture>,
@@ -380,11 +397,12 @@ fn decode_slice(
     }
     let mut reader = Reader::new(r.remaining_bytes()?)?;
     let mut contexts = Contexts::new(qp, inter_frame);
-    let (cw, ch) = headers::coded_size(width, height);
+    let (cw, ch) = (geometry.coded_width, geometry.coded_height);
+    let ctu = geometry.ctu_size();
     // Keep all-intra decoding on the original unpadded allocation path.
     let border = if inter_frame { REFERENCE_BORDER } else { 0 };
     let mut picture = Picture::new(cw, ch, border)?;
-    let mut motion = MotionGrid::new(cw, ch);
+    let mut motion = MotionGrid::new(cw, ch, geometry.ctu_log2);
     let mut sao = Vec::new();
     let mut slice = SliceDecoder {
         reader: &mut reader,
@@ -396,8 +414,8 @@ fn decode_slice(
         dsp,
         qp: [qp, chroma_qp.map(qp)],
     };
-    for y in (0..ch).step_by(headers::CTU_SIZE) {
-        for x in (0..cw).step_by(headers::CTU_SIZE) {
+    for y in (0..ch).step_by(ctu) {
+        for x in (0..cw).step_by(ctu) {
             sao.push(crate::sao::code(
                 slice.reader,
                 slice.contexts,
@@ -409,7 +427,7 @@ fn decode_slice(
             slice.block(nc_encoder::Block {
                 x,
                 y,
-                log2_size: headers::CTU_LOG2,
+                log2_size: geometry.ctu_log2,
             })?;
         }
     }
@@ -417,7 +435,7 @@ fn decode_slice(
         return Err(DecodeError::Malformed("missing VVC end of slice"));
     }
     crate::filter::apply(dsp, &mut picture, &motion, [qp, chroma_qp.map(qp)]);
-    crate::sao::apply(dsp, &mut picture, &sao);
+    crate::sao::apply(dsp, &mut picture, &sao, ctu);
     Ok((picture, poc))
 }
 
@@ -446,80 +464,114 @@ struct SliceDecoder<'a, 'b> {
     qp: [u32; 2],
 }
 impl SliceDecoder<'_, '_> {
+    /// §7.3.11.4 `coding_tree` of `block`: nodes crossing the picture's
+    /// right or bottom edge split without a `split_cu_flag`, nodes wholly
+    /// outside it are absent.
     fn block(&mut self, block: nc_encoder::Block) -> Result<()> {
-        if block.log2_size > 3
-            && self
-                .reader
-                .bin(&mut self.contexts.split[self.motion.split_ctx(&block)])?
-        {
+        let (width, height) = (self.picture.width(), self.picture.height());
+        if block.x >= width || block.y >= height {
+            return Ok(());
+        }
+        let split = if block.is_inside(width, height) {
+            block.log2_size > headers::MIN_QT_LOG2
+                && self
+                    .reader
+                    .bin(&mut self.contexts.split[self.motion.split_ctx(&block)])?
+        } else {
+            true
+        };
+        if split {
             for child in block.quadrants() {
                 self.block(child)?;
             }
             return Ok(());
         }
-        let Self {
-            reader,
-            contexts,
-            motion,
-            picture,
-            inter_frame,
-            reference,
-            dsp,
-            qp,
-        } = self;
-        let (inter_frame, reference, qp) = (*inter_frame, *reference, *qp);
-        let (x, y) = (block.x, block.y);
-        let p = motion.predictors(&block);
-        let coding = decoder_syntax::block(reader, contexts, inter_frame, &p, block.size())?;
-        let levels = coding.levels;
+        let p = self.motion.predictors(&block);
+        let coding = decoder_syntax::block(
+            self.reader,
+            self.contexts,
+            self.inter_frame,
+            &p,
+            block.log2_size,
+        )?;
         for plane in PlaneIndex::ALL {
-            let shift = usize::from(plane != PlaneIndex::Y);
-            let (px, py) = (x >> shift, y >> shift);
-            let pred = match coding.mode {
-                PredictionMode::IntraDc => crate::intra::prediction(
-                    dsp,
-                    picture,
-                    Some(motion),
-                    plane,
-                    &block,
-                    if plane == PlaneIndex::Y {
-                        coding.intra_mode
-                    } else {
-                        coding.chroma_mode
-                    },
-                ),
-                PredictionMode::Inter(mv) => {
-                    let side = block.size() >> shift;
-                    let mut pred = vec![0; side * side];
-                    let reference = reference
-                        .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?
-                        .plane(plane);
-                    if plane == PlaneIndex::Y {
-                        inter::predict_luma(dsp, reference, px, py, side, side, mv, &mut pred);
-                    } else {
-                        inter::predict_chroma(dsp, reference, px, py, side, side, mv, &mut pred);
-                    }
-                    pred
-                }
-            };
-            recon::store(
-                dsp,
-                picture,
-                plane,
-                px,
-                py,
-                &pred,
-                &levels[plane as usize],
-                qp[usize::from(plane != PlaneIndex::Y)],
-            );
+            self.reconstruct(&block, &coding, plane)?;
         }
-        motion.record(
+        let nonzero = crate::transform_tree::coded_units(&block, &coding.levels);
+        self.motion.record(
             &block,
             coding.mode,
             coding.skip,
             coding.intra_mode,
-            levels.each_ref().map(|c| c.iter().any(|&v| v != 0)),
+            nonzero.as_slice(),
         );
+        Ok(())
+    }
+
+    /// Predict and reconstruct `plane` of CU `cu`, transform unit by
+    /// transform unit (intra prediction reads the units before it).
+    fn reconstruct(
+        &mut self,
+        cu: &nc_encoder::Block,
+        coding: &crate::syntax::Coding,
+        plane: PlaneIndex,
+    ) -> Result<()> {
+        let shift = usize::from(plane != PlaneIndex::Y);
+        let qp = self.qp[shift];
+        let inter = match coding.mode {
+            PredictionMode::IntraDc => None,
+            PredictionMode::Inter(mv) => {
+                let side = cu.size() >> shift;
+                let mut pred = vec![0; side * side];
+                let reference = self
+                    .reference
+                    .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?
+                    .plane(plane);
+                let (x, y) = (cu.x >> shift, cu.y >> shift);
+                if plane == PlaneIndex::Y {
+                    inter::predict_luma(self.dsp, reference, x, y, side, side, mv, &mut pred);
+                } else {
+                    inter::predict_chroma(self.dsp, reference, x, y, side, side, mv, &mut pred);
+                }
+                Some(pred)
+            }
+        };
+        let mut unit_prediction = Vec::new();
+        let samples = (cu.size() >> shift).pow(2) / crate::transform_tree::count(cu.log2_size);
+        for (index, tu) in crate::transform_tree::units(cu).enumerate() {
+            let pred = match &inter {
+                Some(pred) if tu == *cu => pred,
+                Some(pred) => {
+                    crate::transform_tree::extract(pred, cu, &tu, shift, &mut unit_prediction);
+                    &unit_prediction
+                }
+                None => {
+                    unit_prediction = crate::intra::prediction(
+                        self.dsp,
+                        self.picture,
+                        Some(self.motion),
+                        plane,
+                        (&tu, cu),
+                        if plane == PlaneIndex::Y {
+                            coding.intra_mode
+                        } else {
+                            coding.chroma_mode
+                        },
+                    );
+                    &unit_prediction
+                }
+            };
+            recon::store(
+                self.dsp,
+                self.picture,
+                plane,
+                tu.x >> shift,
+                tu.y >> shift,
+                pred,
+                crate::transform_tree::unit_levels(&coding.levels[plane as usize], index, samples),
+                qp,
+            );
+        }
         Ok(())
     }
 }

@@ -12,6 +12,14 @@ use std::process::Command;
 /// Round-to-nearest quantiser offset (1/512 step): the gate checks syntax,
 /// not the encoder's dead zone.
 const NEAREST_ROUNDING_512THS: i32 = 256;
+/// A 64x64 picture of 32x32 CTUs.
+const GEOMETRY: headers::Geometry = headers::Geometry {
+    width: 64,
+    height: 64,
+    coded_width: 64,
+    coded_height: 64,
+    ctu_log2: 5,
+};
 
 struct ForcedFrame {
     dsp: Dsp,
@@ -41,7 +49,7 @@ impl ForcedFrame {
             dsp: Dsp::new(),
             source,
             picture: Picture::new(64, 64, 0).unwrap(),
-            grid: MotionGrid::new(64, 64),
+            grid: MotionGrid::new(64, 64, GEOMETRY.ctu_log2),
             contexts: Contexts::new(qp, false),
             writer: CabacWriter::new(),
             qp,
@@ -79,7 +87,7 @@ impl ForcedFrame {
                 &self.picture,
                 Some(&self.grid),
                 plane,
-                &block,
+                (&block, &block),
                 if plane == PlaneIndex::Y {
                     selected
                 } else {
@@ -121,6 +129,7 @@ impl ForcedFrame {
             &self.grid.predictors(&block),
             &syntax::Coding {
                 mode: PredictionMode::IntraDc,
+                log2_size: block.log2_size,
                 levels,
                 merge: None,
                 skip: false,
@@ -130,7 +139,7 @@ impl ForcedFrame {
             },
         );
         self.grid
-            .record(&block, PredictionMode::IntraDc, false, selected, nonzero);
+            .record(&block, PredictionMode::IntraDc, false, selected, &[nonzero]);
     }
     fn encode(mut self) -> (Vec<u8>, Vec<u8>) {
         for y in (0..64).step_by(32) {
@@ -156,14 +165,13 @@ impl ForcedFrame {
         headers::nal(
             headers::SPS_NUT,
             &headers::sps(
-                64,
-                64,
+                &GEOMETRY,
                 nc_common::ColourInfo::default(),
                 &ChromaQpTable::identity(),
             ),
             &mut packet,
         );
-        headers::nal(headers::PPS_NUT, &headers::pps(64, 64), &mut packet);
+        headers::nal(headers::PPS_NUT, &headers::pps(&GEOMETRY), &mut packet);
         headers::nal(headers::IDR_N_LP, &slice, &mut packet);
         crate::filter::apply(&self.dsp, &mut self.picture, &self.grid, [self.qp; 2]);
         let mut expected = Vec::new();

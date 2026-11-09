@@ -5,8 +5,19 @@
 use crate::chroma_qp::ChromaQpTable;
 use nc_common::{BitWriter, nal};
 
-pub(crate) const CTU_LOG2: u8 = 5;
-pub(crate) const CTU_SIZE: usize = 1 << CTU_LOG2;
+/// §7.4.3.4: `CtbLog2SizeY` is `sps_log2_ctu_size_minus5` + 5; a larger
+/// CTU also signals `sps_max_luma_transform_size_64_flag` (§7.3.2.4).
+pub(crate) const MIN_CTU_LOG2: u8 = 5;
+/// log2 of `MinQtSizeY` (8x8): with multi-type trees off, the smallest
+/// node, which carries no `split_cu_flag` (§7.3.11.4).
+pub(crate) const MIN_QT_LOG2: u8 = 3;
+/// log2 of `MinCbSizeY` (4x4, `sps_log2_min_luma_coding_block_size_minus2` 0).
+const MIN_CB_LOG2: u8 = 2;
+/// log2 of the CTU sizes we code: 32x32 and 64x64.
+pub(crate) const CTU_LOG2_RANGE: std::ops::RangeInclusive<u8> = MIN_CTU_LOG2..=6;
+/// §7.4.3.4: `pps_pic_width/height_in_luma_samples` are multiples of
+/// Max(8, `MinCbSizeY`); our `MinCbSizeY` is 4.
+pub(crate) const CODED_SIZE_MULTIPLE: usize = 8;
 pub(crate) const MAX_QP: u32 = 63;
 /// Bounded native subset geometry, within the signalled level.
 pub(crate) const MAX_DIMENSION: usize = 4096;
@@ -18,6 +29,36 @@ const MAIN_10_PROFILE: u32 = 1;
 const LEVEL_6: u32 = 96;
 const POC_BITS: u32 = 8;
 
+/// The picture geometry a stream codes: the visible size, the coded size
+/// (whole minimum coding units; CTUs crossing the right or bottom edge are
+/// split implicitly, §7.3.11.4) and the CTU size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Geometry {
+    pub width: usize,
+    pub height: usize,
+    pub coded_width: usize,
+    pub coded_height: usize,
+    pub ctu_log2: u8,
+}
+
+impl Geometry {
+    /// The geometry the encoder codes for a `width` x `height` input.
+    pub(crate) fn new(width: usize, height: usize, ctu_log2: u8) -> Self {
+        debug_assert!(CTU_LOG2_RANGE.contains(&ctu_log2));
+        Self {
+            width,
+            height,
+            coded_width: width.next_multiple_of(CODED_SIZE_MULTIPLE),
+            coded_height: height.next_multiple_of(CODED_SIZE_MULTIPLE),
+            ctu_log2,
+        }
+    }
+
+    pub(crate) fn ctu_size(&self) -> usize {
+        1 << self.ctu_log2
+    }
+}
+
 pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
     // forbidden_zero_bit, reserved_zero_bit, layer_id=0, type, temporal_id_plus1=1.
     nal::write_nal_unit(&[0, (kind << 3) | 1], rbsp, out);
@@ -25,22 +66,28 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
 
 /// The SPS up to the VUI flag, around the chroma QP table: [`sps_head`],
 /// the table, then [`sps_tools`].
-pub(crate) fn sps_prefix(width: usize, height: usize, chroma_qp: &ChromaQpTable) -> BitWriter {
-    let mut w = sps_head(width, height);
+pub(crate) fn sps_prefix(geometry: &Geometry, chroma_qp: &ChromaQpTable) -> BitWriter {
+    let mut w = sps_head(geometry);
     chroma_qp.write(&mut w);
     sps_tools(&mut w);
     w
 }
 
 /// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4).
-pub(crate) fn sps_head(width: usize, height: usize) -> BitWriter {
-    let (coded_w, coded_h) = coded_size(width, height);
+pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
+    let &Geometry {
+        width,
+        height,
+        coded_width: coded_w,
+        coded_height: coded_h,
+        ctu_log2,
+    } = geometry;
     let mut w = BitWriter::new();
     w.put_bits(0, 4); // sps_seq_parameter_set_id
     w.put_bits(0, 4); // sps_video_parameter_set_id: no VPS
     w.put_bits(0, 3); // max sublayers minus one
     w.put_bits(1, 2); // 4:2:0
-    w.put_bits(u32::from(CTU_LOG2 - 5), 2);
+    w.put_bits(u32::from(ctu_log2 - MIN_CTU_LOG2), 2); // sps_log2_ctu_size_minus5
     w.put_bit(true); // PTL/DPB/HRD present
     w.put_bits(MAIN_10_PROFILE, 7);
     w.put_bit(false); // main tier
@@ -72,13 +119,19 @@ pub(crate) fn sps_head(width: usize, height: usize) -> BitWriter {
     w.put_ue(1); // current picture plus one reference in DPB
     w.put_ue(0); // max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
-    w.put_ue(0); // min CB 4x4
+    w.put_ue(u32::from(MIN_CB_LOG2 - 2)); // min CB 4x4
     w.put_bit(false); // partition override
-    w.put_ue(1); // min QT 8x8
+    w.put_ue(u32::from(MIN_QT_LOG2 - MIN_CB_LOG2)); // min QT 8x8
     w.put_ue(0); // intra MTT depth
     w.put_bit(false); // dual tree
-    w.put_ue(1); // inter min QT 8x8
+    w.put_ue(u32::from(MIN_QT_LOG2 - MIN_CB_LOG2)); // inter min QT 8x8
     w.put_ue(0); // inter MTT depth
+    if ctu_log2 > MIN_CTU_LOG2 {
+        // sps_max_luma_transform_size_64_flag (MaxTbLog2SizeY is 5 plus
+        // it): 0, 32x32 transforms; 64x64 CUs split implicitly
+        // (`transform_tree`).
+        w.put_bit(crate::transform_tree::MAX_TB_LOG2 > MIN_CTU_LOG2);
+    }
     w.put_bit(false); // transform skip
     w.put_bit(false); // MTS
     w.put_bit(false); // LFNST
@@ -133,12 +186,11 @@ pub(crate) fn sps_tools(w: &mut BitWriter) {
 }
 
 pub(crate) fn sps(
-    width: usize,
-    height: usize,
+    geometry: &Geometry,
     colour: nc_common::ColourInfo,
     chroma_qp: &ChromaQpTable,
 ) -> Vec<u8> {
-    let mut w = sps_prefix(width, height, chroma_qp);
+    let mut w = sps_prefix(geometry, chroma_qp);
     w.put_bit(colour.is_signalled());
     if colour.is_signalled() {
         let mut vui = BitWriter::new();
@@ -172,15 +224,8 @@ pub(crate) fn sps(
     w.into_bytes()
 }
 
-pub(crate) fn coded_size(width: usize, height: usize) -> (usize, usize) {
-    (
-        width.div_ceil(CTU_SIZE) * CTU_SIZE,
-        height.div_ceil(CTU_SIZE) * CTU_SIZE,
-    )
-}
-
-pub(crate) fn pps(width: usize, height: usize) -> Vec<u8> {
-    let (width, height) = coded_size(width, height);
+pub(crate) fn pps(geometry: &Geometry) -> Vec<u8> {
+    let (width, height) = (geometry.coded_width, geometry.coded_height);
     let mut w = BitWriter::new();
     w.put_bits(0, 6); // PPS id
     w.put_bits(0, 4); // SPS id

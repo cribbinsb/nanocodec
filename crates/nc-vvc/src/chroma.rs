@@ -46,8 +46,13 @@ pub(crate) fn choose(
     lambda: f32,
     luma: u8,
 ) -> (u8, f32) {
+    // As `intra::choose`: a CU of several transform units is priced on its first.
+    let cu = block;
+    let block = &crate::transform_tree::units(cu)
+        .next()
+        .expect("a CU has a transform unit");
     let planes = [PlaneIndex::U, PlaneIndex::V];
-    let references = planes.map(|plane| intra::References::new(picture, grid, plane, block));
+    let references = planes.map(|plane| intra::References::new(picture, grid, plane, block, cu));
     let (x, y, n) = (block.x / 2, block.y / 2, block.size() / 2);
     nc_encoder::with_neighbours([luma], candidates(luma))
         .into_iter()

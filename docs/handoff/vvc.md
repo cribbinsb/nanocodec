@@ -13,23 +13,76 @@
 - Shared files (`backend.rs`, `sao.rs`): small, separate hunks; say here
   before restructuring one. Decoder changes go through Astra.
 
-## 64x64 CTUs: decoder support needed
+## 64×64 CTU (2026-11-09, worktree `vvc-ctu64`)
 
-Now owned by the dedicated CTU64 agent (worktree `vvc-ctu64`, encoder and
-our decoder, `vvc.ctu_size`). An encoder with
-64x64 CTUs (`sps_log2_ctu_size_minus5` 1, QT from 64, max TB 32) needs the
-decoder to handle: CTU size 64 in the SPS and the CTU/SAO/ALF-off loops
-(SAO parameters per 64x64 CTB, `sao_merge_left/up` across 64-wide CTBs);
-partition at 64 (`split_cu_flag` contexts for a 64 node, implicit split of
-CTUs crossing the picture's right/bottom edge, coded size a multiple of 8);
-**implicit transform split** of a 64x64 CU into four 32x32 TUs
-(§7.3.11.8 with `sps_max_luma_transform_size_64_flag` 0), each TU with its
-own `tu_cbf_cb/cr/luma`, `cu_qp_delta` placement unchanged (off), chroma
-TBs 32x32; intra prediction of a 64x64 intra CU per 32x32 TU, in TU order,
-from reconstructed neighbours; deblocking at the internal 32-sample TU
-edges (transform edges, bS by coefficients) and long filters for 64-wide
-sides; merge/HMVP/AMVP neighbour positions with 64x64 CUs; the motion and
-MPM grid sized per 64-CTU rows.
+`vvc.ctu_size` 32|64 (registered param; see "Results" for the default).
+Encoder and our decoder both support it; Astra's general decoder
+(`decoder_blocks/`, `decoder_headers/`) was not changed beyond its two
+encoder-header tests (now built from `headers::Geometry`, and the SPS test
+covers both CTU sizes and checks `max_transform_log2` 5).
+
+What a 64x64 CTU stream uses (all in our own-stream fast path):
+
+- **SPS** (§7.3.2.4): `sps_log2_ctu_size_minus5` 1, then after the inter
+  MTT depth `sps_max_luma_transform_size_64_flag` 0 (present only when
+  `CtbSizeY` > 32): `MaxTbSizeY` 32. MinCb 4, MinQt 8, MTT depth 0, no
+  dual tree, as before. `headers::Geometry` carries visible size, coded size
+  and CTU log2; the decoder rebuilds the canonical SPS/PPS from the parsed
+  geometry (so older 32-padded streams still decode).
+- **Coded size a multiple of 8** for both CTU sizes (was a multiple of the
+  CTU): `pps_pic_width/height` multiples of Max(8, MinCbSizeY) (§7.4.3.4),
+  conformance window crops the rest. CTUs crossing the right/bottom edge
+  split **implicitly**: a node not wholly inside codes no `split_cu_flag`
+  and is split (QT, since MTT is off: §7.3.11.4 / §6.4.1); nodes wholly
+  outside are absent. Encoder: `VvcBackend::signals_split`; decoder:
+  `SliceDecoder::block`. This changes CTU-32 streams of sizes that are not
+  multiples of 32 (720p, 360p): see "Results".
+- **Implicit transform tree** (`transform_tree.rs`, §7.3.11.9): a 64x64 CU
+  codes four 32x32 luma / 16x16 chroma TUs in z-order without syntax.
+  Each TU (§7.3.11.10) has its own `tu_cb_coded_flag`, `tu_cr_coded_flag`
+  and an **explicit** `tu_y_coded_flag` (for CUs wider than `MaxTbSizeY`
+  it is never inferred, even for inter CUs with both chroma flags 0), then
+  its residuals. `cu_coded_flag` (AMVP) covers the whole CU. Levels of a
+  plane are stored concatenated TU by TU (`transform_tree::place` /
+  `unit_levels`; empty when no TU codes any), so `syntax::Coding` keeps
+  its shape. No 64-point transform: the 64-length zero-out (§8.7.4) never
+  applies.
+- **Intra** 64x64 CUs predict per TU (§8.4.5.1) in TU order; references
+  inside the CU are available once their TU is decoded
+  (`transform_tree::decoded_before`, §6.4.4), e.g. the third TU's
+  above-right is the second TU. MPMs are per CU; the above MPM candidate is
+  PLANAR across a CTU row (§8.4.2, now the stream's CTU size). The encoder
+  chooses luma and chroma directions on the CU's first TU (whose references
+  all lie outside the CU) and codes all four with them.
+- **Inter** 64x64 CUs predict the whole CU (luma from the engine's cache),
+  then quantise/reconstruct per TU from the prediction's quadrants.
+- **Deblocking**: edges are TU edges; `MotionGrid` cells carry the TU side
+  (`block_side`, used by the CPU agent's block walk and for the
+  long/short length rule) and per-TU coded flags (bS 1 on an internal TU
+  edge only if either TU codes coefficients in that plane). The P side at a
+  horizontal CTU-row boundary stays short (luma and chroma) at the stream's
+  CTU size (`MotionGrid::ctu_size`).
+- **SAO**: parameters per CTB of the stream's size (`sao::decide/apply`
+  take it; partial CTBs on the right/bottom are clipped). Merge syntax
+  unchanged (still never emitted; `sao_merge_left/up` present when the
+  left/up CTB exists).
+- **CABAC**: no context derivation depends on the CTU size in this subset:
+  `split_cu_flag` uses neighbour sizes (ctxSetIdx 0 with MTT off),
+  `split_qt_flag` is never coded, coefficient contexts depend on the TB
+  size only. HMVP resets per CTU row as before.
+
+Results (staged TRAIN J_real, k 0.1, logs `work/vvc-ctu64/*.log`):
+
+- **Coded size multiple of 8, CTU 32** (slice 1, vs `a7472f59`): proxy-4
+  J_real -1.2%, proxy-6 -0.4%, TRAIN **-1.6%** (full -1.6 / low -1.6), no
+  guard, periodic-key pulse -0.00 dB: BETTER (`pad8.log`). 720p and 360p
+  pictures no longer code 16 padding rows.
+
+Gates (all on the CTU-64 build): `cargo test -p nc-vvc --test conformance
+-- --ignored` (VVdeC pinned + FFmpeg + ours, now both CTU sizes, sizes
+2x2, 32x32, 64x64, 66x34, 128x96, 136x72 at 10 QPs, and the texture
+matrix at 66x34 and 200x136 for block sizes 8..64), the 08ceedb8 VVC
+conformance tests, and full-gate probes on real clips.
 
 ## Decode profile of our streams: for the VVC decoder owner (wasm-perf3, 2026-11-09)
 
