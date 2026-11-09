@@ -10,6 +10,9 @@
 //!   decode yet (the conformance gap list);
 //! - `block_size`: the 22 block sizes and `Partition_Subsize`;
 //! - `block_info`: the decoder's per-4x4 block state and its contexts;
+//! - `cdf`: the decoder's CDF set;
+//! - `transform`, `coefficients`: transform sizes, types and the
+//!   coefficient syntax of every transform size;
 //! - `tile`: partitions, block syntax, reconstruction and loop filters;
 //! - `restoration`: superres upscaling and loop restoration (§7.16–17);
 //! - `film_grain`: film grain synthesis of shown frames (§7.18.3).
@@ -17,10 +20,11 @@
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
 //! state later headers inherit, so layered (hierarchical-P) streams and their
 //! lower operating points decode.
-use super::{CdfContext, Dsp, ModeInfoGrid, Picture, PlaneIndex, coeff_cdf_q_ctx};
+use super::{Dsp, ModeInfoGrid, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use crate::decoder_range::SymbolReader;
 use block_info::BlockContexts;
 use block_size::BlockSize;
+use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
 use nc_common::PictureRecycler;
 use nc_common::decode::{BitReader, DecodeError};
@@ -29,6 +33,8 @@ use std::rc::Rc;
 
 mod block_info;
 mod block_size;
+mod cdf;
+mod coefficients;
 #[cfg_attr(
     not(test),
     expect(
@@ -52,6 +58,7 @@ mod subset;
 #[cfg(test)]
 mod tests;
 mod tile;
+mod transform;
 
 /// Luma border of reconstructed (reference) pictures: motion vectors may
 /// point this far outside the frame.
@@ -63,7 +70,7 @@ const MAX_TEMPORAL_UNIT_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Debug)]
 struct SavedFrame {
     picture: Picture,
-    cdfs: CdfContext,
+    cdfs: Cdfs,
     header: SlotHeader,
 }
 
@@ -247,7 +254,7 @@ impl Decoder {
             Some(saved)
         };
         let cdfs = Box::new(if header.primary_ref_frame == PRIMARY_REF_NONE {
-            CdfContext::new(coeff_cdf_q_ctx(params.base_q_idx))
+            Cdfs::new(coeff_cdf_q_ctx(params.base_q_idx))
         } else {
             let primary = header.ref_frame_idx[usize::from(header.primary_ref_frame)];
             self.slot(primary)?.cdfs.clone()

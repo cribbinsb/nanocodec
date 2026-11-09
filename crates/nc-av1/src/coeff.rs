@@ -571,9 +571,6 @@ fn write_golomb<W: SymbolSink>(w: &mut W, value: u32) {
     w.write_literal(x, length);
 }
 
-#[path = "decoder_coeff.rs"]
-mod decoder;
-
 #[path = "coeff_trellis.rs"]
 pub(crate) mod trellis;
 

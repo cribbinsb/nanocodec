@@ -4,13 +4,15 @@
 //! `subset`.
 use super::block_info::{BlockContexts, BlockInfo, Neighbours};
 use super::block_size::{BlockSize, MI_SIZE_LOG2};
+use super::cdf::Cdfs;
+use super::coefficients::{self, Coded, CoefficientBuffer, Request, Steps, TxTypeSource};
 use super::frame_header::LAST_FRAME;
+use super::transform::{TxSet, TxSize, intra_mode_tx_type};
 use crate::backend::{
-    ANGLE_DELTA_SYMBOLS, Av1Mv, Block, BlockMode, CdfContext, Dsp, FrameHeader, FrameKind,
-    HORZ_ALIKE, INTRA_MODES, IntraMode, ModeInfo, ModeInfoGrid, MvStack, Picture, PlaneIndex,
-    PlaneType, QuantSteps, SINGLE_REF_SYMBOLS_FOR_LAST, TxSize, TxbContext, UV_CFL_PRED,
-    UV_DC_PRED, VERT_ALIKE, cdef, dc_value, entropy_context, find_mv_stack, gather, inter,
-    inverse_dct_add_eob, size_group, uv_mode_alphabet,
+    ANGLE_DELTA_SYMBOLS, Av1Mv, Block, BlockMode, Dsp, FrameHeader, FrameKind, HORZ_ALIKE,
+    INTRA_MODES, IntraMode, ModeInfo, ModeInfoGrid, MvStack, Picture, PlaneIndex, PlaneType,
+    SINGLE_REF_SYMBOLS_FOR_LAST, TxbContext, UV_CFL_PRED, UV_DC_PRED, VERT_ALIKE, cdef, dc_value,
+    find_mv_stack, gather, inter, size_group, uv_mode_alphabet,
 };
 use crate::decoder_range::SymbolReader;
 use crate::intra::{
@@ -19,13 +21,15 @@ use crate::intra::{
 use crate::loopfilter;
 use crate::predict::FilterIntraMode;
 use crate::tables::Partition;
+use crate::tables::{AC_QLOOKUP, DC_QLOOKUP};
 use crate::txsize::{self, TX_4X4_LOG2, TxSplit, TxfmContexts};
 use nc_common::decode::DecodeError;
+use nc_dsp::Av1TxType;
 
 pub(super) struct FrameDecoder<'a> {
     header: FrameHeader,
     /// Boxed so the frame state stays small to move (about 16 KiB).
-    pub(super) cdfs: Box<CdfContext>,
+    pub(super) cdfs: Box<Cdfs>,
     /// The decoder's block state, which every context reads; `mode_info`
     /// mirrors it for the encoder-shared loop filters, CDEF and MV stack.
     blocks: &'a mut BlockContexts,
@@ -45,11 +49,10 @@ pub(super) struct FrameDecoder<'a> {
     superblock: BlockSize,
     /// `enable_intra_edge_filter`: directional prediction filters its edges.
     intra_edge_filter: bool,
-    /// Per-transform-block scratch, reused rather than zeroed per block: the
-    /// coefficient reader clears the block's coded area itself and
-    /// dequantisation writes all of it (zeroing two 4 KiB arrays per block
-    /// was the largest single cost of native AV1 decode).
-    coefficients: Box<CoefficientScratch>,
+    /// Coefficient scratch, kept zero between transform blocks: a block
+    /// clears only the positions it coded (zeroing whole arrays per block
+    /// was once the largest single cost of native AV1 decode).
+    coefficients: Box<CoefficientBuffer>,
 }
 
 /// The sequence-header tools the block layer follows.
@@ -83,18 +86,30 @@ const PARTITIONS: [Partition; PARTITION_SYMBOLS] = [
     Partition::Vert4,
 ];
 
-/// Coded coefficients of the largest coded transform area (32x32).
-const MAX_CODED_COEFFICIENTS: usize = 1024;
+/// The intra modes of a block.
+struct IntraModes {
+    /// The `YMode` symbol.
+    symbol: u8,
+    /// The luma prediction.
+    luma: LumaIntra,
+    /// `UVMode`.
+    uv: usize,
+    /// The `CfL` alphas of a `UV_CFL_PRED` block.
+    alpha: Option<[i8; 2]>,
+}
 
-/// Levels and dequantised coefficients of one transform block.
-struct CoefficientScratch {
-    levels: [i32; MAX_CODED_COEFFICIENTS],
-    dequantized: [i32; MAX_CODED_COEFFICIENTS],
+/// Dequantiser steps of `qindex` (§7.12.2 `dc_q`, `ac_q`).
+fn steps(qindex: u32) -> Steps {
+    let q = (qindex as usize).min(DC_QLOOKUP.len() - 1);
+    Steps {
+        dc: i32::from(DC_QLOOKUP[q]),
+        ac: i32::from(AC_QLOOKUP[q]),
+    }
 }
 impl<'a> FrameDecoder<'a> {
     pub(super) fn new(
         header: FrameHeader,
-        cdfs: Box<CdfContext>,
+        cdfs: Box<Cdfs>,
         dsp: &'a Dsp,
         reference: Option<&'a Picture>,
         recon: Picture,
@@ -127,10 +142,7 @@ impl<'a> FrameDecoder<'a> {
             filter_intra: sequence_tools.filter_intra,
             superblock: sequence_tools.superblock,
             intra_edge_filter: sequence_tools.intra_edge_filter,
-            coefficients: Box::new(CoefficientScratch {
-                levels: [0; MAX_CODED_COEFFICIENTS],
-                dequantized: [0; MAX_CODED_COEFFICIENTS],
-            }),
+            coefficients: CoefficientBuffer::new(),
         }
     }
     /// Deblocking, then CDEF (§7.14, §7.15), as `header` (with the true
@@ -329,6 +341,7 @@ impl<'a> FrameDecoder<'a> {
         };
         let mut luma = LumaIntra::DC;
         let mut alpha = None;
+        let mut uv_mode = UV_DC_PRED;
         if inter {
             let counts = near.reference_counts();
             for p in SINGLE_REF_SYMBOLS_FOR_LAST {
@@ -341,9 +354,9 @@ impl<'a> FrameDecoder<'a> {
             info.mv = mv;
             info.mode = kind;
         } else {
-            let (symbol, intra, cfl) = self.intra_modes(reader, &block, near)?;
-            (luma, alpha) = (intra, cfl);
-            info.intra_mode = symbol;
+            let modes = self.intra_modes(reader, &block, near)?;
+            (luma, uv_mode, alpha) = (modes.luma, modes.uv, modes.alpha);
+            info.intra_mode = modes.symbol;
         }
         let split = if self.header.tx_mode_select {
             self.tx_size(reader, &block, inter, skip, near)?
@@ -351,13 +364,17 @@ impl<'a> FrameDecoder<'a> {
             TxSplit::NONE
         };
         let leaves = split.leaves(block.log2_size);
+        // Chroma of an intra block takes its type from `UVMode`; of an inter
+        // block from the luma transform at its position (the block's first:
+        // one chroma transform covers the block here).
+        let mut chroma_kind = intra_mode_tx_type(uv_mode);
         for plane in PlaneIndex::ALL {
             let plane_leaves = if plane == PlaneIndex::Y {
                 &leaves[..]
             } else {
                 &[(0, 0, block.log2_size)][..]
             };
-            self.plane(
+            let first = self.plane(
                 reader,
                 &block,
                 plane,
@@ -366,7 +383,11 @@ impl<'a> FrameDecoder<'a> {
                 alpha,
                 skip,
                 plane_leaves,
+                chroma_kind,
             )?;
+            if plane == PlaneIndex::Y && inter {
+                chroma_kind = first;
+            }
         }
         self.mode_info.fill(block.y / 4, block.x / 4, info);
         let size = BlockSize::square(block.log2_size);
@@ -393,13 +414,13 @@ impl<'a> FrameDecoder<'a> {
         Ok(())
     }
     /// Luma and chroma intra modes of an intra block (§5.11.7, §5.11.22–24):
-    /// the luma mode symbol, its prediction and the `CfL` alphas.
+    /// the luma mode symbol, its prediction, `UVMode` and the `CfL` alphas.
     fn intra_modes(
         &mut self,
         reader: &mut SymbolReader<'_>,
         block: &Block,
         near: Neighbours,
-    ) -> Result<(u8, LumaIntra, Option<[i8; 2]>), DecodeError> {
+    ) -> Result<IntraModes, DecodeError> {
         let mut alpha = None;
         let symbol = if self.header.kind == FrameKind::Key {
             let (above, left) = near.y_mode_contexts();
@@ -433,7 +454,12 @@ impl<'a> FrameDecoder<'a> {
                 luma.filter = Some(FilterIntraMode::ALL[filter]);
             }
         }
-        Ok((symbol as u8, luma, alpha))
+        Ok(IntraModes {
+            symbol: symbol as u8,
+            luma,
+            uv,
+            alpha,
+        })
     }
     /// Transform-size syntax of a block in a `TX_MODE_SELECT` frame (AV1
     /// §5.11.15–17), updating the transform-size contexts.
@@ -552,6 +578,9 @@ impl<'a> FrameDecoder<'a> {
         }
         Ok(alpha)
     }
+    /// Predict and reconstruct one plane of a block; returns the type of
+    /// its first transform. `chroma_kind` is the type chroma transforms
+    /// take where their set allows it.
     #[allow(clippy::too_many_arguments)]
     fn plane(
         &mut self,
@@ -563,7 +592,8 @@ impl<'a> FrameDecoder<'a> {
         alpha: Option<[i8; 2]>,
         skip: bool,
         leaves: &[(usize, usize, u8)],
-    ) -> Result<(), DecodeError> {
+        chroma_kind: Av1TxType,
+    ) -> Result<Av1TxType, DecodeError> {
         let plane_index = plane as usize;
         let shift = usize::from(plane_index > 0);
         let side = block.size() >> shift;
@@ -604,51 +634,68 @@ impl<'a> FrameDecoder<'a> {
                 .ok_or(DecodeError::Malformed("AV1 intra rectangle"))?;
             luma.predict(self.dsp, &edges, &mut dst);
         }
+        let mut first = None;
         for &(dx, dy, tx_log2) in leaves {
-            let tx = TxSize::from_log2(tx_log2 - shift as u8)
+            let tx = TxSize::square(tx_log2 - shift as u8)
                 .ok_or(DecodeError::Unsupported("AV1 transform size"))?;
             let fills_block = tx_log2 == block.log2_size;
             let (tx_x, tx_y) = (x + (dx >> shift), y + (dy >> shift));
-            self.transform_block(
-                reader,
-                plane,
-                info,
-                luma.intra_dir(),
-                skip,
-                tx,
-                fills_block,
-                (tx_x, tx_y),
-            )?;
+            let source = self.tx_type_source(plane, tx, info.is_inter(), luma, chroma_kind);
+            let kind =
+                self.transform_block(reader, plane, skip, tx, fills_block, (tx_x, tx_y), source)?;
+            first.get_or_insert(kind);
         }
-        Ok(())
+        Ok(first.unwrap_or(Av1TxType::DctDct))
+    }
+    /// How the type of a `tx` transform of `plane` is found (§5.11.47,
+    /// `compute_tx_type`): luma types are coded unless the set has one
+    /// type or `qindex` is 0; chroma takes `chroma_kind` if its set has it.
+    fn tx_type_source(
+        &self,
+        plane: PlaneIndex,
+        tx: TxSize,
+        inter: bool,
+        luma: LumaIntra,
+        chroma_kind: Av1TxType,
+    ) -> TxTypeSource {
+        let set = TxSet::of(tx, inter, false);
+        if plane != PlaneIndex::Y {
+            let kind = if set.contains(chroma_kind) {
+                chroma_kind
+            } else {
+                Av1TxType::DctDct
+            };
+            return TxTypeSource::Known(kind);
+        }
+        if set == TxSet::DctOnly || self.header.base_q_idx == 0 {
+            return TxTypeSource::Known(Av1TxType::DctDct);
+        }
+        TxTypeSource::Coded {
+            set,
+            intra_dir: (!inter).then(|| luma.intra_dir()),
+        }
     }
     /// One transform block of `plane` at plane sample (`x`, `y`): its
-    /// coefficients (with the neighbour contexts) and inverse transform.
+    /// coefficients (with the neighbour contexts) and inverse transform;
+    /// returns its type.
     #[allow(clippy::too_many_arguments)]
     fn transform_block(
         &mut self,
         reader: &mut SymbolReader<'_>,
         plane: PlaneIndex,
-        info: &ModeInfo,
-        intra_dir: usize,
         skip: bool,
         tx: TxSize,
         fills_block: bool,
         (x, y): (usize, usize),
-    ) -> Result<(), DecodeError> {
+        source: TxTypeSource,
+    ) -> Result<Av1TxType, DecodeError> {
         let plane_index = plane as usize;
         let shift = usize::from(plane_index > 0);
-        let side = tx.size();
-        let units = side / 4;
+        let (w4, h4) = (tx.width() / 4, tx.height() / 4);
         let x4 = x / 4;
         let y4 = (y / 4) % (16 >> shift);
-        let area = tx.coded_size() * tx.coded_size();
-        let CoefficientScratch {
-            levels,
-            dequantized,
-        } = &mut *self.coefficients;
-        let eob = if skip {
-            0
+        let coded = if skip {
+            Coded::NONE
         } else {
             let pt = if plane_index == 0 {
                 PlaneType::Luma
@@ -658,40 +705,46 @@ impl<'a> FrameDecoder<'a> {
             let ctx = TxbContext::derive(
                 pt,
                 fills_block,
-                &self.above[plane_index][x4..x4 + units],
-                &self.left[plane_index][y4..y4 + units],
+                &self.above[plane_index][x4..x4 + w4],
+                &self.left[plane_index][y4..y4 + h4],
             );
-            self.cdfs.coeff.read(
-                reader,
-                tx,
-                pt,
-                info.is_inter(),
-                intra_dir,
-                ctx,
-                &mut levels[..area],
-            )?
-        };
-        // With `eob == 0` the context reads no level (stale scratch is fine).
-        let context = entropy_context(tx, levels, eob);
-        self.above[plane_index][x4..x4 + units].fill(context);
-        self.left[plane_index][y4..y4 + units].fill(context);
-        if eob > 0 {
             let qindex = if plane_index == 0 {
                 self.header.base_q_idx
             } else {
                 (self.header.base_q_idx as i32 + self.header.chroma_delta_q).clamp(0, 255) as u32
             };
-            let quant = QuantSteps::for_qindex(qindex).quantizer(tx, 0);
-            self.dsp
-                .av1_dequantize(&levels[..area], &quant, &mut dequantized[..area]);
+            let request = Request {
+                tx,
+                plane: pt,
+                ctx,
+                source,
+                steps: steps(qindex),
+            };
+            coefficients::read(
+                &mut self.cdfs.coefficients,
+                reader,
+                &mut self.coefficients,
+                request,
+            )?
+        };
+        self.above[plane_index][x4..x4 + w4].fill(coded.context);
+        self.left[plane_index][y4..y4 + h4].fill(coded.context);
+        if coded.eob > 0 {
             let mut dst = self
                 .recon
                 .plane_mut(plane)
-                .region_mut(x as isize, y as isize, side, side)
+                .region_mut(x as isize, y as isize, tx.width(), tx.height())
                 .ok_or(DecodeError::Malformed("AV1 inverse rectangle"))?;
-            inverse_dct_add_eob(self.dsp, tx, &dequantized[..area], eob, &mut dst);
+            self.dsp.av1_inverse_add(
+                tx.dsp(),
+                coded.kind,
+                &self.coefficients.coefficients,
+                coded.eob,
+                &mut dst,
+            );
+            self.coefficients.clear(tx, coded);
         }
-        Ok(())
+        Ok(coded.kind)
     }
     fn predict_cfl(&mut self, b: &Block, plane: PlaneIndex, alpha: i8) -> Result<(), DecodeError> {
         if b.size() > 32 {
