@@ -2867,8 +2867,16 @@ pub(crate) fn store(
     samples: &[u8],
 ) {
     let mut view = picture.plane_mut(plane).view_mut();
-    for (row, values) in samples.chunks_exact(side).enumerate() {
-        nc_common::copy_row(&mut view.row_mut(y + row)[x..x + side], values);
+    assert!(
+        x + side <= view.width() && y + side <= view.height(),
+        "stored blocks lie inside the plane"
+    );
+    // Rows by strided chunks: one check for the block, not one per row
+    // (most stored blocks are a few samples wide).
+    let stride = view.stride();
+    let rows = view.data_mut()[y * stride + x..].chunks_mut(stride);
+    for (row, values) in rows.zip(samples.chunks_exact(side)) {
+        nc_common::copy_row(&mut row[..side], values);
     }
 }
 
