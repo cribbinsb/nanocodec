@@ -48,6 +48,23 @@ pub(crate) trait Bytes: Copy {
     fn any(self) -> bool;
     fn widen(self) -> Self::W;
     fn narrow(v: Self::W) -> Self;
+    /// The 8x8 byte transpose of `rows` (vector `i`'s byte `j` becomes
+    /// vector `j`'s byte `i`; bytes beyond the eight lanes are unspecified).
+    /// The default interleaves with [`Bytes::zip_lo`]/[`Bytes::zip_hi`];
+    /// an ISA overrides it where wider interleaves are cheaper.
+    #[inline(always)]
+    fn transpose(rows: [Self; LANES]) -> [Self; LANES] {
+        let mut rows = rows;
+        for _ in 0..3 {
+            let mut next = rows;
+            for i in 0..LANES / 2 {
+                next[2 * i] = rows[i].zip_lo(rows[i + LANES / 2]);
+                next[2 * i + 1] = rows[i].zip_hi(rows[i + LANES / 2]);
+            }
+            rows = next;
+        }
+        rows
+    }
 }
 
 #[inline(always)]
@@ -64,16 +81,8 @@ pub(crate) fn within<B: Bytes>(v: B, limit: u8) -> B {
 }
 
 #[inline(always)]
-pub(crate) fn transpose<B: Bytes>(mut rows: [B; LANES]) -> [B; LANES] {
-    for _ in 0..3 {
-        let mut next = rows;
-        for i in 0..LANES / 2 {
-            next[2 * i] = rows[i].zip_lo(rows[i + LANES / 2]);
-            next[2 * i + 1] = rows[i].zip_hi(rows[i + LANES / 2]);
-        }
-        rows = next;
-    }
-    rows
+pub(crate) fn transpose<B: Bytes>(rows: [B; LANES]) -> [B; LANES] {
+    B::transpose(rows)
 }
 
 /// Load a tile as positions (each vector holds the independent edge lines).

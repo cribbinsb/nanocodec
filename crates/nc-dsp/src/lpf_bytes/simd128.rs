@@ -3,9 +3,9 @@
 use super::{Bytes, Words};
 use core::arch::wasm32::{
     i8x16_add_sat, i8x16_bitmask, i8x16_eq, i8x16_shr, i8x16_shuffle, i8x16_sub_sat, i16x8_add,
-    i16x8_extend_low_u8x16, i16x8_shr, i16x8_splat, i16x8_sub, u8x16_add_sat, u8x16_max,
-    u8x16_narrow_i16x8, u8x16_shr, u8x16_splat, u8x16_sub_sat, v128, v128_and, v128_load64_zero,
-    v128_store64_lane, v128_xor,
+    i16x8_extend_low_u8x16, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_shuffle,
+    i64x2_shuffle, u8x16_add_sat, u8x16_max, u8x16_narrow_i16x8, u8x16_shr, u8x16_splat,
+    u8x16_sub_sat, v128, v128_and, v128_load64_zero, v128_store64_lane, v128_xor,
 };
 #[derive(Clone, Copy)]
 pub(crate) struct B(v128);
@@ -122,6 +122,43 @@ impl Bytes for B {
     #[inline(always)]
     fn narrow(v: W) -> Self {
         Self(u8x16_narrow_i16x8(v.0, v.0))
+    }
+    /// Byte, word and dword interleaves of row pairs (each a single
+    /// unpack on x86), producing two columns per vector, and one shuffle to
+    /// bring each odd column to the low half: 16 shuffles instead of the
+    /// default's 24 irregular ones.
+    #[inline(always)]
+    fn transpose(rows: [Self; super::LANES]) -> [Self; super::LANES] {
+        let r = rows.map(|row| row.0);
+        // `bytes[k]`: rows 2k and 2k + 1 interleaved, (r[2k][j], r[2k+1][j]).
+        let bytes: [v128; 4] = core::array::from_fn(|k| {
+            i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(
+                r[2 * k],
+                r[2 * k + 1],
+            )
+        });
+        // Four rows' bytes of columns 0..3 (low) and 4..7 (high) per dword.
+        let words = [
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(bytes[0], bytes[1]),
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(bytes[0], bytes[1]),
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(bytes[2], bytes[3]),
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(bytes[2], bytes[3]),
+        ];
+        // Columns 2m (low half) and 2m + 1 (high half), all eight rows.
+        let pairs = [
+            i32x4_shuffle::<0, 4, 1, 5>(words[0], words[2]),
+            i32x4_shuffle::<2, 6, 3, 7>(words[0], words[2]),
+            i32x4_shuffle::<0, 4, 1, 5>(words[1], words[3]),
+            i32x4_shuffle::<2, 6, 3, 7>(words[1], words[3]),
+        ];
+        core::array::from_fn(|column| {
+            let pair = pairs[column / 2];
+            Self(if column % 2 == 0 {
+                pair
+            } else {
+                i64x2_shuffle::<1, 1>(pair, pair)
+            })
+        })
     }
 }
 impl Words for W {
