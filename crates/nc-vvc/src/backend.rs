@@ -33,7 +33,7 @@ nc_encoder::param_group! {
 
 /// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of QP + 3, which gives
 /// chroma 3 QP finer than luma above QP 46 and the identity below 33.
-/// J_real staged TRAIN (18 clips, 150 f) vs the identity (6): J_real -1.2%
+/// `J_real` staged TRAIN (18 clips, 150 f) vs the identity (6): `J_real` -1.2%
 /// (full -1.1%, low -1.4%; PSNR-YUV -5.3%, NEG +1.0%, MS-SSIM +1.1%), no
 /// guard. HEVC Default's -3 cut PSNR-YUV 16% but tripped the worst-1% luma
 /// guards (proxy-6: worst-1% Y +4.5%, NEG +6.4%: chroma took luma's bits),
@@ -86,8 +86,8 @@ pub struct VvcBackend {
     current: Option<(Block, crate::motion::Predictors)>,
     /// The CTUs' SAO choice on the last frame that searched every class.
     sao_searched: Vec<crate::sao::CtuSao>,
-    /// Whether this frame searches every SAO class (`sao::SEARCH_INTERVAL`).
-    sao_search: bool,
+    /// Coding-order index of the current frame (`FramePlan::index`).
+    frame_index: u64,
     contexts: Contexts,
     chroma_search: bool,
     sao_stats_row_step: usize,
@@ -140,7 +140,7 @@ impl CodecBackend for VvcBackend {
             sao: Vec::new(),
             current: None,
             sao_searched: Vec::new(),
-            sao_search: true,
+            frame_index: 0,
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             poc: 0,
@@ -243,7 +243,7 @@ impl CodecBackend for VvcBackend {
         self.items.clear();
         self.sao.clear();
         self.inter = plan.frame_type == FrameType::Inter;
-        self.sao_search = !self.inter || plan.index.is_multiple_of(crate::sao::SEARCH_INTERVAL);
+        self.frame_index = plan.index;
         self.poc = if self.inter { self.next_poc } else { 0 };
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts = Contexts::new(self.qp, self.inter);
@@ -385,9 +385,9 @@ impl CodecBackend for VvcBackend {
             recon,
             self.lambda,
             self.sao_stats_row_step,
-            (!self.sao_search).then_some(self.sao_searched.as_slice()),
+            (!self.sao_search()).then_some(self.sao_searched.as_slice()),
         );
-        if self.sao_search {
+        if self.sao_search() {
             self.sao_searched.clone_from(&self.sao);
         }
         crate::sao::apply(&self.dsp, recon, &self.sao);
@@ -416,13 +416,9 @@ impl CodecBackend for VvcBackend {
                 syntax::Item::Split { context, split } => {
                     cabac.encode_bin(&mut contexts.split[*context], *split);
                 }
-                syntax::Item::Leaf { predictors, coding } => syntax::block(
-                    &mut cabac,
-                    &mut contexts,
-                    self.inter,
-                    predictors,
-                    coding.clone(),
-                ),
+                syntax::Item::Leaf { predictors, coding } => {
+                    syntax::block(&mut cabac, &mut contexts, self.inter, predictors, coding);
+                }
             }
         }
         cabac.encode_terminate(true);
@@ -470,6 +466,12 @@ struct Rounding {
 }
 
 impl VvcBackend {
+    /// Whether this frame searches every SAO class: key frames and every
+    /// `sao::SEARCH_INTERVAL`-th frame.
+    fn sao_search(&self) -> bool {
+        !self.inter || self.frame_index.is_multiple_of(crate::sao::SEARCH_INTERVAL)
+    }
+
     /// `block`'s predictors, kept for the engine's following `mode_bits`.
     fn cache_predictors(&mut self, block: &Block) -> crate::motion::Predictors {
         let p = self.motion.predictors(block);

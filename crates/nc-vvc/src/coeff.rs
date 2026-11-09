@@ -30,6 +30,31 @@ impl Bins for Reader<'_> {
     }
 }
 
+/// Coefficients of one 4x4 coefficient group (§7.3.11.11).
+const GROUP_SIZE: usize = 16;
+/// Coefficient groups of the largest (32x32) transform block.
+const MAX_GROUPS: usize = 64;
+
+/// Scan positions of one coefficient group, in coding order, without
+/// allocating (a group holds at most `GROUP_SIZE`).
+#[derive(Default)]
+struct GroupPositions {
+    positions: [usize; GROUP_SIZE],
+    len: usize,
+}
+impl GroupPositions {
+    fn push(&mut self, position: usize) {
+        self.positions[self.len] = position;
+        self.len += 1;
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn as_slice(&self) -> &[usize] {
+        &self.positions[..self.len]
+    }
+}
+
 const GROUP_START: [usize; 10] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 24];
 fn position_group(pos: usize) -> usize {
     GROUP_START.iter().rposition(|&p| p <= pos).unwrap()
@@ -175,25 +200,25 @@ pub(crate) fn code(
     let last = last_position(io, c, source, side, ch, scan)?;
     let mut values = vec![0i32; side * side];
     let groups = crate::scan::groups(side);
-    let mut significant = vec![false; groups.len()];
+    let mut significant = [false; MAX_GROUPS];
     // H.266 caps context-coded bins per TU at 1.75 times its sample count.
     let mut budget = side * side * 28 / 16;
-    for g in (0..=last / 16).rev() {
-        let first = g * 16;
-        let end = (first + 15).min(last);
+    for g in (0..=last / GROUP_SIZE).rev() {
+        let first = g * GROUP_SIZE;
+        let end = (first + GROUP_SIZE - 1).min(last);
         let gp = groups[g];
         let gs = side / 4;
         let ctx = usize::from(
             (gp % gs + 1 < gs && significant[gp + 1]) || (gp / gs + 1 < gs && significant[gp + gs]),
         );
         let present = scan[first..=end].iter().any(|&p| source[p] != 0);
-        if g != 0 && g != last / 16 && !io.bin(&mut c.group[ch][ctx], present)? {
+        if g != 0 && g != last / GROUP_SIZE && !io.bin(&mut c.group[ch][ctx], present)? {
             continue;
         }
         significant[gp] = true;
-        let mut nonzero = Vec::with_capacity(16);
-        let mut regular = Vec::with_capacity(16);
-        let mut bypass = Vec::with_capacity(16);
+        let mut nonzero = GroupPositions::default();
+        let mut regular = GroupPositions::default();
+        let mut bypass = GroupPositions::default();
         for sp in (first..=end).rev() {
             let p = scan[sp];
             if budget < 4 {
@@ -227,7 +252,7 @@ pub(crate) fn code(
             regular.push(p);
             nonzero.push(p);
         }
-        for p in regular {
+        for &p in regular.as_slice() {
             if values[p] >= 4 {
                 let rice_parameter = rice(&values, p, side, 4);
                 let rem = remainder(
@@ -238,7 +263,7 @@ pub(crate) fn code(
                 values[p] += 2 * rem as i32;
             }
         }
-        for p in bypass {
+        for &p in bypass.as_slice() {
             let rice_parameter = rice(&values, p, side, 0);
             let zero = 1 << rice_parameter; // dependent quantization is disabled, state is zero.
             let a = source[p].unsigned_abs();
@@ -259,7 +284,7 @@ pub(crate) fn code(
                 nonzero.push(p);
             }
         }
-        for p in nonzero {
+        for &p in nonzero.as_slice() {
             if values[p] > 32767 {
                 return Err(DecodeError::Malformed("VVC coefficient range"));
             }

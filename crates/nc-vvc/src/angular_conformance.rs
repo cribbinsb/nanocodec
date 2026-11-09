@@ -116,7 +116,7 @@ impl ForcedFrame {
             &mut self.contexts,
             false,
             &self.grid.predictors(&block),
-            syntax::Coding {
+            &syntax::Coding {
                 mode: PredictionMode::IntraDc,
                 levels,
                 merge: None,

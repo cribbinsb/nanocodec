@@ -41,12 +41,12 @@ pub(crate) fn block(
     c: &mut Contexts,
     inter: bool,
     p: &crate::motion::Predictors,
-    coding: Coding,
+    coding: &Coding,
 ) {
     use nc_encoder::PredictionMode;
-    let Coding {
+    let &Coding {
         mode,
-        levels,
+        ref levels,
         merge,
         skip,
         mvp,
@@ -85,17 +85,17 @@ pub(crate) fn block(
     if intra || present[1] || present[2] {
         w.encode_bin(&mut c.cbf_y, present[0]);
     } // Inter TU luma CBF is inferred when both chroma CBFs are zero.
-    for (plane, level) in levels.into_iter().enumerate() {
+    for (plane, level) in levels.iter().enumerate() {
         if present[plane] {
             let coded = crate::coeff::code(
                 w,
                 &mut c.coeff,
-                &level,
+                level,
                 level.len().isqrt(),
                 usize::from(plane != 0),
             )
             .expect("valid encoder coefficients");
-            debug_assert_eq!(coded, level, "coefficient walk");
+            debug_assert_eq!(&coded, level, "coefficient walk");
         }
     }
 }
