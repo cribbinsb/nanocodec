@@ -226,16 +226,17 @@ fn plane<const N: usize, const AREA: usize>(edges: &Edges<N>) -> [u8; AREA] {
 }
 
 /// The row above (vertical) or the column left (horizontal) of an `N` x
-/// `N` block repeated over it (`AREA` = `N · N`). Built as an array
-/// directly: filling a zeroed buffer row by row cost one small memset per
-/// row (crowd QP 36: 1.8M of 689M instructions).
+/// `N` block repeated over it (`AREA` = `N · N`). Built row by row as whole
+/// arrays (row copies and splats); a per-sample `from_fn` over the area was
+/// a scalar loop (~9 instructions a sample).
 fn directional<const N: usize, const AREA: usize>(edges: &Edges<N>, vertical: bool) -> [u8; AREA] {
     const { assert!(AREA == N * N) };
-    if vertical {
-        core::array::from_fn(|i| edges.above[i % N])
+    let rows: [[u8; N]; N] = if vertical {
+        [edges.above; N]
     } else {
-        core::array::from_fn(|i| edges.left[i / N])
-    }
+        core::array::from_fn(|r| [edges.left[r]; N])
+    };
+    rows.as_flattened().try_into().expect("N rows of N samples")
 }
 
 /// `Intra_16x16` prediction of the macroblock with neighbours `edges` in
