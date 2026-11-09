@@ -11,16 +11,23 @@ The main checkout is untouched; this branch is not landed.
 encoder dependency and `#![forbid(unsafe_code)]`. It uses the ordinary shared
 engine block callbacks (`OWN_PICTURE_PIPELINE` remains false). The engine owns
 frame planning, traversal, padding/cropping, rate-control feedback and recoding.
-All frames are IDRs because `supports_inter()` is false; the engine consequently
-does not run unused motion search or retain an inter analysis pipeline.
+The engine also owns motion search and intra/inter mode selection. The backend
+provides `supports_inter`, `mv_candidates`, `skip_vector`, `mode_bits`,
+`luma_filter` and `lambda`; it does not introduce a separate decision engine.
 
 - Main 10 profile carrying 8-bit 4:2:0; one layer, one tile/slice per picture.
-- Repeated SPS/PPS, embedded picture header and IDR_N_LP in Annex B.
+- Repeated SPS/PPS on IDRs, embedded picture headers, IDR_N_LP and TRAIL P slices
+  in Annex B. One previous-picture reference; periodic/requested keys reset POC.
+- Skip, one spatial merge candidate, explicit AMVP/MVD with two predictors,
+  intra fallback in P slices, quarter-luma/eighth-chroma motion. Spatial and
+  row-reset history predictors; existing `nc-dsp` interpolation kernels.
+- CABAC probability estimates supply basic mode/vector signalling costs to the
+  shared decision framework. These are estimates, not transform-based RDO.
 - Any even visible dimensions from 2 through 4096 on each axis. The engine
   edge-pads to 32; SPS conformance cropping restores the visible geometry.
 - Fixed 32x32 coding/transform units (16x16 chroma), DC intra/derived chroma,
   normative PDPC, DC-only DCT-II residuals, native QP 0–63, identity chroma QP.
-- VVC's dual-window CABAC estimator, I-slice initialization, DC last-position,
+- VVC's dual-window CABAC estimator, I/P-slice initialization, DC last-position,
   CBF, magnitude/parity/remainder/sign syntax, bounded arithmetic decoder.
 - Shared CBR API and resolution changes work; IDRs are independently decodable.
 - Native CLI `encode` / `decode --codec vvc` (alias `h266`); default block is 32.
@@ -28,7 +35,7 @@ does not run unused motion search or retain an inter analysis pipeline.
 
 This is a syntax/conformance foundation, **not a useful compression competitor**.
 DC-only residuals discard texture and edges; QP 0 is not generally lossless.
-There are no AC coefficients, inter frames, variable partitions, alternate intra
+There are no AC coefficients, B frames, variable partitions, alternate intra
 modes, temporal layers, LTR, intra refresh, loop filters or VUI. Colour/timing VUI
 and key-QP-offset requests fail explicitly. The C API and browser do not expose
 VVC. No eval/scoreboard row is registered and no speed or BD-rate claim is made.
@@ -42,7 +49,8 @@ spend arbitrary target bitrates or satisfy arbitrarily small frame budgets.
 | `backend.rs` | Shared-engine callbacks, capability/config checks |
 | `headers.rs` | SPS/PPS, embedded PH/SH, NAL header and framing |
 | `contexts.rs`, `cabac.rs`, `decoder_cabac.rs` | Normative context model and arithmetic coding |
-| `syntax.rs` | Intra CU and DC residual binarization |
+| `syntax.rs`, `decoder_syntax.rs` | Intra/inter CU and DC residual binarization |
+| `motion.rs`, `inter.rs` | Merge/AMVP derivation and shared DSP prediction |
 | `recon.rs` | DC prediction, PDPC, scalar inverse DC and encoder quantization |
 | `decoder.rs` | Bounded subset parser, entropy decode and reconstruction |
 
@@ -61,7 +69,7 @@ shared CBR and resolution changes. The independent conformance test compares
 full in-memory output bytes with encoder reconstruction and our own decoder;
 no decoded/reconstructed YUV files are written.
 
-Checks completed on this branch:
+Initial intra-only baseline checks (before the inter extension):
 - `tools/ci/check.sh --quick`: workspace format/clippy/tests, host checkasm,
   layering, WASM build and VP9/AV2 browser smoke tests pass. After the final
   quantizer tie-breaking change, VVC tests/external conformance, the native CLI
@@ -79,6 +87,24 @@ Checks completed on this branch:
   This is a smoke run, not an exhaustive security audit. The fuzz target is
   registered in the independent `fuzz/` workspace.
 - No native ARM execution, performance benchmark or general-VVC decoding claim.
+
+Inter extension validation (2026-11-09):
+- `tools/ci/check.sh --quick` passes; log: `work/h266/check-inter.log`.
+- VVC clippy passes for aarch64 and wasm32-wasip1 (+simd128).
+- Native CLI `h266` encode / `vvc` decode matches FFmpeg for three eight-picture
+  inter streams at QP 0/37/63; all raw pixels stay in memory.
+- Stateful decoder fuzz smoke: 50,948 executions in 31 seconds, no finding,
+  peak RSS 428 MiB. Target now also splits Annex-B sequences and retains the
+  previous picture; seeds/log: `work/h266/{inter-corpus,fuzz-inter.log}`.
+- Engine matrix: 50 streams / 250 pictures across the same dimensions and QPs,
+  now with P slices and intra fallback.
+- Explicit callback syntax coverage: 4 streams / 48 pictures at QP 0/22/37/63,
+  fractional/negative vectors, merge and mixed intra/inter CUs over multiple rows.
+- Skip chain: 262 pictures including 8-bit POC wrap, requested IDR and recovery.
+- All 55 streams / 560 pictures match FFmpeg, VVdeC and reconstruction exactly;
+  engine/explicit motion streams also check the subset decoder. Unit integration
+  tests cover its long POC chain, missing reference rejection, key recovery,
+  inter CBR and resolution changes.
 
 External decoders used:
 - FFmpeg 7.1.1 native VVC decoder.
@@ -110,10 +136,8 @@ tools only.
    conformance matrix before claiming quality.
 2. Allow quadtree partitions down to 8x8, adding VVC split contexts and
    transform-based `intra_leaf_cost` so the engine can plan key frames.
-3. Add forward P slices, one-reference RPL, merge/AMVP and VVC interpolation.
-   Expose `supports_inter`, `mv_candidates`, `mode_bits`, `luma_filter` and
-   `lambda` through the existing shared engine; never introduce a picture-owning
-   encoder hook or wrap VVenC as the backend.
+3. Improve transform-based mode costs after AC residuals are available. Keep
+   all motion search and mode selection in the shared engine.
 4. Add deblocking, then useful VVC tools independently. Maintain both standard
    decoder gates and the matching subset decoder for every new syntax path.
 5. Register the codec with the streamed eval harness only after its supported

@@ -12,6 +12,7 @@ pub(crate) const MAX_DIMENSION: usize = 4096;
 pub(crate) const SPS_NUT: u8 = 15;
 pub(crate) const PPS_NUT: u8 = 16;
 pub(crate) const IDR_N_LP: u8 = 8;
+pub(crate) const TRAIL_NUT: u8 = 0;
 const MAIN_10_PROFILE: u32 = 1;
 const LEVEL_6: u32 = 96;
 const POC_BITS: u32 = 8;
@@ -57,7 +58,7 @@ pub(crate) fn sps(width: usize, height: usize) -> Vec<u8> {
     w.put_bits(POC_BITS - 4, 4);
     w.put_bit(false); // POC MSB
     w.put_bits(0, 4); // extra PH/SH bytes
-    w.put_ue(0); // max_dec_pic_buffering_minus1
+    w.put_ue(1); // current picture plus one reference in DPB
     w.put_ue(0); // max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
     w.put_ue(0); // min CB 4x4
@@ -159,16 +160,30 @@ pub(crate) fn pps(width: usize, height: usize) -> Vec<u8> {
     w.into_bytes()
 }
 
-pub(crate) fn slice(qp: u32) -> Vec<u8> {
+pub(crate) fn slice(qp: u32, inter: bool, poc: u8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
-    w.put_bit(true); // IRAP
+    w.put_bit(!inter); // IRAP
     w.put_bit(false); // reference picture
-    w.put_bit(false); // not GDR
-    w.put_bit(false); // inter slices forbidden, intra inferred
+    if !inter {
+        w.put_bit(false);
+    } // not GDR
+    w.put_bit(inter); // inter slices allowed
+    if inter {
+        w.put_bit(true);
+    } // intra slices allowed
     w.put_ue(0); // PPS id
-    w.put_bits(0, POC_BITS); // IDR POC
-    w.put_bit(false); // no_output_of_prior_pics_flag
+    w.put_bits(u32::from(poc), POC_BITS);
+    if inter {
+        w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
+        w.put_ue(1); // P slice
+        w.put_ue(1); // one entry in local RPL0
+        w.put_ue(0); // abs_delta_poc_st minus one: previous coded picture
+        w.put_bit(true); // negative POC delta
+        w.put_ue(0); // empty local RPL1
+    } else {
+        w.put_bit(false); // no_output_of_prior_pics_flag
+    }
     w.put_se(qp as i32 - 26);
     w.trailing_bits(); // byte_alignment before CABAC
     w.into_bytes()

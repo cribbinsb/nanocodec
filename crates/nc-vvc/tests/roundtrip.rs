@@ -13,7 +13,7 @@ fn config(width: usize, height: usize, quantizer: u32) -> EncoderConfig {
         height,
         quantizer,
         frame_rate: FrameRate { num: 30, den: 1 },
-        intra_period: 30,
+        intra_period: 1,
         temporal_layers: 1,
         block_log2: 5,
         key_qp_offset: None,
@@ -121,7 +121,9 @@ fn truncated_packets_are_rejected_without_panicking() {
 
 #[test]
 fn shared_rate_control_and_resolution_change_remain_decodable() {
-    let mut encoder = Encoder::<VvcBackend>::new(config(64, 64, 32)).unwrap();
+    let mut c = config(64, 64, 32);
+    c.intra_period = 30;
+    let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
     encoder
         .set_rate_control(RateControlConfig::new(30_000))
         .unwrap();
@@ -138,6 +140,40 @@ fn shared_rate_control_and_resolution_change_remain_decodable() {
     let packet = encoder.encode(&source(66, 34, 2));
     assert_eq!(
         bytes(&decoder.decode(&packet.data).unwrap()),
+        bytes(encoder.reconstruction())
+    );
+}
+
+#[test]
+fn shared_inter_selection_poc_wrap_and_key_recovery() {
+    let mut c = config(64, 64, 22);
+    c.intra_period = 1000;
+    let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+    let mut decoder = Decoder::new();
+    let still = source(64, 64, 0);
+    let key = encoder.encode(&still);
+    decoder.decode(&key.data).unwrap();
+    for frame in 1..260 {
+        let packet = encoder.encode(&still);
+        assert_eq!(packet.metadata.frame_type, FrameType::Inter);
+        assert!(packet.data.len() < key.data.len());
+        assert_eq!(
+            bytes(&decoder.decode(&packet.data).unwrap()),
+            bytes(encoder.reconstruction())
+        );
+        if frame == 1 {
+            assert!(Decoder::new().decode(&packet.data).is_err());
+        }
+    }
+    encoder.request_keyframe();
+    let key = encoder.encode(&still);
+    assert_eq!(key.metadata.frame_type, FrameType::Key);
+    assert_eq!(
+        bytes(&Decoder::new().decode(&key.data).unwrap()),
+        bytes(encoder.reconstruction())
+    );
+    assert_eq!(
+        bytes(&decoder.decode(&key.data).unwrap()),
         bytes(encoder.reconstruction())
     );
 }

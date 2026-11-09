@@ -147,7 +147,7 @@ pub(crate) fn read_annex_b<R: BufRead>(
                     return Err("truncated VVC NAL header".into());
                 }
                 match nal[1] >> 3 {
-                    8 => true,
+                    0 | 8 => true,
                     15 | 16 => false,
                     _ => return Err("unsupported VVC NAL type outside emitted subset".into()),
                 }

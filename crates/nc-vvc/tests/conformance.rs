@@ -27,6 +27,7 @@ fn standard_decoders_match_reconstruction() {
     for (width, height) in [(2, 2), (32, 32), (64, 64), (66, 34), (128, 96)] {
         for qp in [0, 1, 2, 3, 4, 5, 22, 37, 51, 63] {
             let mut encoder = Encoder::<VvcBackend>::new(config(width, height, qp)).unwrap();
+            let mut decoder = nc_vvc::Decoder::new();
             let mut stream = Vec::new();
             let mut expected = Vec::new();
             for frame in 0..5 {
@@ -48,7 +49,7 @@ fn standard_decoders_match_reconstruction() {
                     }
                 }
                 let packet = encoder.encode(&source).data;
-                let own = nc_vvc::Decoder::new().decode(&packet).unwrap();
+                let own = decoder.decode(&packet).unwrap();
                 let mut own_bytes = Vec::new();
                 let mut recon_bytes = Vec::new();
                 yuv::write_frame(&mut own_bytes, &own).unwrap();
@@ -57,48 +58,151 @@ fn standard_decoders_match_reconstruction() {
                 stream.extend(packet);
                 yuv::write_frame(&mut expected, encoder.reconstruction()).unwrap();
             }
-            let path = std::env::temp_dir().join(format!(
-                "nc-vvc-{}-{width}-{height}-{qp}.vvc",
-                std::process::id()
-            ));
-            std::fs::write(&path, &stream).unwrap();
-            let ffmpeg = Command::new("ffmpeg")
-                .args(["-v", "error", "-threads", "1", "-f", "vvc", "-i"])
-                .arg(&path)
-                .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
-                .output()
-                .unwrap();
-            let vvc = Command::new(&vvdec)
-                .args(["-v", "0", "-t", "1", "-b"])
-                .arg(&path)
-                .args(["-o", "/dev/stdout"])
-                .output()
-                .unwrap();
-            std::fs::remove_file(path).unwrap();
-            for (name, result) in [("ffmpeg", ffmpeg), ("vvdec", vvc)] {
-                assert!(
-                    result.status.success(),
-                    "{name} {width}x{height} qp{qp}: {}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
-                assert_eq!(
-                    result.stdout.len(),
-                    expected.len(),
-                    "{name} length {width}x{height} qp{qp}: {}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
-                if let Some(i) = result
-                    .stdout
-                    .iter()
-                    .zip(&expected)
-                    .position(|(a, b)| a != b)
-                {
-                    panic!(
-                        "{name} {width}x{height} qp{qp}: sample {i} got {} expected {}",
-                        result.stdout[i], expected[i]
+            check_external(&vvdec, &stream, &expected, width, height, qp);
+        }
+    }
+}
+
+fn check_external(
+    vvdec: &str,
+    stream: &[u8],
+    expected: &[u8],
+    width: usize,
+    height: usize,
+    qp: u32,
+) {
+    let path = std::env::temp_dir().join(format!(
+        "nc-vvc-{}-{width}-{height}-{qp}.vvc",
+        std::process::id()
+    ));
+    std::fs::write(&path, stream).unwrap();
+    let ffmpeg = Command::new("ffmpeg")
+        .args(["-v", "error", "-threads", "1", "-f", "vvc", "-i"])
+        .arg(&path)
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+        .output()
+        .unwrap();
+    let vvc = Command::new(vvdec)
+        .args(["-v", "0", "-t", "1", "-b"])
+        .arg(&path)
+        .args(["-o", "/dev/stdout"])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    for (name, result) in [("ffmpeg", ffmpeg), ("vvdec", vvc)] {
+        assert!(
+            result.status.success(),
+            "{name} {width}x{height} qp{qp}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            result.stdout.len(),
+            expected.len(),
+            "{name} length {width}x{height} qp{qp}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if let Some(i) = result.stdout.iter().zip(expected).position(|(a, b)| a != b) {
+            panic!(
+                "{name} {width}x{height} qp{qp}: sample {i} got {} expected {}",
+                result.stdout[i], expected[i]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn explicit_motion_and_mixed_intra_match_standard_decoders() {
+    use nc_encoder::{
+        Block, BlockDecision, CodecBackend, FramePlan, FrameReferences, FrameType, Mv,
+        PredictionMode,
+    };
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    for qp in [0, 22, 37, 63] {
+        let mut backend = VvcBackend::new(&config(128, 96, qp)).unwrap();
+        let mut reference = Picture::new(128, 96, 0).unwrap();
+        let mut decoder = nc_vvc::Decoder::new();
+        let mut stream = Vec::new();
+        let mut expected = Vec::new();
+        for frame in 0..12 {
+            let mut source = Picture::new(128, 96, 0).unwrap();
+            for plane in PlaneIndex::ALL {
+                let mut v = source.plane_mut(plane).view_mut();
+                for y in 0..v.height() {
+                    for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                        *p = ((x / 16 * 49 + y / 16 * 71 + frame * 13 + plane as usize * 31) % 256)
+                            as u8;
+                    }
+                }
+            }
+            backend.begin_frame(&FramePlan {
+                index: frame as u64,
+                frame_type: if frame == 0 {
+                    FrameType::Key
+                } else {
+                    FrameType::Inter
+                },
+                quantizer: qp,
+                references: FrameReferences::FLAT,
+                lambda_scale: 1.,
+            });
+            let mut recon = Picture::new(128, 96, 0).unwrap();
+            for y in (0..96).step_by(32) {
+                for x in (0..128).step_by(32) {
+                    backend.begin_superblock(x, y);
+                    let block = Block { x, y, log2_size: 5 };
+                    let i = x / 32 + y / 32 * 4 + frame;
+                    let mode = if frame == 0 || i % 7 == 0 {
+                        PredictionMode::IntraDc
+                    } else if i % 3 == 0 {
+                        PredictionMode::Inter(backend.skip_vector(&block).unwrap())
+                    } else {
+                        PredictionMode::Inter(Mv {
+                            x: ((i * 17) % 67) as i16 - 33,
+                            y: ((i * 23) % 51) as i16 - 25,
+                        })
+                    };
+                    backend.encode_block(
+                        &block,
+                        &BlockDecision::new(mode),
+                        &source,
+                        Some(&reference),
+                        &mut recon,
                     );
                 }
             }
+            let packet = backend.end_frame();
+            backend.commit_frame();
+            let own = decoder.decode(&packet).unwrap();
+            let mut own_bytes = Vec::new();
+            let mut recon_bytes = Vec::new();
+            yuv::write_frame(&mut own_bytes, &own).unwrap();
+            yuv::write_frame(&mut recon_bytes, &recon).unwrap();
+            assert_eq!(own_bytes, recon_bytes);
+            expected.extend(recon_bytes);
+            stream.extend(packet);
+            reference = recon;
         }
+        check_external(&vvdec, &stream, &expected, 128, 96, qp);
     }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn skip_chain_poc_wrap_and_key_recovery_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    let mut c = config(64, 64, 22);
+    c.intra_period = 1000;
+    let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+    let source = Picture::new(64, 64, 0).unwrap();
+    let mut stream = Vec::new();
+    let mut expected = Vec::new();
+    for frame in 0..262 {
+        if frame == 260 {
+            encoder.request_keyframe();
+        }
+        stream.extend(encoder.encode(&source).data);
+        yuv::write_frame(&mut expected, encoder.reconstruction()).unwrap();
+    }
+    check_external(&vvdec, &stream, &expected, 64, 64, 22);
 }

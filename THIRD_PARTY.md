@@ -366,8 +366,9 @@ checks, rather than draft-era README wording, determine compatibility with AVM.
 Source: https://github.com/fraunhoferhhi/vvenc, commit `a455d51e335c97b40eeea7bb90e3ad52b84c6e83`.
 
 Used as an algorithm/syntax reference in `crates/nc-vvc`: `headers.rs`
-(VLCWriter), `contexts.rs` (I-slice initialization tables and the dual-window
-probability estimator), `syntax.rs` (DC residual binarization), `recon.rs`
+(VLCWriter), `contexts.rs` (I/P-slice initialization tables and the dual-window
+probability estimator), `syntax.rs` (intra/inter and DC residual binarization),
+`motion.rs` (UnitTools spatial/history merge and AMVP derivation), `recon.rs`
 (DC prediction, PDPC and inverse quantization). Reimplemented as a restricted
 native Rust codec; VVenC is not linked or called by the encoder. The arithmetic
 byte-output machinery in `cabac.rs` is adapted from our kvazaar-derived HEVC

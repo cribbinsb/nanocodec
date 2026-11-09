@@ -80,10 +80,11 @@ nanocodec encode --codec vvc --input input.yuv --width 640 --height 480 \
 nanocodec decode --codec vvc --input output.vvc --output /dev/null
 ```
 
-This initial subset codes every picture as an independent IDR using fixed
-32x32 DC-predicted blocks and DC-only residuals. Expect coarse images: it
+This initial subset uses IDR/P pictures, fixed 32x32 blocks, DC intra and
+forward inter prediction (skip/merge/AMVP), and DC-only residuals. Shared-engine
+motion search and mode selection choose intra/inter. Expect coarse images: it
 does not yet preserve texture and is not competitive with the other codecs.
 It accepts even sizes up to 4096 per axis and QP 0–63; the default block is
-32. There are no inter frames, temporal layers, loop filters, colour/timing
+32. There are no AC residuals, temporal layers, loop filters, colour/timing
 VUI or key-QP offsets. Output is Annex B. See
 [the VVC handoff](../../docs/handoff/vvc.md) for validation and next steps.
