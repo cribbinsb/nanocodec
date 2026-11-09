@@ -1,4 +1,4 @@
-# SIMD kernels (simd2, 2026-11-08)
+# SIMD kernels (simd2, 2026-11-09)
 
 Worktree `~/nanocodec-data/worktrees/simd2`, target `~/nanocodec-data/targets/simd2`,
 evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs ×
@@ -17,6 +17,14 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | beb6e5c | typed AV2 transforms (ADST/flip/identity) | all | AV2 −4.1% (key frames heavier) |
 | c49cfe0 | `vp9_quantize` (`Vp9QuantStep`) | all | VP9 −6.1% (wired in af767fa); Jetson −5.5% CPU |
 | fd0d0c8 | AV1 deblocking (`deblock/av1_packed.rs`, shared `lpf_bytes`) | all | `av1.loop_filter=1` overhead crowd +17.1% → +4.9%, bodycam +33.6% → +11.1% |
+| 4a5e295 | AV2 deblock decisions batched, one lane per segment | all | `filter_picture` 27.7M → 19.3M Ir |
+| f3acd77 | AV2 typed transforms (scalar) monomorphized per side; inverse skips zero rows | scalar | 720p key frame 2519M → 2222M Ir, P frame 217M → 203M |
+| 16ee850 | AV1 loop-filter edge walk (`for_each_run`, control code in nc-av1) | scalar | bodycam `loopfilter::apply` 11.5M → 6.1M; overhead +11.3% → +9.4% |
+| 2bc95a5 | `vp9_intra_predict` (border-and-rows form) | all | VP9 −0.5% Ir; Jetson 27.01 → 26.75 ms/f (−1.0%) |
+| 6e04923 | NEON forward DCT 8/16/32 storing raster order | NEON | VP9 Jetson −2.1% CPU |
+| 217647c | AV2 deblock edge steps from the decide kernel | all | 150.0M → 147.2M Ir per 720p P frame (−1.8%) |
+| 1a38054 | AV2 deblock ramps applied per decided chunk | all | 147.5M → 147.0M Ir per P frame (−0.4%) |
+| 5fde251 | AVX2/SIMD128 forward DCT 8/16/32 storing raster order | AVX2, SIMD128 | VP9 2273.4M → 2236.1M Ir (−1.6%) |
 
 The AVX2 deblock, inverse and CDEF kernels are Astra's archived drafts, reviewed and
 registered (inverse: single-weight products moved from `vpmulld` to `pmaddwd`).
@@ -53,7 +61,23 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
 - Jetson timing procedure used for the 2026-11-09 scoreboard rows (all seven
   rows, rate-matched QPs, core 3): `~/nanocodec-data/work/simd2/jtime.py` on the
   Jetson, QPs from `work/simd2/timing/scan.py` (PC); rows in
-  `results/jetson-timing.jsonl`.
+  `results/jetson-timing.jsonl`. A/B of two binaries: `work/simd2/ab.py`.
+- **Jetson lock (all agents):** every Jetson timing run goes through
+  `~/nanocodec-data/jetson-timed.sh <cmd>`, which takes an exclusive `flock` on
+  `~/nanocodec-data/jetson.lock` and refuses to start when the 1-minute load is
+  above 1.5. Builds and perf sampling should hold it too. Timings taken without
+  it are re-run (VP9 and AV2 rows at 5fde251 were re-run under it and agreed).
+- Jetson AV2 gap (2.1× AV1 there vs 1.43× in PC instructions): NEON AV2
+  transforms are ~13.6% of Jetson time, but three exact rewrites (lane MLA,
+  four accumulators, a 16-bit 8-lane column pass with a guarded narrow row
+  pass) each moved encode time by ≤ 1% (column pass −0.6%, guarded row pass
+  worse), so they were not landed. The kernels are not the main cause.
+- Jetson memcpy/memset (glibc's `__memcpy_generic`): call sites are thin
+  (AV2: engine frame copies ~2%, `CdefSource::fill_from` 0.4%, block paths
+  ~1.1%; VP9: `predict_inter`, `write_block`, `choose_intra`,
+  `extend_borders`). No dispatched copy kernel; `nc_common::copy_row` stays
+  the one helper for 4–64-byte rows (8497d16 timed +0.7% on the Jetson, i.e.
+  no gain, streams identical).
 - Rejected: an in-place coefficient transpose to drop the 0.6% scratch memset
   of `av1_forward_dct_raster` (the tile swaps cost as much; net −0.17%). The
   real fix is a raster-storing forward kernel (generic and NEON drivers).
@@ -63,9 +87,9 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
 
 ## Next (by value)
 
-- VP9 Jetson perf (b7622be, crowd 720p q230) after quantize: NEON forward DCT
-  32/16/8 ~11%, scalar `intra_pred::predict` 2.9%, `inter_pred::predict` 2.4%,
-  the rest codec logic (VP9 agent).
+- VP9 and AV2 Jetson profiles are now dominated by codec logic (handed to the
+  VP9 and AV2 agents); the remaining kernel-side candidate is VP9 NEON
+  quantize, which is load-stall bound (see 33fc7bc).
 
 - Task list A6 (SIMD128 CDEF direction) already exists: SIMD128 uses the
   generic `direction::find_dir::<I16x8>`.
