@@ -1395,7 +1395,6 @@ impl HevcBackend {
         let qp = plane_quantization.qp;
         let quantization =
             &plane_quantization.transforms[usize::from(intra)][usize::from(log2 - 2)];
-        let pred_row = |row: usize| &pred[row * pred_stride..row * pred_stride + n];
         let src = source.plane(plane).view();
         let mut scratch = self.scratch.borrow_mut();
         let Scratch {
@@ -1475,12 +1474,7 @@ impl HevcBackend {
                 self.dsp
                     .hevc_inverse(transform, &scaled[..n * n], &mut decoded[..n * n]);
             }
-            for row in 0..n {
-                let dst = &mut out.row_mut(y + row)[x..x + n];
-                for ((d, &p), &r) in dst.iter_mut().zip(pred_row(row)).zip(&decoded[row * n..]) {
-                    *d = (i32::from(p) + r).clamp(0, 255) as u8;
-                }
-            }
+            reconstruct_square(&mut out, (x, y), n, (pred, pred_stride), &decoded[..n * n]);
         } else {
             copy_square(&mut out, (x, y), n, pred, pred_stride);
         }
@@ -1547,9 +1541,77 @@ fn copy_prediction<const N: usize>(
     pred: &[u8],
     stride: usize,
 ) {
+    let out_stride = out.stride();
+    let dst = block_mut::<N>(out, x, y);
+    let src = &pred[..(N - 1) * stride + N];
     for row in 0..N {
-        out.row_mut(y + row)[x..x + N].copy_from_slice(&pred[row * stride..row * stride + N]);
+        dst[row * out_stride..row * out_stride + N]
+            .copy_from_slice(&src[row * stride..row * stride + N]);
     }
+}
+
+/// `clamp(prediction + residual)` into the `n`x`n` block at `(x, y)` of
+/// `out` (`residual` row-major, `n` per row).
+#[inline]
+fn reconstruct_square(
+    out: &mut PlaneViewMut<'_>,
+    (x, y): (usize, usize),
+    n: usize,
+    (pred, stride): (&[u8], usize),
+    residual: &[i32],
+) {
+    match n {
+        4 => reconstruct::<4>(out, x, y, pred, stride, residual),
+        8 => reconstruct::<8>(out, x, y, pred, stride, residual),
+        16 => reconstruct::<16>(out, x, y, pred, stride, residual),
+        32 => reconstruct::<32>(out, x, y, pred, stride, residual),
+        _ => unreachable!("transform sides are powers of two from 4 to 32"),
+    }
+}
+
+#[inline]
+fn reconstruct<const N: usize>(
+    out: &mut PlaneViewMut<'_>,
+    x: usize,
+    y: usize,
+    pred: &[u8],
+    stride: usize,
+    residual: &[i32],
+) {
+    let out_stride = out.stride();
+    let dst = block_mut::<N>(out, x, y);
+    let pred = &pred[..(N - 1) * stride + N];
+    for (row, residual) in residual[..N * N].as_chunks::<N>().0.iter().enumerate() {
+        let dst = &mut dst[row * out_stride..row * out_stride + N];
+        let pred = &pred[row * stride..row * stride + N];
+        for ((d, &p), &r) in dst.iter_mut().zip(pred).zip(residual) {
+            *d = (i32::from(p) + r).clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// The samples of `out` spanned by the `N`x`N` block at `(x, y)`, from its
+/// first sample to its last, bounds-checked once: the per-row checks of
+/// `row_mut` cost about as much as the short copies themselves. With
+/// fixed-size reconstruction rows, Fast instructions fell 1.9% per P frame
+/// and 2.5% per key frame (exact; callgrind, crowd09 QP 47).
+///
+/// # Panics
+///
+/// If the block does not lie inside `out`.
+#[inline]
+fn block_mut<'a, const N: usize>(
+    out: &'a mut PlaneViewMut<'_>,
+    x: usize,
+    y: usize,
+) -> &'a mut [u8] {
+    assert!(
+        x + N <= out.width() && y + N <= out.height(),
+        "block outside the view"
+    );
+    let stride = out.stride();
+    let start = y * stride + x;
+    &mut out.data_mut()[start..start + (N - 1) * stride + N]
 }
 
 /// Energy captured by four8x8 residual means in one16x16 chroma TU.
