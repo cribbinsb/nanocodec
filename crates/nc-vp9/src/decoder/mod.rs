@@ -88,6 +88,9 @@ pub struct Decoder {
     last: Option<LastFrame>,
     /// `cm->intra_only`: kept through key frames, as libvpx does.
     intra_only: bool,
+    /// A released reference picture, reused by the next frame (a fresh
+    /// zeroed picture per frame cost about 4% of decoding).
+    spare: Option<Picture>,
     dsp: nc_dsp::Dsp,
 }
 
@@ -102,6 +105,7 @@ impl Default for Decoder {
             previous_mvs: Vec::new(),
             last: None,
             intra_only: false,
+            spare: None,
             dsp: nc_dsp::Dsp::new(),
         }
     }
@@ -246,8 +250,11 @@ impl Decoder {
             height,
         });
         for (slot, entry) in self.slots.iter_mut().enumerate() {
-            if header.refresh & (1 << slot) != 0 {
-                *entry = Some(Arc::clone(&stored));
+            if header.refresh & (1 << slot) != 0
+                && let Some(released) = entry.replace(Arc::clone(&stored))
+                && let Ok(frame) = Arc::try_unwrap(released)
+            {
+                self.spare = Some(frame.picture);
             }
         }
         stored
@@ -315,7 +322,7 @@ impl Decoder {
             last_segment_map,
             dsp: &self.dsp,
         };
-        let mut frame = FrameDecoder::new(inputs)?;
+        let mut frame = FrameDecoder::new(inputs, self.spare.take())?;
         frame.decode_tiles(&data[compressed_end..])?;
         deblock(&self.dsp, &mut frame, &header);
         let FrameDecoder {
@@ -354,14 +361,12 @@ impl Decoder {
 
 /// In-loop deblocking of a decoded frame.
 fn deblock(dsp: &nc_dsp::Dsp, frame: &mut FrameDecoder<'_>, header: &FrameHeader) {
-    let levels = loopfilter::Levels::new(&header.loop_filter, &header.segmentation);
-    let view = loopfilter::FrameView {
-        mi_cols: frame.mi_cols,
-        mi_rows: frame.mi_rows,
-        blocks: &frame.blocks,
-        grid: &frame.grid,
-    };
-    loopfilter::apply(dsp, &mut frame.recon, &view, &header.loop_filter, &levels);
+    loopfilter::apply(
+        dsp,
+        &mut frame.recon,
+        &frame.filter_units,
+        &header.loop_filter,
+    );
 }
 
 /// The visible part of a stored frame, its planes rounded up to even.

@@ -78,64 +78,78 @@ struct UnitEdges {
     internal: bool,
 }
 
-/// What the filter reads of the frame.
-pub(super) struct FrameView<'a> {
-    pub mi_cols: usize,
-    pub mi_rows: usize,
-    pub blocks: &'a [BlockInfo],
-    pub grid: &'a [u32],
-}
-
-impl FrameView<'_> {
-    fn at(&self, row: usize, col: usize) -> &BlockInfo {
-        &self.blocks[self.grid[row * self.mi_cols + col] as usize]
-    }
-}
-
-/// What the filter needs of each 8x8 unit, gathered once per frame for
-/// all three planes.
+/// What the filter needs of each 8x8 unit, recorded as blocks decode.
 #[derive(Debug, Clone, Copy)]
-struct Unit {
+pub(super) struct Unit {
     level: u8,
     tx: TxSize,
     uv_tx: TxSize,
-    /// The unit starts its block horizontally / vertically (always for
-    /// sub-8x8 blocks).
-    block_left: bool,
-    block_top: bool,
     /// Skipped inter block: only its outer edges are filtered.
     skip_inter: bool,
+    /// Sub-8x8 blocks start a block at every unit.
+    sub8x8: bool,
+    /// The block's top-left 8x8 unit.
+    origin: (u32, u32),
+}
+
+impl Unit {
+    /// The unit record of a block at `(mi_row, mi_col)`.
+    pub(super) fn of(info: &BlockInfo, levels: &Levels, (mi_row, mi_col): (usize, usize)) -> Self {
+        Self {
+            level: levels.of(info),
+            tx: info.tx_size,
+            uv_tx: info.size.uv_tx(info.tx_size),
+            skip_inter: info.skip && info.is_inter(),
+            sub8x8: info.size.is_sub8x8(),
+            origin: (mi_row as u32, mi_col as u32),
+        }
+    }
+
+    /// The unit at `(row, col)` starts its block horizontally / vertically.
+    fn block_left(&self, col: usize) -> bool {
+        self.sub8x8 || col == self.origin.1 as usize
+    }
+
+    fn block_top(&self, row: usize) -> bool {
+        self.sub8x8 || row == self.origin.0 as usize
+    }
 }
 
 /// [`Unit`]s of every 8x8 unit of the frame.
-struct Units {
+pub(super) struct Units {
     cols: usize,
     rows: usize,
     cells: Vec<Unit>,
 }
 
 impl Units {
-    fn new(frame: &FrameView<'_>, levels: &Levels) -> Self {
-        let mut cells = Vec::with_capacity(frame.mi_rows * frame.mi_cols);
-        for row in 0..frame.mi_rows {
-            for col in 0..frame.mi_cols {
-                let info = frame.at(row, col);
-                // Blocks are aligned to their size inside the superblock.
-                let (bw, bh) = (info.size.width_mi(), info.size.height_mi());
-                cells.push(Unit {
-                    level: levels.of(info),
-                    tx: info.tx_size,
-                    uv_tx: info.size.uv_tx(info.tx_size),
-                    block_left: info.size.width_4x4() == 1 || col & (bw - 1) == 0,
-                    block_top: info.size.height_4x4() == 1 || row & (bh - 1) == 0,
-                    skip_inter: info.skip && info.is_inter(),
-                });
-            }
-        }
+    /// Units of a frame of `cols` x `rows` 8x8 units, before any block.
+    pub(super) fn new(cols: usize, rows: usize) -> Self {
+        let unfiltered = Unit {
+            level: 0,
+            tx: TxSize::Tx4,
+            uv_tx: TxSize::Tx4,
+            skip_inter: false,
+            sub8x8: false,
+            origin: (0, 0),
+        };
         Self {
-            cols: frame.mi_cols,
-            rows: frame.mi_rows,
-            cells,
+            cols,
+            rows,
+            cells: vec![unfiltered; cols * rows],
+        }
+    }
+
+    /// Record `unit` over the 8x8 units of rows `rows` and columns `cols`.
+    pub(super) fn fill(
+        &mut self,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+        unit: Unit,
+    ) {
+        for row in rows {
+            let start = row * self.cols;
+            self.cells[start + cols.start..start + cols.end].fill(unit);
         }
     }
 
@@ -145,28 +159,21 @@ impl Units {
 }
 
 /// Deblock `recon` in place.
-pub(super) fn apply(
-    dsp: &nc_dsp::Dsp,
-    recon: &mut Picture,
-    frame: &FrameView<'_>,
-    lf: &LoopFilter,
-    levels: &Levels,
-) {
+pub(super) fn apply(dsp: &nc_dsp::Dsp, recon: &mut Picture, units: &Units, lf: &LoopFilter) {
     if lf.level == 0 {
         return;
     }
     let limits: Vec<Limits> = (0..=MAX_LOOP_FILTER as u8)
         .map(|level| Limits::with_sharpness(level, lf.sharpness))
         .collect();
-    let units = Units::new(frame, levels);
-    for sb_row in (0..frame.mi_rows).step_by(SB_MI) {
-        for sb_col in (0..frame.mi_cols).step_by(SB_MI) {
+    for sb_row in (0..units.rows).step_by(SB_MI) {
+        for sb_col in (0..units.cols).step_by(SB_MI) {
             for plane in PlaneIndex::ALL {
                 filter_superblock(
                     dsp,
                     recon.plane_mut(plane),
                     plane != PlaneIndex::Y,
-                    &units,
+                    units,
                     (sb_row, sb_col),
                     &limits,
                 );
@@ -285,8 +292,20 @@ fn filter_superblock(
             let tx = if chroma { unit.uv_tx } else { unit.tx };
             let border_col = chroma && col == frame.cols - 1;
             let border_row = chroma && row == frame.rows - 1;
-            vertical[r][c] = unit_edges(unit.skip_inter, tx, c >> ss, unit.block_left, border_col);
-            horizontal[r][c] = unit_edges(unit.skip_inter, tx, r >> ss, unit.block_top, border_row);
+            vertical[r][c] = unit_edges(
+                unit.skip_inter,
+                tx,
+                c >> ss,
+                unit.block_left(col),
+                border_col,
+            );
+            horizontal[r][c] = unit_edges(
+                unit.skip_inter,
+                tx,
+                r >> ss,
+                unit.block_top(row),
+                border_row,
+            );
             // `mask_4x4_int` follows the column border; the horizontal
             // pass also drops it on the last chroma row.
             vertical[r][c].internal &= !border_col;

@@ -13,6 +13,7 @@ use nc_common::decode::{DecodeError, Result};
 
 use super::block::{BlockInfo, BlockSize, MvRef, Partition, REFS_PER_FRAME};
 use super::header::{CompressedHeader, FrameHeader};
+use super::loopfilter::{Levels, Unit, Units};
 use super::recon::{InterScratch, Reference};
 use crate::bool_coder::BoolReader;
 use crate::coeff::TokenCache;
@@ -73,13 +74,19 @@ pub(super) struct FrameDecoder<'a> {
     pub token_cache: Box<TokenCache>,
     pub buffers: Box<ResidualBuffers>,
     pub inter: InterScratch,
+    /// Loop-filter levels of the frame and what each 8x8 unit filters.
+    pub filter_levels: Levels,
+    pub filter_units: Units,
 }
 
 /// Unit index of an unused grid cell (never read: neighbours are decoded).
 const NO_BLOCK: u32 = u32::MAX;
 
 impl<'a> FrameDecoder<'a> {
-    pub(super) fn new(inputs: FrameInputs<'a>) -> Result<Self> {
+    /// A decoder for one frame; `spare` is a picture of an earlier frame
+    /// that no slot holds any more, reused (without clearing) when its size
+    /// fits.
+    pub(super) fn new(inputs: FrameInputs<'a>, spare: Option<Picture>) -> Result<Self> {
         let header = inputs.header;
         let mi_cols = header.width.div_ceil(MI_SIZE);
         let mi_rows = header.height.div_ceil(MI_SIZE);
@@ -87,8 +94,15 @@ impl<'a> FrameDecoder<'a> {
         // the frame edge write there (never read back).
         let sb_cols = mi_cols.div_ceil(SB_MI);
         let sb_rows = mi_rows.div_ceil(SB_MI);
-        let recon = Picture::new(sb_cols * 64, sb_rows * 64, 0)
-            .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
+        // Every sample a later step reads is written first: blocks cover
+        // the 8-aligned frame, intra edges stop at it, the loop filter stays
+        // inside it and references are read clamped to the visible size.
+        let (width, height) = (sb_cols * 64, sb_rows * 64);
+        let recon = match spare {
+            Some(picture) if (picture.width(), picture.height()) == (width, height) => picture,
+            _ => Picture::new(width, height, 0)
+                .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?,
+        };
         let units = sb_cols * SB_4X4;
         let dsp = inputs.dsp;
         Ok(Self {
@@ -110,6 +124,8 @@ impl<'a> FrameDecoder<'a> {
             token_cache: Box::new(TokenCache::new()),
             buffers: ResidualBuffers::new(dsp),
             inter: InterScratch::new(),
+            filter_levels: Levels::new(&header.loop_filter, &header.segmentation),
+            filter_units: Units::new(mi_cols, mi_rows),
         })
     }
 
@@ -298,6 +314,16 @@ impl<'a> FrameDecoder<'a> {
     fn store_block(&mut self, info: BlockInfo, position: &BlockPosition) {
         let index = self.blocks.len() as u32;
         self.blocks.push(info);
+        let unit = Unit::of(
+            &info,
+            &self.filter_levels,
+            (position.mi_row, position.mi_col),
+        );
+        self.filter_units.fill(
+            position.mi_row..position.mi_row + position.y_mis,
+            position.mi_col..position.mi_col + position.x_mis,
+            unit,
+        );
         let mv = MvRef {
             ref_frame: info.ref_frame,
             mv: info.mv,
