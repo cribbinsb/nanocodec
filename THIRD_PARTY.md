@@ -33,6 +33,14 @@ Used in `crates/nc-dsp`:
   `av1_idct4..64`), translated mechanically by `tools/codegen/gen_dsp_dct.py`;
   `src/txfm/generic.rs`: the 2-D shift and cosine-bit configuration of
   `fwd_txfm2d` / `inv_txfm2d_add_c`.
+- `src/intra_prediction/av1_block/`: intra edge filter strengths and
+  kernels, edge upsampling, corner filter, rectangular DC / smooth / Paeth,
+  directional zones with upsampled edges
+  (`av1/common/reconintra.{c,h}`, `aom_dsp/intrapred.c`), and 4:2:0 chroma
+  from luma subsampling, padding, averaging and scaling
+  (`av1/common/cfl.{c,h}`). Golden hashes in
+  `crates/nc-checkasm/tests/av1_block_intra_golden.rs` come from libaom's
+  `reconintra.c` builders and `cfl.c`.
 - `src/av1_inverse/`: the inverse ADST4/8/16 butterflies, identity scales,
   sine constants (`av1/common/av1_inv_txfm1d.c`, `av1_txfm.c`) and the 2-D
   rounding, clamping, flips and 64-point zero-out of `inv_txfm2d_add_c`

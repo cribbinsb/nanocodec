@@ -1,6 +1,8 @@
 //! Shared DC, axis-aligned, AV1 smooth and Paeth intra prediction, and the
 //! edges every AV1 predictor reads. AV1's directional modes at any angle are
-//! in [`directional`], its recursive filter intra in [`filter`]. The AV2
+//! in [`directional`], its recursive filter intra in [`filter`]; the
+//! decoder's predictions of every block shape, with the edge filter,
+//! upsampling and chroma from luma, in [`av1_block`]. The AV2
 //! kernels (all modes, AVM edge rules) are in [`av2`].
 //!
 //! Prediction formulas, edge defaults and smooth weights follow libaom
@@ -8,6 +10,7 @@
 //! (BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media;
 //! see `THIRD_PARTY.md`).
 
+pub mod av1_block;
 pub mod av2;
 pub mod directional;
 pub mod filter;

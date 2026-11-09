@@ -242,3 +242,27 @@ every ISA with scalar. Lossless: `Dsp::av1_inverse_wht_add(&[i32; 16], dst)`
 Our streams (callgrind, `decode --frame-md5`, identical MD5s): crowd720
 12.613347G → 12.613296G, static720 8.786402G → 8.786379G, pan360
 3.777242G → 3.777248G (all ±0.0004%).
+
+## Intra prediction of every block shape: landed (2026-11-09)
+
+`nc_dsp::intra_prediction::av1_block` (scalar, all 19 transform shapes):
+`BlockEdges::read(plane, x, y, w, h, EdgeAvail { have_above, have_left,
+have_above_right, have_below_left })` forms `AboveRow` / `LeftCol` per
+§7.11.2 (the spec's booleans; reads clamped to the plane, which must be
+the `MiCols` x `MiRows` area of that plane), then `edges.predict(kind,
+dst)` with `IntraKind::{Dc, Smooth, SmoothVertical, SmoothHorizontal,
+Paeth, Directional { angle: pAngle, edge_filter:
+Option<EdgeFilterCtx { smooth_above, smooth_left }> }}` (`V_PRED` /
+`H_PRED` are `Directional` at 90 / 180 plus delta). The directional path
+does the corner filter, edge filters (strength §7.11.2.9), upsampling
+(§7.11.2.10–11) and zones 1–3 with upsampled edges. Square blocks with a
+non-directional mode, or directional with `edge_filter: None` (our
+streams), run the existing square `IntraEdges` kernels on the same storage
+(no copy). Chroma from luma: `cfl::CflAc::from_luma(luma_view,
+luma_w, luma_h, w, h)` (4:2:0, any chroma size to 32x32, padding where the
+decoded luma is smaller) and `ac.predict(alpha_q3, dst)` on top of the DC
+prediction. Golden-tested against libaom's `reconintra.c` builders (19
+sizes x 400 cases: modes, deltas, availability, picture edges, edge filter
+on/off, filter type) and `cfl.c` (14 sizes x 200 cases):
+`crates/nc-checkasm/tests/av1_block_intra_golden.rs`. Filter intra stays
+square (`IntraEdges::predict_filter`); palette is not done.
