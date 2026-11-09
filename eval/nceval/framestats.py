@@ -33,13 +33,37 @@ def probe_frames(bitstream: Path, paths: Paths) -> list[FrameInfo]:
         if header[:4] == b'DKIF' and header[8:12] == b'AV02':
             return _av2_frames(source, header)
     cmd = [str(find_tool("ffprobe", paths)), "-v", "error",
-           "-show_entries", "frame=pkt_size,pict_type,key_frame", "-of", "json", str(bitstream)]
+           "-show_entries", "frame=pkt_size,pict_type,key_frame:packet=flags", "-of", "json",
+           str(bitstream)]
     proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           check=True)
-    frames = json.loads(proc.stdout).get("frames", [])
-    return [FrameInfo(bytes=int(f["pkt_size"]),
-                      frame_type="I" if f.get("key_frame") == 1 else f.get("pict_type", "?"))
-            for f in frames]
+    # Asking for both sections interleaves them in one list, tagged by type.
+    entries = json.loads(proc.stdout).get("packets_and_frames", [])
+    frames = [e for e in entries if e.get("type") == "frame"]
+    packet_keys = [KEY_PACKET_FLAG in e.get("flags", "") for e in entries
+                   if e.get("type") == "packet"]
+    return [FrameInfo(bytes=int(f["pkt_size"]), frame_type=frame_type(f, packet_keys, i))
+            for i, f in enumerate(frames)]
+
+
+#: ffprobe's packet flag for a random-access (key) packet.
+KEY_PACKET_FLAG = "K"
+
+
+def frame_type(frame: dict, packet_keys: list[bool], index: int) -> str:
+    """"I" for a key frame, else the decoder's picture type.
+
+    FFmpeg 7.1's native VVC decoder sets neither `key_frame` nor
+    `pict_type` on its frames (pict_type "?"); its parser still flags the
+    IDR packets. Our low-delay streams have one packet per frame, so frame i
+    is packet i: an untyped frame takes its packet's key flag.
+    """
+    if frame.get("key_frame") == 1:
+        return "I"
+    picture = frame.get("pict_type", "?")
+    if picture == "?" and index < len(packet_keys):
+        return "I" if packet_keys[index] else "P"
+    return picture
 
 
 def _av2_frames(source, header: bytes) -> list[FrameInfo]:

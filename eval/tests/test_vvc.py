@@ -52,3 +52,14 @@ def test_vvdec_resolves_from_anchors_only(tmp_path, monkeypatch):
     pinned.write_text("#!/bin/sh\n")
     pinned.chmod(0o755)
     assert DECODERS[Codec.VVC][1].binary(paths) == pinned
+
+
+def test_untyped_vvc_frames_take_their_packet_key_flag():
+    from nceval.framestats import frame_type
+    # FFmpeg 7.1's VVC decoder leaves frames untyped; the parser flags IDR packets.
+    packet_keys = [True, False]
+    assert frame_type({"key_frame": 0, "pict_type": "?"}, packet_keys, 0) == "I"
+    assert frame_type({"key_frame": 0, "pict_type": "?"}, packet_keys, 1) == "P"
+    # Typed frames (H.264/HEVC/AV1) keep the decoder's answer.
+    assert frame_type({"key_frame": 1, "pict_type": "I"}, [False], 0) == "I"
+    assert frame_type({"key_frame": 0, "pict_type": "P"}, [True], 0) == "P"
