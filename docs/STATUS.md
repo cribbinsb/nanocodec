@@ -619,7 +619,9 @@ historical results; the overnight log records the current continuation.
   Baseline at 6c8529bf (crowd_mot17_09 720p CBR, 150 f Jetson core 3 / 60 f
   x86 callgrind): Jetson 1.71x / 1.70x / 1.67x and x86 1.80x / 1.78x / 1.68x
   at 300 / 600 / 1200 kbps, weighted ~1.72x; at 1227521a Jetson 1.65x /
-  1.68x / 1.66x, x86 1.73x / 1.75x / 1.69x, weighted ~1.69x. Progress:
+  1.68x / 1.66x, x86 1.73x / 1.75x / 1.69x, weighted ~1.69x; at 8c3c2cc1
+  ~1.57x vs AV1 without trellis (like for like), ~1.38x vs AV1 Default
+  (which runs a P-frame trellis since cdd7bfba). Progress:
   docs/handoff/av2.md "CPU target".
 - VP9 presets (coordinator, 2026-11-09): Default is the quality point (J_real
   vs our HEVC Default, k 0.1), at ~1.6x HEVC Default CPU for now (Jetson

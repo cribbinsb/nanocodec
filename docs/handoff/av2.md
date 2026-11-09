@@ -627,6 +627,17 @@ How to measure:
 |---|---|---|---|
 | 6c8529bf | 1.71 / 1.70 / 1.67 | 1.80 / 1.78 / 1.68 | ~1.72x |
 | 1227521a (narrow records cd3cbdd1, skip estimate) | 1.65 / 1.68 / 1.66 | 1.73 / 1.75 / 1.69 | ~1.69x |
+| 8c3c2cc1 (luma cache 1022490f, MV memo d015894c, cheap P intra) vs AV1 without trellis | 1.56 / 1.58 / 1.58 | 1.57 / 1.61 / 1.57 | ~1.57x |
+| 8c3c2cc1 vs AV1 Default (P-frame trellis since cdd7bfba) | 1.41 / 1.37 / 1.31 | 1.46 / 1.43 / 1.34 | ~1.38x |
+
+Since cdd7bfba AV1 Default runs a P-frame trellis (+10..20% CPU), which
+lowers the ratio without AV2 getting faster. The engineering figure is
+the one against AV1 with `quant.trellis=0` (same tools on both sides);
+both are reported. The stage table (CBR 600, 1227521a): AV2 P frames
+168.7M vs AV1 94.1M instructions; the gap is mostly trial rate estimation
+through the full adaptive coefficient coder, deblock kernels, and copies.
+Search breadth cut to AV1's: P-frame intra (8c3c2cc1, BETTER); unsplit
+P layouts (p_tx_split 0) screened WORSE (AV2 needs its split).
 
 The skip estimate gave -2.3% Jetson / -5.2% x86 at q181 but moves the
 rate-matched ratio less: at equal rate AV2 runs a finer quantizer, so the
