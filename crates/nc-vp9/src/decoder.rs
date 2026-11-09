@@ -484,6 +484,7 @@ impl<'a> FrameDecoder<'a> {
             for block in recon::tx_blocks(plane, x, y, size, tx) {
                 if let Some(mode) = intra {
                     recon::predict_intra(
+                        self.dsp,
                         &mut self.recon,
                         &block,
                         mode,

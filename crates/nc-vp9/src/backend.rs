@@ -1556,7 +1556,7 @@ impl Vp9Backend {
             for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
                 let mode = intra.map(|(y, uv)| if plane == PlaneIndex::Y { y } else { uv });
                 if let Some(mode) = mode {
-                    recon::predict_intra(recon, &tx_block, mode, top, left);
+                    recon::predict_intra(&self.dsp, recon, &tx_block, mode, top, left);
                 }
                 let ty = recon::tx_type(plane, mode, plane_tx, self.lossless);
                 let area = plane_tx.area();

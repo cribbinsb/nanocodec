@@ -74,6 +74,7 @@ pub(crate) fn tx_blocks(
 /// say whether the coded block has a neighbour above/left in the frame;
 /// inner transform blocks always do.
 pub(crate) fn predict_intra(
+    dsp: &nc_dsp::Dsp,
     recon: &mut Picture,
     block: &TxBlock,
     mode: IntraMode,
@@ -84,9 +85,9 @@ pub(crate) fn predict_intra(
     let mut prediction = [0u8; 32 * 32];
     let edges = block.edges(top, left);
     intra_pred::predict(
+        dsp,
         &recon.plane(block.plane).view(),
-        block.x,
-        block.y,
+        (block.x, block.y),
         side,
         mode,
         edges,
@@ -117,9 +118,9 @@ pub(crate) fn intra_prediction_sse(
     let mut prediction = [0u8; 32 * 32];
     let edges = block.edges(top, left);
     intra_pred::predict(
+        dsp,
         &recon.plane(block.plane).view(),
-        block.x,
-        block.y,
+        (block.x, block.y),
         side,
         mode,
         edges,
