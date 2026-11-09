@@ -248,8 +248,9 @@ Ideas only, reimplemented (no code copied):
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
 
-Ideas only, no code: `crates/nc-dsp/src/txfm/neon_inverse.rs` keeps 8-bit
-AV1 inverse-transform intermediates in 16-bit NEON lanes, as dav1d's
+Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
+NEON and SIMD128 lanes) keeps 8-bit
+AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's
 `itx` assembly does. nanocodec adds a proved L1 guard with an exact 32-bit
 fallback instead of relying on the conformance range.
 

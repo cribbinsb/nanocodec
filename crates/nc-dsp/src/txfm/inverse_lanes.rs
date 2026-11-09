@@ -4,9 +4,9 @@
 //!
 //! - every [`I32Lanes`] type: libaom's exact 32-bit AV1 arithmetic, whose
 //!   stage clamps saturate to 16 bits;
-//! - the guarded NEON inverse (`neon_inverse.rs`): the same results on 16-bit
-//!   lanes, for blocks whose input L1 norm proves no stage leaves the 16-bit
-//!   range;
+//! - the guarded NEON and SIMD128 inverses (`narrow_inverse.rs`): the same
+//!   results on 16-bit lanes, for blocks whose input L1 norm proves no stage
+//!   leaves the 16-bit range;
 //! - VP9's scalar adapter (`vp9_txfm.rs`): libvpx's normative arithmetic,
 //!   which wraps intermediates to 16 bits instead of saturating.
 
@@ -18,7 +18,11 @@ use crate::simd::I32Lanes;
 /// every 8-bit stage clamp is the identity and wrapping 16-bit arithmetic is
 /// exact. An integer-overflow envelope, not an RD control: the
 /// outward-rounded interval test in `range_probe` checks every stage.
-#[cfg(any(target_arch = "aarch64", test))]
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    test
+))]
 pub(super) const NARROW_INVERSE_L1_LIMIT: u16 = 23_000;
 
 pub(crate) trait InverseLanes: Copy {

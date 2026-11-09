@@ -40,7 +40,7 @@ use relaxed::{q15_mul_round, select_i16, select_i32};
 ///   sign test in `with_sign_of`).
 /// - `relaxed_q15mulr` may differ from the saturating form only for
 ///   `i16::MIN * i16::MIN`, which [`I16Lanes::mul_q15_round`] excludes.
-mod relaxed {
+pub(crate) mod relaxed {
     use core::arch::wasm32::v128;
     #[cfg(not(target_feature = "relaxed-simd"))]
     use core::arch::wasm32::{i16x8_q15mulr_sat, v128_bitselect};
@@ -69,7 +69,7 @@ mod relaxed {
 
     /// `(a * b + 2^14) >> 15` per 16-bit lane; not both lanes `i16::MIN`.
     #[inline(always)]
-    pub(super) fn q15_mul_round(a: v128, b: v128) -> v128 {
+    pub(crate) fn q15_mul_round(a: v128, b: v128) -> v128 {
         #[cfg(target_feature = "relaxed-simd")]
         return i16x8_relaxed_q15mulr(a, b);
         #[cfg(not(target_feature = "relaxed-simd"))]
