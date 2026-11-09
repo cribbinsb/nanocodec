@@ -148,6 +148,22 @@ guard. J_real at the Default's k 0.1: **−0.4%**
   `CoeffCdfs::cost` 7%; directional is now 6%.
   The AV1 decoder takes the same kernels (`Dsp::av1_intra_predict_block`
   in `decoder/tile/intra.rs`); its output matches dav1d and aomdec.
+- **Key/P after the smooth/Paeth SIMD kernels** (2026-11-09,
+  `Dsp::av1_intra_predict`, exact, identical streams; base 2a44c10e, same
+  protocol): the airport key frame's smooth/Paeth cost fell from 44M to 7M
+  instructions.
+
+  | clip | x86 key before → after | x86 key/P | Jetson key ms | Jetson key/P |
+  |---|---|---|---|---|
+  | crowd_mot17_09 | 1404M → 1348M (−4.0%) | 12.2x → 11.7x | 243 → 240 | 9.3x → 9.2x |
+  | bodycam_bc1 | 1044M → 995M (−4.7%) | 11.4x → 10.9x | 187 → 184 | 8.8x → 8.6x |
+  | bodycam_airport | 439M → 404M (−8.1%) | 16.2x → **14.9x** | 91 → 88 | 12.1x → 11.7x |
+
+  All three clips are now under the ~15x Default guard on both machines
+  (airport on x86 only just). P frames unchanged. Next airport key costs:
+  `forward_64` 17%, `quantize_levels` 8%, `CoeffCdfs::cost` 8%,
+  directional 7%, `predict_plane` 6%, `dc_value` 4% (computed eagerly for
+  every edge set).
 - **J_real, staged TRAIN at head** (k 0.1, dCPU 2.5% host, full gate,
   `--all-stages`): proxy-4 −1.9 (ambiguous), proxy-6 −1.1 BETTER, TRAIN-18
   **J −0.3, BETTER**: quality −0.6% full / −0.4% low (PSNR-YUV −0.5%, NEG

@@ -40,6 +40,7 @@ evidence `~/nanocodec-data/work/simd2` (identity script `identity.sh`: 5 codecs 
 | 5ae6b42 | exact proven-zero bounded AV1/VP9 raster forward `av1_forward_dct_raster_unless_zero` (16/32) | all | row output ≤ line L1 + rounding (3/7, `range_probe` test); for VP9 to wire with its deadzone |
 | f8aba61 | AV1 directional zone 2: above part one interpolation run per row | scalar | Jetson 16x16 729 → 475 ns, 32x32 2733 → 1391, 64x64 10681 → 4650; exact |
 | av1-angle-simd | AV1 directional `Dsp::av1_intra_predict_angle`, all zones: byte 2-tap runs, zone-2/3 column runs + 8x8 register transposes | all | Jetson NEON vs old scalar, ns, 8/16/32/64: z1 92/185/340/874 → 66/100/199/699, z2 189/477/1396/4654 → 170/299/707/2305, z3 185/526/1730/5930 → 61/118/357/1398 (4x4 ≈ unchanged); AV1 airport key −21.5% Ir |
+| av1-angle-simd | AV1 smooth (per-ISA u16 lanes) and Paeth (generic `I16FilterLanes`), `Dsp::av1_intra_predict` | all | Jetson NEON vs scalar, ns, 8/16/32/64: smooth 86/196/697/2768 → 41/119/390/1396, Paeth 86/206/734/2744 → 51/136/487/1842; airport key −8.1% Ir |
 | 27af47d | AV1 filter intra patch kernel, `Dsp::av1_intra_predict_filter` | all | NEON 1.4× (4x4) to 2.1× (16x16) over scalar |
 | 92614e1 | nc-av1 filter intra through the Dsp entry (encoder and decoder) | — | identical streams with the key-intra tools on |
 | c871d18 | AV2 directional runs as NEON byte kernels (u16 2-tap; 4-tap as split-sign u16 sums) | NEON | old generic NEON runs were 0.3–0.9x scalar; now luma 1.3–2.3x; Jetson AV2 −1.1% |
@@ -172,3 +173,16 @@ rows (the edge line has a 7-sample lead) so they are whole steps. Zone 2 at
 8x8 takes the column path (NEON 210 → 170 ns at 129 degrees, 247 → 129 at
 157); 4x4 stays per sample (runs under a vector step). 4x4 is ~equal to the
 old scalar (zone 2 102 vs 94 ns, zones 1 and 3 faster).
+
+## AV1 smooth and Paeth (av1-angle-simd, 2026-11-09)
+
+`Dsp::av1_intra_predict` takes every square AV1 mode: smooth and Paeth go to
+`av1_intra::smooth_paeth`, oblique directions to the directional kernel, DC/V/H
+stay scalar. A first smooth over the generic 32-bit accumulators measured
+0.6–0.9x of the (restructured, auto-vectorised) scalar on the Jetson, so smooth
+is per ISA in unsigned 16-bit lanes: `v = wy·top + (256−wy)·bottom` and
+`h = wx·left + (256−wx)·right` each fit u16, and smooth's `(v+h+256)>>9` is
+`(⌊(v+h)/2⌋+128)>>8` (NEON `vhaddq_u16` + `vrshrn`; AVX2/SIMD128 rounding
+average minus the carried bit). Now 1.5–2.8x scalar from 8x8; 4x4 smooth stays
+scalar (equal). Paeth is generic on `I16FilterLanes` (masks and blends), 4x4
+two rows per vector: 1.5–1.7x.

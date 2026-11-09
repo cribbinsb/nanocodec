@@ -225,7 +225,9 @@ long GOP better (PSNR-YUV −0.67%). Details in av1.md.
 With the directional SIMD kernels (av1-angle-simd, identical streams) the
 Default key/P is x86 12.2x / 11.4x / 16.2x (crowd09 / bc1 / airport, was
 13.2 / 12.8 / 20.6) and Jetson 9.4x / 8.7x / 11.9x (was 9.8 / 9.1 / 13.2):
-airport on x86 is the only clip still over ~15x (av1.md).
+airport on x86 is the only clip still over ~15x (av1.md). With the smooth/Paeth SIMD
+kernels as well: x86 11.7x / 10.9x / 14.9x, Jetson 9.2x / 8.6x / 11.7x, so
+every clip is under the ~15x guard.
 
 AV1 Default/Fast after it (HEAD 1e6c232d): x86 callgrind P instructions
 (crowd09 + bc1, geomean) 1.61x (q180) / 1.43x (q220); Jetson CPU (core 3,
