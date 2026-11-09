@@ -423,6 +423,22 @@ impl CodecBackend for Vp9Backend {
         f32::from(self.header.base_q_idx) / QINDEX_MAX as f32
     }
 
+    /// The cheapest inter leaf's mode bits, plus its filter symbol when
+    /// the frame switches filters per block.
+    fn planner_leaf_bits(&self) -> f32 {
+        let filter = if self.header.interp_filter.is_none() {
+            self.mode_costs
+                .switchable
+                .iter()
+                .flatten()
+                .copied()
+                .fold(f32::INFINITY, f32::min)
+        } else {
+            0.0
+        };
+        self.mode_costs.leaf + filter
+    }
+
     fn rate_model(&self) -> nc_encoder::RateModel {
         nc_encoder::RateModel::AC_LOOKUP_QINDEX
     }
@@ -1932,6 +1948,9 @@ struct ModeCosts {
     uv: [[f32; INTRA_MODES]; INTRA_MODES],
     kf_y: [[[f32; INTRA_MODES]; INTRA_MODES]; INTRA_MODES],
     kf_uv: [[f32; INTRA_MODES]; INTRA_MODES],
+    /// The cheapest inter leaf's skip, intra/inter, reference and mode
+    /// bits (each at its cheapest context).
+    leaf: f32,
 }
 
 impl ModeCosts {
@@ -1940,11 +1959,17 @@ impl ModeCosts {
             std::array::from_fn(|value| tree::cost(tree, probs, value))
         }
         let intra = |probs: &[u8; 9]| symbols::<INTRA_MODES>(tree::INTRA_MODE, probs);
+        let mean = |costs: &[f32]| costs.iter().sum::<f32>() / costs.len() as f32;
+        let inter = context
+            .inter_mode
+            .map(|probs| symbols::<INTER_MODES>(tree::INTER_MODE, &probs));
+        let leaf = mean(&context.skip.map(|p| tree::bit_cost(true, p)))
+            + mean(&context.intra_inter.map(|p| tree::bit_cost(true, p)))
+            + mean(&context.single_ref.map(|p| tree::bit_cost(false, p[0])))
+            + mean(&inter.map(|modes| modes.into_iter().fold(f32::INFINITY, f32::min)));
         Box::new(Self {
             mv: motion::MvCosts::new(context),
-            inter: context
-                .inter_mode
-                .map(|probs| symbols::<INTER_MODES>(tree::INTER_MODE, &probs)),
+            inter,
             switchable: context
                 .switchable_interp
                 .map(|probs| symbols::<SWITCHABLE_FILTERS>(tree::SWITCHABLE_INTERP, &probs)),
@@ -1952,6 +1977,7 @@ impl ModeCosts {
             uv: context.uv_mode.map(|probs| intra(&probs)),
             kf_y: tables::KF_Y_MODE.map(|row| row.map(|probs| intra(&probs))),
             kf_uv: tables::KF_UV_MODE.map(|probs| intra(&probs)),
+            leaf,
         })
     }
 }

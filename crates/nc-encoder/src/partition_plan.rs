@@ -127,7 +127,8 @@ impl<B: CodecBackend> Planner<'_, B> {
         let leaf = may_be_leaf.then(|| {
             let (distortion, stats) = self.distortion(&node);
             (
-                distortion + lambda * self.backend.partition_bits(&node, false),
+                distortion
+                    + lambda * (self.backend.partition_bits(&node, false) + self.leaf_bits()),
                 stats,
             )
         });
@@ -164,6 +165,25 @@ impl<B: CodecBackend> Planner<'_, B> {
                 (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)))
             }
             _ => (split_cost, Partition::Split(Box::new(children))),
+        }
+    }
+
+    /// Mode and vector bits charged to every leaf: `planner.leaf_bits` when
+    /// set, else the backend's estimate. Without them the leaf cost is
+    /// distortion plus partition bits only, and codecs whose partition
+    /// symbols are dear next to split neighbours (VP9, AV1) split where one
+    /// block would pay: VP9 `pan_bdd_00cef86b` at 250 kbps coded 2% of its
+    /// area in 64x64 blocks against HEVC's 28%, and 2 bits per leaf gained
+    /// +0.72 dB P-frame PSNR-Y there (crowd at 800 kbps +0.15 dB). VP9's
+    /// estimate (`planner_leaf_bits`): `J_real` TRAIN proxy-6 -4.4% (full
+    /// -3.4%, low -5.4%; bodycam -10.9%, pan -2.9%), no guards, +0.5%
+    /// instructions; long-GOP (one key, 300 frames, crowd and pan at 400
+    /// kbps) without drift.
+    fn leaf_bits(&self) -> f32 {
+        if self.params.leaf_bits > 0.0 {
+            self.params.leaf_bits
+        } else {
+            self.backend.planner_leaf_bits()
         }
     }
 

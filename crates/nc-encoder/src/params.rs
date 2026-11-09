@@ -211,6 +211,9 @@ param_group! {
             "per-sample distortion cap as a fraction of planner λ: higher lets noisy blocks split",
         split_rate_factor: 2.0, [0.5, 4.0],
             "multiple of the split symbol's bits: higher splits less",
+        /// See `Planner::leaf_bits`.
+        leaf_bits: 0.0, [0.0, 64.0],
+            "mode and vector bits charged to every planned inter leaf (0 = the backend's estimate): higher splits less, as each extra block pays its signalling",
         bias_base: 1100.0, [800.0, 1400.0],
             "parent cost multiplier (‰) before quantiser slope: higher favours splitting",
         bias_q_slope: 150.0, [0.0, 400.0],

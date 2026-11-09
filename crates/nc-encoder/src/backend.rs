@@ -313,6 +313,15 @@ pub trait CodecBackend {
         0.5
     }
 
+    /// Estimated mode and vector bits that every inter leaf pays however it
+    /// is predicted (the cheapest leaf coding at the current probabilities),
+    /// for partition planning: four children pay it four times, so it
+    /// weighs against splitting. Codecs whose leaves signal almost nothing
+    /// extra return 0 (the default).
+    fn planner_leaf_bits(&self) -> f32 {
+        0.0
+    }
+
     /// Estimated bits of the partition decision for `node` (split or not),
     /// for partition planning on inter frames. Codecs whose partition syntax
     /// is implicit at this level (H.264 macroblocks) return 0.
