@@ -460,6 +460,16 @@ param_group! {
             "rate control: later keys are never coarser than the inter level minus this many QP units (0 = off): higher protects static scenes from a poor key",
         key_level_static_scaling: 1.0, [0.0, 1.0],
             "1 scales the key level offset by the recent static-block share: higher keeps keys on budget under camera motion",
+        // Off: H.264 J_real proxy-4 at 0.3 -2.9% but crowd +5.6% (guard),
+        // at 0.2 -2.2%, crowd +9.2% (pan -12..-14%).
+        key_cap_buffer: 0.0, [0.0, 4.0],
+            "rate control: most bits any key may take, as a multiple of the buffer (0 = none): lower keeps the first key from filling the receiver's buffer, at a coarser start",
+        // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
+        // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9
+        // +2.5/+1.5% (60 -> 4); lowlight_city_night +6..+11%. Since
+        // rate.recode_overflow the static short-GOP keys are already smaller.
+        key_cap_gop: 0.0, [0.0, 1.0],
+            "rate control: most bits a key may take, as a share of its repayment phase's bits (the key period, at most the repay horizon; 0 = none): lower keeps short GOPs of static content on target, where the key level floor would otherwise spend the whole GOP on the key",
         key_repay_seconds: 10.0, [0.1, 60.0],
             "rate control: longest time over which a periodic key's extra bits are repaid by the following P frames (the key period if shorter): lower recovers sooner after a key in long or single-key streams",
         // x264's rate control does the same: its QP may reach 69 for

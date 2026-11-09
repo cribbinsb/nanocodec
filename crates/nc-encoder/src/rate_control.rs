@@ -379,6 +379,9 @@ pub(crate) struct RateController {
     block_ratio: f64,
     /// `rate.key_repay_seconds`.
     key_repay_seconds: f64,
+    /// `rate.key_cap_buffer` and `rate.key_cap_gop` (`key_bits_cap`).
+    key_cap_buffer: f64,
+    key_cap_gop: f64,
     /// `rate.recode_overflow`: the buffer fullness re-codes keep frames
     /// under, as a multiple of the capacity; 0 is off.
     recode_ceiling: f64,
@@ -464,6 +467,8 @@ impl RateController {
             frames_since_key: 0,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
+            key_cap_buffer: f64::from(params.key_cap_buffer),
+            key_cap_gop: f64::from(params.key_cap_gop),
             recode_ceiling: f64::from(params.recode_overflow),
             recodes_this_frame: 0,
             recode_trial: None,
@@ -575,11 +580,43 @@ impl RateController {
         self.period.max(1).min(horizon as u32)
     }
     /// Inter-frame budget of the key's repayment phase: one key at
-    /// `gop_key_boost` times this plus `repay_frames - 1` inter frames at it
+    /// `key_boost` times this plus `repay_frames - 1` inter frames at it
     /// spend exactly the uniform budget over the phase.
     fn loan_inter_budget(&self) -> f64 {
         let frames = f64::from(self.repay_frames());
-        self.uniform_budget() * frames / (frames - 1. + self.gop_key_boost)
+        self.uniform_budget() * frames / (frames - 1. + self.key_boost())
+    }
+    /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
+    /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
+    /// unbounded when both are off. Keys plan within it (`key_boost`), and
+    /// the key-level floor may not push a key past it (`key_step_floor`).
+    fn key_bits_cap(&self) -> f64 {
+        let phase = f64::from(self.repay_frames()) * self.uniform_budget();
+        [
+            (self.key_cap_buffer, self.settings.capacity),
+            (self.key_cap_gop, phase),
+        ]
+        .into_iter()
+        .filter(|&(share, _)| share > 0.)
+        .map(|(share, whole)| share * whole)
+        .fold(f64::INFINITY, f64::min)
+    }
+    /// The key budget's multiple of a repayment-phase inter frame: the
+    /// GOP's boost, lowered so the key's budget stays within
+    /// `key_bits_cap`. The loan and the repayment then follow the capped
+    /// key, not bits it never gets. With F repayment frames and uniform
+    /// budget U, a boost b gives the key b·U·F/(F-1+b), which meets a cap C
+    /// at b = C·(F-1)/(U·F - C).
+    fn key_boost(&self) -> f64 {
+        let cap = self.key_bits_cap();
+        let phase_frames = f64::from(self.repay_frames());
+        let phase = phase_frames * self.uniform_budget();
+        if cap >= phase {
+            return self.gop_key_boost;
+        }
+        self.gop_key_boost
+            .min(cap * (phase_frames - 1.) / (phase - cap))
+            .max(1.)
     }
     /// Budget of the next inter frame: the repayment-phase budget, then the
     /// uniform budget once the phase is over.
@@ -593,7 +630,7 @@ impl RateController {
     fn budget(&self, key: bool) -> f64 {
         let s = self.settings;
         let scheduled = if key {
-            self.loan_inter_budget() * self.gop_key_boost
+            self.loan_inter_budget() * self.key_boost()
         } else {
             self.inter_budget()
         };
@@ -680,7 +717,11 @@ impl RateController {
     /// `key_level_offset`: in a static scene every later frame inherits the
     /// key, and its budget alone can leave it coarser than the P frames
     /// (measured: AV1 lowlight key qindex 224 before P frames at ~195). The
-    /// finer key may not exceed the physical peak/buffer allowance.
+    /// finer key may not exceed the physical peak/buffer allowance nor
+    /// `key_bits_cap`: with only the physical bound, a static scene's
+    /// periodic key took a whole 1 s GOP's bits (VP9
+    /// `static_chirla_s000c3_360p` 150 kbps, key every 30 frames: keys of
+    /// 141-150 kbit against a budget of 32 kbit, every GOP 13-23% over).
     fn key_step_floor(&self, budget_step: f64, hint: f64) -> f64 {
         let Some(level) = self
             .last_inter_quantizer
@@ -690,8 +731,9 @@ impl RateController {
         };
         let strength = static_strength(self.key_level_static_scaling, self.last_static_fraction);
         let level_step = self.steps[level as usize] * step_ratio(-self.key_level_offset * strength);
-        let allowance =
-            self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy);
+        let allowance = (self.settings.peak / self.frame_fps
+            + (self.settings.capacity - self.occupancy))
+            .min(self.key_bits_cap());
         let allowance_step = self.model[KEY_MODEL].map_or(0., |m| {
             (m * hint / allowance).powf(1. / self.settings.config.rate_exponent)
         });
@@ -1070,7 +1112,7 @@ impl RateController {
         if self.last_key && self.gop_key == GopKey::Current {
             self.frames_since_key = 0;
             self.scheduled_key_debt =
-                (self.loan_inter_budget() * self.gop_key_boost - uniform).max(0.);
+                (self.loan_inter_budget() * self.key_boost() - uniform).max(0.);
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
