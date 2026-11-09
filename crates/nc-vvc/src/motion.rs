@@ -8,11 +8,25 @@ const GRID_SIZE: usize = 8;
 const CELLS_PER_CTU: usize = CTU_SIZE / GRID_SIZE;
 use nc_encoder::{Mv, PredictionMode};
 
-/// With one merge candidate, spatial derivation stops at the first inter CU;
-/// history merge candidates and pairwise averaging cannot enter the list.
+/// `MaxNumMergeCand`, signalled in the SPS (`sps_six_minus_max_num_merge_cand`).
+/// Two, as HEVC's backend: the second candidate costs one context bin.
+pub(crate) const MAX_MERGE_CANDIDATES: usize = 2;
+/// §8.5.2.6: history candidates fill the list up to one short of its size;
+/// they are compared with A1 and B1 only for the two most recent entries.
+const HISTORY_PRUNED_ENTRIES: usize = 2;
+/// §8.5.2.3: B2 is considered only while fewer spatial candidates than this
+/// have entered the list.
+const SPATIAL_BEFORE_B2: usize = 4;
+// §8.5.2.4's pairwise average is appended only to a list holding two or
+// more candidates and still short of its size; with two entries it never
+// is, so the derivation below has no pairwise (or 1/16-sample) candidate,
+// and `merge_idx` is a single bin (`syntax::merge_index`).
+const _: () = assert!(MAX_MERGE_CANDIDATES == 2);
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Predictors {
-    pub merge: Mv,
+    /// The regular merge list (§8.5.2.2), `merge_idx` order.
+    pub merge: [Mv; MAX_MERGE_CANDIDATES],
     pub amvp: [Mv; 2],
     pub skip_ctx: usize,
     pub intra_ctx: usize,
@@ -121,12 +135,7 @@ impl MotionGrid {
         let below = self.get(x - 1, y + n);
         let corner = self.get(x - 1, y - 1);
         let mv = |cell: Option<Cell>| cell.and_then(|c| c.mv);
-        let merge = mv(above)
-            .or(mv(left))
-            .or(mv(right))
-            .or(mv(below))
-            .or(mv(corner))
-            .unwrap_or(Mv::ZERO);
+        let merge = self.merge_list([mv(above), mv(left), mv(right), mv(below), mv(corner)]);
         let mut candidates = Vec::with_capacity(2);
         if let Some(v) = mv(below).or(mv(left)) {
             candidates.push(v);
@@ -158,6 +167,34 @@ impl MotionGrid {
             ),
         }
     }
+    /// §8.5.2.2-8.5.2.6: the regular merge list from the spatial neighbours'
+    /// vectors `[B1, A1, B0, A0, B2]` (None: unavailable or intra), then
+    /// history, then zero vectors. One reference picture: equal vectors are
+    /// equal motion.
+    fn merge_list(&self, [b1, a1, b0, a0, b2]: [Option<Mv>; 5]) -> [Mv; MAX_MERGE_CANDIDATES] {
+        let differs =
+            |candidate: Option<Mv>, other: Option<Mv>| candidate.filter(|&v| other != Some(v));
+        let mut spatial = vec![b1, differs(a1, b1), differs(b0, b1), differs(a0, a1)];
+        if spatial.iter().flatten().count() < SPATIAL_BEFORE_B2 {
+            spatial.push(differs(differs(b2, a1), b1));
+        }
+        let mut list: Vec<Mv> = spatial
+            .into_iter()
+            .flatten()
+            .take(MAX_MERGE_CANDIDATES)
+            .collect();
+        for (age, &v) in self.history.iter().rev().enumerate() {
+            if list.len() >= MAX_MERGE_CANDIDATES - 1 {
+                break;
+            }
+            if age >= HISTORY_PRUNED_ENTRIES || (a1 != Some(v) && b1 != Some(v)) {
+                list.push(v);
+            }
+        }
+        list.resize(MAX_MERGE_CANDIDATES, Mv::ZERO);
+        std::array::from_fn(|i| list[i])
+    }
+
     pub(crate) fn record(
         &mut self,
         block: &Block,

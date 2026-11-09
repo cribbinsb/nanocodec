@@ -2,14 +2,16 @@
 //!
 //! Binarization checked against `VVenC` `CABACWriter` (BSD-3-Clause-Clear;
 //! see `THIRD_PARTY.md`). One square transform per quadtree coding unit.
-use crate::{cabac::CabacWriter, contexts::Contexts};
+use crate::{cabac::CabacWriter, coeff::Bins, contexts::Contexts, motion::MAX_MERGE_CANDIDATES};
+use nc_common::decode::Result;
 
 /// Backend syntax choice for an engine-selected prediction mode.
 #[derive(Debug, Clone)]
 pub(crate) struct Coding {
     pub mode: nc_encoder::PredictionMode,
     pub levels: [Vec<i32>; 3],
-    pub merge: bool,
+    /// `merge_idx` of a merge (or skip) CU; `None` for AMVP and intra.
+    pub merge: Option<usize>,
     pub skip: bool,
     pub mvp: usize,
     pub intra_mode: u8,
@@ -56,13 +58,16 @@ pub(crate) fn block(
     if inter {
         w.encode_bin(&mut c.skip[p.skip_ctx], skip);
         if skip {
+            merge_index(w, c, merge.expect("a skip CU merges")).expect("valid merge index");
             return;
-        } // sole merge candidate, no merge-index bins
+        }
         w.encode_bin(&mut c.intra[p.intra_ctx], intra);
     }
     if let PredictionMode::Inter(mv) = mode {
-        w.encode_bin(&mut c.merge, merge);
-        if !merge {
+        w.encode_bin(&mut c.merge, merge.is_some());
+        if let Some(index) = merge {
+            merge_index(w, c, index).expect("valid merge index");
+        } else {
             write_mvd(w, c, mv, p.amvp[mvp]);
             w.encode_bin(&mut c.mvp, mvp != 0);
             let present = levels.iter().flatten().any(|&v| v != 0);
@@ -93,6 +98,19 @@ pub(crate) fn block(
             debug_assert_eq!(coded, level, "coefficient walk");
         }
     }
+}
+
+/// §7.3.10.7 `merge_idx`: truncated unary up to `MaxNumMergeCand` − 1, the
+/// first bin context coded (§9.3.4.2, Table 132). With two candidates
+/// (`motion::MAX_MERGE_CANDIDATES`) that first bin is the whole index.
+pub(crate) fn merge_index(io: &mut impl Bins, c: &mut Contexts, index: usize) -> Result<usize> {
+    debug_assert!(index < MAX_MERGE_CANDIDATES);
+    Ok(usize::from(io.bin(&mut c.merge_idx, index > 0)?))
+}
+
+/// Estimated bits of [`merge_index`], without changing state.
+pub(crate) fn merge_index_bits(c: &Contexts, index: usize) -> f32 {
+    c.merge_idx.bits(index > 0)
 }
 
 fn write_mvd(w: &mut CabacWriter, c: &mut Contexts, mv: nc_encoder::Mv, pred: nc_encoder::Mv) {

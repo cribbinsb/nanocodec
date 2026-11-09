@@ -119,7 +119,7 @@ impl ForcedFrame {
             syntax::Coding {
                 mode: PredictionMode::IntraDc,
                 levels,
-                merge: false,
+                merge: None,
                 skip: false,
                 mvp: 0,
                 intra_mode: selected,

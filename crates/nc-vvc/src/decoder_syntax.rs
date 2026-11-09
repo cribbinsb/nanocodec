@@ -1,5 +1,10 @@
 //! Bounded H.266 §9.3 decoding of intra, skip, merge and AMVP CU syntax.
-use crate::{contexts::Contexts, decoder_cabac::Reader, motion::Predictors, syntax::Coding};
+use crate::{
+    contexts::Contexts,
+    decoder_cabac::Reader,
+    motion::Predictors,
+    syntax::{Coding, merge_index},
+};
 use nc_common::decode::{DecodeError, Result};
 use nc_encoder::{Mv, PredictionMode};
 
@@ -11,12 +16,13 @@ pub(crate) fn block(
     side: usize,
 ) -> Result<Coding> {
     if inter && r.bin(&mut c.skip[p.skip_ctx])? {
+        let index = merge_index(r, c, 0)?;
         return Ok(Coding {
-            mode: PredictionMode::Inter(p.merge),
+            mode: PredictionMode::Inter(p.merge[index]),
             levels: std::array::from_fn(|p| {
                 vec![0; if p == 0 { side * side } else { side * side / 4 }]
             }),
-            merge: true,
+            merge: Some(index),
             skip: true,
             mvp: 0,
             intra_mode: crate::intra::DC,
@@ -29,7 +35,7 @@ pub(crate) fn block(
         levels: std::array::from_fn(|p| {
             vec![0; if p == 0 { side * side } else { side * side / 4 }]
         }),
-        merge: false,
+        merge: None,
         skip: false,
         mvp: 0,
         intra_mode: crate::intra::DC,
@@ -40,9 +46,11 @@ pub(crate) fn block(
             crate::intra::supported(crate::intra::mode(r, c, p.mpm, crate::intra::DC)?)?;
         coding.chroma_mode = crate::chroma::code(r, c, coding.intra_mode, coding.intra_mode)?;
     } else {
-        coding.merge = r.bin(&mut c.merge)?;
-        let mv = if coding.merge {
-            p.merge
+        if r.bin(&mut c.merge)? {
+            coding.merge = Some(merge_index(r, c, 0)?);
+        }
+        let mv = if let Some(index) = coding.merge {
+            p.merge[index]
         } else {
             let delta = read_mvd(r, c)?;
             coding.mvp = usize::from(r.bin(&mut c.mvp)?);
@@ -57,7 +65,7 @@ pub(crate) fn block(
             }
         };
         coding.mode = PredictionMode::Inter(mv);
-        if !coding.merge && !r.bin(&mut c.root_cbf)? {
+        if coding.merge.is_none() && !r.bin(&mut c.root_cbf)? {
             return Ok(coding);
         }
     }

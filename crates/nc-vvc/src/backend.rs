@@ -173,11 +173,11 @@ impl CodecBackend for VvcBackend {
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let p = self.motion.predictors(block);
-        out.push(p.merge);
+        out.extend(p.merge);
         out.extend(p.amvp);
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        Some(self.motion.predictors(block).merge)
+        Some(self.motion.predictors(block).merge[0])
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let p = self.motion.predictors(block);
@@ -192,7 +192,9 @@ impl CodecBackend for VvcBackend {
                     + direction
                     + c.chroma_mode.bits(false)
             }
-            PredictionMode::Inter(mv) if mv == p.merge => c.skip[p.skip_ctx].bits(true),
+            PredictionMode::Inter(mv) if let Some(index) = merge_position(&p, mv) => {
+                c.skip[p.skip_ctx].bits(true) + syntax::merge_index_bits(c, index)
+            }
             PredictionMode::Inter(mv) => {
                 c.skip[p.skip_ctx].bits(false)
                     + c.intra[p.intra_ctx].bits(false)
@@ -324,9 +326,9 @@ impl CodecBackend for VvcBackend {
         }
         let p = self.motion.predictors(block);
         let (merge, mvp) = match decision.mode {
-            PredictionMode::IntraDc => (false, 0),
+            PredictionMode::IntraDc => (None, 0),
             PredictionMode::Inter(mv) => (
-                mv == p.merge,
+                merge_position(&p, mv),
                 usize::from(
                     syntax::mvd_bits(&self.contexts, mv, p.amvp[1]) + self.contexts.mvp.bits(true)
                         < syntax::mvd_bits(&self.contexts, mv, p.amvp[0])
@@ -334,7 +336,7 @@ impl CodecBackend for VvcBackend {
                 ),
             ),
         };
-        let skip = merge && levels.iter().flatten().all(|&v| v == 0);
+        let skip = merge.is_some() && levels.iter().flatten().all(|&v| v == 0);
         let nonzero = levels.each_ref().map(|c| c.iter().any(|&v| v != 0));
         self.items.push(syntax::Item::Leaf {
             predictors: p,
@@ -421,6 +423,11 @@ impl CodecBackend for VvcBackend {
         );
         out
     }
+}
+
+/// The `merge_idx` of the first merge candidate equal to `mv`.
+fn merge_position(p: &crate::motion::Predictors, mv: Mv) -> Option<usize> {
+    p.merge.iter().position(|&candidate| candidate == mv)
 }
 
 /// The encoder's forward rounding offsets, in 1/512 of a step.

@@ -105,11 +105,15 @@ pub(crate) fn sps_tools(w: &mut BitWriter) {
     w.put_bit(false); // SMVD
     w.put_bit(false); // DMVR
     w.put_bit(false); // MMVD
-    w.put_ue(5); // one merge candidate
+    // sps_six_minus_max_num_merge_cand
+    w.put_ue((6 - crate::motion::MAX_MERGE_CANDIDATES) as u32);
     w.put_bit(false); // SBT
     w.put_bit(false); // affine
     w.put_bit(false); // BCW
     w.put_bit(false); // CIIP
+    if crate::motion::MAX_MERGE_CANDIDATES >= 2 {
+        w.put_bit(false); // sps_gpm_enabled_flag (present from two merge candidates)
+    }
     w.put_ue(0); // parallel merge level minus two
     w.put_bit(false); // ISP
     w.put_bit(false); // MRL
