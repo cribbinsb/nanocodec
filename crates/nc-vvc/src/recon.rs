@@ -31,10 +31,11 @@ pub(crate) struct Quant {
 
 /// [`Quant::zero_bound_percent`] of an exact bound.
 pub(crate) const EXACT_ZERO_BOUND_PERCENT: u32 = 100;
-/// Default `vvc.pre_transform_zero_scale`, HEVC Default's
-/// `hevc.pre_transform_zero_scale` (there: native CPU -3.6% bodycam / -4.2%
-/// crowd for natural TRAIN PSNR / VMAF v1 BD -0.02% / +0.34%).
-pub(crate) const PRE_TRANSFORM_ZERO_SCALE: f32 = 2.;
+/// Default `vvc.pre_transform_zero_scale`: exact. HEVC Default uses 2, but
+/// here the exact bound already removes most inter transforms: 2 saved only
+/// 1.1% more instructions (pan_jaad_0101 300 kbps 20 f, 5.78G -> 5.72G), too
+/// little to spend quality on in Default; it remains a Fast lever.
+pub(crate) const PRE_TRANSFORM_ZERO_SCALE: f32 = 1.;
 
 /// The picture's forward quantisers by plane and prediction type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
