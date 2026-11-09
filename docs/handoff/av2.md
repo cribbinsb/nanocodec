@@ -844,10 +844,21 @@ Per-block switchable filters, landed off (`av2.interp_switchable` 0).
     J_real +2.9%, pan class and NEG guards trip (+12.4%): WORSE; code removed.
   - Quick 360p fixed-QP (30 f): switchable gains −1..−2% bytes on pan/crowd
     at q120, ~0 at q170; fixed smooth loses 7..18% on pan/crowd.
-- **Next:** an SSE criterion that does not reward blur (e.g. compare
-  candidates on high-pass error, or penalise smooth by a factor tuned on
-  NEG), or decide on the coded result for blocks with residual; only then is
-  the +1.6% CPU worth paying.
+- **With the shared psychovisual term** (`decision.psy_strength`, 6b4520c):
+  `choose_filter` adds `psy_penalty` (source AC energy once per block) to
+  each candidate's luma SSE, and to the regular cost the gate scales. Screen
+  vs the same binary with psy 0.25 and switchable off (proxy-4 clips, 60 f;
+  P frames with psy 0.25: off 141.84M, switchable 1 144.33M (+1.75%),
+  2 144.84M (+2.1%)): the NEG guard is gone.
+  - switchable 1: PSNR −1.0%, NEG +0.4%, quality J full −0.3% / low 0.0%,
+    J_real +0.8% (dCPU 1.6): WORSE.
+  - switchable 2: PSNR −0.8%, NEG −1.1%, VMAF v1 −1.3%, J full −0.8% / low
+    −0.7%, J_real +0.3% (dCPU 1.8; +0.5% at the measured 2.1): WORSE, no
+    guard. The quality gain is real but about half its CPU price.
+- **Next:** make the search cheaper rather than smarter: e.g. evaluate
+  candidates only on blocks the engine flags as textured or with large
+  residual after the regular coding, or SIMD the per-candidate SSE + energy
+  in one pass; sw2 needs about −1% P-frame CPU to break even.
 
 ## Gotchas
 

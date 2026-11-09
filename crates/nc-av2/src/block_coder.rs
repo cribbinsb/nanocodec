@@ -132,8 +132,9 @@ pub(crate) struct CoderOptions {
 
 /// The per-block filter choice of a switchable frame: each inter block's
 /// luma is predicted with `EIGHTTAP_REGULAR` and then with each candidate,
-/// and the filter with the least prediction error plus λ·symbol bits wins;
-/// the residual trials run once, on the winner.
+/// and the filter with the least prediction error plus the psychovisual
+/// term (`decision.psy_strength`, [`nc_encoder::psy_penalty`]) plus
+/// λ·symbol bits wins; the residual trials run once, on the winner.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FilterSearch {
     /// The filters tried besides `EIGHTTAP_REGULAR`, in order.
@@ -144,6 +145,8 @@ pub(crate) struct FilterSearch {
     /// candidates that cannot win; lower values skip blocks whose
     /// prediction error is small next to the rate difference.
     pub max_gain: f64,
+    /// Strength of the psychovisual term (0: prediction error alone).
+    pub psy_strength: f32,
 }
 
 /// The luma transform types an inter block's winning layout retries per
@@ -1866,16 +1869,39 @@ impl BlockCoder {
             return Ok((InterpFilter::Regular, plane_sse));
         }
         let lambda = self.lambda();
-        let regular_sse = plane_sse[LUMA];
+        let search = self.options.filter_search;
+        let dsp = &self.quantizer.dsp;
+        let block = BlockSize::new(size, size).expect("square block sizes are kernel sizes");
+        // The psychovisual term needs the source's energy once per block.
+        let source_energy = (search.psy_strength > 0.0).then(|| {
+            let view = source
+                .plane(PlaneIndex::Y)
+                .view()
+                .sub_view(x, y, size, size)
+                .expect("blocks lie inside the picture");
+            nc_encoder::ac_energy(dsp, block, &view)
+        });
+        let distortion = |sse: u64, prediction: &[u8]| {
+            let psy = source_energy.map_or(0.0, |energy| {
+                let view = PlaneView::new(prediction, size, size, size).expect("square raster");
+                let predicted = nc_encoder::ac_energy(dsp, block, &view);
+                f64::from(nc_encoder::psy_penalty(
+                    search.psy_strength,
+                    energy,
+                    predicted,
+                ))
+            });
+            sse as f64 + psy
+        };
+        let regular_distortion = distortion(plane_sse[LUMA], &self.prediction[LUMA]);
         let mut best = (
             InterpFilter::Regular,
-            regular_sse,
-            regular_sse as f64 + lambda * symbol_cost(InterpFilter::Regular),
+            plane_sse[LUMA],
+            regular_distortion + lambda * symbol_cost(InterpFilter::Regular),
         );
-        let search = self.options.filter_search;
         for &candidate in search.candidates {
             let extra_rate = lambda * (symbol_cost(candidate) - symbol_cost(InterpFilter::Regular));
-            if regular_sse as f64 * search.max_gain <= extra_rate {
+            if regular_distortion * search.max_gain <= extra_rate {
                 continue;
             }
             let trial = &mut self.filter_trial[..size * size];
@@ -1897,7 +1923,7 @@ impl BlockCoder {
                 size,
                 trial,
             );
-            let cost = sse as f64 + lambda * symbol_cost(candidate);
+            let cost = distortion(sse, trial) + lambda * symbol_cost(candidate);
             if cost < best.2 {
                 best = (candidate, sse, cost);
                 self.prediction[LUMA].copy_from_slice(trial);

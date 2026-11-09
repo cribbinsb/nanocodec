@@ -41,7 +41,7 @@ nc_encoder::param_group! {
         coeff_trim_chroma_rate_scale: 1.0, [0.0, 4.0], "as coeff_trim_rate_scale for chroma transforms (0 never trims chroma)",
         large_tx_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's AC rounding offset for 16x16 and larger transforms (1/128 step; negative widens their deadzone)",
         interp_filter: 1.0, [0.0, 3.0], "frame inter prediction filter when av2.interp_switchable is 0: BILINEAR (0), EIGHTTAP_REGULAR (1, default), EIGHTTAP_SMOOTH (2) or MULTITAP_SHARP (3); 720p proxy-4: regular -2.30% PSNR / -6.96% VMAF BD vs bilinear (360p is mixed, +-0.15 dB); rounded",
-        interp_switchable: 0.0, [0.0, 3.0], "per-block switchable interpolation filters in P frames: off (0, the frame filter av2.interp_filter), each block picks regular or smooth (1), regular, smooth or sharp (2), or regular or sharp (3) by luma prediction error plus filter bits; rounded. J_real proxy-4 vs off (max_gain 0.05): 1 +0.8% (PSNR -2.8% but VMAF NEG +3.6%, worst-NEG guard +5.9: smooth blurs), 2 +0.9% (guard), 3 +0.4% (quality -0.1%, P-frame CPU +0.9%)",
+        interp_switchable: 0.0, [0.0, 3.0], "per-block switchable interpolation filters in P frames: off (0, the frame filter av2.interp_filter), each block picks regular or smooth (1), regular, smooth or sharp (2), or regular or sharp (3) by luma prediction error plus filter bits; rounded. J_real proxy-4 vs off (max_gain 0.05): 1 +0.8% (PSNR -2.8% but VMAF NEG +3.6%, worst-NEG guard +5.9: smooth blurs), 2 +0.9% (guard), 3 +0.4% (quality -0.1%, P-frame CPU +0.9%); with decision.psy_strength 0.25 (which the search shares) vs switchable off: 1 +0.8%, 2 +0.3% (quality -0.75%, CPU +2.1%), no guard",
         interp_search_max_gain: 0.25, [0.0, 1.0], "switchable filter search: a candidate filter is predicted only if this fraction of the regular prediction's luma error exceeds its extra symbol cost (lambda * bits); 1 skips only candidates that cannot win, lower skips more; P-frame CPU with switchable 1 (crowd 720p q180): 0.25 +2.4%, 0.10 +1.6%, 0.05 +1.4%, with most of the PSNR gain kept at 0.05",
         intra_delta_search: 2.0, [0.0, 2.0], "angle deltas of the best-ranked intra direction: none (0), +-2 then the better side's +-1/+-3 (1), all six (2)",
         intra_chroma_candidates: 7.0, [1.0, 13.0], "leading entries of each block's chroma mode list ranked by SATD (13: all; 7: the single-symbol indices); key-frame guard (key/P <= 10x), with av2.key_plan_chroma=0 and av2.intra_layouts_per_candidate=0: crowd_mot17_09 720p q180 key 2310M -> 1917M, P 202.8M -> 198.0M (key/P 11.4x -> 9.7x); J_real proxy-4 vs the old defaults -2.1% (quality full -0.0%, low -0.1%, dCPU -3.4%, no guard)",
@@ -203,6 +203,9 @@ pub struct Av2Backend {
     tx_set: TxSetMode,
     /// The current frame's interpolation filter mode.
     frame_filter: FrameFilter,
+    /// `decision.psy_strength`, which the filter search shares with the
+    /// engine's ranking.
+    psy_strength: f32,
     /// CDEF's padded copy of the unfiltered plane, reused across frames.
     cdef_source: nc_dsp::CdefSource,
     /// Test-only random syntax source, lent to each frame's coder.
@@ -498,6 +501,7 @@ impl CodecBackend for Av2Backend {
             cdef: CdefParams::OFF,
             tx_set: TxSetMode::IntraDct,
             frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
+            psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
             cdef_source: nc_dsp::CdefSource::new(),
             random: None,
             sequence: packet::sequence_header(config.width, config.height, layering(config)),
@@ -671,6 +675,7 @@ impl CodecBackend for Av2Backend {
             filter_search: FilterSearch {
                 candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
                 max_gain: f64::from(self.params.interp_search_max_gain),
+                psy_strength: self.psy_strength,
             },
             intra: self.intra_search(),
             plan_chroma: self.params.key_plan_chroma >= 0.5,
