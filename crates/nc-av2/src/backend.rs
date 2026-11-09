@@ -11,6 +11,7 @@ use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader, REFRESH_ALL};
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
+use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader};
 use crate::transform;
@@ -57,6 +58,11 @@ nc_encoder::param_group! {
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
         inter_tx_types: 0.0, [0.0, 2.0], "P-frame inter luma transform types: DCT only (0, default); DCT or IDTX (1: reduced_tx_set_used as for intra_tx_types, each transform of the winning layout retried with IDTX); or the full sets (2: reduced_tx_set_used 0, retried with ADST_ADST, ADST_DCT and DCT_ADST; P-frame intra blocks are then DCT only); kept per transform when cheaper by rate and distortion. J_real proxy-6, 2 vs 0: -0.7% (every clip better on J; VMAF v1 worst +0.8%) at +7.5% P-frame instructions, a net loss once CPU is weighed (J_real with dCPU about +3.8%), so off until cheaper; 1 vs 0, proxy-4: +0.3% (static VMAF v1 +4.9%); rounded",
         inter_tx_min_nonzero: 2.0, [1.0, 16.0], "inter transforms whose DCT coding has fewer nonzero levels skip the type search (inter_tx_types 1 and 2); rounded",
+        pre_tx_skip: 0.0, [0.0, 1.0], "inter luma pre-transform skip (SVT light-PD1, as av1.pre_tx_skip with av1.pre_tx_skip_model=1): a block whose score reaches pre_tx_skip_score codes no luma residual and skips its luma transform trials",
+        pre_tx_skip_energy: 15.0, [0.0, 100.0], "pre-transform low-energy gate: 100*SSE < energy*area*qindex (AV2 qindex); higher skips more",
+        pre_tx_skip_score: 70.0, [0.0, 250.0], "pre-transform skip score threshold (low energy 50, both neighbours skipped +20, residual quantizes to zero +150, minus the low-quantizer protection); lower skips more",
+        pre_tx_texture_scale: 8.0, [1.0, 16.0], "pre-transform zero-residual test: AC energy allowance in squared zero limits; higher skips more texture",
+        pre_tx_luma_dominant: 1.0, [0.0, 1.0], "pre-transform low-quantizer protection: 1 treats every input as luma-dominant (stronger), 0 uses SVT's nondominant penalties",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -594,6 +600,12 @@ impl CodecBackend for Av2Backend {
                 min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
             },
             trim: self.trim_options(),
+            pre_tx_skip: (self.params.pre_tx_skip >= 0.5).then_some(PreTxSkip {
+                energy: self.params.pre_tx_skip_energy,
+                score: self.params.pre_tx_skip_score,
+                texture_scale: self.params.pre_tx_texture_scale,
+                luma_dominant: self.params.pre_tx_luma_dominant >= 0.5,
+            }),
         };
         self.coder = Some(
             BlockCoder::new(

@@ -135,6 +135,15 @@ impl BlockState {
             .is_some_and(|info| info.skip)
     }
 
+    /// Whether the blocks above and left of luma `(x, y)` both skipped
+    /// their transforms; `None` unless both are coded (the pre-transform
+    /// skip's neighbour signal, SVT `lpd1_should_perform_tx`).
+    pub fn above_and_left_skip(&self, x: usize, y: usize) -> Option<bool> {
+        let above = self.info_at(x as isize, y as isize - 1)?;
+        let left = self.info_at(x as isize - 1, y as isize)?;
+        Some(above.skip && left.skip)
+    }
+
     /// Whether the block covering luma `(x, y)` is already coded (AVM
     /// `is_mi_coded`, here kept for the whole tile).
     pub fn is_coded(&self, x: usize, y: usize) -> bool {

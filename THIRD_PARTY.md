@@ -144,9 +144,11 @@ Used as an algorithm guide and reimplemented in:
 - `crates/nc-encoder`: variance partition planning and light mode decision,
   including `product_coding_loop.c:md_subpel_search_fixed_stage` coordinate
   search and initial-offset bias; the CDEF quantiser strength model
-  (`svt_pick_cdef_from_qp`, `cdef_model.rs`) shared by nc-av1 and nc-av2.
+  (`svt_pick_cdef_from_qp`, `cdef_model.rs`) and the light-PD1
+  pre-transform skip score (`lpd1_should_perform_tx`, `pre_tx_skip.rs`),
+  shared by nc-av1 and nc-av2.
 - `crates/nc-av1`: keyframe quantizer scaling, light residual decisions
-  (including `lpd1_should_perform_tx` score controls), CDEF search cadence,
+  (`lpd1_should_perform_tx` score controls), CDEF search cadence,
   sampled fixed-point SUB picture variance (`pic_analysis_process.c`), and
   transform-domain luma RD gating (`product_coding_loop.c` light-PD1).
 

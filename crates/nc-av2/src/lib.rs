@@ -32,6 +32,7 @@ mod backend;
 mod block_coder;
 mod block_state;
 mod packet;
+mod pre_tx_skip;
 mod tile_decoder;
 pub use backend::Av2Backend;
 pub use stream::{Decoder, temporal_unit_layer};

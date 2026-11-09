@@ -497,6 +497,31 @@ J_real against the same binary with the item off.
     already finer than luma (CBR 600: Y 51.9 dB, U/V 53.7 dB), so a finer
     chroma step only takes luma bits. No nonzero default passes the class
     guards; a content-adaptive offset (chroma vs luma error) is the open idea.
+    A coarser +6: bodycam_airport J_real −1.5% (BETTER alone), but proxy-4
+    +0.9% (PSNR-YUV +3.9%, every clip worse on J): no uniform offset wins.
+- **Luma pre-transform skip (`av2.pre_tx_skip`, default off).** AV1's
+  Default policy (`av1.pre_tx_skip` with `pre_tx_skip_model = 1`) in
+  `pre_tx_skip.rs`: SVT's `lpd1_should_perform_tx` score, now shared as
+  `nc_encoder::pre_tx_skip_score` (AV1 byte-identical), with the
+  low-quantizer bands found by AV1-scale step
+  (`QuantizerBand::from_av1_step`) and the energy gate on AV2's qindex. A
+  skipping inter block codes no luma residual and tries only the unsplit
+  layout; chroma is still coded and the block still competes with
+  `skip_txfm`. No NEARESTMV in AV2: the "both nearest" bonus counts false
+  (never decisive at score 70). AV1's fixed-guess RD signal (model 0, AV1
+  Fast) is not ported. Params: `pre_tx_skip`, `_energy` 15, `_score` 70,
+  `pre_tx_texture_scale` 8, `pre_tx_luma_dominant` 1.
+  - Gates: the 16-stream three-decoder matrix with `pre_tx_skip=1`.
+  - Callgrind (crowd_mot17_09 720p, q180, CLI with verify decode): P frames
+    204.6M → 190.0M instructions (−7.1%), 150-frame ladder ≈ −6.6%; bytes
+    −0.8% at q180 (10 f).
+  - J_real vs off (dCPU −6.6%): proxy-4 −2.7% (quality +1.3%), proxy-6
+    −1.4% but WORSE: class bodycam quality +5.7% (bodycam_antare PSNR-YUV
+    +6.1%, MS-SSIM +7.5%), every clip worse on quality. As in AV1, low-energy
+    texture on clean video is lost. bodycam_antare alone at
+    `pre_tx_texture_scale` 2/4/8: quality +2.7/+3.3/+5.7%, so the texture
+    allowance is not the whole loss (the energy + neighbour path also
+    skips there). Left off, for joint tuning with the score and energy.
 
 ## CPU (branch `av2-cpu`, 2026-11-08)
 

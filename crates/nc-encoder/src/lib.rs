@@ -46,6 +46,7 @@ mod mv;
 pub mod params;
 mod partition;
 mod partition_plan;
+mod pre_tx_skip;
 mod qp_cadence;
 mod quality_cap;
 mod random_decisions;
@@ -78,6 +79,7 @@ pub use params::{
     ParamOverrides, ParamSpec, PlannerParams, RateParams, RefreshParams, SceneParams, engine_specs,
 };
 pub use partition::Block;
+pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
 pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};

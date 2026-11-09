@@ -2448,11 +2448,11 @@ impl Av1Backend {
         } else {
             false
         };
-        mds3::pre_tx_skip_score(
+        nc_encoder::pre_tx_skip_score(
             energy,
             neighbours,
             rd,
-            self.frame_q_idx,
+            nc_encoder::QuantizerBand::from_av1_qindex(self.frame_q_idx),
             self.params.pre_tx_luma_dominant > 0.0,
         ) as f32
             >= self.pre_tx_score_this_frame

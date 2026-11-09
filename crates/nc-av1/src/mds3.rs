@@ -10,7 +10,8 @@
 //! encoder without them):
 //! - SVT's transform-skip score (`lpd1_should_perform_tx`, `lpd1_tx` level 3
 //!   thresholds): +2.8% BD-rate (PSNR-YUV) overall, +12% on bodycam.
-//!   Now available with explicit controls behind default-off `av1.pre_tx_skip`.
+//!   Now available with explicit controls behind `av1.pre_tx_skip` (score in
+//!   `nc_encoder::pre_tx_skip_score`).
 //! - SVT's block-skip check (`lpd1_blk_skip_luma_rd`, 75% margin) with the
 //!   linear EOB rate (`coeff_rate_est_lvl 0`): −21 points on the static
 //!   clip but unstable on high motion at coarse quantisers (crowd curves
@@ -67,86 +68,9 @@ pub fn skip_chroma_residual(residual: &[i16], n: usize, numerator: u32) -> bool 
     sad * CHROMA_SKIP_SAD_DEN < numerator * (n * n) as u32
 }
 
-/// Pinned SVT light-PD1 pre-transform score. Neighbour bonuses apply only
-/// with low prediction energy and both neighbours available. Low-qindex
-/// penalties protect detail, especially in luma-dominant input.
-#[must_use]
-pub fn pre_tx_skip_score(
-    low_energy: bool,
-    neighbours: Option<(bool, bool)>,
-    rd_skip: bool,
-    qindex: u32,
-    luma_dominant: bool,
-) -> i32 {
-    let mut score = 0;
-    if low_energy {
-        score += 50;
-        if let Some((both_skip, both_nearest)) = neighbours {
-            score += if both_skip { 20 } else { 0 };
-            score += if both_nearest { 15 } else { 0 };
-            score += if both_skip && both_nearest { 15 } else { 0 };
-        }
-    }
-    if rd_skip {
-        score += 150;
-    }
-    score
-        - match (qindex, luma_dominant) {
-            (0..32, true) => 200,
-            (0..32, false) => 20,
-            (32..64, true) => 100,
-            (64..128, true) => 60,
-            _ => 0,
-        }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pre_transform_score_keeps_energy_neighbour_and_rd_signals_separate() {
-        assert_eq!(
-            pre_tx_skip_score(false, Some((true, true)), false, 128, true),
-            0
-        );
-        assert_eq!(pre_tx_skip_score(true, None, false, 128, true), 50);
-        assert_eq!(
-            pre_tx_skip_score(true, Some((true, false)), false, 128, true),
-            70
-        );
-        assert_eq!(
-            pre_tx_skip_score(true, Some((false, true)), false, 128, true),
-            65
-        );
-        assert_eq!(
-            pre_tx_skip_score(true, Some((true, true)), false, 128, true),
-            100
-        );
-        assert_eq!(pre_tx_skip_score(false, None, true, 128, true), 150);
-        assert_eq!(
-            pre_tx_skip_score(true, Some((true, true)), true, 128, true),
-            250
-        );
-    }
-
-    #[test]
-    fn pre_transform_quantizer_protection_matches_source_boundaries() {
-        for (q, penalty) in [
-            (31, 200),
-            (32, 100),
-            (63, 100),
-            (64, 60),
-            (127, 60),
-            (128, 0),
-        ] {
-            assert_eq!(pre_tx_skip_score(false, None, true, q, true), 150 - penalty);
-            assert_eq!(
-                pre_tx_skip_score(false, None, true, q, false),
-                if q < 32 { 130 } else { 150 }
-            );
-        }
-    }
 
     #[test]
     fn shaving_threshold_has_exact_gap_boundary_and_zero_is_aggressive() {
