@@ -34,7 +34,7 @@ mod block_state;
 mod packet;
 mod tile_decoder;
 pub use backend::Av2Backend;
-pub use stream::Decoder;
+pub use stream::{Decoder, temporal_unit_layer};
 pub mod inter;
 mod intra_edges;
 pub mod intra_modes;

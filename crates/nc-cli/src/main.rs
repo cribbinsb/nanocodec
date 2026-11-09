@@ -109,7 +109,7 @@ const USAGE: &str = concat!(
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
     "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]... [--resize FRAME:WxH]...\n",
     "       nanocodec decode --codec av1|h264|hevc|vp9|av2 --input stream --output decoded.yuv\n",
-    "       nanocodec extract --codec av1|h264|hevc --temporal-layers N --max-layer M\n",
+    "       nanocodec extract --codec av1|av2|h264|hevc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
     "       nanocodec params [--codec av1|h264|hevc|vp9|av2]"
 );

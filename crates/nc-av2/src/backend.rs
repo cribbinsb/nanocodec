@@ -7,17 +7,18 @@ use crate::block_coder::{
 use crate::cdef::{self, CdefParams};
 use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
-use crate::frame_header::{InterHeader, KeyframeHeader};
+use crate::frame_header::{InterHeader, KeyframeHeader, REFRESH_ALL};
 use crate::mv_refs::{self, InterMode};
 use crate::packet;
 use crate::prediction::InterpFilter;
+use crate::sequence::{Layering, SequenceHeader};
 use crate::transform;
 use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use nc_common::Picture;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    IntraModeSet, Mv, PredictionMode,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
+    FrameReferences, FrameType, IntraModeSet, Mv, PredictionMode,
 };
 
 nc_encoder::param_group! {
@@ -74,8 +75,6 @@ const SUPERBLOCK_LOG2: u8 = 6;
 const MIN_BLOCK_LOG2: u8 = 3;
 /// Quarter-sample engine vectors are eighth-sample AV2 vectors times two.
 const EIGHTHS_PER_QUARTER: i32 = 2;
-/// Every inter picture refreshes all eight slots: one distinct reference.
-const REFRESH_ALL: u8 = 255;
 /// Order hints wrap at the sequence's eight order-hint bits.
 const ORDER_HINT_MASK: u16 = 255;
 /// Approximate bits of a vector difference component of magnitude `m`
@@ -100,9 +99,6 @@ fn key_qindex(qindex: u8, scale: f64) -> u8 {
 /// Native AV2 backend on the shared engine.
 #[derive(Debug)]
 pub struct Av2Backend {
-    /// Visible picture size, signalled through the conformance window.
-    width: usize,
-    height: usize,
     /// Coded picture size: the visible size padded to whole 8x8 blocks.
     coded_width: usize,
     coded_height: usize,
@@ -123,6 +119,19 @@ pub struct Av2Backend {
     cdef_source: nc_dsp::CdefSource,
     /// Test-only random syntax source, lent to each frame's coder.
     random: Option<nc_encoder::DebugRng>,
+    /// The sequence header every key picture repeats.
+    sequence: SequenceHeader,
+    /// The current frame's temporal layer, reference slot and refreshes.
+    references: FrameReferences,
+}
+
+/// The sequence's layering for `config`: layered structures keep several
+/// pictures in the slots and name their reference explicitly.
+fn layering(config: &EncoderConfig) -> Layering {
+    Layering {
+        temporal_layers: config.temporal_layers,
+        explicit_references: config.temporal_layers > 1,
+    }
 }
 
 fn to_av2(mv: Mv) -> (i32, i32) {
@@ -290,8 +299,6 @@ impl CodecBackend for Av2Backend {
             ));
         }
         Ok(Self {
-            width: config.width,
-            height: config.height,
             coded_width,
             coded_height,
             params: ToolParams::from_overrides(&config.params),
@@ -305,6 +312,8 @@ impl CodecBackend for Av2Backend {
             tx_set: TxSetMode::IntraDct,
             cdef_source: nc_dsp::CdefSource::new(),
             random: None,
+            sequence: packet::sequence_header(config.width, config.height, layering(config)),
+            references: FrameReferences::FLAT,
         })
     }
 
@@ -318,6 +327,10 @@ impl CodecBackend for Av2Backend {
 
     fn max_leaf_log2(&self) -> u8 {
         self.params.max_leaf_log2.round() as u8
+    }
+
+    fn supports_temporal_layers(&self) -> bool {
+        true
     }
 
     fn supports_inter(&self) -> bool {
@@ -416,6 +429,7 @@ impl CodecBackend for Av2Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.key = plan.frame_type == FrameType::Key;
+        self.references = plan.references;
         let planned = plan.quantizer.min(MAX_QINDEX) as u8;
         // Fixed-QP key frames code at a finer step, as AV1's do: a static
         // scene keeps the key frame's detail for the whole GOP.
@@ -523,8 +537,7 @@ impl CodecBackend for Av2Backend {
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
         let packet = if self.key {
             packet::key(
-                self.width,
-                self.height,
+                &self.sequence,
                 KeyframeHeader {
                     order_hint: 0,
                     quantizer: self.qindex,
@@ -537,18 +550,33 @@ impl CodecBackend for Av2Backend {
                 &tile,
             )
         } else {
+            // A flat sequence keeps one picture in every slot; explicit
+            // references follow the engine's slots.
+            let explicit = self.sequence.layering.explicit_references;
+            let refresh_flags = if explicit {
+                self.references.refresh.0
+            } else {
+                REFRESH_ALL
+            };
+            let reference = explicit.then_some(self.references.reference.slot as u8);
             let header = InterHeader {
                 order_hint: self.order_hint,
                 quantizer: self.qindex,
                 transform_select: self.qindex != 0,
                 tx_set: self.tx_set,
-                refresh_flags: REFRESH_ALL,
+                refresh_flags,
+                reference,
                 adaptive_cdf,
                 deblock: self.deblock,
                 cdef: self.cdef,
                 filter: self.filter(),
             };
-            packet::inter(self.width, self.height, header, &tile)
+            packet::inter(
+                &self.sequence,
+                self.references.position.layer,
+                header,
+                &tile,
+            )
         };
         packet.expect("validated AV2 headers")
     }
@@ -944,11 +972,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unimplemented_features() {
+    fn rejects_unknown_params() {
         let mut config = config();
-        config.temporal_layers = 2;
-        assert!(Encoder::<Av2Backend>::new(config.clone()).is_err());
-        config.temporal_layers = 1;
         config.params.set("av2.unknown_tool", 1.0);
         assert!(Encoder::<Av2Backend>::new(config).is_err());
     }

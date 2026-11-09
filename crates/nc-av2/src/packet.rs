@@ -28,9 +28,14 @@ pub fn coded_size(width: usize, height: usize) -> (usize, usize) {
     )
 }
 
-/// The video sequence header for visible `width` x `height` pictures.
+/// The video sequence header for visible `width` x `height` pictures with
+/// `layering`.
 #[must_use]
-pub fn sequence_header(width: usize, height: usize) -> sequence::SequenceHeader {
+pub fn sequence_header(
+    width: usize,
+    height: usize,
+    layering: sequence::Layering,
+) -> sequence::SequenceHeader {
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
         id: 0,
@@ -43,6 +48,7 @@ pub fn sequence_header(width: usize, height: usize) -> sequence::SequenceHeader 
             right: (coded_width - width) as u32,
             bottom: (coded_height - height) as u32,
         },
+        layering,
     }
 }
 
@@ -66,24 +72,22 @@ fn delimiter(packet: &mut Vec<u8>) -> Result<()> {
     )
 }
 
-/// A closed-loop key picture of visible size `width` x `height` with its
-/// sequence header.
+/// A closed-loop key picture of `sequence` (base temporal layer), preceded
+/// by the sequence header.
 /// # Errors
 /// Propagates header and framing errors.
 pub fn key(
-    width: usize,
-    height: usize,
+    sequence: &sequence::SequenceHeader,
     header: frame_header::KeyframeHeader,
     tile: &[u8],
 ) -> Result<Vec<u8>> {
-    let sequence = sequence_header(width, height);
-    let mut payload = frame_header::write_keyframe(&sequence, header)?;
+    let mut payload = frame_header::write_keyframe(sequence, header)?;
     payload.extend_from_slice(tile);
     let mut packet = Vec::new();
     delimiter(&mut packet)?;
     obu::write(
         base_header(SEQUENCE_HEADER),
-        &sequence::write(&sequence)?,
+        &sequence::write(sequence)?,
         &mut packet,
     )?;
     obu::write(
@@ -94,20 +98,24 @@ pub fn key(
     Ok(packet)
 }
 
-/// A forward-predicted picture of visible size `width` x `height`.
+/// A forward-predicted picture of `sequence` in temporal layer
+/// `temporal_layer` (the tile-group OBU's `temporal_id`).
 /// # Errors
 /// Propagates header and framing errors.
 pub fn inter(
-    width: usize,
-    height: usize,
+    sequence: &sequence::SequenceHeader,
+    temporal_layer: u8,
     header: frame_header::InterHeader,
     tile: &[u8],
 ) -> Result<Vec<u8>> {
-    let sequence = sequence_header(width, height);
-    let mut payload = frame_header::write_inter(&sequence, header)?;
+    let mut payload = frame_header::write_inter(sequence, header)?;
     payload.extend_from_slice(tile);
     let mut packet = Vec::new();
     delimiter(&mut packet)?;
-    obu::write(base_header(REGULAR_FRAME), &payload, &mut packet)?;
+    let frame = obu::Header {
+        temporal_id: temporal_layer,
+        ..base_header(REGULAR_FRAME)
+    };
+    obu::write(frame, &payload, &mut packet)?;
     Ok(packet)
 }

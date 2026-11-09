@@ -1,4 +1,7 @@
 //! Stateful forward AV2 pictures with transactional reference replacement.
+use std::rc::Rc;
+
+use crate::frame_header::{REFERENCE_SLOTS, REFRESH_ALL};
 use crate::tile_decoder::{self, TileParams};
 use crate::{frame_header, inter, intra, obu, sequence::SequenceHeader};
 use nc_common::{
@@ -86,11 +89,14 @@ impl Encoder {
     }
 }
 
-/// Decoder retaining sequence syntax and the previous reconstructed picture.
+/// Decoder retaining sequence syntax and the eight reference slots.
 #[derive(Debug, Default)]
 pub struct Decoder {
     sequence: Option<SequenceHeader>,
-    reference: Option<Picture>,
+    /// Reference slots (`ref_frame_map`); one picture may fill several.
+    slots: [Option<Rc<Picture>>; REFERENCE_SLOTS as usize],
+    /// The last decoded picture (output when nothing is cropped).
+    current: Option<Rc<Picture>>,
     /// The last picture's conformance window when it crops anything; an
     /// uncropped picture is output straight from `reference`.
     cropped: Option<Picture>,
@@ -106,16 +112,21 @@ impl Decoder {
         let mut next_sequence = self.sequence;
         let mut remaining = packet;
         let mut picture = None;
+        let mut refresh = 0;
         while !remaining.is_empty() {
             let (unit, rest) = obu::parse(remaining)?;
             remaining = rest;
+            // Regular frames may sit in any temporal layer of the sequence;
+            // everything else is base layer (`obu::parse` checks key frames).
+            let layers = next_sequence.map_or(1, |s| s.layering.temporal_layers);
+            let temporal_ok = unit.header.temporal_id == 0
+                || (unit.header.obu_type == frame_header::REGULAR_TILE_GROUP
+                    && unit.header.temporal_id < layers);
             if unit.header.obu_type != 2
-                && (unit.header.extended_id != 0
-                    || unit.header.embedded_id != 0
-                    || unit.header.temporal_id != 0)
+                && (unit.header.extended_id != 0 || unit.header.embedded_id != 0 || !temporal_ok)
             {
                 return Err(DecodeError::Unsupported(
-                    "AV2 forward decoder requires base layer",
+                    "AV2 forward decoder requires base embedded layer",
                 ));
             }
             match unit.header.obu_type {
@@ -127,60 +138,14 @@ impl Decoder {
                     }
                     let sequence =
                         next_sequence.ok_or(DecodeError::Malformed("AV2 frame before sequence"))?;
-                    let (width, height) =
-                        (sequence.max_width as usize, sequence.max_height as usize);
-                    picture = Some(if unit.header.obu_type == frame_header::CLOSED_LOOP_KEY {
-                        let (header, offset) =
-                            frame_header::parse_keyframe(&sequence, unit.payload)?;
-                        if header.transform_select != (header.quantizer != 0) {
-                            return Err(DecodeError::Unsupported(
-                                "AV2 key transform configuration",
-                            ));
-                        }
-                        let params = TileParams {
-                            qindex: header.quantizer,
-                            adaptive_cdf: header.adaptive_cdf,
-                            deblock: header.deblock,
-                            cdef: header.cdef,
-                            tx_set: header.tx_set,
+                    let (decoded, refreshed) =
+                        if unit.header.obu_type == frame_header::CLOSED_LOOP_KEY {
+                            (Self::decode_key(&sequence, unit.payload)?, REFRESH_ALL)
+                        } else {
+                            self.decode_inter(&sequence, unit.payload)?
                         };
-                        tile_decoder::decode(&unit.payload[offset..], width, height, params, None)?
-                    } else {
-                        let reference = self
-                            .reference
-                            .as_ref()
-                            .ok_or(DecodeError::Malformed("AV2 forward frame before keyframe"))?;
-                        if reference.width() != width || reference.height() != height {
-                            return Err(DecodeError::Unsupported(
-                                "AV2 changed sequence requires keyframe",
-                            ));
-                        }
-                        let (header, offset) = frame_header::parse_inter(&sequence, unit.payload)?;
-                        if header.refresh_flags != 255
-                            || header.transform_select != (header.quantizer != 0)
-                        {
-                            return Err(DecodeError::Unsupported(
-                                "AV2 forward refresh/transform configuration",
-                            ));
-                        }
-                        let params = TileParams {
-                            qindex: header.quantizer,
-                            adaptive_cdf: header.adaptive_cdf,
-                            deblock: header.deblock,
-                            cdef: header.cdef,
-                            tx_set: header.tx_set,
-                        };
-                        tile_decoder::decode(
-                            &unit.payload[offset..],
-                            width,
-                            height,
-                            params,
-                            Some(tile_decoder::InterReference {
-                                picture: reference,
-                                filter: header.filter,
-                            }),
-                        )?
-                    });
+                    picture = Some(decoded);
+                    refresh = refreshed;
                 }
                 _ => return Err(DecodeError::Unsupported("AV2 OBU outside forward subset")),
             }
@@ -195,12 +160,71 @@ impl Decoder {
             Some(top_left(&picture, width, height)?)
         };
         self.sequence = next_sequence;
-        self.reference = Some(picture);
-        Ok(self
-            .cropped
-            .as_ref()
-            .or(self.reference.as_ref())
-            .expect("just stored picture"))
+        let picture = Rc::new(picture);
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if refresh & (1 << i) != 0 {
+                *slot = Some(Rc::clone(&picture));
+            }
+        }
+        let current = self.current.insert(picture);
+        Ok(self.cropped.as_ref().unwrap_or(current))
+    }
+
+    /// Decode the closed-loop key picture of `payload`.
+    fn decode_key(sequence: &SequenceHeader, payload: &[u8]) -> Result<Picture> {
+        let (header, offset) = frame_header::parse_keyframe(sequence, payload)?;
+        if header.transform_select != (header.quantizer != 0) {
+            return Err(DecodeError::Unsupported("AV2 key transform configuration"));
+        }
+        let params = TileParams {
+            qindex: header.quantizer,
+            adaptive_cdf: header.adaptive_cdf,
+            deblock: header.deblock,
+            cdef: header.cdef,
+            tx_set: header.tx_set,
+        };
+        let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
+        tile_decoder::decode(&payload[offset..], width, height, params, None)
+    }
+
+    /// Decode the inter picture of `payload` from its reference slot,
+    /// returning it with the slots it refreshes.
+    fn decode_inter(&self, sequence: &SequenceHeader, payload: &[u8]) -> Result<(Picture, u8)> {
+        let (header, offset) = frame_header::parse_inter(sequence, payload)?;
+        // Implicit references refresh every slot: any slot holds the reference.
+        let slot = header.reference.unwrap_or(0);
+        let reference = self.slots[usize::from(slot)]
+            .as_deref()
+            .ok_or(DecodeError::Malformed("AV2 forward frame before keyframe"))?;
+        let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
+        if reference.width() != width || reference.height() != height {
+            return Err(DecodeError::Unsupported(
+                "AV2 changed sequence requires keyframe",
+            ));
+        }
+        if header.transform_select != (header.quantizer != 0) {
+            return Err(DecodeError::Unsupported(
+                "AV2 forward transform configuration",
+            ));
+        }
+        let params = TileParams {
+            qindex: header.quantizer,
+            adaptive_cdf: header.adaptive_cdf,
+            deblock: header.deblock,
+            cdef: header.cdef,
+            tx_set: header.tx_set,
+        };
+        let picture = tile_decoder::decode(
+            &payload[offset..],
+            width,
+            height,
+            params,
+            Some(tile_decoder::InterReference {
+                picture: reference,
+                filter: header.filter,
+            }),
+        )?;
+        Ok((picture, header.refresh_flags))
     }
 
     /// Decode a packet and return an owned copy; use `decode_ref` to avoid the copy.
@@ -209,6 +233,26 @@ impl Decoder {
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
         self.decode_ref(packet).cloned()
     }
+}
+
+/// The temporal layer of one temporal unit: its frame OBU's `temporal_id`
+/// (key frames are layer 0). Dropping the units above a layer keeps a
+/// conforming stream: frames reference only their own and lower layers.
+/// # Errors
+/// Rejects malformed OBUs and units without a frame.
+pub fn temporal_unit_layer(temporal_unit: &[u8]) -> Result<u8> {
+    let mut remaining = temporal_unit;
+    while !remaining.is_empty() {
+        let (unit, rest) = obu::parse(remaining)?;
+        if matches!(
+            unit.header.obu_type,
+            frame_header::CLOSED_LOOP_KEY | frame_header::REGULAR_TILE_GROUP
+        ) {
+            return Ok(unit.header.temporal_id);
+        }
+        remaining = rest;
+    }
+    Err(DecodeError::Malformed("AV2 temporal unit without a frame"))
 }
 
 /// The top-left `width` x `height` of a decoded picture.

@@ -7,7 +7,8 @@
 //! extraction, HEVC §10), AV1 by the frame OBU's `temporal_id` (operating
 //! point selection, AV1 §7.18; the sequence header keeps listing every
 //! operating point, which stays valid since the dropped frames refresh no
-//! reference slot the kept ones use).
+//! reference slot the kept ones use), AV2 likewise by the frame OBU's
+//! `temporal_id` (`nc_av2::temporal_unit_layer`).
 
 use std::fs;
 use std::io::Cursor;
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 
 use nc_encoder::{Codec, MAX_TEMPORAL_LAYERS};
 
-use crate::framing::{IVF_FRAME_COUNT_OFFSET, read_annex_b, read_ivf};
+use crate::framing::{IVF_FRAME_COUNT_OFFSET, ivf_fourcc, read_annex_b, read_ivf};
 
 #[derive(Debug)]
 struct ExtractArgs {
@@ -52,6 +53,7 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
     };
     let codec = match get("--codec")?.as_str() {
         "av1" => Codec::Av1,
+        "av2" => Codec::Av2,
         "h264" => Codec::H264,
         "hevc" => Codec::Hevc,
         other => return Err(format!("unsupported extract codec '{other}'")),
@@ -80,8 +82,8 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
     })
 }
 
-/// VP9 and AV2 streams are single-layer (`docs/handoff/vp9-av2.md`).
-const NO_VP9_AV2_LAYERS: &str = "VP9/AV2 temporal layer extraction is not supported";
+/// VP9 streams are single-layer (`docs/handoff/vp9-av2.md`).
+const NO_VP9_LAYERS: &str = "VP9 temporal layer extraction is not supported";
 
 /// Run `nanocodec extract`.
 pub(super) fn run(args: &[String]) -> Result<(), String> {
@@ -107,9 +109,8 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
         Codec::H264 => nc_h264::access_unit_layer(unit, temporal_layers),
         Codec::Hevc => nc_hevc::access_unit_layer(unit),
         Codec::Av1 => nc_av1::temporal_unit_layer(unit),
-        Codec::Vp9 | Codec::Av2 => {
-            return Err(NO_VP9_AV2_LAYERS.into());
-        }
+        Codec::Av2 => nc_av2::temporal_unit_layer(unit),
+        Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
     }
     .map_err(|e| e.to_string())
 }
@@ -122,9 +123,9 @@ fn layers(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
         Ok(())
     };
     match args.codec {
-        Codec::Av1 => read_ivf(&mut Cursor::new(input), |_, frame| add(frame.packet))?,
+        Codec::Av1 | Codec::Av2 => read_ivf(&mut Cursor::new(input), |_, frame| add(frame.packet))?,
         Codec::H264 | Codec::Hevc => read_annex_b(args.codec, &mut Cursor::new(input), add)?,
-        Codec::Vp9 | Codec::Av2 => return Err(NO_VP9_AV2_LAYERS.into()),
+        Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
     };
     Ok(layers)
 }
@@ -135,14 +136,13 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
         Ok(layer_of(args.codec, unit, args.temporal_layers)? <= max_layer)
     };
     match args.codec {
-        Codec::Vp9 | Codec::Av2 => {
-            return Err(NO_VP9_AV2_LAYERS.into());
-        }
-        Codec::Av1 => {
+        Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
+        Codec::Av1 | Codec::Av2 => {
+            let fourcc = ivf_fourcc(args.codec).expect("AV1 and AV2 streams are IVF");
             let mut kept = 0u32;
             read_ivf(&mut Cursor::new(input), |header, frame| {
-                if header.fourcc() != b"AV01" {
-                    return Err("AV1 extraction requires AV01 IVF".into());
+                if header.fourcc() != fourcc {
+                    return Err("extraction requires IVF of the stream's codec".into());
                 }
                 if output.is_empty() {
                     output.extend_from_slice(&header.bytes);

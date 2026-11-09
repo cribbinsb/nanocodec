@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         single_picture: false,
         order_hint_bits: 8,
         crop: sequence::CropWindow::NONE,
+        layering: nc_av2::sequence::Layering::FLAT,
     };
     let mut packet = Vec::new();
     obu::write(

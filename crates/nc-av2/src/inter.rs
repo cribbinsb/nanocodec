@@ -698,6 +698,7 @@ fn encode_inter_impl(
         single_picture: false,
         order_hint_bits: 8,
         crop: crate::sequence::CropWindow::NONE,
+        layering: crate::sequence::Layering::FLAT,
     };
     let header = crate::frame_header::InterHeader {
         order_hint,
@@ -705,6 +706,7 @@ fn encode_inter_impl(
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
         refresh_flags: 255,
+        reference: None,
         adaptive_cdf,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,

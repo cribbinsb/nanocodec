@@ -351,6 +351,33 @@ avmdec, dav2d and our decoder.
   `OWN_PICTURE_PIPELINE` hook (with the VP9 agent), plus a CI check that no
   backend bypasses the block path.
 
+## Real-use features (branch `av2-layers`, 2026-11-09)
+
+- **Temporal layers L1T2/L1T3.** The sequence header carries
+  `max_tlayer_id` (no dependency map: the default lets each layer reference
+  itself and lower layers) and, for layered sequences, enables the explicit
+  reference map. Each P frame then names its one reference slot
+  (`explicit_ref_frame_map = 1`, `num_total_refs = 1`, slot) and refreshes
+  the engine's slot mask; tile-group OBUs carry the frame's `temporal_id`.
+  One explicit reference keeps the tile syntax single-reference: AVM's
+  implicit ranking would see several distinct pictures in the slots and
+  code per-block reference indices. Flat sequences are unchanged (implicit
+  references, every slot refreshed; streams byte-identical). Our decoder
+  keeps eight slots (`stream::Decoder`, shared `Rc` pictures);
+  `nanocodec extract --codec av2` drops OBUs above a layer
+  (`nc_av2::temporal_unit_layer`). AV2 streams carry no operating-point
+  set, so lower layers are checked through extracted sub-streams.
+  - Gates: `tools/ci/temporal_layers_conformance.sh av2` (L1T2/L1T3, fixed
+    and adaptive, four shapes incl. a 262-frame order-hint wrap, every
+    operating point: ours, avmdec, dav2d bit-exact); 642×362 layered,
+    random decisions and CBR through the three-decoder gate; flat 24-config
+    byte identity and the 36-run matrix.
+  - J_real, L1T3 vs flat (CBR ladder, 150 f, `layers.adaptive=0`,
+    static_cam22 + static_meva_hospital): quality −7.8% (full −8.2%, low
+    −7.4%), but the guards fail: worst-1% PSNR-Y BD +50%, worst-1% VMAF NEG
+    +12.5%, flicker +0.18 dB (the coarse top-layer frames). Layering is a
+    real-use option here, not a default.
+
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
 Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key

@@ -191,6 +191,15 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     ))
 }
 
+/// Reference slots (`REF_FRAMES`, the default DPB size).
+pub const REFERENCE_SLOTS: u8 = 8;
+/// Bits of a slot index (`ref_frames_log2`).
+const SLOT_BITS: u32 = 3;
+/// Bits of `num_total_refs` (`MAX_REFS_PER_FRAME_LOG2`).
+const REFERENCE_COUNT_BITS: u32 = 3;
+/// Every slot (`refresh_frame_flags` of a picture that replaces them all).
+pub const REFRESH_ALL: u8 = u8::MAX;
+
 /// Final AV2 regular tile-group OBU containing a forward inter picture.
 pub const REGULAR_TILE_GROUP: u8 = 7;
 
@@ -207,8 +216,14 @@ pub struct InterHeader {
     pub tx_set: TxSetMode,
     /// Update tile-local CDFs; cross-frame context inheritance remains disabled.
     pub adaptive_cdf: bool,
-    /// All eight reference slots must refresh (255), preserving one distinct reference.
+    /// Reference slots this picture replaces (`refresh_frame_flags`). With
+    /// implicit references all eight must refresh (255), so the slots hold
+    /// one distinct picture.
     pub refresh_flags: u8,
+    /// The slot holding the reference picture, signalled explicitly
+    /// (`explicit_ref_frame_map`, one reference) exactly when the sequence
+    /// enables explicit references; `None` otherwise.
+    pub reference: Option<u8>,
     /// Deblocking parameters (off for lossless frames).
     pub deblock: DeblockParams,
     /// CDEF parameters (off for lossless frames).
@@ -230,12 +245,19 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             cdef: frame.cdef,
         },
     )?;
-    if seq.single_picture || frame.refresh_flags != 255 {
-        return Err(DecodeError::Unsupported(
-            "AV2 inter requires video and all reference slots",
-        ));
+    if seq.single_picture {
+        return Err(DecodeError::Unsupported("AV2 inter pictures require video"));
     }
-    Ok(())
+    match (seq.layering.explicit_references, frame.reference) {
+        (true, Some(slot)) if slot < REFERENCE_SLOTS => Ok(()),
+        (false, None) if frame.refresh_flags == REFRESH_ALL => Ok(()),
+        (false, None) => Err(DecodeError::Unsupported(
+            "AV2 implicit references require every slot to refresh",
+        )),
+        _ => Err(DecodeError::Malformed(
+            "AV2 reference slot signalling does not match the sequence",
+        )),
+    }
 }
 
 /// Write a forward inter header referencing the sole previous reconstructed picture.
@@ -258,8 +280,13 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bit(true); // signal primary reference
     bits.put_bit(true); // disable cross-frame context
     bits.put_bits(7, 3); // PRIMARY_REF_NONE
-    bits.put_bits(u32::from(frame.refresh_flags), 8);
-    // Reference mapping is derived and all slots contain the same past picture.
+    bits.put_bits(u32::from(frame.refresh_flags), u32::from(REFERENCE_SLOTS));
+    if let Some(slot) = frame.reference {
+        bits.put_bit(true); // explicit_ref_frame_map
+        bits.put_bits(1, REFERENCE_COUNT_BITS); // num_total_refs
+        bits.put_bits(u32::from(slot), SLOT_BITS);
+    }
+    // Otherwise the mapping is derived: every slot holds the previous picture.
     bits.put_bit(false); // allow_intrabc
     bits.put_bit(true); // quarter-pel precision (no second precision flag)
     bits.put_bit(false); // non-switchable interpolation
@@ -302,7 +329,8 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             transform_select: false,
             tx_set: TxSetMode::IntraDct,
             adaptive_cdf: false,
-            refresh_flags: 255,
+            refresh_flags: REFRESH_ALL,
+            reference: seq.layering.explicit_references.then_some(0),
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
             filter: InterpFilter::Regular,
@@ -323,7 +351,24 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     fixed(&mut bits, 1, 1, "AV2 inferred primary reference")?;
     fixed(&mut bits, 1, 1, "AV2 cross-frame context")?;
     fixed(&mut bits, 7, 3, "AV2 primary reference context")?;
-    let refresh_flags = bits.read_bits(8)? as u8;
+    let refresh_flags = bits.read_bits(u32::from(REFERENCE_SLOTS))? as u8;
+    let reference = if seq.layering.explicit_references {
+        fixed(
+            &mut bits,
+            1,
+            1,
+            "AV2 derived references in an explicit sequence",
+        )?;
+        fixed(
+            &mut bits,
+            1,
+            REFERENCE_COUNT_BITS,
+            "AV2 more than one reference",
+        )?;
+        Some(bits.read_bits(SLOT_BITS)? as u8)
+    } else {
+        None
+    };
     fixed(&mut bits, 0, 1, "AV2 intra block copy")?;
     fixed(&mut bits, 1, 1, "AV2 non-quarter-pel motion")?;
     fixed(&mut bits, 0, 1, "AV2 switchable interpolation")?;
@@ -364,6 +409,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         tx_set,
         adaptive_cdf,
         refresh_flags,
+        reference,
         deblock,
         cdef,
         filter,
@@ -415,6 +461,7 @@ mod tests {
             single_picture: false,
             order_hint_bits: 8,
             crop: crate::sequence::CropWindow::NONE,
+            layering: crate::sequence::Layering::FLAT,
         };
         for quantizer in [0, 90, 191, 255] {
             for adaptive_cdf in [false, true] {
@@ -438,6 +485,7 @@ mod tests {
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
                     refresh_flags: 255,
+                    reference: None,
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
@@ -456,6 +504,44 @@ mod tests {
     }
 
     #[test]
+    fn explicit_reference_slots_round_trip() {
+        let seq = SequenceHeader {
+            id: 0,
+            max_width: 72,
+            max_height: 40,
+            level: 31,
+            single_picture: false,
+            order_hint_bits: 8,
+            crop: crate::sequence::CropWindow::NONE,
+            layering: crate::sequence::Layering {
+                temporal_layers: 3,
+                explicit_references: true,
+            },
+        };
+        for (refresh_flags, slot) in [(0, 0), (1, 0), (0b0110, 7), (REFRESH_ALL, 3)] {
+            let frame = InterHeader {
+                order_hint: 5,
+                quantizer: 120,
+                transform_select: true,
+                tx_set: TxSetMode::IntraDct,
+                adaptive_cdf: true,
+                refresh_flags,
+                reference: Some(slot),
+                deblock: DeblockParams::from_qindex(120),
+                cdef: CdefParams::OFF,
+                filter: InterpFilter::Regular,
+            };
+            let bytes = write_inter(&seq, frame).unwrap();
+            assert_eq!(parse_inter(&seq, &bytes).unwrap(), (frame, bytes.len()));
+            let implicit = InterHeader {
+                reference: None,
+                ..frame
+            };
+            assert!(write_inter(&seq, implicit).is_err());
+        }
+    }
+
+    #[test]
     fn matches_original_avm_inter_header_writer() {
         let mut index = 0;
         for (max_width, max_height) in [(8, 8), (72, 40)] {
@@ -467,6 +553,7 @@ mod tests {
                 single_picture: false,
                 order_hint_bits: 8,
                 crop: crate::sequence::CropWindow::NONE,
+                layering: crate::sequence::Layering::FLAT,
             };
             for quantizer in [0, 1, 100, 255] {
                 let frame = InterHeader {
@@ -476,6 +563,7 @@ mod tests {
                     tx_set: TxSetMode::IntraDct,
                     adaptive_cdf: false,
                     refresh_flags: 255,
+                    reference: None,
                     deblock: DeblockParams::OFF,
                     cdef: CdefParams::OFF,
                     filter: InterpFilter::Regular,
@@ -523,6 +611,7 @@ mod tests {
                     single_picture,
                     order_hint_bits: if single_picture { 0 } else { 8 },
                     crop: crate::sequence::CropWindow::NONE,
+                    layering: crate::sequence::Layering::FLAT,
                 };
                 for quantizer in [0, 1, 100, 255] {
                     let frame = KeyframeHeader {

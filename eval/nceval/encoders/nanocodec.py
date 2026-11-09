@@ -31,7 +31,7 @@ class Nanocodec(EncoderAdapter):
 
     def supports_temporal_layers(self, layers: int) -> bool:
         # Hierarchical-P structures (docs/handoff/hierarchical-p.md).
-        return layers == 1 if self.codec in (Codec.VP9, Codec.AV2) else 1 <= layers <= MAX_TEMPORAL_LAYERS
+        return layers == 1 if self.codec == Codec.VP9 else 1 <= layers <= MAX_TEMPORAL_LAYERS
 
     def supports_recon(self) -> bool:
         return True

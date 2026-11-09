@@ -431,4 +431,5 @@ HEVC and AV1 (see PROCEDURES "syntax stress"). VP9/AV2 are not in them yet:
 - Harness: the decoders are wired already (`nceval/conformance.py`: VP9
   ffmpeg + vpxdec, AV2 avmdec + dav2d). The matrix needs per-codec limits:
   any even dimensions (AV2 since its conformance window), flat structure only
-  until layers/LTR/refresh are supported, and quantizer ranges 0..255.
+  for VP9 (AV2 codes L1T2/L1T3, `docs/handoff/av2.md` "Real-use features"),
+  and quantizer ranges 0..255.

@@ -31,7 +31,38 @@ pub struct SequenceHeader {
     pub order_hint_bits: u8,
     /// Luma samples cropped from the right and bottom of each decoded picture.
     pub crop: CropWindow,
+    /// Temporal layers and reference signalling.
+    pub layering: Layering,
 }
+
+/// The sequence's temporal layers and how frames name their reference.
+///
+/// A flat sequence (one layer, implicit references) refreshes every slot
+/// with each picture, so AVM's implicit reference ranking
+/// (`av2_get_ref_frames`) finds one distinct reference. Layered or
+/// long-term structures keep several pictures in the slots; their frames
+/// then signal their one reference slot explicitly
+/// (`enable_explicit_ref_frame_map`, `num_total_refs = 1`), which keeps
+/// the tile syntax single-reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layering {
+    /// Temporal layers, 1..=4 (`max_tlayer_id + 1`); each layer may
+    /// reference only itself and lower layers (the default dependency map).
+    pub temporal_layers: u8,
+    /// Frames signal their reference slot (`enable_explicit_ref_frame_map`).
+    pub explicit_references: bool,
+}
+
+impl Layering {
+    /// One layer, implicit references.
+    pub const FLAT: Self = Self {
+        temporal_layers: 1,
+        explicit_references: false,
+    };
+}
+
+/// Bits of `max_tlayer_id` (`TLAYER_BITS`).
+const TEMPORAL_LAYER_BITS: u32 = 2;
 
 /// The conformance window of AVM `av2_write_conformance_window`, in luma
 /// samples, restricted to the right and bottom edges: frame sizes are whole
@@ -129,6 +160,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             single_picture: true,
             order_hint_bits: 0,
             crop: CropWindow::NONE,
+            layering: Layering::FLAT,
         },
     )?;
     let Syntax::Read(mut reader) = syntax else {
@@ -204,10 +236,15 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     if s.uvlc(1)? != 1 {
         return Err(DecodeError::Unsupported("AV2 bit depth other than eight"));
     }
+    let mut temporal_layers = 1;
     if !single {
         s.fixed(0, 3, "AV2 explicit level conformance record")?;
         s.off("AV2 still picture without single-picture header")?;
-        s.fixed(0, 2, "AV2 temporal layers")?;
+        temporal_layers = s.field(
+            u32::from(h.layering.temporal_layers - 1),
+            TEMPORAL_LAYER_BITS,
+        )? as u8
+            + 1;
         s.fixed(0, 3, "AV2 embedded layers")?;
         s.fixed(1, 1, "AV2 non-monotonic output order")?;
     }
@@ -220,11 +257,15 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         s.off("AV2 display model")?;
         s.off("AV2 decoder model")?;
     }
+    if temporal_layers > 1 {
+        s.off("AV2 temporal layer dependency map")?;
+    }
     partition(s)?;
     s.off("AV2 extended segmentation")?;
     s.off("AV2 sequence segmentation data")?;
     intra(s)?;
-    let order_hint_bits = inter(s, single, h.order_hint_bits)?;
+    let (order_hint_bits, explicit_references) =
+        inter(s, single, h.order_hint_bits, h.layering.explicit_references)?;
     if !single {
         s.off("AV2 adaptive screen-content tools")?;
         s.off("AV2 screen-content tools")?;
@@ -242,6 +283,10 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         single_picture: single,
         order_hint_bits,
         crop,
+        layering: Layering {
+            temporal_layers,
+            explicit_references,
+        },
     })
 }
 
@@ -288,7 +333,14 @@ fn intra(s: &mut Syntax<'_>) -> Result<()> {
     s.off("AV2 intra bi-prediction")
 }
 
-fn inter(s: &mut Syntax<'_>, single: bool, order_hint_bits: u8) -> Result<u8> {
+/// The inter tool group; returns the order-hint width and
+/// `enable_explicit_ref_frame_map`.
+fn inter(
+    s: &mut Syntax<'_>,
+    single: bool,
+    order_hint_bits: u8,
+    explicit_references: bool,
+) -> Result<(u8, bool)> {
     let order_hint_bits = if single {
         0
     } else {
@@ -306,8 +358,9 @@ fn inter(s: &mut Syntax<'_>, single: bool, order_hint_bits: u8) -> Result<u8> {
     };
     s.off("AV2 reference MV bank")?;
     s.fixed(1, 1, "AV2 DRL reordering")?;
+    let mut explicit = false;
     if !single {
-        s.off("AV2 explicit reference map")?;
+        explicit = s.field(u32::from(explicit_references), 1)? != 0;
         s.off("AV2 non-default reference buffer size")?; // default eight slots
         s.fixed(0, 3, "AV2 long-term frame IDs")?;
         s.fixed(0, 2, "AV2 DRL count above one")?; // quniform(5, 0) = 00
@@ -342,7 +395,7 @@ fn inter(s: &mut Syntax<'_>, single: bool, order_hint_bits: u8) -> Result<u8> {
             s.off(name)?;
         }
     }
-    Ok(order_hint_bits)
+    Ok((order_hint_bits, explicit))
 }
 
 fn transform(s: &mut Syntax<'_>, single: bool) -> Result<()> {
@@ -407,6 +460,7 @@ mod tests {
                     single_picture,
                     order_hint_bits: if single_picture { 0 } else { 8 },
                     crop: CropWindow::NONE,
+                    layering: Layering::FLAT,
                 };
                 let payload = write(&h).unwrap();
                 assert_eq!(parse(&payload).unwrap(), h);
@@ -436,6 +490,10 @@ mod tests {
                 right: 4,
                 bottom: 6,
             },
+            layering: Layering {
+                temporal_layers: 3,
+                explicit_references: true,
+            },
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
         assert_eq!(h.visible_size(), (1884, 714));
@@ -458,6 +516,29 @@ mod tests {
     }
 
     #[test]
+    fn layered_sequences_round_trip() {
+        for temporal_layers in 1..=3 {
+            for explicit_references in [false, true] {
+                let h = SequenceHeader {
+                    id: 0,
+                    max_width: 640,
+                    max_height: 360,
+                    level: 31,
+                    single_picture: false,
+                    order_hint_bits: 8,
+                    crop: CropWindow::NONE,
+                    layering: Layering {
+                        temporal_layers,
+                        explicit_references,
+                    },
+                };
+                assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
+            }
+        }
+        assert_eq!(Layering::FLAT.temporal_layers, 1);
+    }
+
+    #[test]
     fn matches_original_avm_sequence_writer() {
         let mut vectors = include_str!("../tests/data/avm-sequence-headers.hex").lines();
         for single_picture in [false, true] {
@@ -470,6 +551,7 @@ mod tests {
                     single_picture,
                     order_hint_bits: if single_picture { 0 } else { 8 },
                     crop: CropWindow::NONE,
+                    layering: Layering::FLAT,
                 };
                 let hex = vectors.next().unwrap();
                 let oracle: Vec<u8> = (0..hex.len())
@@ -493,6 +575,7 @@ mod tests {
             single_picture: false,
             order_hint_bits: 8,
             crop: CropWindow::NONE,
+            layering: Layering::FLAT,
         };
         for bad in [
             SequenceHeader { id: 16, ..h },

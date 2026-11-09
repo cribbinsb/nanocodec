@@ -12,6 +12,7 @@ fn main() {
                 single_picture,
                 order_hint_bits: if single_picture { 0 } else { 8 },
                 crop: nc_av2::sequence::CropWindow::NONE,
+                layering: nc_av2::sequence::Layering::FLAT,
             };
             let payload = write(&header).expect("valid fixture");
             for byte in payload {

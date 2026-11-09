@@ -401,6 +401,7 @@ fn keyframe_packet(
         single_picture: false,
         order_hint_bits: 8,
         crop: sequence::CropWindow::NONE,
+        layering: crate::sequence::Layering::FLAT,
     };
     let frame = frame_header::KeyframeHeader {
         order_hint: 0,
