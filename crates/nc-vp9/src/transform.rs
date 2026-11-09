@@ -159,6 +159,20 @@ pub(crate) fn forward(
     );
 }
 
+/// The largest coefficient magnitude that quantizes below `min_level` (so
+/// is zero after the planned step's dead zone) with the smaller of the DC
+/// and AC steps: a level reaches `min_level` only from `min_level` steps
+/// less the rounding offset, compared after the 32x32 doubling shift.
+pub(crate) fn zero_coefficient_limit(
+    tx: TxSize,
+    steps: Steps,
+    (rounding, min_level): (Rounding, i32),
+) -> u32 {
+    let step = steps.dc.min(steps.ac);
+    let threshold = min_level * step - step / rounding.divisor();
+    (threshold.max(1) - 1) as u32 >> tx.dequant_shift()
+}
+
 /// The levels of a transform block that codes nothing, for callers whose
 /// level buffer was left unspecified ([`quantize`]).
 pub(crate) static ZERO_LEVELS: [i32; TxSize::Tx32.area()] = [0; TxSize::Tx32.area()];
@@ -237,10 +251,8 @@ pub(crate) fn quantize(
     // is cheaper than the vector quantizer for the many all-zero blocks
     // (without it: +2.3% encode CPU, crowd 720p q230), although x86
     // callgrind counts it, with the zero fill, as a loss.
-    let step = steps.dc.min(steps.ac);
-    let threshold = min_level * step - step / rounding.divisor();
     let largest = dsp.vp9_largest_magnitude(&coefficients[..area]);
-    if ((largest as i32) << shift) < threshold {
+    if largest <= zero_coefficient_limit(tx, steps, (rounding, min_level)) {
         return false;
     }
     let dc = nc_dsp::Vp9QuantStep::new(steps.dc, rounding.divisor(), shift);

@@ -1857,24 +1857,18 @@ impl Vp9Backend {
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
                     && transform::dct_levels_are_zero(plane_tx, sad, steps, (rounding, min_level));
-                if drop_residual || certainly_zero {
-                    // Nothing is transformed: the block codes no level.
-                } else if partial_forward && plane_tx == TxSize::Tx32 {
-                    // 32x32 is DCT only; its low 16x16 frequencies alone.
-                    self.dsp
-                        .av1_forward_dct_raster_low(side, residual, side, coefficients);
-                } else {
-                    transform::forward(
+                let zero_limit =
+                    transform::zero_coefficient_limit(plane_tx, steps, (rounding, min_level));
+                let transformed = !drop_residual
+                    && !certainly_zero
+                    && transform_residual(
                         &self.dsp,
-                        plane_tx,
-                        ty,
-                        self.lossless,
+                        (plane_tx, ty, self.lossless, partial_forward),
                         residual,
+                        zero_limit,
                         coefficients,
                     );
-                }
-                let nonzero = !drop_residual
-                    && !certainly_zero
+                let nonzero = transformed
                     && transform::quantize(
                         &self.dsp,
                         plane_tx,
@@ -2067,6 +2061,41 @@ fn copy_block_out(block: &Block, picture: &Picture, packed: &mut [u8], planes: T
         for dy in 0..n {
             packed[offset..offset + n].copy_from_slice(&view.row(y + dy)[x..x + n]);
             offset += n;
+        }
+    }
+}
+
+/// Forward-transform a block's `residual` into raster `coefficients`;
+/// false when the block certainly quantizes to zero (every coefficient at
+/// most `zero_limit`, `transform::zero_coefficient_limit`), which the
+/// bounded 16x16/32x32 DCT proves exactly before its row pass, leaving
+/// `coefficients` unspecified. With `partial` a 32x32 block keeps only its
+/// low 16x16 frequencies (`vp9.partial_forward`).
+fn transform_residual(
+    dsp: &nc_dsp::Dsp,
+    (tx, ty, lossless, partial): (TxSize, transform::TxType, bool, bool),
+    residual: &[i16],
+    zero_limit: u32,
+    coefficients: &mut [i32],
+) -> bool {
+    let side = tx.side();
+    if partial && tx == TxSize::Tx32 {
+        // 32x32 is DCT only; its low 16x16 frequencies alone.
+        dsp.av1_forward_dct_raster_low(side, residual, side, coefficients);
+        return true;
+    }
+    let bounded = match tx {
+        TxSize::Tx16 => Some(nc_dsp::DctSize::N16),
+        TxSize::Tx32 => Some(nc_dsp::DctSize::N32),
+        TxSize::Tx4 | TxSize::Tx8 => None,
+    };
+    match bounded {
+        Some(size) if ty == transform::TxType::DctDct && !lossless => {
+            dsp.av1_forward_dct_raster_unless_zero(size, residual, side, zero_limit, coefficients)
+        }
+        _ => {
+            transform::forward(dsp, tx, ty, lossless, residual, coefficients);
+            true
         }
     }
 }
