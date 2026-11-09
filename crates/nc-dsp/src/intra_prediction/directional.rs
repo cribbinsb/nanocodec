@@ -10,7 +10,7 @@
 
 use nc_common::PlaneViewMut;
 
-use super::IntraEdges;
+use super::{EDGE_LEN, IntraEdges, MAX_INTRA_SIZE};
 
 /// Angle of pure vertical prediction (degrees).
 const VERTICAL: u16 = 90;
@@ -25,6 +25,8 @@ const WEIGHT_BITS: u32 = 5;
 const WEIGHT_SCALE: i32 = 1 << WEIGHT_BITS;
 /// Mask of a position's interpolation weight after dropping one bit.
 const WEIGHT_MASK: i32 = WEIGHT_SCALE - 1;
+/// An edge with its corner in front.
+const LINE_LEN: usize = EDGE_LEN + 1;
 
 /// Position step per unit distance, 64 × cot(angle), at the angles the
 /// nominal directions and their deltas reach (`dr_intra_derivative`; the
@@ -61,75 +63,88 @@ impl IntraEdges {
         }
     }
 
-    /// `AboveRow[index]`, with index −1 the corner.
-    fn above_at(&self, index: i32) -> i32 {
-        usize::try_from(index).map_or(i32::from(self.corner), |i| i32::from(self.above[i]))
-    }
-
-    /// `LeftCol[index]`, with index −1 the corner.
-    fn left_at(&self, index: i32) -> i32 {
-        usize::try_from(index).map_or(i32::from(self.corner), |i| i32::from(self.left[i]))
+    /// `AboveRow[-1..2n]` (or `LeftCol`) as one array: the corner at index
+    /// 0, edge sample `k` at `k + 1`, so every read is a plain index.
+    fn line(&self, edge: &[u8; EDGE_LEN]) -> [u8; LINE_LEN] {
+        let mut line = [0; LINE_LEN];
+        line[0] = self.corner;
+        line[1..=2 * self.size].copy_from_slice(&edge[..2 * self.size]);
+        line
     }
 
     /// Angles below 90: from the above row only, which ends at
-    /// `AboveRow[2n − 1]`.
+    /// `AboveRow[2n − 1]`; samples projecting past it repeat it.
     fn zone1(&self, dx: i32, dst: &mut PlaneViewMut<'_>) {
-        let n = self.size as i32;
-        let max_base = 2 * n - 1;
+        let n = self.size;
+        let line = self.line(&self.above);
+        let last = self.above[2 * n - 1];
         for i in 0..n {
-            let position = (i + 1) * dx;
+            let position = (i as i32 + 1) * dx;
             let weight = (position >> 1) & WEIGHT_MASK;
-            let row = &mut dst.row_mut(i as usize)[..n as usize];
-            for (j, sample) in (0..n).zip(row.iter_mut()) {
-                let base = (position >> POSITION_BITS) + j;
-                *sample = if base < max_base {
-                    interpolate(self.above_at(base), self.above_at(base + 1), weight)
-                } else {
-                    self.above[max_base as usize]
-                };
-            }
+            let start = (position >> POSITION_BITS) as usize;
+            let valid = (2 * n - 1).saturating_sub(start).min(n);
+            let row = &mut dst.row_mut(i)[..n];
+            interpolate_run(&line[start + 1..], weight, &mut row[..valid]);
+            row[valid..].fill(last);
         }
     }
 
     /// Angles between 90 and 180: from the above row where the projection
-    /// lands on it (or its corner), else from the left column.
+    /// lands on it (or its corner), else from the left column. In row `i`
+    /// that is every column from `ceil(((i + 1) * dx − 64) / 64)` on.
     fn zone2(&self, dx: i32, dy: i32, dst: &mut PlaneViewMut<'_>) {
-        let n = self.size as i32;
+        let n = self.size;
+        let (above, left) = (self.line(&self.above), self.line(&self.left));
+        let unit = 1 << POSITION_BITS;
         for i in 0..n {
-            let row = &mut dst.row_mut(i as usize)[..n as usize];
-            for (j, sample) in (0..n).zip(row.iter_mut()) {
-                let position = (j << POSITION_BITS) - (i + 1) * dx;
-                let base = position >> POSITION_BITS;
-                *sample = if base >= -1 {
-                    let weight = (position >> 1) & WEIGHT_MASK;
-                    interpolate(self.above_at(base), self.above_at(base + 1), weight)
-                } else {
-                    let position = (i << POSITION_BITS) - (j + 1) * dy;
-                    let base = position >> POSITION_BITS;
-                    let weight = (position >> 1) & WEIGHT_MASK;
-                    interpolate(self.left_at(base), self.left_at(base + 1), weight)
-                };
+            let reach = (i as i32 + 1) * dx - unit;
+            let split = if reach <= 0 {
+                0
+            } else {
+                ((reach + unit - 1) >> POSITION_BITS).min(n as i32) as usize
+            };
+            let row = &mut dst.row_mut(i)[..n];
+            for (j, sample) in row[..split].iter_mut().enumerate() {
+                let position = ((i as i32) << POSITION_BITS) - (j as i32 + 1) * dy;
+                let at = ((position >> POSITION_BITS) + 1) as usize;
+                let weight = (position >> 1) & WEIGHT_MASK;
+                *sample = interpolate(i32::from(left[at]), i32::from(left[at + 1]), weight);
+            }
+            for (j, sample) in row.iter_mut().enumerate().skip(split) {
+                let position = ((j as i32) << POSITION_BITS) - (i as i32 + 1) * dx;
+                let at = ((position >> POSITION_BITS) + 1) as usize;
+                let weight = (position >> 1) & WEIGHT_MASK;
+                *sample = interpolate(i32::from(above[at]), i32::from(above[at + 1]), weight);
             }
         }
     }
 
     /// Angles above 180: from the left column only, which ends at
-    /// `LeftCol[2n − 1]`.
+    /// `LeftCol[2n − 1]`; zone 1 transposed.
     fn zone3(&self, dy: i32, dst: &mut PlaneViewMut<'_>) {
-        let n = self.size as i32;
-        let max_base = 2 * n - 1;
+        let n = self.size;
+        let line = self.line(&self.left);
+        let last = self.left[2 * n - 1];
+        let mut column = [0u8; MAX_INTRA_SIZE];
         for j in 0..n {
-            let position = (j + 1) * dy;
+            let position = (j as i32 + 1) * dy;
             let weight = (position >> 1) & WEIGHT_MASK;
-            for i in 0..n {
-                let base = (position >> POSITION_BITS) + i;
-                dst.row_mut(i as usize)[j as usize] = if base < max_base {
-                    interpolate(self.left_at(base), self.left_at(base + 1), weight)
-                } else {
-                    self.left[max_base as usize]
-                };
+            let start = (position >> POSITION_BITS) as usize;
+            let valid = (2 * n - 1).saturating_sub(start).min(n);
+            interpolate_run(&line[start + 1..], weight, &mut column[..valid]);
+            column[valid..n].fill(last);
+            for (i, &sample) in column[..n].iter().enumerate() {
+                dst.row_mut(i)[j] = sample;
             }
         }
+    }
+}
+
+/// `out[k] = interpolate(line[k], line[k + 1], weight)`: the samples of one
+/// row (or column) whose projection stays on the edge.
+fn interpolate_run(line: &[u8], weight: i32, out: &mut [u8]) {
+    for (sample, pair) in out.iter_mut().zip(line.windows(2)) {
+        *sample = interpolate(i32::from(pair[0]), i32::from(pair[1]), weight);
     }
 }
 
@@ -194,6 +209,96 @@ mod tests {
                     std::cmp::Ordering::Less => plane.view().row(8 + i - j - 1)[7],
                 };
                 assert_eq!(out.view().row(i)[j], expected, "({i}, {j})");
+            }
+        }
+    }
+
+    /// AV1 §7.11.2.4 with `upsampleAbove = upsampleLeft = 0`, sample by
+    /// sample, as the oracle for the row-wise kernels.
+    fn spec_prediction(edges: &IntraEdges, angle: u16) -> Vec<u8> {
+        let n = edges.size as i32;
+        let at = |edge: &[u8; EDGE_LEN], k: i32| {
+            usize::try_from(k).map_or(i32::from(edges.corner), |k| i32::from(edge[k]))
+        };
+        let blend = |a: i32, b: i32, position: i32| {
+            let w = (position >> 1) & 31;
+            ((a * (32 - w) + b * w + 16) >> 5) as u8
+        };
+        let (a, max_base) = (i32::from(angle), 2 * n - 1);
+        let mut out = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                out.push(if a < 90 {
+                    let p = (i + 1) * DERIVATIVE[a as usize];
+                    let base = (p >> 6) + j;
+                    if base < max_base {
+                        blend(at(&edges.above, base), at(&edges.above, base + 1), p)
+                    } else {
+                        edges.above[max_base as usize]
+                    }
+                } else if a == 90 {
+                    edges.above[j as usize]
+                } else if a < 180 {
+                    let p = (j << 6) - (i + 1) * DERIVATIVE[(180 - a) as usize];
+                    if p >> 6 >= -1 {
+                        blend(at(&edges.above, p >> 6), at(&edges.above, (p >> 6) + 1), p)
+                    } else {
+                        let p = (i << 6) - (j + 1) * DERIVATIVE[(a - 90) as usize];
+                        blend(at(&edges.left, p >> 6), at(&edges.left, (p >> 6) + 1), p)
+                    }
+                } else if a == 180 {
+                    edges.left[i as usize]
+                } else {
+                    let p = (j + 1) * DERIVATIVE[(270 - a) as usize];
+                    let base = (p >> 6) + i;
+                    if base < max_base {
+                        blend(at(&edges.left, base), at(&edges.left, base + 1), p)
+                    } else {
+                        edges.left[max_base as usize]
+                    }
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn row_kernels_match_the_spec_at_every_angle() {
+        let plane = ramp(160, 160);
+        let mut seed = 0x2545_f491_u32;
+        let mut noisy = plane.clone();
+        for y in 0..160 {
+            for sample in &mut noisy.view_mut().row_mut(y)[..160] {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                *sample = (seed >> 24) as u8;
+            }
+        }
+        for source in [&plane, &noisy] {
+            for n in [4, 8, 16, 32, 64] {
+                for extension in [
+                    EdgeExtension::default(),
+                    EdgeExtension {
+                        above_right: true,
+                        below_left: true,
+                    },
+                ] {
+                    let edges = IntraEdges::extended(source, n, n, n, extension);
+                    for mode in IntraMode::ALL {
+                        let Some(nominal) = mode.nominal_angle() else {
+                            continue;
+                        };
+                        for delta in -3i16..=3 {
+                            let angle = (i16::try_from(nominal).unwrap() + 3 * delta) as u16;
+                            let out = predict(&edges, angle, n);
+                            let got: Vec<u8> = (0..n)
+                                .flat_map(|y| out.view().row(y)[..n].to_vec())
+                                .collect();
+                            assert_eq!(got, spec_prediction(&edges, angle), "n {n} angle {angle}");
+                        }
+                    }
+                }
             }
         }
     }

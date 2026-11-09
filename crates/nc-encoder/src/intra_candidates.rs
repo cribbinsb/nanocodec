@@ -9,7 +9,13 @@
 //! likely and cheap to signal in mode-list syntax. [`shortlist_intra`] also
 //! provides codec-independent proxy ranking and a bounded full-RD candidate list
 //! for directional searches; VVC supplies its prediction and syntax costs.
+//!
+//! [`directions_by_orientation`] orders the eight directional modes by how
+//! much of the block's gradient energy runs along each (a histogram of
+//! oriented gradients, as libaom prunes directional modes), so a search can
+//! predict only the few likeliest directions.
 
+use nc_common::PlaneView;
 use nc_dsp::intra_prediction::IntraMode;
 
 /// The intra modes a block's search costs.
@@ -46,6 +52,74 @@ impl IntraModeSet {
             Self::Extended => &IntraMode::EXTENDED,
         }
     }
+}
+
+/// Line orientations told apart: 0, 22.5, ..., 157.5 degrees.
+const ORIENTATIONS: usize = 8;
+/// Unit vectors (×1024) of the boundaries between orientation bins, at
+/// 11.25 + 22.5k degrees (y up).
+const BIN_BOUNDARIES: [(i32, i32); ORIENTATIONS] = [
+    (1004, 200),
+    (851, 569),
+    (569, 851),
+    (200, 1004),
+    (-200, 1004),
+    (-569, 851),
+    (-851, 569),
+    (-1004, 200),
+];
+/// The directional mode whose prediction lines run at each orientation
+/// (prediction angle modulo 180: H 180, D203 23, D45, D67, V 90, D113, D135,
+/// D157).
+const MODE_OF_ORIENTATION: [IntraMode; ORIENTATIONS] = [
+    IntraMode::Horizontal,
+    IntraMode::D203,
+    IntraMode::D45,
+    IntraMode::D67,
+    IntraMode::Vertical,
+    IntraMode::D113,
+    IntraMode::D135,
+    IntraMode::D157,
+];
+
+/// Gradient energy (|gx| + |gy|, central differences inside the block) per
+/// line orientation, the line running perpendicular to the gradient.
+#[must_use]
+pub fn orientation_histogram(block: &PlaneView<'_>) -> [u64; ORIENTATIONS] {
+    let mut histogram = [0u64; ORIENTATIONS];
+    let (w, h) = (block.width(), block.height());
+    for y in 1..h.saturating_sub(1) {
+        let (above, row, below) = (block.row(y - 1), block.row(y), block.row(y + 1));
+        for x in 1..w - 1 {
+            let gx = i32::from(row[x + 1]) - i32::from(row[x - 1]);
+            // y up, so that angles count as AV1's prediction angles do.
+            let gy = i32::from(above[x]) - i32::from(below[x]);
+            if gx == 0 && gy == 0 {
+                continue;
+            }
+            // The line direction, turned into the upper half-plane.
+            let (mut u, mut v) = (-gy, gx);
+            if v < 0 || (v == 0 && u < 0) {
+                (u, v) = (-u, -v);
+            }
+            let passed = BIN_BOUNDARIES
+                .iter()
+                .filter(|&&(bx, by)| bx * v - by * u > 0)
+                .count();
+            histogram[passed % ORIENTATIONS] += u64::from(gx.unsigned_abs() + gy.unsigned_abs());
+        }
+    }
+    histogram
+}
+
+/// The eight directional modes, the one most of `block`'s gradient energy
+/// runs along first (ties keep the orientation order).
+#[must_use]
+pub fn directions_by_orientation(block: &PlaneView<'_>) -> [IntraMode; ORIENTATIONS] {
+    let histogram = orientation_histogram(block);
+    let mut order: [usize; ORIENTATIONS] = std::array::from_fn(|i| i);
+    order.sort_by_key(|&i| std::cmp::Reverse(histogram[i]));
+    order.map(|i| MODE_OF_ORIENTATION[i])
 }
 
 /// `set` followed by the `neighbours` it does not already contain, each once.
@@ -125,6 +199,35 @@ mod tests {
         );
         assert_eq!(IntraModeSet::from_param(2.0).modes(), &IntraMode::EXTENDED);
         assert_eq!(IntraModeSet::from_param(3.0), IntraModeSet::Extended);
+    }
+
+    #[test]
+    fn stripes_rank_their_own_direction_first() {
+        let n = 16;
+        let pattern = |f: &dyn Fn(usize, usize) -> usize| {
+            let mut samples = vec![0u8; n * n];
+            for y in 0..n {
+                for x in 0..n {
+                    samples[y * n + x] = if f(x, y) % 4 < 2 { 40 } else { 200 };
+                }
+            }
+            samples
+        };
+        // Vertical stripes vary along x only; "/" stripes are constant along
+        // x + y (y down), i.e. lines at 45 degrees; "\\" at 135.
+        for (f, mode) in [
+            (
+                &(|x: usize, _y: usize| x) as &dyn Fn(usize, usize) -> usize,
+                IntraMode::Vertical,
+            ),
+            (&|_x: usize, y: usize| y, IntraMode::Horizontal),
+            (&|x: usize, y: usize| x + y, IntraMode::D45),
+            (&|x: usize, y: usize| x + n - y, IntraMode::D135),
+        ] {
+            let samples = pattern(f);
+            let view = PlaneView::new(&samples, n, n, n).unwrap();
+            assert_eq!(directions_by_orientation(&view)[0], mode);
+        }
     }
 
     #[test]

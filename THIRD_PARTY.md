@@ -40,6 +40,11 @@ Used in `crates/nc-dsp`:
   direction search (`cdef_find_dir_c`, and the partial-sum formulation of
   its SIMD version) from `av1/common/cdef_block.c` and
   `cdef_block_simd.h`.
+- `src/intra_prediction/directional.rs`: the directional intra derivative
+  table and zone rules (`dr_intra_derivative`,
+  `av1_dr_prediction_z{1,2,3}_c` in `av1/common/reconintra.{c,h}`);
+  `src/intra_prediction/filter.rs`: the filter intra taps
+  (`av1_filter_intra_taps`, `av1/common/reconintra.c`).
 - `src/deblock/av1.rs`: the loop filter masks and 4/6/8/14-tap filters
   (`aom_dsp/loopfilter.c`).
 

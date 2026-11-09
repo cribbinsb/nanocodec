@@ -21,7 +21,7 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PredictionMode, QuantParams, ZeroLimits,
-    residual_quantises_to_zero,
+    directions_by_orientation, residual_quantises_to_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -401,6 +401,8 @@ nc_encoder::param_group! {
         /// `use_filter_intra`.
         keyframe_filter_intra: 0.0, [0.0, 1.0],
             "key-frame filter intra: 1 enables the tool in the sequence header and adds its five modes as SATD-ranked candidates on blocks up to 32x32 (AV1 §7.11.2.3)",
+        keyframe_directions: 8.0, [1.0, 8.0],
+            "key-frame directions predicted for the SATD ranking: the likeliest this many by gradient orientation (8: all allowed); rounded, lower is faster",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         intra_rate_scale: 1.0, [0.25, 4.0],
@@ -2272,14 +2274,11 @@ impl Av1Backend {
             ranked.push((cost, luma));
             cost
         };
-        // Every direction the search allows, nominal angles first: the best
-        // of them anchors the delta search.
+        // The directions the search allows (the likeliest
+        // `av1.keyframe_directions` by gradient orientation), nominal angles
+        // first: the best of them anchors the delta search.
         let mut best_direction = (f32::INFINITY, IntraMode::Vertical);
-        let axes = [IntraMode::Vertical, IntraMode::Horizontal];
-        let directions = axes
-            .into_iter()
-            .chain(IntraMode::OBLIQUE.into_iter().filter(|_| directional));
-        for mode in directions {
+        for mode in self.key_directions(block, source, directional) {
             let cost = score(self, LumaIntra::plain(mode));
             if cost < best_direction.0 {
                 best_direction = (cost, mode);
@@ -2338,6 +2337,36 @@ impl Av1Backend {
             .into_iter()
             .take(keep)
             .map(|(_, luma)| luma)
+            .collect()
+    }
+
+    /// The directional modes the key search predicts: vertical and
+    /// horizontal, plus the oblique ones with `directional`; with
+    /// `av1.keyframe_directions` below 8 only the likeliest that many of the
+    /// eight by the source block's gradient orientation (the shared
+    /// engine's [`directions_by_orientation`]).
+    fn key_directions(&self, block: &Block, source: &Picture, directional: bool) -> Vec<IntraMode> {
+        let allowed = |mode: &IntraMode| {
+            directional || matches!(mode, IntraMode::Vertical | IntraMode::Horizontal)
+        };
+        let limit = self.params.keyframe_directions.round() as usize;
+        let all_directions = IntraMode::OBLIQUE.len() + 2;
+        if limit >= all_directions {
+            return [IntraMode::Vertical, IntraMode::Horizontal]
+                .into_iter()
+                .chain(IntraMode::OBLIQUE)
+                .filter(allowed)
+                .collect();
+        }
+        let n = block.size();
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside source");
+        directions_by_orientation(&src)
+            .into_iter()
+            .filter(allowed)
+            .take(limit)
             .collect()
     }
 
