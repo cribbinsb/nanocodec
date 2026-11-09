@@ -459,6 +459,11 @@ nc_encoder::param_group! {
         // +0.51% / +0.75% vs 2 for -2.7% instructions (crowd09 / city): J = -1.0.
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
+        // A Fast lever (default off, streams unchanged). Fast P instructions
+        // (callgrind, 13 f): lowlight_city_night QP 43 -8.4%, bodycam_bc1
+        // QP 47 -2.5%, crowd09 QP 47 -2.8%; bytes at the same QP within 0.04%.
+        sao_skip_unchanged: 0.0, [0.0, 1.0],
+            "1 switches SAO off without statistics in P-frame CTBs whose CUs are all skipped (they copy already filtered samples): faster",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions: higher applies fewer luma offsets (less smoothing)",
         deblock_beta_offset: 0.0, [-6.0, 6.0],
@@ -683,6 +688,7 @@ impl CodecBackend for HevcBackend {
                 chroma: params.sao_chroma >= 0.5,
                 luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
                 stats_row_step: params.sao_stats_row_step.round() as usize,
+                skip_unchanged: params.sao_skip_unchanged >= 0.5,
             },
             dsp: Dsp::new(),
             inter_pred: [
@@ -983,15 +989,31 @@ impl CodecBackend for HevcBackend {
             self.slice == SliceKind::Intra || u64::from(self.poc).is_multiple_of(SEARCH_INTERVAL);
         let reuse =
             (!search && !self.sao_classes.is_empty()).then_some(self.sao_classes.as_slice());
+        let skipped = (self.sao_components.skip_unchanged && self.slice == SliceKind::Predicted)
+            .then(|| self.grid.skipped_ctbs());
         let decision = sao::decide(
             source,
             recon,
             f64::from(self.lambda()),
             self.sao_components,
             reuse,
+            skipped.as_deref(),
         );
         if search {
-            self.sao_classes = sao::classes(&decision);
+            // A skipped CTB's "off" says nothing about its classes: keep the
+            // last search's until the CTB is coded again.
+            let mut classes = sao::classes(&decision);
+            if let Some(skipped) = &skipped
+                && self.sao_classes.len() == classes.len()
+            {
+                for ((class, old), &skip) in classes.iter_mut().zip(&self.sao_classes).zip(skipped)
+                {
+                    if skip {
+                        *class = *old;
+                    }
+                }
+            }
+            self.sao_classes = classes;
         }
         sao::apply(recon, &decision);
         self.sao = Some(decision);

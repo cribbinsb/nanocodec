@@ -234,6 +234,27 @@ impl Grid {
         availability.at(xn, yn).then(|| self.at(xn, yn))
     }
 
+    /// Whether every CU of each CTB is skipped (`cu_skip_flag`: prediction
+    /// only, no residual), CTBs in raster order.
+    #[must_use]
+    pub fn skipped_ctbs(&self) -> Vec<bool> {
+        let side = 1usize << (LOG2_CTB - LOG2_MIN_CB);
+        let ctb_rows = self.rows.div_ceil(side);
+        (0..ctb_rows * self.ctb_cols)
+            .map(|index| {
+                let (col0, row0) = (
+                    (index % self.ctb_cols) * side,
+                    (index / self.ctb_cols) * side,
+                );
+                (row0..(row0 + side).min(self.rows)).all(|row| {
+                    let start = row * self.cols + col0;
+                    let end = row * self.cols + (col0 + side).min(self.cols);
+                    self.cells[start..end].iter().all(|c| c.skip)
+                })
+            })
+            .collect()
+    }
+
     /// [`Grid::set_transform`] of a 4x4 block: the cell's first one sets
     /// the id, any coded one makes the cell coded.
     #[cold]

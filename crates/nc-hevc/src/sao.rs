@@ -210,17 +210,22 @@ pub struct Components {
     pub luma_lambda_scale: f64,
     /// Sample one row per group for encoder statistics (1 is full sampling).
     pub stats_row_step: usize,
+    /// CTBs whose CUs are all skipped get SAO off without statistics
+    /// (`hevc.sao_skip_unchanged`).
+    pub skip_unchanged: bool,
 }
 
 /// Decide the SAO parameters of a picture from the deblocked
 /// reconstruction. `reuse` is the per-CTB classes of the last search frame
-/// (`None` on a search frame).
+/// (`None` on a search frame). CTBs marked in `skipped` (all CUs skipped)
+/// get SAO off, merged from a neighbour where it is off too.
 pub fn decide(
     source: &Picture,
     deblocked: &Picture,
     lambda: f64,
     components: Components,
     reuse: Option<&[(Option<u8>, Option<u8>)]>,
+    skipped: Option<&[bool]>,
 ) -> PictureSao {
     let dsp = Dsp::new();
     let ctb = 1usize << LOG2_CTB;
@@ -231,6 +236,10 @@ pub fn decide(
     for ry in 0..rows {
         for rx in 0..cols {
             let index = ry * cols + rx;
+            if skipped.is_some_and(|s| s[index]) {
+                ctbs.push(unfiltered(&ctbs, index, cols));
+                continue;
+            }
             let (reuse_luma, reuse_chroma) = reuse.map_or((None, None), |r| r[index]);
             let luma_component = Component {
                 dsp: &dsp,
@@ -291,6 +300,26 @@ pub fn decide(
         }
     }
     PictureSao { ctbs, cols }
+}
+
+/// SAO off for the CTB at `index` (`ctbs` holds the CTBs before it):
+/// merged from the left or above neighbour when that is off too (one bin),
+/// else signalled. A skipped CTB copies already filtered samples, so it
+/// gets no further filtering and needs no statistics.
+fn unfiltered(ctbs: &[(CtbSao, Signal)], index: usize, cols: usize) -> (CtbSao, Signal) {
+    let off = CtbSao {
+        luma: None,
+        chroma: None,
+    };
+    let is_off = |i: usize| ctbs[i].0 == off;
+    let signal = if !index.is_multiple_of(cols) && is_off(index - 1) {
+        Signal::MergeLeft
+    } else if index >= cols && is_off(index - cols) {
+        Signal::MergeUp
+    } else {
+        Signal::Explicit
+    };
+    (off, signal)
 }
 
 /// Which edge-offset classes to evaluate for a component of a CTB.
