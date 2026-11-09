@@ -65,8 +65,14 @@ nc_encoder::param_group! {
     }
 }
 
-/// Default `vvc.ctu_size`.
-const DEFAULT_CTU_SIZE: f32 = 32.;
+/// Default `vvc.ctu_size`: 64, with depth removal at coarse quantizers only
+/// (`DEFAULT_PARAMS`). Staged TRAIN `J_real` (18 clips, 150 f, k 0.1) vs 32:
+/// quality -3.9% (full -5.0%, low -2.7%; PSNR-YUV -6.7%, NEG -2.1%,
+/// MS-SSIM -6.2%, VMAF v1 -3.7%, worst-1% Y -6.7%, worst-1% NEG -0.5%), no
+/// guard, periodic-key pulse -0.29 dB; CPU -4.2% instructions (x86, P and
+/// key), Jetson in docs/handoff/vvc.md. 64 alone (depth removal everywhere)
+/// was -2.2% but tripped the worst-1% NEG guard (+2.3).
+const DEFAULT_CTU_SIZE: f32 = 64.;
 
 /// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of the QP itself
 /// (chroma up to 6 QP finer than luma above QP 43, as HEVC with no
@@ -147,6 +153,13 @@ pub struct VvcBackend {
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
+    // Depth removal (dropping blocks below 32x32 where the motion analysis
+    // says they barely help) only at coarse quantizers, as HEVC Default:
+    // the analysis statistics it reads are per 64x64 superblock, so it acts
+    // from `vvc.ctu_size` 64 on, where everywhere it cost detail (worst-1%
+    // VMAF NEG +2.3, crowd/pan/lowlight NEG +2.5%). See `DEFAULT_CTU_SIZE`.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] =
+        &[("planner.depth_removal_min_quantizer", 0.86)];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vvc {

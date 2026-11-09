@@ -66,7 +66,9 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
 
 ## 64×64 CTU (2026-11-09, worktree `vvc-ctu64`)
 
-`vvc.ctu_size` 32|64 (registered param; see "Results" for the default).
+`vvc.ctu_size` 32|64 (registered param), **default 64** since slice 2,
+with `planner.depth_removal_min_quantizer` 0.86 in VVC's `DEFAULT_PARAMS`
+(see "Results").
 Encoder and our decoder both support it; Astra's general decoder
 (`decoder_blocks/`, `decoder_headers/`) was not changed beyond its two
 encoder-header tests (now built from `headers::Geometry`, and the SPS test
@@ -128,6 +130,45 @@ Results (staged TRAIN J_real, k 0.1, logs `work/vvc-ctu64/*.log`):
   J_real -1.2%, proxy-6 -0.4%, TRAIN **-1.6%** (full -1.6 / low -1.6), no
   guard, periodic-key pulse -0.00 dB: BETTER (`pad8.log`). 720p and 360p
   pictures no longer code 16 padding rows.
+- **CTU 64 alone** vs 32 (`ctu64.log`): TRAIN quality -2.2% (full -2.2 /
+  low -2.2; PSNR-YUV -4.1%, MS-SSIM -3.4%) but VMAF NEG +0.9% and the
+  worst-1% NEG guard tripped (+2.3 > 2): WORSE. crowd_pp22_027,
+  lowlight_pp22_004, pan_jaad_0223, static_meva_hospital NEG +4.6..+7.6%.
+- **Why (diagnostic `x1-no64leaf.log`, CTU 64 with leaves capped at 32,
+  never landed):** the same pattern (-2.0%, guard +2.4), so the 64x64
+  leaves are only ~0.2% of it. The rest is the engine's partition planner:
+  its motion-analysis statistics (`SbStats`: 8x8 cost spread, quadrant ME
+  distortions) are per **64x64** superblock (`nc_analysis::motion::SB`),
+  but `Planner::limits` looks them up at `sb.x / sb.size()`, so with 32x32
+  CTUs it read the wrong superblock or none: the 32x32 cap and depth
+  removal were effectively off for VVC CTU 32 (an engine issue for any
+  32-superblock codec; not fixed here). At CTU 64 depth removal acts, which
+  gains PSNR but costs detail (NEG).
+- **CTU 64 + depth removal at coarse quantizers only**
+  (`planner.depth_removal_min_quantizer` 0.86, HEVC Default's;
+  `ctu64-dr86.log`) vs CTU 32: proxy-4 J_real -3.2%, proxy-6 -5.1%, TRAIN
+  quality **-3.9%** (full -5.0 / low -2.7; PSNR-YUV -6.7%, NEG -2.1%,
+  MS-SSIM -6.2%, VMAF v1 -3.7%, worst-1% Y -6.7%, worst-1% NEG -0.5%),
+  2/18 clips worse on J-full, no guard; periodic-key pulse **-0.29 dB**;
+  first-key -0.25 dB. BETTER: adopted (slice 2).
+- **CPU** (CTU 64 + dr 0.86 vs CTU 32): x86 `tools/cost.py` (COST_CLIPS,
+  intra period 300) -4.2% (P 189.8M -> 181.9M, key 2282M -> 2172M); Jetson
+  (`vvc-ctu64-timing.sh` under jetson-timed.sh, CBR 300 kbps, 150 f, core 3,
+  two reps) crowd_mot17_09 4.83 -> 4.65 s (-3.8%), bodycam_bc1 6.57 -> 6.34 s
+  (-3.4%); VVC/HEVC 2.09x -> 2.01x and 2.21x -> 2.14x. CTU 64 alone was
+  -3.3% / -7.2% on the Jetson (depth removal everywhere is cheaper).
+  Weighted 2:1 Jetson:x86 about -3.8%, so J_real about -4.3% at k 0.1.
+- **Long GOP** (single key, 900 f, 300 kbps, full gate, Y PSNR by thirds):
+  long_pan_bdd_00c12bd0 32.75 / 27.81 / 31.09 vs 32.45 / 27.46 / 30.74 at
+  CTU 32 (299.7 kbps both); long_static_chirla_s024c2 36.44 / 38.28 / 37.65
+  vs 36.28 / 37.87 / 37.47 (298.4 vs 298.9 kbps): no drift, better
+  throughout (`longgop.log`).
+
+Next for 64x64: price all four TUs of a 64x64 intra CU in the direction
+search (today the first TU decides); a 64-point transform
+(`sps_max_luma_transform_size_64_flag` 1, zero-out of the upper 32
+frequencies, §8.7.4) is not needed by the encoder and was not done; the
+engine's per-SB statistics lookup for 32-sample superblocks (above).
 
 Gates (all on the CTU-64 build): `cargo test -p nc-vvc --test conformance
 -- --ignored` (VVdeC pinned + FFmpeg + ours, now both CTU sizes, sizes

@@ -141,7 +141,8 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
     };
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     for qp in [0, 22, 37, 63] {
-        let mut backend = VvcBackend::new(&config(128, 96, qp)).unwrap();
+        // Drives 32x32 CTUs directly.
+        let mut backend = VvcBackend::new(&config_ctu(128, 96, qp, 32)).unwrap();
         let mut reference = Picture::new(128, 96, 0).unwrap();
         let mut decoder = nc_vvc::Decoder::new();
         let mut stream = Vec::new();
