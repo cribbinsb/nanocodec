@@ -264,7 +264,8 @@ Next:
   `av2_deblock_line` glue, `filter_picture`), then its inverses (32x32 5.5x / 16x16 4.8x
   slower than AVX2; the same narrow treatment if AV2's ranges allow) and the per-frame
   allocations in `tile_decoder::decode` (AV2 agent's code).
-- CDEF on SIMD128 (both codecs ~10-15 %): primary-only 8x8 is 4.6x AVX2.
+- CDEF on SIMD128: done for AV1's interior 8-bit kernel and `find_dir` (6d78dad4, see
+  wasm-perf3 below); the 16-bit edge kernel (blocks near the frame border) is untouched.
 
 ## WebGL display (2026-11-09, webgl)
 
@@ -316,21 +317,73 @@ Deblocking after these (x86 callgrind, crowd 720p 1200k, 8.73G Ir): `av2_chunk_r
 
 | 694fabad | Chunk ramps on 16-bit lanes: `Av2ChunkRamps` carries clamped i16 steps; each offset is one `mul_q15_round(step, 16 · weight · max(w − i, 0))` (exact: |step| <= 4080, weight · w <= 120); I16x8 on NEON/SIMD128, I16x16 for AVX2 horizontal edges | Jetson AV2 decode -2.94 %; x86 -0.6 % Ir; WASM neutral (720p +0.5 %, 360p -0.9 %, load ~10); exact, encoder streams unchanged |
 
-Open:
-- WASM did not gain from the 16-bit ramps; check the SIMD128 `I16x8::load_u8` /
-  `store_u8_sat` lowering under V8 (node `--cpu-prof` of AV2 720p) before more 16-bit work
-  aimed at WASM.
-- Decision kernel (`av2_decide`, ~590M Ir of 8.7G on x86, i32 lanes, 4 per vector on
-  NEON/SIMD128): every value fits 16 bits (side threshold <= 52, q threshold <= ~42 from
-  `thresholds.rs`, curvatures <= 1020 per line pair, the wide-test transition `<< 4` <=
-  32640, `q · 45` < 2000, `side · distance >> 4` small), so the cascade can run 8 segments
-  per I16x8. Needs `or`/`and_not`/`select`/count on 16-bit lanes (`I16FilterLanes` has
-  `and`, `blend`, `gt_mask`, `eq_mask`) and new sample gathering (8 segments' first/last
-  lines per row instead of 4-byte quads). Measure on the Jetson first.
-- AV1 SIMD128 CDEF (~14 % of AV1 WASM decode; primary-only 8x8 4.6x AVX2): not started.
+Open: see "CDEF, ramps and decisions" below (the three open items there were answered).
+
+## CDEF, ramps and decisions (2026-11-09 evening, wasm-perf3)
+
+Worktree `~/nanocodec-data/worktrees/wasm-perf3`, evidence `~/nanocodec-data/work/wasm-perf3/`
+(`wbench.sh` / `wbench2.sh`: SIMD128 + relaxed checkasm bench rows; `ab.py`, `identity.py`;
+`pkg.sh` builds a module pair from a worktree; V8 machine code: `node --print-wasm-code
+--no-liftoff --no-wasm-lazy-compilation tools/web/bench-runner.mjs ...`, release node 22 has
+the disassembler; `perf` is not permitted on the PC or the Jetson). Jetson copies under
+`~/nanocodec-tools/src/{wasm-perf3,wp3-base,wp3-pre,wp3-head}`, decode A/B script
+`~/nanocodec-data/work/wasm-perf3/jab.py` with the 12 AV2 bench streams in `streams/`.
+
+| Commit | Change | Effect |
+|---|---|---|
+| 6d78dad4 | SIMD128 CDEF: the interior filter's byte shift (`u8x16_shr`, which V8 widens, shifts and narrows) is a 16-bit shift plus byte mask (as AVX2); the direction search's lane shifts are `I16x8Shuffles::lanes_up` / `lanes_down`, constant `i8x16.shuffle`s of consecutive indices against zero on SIMD128 (one `palignr` / `ext`), the old pattern tables elsewhere (AVX2/NEON code unchanged) | `find_dir` 71 -> 52 ns, interior 8x8 120 -> 89-103 ns (primary-only 55 -> 43-50), 4x4 43 -> 37; WASM AV1 decode-only A/B (relaxed): 720p -1.4 %, 360p -3.1 %; exact (checkasm all ISAs incl. NEON, 12 AV1 streams vs native) |
+| (with this note) | nc-checkasm `av2_deblock_line_{h,v}` / `av2_deblock_rough_{h,v}`: one whole AV2 edge line (batched decision + chunk ramps) per call, smooth (widest ramps) and rough (all segments leave at the first test) | first benchmark of the AV2 deblocking kernels |
+
+The CDEF gap to AVX2 is now about the vector-width ratio (SIMD128 interior 8x8 ~90-100 ns vs
+AVX2 47, which holds four rows per vector); `find_dir` 52 vs 22 ns. Tried and dropped: relaxed
+`i16x8.relaxed_dot_i8x16_i7x16_s` for the tap accumulation (paired distances as AVX2's
+`maddubs`): exact, but no faster than `extmul` under V8 (the interleaving shuffles cost what the
+multiplies save).
+
+**Why the 16-bit AV2 ramps (694fabad) looked neutral in WASM.** They are not. The new line
+benchmark, 694fabad's parent vs 694fabad (best of 5 under load 20-30, ns per line):
+
+| | NEON (Jetson core 3) | SIMD128 plain | SIMD128 relaxed |
+|---|---|---|---|
+| smooth h | 858 -> 641 (-25 %) | 442 -> 380 (-14 %) | 425 -> 338 (-21 %) |
+| smooth v | 926 -> 670 (-28 %) | 441 -> 385 (-13 %) | 454 -> 364 (-20 %) |
+
+and an interleaved WASM AV2 720p decode A/B (5 rounds, load ~11): relaxed module -2.2 %, plain
++0.3 %. The browser loads the relaxed module, so the ramps did pay in WASM; the earlier
+"neutral" A/B was within noise. The plain module gains less because `i16x8.q15mulr_sat_s`
+needs a saturation fix-up on x86 under V8 (`pmulhrsw` plus compare and xor; the relaxed form
+is one `pmulhrsw`); the byte loads/stores (`v128.load8x8_u`, `narrow` + `store64_lane`) lower
+to single instructions and were not the issue. So 16-bit lane work does pay in WASM, best
+where it ends in `mul_q15_round` on the relaxed build.
+
+**16-bit AV2 decision kernel: tried, not landed** (branch `wasm-perf3-av2-decide16`: commit
+2fd6de59 "v1", ea61ef4d "v2"). One `I16x8` for all eight segments on every ISA (AVX2 too), a
+new `I16x8Masks` trait (`or`, `and_not`, `any_set`, `load_u8_deinterleave4`: NEON `vld4`,
+SIMD128/SSE shift-mask-narrow), vertical samples by eight row loads and the HEVC 8x8
+transpose, thresholds capped (q <= 727, side <= 4095, AV2 gives <= 120 / 52; larger go to the
+per-segment path), the now-unused `I32Lanes::{and, and_not, load_u8_quads}` removed. Exact
+(checkasm AVX2/NEON/SIMD128/relaxed). Results:
+
+| | v1 (lines in arrays) | v2 (lines by value) |
+|---|---|---|
+| NEON line h / v / rough h / rough v | 641 / 626 / 375 / 443 ns (base 641 / 670 / 370 / 466) | 697 / 745 / 467 / 515 (spills) |
+| SIMD128 (plain / relaxed) | 372-394 / 368-379 / 247 / 275-289 (base 338-380 / 364-385 / 225 / 266-277) | about v1 |
+| Jetson AV2 decode, 12 streams x 7 rounds | -0.12 % (neutral) | not run |
+| x86 callgrind crowd 720p 1200k | `av2_decide` 567M -> 535M Ir, but `filter_picture` (with the inlined `av2_deblock_line` glue) +70M: total +0.02 % | |
+
+Why: the decision's arithmetic is not its cost. Gathering eight segments' first and last lines
+into 16-bit lanes (transposes on vertical edges, de-interleaves on horizontal ones) costs about
+what the halved cascade saves, and the steps/filters set-up is scalar either way. The same
+reason rules out item 4 (the parked vectorised HEVC deblocking decisions, `wasm-perf2-dbk`):
+not attempted. The larger target is the glue: x86 `filter_picture` (nc-av2's edge walk with
+`Dsp::av2_deblock_line` inlined: chunk set-up, `clamped_steps`, the `Av2ChunkRamps` build) is
+864M Ir, more than `av2_decide` (568M) or `av2_chunk_ramps` (674M).
 
 ## Next (by value)
 
+- AV2 deblocking glue: `filter_picture` + the inlined `Dsp::av2_deblock_line` set-up is
+  the largest AV2 deblocking cost on x86 (864M Ir vs `av2_decide` 568M, `av2_chunk_ramps`
+  674M); measure on the Jetson before vectorising decisions further (wasm-perf3 section).
 - Decoder picture recycling: reuse evicted reference pictures as the next reconstruction and
   let the caller return the previous output (`Decoder::recycle`), avoiding ~2-3 zeroed
   frame allocations per frame in every decoder (~6-8 % of WASM decode).
