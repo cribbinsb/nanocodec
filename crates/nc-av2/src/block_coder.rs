@@ -347,12 +347,17 @@ pub(crate) enum DeltaSearch {
     Exhaustive,
 }
 
+/// One coding of a block, boxed: trials pass codings around by value
+/// (pool, best so far, chosen), and moving the ~400-byte struct itself was
+/// a memcpy each time (about 1% of Jetson time in `encode_inter`).
+type Coded = Box<BlockCoding>;
+
 /// One coding of a block: per plane, the levels of each transform
 /// (concatenated in coding order, [`TxSize::coded_len`] each), the type of
 /// each luma transform (chroma is DCT-only) and the reconstructed samples
 /// (raster at the plane block side).
 #[derive(Debug, Default)]
-struct Coded {
+struct BlockCoding {
     levels: [Vec<i32>; 3],
     /// Per plane, each transform's [`LevelStats`], kept in step with
     /// `levels` so that rate estimates and the write skip their passes.
@@ -368,7 +373,7 @@ struct Coded {
     layout: Option<Layout>,
 }
 
-impl Coded {
+impl BlockCoding {
     /// Size the buffers for `layout`. Old contents are kept: coding a layout
     /// overwrites every level and sample, so clearing them would be wasted.
     fn reset(&mut self, layout: Layout) {
