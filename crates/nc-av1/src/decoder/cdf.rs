@@ -8,11 +8,14 @@ use crate::cdf::ResetCounters;
 use crate::decoder_range::{Cdf, DecoderDefaults};
 use crate::mvcoding::DecoderMvCdfs;
 use crate::tables::{
-    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF,
-    INTERINTRA_CDF, INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF,
-    NEWMV_CDF, OBMC_CDF, PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF,
-    SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF,
-    WEDGE_IDX_CDF, WEDGE_INTERINTRA_CDF, WIENER_RESTORE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, COMP_BWDREF_CDF, COMP_GROUP_IDX_CDF,
+    COMP_INTER_CDF, COMP_REF_CDF, COMP_REF_TYPE_CDF, COMPOUND_IDX_CDF, COMPOUND_TYPE_CDF, DRL_CDF,
+    FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF, INTERINTRA_CDF,
+    INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF, NEWMV_CDF, OBMC_CDF,
+    PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF, SKIP_MODE_CDF,
+    SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
+    UNI_COMP_REF_CDF, UV_MODE_CDF, WEDGE_IDX_CDF, WEDGE_INTERINTRA_CDF, WIENER_RESTORE_CDF,
+    Y_MODE_CDF, ZEROMV_CDF,
 };
 
 /// Every CDF of a tile.
@@ -42,6 +45,25 @@ pub(super) struct Cdfs {
     pub intra_inter: [Cdf<2>; 4],
     /// `single_ref_p1` .. `single_ref_p6`, by neighbour context.
     pub single_ref: [[Cdf<2>; 6]; 3],
+    /// `skip_mode`, by neighbour context.
+    pub skip_mode: [Cdf<2>; 3],
+    /// `comp_mode` and `comp_ref_type`, by neighbour context.
+    pub comp_mode: [Cdf<2>; 5],
+    pub comp_ref_type: [Cdf<2>; 5],
+    /// `uni_comp_ref`, `uni_comp_ref_p1`, `uni_comp_ref_p2`, by neighbour
+    /// context.
+    pub uni_comp_ref: [[Cdf<2>; 3]; 3],
+    /// `comp_ref`, `comp_ref_p1`, `comp_ref_p2`, by neighbour context.
+    pub comp_ref: [[Cdf<2>; 3]; 3],
+    /// `comp_bwdref`, `comp_bwdref_p1`, by neighbour context.
+    pub comp_bwdref: [[Cdf<2>; 2]; 3],
+    /// `compound_mode`, by its context.
+    pub compound_mode: [Cdf<8>; 8],
+    /// `comp_group_idx` and `compound_idx`, by neighbour context.
+    pub comp_group_idx: [Cdf<2>; 6],
+    pub compound_idx: [Cdf<2>; 6],
+    /// `compound_type` (wedge or difference-weighted), by block size.
+    pub compound_type: [Cdf<2>; 22],
     /// `new_mv`, by `NewMvContext`.
     pub new_mv: [Cdf<2>; 6],
     /// `zero_mv`, by `ZeroMvContext`.
@@ -93,6 +115,16 @@ impl Cdfs {
             cfl_alpha: CFL_ALPHA_CDF.cdfs(),
             intra_inter: INTRA_INTER_CDF.cdfs(),
             single_ref: SINGLE_REF_CDF.cdfs(),
+            skip_mode: SKIP_MODE_CDF.cdfs(),
+            comp_mode: COMP_INTER_CDF.cdfs(),
+            comp_ref_type: COMP_REF_TYPE_CDF.cdfs(),
+            uni_comp_ref: UNI_COMP_REF_CDF.cdfs(),
+            comp_ref: COMP_REF_CDF.cdfs(),
+            comp_bwdref: COMP_BWDREF_CDF.cdfs(),
+            compound_mode: INTER_COMPOUND_MODE_CDF.cdfs(),
+            comp_group_idx: COMP_GROUP_IDX_CDF.cdfs(),
+            compound_idx: COMPOUND_IDX_CDF.cdfs(),
+            compound_type: COMPOUND_TYPE_CDF.cdfs(),
             new_mv: NEWMV_CDF.cdfs(),
             zero_mv: ZEROMV_CDF.cdfs(),
             ref_mv: REFMV_CDF.cdfs(),
@@ -138,6 +170,16 @@ impl ResetCounters for Cdfs {
         self.cfl_alpha.reset_counters();
         self.intra_inter.reset_counters();
         self.single_ref.reset_counters();
+        self.skip_mode.reset_counters();
+        self.comp_mode.reset_counters();
+        self.comp_ref_type.reset_counters();
+        self.uni_comp_ref.reset_counters();
+        self.comp_ref.reset_counters();
+        self.comp_bwdref.reset_counters();
+        self.compound_mode.reset_counters();
+        self.comp_group_idx.reset_counters();
+        self.compound_idx.reset_counters();
+        self.compound_type.reset_counters();
         self.new_mv.reset_counters();
         self.zero_mv.reset_counters();
         self.ref_mv.reset_counters();

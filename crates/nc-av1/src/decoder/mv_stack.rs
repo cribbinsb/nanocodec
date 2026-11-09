@@ -250,10 +250,8 @@ pub(crate) fn find_mv_stack(
     frame: &MvFrame,
     block: MvBlock,
 ) -> MvStack {
-    let global = [
-        global_mv(frame, &block, block.refs[0]),
-        global_mv(frame, &block, block.refs[1]),
-    ];
+    // One call site, so `global_mv` stays inlined.
+    let global = block.refs.map(|name| global_mv(frame, &block, name));
     let mut scan = Scan {
         grid,
         field,
@@ -588,7 +586,7 @@ impl<'a> Scan<'a> {
     /// (libaom `is_global_mv_block`).
     fn candidate_mv(&self, cand: &MotionCell, list: usize, target: usize) -> Av1Mv {
         if self.warped_global[target]
-            && cand.mode().is_global()
+            && cand.is_global()
             && cand.width_mi().min(cand.height_mi()) >= MI_8X8 as usize
         {
             self.stack.global[target]
@@ -617,7 +615,7 @@ impl<'a> Scan<'a> {
                 let mv = self.candidate_mv(cand, list, 0);
                 self.push([mv, Av1Mv::ZERO], weight);
                 matched = 1;
-                if count_new && cand.mode().has_new_mv() {
+                if count_new && cand.has_new_mv() {
                     self.new_mv_count += 1;
                 }
             }
@@ -634,7 +632,7 @@ impl<'a> Scan<'a> {
         }
         let pair = [self.candidate_mv(cand, 0, 0), self.candidate_mv(cand, 1, 1)];
         self.push(pair, weight);
-        if count_new && cand.mode().has_new_mv() {
+        if count_new && cand.has_new_mv() {
             self.new_mv_count += 1;
         }
         1

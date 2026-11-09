@@ -54,6 +54,10 @@ pub(super) struct FrameParameters {
     pub global_motion: [GlobalMotion; TOTAL_REFS],
     /// `RefFrameSignBias` per reference name.
     pub sign_bias: [bool; TOTAL_REFS],
+    /// `reference_select`: blocks may be compound.
+    pub reference_select: bool,
+    /// `SkipModeFrame[]` when `skip_mode_present`.
+    pub skip_mode_frames: Option<[i8; 2]>,
 }
 
 /// The block layer's frame parameters for `h`.
@@ -94,6 +98,10 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         force_integer_mv: h.force_integer_mv,
         global_motion: h.global_motion,
         sign_bias: h.sign_bias,
+        reference_select: h.reference_select,
+        skip_mode_frames: h
+            .skip_mode_frames
+            .map(|frames| frames.map(|name| name as i8)),
     })
 }
 
@@ -119,12 +127,6 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     }
     if h.disable_frame_end_update_cdf && !h.disable_cdf_update {
         unsupported("AV1 adaptation without frame-end CDF update")?;
-    }
-    if h.frame_type.is_intra() {
-        return Ok(());
-    }
-    if h.reference_select {
-        unsupported("AV1 compound prediction")?;
     }
     Ok(())
 }

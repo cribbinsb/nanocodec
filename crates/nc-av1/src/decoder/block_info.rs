@@ -1,5 +1,6 @@
 //! The decoder's block state as neighbours see it (AV1 §6.10 `MiSizes`,
-//! `Skips`, `RefFrames`, `YModes` along the above row and left column) and
+//! `Skips`, `SkipModes`, `RefFrames`, `YModes`, `CompGroupIdxs`,
+//! `CompoundIdxs` along the above row and left column) and
 //! the contexts derived from it (§8.3.2). Unlike the encoder's square-only
 //! mode info, cells describe rectangular blocks and two references.
 //!
@@ -56,9 +57,23 @@ const NO_REFERENCE_NIBBLE: u8 = 0;
 const INTRA_NIBBLE: u8 = INTRA_FRAME as u8 + 1;
 /// The smooth intra modes (`SMOOTH_PRED` ..= `SMOOTH_H_PRED`).
 const SMOOTH_MODES: std::ops::RangeInclusive<u8> = 9..=11;
-/// `skip` in [`BlockInfo::mode`]; the low bits hold `YMode`.
+/// `skip` in [`BlockInfo::mode`]; the low bits hold `YMode` of intra
+/// blocks.
 const SKIP_BIT: u8 = 0x80;
 const Y_MODE_MASK: u8 = 0x0f;
+/// `skip_mode`, `comp_group_idx` and `compound_idx` of inter blocks in
+/// [`BlockInfo::mode`].
+const SKIP_MODE_BIT: u8 = 0x10;
+const COMP_GROUP_BIT: u8 = 0x20;
+const COMPOUND_IDX_BIT: u8 = 0x40;
+/// The `comp_mode` context of a block with no neighbours, and the
+/// `comp_ref_type` context where the neighbours say nothing (§8.3.2).
+const COMP_MODE_NO_NEIGHBOURS: usize = 1;
+const COMP_REF_TYPE_DEFAULT: usize = 2;
+/// Largest `comp_group_idx` context.
+const COMP_GROUP_MAX_CONTEXT: usize = 5;
+/// The `compound_idx` context offset of equally distant references.
+const COMPOUND_IDX_EQUAL_DISTANCE: usize = 3;
 
 /// One 4x4 cell: the state of the block covering it, in 4 aligned bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,12 +96,13 @@ impl BlockInfo {
             mode: y_mode | if skip { SKIP_BIT } else { 0 },
         }
     }
-    /// A block predicted from the single reference `reference`.
-    pub(crate) fn single(size: BlockSize, skip: bool, reference: usize) -> Self {
+    /// An inter block predicted from `refs` (`RefFrame[1]` is `NONE` or
+    /// `INTRA_FRAME` unless compound).
+    pub(crate) fn inter(size: BlockSize, skip: bool, refs: [i8; 2], flags: InterFlags) -> Self {
         Self {
             size,
-            refs: reference as u8 + 1,
-            mode: if skip { SKIP_BIT } else { 0 },
+            refs: (refs[0] + 1) as u8 | (((refs[1] + 1) as u8) << REF_NIBBLE_BITS),
+            mode: flags.0 | if skip { SKIP_BIT } else { 0 },
         }
     }
     pub(crate) fn skip(self) -> bool {
@@ -103,10 +119,56 @@ impl BlockInfo {
     pub(crate) fn is_inter(self) -> bool {
         self.refs & REF_NIBBLE_MASK > INTRA_NIBBLE
     }
+    /// `RefFrame[0]`.
+    fn first_reference(self) -> usize {
+        usize::from(self.refs & REF_NIBBLE_MASK) - 1
+    }
+    /// A compound block: `RefFrame[1]` is a reference.
+    fn is_compound(self) -> bool {
+        self.refs >> REF_NIBBLE_BITS > INTRA_NIBBLE
+    }
+    /// Whether `RefFrame[0]` and `RefFrame[1]` point the same way in time
+    /// (`is_samedir_ref_pair` of a compound block).
+    fn unidirectional(self) -> bool {
+        let second = usize::from(self.refs >> REF_NIBBLE_BITS) - 1;
+        backward(self.first_reference()) == backward(second)
+    }
+    fn mode_bit(self, bit: u8) -> bool {
+        self.is_inter() && self.mode & bit != 0
+    }
     /// This block's references as [`ReferenceCounts`] nibbles.
     fn reference_nibbles(self) -> u32 {
         REFERENCE_NIBBLES[usize::from(self.refs)]
     }
+}
+
+/// `skip_mode`, `comp_group_idx` and `compound_idx` of an inter block,
+/// packed as [`BlockInfo`] stores them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InterFlags(u8);
+
+impl InterFlags {
+    /// A single-reference block: all clear (its `compound_idx` is never
+    /// read).
+    pub(crate) const SINGLE: Self = Self(0);
+    /// A compound block's flags.
+    pub(crate) fn new(skip_mode: bool, comp_group_idx: bool, compound_idx: bool) -> Self {
+        let flag = |set: bool, bit: u8| if set { bit } else { 0 };
+        Self(
+            flag(skip_mode, SKIP_MODE_BIT)
+                | flag(comp_group_idx, COMP_GROUP_BIT)
+                | flag(compound_idx, COMPOUND_IDX_BIT),
+        )
+    }
+    pub(crate) fn skip_mode(self) -> bool {
+        self.0 & SKIP_MODE_BIT != 0
+    }
+}
+
+/// A backward reference (`BWDREF_FRAME` ..= `ALTREF_FRAME`, §8.3.2
+/// `check_backward`).
+fn backward(name: usize) -> bool {
+    (BWDREF_FRAME..=ALTREF_FRAME).contains(&name)
 }
 
 /// The [`ReferenceCounts`] nibble one use of the reference stored as
@@ -287,6 +349,130 @@ impl Neighbours {
             (None, None) => 0,
         }
     }
+    /// `skip_mode` context: neighbours coded in skip mode.
+    pub(crate) fn skip_mode_context(&self) -> usize {
+        let skip_mode =
+            |n: Option<BlockInfo>| usize::from(n.is_some_and(|n| n.mode_bit(SKIP_MODE_BIT)));
+        skip_mode(self.above) + skip_mode(self.left)
+    }
+    /// `comp_mode` context (§8.3.2): whether the neighbours are compound,
+    /// intra or predicted from backward references.
+    pub(crate) fn comp_mode_context(&self) -> usize {
+        // A single neighbour's term: backward or intra.
+        let single = |n: BlockInfo| backward(n.first_reference()) || !n.is_inter();
+        match (self.above, self.left) {
+            (Some(a), Some(l)) => match (a.is_compound(), l.is_compound()) {
+                (false, false) => {
+                    usize::from(backward(a.first_reference()) ^ backward(l.first_reference()))
+                }
+                (false, true) => 2 + usize::from(single(a)),
+                (true, false) => 2 + usize::from(single(l)),
+                (true, true) => 4,
+            },
+            (Some(n), None) | (None, Some(n)) => {
+                if n.is_compound() {
+                    3
+                } else {
+                    usize::from(backward(n.first_reference()))
+                }
+            }
+            (None, None) => COMP_MODE_NO_NEIGHBOURS,
+        }
+    }
+    /// `comp_ref_type` context (§8.3.2): whether the neighbours are
+    /// compound blocks of one direction.
+    pub(crate) fn comp_ref_type_context(&self) -> usize {
+        let compound = |n: Option<BlockInfo>| n.is_some_and(|n| n.is_inter() && n.is_compound());
+        let unidirectional =
+            |n: Option<BlockInfo>| compound(n) && n.is_some_and(BlockInfo::unidirectional);
+        let (above, left) = (self.above, self.left);
+        let (above_comp, left_comp) = (compound(above), compound(left));
+        let (above_uni, left_uni) = (unidirectional(above), unidirectional(left));
+        match (above, left) {
+            (Some(a), Some(l)) if a.is_inter() && l.is_inter() => {
+                let same_direction = backward(a.first_reference()) == backward(l.first_reference());
+                match (above_comp, left_comp) {
+                    (false, false) => 1 + 2 * usize::from(same_direction),
+                    (false, true) => {
+                        if left_uni {
+                            3 + usize::from(same_direction)
+                        } else {
+                            1
+                        }
+                    }
+                    (true, false) => {
+                        if above_uni {
+                            3 + usize::from(same_direction)
+                        } else {
+                            1
+                        }
+                    }
+                    (true, true) => match (above_uni, left_uni) {
+                        (false, false) => 0,
+                        (true, true) => {
+                            let bwd = |n: BlockInfo| n.first_reference() == BWDREF_FRAME;
+                            3 + usize::from(bwd(a) == bwd(l))
+                        }
+                        _ => 2,
+                    },
+                }
+            }
+            (Some(_), Some(_)) => {
+                if above_comp {
+                    1 + 2 * usize::from(above_uni)
+                } else if left_comp {
+                    1 + 2 * usize::from(left_uni)
+                } else {
+                    COMP_REF_TYPE_DEFAULT
+                }
+            }
+            _ => {
+                if above_comp {
+                    4 * usize::from(above_uni)
+                } else if left_comp {
+                    4 * usize::from(left_uni)
+                } else {
+                    COMP_REF_TYPE_DEFAULT
+                }
+            }
+        }
+    }
+    /// `comp_group_idx` context (§8.3.2): compound neighbours' own
+    /// `comp_group_idx`, single ones predicted from `ALTREF_FRAME`.
+    pub(crate) fn comp_group_idx_context(&self) -> usize {
+        let term = |n: Option<BlockInfo>| {
+            n.map_or(0, |n| {
+                if n.is_compound() {
+                    usize::from(n.mode_bit(COMP_GROUP_BIT))
+                } else if n.first_reference() == ALTREF_FRAME {
+                    3
+                } else {
+                    0
+                }
+            })
+        };
+        (term(self.above) + term(self.left)).min(COMP_GROUP_MAX_CONTEXT)
+    }
+    /// `compound_idx` context (§8.3.2) of a block whose references are
+    /// `equal_distance` from the frame: compound neighbours' own
+    /// `compound_idx`, single ones predicted from `ALTREF_FRAME`.
+    pub(crate) fn compound_idx_context(&self, equal_distance: bool) -> usize {
+        let term = |n: Option<BlockInfo>| {
+            n.map_or(0, |n| {
+                if n.is_compound() {
+                    usize::from(n.mode_bit(COMPOUND_IDX_BIT))
+                } else {
+                    usize::from(n.first_reference() == ALTREF_FRAME)
+                }
+            })
+        };
+        let base = if equal_distance {
+            COMPOUND_IDX_EQUAL_DISTANCE
+        } else {
+            0
+        };
+        base + term(self.above) + term(self.left)
+    }
     /// How often the neighbours use each reference name, counted once per
     /// inter block for all of its `single_ref_p*` contexts.
     pub(crate) fn reference_counts(&self) -> ReferenceCounts {
@@ -330,6 +516,12 @@ const SINGLE_REF_NIBBLES: [(u32, u32); 6] = {
     masks
 };
 
+/// The groups `uni_comp_ref_p1` compares, as nibble masks.
+const UNI_COMP_REF_P1_NIBBLES: (u32, u32) = (
+    group_nibbles(refs(&[LAST2_FRAME])),
+    group_nibbles(refs(&[LAST3_FRAME, GOLDEN_FRAME])),
+);
+
 /// The neighbours' use of each reference name (§8.3.2 `count_refs`), one
 /// nibble per name, so a group's count is a mask and a multiply.
 #[derive(Debug, Clone, Copy)]
@@ -339,9 +531,19 @@ impl ReferenceCounts {
     fn in_group(self, nibbles: u32) -> u32 {
         (self.0 & nibbles).wrapping_mul(NIBBLE_SUM) >> TOP_NIBBLE_SHIFT
     }
-    /// Context of `single_ref_p<bit + 1>` (§8.3.2 `ref_count_ctx`).
+    /// Context of `single_ref_p<bit + 1>` (§8.3.2 `ref_count_ctx`), which
+    /// the compound reference bits share: `comp_ref` (p3), `comp_ref_p1`
+    /// (p4), `comp_ref_p2` and `uni_comp_ref_p2` (p5), `comp_bwdref` (p2),
+    /// `comp_bwdref_p1` (p6) and `uni_comp_ref` (p1).
     pub(crate) fn single_ref_context(self, bit: usize) -> usize {
-        let (first, second) = SINGLE_REF_NIBBLES[bit];
+        self.compare(SINGLE_REF_NIBBLES[bit])
+    }
+    /// Context of `uni_comp_ref_p1` (§8.3.2): `LAST2_FRAME` against
+    /// `LAST3_FRAME` and `GOLDEN_FRAME`.
+    pub(crate) fn uni_comp_ref_p1_context(self) -> usize {
+        self.compare(UNI_COMP_REF_P1_NIBBLES)
+    }
+    fn compare(self, (first, second): (u32, u32)) -> usize {
         match self.in_group(first).cmp(&self.in_group(second)) {
             std::cmp::Ordering::Less => 0,
             std::cmp::Ordering::Equal => 1,
@@ -470,7 +672,12 @@ mod tests {
         let info = BlockInfo::intra(BlockSize::BLOCK_8X8, true, 12);
         assert!(info.skip() && !info.is_inter());
         assert_eq!(info.y_mode(), 12);
-        let inter = BlockInfo::single(BlockSize::BLOCK_64X64, false, ALTREF_FRAME);
+        let inter = BlockInfo::inter(
+            BlockSize::BLOCK_64X64,
+            false,
+            [ALTREF_FRAME as i8, -1],
+            InterFlags::SINGLE,
+        );
         assert!(!inter.skip() && inter.is_inter());
     }
 
@@ -500,8 +707,18 @@ mod tests {
     fn reference_counts_compare_groups() {
         let size = BlockSize::BLOCK_8X8;
         let n = Neighbours {
-            above: Some(BlockInfo::single(size, false, ALTREF_FRAME)),
-            left: Some(BlockInfo::single(size, false, LAST_FRAME)),
+            above: Some(BlockInfo::inter(
+                size,
+                false,
+                [ALTREF_FRAME as i8, -1],
+                InterFlags::SINGLE,
+            )),
+            left: Some(BlockInfo::inter(
+                size,
+                false,
+                [LAST_FRAME as i8, -1],
+                InterFlags::SINGLE,
+            )),
         };
         let counts = n.reference_counts();
         assert_eq!(counts.single_ref_context(0), 1); // forward 1 = backward 1

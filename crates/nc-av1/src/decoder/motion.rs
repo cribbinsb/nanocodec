@@ -24,45 +24,98 @@ pub(crate) const INTRA_FRAME: i8 = 0;
 /// Rows (columns) above (left of) a block the MV stack reads.
 const CANDIDATE_REACH: usize = 5;
 
-/// The inter `YMode` of a block (§6.10.22). The compound modes join with
-/// compound prediction.
+/// The inter `YMode` of a block (§6.10.22): the four single-reference
+/// modes, then the eight compound modes in `compound_mode` symbol order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[expect(
     clippy::enum_variant_names,
-    reason = "the specification's names (NEARESTMV, NEARMV, GLOBALMV, NEWMV)"
+    reason = "the specification's names (NEARESTMV, NEAR_NEWMV, ...)"
 )]
 pub(crate) enum InterMode {
     #[default]
-    NearestMv = 0,
-    NearMv = 1,
-    GlobalMv = 2,
-    NewMv = 3,
+    NearestMv,
+    NearMv,
+    GlobalMv,
+    NewMv,
+    NearestNearestMv,
+    NearNearMv,
+    NearestNewMv,
+    NewNearestMv,
+    NearNewMv,
+    NewNearMv,
+    GlobalGlobalMv,
+    NewNewMv,
 }
 
 impl InterMode {
-    /// Every mode, by discriminant.
-    const ALL: [Self; 4] = [Self::NearestMv, Self::NearMv, Self::GlobalMv, Self::NewMv];
+    /// The compound modes in `compound_mode` symbol order.
+    pub(crate) const COMPOUND: [Self; 8] = [
+        Self::NearestNearestMv,
+        Self::NearNearMv,
+        Self::NearestNewMv,
+        Self::NewNearestMv,
+        Self::NearNewMv,
+        Self::NewNearMv,
+        Self::GlobalGlobalMv,
+        Self::NewNewMv,
+    ];
 
     /// A mode that codes a vector difference (libaom
     /// `have_newmv_in_inter_mode`): counted for the `new_mv` context.
     pub(crate) fn has_new_mv(self) -> bool {
-        self == Self::NewMv
+        matches!(
+            self,
+            Self::NewMv
+                | Self::NearestNewMv
+                | Self::NewNearestMv
+                | Self::NearNewMv
+                | Self::NewNearMv
+                | Self::NewNewMv
+        )
     }
-    /// `GLOBALMV` (or `GLOBAL_GLOBALMV`).
+    /// `GLOBALMV` or `GLOBAL_GLOBALMV`.
     pub(crate) fn is_global(self) -> bool {
-        self == Self::GlobalMv
+        matches!(self, Self::GlobalMv | Self::GlobalGlobalMv)
+    }
+    /// `has_nearmv()` (§5.11.23): `drl_mode` picks among the near
+    /// candidates.
+    pub(crate) fn has_near_mv(self) -> bool {
+        matches!(
+            self,
+            Self::NearMv | Self::NearNearMv | Self::NearNewMv | Self::NewNearMv
+        )
+    }
+    /// The single-reference mode of list `list` (§5.11.26 `get_mode`).
+    pub(crate) fn single(self, list: usize) -> Self {
+        match (self, list) {
+            (Self::NearestNearestMv, _) | (Self::NearestNewMv, 0) | (Self::NewNearestMv, 1) => {
+                Self::NearestMv
+            }
+            (Self::NearNearMv, _) | (Self::NearNewMv, 0) | (Self::NewNearMv, 1) => Self::NearMv,
+            (Self::GlobalGlobalMv, _) => Self::GlobalMv,
+            (
+                Self::NewNewMv
+                | Self::NearestNewMv
+                | Self::NearNewMv
+                | Self::NewNearestMv
+                | Self::NewNearMv,
+                _,
+            ) => Self::NewMv,
+            (single, _) => single,
+        }
     }
 }
 
 /// Fields of [`MotionCell`]'s packed `info`: block width and height
-/// (log2 of 4x4 units), inter mode, vertical and horizontal filter.
+/// (log2 of 4x4 units), the two properties of the inter mode later blocks
+/// ask about (each one bit test), vertical and horizontal filter.
 const WIDTH_SHIFT: u32 = 0;
 const HEIGHT_SHIFT: u32 = 3;
-const MODE_SHIFT: u32 = 6;
+const GLOBAL_MODE_BIT: u16 = 1 << 6;
+const NEW_MV_MODE_BIT: u16 = 1 << 7;
 const FILTER_Y_SHIFT: u32 = 10;
 const FILTER_X_SHIFT: u32 = 12;
 const SIZE_MASK: u16 = 7;
-const MODE_MASK: u16 = 15;
 const FILTER_MASK: u16 = 3;
 
 /// One 4x4 unit: the block covering it, in 12 bytes padded to 16 so that
@@ -76,7 +129,7 @@ pub(crate) struct MotionCell {
     /// `RefFrames[][][list]`: [`INTRA_FRAME`] and [`NONE_FRAME`] for
     /// intra blocks, [`INTRA_FRAME`] second for inter-intra.
     pub refs: [i8; 2],
-    /// Size, mode and filters, packed (`*_SHIFT`).
+    /// Size, mode properties and filters, packed (`*_SHIFT`, `*_BIT`).
     info: u16,
 }
 
@@ -91,7 +144,12 @@ impl MotionCell {
     ) -> Self {
         let info = (u16::from(size.width_mi_log2()) << WIDTH_SHIFT)
             | (u16::from(size.height_mi_log2()) << HEIGHT_SHIFT)
-            | ((mode as u16) << MODE_SHIFT)
+            | if mode.is_global() { GLOBAL_MODE_BIT } else { 0 }
+            | if mode.has_new_mv() {
+                NEW_MV_MODE_BIT
+            } else {
+                0
+            }
             | ((filters.y as u16) << FILTER_Y_SHIFT)
             | ((filters.x as u16) << FILTER_X_SHIFT);
         Self { mv, refs, info }
@@ -117,9 +175,13 @@ impl MotionCell {
     pub(crate) fn height_mi(&self) -> usize {
         1 << ((self.info >> HEIGHT_SHIFT) & SIZE_MASK)
     }
-    /// The block's inter mode (meaningless for intra blocks).
-    pub(crate) fn mode(&self) -> InterMode {
-        InterMode::ALL[usize::from((self.info >> MODE_SHIFT) & MODE_MASK)]
+    /// [`InterMode::has_new_mv`] of the block's mode.
+    pub(crate) fn has_new_mv(&self) -> bool {
+        self.info & NEW_MV_MODE_BIT != 0
+    }
+    /// [`InterMode::is_global`] of the block's mode.
+    pub(crate) fn is_global(&self) -> bool {
+        self.info & GLOBAL_MODE_BIT != 0
     }
     /// The block's interpolation filters (`InterpFilters`).
     pub(crate) fn filters(&self) -> Av1Filters {
@@ -170,5 +232,33 @@ impl MotionGrid {
         for row in rows {
             row[..w4].fill(cell);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The flag bits answer the specification's mode sets, and the
+    /// compound modes split into the single modes `get_mode` names.
+    #[test]
+    fn mode_flags_and_lists_follow_the_spec() {
+        use InterMode::*;
+        for mode in [NearestMv, NearMv, GlobalMv, NewMv]
+            .into_iter()
+            .chain(InterMode::COMPOUND)
+        {
+            let lists = [mode.single(0), mode.single(1)];
+            let new = lists.contains(&NewMv);
+            let global = lists.contains(&GlobalMv);
+            assert_eq!(mode.has_new_mv(), new, "{mode:?}");
+            assert_eq!(mode.is_global(), global, "{mode:?}");
+        }
+        assert_eq!([NearNewMv.single(0), NearNewMv.single(1)], [NearMv, NewMv]);
+        assert_eq!(
+            [NewNearestMv.single(0), NewNearestMv.single(1)],
+            [NewMv, NearestMv]
+        );
+        assert!(NearNearMv.has_near_mv() && !NewNewMv.has_near_mv());
     }
 }

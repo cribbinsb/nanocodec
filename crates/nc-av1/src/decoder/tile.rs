@@ -1,8 +1,8 @@
 //! Tile decoding: the partition walk, block syntax, prediction and
 //! residuals of one tile (AV1 §5.11, §7.11–7.13), and the loop filters
-//! run on the result. Intra blocks (`intra`, `residual`) and
-//! single-reference inter blocks (`inter`, `inter_pred`,
-//! `inter_residual`) of every size are decoded. Frame headers outside the
+//! run on the result. Intra blocks (`intra`, `residual`) and inter
+//! blocks (`inter`, `inter_pred`, `inter_residual`) of every size are
+//! decoded. Frame headers outside the
 //! subset are rejected earlier by `subset`.
 use super::availability::DecodedUnits;
 use super::block_info::{BlockContexts, BlockInfo, ChromaSmooth, Neighbours, TxContexts};
@@ -12,7 +12,7 @@ use super::cdf::Cdfs;
 use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
 use super::frame_header::{INTRA_FRAME, TOTAL_REFS};
-use super::motion::{InterMode, MotionCell, MotionGrid};
+use super::motion::{MotionCell, MotionGrid};
 use super::motion_field::{MotionField, SavedMotion};
 use super::mv_stack::MvFrame;
 use super::subset::FrameParameters;
@@ -129,6 +129,8 @@ pub(super) struct SequenceTools {
 
 /// Luma samples per mode-info unit (`MI_SIZE`).
 const MI_SIZE: usize = 1 << MI_SIZE_LOG2;
+/// Smallest side of skip-mode blocks (8 samples), 4x4 units.
+const SKIP_MODE_MIN_MI: usize = 2;
 /// 4x4 units per side of the largest superblock.
 const MAX_SUPERBLOCK_MI: usize = 32;
 /// Partition contexts per block size (§8.3.2: above and left flags).
@@ -433,8 +435,8 @@ impl<'a> FrameDecoder<'a> {
             (false, false) => Partition::Vert,
         })
     }
-    /// One coded block (`decode_block()`, §5.11.5): `skip`, `cdef_idx`,
-    /// `is_inter`, then an intra block of any size or a square inter block.
+    /// One coded block (`decode_block()`, §5.11.5): `skip_mode`, `skip`,
+    /// `cdef_idx`, `is_inter`, then an intra or inter block.
     fn leaf(
         &mut self,
         r: &mut SymbolReader<'_>,
@@ -445,17 +447,35 @@ impl<'a> FrameDecoder<'a> {
         let block = BlockPos::new(mi_col, mi_row, size);
         let inter_frame = self.header.kind == FrameKind::Inter;
         let near = self.maps.blocks.neighbours(mi_col, mi_row);
-        let skip = r.boolean(&mut self.cdfs.skip[near.skip_context()])?;
+        let skip_mode = self.header.skip_mode_frames.is_some()
+            && inter_frame
+            && self.read_skip_mode(r, size, near)?;
+        let skip = skip_mode || r.boolean(&mut self.cdfs.skip[near.skip_context()])?;
         if !skip {
             self.read_cdef(r, (mi_col, mi_row), block.units())?;
         }
-        let inter =
-            inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
+        let inter = skip_mode
+            || inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
         if inter {
-            self.inter_block(r, block, near, skip)
+            self.inter_block(r, block, near, skip, skip_mode)
         } else {
             self.intra_block(r, block, near, skip)
         }
+    }
+    /// `read_skip_mode()` (§5.11.10) in a frame with `skip_mode_present`:
+    /// blocks of 8x8 and up code it; skip-mode blocks are skipped compound
+    /// blocks.
+    // Out of line: our own streams never code skip mode.
+    #[cold]
+    #[inline(never)]
+    fn read_skip_mode(
+        &mut self,
+        r: &mut SymbolReader<'_>,
+        size: BlockSize,
+        near: Neighbours,
+    ) -> Result<bool, DecodeError> {
+        Ok(size.width_mi().min(size.height_mi()) >= SKIP_MODE_MIN_MI
+            && r.boolean(&mut self.cdfs.skip_mode[near.skip_mode_context()])?)
     }
     /// An intra block (§5.11.7, §5.11.22): its modes, transform size and
     /// residual, then the state later blocks and the loop filters read.
@@ -502,26 +522,28 @@ impl<'a> FrameDecoder<'a> {
         }
         Ok(())
     }
-    /// A single-reference inter block (§5.11.23): its mode info,
-    /// transform sizes, prediction and residual, then the state later
-    /// blocks and the loop filters read.
+    /// An inter block (§5.11.23): its mode info, transform sizes,
+    /// prediction and residual, then the state later blocks and the loop
+    /// filters read.
     fn inter_block(
         &mut self,
         r: &mut SymbolReader<'_>,
         block: BlockPos,
         near: Neighbours,
         skip: bool,
+        skip_mode: bool,
     ) -> Result<(), DecodeError> {
-        let modes = self.inter_modes(r, block, near)?;
+        let modes = self.inter_modes(r, block, near, skip_mode)?;
         let at = (block.mi_col, block.mi_row);
         // Recorded first: the chroma of 4-sample-wide blocks reads it.
         self.record_motion(block, modes.cell(block.size));
         self.read_inter_tx(r, block, skip)?;
         let reference = modes.refs[0] as usize;
-        // `GLOBALMV` is mode type 0, the other inter modes 1.
+        // `GLOBALMV` and `GLOBAL_GLOBALMV` are mode type 0, the other
+        // inter modes 1.
         let levels = self
             .levels
-            .get(reference, usize::from(modes.mode != InterMode::GlobalMv));
+            .get(reference, usize::from(!modes.mode.is_global()));
         let edge_block = EdgeBlock {
             size: block.size,
             skipped_inter: skip,
@@ -537,7 +559,7 @@ impl<'a> FrameDecoder<'a> {
         self.maps.blocks.fill(
             block.mi_col,
             block.mi_row,
-            BlockInfo::single(block.size, skip, reference),
+            BlockInfo::inter(block.size, skip, modes.refs, modes.flags),
         );
         let units = block.units();
         self.decoded.mark(at, units);

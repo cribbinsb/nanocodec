@@ -274,6 +274,8 @@ impl Decoder {
             allow_warped_motion: header.allow_warped_motion,
             interintra: seq.enable_interintra_compound,
             dual_filter: seq.enable_dual_filter,
+            masked_compound: seq.enable_masked_compound,
+            jnt_comp: seq.enable_jnt_comp,
             use_ref_frame_mvs: header.use_ref_frame_mvs,
             ref_offsets: std::array::from_fn(|name| {
                 frame_header::relative_distance(seq, header.order_hint, header.order_hints[name])

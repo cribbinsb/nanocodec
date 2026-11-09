@@ -1,8 +1,10 @@
-//! Prediction of single-reference inter blocks (AV1 §7.11.3): translation
-//! with the block's interpolation filters (§7.11.3.3–4), local and global
-//! warps (§7.11.3.5), chroma of blocks 4 samples wide or high from the
-//! vectors of every block its 4x4 chroma covers (§7.11.3.1), overlapped
-//! block motion compensation (§7.11.3.10) and inter-intra (§7.11.3.13–14).
+//! Prediction of inter blocks (AV1 §7.11.3): translation with the block's
+//! interpolation filters (§7.11.3.3–4), local and global warps
+//! (§7.11.3.5), chroma of blocks 4 samples wide or high from the vectors
+//! of every block its 4x4 chroma covers (§7.11.3.1), overlapped block
+//! motion compensation (§7.11.3.10), inter-intra (§7.11.3.13–14), and the
+//! blends of compound blocks: average, distance weights (§7.11.3.15),
+//! wedge and difference-weighted masks (§7.11.3.11–12, §7.11.3.14).
 //!
 //! Reference samples outside the frame repeat its edge (the spec's `Clip3`
 //! of reference coordinates): reconstructions are edge-replicated beyond
@@ -14,17 +16,24 @@
 //! `THIRD_PARTY.md`).
 use super::super::frame_header::WarpType;
 use super::super::motion::MotionCell;
-use super::inter::{InterIntra, InterModes, MAX_NEIGHBOR_OBMC, MotionMode, wedge_used};
+use super::inter::{
+    CompoundType, InterIntra, InterModes, MAX_NEIGHBOR_OBMC, MotionMode, WarpModel, wedge_used,
+};
 use super::{BlockPos, FrameDecoder, MI_SIZE};
 use crate::backend::Av1Mv;
 use nc_common::decode::DecodeError;
 use nc_common::{Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
-use nc_dsp::av1_mc::blend::{Av1Mask, Av1ObmcEdge, av1_blend_interintra, av1_obmc_blend};
+use nc_dsp::av1_mc::blend::{
+    Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_blend_average, av1_blend_distance,
+    av1_blend_interintra, av1_blend_mask, av1_distance_weights, av1_obmc_blend,
+};
 use nc_dsp::av1_mc::convolve::Av1McAxis;
 use nc_dsp::av1_mc::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filters};
-use nc_dsp::av1_mc::mask::{Av1InterIntraMode, Av1WedgeMasks, av1_interintra_smooth_mask};
-use nc_dsp::av1_mc::warp::{Av1Shear, av1_setup_shear, av1_warp};
+use nc_dsp::av1_mc::mask::{
+    Av1InterIntraMode, Av1WedgeMasks, av1_difference_weight_mask, av1_interintra_smooth_mask,
+};
+use nc_dsp::av1_mc::warp::{Av1Shear, av1_setup_shear, av1_warp, av1_warp_compound};
 use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, IntraKind};
 
 /// 1/16-sample positions per sample (`1 << SUBPEL_BITS`).
@@ -47,8 +56,10 @@ pub(in super::super) struct PredictionScratch {
     window: Vec<u8>,
     /// Neighbour predictions of OBMC and intra predictions of inter-intra.
     block: Vec<u8>,
-    /// Smooth inter-intra masks.
+    /// Smooth inter-intra masks and difference-weighted compound masks.
     mask: Vec<u8>,
+    /// The two predictions of a compound block, at compound precision.
+    compound: [Vec<i16>; 2],
     /// The wedge masks, built on first use.
     wedges: Option<Box<Av1WedgeMasks>>,
 }
@@ -58,6 +69,28 @@ pub(in super::super) struct PredictionScratch {
 pub(super) struct PlaneReference<'p> {
     pub plane: &'p Plane,
     pub size: (usize, usize),
+}
+
+/// Where the block at plane sample (`x`, `y`) of a plane subsampled by
+/// `sub`, displaced by luma vector `mv`, reads its reference (§7.11.3.3
+/// unscaled): the top-left of its filter window and its subsample phases.
+#[expect(
+    clippy::inline_always,
+    reason = "part of `translate`, which is always inlined"
+)]
+#[inline(always)]
+fn window_position(
+    (x, y): (usize, usize),
+    mv: Av1Mv,
+    (sub_x, sub_y): (bool, bool),
+) -> ((isize, isize), (Av1McAxis, Av1McAxis)) {
+    // Positions in 1/16 samples of the plane (`mv * 2 >> sub`).
+    let pos_x = ((x as i32) << SUBPEL_BITS) + i32::from(mv.col) * (2 >> u32::from(sub_x));
+    let pos_y = ((y as i32) << SUBPEL_BITS) + i32::from(mv.row) * (2 >> u32::from(sub_y));
+    let axis = |pos: i32| Av1McAxis::unscaled((pos & (SUBPEL_SHIFTS - 1)) as usize);
+    let x0 = (pos_x >> SUBPEL_BITS) as isize - AV1_FILTER_BEFORE as isize;
+    let y0 = (pos_y >> SUBPEL_BITS) as isize - AV1_FILTER_BEFORE as isize;
+    ((x0, y0), (axis(pos_x), axis(pos_y)))
 }
 
 /// Predict the `w`x`h` block at plane sample (`x`, `y`) of a plane
@@ -76,24 +109,41 @@ fn translate(
     (x, y): (usize, usize),
     (w, h): (usize, usize),
     mv: Av1Mv,
-    (sub_x, sub_y): (bool, bool),
+    sub: (bool, bool),
     filters: Av1Filters,
     dst: &mut PlaneViewMut<'_>,
 ) {
-    // Positions in 1/16 samples of the plane (`mv * 2 >> sub`).
-    let pos_x = ((x as i32) << SUBPEL_BITS) + i32::from(mv.col) * (2 >> u32::from(sub_x));
-    let pos_y = ((y as i32) << SUBPEL_BITS) + i32::from(mv.row) * (2 >> u32::from(sub_y));
-    let axis = |pos: i32| Av1McAxis::unscaled((pos & (SUBPEL_SHIFTS - 1)) as usize);
-    let x0 = (pos_x >> SUBPEL_BITS) as isize - AV1_FILTER_BEFORE as isize;
-    let y0 = (pos_y >> SUBPEL_BITS) as isize - AV1_FILTER_BEFORE as isize;
+    let ((x0, y0), axes) = window_position((x, y), mv, sub);
     let (span_w, span_h) = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
-    let axes = (axis(pos_x), axis(pos_y));
     if let Some(view) = reference.plane.region(x0, y0, span_w, span_h) {
         dsp.av1_predict(filters, &view, (w, h), axes, dst);
         return;
     }
     let view = gather(reference, window, (x0, y0), (span_w, span_h));
     dsp.av1_predict(filters, &view, (w, h), axes, dst);
+}
+
+/// [`translate`] at compound precision into `dst` (`h` rows of `w`): one
+/// of a compound block's two predictions.
+#[allow(clippy::too_many_arguments)]
+fn translate_compound(
+    dsp: &Dsp,
+    reference: PlaneReference<'_>,
+    window: &mut Vec<u8>,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    mv: Av1Mv,
+    sub: (bool, bool),
+    filters: Av1Filters,
+    dst: &mut [i16],
+) {
+    let ((x0, y0), axes) = window_position((x, y), mv, sub);
+    let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+    let view = match reference.plane.region(x0, y0, span.0, span.1) {
+        Some(view) => view,
+        None => gather(reference, window, (x0, y0), span),
+    };
+    dsp.av1_predict_compound(filters, &view, (w, h), axes, dst, w);
 }
 
 /// The `w`x`h` window at (`x0`, `y0`) of a reference plane with clamped
@@ -144,13 +194,20 @@ impl<'a> FrameDecoder<'a> {
         })
     }
 
-    /// The warp a block of `modes` uses for a `w`x`h` plane block.
-    fn warp(&self, block: BlockPos, modes: &InterModes, (w, h): (usize, usize)) -> Option<Warp> {
+    /// The warp a block of `modes` with local model `local` uses for a
+    /// `w`x`h` plane block of its first reference.
+    fn warp(
+        &self,
+        block: BlockPos,
+        modes: &InterModes,
+        local: Option<WarpModel>,
+        (w, h): (usize, usize),
+    ) -> Option<Warp> {
         if w < WARP_MIN_SIDE || h < WARP_MIN_SIDE || self.header.force_integer_mv {
             return None;
         }
-        if let MotionMode::Warped(Some(model)) = modes.motion {
-            return Some(Warp {
+        if let MotionMode::Warped = modes.motion {
+            return local.map(|model| Warp {
                 params: model.params,
                 shear: model.shear,
             });
@@ -158,7 +215,12 @@ impl<'a> FrameDecoder<'a> {
         if !self.global_warp_block(block.size, modes) {
             return None;
         }
-        let gm = &self.header.global_motion[modes.refs[0] as usize];
+        self.global_warp(modes.refs[0])
+    }
+
+    /// The global warp of reference `name`, if its model is valid.
+    fn global_warp(&self, name: i8) -> Option<Warp> {
+        let gm = &self.header.global_motion[name as usize];
         debug_assert!(gm.kind > WarpType::Translation);
         av1_setup_shear(&gm.params).map(|shear| Warp {
             params: gm.params,
@@ -173,19 +235,26 @@ impl<'a> FrameDecoder<'a> {
         block: BlockPos,
         modes: &InterModes,
     ) -> Result<(), DecodeError> {
+        if let Some(kind) = modes.compound {
+            return self.predict_compound(block, modes, kind);
+        }
         let translated = matches!(modes.motion, MotionMode::Simple)
             && modes.interintra.is_none()
             && !self.global_warp_block(block.size, modes);
         if translated && !(block.has_chroma() && self.sub8x8_chroma(block)) {
             return self.predict_translation(block, modes);
         }
-        self.predict_plane(block, modes, PlaneIndex::Y)?;
+        let local = match modes.motion {
+            MotionMode::Warped => self.local_warp(block, modes),
+            _ => None,
+        };
+        self.predict_plane(block, modes, local, PlaneIndex::Y)?;
         if block.has_chroma() {
             for plane in [PlaneIndex::U, PlaneIndex::V] {
                 if self.sub8x8_chroma(block) {
                     self.predict_sub8x8_chroma(block, plane)?;
                 } else {
-                    self.predict_plane(block, modes, plane)?;
+                    self.predict_plane(block, modes, local, plane)?;
                 }
             }
         }
@@ -228,7 +297,7 @@ impl<'a> FrameDecoder<'a> {
                 &mut self.maps.prediction.window,
                 origin,
                 size,
-                modes.mv,
+                modes.mv[0],
                 (ss == 1, ss == 1),
                 modes.filters,
                 &mut dst,
@@ -257,16 +326,18 @@ impl<'a> FrameDecoder<'a> {
         )
     }
 
-    /// Predict one plane of the block from its own motion.
+    /// Predict one plane of the block from its own motion (and local warp
+    /// model `local` of a `WARPED_CAUSAL` block).
     fn predict_plane(
         &mut self,
         block: BlockPos,
         modes: &InterModes,
+        local: Option<WarpModel>,
         plane: PlaneIndex,
     ) -> Result<(), DecodeError> {
         let (origin, size) = Self::plane_block(block, plane);
         let sub = plane != PlaneIndex::Y;
-        let warp = self.warp(block, modes, size);
+        let warp = self.warp(block, modes, local, size);
         let reference = self.plane_reference(modes.refs[0], plane)?;
         let mut dst = self
             .recon
@@ -297,7 +368,7 @@ impl<'a> FrameDecoder<'a> {
                 &mut self.maps.prediction.window,
                 origin,
                 size,
-                modes.mv,
+                modes.mv[0],
                 (sub, sub),
                 modes.filters,
                 &mut dst,
@@ -305,6 +376,140 @@ impl<'a> FrameDecoder<'a> {
         }
         if let Some(interintra) = modes.interintra {
             self.interintra(block, plane, interintra, (origin, size))?;
+        }
+        Ok(())
+    }
+
+    /// Predict every plane of a compound block (8x8 or larger, so each
+    /// carries its chroma) from both references and blend them as `kind`
+    /// says (§7.11.3.1).
+    // Out of line: our own streams have no compound blocks, and inlined
+    // this grows the single-reference path the block walk inlines.
+    #[cold]
+    #[inline(never)]
+    fn predict_compound(
+        &mut self,
+        block: BlockPos,
+        modes: &InterModes,
+        kind: CompoundType,
+    ) -> Result<(), DecodeError> {
+        let luma = (block.size.width(), block.size.height());
+        for plane in PlaneIndex::ALL {
+            let (origin, size) = Self::plane_block(block, plane);
+            let sub = plane != PlaneIndex::Y;
+            for list in 0..2 {
+                self.predict_one_of_two(block, modes, list, plane, (origin, size))?;
+            }
+            let scratch = &mut self.maps.prediction;
+            let [first, second] = &scratch.compound;
+            let p0 = Av1CompoundPred {
+                data: first,
+                stride: size.0,
+            };
+            let p1 = Av1CompoundPred {
+                data: second,
+                stride: size.0,
+            };
+            let mut dst = self
+                .recon
+                .plane_mut(plane)
+                .region_mut(origin.0 as isize, origin.1 as isize, size.0, size.1)
+                .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
+            match kind {
+                CompoundType::Average => av1_blend_average(p0, p1, size, &mut dst),
+                CompoundType::Distance => {
+                    let offsets = &self.inter_tools.ref_offsets;
+                    let weights = av1_distance_weights(
+                        offsets[modes.refs[0] as usize],
+                        offsets[modes.refs[1] as usize],
+                    );
+                    av1_blend_distance(p0, p1, weights, size, &mut dst);
+                }
+                CompoundType::Wedge { index, sign } => {
+                    let wedges = scratch.wedges.get_or_insert_with(Default::default);
+                    let mask = Av1Mask {
+                        data: wedges
+                            .mask(luma, sign, usize::from(index))
+                            .ok_or(DecodeError::Malformed("AV1 wedge size"))?,
+                        stride: luma.0,
+                        sub_x: sub,
+                        sub_y: sub,
+                    };
+                    av1_blend_mask(p0, p1, mask, size, &mut dst);
+                }
+                CompoundType::DifferenceWeighted { inverse } => {
+                    // The luma predictions set the mask of every plane.
+                    if !sub {
+                        scratch.mask.clear();
+                        scratch.mask.resize(luma.0 * luma.1, 0);
+                        av1_difference_weight_mask(p0, p1, inverse, luma, &mut scratch.mask);
+                    }
+                    let mask = Av1Mask {
+                        data: &scratch.mask,
+                        stride: luma.0,
+                        sub_x: sub,
+                        sub_y: sub,
+                    };
+                    av1_blend_mask(p0, p1, mask, size, &mut dst);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Predict list `list` of a compound block's plane block at `origin`
+    /// into the compound scratch: a global warp of a `GLOBAL_GLOBALMV`
+    /// block, or translation.
+    fn predict_one_of_two(
+        &mut self,
+        block: BlockPos,
+        modes: &InterModes,
+        list: usize,
+        plane: PlaneIndex,
+        (origin, size): ((usize, usize), (usize, usize)),
+    ) -> Result<(), DecodeError> {
+        let sub = plane != PlaneIndex::Y;
+        let reference = self.plane_reference(modes.refs[list], plane)?;
+        let warp = (size.0 >= WARP_MIN_SIDE
+            && size.1 >= WARP_MIN_SIDE
+            && !self.header.force_integer_mv
+            && self.global_warp_list(block.size, modes, list))
+        .then(|| self.global_warp(modes.refs[list]))
+        .flatten();
+        let scratch = &mut self.maps.prediction;
+        let dst = &mut scratch.compound[list];
+        dst.clear();
+        dst.resize(size.0 * size.1, 0);
+        match warp {
+            Some(warp) => {
+                let view = reference
+                    .plane
+                    .region(0, 0, reference.size.0, reference.size.1)
+                    .ok_or(DecodeError::Malformed(
+                        "AV1 reference smaller than its frame",
+                    ))?;
+                av1_warp_compound(
+                    &view,
+                    &warp.params,
+                    warp.shear,
+                    origin,
+                    size,
+                    (sub, sub),
+                    dst,
+                    size.0,
+                );
+            }
+            None => translate_compound(
+                self.dsp,
+                reference,
+                &mut scratch.window,
+                origin,
+                size,
+                modes.mv[list],
+                (sub, sub),
+                modes.filters,
+                dst,
+            ),
         }
         Ok(())
     }
@@ -414,7 +619,7 @@ impl<'a> FrameDecoder<'a> {
             let luma = (block.size.width(), block.size.height());
             Av1Mask {
                 data: wedges
-                    .mask(luma, false, index)
+                    .mask(luma, false, usize::from(index))
                     .ok_or(DecodeError::Malformed("AV1 wedge size"))?,
                 stride: luma.0,
                 sub_x: sub,
