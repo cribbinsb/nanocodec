@@ -1,0 +1,99 @@
+# Low-level pass: CPU overhead, data layout, build settings (lowlevel agent, 2026-11-09)
+
+Worktree `~/nanocodec-data/worktrees/lowlevel`, target `~/nanocodec-data/targets/lowlevel`,
+data `~/nanocodec-data/work/lowlevel/` (PC) and the same path on the Jetson.
+
+Tools (PC, `work/lowlevel/tools/`): `ident.sh A B` (byte identity, 5 codecs Default +
+av1-fast/hevc-fast/h264-balanced, 2 clips x 2 QPs + CBR, 30 f, 4 jobs), `ship.sh NAME [REV]`
+(send a revision or the working tree to the Jetson as `~/nanocodec-tools/src/ll-NAME`),
+`mkbase.sh REV NAME`, `cgfn.py` (per-function cachegrind totals, optional minus a second
+file). Jetson (`work/lowlevel/`): `build.sh NAME...` (profiling profile under the shared
+build lock), `ab.py A B [codec[:preset]...]` (CPU ms/frame, 150 f crowd 720p, rate-matched
+QPs, core 3, rotated rounds, `ROUNDS=n`), `prof.sh BIN TAG` (perf stat counters + perf
+record for 5 codecs), `tlb.sh`.
+
+## Profile (base e564cf39, crowd 720p, rate-matched QPs)
+
+Jetson perf stat, 60 f, Default: IPC about 2.5 in every codec; `stall_backend_mem` 12-15 %
+of cycles; branch mispredictions 0.6 % of instructions; L1D TLB refills about twice the
+L1D cache refills (AV1: 57M vs 30M per 60 frames), but almost all hit the L2 TLB (page
+walks under 1M).
+
+Shared-engine items (Jetson cycles, AV1 / HEVC Default): `decide_inter_leaf` self 3.1 /
+3.9 % (the inlined ranking; cachegrind shows ~3 branch mispredicts per leaf),
+`Measurer::measure` self 1.6 / 1.6 % (x86: ~100 instructions of glue per call),
+`analyze_written_timed` self 1.2 %, `__memcpy_generic` 3.6 / 3.2 %.
+
+x86 cachegrind (D1 32 KiB) shows few cache misses outside the motion-search reference
+reads (`sad_grid_best_64x64`, `variance_w*`); x86 is not memory-bound here.
+
+## size_of audit (bytes)
+
+| struct | size | owner | note |
+|---|---|---|---|
+| AV2 `deblock::edges::BlockEdges` | 32 | AV2 | usize fields |
+| AV2 `mv_refs::Cell` | 24 | AV2 | align 8 |
+| VP9 `CodedTx` | 64 | VP9 | |
+| VP9 `ModeInfo` | 20 | VP9 | `Option<(InterMode, Mv)>` |
+| H.264 `MbInfo` | 62 | H.264 | per macroblock (3600 at 720p, referenced, not copied): not worth shrinking |
+| HEVC `grid::Cell` | 20 | HEVC | u32 cu/tu ids |
+| AV1 `ModeInfo` | 16 -> **10** | lowlevel | landed f6d00fcb |
+| AV1 `cdef::Unit` | 24 | lowlevel | per-frame list, streamed once per strength: left as is |
+| engine `Block` | 24 | | passed by reference |
+| engine `Measurer` | 160 | | one per block |
+| `BlockStats` | 16 | | `Option<u32>` |
+| `SbStats` / `AggregatedBlock` | 28 / 12 | | |
+| `Mv`, `MotionBlock`, `Variance`, `PredictionMode` | 4-8 | | already compact |
+
+The AV2/VP9/HEVC items were routed to their owners by the coordinator.
+
+## Landed (byte-identical: ident.sh 48/48, AV1 syntax stress 192/192)
+
+| commit | change | Jetson CPU (3-5 rounds) | x86 callgrind (6 f) |
+|---|---|---|---|
+| e5e3da57 | `BlockSize::width/height` by shift; `Mv::full_pel`/`fraction` by shift and mask | H.264 -0.5, HEVC -1.6, AV1 -1.1, VP9 -0.4, AV2 -0.7 % | -1.24 / -0.44 / -0.34 / -0.17 / -0.16 % |
+| 716e48a5 | branch-free candidate-list scans (`holds`, `Mv::bits`) | H.264 0.0, HEVC -0.2, AV1 -0.5 % | +0.1 % instr., AV1 branch misses -3.5 % |
+| f6d00fcb | AV1 `Av1Mv` i16 (`ModeInfo` 16 -> 10 B, `MvStack` smaller) | AV1 -0.9 % Default, -1.6 % Fast (5 rounds) | 0.0 % |
+| (this landing) | analysed pictures keep an 8-sample chroma border (`Picture::with_borders`), not 98: ~0.45 MB fewer border stores per 720p frame | 5 rounds: H.264 +0.6, HEVC 0.0, HEVC Fast -0.1, AV1 0.0, AV1 Fast +0.1 % (noise) | memset/memcpy bytes only |
+
+The chroma-border change is neutral on the Jetson at 720p (`extend_borders` is only
+0.2-0.3 % of HEVC Fast cycles on crowd); it is landed for WASM, where the WASM agent
+measured `extend_borders` at ~7 % of a 360p H.264 encode (analyser ingest 43 % of that).
+Verified with `syntax_stress.py --quick` (256/256) as well as the identity set.
+
+## Measured and rejected
+
+- 2 MiB alignment of large planes (transparent huge pages, `always` on L4T): L1D TLB
+  refills -85 %, but CPU time unchanged (-0.05..+0.33 %), because the refills hit the L2
+  TLB. Not landed. `GLIBC_TUNABLES=glibc.malloc.hugetlb=1` changes nothing either.
+- `-C target-cpu=cortex-a78` (Jetson): -0.8..+1.3 % per codec, noise. The dotprod
+  kernels already dispatch at run time, so there is nothing to gain. Keep generic aarch64.
+- AV1 CDEF search filtering luma in place (no trial plane): x86 -0.4 % instructions,
+  Jetson AV1 +0.3/+0.8 % Default, +0.7 % Fast. Not landed.
+- `Plane::extend_borders` filling only the requested border (not the 64-aligned slack):
+  breaks conformance (syntax stress 106/256). Reference chroma (border 32, padded to 64)
+  is read past its requested border by motion compensation near the clamp limit, so the
+  slack must stay replicated. The 720p identity test did not catch it: border changes need
+  `tools/ci/syntax_stress.py --quick` (odd sizes, extreme vectors). It also measured +2 %
+  on HEVC. Not landed.
+- Reading an unpadded plane in one call (`yuv::read_frame`): the encoder reads into the
+  analyzer's padded picture, so the path never triggers. Dropped.
+
+## Build profile
+
+Release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, debug-assertions and
+overflow-checks off (defaults). Fine as is. No target-cpu for either platform (see
+above).
+
+## Next
+
+- Batched sub-sample refinement: `refine_subpel` evaluates 4 independent positions per
+  stage; a `Measurer::measure_many` plus the SIMD agent's offered
+  `prediction_variance_x4` kernel (source rows loaded once, ±1/2-sample windows overlap)
+  is worth about 0.5-1 %.
+- AV1 `residual_rd_cost` copies the coefficients before the in-place quantize (0.4 %
+  of x86 instructions). An out-of-place `av1_quantize_from` kernel would remove it (the
+  SIMD agent agreed to the shape; not started).
+- AV1 memcpy on the Jetson (AV1 Fast 3.9 %): CDEF `CdefSource::fill_from` 1.2 %
+  (one picture copy per frame), copies inside `filter_frame` 1.0 %, input reading 0.8 %
+  (BufReader row copies), `residual_rd_cost` 0.4 %.
