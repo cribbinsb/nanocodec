@@ -268,6 +268,15 @@ impl Writer {
     #[inline]
     pub fn fixed(&mut self, symbol: usize, cdf: &[u16]) -> Result<()> {
         validate_cdf(cdf)?;
+        self.code_valid(symbol, cdf)
+    }
+
+    /// [`Self::fixed`] for a CDF known to be valid: an adaptive [`Cdf`]
+    /// is validated when built and adaptation keeps it valid, so its
+    /// symbols skip the per-symbol check of every entry.
+    #[inline]
+    fn code_valid(&mut self, symbol: usize, cdf: &[u16]) -> Result<()> {
+        debug_assert!(validate_cdf(cdf).is_ok());
         if symbol >= cdf.len() {
             return Err(DecodeError::Malformed("AV2 symbol outside CDF"));
         }
@@ -325,7 +334,7 @@ impl Writer {
             counter.add_q9(coded_cost_q9(&cdf.inverse, symbol));
             return Ok(());
         }
-        self.fixed(symbol, &cdf.inverse)?;
+        self.code_valid(symbol, &cdf.inverse)?;
         cdf.adapt(symbol);
         Ok(())
     }
@@ -522,6 +531,13 @@ impl<'a> Reader<'a> {
     /// Rejects malformed CDFs, invalid intervals and exhausted input.
     pub fn fixed(&mut self, cdf: &[u16]) -> Result<usize> {
         validate_cdf(cdf)?;
+        self.read_valid(cdf)
+    }
+
+    /// [`Self::fixed`] for a CDF known to be valid (see `Writer::code_valid`).
+    #[inline]
+    fn read_valid(&mut self, cdf: &[u16]) -> Result<usize> {
+        debug_assert!(validate_cdf(cdf).is_ok());
         let mut lower = 0;
         for (symbol, &probability) in cdf.iter().enumerate() {
             let upper = self.range - scaled(probability, self.range, symbol, cdf.len());
@@ -540,7 +556,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// Rejects invalid intervals and exhausted input.
     pub fn symbol<const N: usize>(&mut self, cdf: &mut Cdf<N>) -> Result<usize> {
-        let symbol = self.fixed(&cdf.inverse)?;
+        let symbol = self.read_valid(&cdf.inverse)?;
         cdf.adapt(symbol);
         Ok(symbol)
     }
