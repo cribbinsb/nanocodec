@@ -300,13 +300,34 @@ fn emit_tokens(
     levels: &[i32],
     model: Model,
     probs: &BandProbs,
+    counts: Option<&mut BandCounts>,
+    initial: usize,
+    emit: &mut impl FnMut(bool, u8, Option<Node>),
+) -> usize {
+    // The token cache is sized to the transform: rate estimation calls this
+    // for every candidate, and zeroing a 32x32 cache for every 4x4 block
+    // was most of its cost in WASM profiles.
+    match model.tx {
+        TxSize::Tx4 => emit_tokens_sized::<16>(levels, model, probs, counts, initial, emit),
+        TxSize::Tx8 => emit_tokens_sized::<64>(levels, model, probs, counts, initial, emit),
+        TxSize::Tx16 => emit_tokens_sized::<256>(levels, model, probs, counts, initial, emit),
+        TxSize::Tx32 => emit_tokens_sized::<1024>(levels, model, probs, counts, initial, emit),
+    }
+}
+
+/// [`emit_tokens`] with a token cache of `AREA` (the transform's area).
+fn emit_tokens_sized<const AREA: usize>(
+    levels: &[i32],
+    model: Model,
+    probs: &BandProbs,
     mut counts: Option<&mut BandCounts>,
     initial: usize,
     emit: &mut impl FnMut(bool, u8, Option<Node>),
 ) -> usize {
+    debug_assert_eq!(model.tx.area(), AREA);
     let order = scan_order(model.tx, model.ty);
     let eob = order.end_of_block(levels);
-    let mut cache = [0u8; 1024];
+    let mut cache = [0u8; AREA];
     let mut needs_eob = true;
     for (c, &position) in order.scan.iter().enumerate() {
         let (b, ctx) = (
