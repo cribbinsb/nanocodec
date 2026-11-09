@@ -54,6 +54,7 @@ pub struct Dsp {
     vp9_inverse: crate::vp9_inverse::Kernel,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
+    vp9_quantize: crate::vp9_quant::QuantizeFn,
 }
 
 impl Default for Dsp {
@@ -170,6 +171,7 @@ impl Dsp {
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
+            vp9_quantize: crate::vp9_quant::kernel(isa),
         })
     }
 
@@ -2584,6 +2586,31 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// VP9 quantization of `coefficients` into `levels`: index 0 at `dc`,
+    /// the rest at `ac` (`vp9_quant` module docs). Returns whether any level
+    /// is nonzero. Coefficients must satisfy `|c| < 2^16`; larger values give
+    /// unspecified (but memory-safe) levels.
+    ///
+    /// # Panics
+    ///
+    /// If the slices differ in length.
+    pub fn vp9_quantize(
+        &self,
+        coefficients: &[i32],
+        dc: &crate::Vp9QuantStep,
+        ac: &crate::Vp9QuantStep,
+        levels: &mut [i32],
+    ) -> bool {
+        assert_eq!(
+            coefficients.len(),
+            levels.len(),
+            "VP9 quantize lengths differ"
+        );
+        // SAFETY: the table matches the checked CPU ISA; kernels index only
+        // within the equal-length slices.
+        unsafe { (self.vp9_quantize)(coefficients, dc, ac, levels) }
+    }
+
     /// VP9 interpolation with byte rounding and clipping after each pass.
     /// `window` begins three samples above and left of the integer position.
     /// Sizes are at most 64, phases are in 0..16, and the source includes seven

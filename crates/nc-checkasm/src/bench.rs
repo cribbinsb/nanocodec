@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{
     Av1Quantizer, Av2Kernel, Av2TxSize, Av2TxType, BlockSize, DctSize, Dsp, Filter, GridBest,
-    GridRows, H264Quantizer, HevcQuantizer, HevcTransform, Isa, Moments,
+    GridRows, H264Quantizer, HevcQuantizer, HevcTransform, Isa, Moments, Vp9QuantStep,
 };
 
 use crate::rng::Rng;
@@ -178,6 +178,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
     bench_av1_sparse(dsp, src, &mut push);
     bench_hevc(dsp, src, &mut push);
     bench_av2(dsp, src, &mut push);
+    bench_vp9_quantize(dsp, src, &mut push);
     bench_h264(dsp, src, &mut push);
     crate::bench_extra::bench_extra(dsp, &mut push);
     crate::bench_filters::bench_filters(dsp, &mut push);
@@ -333,6 +334,30 @@ fn bench_av2(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSiz
                 dsp.av2_inverse_typed(transform, tx_type, &coeffs, &mut out);
                 out[0] as u32
             }),
+        );
+    }
+}
+
+fn bench_vp9_quantize(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    /// A mid-range VP9 qindex's steps and the inter deadzone.
+    const DC_STEP: i32 = 120;
+    const AC_STEP: i32 = 140;
+    const INTER_DIVISOR: i32 = 6;
+    for side in [8, 16, 32] {
+        let size = BlockSize::new(side, side).expect("transform sizes are block sizes");
+        let shift = u32::from(side == 32);
+        let dc = Vp9QuantStep::new(DC_STEP, INTER_DIVISOR, shift);
+        let ac = Vp9QuantStep::new(AC_STEP, INTER_DIVISOR, shift);
+        // Transform-like magnitudes: residual bytes scaled up.
+        let coefficients: Vec<i32> = src[..side * side]
+            .iter()
+            .map(|&v| (i32::from(v) - 128) * 8)
+            .collect();
+        let mut levels = vec![0i32; side * side];
+        push(
+            "vp9_quantize",
+            size,
+            time(|| u32::from(dsp.vp9_quantize(&coefficients, &dc, &ac, &mut levels))),
         );
     }
 }

@@ -40,9 +40,12 @@ mod vp9_loop_filter;
 mod vp9_mc;
 #[allow(unsafe_code)]
 mod vp9_mc_simd;
+#[allow(unsafe_code)]
+mod vp9_quant;
 mod vp9_txfm;
 pub use vp9_deblock::{Vp9FilterLimits, Vp9FilterWidth, vp9_filter_edge};
 pub use vp9_mc::{VP9_TAPS, VP9_TAPS_BEFORE, Vp9Filter, vp9_convolve};
+pub use vp9_quant::Vp9QuantStep;
 pub use vp9_txfm::{
     Vp9Pass, vp9_forward_dct8, vp9_forward_transform, vp9_inverse_dct8, vp9_inverse_transform,
 };
