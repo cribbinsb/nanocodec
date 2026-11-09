@@ -709,7 +709,7 @@ pub fn reconstruct_macroblock(
                 block[0] = d;
             }
         }
-        inverse_and_add::<MB>(
+        inverse_and_add::<MB, 16, { MB * MB }>(
             dsp,
             recon.plane_mut(PlaneIndex::Y),
             (x, y),
@@ -734,7 +734,7 @@ pub fn reconstruct_macroblock(
         for (block, &d) in scaled.iter_mut().zip(&dc) {
             block[0] = d;
         }
-        inverse_and_add::<MB_CHROMA>(
+        inverse_and_add::<MB_CHROMA, 4, { MB_CHROMA * MB_CHROMA }>(
             dsp,
             recon.plane_mut(plane),
             (x / 2, y / 2),
@@ -764,18 +764,21 @@ fn residual_into(
 
 /// Inverse transform the scaled 4x4 blocks (raster order over the block) and
 /// write `pred + residual` into the `N` x `N` block of `plane` at `pos`.
-fn inverse_and_add<const N: usize>(
+/// `BLOCKS` = `(N / 4)^2` and `AREA` = `N · N` size the scratch to the
+/// block: chroma (two calls per macroblock) zero-initialises a quarter of
+/// the luma buffers.
+fn inverse_and_add<const N: usize, const BLOCKS: usize, const AREA: usize>(
     dsp: &Dsp,
     plane: &mut Plane,
     pos: (usize, usize),
     pred: &[u8],
-    scaled: &[[i32; 16]],
+    scaled: &[[i32; 16]; BLOCKS],
 ) {
-    let mut blocks = [[0i32; 16]; 16];
-    let blocks = &mut blocks[..scaled.len()];
-    dsp.h264_inverse_4x4(scaled, blocks);
+    const { assert!(BLOCKS * 16 == AREA && AREA == N * N) };
+    let mut blocks = [[0i32; 16]; BLOCKS];
+    dsp.h264_inverse_4x4(scaled, &mut blocks);
     // Lay the 4x4 residual blocks out as one N x N raster.
-    let mut residual = [0i16; MB * MB];
+    let mut residual = [0i16; AREA];
     let per_row = N / 4;
     for (blk, block) in blocks.iter().enumerate() {
         place_block::<4>(&mut residual, N, blk % per_row, blk / per_row, block);

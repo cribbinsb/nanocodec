@@ -224,6 +224,10 @@ pub struct H264Backend {
     /// prediction, consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
     static_pred: Box<Prediction>,
+    /// The prediction buffer of the macroblock being coded, reused: every
+    /// mode writes all of it, and a fresh zeroed one per macroblock was a
+    /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
+    mb_pred: Option<Box<Prediction>>,
     /// The exact 16x16 luma prediction of the engine's winning fractional
     /// candidate (`h264.exact_ranking`), taken when that macroblock is coded.
     exact_luma: Cell<Option<ExactLuma>>,
@@ -507,7 +511,10 @@ impl H264Backend {
             self.write_coded(&CodedMb::Skip(mv), (col, row));
             return;
         }
-        let mut pred = Prediction::ZERO;
+        let mut pred = self
+            .mb_pred
+            .take()
+            .unwrap_or_else(|| Box::new(Prediction::ZERO));
         let (choice, zero) = match decision.mode {
             mode if self.random.is_some() => self.random_choice(
                 block,
@@ -591,6 +598,7 @@ impl H264Backend {
             (col, row),
         );
         self.predicted.set(None);
+        self.mb_pred = Some(pred);
     }
 
     /// Rate-distortion pruning of the coded inter residual in
@@ -931,6 +939,7 @@ impl CodecBackend for H264Backend {
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
+            mb_pred: None,
             exact_luma: Cell::new(None),
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,

@@ -158,58 +158,57 @@ fn plane(recon: &PlaneView<'_>, x: usize, y: usize, size: usize, out: &mut [u8])
     }
 }
 
-/// Copy the row above (vertical) or the column left (horizontal) of an
-/// `n` x `n` block into `out`.
-fn directional(
+/// The row above (vertical) or the column left (horizontal) of an `N` x
+/// `N` block repeated over it (`AREA` = `N · N`). Built as an array
+/// directly: filling a zeroed buffer row by row cost one small memset per
+/// row (crowd QP 36: 1.8M of 689M instructions).
+fn directional<const N: usize, const AREA: usize>(
     recon: &PlaneView<'_>,
     x: usize,
     y: usize,
-    n: usize,
     vertical: bool,
-    out: &mut [u8],
-) {
-    let lines = out.chunks_exact_mut(n).take(n);
+) -> [u8; AREA] {
+    const { assert!(AREA == N * N) };
     if vertical {
-        let above = &recon.row(y - 1)[x..x + n];
-        for line in lines {
-            line.copy_from_slice(above);
-        }
+        let above = &recon.row(y - 1)[x..x + N];
+        core::array::from_fn(|i| above[i % N])
     } else {
-        for (j, line) in lines.enumerate() {
-            line.fill(recon.row(y + j)[x - 1]);
-        }
+        let left: [u8; N] = core::array::from_fn(|j| recon.row(y + j)[x - 1]);
+        core::array::from_fn(|i| left[i / N])
     }
 }
 
 /// `Intra_16x16` prediction of the macroblock at `(x, y)` in `mode`, which
 /// must be usable there.
 pub fn luma_16x16(recon: &PlaneView<'_>, x: usize, y: usize, mode: Intra16x16Mode) -> [u8; 256] {
-    let mut out = [0u8; 256];
     match mode {
-        Intra16x16Mode::Dc => out = [luma_dc_16x16(recon, x, y); 256],
-        Intra16x16Mode::Vertical => directional(recon, x, y, 16, true, &mut out),
-        Intra16x16Mode::Horizontal => directional(recon, x, y, 16, false, &mut out),
-        Intra16x16Mode::Plane => plane(recon, x, y, 16, &mut out),
+        Intra16x16Mode::Dc => [luma_dc_16x16(recon, x, y); 256],
+        Intra16x16Mode::Vertical => directional::<16, 256>(recon, x, y, true),
+        Intra16x16Mode::Horizontal => directional::<16, 256>(recon, x, y, false),
+        Intra16x16Mode::Plane => {
+            let mut out = [0u8; 256];
+            plane(recon, x, y, 16, &mut out);
+            out
+        }
     }
-    out
 }
 
 /// Chroma prediction of the 8x8 block at `(x, y)` (chroma samples) in
 /// `mode`, which must be usable there.
 pub fn chroma_8x8(recon: &PlaneView<'_>, x: usize, y: usize, mode: ChromaMode) -> [u8; 64] {
-    let mut out = [0u8; 64];
     match mode {
         ChromaMode::Dc => {
             let dc = chroma_dc_8x8(recon, x, y);
-            for (i, v) in out.iter_mut().enumerate() {
-                *v = dc[(i / 8 / 4) * 2 + (i % 8) / 4];
-            }
+            core::array::from_fn(|i| dc[(i / 8 / 4) * 2 + (i % 8) / 4])
         }
-        ChromaMode::Vertical => directional(recon, x, y, 8, true, &mut out),
-        ChromaMode::Horizontal => directional(recon, x, y, 8, false, &mut out),
-        ChromaMode::Plane => plane(recon, x, y, 8, &mut out),
+        ChromaMode::Vertical => directional::<8, 64>(recon, x, y, true),
+        ChromaMode::Horizontal => directional::<8, 64>(recon, x, y, false),
+        ChromaMode::Plane => {
+            let mut out = [0u8; 64];
+            plane(recon, x, y, 8, &mut out);
+            out
+        }
     }
-    out
 }
 
 #[cfg(test)]
