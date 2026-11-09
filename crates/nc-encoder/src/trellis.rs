@@ -336,6 +336,196 @@ impl<S: Clone + PartialEq> Trellis<S> {
     }
 }
 
+/// A codec whose level contexts read *earlier* scan positions and which
+/// codes its end of block in the scan, after a nonzero level (VP9 tokens:
+/// `more_coefs` / the EOB token, VP9 §9.3). The levels are decided in scan
+/// order by [`ForwardTrellis`].
+pub trait ForwardCoeffRateModel {
+    /// What the contexts of later levels need to know about the levels
+    /// decided so far.
+    type State: Clone + PartialEq;
+
+    /// The state before the first scan position.
+    fn initial_state(&self) -> Self::State;
+
+    /// Bits of ending the block at `scan_pos` in `state` (no level from
+    /// here on), or `None` where the syntax cannot end there. `scan_pos`
+    /// may be one past the candidates (the search's last chance to end).
+    fn end_rate(&mut self, state: &Self::State, scan_pos: usize) -> Option<f32>;
+
+    /// Bits of coding each of `levels` at `scan_pos` in `state` into
+    /// `bits`, sign included.
+    fn level_rates(
+        &mut self,
+        state: &Self::State,
+        scan_pos: usize,
+        levels: &[u32],
+        bits: &mut [f32],
+    );
+
+    /// Move `state` past `level` coded at `scan_pos`.
+    fn advance(&self, state: &mut Self::State, scan_pos: usize, level: u32);
+}
+
+/// The trellis of [`ForwardCoeffRateModel`] codecs: the same dynamic
+/// program as [`Trellis`] (merged equal states, a beam of the cheapest),
+/// run in scan order. Ending the block is a choice at every position where
+/// the syntax allows it; the positions after the end take their zero
+/// distortion.
+#[derive(Debug, Clone)]
+pub struct ForwardTrellis<S> {
+    search: Trellis<S>,
+    /// Zero-level distortion of the positions from each one to the end.
+    zero_suffix: Vec<Option<f64>>,
+}
+
+impl<S> Default for ForwardTrellis<S> {
+    fn default() -> Self {
+        Self {
+            search: Trellis::default(),
+            zero_suffix: Vec::new(),
+        }
+    }
+}
+
+impl<S: Clone + PartialEq> ForwardTrellis<S> {
+    /// Choose the levels of one transform block: `candidates[i]` belongs
+    /// to scan position `i`, and positions past the slice are zero.
+    /// Writes the chosen magnitude of every position of the slice to
+    /// `levels` and returns the end of block (one past the last nonzero).
+    pub fn quantize<M: ForwardCoeffRateModel<State = S>>(
+        &mut self,
+        model: &mut M,
+        candidates: &[Candidates],
+        lambda: f32,
+        max_states: usize,
+        levels: &mut [u32],
+    ) -> usize {
+        let lambda = f64::from(lambda);
+        let max_states = max_states.max(1);
+        let n = candidates.len();
+        // Ending at position i leaves i.. at zero, which every one of them
+        // must allow.
+        self.zero_suffix.clear();
+        self.zero_suffix.resize(n + 1, Some(0.0));
+        for (i, cands) in candidates.iter().enumerate().rev() {
+            self.zero_suffix[i] = self.zero_suffix[i + 1]
+                .zip(cands.zero())
+                .map(|(rest, d)| rest + f64::from(d));
+        }
+        let search = &mut self.search;
+        search.nodes.clear();
+        search.steps.clear();
+        search.nodes.push(Node {
+            state: model.initial_state(),
+            cost: 0.0,
+            step: NO_PARENT,
+        });
+        // The cheapest ended block: (cost, its last step, end position).
+        let mut best: Option<(f64, u32, usize)> = None;
+        let mut rates = [0.0; MAX_CANDIDATES];
+        for (pos, cands) in candidates.iter().enumerate() {
+            search.end_paths(model, pos, self.zero_suffix[pos], lambda, &mut best);
+            search.extensions.clear();
+            for (from, node) in search.nodes.iter().enumerate() {
+                model.level_rates(&node.state, pos, &cands.levels[..cands.count], &mut rates);
+                for ((level, distortion), &rate) in cands.iter().zip(&rates) {
+                    let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
+                    search.extensions.push(Extension {
+                        from: from as u32,
+                        level,
+                        cost,
+                    });
+                }
+            }
+            search.select_forward(model, pos, max_states);
+        }
+        search.end_paths(model, n, Some(0.0), lambda, &mut best);
+
+        levels[..n].fill(0);
+        let Some((_, mut step, end)) = best else {
+            // No legal ending: keep the nearest levels.
+            for (level, cands) in levels.iter_mut().zip(candidates) {
+                *level = cands.levels[0];
+            }
+            return levels[..n]
+                .iter()
+                .rposition(|&l| l != 0)
+                .map_or(0, |p| p + 1);
+        };
+        // The ended path decided positions 0..end; walk back from end − 1.
+        let mut pos = end;
+        while step != NO_PARENT {
+            pos -= 1;
+            let s = self.search.steps[step as usize];
+            levels[pos] = s.level;
+            step = s.parent;
+        }
+        levels[..n]
+            .iter()
+            .rposition(|&l| l != 0)
+            .map_or(0, |p| p + 1)
+    }
+}
+
+impl<S: Clone + PartialEq> Trellis<S> {
+    /// Consider ending every survivor's block at `pos`.
+    fn end_paths<M: ForwardCoeffRateModel<State = S>>(
+        &self,
+        model: &mut M,
+        pos: usize,
+        zero_suffix: Option<f64>,
+        lambda: f64,
+        best: &mut Option<(f64, u32, usize)>,
+    ) {
+        let Some(rest) = zero_suffix else {
+            return;
+        };
+        for node in &self.nodes {
+            if let Some(rate) = model.end_rate(&node.state, pos) {
+                let cost = node.cost + rest + lambda * f64::from(rate);
+                if best.is_none_or(|(c, _, _)| cost < c) {
+                    *best = Some((cost, node.step, pos));
+                }
+            }
+        }
+    }
+
+    /// [`Self::select_survivors`] for a forward model.
+    fn select_forward<M: ForwardCoeffRateModel<State = S>>(
+        &mut self,
+        model: &M,
+        pos: usize,
+        max_states: usize,
+    ) {
+        self.extensions
+            .sort_unstable_by(|a, b| a.cost.total_cmp(&b.cost));
+        self.next.clear();
+        for ext in &self.extensions {
+            if self.next.len() == max_states {
+                break;
+            }
+            let node = &self.nodes[ext.from as usize];
+            let mut state = node.state.clone();
+            model.advance(&mut state, pos, ext.level);
+            if self.next.iter().any(|kept| kept.state == state) {
+                continue;
+            }
+            self.steps.push(Step {
+                parent: node.step,
+                level: ext.level,
+            });
+            let step = self.steps.len() as u32 - 1;
+            self.next.push(Node {
+                state,
+                cost: ext.cost,
+                step,
+            });
+        }
+        std::mem::swap(&mut self.nodes, &mut self.next);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,5 +673,120 @@ mod tests {
         let eob =
             Trellis::default().quantize(&mut Toy { eob_bits: 20.0 }, &cands, 1.0, 4, &mut levels);
         assert_eq!((eob, levels), (0, [0]));
+    }
+
+    /// A forward toy: the end of block may follow only a nonzero level
+    /// (as VP9's) and costs `eob_bits`, except after the last of `length`
+    /// positions; levels cost as in [`Toy`] by whether the previous level
+    /// was nonzero.
+    struct ForwardToy {
+        eob_bits: f32,
+        length: usize,
+    }
+
+    impl ForwardCoeffRateModel for ForwardToy {
+        type State = (bool, bool); // (started, previous nonzero)
+        fn initial_state(&self) -> (bool, bool) {
+            (false, true)
+        }
+        fn end_rate(&mut self, state: &(bool, bool), scan_pos: usize) -> Option<f32> {
+            let bits = if scan_pos == self.length {
+                0.0
+            } else {
+                self.eob_bits
+            };
+            state.1.then_some(bits)
+        }
+        fn level_rates(
+            &mut self,
+            state: &(bool, bool),
+            _: usize,
+            levels: &[u32],
+            bits: &mut [f32],
+        ) {
+            for (&level, bits) in levels.iter().zip(bits) {
+                *bits = match (level, state.1) {
+                    (0, _) => 0.5,
+                    (l, true) => 1.0 + l as f32,
+                    (l, false) => 2.0 + l as f32,
+                };
+            }
+        }
+        fn advance(&self, state: &mut (bool, bool), _: usize, level: u32) {
+            *state = (true, level != 0);
+        }
+    }
+
+    /// The cost of one forward level choice, ending right after its last
+    /// nonzero level (or at once).
+    fn forward_cost(
+        model: &mut ForwardToy,
+        cands: &[Candidates],
+        levels: &[u32],
+        lambda: f32,
+    ) -> f64 {
+        let dist: f64 = cands
+            .iter()
+            .zip(levels)
+            .map(|(c, &l)| f64::from(c.iter().find(|&(cl, _)| cl == l).expect("candidate").1))
+            .sum();
+        let end = levels.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1);
+        let mut state = model.initial_state();
+        let mut rate = 0.0;
+        for pos in 0..end {
+            let mut bits = [0.0];
+            model.level_rates(&state, pos, &levels[pos..=pos], &mut bits);
+            rate += bits[0];
+            model.advance(&mut state, pos, levels[pos]);
+        }
+        if end < levels.len() {
+            rate += model.end_rate(&state, end).expect("ends after a nonzero");
+        }
+        dist + f64::from(lambda) * f64::from(rate)
+    }
+
+    #[test]
+    fn forward_search_matches_brute_force() {
+        let mut seed = 777_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as f32 / 65536.0
+        };
+        for _ in 0..200 {
+            let lambda = next() * 4.0;
+            let originals: Vec<f32> = (0..7).map(|_| next() * 3.5).collect();
+            let cands: Vec<_> = originals
+                .iter()
+                .map(|&o| Candidates::around(o.round() as u32, squared(o)))
+                .collect();
+            let mut model = ForwardToy {
+                eob_bits: 1.0 + next() * 4.0,
+                length: 7,
+            };
+            let total: usize = cands.iter().map(|c| c.count).product();
+            let best = (0..total)
+                .map(|mut code| {
+                    let levels: Vec<u32> = cands
+                        .iter()
+                        .map(|c| {
+                            let level = c.levels[code % c.count];
+                            code /= c.count;
+                            level
+                        })
+                        .collect();
+                    forward_cost(&mut model, &cands, &levels, lambda)
+                })
+                .fold(f64::INFINITY, f64::min);
+            let mut levels = [0; 7];
+            // Two states merge exactly.
+            let eob =
+                ForwardTrellis::default().quantize(&mut model, &cands, lambda, 4, &mut levels);
+            let cost = forward_cost(&mut model, &cands, &levels, lambda);
+            assert!((cost - best).abs() < 1e-3, "{levels:?}: {cost} vs {best}");
+            assert_eq!(
+                eob,
+                levels.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1)
+            );
+        }
     }
 }

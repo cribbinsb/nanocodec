@@ -92,7 +92,10 @@ pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use timeline::MICROS_PER_SECOND;
-pub use trellis::{Candidates, CoeffRateModel, MAX_CANDIDATES, Trellis, ZERO_CANDIDATE_MAX_LEVEL};
+pub use trellis::{
+    Candidates, CoeffRateModel, ForwardCoeffRateModel, ForwardTrellis, MAX_CANDIDATES, Trellis,
+    ZERO_CANDIDATE_MAX_LEVEL,
+};
 pub use zero_residual::{ZeroLimits, residual_quantises_to_zero};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats, RateModel};

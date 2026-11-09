@@ -231,6 +231,23 @@ pub(crate) struct Model {
     pub inter: bool,
 }
 
+impl Model {
+    /// The model of a `tx` / `ty` transform block of `plane`.
+    pub(crate) fn of(plane: nc_common::PlaneIndex, tx: TxSize, ty: TxType, inter: bool) -> Self {
+        let plane = if plane == nc_common::PlaneIndex::Y {
+            PlaneType::Y
+        } else {
+            PlaneType::Uv
+        };
+        Self {
+            tx,
+            ty,
+            plane,
+            inter,
+        }
+    }
+}
+
 /// The frame's band/context probabilities for one model, and its counts.
 pub(crate) struct Coder<'a> {
     pub probs: &'a BandProbs,
@@ -528,6 +545,9 @@ pub(crate) fn clear(levels: &mut [i32], model: Model, eob: usize) {
         levels[usize::from(position)] = 0;
     }
 }
+
+#[path = "coeff_trellis.rs"]
+pub(crate) mod trellis;
 
 #[cfg(test)]
 mod tests {

@@ -47,7 +47,7 @@ impl TxSize {
     }
 
     /// The dequantizer's right shift (`dq_shift`): 32x32 halves.
-    const fn dequant_shift(self) -> u32 {
+    pub(crate) const fn dequant_shift(self) -> u32 {
         (self as u32 == Self::Tx32 as u32) as u32
     }
 }
@@ -70,7 +70,7 @@ impl Steps {
         }
     }
 
-    fn step(self, index: usize) -> i32 {
+    pub(crate) fn step(self, index: usize) -> i32 {
         if index == 0 { self.dc } else { self.ac }
     }
 }

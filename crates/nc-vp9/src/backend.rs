@@ -12,7 +12,7 @@
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv as EngineMv, PredictionMode,
+    Mv as EngineMv, PredictionMode, QuantParams,
 };
 
 use crate::bool_coder::BitSink;
@@ -206,16 +206,7 @@ impl CodedTx {
 
     /// The coefficient probability model of the block.
     fn model(&self, inter: bool) -> Model {
-        Model {
-            tx: self.tx,
-            ty: self.ty,
-            plane: if self.plane == PlaneIndex::Y {
-                PlaneType::Y
-            } else {
-                PlaneType::Uv
-            },
-            inter,
-        }
+        Model::of(self.plane, self.tx, self.ty, inter)
     }
 
     /// The block's levels in the scratch buffer.
@@ -312,6 +303,68 @@ pub struct Vp9Backend {
     dsp: nc_dsp::Dsp,
     /// Random syntax for the stress test (`debug.random_decisions`) only.
     random: Option<RandomSyntax>,
+    /// `quant.trellis`: trellis quantisation of every transform block.
+    trellis: Option<Vp9Trellis>,
+}
+
+/// log2 of the 4x4-sample units of the entropy contexts.
+const TX_UNIT_LOG2: usize = 2;
+
+/// The registered trellis controls (`nc_encoder::QuantParams`) and the
+/// search's buffers.
+#[derive(Debug)]
+struct Vp9Trellis {
+    /// Multiple of the mode-decision λ.
+    lambda_scale: f32,
+    /// Further multiple for chroma; `None` leaves chroma unoptimised.
+    chroma_scale: Option<f32>,
+    /// Whether key frames are trellised too.
+    key_frames: bool,
+    /// Survivors per scan position.
+    max_states: usize,
+    search: coeff::trellis::TrellisQuantizer,
+}
+
+impl Vp9Trellis {
+    /// Trellis-quantise the levels of `tx_block` (transform type `ty` of
+    /// an inter or intra block) from its `coefficients`, starting from the
+    /// plain quantiser's `levels` (some nonzero) and priced with the
+    /// frame's probabilities and the neighbours' nonzero contexts as they
+    /// stand. Returns whether any level is left.
+    fn quantize(
+        &mut self,
+        (fc, contexts, tx_block, inter): (&FrameContext, &EntropyContexts, &TxBlock, bool),
+        ty: transform::TxType,
+        (lambda, coefficients, steps): (f32, &[i32], transform::Steps),
+        levels: &mut [i32],
+    ) -> bool {
+        let model = Model::of(tx_block.plane, tx_block.tx, ty, inter);
+        let probs = &fc.coef[model.tx as usize][model.plane as usize][usize::from(model.inter)];
+        let ctx = contexts.coefficient(
+            tx_block.plane,
+            tx_block.x >> TX_UNIT_LOG2,
+            tx_block.y >> TX_UNIT_LOG2,
+            model.tx,
+        );
+        let mut rates = coeff::trellis::RateModel::new(model, probs, ctx);
+        self.search.quantize(
+            &mut rates,
+            coefficients,
+            steps,
+            (lambda, self.max_states),
+            levels,
+        )
+    }
+
+    fn from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.trellis >= 0.5).then(|| Self {
+            lambda_scale: quant.trellis_lambda_scale,
+            chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
+            key_frames: quant.trellis_key >= 0.5,
+            max_states: quant.trellis_states.round() as usize,
+            search: coeff::trellis::TrellisQuantizer::default(),
+        })
+    }
 }
 
 impl std::fmt::Debug for Vp9Backend {
@@ -451,6 +504,7 @@ impl CodecBackend for Vp9Backend {
                 kept_chroma: Vec::with_capacity(MAX_TX_BLOCKS),
             },
             random: None,
+            trellis: Vp9Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
             inter: recon::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
@@ -1711,6 +1765,25 @@ impl Vp9Backend {
         best
     }
 
+    /// The trellis λ for `plane` in this frame (`None`: no trellis): the
+    /// mode-decision λ times `quant.trellis_lambda_scale`, and for chroma
+    /// also `quant.trellis_chroma` and the squared chroma/luma step ratio
+    /// (x264/HM chroma λ practice).
+    fn trellis_lambda(&self, plane: PlaneIndex) -> Option<f32> {
+        let trellis = self
+            .trellis
+            .as_ref()
+            .filter(|t| !self.lossless && (t.key_frames || !self.header.key))?;
+        let scale = if plane == PlaneIndex::Y {
+            1.0
+        } else {
+            let ratio =
+                self.header.steps(plane).ac as f32 / self.header.steps(PlaneIndex::Y).ac as f32;
+            trellis.chroma_scale? * ratio * ratio
+        };
+        Some(self.lambda() * trellis.lambda_scale * scale)
+    }
+
     /// Transform, quantize and reconstruct every transform block of the
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
@@ -1750,6 +1823,7 @@ impl Vp9Backend {
         self.scratch.start_trial(planes);
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
+            let trellis_lambda = self.trellis_lambda(plane);
             let plane_tx = if plane == PlaneIndex::Y || self.lossless {
                 tx
             } else {
@@ -1814,6 +1888,13 @@ impl Vp9Backend {
                         levels,
                     );
                 let nonzero = nonzero && trim_levels(plane_tx, ty, (min_level, shave_gap), levels);
+                let nonzero = match (&mut self.trellis, trellis_lambda) {
+                    (Some(trellis), Some(lambda)) if nonzero => {
+                        let block = (&self.context, &self.contexts, &tx_block, intra.is_none());
+                        trellis.quantize(block, ty, (lambda, coefficients, steps), levels)
+                    }
+                    _ => nonzero,
+                };
                 if nonzero {
                     self.buffers
                         .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
