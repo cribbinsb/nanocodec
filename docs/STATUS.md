@@ -2,11 +2,12 @@
 
 **AV1 decoder conformance (2026-11-09, in progress):** target AV1 Main
 8-bit 4:2:0 (as H.264 65/65, VP9 303/303). Suite `tools/ci/av1_conformance.sh`
-over the 176 libaom 8-bit vectors: 0 / 176. Full header syntax parsed;
-the block layer (128x128 SBs, rectangular partitions, all transforms, edge
-filter, loop restoration, the inter toolset) is the remaining work, in the
-order of [AV1 decoder handoff](handoff/av1-decoder.md). Decode speed of our
-own streams is unchanged so far.
+over the 176 libaom 8-bit vectors: 167 / 176 (every block size, intra and
+inter toolsets incl. compound and skip mode, loop restoration, superres).
+Remaining: multiple tiles, frame-end CDF update off, palette/intrabc,
+monochrome, lossless, block quantizer deltas, in the order of
+[AV1 decoder handoff](handoff/av1-decoder.md). Our own streams decode
+within ~0.5% of the pre-inter baseline (Jetson, callgrind, WASM).
 
 **Experimental H.266/VVC (2026-11-09, isolated branch):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine

@@ -557,3 +557,48 @@ Callgrind vs f2f7ed68: crowd 5.774G (+0.9%), static 2.827G (-0.8%), pan
 +0.0%), pan -0.6%. WASM after slice 1 (load 17, best of 6): crowd +4.8%,
 static +2.6%, pan +0.3% vs f2f7ed68: per-block overhead still weighs more
 there (`~/nanocodec-data/work/av1-dec/wasm-ab.sh`).
+
+## Session 2026-11-09 (late): compound + skip mode, edge fix, 167/176
+
+WASM at 68aadd77 (load ~15, best of 15, one node process per decode,
+interleaved) vs f2f7ed68: crowd -6%, static -3%, pan -4% (best), medians
+-5/-2/-5%; part of it is the SIMD128 CDEF work (6d78dad4) in between. At
+or below baseline, so no further per-block cuts were needed for slice 1.
+
+Landed:
+- Compound prediction and skip mode (from the stopped agent's
+  uncommitted work, kept as it was sound): compound references and
+  contexts (`block_info.rs`: `comp_mode`, `comp_ref_type`, uni/bi
+  reference bits, `comp_group_idx`, `compound_idx`; `InterFlags` packed
+  into `BlockInfo::mode`), compound modes and drl, `compound_type`
+  (average, distance, wedge, difference-weighted via nc_dsp::av1_mc
+  blends, `av1_warp_compound`), skip mode. Compound/skip-mode syntax is
+  `#[cold]` out of line. 160 -> 162/176.
+- The 5 edge mismatches were one bug: deblocking filtered the left/top
+  edge of an area that starts at or beyond the frame's last sample
+  (decoded because MiCols/MiRows are 8-aligned), changing up to 3 visible
+  samples (§7.14.2 `onScreen`). Not a key-frame or 4xN issue: the
+  handoff's earlier guesses were wrong; diffing aomdec vs our frames
+  showed the last 3 columns/rows. -> 167/176.
+- `PlanePass::run` `#[inline]` (was out of line already at head).
+
+Speed (MD5s identical): callgrind vs 68aadd77 crowd -0.1%, static
++0.3%, pan +0.3%; vs f2f7ed68 crowd +0.7%, static -0.3%, pan -0.3%.
+Jetson (core 3, best of 9, vs f2f7ed68): crowd +0.6%, static +0.6%,
+pan +0.1% (68aadd77 itself -0.4/-0.0/-0.4%). The compound cost is diffuse
+(~30 instructions per inter block: larger `InterModes` built and moved,
+the skip-mode/reference_select checks, `is_global` match); `#[inline]`
+on `mv_stack` changed nothing (already inlined).
+
+Note for the encoder agents: MiCols/MiRows are 8-aligned (spec
+`2 * ((FrameWidth + 7) >> 3)`), so CDEF/intra edges beyond the frame size
+are correct as is; only deblocking stops at the true frame size.
+
+Next, in order:
+1. Recover the ~0.5% (Jetson) compound overhead on our streams: shrink
+   `InterModes` (single-reference fields only on the hot path), or offset
+   in deblock bookkeeping (`FrameDecoder::deblock` 164M exclusive on
+   static, the run coalescing around the nc-dsp kernel).
+2. Multiple tiles (3 svc vectors), frame-end CDF update off (sizeup/down),
+   monochrome, lossless (quantizer-00), block delta q (film_grain-50),
+   palette/intrabc.
