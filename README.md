@@ -156,8 +156,8 @@ expose `Decoder::decode(packet)` returning `nc_common::Picture`.
 ## Status
 
 All five codecs run on the shared engine and are checked bit-exact against their standard decoders. H.264, HEVC and
-AV1 are the most mature. AV2 now beats our AV1 at a similar CPU cost on the PC (about 2x on ARM, being worked on);
-VP9 is about level with our HEVC on quality and costs about 1.5x its CPU.
+AV1 are the most mature. AV2 now beats our AV1 on quality at about 1.4x its CPU on the PC (about 2x on ARM, being worked on);
+VP9 is about level with our HEVC on quality and costs about 1.5x its CPU on ARM.
 
 See [docs/STATUS.md](docs/STATUS.md) for current numbers, [DESIGN_NOTES.md](DESIGN_NOTES.md) for the architecture,
 and [docs/handoff/](docs/handoff/) for per-area notes.
