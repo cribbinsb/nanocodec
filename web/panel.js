@@ -62,13 +62,9 @@ export class Panel {
     this.latest = new ImageData(new Uint8ClampedArray(result.rgba.buffer), result.width, result.height);
     this.context.putImageData(showOriginal ? original : this.latest, 0, 0);
     this.element.querySelector('.empty-overlay').hidden = true;
-    this.badge.textContent = `${showOriginal ? 'ORIGINAL SOURCE' : 'WASM DECODED'} · ${result.key ? 'KEY' : 'INTER'} · #${++this.count}`;
-    this.history.push({ bytes: result.packet.byteLength, encode: result.encodeMs, decode: result.decodeMs, psnr: result.psnr, key: result.key });
-    if (this.history.length > 90) this.history.shift();
-    if (!this.full && this.bytes + result.packet.byteLength <= MAX_RECORDING_BYTES) {
-      this.frames.push({ data: result.packet, timestamp: result.timestamp }); this.bytes += result.packet.byteLength;
-      this.downloadButton.disabled = false;
-    } else this.full = true;
+    // `previous`: frame 0, coded together with frame 1 after the start-up lookahead.
+    for (const coded of [result.previous, result]) if (coded) this.record(coded);
+    this.badge.textContent = `${showOriginal ? 'ORIGINAL SOURCE' : 'WASM DECODED'} · ${result.key ? 'KEY' : 'INTER'} · #${this.count}`;
     const average = key => this.history.reduce((s, f) => s + f[key], 0) / this.history.length;
     for (const [key, value] of Object.entries({ bitrate: average('bytes') * 8 * this.current.fps / 1000, encode: average('encode'), decode: average('decode'), psnr: average('psnr') })) {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value.toFixed(key === 'bitrate' ? 0 : 1);
@@ -79,6 +75,16 @@ export class Panel {
       : `Fixed ${['av1', 'vp9', 'av2'].includes(this.current.codec) ? 'qindex' : 'QP'} ${this.current.qp}`;
     this.drawHistory();
     return replaced && replaced.data.buffer;
+  }
+  /** Count, chart and save one coded frame. */
+  record(coded) {
+    ++this.count;
+    this.history.push({ bytes: coded.packet.byteLength, encode: coded.encodeMs, decode: coded.decodeMs, psnr: coded.psnr, key: coded.key });
+    if (this.history.length > 90) this.history.shift();
+    if (!this.full && this.bytes + coded.packet.byteLength <= MAX_RECORDING_BYTES) {
+      this.frames.push({ data: coded.packet, timestamp: coded.timestamp }); this.bytes += coded.packet.byteLength;
+      this.downloadButton.disabled = false;
+    } else this.full = true;
   }
   drawHistory() {
     const ctx = this.chart.getContext('2d'), { width, height } = this.chart;

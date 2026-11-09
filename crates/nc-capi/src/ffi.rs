@@ -311,7 +311,62 @@ pub unsafe extern "C" fn nc_encoder_encode(
     })
 }
 
-/// Flush: the encoder has no lookahead and holds no frames, so there is
+/// Set `*wants` to 1 if the encoder wants the second frame before the
+/// first ([`nc_encoder_look_ahead`]), else 0. Only before the first frame,
+/// under rate control, for codecs that size the first key from start-up
+/// camera motion.
+///
+/// # Safety
+///
+/// `encoder` and `wants` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_wants_look_ahead(
+    encoder: *const NcEncoder,
+    wants: *mut u8,
+) -> NcStatus {
+    // SAFETY: the caller guarantees both are null or valid.
+    let (Some(encoder), Some(wants)) = (unsafe { encoder.as_ref() }, unsafe { wants.as_mut() })
+    else {
+        return NcStatus::InvalidArgument;
+    };
+    guarded(|| {
+        *wants = u8::from(encoder.0.wants_look_ahead());
+        NcStatus::Ok
+    })
+}
+
+/// Before the first frame: hand over the second frame, which the caller
+/// still encodes in turn with [`nc_encoder_encode`]. The encoder copies it.
+///
+/// # Safety
+///
+/// `encoder` and `next` must be valid; each plane pointer must cover its
+/// plane's rows at its stride for the configured size.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_look_ahead(
+    encoder: *mut NcEncoder,
+    next: *const NcFrame,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both are null or valid.
+        let (Some(encoder), Some(next)) = (unsafe { encoder.as_mut() }, unsafe { next.as_ref() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        let (width, height) = encoder.0.size();
+        // SAFETY: the caller guarantees the planes cover the frame.
+        let Some(raw) = (unsafe { raw_frame(next, width, height) }) else {
+            return NcStatus::Frame;
+        };
+        match encoder.0.look_ahead(&raw) {
+            Ok(()) => NcStatus::Ok,
+            Err(e) => e.into(),
+        }
+    })
+}
+
+/// Flush: the encoder holds no frames (the start-up lookahead only reads
+/// one ahead of time), so there is
 /// never anything left; `*packet` is set to an empty packet. Provided so
 /// callers written for buffering encoders work unchanged.
 ///

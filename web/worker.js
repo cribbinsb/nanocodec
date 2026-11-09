@@ -13,6 +13,10 @@ const RELAXED_SIMD = WebAssembly.validate(RELAXED_SIMD_PROBE);
 const codecModule = import(RELAXED_SIMD ? './pkg/relaxed/nc_web.js' : './pkg/nc_web.js');
 let BrowserEncoder, BrowserDecoder, encoder, decoder, wasm;
 const spareRgba = [];
+// Frame 0, held back one frame while the encoder looks ahead to frame 1
+// (encoder.wants_look_ahead: rate control sizes the first key from start-up
+// camera motion).
+let held = null;
 /** Copy the decoder's RGBA frame out of WASM memory into a reused buffer. */
 function decodedRgba() {
   const length = decoder.width * decoder.height * 4;
@@ -23,6 +27,16 @@ function decodedRgba() {
   if (!rgba || rgba.length !== length) rgba = new Uint8Array(length);
   rgba.set(view);
   return rgba;
+}
+/** Encode and decode one RGBA frame; the result fields a panel records. */
+function codeFrame(rgba, timestamp) {
+  const start = performance.now();
+  const packet = encoder.encode(rgba);
+  const encoded = performance.now();
+  decoder.decode(packet);
+  const decoded = performance.now();
+  return { timestamp, packet, key: encoder.key, encodeMs: encoded - start, decodeMs: decoded - encoded,
+    psnr: encoder.quality(decoder), quantizer: encoder.quantizer };
 }
 function configureRate(c) {
   if (c.rateMode === 'cbr') encoder.set_rate_control(c.targetKbps, c.peakKbps, c.bufferMs);
@@ -46,16 +60,26 @@ self.onmessage = async ({ data: message }) => {
     } else if (message.type === 'recycle') {
       if (spareRgba.length < 2) spareRgba.push(new Uint8Array(message.buffer));
     } else if (message.type === 'frame') {
-      const start = performance.now();
-      const packet = encoder.encode(new Uint8Array(message.rgba));
-      const encoded = performance.now();
-      decoder.decode(packet);
+      const source = new Uint8Array(message.rgba);
+      if (!held && encoder.wants_look_ahead) {
+        // Nothing to show yet: hand the buffer back and wait for frame 1.
+        held = { rgba: source.slice(), timestamp: message.timestamp };
+        self.postMessage({ type: 'frame', id: message.id, held: true, source: message.rgba }, [message.rgba]);
+        return;
+      }
+      let previous = null;
+      if (held) {
+        encoder.look_ahead(source);
+        previous = codeFrame(held.rgba, held.timestamp);
+        held = null;
+      }
+      const result = codeFrame(source, message.timestamp);
       const rgba = decodedRgba();
-      const decoded = performance.now();
-      const psnr = encoder.quality(decoder);
-      self.postMessage({ type: 'frame', id: message.id, timestamp: message.timestamp,
-        packet, rgba, source: message.rgba, key: encoder.key, width: decoder.width, height: decoder.height,
-        encodeMs: encoded - start, decodeMs: decoded - encoded, psnr, quantizer: encoder.quantizer, bufferFullness: encoder.buffer_fullness, bufferOverflows: encoder.buffer_overflows }, [packet.buffer, rgba.buffer, message.rgba]);
+      const transfer = [result.packet.buffer, rgba.buffer, message.rgba];
+      if (previous) transfer.push(previous.packet.buffer);
+      self.postMessage({ type: 'frame', id: message.id, ...result, previous, rgba, source: message.rgba,
+        width: decoder.width, height: decoder.height, bufferFullness: encoder.buffer_fullness,
+        bufferOverflows: encoder.buffer_overflows }, transfer);
     }
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

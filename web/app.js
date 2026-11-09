@@ -211,6 +211,8 @@ function finishFrame(token) {
   try {
     panels.forEach((panel, i) => {
       sourceBuffers[i] = results[i].source;
+      // A held frame 0 (start-up lookahead) is shown with the next result.
+      if (results[i].held) return;
       const replaced = panel.frame(results[i], showOriginal, original);
       if (replaced) workers[i].postMessage({ type: 'recycle', buffer: replaced }, [replaced]);
     });

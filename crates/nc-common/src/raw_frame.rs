@@ -14,6 +14,7 @@
 
 use crate::error::{Error, Result};
 use crate::view::PlaneView;
+use crate::{Picture, PlaneIndex};
 
 /// Chroma samples covering `luma` samples of a 4:2:0 frame (rounded up).
 #[must_use]
@@ -52,6 +53,17 @@ impl<'a> RawFrame<'a> {
     #[must_use]
     pub fn i420(y: PlaneView<'a>, u: PlaneView<'a>, v: PlaneView<'a>) -> Self {
         Self::I420 { y, u, v }
+    }
+
+    /// The visible area of `picture` as an I420 frame (for callers that
+    /// convert into a [`Picture`] of their own, e.g. from RGBA).
+    #[must_use]
+    pub fn from_picture(picture: &'a Picture) -> Self {
+        Self::I420 {
+            y: picture.plane(PlaneIndex::Y).view(),
+            u: picture.plane(PlaneIndex::U).view(),
+            v: picture.plane(PlaneIndex::V).view(),
+        }
     }
 
     /// A YV12 frame: planar like I420 but with Cr stored before Cb. Only the

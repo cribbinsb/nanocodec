@@ -251,6 +251,23 @@ impl Session {
         Ok(&self.packet)
     }
 
+    /// Whether the engine wants the second frame before the first
+    /// ([`Session::look_ahead`]; `Encoder::wants_look_ahead`).
+    #[must_use]
+    pub fn wants_look_ahead(&self) -> bool {
+        dispatch!(&self.encoder, e => e.wants_look_ahead())
+    }
+
+    /// Hand over the second frame before the first is encoded
+    /// (`Encoder::look_ahead`); it is still encoded in turn.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Frame`] if the frame does not have the configured size.
+    pub fn look_ahead(&mut self, next: &RawFrame<'_>) -> Result<(), SessionError> {
+        dispatch!(&mut self.encoder, e => e.look_ahead(next)).map_err(|_| SessionError::Frame)
+    }
+
     /// The configured visible size.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {

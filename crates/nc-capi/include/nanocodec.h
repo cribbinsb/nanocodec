@@ -97,7 +97,20 @@ void nc_encoder_destroy(nc_encoder *encoder);
 /* Encode one frame; the packet is borrowed until the next call. */
 nc_status nc_encoder_encode(nc_encoder *encoder, const nc_frame *frame, nc_packet *packet);
 
-/* No lookahead: never returns data; for callers written for buffering encoders. */
+/*
+ * Optional one-frame start-up lookahead. Before the first frame, if
+ * nc_encoder_wants_look_ahead sets *wants to 1 (rate control on, and a codec
+ * that sizes its first key from start-up camera motion), the caller may wait
+ * for frame 1, pass it to nc_encoder_look_ahead, then encode frames 0 and 1
+ * in order with nc_encoder_encode as usual. This costs one frame of start-up
+ * latency and lets rate control give a moving scene a smaller first key
+ * (about 4 dB less first-key quality jump on pans). Skipping it is always
+ * valid; the encoder still never buffers frames.
+ */
+nc_status nc_encoder_wants_look_ahead(const nc_encoder *encoder, uint8_t *wants);
+nc_status nc_encoder_look_ahead(nc_encoder *encoder, const nc_frame *next);
+
+/* Never returns data (frames are never buffered); for callers written for buffering encoders. */
 nc_status nc_encoder_flush(nc_encoder *encoder, nc_packet *packet);
 
 nc_status nc_encoder_request_keyframe(nc_encoder *encoder);

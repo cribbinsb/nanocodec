@@ -6,7 +6,7 @@
 
 mod pixels;
 
-use nc_common::Picture;
+use nc_common::{Picture, RawFrame};
 use nc_encoder::{
     Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
     RateControlConfig, RateControlError, RateControlStats,
@@ -65,6 +65,27 @@ impl EncoderKind {
             Self::Av1(e) => e.rate_control_stats(),
             Self::Vp9(e) => e.rate_control_stats(),
             Self::Av2(e) => e.rate_control_stats(),
+        }
+    }
+
+    fn wants_look_ahead(&self) -> bool {
+        match self {
+            Self::H264(e) => e.wants_look_ahead(),
+            Self::Hevc(e) => e.wants_look_ahead(),
+            Self::Av1(e) => e.wants_look_ahead(),
+            Self::Vp9(e) => e.wants_look_ahead(),
+            Self::Av2(e) => e.wants_look_ahead(),
+        }
+    }
+
+    fn look_ahead(&mut self, next: &Picture) -> Result<(), nc_common::Error> {
+        let frame = RawFrame::from_picture(next);
+        match self {
+            Self::H264(e) => e.look_ahead(&frame),
+            Self::Hevc(e) => e.look_ahead(&frame),
+            Self::Av1(e) => e.look_ahead(&frame),
+            Self::Vp9(e) => e.look_ahead(&frame),
+            Self::Av2(e) => e.look_ahead(&frame),
         }
     }
 
@@ -205,6 +226,30 @@ impl BrowserEncoder {
         self.key = frame.metadata.frame_type == FrameType::Key;
         self.quantizer = frame.metadata.quantizer;
         Ok(frame.data)
+    }
+
+    /// Whether the encoder wants the second frame before the first
+    /// (`look_ahead`): only before the first frame, under rate control, for
+    /// codecs whose rate model sizes the first key from start-up camera
+    /// motion. The caller then holds frame 0 back one frame.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn wants_look_ahead(&self) -> bool {
+        self.inner.wants_look_ahead()
+    }
+
+    /// Hand over the second RGBA frame before encoding the first; both are
+    /// still encoded in order afterwards.
+    /// # Errors
+    /// Rejects input whose byte count differs from the configured dimensions.
+    pub fn look_ahead(&mut self, rgba: &[u8]) -> Result<(), JsValue> {
+        if rgba.len() != self.source.width() * self.source.height() * 4 {
+            return Err(js_error(
+                "RGBA frame length does not match the configuration",
+            ));
+        }
+        pixels::from_rgba(&self.dsp, rgba, &mut self.source);
+        self.inner.look_ahead(&self.source).map_err(js_error)
     }
 
     /// Enable or update realtime bitrate control without restarting references.

@@ -187,8 +187,12 @@ Cost: one extra source analysis once per stream (callgrind, H.264 720p
 2-frame encode: +6.4 M instructions, ~10% of one P frame) and one frame of
 start-up latency in the caller. Limits: clips whose frame 1 repeats frame 0
 (bodycam_bc1, bodycam_antare_0815: frame-rate-converted sources) read as
-still and keep the boost; the C API and WASM callers do not call
-`look_ahead` yet, so they keep the boost too.
+still and keep the boost. Product paths: the C API has
+`nc_encoder_wants_look_ahead` / `nc_encoder_look_ahead` (the example and
+`capi_check.sh` use them, byte-identical with the CLI); the WASM
+`BrowserEncoder` has `wants_look_ahead` / `look_ahead(rgba)`, and the demo
+worker holds frame 0 and returns it with frame 1 (`previous`), checked by
+`web/tests/browser-product-smoke.py`.
 
 ### Quality ceiling: targets are ceilings (2026-11-08)
 

@@ -25,7 +25,8 @@ try:
         page.add_init_script('''window.workerFrames=[];window.workerConfigs=[];
           const Original=Worker;window.Worker=class extends Original {
             constructor(...args){super(...args);this.addEventListener('message', e=>{
-              const d=e.data;if(d.rgba)window.workerFrames.push({key:d.key,width:d.width,height:d.height,packet:d.packet.length});
+              const d=e.data;if(d.held)window.heldFrames=(window.heldFrames||0)+1;
+              if(d.rgba)window.workerFrames.push({key:d.key,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous});
             });}
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);super.postMessage(d,...rest);}
           };''')
@@ -34,6 +35,10 @@ try:
         page.wait_for_function('window.workerFrames.length >= 4', timeout=60000)
         assert page.locator('#clip-credit').is_visible()
         assert page.evaluate("!document.querySelector('#input-video').paused")
+        # H.264 and AV1 under CBR hold frame 0 back for the start-up lookahead,
+        # then deliver it with frame 1.
+        assert page.evaluate('window.heldFrames') == 2
+        assert page.evaluate('window.workerFrames.filter(f => f.previous).length') == 2
         autostart_configs = page.evaluate('window.workerConfigs')
         assert all(c['targetKbps'] == 300 and c['keyInterval'] == 30 * c['fps'] for c in autostart_configs)
         # Magnifier: a tap on version B pins one region; every pane (A, B, original) gets pixels.
@@ -95,7 +100,7 @@ try:
         page.wait_for_function('window.workerFrames.some(x=>x.width===640 && x.height===360)', timeout=60000)
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
         assert not errors, errors
-        print(json.dumps({'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,
+        print(json.dumps({'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                           'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                           'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
                           'resolution_recreation':True}))
