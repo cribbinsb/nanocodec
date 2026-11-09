@@ -26,6 +26,7 @@ use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
+use crate::psy::{ac_energy, psy_penalty};
 use crate::refresh::RefreshWindow;
 
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
@@ -262,11 +263,12 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             margin: params.exact_rank_margin,
             known: bilinear,
         };
+        let psy = Psy::of(params, &measurer);
         let ((inter_cost, inter_distortion, inter_mv), inter_stats) = if B::CACHE_EXACT_LUMA {
             rank_cached_exact(
                 backend,
                 block,
-                &measurer,
+                (&measurer, psy),
                 candidates,
                 cheap,
                 filter,
@@ -577,7 +579,7 @@ const PRUNED: (f32, f32, Variance) = (f32::INFINITY, f32::INFINITY, FORBIDDEN_ST
 fn rank_cached_exact<B: CodecBackend>(
     backend: &mut B,
     block: &Block,
-    measurer: &Measurer<'_>,
+    (measurer, psy): (&Measurer<'_>, Option<Psy>),
     candidates: &[Mv],
     cheap: &[Mv],
     filter: Filter,
@@ -601,7 +603,17 @@ fn rank_cached_exact<B: CodecBackend>(
         }
         let mut consider = |stats: Variance, pixels: Option<&[u8]>| {
             let distortion = n_variance(stats, block) as f32;
-            let cost = distortion + rate;
+            let base = distortion + rate;
+            // The penalty is never negative: a candidate already at or above
+            // the best cost cannot win, so its prediction energy (a variance
+            // pass, ~3% of P-frame instructions when always measured) is not
+            // needed. The ranking is unchanged.
+            let cost = match psy {
+                Some(psy) if cached_best_cost.is_none_or(|best| base < best) => {
+                    base + psy.penalty(measurer.prediction_energy(mv, pixels))
+                }
+                _ => base,
+            };
             // Mirror rank's strict comparison, including first-candidate
             // and tie behavior; integer winners need no filtered cache.
             if cached_best_cost.is_none_or(|best| cost < best) {
@@ -619,6 +631,29 @@ fn rank_cached_exact<B: CodecBackend>(
             consider(stats_of(mv), None)
         }
     })
+}
+
+/// The psychovisual term of the inter ranking for one block
+/// (`decision.psy_strength`, [`crate::psy`]).
+#[derive(Debug, Clone, Copy)]
+struct Psy {
+    strength: f32,
+    source_energy: u64,
+}
+
+impl Psy {
+    /// The term for the measurer's block, or `None` when it is off.
+    fn of(params: &DecisionParams, measurer: &Measurer<'_>) -> Option<Self> {
+        (params.psy_strength > 0.0).then(|| Self {
+            strength: params.psy_strength,
+            source_energy: measurer.source_energy(),
+        })
+    }
+
+    /// The penalty of a prediction with energy `prediction_energy`.
+    fn penalty(self, prediction_energy: u64) -> f32 {
+        psy_penalty(self.strength, self.source_energy, prediction_energy)
+    }
 }
 
 /// The best inter candidate, as intra is compared against it.
@@ -666,8 +701,10 @@ fn intra_or_inter<B: CodecBackend>(
     let area = (block.size() * block.size()) as f32;
     if inter.distortion + inter.dc > params.intra_gate_variance * area {
         let intra_distortion = source_variance(dsp, source, block) as f32;
-        let intra_cost =
-            intra_distortion + lambda * backend.mode_bits(block, &PredictionMode::IntraDc);
+        // The DC prediction keeps none of the source's AC energy: its whole
+        // energy is the psy penalty ([`crate::psy`]).
+        let intra_cost = intra_distortion * (1. + params.psy_strength)
+            + lambda * backend.mode_bits(block, &PredictionMode::IntraDc);
         if intra_cost < inter.cost + inter.dc {
             return Choice {
                 mode: PredictionMode::IntraDc,
@@ -900,6 +937,36 @@ impl<'a> Measurer<'a> {
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         }
         self.dsp.variance(self.size, &self.src, &dst.as_view())
+    }
+
+    /// The source block's AC energy ([`crate::psy::ac_energy`]).
+    fn source_energy(&self) -> u64 {
+        ac_energy(self.dsp, self.size, &self.src)
+    }
+
+    /// AC energy of the prediction at `mv` ([`crate::psy`]): `pixels` when the
+    /// caller holds them (exact sub-sample predictions), otherwise the
+    /// whole-sample reference block; 0 for vectors intra refresh forbids.
+    fn prediction_energy(&self, mv: Mv, pixels: Option<&[u8]>) -> u64 {
+        let n = self.block.size();
+        let energy = |view: &PlaneView<'_>| ac_energy(self.dsp, self.size, view);
+        if let Some(pixels) = pixels {
+            return energy(&PlaneView::new(pixels, n, n, n).expect("prediction covers the block"));
+        }
+        if !self.allows(mv) {
+            return 0;
+        }
+        let (dx, dy) = mv.full_pel();
+        let (x, y) = (
+            self.block.x as isize + dx as isize,
+            self.block.y as isize + dy as isize,
+        );
+        if let Some(view) = self.plane.region(x, y, n, n) {
+            energy(&view)
+        } else {
+            let gathered = clamped_window(self.plane, x, y, n);
+            energy(&PlaneView::new(&gathered, n, n, n).expect("window covers its samples"))
+        }
     }
 
     /// Residual statistics of the block at `mv`.

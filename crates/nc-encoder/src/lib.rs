@@ -47,6 +47,7 @@ pub mod params;
 mod partition;
 mod partition_plan;
 mod pre_tx_skip;
+mod psy;
 mod qp_cadence;
 mod quality_cap;
 mod random_decisions;
@@ -80,6 +81,7 @@ pub use params::{
 };
 pub use partition::Block;
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
+pub use psy::{ac_energy, psy_penalty};
 pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};

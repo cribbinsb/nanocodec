@@ -306,6 +306,8 @@ param_group! {
             "exact-filter ranking: skip a sub-sample candidate's exact prediction when its bilinear cost exceeds this multiple of the best exact cost so far (0 = never): lower is faster",
         new_rate_scale: 1.0, [0.0, 1.0],
             "multiple of a NEW vector's mode+MV bits in the ranking (SVT `approx_inter_rate` prices NEW cheaply): lower picks NEW more",
+        psy_strength: 0.0, [0.0, 2.0],
+            "psychovisual term: inter candidates pay this multiple of the AC energy their prediction loses (or adds) against the source, DC intra its whole energy (x264/x265 psy-rd; exact-filter codecs; 0 = off): higher keeps texture",
     }
 }
 
