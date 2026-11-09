@@ -36,6 +36,14 @@ try:
         assert page.evaluate("!document.querySelector('#input-video').paused")
         autostart_configs = page.evaluate('window.workerConfigs')
         assert all(c['targetKbps'] == 300 and c['keyInterval'] == 30 * c['fps'] for c in autostart_configs)
+        # Magnifier: a tap on version B pins one region; every pane (A, B, original) gets pixels.
+        page.locator('.loupe-toggle').click()
+        page.locator('.viewport canvas').nth(1).click(position={'x': 100, 'y': 60})
+        assert page.locator('.loupe-pin').get_attribute('aria-pressed') == 'true'
+        page.wait_for_timeout(300)
+        assert page.evaluate("""[...document.querySelectorAll('.loupe-panes canvas')].every(c =>
+          c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v))""")
+        page.locator('.loupe-toggle').click()
         page.locator('#start').click()  # stop the clip before configuring the webcam run
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator('.codec-picker').nth(0).select_option('vp9')
