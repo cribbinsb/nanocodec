@@ -1313,7 +1313,7 @@ mod browser_tests {
                         for (x, s) in v.row_mut(y).iter_mut().enumerate() {
                             // Fine texture with a moving edge: detail for
                             // NxN and splits, motion for inter trees.
-                            let texture = (x * 37 ^ y * 59) % 97;
+                            let texture = ((x * 37) ^ (y * 59)) % 97;
                             let edge = if x + 3 * frame > w / 2 { 120 } else { 0 };
                             *s = ((texture + edge + y * 2) % 256) as u8;
                         }

@@ -284,7 +284,7 @@ impl HevcBackend {
         // detail they recover (crowd09 QP 42, intra depth 2: P frames
         // +10.9% instructions with trials, +2.0% without).
         let trials =
-            !dirty_edge && !(self.coarse_inter_intra && self.slice == SliceKind::Predicted);
+            !dirty_edge && (!self.coarse_inter_intra || self.slice != SliceKind::Predicted);
         let try_quarters = trials && self.tools.intra_nxn && block.log2_size == LOG2_MIN_CB as u8;
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
