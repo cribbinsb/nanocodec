@@ -158,6 +158,25 @@ the mode lambda) lost on J_real proxy-4: +1.8% (PSNR-YUV +8.5%, VMAF
 +14.8%, NEG and MS-SSIM -2.1%; pan and static quality_low guards tripped),
 although fixed-QP crowd showed -3.1% bytes for -0.003 dB. Not landed.
 
+J_real screens of the speed params (Jetson dCPU): `tx_search_min_levels`
+4 (-11.6%) and 2 (-7.8%) are AMBIGUOUS at proxy-6 (J -6.2% / -4.3%, BD
++1.0/+0.5% and +0.5/+0.2%) with the VMAF-NEG worst-clip guard tripped
+(+3.85 / +2.75); `inter_tx_depth` 0 is WORSE (BD +6.7%). All stay off.
+
+Pan at low rates (2026-11-09): VP9 and AV1 trailed HEVC by 0.6-0.8 dB in
+P frames on `pan_bdd_00cef86b` at 250 kbps because the planner split where
+one block pays (64x64: VP9 2%, AV1 3%, HEVC 28% of the area). Partition
+probabilities next to split neighbours make 64x64 NONE cost about 6 bits,
+and the planner charged no per-leaf mode signalling against the children.
+`CodecBackend::planner_leaf_bits` (VP9: skip, intra/inter, LAST and the
+cheapest inter mode averaged over contexts, plus a switchable filter
+symbol) fixed it: J_real -4.4% (2ff8b8b). The same estimate for AV1 (from its
+CDFs) lost at proxy-4: J +1.5%, worse on all four clips (crowd +3%, crowd
+guard), so AV1 and AV2 keep 0. Pricing the planner from
+default probabilities or capping symbol bits did not help. A VP9 first-key
+guess of 0.04 bits/pixel (HEVC-like key sizes) was WORSE: pan -5%, crowd
++4% (guard).
+
 Forward mode/vector probability updates: upper bound 0.01-0.64% of bytes
 (the best possible update of every mode and vector model, header cost
 ignored), so they were dropped.
