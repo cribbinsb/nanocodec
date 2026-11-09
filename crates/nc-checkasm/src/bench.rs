@@ -433,8 +433,26 @@ fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSi
                 out[0] as u32
             }),
         );
+        // Every coefficient nonzero: the worst case of the zero-skipping
+        // inverses (quantized blocks above are mostly zero).
+        let dense: Vec<i32> = src[..n * n]
+            .iter()
+            .map(|&v| (i32::from(v) - 128) * DENSE_COEFFICIENT_SCALE)
+            .collect();
+        push(
+            "hevc_inverse_dense",
+            size,
+            time(|| {
+                dsp.hevc_inverse(transform, &dense, &mut out);
+                out[0] as u32
+            }),
+        );
     }
 }
+
+/// Scale of the dense inverse-transform benchmark's coefficients (source
+/// samples minus 128, so up to about ±2^12).
+const DENSE_COEFFICIENT_SCALE: i32 = 32;
 
 /// H.264 transforms and quantisers. 4x4 kernels run on a whole 16x16
 /// macroblock (16 blocks) and are reported at 16x16.
