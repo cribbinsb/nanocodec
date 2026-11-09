@@ -6,7 +6,7 @@ two Pareto points (PROCEDURES "Preset roles"): Default is the quality point
 bar; Default must cost ≥ 1.5× Fast. Before this, Default/Fast differed by
 only 2.6–2.7% host P instructions (q180 / HEVC 36; 8% / 5% at q220 / 42).
 AV1 Default (ad3a648) adds sub-pel margins 1, the ungated integer probe, the
-cheap-vector refinement and inter transform splits (energy 0.25): cqp
+cheap-vector refinement and (until the fix below) inter transform splits (energy 0.25): cqp
 proxy-6 PSNR-YUV / VMAF v1 −6.53% / −6.22% (every class better), J_real
 proxy-4 −4.0% full / −2.9% low, worst-1% better, no guard; +29.7% P
 instructions (q180), +20% (q220). AV1 Fast is unchanged (pinned), so the
@@ -15,6 +15,10 @@ ratio is 1.33 / 1.30 until the Fast point from the running Pareto study
 quality arms are nearly exhausted (seed 0 −0.93% at +4.8%, SAO row 1 −0.72%
 at +8%, a 7-arm bundle only −1.1% at +36%), so its ratio must come mostly
 from a faster Fast. Evidence: `~/nanocodec-data/work/presets2/`.
+**Inter transform split back off in AV1 Default:** it grew
+static_otw_homes390 P frames 4.45x for +0.6 dB at q146 (+155% PSNR BD vs
+SVT on that clip; static class -14% -> +38%); the split's RD costing is
+being fixed before it returns.
 
 **VP9 on the shared engine (2026-11-08):** VP9 is now an ordinary engine
 backend (engine partitions, ME, mode decision, rate control; 64x64 SBs,

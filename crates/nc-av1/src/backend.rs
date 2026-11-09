@@ -399,11 +399,12 @@ nc_encoder::param_group! {
             "chroma quantiser offset in qindex units (DeltaQUDc = DeltaQUAc): higher codes chroma more coarsely",
         chroma_noise_scale: 2.0, [0.0, 32.0],
             "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma: 0 disables adaptation; fractional values allowed",
-        // Default 1 with energy 0.25 (part of the quality-first Default,
-        // 2026-11-08): alone, proxy-6 150f PSNR-YUV / VMAF v1 -2.32% /
-        // -1.95% for +11.2% P instructions (crowd09 + bc1, q180; +5.5% at
-        // q220). AV1 Fast keeps 0.
-        inter_tx_split: 1.0, [0.0, 1.0],
+        // Default 0: on in the quality-first Default (ad3a648) it grew
+        // static_otw_homes390 P frames 4.45x for +0.6 dB at q146 (+155%
+        // PSNR BD vs SVT on that clip): the split's RD costing is under
+        // investigation. Energy 0.25 is the gate measured for it (proxy-6
+        // -2.32% / -1.95%, +11.2% P instructions).
+        inter_tx_split: 0.0, [0.0, 1.0],
             "inter transform split: 1 codes inter frames with TX_MODE_SELECT and splits an inter block's transform into four where an RD estimate prefers it (AV1 §5.11.17)",
         inter_tx_split_energy: 0.25, [0.0, 4.0],
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",

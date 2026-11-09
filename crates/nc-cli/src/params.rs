@@ -193,13 +193,12 @@ mod tests {
         expected.set("av1.cdef_local_strong_model_scale", 3.0);
         // Fast keeps the fixed RD guess when Default adopted the zero-residual test.
         expected.set("av1.pre_tx_skip_model", 0.0);
-        // Fast keeps the engine motion search and block transforms when the
-        // quality-first Default dropped the margins and added splits.
+        // Fast keeps the engine motion search when the quality-first
+        // Default dropped the margins and added the cheap refinement.
         expected.set("decision.subpel_move_bias", 1.1);
         expected.set("decision.subpel_move_bias_nonzero", 1.1);
         expected.set("decision.subpel_fractional_bias", 1.1);
         expected.set("decision.refine_cheap_vector", 0.0);
-        expected.set("av1.inter_tx_split", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected
