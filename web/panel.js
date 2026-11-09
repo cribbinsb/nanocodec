@@ -55,8 +55,10 @@ export class Panel {
     this.element.querySelector('.frame-count').textContent = 'No frames encoded';
     this.chart.getContext('2d').clearRect(0, 0, this.chart.width, this.chart.height);
   }
+  /** Show a decoded frame; returns the replaced frame's pixel buffer for reuse. */
   frame(result, showOriginal, original) {
     if (result.width !== this.current.width || result.height !== this.current.height) throw new Error('Decoder output dimensions differ from the input');
+    const replaced = this.latest;
     this.latest = new ImageData(new Uint8ClampedArray(result.rgba.buffer), result.width, result.height);
     this.context.putImageData(showOriginal ? original : this.latest, 0, 0);
     this.element.querySelector('.empty-overlay').hidden = true;
@@ -76,6 +78,7 @@ export class Panel {
       ? `Target ${this.current.targetKbps} kbps · ${['av1', 'vp9', 'av2'].includes(this.current.codec) ? 'qindex' : 'QP'} ${result.quantizer} · buffer ${(result.bufferFullness * 100).toFixed(0)}%${result.bufferOverflows ? ` · ${result.bufferOverflows} buffer overruns` : ''}`
       : `Fixed ${['av1', 'vp9', 'av2'].includes(this.current.codec) ? 'qindex' : 'QP'} ${this.current.qp}`;
     this.drawHistory();
+    return replaced && replaced.data.buffer;
   }
   drawHistory() {
     const ctx = this.chart.getContext('2d'), { width, height } = this.chart;

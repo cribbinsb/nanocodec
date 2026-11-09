@@ -268,6 +268,11 @@ enum DecoderKind {
 pub struct BrowserDecoder {
     inner: DecoderKind,
     last: Option<Picture>,
+    /// Display kernels for the RGBA conversion.
+    dsp: nc_dsp::Dsp,
+    /// The latest frame as RGBA, reused across frames so the display path
+    /// allocates nothing per frame.
+    rgba: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -285,13 +290,18 @@ impl BrowserDecoder {
             "av2" => DecoderKind::Av2(Box::default()),
             _ => return Err(js_error("Unknown codec")),
         };
-        Ok(Self { inner, last: None })
+        Ok(Self {
+            inner,
+            last: None,
+            dsp: nc_dsp::Dsp::new(),
+            rgba: Vec::new(),
+        })
     }
 
-    /// Decode compressed bytes and return RGBA pixels for a browser canvas.
+    /// Decode one packet; the picture becomes the latest decoded frame.
     /// # Errors
     /// Rejects oversized packets and malformed or unsupported codec syntax.
-    pub fn decode(&mut self, packet: &[u8]) -> Result<Vec<u8>, JsValue> {
+    pub fn decode(&mut self, packet: &[u8]) -> Result<(), JsValue> {
         if packet.len() > 16 * 1024 * 1024 {
             return Err(js_error("Packet exceeds the16MiB browser limit"));
         }
@@ -303,9 +313,25 @@ impl BrowserDecoder {
             DecoderKind::Av2(d) => d.decode(packet),
         }
         .map_err(js_error)?;
-        let rgba = pixels::to_rgba(&picture);
         self.last = Some(picture);
-        Ok(rgba)
+        Ok(())
+    }
+
+    /// Convert the latest frame to RGBA (`width * height * 4` bytes) in a
+    /// buffer this decoder reuses, and return its byte offset in the module's
+    /// WASM memory. JS reads it through a view of `memory.buffer`, which is
+    /// valid until the next call into the module (memory may grow); copying
+    /// from it into a reused canvas buffer avoids a per-frame allocation.
+    /// # Errors
+    /// Rejects calls made before a frame has been decoded.
+    pub fn rgba_frame(&mut self) -> Result<usize, JsValue> {
+        let picture = self
+            .last
+            .as_ref()
+            .ok_or_else(|| js_error("No decoded frame"))?;
+        self.rgba.resize(picture.width() * picture.height() * 4, 0);
+        pixels::to_rgba(&self.dsp, picture, &mut self.rgba);
+        Ok(self.rgba.as_ptr() as usize)
     }
 
     /// Visible width of the latest decoded frame, or zero before the first frame.

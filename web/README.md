@@ -98,6 +98,11 @@ are deliberately not fabricated or estimated in the live page.
 
 The worker calls `BrowserEncoder.encode`, passes the resulting compressed
 bytes to a separate `BrowserDecoder`, and displays only that decoder's pixels.
+`BrowserDecoder.rgba_frame` converts the decoded frame to RGBA (SIMD128) in a
+buffer the decoder reuses and returns its offset in WASM memory; the worker
+copies it into a recycled buffer for the page. Source and display buffers
+circulate between page and workers, so no frame-sized buffer is allocated per
+frame.
 `BrowserDecoder.decoded_i420` exposes raw decoded samples for conformance tests.
 No WebCodecs implementation or reference decoder is used in this path.
 

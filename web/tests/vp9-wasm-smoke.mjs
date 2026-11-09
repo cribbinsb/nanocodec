@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import init, { BrowserEncoder, BrowserDecoder } from '../pkg/nc_web.js';
 
-await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
+const wasm = await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
 // Any even size codes (180 is not a multiple of 8); odd sizes do not.
 new BrowserEncoder('vp9', 322, 180, 0, 30, 900, false).free();
 assert.throws(() => new BrowserEncoder('vp9', 321, 180, 0, 30, 900, false), /multiples of/);
@@ -20,8 +20,8 @@ try {
     }
     const packet = encoder.encode(rgba);
     assert.equal(encoder.key, frame === 0 || frame === 2);
-    const output = decoder.decode(packet);
-    assert.equal(output.length, rgba.length);
+    decoder.decode(packet);
+    assert.ok(decoder.rgba_frame() + rgba.length <= wasm.memory.buffer.byteLength, 'RGBA frame in WASM memory');
     assert.equal(decoder.width, 64); assert.equal(decoder.height, 64);
     assert.equal(decoder.decoded_i420().length, 64 * 64 * 3 / 2);
     if (frame !== 2) {
@@ -54,7 +54,8 @@ try {
     // half an octave of quantizer step (about 32 qindex here).
     if (lossy.key) assert.equal(lossy.quantizer, 160);
     else assert.ok(Math.abs(lossy.quantizer - 160) <= 32, `P-frame qindex ${lossy.quantizer}`);
-    assert.equal(lossyDecoder.decode(packet).length, rgba.length);
+    lossyDecoder.decode(packet);
+    assert.ok(lossyDecoder.rgba_frame() + rgba.length <= wasm.memory.buffer.byteLength, 'RGBA frame in WASM memory');
     assert.equal(lossyDecoder.decoded_i420().length, 64 * 64 * 3 / 2);
     assert.ok(Number.isFinite(lossy.quality(lossyDecoder)));
   }

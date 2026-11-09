@@ -126,6 +126,7 @@ dependencies = [
  "nc-av1",
  "nc-av2",
  "nc-common",
+ "nc-dsp",
  "nc-encoder",
  "nc-h264",
  "nc-hevc",

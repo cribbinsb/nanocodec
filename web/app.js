@@ -10,7 +10,7 @@ const surface = document.createElement('canvas'), capture = surface.getContext('
 const preview = $('#source-preview').getContext('2d');
 let kind = 'clip', clip = DEFAULT_CLIP, file = null, fileUrl = null, loadedSource = null, camera = null;
 let running = false, preparing = false, generation = 0, workers = [], timer = 0, restartTimer = 0;
-let frameId = 0, results = [null, null], original = null, showOriginal = false, delivered = 0, started = 0;
+let frameId = 0, results = [null, null], sourceBuffers = [null, null], original = null, showOriginal = false, delivered = 0, started = 0;
 let pendingRateChange = false;
 let paused = false, pausedAt = 0, inFlight = false;
 let settings, nextDeadline = 0, firstDeliveredAt = 0;
@@ -26,7 +26,7 @@ function stop(keepSource = false) {
   running = false; preparing = false; paused = false; inFlight = false;
   pauseButton.disabled = true; pauseButton.textContent = 'Pause';
   pauseButton.setAttribute('aria-pressed', 'false');
-  results = [null, null];
+  results = [null, null]; sourceBuffers = [null, null];
   $("#keyframe").disabled = true;
   document.body.classList.remove('running'); startButton.innerHTML = 'Start comparison <span aria-hidden="true">↗</span>';
   $('#runtime-label').textContent = 'WASM encode + decode';
@@ -197,14 +197,24 @@ function captureFrame(token) {
     pendingRateChange = false;
   }
   results = [null, null]; ++frameId; inFlight = true;
-  for (const worker of workers) {
-    const rgba = original.data.slice().buffer;
+  workers.forEach((worker, i) => {
+    // Reuse the buffer this worker returned with its last result.
+    let rgba = sourceBuffers[i];
+    sourceBuffers[i] = null;
+    if (!rgba || rgba.byteLength !== original.data.length) rgba = new ArrayBuffer(original.data.length);
+    new Uint8ClampedArray(rgba).set(original.data);
     worker.postMessage({ type: 'frame', id: frameId, timestamp, rgba }, [rgba]);
-  }
+  });
 }
 function finishFrame(token) {
   inFlight = false;
-  try { panels.forEach((panel, i) => panel.frame(results[i], showOriginal, original)); }
+  try {
+    panels.forEach((panel, i) => {
+      sourceBuffers[i] = results[i].source;
+      const replaced = panel.frame(results[i], showOriginal, original);
+      if (replaced) workers[i].postMessage({ type: 'recycle', buffer: replaced }, [replaced]);
+    });
+  }
   catch (error) { fail(error); return; }
   loupe.frameShown(original);
   ++delivered;

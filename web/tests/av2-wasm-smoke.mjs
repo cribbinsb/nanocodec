@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import init, { BrowserEncoder, BrowserDecoder } from '../pkg/nc_web.js';
 
-await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
+const wasm = await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
 
 function obuTypes(packet) {
   const types = [];
@@ -40,8 +40,8 @@ for (const [width, height] of [[320, 180], [66, 64], [64, 66]]) {
   const evenDecoder = new BrowserDecoder('av2');
   try {
     const rgba = pixels(width, height, 0);
-    const output = evenDecoder.decode(evenEncoder.encode(rgba));
-    assert.equal(output.length, rgba.length, `${width}x${height} decodes at the visible size`);
+    evenDecoder.decode(evenEncoder.encode(rgba));
+    assert.ok(evenDecoder.rgba_frame() + rgba.length <= wasm.memory.buffer.byteLength, `${width}x${height} RGBA frame`);
     assert.equal(evenDecoder.width, width);
     assert.equal(evenDecoder.height, height);
     assert.equal(evenEncoder.quality(evenDecoder), 100, `${width}x${height} lossless round trip`);
@@ -66,8 +66,8 @@ try {
     const key = frame === 0 || frame === 3 || frame === 6;
     assert.equal(encoder.key, key);
     assert.ok(obuTypes(packet).includes(key ? 4 : 7), 'actual key/forward OBU type');
-    const output = decoder.decode(packet);
-    assert.equal(output.length, rgba.length);
+    decoder.decode(packet);
+    assert.ok(decoder.rgba_frame() + rgba.length <= wasm.memory.buffer.byteLength, 'RGBA frame in WASM memory');
     assert.equal(decoder.width, 64);
     assert.equal(decoder.height, 64);
     assert.equal(decoder.decoded_i420().length, 64 * 64 * 3 / 2);

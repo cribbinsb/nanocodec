@@ -1,6 +1,7 @@
 //! Explicit limited-range BT.601 conversion between browser RGBA and I420.
 
 use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
 
 fn sample(value: i32) -> u8 {
     value.clamp(0, 255) as u8
@@ -47,29 +48,15 @@ pub(crate) fn from_rgba(rgba: &[u8], picture: &mut Picture) {
     picture.extend_borders();
 }
 
-pub(crate) fn to_rgba(picture: &Picture) -> Vec<u8> {
-    let width = picture.width();
-    let height = picture.height();
-    let mut rgba = vec![255; width * height * 4];
-    let yp = picture.plane(PlaneIndex::Y).view();
-    let up = picture.plane(PlaneIndex::U).view();
-    let vp = picture.plane(PlaneIndex::V).view();
-    for y in 0..height {
-        let luma = yp.row(y);
-        let chroma_u = up.row(y / 2);
-        let chroma_v = vp.row(y / 2);
-        for x in 0..width {
-            let luma_delta = i32::from(luma[x]) - 16;
-            let u_delta = i32::from(chroma_u[x / 2]) - 128;
-            let v_delta = i32::from(chroma_v[x / 2]) - 128;
-            let offset = 4 * (y * width + x);
-            rgba[offset] = sample((298 * luma_delta + 409 * v_delta + 128) >> 8);
-            rgba[offset + 1] =
-                sample((298 * luma_delta - 100 * u_delta - 208 * v_delta + 128) >> 8);
-            rgba[offset + 2] = sample((298 * luma_delta + 516 * u_delta + 128) >> 8);
-        }
-    }
-    rgba
+/// Display conversion of the visible picture into `rgba` (exactly
+/// `4 * width * height` bytes), with this instance's SIMD kernels.
+pub(crate) fn to_rgba(dsp: &Dsp, picture: &Picture, rgba: &mut [u8]) {
+    dsp.i420_to_rgba(
+        &picture.plane(PlaneIndex::Y).view(),
+        &picture.plane(PlaneIndex::U).view(),
+        &picture.plane(PlaneIndex::V).view(),
+        rgba,
+    );
 }
 
 /// Match the harness's average of per-plane PSNR, weighted 6:1:1, capped at100dB.
@@ -106,15 +93,13 @@ mod tests {
         from_rgba(&[0; 64], &mut p);
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [16; 4]);
         assert_eq!(p.plane(PlaneIndex::U).view().row(0), [128; 2]);
-        assert!(
-            to_rgba(&p)
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|c| *c == [0, 0, 0, 255])
-        );
+        let mut rgba = [0; 64];
+        to_rgba(&Dsp::new(), &p, &mut rgba);
+        assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [0, 0, 0, 255]));
         from_rgba(&[255; 64], &mut p);
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [235; 4]);
+        to_rgba(&Dsp::new(), &p, &mut rgba);
+        assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [255; 4]));
         assert_eq!(psnr(&p, &p), 100.0);
     }
 }
