@@ -1,0 +1,78 @@
+//! H.266 planar/DC/axis pixel prediction and PDPC, after reference preparation.
+//! Shared lane kernels instantiate AVX2, NEON and SIMD128; reference availability
+//! and smoothing remain in the codec. Equations follow `VVenC` (`THIRD_PARTY.md`).
+use crate::Isa;
+
+mod generic;
+
+/// Supported VVC intra pixel predictors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VvcIntraMode {
+    /// Planar interpolation with PDPC.
+    Planar,
+    /// DC average with PDPC.
+    Dc,
+    /// Horizontal axis with PDPC.
+    Horizontal,
+    /// Vertical axis with PDPC.
+    Vertical,
+}
+
+pub(crate) type PredictFn = unsafe fn(usize, VvcIntraMode, &[i32], &[i32], i32, &mut [u8]);
+
+pub(crate) fn kernel(isa: Isa) -> PredictFn {
+    match isa {
+        Isa::Scalar => scalar,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => avx2::predict,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => neon::predict,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::predict,
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("unsupported ISA"),
+    }
+}
+
+fn scalar(n: usize, mode: VvcIntraMode, top: &[i32], left: &[i32], corner: i32, out: &mut [u8]) {
+    let dc = (top[..n].iter().chain(&left[..n]).sum::<i32>() + n as i32) / (2 * n as i32);
+    let scale = (2 * n.ilog2() - 2) >> 2;
+    for dy in 0..n {
+        for dx in 0..n {
+            let wl = 32 >> ((2 * dx) >> scale).min(31);
+            let wt = 32 >> ((2 * dy) >> scale).min(31);
+            let value = match mode {
+                VvcIntraMode::Planar => {
+                    let value = (((n - 1 - dx) as i32 * left[dy] + (dx + 1) as i32 * top[n])
+                        + ((n - 1 - dy) as i32 * top[dx] + (dy + 1) as i32 * left[n])
+                        + n as i32)
+                        >> (n.ilog2() + 1);
+                    value + ((wl * (left[dy] - value) + wt * (top[dx] - value) + 32) >> 6)
+                }
+                VvcIntraMode::Dc => dc + ((wl * (left[dy] - dc) + wt * (top[dx] - dc) + 32) >> 6),
+                VvcIntraMode::Vertical => top[dx] + ((wl * (left[dy] - corner) + 32) >> 6),
+                VvcIntraMode::Horizontal => left[dy] + ((wt * (top[dx] - corner) + 32) >> 6),
+            };
+            out[dy * n + dx] = value.clamp(0, 255) as u8;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2 {
+    use crate::simd::avx2::{I32x4, I32x8};
+    super::generic::kernels!(#[target_feature(enable = "avx2")]; I32x4, I32x8);
+}
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon {
+    use crate::simd::neon::I32x4;
+    super::generic::kernels!(#[target_feature(enable = "neon")]; I32x4, I32x4);
+}
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128 {
+    use crate::simd::simd128::I32x4;
+    super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4, I32x4);
+}

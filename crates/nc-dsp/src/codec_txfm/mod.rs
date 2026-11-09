@@ -188,6 +188,32 @@ impl HevcQuantizer {
     }
 }
 
+/// VVC independent quantization for square 8-bit DCT-II blocks.
+/// Uses the shared HEVC scaling arithmetic, with QP extended to 63 and
+/// nearest rounding. Dependent quantization and scaling lists are excluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VvcQuantizer(pub(crate) HevcQuantizer);
+
+impl VvcQuantizer {
+    /// Parameters for QP 0–63 and transform log2 2–5.
+    /// # Panics
+    /// If either parameter is outside its range.
+    #[must_use]
+    pub fn new(qp: u8, log2: u8) -> Self {
+        assert!(qp <= 63 && (2..=5).contains(&log2));
+        let (per, rem) = (u32::from(qp / 6), usize::from(qp % 6));
+        let qbits = 21 + per - u32::from(log2);
+        Self(HevcQuantizer {
+            qbits,
+            scale: HEVC_QUANT_SCALE[rem],
+            offset: 1 << (qbits - 1),
+            level_scale: 16 * HEVC_LEVEL_SCALE[rem],
+            per,
+            bd_shift: 3 + u32::from(log2),
+        })
+    }
+}
+
 /// H.264 quantiser and scaling parameters for one QP and prediction type
 /// (default rounding offset 1/3 of a step intra, 1/6 inter: the reference
 /// encoder's dead zones). [`Self::with_rounding_divisor`] allows tuning

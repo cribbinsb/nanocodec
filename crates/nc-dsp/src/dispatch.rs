@@ -61,6 +61,8 @@ pub struct Dsp {
     vp9_quantize: crate::vp9_quant::QuantizeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
     hevc_intra: crate::hevc_intra::HevcIntraFns,
+    vvc_intra: crate::vvc_intra::PredictFn,
+    vvc_deblock: crate::vvc_deblock::Kernels,
 }
 
 impl Default for Dsp {
@@ -180,6 +182,8 @@ impl Dsp {
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
             hevc_intra: crate::hevc_intra::kernels(isa),
+            vvc_intra: crate::vvc_intra::kernel(isa),
+            vvc_deblock: crate::vvc_deblock::kernels(isa),
         })
     }
 
@@ -2213,6 +2217,20 @@ impl Dsp {
         unsafe { (self.codec_txfm.hevc_dequantize)(levels, q, out) }
     }
 
+    /// VVC independent quantization with nearest rounding. Coefficients must
+    /// be in the signed 16-bit forward-transform range. Returns nonzero count.
+    pub fn vvc_quantize(&self, coeffs: &mut [i32], q: &crate::VvcQuantizer) -> u32 {
+        self.hevc_quantize(coeffs, &q.0)
+    }
+
+    /// VVC inverse scaling, clamped to signed 16 bits. The shared HEVC
+    /// kernels implement the same scaling, including VVC's extended QP range.
+    /// # Panics
+    /// If `out` is shorter than `levels`.
+    pub fn vvc_dequantize(&self, levels: &[i32], q: &crate::VvcQuantizer, out: &mut [i32]) {
+        self.hevc_dequantize(levels, &q.0, out);
+    }
+
     /// H.264 forward 4x4 core transform (`Cf · X · Cfᵀ`, unscaled) of every
     /// 4x4 block of a residual region (row-major at `stride`): `out` holds
     /// the blocks in raster order, `blocks_wide` per row of blocks, each in
@@ -2979,5 +2997,72 @@ fn codec_txfm_fns(isa: Isa) -> CodecTxfmFns {
         Isa::Simd128 => codec_txfm::simd128::codec_txfm_fns(),
         #[allow(unreachable_patterns)]
         _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}
+
+impl Dsp {
+    /// VVC planar/DC/axis prediction and PDPC using prepared (possibly smoothed)
+    /// references. `top` and `left` include the far endpoint at index `side`.
+    /// # Panics
+    /// If the side is not 4/8/16/32, buffers are short or references are not bytes.
+    pub fn vvc_intra_predict(
+        &self,
+        side: usize,
+        mode: crate::VvcIntraMode,
+        top: &[i32],
+        left: &[i32],
+        corner: i32,
+        out: &mut [u8],
+    ) {
+        assert!([4, 8, 16, 32].contains(&side));
+        assert!(out.len() >= side * side && top.len() > side && left.len() > side);
+        assert!(
+            top[..=side]
+                .iter()
+                .chain(&left[..=side])
+                .chain(std::iter::once(&corner))
+                .all(|&v| (0..=255).contains(&v))
+        );
+        // SAFETY: the table matches the supported ISA, all slice bounds checked above.
+        unsafe {
+            (self.vvc_intra)(side, mode, top, left, corner, out);
+        }
+    }
+}
+
+impl Dsp {
+    /// VVC luma deblocking across four lines, each p7..p0,q0..q7.
+    /// # Panics
+    /// If beta/tc are outside 8-bit ranges or a reach is neither 3 nor 7.
+    pub fn vvc_deblock_luma(
+        &self,
+        edge: &mut [[u8; 16]; 4],
+        beta: i32,
+        tc: i32,
+        lengths: [usize; 2],
+    ) {
+        assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
+        assert!(lengths.iter().all(|&n| n == 3 || n == 7));
+        // SAFETY: per-instance table uses the supported ISA; buffers have fixed sizes.
+        unsafe {
+            (self.vvc_deblock.luma)(edge, beta, tc, lengths);
+        }
+    }
+    /// VVC chroma deblocking across two lines, each p3..p0,q0..q3.
+    /// # Panics
+    /// If beta/tc are outside 8-bit ranges.
+    pub fn vvc_deblock_chroma(
+        &self,
+        edge: &mut [[u8; 8]; 2],
+        beta: i32,
+        tc: i32,
+        large: bool,
+        boundary: bool,
+    ) {
+        assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
+        // SAFETY: per-instance table uses the supported ISA; buffers have fixed sizes.
+        unsafe {
+            (self.vvc_deblock.chroma)(edge, beta, tc, large, boundary);
+        }
     }
 }

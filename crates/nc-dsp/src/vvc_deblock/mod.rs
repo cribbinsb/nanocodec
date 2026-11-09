@@ -105,6 +105,29 @@ fn short_filter(row: &mut [u8; 16], tc: i32, strong: bool, second: [bool; 2]) {
 /// # Panics
 /// If a reach is outside the supported square-block subset.
 pub fn vvc_deblock_luma(edge: &mut [[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) {
+    match decision(edge, beta, tc, lengths) {
+        LumaFilter::None => {}
+        LumaFilter::Long => {
+            for row in edge {
+                long_filter(row, tc, lengths);
+            }
+        }
+        LumaFilter::Short { strong, second } => {
+            for row in edge {
+                short_filter(row, tc, strong, second);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LumaFilter {
+    None,
+    Long,
+    Short { strong: bool, second: [bool; 2] },
+}
+
+fn decision(edge: &[[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) -> LumaFilter {
     assert!(lengths.iter().all(|&n| n == 3 || n == 7));
     let endpoints = [sides(&edge[0]), sides(&edge[3])];
     let activity = endpoints.map(|(p, q)| [derivative(&p), derivative(&q)]);
@@ -128,24 +151,22 @@ pub fn vvc_deblock_luma(edge: &mut [[u8; 16]; 4], beta: i32, tc: i32, lengths: [
                 .zip(long_activity)
                 .all(|((p, q), d)| smooth(p, q, 2 * d, beta, tc, lengths))
         {
-            for row in edge {
-                long_filter(row, tc, lengths);
-            }
-            return;
+            return LumaFilter::Long;
         }
     }
     let dp = activity[0][0] + activity[1][0];
     let dq = activity[0][1] + activity[1][1];
     if dp + dq >= beta {
-        return;
+        return LumaFilter::None;
     }
     let strong = endpoints
         .iter()
         .zip(activity)
         .all(|((p, q), d)| smooth(p, q, 2 * (d[0] + d[1]), beta, tc, [3, 3]));
     let threshold = (beta + (beta >> 1)) >> 3;
-    for row in edge {
-        short_filter(row, tc, strong, [dp < threshold, dq < threshold]);
+    LumaFilter::Short {
+        strong,
+        second: [dp < threshold, dq < threshold],
     }
 }
 
@@ -162,21 +183,10 @@ pub fn vvc_deblock_chroma(
     let endpoint = edge.map(|row| {
         let p = std::array::from_fn::<_, 4, _>(|i| i32::from(row[3 - i]));
         let q = std::array::from_fn::<_, 4, _>(|i| i32::from(row[4 + i]));
-        let dp = if ctu_boundary {
-            (p[1] - p[0]).abs()
-        } else {
-            derivative(&p)
-        };
-        let d = dp + derivative(&q);
-        (p, q, d)
+        (p, q)
     });
-    let strong = large
-        && endpoint.iter().map(|(_, _, d)| d).sum::<i32>() < beta
-        && endpoint.iter().all(|(p, q, d)| {
-            let spread = (p[if ctu_boundary { 1 } else { 3 }] - p[0]).abs() + (q[3] - q[0]).abs();
-            2 * d < beta >> 2 && (p[0] - q[0]).abs() < (5 * tc + 1) >> 1 && spread < beta >> 3
-        });
-    for (row, (p, q, _)) in edge.iter_mut().zip(endpoint) {
+    let strong = large && chroma_strong(edge, beta, tc, ctu_boundary);
+    for (row, (p, q)) in edge.iter_mut().zip(endpoint) {
         if !strong {
             let delta = ((4 * (q[0] - p[0]) + p[1] - q[1] + 4) >> 3).clamp(-tc, tc);
             row[3] = (p[0] + delta).clamp(0, 255) as u8;
@@ -226,4 +236,66 @@ mod tests {
         vvc_deblock_luma(&mut edge, 0, 0, [3, 3]);
         assert_eq!(edge, original);
     }
+}
+
+mod generic;
+
+pub(crate) type LumaFn = unsafe fn(&mut [[u8; 16]; 4], i32, i32, [usize; 2]);
+pub(crate) type ChromaFn = unsafe fn(&mut [[u8; 8]; 2], i32, i32, bool, bool);
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Kernels {
+    pub luma: LumaFn,
+    pub chroma: ChromaFn,
+}
+pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
+    match isa {
+        crate::Isa::Scalar => Kernels {
+            luma: vvc_deblock_luma,
+            chroma: vvc_deblock_chroma,
+        },
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx2 => avx2::kernels(),
+        #[cfg(target_arch = "aarch64")]
+        crate::Isa::Neon => neon::kernels(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        crate::Isa::Simd128 => simd128::kernels(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("unsupported ISA"),
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2 {
+    use crate::simd::avx2::I32x4;
+    super::generic::kernels!(#[target_feature(enable = "avx2")]; I32x4);
+}
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon {
+    use crate::simd::neon::I32x4;
+    super::generic::kernels!(#[target_feature(enable = "neon")]; I32x4);
+}
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128 {
+    use crate::simd::simd128::I32x4;
+    super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4);
+}
+
+fn chroma_strong(edge: &[[u8; 8]; 2], beta: i32, tc: i32, boundary: bool) -> bool {
+    let activity = edge.map(|row| {
+        let p = std::array::from_fn::<_, 4, _>(|i| i32::from(row[3 - i]));
+        let q = std::array::from_fn::<_, 4, _>(|i| i32::from(row[4 + i]));
+        let d = if boundary {
+            (p[1] - p[0]).abs()
+        } else {
+            derivative(&p)
+        } + derivative(&q);
+        let spread = (p[if boundary { 1 } else { 3 }] - p[0]).abs() + (q[3] - q[0]).abs();
+        (
+            d,
+            2 * d < beta >> 2 && (p[0] - q[0]).abs() < (5 * tc + 1) >> 1 && spread < beta >> 3,
+        )
+    });
+    activity.iter().map(|&(d, _)| d).sum::<i32>() < beta && activity.iter().all(|&(_, ok)| ok)
 }

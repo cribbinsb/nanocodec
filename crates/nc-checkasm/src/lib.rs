@@ -34,6 +34,7 @@ mod check_vp9_intra;
 mod check_vp9_inverse;
 mod check_vp9_mc;
 mod check_vp9_quant;
+mod check_vvc;
 pub mod rng;
 
 pub use bench::{BenchResult, bench};

@@ -66,7 +66,7 @@ pub(crate) trait I32Lanes: Copy {
     /// libaom `round_shift`: `(x + (1 << (bits - 1))) >> bits`; `bits == 0`
     /// is the identity. `bits <= 16`.
     fn round_shift(self, bits: u32) -> Self;
-    /// Lane-wise left shift by `bits <= 8`.
+    /// Lane-wise left shift by `bits <= 10`.
     fn shl(self, bits: u32) -> Self;
     /// Lane-wise wrapping multiply by a constant.
     fn mul_scalar(self, c: i32) -> Self;

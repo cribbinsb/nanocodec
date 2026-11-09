@@ -371,7 +371,8 @@ probability estimator), `syntax.rs`, `coeff.rs` and `coeff_contexts.rs` (CU and
 full residual binarization/context tables), `motion.rs` (UnitTools spatial/history
 merge and AMVP derivation), `intra.rs` (reference substitution, planar/DC/axis
 prediction and PDPC), `recon.rs` (quantization), `filter.rs` and
-`nc-dsp/src/vvc_deblock.rs` (LoopFilter thresholds and short/long deblocking),
+`nc-dsp/src/vvc_deblock/` (LoopFilter thresholds and short/long deblocking),
+`nc-dsp/src/vvc_intra/` (planar/DC/axis prediction and PDPC scalar/SIMD),
 and `sao.rs` (edge-offset signalling). Reimplemented as a restricted
 native Rust codec; VVenC is not linked or called by the encoder. The arithmetic
 byte-output machinery in `cabac.rs` is adapted from our kvazaar-derived HEVC
