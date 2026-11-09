@@ -233,3 +233,6 @@ fn write_exp_golomb_bypass(cabac: &mut impl BinSink, value: u32) {
         cabac.encode_bypass((remaining >> bit) & 1 != 0);
     }
 }
+
+#[path = "residual_trellis.rs"]
+pub(crate) mod trellis;

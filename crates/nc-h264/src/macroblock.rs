@@ -13,8 +13,11 @@ use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 use nc_encoder::Mv;
 
+use crate::cabac::BitCounter;
 use crate::mc::McKernels;
 use crate::predict::{Availability, ChromaMode, Intra16x16Mode, chroma_8x8, luma_16x16};
+use crate::residual::BlockCat;
+use crate::residual::trellis::{BlockScale, RateModel, TrellisBlock, TrellisQuantizer};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
 /// Luma macroblock size and its 4:2:0 chroma block size.
@@ -468,6 +471,11 @@ impl MbQuantizers {
         &self.luma[0]
     }
 
+    /// The luma quantiser with inter rounding.
+    pub fn luma_inter(&self) -> &H264Quantizer {
+        &self.luma[1]
+    }
+
     fn for_kind(&self, kind: ResidualKind) -> (&H264Quantizer, &H264Quantizer) {
         let i = usize::from(kind.is_inter());
         (&self.luma[i], &self.chroma[i])
@@ -565,6 +573,105 @@ pub fn transform_macroblock(
         }
         ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
     };
+}
+
+/// What trellis quantisation (`quant.trellis`) of a macroblock's luma
+/// needs besides the levels: the rate model's bin prices, the
+/// `coded_block_flag` neighbours outside the macroblock, λ (sample SSE per
+/// bit) and the survivors per scan position.
+pub struct LumaTrellis<'a> {
+    pub bins: &'a BitCounter<'a>,
+    /// Whether the 4x4 block left of row `by` (in the left macroblock) is
+    /// coded, as `condTermFlagA` (§9.3.3.1.1.9).
+    pub left_coded: [bool; 4],
+    /// Whether the 4x4 block above column `bx` is coded (`condTermFlagB`).
+    pub above_coded: [bool; 4],
+    pub lambda: f32,
+    pub max_states: usize,
+}
+
+/// Trellis-quantise the coded luma blocks of an inter macroblock in `out`
+/// (its 4x4 or 8x8 levels, after quantisation and elimination), re-deriving
+/// their coefficients from the luma residual `out` still holds, and update
+/// `cbp_luma`. Blocks the plain quantiser left empty stay empty.
+pub fn trellis_inter_luma(
+    dsp: &Dsp,
+    out: &mut Residual,
+    luma_q: &H264Quantizer,
+    trellis: &LumaTrellis<'_>,
+    search: &mut TrellisQuantizer,
+) {
+    let step = luma_q.step();
+    let step_sse = (step * step) as f32;
+    let settings = |model| (model, trellis.lambda, trellis.max_states);
+    if out.kind == ResidualKind::Inter8x8 {
+        let (mf, qbits) = luma_q.forward_scale_8x8();
+        let scale = BlockScale {
+            mf,
+            qbits,
+            step_sse,
+        };
+        for b8 in 0..4 {
+            if (out.cbp_luma >> b8) & 1 == 0 {
+                continue;
+            }
+            let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
+            let mut coeffs = [0; 64];
+            dsp.h264_forward_8x8(&out.samples[qy * MB + qx..], MB, &mut coeffs);
+            let mut model = RateModel::new(trellis.bins, TrellisBlock::Luma8x8);
+            let levels = &mut out.luma_8x8[b8];
+            if !search.quantize(&mut model, &coeffs, &ZIGZAG_8X8, settings(scale), levels) {
+                out.cbp_luma &= !(1 << b8);
+            }
+        }
+        return;
+    }
+    let (mf, qbits) = luma_q.forward_scale_4x4();
+    let scale = BlockScale {
+        mf,
+        qbits,
+        step_sse,
+    };
+    let mut coeffs = [[0; 16]; 16];
+    dsp.h264_forward_4x4(&out.samples, MB, MB / 4, &mut coeffs);
+    let coded = |out: &Residual, blk: usize| out.luma[blk].iter().any(|&l| l != 0);
+    for b8 in 0..4 {
+        if (out.cbp_luma >> b8) & 1 == 0 {
+            continue;
+        }
+        for blk in blocks_of_8x8(b8) {
+            if !coded(out, blk) {
+                continue;
+            }
+            let (bx, by) = (blk % 4, blk / 4);
+            let a = if bx > 0 {
+                coded(out, blk - 1)
+            } else {
+                trellis.left_coded[by]
+            };
+            let b = if by > 0 {
+                coded(out, blk - 4)
+            } else {
+                trellis.above_coded[bx]
+            };
+            let block = TrellisBlock::Small {
+                cat: BlockCat::Luma4x4,
+                cbf_ctx_inc: usize::from(a) + 2 * usize::from(b),
+            };
+            let mut model = RateModel::new(trellis.bins, block);
+            let levels = &mut out.luma[blk];
+            search.quantize(
+                &mut model,
+                &coeffs[blk],
+                &ZIGZAG_4X4,
+                settings(scale),
+                levels,
+            );
+        }
+        if blocks_of_8x8(b8).iter().all(|&blk| !coded(out, blk)) {
+            out.cbp_luma &= !(1 << b8);
+        }
+    }
 }
 
 /// The residual of an `I_NxN` macroblock whose luma was already coded block

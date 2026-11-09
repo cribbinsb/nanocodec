@@ -15,17 +15,18 @@ use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    LtrParams, Mv, PredictionMode, RefreshWindow, long_term_slot, reference_slots,
+    LtrParams, Mv, PredictionMode, QuantParams, RefreshWindow, long_term_slot, reference_slots,
 };
 
 use crate::cabac::{BinCosts, CabacEncoder, MbPart, SliceKind};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
-    CBP_CHROMA_NONE, Elimination, IntraModes, MbQuantizers, Prediction, Residual, ResidualKind,
-    ResidualSkip, inter_residual_skip, intra_4x4_residual, predict_inter, predict_inter_chroma,
-    predict_intra, reconstruct_macroblock, residual_skip_views, residual_skip_within,
-    transform_macroblock, write_prediction, write_prediction_views,
+    CBP_CHROMA_NONE, Elimination, IntraModes, LumaTrellis, MbQuantizers, Prediction, Residual,
+    ResidualKind, ResidualSkip, inter_residual_skip, intra_4x4_residual, predict_inter,
+    predict_inter_chroma, predict_intra, reconstruct_macroblock, residual_skip_views,
+    residual_skip_within, transform_macroblock, trellis_inter_luma, write_prediction,
+    write_prediction_views,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
@@ -252,6 +253,30 @@ pub struct H264Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// `quant.trellis`: trellis quantisation of inter macroblocks' luma.
+    trellis: Option<H264Trellis>,
+}
+
+/// The registered trellis controls (`nc_encoder::QuantParams`) and the
+/// search's buffers. Inter macroblocks' luma only: the DC blocks, chroma
+/// and `Intra_4x4` (quantised while predicting) keep the plain quantiser.
+#[derive(Debug)]
+struct H264Trellis {
+    /// Multiple of the mode-decision λ.
+    lambda_scale: f32,
+    /// Survivors per scan position.
+    max_states: usize,
+    search: crate::residual::trellis::TrellisQuantizer,
+}
+
+impl H264Trellis {
+    fn from_params(quant: &QuantParams) -> Option<Self> {
+        (quant.trellis >= 0.5).then(|| Self {
+            lambda_scale: quant.trellis_lambda_scale,
+            max_states: quant.trellis_states.round() as usize,
+            search: crate::residual::trellis::TrellisQuantizer::default(),
+        })
+    }
 }
 
 /// The cached predicted vectors of macroblock `index` (`(col, row)`). The
@@ -554,6 +579,9 @@ impl H264Backend {
             }
         };
         self.transform_residual(&choice, zero, source, &pred, (x, y));
+        if matches!(choice, MbChoice::Inter { .. }) {
+            self.trellis_inter_residual(block);
+        }
         let reconstructed = match choice {
             MbChoice::Inter { partition, mvs }
                 if self.residual_rd_multiplier() > 0.0
@@ -609,6 +637,42 @@ impl H264Backend {
         );
         self.predicted.set(None);
         self.mb_pred = Some(pred);
+    }
+
+    /// Trellis quantisation (`quant.trellis`) of the coded inter luma in
+    /// `self.residual`, priced with the slice's contexts as they stand. Not
+    /// past the λ-headroom cap, where the planned dead zone decides levels.
+    fn trellis_inter_residual(&mut self, block: &Block) {
+        let Some(trellis) = self.trellis.as_mut() else {
+            return;
+        };
+        if self.residual.cbp_luma == 0 || self.lambda_scale > 1.0 || self.random.is_some() {
+            return;
+        }
+        let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
+        let bins = cabac.bit_counter(&self.bin_costs);
+        let (col, row) = Self::mb_index(block);
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        // condTermFlagN for an inter block (§9.3.3.1.1.9): unavailable or
+        // skipped neighbours count as uncoded.
+        let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
+            m.is_some_and(|m| !m.is_skip() && m.luma_block_coded(bx, by))
+        };
+        let luma = LumaTrellis {
+            bins: &bins,
+            left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
+            above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
+            lambda: self.rd_lambda * trellis.lambda_scale,
+            max_states: trellis.max_states,
+        };
+        let luma_q = self.quantizers.luma_inter();
+        trellis_inter_luma(
+            &self.dsp,
+            &mut self.residual,
+            luma_q,
+            &luma,
+            &mut trellis.search,
+        );
     }
 
     /// Rate-distortion pruning of the coded inter residual in
@@ -954,6 +1018,7 @@ impl CodecBackend for H264Backend {
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,
             random: None,
+            trellis: H264Trellis::from_params(&QuantParams::from_overrides(&config.params)),
         })
     }
 

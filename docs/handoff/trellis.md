@@ -103,9 +103,119 @@ Each codec plugs in a rate model.
   `quant.trellis_states` 1, `quant.trellis_lambda_scale` 0.6 and
   `quant.trellis_chroma` 0.25. `av1-fast` pins `quant.trellis` = 0, so its
   streams are byte-identical to before.
-- **HEVC model** landed (c6c94052) and is off by default.
-- **H.264 model** is not written. This agent owns it now (see the H.264
-  notes below).
+- **HEVC Default** is adopted (a94a1abd): the trellis runs on the coded
+  (winning) block only, key frames included, one survivor, luma only.
+  `hevc-fast` pins it off, so its streams are byte-identical;
+  `hevc-better` inherits it.
+- **VP9 model** landed (af693061), off by default and not adopted: it does
+  not pay at k = 0.1 (see below).
+- **H.264 CABAC model** landed, off by default and not adopted: it does
+  not pay at k = 0.1 (see below).
+
+### HEVC Default (2026-11-09)
+
+The setting is `quant.trellis` 1, key frames 1, states 1, chroma 0, λ×1.
+
+- **Winner only.** `code_residual` takes a `Quantisation`: `Plain` in RD
+  trials, `Final` for the coded block.
+  - An inter luma node outside a parent's trial is final.
+  - Luma leaves decided inside a winning split trial, and intra leaves
+    decided in a trial, are re-coded as final afterwards (intra leaves in
+    coding order).
+  - Chroma is always final.
+
+| check | result |
+|---|---|
+| J_real TRAIN, 18 clips | BETTER: quality −2.4% full / −2.0% low |
+| metrics | PSNR-YUV −2.1%, NEG −5.1%, VMAF v1 −4.2%, MS-SSIM 0.0% |
+| clips | 3/18 worse, worst `bodycam_bc1` +2.7% |
+| worst-1% PSNR-Y | +1.9 (guard +2) |
+| flicker | +0.02 dB (guard +0.05) |
+| periodic-key pulse | +0.02 dB |
+| guards tripped | none |
+
+- **CPU:**
+
+  | where | P frames | key frames |
+  |---|---|---|
+  | host callgrind (QP36) | +15.6% (114.1 → 131.9 M) | +52% |
+  | Jetson (crowd, 150 frames, one key) | +23.2% overall | |
+
+  J ≈ −0.1 at k = 0.1 with 2:1 weighting: a marginal quality arm. It also
+  widens the Default/Fast CPU separation.
+- **Long GOP** (one key frame, equal rate; YUV per third; Annex B mean
+  rate only):
+
+  | clip | 1st third | 2nd third | last third |
+  |---|---|---|---|
+  | airport 600 kbps | +0.04 dB | +0.07 dB | +0.03 dB |
+  | homes390 300 kbps | +0.11 dB | +0.26 dB | +0.27 dB |
+  | chirla 150 kbps | +0.33 dB | −0.16 dB | −0.16 dB |
+
+  Chirla's key frame gains and its later P frames lose a little.
+- **Conformance:**
+  - `nanocodec_conformance.sh` passes with the new default;
+  - the HEVC/VP9 syntax stress test passes 128/128 with the trellis on
+    everywhere (2 survivors, chroma on).
+- **Byte-identical with the trellis off:** HEVC Default, `hevc-fast` and
+  `hevc-better`.
+
+### H.264 (2026-11-09; not adopted)
+
+- **Model** (`nc-h264/src/residual_trellis.rs`). Exact CABAC pricing,
+  tested to equal `BitCounter`'s price of `write_residual_block` /
+  `write_luma_8x8_block`:
+  - significance flags are priced at their position;
+  - the last level's flags and `coded_block_flag` go in `eob_rate`;
+  - levels in reverse order with state (Eq1 capped at 3, Gt1 capped at 4),
+    which merges exactly.
+- **Hook** (`macroblock::trellis_inter_luma`, called from
+  `trellis_inter_residual`). It runs on inter macroblocks' coded luma
+  (4x4 and 8x8), after quantisation and the JM elimination and before
+  `residual_rd`'s pruning.
+  - Coefficients are re-derived from the luma residual.
+  - `coded_block_flag` contexts come from the neighbours (left/above MB
+    via the `condTermFlag` rule) and the blocks decided so far.
+  - It is skipped past the λ-headroom cap.
+  - DC blocks, chroma and `Intra_4x4` keep the plain quantiser.
+  - Distortion is `(v − l)² · Qstep²`, with `v = |c| · MF / 2^qbits` from
+    nc-dsp `H264Quantizer::forward_scale_*` / `step`.
+- **Results** (λ×1, one survivor), J_real staged:
+
+  | stage | quality (full / low) | J_real | decision |
+  |---|---|---|---|
+  | proxy-4 | −2.7% / −2.1% (every clip and metric better) | | |
+  | proxy-6 | −2.2% / −1.2% | | |
+  | TRAIN | −2.2% / −1.6% | +0.2 (host CPU) | WORSE |
+
+  - CPU: +21% P-frame host instructions (66.7 → 80.9 M at QP32), +21.2%
+    Jetson (crowd QP32: 15.61 → 18.92 ms/frame).
+  - Fixed-QP crowd: −2.4% at λ×1. λ×0.6 adds bits: the inter rounding of
+    1/6 leaves many coefficients whose nearest level is above the plain one.
+  - It needs about a third less trellis CPU to pass (H.264's base is cheap,
+    so the per-block search cost weighs more).
+
+### VP9 (2026-11-09; not adopted)
+
+- **Forward search.** VP9 tokens take their context from earlier scan
+  positions and code `more_coefs` only after a nonzero token, so the model
+  runs on `ForwardTrellis` (nc-encoder), the same dynamic program in scan
+  order.
+- **State and test.** The state is the energy classes of the last 128 scan
+  positions (neighbours reach back ≤ 87) plus the `more_coefs` flag.
+  Summed rates equal `coeff::cost`.
+- **Hook.** `code_residuals` after `trim_levels`, coded blocks only.
+- **Results** (λ×1, 2 survivors, luma, P frames):
+
+  | stage | quality (full / low) | J_real (host CPU) | decision |
+  |---|---|---|---|
+  | proxy-4 | −1.5% / −1.0% | | ambiguous |
+  | proxy-6 | −1.5% / −1.3% | +0.3 | ambiguous |
+
+  - CPU: P frames +16.7% host (151.8 → 177.2 M, q180), +25.6% Jetson.
+  - With 2:1 weighting J ≈ +0.9, so it is not adopted. TRAIN was stopped.
+  - It needs a cheaper search (the trellis runs inside the transform-size
+    trials) or more gain before VP9 Default can use it.
 
 Evidence for the adopted AV1 setting, all against the same binary with the
 trellis off:
@@ -217,7 +327,14 @@ J_real screen against the same binary with the trellis off.
    A per-block table of zero costs by `coeff_base` context, or a cheaper
    state layout, would help. Every speed change must stay byte-identical,
    checked with `cmp` on streams.
-3. HEVC: a winner-only flag from the RD trial callers, then screen.
+3. HEVC: done (winner only, adopted). VP9 and H.264 are written but not
+   adopted: both need trellis CPU cut by about a third, or more gain.
+   - Survivor states are cloned per extension.
+   - Each tail position calls `eob_rate`.
+   - The H.264 search re-derives transforms.
+
+   A cheaper search for small 4x4 blocks (exhaustive over the few
+   positions with a choice) is the obvious next step.
 4. H.264 CABAC model (above). The H.264 agent's notes (handoff 6de7eced):
    - **Coded MB.** It is quantised in `macroblock::transform_macroblock`,
      with no separate RD-trial quantisations. Sites:

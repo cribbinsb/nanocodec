@@ -82,6 +82,15 @@ impl<'a> BitCounter<'a> {
         self.units.iter().sum::<u32>() as f32 / COST_UNITS_PER_BIT as f32
     }
 
+    /// Bits of `bin` in context `ctx_idx` with the current states (not
+    /// counted): what rate-distortion quantisation prices one bin with.
+    #[must_use]
+    pub fn bin_bits(&self, ctx_idx: usize, bin: bool) -> f32 {
+        let ctx = self.contexts[ctx_idx];
+        let lps = usize::from(bin != ctx.val_mps());
+        f32::from(self.costs.costs[usize::from(ctx.p_state_idx())][lps]) / COST_UNITS_PER_BIT as f32
+    }
+
     /// Bits counted so far in `part`.
     #[must_use]
     pub fn part_bits(&self, part: MbPart) -> f32 {

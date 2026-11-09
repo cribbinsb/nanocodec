@@ -302,6 +302,30 @@ impl H264Quantizer {
         self.zero_sad_limits[1]
     }
 
+    /// The forward multipliers by position and `qbits` of 4x4 (and chroma
+    /// AC) blocks: `|c| · mf[pos] / 2^qbits` is a coefficient's magnitude
+    /// in quantisation steps, before rounding (encoders' rate-distortion
+    /// quantisation reads it).
+    #[must_use]
+    pub fn forward_scale_4x4(&self) -> (&'static [i32; 16], u32) {
+        (&QUANT_MF_4X4_POS[self.rem], self.forward_terms(0).0)
+    }
+
+    /// [`Self::forward_scale_4x4`] for 8x8 blocks.
+    #[must_use]
+    pub fn forward_scale_8x8(&self) -> (&'static [i32; 64], u32) {
+        (&QUANT_MF_8X8_POS[self.rem], self.forward_terms(1).0)
+    }
+
+    /// `Qstep`: the change of an orthonormal transform coefficient per
+    /// level (1 at qP 4, doubling every 6), in sample units. The
+    /// position-dependent multipliers make it the same for every position
+    /// and both transform sizes.
+    #[must_use]
+    pub fn step(&self) -> f64 {
+        QSTEP_AT_REM[self.rem] * f64::from(1_u32 << self.per)
+    }
+
     /// `(qbits, offset)` of forward quantisation with `extra` more bits of
     /// precision than 4x4 AC (1 for DC blocks, 1 for 8x8).
     pub(crate) fn forward_terms(&self, extra: u32) -> (u32, i32) {
@@ -309,6 +333,9 @@ impl H264Quantizer {
         (qbits, self.offsets[extra as usize])
     }
 }
+
+/// `Qstep` at `qP` 0..5 (the H.264 step table; it doubles every 6 qP).
+const QSTEP_AT_REM: [f64; 6] = [0.625, 0.6875, 0.8125, 0.875, 1.0, 1.125];
 
 /// `normAdjust4x4` (H.264 eq. 8-315), by `qP % 6` and position class.
 const NORM_ADJUST_4X4: [[i32; 3]; 6] = [
