@@ -86,11 +86,35 @@ struct Line<'a> {
     plane: &'a [u8],
     q0: usize,
     across: usize,
+    /// Samples p2..q2 (`at(-3)..=at(2)`), read once: the curvature tests
+    /// and the edge step use only these, several times each.
+    core: [i32; CORE_SAMPLES],
 }
 
-impl Line<'_> {
+/// First and last offsets of [`Line::core`], and its length. Every
+/// decision reads at least [`MIN_REACH`] samples on each side, so they are
+/// always inside the plane.
+const CORE_FIRST: isize = -3;
+const CORE_LAST: isize = 2;
+const CORE_SAMPLES: usize = (CORE_LAST - CORE_FIRST + 1) as usize;
+
+impl<'a> Line<'a> {
+    fn new(plane: &'a [u8], q0: usize, across: usize) -> Self {
+        let read = |i: isize| i32::from(plane[q0.wrapping_add_signed(i * across as isize)]);
+        Self {
+            plane,
+            q0,
+            across,
+            core: core::array::from_fn(|k| read(CORE_FIRST + k as isize)),
+        }
+    }
+
     fn at(&self, i: isize) -> i32 {
-        i32::from(self.plane[self.q0.wrapping_add_signed(i * self.across as isize)])
+        if (CORE_FIRST..=CORE_LAST).contains(&i) {
+            self.core[(i - CORE_FIRST) as usize]
+        } else {
+            i32::from(self.plane[self.q0.wrapping_add_signed(i * self.across as isize)])
+        }
     }
 
     /// `|s[a] − 2·s[b] + s[c]|` for consecutive positions.
@@ -217,11 +241,7 @@ pub(crate) fn segment_ramps(
     along: usize,
     filter: Av2EdgeFilter,
 ) -> Option<Av2Ramps> {
-    let line_at = |line: usize| Line {
-        plane,
-        q0: q0 + line * along,
-        across,
-    };
+    let line_at = |line: usize| Line::new(plane, q0 + line * along, across);
     let width_pos = choose_width(&line_at(0), &line_at(AV2_EDGE_LINES - 1), filter);
     let width_neg = width_pos.min(max_samples(filter.length_neg));
     if width_neg < 1 || width_pos < 1 {
