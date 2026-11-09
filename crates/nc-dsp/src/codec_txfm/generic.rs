@@ -30,7 +30,7 @@ use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 
 /// The largest block: 32x32.
-const MAX_AREA: usize = MAX_SIDE * MAX_SIDE;
+pub(crate) const MAX_AREA: usize = MAX_SIDE * MAX_SIDE;
 /// Largest transform side.
 const MAX_SIDE: usize = 32;
 
@@ -546,7 +546,10 @@ hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_idct4;
             HevcFdct32, HevcIdct32, hevc_fdct32, hevc_idct32;
             HevcFdst4, HevcIdst4, hevc_fdst4, hevc_idst4);
 
-/// An inverse line transform that may skip trailing zero coefficients.
+/// An inverse line transform that may skip trailing zero coefficients
+/// (the generic bounded inverses below serve AVX2 and NEON; SIMD128 has its
+/// own 16-bit-pair kernels, `simd128_inverse`).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) trait BoundedLine {
     /// As [`Line::apply`], where `c[k]` is zero for every `k >= active`
     /// (their products are skipped; the result is the same).
@@ -554,6 +557,7 @@ pub(crate) trait BoundedLine {
 }
 
 /// The 4-point inverse with a zero bound: too small to gain from it.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 fn hevc_idct4_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
     hevc_idct4(c, y);
@@ -563,6 +567,7 @@ fn hevc_idct4_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
 /// to be zero: the even half gets the bound `ceil(active / 2)`, the odd
 /// products stop at `floor(active / 2)`. Same integer sums without zero
 /// terms, so the result is unchanged.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! hevc_idct_bounded_level {
     ($name:ident, $line:ident, $n:literal, $log2:literal, $half:ident) => {
         #[inline(always)]
@@ -595,8 +600,11 @@ macro_rules! hevc_idct_bounded_level {
     };
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 hevc_idct_bounded_level!(hevc_idct8_bounded, HevcIdct8, 8, 3, hevc_idct4_bounded);
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 hevc_idct_bounded_level!(hevc_idct16_bounded, HevcIdct16, 16, 4, hevc_idct8_bounded);
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 hevc_idct_bounded_level!(hevc_idct32_bounded, HevcIdct32, 32, 5, hevc_idct16_bounded);
 
 /// HEVC 4-point forward DST: `y[k] = Σ DST4[k][j] · x[j]`.
@@ -704,7 +712,7 @@ const fn hevc_forward_passes(log2: u32) -> (Pass, Pass) {
 }
 
 /// The normative inverse shifts: 7 with clamping, then `20 − BitDepth`.
-const HEVC_INVERSE_PASSES: (Pass, Pass) = (
+pub(crate) const HEVC_INVERSE_PASSES: (Pass, Pass) = (
     Pass {
         shift: 7,
         clamp: true,
@@ -750,7 +758,7 @@ pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line, const N: usize>(
 /// nonzero one: (1 + last nonzero row, 1 + last nonzero column), (0, 0) for
 /// an all-zero block.
 #[inline(always)]
-fn nonzero_extent<const N: usize>(coeffs: &[i32]) -> (usize, usize) {
+pub(crate) fn nonzero_extent<const N: usize>(coeffs: &[i32]) -> (usize, usize) {
     let mut column_any = [0i32; MAX_SIDE];
     let mut rows = 0;
     for (k, row) in coeffs[..N * N].as_chunks::<N>().0.iter().enumerate() {
@@ -780,6 +788,7 @@ fn nonzero_extent<const N: usize>(coeffs: &[i32]) -> (usize, usize) {
 /// # Safety
 ///
 /// As [`hevc_inverse`].
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 pub(crate) unsafe fn hevc_inverse_bounded<V, T, const N: usize>(coeffs: &[i32], out: &mut [i32])
 where
@@ -1481,6 +1490,7 @@ pub(crate) use codec_txfm_kernels;
 /// [`hevc_inverse_bounded`] kernels (8, 16 and 32 points on `$v` lanes) in
 /// a table. The scalar table keeps the plain [`hevc_inverse`]: it is the
 /// oracle the bounded kernels are checked against.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! hevc_bounded_inverse_kernels {
     ($(#[$attr:meta])*; $v:ty) => {
         $(#[$attr])*
@@ -1514,4 +1524,5 @@ macro_rules! hevc_bounded_inverse_kernels {
     };
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use hevc_bounded_inverse_kernels;

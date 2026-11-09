@@ -64,6 +64,10 @@ pub(crate) mod neon;
 #[allow(unsafe_code)]
 pub(crate) mod simd128;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128_inverse;
+
 /// The HEVC transforms: the DST of 4x4 intra luma and the DCTs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HevcTransform {
