@@ -56,6 +56,55 @@ const LARGE_BLOCK_AREA: f32 = 32.0 * 32.0;
 const INTEGER_PROBE_CROSS: [(i16, i16); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 const CROSS: [(i16, i16); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
+/// The `(cost, distortion)` of candidate vectors during sub-sample
+/// refinement: one vector at a time, or the four vectors of one refinement
+/// stage (a cross around a fixed centre), which a measurer can evaluate in
+/// one batched kernel call.
+trait RefineCost {
+    /// The cost and distortion of `mv`.
+    fn cost(&mut self, mv: Mv) -> (f32, f32);
+
+    /// [`Self::cost`] of each of `mvs`, in order.
+    fn cost_four(&mut self, mvs: [Mv; 4]) -> [(f32, f32); 4] {
+        mvs.map(|mv| self.cost(mv))
+    }
+}
+
+impl<F: FnMut(Mv) -> (f32, f32)> RefineCost for F {
+    fn cost(&mut self, mv: Mv) -> (f32, f32) {
+        self(mv)
+    }
+}
+
+/// A [`RefineCost`] with a batched form for whole stages.
+#[derive(Clone, Copy)]
+struct BatchedCost<'a, One, Four> {
+    one: &'a One,
+    four: &'a Four,
+}
+
+impl<One, Four> RefineCost for BatchedCost<'_, One, Four>
+where
+    One: Fn(Mv) -> (f32, f32),
+    Four: Fn([Mv; 4]) -> [(f32, f32); 4],
+{
+    fn cost(&mut self, mv: Mv) -> (f32, f32) {
+        (self.one)(mv)
+    }
+
+    fn cost_four(&mut self, mvs: [Mv; 4]) -> [(f32, f32); 4] {
+        (self.four)(mvs)
+    }
+}
+
+/// The four vectors `step` units from `centre` in `directions`.
+fn cross_around(centre: Mv, step: i16, directions: [(i16, i16); 4]) -> [Mv; 4] {
+    directions.map(|(dx, dy)| Mv {
+        x: centre.x + dx * step,
+        y: centre.y + dy * step,
+    })
+}
+
 /// Size of the pre-analysis statistics grid (8x8 luma blocks).
 const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// Whether every 8x8 block covered by `block` is static in pre-analysis
@@ -173,6 +222,21 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         Some(p) if mv == Mv::ZERO => p.zero,
         _ => measurer.measure(mv),
     };
+    // `stats_of` for the four vectors of one refinement stage, measured in
+    // one batch.
+    let stats_of_four = |mvs: [Mv; 4]| {
+        let mut stats = measurer.measure_four(mvs);
+        for (stats, mv) in stats.iter_mut().zip(mvs) {
+            if let Some(p) = planned.filter(|_| measurer.allows(mv)) {
+                if mv == search_mv {
+                    *stats = p.search;
+                } else if mv == Mv::ZERO {
+                    *stats = p.zero;
+                }
+            }
+        }
+        stats
+    };
 
     if let Some(filter) = backend.luma_filter() {
         // SVT light-PD1 (`docs/reference/svt-av1-m12-rtc.md` §3): NEW is the
@@ -191,11 +255,17 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // the ranking below. Fast check vs svtav1-m12 (quick clips, 10 s IP,
         // PSNR-YUV): AV1 +35.0% → +33.6% (bodycam −4.7, dashcam −2.3 points),
         // HEVC −4.9% → −5.3%.
-        let mut distortion_of = |mv: Mv| {
-            // Refinement uses no rate term. Do not ask the backend to
-            // price a vector here only to discard that work afterward.
-            let distortion = n_variance(stats_of(mv), block) as f32;
+        // Refinement uses no rate term. Do not ask the backend to price a
+        // vector here only to discard that work afterward.
+        let distortion = |stats: Variance| {
+            let distortion = n_variance(stats, block) as f32;
             (distortion, distortion)
+        };
+        let distortion_of = |mv: Mv| distortion(stats_of(mv));
+        let distortion_of_four = |mvs: [Mv; 4]| stats_of_four(mvs).map(distortion);
+        let refine_cost = BatchedCost {
+            one: &distortion_of,
+            four: &distortion_of_four,
         };
         let start = distortion_of(search_mv);
         let area = (block.size() * block.size()) as f32;
@@ -207,7 +277,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             lambda,
             (block.size() * block.size()) as f32,
             params,
-            &mut distortion_of,
+            refine_cost,
         );
         bilinear.push((new, new_distortion));
         candidates.push(new);
@@ -247,7 +317,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                     lambda,
                     area,
                     params,
-                    &mut distortion_of,
+                    refine_cost,
                 );
                 bilinear.push((refined, refined_distortion));
                 if !holds(candidates, refined) {
@@ -318,12 +388,17 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         return intra_or_inter(backend, dsp, source, block, lambda, params, inter);
     }
 
-    let mut cost_of = |mv: Mv| -> (f32, f32) {
-        let distortion = n_variance(stats_of(mv), block) as f32;
+    let cost = |mv: Mv, stats: Variance| -> (f32, f32) {
+        let distortion = n_variance(stats, block) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
         (cost, distortion)
     };
-    let best = rank(candidates, &mut cost_of);
+    let cost_of = |mv: Mv| cost(mv, stats_of(mv));
+    let cost_of_four = |mvs: [Mv; 4]| {
+        let stats = stats_of_four(mvs);
+        [0, 1, 2, 3].map(|i| cost(mvs[i], stats[i]))
+    };
+    let best = rank(candidates, cost_of);
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
     let area = (block.size() * block.size()) as f32;
@@ -344,7 +419,10 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                     params.subpel_fractional_bias,
                 ),
                 params.subpel_quarter_needs_half_move >= 0.5,
-                &mut cost_of,
+                BatchedCost {
+                    one: &cost_of,
+                    four: &cost_of_four,
+                },
             )
         };
 
@@ -433,7 +511,7 @@ fn refine_codec_seed(
     lambda: f32,
     area: f32,
     params: &DecisionParams,
-    cost: impl FnMut(Mv) -> (f32, f32),
+    cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
     let gate = if area >= LARGE_BLOCK_AREA {
         params
@@ -456,7 +534,7 @@ fn refine_codec_seed(
 fn refine_codec_subpel(
     start: (f32, f32, Mv),
     params: &DecisionParams,
-    mut cost: impl FnMut(Mv) -> (f32, f32),
+    mut cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
     if params.subpel_walk < 0.5 {
         return refine_subpel(
@@ -490,7 +568,12 @@ fn refine_codec_subpel(
         } else {
             params.subpel_move_bias_nonzero
         };
-        for (dx, dy) in directions {
+        // The half-sample stage evaluates a cross around a fixed origin: its
+        // four costs are measured up front, in one batch. The quarter-sample
+        // stage walks from the running winner, one vector at a time.
+        let half =
+            (step != 1).then(|| cost.cost_four(cross_around(stage_origin, step, directions)));
+        for (i, (dx, dy)) in directions.into_iter().enumerate() {
             let centre = if step == 1 { best.2 } else { stage_origin };
             let mv = Mv {
                 x: centre.x + dx * step,
@@ -498,8 +581,10 @@ fn refine_codec_subpel(
             };
             let (c, d) = if mv == previous_best.2 {
                 (previous_best.0, previous_best.1)
+            } else if let Some(half) = half {
+                half[i]
             } else {
-                cost(mv)
+                cost.cost(mv)
             };
             let biased = if svt {
                 if best.2 == start.2 {
@@ -750,7 +835,7 @@ fn refine_subpel(
     skip_below: f32,
     (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
     quarter_needs_half_move: bool,
-    mut cost: impl FnMut(Mv) -> (f32, f32),
+    mut cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
     if start_distortion < skip_below {
@@ -774,12 +859,9 @@ fn refine_subpel(
         } else {
             fractional_bias
         };
-        for (dx, dy) in CROSS {
-            let mv = Mv {
-                x: centre.x + dx * step,
-                y: centre.y + dy * step,
-            };
-            let (c, d) = cost(mv);
+        // The four vectors of a stage share its centre: one batch.
+        let mvs = cross_around(centre, step, CROSS);
+        for (mv, (c, d)) in mvs.into_iter().zip(cost.cost_four(mvs)) {
             if c * move_bias < best.0 {
                 best = (c, d, mv);
             }
@@ -1035,6 +1117,56 @@ impl<'a> Measurer<'a> {
         }
     }
 
+    /// Residual statistics of the block at each of `mvs` (the cross of one
+    /// refinement stage): [`Self::measure`] of each, measured in one batched
+    /// call when all four are ordinary bilinear windows inside the padded
+    /// reference.
+    pub(crate) fn measure_four(&self, mvs: [Mv; 4]) -> [Variance; 4] {
+        let windows = mvs.map(|mv| self.bilinear_window(mv));
+        if let [Some(a), Some(b), Some(c), Some(d)] = windows {
+            self.dsp
+                .prediction_variance_x4(self.size, &self.padded, [a, b, c, d], &self.src)
+        } else {
+            mvs.map(|mv| self.measure(mv))
+        }
+    }
+
+    /// The bilinear window `(x, y, fx, fy)` [`Self::measure`] reads in the
+    /// padded reference for `mv`, when it measures `mv` that way: allowed,
+    /// inside the padded plane, and not a whole-sample vector it measures on
+    /// even rows only.
+    fn bilinear_window(&self, mv: Mv) -> Option<(usize, usize, usize, usize)> {
+        let (x, y, fx, fy) = self.window_of(mv);
+        let inside = self.inside(x, y);
+        let even_rows_copy = fx == 0 && fy == 0 && self.even_rows.is_some();
+        (self.allows(mv) && inside && !even_rows_copy).then_some((x as usize, y as usize, fx, fy))
+    }
+
+    /// Top-left of `mv`'s (n + 1)-square bilinear window in the padded
+    /// reference and its eighth-sample phases.
+    fn window_of(&self, mv: Mv) -> (isize, isize, usize, usize) {
+        let (dx, dy) = mv.full_pel();
+        // Bilinear kernel offsets are in 1/8 samples.
+        let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / MV_UNITS_PER_SAMPLE;
+        let (phase_x, phase_y) = mv.fraction();
+        (
+            self.origin.0 + dx as isize,
+            self.origin.1 + dy as isize,
+            (phase_x * to_eighths) as usize,
+            (phase_y * to_eighths) as usize,
+        )
+    }
+
+    /// Whether the (n + 1)-square window at (`x`, `y`) lies in the padded
+    /// reference.
+    fn inside(&self, x: isize, y: isize) -> bool {
+        let span = self.block.size() + 1;
+        x >= 0
+            && y >= 0
+            && (x as usize) + span <= self.padded.width()
+            && (y as usize) + span <= self.padded.height()
+    }
+
     /// Residual statistics of the block at `mv`.
     pub(crate) fn measure(&self, mv: Mv) -> Variance {
         if !self.allows(mv) {
@@ -1042,21 +1174,11 @@ impl<'a> Measurer<'a> {
         }
         let n = self.block.size();
         let (dx, dy) = mv.full_pel();
-        // Bilinear kernel offsets are in 1/8 samples.
-        let to_eighths = (SUBPEL_VARIANCE_POSITIONS as i32) / MV_UNITS_PER_SAMPLE;
-        let (phase_x, phase_y) = mv.fraction();
-        let (fx, fy) = (
-            (phase_x * to_eighths) as usize,
-            (phase_y * to_eighths) as usize,
-        );
         let span = n + 1;
-        let (x, y) = (self.origin.0 + dx as isize, self.origin.1 + dy as isize);
         // Every vector reads a (n + 1)-square window: within the padded
         // plane it is measured in place, otherwise from a clamped copy.
-        let inside = x >= 0
-            && y >= 0
-            && (x as usize) + span <= self.padded.width()
-            && (y as usize) + span <= self.padded.height();
+        let (x, y, fx, fy) = self.window_of(mv);
+        let inside = self.inside(x, y);
         if inside && fx == 0 && fy == 0 && self.even_rows.is_some() {
             let n = self.block.size();
             let window = self
@@ -1329,7 +1451,7 @@ mod tests {
         let mut params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());
         params.subpel_walk = 2.0;
         let mut calls = 0;
-        let result = refine_codec_subpel((100.0, 100.0, Mv { x: 4, y: 0 }), &params, |mv| {
+        let result = refine_codec_subpel((100.0, 100.0, Mv { x: 4, y: 0 }), &params, |mv: Mv| {
             calls += 1;
             let value = match (mv.x, mv.y) {
                 (6, 0) => 95.0,
