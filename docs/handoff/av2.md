@@ -621,6 +621,7 @@ NC_WORK, 4 parts plus a final pass; script pattern in
 | 8c3c2cc1 | +6.9% | AV1 +0.2..0.9 dB per point; AV2 unchanged (per-point check) |
 | f5bad49d | +3.9% (full +3.9 / low +3.8) | page reports/realboard-2026-11-09-1507.md |
 | 1ef2e867 (chroma RD by step, key DC −16) | +2.4% (full +2.6 / low +2.2) | page reports/realboard-2026-11-09-1634.md; PSNR-YUV +6.1% (was +12.3), NEG +0.4, MS-SSIM +1.4; bodycam +5.3/+6.4 (NEG +11%, MS-SSIM +14%: chroma over-weighted there), static −5.3; periodic pulse +0.32 dB |
+| bb2e8022 (+ adaptive chroma weight 26491a59, exact CPU cuts) | +0.9% (full +1.1 / low +0.6) | page reports/realboard-2026-11-09-1754.md; PSNR-YUV +3.5%, NEG −0.4%, MS-SSIM +0.3%; bodycam +0.4/+2.0 (was +5.3/+6.4), lowlight +5.6/+2.7, static −6.3; guards left: periodic-key pulse (lowlight +0.91, crowd +0.63, bodycam +0.43 dB), static worst-1% (NEG +9.0%, Y +7.3%), pan worst-1% NEG +5.0%, lowlight class quality +5.6% |
 
 Landed for quality since 8c3c2cc1: chroma_delta_q -16 (99852568), first-
 key lookahead 0.5 (b00557f8, RC agent), frozen estimates (6eabb4af), P-
@@ -771,6 +772,21 @@ deblock); memset 162M + memcpy 181M vs AV1 65M; CDEF 286M vs 232M;
 `Quantizer::code` 314M; intra edge prediction 129M vs 67M. Order of
 attack: deblock traversal/bookkeeping, then trial coefficient pricing by
 table (as AV1), then the copies.
+
+Exact cuts after the stage profile (callgrind crowd_mot17_09 720p CBR 600,
+P = (11 f − key) / 10): 44ff8a49 recycled codings taken by layout (no
+zero-fill on resize) P 169.2M → 167.7M; bb2e8022 `write_typed` returns
+the entropy context it gathers while coding (two fewer passes over every
+written transform) 167.7M → 164.4M; together P −2.8%, key −1.9%. Jetson
+(60 f CBR 600, 5 rotated rounds, `~/nanocodec-scratch/av2-next/ab.sh`):
+−0.9% vs 1ef2e867. Trial pricing has no large exact lever left: per P
+frame the trials and the final write walk the coefficients 2.5 times per
+inter block (11.2K blocks, 28K `write_inter` calls in 10 P frames), and
+with the trellis on the final coding cannot reuse a trial's walk. What
+remains is approximate (a cheaper rate model for clearly-skipped
+candidates), which needs a screen. Next copies: struct moves in
+`code_picture` (~14M/11 f), an unattributed 3 KB copy (~14M/11 f),
+`Quantizer::code`'s zero-fill of settled transforms (~16M/11 f).
 
 Since cdd7bfba AV1 Default runs a P-frame trellis (+10..20% CPU), which
 lowers the ratio without AV2 getting faster. The engineering figure is
