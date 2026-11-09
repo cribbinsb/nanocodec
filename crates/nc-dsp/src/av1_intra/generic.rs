@@ -1,7 +1,9 @@
 //! Filter intra patches generic over [`I16Lanes`] with eight lanes: one
 //! patch's eight outputs per vector, as the sum over its seven inputs of
 //! the input broadcast times that input's weights for every output. Sums
-//! stay within 16 bits (`|taps| · 255 ≤ 34 · 255`).
+//! stay within 16 bits (`|taps| · 255 ≤ 34 · 255`). And the directional
+//! tile transpose generic over the loop filters' 8x8 byte transpose
+//! ([`Bytes`]).
 //!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs).
@@ -13,6 +15,10 @@ use crate::intra_prediction::filter::{
     FILTER_TAP_COLUMNS, FilterGrid, FilterIntraMode, PATCH_SAMPLES, SCALE_BITS, TAPS, patch_inputs,
     store_patch,
 };
+use nc_common::PlaneViewMut;
+
+use crate::intra_prediction::directional;
+use crate::lpf_bytes::{self, Bytes, LANES};
 use crate::simd::I16Lanes;
 
 /// Patch width and height (`filter`'s 4x2 patches).
@@ -46,6 +52,47 @@ pub(crate) unsafe fn filter_patches<V: I16Lanes>(
             let mut values = [0; PATCH_SAMPLES];
             sum.sra(SCALE_BITS).store_u8_sat(&mut values);
             store_patch(grid, r, c, values);
+        }
+    }
+}
+
+/// `directional::store_transposed` by 8x8 byte tiles in registers (sides
+/// below 8 by sample). One bounds check up front: per-tile slicing cost
+/// more than the transposes.
+///
+/// # Safety
+///
+/// `B`'s ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn store_transposed<B: Bytes>(
+    columns: &[u8],
+    side: usize,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    if side < LANES {
+        directional::store_transposed(columns, side, dst);
+        return;
+    }
+    assert!(side.is_multiple_of(LANES) && dst.width() >= side && dst.height() >= side);
+    let stride = dst.stride();
+    let out = dst.data_mut();
+    // The view holds `(height − 1) · stride + width` bytes (its contract);
+    // these checks make every offset below provably in bounds.
+    assert!(columns.len() >= side * side && out.len() >= (side - 1) * stride + side);
+    let (src, out) = (columns.as_ptr(), out.as_mut_ptr());
+    for i0 in (0..side).step_by(LANES) {
+        for j0 in (0..side).step_by(LANES) {
+            let mut rows = [B::splat(0); LANES];
+            for (k, row) in rows.iter_mut().enumerate() {
+                // SAFETY: column `j0 + k`, samples `i0..i0 + 8`, inside the
+                // checked `side²` bytes; the ISA is the caller's.
+                *row = unsafe { B::load(src.add((j0 + k) * side + i0)) };
+            }
+            for (k, row) in lpf_bytes::transpose(rows).into_iter().enumerate() {
+                // SAFETY: row `i0 + k`, samples `j0..j0 + 8`, inside the
+                // checked view.
+                unsafe { row.store(out.add((i0 + k) * stride + j0)) };
+            }
         }
     }
 }

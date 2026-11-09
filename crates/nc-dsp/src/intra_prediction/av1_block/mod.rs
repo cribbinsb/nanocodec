@@ -209,6 +209,17 @@ impl BlockEdges {
     /// If `dst` is not `width`x`height`, or a directional angle is not
     /// strictly between 0 and 270 degrees.
     pub fn predict(&self, kind: IntraKind, dst: &mut PlaneViewMut<'_>) {
+        self.predict_with(IntraEdges::predict_angle, kind, dst);
+    }
+
+    /// [`Self::predict`] with `directional` predicting square blocks that
+    /// need no edge filter (`IntraEdges::predict_angle`'s contract).
+    pub(crate) fn predict_with(
+        &self,
+        directional: impl FnOnce(&IntraEdges, u16, &mut PlaneViewMut<'_>),
+        kind: IntraKind,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
         let (w, h) = (self.width, self.height);
         assert!(
             dst.width() == w && dst.height() == h,
@@ -219,7 +230,7 @@ impl BlockEdges {
                 IntraKind::Directional {
                     angle,
                     edge_filter: None,
-                } => return self.square.predict_angle(angle, dst),
+                } => return directional(&self.square, angle, dst),
                 IntraKind::Directional { .. } => {}
                 _ => return self.square.predict(square_mode(kind), dst),
             }

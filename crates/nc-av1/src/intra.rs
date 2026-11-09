@@ -91,7 +91,9 @@ impl LumaIntra {
     pub fn predict(self, dsp: &Dsp, edges: &IntraEdges, dst: &mut PlaneViewMut<'_>) {
         match (self.filter, self.angle()) {
             (Some(filter), _) => dsp.av1_intra_predict_filter(edges, filter, dst),
-            (None, Some(angle)) if self.angle_delta != 0 => edges.predict_angle(angle, dst),
+            (None, Some(angle)) if self.needs_extension() => {
+                dsp.av1_intra_predict_angle(edges, angle, dst);
+            }
             _ => edges.predict(self.mode, dst),
         }
     }

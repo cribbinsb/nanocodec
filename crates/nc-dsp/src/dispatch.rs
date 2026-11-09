@@ -62,6 +62,7 @@ pub struct Dsp {
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
     av1_filter_intra: crate::av1_intra::FilterPatchesFn,
+    av1_directional: crate::av1_intra::DirectionalFn,
     vp9_quantize: crate::vp9_quant::QuantizeFn,
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
@@ -177,6 +178,7 @@ impl Dsp {
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             av1_filter_intra: crate::av1_intra::filter_patches(isa),
+            av1_directional: crate::av1_intra::directional(isa),
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
@@ -225,6 +227,44 @@ impl Dsp {
             // indexes the grid, whose side `predict_filter_with` checked.
             |grid, width, height, mode| unsafe { kernel(grid, width, height, mode) },
             mode,
+            dst,
+        );
+    }
+
+    /// AV1 directional prediction of a square, as
+    /// [`IntraEdges::predict_angle`](crate::intra_prediction::IntraEdges::predict_angle)
+    /// but with this ISA's kernels.
+    ///
+    /// # Panics
+    ///
+    /// As `IntraEdges::predict_angle`.
+    pub fn av1_intra_predict_angle(
+        &self,
+        edges: &crate::intra_prediction::IntraEdges,
+        angle: u16,
+        dst: &mut nc_common::PlaneViewMut<'_>,
+    ) {
+        // SAFETY: the table was built for a supported ISA; the kernel
+        // checks the angle and the destination as the scalar code does.
+        unsafe { (self.av1_directional)(edges, angle, dst) }
+    }
+
+    /// AV1 intra prediction of any block shape, as
+    /// [`BlockEdges::predict`](crate::intra_prediction::av1_block::BlockEdges::predict)
+    /// but with this ISA's directional kernels for square blocks.
+    ///
+    /// # Panics
+    ///
+    /// As `BlockEdges::predict`.
+    pub fn av1_intra_predict_block(
+        &self,
+        edges: &crate::intra_prediction::av1_block::BlockEdges,
+        kind: crate::intra_prediction::av1_block::IntraKind,
+        dst: &mut nc_common::PlaneViewMut<'_>,
+    ) {
+        edges.predict_with(
+            |square, angle, dst| self.av1_intra_predict_angle(square, angle, dst),
+            kind,
             dst,
         );
     }

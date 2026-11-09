@@ -1,11 +1,13 @@
 //! AV1 intra prediction kernels with SIMD versions: the patches of filter
-//! intra (AV1 §7.11.2.3). Directional prediction has none: its scalar
-//! interpolation runs auto-vectorise, and AV2's explicit 2-tap run kernels
-//! measured 0.3–0.9x of them on the Jetson.
+//! intra (AV1 §7.11.2.3) and directional prediction (§7.11.2.4: its
+//! interpolation runs and column-tile transposes).
 //!
-//! The codec-side logic (edges, grid) and the scalar reference live in
-//! [`crate::intra_prediction::filter`]; [`crate::Dsp::av1_intra_predict_filter`]
-//! calls this ISA's kernel through it.
+//! The codec-side logic (edges, grid, zones) and the scalar references live
+//! in [`crate::intra_prediction::filter`] and
+//! [`crate::intra_prediction::directional`];
+//! [`crate::Dsp::av1_intra_predict_filter`] and
+//! [`crate::Dsp::av1_intra_predict_angle`] call this ISA's kernels through
+//! them.
 //!
 //! # Kernel contract
 //!
@@ -14,7 +16,10 @@
 //! [`crate::Isa::is_supported`]. Grid accesses index arrays, so a wrong
 //! side panics rather than reading out of bounds.
 
+use nc_common::PlaneViewMut;
+
 use crate::cpu::Isa;
+use crate::intra_prediction::IntraEdges;
 use crate::intra_prediction::filter::{self, FilterGrid, FilterIntraMode};
 
 pub(crate) mod generic;
@@ -58,6 +63,33 @@ pub(crate) fn filter_patches(isa: Isa) -> FilterPatchesFn {
         Isa::Neon => neon::filter_patches,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => simd128::filter_patches,
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}
+
+/// Directional prediction of a square
+/// ([`IntraEdges::predict_angle`]'s contract).
+pub(crate) type DirectionalFn =
+    unsafe fn(edges: &IntraEdges, angle: u16, dst: &mut PlaneViewMut<'_>);
+
+/// The safe scalar reference as a table entry.
+#[allow(unsafe_code)]
+unsafe fn scalar_directional(edges: &IntraEdges, angle: u16, dst: &mut PlaneViewMut<'_>) {
+    edges.predict_angle(angle, dst);
+}
+
+/// The directional kernel of `isa`. Calling it needs `isa`'s support,
+/// which `Dsp::with_isa` checks before building a table.
+pub(crate) fn directional(isa: Isa) -> DirectionalFn {
+    match isa {
+        Isa::Scalar => scalar_directional,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => avx2::predict_angle,
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => neon::predict_angle,
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => simd128::predict_angle,
         #[allow(unreachable_patterns)]
         _ => unreachable!("is_supported() is false for ISAs not compiled in"),
     }

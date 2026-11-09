@@ -220,8 +220,9 @@ impl FrameDecoder<'_> {
                 IntraMode::from_symbol(modes.uv).ok_or(DecodeError::Malformed("AV1 UV mode"))?;
             intra_kind(mode, modes.uv_angle_delta, tx.edge_filter)
         };
+        let dsp = self.dsp;
         let mut dst = self.destination(tx)?;
-        edges.predict(kind, &mut dst);
+        dsp.av1_intra_predict_block(&edges, kind, &mut dst);
         if let Some(ac) = ac {
             let alpha = modes.alpha[tx.plane as usize - 1];
             ac.predict(i32::from(alpha), &mut dst);

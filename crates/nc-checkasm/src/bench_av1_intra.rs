@@ -1,12 +1,12 @@
-//! Benchmarks of AV1 intra prediction: directional (scalar only) and the
-//! filter intra patch kernels.
+//! Benchmarks of AV1 intra prediction: directional and the filter intra
+//! patch kernels.
 
-use nc_dsp::{BlockSize, Dsp, Isa};
+use nc_dsp::{BlockSize, Dsp};
 
 use crate::bench::time;
 
-/// AV1 directional intra (scalar), one angle per zone (zone 2's mixes
-/// both edges), and filter intra.
+/// AV1 directional intra, one angle per zone (zone 2 at 129 degrees mixes
+/// both edges, at 157 it is mostly the left column), and filter intra.
 pub(crate) fn bench_av1_intra(
     dsp: &Dsp,
     src: &[u8],
@@ -30,22 +30,18 @@ pub(crate) fn bench_av1_intra(
         let size = BlockSize::new(n, n).expect("intra sizes are block sizes");
         let edges = IntraEdges::extended(&plane, ORIGIN, ORIGIN, n, extension);
         let mut out = nc_common::Plane::new(n, n, 0).expect("plane");
-        // Directional prediction is scalar only (see `nc_dsp::av1_intra`).
-        let angles = if dsp.isa() == Isa::Scalar {
-            &[
-                ("av1_intra_angle_z1_51", 51),
-                ("av1_intra_angle_z2_129", 129),
-                ("av1_intra_angle_z3_197", 197),
-            ][..]
-        } else {
-            &[]
-        };
-        for &(name, angle) in angles {
+        let angles = [
+            ("av1_intra_angle_z1_51", 51),
+            ("av1_intra_angle_z2_129", 129),
+            ("av1_intra_angle_z2_157", 157),
+            ("av1_intra_angle_z3_197", 197),
+        ];
+        for (name, angle) in angles {
             push(
                 name,
                 size,
                 time(|| {
-                    edges.predict_angle(angle, &mut out.view_mut());
+                    dsp.av1_intra_predict_angle(&edges, angle, &mut out.view_mut());
                     u32::from(out.view().row(n - 1)[n - 1])
                 }),
             );
