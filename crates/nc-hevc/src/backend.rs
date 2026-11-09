@@ -1120,10 +1120,12 @@ impl HevcBackend {
         let (lx, ly) = (x << scale, y << scale);
         // Availability is per 4x4 luma block: 4 luma or 2 chroma samples.
         let unit = MIN_TB_SIDE >> scale;
+        // One z-scan test per neighbouring region instead of one per unit:
+        // exact; Fast instructions fall 1.0% per P frame and 3.8% per key
+        // frame (callgrind, crowd09 QP 47).
+        let availability = self.grid.reference_availability(lx, ly, n << scale);
         Refs::gather(recon.plane(plane), (x, y), n, unit, |xn, yn| {
-            self.grid
-                .available(lx, ly, (xn << scale) as isize, (yn << scale) as isize)
-                .is_some()
+            availability.at(xn << scale, yn << scale)
         })
     }
 

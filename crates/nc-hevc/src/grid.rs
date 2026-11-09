@@ -52,6 +52,38 @@ impl Cell {
     }
 }
 
+/// [`Grid::available`] for the intra reference units of one aligned square
+/// block (HEVC §6.4.1, one slice, no tiles), as luma positions inside the
+/// picture.
+///
+/// An aligned power-of-two square covers one contiguous run of z-scan
+/// addresses, so a neighbouring aligned square of the same size is decoded
+/// either entirely before the block or entirely after it. The left, above
+/// and above-left neighbours always come before; the below-left and
+/// above-right squares each need one test. Exact: the unit test compares
+/// it with [`Grid::available`] for every aligned block and unit.
+#[derive(Debug, Clone, Copy)]
+pub struct ReferenceAvailability {
+    x: usize,
+    y: usize,
+    side: usize,
+    below_left: bool,
+    above_right: bool,
+}
+
+impl ReferenceAvailability {
+    /// Whether the reference unit at luma `(xn, yn)`, a left-column or
+    /// above-row neighbour inside the picture, is available.
+    #[must_use]
+    pub fn at(&self, xn: usize, yn: usize) -> bool {
+        if xn < self.x {
+            yn < self.y + self.side || self.below_left
+        } else {
+            xn < self.x + self.side || self.above_right
+        }
+    }
+}
+
 /// Index of the 4x4 quadrant holding luma sample `(x, y)` within its 8x8
 /// cell, in z order.
 #[must_use]
@@ -170,6 +202,21 @@ impl Grid {
         (self.zscan(xn, yn) < self.zscan(x, y)).then(|| self.at(xn, yn))
     }
 
+    /// Availability of the intra reference samples of the aligned
+    /// `side`x`side` luma block at `(x, y)`, with one z-scan test per
+    /// neighbouring region instead of one per 4x4 unit.
+    #[must_use]
+    pub fn reference_availability(&self, x: usize, y: usize, side: usize) -> ReferenceAvailability {
+        let probe = |xn: usize, yn: usize| self.available(x, y, xn as isize, yn as isize).is_some();
+        ReferenceAvailability {
+            x,
+            y,
+            side,
+            below_left: x > 0 && probe(x - 1, y + side),
+            above_right: y > 0 && probe(x + side, y - 1),
+        }
+    }
+
     /// [`Grid::set_transform`] of a 4x4 block: the cell's first one sets
     /// the id, any coded one makes the cell coded.
     #[cold]
@@ -245,5 +292,36 @@ mod tests {
         // The previous CTB is fully available, the next one is not.
         assert!(g.available(64, 32, 63, 63).is_some());
         assert!(g.available(0, 32, 64, 31).is_none());
+    }
+
+    #[test]
+    fn reference_availability_matches_per_unit_tests() {
+        const UNIT: usize = 1 << LOG2_MIN_TB;
+        let (width, height) = (200, 136);
+        let g = Grid::new(width, height);
+        for log2 in LOG2_MIN_TB..=LOG2_CTB as usize {
+            let side = 1 << log2;
+            for y in (0..height).step_by(side) {
+                for x in (0..width).step_by(side) {
+                    let fast = g.reference_availability(x, y, side);
+                    let left = (x > 0).then(|| (0..2 * side).map(|dy| (x - 1, y + dy)));
+                    let above = (y > 0).then(|| (0..2 * side).map(|dx| (x + dx, y - 1)));
+                    let corner = (x > 0 && y > 0).then(|| (x - 1, y - 1));
+                    let units = left.into_iter().flatten().step_by(UNIT);
+                    let units = units.chain(above.into_iter().flatten().step_by(UNIT));
+                    for (xn, yn) in units
+                        .chain(corner)
+                        .filter(|&(xn, yn)| xn < width && yn < height)
+                    {
+                        let slow = g.available(x, y, xn as isize, yn as isize).is_some();
+                        assert_eq!(
+                            fast.at(xn, yn),
+                            slow,
+                            "block ({x},{y}) side {side}, unit ({xn},{yn})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
