@@ -24,7 +24,7 @@ mod recon;
 use std::sync::Arc;
 
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PictureRecycler, PlaneIndex};
 
 use self::block::{MvRef, REFS_PER_FRAME};
 use self::frame::{FrameDecoder, FrameInputs};
@@ -88,9 +88,11 @@ pub struct Decoder {
     last: Option<LastFrame>,
     /// `cm->intra_only`: kept through key frames, as libvpx does.
     intra_only: bool,
-    /// A released reference picture, reused by the next frame (a fresh
-    /// zeroed picture per frame cost about 4% of decoding).
-    spare: Option<Picture>,
+    /// Released pictures (references no slot holds any more,
+    /// non-reference reconstructions, outputs the caller returns through
+    /// [`Decoder::recycle`]), reused by later frames: a fresh zeroed picture
+    /// per frame cost about 4% of decoding.
+    pictures: PictureRecycler,
     dsp: nc_dsp::Dsp,
 }
 
@@ -105,7 +107,7 @@ impl Default for Decoder {
             previous_mvs: Vec::new(),
             last: None,
             intra_only: false,
-            spare: None,
+            pictures: PictureRecycler::default(),
             dsp: nc_dsp::Dsp::new(),
         }
     }
@@ -188,6 +190,13 @@ impl Decoder {
         Ok(frame.picture)
     }
 
+    /// Return a picture [`Self::decode`] or [`Self::decode_packet`] produced
+    /// once the caller is done with it, so a later frame reuses its buffer
+    /// instead of allocating.
+    pub fn recycle(&mut self, picture: Picture) {
+        self.pictures.give(picture);
+    }
+
     fn header_state(&self) -> HeaderState {
         HeaderState {
             slot_sizes: self
@@ -254,7 +263,7 @@ impl Decoder {
                 && let Some(released) = entry.replace(Arc::clone(&stored))
                 && let Ok(frame) = Arc::try_unwrap(released)
             {
-                self.spare = Some(frame.picture);
+                self.pictures.give(frame.picture);
             }
         }
         stored
@@ -267,7 +276,10 @@ impl Decoder {
             let frame = self.slots[slot]
                 .as_ref()
                 .ok_or(DecodeError::Malformed("VP9 empty slot"))?;
-            return Ok((Some(visible(frame)?), SHOW_EXISTING_BYTES));
+            return Ok((
+                Some(visible(frame, &mut self.pictures)?),
+                SHOW_EXISTING_BYTES,
+            ));
         }
         if !header.is_intra() && self.last.is_none() {
             return Err(DecodeError::Malformed("VP9 inter frame before a key frame"));
@@ -322,7 +334,7 @@ impl Decoder {
             last_segment_map,
             dsp: &self.dsp,
         };
-        let mut frame = FrameDecoder::new(inputs, self.spare.take())?;
+        let mut frame = FrameDecoder::new(inputs, &mut self.pictures)?;
         frame.decode_tiles(&data[compressed_end..])?;
         deblock(&self.dsp, &mut frame, &header);
         let FrameDecoder {
@@ -351,10 +363,14 @@ impl Decoder {
         }
         let stored = self.commit(&header, contexts, (recon, mvs, segment_map), size_changed);
         let shown = if header.show_frame {
-            Some(visible(&stored)?)
+            Some(visible(&stored, &mut self.pictures)?)
         } else {
             None
         };
+        // A frame refreshing no slot is not kept.
+        if let Ok(frame) = Arc::try_unwrap(stored) {
+            self.pictures.give(frame.picture);
+        }
         Ok((shown, data.len()))
     }
 }
@@ -369,14 +385,16 @@ fn deblock(dsp: &nc_dsp::Dsp, frame: &mut FrameDecoder<'_>, header: &FrameHeader
     );
 }
 
-/// The visible part of a stored frame, its planes rounded up to even.
-fn visible(frame: &StoredFrame) -> Result<DecodedFrame> {
+/// The visible part of a stored frame, its planes rounded up to even, in a
+/// picture from `pictures` (every sample is copied, so stale ones are fine).
+fn visible(frame: &StoredFrame, pictures: &mut PictureRecycler) -> Result<DecodedFrame> {
     let (width, height) = (
         frame.width.next_multiple_of(2),
         frame.height.next_multiple_of(2),
     );
-    let mut picture =
-        Picture::new(width, height, 0).map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
+    let mut picture = pictures
+        .take(width, height, 0)
+        .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
     for plane in PlaneIndex::ALL {
         let source = frame.picture.plane(plane).view();
         let target = picture.plane_mut(plane);

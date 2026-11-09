@@ -8,8 +8,8 @@
 //! and the above contexts. Mode parsing (`modes.rs`), reference vectors
 //! (`mvref.rs`) and reconstruction (`recon.rs`) extend it.
 
-use nc_common::Picture;
 use nc_common::decode::{DecodeError, Result};
+use nc_common::{Picture, PictureRecycler};
 
 use super::block::{BlockInfo, BlockSize, MvRef, Partition, REFS_PER_FRAME};
 use super::header::{CompressedHeader, FrameHeader};
@@ -83,10 +83,9 @@ pub(super) struct FrameDecoder<'a> {
 const NO_BLOCK: u32 = u32::MAX;
 
 impl<'a> FrameDecoder<'a> {
-    /// A decoder for one frame; `spare` is a picture of an earlier frame
-    /// that no slot holds any more, reused (without clearing) when its size
-    /// fits.
-    pub(super) fn new(inputs: FrameInputs<'a>, spare: Option<Picture>) -> Result<Self> {
+    /// A decoder for one frame, its reconstruction from `pictures` (a
+    /// released picture is reused without clearing when its size fits).
+    pub(super) fn new(inputs: FrameInputs<'a>, pictures: &mut PictureRecycler) -> Result<Self> {
         let header = inputs.header;
         let mi_cols = header.width.div_ceil(MI_SIZE);
         let mi_rows = header.height.div_ceil(MI_SIZE);
@@ -98,11 +97,9 @@ impl<'a> FrameDecoder<'a> {
         // the 8-aligned frame, intra edges stop at it, the loop filter stays
         // inside it and references are read clamped to the visible size.
         let (width, height) = (sb_cols * 64, sb_rows * 64);
-        let recon = match spare {
-            Some(picture) if (picture.width(), picture.height()) == (width, height) => picture,
-            _ => Picture::new(width, height, 0)
-                .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?,
-        };
+        let recon = pictures
+            .take(width, height, 0)
+            .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
         let units = sb_cols * SB_4X4;
         let dsp = inputs.dsp;
         Ok(Self {

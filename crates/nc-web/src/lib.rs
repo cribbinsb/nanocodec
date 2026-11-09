@@ -274,6 +274,14 @@ enum DecoderKind {
     Av2(Box<nc_av2::Decoder>),
 }
 
+/// Make `picture` the latest frame and hand the replaced one to `recycle`
+/// (the decoder's `recycle`, which reuses its buffer for a later frame).
+fn show(last: &mut Option<Picture>, picture: Picture, recycle: impl FnOnce(Picture)) {
+    if let Some(previous) = last.replace(picture) {
+        recycle(previous);
+    }
+}
+
 /// An independent subset decoder; no encoder instance or reconstruction is needed.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -322,13 +330,14 @@ impl BrowserDecoder {
             DecoderKind::Hevc(d) => d.decode(packet),
             DecoderKind::Av1(d) => {
                 let picture = d.decode(packet).map_err(js_error)?;
-                // Hand the replaced frame back for the decoder to reuse.
-                if let Some(previous) = self.last.replace(picture) {
-                    d.recycle(previous);
-                }
+                show(&mut self.last, picture, |previous| d.recycle(previous));
                 return Ok(());
             }
-            DecoderKind::Vp9(d) => d.decode(packet),
+            DecoderKind::Vp9(d) => {
+                let picture = d.decode(packet).map_err(js_error)?;
+                show(&mut self.last, picture, |previous| d.recycle(previous));
+                return Ok(());
+            }
             DecoderKind::Av2(d) => {
                 // Borrowed: copy into the previous frame's buffer instead of
                 // allocating a clone.
