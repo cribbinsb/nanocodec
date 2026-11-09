@@ -158,14 +158,27 @@ struct BlockPos {
     mi_col: usize,
     mi_row: usize,
     size: BlockSize,
+    /// `HasChroma`, derived once.
+    chroma: bool,
 }
 
 impl BlockPos {
-    /// `HasChroma` (§5.11.5, 4:2:0): a block 4 wide (high) at an even
-    /// column (row) leaves its chroma to the block after it.
-    fn has_chroma(self) -> bool {
+    /// The `size` block at 4x4 unit (`mi_col`, `mi_row`).
+    fn new(mi_col: usize, mi_row: usize, size: BlockSize) -> Self {
+        // `HasChroma` (§5.11.5, 4:2:0): a block 4 wide (high) at an even
+        // column (row) leaves its chroma to the block after it.
         let thin = |mi4: usize, at: usize| mi4 == 1 && at.is_multiple_of(2);
-        !thin(self.size.height_mi(), self.mi_row) && !thin(self.size.width_mi(), self.mi_col)
+        let chroma = !thin(size.height_mi(), mi_row) && !thin(size.width_mi(), mi_col);
+        Self {
+            mi_col,
+            mi_row,
+            size,
+            chroma,
+        }
+    }
+    /// `HasChroma`: the block carries the chroma of its 8x8 area.
+    fn has_chroma(self) -> bool {
+        self.chroma
     }
     /// (`AvailU`, `AvailL`) of `plane`: one tile, so the frame edges; the
     /// chroma of a 4-wide (high) block starts a unit further left (up).
@@ -429,11 +442,7 @@ impl<'a> FrameDecoder<'a> {
         mi_row: usize,
         size: BlockSize,
     ) -> Result<(), DecodeError> {
-        let block = BlockPos {
-            mi_col,
-            mi_row,
-            size,
-        };
+        let block = BlockPos::new(mi_col, mi_row, size);
         let inter_frame = self.header.kind == FrameKind::Inter;
         let near = self.maps.blocks.neighbours(mi_col, mi_row);
         let skip = r.boolean(&mut self.cdfs.skip[near.skip_context()])?;

@@ -173,6 +173,12 @@ impl<'a> FrameDecoder<'a> {
         block: BlockPos,
         modes: &InterModes,
     ) -> Result<(), DecodeError> {
+        let translated = matches!(modes.motion, MotionMode::Simple)
+            && modes.interintra.is_none()
+            && !self.global_warp_block(block.size, modes);
+        if translated && !(block.has_chroma() && self.sub8x8_chroma(block)) {
+            return self.predict_translation(block, modes);
+        }
         self.predict_plane(block, modes, PlaneIndex::Y)?;
         if block.has_chroma() {
             for plane in [PlaneIndex::U, PlaneIndex::V] {
@@ -185,6 +191,48 @@ impl<'a> FrameDecoder<'a> {
         }
         if let MotionMode::Obmc = modes.motion {
             self.obmc(block)?;
+        }
+        Ok(())
+    }
+
+    /// The common case: every plane of the block translated from its one
+    /// reference, with none of the warp, inter-intra or 4xN chroma checks.
+    fn predict_translation(
+        &mut self,
+        block: BlockPos,
+        modes: &InterModes,
+    ) -> Result<(), DecodeError> {
+        let picture = self.references[modes.refs[0] as usize]
+            .ok_or(DecodeError::Malformed("AV1 missing reference"))?;
+        let (width, height) = (self.header.size.width, self.header.size.height);
+        let planes: &[PlaneIndex] = if block.has_chroma() {
+            &PlaneIndex::ALL
+        } else {
+            &[PlaneIndex::Y]
+        };
+        for &plane in planes {
+            let ss = usize::from(plane != PlaneIndex::Y);
+            let (origin, size) = Self::plane_block(block, plane);
+            let reference = PlaneReference {
+                plane: picture.plane(plane),
+                size: ((width + ss) >> ss, (height + ss) >> ss),
+            };
+            let mut dst = self
+                .recon
+                .plane_mut(plane)
+                .region_mut(origin.0 as isize, origin.1 as isize, size.0, size.1)
+                .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
+            translate(
+                self.dsp,
+                reference,
+                &mut self.maps.prediction.window,
+                origin,
+                size,
+                modes.mv,
+                (ss == 1, ss == 1),
+                modes.filters,
+                &mut dst,
+            );
         }
         Ok(())
     }

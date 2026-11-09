@@ -182,6 +182,7 @@ fn check_prediction(
 /// The encoder's prediction kernel for this case, if one exists: unscaled,
 /// one of the three 8-tap families in both directions, and a block both of
 /// whose edges are 4 to 64 samples (powers of two).
+#[inline]
 fn simd_case(
     filters: Av1Filters,
     (w, h): (usize, usize),

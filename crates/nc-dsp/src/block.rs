@@ -59,13 +59,11 @@ impl BlockSize {
 }
 
 const fn edge_class(edge: usize) -> Option<u8> {
-    match edge {
-        4 => Some(0),
-        8 => Some(1),
-        16 => Some(2),
-        32 => Some(3),
-        64 => Some(4),
-        _ => None,
+    // A power of two from 4 to 64: its class is the shift above 4.
+    if edge.is_power_of_two() && edge >= MIN_EDGE && edge <= EDGES[EDGES.len() - 1] {
+        Some((edge.trailing_zeros() - MIN_EDGE.trailing_zeros()) as u8)
+    } else {
+        None
     }
 }
 
