@@ -24,6 +24,13 @@
 //! broken contract panics rather than reads out of bounds.
 
 pub(crate) mod av1;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+pub(crate) mod av1_packed;
 pub(crate) mod av2;
 #[allow(unsafe_code)]
 pub(crate) mod av2_ramp;
@@ -115,4 +122,18 @@ pub(crate) struct DeblockFns {
     pub hevc_chroma: HevcEdgeFn,
     /// AV2 ramps of a decided edge segment.
     pub av2_ramps: av2::Av2RampFn,
+    /// AV1 edge segments (see [`Av1EdgeFn`]).
+    pub av1_edge: Av1EdgeFn,
 }
+
+/// An AV1 edge kernel: `lines` (a multiple of 4) lines across one edge,
+/// addressed as [`av1::filter_edge`] (`q0`, `across`, `along`). The caller
+/// checked the filter's reach on every line.
+pub(crate) type Av1EdgeFn = unsafe fn(
+    plane: &mut [u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+    lines: usize,
+    filter: av1::Av1EdgeFilter,
+);

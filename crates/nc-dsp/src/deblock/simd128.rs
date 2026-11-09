@@ -13,6 +13,23 @@ pub(crate) fn deblock_fns() -> DeblockFns {
         hevc_luma,
         hevc_chroma,
         av2_ramps,
+        av1_edge,
+    }
+}
+
+unsafe fn av1_edge(
+    plane: &mut [u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+    lines: usize,
+    filter: super::av1::Av1EdgeFilter,
+) {
+    // SAFETY: the ISA is enabled for this function (dispatch contract).
+    unsafe {
+        super::av1_packed::filter_edge::<crate::lpf_bytes::simd128::B>(
+            plane, q0, across, along, lines, filter,
+        );
     }
 }
 

@@ -1267,7 +1267,11 @@ impl Dsp {
                 && lines_y <= dst.height(),
             "AV1 loop filter edge at ({x}, {y}) reads outside the plane"
         );
-        deblock::av1::filter_edge(dst.data_mut(), y * stride + x, across, along, lines, filter);
+        // SAFETY: the table matches a supported ISA; the assertion above
+        // covers the filter's reach on every line.
+        unsafe {
+            (self.deblock.av1_edge)(dst.data_mut(), y * stride + x, across, along, lines, filter);
+        }
     }
 
     /// Filter one AV2 deblocking edge segment (AVM
