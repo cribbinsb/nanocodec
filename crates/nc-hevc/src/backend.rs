@@ -1,17 +1,22 @@
-//! The HEVC [`CodecBackend`]: IDR pictures and P pictures of 2Nx2N CUs.
+//! The HEVC [`CodecBackend`]: IDR pictures and P pictures of 2Nx2N CUs
+//! (and optionally `PART_NxN` 8x8 intra CUs).
 //!
 //! Per frame: one access unit holding one slice segment that covers the
 //! picture — an `IDR_W_RADL` I slice (preceded by VPS, SPS and PPS) or a
 //! `TRAIL_R` P slice predicted from the previous picture. Per CTU,
 //! `coding_quadtree()` (HEVC §7.3.8.4); per CU, `coding_unit()` (§7.3.8.5)
 //! with a single 2Nx2N prediction unit:
-//! - intra: planar, DC or angular luma (SATD shortlist), chroma in DM mode;
+//! - intra: planar, DC or angular luma (SATD shortlist), chroma in DM mode,
+//!   optionally four 4x4 prediction units and split transform trees
+//!   (`backend/intra.rs`);
 //! - inter: skip (merge, no residual), merge with residual, or AMVP with a
 //!   motion vector difference, one reference picture.
 //!
 //! Transform units equal the CU up to the configured16x16 or32x32 maximum;
 //! larger CUs split implicitly. An optional inter heuristic further splits
-//! diffuse chroma residuals to16x16 luma TUs (§7.3.8.8).
+//! diffuse chroma residuals to16x16 luma TUs (§7.3.8.8), and optional
+//! rate-distortion trees split any inter TU down to 8x8
+//! (`backend/inter_tree.rs`).
 //!
 //! Decisions and reconstruction happen during the engine's partition walk;
 //! the syntax is only recorded ([`crate::syntax`]). After the last CU the
@@ -40,11 +45,12 @@ use crate::headers::{
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, amvp_candidates, merge_candidates};
-use crate::predict::{self, ModeCode, Refs, most_probable};
+use crate::predict::{Refs, most_probable};
 use crate::quant::{
     INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
     shave_isolated_ones,
 };
+use crate::rate::BinCosts;
 use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::{ScanKind, Scans};
 use crate::syntax::{
@@ -53,12 +59,19 @@ use crate::syntax::{
 };
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
+mod inter_tree;
+mod intra;
+mod key_cost;
+mod rd;
 mod stress;
 use stress::RandomSyntax;
 
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
 /// availability (§6.4.1).
 const MIN_TB_SIDE: usize = 4;
+/// `max_transform_hierarchy_depth_inter` when inter CUs may split their
+/// transforms: two levels keep every CU within `syntax::MAX_TUS` units.
+const MAX_INTER_TRANSFORM_DEPTH: u8 = 2;
 /// Luma samples of the largest CU (the CTU).
 const CTU_SAMPLES: usize = 1 << (2 * LOG2_CTB);
 /// Largest leaf CU: the CTU.
@@ -310,6 +323,38 @@ pub struct HevcBackend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// Bin costs of the CABAC rate estimates (`crate::rate`).
+    bin_costs: BinCosts,
+    /// The optional intra/inter coding tools.
+    tools: CodingTools,
+}
+
+/// The optional coding tools (`hevc.intra_*`, `hevc.inter_tu_*`).
+#[derive(Debug, Clone, Copy)]
+struct CodingTools {
+    /// `hevc.intra_leaf_cost`: key-frame CU sizes are planned.
+    intra_leaf_cost: bool,
+    /// `hevc.intra_nxn` and its cost gate (λ per sample).
+    intra_nxn: bool,
+    intra_nxn_min_cost: f32,
+    /// `hevc.intra_tu_split_spread` (the depth is in the SPS).
+    intra_tu_split_spread: f32,
+    /// `hevc.inter_tu_split` and its spread gate.
+    inter_tu_split: bool,
+    inter_tu_split_spread: f32,
+}
+
+impl CodingTools {
+    fn new(params: &HevcParams) -> Self {
+        Self {
+            intra_leaf_cost: params.intra_leaf_cost >= 0.5,
+            intra_nxn: params.intra_nxn >= 0.5,
+            intra_nxn_min_cost: params.intra_nxn_min_cost,
+            intra_tu_split_spread: params.intra_tu_split_spread,
+            inter_tu_split: params.inter_tu_split >= 0.5,
+            inter_tu_split_spread: params.inter_tu_split_spread,
+        }
+    }
 }
 
 /// A confidence hint belongs to exactly one integer merge prediction.
@@ -425,6 +470,28 @@ nc_encoder::param_group! {
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         key_qp_offset_delta: 0.0, [-6.0, 6.0],
             "added to the intra-period-derived key-frame QP offset: higher spends more on key frames",
+        // Intra and inter coding tools (`backend/intra.rs`,
+        // `backend/inter_tree.rs`, `backend/key_cost.rs`); measurements in
+        // docs/handoff/hevc.md.
+        intra_leaf_cost: 0.0, [0.0, 1.0],
+            "1 plans key-frame CU sizes by transform cost (the engine's planner.intra_plan 2) instead of the fixed --block size: finer CUs on detail, at extra planning work",
+        intra_nxn: 0.0, [0.0, 1.0],
+            "1 lets 8x8 intra CUs code four 4x4 prediction units (PART_NxN) when that is cheaper: finer intra prediction of detail, at extra search work",
+        // 2 vs 0 (with planned keys and intra depth 2): key-frame BD-YUV
+        // -7.61% vs -7.67% (6 clips, frame 0, QP 22-37) for -11% key
+        // instructions (crowd09 QP 42: 1184M -> 1049M).
+        intra_nxn_min_cost: 2.0, [0.0, 64.0],
+            "NxN is tried only on 8x8 CUs whose 2Nx2N cost exceeds this many λ per sample: higher is faster, tries NxN on less detail",
+        intra_tu_depth: 0.0, [0.0, 2.0],
+            "max_transform_hierarchy_depth_intra: intra transform blocks may split this many levels below the CU when cheaper (finer prediction of detail, more search work)",
+        // 1 (no gate): 1.5 gives key BD -7.27% vs -7.67% for -7% key
+        // instructions; 2 saves -15%.
+        intra_tu_split_spread: 1.0, [1.0, 4.0],
+            "an intra transform split is tried only when the residual's largest quadrant holds at least this fraction x 1/4 of its energy (1 always, 4 never): higher is faster",
+        inter_tu_split: 0.0, [0.0, 1.0],
+            "1 decides every inter CU's transform tree by rate-distortion trials (down to 8x8): better residual coding, more transform work",
+        inter_tu_split_spread: 1.0, [1.0, 4.0],
+            "an inter transform split is tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy: higher is faster",
     }
 }
 
@@ -570,6 +637,8 @@ impl CodecBackend for HevcBackend {
             deblocking: SliceDeblocking::Fixed,
             deblock_inter: params.deblock_inter >= 0.5,
             random: None,
+            bin_costs: BinCosts::new(),
+            tools: CodingTools::new(&params),
         })
     }
 
@@ -676,6 +745,16 @@ impl CodecBackend for HevcBackend {
         } else {
             0.0
         }
+    }
+
+    fn supports_intra_leaf_cost(&self) -> bool {
+        self.tools.intra_leaf_cost
+    }
+
+    fn intra_leaf_cost(&mut self, source: &Picture, block: &Block) -> Option<f32> {
+        self.tools
+            .intra_leaf_cost
+            .then(|| self.key_leaf_cost(source, block))
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -1005,17 +1084,9 @@ impl HevcBackend {
         self.refresh.is_none()
     }
 
-    /// The luma modes of the left and above neighbours, as the candidate
-    /// list derivation sees them (§8.4.2): the above CU only within the
-    /// current CTB row, and only intra CUs.
+    /// The candidate list (§8.4.2) of the prediction block at `(x, y)`.
     fn most_probable_modes(&self, x: usize, y: usize) -> [u8; 3] {
-        let neighbour_mode = |cell: Option<&Cell>| cell.filter(|c| c.intra).map(|c| c.intra_mode);
-        let left = neighbour_mode(self.grid.available(x, y, x as isize - 1, y as isize));
-        let above = if y.is_multiple_of(1 << LOG2_CTB) {
-            None
-        } else {
-            neighbour_mode(self.grid.available(x, y, x as isize, y as isize - 1))
-        };
+        let (left, above) = self.grid.neighbour_intra_modes(x, y);
         most_probable(left, above)
     }
 
@@ -1032,142 +1103,6 @@ impl HevcBackend {
                 .available(lx, ly, (xn << scale) as isize, (yn << scale) as isize)
                 .is_some()
         })
-    }
-
-    /// Choose the luma mode of an intra CU by SATD + √λ·(mode bits) on its
-    /// first transform block: planar, DC, every fourth angle and the
-    /// candidate list, then ±2 and ±1 around the best angle (a coarse-to-fine
-    /// search in the manner of kvazaar's rough intra search).
-    fn choose_intra_mode(
-        &self,
-        block: &Block,
-        source: &Picture,
-        recon: &Picture,
-        mpm: [u8; 3],
-    ) -> u8 {
-        // Planar and angular prediction (and reference smoothing) read the
-        // above-right samples, dirty on intra refresh's dirty edge; DC
-        // reads only the left and above ones (§8.4.4.2.5).
-        if self
-            .refresh
-            .as_ref()
-            .is_some_and(|w| w.on_dirty_edge(block))
-        {
-            return predict::DC;
-        }
-        let log2 = block.log2_size.min(self.info.max_transform_log2);
-        let n = 1usize << log2;
-        let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
-        let size = BlockSize::new(n, n).expect("intra blocks are 8..32");
-        let src = source.plane(PlaneIndex::Y).view();
-        let src = src
-            .sub_view(block.x, block.y, n, n)
-            .expect("block inside the picture");
-        // Horizontal modes are predicted transposed; compare them against
-        // the transposed source (SATD is transpose invariant).
-        let mut src_t = [0u8; MAX_COEFFS];
-        for (row, out) in src_t[..n * n].chunks_exact_mut(n).enumerate() {
-            for (col, o) in out.iter_mut().enumerate() {
-                *o = src.row(col)[row];
-            }
-        }
-        let src_t = PlaneView::new(&src_t, n, n, n).expect("block buffer");
-        let sqrt_lambda = self.frame_quantization.sqrt_lambda;
-        let mut pred = [0u8; MAX_COEFFS];
-        let mut tried = [false; predict::MODES as usize];
-        let mut cost = |mode: u8, best: &mut (f32, u8)| {
-            if std::mem::replace(&mut tried[usize::from(mode)], true) {
-                return;
-            }
-            let transposed = predict::predict_oriented(&refs, mode, true, &mut pred);
-            let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
-            let reference = if transposed { &src_t } else { &src };
-            let satd = self.dsp.satd(size, reference, &view) as f32;
-            let c = satd + sqrt_lambda * ModeCode::of(mode, mpm).bits();
-            if c < best.0 {
-                *best = (c, mode);
-            }
-        };
-        let mut best = (f32::MAX, predict::DC);
-        if self.coarse_inter_intra && self.slice == SliceKind::Predicted {
-            // P-frame intra mostly repairs brightness changes and occlusions,
-            // where a smooth prediction does most of the work; the angular
-            // sweep (about 16 SATD evaluations) is kept for key frames.
-            for mode in [
-                predict::PLANAR,
-                predict::DC,
-                predict::HORIZONTAL,
-                predict::VERTICAL,
-            ]
-            .into_iter()
-            .chain(mpm)
-            {
-                cost(mode, &mut best);
-            }
-            return best.1;
-        }
-        for mode in [predict::PLANAR, predict::DC]
-            .into_iter()
-            .chain((2..predict::MODES).step_by(4))
-            .chain(mpm)
-        {
-            cost(mode, &mut best);
-        }
-        for step in [2, 1] {
-            let centre = best.1;
-            if centre >= 2 {
-                for mode in [centre.saturating_sub(step).max(2), (centre + step).min(34)] {
-                    cost(mode, &mut best);
-                }
-            }
-        }
-        best.1
-    }
-
-    /// An intra CU: the luma mode is chosen once, then each transform unit
-    /// is predicted from the reconstruction so far (chroma follows luma,
-    /// DM) and coded.
-    fn encode_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
-        let mpm = self.most_probable_modes(block.x, block.y);
-        let mode = self.choose_intra_mode(block, source, recon, mpm);
-        let mut tus = TransformUnits::default();
-        for &(x, y, log2) in transform_units(block, self.info.max_transform_log2).as_slice() {
-            let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
-                let (px, py, n) = plane_rect(plane, x, y, log2);
-                let luma = plane == PlaneIndex::Y;
-                let refs = self.intra_refs(recon, plane, px, py, n);
-                let mut pred = [0u8; MAX_COEFFS];
-                predict::predict(&refs, mode, luma, &mut pred);
-                let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, luma);
-                self.code_residual(plane, px, py, n, (&pred, n), source, recon, true, scan)
-            });
-            tus.push(TransformUnit {
-                x,
-                y,
-                log2,
-                luma,
-                cb,
-                cr,
-            });
-        }
-
-        self.record_cu(
-            block,
-            Cell {
-                intra: true,
-                intra_mode: mode,
-                ..Cell::default()
-            },
-            tus.as_slice(),
-        );
-        self.items.push(Item::Cu(CuRecord {
-            block: *block,
-            kind: CuKind::Intra {
-                code: ModeCode::of(mode, mpm),
-                chroma: predict::CHROMA_DM,
-            },
-            tus,
-        }));
     }
 
     /// Consume only a matching exact luma prediction. The one-reference frame
@@ -1247,35 +1182,15 @@ impl HevcBackend {
             }));
             return;
         }
-        let mut tus = TransformUnits::default();
-        for &(x, y, log2) in self.inter_transform_units(block, source).as_slice() {
-            let [luma, cb, cr] = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V].map(|plane| {
-                let (px, py, size) = plane_rect(plane, x, y, log2);
-                // The transform unit's part of the CU prediction.
-                let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
-                let start = (py - cu_y) * cu_n + px - cu_x;
-                let pred = &self.inter_pred[plane as usize][start..];
-                self.code_residual(
-                    plane,
-                    px,
-                    py,
-                    size,
-                    (pred, cu_n),
-                    source,
-                    recon,
-                    false,
-                    ScanKind::Diagonal,
-                )
-            });
-            tus.push(TransformUnit {
-                x,
-                y,
-                log2,
-                luma,
-                cb,
-                cr,
-            });
-        }
+        let tus = if self.tools.inter_tu_split {
+            self.code_inter_tree(block, source, recon)
+        } else {
+            let mut tus = TransformUnits::default();
+            for &position in self.inter_transform_units(block, source).as_slice() {
+                tus.push(self.code_inter_tu(block, position, source, recon));
+            }
+            tus
+        };
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
         let merge_idx = predictors.merge.iter().position(|&m| m == mv);
 
@@ -1305,6 +1220,44 @@ impl HevcBackend {
             kind,
             tus,
         }));
+    }
+
+    /// Code the three planes of the inter transform unit `(x, y, log2)` of
+    /// `block` from the CU's prediction.
+    #[inline]
+    fn code_inter_tu(
+        &self,
+        block: &Block,
+        (x, y, log2): (usize, usize, u8),
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> TransformUnit {
+        let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
+            let (px, py, size) = plane_rect(plane, x, y, log2);
+            // The transform unit's part of the CU prediction.
+            let (cu_x, cu_y, cu_n) = plane_rect(plane, block.x, block.y, block.log2_size);
+            let start = (py - cu_y) * cu_n + px - cu_x;
+            let pred = &self.inter_pred[plane as usize][start..];
+            self.code_residual(
+                plane,
+                px,
+                py,
+                size,
+                (pred, cu_n),
+                source,
+                recon,
+                false,
+                ScanKind::Diagonal,
+            )
+        });
+        TransformUnit {
+            x,
+            y,
+            log2,
+            luma,
+            cb,
+            cr,
+        }
     }
 
     /// Preserve large chroma transforms for coherent residuals, while
@@ -1436,8 +1389,9 @@ impl HevcBackend {
             .dsp
             .residual_sad(size, &src_block, &pred_block, &mut residual[..], n);
         let residual = &residual[..n * n];
-        // Intra 4x4 luma would use the DST; luma blocks here are 8x8 and up.
-        let transform = HevcTransform::dct(log2).expect("transform sizes 4..32");
+        // 4x4 intra luma uses the DST (§8.6.4.2).
+        let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
+            .expect("transform sizes 4..32");
         let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
         // On the default exact transform path, scale1 proves no coefficient
@@ -1478,10 +1432,11 @@ impl HevcBackend {
         };
         // Parity adjustment never zeroes or creates a coded block, so an
         // all-zero block (most transformed inter blocks) skips it.
-        // A lone DC has no sign-hiding span and reconstructs to a constant.
+        // A lone DC has no sign-hiding span and, under a DCT, reconstructs
+        // to a constant (the DST's first basis is not flat).
         // Exact shortcut: bodycam/crowd P instructions fall 3.79%/0.99%
         // at QP28/39, with unchanged streams and reconstruction.
-        let dc_only = nonzero == 1 && levels[0] != 0;
+        let dc_only = nonzero == 1 && levels[0] != 0 && transform != HevcTransform::Dst4;
         if coded && SIGN_DATA_HIDING && !dc_only {
             hide_signs(&coeffs[..n * n], levels, self.scans.get(log2, scan), qp);
         }
@@ -1704,10 +1659,11 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         level_idc: level_idc(width, height, fps),
         init_qp: config.quantizer as i32,
         max_transform_log2: params.max_transform_log2.round() as u8,
-        inter_transform_depth: if params.max_transform_log2.round() >= 5.0
-            && (params.tu16_chroma_concentration * 65536.0).round() > 0.0
+        inter_transform_depth: if params.inter_tu_split >= 0.5
+            || (params.max_transform_log2.round() >= 5.0
+                && (params.tu16_chroma_concentration * 65536.0).round() > 0.0)
         {
-            2
+            MAX_INTER_TRANSFORM_DEPTH
         } else {
             0
         },
@@ -1719,7 +1675,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         // Only `hevc.deblock_inter` 0 needs per-slice overrides (one more
         // bit per slice), so the default PPS stays as it was.
         deblock_override: params.deblock_inter < 0.5,
-        intra_transform_depth: 0,
+        intra_transform_depth: params.intra_tu_depth.round() as u8,
         sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         temporal_layers: config.temporal_layers,
         signal: config.signal,

@@ -80,7 +80,7 @@ HEVC_MATRIX=(
   "1920 1080 30 32 1"
 )
 
-# HEVC with P frames: width height QP block frames intra_period [deblock_inter]. The moving
+# HEVC with P frames: width height QP block frames intra_period [deblock_inter [tools]]. The moving
 # pattern exercises skip, merge, AMVP with sub-sample vectors, references
 # outside the picture, 64x64 CUs (split transform tree) and deblocking.
 HEVC_INTER_MATRIX=(
@@ -96,6 +96,17 @@ HEVC_INTER_MATRIX=(
   "642 362 30 16 4 3"   # not multiples of 8: conformance window
   "1884 720 34 16 3 30"
   "1916 1076 30 32 2 30"
+  # Optional coding tools (HEVC_TOOL_ARGS): planned key CUs with PART_NxN and
+  # intra transform splits down to 4x4 (DST), and inter transform trees.
+  "352 288 32 16 8 30 1 intra"
+  "200 120 22 8 6 3 1 intra"
+  "640 360 40 16 6 4 1 inter"
+  "642 362 30 16 4 3 1 all"
+)
+declare -A HEVC_TOOL_ARGS=(
+  [intra]="--param hevc.intra_leaf_cost=1 --param hevc.intra_nxn=1 --param hevc.intra_tu_depth=2"
+  [inter]="--param hevc.inter_tu_split=1"
+  [all]="--param hevc.intra_leaf_cost=1 --param hevc.intra_nxn=1 --param hevc.intra_tu_depth=2 --param hevc.inter_tu_split=1 --param hevc.coarse_inter_intra=0"
 )
 
 # H.264: width height QP frames intra_period (16x16 macroblocks only; other
@@ -208,12 +219,14 @@ for entry in "${HEVC_MATRIX[@]}"; do
 done
 
 for entry in "${HEVC_INTER_MATRIX[@]}"; do
-  read -r w h q block frames period deblock_inter <<<"$entry"
+  read -r w h q block frames period deblock_inter tools <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.hevc recon=$WORK/recon.yuv
   ffmpeg -v error -y -f lavfi -i "testsrc2=s=${w}x${h}:r=30,noise=alls=12:allf=t" \
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
   deblock_args=()
   [[ ${deblock_inter:-1} == 0 ]] && deblock_args+=(--param hevc.deblock_inter=0)
+  # shellcheck disable=SC2206 # the tool arguments are space-separated words
+  [[ -n ${tools:-} ]] && deblock_args+=(${HEVC_TOOL_ARGS[$tools]})
   "$NANOCODEC" encode --codec hevc --input "$src" --width "$w" --height "$h" --fps 30 \
     --qp "$q" --frames "$frames" --block "$block" --intra-period "$period" \
     "${deblock_args[@]}" --output "$stream" --recon "$recon"
@@ -227,7 +240,7 @@ for entry in "${HEVC_INTER_MATRIX[@]}"; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
-  printf 'hevc-inter %-10s qp%-3s block %-2s ip%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$period" "$(stat -c%s "$stream")" "$status"
+  printf 'hevc-inter %-10s qp%-3s block %-2s ip%-3s %-5s %7d bytes  %s\n' "${w}x${h}" "$q" "$block" "$period" "${tools:-}" "$(stat -c%s "$stream")" "$status"
 done
 
 for entry in "${H264_MATRIX[@]}"; do

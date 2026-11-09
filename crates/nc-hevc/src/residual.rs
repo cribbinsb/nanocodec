@@ -5,7 +5,7 @@
 //! The structure follows kvazaar's `kvz_encode_coeff_nxn_generic` and
 //! `kvz_encode_last_significant_xy` (BSD-3-Clause, see `THIRD_PARTY.md`).
 
-use crate::cabac::CabacWriter;
+use crate::cabac::BinSink;
 use crate::contexts::{
     CODED_SUB_BLOCK_CHROMA_OFFSET, Contexts, GREATER1_CHROMA_OFFSET, GREATER2_CHROMA_OFFSET,
     LAST_CHROMA_OFFSET, SIG_CHROMA_OFFSET,
@@ -39,7 +39,7 @@ const MIN_IN_GROUP: [u32; 10] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 24];
 /// Code the levels of one transform block. `levels` is row-major
 /// (`levels[y * size + x]`) and must contain at least one non-zero level.
 pub fn write_residual(
-    w: &mut CabacWriter,
+    w: &mut impl BinSink,
     ctx: &mut Contexts,
     scan: &Scan,
     levels: &[i32],
@@ -168,7 +168,7 @@ pub fn write_residual(
 /// Greater-1/greater-2 flags, signs and remaining levels of one sub-block.
 /// `magnitudes` are in reverse scan order (as coded).
 fn write_levels(
-    w: &mut CabacWriter,
+    w: &mut impl BinSink,
     ctx: &mut Contexts,
     magnitudes: &[u32],
     (signs, sign_count): (u32, u32),
@@ -232,7 +232,7 @@ fn write_levels(
 
 /// `coeff_abs_level_remaining` binarisation (HEVC §9.3.3.11): a Rice code,
 /// escaping to Exp-Golomb beyond `RICE_PREFIX_LIMIT << rice`.
-fn write_remaining(w: &mut CabacWriter, value: u32, rice: u32) {
+fn write_remaining(w: &mut impl BinSink, value: u32, rice: u32) {
     if value < (RICE_PREFIX_LIMIT << rice) {
         let prefix = value >> rice;
         w.encode_bypass((1 << (prefix + 1)) - 2, prefix + 1);
@@ -252,7 +252,7 @@ fn write_remaining(w: &mut CabacWriter, value: u32, rice: u32) {
 
 /// `last_sig_coeff_{x,y}_{prefix,suffix}` (HEVC §7.3.8.11, §9.3.4.2.3).
 fn write_last_position(
-    w: &mut CabacWriter,
+    w: &mut impl BinSink,
     ctx: &mut Contexts,
     scan: &Scan,
     last_pos: usize,

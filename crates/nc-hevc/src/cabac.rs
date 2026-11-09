@@ -52,6 +52,29 @@ impl Context {
     }
 }
 
+/// Where binarised syntax goes: the arithmetic coder, or a rate estimate
+/// for rate-distortion trials ([`crate::rate::BitEstimator`]). Syntax
+/// writers are generic over it, so a trial prices exactly the bins the
+/// coder would code.
+pub trait BinSink {
+    /// One context-coded bin (`EncodeDecision`, HEVC §9.3.4.3.2); the
+    /// context adapts.
+    fn encode_bin(&mut self, ctx: &mut Context, bin: bool);
+    /// Equiprobable bins (`EncodeBypass`, HEVC §9.3.4.3.4): the `count` low
+    /// bits of `value`, most significant first.
+    fn encode_bypass(&mut self, value: u32, count: u32);
+}
+
+impl BinSink for CabacWriter {
+    fn encode_bin(&mut self, ctx: &mut Context, bin: bool) {
+        CabacWriter::encode_bin(self, ctx, bin);
+    }
+
+    fn encode_bypass(&mut self, value: u32, count: u32) {
+        CabacWriter::encode_bypass(self, value, count);
+    }
+}
+
 /// Bits kept free below the output window when the encoder starts.
 const INITIAL_BITS_LEFT: i32 = 23;
 /// Output a byte once fewer than this many free bits remain.

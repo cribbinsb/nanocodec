@@ -11,7 +11,7 @@ pub(super) const MAX_SUB_LAYERS: u32 = 3;
 /// Most SPS reference picture sets emitted (one per L1T3 position).
 const MAX_REFERENCE_SETS: usize = 4;
 /// Largest `max_transform_hierarchy_depth_intra`: a 64x64 CU down to 8x8
-/// transforms (4x4 luma transforms are outside the subset).
+/// transforms (4x4 intra luma transforms come from smaller CUs).
 const MAX_TRANSFORM_DEPTH: u32 = 3;
 /// Most pictures in one emitted reference picture set (L1T3 with a
 /// long-term reference: the reference, slot 0's T0 picture and the LTR).

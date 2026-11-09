@@ -17,6 +17,17 @@
 //! The matrix values are the specification's; they were taken from kvazaar's
 //! `kvz_g_dct_32` (BSD-3-Clause, see `THIRD_PARTY.md`).
 
+/// The transform of a `2^log2` block (§8.6.4.2, `trType`): the DST for
+/// 4x4 intra luma, otherwise the DCT of that size; `None` outside 4..32.
+#[must_use]
+pub fn kind(log2: u8, intra_luma: bool) -> Option<nc_dsp::HevcTransform> {
+    if log2 == MIN_LOG2 && intra_luma {
+        Some(nc_dsp::HevcTransform::Dst4)
+    } else {
+        nc_dsp::HevcTransform::dct(log2)
+    }
+}
+
 /// Constant reconstructed residual when the DCT has only a DC coefficient.
 /// Preserve both normative rounding stages and the intermediate clamp.
 pub fn inverse_dc(dc: i32) -> i32 {

@@ -2,8 +2,13 @@
 //! minimum CU): what later blocks need for contexts, motion vector
 //! prediction (HEVC §8.5.3.2) and the deblocking filter (§8.7.2).
 //!
-//! Every CU is at least 8x8 and every transform block of luma is at least
-//! 8x8, so one cell never straddles two CUs or two luma transform blocks.
+//! Every CU is at least 8x8, so one cell never straddles two CUs. Finer
+//! detail exists only inside an 8x8 intra CU: its four 4x4 prediction units
+//! (`PART_NxN`) keep one luma mode each ([`Cell::intra_modes`]), and its
+//! 4x4 luma transform blocks share the cell's transform id. That is all the
+//! deblocking filter needs there: an intra CU's edges have boundary strength
+//! 2 whatever the coefficients (§8.7.2.4), and 4x4 transform edges off the
+//! 8x8 grid are not filtered.
 
 use nc_encoder::Mv;
 
@@ -21,8 +26,10 @@ const SPREAD_BITS: [usize; 16] = [0, 1, 4, 5, 16, 17, 20, 21, 64, 65, 68, 69, 80
 pub struct Cell {
     /// The CU covering the cell is intra coded.
     pub intra: bool,
-    /// Luma intra prediction mode of an intra CU (for `MPM` derivation).
-    pub intra_mode: u8,
+    /// Luma intra prediction modes of an intra CU, one per 4x4 quadrant of
+    /// the cell in z order (all equal unless the CU is `PART_NxN`), for
+    /// `MPM` derivation (§8.4.2).
+    pub intra_modes: [u8; 4],
     /// The CU covering the cell is skipped (`cu_skip_flag`).
     pub skip: bool,
     /// Motion vector of the (single) prediction unit, inter CUs only.
@@ -35,6 +42,21 @@ pub struct Cell {
     pub cu: u32,
     /// Identifier of the covering luma transform block.
     pub tu: u32,
+}
+
+impl Cell {
+    /// The luma intra mode at luma sample `(x, y)` of this cell.
+    #[must_use]
+    pub fn intra_mode_at(&self, x: usize, y: usize) -> u8 {
+        self.intra_modes[quadrant(x, y)]
+    }
+}
+
+/// Index of the 4x4 quadrant holding luma sample `(x, y)` within its 8x8
+/// cell, in z order.
+#[must_use]
+pub fn quadrant(x: usize, y: usize) -> usize {
+    ((y >> LOG2_MIN_TB) & 1) << 1 | ((x >> LOG2_MIN_TB) & 1)
 }
 
 /// The cell grid of one picture.
@@ -118,7 +140,14 @@ impl Grid {
     }
 
     /// Update the luma-coded flag and transform id of a transform block.
+    /// The 4x4 blocks of a cell are recorded as one: the first sets the id,
+    /// and the cell is coded if any of them is.
+    #[inline]
     pub fn set_transform(&mut self, x: usize, y: usize, size: usize, tu: u32, coded: bool) {
+        if size < 1 << LOG2_MIN_CB {
+            self.set_sub_cell_transform(x, y, tu, coded);
+            return;
+        }
         let side = size >> LOG2_MIN_CB;
         let (col0, row0) = (x >> LOG2_MIN_CB, y >> LOG2_MIN_CB);
         for row in row0..row0 + side {
@@ -139,6 +168,49 @@ impl Grid {
         }
         let (xn, yn) = (xn as usize, yn as usize);
         (self.zscan(xn, yn) < self.zscan(x, y)).then(|| self.at(xn, yn))
+    }
+
+    /// [`Grid::set_transform`] of a 4x4 block: the cell's first one sets
+    /// the id, any coded one makes the cell coded.
+    #[cold]
+    fn set_sub_cell_transform(&mut self, x: usize, y: usize, tu: u32, coded: bool) {
+        let first = quadrant(x, y) == 0;
+        let cell = &mut self.cells[(y >> LOG2_MIN_CB) * self.cols + (x >> LOG2_MIN_CB)];
+        if first {
+            cell.tu = tu;
+            cell.luma_coded = coded;
+        } else {
+            cell.luma_coded |= coded;
+        }
+    }
+
+    /// The intra luma modes of the left and above neighbours of the
+    /// prediction block at `(x, y)`, as the candidate list derivation sees
+    /// them (§8.4.2): only available intra blocks, and the above one only
+    /// within the current CTB row.
+    #[must_use]
+    pub fn neighbour_intra_modes(&self, x: usize, y: usize) -> (Option<u8>, Option<u8>) {
+        let mode = |xn: usize, yn: usize| {
+            self.available(x, y, xn as isize, yn as isize)
+                .filter(|c| c.intra)
+                .map(|c| c.intra_mode_at(xn, yn))
+        };
+        let left = if x == 0 { None } else { mode(x - 1, y) };
+        let above = if y.is_multiple_of(1 << LOG2_CTB) {
+            None
+        } else {
+            mode(x, y - 1)
+        };
+        (left, above)
+    }
+
+    /// Set the luma modes of the 8x8 intra cell at `(x, y)` while its
+    /// `PART_NxN` prediction units are decided one by one: later units'
+    /// candidate lists read the earlier ones (§8.4.2).
+    pub fn set_intra_cell(&mut self, x: usize, y: usize, modes: [u8; 4]) {
+        let cell = &mut self.cells[(y >> LOG2_MIN_CB) * self.cols + (x >> LOG2_MIN_CB)];
+        cell.intra = true;
+        cell.intra_modes = modes;
     }
 
     /// `MinTbAddrZs` of the 4x4 block containing `(x, y)` (HEVC §6.5.2):

@@ -77,13 +77,41 @@ impl TransformUnit {
     }
 }
 
+/// The luma intra modes of an intra CU, coded against each prediction
+/// unit's candidate list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntraLuma {
+    /// `PART_2Nx2N`: one mode.
+    Whole(ModeCode),
+    /// `PART_NxN` (8x8 CUs only, §7.3.8.5): one mode per 4x4 prediction
+    /// unit, z order. `IntraSplitFlag` forces the first transform split.
+    Quarters([ModeCode; 4]),
+}
+
+impl IntraLuma {
+    /// The codes in syntax order.
+    #[must_use]
+    pub fn codes(&self) -> &[ModeCode] {
+        match self {
+            Self::Whole(code) => std::slice::from_ref(code),
+            Self::Quarters(codes) => codes,
+        }
+    }
+
+    /// `IntraSplitFlag`.
+    #[must_use]
+    pub fn split(self) -> bool {
+        matches!(self, Self::Quarters(_))
+    }
+}
+
 /// How a CU is coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CuKind {
-    /// Intra, with the luma mode coded as `code`.
+    /// Intra, with the luma mode(s) coded as `luma`.
     Intra {
-        /// The luma mode against the candidate list.
-        code: ModeCode,
+        /// The luma modes against their candidate lists.
+        luma: IntraLuma,
         /// `intra_chroma_pred_mode` (`predict::CHROMA_DM`: chroma follows
         /// luma).
         chroma: u8,
@@ -109,7 +137,8 @@ pub enum CuKind {
     },
 }
 
-/// Most units: a64x64 CU holds sixteen16x16 transforms.
+/// Most units: a 64x64 CU holds sixteen 16x16 transforms, an 8x8 or 16x16
+/// CU sixteen 4x4 / 8x8 ones at most at the depths the backend uses.
 pub const MAX_TUS: usize = 16;
 /// Default TU32 needs at most four inline entries per CU.
 const INLINE_TUS: usize = 4;
@@ -155,6 +184,12 @@ impl TransformUnits {
             TuStorage::Overflow(units) => units[self.len] = tu,
         }
         self.len += 1;
+    }
+
+    /// Keep only the first `len` units (a losing coding trial's are
+    /// dropped).
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
     }
 
     /// The units, contiguous for both storage forms.
@@ -318,34 +353,24 @@ fn write_cu(
     }
     match cu.kind {
         CuKind::Skip { merge_idx } => write_merge_idx(w, ctx, merge_idx),
-        CuKind::Intra { code, chroma } => {
+        CuKind::Intra { luma, chroma } => {
             if slice == SliceKind::Predicted {
                 w.encode_bin(&mut ctx.pred_mode_flag, true); // MODE_INTRA
             }
             if block.log2_size == LOG2_MIN_CB as u8 {
-                w.encode_bin(&mut ctx.part_mode, true); // PART_2Nx2N
+                // part_mode: 1 for PART_2Nx2N, 0 for PART_NxN.
+                w.encode_bin(&mut ctx.part_mode, !luma.split());
             }
-            match code {
-                ModeCode::Mpm(idx) => {
-                    w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, true);
-                    // mpm_idx: truncated rice, cMax 2, bypass bins.
-                    match idx {
-                        0 => w.encode_bypass(0, 1),
-                        1 => w.encode_bypass(0b10, 2),
-                        _ => w.encode_bypass(0b11, 2),
-                    }
-                }
-                ModeCode::Rem(rem) => {
-                    w.encode_bin(&mut ctx.prev_intra_luma_pred_flag, false);
-                    w.encode_bypass(u32::from(rem), REM_INTRA_MODE_BITS);
-                }
-            }
+            write_intra_luma_modes(w, ctx, luma.codes());
             // intra_chroma_pred_mode: "0" for DM, else "1" and two bypass bits.
             w.encode_bin(&mut ctx.intra_chroma_pred_mode, chroma != CHROMA_DM);
             if chroma != CHROMA_DM {
                 w.encode_bypass(u32::from(chroma), CHROMA_PRED_MODE_BITS);
             }
-            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), true);
+            let tree = TreeKind::Intra {
+                split: luma.split(),
+            };
+            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), tree);
         }
         CuKind::Merge { merge_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -353,7 +378,7 @@ fn write_cu(
             w.encode_bin(&mut ctx.merge_flag, true);
             write_merge_idx(w, ctx, merge_idx);
             // rqt_root_cbf is inferred 1 for a merged 2Nx2N CU.
-            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), false);
+            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), TreeKind::Inter);
         }
         CuKind::Amvp { mv, pred, mvp_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -364,67 +389,168 @@ fn write_cu(
             let residual = cu.tus.as_slice().iter().any(TransformUnit::coded);
             w.encode_bin(&mut ctx.rqt_root_cbf, residual);
             if residual {
-                write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), false);
+                write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), TreeKind::Inter);
             }
         }
     }
 }
 
-/// `transform_tree()` with maximum-size implied splits and optional splits.
+/// Which transform hierarchy limit a CU's tree follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeKind {
+    /// `max_transform_hierarchy_depth_inter`.
+    Inter,
+    /// `max_transform_hierarchy_depth_intra`, plus one level forced by
+    /// `IntraSplitFlag` (`split`).
+    Intra {
+        /// `IntraSplitFlag` (`PART_NxN`).
+        split: bool,
+    },
+}
+
+impl TreeKind {
+    /// `MaxTrafoDepth` (§7.4.9.8) given the SPS depths.
+    #[must_use]
+    pub fn max_depth(self, transform: &TransformSyntax<'_>) -> u8 {
+        match self {
+            Self::Inter => transform.inter_depth,
+            Self::Intra { split } => transform.intra_depth + u8::from(split),
+        }
+    }
+
+    /// Whether `split_transform_flag` is inferred 1 at depth 0
+    /// (`IntraSplitFlag`).
+    fn forced_first_split(self) -> bool {
+        matches!(self, Self::Intra { split: true })
+    }
+}
+
+/// The smallest transform log2 a CU of `cu_log2` may split to with
+/// `max_depth` levels (`MaxTrafoDepth`), clamped to the SPS sizes.
+#[must_use]
+pub fn min_transform_log2(cu_log2: u8, max_depth: u8, max_log2: u8) -> u8 {
+    cu_log2
+        .saturating_sub(max_depth)
+        .clamp(LOG2_MIN_TB as u8, max_log2)
+}
+
+/// `prev_intra_luma_pred_flag` of every prediction unit, then each unit's
+/// `mpm_idx` or `rem_intra_luma_pred_mode` (§7.3.8.5).
+fn write_intra_luma_modes(w: &mut CabacWriter, ctx: &mut Contexts, codes: &[ModeCode]) {
+    for code in codes {
+        w.encode_bin(
+            &mut ctx.prev_intra_luma_pred_flag,
+            matches!(code, ModeCode::Mpm(_)),
+        );
+    }
+    for code in codes {
+        match *code {
+            // mpm_idx: truncated rice, cMax 2, bypass bins.
+            ModeCode::Mpm(idx) => match idx {
+                0 => w.encode_bypass(0, 1),
+                1 => w.encode_bypass(0b10, 2),
+                _ => w.encode_bypass(0b11, 2),
+            },
+            ModeCode::Rem(rem) => w.encode_bypass(u32::from(rem), REM_INTRA_MODE_BITS),
+        }
+    }
+}
+
+/// `transform_tree()` (§7.3.8.8) with maximum-size implied splits and
+/// optional splits.
 fn write_transform_tree(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
     tables: &Tables<'_>,
     block: &Block,
     tus: &[TransformUnit],
-    intra: bool,
+    tree: TreeKind,
 ) {
     debug_assert!(!tus.is_empty());
-    let optional_depth = if intra {
-        tables.transform.intra_depth
-    } else {
-        tables.transform.inter_depth
+    let min_log2 = min_transform_log2(
+        block.log2_size,
+        tree.max_depth(&tables.transform),
+        tables.transform.max_log2,
+    );
+    let node = TransformNode {
+        block: *block,
+        depth: 0,
+        parent_chroma: (true, true),
     };
-    // HEVC derives the minimum TU in this CU from its hierarchy limit,
-    // clamped by the SPS minimum/maximum transform sizes.
-    let min_log2 = block
-        .log2_size
-        .saturating_sub(optional_depth)
-        .clamp(LOG2_MIN_TB as u8, tables.transform.max_log2);
-    write_transform_node(w, ctx, tables, block, tus, intra, 0, min_log2, (true, true));
+    write_transform_node(w, ctx, tables, node, tus, tree, min_log2);
 }
 
-/// Chroma flags aggregate each subtree and gate its children's flags.
-#[allow(clippy::too_many_arguments)]
+/// A node of the transform tree being written.
+#[derive(Debug, Clone, Copy)]
+struct TransformNode {
+    block: Block,
+    /// `trafoDepth`.
+    depth: usize,
+    /// The parent's `cbf_cb` / `cbf_cr`, which gate this node's flags.
+    parent_chroma: (bool, bool),
+}
+
+/// Whether `split_transform_flag` is coded at `node` (§7.3.8.8): inside
+/// the SPS size range, above the CU's smallest transform, and not forced
+/// by `IntraSplitFlag`.
+#[must_use]
+pub fn split_transform_flag_present(
+    node_log2: u8,
+    depth: usize,
+    min_log2: u8,
+    max_log2: u8,
+    forced_first_split: bool,
+) -> bool {
+    node_log2 <= max_log2 && node_log2 > min_log2 && !(forced_first_split && depth == 0)
+}
+
+/// Chroma flags aggregate each subtree and gate its children's flags. A
+/// 4x4 luma block's chroma belongs to its 8x8 parent: no flags of its own
+/// (they are the parent's), and the residual follows the fourth block
+/// (§7.3.8.8, §7.3.8.10), which is where the backend records it.
 fn write_transform_node(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
     tables: &Tables<'_>,
-    node: &Block,
+    node: TransformNode,
     tus: &[TransformUnit],
-    intra: bool,
-    depth: usize,
+    tree: TreeKind,
     min_log2: u8,
-    parent_chroma: (bool, bool),
 ) {
-    let split = tus.len() != 1 || tus[0].log2 != node.log2_size;
-    if node.log2_size <= tables.transform.max_log2 && node.log2_size > min_log2 {
+    let TransformNode {
+        block,
+        depth,
+        parent_chroma,
+    } = node;
+    let split = tus.len() != 1 || tus[0].log2 != block.log2_size;
+    if split_transform_flag_present(
+        block.log2_size,
+        depth,
+        min_log2,
+        tables.transform.max_log2,
+        tree.forced_first_split(),
+    ) {
         w.encode_bin(
-            &mut ctx.transform_split[usize::from(5 - node.log2_size)],
+            &mut ctx.transform_split[usize::from(5 - block.log2_size)],
             split,
         );
     }
-    let cb = tus.iter().any(|tu| tu.cb.coded);
-    let cr = tus.iter().any(|tu| tu.cr.coded);
-    if depth == 0 || parent_chroma.0 {
-        w.encode_bin(&mut ctx.cbf_chroma[depth], cb);
-    }
-    if depth == 0 || parent_chroma.1 {
-        w.encode_bin(&mut ctx.cbf_chroma[depth], cr);
-    }
+    let (cb, cr) = if block.log2_size > LOG2_MIN_TB as u8 {
+        let cb = tus.iter().any(|tu| tu.cb.coded);
+        let cr = tus.iter().any(|tu| tu.cr.coded);
+        if depth == 0 || parent_chroma.0 {
+            w.encode_bin(&mut ctx.cbf_chroma[depth], cb);
+        }
+        if depth == 0 || parent_chroma.1 {
+            w.encode_bin(&mut ctx.cbf_chroma[depth], cr);
+        }
+        (cb, cr)
+    } else {
+        parent_chroma
+    };
     if split {
         let mut remaining = tus;
-        for child in node.quadrants() {
+        for child in block.quadrants() {
             let count = remaining
                 .iter()
                 .take_while(|tu| {
@@ -436,22 +562,18 @@ fn write_transform_node(
                 .count();
             debug_assert!(count > 0);
             let (leaves, rest) = remaining.split_at(count);
-            write_transform_node(
-                w,
-                ctx,
-                tables,
-                &child,
-                leaves,
-                intra,
-                depth + 1,
-                min_log2,
-                (cb, cr),
-            );
+            let child = TransformNode {
+                block: child,
+                depth: depth + 1,
+                parent_chroma: (cb, cr),
+            };
+            write_transform_node(w, ctx, tables, child, leaves, tree, min_log2);
             remaining = rest;
         }
         debug_assert!(remaining.is_empty());
     } else {
         let tu = &tus[0];
+        let intra = matches!(tree, TreeKind::Intra { .. });
         if intra || depth != 0 || cb || cr {
             w.encode_bin(&mut ctx.cbf_luma[usize::from(depth == 0)], tu.luma.coded);
         } else {

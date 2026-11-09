@@ -7,14 +7,14 @@ use crate::{
     decoder_cabac::Reader,
     decoder_dpb::Dpb,
     decoder_headers as headers, decoder_residual,
-    grid::{Cell, Grid},
+    grid::{self, Cell, Grid},
     inter, mvpred, predict, quant, sao,
     scan::{ScanKind, Scans},
     syntax,
 };
 use nc_common::decode::{DecodeError, annex_b_units, unescape_rbsp};
 use nc_common::{Picture, PlaneIndex};
-use nc_dsp::{Dsp, HevcQuantizer, HevcTransform};
+use nc_dsp::{Dsp, HevcQuantizer};
 use nc_encoder::{Block, Mv};
 
 /// NAL unit types decoded (HEVC Table 7-1).
@@ -24,6 +24,45 @@ const NAL_IDR_W_RADL: u8 = 19;
 const NAL_VPS: u8 = 32;
 const NAL_SPS: u8 = 33;
 const NAL_PPS: u8 = 34;
+
+/// log2 of the smallest (4x4) transform block.
+const MIN_TB_LOG2: u8 = 2;
+/// z-order index of the fourth quadrant, which carries a 4x4 luma
+/// quartet's chroma (§7.3.8.10, `blkIdx == 3`).
+const LAST_QUADRANT: usize = 3;
+
+/// The intra modes of a CU.
+#[derive(Debug, Clone, Copy, Default)]
+struct IntraModes {
+    /// Luma mode of each 4x4 quadrant of the CU's 8x8 cells, z order (all
+    /// equal unless `PART_NxN`).
+    luma: [u8; 4],
+    /// `IntraPredModeC`.
+    chroma: u8,
+    /// `IntraSplitFlag`.
+    split: bool,
+}
+
+/// What a CU's whole transform tree shares.
+#[derive(Debug, Clone, Copy)]
+struct TreeContext {
+    /// The intra modes, `None` for inter.
+    intra: Option<IntraModes>,
+    /// Smallest transform log2 the tree may split to.
+    min_log2: u8,
+}
+
+/// One node of a transform tree being read.
+#[derive(Debug, Clone, Copy)]
+struct TuNode {
+    block: Block,
+    /// `trafoDepth`.
+    depth: usize,
+    /// The parent's `cbf_cb` / `cbf_cr`.
+    parent_chroma: (bool, bool),
+    /// `blkIdx`: z-order index among its siblings.
+    index: usize,
+}
 
 /// Stateful single-reference decoder. Each packet contains one Annex-B access unit.
 pub struct Decoder {
@@ -362,57 +401,67 @@ impl Frame<'_> {
         }
         self.cu(r, ctx, b)
     }
-    /// The luma mode and `IntraPredModeC` of an intra CU (§8.4.2, §8.4.3).
-    fn intra_mode(
-        &self,
+    /// The luma modes (one per 4x4 quadrant, z order) and `IntraPredModeC`
+    /// of an intra CU (§7.3.8.5, §8.4.2, §8.4.3). `PART_NxN` 8x8 CUs code
+    /// four luma modes; each unit's candidate list sees the units before it,
+    /// so the CU's cell is updated as they are derived.
+    fn intra_modes(
+        &mut self,
         r: &mut Reader<'_>,
         ctx: &mut Contexts,
         b: &Block,
-    ) -> Result<[u8; 2], DecodeError> {
-        if b.log2_size == 3 && !r.bin(&mut ctx.part_mode)? {
-            return Err(DecodeError::Unsupported("intra NxN partition"));
+    ) -> Result<IntraModes, DecodeError> {
+        let quarters = b.log2_size == 3 && !r.bin(&mut ctx.part_mode)?;
+        let units = if quarters { 4 } else { 1 };
+        let mut from_list = [false; 4];
+        for flag in &mut from_list[..units] {
+            *flag = r.bin(&mut ctx.prev_intra_luma_pred_flag)?;
         }
-        let nmode = |c: Option<&Cell>| c.filter(|c| c.intra).map(|c| c.intra_mode);
-        let left = nmode(
-            self.grid
-                .available(b.x, b.y, b.x as isize - 1, b.y as isize),
-        );
-        let above = if b.y.is_multiple_of(64) {
-            None
-        } else {
-            nmode(
-                self.grid
-                    .available(b.x, b.y, b.x as isize, b.y as isize - 1),
-            )
-        };
-        let mpm = predict::most_probable(left, above);
-        let mode = if r.bin(&mut ctx.prev_intra_luma_pred_flag)? {
-            let index = if r.bypass()? {
-                1 + usize::from(r.bypass()?)
+        let mut luma = [0u8; 4];
+        let half = b.size() / 2;
+        for unit in 0..units {
+            let (x, y) = (b.x + (unit & 1) * half, b.y + (unit >> 1) * half);
+            let (left, above) = self.grid.neighbour_intra_modes(x, y);
+            let mpm = predict::most_probable(left, above);
+            let mode = if from_list[unit] {
+                let index = if r.bypass()? {
+                    1 + usize::from(r.bypass()?)
+                } else {
+                    0
+                };
+                mpm[index]
             } else {
-                0
-            };
-            mpm[index]
-        } else {
-            let mut mode = r.bypass_bits(5)? as u8;
-            let mut sorted = mpm;
-            sorted.sort_unstable();
-            for m in sorted {
-                if mode >= m {
-                    mode += 1;
+                let mut mode = r.bypass_bits(5)? as u8;
+                let mut sorted = mpm;
+                sorted.sort_unstable();
+                for m in sorted {
+                    if mode >= m {
+                        mode += 1;
+                    }
                 }
+                mode
+            };
+            if mode > 34 {
+                return Err(DecodeError::Malformed("intra prediction mode"));
             }
-            mode
-        };
-        if mode > 34 {
-            return Err(DecodeError::Malformed("intra prediction mode"));
+            if quarters {
+                luma[unit] = mode;
+                self.grid.set_intra_cell(b.x, b.y, luma);
+            } else {
+                luma = [mode; 4];
+            }
         }
         let chroma = if r.bin(&mut ctx.intra_chroma_pred_mode)? {
             r.bypass_bits(2)? as u8
         } else {
             predict::CHROMA_DM
         };
-        Ok([mode, predict::chroma_mode(chroma, mode)])
+        Ok(IntraModes {
+            luma,
+            // 4:2:0 chroma follows the first unit's luma mode (§8.4.3).
+            chroma: predict::chroma_mode(chroma, luma[0]),
+            split: quarters,
+        })
     }
     fn cu(&mut self, r: &mut Reader<'_>, ctx: &mut Contexts, b: Block) -> Result<(), DecodeError> {
         let neighbour_skip =
@@ -433,12 +482,11 @@ impl Frame<'_> {
         };
         self.next_cu += 1;
         let mut residual = true;
-        // Luma and chroma intra modes.
-        let mut modes = [0; 2];
+        let mut modes = IntraModes::default();
         if intra {
-            modes = self.intra_mode(r, ctx, &b)?;
+            modes = self.intra_modes(r, ctx, &b)?;
             cell.intra = true;
-            cell.intra_mode = modes[0];
+            cell.intra_modes = modes.luma;
         } else {
             let merge = skip || {
                 if !r.bin(&mut ctx.part_mode)? {
@@ -450,44 +498,9 @@ impl Frame<'_> {
                 let index = usize::from(r.bin(&mut ctx.merge_idx)?);
                 mvpred::merge_candidates(&self.grid, self.col.as_ref(), b.x, b.y, b.size())[index]
             } else {
-                let mut nonzero = [false; 2];
-                for n in &mut nonzero {
-                    *n = r.bin(&mut ctx.abs_mvd_greater0)?;
-                }
-                let mut greater = [false; 2];
-                for (i, g) in greater.iter_mut().enumerate() {
-                    if nonzero[i] {
-                        *g = r.bin(&mut ctx.abs_mvd_greater1)?;
-                    }
-                }
-                let mut delta = [0i32; 2];
-                for i in 0..2 {
-                    if nonzero[i] {
-                        let mag = if greater[i] {
-                            r.eg(1)?
-                                .checked_add(2)
-                                .ok_or(DecodeError::Malformed("motion delta"))?
-                        } else {
-                            1
-                        };
-                        delta[i] = i32::try_from(mag)
-                            .map_err(|_| DecodeError::Malformed("motion delta"))?;
-                        if r.bypass()? {
-                            delta[i] = -delta[i];
-                        }
-                    }
-                }
-                let index = usize::from(r.bin(&mut ctx.mvp_flag)?);
-                let pred =
-                    mvpred::amvp_candidates(&self.grid, self.col.as_ref(), b.x, b.y, b.size())
-                        [index];
-                residual = r.bin(&mut ctx.rqt_root_cbf)?;
-                Mv {
-                    x: i16::try_from(i32::from(pred.x) + delta[0])
-                        .map_err(|_| DecodeError::Malformed("motion vector"))?,
-                    y: i16::try_from(i32::from(pred.y) + delta[1])
-                        .map_err(|_| DecodeError::Malformed("motion vector"))?,
-                }
+                let (mv, coded) = self.amvp_vector(r, ctx, &b)?;
+                residual = coded;
+                mv
             };
             if skip {
                 residual = false;
@@ -497,12 +510,21 @@ impl Frame<'_> {
         let mut tus = Vec::new();
         if residual {
             let depth = if intra {
-                self.seq.intra_depth
+                self.seq.intra_depth + u8::from(modes.split)
             } else {
                 self.seq.inter_depth
             };
-            let min = b.log2_size.saturating_sub(depth).clamp(2, self.seq.max_tu);
-            self.tu(r, ctx, b, intra, modes, 0, min, (true, true), &mut tus)?;
+            let tree = TreeContext {
+                intra: intra.then_some(modes),
+                min_log2: syntax::min_transform_log2(b.log2_size, depth, self.seq.max_tu),
+            };
+            let node = TuNode {
+                block: b,
+                depth: 0,
+                parent_chroma: (true, true),
+                index: 0,
+            };
+            self.tu(r, ctx, tree, node, &mut tus)?;
         }
         self.grid.fill(b.x, b.y, b.size(), cell);
         for (tu, coded) in tus {
@@ -511,6 +533,53 @@ impl Frame<'_> {
             self.next_tu += 1;
         }
         Ok(())
+    }
+    /// An AMVP-coded vector (`mvd_coding()` §7.3.8.9, `mvp_l0_flag`) and
+    /// the CU's `rqt_root_cbf`.
+    fn amvp_vector(
+        &self,
+        r: &mut Reader<'_>,
+        ctx: &mut Contexts,
+        b: &Block,
+    ) -> Result<(Mv, bool), DecodeError> {
+        let mut nonzero = [false; 2];
+        for n in &mut nonzero {
+            *n = r.bin(&mut ctx.abs_mvd_greater0)?;
+        }
+        let mut greater = [false; 2];
+        for (i, g) in greater.iter_mut().enumerate() {
+            if nonzero[i] {
+                *g = r.bin(&mut ctx.abs_mvd_greater1)?;
+            }
+        }
+        let mut delta = [0i32; 2];
+        for i in 0..2 {
+            if nonzero[i] {
+                let mag = if greater[i] {
+                    r.eg(1)?
+                        .checked_add(2)
+                        .ok_or(DecodeError::Malformed("motion delta"))?
+                } else {
+                    1
+                };
+                delta[i] =
+                    i32::try_from(mag).map_err(|_| DecodeError::Malformed("motion delta"))?;
+                if r.bypass()? {
+                    delta[i] = -delta[i];
+                }
+            }
+        }
+        let index = usize::from(r.bin(&mut ctx.mvp_flag)?);
+        let pred =
+            mvpred::amvp_candidates(&self.grid, self.col.as_ref(), b.x, b.y, b.size())[index];
+        let residual = r.bin(&mut ctx.rqt_root_cbf)?;
+        let mv = Mv {
+            x: i16::try_from(i32::from(pred.x) + delta[0])
+                .map_err(|_| DecodeError::Malformed("motion vector"))?,
+            y: i16::try_from(i32::from(pred.y) + delta[1])
+                .map_err(|_| DecodeError::Malformed("motion vector"))?,
+        };
+        Ok((mv, residual))
     }
     fn inter_prediction(&mut self, b: &Block, mv: Mv) -> Result<(), DecodeError> {
         let reference = self
@@ -532,89 +601,141 @@ impl Frame<'_> {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
+    /// `transform_tree()` (§7.3.8.8) and its `transform_unit()`s
+    /// (§7.3.8.10): reads, predicts (intra) and reconstructs every block.
     fn tu(
         &mut self,
         r: &mut Reader<'_>,
         ctx: &mut Contexts,
-        b: Block,
-        intra: bool,
-        modes: [u8; 2],
-        depth: usize,
-        min: u8,
-        parent: (bool, bool),
+        tree: TreeContext,
+        node: TuNode,
         tus: &mut Vec<(Block, bool)>,
     ) -> Result<(), DecodeError> {
-        let split = if b.log2_size > self.seq.max_tu {
+        let TuNode {
+            block: b,
+            depth,
+            parent_chroma,
+            index,
+        } = node;
+        let forced_first = tree.intra.is_some_and(|m| m.split);
+        let split = if b.log2_size > self.seq.max_tu || (forced_first && depth == 0) {
             true
-        } else if b.log2_size > min {
+        } else if syntax::split_transform_flag_present(
+            b.log2_size,
+            depth,
+            tree.min_log2,
+            self.seq.max_tu,
+            forced_first,
+        ) {
             r.bin(&mut ctx.transform_split[usize::from(5 - b.log2_size)])?
         } else {
             false
         };
-        let cb = if depth == 0 || parent.0 {
-            r.bin(&mut ctx.cbf_chroma[depth])?
+        // A 4x4 luma block carries no chroma flags: its chroma is the 8x8
+        // parent's, coded after the fourth block.
+        let (cb, cr) = if b.log2_size > MIN_TB_LOG2 {
+            let cb = if depth == 0 || parent_chroma.0 {
+                r.bin(&mut ctx.cbf_chroma[depth])?
+            } else {
+                false
+            };
+            let cr = if depth == 0 || parent_chroma.1 {
+                r.bin(&mut ctx.cbf_chroma[depth])?
+            } else {
+                false
+            };
+            (cb, cr)
         } else {
-            false
-        };
-        let cr = if depth == 0 || parent.1 {
-            r.bin(&mut ctx.cbf_chroma[depth])?
-        } else {
-            false
+            parent_chroma
         };
         if split {
-            if b.log2_size <= 3 {
-                return Err(DecodeError::Unsupported("4x4 luma TU"));
+            if b.log2_size == MIN_TB_LOG2 + 1 && tree.intra.is_none() {
+                return Err(DecodeError::Unsupported("4x4 inter luma TU"));
             }
-            for child in b.quadrants() {
-                self.tu(r, ctx, child, intra, modes, depth + 1, min, (cb, cr), tus)?;
+            if b.log2_size == MIN_TB_LOG2 {
+                return Err(DecodeError::Malformed("split below 4x4"));
+            }
+            for (index, child) in b.quadrants().into_iter().enumerate() {
+                let child = TuNode {
+                    block: child,
+                    depth: depth + 1,
+                    parent_chroma: (cb, cr),
+                    index,
+                };
+                self.tu(r, ctx, tree, child, tus)?;
             }
             return Ok(());
         }
+        let intra = tree.intra.is_some();
         let y = if intra || depth != 0 || cb || cr {
             r.bin(&mut ctx.cbf_luma[usize::from(depth == 0)])?
         } else {
             true
         };
-        for (plane, coded) in [(PlaneIndex::Y, y), (PlaneIndex::U, cb), (PlaneIndex::V, cr)] {
-            let shift = usize::from(plane != PlaneIndex::Y);
-            let log2 = b.log2_size - shift as u8;
-            let scan = if intra {
-                ScanKind::for_intra(modes[shift], log2, shift == 0)
-            } else {
-                ScanKind::Diagonal
-            };
-            let levels = if coded {
-                Some(decoder_residual::read(
-                    r,
-                    ctx,
-                    self.scans.get(log2, scan),
-                    shift == 0,
-                    self.pps.sign_hiding,
-                )?)
-            } else {
-                None
-            };
-            self.reconstruct(&b, plane, intra, modes[shift], levels.as_deref())?;
+        let luma_mode = tree.intra.map_or(0, |m| m.luma[grid::quadrant(b.x, b.y)]);
+        self.residual_block(r, ctx, &b, PlaneIndex::Y, tree.intra.map(|_| luma_mode), y)?;
+        // 4x4 luma blocks: chroma covers the 8x8 parent, after the last one.
+        let chroma_block = if b.log2_size > MIN_TB_LOG2 {
+            Some(b)
+        } else {
+            (index == LAST_QUADRANT).then(|| Block {
+                x: b.x - (1 << MIN_TB_LOG2),
+                y: b.y - (1 << MIN_TB_LOG2),
+                log2_size: MIN_TB_LOG2 + 1,
+            })
+        };
+        if let Some(chroma_block) = chroma_block {
+            let chroma_mode = tree.intra.map(|m| m.chroma);
+            self.residual_block(r, ctx, &chroma_block, PlaneIndex::U, chroma_mode, cb)?;
+            self.residual_block(r, ctx, &chroma_block, PlaneIndex::V, chroma_mode, cr)?;
         }
-        if tus.len() >= 16 {
+        if tus.len() >= syntax::MAX_TUS {
             return Err(DecodeError::Malformed("too many transform units"));
         }
         tus.push((b, y));
         Ok(())
     }
+
+    /// Read (when `coded`) and reconstruct one plane's block of the luma
+    /// area `b`; `intra_mode` is the plane's intra mode, `None` for inter.
+    fn residual_block(
+        &mut self,
+        r: &mut Reader<'_>,
+        ctx: &mut Contexts,
+        b: &Block,
+        plane: PlaneIndex,
+        intra_mode: Option<u8>,
+        coded: bool,
+    ) -> Result<(), DecodeError> {
+        let luma = plane == PlaneIndex::Y;
+        let log2 = b.log2_size - u8::from(!luma);
+        let scan = intra_mode.map_or(ScanKind::Diagonal, |mode| {
+            ScanKind::for_intra(mode, log2, luma)
+        });
+        let levels = if coded {
+            Some(decoder_residual::read(
+                r,
+                ctx,
+                self.scans.get(log2, scan),
+                luma,
+                self.pps.sign_hiding,
+            )?)
+        } else {
+            None
+        };
+        self.reconstruct(b, plane, intra_mode, levels.as_deref())
+    }
     fn reconstruct(
         &mut self,
         b: &Block,
         plane: PlaneIndex,
-        intra: bool,
-        mode: u8,
+        intra_mode: Option<u8>,
         levels: Option<&[i32]>,
     ) -> Result<(), DecodeError> {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (b.x >> shift, b.y >> shift, b.size() >> shift);
         let mut pred = vec![0; n * n];
-        if intra {
+        if let Some(mode) = intra_mode {
             let (lx, ly) = (x << shift, y << shift);
             let refs =
                 predict::Refs::gather(self.recon.plane(plane), (x, y), n, 4 >> shift, |xn, yn| {
@@ -640,8 +761,8 @@ impl Frame<'_> {
             let log2 = n.trailing_zeros() as u8;
             let quantizer = HevcQuantizer::with_rounding(qp as u8, log2, 0);
             self.dsp.hevc_dequantize(levels, &quantizer, &mut scaled);
-            let transform =
-                HevcTransform::dct(log2).ok_or(DecodeError::Unsupported("transform size"))?;
+            let transform = crate::transform::kind(log2, intra_mode.is_some() && shift == 0)
+                .ok_or(DecodeError::Unsupported("transform size"))?;
             self.dsp.hevc_inverse(transform, &scaled, &mut decoded);
         }
         let mut view = self.recon.plane_mut(plane).view_mut();
@@ -1160,6 +1281,47 @@ mod browser_tests {
                     let decoded = decoder.decode(&packet.data).unwrap();
                     pixels_equal(&decoded, encoder.reconstruction());
                 }
+            }
+        }
+    }
+    /// Planned key CUs with `PART_NxN`, intra transform splits down to 4x4
+    /// (DST, chroma after the fourth block) and inter transform trees, in
+    /// key and P frames (P-frame intra CUs try them with the full intra
+    /// search), decode exactly at every QP band.
+    #[test]
+    fn intra_and_inter_coding_tools_decode_exactly() {
+        let tools = [
+            ("hevc.intra_leaf_cost", 1.0),
+            ("hevc.intra_nxn", 1.0),
+            ("hevc.intra_tu_depth", 2.0),
+            ("hevc.inter_tu_split", 1.0),
+            ("hevc.coarse_inter_intra", 0.0),
+        ];
+        let (w, h) = (96, 64);
+        for qp in [4, 22, 32, 44] {
+            let mut config = config(w, h, qp, false);
+            for (name, value) in tools {
+                config.params.set(name, value);
+            }
+            let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+            let mut decoder = Decoder::new();
+            for frame in 0..4 {
+                let mut source = Picture::new(w, h, 0).unwrap();
+                for p in PlaneIndex::ALL {
+                    let mut v = source.plane_mut(p).view_mut();
+                    for y in 0..v.height() {
+                        for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                            // Fine texture with a moving edge: detail for
+                            // NxN and splits, motion for inter trees.
+                            let texture = (x * 37 ^ y * 59) % 97;
+                            let edge = if x + 3 * frame > w / 2 { 120 } else { 0 };
+                            *s = ((texture + edge + y * 2) % 256) as u8;
+                        }
+                    }
+                }
+                let packet = encoder.encode(&source);
+                let decoded = decoder.decode(&packet.data).unwrap();
+                pixels_equal(&decoded, encoder.reconstruction());
             }
         }
     }

@@ -9,8 +9,9 @@
 //!   and `slice_sao_luma_flag` / `slice_sao_chroma_flag`;
 //! - per CTB: SAO merge left/up, or explicit off / edge / band parameters
 //!   with random classes, offsets and band positions;
-//! - intra CUs: any luma mode, any `intra_chroma_pred_mode`, and a random
-//!   transform tree;
+//! - intra CUs: any luma mode, any `intra_chroma_pred_mode`, `PART_NxN`
+//!   with four luma modes on 8x8 CUs, and a random transform tree down to
+//!   4x4 luma blocks (DST);
 //! - inter CUs: merge (any matching `merge_idx`) or AMVP (either `mvp_idx`)
 //!   for the engine's vector, a random transform tree, and residual dropped
 //!   per plane and transform unit (an all-dropped merge CU becomes
@@ -25,23 +26,29 @@ use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, DebugRng, Mv, PredictionMode};
 
 use super::{HevcBackend, TuPositions, copy_square, plane_rect, transform_units};
-use crate::grid::Cell;
-use crate::headers::{LOG2_CTB, SliceDeblocking};
+use crate::grid::{Cell, quadrant};
+use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SliceDeblocking};
 use crate::predict::{self, CHROMA_DM, ModeCode};
 use crate::sao::{self, BANDS, ComponentSao, CtbSao, MAX_OFFSET, PictureSao, SaoKind, Signal};
 use crate::scan::ScanKind;
 use crate::syntax::{
-    CuKind, CuRecord, Item, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits,
+    CuKind, CuRecord, IntraLuma, Item, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits,
 };
 
 /// `max_transform_hierarchy_depth_inter` / `_intra` of stress streams: the
 /// largest the subset decodes (TUs down to 8x8 in a 32x32 CU, 16 per CU at
-/// most; intra one deeper, down to 8x8 in a 64x64 CU).
+/// most; intra one deeper, down to 8x8 in a 64x64 CU or 4x4 in a 32x32).
 const INTER_TRANSFORM_DEPTH: u8 = 2;
 const INTRA_TRANSFORM_DEPTH: u8 = 3;
-/// Smallest random transform: 4x4 luma transforms (chroma coded with the
-/// parent) are outside the subset.
-const MIN_TU_LOG2: u8 = 3;
+/// Smallest random transforms: 4x4 intra luma (chroma coded with the 8x8
+/// parent after the fourth block); inter stays at 8x8, the encoder's
+/// smallest (`inter_tree.rs`).
+const MIN_INTRA_TU_LOG2: u8 = 2;
+const MIN_INTER_TU_LOG2: u8 = 3;
+/// z-order index of the 4x4 block carrying its parent's chroma.
+const LAST_QUADRANT: usize = 3;
+/// Chance (in 1/256) of an 8x8 intra CU being `PART_NxN`.
+const NXN_CHANCE: u64 = 96;
 /// Edge-offset classes and SAO categories.
 const EDGE_CLASSES: u64 = 4;
 const CATEGORIES: usize = 4;
@@ -74,6 +81,17 @@ const DROP_CHANCE: u64 = 64;
 /// Chance (in 1/256) of an inter CU whose vector is a merge candidate
 /// being coded with AMVP anyway.
 const AMVP_ANYWAY_CHANCE: u64 = 80;
+
+/// Where random transform splits stop.
+#[derive(Debug, Clone, Copy)]
+struct SplitLimits {
+    /// Largest transform: larger nodes split.
+    max_log2: u8,
+    /// Levels below the CU that may split.
+    depth: u8,
+    /// Smallest transform.
+    min_log2: u8,
+}
 
 /// The random source of the syntax stress test.
 #[derive(Debug, Clone)]
@@ -123,14 +141,25 @@ impl RandomSyntax {
 
     /// Random transform units of `block`: forced splits above `max_log2`,
     /// then random splits within `depth` levels of the CU, never below
-    /// [`MIN_TU_LOG2`] nor beyond [`MAX_TUS`] units.
-    fn transform_units(&mut self, block: &Block, max_log2: u8, depth: u8) -> TuPositions {
+    /// `min_log2` nor beyond [`MAX_TUS`] units.
+    fn transform_units(
+        &mut self,
+        block: &Block,
+        max_log2: u8,
+        depth: u8,
+        min_log2: u8,
+    ) -> TuPositions {
         // The units the forced splits alone make, reserved up front so a
         // random split never takes the room a later forced split needs.
         let forced = transform_units(block, max_log2).as_slice().len();
         let mut extra = 0;
         let mut out = TuPositions::default();
-        self.split_node(block, 0, (max_log2, depth), forced, &mut extra, &mut out);
+        let limits = SplitLimits {
+            max_log2,
+            depth,
+            min_log2,
+        };
+        self.split_node(block, 0, limits, forced, &mut extra, &mut out);
         out
     }
 
@@ -138,16 +167,16 @@ impl RandomSyntax {
         &mut self,
         node: &Block,
         level: u8,
-        (max_log2, depth): (u8, u8),
+        limits: SplitLimits,
         forced: usize,
         extra: &mut usize,
         out: &mut TuPositions,
     ) {
         // A split adds three units.
         const ADDED: usize = 3;
-        let split = node.log2_size > max_log2
-            || (level < depth
-                && node.log2_size > MIN_TU_LOG2
+        let split = node.log2_size > limits.max_log2
+            || (level < limits.depth
+                && node.log2_size > limits.min_log2
                 && forced + *extra + ADDED <= MAX_TUS
                 && self.rng.chance(TU_SPLIT_CHANCE)
                 && {
@@ -156,7 +185,7 @@ impl RandomSyntax {
                 });
         if split {
             for child in node.quadrants() {
-                self.split_node(&child, level + 1, (max_log2, depth), forced, extra, out);
+                self.split_node(&child, level + 1, limits, forced, extra, out);
             }
         } else {
             out.push((node.x, node.y, node.log2_size));
@@ -200,50 +229,87 @@ impl HevcBackend {
         }
     }
 
-    /// An intra CU with random luma and chroma modes and transform tree.
+    /// A random luma mode for a prediction block with candidates `mpm`.
+    fn random_luma_mode(&mut self, mpm: [u8; 3]) -> u8 {
+        let rng = self.rng();
+        if rng.chance(MPM_CHANCE) {
+            mpm[rng.below(mpm.len() as u64) as usize]
+        } else {
+            rng.below(u64::from(predict::MODES)) as u8
+        }
+    }
+
+    /// An intra CU with random luma and chroma modes, partition (`PART_NxN`
+    /// for 8x8 CUs) and transform tree.
     fn random_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
-        let mpm = self.most_probable_modes(block.x, block.y);
         // Only DC avoids the above-right samples, dirty on intra refresh's
-        // dirty edge (see `choose_intra_mode`).
+        // dirty edge (see `choose_intra_luma`); such CUs stay unsplit.
         let dirty_edge = self
             .refresh
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(block));
-        let rng = self.rng();
-        let (luma, chroma) = if dirty_edge {
-            (predict::DC, CHROMA_DM)
+        let quarters =
+            !dirty_edge && block.log2_size == LOG2_MIN_CB as u8 && self.rng().chance(NXN_CHANCE);
+        let mut modes = [predict::DC; 4];
+        let mut codes = [ModeCode::Mpm(0); 4];
+        let units = if quarters { 4 } else { 1 };
+        let half = block.size() / 2;
+        for unit in 0..units {
+            let (x, y) = (block.x + (unit & 1) * half, block.y + (unit >> 1) * half);
+            let mpm = self.most_probable_modes(x, y);
+            let mode = if dirty_edge {
+                predict::DC
+            } else {
+                self.random_luma_mode(mpm)
+            };
+            codes[unit] = ModeCode::of(mode, mpm);
+            if quarters {
+                modes[unit] = mode;
+                self.grid.set_intra_cell(block.x, block.y, modes);
+            } else {
+                modes = [mode; 4];
+            }
+        }
+        let chroma = if !dirty_edge && self.rng().chance(EXPLICIT_CHROMA_CHANCE) {
+            self.rng().below(u64::from(CHROMA_DM)) as u8
         } else {
-            let luma = if rng.chance(MPM_CHANCE) {
-                mpm[rng.below(mpm.len() as u64) as usize]
-            } else {
-                rng.below(u64::from(predict::MODES)) as u8
-            };
-            let chroma = if rng.chance(EXPLICIT_CHROMA_CHANCE) {
-                rng.below(u64::from(CHROMA_DM)) as u8
-            } else {
-                CHROMA_DM
-            };
-            (luma, chroma)
+            CHROMA_DM
         };
-        let modes = [luma, predict::chroma_mode(chroma, luma)];
+        let chroma_mode = predict::chroma_mode(chroma, modes[0]);
         let (max_log2, depth) = (
             self.info.max_transform_log2,
-            self.info.intra_transform_depth,
+            self.info.intra_transform_depth + u8::from(quarters),
         );
-        let positions = self.random_syntax().transform_units(block, max_log2, depth);
+        let positions = if quarters {
+            transform_units(block, LOG2_MIN_TB as u8)
+        } else {
+            self.random_syntax()
+                .transform_units(block, max_log2, depth, MIN_INTRA_TU_LOG2)
+        };
         let mut tus = TransformUnits::default();
         for &(x, y, log2) in positions.as_slice() {
-            let [luma_res, cb, cr] = PlaneIndex::ALL.map(|plane| {
-                let (px, py, n) = plane_rect(plane, x, y, log2);
-                let is_luma = plane == PlaneIndex::Y;
-                let mode = modes[usize::from(!is_luma)];
-                let refs = self.intra_refs(recon, plane, px, py, n);
-                let mut pred = [0u8; crate::transform::MAX_COEFFS];
-                predict::predict(&refs, mode, is_luma, &mut pred);
-                let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, is_luma);
-                let residual =
-                    self.code_residual(plane, px, py, n, (&pred, n), source, recon, true, scan);
-                self.maybe_drop(residual, plane, (px, py, n), (&pred, n), recon)
+            let luma_area = plane_rect(PlaneIndex::Y, x, y, log2);
+            let luma_res = self.random_intra_block(
+                PlaneIndex::Y,
+                luma_area,
+                modes[quadrant(x, y)],
+                source,
+                recon,
+            );
+            // 4x4 luma blocks: the 8x8 parent's chroma follows the fourth.
+            let chroma_area = if log2 > LOG2_MIN_TB as u8 {
+                Some((x, y, log2))
+            } else {
+                (quadrant(x, y) == LAST_QUADRANT).then(|| {
+                    let unit = 1 << LOG2_MIN_TB;
+                    (x - unit, y - unit, LOG2_MIN_TB as u8 + 1)
+                })
+            };
+            let [cb, cr] = [PlaneIndex::U, PlaneIndex::V].map(|plane| {
+                chroma_area.map_or(PlaneResidual::default(), |(cx, cy, clog2)| {
+                    let area = plane_rect(plane, cx, cy, clog2);
+                    self.random_intra_block(plane, area, chroma_mode, source, recon)
+                })
             });
             tus.push(TransformUnit {
                 x,
@@ -258,19 +324,40 @@ impl HevcBackend {
             block,
             Cell {
                 intra: true,
-                intra_mode: luma,
+                intra_modes: modes,
                 ..Cell::default()
             },
             tus.as_slice(),
         );
+        let luma = if quarters {
+            IntraLuma::Quarters(codes)
+        } else {
+            IntraLuma::Whole(codes[0])
+        };
         self.items.push(Item::Cu(CuRecord {
             block: *block,
-            kind: CuKind::Intra {
-                code: ModeCode::of(luma, mpm),
-                chroma,
-            },
+            kind: CuKind::Intra { luma, chroma },
             tus,
         }));
+    }
+
+    /// Predict and code one intra block of `plane` (`(x, y, n)` in plane
+    /// samples), dropping its residual at random.
+    fn random_intra_block(
+        &mut self,
+        plane: PlaneIndex,
+        (x, y, n): (usize, usize, usize),
+        mode: u8,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> PlaneResidual {
+        let is_luma = plane == PlaneIndex::Y;
+        let refs = self.intra_refs(recon, plane, x, y, n);
+        let mut pred = [0u8; crate::transform::MAX_COEFFS];
+        predict::predict(&refs, mode, is_luma, &mut pred);
+        let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, is_luma);
+        let residual = self.code_residual(plane, x, y, n, (&pred, n), source, recon, true, scan);
+        self.maybe_drop(residual, plane, (x, y, n), (&pred, n), recon)
     }
 
     /// An inter CU with vector `mv`, signalled by merge or AMVP at random,
@@ -292,7 +379,9 @@ impl HevcBackend {
             self.info.max_transform_log2,
             self.info.inter_transform_depth,
         );
-        let positions = self.random_syntax().transform_units(block, max_log2, depth);
+        let positions =
+            self.random_syntax()
+                .transform_units(block, max_log2, depth, MIN_INTER_TU_LOG2);
         let mut tus = TransformUnits::default();
         for &(x, y, log2) in positions.as_slice() {
             let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
