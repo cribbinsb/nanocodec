@@ -1,5 +1,7 @@
 # Preset separation: Default = quality point, Fast = speed point (presets2 agent)
 
+External preset survey and ranked levers/arms: [preset-toolsets.md](preset-toolsets.md).
+
 Goal (Mark, 2026-11-08): Default must cost at least 1.5x Fast's single-core CPU
 and buy real quality for it. Roles are in PROCEDURES "Preset roles". Work dir:
 `~/nanocodec-data/work/presets2/` (screens/, costs.jsonl, study scripts).
