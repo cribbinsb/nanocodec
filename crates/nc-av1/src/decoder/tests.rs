@@ -449,7 +449,7 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
         );
         let packet = encoder.end_frame();
         encoder.commit_frame();
-        assert_eq!(decoder.peek_header(&packet).chroma_delta_q, delta);
+        assert_eq!(decoder.peek_header(&packet).quant_deltas[1].1, delta);
         let decoded = decoder.decode(&packet).unwrap();
         assert_picture(&decoded, &expected);
         expected.extend_borders();

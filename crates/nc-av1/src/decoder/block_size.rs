@@ -12,6 +12,37 @@ const MAX_SIDE_LOG2: u8 = 7;
 /// The widest aspect ratio (4:1) as a log2 difference.
 const MAX_ASPECT_LOG2: u8 = 2;
 
+/// `MiSize` order (§6.10.4): (width, height) log2 of `BLOCK_4X4` ..
+/// `BLOCK_64X16`. Syntax compares sizes in this order and indexes CDFs by it.
+const MI_SIZES: [(u8, u8); 22] = [
+    (2, 2),
+    (2, 3),
+    (3, 2),
+    (3, 3),
+    (3, 4),
+    (4, 3),
+    (4, 4),
+    (4, 5),
+    (5, 4),
+    (5, 5),
+    (5, 6),
+    (6, 5),
+    (6, 6),
+    (6, 7),
+    (7, 6),
+    (7, 7),
+    (2, 4),
+    (4, 2),
+    (3, 5),
+    (5, 3),
+    (4, 6),
+    (6, 4),
+];
+/// `Size_Group` of each `MiSize` (the inter-frame `y_mode` CDF).
+const SIZE_GROUPS: [u8; 22] = [
+    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2,
+];
+
 /// A block size (`BLOCK_4X4` .. `BLOCK_128X128`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BlockSize {
@@ -20,6 +51,7 @@ pub(crate) struct BlockSize {
 }
 
 impl BlockSize {
+    pub(crate) const BLOCK_4X4: Self = Self::square(2);
     pub(crate) const BLOCK_8X8: Self = Self::square(3);
     pub(crate) const BLOCK_64X64: Self = Self::square(6);
     pub(crate) const BLOCK_128X128: Self = Self::square(MAX_SIDE_LOG2);
@@ -49,6 +81,20 @@ impl BlockSize {
     pub(crate) fn width_log2(self) -> u8 {
         self.width_log2
     }
+    pub(crate) fn height_log2(self) -> u8 {
+        self.height_log2
+    }
+    /// The spec's `MiSize` value.
+    pub(crate) fn index(self) -> usize {
+        MI_SIZES
+            .iter()
+            .position(|&s| s == (self.width_log2, self.height_log2))
+            .expect("a block size")
+    }
+    /// `Size_Group[MiSize]`.
+    pub(crate) fn size_group(self) -> usize {
+        usize::from(SIZE_GROUPS[self.index()])
+    }
     pub(crate) fn width(self) -> usize {
         1 << self.width_log2
     }
@@ -58,6 +104,10 @@ impl BlockSize {
     /// `Num_4x4_Blocks_Wide`.
     pub(crate) fn width_mi(self) -> usize {
         1 << (self.width_log2 - MI_SIZE_LOG2)
+    }
+    /// `Num_4x4_Blocks_High`.
+    pub(crate) fn height_mi(self) -> usize {
+        1 << (self.height_log2 - MI_SIZE_LOG2)
     }
     /// `Mi_Width_Log2`, `Mi_Height_Log2`.
     pub(crate) fn width_mi_log2(self) -> u8 {
@@ -93,6 +143,17 @@ mod tests {
     use super::*;
 
     /// AV1 has exactly 22 block sizes (§6.10.4).
+    #[test]
+    fn mi_size_order_and_size_groups() {
+        assert_eq!(BlockSize::BLOCK_4X4.index(), 0);
+        assert_eq!(BlockSize::BLOCK_8X8.index(), 3);
+        assert_eq!(BlockSize::BLOCK_128X128.index(), 15);
+        assert_eq!(BlockSize::new(6, 4).unwrap().index(), 21);
+        assert_eq!(BlockSize::new(3, 5).unwrap().size_group(), 1);
+        assert_eq!(BlockSize::BLOCK_64X64.size_group(), 3);
+        assert_eq!(MI_SIZES.len(), 22);
+    }
+
     #[test]
     fn there_are_twenty_two_sizes() {
         let count = (0..=8)

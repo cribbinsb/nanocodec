@@ -54,6 +54,8 @@ const REF_NIBBLE_MASK: u8 = (1 << REF_NIBBLE_BITS) - 1;
 const NO_REFERENCE_NIBBLE: u8 = 0;
 /// The nibble of `RefFrame[0] = INTRA_FRAME`.
 const INTRA_NIBBLE: u8 = INTRA_FRAME as u8 + 1;
+/// The smooth intra modes (`SMOOTH_PRED` ..= `SMOOTH_H_PRED`).
+const SMOOTH_MODES: std::ops::RangeInclusive<u8> = 9..=11;
 /// `skip` in [`BlockInfo::mode`]; the low bits hold `YMode`.
 const SKIP_BIT: u8 = 0x80;
 const Y_MODE_MASK: u8 = 0x0f;
@@ -92,6 +94,11 @@ impl BlockInfo {
     }
     pub(crate) fn y_mode(self) -> u8 {
         self.mode & Y_MODE_MASK
+    }
+    /// An intra block predicted with `SMOOTH_PRED`, `SMOOTH_V_PRED` or
+    /// `SMOOTH_H_PRED` (the intra edge filter's `is_smooth`).
+    pub(crate) fn smooth(self) -> bool {
+        !self.is_inter() && (SMOOTH_MODES).contains(&self.y_mode())
     }
     pub(crate) fn is_inter(self) -> bool {
         self.refs & REF_NIBBLE_MASK > INTRA_NIBBLE
@@ -256,20 +263,24 @@ impl Neighbours {
         (ctx(self.above), ctx(self.left))
     }
     /// `tx_depth` context (§8.3.2): neighbours whose transform reaches the
-    /// block's largest transform side, `max_side` (an inter neighbour
+    /// block's largest transform width (above) or height (left) (an inter neighbour
     /// counts with its block width above, height to the left). `above_tx`
     /// and `left_tx` are the stored neighbouring transform width and height.
     pub(crate) fn tx_depth_context(
         &self,
         above_tx: usize,
         left_tx: usize,
-        max_side: usize,
+        (max_width, max_height): (usize, usize),
     ) -> usize {
-        let reaches = |n: BlockInfo, inter_side: usize, tx: usize| {
-            usize::from(if n.is_inter() { inter_side } else { tx } >= max_side)
+        let reaches = |n: BlockInfo, inter_side: usize, tx: usize, max: usize| {
+            usize::from(if n.is_inter() { inter_side } else { tx } >= max)
         };
-        let above = self.above.map(|a| reaches(a, a.size.width(), above_tx));
-        let left = self.left.map(|l| reaches(l, l.size.height(), left_tx));
+        let above = self
+            .above
+            .map(|a| reaches(a, a.size.width(), above_tx, max_width));
+        let left = self
+            .left
+            .map(|l| reaches(l, l.size.height(), left_tx, max_height));
         match (above, left) {
             (Some(a), Some(l)) => a + l,
             (Some(n), None) | (None, Some(n)) => n,
@@ -336,6 +347,116 @@ impl ReferenceCounts {
             std::cmp::Ordering::Equal => 1,
             std::cmp::Ordering::Greater => 2,
         }
+    }
+}
+
+/// Whether the chroma of the blocks above and left is smooth-predicted
+/// (the intra edge filter's chroma `is_smooth`, §7.11.2.8). Only blocks
+/// carrying chroma write it, over their chroma's luma extent, so a
+/// sub-8x8 block reads the block carrying the chroma above or left of it.
+#[derive(Debug)]
+pub(crate) struct ChromaSmooth {
+    above: Vec<bool>,
+    left: [bool; MAX_SUPERBLOCK_MI],
+}
+
+impl ChromaSmooth {
+    pub(crate) fn new(mi_cols: usize) -> Self {
+        Self {
+            above: vec![false; mi_cols + MAX_SUPERBLOCK_MI],
+            left: [false; MAX_SUPERBLOCK_MI],
+        }
+    }
+    /// Record a block's chroma over luma units `w4` x `h4` from
+    /// (`mi_col`, `mi_row`).
+    pub(crate) fn fill(
+        &mut self,
+        (mi_col, mi_row): (usize, usize),
+        (w4, h4): (usize, usize),
+        smooth: bool,
+    ) {
+        self.above[mi_col..mi_col + w4].fill(smooth);
+        let row = mi_row % MAX_SUPERBLOCK_MI;
+        self.left[row..(row + h4).min(MAX_SUPERBLOCK_MI)].fill(smooth);
+    }
+    pub(crate) fn above(&self, mi_col: usize) -> bool {
+        self.above[mi_col]
+    }
+    pub(crate) fn left(&self, mi_row: usize) -> bool {
+        self.left[mi_row % MAX_SUPERBLOCK_MI]
+    }
+}
+
+/// The transform width above and height left of each 4x4 unit (libaom
+/// `above_txfm_context`, `left_txfm_context`): what the `tx_depth` and
+/// `txfm_split` contexts compare against (§8.3.2). A skipped inter block
+/// records its own size.
+#[derive(Debug)]
+pub(crate) struct TxContexts {
+    above: Vec<u8>,
+    left: [u8; MAX_SUPERBLOCK_MI],
+}
+
+/// The reset value of the transform contexts (`TX_SIZES_LARGEST`, 64).
+const LARGEST_TX: u8 = 64;
+/// Square transform classes below the largest (`TX_SIZES - 1`: 4x4 ..
+/// 64x64 are 0 ..= 4).
+const LARGEST_TX_CLASS: usize = 4;
+/// `txfm_split` contexts per category (above and left flags).
+const SPLIT_CONTEXTS_PER_CATEGORY: usize = 3;
+/// The smallest transform side, log2.
+const TX_4X4_LOG2: u8 = 2;
+
+impl TxContexts {
+    /// Contexts of a frame `mi_cols` units wide, reset (libaom
+    /// `av1_zero_above_context`), with a superblock of spare cells past the
+    /// edge, so writes there need no clipping.
+    pub(crate) fn new(mi_cols: usize) -> Self {
+        Self {
+            above: vec![LARGEST_TX; mi_cols + MAX_SUPERBLOCK_MI],
+            left: [LARGEST_TX; MAX_SUPERBLOCK_MI],
+        }
+    }
+    /// Start of a superblock row: the left column is reset.
+    pub(crate) fn start_row(&mut self) {
+        self.left = [LARGEST_TX; MAX_SUPERBLOCK_MI];
+    }
+    /// Record `tx` (width, height in samples) over `w4` x `h4` units from
+    /// (`mi_col`, `mi_row`).
+    pub(crate) fn fill(
+        &mut self,
+        (mi_col, mi_row): (usize, usize),
+        (w4, h4): (usize, usize),
+        (width, height): (u8, u8),
+    ) {
+        self.above[mi_col..mi_col + w4].fill(width);
+        let row = mi_row % MAX_SUPERBLOCK_MI;
+        self.left[row..(row + h4).min(MAX_SUPERBLOCK_MI)].fill(height);
+    }
+    /// The transform width above unit column `mi_col`.
+    pub(crate) fn above(&self, mi_col: usize) -> u8 {
+        self.above[mi_col]
+    }
+    /// The transform height left of unit row `mi_row`.
+    pub(crate) fn left(&self, mi_row: usize) -> u8 {
+        self.left[mi_row % MAX_SUPERBLOCK_MI]
+    }
+    /// `txfm_split` context of a `tx_width_log2` x `tx_height_log2`
+    /// transform at (`mi_col`, `mi_row`) of a block whose larger side is
+    /// `block_side_log2` (libaom `txfm_partition_context`).
+    pub(crate) fn split_context(
+        &self,
+        (mi_col, mi_row): (usize, usize),
+        block_side_log2: u8,
+        (tx_width_log2, tx_height_log2): (u8, u8),
+    ) -> usize {
+        let above = usize::from(u16::from(self.above(mi_col)) < 1 << tx_width_log2);
+        let left = usize::from(u16::from(self.left(mi_row)) < 1 << tx_height_log2);
+        let max_class = usize::from(block_side_log2.min(6) - TX_4X4_LOG2);
+        let class = usize::from(tx_width_log2.max(tx_height_log2) - TX_4X4_LOG2);
+        let category =
+            usize::from(class != max_class && max_class > 1) + (LARGEST_TX_CLASS - max_class) * 2;
+        category * SPLIT_CONTEXTS_PER_CATEGORY + above + left
     }
 }
 

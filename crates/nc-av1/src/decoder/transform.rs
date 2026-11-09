@@ -8,6 +8,7 @@
 //! (`av1_ext_tx_set_lookup`, `av1_ext_tx_used`, `av1_ext_tx_inv`;
 //! BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media; see
 //! `THIRD_PARTY.md`).
+use super::block_size::BlockSize;
 use nc_dsp::{Av1TxSize, Av1TxType};
 
 /// log2 of the smallest transform side (`TX_4X4`).
@@ -24,6 +25,8 @@ const DEQUANT_AREA_STEPS: [usize; 2] = [256, 1024];
 pub(super) const TX_SIZE_CONTEXTS: usize = 5;
 /// The transform-type CDF sizes (`EXT_TX_SIZES`: square 4x4 .. 32x32).
 const EXT_TX_SIZES: u8 = 4;
+/// The largest transform side (64), log2.
+const MAX_SIDE_LOG2: u8 = 6;
 
 /// A transform size (`TX_4X4` .. `TX_64X16`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,42 @@ impl TxSize {
             height_log2,
         };
         size.is_valid().then_some(Self(size))
+    }
+    /// `Max_Tx_Size_Rect`: the largest transform of a block (64 at most).
+    pub(crate) fn largest(block: BlockSize) -> Self {
+        Self(Av1TxSize {
+            width_log2: block.width_log2().min(MAX_SIDE_LOG2),
+            height_log2: block.height_log2().min(MAX_SIDE_LOG2),
+        })
+    }
+    /// The chroma (4:2:0) transform of a block (`get_tx_size`): the
+    /// largest of its chroma block (`get_plane_residual_size`, at least
+    /// 4x4), where 64-sample sides become 32.
+    pub(crate) fn chroma(block: BlockSize) -> Self {
+        let (w, h) = chroma_block(block);
+        let (w, h) = (w.min(MAX_SIDE_LOG2), h.min(MAX_SIDE_LOG2));
+        let (w, h) = match (w, h) {
+            (w, MAX_SIDE_LOG2) if w < SIDE_32_LOG2 => (w, SIDE_32_LOG2),
+            (MAX_SIDE_LOG2, h) if h < SIDE_32_LOG2 => (SIDE_32_LOG2, h),
+            (w, h) if w == MAX_SIDE_LOG2 || h == MAX_SIDE_LOG2 => (SIDE_32_LOG2, SIDE_32_LOG2),
+            size => size,
+        };
+        Self(Av1TxSize {
+            width_log2: w,
+            height_log2: h,
+        })
+    }
+    /// `Split_Tx_Size`: squares split into four, 2:1 rectangles into two
+    /// squares, 4:1 rectangles into two 2:1 halves. `None` for 4x4.
+    pub(crate) fn split(self) -> Option<Self> {
+        let (w, h) = (self.width_log2(), self.height_log2());
+        let (w, h) = match w.cmp(&h) {
+            std::cmp::Ordering::Equal => (w.checked_sub(1)?, h.checked_sub(1)?),
+            _ if w.abs_diff(h) == 1 => (w.min(h), w.min(h)),
+            std::cmp::Ordering::Greater => (w - 1, h),
+            std::cmp::Ordering::Less => (w, h - 1),
+        };
+        Self::new(w, h)
     }
     /// The square transform of side `1 << side_log2`.
     pub(crate) fn square(side_log2: u8) -> Option<Self> {
@@ -102,6 +141,15 @@ impl TxSize {
     fn type_cdf_size(self) -> usize {
         usize::from(self.square_log2().min(MIN_SIDE_LOG2 + EXT_TX_SIZES - 1) - MIN_SIDE_LOG2)
     }
+}
+
+/// A block's 4:2:0 chroma size, log2 (`get_plane_residual_size`: half
+/// the luma size, at least 4 samples).
+pub(crate) fn chroma_block(block: BlockSize) -> (u8, u8) {
+    (
+        (block.width_log2() - 1).max(MIN_SIDE_LOG2),
+        (block.height_log2() - 1).max(MIN_SIDE_LOG2),
+    )
 }
 
 /// The transform types a block may use (`TxSetType`, §5.11.48
@@ -238,6 +286,23 @@ mod tests {
         assert_eq!(tx(3, 5).dequant_shift(), 0);
         assert_eq!(tx(6, 6).eob_alphabet(), 6);
         assert_eq!(tx(2, 4).eob_alphabet(), 2);
+    }
+
+    #[test]
+    fn sizes_of_blocks_and_splits() {
+        let block = |w, h| BlockSize::new(w, h).unwrap();
+        assert_eq!(TxSize::largest(block(7, 6)), tx(6, 6));
+        assert_eq!(TxSize::largest(block(2, 4)), tx(2, 4));
+        assert_eq!(TxSize::chroma(block(7, 7)), tx(5, 5));
+        assert_eq!(TxSize::chroma(block(4, 6)), tx(3, 5));
+        assert_eq!(TxSize::chroma(block(7, 6)), tx(5, 5));
+        assert_eq!(TxSize::chroma(block(2, 4)), tx(2, 3));
+        assert_eq!(tx(6, 6).split(), Some(tx(5, 5)));
+        assert_eq!(tx(4, 3).split(), Some(tx(3, 3)));
+        assert_eq!(tx(2, 4).split(), Some(tx(2, 3)));
+        assert_eq!(tx(6, 4).split(), Some(tx(5, 4)));
+        assert_eq!(tx(3, 2).split(), Some(tx(2, 2)));
+        assert_eq!(tx(2, 2).split(), None);
     }
 
     #[test]

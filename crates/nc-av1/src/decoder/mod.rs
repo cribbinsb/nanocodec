@@ -10,6 +10,7 @@
 //!   decode yet (the conformance gap list);
 //! - `block_size`: the 22 block sizes and `Partition_Subsize`;
 //! - `block_info`: the decoder's per-4x4 block state and its contexts;
+//! - `availability`: which neighbours intra prediction may read;
 //! - `cdf`: the decoder's CDF set;
 //! - `transform`, `coefficients`: transform sizes, types and the
 //!   coefficient syntax of every transform size;
@@ -31,6 +32,7 @@ use nc_common::decode::{BitReader, DecodeError};
 use sequence::Sequence;
 use std::rc::Rc;
 
+mod availability;
 mod block_info;
 mod block_size;
 mod cdef;

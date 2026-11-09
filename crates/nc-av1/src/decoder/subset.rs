@@ -38,8 +38,10 @@ pub(super) struct FrameParameters {
     pub width: usize,
     pub height: usize,
     pub base_q_idx: u32,
-    /// `DeltaQUAc` (= `DeltaQUDc` = `DeltaQVAc` here), in qindex units.
-    pub chroma_delta_q: i32,
+    /// (DC, AC) quantiser offsets of Y, U and V (§5.9.12).
+    pub quant_deltas: [(i32, i32); 3],
+    /// `reduced_tx_set`: the smaller transform-type sets.
+    pub reduced_tx_set: bool,
     /// `TX_MODE_SELECT`: blocks code their transform sizes.
     pub tx_mode_select: bool,
     pub loop_filter: LoopFilter,
@@ -61,9 +63,6 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
     check_coding_tools(h)?;
     check_filters(h)?;
     let q = &h.quant;
-    if q.delta_y_dc != 0 || q.delta_u_dc != q.delta_u_ac || q.delta_v_dc != q.delta_u_dc {
-        unsupported("AV1 DC or separate chroma quantizer deltas")?;
-    }
     if q.qm.is_some() {
         unsupported("AV1 quantizer matrices")?;
     }
@@ -72,7 +71,12 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
         width: h.size.width,
         height: h.size.height,
         base_q_idx: q.base_q_idx,
-        chroma_delta_q: q.delta_u_ac,
+        quant_deltas: [
+            (q.delta_y_dc, 0),
+            (q.delta_u_dc, q.delta_u_ac),
+            (q.delta_v_dc, q.delta_v_ac),
+        ],
+        reduced_tx_set: h.reduced_tx_set,
         tx_mode_select: h.tx_mode == TxMode::Select,
         loop_filter: h.loop_filter,
         cdef: h.cdef,
@@ -101,9 +105,6 @@ fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     }
     if h.delta.q_present {
         unsupported("AV1 block quantizer deltas")?;
-    }
-    if h.reduced_tx_set {
-        unsupported("AV1 reduced transform set")?;
     }
     if h.disable_frame_end_update_cdf && !h.disable_cdf_update {
         unsupported("AV1 adaptation without frame-end CDF update")?;

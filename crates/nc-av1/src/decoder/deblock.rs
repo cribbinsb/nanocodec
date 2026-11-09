@@ -20,7 +20,9 @@
 //! one. Within a pass edges never interact (a filter's reach on each side
 //! stays within the smaller transform side across the edge), so areas are
 //! visited in decoding order.
+use super::block_size::BlockSize;
 use super::frame_header::{INTRA_FRAME, LoopFilter, TOTAL_REFS};
+use super::transform::{TxSize, chroma_block};
 use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::{AV1_EDGE_LINES, Av1EdgeFilter, Av1FilterLength, Dsp};
 
@@ -40,9 +42,6 @@ const SHARPNESS_LIMIT_BASE: u8 = 9;
 /// The sides (4 and 8 samples, log2) below which the filter shortens.
 const SIDE_4: u8 = 2;
 const SIDE_8: u8 = 3;
-/// Largest transform side (64), and the largest chroma one (32), log2.
-const TX_64: u8 = 6;
-const TX_32: u8 = 5;
 /// Level index (`loop_filter_level[i]`) of U; V follows.
 const U_LEVEL: usize = 2;
 
@@ -169,19 +168,11 @@ pub(super) struct EdgeMap {
     chroma: PlaneSides,
 }
 
-/// A block's chroma plane size and transform size (log2 samples) in 4:2:0
-/// (`get_plane_residual_size`, `get_tx_size`: chroma transforms stop at
-/// 32 samples, and 64-sample rectangles at 32 on both sides).
+/// A block's chroma plane size and transform size (log2 samples).
 fn chroma_sizes((width, height): (u8, u8)) -> ((u8, u8), (u8, u8)) {
-    let plane = ((width - 1).max(UNIT_LOG2), (height - 1).max(UNIT_LOG2));
-    let tx = (plane.0.min(TX_64), plane.1.min(TX_64));
-    let tx = match tx {
-        (w, TX_64) if w < TX_32 => (w, TX_32),
-        (TX_64, h) if h < TX_32 => (TX_32, h),
-        (w, h) if w == TX_64 || h == TX_64 => (TX_32, TX_32),
-        tx => tx,
-    };
-    (plane, tx)
+    let block = BlockSize::new(width, height).expect("a block size");
+    let tx = TxSize::chroma(block);
+    (chroma_block(block), (tx.width_log2(), tx.height_log2()))
 }
 
 impl EdgeMap {
