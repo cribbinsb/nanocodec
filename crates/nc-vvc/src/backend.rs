@@ -68,14 +68,16 @@ nc_encoder::param_group! {
 /// Default `vvc.ctu_size`.
 const DEFAULT_CTU_SIZE: f32 = 32.;
 
-/// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of QP + 3, which gives
-/// chroma 3 QP finer than luma above QP 46 and the identity below 33.
-/// `J_real` staged TRAIN (18 clips, 150 f) vs the identity (6): `J_real` -1.2%
-/// (full -1.1%, low -1.4%; PSNR-YUV -5.3%, NEG +1.0%, MS-SSIM +1.1%), no
-/// guard. HEVC Default's -3 cut PSNR-YUV 16% but tripped the worst-1% luma
-/// guards (proxy-6: worst-1% Y +4.5%, NEG +6.4%: chroma took luma's bits),
-/// as did 0 (proxy-4: worst-1% NEG +5.3%).
-const CHROMA_QP_OFFSET: f32 = 3.;
+/// Default `vvc.chroma_qp_offset`: HEVC's 4:2:0 map of the QP itself
+/// (chroma up to 6 QP finer than luma above QP 43, as HEVC with no
+/// offset). Staged TRAIN (18 clips, 150 f, k 0.1) vs +3, after SAO merges:
+/// BETTER, `J_real` -0.9% (full -0.8 / low -0.9; PSNR-YUV -5.6%, NEG +1.6%,
+/// MS-SSIM +1.5%, worst-1% Y +1.3%, worst-1% NEG +1.5%), no guard, periodic
+/// pulse -0.05 dB: chroma bits come from luma, and PSNR-YUV gains more
+/// than the luma metrics lose. -3 (HEVC Default's) trips the worst-1% luma
+/// guards (proxy-6: Y +4.1%, NEG +4.3%). Earlier, before SAO merges and sign
+/// hiding, +3 had won over the identity (6) and over 0.
+const CHROMA_QP_OFFSET: f32 = 0.;
 
 /// Conventional QP-domain Lagrangian (the HM/VTM model also used by the HEVC
 /// backend): λ = 0.57 · 2^((QP − 12) / 3), doubling every 3 QP.
