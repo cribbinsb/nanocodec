@@ -1784,6 +1784,30 @@ impl Vp9Backend {
         Some(self.lambda() * trellis.lambda_scale * scale)
     }
 
+    /// The rounding and planned minimum level (past qindex 255) of the
+    /// luma and chroma of an intra or inter block, and the shave gap.
+    fn quantization_controls(&self, intra: bool) -> ([(Rounding, i32); 2], usize) {
+        let rounding = if intra {
+            Rounding::Intra
+        } else {
+            match self.params.inter_rounding_divisor.round() as u8 {
+                INTER_ROUNDING_DIVISOR => Rounding::Inter,
+                n => Rounding::Fraction(n),
+            }
+        };
+        let chroma_rounding = self.chroma_rounding(rounding);
+        let shave_gap = if self.lossless {
+            0
+        } else {
+            self.params.shave_gap.round() as usize
+        };
+        let with_min_level = |r| (r, transform::planned_min_level(r, self.lambda_scale));
+        (
+            [with_min_level(rounding), with_min_level(chroma_rounding)],
+            shave_gap,
+        )
+    }
+
     /// Transform, quantize and reconstruct every transform block of the
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
@@ -1801,25 +1825,8 @@ impl Vp9Backend {
     ) {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let (top, left) = (row > 0, col > 0);
-        let rounding = if intra.is_some() {
-            Rounding::Intra
-        } else {
-            match self.params.inter_rounding_divisor.round() as u8 {
-                INTER_ROUNDING_DIVISOR => Rounding::Inter,
-                n => Rounding::Fraction(n),
-            }
-        };
-        let chroma_rounding = self.chroma_rounding(rounding);
-        let shave_gap = if self.lossless {
-            0
-        } else {
-            self.params.shave_gap.round() as usize
-        };
+        let (plane_quantization, shave_gap) = self.quantization_controls(intra.is_some());
         let partial_forward = self.params.partial_forward >= 0.5 && !self.lossless;
-        let min_levels = (
-            transform::planned_min_level(rounding, self.lambda_scale),
-            transform::planned_min_level(chroma_rounding, self.lambda_scale),
-        );
         self.scratch.start_trial(planes);
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
@@ -1851,11 +1858,7 @@ impl Vp9Backend {
                 let sad = self.dsp.residual_sad(size, &src, &rec, residual, side);
                 let coefficients = &mut self.scratch.coefficients[..area];
                 let steps = self.header.steps(plane);
-                let (rounding, min_level) = if plane == PlaneIndex::Y {
-                    (rounding, min_levels.0)
-                } else {
-                    (chroma_rounding, min_levels.1)
-                };
+                let (rounding, min_level) = plane_quantization[usize::from(plane != PlaneIndex::Y)];
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
