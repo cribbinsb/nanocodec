@@ -325,36 +325,27 @@ impl BrowserDecoder {
         if packet.len() > 16 * 1024 * 1024 {
             return Err(js_error("Packet exceeds the16MiB browser limit"));
         }
-        let picture = match &mut self.inner {
+        // Each decoder gets the replaced frame back to reuse its buffer.
+        let last = &mut self.last;
+        match &mut self.inner {
             DecoderKind::H264(d) => {
-                let picture = d.decode(packet).map_err(js_error)?;
-                // Hand the replaced frame back for the decoder to reuse.
-                if let Some(previous) = self.last.replace(picture) {
-                    d.recycle(previous);
-                }
-                return Ok(());
+                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
             }
-            DecoderKind::Hevc(d) => d.decode(packet),
+            DecoderKind::Hevc(d) => {
+                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
+            }
             DecoderKind::Av1(d) => {
-                let picture = d.decode(packet).map_err(js_error)?;
-                show(&mut self.last, picture, |previous| d.recycle(previous));
-                return Ok(());
+                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
             }
             DecoderKind::Vp9(d) => {
-                let picture = d.decode(packet).map_err(js_error)?;
-                show(&mut self.last, picture, |previous| d.recycle(previous));
-                return Ok(());
+                show(last, d.decode(packet).map_err(js_error)?, |p| d.recycle(p));
             }
+            // Borrowed: copied into the previous frame's buffer instead of
+            // allocating a clone.
             DecoderKind::Av2(d) => {
-                // Borrowed: copy into the previous frame's buffer instead of
-                // allocating a clone.
-                let picture = d.decode_ref(packet).map_err(js_error)?;
-                pixels::copy_into(picture, &mut self.last);
-                return Ok(());
+                pixels::copy_into(d.decode_ref(packet).map_err(js_error)?, last);
             }
         }
-        .map_err(js_error)?;
-        self.last = Some(picture);
         Ok(())
     }
 
