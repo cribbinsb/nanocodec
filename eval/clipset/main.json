@@ -424,6 +424,46 @@
    "height": 720,
    "content_class": "lowlight",
    "split": "train"
+  },
+  {
+   "name": "texture_aerial3200_720p",
+   "source": "/home/mark/nanocodec-data/clips/pristine/aerial3200_1080p.y4m",
+   "start": 0.0,
+   "frames": 130,
+   "width": 1280,
+   "height": 720,
+   "content_class": "texture",
+   "split": "train"
+  },
+  {
+   "name": "texture_toddlerfountain_720p",
+   "source": "/home/mark/nanocodec-data/clips/pristine/toddlerfountain_1080p.y4m",
+   "start": 0.0,
+   "frames": 130,
+   "width": 1280,
+   "height": 720,
+   "content_class": "texture",
+   "split": "train"
+  },
+  {
+   "name": "texture_tunnelflag_720p",
+   "source": "/home/mark/nanocodec-data/clips/pristine/tunnelflag_1080p.y4m",
+   "start": 0.0,
+   "frames": 130,
+   "width": 1280,
+   "height": 720,
+   "content_class": "texture",
+   "split": "train"
+  },
+  {
+   "name": "texture_stockholm_360p",
+   "source": "/home/mark/nanocodec-data/clips/pristine/stockholm_360p.y4m",
+   "start": 0.0,
+   "frames": 130,
+   "width": 640,
+   "height": 360,
+   "content_class": "texture",
+   "split": "train"
   }
  ]
 }

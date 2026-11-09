@@ -191,7 +191,8 @@ Layered (hierarchical-P) streams: `nanocodec encode --temporal-layers 2|3`;
   Candidate vs anchor (default anchor: the same binary with default params).
   By default the TRAIN screen is **staged** and stops when the answer is clear:
   proxy-4 (4 clips × 60 frames, the outer 3 of 4 QPs, sigma 2.4 %) → proxy-6 (6 clips,
-  4 QPs, sigma 1.0 %) → the 15-clip TRAIN proxy. A stage says BETTER when every
+  4 QPs, sigma 1.0 %) → the TRAIN proxy (18 clips: 15 camera clips plus, since
+  2026-11-09, 3 pristine texture clips; `tune.PROXY_CLIPS`). A stage says BETTER when every
   metric's BD + 2 sigma < 0, WORSE when any metric's BD − 2 sigma > 0, else it
   moves on. The clip sets and sigmas come from 288 historical tune A/B
   comparisons (leave-one-study-out error against the 15-clip BD; see the module
@@ -354,7 +355,7 @@ this section together.
   flicker/pulse guards decide only on the whole set. On the whole set
   (sigma 0): any guard → WORSE, else J_real < 0 → BETTER.
 - **Staging and cost:** the screen stages (proxy-4 at 60 frames on the outer
-  three targets → proxy-6 → the 15-clip TRAIN proxy; `--clips val`:
+  three targets → proxy-6 → the 18-clip TRAIN proxy; `--clips val`:
   val-proxy-5 → all natural VAL clips, full gate) with the fixed-QP stage
   sigmas, **provisional** until 20 `--all-stages` real screens in
   `screen-cache/history-real.jsonl` re-derive them. Every point is cached by
@@ -363,6 +364,21 @@ this section together.
   priced (`realuse.REAL_COST_FACTOR`: a full-gate real point costs about 3×
   the fixed-QP model), and an over-budget stage splits into class-balanced
   parts.
+- **Content classes:** J_real's class balance weighs every content class in
+  the set equally, so the TRAIN proxy's **texture** class (pristine fine
+  texture, added 2026-11-09 after the adversarial review found HEVC losing
+  badly to x265 on Riverbed/TreesAndGrass/MountainBike/ParkJoy) counts as
+  much as any camera class. It enters at the full TRAIN stage (proxy-4/6 are
+  unchanged, so their learned sigmas stay valid); the full-TRAIN confirmation
+  is required anyway. Sources: AOM CTC / Xiph y4m in
+  `~/nanocodec-data/clips/pristine/` (registered in the inventory), clips at
+  ≤ 720p, 130 frames.
+- **Held-out robustness set `adv12`:** the adversarial review's 12 pristine
+  AOM CTC clips (`~/nanocodec-data/clips/adv12.json`), never used for
+  tuning or screening. `python3 -m nceval.realuse board --clipset adv12
+  --rows ...` boards it (rows in `work/realuse/board-adv12/`, page
+  `reports/realboard-adv12-<date>.md`); report it beside the VAL board at
+  milestones.
 - **Adopt** on a BETTER TRAIN screen (≥ proxy-6), confirmed by the VAL screen
   and the long-GOP check as before. Targeted features keep their rule, judged
   on J_real terms.

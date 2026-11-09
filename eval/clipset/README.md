@@ -22,3 +22,13 @@ conversion; avoid upsampling — it duplicates frames and makes clips easy),
 
 `smoke.json` is a 3-clip, 60-frame set for checking the harness end to end.
 It is not a benchmark.
+
+Pristine sources (2026-11-09): raw AOM CTC / Xiph clips are kept as y4m in
+`~/nanocodec-data/clips/pristine/` and registered in the inventory
+(`source_group` `pristine/xiph-aom-ctc`, uncompressed bitrate), so the
+`texture_*` entries of `main.json` extract like any other source.
+
+Caution: `extract.py` rewrites `<set>.json` from the selection file alone.
+Clips added to `main.json` by other tools (the `*_noise_*` clips from
+`add_noise.py`) are not in the selection and would be dropped: back the set
+file up and merge them back, or re-run `add_noise.py` afterwards.

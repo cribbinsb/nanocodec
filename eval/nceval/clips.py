@@ -28,7 +28,8 @@ from pathlib import Path
 # Never test a clip above this fraction of its source bitrate (DESIGN_NOTES §9).
 MAX_FRACTION_OF_SOURCE_BITRATE = 0.5
 
-CONTENT_CLASSES = ("static", "pan", "bodycam", "drone", "crowd", "lowlight", "synthetic_noise")
+CONTENT_CLASSES = ("static", "pan", "bodycam", "drone", "crowd", "lowlight", "texture",
+                   "synthetic_noise")
 SPLITS = ("train", "val", "test")
 
 

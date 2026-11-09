@@ -111,12 +111,16 @@ TUNING_DIR = load_paths().data_root / "tuning"
 
 # Class-balanced TRAIN proxy: three clips per class, distinct sources. Any
 # even size codes in every codec (padded and cropped inside the encoder).
+# The texture class (2026-11-09) is pristine fine-texture content (AOM CTC /
+# Xiph sources, 130 frames, <= 720p): the other classes are pre-compressed
+# camera footage, on which HEVC hid a large loss to x265 on fine texture.
 PROXY_CLIPS = (
     "bodycam_bc1", "bodycam_antare_0815", "handheld_mot17_11",
     "crowd_pp22_027", "crowd_mot17_09", "crowd_mot20_02",
     "lowlight_pp22_004", "lowlight_bdd_00c497ae", "lowlight_city_night",
     "pan_bdd_00c12bd0", "pan_jaad_0117", "pan_jaad_0223",
     "static_meva_hospital", "static_otw_homes432", "static_cam22",
+    "texture_aerial3200_720p", "texture_tunnelflag_720p", "texture_stockholm_360p",
 )
 # 150 frames at a 10 s intra period: one key frame, 149 P frames.
 PROXY_FRAMES = 150

@@ -87,7 +87,7 @@ def test_small_effect_escalates_to_full_train_reusing_points(world):
     assert result["decision"] == "better"  # exact at the last stage
     # Stage 1 runs at 60 frames (its own points); later stages share 150-frame points.
     assert result["stages"][0]["frames"] == 60
-    assert len(fake.calls) == 4 * 3 * 2 + 15 * 4 * 2
+    assert len(fake.calls) == 4 * 3 * 2 + len(tune.PROXY_CLIPS) * 4 * 2
     _, again = run(tmp_path, 0.995)
     assert again.calls == []  # all served from the cache
 
@@ -104,7 +104,7 @@ def test_matched_qp_signal_and_gate_sampling(world):
 def test_unstaged_screen_measures_the_whole_fixed_grid_at_once(world):
     result, fake = run(world[0], 0.9, staged=False, qps="26,30,34,38,42")
     assert [s["stage"] for s in result["stages"]] == ["all"]
-    assert len(fake.calls) == 15 * 5 * 2
+    assert len(fake.calls) == len(tune.PROXY_CLIPS) * 5 * 2
 
 
 def test_identical_candidate_and_anchor_is_refused(world):
@@ -188,9 +188,9 @@ def test_over_budget_whole_stage_runs_in_as_many_balanced_parts_as_needed(world)
     # 55 min -> 3 parts; each part is re-priced (still "55" here) and split again,
     # down to single clips, which are then priced and run.
     assert all("(1 clips)" in c for c in calls if c.startswith("screen stage train"))
-    assert len(result["stages"][-1]["per_clip"]) == 15
+    assert len(result["stages"][-1]["per_clip"]) == len(tune.PROXY_CLIPS)
     parts = screen.balanced_parts(tune.proxy_clips(), 3)
-    assert sorted(len(p) for p in parts) == [5, 5, 5]
+    assert sorted(len(p) for p in parts) == [6, 6, 6]
 
 
 def test_refusal_still_writes_the_result_json(world, tmp_path, monkeypatch):

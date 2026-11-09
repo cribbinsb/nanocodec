@@ -27,7 +27,8 @@ clear. TRAIN (screens, sample gate by default):
     stage    clips  frames  QPs per clip   sigma of the estimate of the 15-clip BD
     proxy-4  4      60      3 (outer)      2.4 %
     proxy-6  6      150     4              1.0 %
-    train    15     150     4              exact (this is the screen's target)
+    train    18     150     4              exact (this is the screen's target; 15 camera
+                                           clips + 3 pristine texture clips since 2026-11-09)
 
 A stage decides "better" when every metric's BD + MARGIN_SIGMAS*sigma < 0,
 "worse" when any metric's BD - MARGIN_SIGMAS*sigma > 0, and otherwise moves

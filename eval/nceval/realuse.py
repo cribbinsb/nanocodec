@@ -25,7 +25,7 @@ nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.
     python3 -m nceval.realuse board --binary BIN --rows nanocodec-h264 [--phase anchors]
 
 Staging is nceval.screen's (proxy-4 at 60 frames on the outer three
-targets, proxy-6, the 15-clip TRAIN proxy; VAL: val-proxy-5, then all
+targets, proxy-6, the 18-clip TRAIN proxy; VAL: val-proxy-5, then all
 natural VAL clips). Its sigmas are the fixed-QP ones, PROVISIONAL for J_real
 until `--all-stages` screens in screen-cache/history-real.jsonl re-derive
 them (nceval.screen.calibrated_plan). Any run over budget splits into
@@ -207,12 +207,16 @@ def natural_val(paths: Paths) -> list[Clip]:
     return [c for c in main_clips(paths).values() if c.split == "val" and c.clean_reference is None]
 
 
-def clipset_clips(path: Path, paths: Paths) -> list[Clip]:
-    """Every natural, non-TEST clip of another clip set (e.g. held-out pristine content).
+def clipset_path(spec: str, paths: Paths) -> Path:
+    """A clip set by name (`adv12` -> $NC_DATA_ROOT/clips/adv12.json) or by path."""
+    return Path(spec) if spec.endswith(".json") or "/" in spec else paths.clips / f"{spec}.json"
 
-    Board rows are stored under the run's NC_WORK, so a private NC_WORK keeps
-    such a board apart from the VAL one."""
-    return [c for c in load_clipset(path, paths.data_root).clips
+
+def clipset_clips(spec: str, paths: Paths) -> list[Clip]:
+    """Every natural, non-TEST clip of another clip set (e.g. the held-out
+    pristine robustness set `adv12`). Its board rows and page are kept apart
+    from the VAL board's (board_dir)."""
+    return [c for c in load_clipset(clipset_path(spec, paths), paths.data_root).clips
             if c.split != "test" and c.clean_reference is None]
 
 
@@ -349,12 +353,13 @@ def row_families(row: Row, binary: Path, paths: Paths,
     return ours, bar, context
 
 
-def board_dir(paths: Paths) -> Path:
-    return paths.work / WORK_SUBDIR / "board"
+def board_dir(paths: Paths, clipset: str | None = None) -> Path:
+    """Stored rows: the VAL board's, or one clip set's (`board-<name>`)."""
+    return paths.work / WORK_SUBDIR / (f"board-{clipset}" if clipset else "board")
 
 
 def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
-              clips: list[Clip]) -> dict | None:
+              clips: list[Clip], clipset: str | None = None) -> dict | None:
     ours, bar, context = row_families(row, Path(args.binary).resolve(), paths,
                                       Path(args.presets_dir))
     label = f"{row.codec.value} {row.preset}"
@@ -377,7 +382,7 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
             "verdict": jreal.objective(summary),
             "weaknesses": jreal.weaknesses(summary, per_clip)}
         print(f"== {label} vs {anchor.name}\n{format_summary(summary)}", flush=True)
-    out = board_dir(paths) / f"{row.encoder}.json"
+    out = board_dir(paths, clipset) / f"{row.encoder}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(record, indent=1))
     return record
@@ -389,12 +394,13 @@ def board(args: argparse.Namespace) -> Path | None:
     rows = [r for r in ROWS if wanted is None or r.encoder in wanted]
     runner = Runner(paths, GatePolicy.FULL, args.workers, args.over_budget)
     clipset = getattr(args, "clipset", None)
-    clips = clipset_clips(Path(clipset), paths) if clipset else natural_val(paths)
+    clips = clipset_clips(clipset, paths) if clipset else natural_val(paths)
+    name = clipset_path(clipset, paths).stem if clipset else None
     for row in rows:
-        board_row(args, row, paths, runner, clips)
+        board_row(args, row, paths, runner, clips, name)
     if args.phase == "anchors":
         return None
-    page = render_board(paths, Path(clipset).stem if clipset else None)
+    page = render_board(paths, name)
     print(f"page: {page}")
     return page
 
@@ -414,7 +420,8 @@ BOARD_COLUMNS = (("quality", "J full", "%"), ("quality_low", "J low", "%"),
 
 def render_board(paths: Paths, clipset: str | None = None) -> Path:
     """reports/realboard-<date>.md from every stored row (one-row runs accumulate)."""
-    records = [json.loads(p.read_text()) for p in sorted(board_dir(paths).glob("*.json"))]
+    records = [json.loads(p.read_text())
+               for p in sorted(board_dir(paths, clipset).glob("*.json"))]
     order = {r.encoder: i for i, r in enumerate(ROWS)}
     records.sort(key=lambda r: order.get(r["encoder"], len(order)))
     now = datetime.datetime.now()
@@ -562,8 +569,10 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--over-budget", action="store_true")
     b.add_argument("--presets-dir", default=str(PRESETS_DIR),
                    help="preset files for the rows (a frozen build: its own commit's presets/)")
-    b.add_argument("--clipset", help="clip set JSON to board instead of VAL natural (use a private NC_WORK)")
-    sub.add_parser("render", help="rewrite the page from the stored rows")
+    b.add_argument("--clipset", help="a clip set by name (adv12: the held-out pristine "
+                                     "robustness set) or JSON path, instead of VAL natural")
+    r = sub.add_parser("render", help="rewrite the page from the stored rows")
+    r.add_argument("--clipset", help="the clip set's board (e.g. adv12) instead of VAL's")
     c = sub.add_parser("compliance", help="encode-only buffer check at the lowest rungs")
     c.add_argument("--binary", default=None)
     c.add_argument("--codecs", default="h264,hevc,av1")
@@ -575,7 +584,9 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--over-budget", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "render":
-        print(render_board(load_paths()))
+        paths = load_paths()
+        print(render_board(paths, clipset_path(args.clipset, paths).stem if args.clipset
+                           else None))
         return
     if args.binary is None:
         args.binary = str(find_tool("nanocodec", load_paths()))
