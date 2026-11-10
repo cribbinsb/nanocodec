@@ -19,7 +19,7 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     multi-slot request is never overtaken forever by single-slot ones.
     A ticket whose holder died is unlocked; the next waiter removes it.
   - Fair shares: one process (an agent's job) holds at most
-    `owner_share()` slots at a time (max(2, pool/4): 4 of 16), so a big job
+    `owner_share()` slots at a time (max(2, pool/4): 6 of 24), so a big job
     cannot starve the others; its own threads queue FIFO for that share.
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
@@ -43,7 +43,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-DEFAULT_SLOTS = 16  # of 32 hardware threads: Mark's desktop and builds stay responsive
+DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the desktop stays responsive
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19

@@ -22,6 +22,28 @@ No run in this project may take more than 30 minutes of wall time; aim for under
 Size every screen, VAL and sweep to fit: staged proxies, 150 frames, outer QPs, cached
 anchors. If a run would exceed the budget, cut its scope or split it; never just wait.
 
+## Proportionate effort (overrides the rest of this file where they conflict)
+
+Size the evidence to the decision. Every hour spent confirming the obvious is an hour not
+spent on the next lever.
+
+- **Probe before building or screening.** A direct 10-15 minute probe (fixed-QP mini-BD on
+  3-4 clips plus instruction counts) comes first. If the probe cannot plausibly pass J at the
+  preset's k, drop the idea and say so; do not build it out or run TRAIN on it.
+- **Exact changes** (streams byte-identical): identity check + instruction counts only. No
+  screens, no Jetson cycle timing unless the change targets a Jetson-specific cost.
+- **Jetson:** use `jperf` instruction counts (deterministic, load-independent) for A/B work;
+  never wait for the board to go idle. Cycle timing only for the final adoption number or
+  a chart, batched with other agents' runs.
+- **Screens:** stop as soon as the answer is clear. A clear pass or clear fail at a proxy
+  stage ends the screen; run the next stage only when the result is marginal. Run the VAL
+  confirmation in parallel with TRAIN, not after it.
+- **Long GOP:** only for rate-control, temporal-structure and loop-filter changes, one clip.
+- **Do not re-measure** numbers that are already documented and still valid.
+- **Time-box directions:** report a go/no-go within an hour of starting one. One clearly
+  negative probe ends a direction unless there is a specific, stated reason to expect
+  otherwise.
+
 ## Rules for agents working in parallel
 
 - **Builds:** use your own `CARGO_TARGET_DIR=~/nanocodec-data/targets/<area>`, and point the harness at it with `NC_NANOCODEC_BIN=.../release`. Never measure the shared `target/release`.
@@ -33,7 +55,7 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
 - **Load:** one sweep or heavy job at a time per agent, at most 8 workers. Do not
   sleep on `uptime`: every nceval subprocess group (encode + streamed metrics, a
   point's decoders, an anchor encode) holds machine-wide CPU slots
-  (`eval/nceval/slots.py`, 16 by default in `~/nanocodec-data/run/slots`, at most 4 per
+  (`eval/nceval/slots.py`, 24 by default in `~/nanocodec-data/run/slots`, at most 6 per
   process so jobs share fairly, every subprocess at nice 19;
   `NC_CPU_SLOTS` overrides). Submitting more points than slots just queues them.
   Check usage with `python3 -c "from nceval.slots import slots_in_use; print(slots_in_use())"`.
