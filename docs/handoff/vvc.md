@@ -259,6 +259,56 @@ For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP casca
 flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
 static scaling is what kept it inside the limit here.
 
+## vvc-cpu7 (2026-11-10, worktree `vvc-cpu7`): low-frequency forwards fail Fast too; quantisation path
+
+Worktree `~/nanocodec-data/worktrees/vvc-cpu7`, target `targets/vvc-cpu7`; binaries, logs and tools
+in `~/nanocodec-data/work/vvc/cpu7/` (the vvc-cpu6 tools, plus `tools/fastbase.sh`: VVC Fast's
+preset as `BASE` for `tools/screen.sh`). Jetson: `~/nanocodec-data/work/vvc-cpu7/` (`jperf-*.txt`).
+
+**Jetson VVC/HEVC Default at the start** (d06055f7, CBR 600, 150 f, crowd / bodycam / static
+cycles): 1.77x / 1.77x / 1.54x, **about 1.69x**. VVC Fast / HEVC Fast 1.55x / 1.39x / 1.48x.
+
+**Landed, exact:** the trellis reports the coefficient groups of the levels it writes,
+so `quantize_into` no longer rescans the block with `CodedGroups::of` after it. Streams identical
+(x86 and Jetson, Default and Fast). x86 -0.28% (crowd, 13 f); Jetson instructions -0.30 / -0.32 /
+-0.09%, cycles -0.3 / -1.0 / -0.6%. VVC/HEVC after it **1.76x / 1.75x / 1.53x (about 1.68x)**.
+
+**VVC Fast: `vvc.forward_low16` + `vvc.forward_low32` rejected.**
+- Both (x86 tune cost 115.1 -> 107.3 M/frame, -6.7%; Jetson cycles -3.0 / -4.1 / +0.1%;
+  `logs/screen-fastlow.log`, k 0.6): proxy-4 AMBIGUOUS (worst-1% Y +2.1 guard), proxy-6
+  AMBIGUOUS, J_real -4.7% but quality full -0.5% with PSNR +5.0% and the worst-1% Y guard +3.5
+  (pan_jaad_0223 +15%, crowd_pp22_027 +9.7%). Stopped before TRAIN; low16 is the guard's cause.
+- `vvc.forward_low32` alone (x86 -2.75%, Jetson cycles -2.0 / -3.7 / -3.5%; weighted dCPU -2.9%):
+  proxy-6 BETTER, J_real -1.5% (quality +0.1% / -0.1%), no guard, periodic pulse +0.07 dB
+  (`logs/screen-fastlow32.log`); **VAL val-proxy-5 WORSE** (`logs/screen-fastlow32-val.log`):
+  J_real -0.2% but bodycam class guard: bodycam_airport +7.0% / +6.7% (PSNR +9.3%, NEG +13.7%),
+  as at Default. Both levers have now failed at both presets; they are candidates for removal
+  (with the nc-dsp `hevc_forward_low` kernels) unless a gate that keeps the 32x32 high
+  frequencies where they matter is found.
+
+**VVC Default final quantisation: no further exact saving of size.** x86 callgrind (crowd P
+frame, 157 M): `quantize_rect` from `encode_block` 23.6 M inclusive = forward 9.9 M (32-point
+6.1, 16-point 3.5), its own body 4.8 M (candidates, sign hiding, the shared trellis search),
+trellis rate model 4.4 M, `CodedGroups::of` 1.7 M (now about half), `hevc_quantize_from` 1.1 M.
+- The forwards are needed: of about 2,580 forward calls per frame 755 stop after the first pass
+  (proven zero) and only about 30 of the rest quantise to all zero. Extending the zero-column
+  groups with the centered bound (per column, as the whole-block test does) saves 0.07%: dropped.
+- Trellis skips are not near-exact (60 f, 3 clips, CBR 600): the trellis changes 37-47% of the
+  single-level luma blocks (zeroing 27-38%) and 41-50% of two-level ones; blocks of at most two
+  levels are 28-48% of its work.
+- Trial reuse: only the planner's `inter_cost::residual_cost` (about 230 calls per frame) and the
+  P-intra RD (`intra::luma_cost`, about 230) quantise before `encode_block`, against about
+  5,500 coded units; caching their coefficients would save well under 0.5%.
+- SIMD: the quantise / dequantise / square forwards have AVX2 and NEON kernels; the scalar
+  rectangular forward (`vvc_forward::forward`) is not hot (no multi-type tree in Default).
+- `recon::add_sized` zeroes two N-sample arrays per call (0.47% x86 as memset, crowd); not taken.
+
+**P-picture intra:** `vvc.coarse_rd_candidates` 1 (HEVC Default's single RD direction): x86 tune
+cost -0.27%, Jetson cycles -0.5 / -0.75 / -0.13%: too small to pay for a quality screen at
+k 0.1. The p-intra agent's engine change (`decision.intra_directional`, sends more blocks to the
+codec's intra search) will raise this stage's share; the VVC side has no large exact saving left
+(proxy 1.7 M, RD 3.4 M per crowd P frame on x86).
+
 ## vvc-cpu6 (2026-11-10, worktree `vvc-cpu6`): exact glue, low-frequency forwards
 
 Worktree `~/nanocodec-data/worktrees/vvc-cpu6`, target `targets/vvc-cpu6`; binaries, logs, tools
