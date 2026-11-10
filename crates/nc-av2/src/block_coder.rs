@@ -11,7 +11,7 @@
 use crate::block_state::{BlockInfo, BlockState, SavedContexts};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
-use crate::coeff::tcq::TcqQuantizer;
+use crate::coeff::tcq::{TcqQuantizer, TcqSearch};
 use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
 use crate::coeff::{LevelCoding, LevelStats};
 use crate::coeff_trim::{Trim, TrimOptions};
@@ -196,6 +196,9 @@ pub(crate) struct CoderOptions {
     /// (`allow_parity_hiding`, [`coeff::parity`]) or trellis-coded
     /// quantisation (`tcq_mode`, [`coeff::tcq`]).
     pub levels: LevelCoding,
+    /// The TCQ search's path pruning margin in bits (`av2.tcq_prune_bits`),
+    /// or `None` for the exact search.
+    pub tcq_prune_bits: Option<f32>,
     /// The inter luma transform-type search.
     pub inter_tx: InterTxSearch,
     /// Trailing-level trimming ([`Trim`]), or `None` for none. Transforms
@@ -496,9 +499,9 @@ struct Quantizer {
     /// ([`coeff::parity::conform`]) at this λ (sample SSE per bit).
     parity_hiding: Option<f64>,
     /// The frame trellis-codes lossy luma: every luma transform's levels
-    /// are chosen by the TCQ search ([`TcqQuantizer`]) at this λ (sample
-    /// SSE per bit).
-    tcq: Option<f32>,
+    /// are chosen by the TCQ search ([`TcqQuantizer`]) with these
+    /// parameters.
+    tcq: Option<TcqSearch>,
     /// The TCQ search's buffers.
     tcq_search: TcqQuantizer,
     /// The texture-aware zero test ([`nc_encoder::residual_quantises_to_zero`]
@@ -520,7 +523,7 @@ impl Quantizer {
         qindex: PlaneQindex,
         rounding: [transform::Rounding; TxSize::ALL.len()],
         (trim, trellis): (Option<Trim>, Option<TrellisLambdas>),
-        (zero_test, parity_hiding, tcq): (bool, Option<f64>, Option<f32>),
+        (zero_test, parity_hiding, tcq): (bool, Option<f64>, Option<TcqSearch>),
         texture_zero_scale: Option<f32>,
     ) -> Self {
         Self {
@@ -568,7 +571,7 @@ impl Quantizer {
         // Every coding of TCQ luma, trials included, is a TCQ search: mode
         // decision then weighs the levels that will be coded (trials of
         // plain levels cost 0.2-0.9 dB luma at equal rate).
-        let tcq_lambda = self.tcq_lambda(plane);
+        let tcq = self.tcq_search_of(plane);
         let dequantizer = self.dequantizer(plane);
         let side = tx.width();
         let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
@@ -626,7 +629,7 @@ impl Quantizer {
         let plain_eob = coeff::end_of_block(levels, tx);
         // TCQ luma takes the rate source; the trellis, trimming and parity
         // hiding see plain levels only.
-        let (tcq_rate, rate) = match tcq_lambda {
+        let (tcq_rate, rate) = match tcq {
             Some(_) => (rate, None),
             None => (None, rate),
         };
@@ -634,7 +637,7 @@ impl Quantizer {
             .trellis
             .and_then(|t| Some((t.of(plane)?, t.max_states)))
             .zip(rate);
-        let eob = if let Some((lambda, rate)) = tcq_lambda.zip(tcq_rate) {
+        let eob = if let Some((search, rate)) = tcq.zip(tcq_rate) {
             let block = CodedBlock {
                 tx,
                 context: rate.context,
@@ -649,11 +652,11 @@ impl Quantizer {
             self.tcq_search.quantize(
                 rate.writer,
                 block,
-                lambda,
+                search,
                 coefficients,
                 (levels, plain_eob),
             )
-        } else if tcq_lambda.is_some() {
+        } else if tcq.is_some() {
             // Every TCQ luma coding has a rate source (`prices_levels`);
             // plain levels would still decode under TCQ.
             plain_eob
@@ -730,15 +733,16 @@ impl Quantizer {
         Ok(stats)
     }
 
-    /// The TCQ search's λ when `plane`'s transforms are trellis-coded.
-    fn tcq_lambda(&self, plane: PlaneIndex) -> Option<f32> {
+    /// The TCQ search's parameters when `plane`'s transforms are
+    /// trellis-coded.
+    fn tcq_search_of(&self, plane: PlaneIndex) -> Option<TcqSearch> {
         self.tcq.filter(|_| plane == PlaneIndex::Y)
     }
 
     /// How `plane`'s levels dequantize: every luma level of a TCQ frame is
     /// a TCQ level.
     fn dequantizer(&self, plane: PlaneIndex) -> Dequantizer {
-        if self.tcq_lambda(plane).is_some() {
+        if self.tcq_search_of(plane).is_some() {
             Dequantizer::Tcq
         } else {
             Dequantizer::Plain
@@ -923,9 +927,9 @@ impl BlockCoder {
                 (
                     !key,
                     (options.levels == LevelCoding::ParityHiding).then_some(lambda),
-                    (options.levels == LevelCoding::Tcq).then(|| {
-                        let scale = options.trellis.map_or(1.0, |t| t.lambda_scale);
-                        lambda as f32 * scale
+                    (options.levels == LevelCoding::Tcq).then(|| TcqSearch {
+                        lambda: lambda as f32 * options.trellis.map_or(1.0, |t| t.lambda_scale),
+                        prune_bits: options.tcq_prune_bits,
                     }),
                 ),
                 options.zero_test_texture_scale.filter(|_| !key),
@@ -2678,7 +2682,9 @@ impl BlockCoder {
 
     /// Whether `plane`'s levels are chosen by the TCQ search.
     fn searches_tcq(&self, plane: usize) -> bool {
-        self.quantizer.tcq_lambda(PlaneIndex::ALL[plane]).is_some()
+        self.quantizer
+            .tcq_search_of(PlaneIndex::ALL[plane])
+            .is_some()
     }
 
     /// Restore the contexts [`Self::begin_trellis_contexts`] saved.

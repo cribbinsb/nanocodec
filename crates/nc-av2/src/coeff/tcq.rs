@@ -21,8 +21,8 @@
 use nc_encoder::CoeffRateModel;
 
 use super::TxSize;
-use super::levels;
-use super::trellis::{CodedBlock, ContextState, CostCache, RateModel, TcqContext};
+use super::levels::{self, MAX_LUMA_BASE_MAGNITUDE};
+use super::trellis::{CodedBlock, ContextState, CostCache, RateModel, TcqSymbols};
 use crate::entropy::Writer;
 use crate::transform::{self, Qindices};
 
@@ -137,7 +137,7 @@ pub(crate) fn error_change(
 
 /// Largest candidate levels per quantizer and coefficient: the two around
 /// the coefficient and zero.
-const MAX_CANDIDATES: usize = 3;
+pub(super) const MAX_CANDIDATES: usize = 3;
 /// Nearest levels up to this one still have zero as a candidate (as the
 /// shared trellis's `ZERO_CANDIDATE_MAX_LEVEL`).
 const ZERO_CANDIDATE_MAX_LEVEL: u32 = 1;
@@ -164,18 +164,20 @@ impl Candidates {
         let step = u64::from(step.max(1).unsigned_abs());
         let below = ((2 * u64::from(magnitude) + step * u64::from(upper)) / (2 * step))
             .min(u64::from(super::MAX_LEVEL - 1)) as u32;
-        let mut out = Self::default();
-        let mut push = |level: u32| {
-            if !out.levels[..out.count].contains(&level) {
-                out.levels[out.count] = level;
-                out.distortion[out.count] = distortion(level);
-                out.count += 1;
-            }
+        // The two around the magnitude, then zero when it is not one of
+        // them already.
+        let (levels, count) = match below {
+            0 => ([0, 1, 0], 2),
+            b if b <= ZERO_CANDIDATE_MAX_LEVEL => ([b, b + 1, 0], 3),
+            b => ([b, b + 1, 0], 2),
         };
-        push(below);
-        push(below + 1);
-        if below <= ZERO_CANDIDATE_MAX_LEVEL {
-            push(0);
+        let mut out = Self {
+            levels,
+            count,
+            ..Self::default()
+        };
+        for (level, slot) in levels[..count].iter().zip(&mut out.distortion) {
+            *slot = distortion(*level);
         }
         out
     }
@@ -193,6 +195,10 @@ impl Candidates {
         self.count = kept;
     }
 
+    fn levels(&self) -> &[u32] {
+        &self.levels[..self.count]
+    }
+
     fn iter(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
         self.levels[..self.count]
             .iter()
@@ -201,86 +207,17 @@ impl Candidates {
     }
 }
 
-/// Distinct contexts one position prices at most: one per state and
-/// quantizer, plus the tail's.
-const PRICED_PER_POSITION: usize = STATES + 1;
-
-/// The tile's models as they stand, in each path's exact coefficient
-/// contexts ([`RateModel::tcq_level_rates`]). Paths into different states
-/// often read the same neighbour levels, so each position prices each
-/// distinct (context, quantizer) once.
-struct ModelRate<'a> {
-    model: RateModel<'a>,
-    /// The scan index the cache belongs to.
-    index: usize,
-    priced: Vec<(TcqContext, bool, [f32; MAX_CANDIDATES])>,
-}
-
-impl<'a> ModelRate<'a> {
-    fn new(model: RateModel<'a>) -> Self {
-        Self {
-            model,
-            index: usize::MAX,
-            priced: Vec::with_capacity(PRICED_PER_POSITION),
-        }
-    }
-}
-
-impl ModelRate<'_> {
-    fn initial(&self) -> ContextState {
-        self.model.initial_state()
-    }
-
-    fn end_bits(&mut self, index: usize) -> f32 {
-        self.model.eob_rate(index)
-    }
-
-    fn level_bits(
-        &mut self,
-        state: &ContextState,
-        (index, upper): (usize, bool),
-        levels: &[u32],
-        bits: &mut [f32],
-    ) {
-        // The candidates of a quantizer are the same for every path at a
-        // position, so the context and quantizer identify the prices.
-        if self.index != index {
-            self.index = index;
-            self.priced.clear();
-        }
-        let context = self.model.tcq_context(state, index);
-        let count = levels.len();
-        if let Some((_, _, cached)) = self
-            .priced
-            .iter()
-            .find(|(c, u, _)| *c == context && *u == upper)
-        {
-            bits[..count].copy_from_slice(&cached[..count]);
-            return;
-        }
-        let mut priced = [0.0; MAX_CANDIDATES];
-        self.model
-            .tcq_level_rates(context, (index, upper), levels, &mut priced[..count]);
-        bits[..count].copy_from_slice(&priced[..count]);
-        self.priced.push((context, upper, priced));
-    }
-
-    fn advance(&self, context: &mut ContextState, index: usize, level: u32) {
-        self.model.advance(context, index, level);
-    }
-
-    fn empty_bits(&mut self) -> f32 {
-        self.model.empty_rate()
-    }
-}
-
-/// One survivor of the search: the cheapest path into a TCQ state, its
-/// coefficient contexts and its latest decision.
+/// One coefficient of the search: each quantizer's candidates and their
+/// symbols, and the coefficient's magnitude.
 #[derive(Debug, Clone, Copy)]
-struct Node {
-    cost: f64,
-    context: ContextState,
-    step: u32,
+struct Position {
+    candidates: [Candidates; 2],
+    symbols: [TcqSymbols; 2],
+    /// The nonzero Q0 candidates as the block's last level, when the
+    /// coefficient may be it: at least half a step (Q0's nearest level is
+    /// nonzero).
+    first: Option<(Candidates, TcqSymbols)>,
+    magnitude: u32,
 }
 
 /// One decided level and the decision before it (towards the last level).
@@ -290,15 +227,88 @@ struct Step {
     level: u32,
 }
 
-/// One coefficient of the search: each quantizer's candidates and the
-/// coefficient's magnitude.
+/// The survivors of the search at one position: per TCQ state the cost of
+/// the cheapest path into it (infinite for none), its coefficient
+/// contexts and its latest decision.
+#[derive(Debug, Clone)]
+struct Survivors {
+    cost: [f64; STATES],
+    context: [ContextState; STATES],
+    step: [u32; STATES],
+}
+
+impl Survivors {
+    fn new(initial: ContextState) -> Self {
+        Self {
+            cost: [f64::INFINITY; STATES],
+            context: [initial; STATES],
+            step: [NO_PARENT; STATES],
+        }
+    }
+}
+
+/// The best way found so far into one state: its cost, the state it
+/// leaves (or [`FROM_TAIL`]) and its level.
 #[derive(Debug, Clone, Copy)]
-struct Position {
-    candidates: [Candidates; 2],
-    magnitude: u32,
-    /// Whether the coefficient may be the block's last level: at least
-    /// half a step (Q0's nearest level is nonzero).
-    may_end: bool,
+struct Choice {
+    cost: f64,
+    from: usize,
+    level: u32,
+}
+
+/// [`Choice::from`] of a path that starts at its own position.
+const FROM_TAIL: usize = STATES;
+
+/// The rates priced at the current position, by quantizer and price key
+/// ([`RateModel::tcq_key`]): the eight paths read only a few distinct
+/// contexts at a position, so each is priced once.
+#[derive(Debug)]
+struct RateMemo {
+    /// The current position's stamp; entries with another are stale.
+    position: u64,
+    entries: [[(u64, [f32; MAX_CANDIDATES]); MAX_LUMA_BASE_MAGNITUDE + 1]; 2],
+}
+
+impl Default for RateMemo {
+    fn default() -> Self {
+        Self {
+            position: 0,
+            entries: [[(0, [0.0; MAX_CANDIDATES]); MAX_LUMA_BASE_MAGNITUDE + 1]; 2],
+        }
+    }
+}
+
+impl RateMemo {
+    /// Move to the next position, making every entry stale.
+    fn advance(&mut self) {
+        self.position += 1;
+    }
+
+    /// The rates of quantizer `upper` under `key`, priced by `price` on
+    /// first use at this position.
+    fn rates(
+        &mut self,
+        (upper, key): (bool, usize),
+        price: impl FnOnce(&mut [f32; MAX_CANDIDATES]),
+    ) -> [f32; MAX_CANDIDATES] {
+        let entry = &mut self.entries[usize::from(upper)][key];
+        if entry.0 != self.position {
+            entry.0 = self.position;
+            price(&mut entry.1);
+        }
+        entry.1
+    }
+}
+
+/// How one transform's TCQ search weighs and prunes its paths.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TcqSearch {
+    /// Sample SSE per bit.
+    pub lambda: f32,
+    /// Paths whose cost trails the position's cheapest path by more than
+    /// this many bits (times λ) are dropped (`av2.tcq_prune_bits`), or
+    /// `None` to keep every state's.
+    pub prune_bits: Option<f32>,
 }
 
 /// The TCQ search of one transform: a Viterbi over the eight states (paths
@@ -311,13 +321,14 @@ pub(crate) struct TcqQuantizer {
     steps: Vec<Step>,
     costs: CostCache,
     positions: Vec<Position>,
+    memo: Box<RateMemo>,
 }
 
 impl TcqQuantizer {
     /// Choose the TCQ levels of `block` from its forward `coefficients`
-    /// (coded region, raster): squared error plus `lambda` (sample SSE per
-    /// bit) times their rate through `writer` as it stands, in each path's
-    /// exact contexts. On entry
+    /// (coded region, raster): squared error plus `search.lambda` times
+    /// their rate through `writer` as it stands, in each path's exact
+    /// contexts. On entry
     /// `levels` holds the plain quantiser's levels, whose end of block
     /// `eob` bounds the search (as the plain trellis's); on return the
     /// chosen levels, and the result is their end of block.
@@ -325,41 +336,56 @@ impl TcqQuantizer {
         &mut self,
         writer: &mut Writer,
         block: CodedBlock,
-        lambda: f32,
+        search: TcqSearch,
         coefficients: &[i32],
         (levels, eob): (&mut [i32], usize),
     ) -> usize {
         let (tx, steps) = (block.tx, block.steps);
         let scan = &levels::scan_positions(tx)[..eob];
         let error_scale = transform::coefficient_error_scale(tx);
-        self.positions.clear();
-        self.positions.extend(scan.iter().map(|at| {
-            let pos = at.pos();
-            let magnitude = coefficients[pos].unsigned_abs();
-            let qindex = steps.at(pos);
-            let distortion = |upper: bool| {
-                move |level: u32| {
-                    let rebuilt =
-                        transform::dequantized_half_steps(tx, qindex, half_steps(level, upper));
-                    let error = f64::from(magnitude) - f64::from(rebuilt);
-                    (error * error * error_scale) as f32
-                }
-            };
-            let step = transform::dequantized_magnitude(tx, qindex, 1);
-            Position {
-                candidates: [false, true]
-                    .map(|upper| Candidates::new(magnitude, step, upper, distortion(upper))),
-                magnitude,
-                may_end: 2 * magnitude >= step.unsigned_abs(),
-            }
-        }));
-        levels[..tx.coded_len()].fill(0);
         let model = RateModel::new(writer, &mut self.costs, block, coefficients[0] < 0);
-        let best = search(
+        self.positions.clear();
+        self.positions
+            .extend(scan.iter().enumerate().map(|(index, at)| {
+                let pos = at.pos();
+                let magnitude = coefficients[pos].unsigned_abs();
+                let qindex = steps.at(pos);
+                let rebuild = transform::HalfStepDequantizer::new(tx, qindex);
+                let distortion = |upper: bool| {
+                    move |level: u32| {
+                        let error = i64::from(magnitude)
+                            - i64::from(rebuild.magnitude(half_steps(level, upper)));
+                        // Exact in f64 (|error| < 2^26), as the squared
+                        // f64 difference.
+                        ((error * error) as f64 * error_scale) as f32
+                    }
+                };
+                let step = transform::dequantized_magnitude(tx, qindex, 1);
+                let candidates = [false, true]
+                    .map(|upper| Candidates::new(magnitude, step, upper, distortion(upper)));
+                let symbols = candidates.map(|c| model.tcq_symbols(index, false, c.levels()));
+                // A new last level starts in the initial (Q0) state.
+                let first = (2 * magnitude >= step.unsigned_abs())
+                    .then(|| {
+                        let mut first = candidates[usize::from(upper(INITIAL_STATE))];
+                        first.retain_nonzero();
+                        (first.count > 0)
+                            .then(|| (first, model.tcq_symbols(index, true, first.levels())))
+                    })
+                    .flatten();
+                Position {
+                    candidates,
+                    symbols,
+                    first,
+                    magnitude,
+                }
+            }));
+        levels[..tx.coded_len()].fill(0);
+        let best = viterbi(
             &self.positions,
-            &mut self.steps,
-            ModelRate::new(model),
-            (f64::from(lambda), error_scale),
+            (&mut self.steps, &mut self.memo),
+            model,
+            (search, error_scale),
         );
         let Some(mut step) = best else {
             return 0;
@@ -383,91 +409,132 @@ impl TcqQuantizer {
     }
 }
 
-/// The Viterbi pass over `positions`, recording decisions in `steps`: the
-/// best path's final step (at scan index 0), or `None` when coding no level
-/// is cheapest.
-fn search(
+/// The Viterbi pass over `positions`, pricing through `model` (each
+/// distinct price once per position, in `memo`) and recording decisions
+/// in `steps`: the best path's final step (at scan index 0), or `None`
+/// when coding no level is cheapest. With `search.prune_bits`, paths far
+/// above the cheapest at a position are dropped there.
+fn viterbi(
     positions: &[Position],
-    steps: &mut Vec<Step>,
-    mut pricing: ModelRate<'_>,
-    (lambda, error_scale): (f64, f64),
+    (steps, memo): (&mut Vec<Step>, &mut RateMemo),
+    mut model: RateModel<'_>,
+    (search, error_scale): (TcqSearch, f64),
 ) -> Option<u32> {
-    let initial = pricing.initial();
+    let lambda = f64::from(search.lambda);
+    let prune = search.prune_bits.map(|bits| f64::from(bits) * lambda);
+    let initial = model.initial_state();
     steps.clear();
-    let mut nodes: [Option<Node>; STATES] = [None; STATES];
-    let mut next_nodes: [Option<Node>; STATES] = [None; STATES];
+    // Two buffers whose roles swap at each position (by reference: the
+    // contexts are large).
+    let mut buffers = [Survivors::new(initial), Survivors::new(initial)];
+    let [first, second] = &mut buffers;
+    let (mut survivors, mut next) = (first, second);
     let mut tail = 0.0_f64;
     let mut rates = [0.0_f32; MAX_CANDIDATES];
     for (index, position) in positions.iter().enumerate().rev() {
-        // (cost, parent state or the tail, level) into each next state.
-        let mut best: [Option<(f64, Option<usize>, u32)>; STATES] = [None; STATES];
-        let mut relax = |next: u8, cost: f64, from: Option<usize>, level: u32| {
-            let slot = &mut best[usize::from(next)];
-            if slot.is_none_or(|(c, _, _)| cost < c) {
-                *slot = Some((cost, from, level));
+        let mut best = [Choice {
+            cost: f64::INFINITY,
+            from: FROM_TAIL,
+            level: 0,
+        }; STATES];
+        let mut relax = |cost: f64, from: usize, level: u32, state: u8| {
+            let slot = &mut best[usize::from(next_state(state, level))];
+            if cost < slot.cost {
+                *slot = Choice { cost, from, level };
             }
         };
-        for (state, node) in nodes.iter().enumerate() {
-            let Some(node) = node else { continue };
+        memo.advance();
+        for state in 0..STATES {
+            let cost = survivors.cost[state];
+            if cost == f64::INFINITY {
+                continue;
+            }
             let quantizer = upper(state as u8);
             let candidates = &position.candidates[usize::from(quantizer)];
-            let count = candidates.count;
-            pricing.level_bits(
-                &node.context,
-                (index, quantizer),
-                &candidates.levels[..count],
-                &mut rates[..count],
-            );
+            let symbols = &position.symbols[usize::from(quantizer)];
+            let context = &survivors.context[state];
+            match model.tcq_key(context, index, symbols) {
+                Some(key) => {
+                    rates = memo.rates((quantizer, key), |bits| {
+                        model.tcq_rates_by_key((index, quantizer), key, symbols, bits);
+                    });
+                }
+                None => model.tcq_rates(context, (index, quantizer), symbols, &mut rates),
+            }
             for ((level, distortion), &rate) in candidates.iter().zip(&rates) {
-                let cost = node.cost + f64::from(distortion) + lambda * f64::from(rate);
-                relax(next_state(state as u8, level), cost, Some(state), level);
+                let total = cost + f64::from(distortion) + lambda * f64::from(rate);
+                relax(total, state, level, state as u8);
             }
         }
-        // A new last level starts in the initial (Q0) state.
-        let mut first = position.candidates[usize::from(upper(INITIAL_STATE))];
-        first.retain_nonzero();
-        if position.may_end && first.count > 0 {
-            let end = f64::from(pricing.end_bits(index));
-            let count = first.count;
-            pricing.level_bits(
-                &initial,
-                (index, false),
-                &first.levels[..count],
-                &mut rates[..count],
-            );
+        if let Some((first, symbols)) = &position.first {
+            let end = f64::from(model.eob_rate(index));
+            model.tcq_rates(&initial, (index, false), symbols, &mut rates);
             for ((level, distortion), &rate) in first.iter().zip(&rates) {
-                let cost = tail + f64::from(distortion) + lambda * (end + f64::from(rate));
-                relax(next_state(INITIAL_STATE, level), cost, None, level);
+                let total = tail + f64::from(distortion) + lambda * (end + f64::from(rate));
+                relax(total, FROM_TAIL, level, INITIAL_STATE);
             }
         }
         let magnitude = f64::from(position.magnitude);
         tail += magnitude * magnitude * error_scale;
-        for (next, choice) in best.iter().enumerate() {
-            next_nodes[next] = choice.map(|(cost, from, level)| {
-                let (mut context, parent) = match from {
-                    Some(state) => {
-                        let node = nodes[state].as_ref().expect("relaxed from a live node");
-                        (node.context, node.step)
-                    }
-                    None => (initial, NO_PARENT),
-                };
-                pricing.advance(&mut context, index, level);
-                steps.push(Step { parent, level });
-                Node {
-                    cost,
-                    context,
-                    step: steps.len() as u32 - 1,
-                }
-            });
+        if let Some(margin) = prune {
+            prune_paths(&mut best, margin);
         }
-        std::mem::swap(&mut nodes, &mut next_nodes);
+        for (state, choice) in best.iter().enumerate() {
+            next.cost[state] = choice.cost;
+            if choice.cost == f64::INFINITY {
+                continue;
+            }
+            let parent = if choice.from == FROM_TAIL {
+                next.context[state] = initial;
+                NO_PARENT
+            } else {
+                next.context[state] = survivors.context[choice.from];
+                survivors.step[choice.from]
+            };
+            model.advance(&mut next.context[state], index, choice.level);
+            steps.push(Step {
+                parent,
+                level: choice.level,
+            });
+            next.step[state] = steps.len() as u32 - 1;
+        }
+        (survivors, next) = (next, survivors);
     }
-    let empty = tail + lambda * f64::from(pricing.empty_bits());
-    let best = nodes
-        .iter()
-        .flatten()
-        .min_by(|a, b| a.cost.total_cmp(&b.cost))?;
-    (best.cost < empty).then_some(best.step)
+    let empty = tail + lambda * f64::from(model.empty_rate());
+    // The first of equally cheap states, as `Iterator::min_by` picks.
+    let (best, cost) = survivors.cost.iter().enumerate().fold(
+        (None, f64::INFINITY),
+        |(best, low), (state, &cost)| {
+            if cost < low {
+                (Some(state), cost)
+            } else {
+                (best, low)
+            }
+        },
+    );
+    best.filter(|_| cost < empty)
+        .map(|state| survivors.step[state])
+}
+
+/// Drop the paths of `best` whose cost exceeds the cheapest one's by more
+/// than `margin` (sample SSE).
+///
+/// Speed heuristic (`av2.tcq_prune_bits`): a pruned state is not priced
+/// or extended at the following positions. Not exact: a dropped path
+/// could still have won through cheap later levels, which is rare when it
+/// trails by several bits. Measured (`crowd_mot17_09` / `pan_jaad_0101` /
+/// `lowlight_pp22_049` 60 f CBR, luma at equal rate vs TCQ off; exact
+/// search +0.15 / +0.23 / +0.18 dB): 8 bits +0.13 / +0.23 / +0.17 dB,
+/// 5 bits +0.12 / +0.20 / +0.16 dB, 3 bits +0.12 / +0.13 / +0.10 dB,
+/// 0 (one survivor) none of the gain; crowd 11 f P-frame instructions
+/// (vs TCQ off) +39% / +32% / +25% against +44% exact.
+fn prune_paths(best: &mut [Choice; STATES], margin: f64) {
+    let low = best.iter().map(|c| c.cost).fold(f64::INFINITY, f64::min);
+    for choice in best {
+        if choice.cost > low + margin {
+            choice.cost = f64::INFINITY;
+        }
+    }
 }
 
 #[cfg(test)]

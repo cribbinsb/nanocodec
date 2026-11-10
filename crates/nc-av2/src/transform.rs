@@ -441,8 +441,33 @@ pub fn dequantized_magnitude(size: TxSize, qindex: u8, level: u32) -> i32 {
 /// bit more than [`dequantized_magnitude`]), in coefficient units.
 #[must_use]
 pub fn dequantized_half_steps(size: TxSize, qindex: u8, half_steps: u32) -> i32 {
-    let product = half_steps.wrapping_mul(quantizer_step_q3(qindex).unsigned_abs()) & DEQUANT_MASK;
-    ((((product + 4) >> QUANT_BITS) >> (dequant_shift(size) + 1)) as i32).min(COEFF_MAX)
+    HalfStepDequantizer::new(size, qindex).magnitude(half_steps)
+}
+
+/// [`dequantized_half_steps`] of one transform size and qindex, with its
+/// step and shift looked up once.
+#[derive(Debug, Clone, Copy)]
+pub struct HalfStepDequantizer {
+    step_q3: u32,
+    shift: u32,
+}
+
+impl HalfStepDequantizer {
+    /// The dequantizer of `size` transforms at `qindex`.
+    #[must_use]
+    pub fn new(size: TxSize, qindex: u8) -> Self {
+        Self {
+            step_q3: quantizer_step_q3(qindex).unsigned_abs(),
+            shift: dequant_shift(size) + 1,
+        }
+    }
+
+    /// The dequantized magnitude of `half_steps` half steps.
+    #[must_use]
+    pub fn magnitude(self, half_steps: u32) -> i32 {
+        let product = half_steps.wrapping_mul(self.step_q3) & DEQUANT_MASK;
+        ((((product + 4) >> QUANT_BITS) >> self.shift) as i32).min(COEFF_MAX)
+    }
 }
 
 /// A signed dequantized coefficient clipped to the normative 8-bit range.
