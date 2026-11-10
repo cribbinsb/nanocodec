@@ -214,7 +214,30 @@ Second landing (exact, streams identical on x86 and the Jetson):
 - Motion grid cells store compact blocks (u16 positions, log2 sides: 84 instead of about 140
   bytes; every CU writes one per 8x8 and every picture clears them): Jetson cycles -1.3% /
   -1.0% / -1.5% (instructions +0.05%: a memory effect).
-- `vvc.coarse_rd_candidates` (default 0, off, identical streams): see the levers below.
+- `vvc.coarse_rd_candidates` (default 0, off, identical streams; x86 off-path +0.00%): see the
+  levers below.
+
+Third landing (4579ee27, 5ed9b8e6; exact, streams identical on x86 and the Jetson):
+- `CodedGroups::of` from row ORs (vectorised, no per-group early exits): x86 -0.93%, Jetson
+  cycles -0.1 / -0.5 / -0.8%.
+- The encoder keeps its inter prediction buffers between CUs (one per plane, one for the
+  motion choice's RD candidates; `inter::predict_cu_into`): x86 -0.52%, Jetson cycles -2.0 /
+  -1.7 / -2.2% (allocation churn costs more on the Jetson than callgrind shows).
+- **Jetson VVC/HEVC after it** (same binary, CBR 600, 150 f): **2.01x / 1.97x / 1.71x**
+  (crowd / bodycam / static; about 1.89x), from 2.14x / 2.12x / 1.81x at the session start.
+
+Then (08446b52): the motion choice and the coded leaf reuse the engine's cached predictors
+(three derivations per CU were one): x86 -0.50%, Jetson within noise. Tried and dropped:
+`coeff::last_significant` from the whole block's `CodedGroups` mask instead of testing groups
+from the end: P -0.0%, key +0.5% x86 (dense key blocks find their last group at once).
+
+**Our decoder** (Jetson jperf, 150 f CBR 600 streams, 5 rounds): ALF cost +15.4% / +15.5%
+cycles (crowd / bodycam, ALF on vs off) at the start; the landed work takes decode -6.2% /
+-6.5% (ALF -4.0% / -4.3%, the rest the compact grid cells), leaving ALF at +11.8% / +10.6%.
+A decode profile (gdb samples) puts **deblocking at 18-23% of our decoder's time** (luma
+edges 11%, the chroma gather and edge glue 9%; `vvc_deblock::decide`, in-place loads) and ALF
+at 8.6% (filter 5.3%, classification 2%): deblocking is the decoder's next target (shared
+`filter.rs` / `nc-dsp` `vvc_deblock`, also 4% of the encoder).
 
 **Where VVC spends more than HEVC** (Jetson gdb samples, Default, CBR 600, 150 f, three
 clips; 921 VVC vs 486 HEVC samples = 1.90x; in units of HEVC's total = 100):
