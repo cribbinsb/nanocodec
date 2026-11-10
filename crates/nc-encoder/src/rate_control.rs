@@ -412,9 +412,7 @@ pub(crate) struct RateController {
     /// (`rate.first_key_boost_scale` times the configured boost), before any
     /// inter level exists to size it by quality ([`RateController::key_step`]).
     first_key_boost: f64,
-    /// Boost of the key whose loan is being repaid: planned until the key's
-    /// feedback, then the one its actual size implies (`realised_boost`),
-    /// so the repayment follows the bits the key really borrowed.
+    /// Planned boost of the key whose loan is being repaid.
     loan_boost: f64,
     /// Frames coded since the last key (the loan repayment phase).
     frames_since_key: u32,
@@ -510,7 +508,7 @@ impl RateController {
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
             cadence: QpCadence::from_params(params).scaled(cadence_scale(params, &calibration)),
             first_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
-            loan_boost: config.keyframe_boost,
+            loan_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             frames_since_key: 0,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
@@ -595,6 +593,7 @@ impl RateController {
         // Keep the first key's scale while applying a changed boost.
         let boost_change = config.keyframe_boost / self.settings.config.keyframe_boost;
         self.first_key_boost *= boost_change;
+        self.loan_boost *= boost_change;
         self.settings = s;
         // Preserve real accumulated target debt. Only the part of the old
         // key reservation repayable by the remaining Ps is still scheduled;
@@ -639,22 +638,6 @@ impl RateController {
     /// Inter-frame budget of the current key's repayment phase.
     fn loan_inter_budget(&self) -> f64 {
         self.phase_inter_budget(self.loan_boost)
-    }
-    /// The boost a key of `bits` borrowed: `b` with `b·U·F/(F-1+b) = bits`,
-    /// i.e. `b = bits·(F-1)/(U·F - bits)`. At least 1 (a key no larger than
-    /// an inter frame borrows nothing); at most the boost that leaves the
-    /// repayment frames the debt correction's floor of the uniform budget
-    /// ([`MIN_BUDGET_CORRECTION`]), since a key larger than that is debt no
-    /// schedule can repay within its phase, and the debt correction takes
-    /// the rest.
-    fn realised_boost(&self, bits: f64) -> f64 {
-        let frames = f64::from(self.repay_frames());
-        let phase = frames * self.uniform_budget();
-        let most = frames / MIN_BUDGET_CORRECTION - frames + 1.;
-        if bits >= phase {
-            return most;
-        }
-        (bits * (frames - 1.) / (phase - bits)).clamp(1., most.max(1.))
     }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
     /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
@@ -843,8 +826,9 @@ impl RateController {
 
     /// Most bits a key may take: what the peak channel and the physical
     /// buffer can hold, the re-code ceiling's room, `key_bits_cap`, and the
-    /// largest loan its repayment phase can repay (`realised_boost`'s
-    /// bound): without the last, a static scene's key at the fine inter
+    /// largest loan its repayment phase can repay while leaving its inter
+    /// frames the debt correction's floor ([`MIN_BUDGET_CORRECTION`] of the
+    /// uniform budget): without the last, a static scene's key at the fine inter
     /// level took a whole 1 s GOP's bits (VP9 `static_chirla_s000c3_360p`
     /// 150 kbps, key every 30 frames: keys of 141-150 kbit against a budget
     /// of 32 kbit, every GOP 13-23% over).
@@ -1235,13 +1219,15 @@ impl RateController {
         let uniform = self.uniform_budget();
         let p = self.inter_budget();
         self.fullness += bits as f64 - uniform;
-        // Every key, periodic or requested, borrows what it actually took
-        // and the frames after it repay that on schedule; a new key's loan
-        // replaces what is left of the previous one, which the debt
-        // correction then repays as ordinary debt.
+        // Every key, periodic or requested, borrows its planned budget and
+        // the frames after it repay that on schedule; what it took beyond
+        // (or short of) the plan, and what is left of an earlier key's loan,
+        // the debt correction repays as ordinary debt. (Scheduling the
+        // actual size instead cost J_real +0.8% AV1 / +0.3% H.264 on the
+        // TRAIN proxy: an undershooting first key no longer handed its
+        // unspent budget to the frames after it.)
         if self.last_key {
             self.frames_since_key = 0;
-            self.loan_boost = self.realised_boost(bits as f64);
             self.scheduled_key_debt =
                 (self.loan_inter_budget() * self.loan_boost - uniform).max(0.);
         } else {
@@ -1380,30 +1366,29 @@ mod tests {
     }
 
     #[test]
-    fn every_key_borrows_what_it_took_and_a_new_key_leaves_the_rest_as_debt() {
+    fn every_key_borrows_its_plan_and_a_new_key_leaves_the_rest_as_debt() {
         let mut r = controller(500_000);
         let p = r.inter_budget();
-        let key = p * 8. + 10_000.;
+        let planned = p * 8.;
         r.select(true, 0, HINT, LayerPosition::FLAT);
-        r.feedback(key.round() as u64);
-        // The whole key is the loan: the next frames get the repayment
-        // budget, with no debt correction on top.
-        assert!((r.scheduled_key_debt - (key - r.uniform_budget())).abs() < 1.);
-        let repayment = r.loan_inter_budget();
-        assert!(repayment < p);
-        assert!((r.budget(false) / repayment - 1.).abs() < 0.001);
+        let overspend = 10_000.;
+        r.feedback((planned + overspend).round() as u64);
+        // The plan is the loan; the overspend is corrected as debt.
+        assert!((r.scheduled_key_debt - (planned - r.uniform_budget())).abs() < 1.);
+        let corrected = 1. - overspend / r.settings.capacity;
+        assert!((r.budget(false) / p - corrected).abs() < 0.001);
         r.select(false, 1, HINT, LayerPosition::FLAT);
-        r.feedback(repayment.round() as u64);
+        r.feedback(p.round() as u64);
         let unpaid = r.scheduled_key_debt;
-        // A requested key replaces the loan; what was left of the old one
-        // is corrected as ordinary debt.
+        let before = r.fullness - r.settings.capacity / 2. - unpaid;
+        // A requested key borrows its plan too; what was left of the old
+        // loan becomes ordinary debt.
         r.select(true, 2, HINT, LayerPosition::FLAT);
-        r.feedback(key.round() as u64);
-        assert!((r.scheduled_key_debt - (key - r.uniform_budget())).abs() < 1.);
-        let excess = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
-        assert!((excess - unpaid).abs() < 1.);
-        let corrected = 1. - excess / r.settings.capacity;
-        assert!((r.budget(false) / r.loan_inter_budget() - corrected).abs() < 0.001);
+        let planned = r.loan_inter_budget() * r.loan_boost;
+        r.feedback(planned.round() as u64);
+        assert!((r.scheduled_key_debt - (planned - r.uniform_budget())).abs() < 1.);
+        let after = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
+        assert!((after - before - unpaid).abs() < 1.);
     }
 
     #[test]

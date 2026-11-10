@@ -123,9 +123,16 @@ impl BlockAq {
             Some(reuse) => self.reuse_offset.extend_from_slice(reuse),
             None => self.reuse_offset.resize(self.offset.len(), 0.),
         }
+        // Pooling all-zero offsets (most frames with only the reuse term
+        // on) changes nothing.
+        let pool = |values: &mut Vec<f64>| {
+            if values.iter().any(|&v| v != 0.) {
+                pool_units(values, self.cols, self.unit_log2);
+            }
+        };
         if self.unit_log2 > CELL_LOG2 {
-            pool_units(&mut self.offset, self.cols, self.unit_log2);
-            pool_units(&mut self.reuse_offset, self.cols, self.unit_log2);
+            pool(&mut self.offset);
+            pool(&mut self.reuse_offset);
         }
         let max = self.max_offset;
         for (offset, reuse) in self.offset.iter_mut().zip(&self.reuse_offset) {

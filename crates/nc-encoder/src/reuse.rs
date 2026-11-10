@@ -46,7 +46,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView};
-use nc_dsp::{Dsp, Variance};
+use nc_dsp::{BlockSize, Dsp, Variance};
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
@@ -142,6 +142,9 @@ pub(crate) struct ReuseTerm {
     change: Vec<f64>,
     /// Offset of every cell in the frame being coded, QP units.
     offsets: Vec<f64>,
+    /// Whether each cell is still in the frame being coded: inter frames
+    /// measure only those (an unmeasured cell's error is infinite).
+    watch: Vec<bool>,
     /// One row of cells' error statistics (scratch).
     row_scratch: Vec<Variance>,
 }
@@ -163,6 +166,7 @@ impl ReuseTerm {
             coded_step: Vec::new(),
             change: Vec::new(),
             offsets: Vec::new(),
+            watch: Vec::new(),
             row_scratch: Vec::new(),
         }
     }
@@ -195,6 +199,8 @@ impl ReuseTerm {
                 .iter()
                 .map(|b| source_change(b.sad_prev)),
         );
+        self.watch.clear();
+        self.watch.extend(runs.iter().map(|&run| run > 0));
         self.offsets.clear();
         self.offsets.resize(runs.len(), 0.);
         let measured = self.cols == cols && self.error.len() == runs.len();
@@ -233,7 +239,10 @@ impl ReuseTerm {
             // still lower its error (a residual whose error is below that
             // step's quantisation noise codes to nothing).
             let error = self.error[cell];
-            let refinable = error > expected_distortion(frame.sample_step * step_ratio(price));
+            // Not measured last frame (newly still): nothing to compare.
+            let measured = error.is_finite();
+            let refinable =
+                measured && error > expected_distortion(frame.sample_step * step_ratio(price));
             let finer = price < self.attempt[cell] - REUSE_QP_PER_OCTAVE;
             if refinable && finer && error > degraded_from(cell) + self.change[cell] {
                 self.offsets[cell] = price;
@@ -261,19 +270,37 @@ impl ReuseTerm {
         let fresh = self.cols != cols || self.restore.len() != cols * rows;
         self.cols = cols;
         let previous = std::mem::take(&mut self.error);
-        self.row_scratch.resize(cols, Variance::default());
-        for row in 0..rows {
-            let (y, width) = (row * CELL, cols * CELL);
-            dsp.variance_8x8_row(
-                &cell_row(&source, y, width),
-                &cell_row(&recon, y, width),
-                &mut self.row_scratch,
-            );
-            self.error.extend(
-                self.row_scratch
-                    .iter()
-                    .map(|v| f64::from(v.sse) / CELL_SAMPLES),
-            );
+        if fresh || coded.key || self.watch.len() != cols * rows {
+            // A key's error is every cell's coding history.
+            self.row_scratch.resize(cols, Variance::default());
+            for row in 0..rows {
+                let (y, width) = (row * CELL, cols * CELL);
+                dsp.variance_8x8_row(
+                    &cell_row(&source, y, width),
+                    &cell_row(&recon, y, width),
+                    &mut self.row_scratch,
+                );
+                self.error.extend(
+                    self.row_scratch
+                        .iter()
+                        .map(|v| f64::from(v.sse) / CELL_SAMPLES),
+                );
+            }
+        } else {
+            // Inter frames only need the still cells (on moving content
+            // the term then costs almost nothing).
+            let size = BlockSize::new(CELL, CELL).expect("8x8 is a block size");
+            self.error
+                .extend(self.watch.iter().enumerate().map(|(cell, &watch)| {
+                    if !watch {
+                        return f64::INFINITY;
+                    }
+                    let (x, y) = ((cell % cols) * CELL, (cell / cols) * CELL);
+                    let sse = dsp
+                        .variance(size, &cell_at(&source, x, y), &cell_at(&recon, x, y))
+                        .sse;
+                    f64::from(sse) / CELL_SAMPLES
+                }));
         }
         if fresh {
             self.restore.clear();
@@ -313,6 +340,12 @@ impl ReuseTerm {
             }
         }
     }
+}
+
+/// The cell at `(x, y)` of a coded plane.
+fn cell_at<'a>(view: &PlaneView<'a>, x: usize, y: usize) -> PlaneView<'a> {
+    view.sub_view(x, y, CELL, CELL)
+        .expect("the coded picture covers whole cells")
 }
 
 /// The `width` samples by one cell of rows from row `y` of a coded plane.
