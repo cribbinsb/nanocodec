@@ -48,9 +48,6 @@ vvc.alf = 0
 # weighted CPU); not screened for Fast.
 vvc.temporal_mvp = 0
 vvc.merge_candidates = 2
-# Default's start-up QP cadence and motion gate are unscreened at Fast: keep the plain cadence.
-rate.cadence_startup_period = 0
-rate.cadence_motion_gate = 0
 # Third round (vvc-cpu5, after VVC Default took the SAO, intra, zero-bound
 # and seed levers above): the SAD zero bound 2 -> 3, key RD directions
 # 4 -> 2, SAO search interval 4 -> 8, and below a single key angular
@@ -67,3 +64,6 @@ rate.cadence_motion_gate = 0
 vvc.angular_candidates = 1
 vvc.angular_step = 8
 decision.exact_rank_margin = 1.0
+# Fast keeps Default's start-up QP cadence and cadence motion gate: proxy-6
+# J_real (k 0.6) vs both off BETTER -3.4% (crowd -5.1%, static -5.8%, pan
+# -2.8%, bodycam -0.5%), no guard, pulse -0.13 dB; CPU-neutral (coarser leaves).

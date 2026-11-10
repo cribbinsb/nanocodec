@@ -225,6 +225,11 @@ periodic-key pulse **+0.27 dB** (guard 0.25): AMBIGUOUS; adopted as HEVC Default
 (The VVC crate moved under this work: c3 was built at 817f6596, Default streams of the landed
 tree differ from c3's in unrelated VVC changes; the params' A/B is what was screened.)
 
+**Current head and Fast** (bins/h1, 6d25e3af): VVC Default with vs without the cadence (TMVP,
+merge 6, staged forward now in Default): proxy-4 ambiguous, proxy-6 BETTER -4.2%, pulse -0.21 dB.
+VVC Fast (k 0.6, proxy-6) BETTER -3.4%, pulse -0.13 dB: **adopted, the Fast pin removed**. HEVC
+Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE, pin kept for now.
+
 **AV1 quick check** (proxy-4, 60 f): J_real -1.7% but worst-1% Y +3.8% / NEG +5.9% (crowd
 +8..+15%): WORSE, AV1 keeps its defaults. Its crowd clips lose worst frames where VVC/HEVC gained.
 Next for AV1/HEVC: HEVC's periodic-key pulse (+0.27 dB) and AV1's crowd worst frames; a gentler
