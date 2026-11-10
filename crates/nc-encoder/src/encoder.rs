@@ -2124,6 +2124,17 @@ fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
 
 /// The source analyzer for `config`, keeping `slots` reference sources;
 /// `None` when the picture is too small for the analysis pyramid.
+/// Check every setting in `params` (non-base `nonbase.*` settings too)
+/// against the engine's and `B`'s registries, exactly as [`Encoder::new`]
+/// does: front ends use it to report a bad setting before encoding.
+///
+/// # Errors
+///
+/// [`ConfigError::Param`] for the first unknown or out-of-range setting.
+pub fn validate_params<B: CodecBackend>(params: &ParamOverrides) -> Result<(), ConfigError> {
+    validated_params::<B>(params).map(|_| ())
+}
+
 /// Check every setting in `params` against the engine's and `B`'s
 /// registries, and build the non-base effort overlay they ask for.
 fn validated_params<B: CodecBackend>(

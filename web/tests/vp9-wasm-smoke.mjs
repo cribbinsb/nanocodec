@@ -1,15 +1,21 @@
 // Run after tools/web/build.sh: exercises the actual browser WASM module in Node.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import init, { BrowserEncoder, BrowserDecoder } from '../pkg/nc_web.js';
+import init, { BrowserEncoder, BrowserDecoder, check_parameters, codec_options, parameter_registry } from '../pkg/nc_web.js';
 
 const wasm = await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
 // Any even size codes (180 is not a multiple of 8); odd sizes do not.
 new BrowserEncoder('vp9', 322, 180, 0, 30, 900, 'default').free();
 assert.throws(() => new BrowserEncoder('vp9', 321, 180, 0, 30, 900, 'default'), /multiples of/);
 // Film grain synthesis is AV1-only; AV1 accepts it.
-assert.throws(() => new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default', true), /only available for AV1/);
-new BrowserEncoder('av1', 64, 64, 180, 30, 900, 'default', true).free();
+assert.throws(() => new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default', '', true), /only available for AV1/);
+new BrowserEncoder('av1', 64, 64, 180, 30, 900, 'default', '', true).free();
+// Parameter overrides (the demo's Advanced editor) are checked against the registry.
+assert.deepEqual(JSON.parse(check_parameters('vp9', '# ok\nrate.aq_strength=1')), []);
+assert.match(JSON.parse(check_parameters('vp9', 'nope.nothing=1'))[0].message, /unknown parameter/);
+assert.throws(() => new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default', 'layers.count=9'), /parameter line 1/);
+assert.ok(JSON.parse(parameter_registry('vp9')).some(p => p.name === 'rate.aq_strength' && p.doc));
+assert.equal(JSON.parse(codec_options('vp9')).filmGrain, false);
 const encoder = new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default');
 const decoder = new BrowserDecoder('vp9');
 try {

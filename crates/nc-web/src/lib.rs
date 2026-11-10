@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod options;
 mod pixels;
 
 use nc_common::{Picture, RawFrame, ShownPicture};
@@ -167,14 +168,23 @@ fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
     Ok(params)
 }
 
-/// The encoder's parameters: the preset, then film grain synthesis (AV1
-/// only) at its default strength when `film_grain` is set.
+/// The encoder's parameters: the preset, then the free-form `overrides`
+/// (`options::parse_overrides`), then film grain synthesis (AV1 only) at
+/// its default strength when `film_grain` is set.
 fn encoder_params(
     codec: Codec,
     preset_name: &str,
+    overrides: &str,
     film_grain: bool,
 ) -> Result<ParamOverrides, String> {
-    let mut params = preset(codec, preset_name)?;
+    let overrides = options::parse_overrides(codec, overrides).map_err(|errors| {
+        errors
+            .iter()
+            .map(|e| format!("parameter line {}: {}", e.line, e.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let mut params = preset(codec, preset_name)?.overlaid_with(&overrides);
     if film_grain {
         nc_av1::enable_film_grain(codec, None, &mut params).map_err(|e| e.to_string())?;
     }
@@ -185,11 +195,13 @@ fn encoder_params(
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
     /// `preset_name` is "default", "fast" or (H.264 only) "faster";
-    /// `film_grain` (AV1 only) turns on film grain synthesis, which the
-    /// decoder applies to its output.
+    /// `overrides` (optional) holds `name=value` lines applied over the
+    /// preset ([`check_parameters`] reports bad ones); `film_grain` (AV1 only)
+    /// turns on film grain synthesis, which the decoder applies to its
+    /// output.
     /// # Errors
-    /// Rejects invalid codecs, presets, configurations, film grain outside
-    /// AV1, or dimensions above1080p.
+    /// Rejects invalid codecs, presets, overrides, configurations, film
+    /// grain outside AV1, or dimensions above1080p.
     #[wasm_bindgen(constructor)]
     pub fn new(
         codec: &str,
@@ -199,6 +211,7 @@ impl BrowserEncoder {
         fps: u32,
         key_interval: u32,
         preset_name: &str,
+        overrides: Option<String>,
         film_grain: bool,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
@@ -207,15 +220,8 @@ impl BrowserEncoder {
         if fps == 0 || fps > 60 || key_interval == 0 || key_interval > fps.saturating_mul(30) {
             return Err(js_error("Invalid frame rate or keyframe interval"));
         }
-        let codec = match codec {
-            "h264" => Codec::H264,
-            "hevc" => Codec::Hevc,
-            "av1" => Codec::Av1,
-            "vp9" => Codec::Vp9,
-            "av2" => Codec::Av2,
-            "vvc" => Codec::Vvc,
-            _ => return Err(js_error("Unknown codec")),
-        };
+        let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
+        let overrides = overrides.unwrap_or_default();
         let config = EncoderConfig {
             codec,
             width,
@@ -227,7 +233,7 @@ impl BrowserEncoder {
             key_qp_offset: None,
             temporal_layers: 1,
             signal: nc_encoder::StreamSignal::default(),
-            params: encoder_params(codec, preset_name, film_grain).map_err(js_error)?,
+            params: encoder_params(codec, preset_name, &overrides, film_grain).map_err(js_error)?,
         };
         let inner = match codec {
             Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
@@ -497,6 +503,39 @@ impl BrowserEncoder {
     }
 }
 
+/// `codec`'s registered parameters, as a JSON array of `{name, default,
+/// min, max, doc}` (defaults are the codec's own).
+/// # Errors
+/// Rejects unknown codec names.
+#[wasm_bindgen]
+pub fn parameter_registry(codec: &str) -> Result<String, JsValue> {
+    let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
+    Ok(options::registry_json(codec))
+}
+
+/// What the page may offer for `codec`, as JSON `{filmGrain, blockQp,
+/// temporalLayers, secondReference}`.
+/// # Errors
+/// Rejects unknown codec names.
+#[wasm_bindgen]
+pub fn codec_options(codec: &str) -> Result<String, JsValue> {
+    let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
+    Ok(options::options_json(codec))
+}
+
+/// The bad lines of a `name=value` override list for `codec`, as a JSON
+/// array of `{line, message}` (empty when every line is valid).
+/// # Errors
+/// Rejects unknown codec names.
+#[wasm_bindgen]
+pub fn check_parameters(codec: &str, text: &str) -> Result<String, JsValue> {
+    let codec = options::parse_codec(codec).ok_or_else(|| js_error("Unknown codec"))?;
+    Ok(match options::parse_overrides(codec, text) {
+        Ok(_) => "[]".to_owned(),
+        Err(errors) => options::errors_json(&errors),
+    })
+}
+
 #[cfg(test)]
 mod preset_tests {
     use super::*;
@@ -525,7 +564,7 @@ mod preset_tests {
     #[test]
     fn film_grain_is_av1_only() {
         let fast = preset(Codec::Av1, "fast").unwrap();
-        let grain = encoder_params(Codec::Av1, "fast", true).unwrap();
+        let grain = encoder_params(Codec::Av1, "fast", "", true).unwrap();
         let enable = nc_av1::Av1Backend::PARAM_SPECS
             .iter()
             .flat_map(|specs| specs.iter())
@@ -534,8 +573,31 @@ mod preset_tests {
         assert_eq!(fast.value(enable), 0.0);
         assert_eq!(grain.value(enable), 1.0);
         for codec in [Codec::H264, Codec::Hevc, Codec::Vvc, Codec::Vp9, Codec::Av2] {
-            assert!(encoder_params(codec, "default", true).is_err());
+            assert!(encoder_params(codec, "default", "", true).is_err());
         }
+    }
+
+    #[test]
+    fn overrides_apply_over_the_preset() {
+        let spec = |name| {
+            nc_av1::Av1Backend::PARAM_SPECS
+                .iter()
+                .flat_map(|specs| specs.iter())
+                .find(|s| s.name == name)
+                .unwrap()
+        };
+        let params = encoder_params(Codec::Av1, "fast", "av1.chroma_delta_q = -12", false).unwrap();
+        assert_eq!(params.value(spec("av1.chroma_delta_q")), -12.0);
+        assert_eq!(
+            params.value(spec("av1.pre_tx_skip")),
+            1.0,
+            "the rest of Fast stays"
+        );
+        let error = encoder_params(Codec::Av1, "default", "\nav1.nope=1", false).unwrap_err();
+        assert!(
+            error.starts_with("parameter line 2: unknown parameter"),
+            "{error}"
+        );
     }
 
     #[test]

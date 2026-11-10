@@ -82,7 +82,7 @@ pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use cdef_search::{StrengthSelection, select_strength_sets};
 pub use chroma_offset::noise_attenuated_chroma_offset;
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
-pub use encoder::{EncodedFrame, Encoder, FrameMetadata};
+pub use encoder::{EncodedFrame, Encoder, FrameMetadata, validate_params};
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
 pub use intra_candidates::{
     IntraModeSet, directions_by_orientation, shortlist_intra, with_neighbours,

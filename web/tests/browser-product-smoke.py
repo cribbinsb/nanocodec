@@ -76,14 +76,40 @@ try:
             width = int(resolution.split('x')[0])
             before = page.evaluate('window.workerFrames.length')
             page.wait_for_function(f'window.workerFrames.slice({before}).filter(f => f.width === {width}).length >= 4', timeout=60000)
-        # Film grain is offered for AV1 only (B); ticking it restarts B with grain synthesis.
-        assert page.evaluate("[...document.querySelectorAll('.grain-option')].map(o => o.hidden)") == [True, False]
+        # Advanced (collapsed by default) offers what each codec supports: A is H.264, B AV1.
+        assert page.evaluate("[...document.querySelectorAll('details.advanced')].every(d => !d.open)")
+        for i in range(2):
+            page.locator('details.advanced > summary').nth(i).click()
+        page.wait_for_function("[...document.querySelectorAll('.advanced-toggles')].every(t => !t.hidden)", timeout=30000)
+        offered = page.evaluate("""[...document.querySelectorAll('.advanced')].map(a =>
+          [...a.querySelectorAll('[data-option]')].filter(l => !l.hidden).map(l => l.dataset.option))""")
+        assert offered == [['blockQp', 'temporalLayers', 'secondReference'], ['filmGrain', 'blockQp', 'temporalLayers']], offered
+        # Film grain and one parameter override on B: a bad line shows an inline error and
+        # is not applied; a good one restarts B with it over the preset.
         page.evaluate('window.workerConfigs.length = 0')
         before = page.evaluate('window.workerFrames.length')
         page.locator('.film-grain').nth(1).check()
         page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain)", timeout=10000)
+        overrides = page.locator('.param-text').nth(1)
+        overrides.fill('nope.nothing=1')
+        overrides.dispatch_event('change')
+        page.wait_for_function("document.querySelectorAll('.param-errors')[1].textContent.includes('Line 1: unknown parameter')")
+        overrides.fill('av1.chroma_delta_q = -12')
+        overrides.dispatch_event('change')
+        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain && c.overrides === 'av1.chroma_delta_q=-12')", timeout=10000)
+        assert page.evaluate("document.querySelectorAll('.param-errors')[1].textContent") == ''
         page.wait_for_function(f'window.workerFrames.length >= {before} + 8', timeout=60000)
-        assert not any(c['filmGrain'] for c in page.evaluate('window.workerConfigs') if c['codec'] != 'av1')
+        assert not any(c['filmGrain'] or c['overrides'] for c in page.evaluate('window.workerConfigs') if c['codec'] != 'av1')
+        search = page.locator('.param-search').nth(1)
+        search.fill('rate.aq_strength')
+        search.dispatch_event('input')
+        assert 'range 0 to 3' in page.locator('.param-doc').nth(1).inner_text()
+        # The effective settings and the equivalent CLI command.
+        page.locator('details.reproduce > summary').nth(1).click()
+        page.wait_for_function("document.querySelectorAll('.reproduce .cli')[1].textContent.startsWith('nanocodec encode')")
+        command = page.locator('.reproduce .cli').nth(1).inner_text()
+        for part in ('nanocodec encode --codec av1', '--bitrate 300', '--param av1.chroma_delta_q=-12', '--film-grain', '--output stream.ivf'):
+            assert part in command, command
         assert not errors, errors
         page.locator('#start').click()  # stop the clip before configuring the webcam run
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
@@ -180,7 +206,7 @@ try:
         summary = {'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
-                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'clip_variants':True}
+                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'advanced_overrides':True,'clip_variants':True}
         # A GL context that stays lost falls back to the CPU path on a fresh canvas (VVC in
         # both views here); the magnifier follows it.
         page.evaluate("document.querySelector('.viewport canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
