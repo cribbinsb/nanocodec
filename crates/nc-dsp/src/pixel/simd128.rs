@@ -5,8 +5,9 @@
 //! NEON kernels:
 //!
 //! - **SAD:** absolute difference as `sat(a - b) | sat(b - a)`, then
-//!   pairwise widening sums, widened to 32 bits after every row so no
-//!   16-bit lane overflows.
+//!   pairwise widening sums accumulated in 16-bit lanes across rows and
+//!   widened to 32 bits once per block (twice for 64x64; bound at
+//!   `rows_per_widen`).
 //! - **SATD:** vertical butterflies across rows, then horizontal stages from
 //!   even/odd lane shuffles. These give the same lane order as x86
 //!   `phaddw`.
@@ -17,7 +18,7 @@
 
 use core::arch::wasm32::{
     i16x8_abs, i16x8_add, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_add, u8x16_sub_sat,
-    u16x8_add, u16x8_extadd_pairwise_u8x16, u16x8_extend_low_u8x16, u16x8_splat, u32x4,
+    u16x8_add, u16x8_extadd_pairwise_u8x16, u16x8_extend_low_u8x16, u16x8_max, u16x8_splat, u32x4,
     u32x4_extadd_pairwise_u16x8, u32x4_extract_lane, u32x4_lt, u32x4_min, u32x4_splat, u64x2, v128,
     v128_bitselect, v128_load, v128_load64_zero, v128_or, v128_store,
 };
@@ -113,7 +114,29 @@ fn abs_diff_widened(a: v128, b: v128) -> v128 {
     u16x8_extadd_pairwise_u8x16(v128_or(u8x16_sub_sat(a, b), u8x16_sub_sat(b, a)))
 }
 
-/// SAD of one row group (all 16-byte chunks of it) widened to u32 lanes.
+/// 16-byte chunks per row of a `W`-wide block (one for widths 4 and 8,
+/// whose row groups fill one register).
+const fn chunks_per_group(width: usize) -> usize {
+    if width <= 16 { 1 } else { width / 16 }
+}
+
+/// Largest pair sum of two byte differences: what one chunk adds to a u16
+/// lane of [`abs_diff_widened`].
+const PAIR_SUM_MAX: usize = 2 * u8::MAX as usize;
+
+/// Rows of a `W`-wide block whose SADs fit the u16 accumulator lanes: a row
+/// group adds at most `chunks_per_group(W) * 510` to a lane, so 128 groups
+/// for widths up to 16, 64 for 32 and 32 for 64 (32 * 4 * 510 = 65280 <=
+/// 65535). Blocks are at most 64 rows (kernel contract), so every width but
+/// 64 fits one span and a 64-wide block needs at most two.
+const fn rows_per_widen(width: usize) -> usize {
+    u16::MAX as usize / (chunks_per_group(width) * PAIR_SUM_MAX) * rows_per_group(width)
+}
+
+/// Largest block height (kernel contract).
+const MAX_BLOCK_HEIGHT: usize = 64;
+
+/// SAD of one row group (all 16-byte chunks of it) as u16 pair sums.
 ///
 /// # Safety
 ///
@@ -127,8 +150,7 @@ unsafe fn group_sad<const W: usize>(
     ref_stride: usize,
 ) -> v128 {
     let mut row = u16x8_splat(0);
-    let chunks = if W <= 16 { 1 } else { W / 16 };
-    for c in 0..chunks {
+    for c in 0..chunks_per_group(W) {
         // SAFETY: forwarded caller guarantee.
         let (a, b) = unsafe {
             (
@@ -136,22 +158,28 @@ unsafe fn group_sad<const W: usize>(
                 load_group::<W>(rf, ref_stride, 16 * c),
             )
         };
-        // At most 4 chunks x 2 x 255 per lane: fits u16.
         row = u16x8_add(row, abs_diff_widened(a, b));
     }
-    u32x4_extadd_pairwise_u16x8(row)
+    row
 }
 
+/// SAD of rows `top..end` (at most [`rows_per_widen`]) of a `W`-wide block
+/// as u16 pair sums.
+///
+/// # Safety
+///
+/// The rows must be inside the block.
 #[target_feature(enable = "simd128")]
-unsafe fn sad<const W: usize>(
+#[inline]
+unsafe fn span_sad<const W: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    h: usize,
-) -> u32 {
-    let mut acc = u32x4_splat(0);
-    for y in (0..h).step_by(rows_per_group(W)) {
+    (top, end): (usize, usize),
+) -> v128 {
+    let mut narrow = u16x8_splat(0);
+    for y in (top..end).step_by(rows_per_group(W)) {
         // SAFETY: rows y..y + rows_per_group(W) are inside the block.
         let part = unsafe {
             group_sad::<W>(
@@ -161,22 +189,55 @@ unsafe fn sad<const W: usize>(
                 ref_stride,
             )
         };
-        acc = i32x4_add(acc, part);
+        narrow = u16x8_add(narrow, part);
+    }
+    narrow
+}
+
+/// SAD of a `W`-wide block. Row-group sums accumulate in u16 lanes and widen
+/// to u32 once per [`rows_per_widen`] rows, so once per block below 64x64
+/// and twice for 64x64: per 16-pixel row that is two saturating subtracts,
+/// an or, a pairwise widening add and a u16 add.
+#[target_feature(enable = "simd128")]
+unsafe fn sad<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+    h: usize,
+) -> u32 {
+    let span = rows_per_widen(W);
+    debug_assert!(h <= MAX_BLOCK_HEIGHT && h <= 2 * span);
+    // SAFETY: both spans are rows of the block.
+    let mut acc = u32x4_extadd_pairwise_u16x8(unsafe {
+        span_sad::<W>(src, src_stride, rf, ref_stride, (0, h.min(span)))
+    });
+    // Constant false below width 64, which keeps one span.
+    if span < MAX_BLOCK_HEIGHT && h > span {
+        // SAFETY: as above.
+        let rest = unsafe { span_sad::<W>(src, src_stride, rf, ref_stride, (span, h)) };
+        acc = i32x4_add(acc, u32x4_extadd_pairwise_u16x8(rest));
     }
     sum_u32_lanes(acc)
 }
 
+/// [`span_sad`] for four candidates sharing the source rows.
+///
+/// # Safety
+///
+/// The rows must be inside the block.
 #[target_feature(enable = "simd128")]
-unsafe fn sad_x4<const W: usize>(
+#[inline]
+unsafe fn span_sad_x4<const W: usize>(
     src: &[u8],
     src_stride: usize,
     refs: [&[u8]; 4],
     ref_stride: usize,
-    h: usize,
-) -> [u32; 4] {
-    let mut acc = [u32x4_splat(0); 4];
-    for y in (0..h).step_by(rows_per_group(W)) {
-        for (sum, rf) in acc.iter_mut().zip(refs) {
+    (top, end): (usize, usize),
+) -> [v128; 4] {
+    let mut narrow = [u16x8_splat(0); 4];
+    for y in (top..end).step_by(rows_per_group(W)) {
+        for (sum, rf) in narrow.iter_mut().zip(refs) {
             // SAFETY: rows y..y + rows_per_group(W) are inside the block.
             let part = unsafe {
                 group_sad::<W>(
@@ -186,7 +247,35 @@ unsafe fn sad_x4<const W: usize>(
                     ref_stride,
                 )
             };
-            *sum = i32x4_add(*sum, part);
+            *sum = u16x8_add(*sum, part);
+        }
+    }
+    narrow
+}
+
+/// Four-candidate SAD; the accumulation scheme of [`sad`] per candidate.
+#[target_feature(enable = "simd128")]
+unsafe fn sad_x4<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+    h: usize,
+) -> [u32; 4] {
+    let span = rows_per_widen(W);
+    debug_assert!(h <= MAX_BLOCK_HEIGHT && h <= 2 * span);
+    // SAFETY: both spans are rows of the block.
+    let first = unsafe { span_sad_x4::<W>(src, src_stride, refs, ref_stride, (0, h.min(span))) };
+    let mut acc = [u32x4_splat(0); 4];
+    for (wide, &sum) in acc.iter_mut().zip(&first) {
+        *wide = u32x4_extadd_pairwise_u16x8(sum);
+    }
+    // Constant false below width 64, which keeps one span.
+    if span < MAX_BLOCK_HEIGHT && h > span {
+        // SAFETY: as above.
+        let rest = unsafe { span_sad_x4::<W>(src, src_stride, refs, ref_stride, (span, h)) };
+        for (wide, &sum) in acc.iter_mut().zip(&rest) {
+            *wide = i32x4_add(*wide, u32x4_extadd_pairwise_u16x8(sum));
         }
     }
     // Closures do not inherit target features, so no `map` here.
@@ -533,23 +622,39 @@ unsafe fn hadamard_abs_sum<const N: usize>(
         butterflies(&mut d, N, half);
         half *= 2;
     }
-    let mut acc = u32x4_splat(0);
+    // Each last-stage vector holds pair maxima of at most 8160 (see
+    // `last_stage_abs_max`); an 8x8 tile adds four, at most 32640, so the
+    // sum stays in u16 lanes and widens once per tile.
+    let mut acc = u16x8_splat(0);
     if N == 4 {
-        // Two rows per register; two pairwise stages finish each row.
+        // Two rows per register; one pairwise stage, then the last.
         let a = i16x8_shuffle::<0, 1, 2, 3, 8, 9, 10, 11>(d[0], d[1]);
         let b = i16x8_shuffle::<0, 1, 2, 3, 8, 9, 10, 11>(d[2], d[3]);
         let (s1, d1) = pairwise_add_sub(a, b);
-        let (s2, d2) = pairwise_add_sub(s1, d1);
-        acc = i32x4_add(abs_widen(s2), abs_widen(d2));
+        acc = last_stage_abs_max(s1, d1);
     } else {
         for pair in d.as_chunks::<2>().0 {
             let (s1, d1) = pairwise_add_sub(pair[0], pair[1]);
             let (s2, d2) = pairwise_add_sub(s1, d1);
-            let (s3, d3) = pairwise_add_sub(s2, d2);
-            acc = i32x4_add(acc, i32x4_add(abs_widen(s3), abs_widen(d3)));
+            acc = u16x8_add(acc, last_stage_abs_max(s2, d2));
         }
     }
-    sum_u32_lanes(acc)
+    2 * sum_u32_lanes(u32x4_extadd_pairwise_u16x8(acc))
+}
+
+/// Half the absolute sum of the last Hadamard stage over `a | b`, whose
+/// butterflies pair adjacent lanes: `|x + y| + |x - y| = 2 * max(|x|, |y|)`,
+/// so the stage, both absolute values and their sum become one maximum of
+/// the even and odd lanes' absolute values (at most 8 * 4 * 255 = 8160
+/// before the last stage of an 8x8 tile). The NEON kernels do the same with
+/// `umaxp`.
+#[target_feature(enable = "simd128")]
+#[inline]
+fn last_stage_abs_max(a: v128, b: v128) -> v128 {
+    let (a, b) = (i16x8_abs(a), i16x8_abs(b));
+    let even = i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(a, b);
+    let odd = i16x8_shuffle::<1, 3, 5, 7, 9, 11, 13, 15>(a, b);
+    u16x8_max(even, odd)
 }
 
 /// One butterfly stage across the first `n` row registers.
@@ -572,14 +677,6 @@ fn pairwise_add_sub(a: v128, b: v128) -> (v128, v128) {
     let even = i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(a, b);
     let odd = i16x8_shuffle::<1, 3, 5, 7, 9, 11, 13, 15>(a, b);
     (i16x8_add(even, odd), i16x8_sub(even, odd))
-}
-
-/// |x| widened and summed in lane pairs to four u32 lanes. Values are at
-/// most 16320, so the absolute value is exact as u16.
-#[target_feature(enable = "simd128")]
-#[inline]
-fn abs_widen(x: v128) -> v128 {
-    u32x4_extadd_pairwise_u16x8(i16x8_abs(x))
 }
 
 /// The 4x4 SADs of a macroblock from this ISA's row kernel.

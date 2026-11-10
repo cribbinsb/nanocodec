@@ -247,11 +247,11 @@ unsafe fn sad_quads_8x8_row(
                 };
                 let diff = _mm256_sub_epi8(_mm256_max_epu8(a, b), _mm256_min_epu8(a, b));
                 // Unsigned byte differences times signed ones give pair
-                // sums <=510; the next sum covers four columns <=1020.
-                let pairs = _mm256_maddubs_epi16(diff, _mm256_set1_epi8(1));
-                let quarters = _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
-                *sum = _mm256_add_epi32(*sum, quarters);
+                // sums <= 510 per row; four rows stay <= 2040 in i16 lanes.
+                *sum = _mm256_add_epi16(*sum, _mm256_maddubs_epi16(diff, _mm256_set1_epi8(1)));
             }
+            // One widening sum per half: four columns' pair sums, <= 4080.
+            *sum = _mm256_madd_epi16(*sum, _mm256_set1_epi16(1));
         }
         // Each half is [b0 left/right, b1 left/right | b2, b3].
         // Interleave top/bottom into four [TL, TR, BL, BR] records.

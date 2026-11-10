@@ -2,7 +2,9 @@
 //!
 //! SAD uses `vabd` with pairwise widening accumulation (`vpadal`) into one
 //! 16-bit accumulator per 16-byte column, widened to 32 bits once per block
-//! (overflow bound at [`sad_wide`]). SATD mirrors the AVX2
+//! (overflow bound at [`sad_wide`]); widths 4 and 8 accumulate `vabal` into
+//! one 16-bit accumulator and reduce once per block (Jetson: 8x8 9.0 → 7.7
+//! ns, 8x32 34.1 → 26.1, four-candidate 8x8 42.0 → 29.9). SATD mirrors the AVX2
 //! structure: vertical butterflies across row registers, then horizontal
 //! stages on pairs of rows. Here pairwise add/sub is built from `uzp1`/`uzp2`
 //! (even/odd lanes), which yields exactly the lane order of x86 `phaddw`.
@@ -13,12 +15,11 @@
 //! loads need `unsafe`.
 
 use core::arch::aarch64::{
-    int16x8_t, uint8x8_t, uint16x8_t, vabal_u8, vabd_u8, vabdq_u8, vabsq_s16, vaddlvq_u16,
-    vaddq_s16, vaddv_u32, vaddvq_u32, vbslq_u32, vcltq_u32, vcombine_s16, vcreate_u8, vdup_n_u32,
-    vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8,
-    vld1q_u32, vminq_u32, vpadal_u16, vpadalq_u8, vpadalq_u16, vpaddl_u8, vpaddlq_u16, vpmaxq_u16,
-    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16,
-    vuzp2q_s16,
+    int16x8_t, uint8x8_t, uint16x8_t, vabal_u8, vabdq_u8, vabsq_s16, vaddlvq_u16, vaddq_s16,
+    vaddq_u16, vaddvq_u32, vbslq_u32, vcltq_u32, vcombine_s16, vcreate_u8, vdupq_n_u8, vdupq_n_u16,
+    vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8, vld1q_u32, vminq_u32, vpadalq_u8,
+    vpadalq_u16, vpaddlq_u16, vpmaxq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1q_u32,
+    vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16,
 };
 
 use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
@@ -51,6 +52,9 @@ pub(crate) fn pixel_fns() -> PixelFns {
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
         functions.sad_scan_16x16_even_rows = dot::sad_scan_16x16_even_rows;
+        functions.sad_x4[2] = dot::sad_x4_wide::<16>;
+        functions.sad_x4[3] = dot::sad_x4_wide::<32>;
+        functions.sad_x4[4] = dot::sad_x4_wide::<64>;
         functions.sad_grid_best_64x64 =
             [dot::sad_grid_best_64x64::<1>, dot::sad_grid_best_64x64::<2>];
     }
@@ -114,6 +118,11 @@ unsafe fn sad_w8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, h:
 }
 
 /// SAD for widths 4 and 8 (one 8-lane vector per load).
+///
+/// `vabal_u8` (`uabal`) adds each load's eight absolute differences into
+/// u16 lanes, one instruction per load, and the block reduces once with
+/// `vaddlvq_u16`. Bound: a lane gains at most 255 per load and a block is
+/// at most 64 loads (`MAX_BLOCK_HEIGHT`), 64 * 255 = 16320 < 65535.
 #[target_feature(enable = "neon")]
 unsafe fn sad_narrow<const W: usize>(
     src: &[u8],
@@ -122,7 +131,8 @@ unsafe fn sad_narrow<const W: usize>(
     ref_stride: usize,
     h: usize,
 ) -> u32 {
-    let mut acc = vdup_n_u32(0);
+    debug_assert!(h <= MAX_BLOCK_HEIGHT);
+    let mut acc = vdupq_n_u16(0);
     for y in (0..h).step_by(narrow_rows_per_load(W)) {
         // SAFETY: the rows loaded are inside the block (kernel contract).
         let (a, b) = unsafe {
@@ -131,16 +141,16 @@ unsafe fn sad_narrow<const W: usize>(
                 load_narrow::<W>(rf.as_ptr().add(y * ref_stride), ref_stride),
             )
         };
-        acc = vpadal_u16(acc, vpaddl_u8(vabd_u8(a, b)));
+        acc = vabal_u8(acc, a, b);
     }
-    vaddv_u32(acc)
+    vaddlvq_u16(acc)
 }
 
 /// Largest block height (kernel contract), used for the overflow bound below.
 const MAX_BLOCK_HEIGHT: usize = 64;
 
 /// Columns of 16 bytes in the widest (64-sample) block.
-const MAX_COLUMNS: usize = 4;
+pub(super) const MAX_COLUMNS: usize = 4;
 
 /// SAD for widths 16, 32 and 64.
 ///
@@ -192,7 +202,8 @@ fn widen_and_sum(cols: &[uint16x8_t]) -> u32 {
     vaddvq_u32(acc)
 }
 
-/// Four-candidate SAD for widths 4 and 8.
+/// Four-candidate SAD for widths 4 and 8; same accumulator scheme and
+/// overflow bound as [`sad_narrow`].
 #[target_feature(enable = "neon")]
 unsafe fn sad_x4_narrow<const W: usize>(
     src: &[u8],
@@ -201,22 +212,23 @@ unsafe fn sad_x4_narrow<const W: usize>(
     ref_stride: usize,
     h: usize,
 ) -> [u32; 4] {
-    let mut acc = [vdup_n_u32(0); 4];
+    debug_assert!(h <= MAX_BLOCK_HEIGHT);
+    let mut acc = [vdupq_n_u16(0); 4];
     for y in (0..h).step_by(narrow_rows_per_load(W)) {
         // SAFETY: the rows loaded are inside the block (kernel contract).
         let a = unsafe { load_narrow::<W>(src.as_ptr().add(y * src_stride), src_stride) };
         for (sum, rf) in acc.iter_mut().zip(refs) {
             // SAFETY: as above, for each candidate.
             let b = unsafe { load_narrow::<W>(rf.as_ptr().add(y * ref_stride), ref_stride) };
-            *sum = vpadal_u16(*sum, vpaddl_u8(vabd_u8(a, b)));
+            *sum = vabal_u8(*sum, a, b);
         }
     }
     // Closures do not inherit target features, so no `map` here.
     [
-        vaddv_u32(acc[0]),
-        vaddv_u32(acc[1]),
-        vaddv_u32(acc[2]),
-        vaddv_u32(acc[3]),
+        vaddlvq_u16(acc[0]),
+        vaddlvq_u16(acc[1]),
+        vaddlvq_u16(acc[2]),
+        vaddlvq_u16(acc[3]),
     ]
 }
 
@@ -613,14 +625,16 @@ unsafe fn hadamard_8x8_abs_sum(
     butterflies(&mut d, 1);
     butterflies(&mut d, 2);
     butterflies(&mut d, 4);
-    // Values stay below 8 * 8 * 255 = 16320, well inside i16.
-    let mut acc = vdupq_n_u32(0);
+    // Values stay below 8 * 8 * 255 = 16320, well inside i16. The four
+    // last-stage vectors hold pair maxima of at most 8160 each, so their
+    // sum (<= 32640) stays in u16 lanes and widens once per tile.
+    let mut acc = vdupq_n_u16(0);
     for pair in d.as_chunks::<2>().0 {
         let (s1, d1) = pairwise_add_sub(pair[0], pair[1]);
         let (s2, d2) = pairwise_add_sub(s1, d1);
-        acc = vpadalq_u16(acc, last_stage_abs_max(s2, d2));
+        acc = vaddq_u16(acc, last_stage_abs_max(s2, d2));
     }
-    2 * vaddvq_u32(acc)
+    2 * vaddlvq_u16(acc)
 }
 
 /// Half the absolute sum of the last Hadamard stage over `a | b`, whose

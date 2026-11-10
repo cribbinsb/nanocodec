@@ -8,6 +8,13 @@
 //! of blocks needs one pairwise add instead of lane extractions. Sums stay
 //! far below 2^32.
 //!
+//! The four-candidate SAD of blocks 16 to 64 wide (`sad_x4_wide`) runs
+//! `udot` too, one u32 accumulator per candidate and 16-byte column; the
+//! single-candidate SAD stays on `uadalp` (`neon::sad_wide`), where `udot`
+//! measured within noise (Jetson, 16x16 to 64x64: −2.1% to +1.3%) while
+//! the four-candidate form gained 16x8 −7.4%, 16x16 −6.8%, 32x32 −2.5%,
+//! 64x64 −12.0% (38.2 → 35.4, 60.2 → 56.1, 185.9 → 181.2, 726 → 639 ns).
+//!
 //! Jetson (`nc-checkasm --bench`, ns): 33-position scan 225 → 179, grid
 //! update 250 → 224 (every row) and 168 → 157 (even rows); h264-fast
 //! crowd / bodycam −1.4% / −1.7% cycles (jperf, 5 rounds). The 4x4 quadrant SADs
@@ -22,6 +29,7 @@ use core::arch::aarch64::{
 };
 
 use super::GridBest;
+use super::neon::MAX_COLUMNS;
 use crate::simd::neon_dot::udot;
 
 /// Positions of a scan measured together: their sums reduce in one
@@ -85,6 +93,50 @@ pub(super) unsafe fn sad_scan_16x16_even_rows(
         }
         *sad = vaddvq_u32(acc);
     }
+}
+
+/// Four-candidate SAD for widths 16, 32 and 64: one `udot` accumulator per
+/// candidate and 16-byte column (independent dependency chains), summed
+/// once per block. A u32 lane gains at most 4 * 255 per row, far below
+/// 2^32 over 64 rows.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn sad_x4_wide<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+    h: usize,
+) -> [u32; 4] {
+    let mut cols = [[vdupq_n_u32(0); MAX_COLUMNS]; 4];
+    for y in 0..h {
+        for c in 0..W / 16 {
+            // SAFETY: bytes 16c..16c + 16 of row y are inside the block.
+            let a = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride + 16 * c)) };
+            for (cand, rf) in cols.iter_mut().zip(refs) {
+                // SAFETY: as above, for each candidate.
+                let b = unsafe { vld1q_u8(rf.as_ptr().add(y * ref_stride + 16 * c)) };
+                cand[c] = sad_acc(cand[c], a, b);
+            }
+        }
+    }
+    // Closures do not inherit target features, so no `map` here.
+    [
+        sum_columns(&cols[0][..W / 16]),
+        sum_columns(&cols[1][..W / 16]),
+        sum_columns(&cols[2][..W / 16]),
+        sum_columns(&cols[3][..W / 16]),
+    ]
+}
+
+/// Sum every lane of a candidate's column accumulators.
+#[inline]
+#[target_feature(enable = "neon")]
+fn sum_columns(cols: &[uint32x4_t]) -> u32 {
+    let mut acc = vdupq_n_u32(0);
+    for &col in cols {
+        acc = core::arch::aarch64::vaddq_u32(acc, col);
+    }
+    vaddvq_u32(acc)
 }
 
 /// Lane-wise sum of a position's two accumulators.

@@ -38,9 +38,71 @@ pub(crate) unsafe fn residual<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
             && covers(pred.len(), pred_stride, h, W)
             && covers(out.len(), out_stride, h, W)
     );
-    let mut sum = V::acc_zero();
-    for r in 0..h {
+    // |src - pred| sums stay in i16 lanes for `span` rows and widen once per
+    // span instead of once per vector: one span covers every block up to
+    // 32 wide (`abs_rows_per_widen`), so only wider blocks loop over spans.
+    let span = abs_rows_per_widen(W, V::LANES);
+    if !SUM_ABS || span >= MAX_BLOCK_HEIGHT {
         // SAFETY: the assertion above covers rows `0..h` of `W` values.
+        let narrow = unsafe {
+            residual_rows::<V, W, SUM_ABS>(
+                src,
+                src_stride,
+                pred,
+                pred_stride,
+                out,
+                out_stride,
+                0..h,
+            )
+        };
+        return if SUM_ABS {
+            V::acc_sum(V::acc_add(V::acc_zero(), narrow)) as u32
+        } else {
+            0
+        };
+    }
+    let mut sum = V::acc_zero();
+    for top in (0..h).step_by(span) {
+        // SAFETY: as above.
+        let narrow = unsafe {
+            residual_rows::<V, W, SUM_ABS>(
+                src,
+                src_stride,
+                pred,
+                pred_stride,
+                out,
+                out_stride,
+                top..h.min(top + span),
+            )
+        };
+        sum = V::acc_add(sum, narrow);
+    }
+    V::acc_sum(sum) as u32
+}
+
+/// Largest block height (the kernels' contract).
+const MAX_BLOCK_HEIGHT: usize = 64;
+
+/// [`residual`] over `rows`, returning the rows' |src - pred| sums in i16
+/// lanes (zero unless `SUM_ABS`).
+///
+/// # Safety
+///
+/// `V`'s ISA must be available and the buffers must hold `rows` of `W`
+/// values at their strides.
+#[inline(always)]
+unsafe fn residual_rows<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    out: &mut [i16],
+    out_stride: usize,
+    rows: core::ops::Range<usize>,
+) -> V {
+    let mut narrow = V::splat(0);
+    for r in rows {
+        // SAFETY: guaranteed by the caller.
         let (source, prediction, difference) = unsafe {
             (
                 row::<W>(src, src_stride, r),
@@ -52,11 +114,19 @@ pub(crate) unsafe fn residual<V: I16Lanes, const W: usize, const SUM_ABS: bool>(
             let delta = V::load_u8(&source[c0..]).sub(V::load_u8(&prediction[c0..]));
             delta.store(&mut difference[c0..]);
             if SUM_ABS {
-                sum = V::acc_add(sum, delta.abs());
+                narrow = narrow.add(delta.abs());
             }
         }
     }
-    if SUM_ABS { V::acc_sum(sum) as u32 } else { 0 }
+    narrow
+}
+
+/// Rows of a `width`-wide block whose absolute 8-bit residuals fit an i16
+/// lane: a row adds at most 255 per vector, `width.div_ceil(lanes)`
+/// vectors, so 128 rows for one vector per row, 16 for 64 samples in
+/// 8-lane vectors (16 * 8 * 255 = 32640 <= 32767), 32 in 16-lane vectors.
+const fn abs_rows_per_widen(width: usize, lanes: usize) -> usize {
+    i16::MAX as usize / (width.div_ceil(lanes) * u8::MAX as usize)
 }
 
 /// `dst = clamp(dst + residual)` over a `W`-wide block of `h` rows.
