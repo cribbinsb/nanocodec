@@ -513,3 +513,14 @@ and `ContextModelling` as syntax references under the same license.
 `crates/nc-dsp/src/codec_txfm/vvc_inverse.rs` derives rectangular and dependent
 inverse-scaling parameters from the same BSD-Clear VVdeC `Quant` reference;
 it reuses the existing HEVC scaling and DCT-II kernels.
+
+`crates/nc-vvc/src/affine.rs` and `affine_candidates.rs` reimplement affine
+motion (sub-block vectors and their bandwidth fallback, sub-block prediction,
+the sub-block merge and affine AMVP candidate lists) with `UnitTools`
+(`setAllAffineMv`, `getAffineMergeCand`, `fillAffineMvpCand`,
+`xInheritedAffineMv`) and `InterPrediction::xPredAffineBlk` as references,
+the H.266 luma, affine luma and chroma interpolation taps in
+`crates/nc-dsp/src/mc/mod.rs` come from `InterpolationFilter`, and the
+affine-aware deblocking filter lengths and the 5-sample long filter in
+`crates/nc-vvc/src/filter.rs` and `crates/nc-dsp/src/vvc_deblock/` follow
+`LoopFilter`, all under the same license.

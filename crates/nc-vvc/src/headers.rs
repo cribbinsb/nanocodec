@@ -84,6 +84,34 @@ pub(crate) struct Tools {
     /// `sps_dep_quant_enabled_flag`; every slice then uses dependent
     /// quantisation (`dep_quant.rs`) instead of sign data hiding.
     pub dep_quant: bool,
+    /// `sps_affine_enabled_flag` and its model (`affine.rs`).
+    pub affine: AffineTool,
+}
+
+/// The affine motion an SPS enables (§7.4.3.4 `sps_affine_enabled_flag`,
+/// `sps_6param_affine_enabled_flag`); sub-block merge lists of
+/// `affine_candidates::MAX_SUBBLOCK_MERGE`, no affine AMVR, no PROF.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AffineTool {
+    #[default]
+    Off,
+    /// 4-parameter models only.
+    FourParameter,
+    /// 4- and 6-parameter models.
+    SixParameter,
+}
+
+impl AffineTool {
+    pub(crate) const ALL: [Self; 3] = [Self::Off, Self::FourParameter, Self::SixParameter];
+
+    pub(crate) fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    /// `sps_6param_affine_enabled_flag`.
+    pub(crate) fn six(self) -> bool {
+        self == Self::SixParameter
+    }
 }
 
 /// The SPS up to the VUI flag, around the chroma QP table: [`sps_head`],
@@ -219,7 +247,14 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     // sps_six_minus_max_num_merge_cand
     w.put_ue((6 - crate::motion::MAX_MERGE_CANDIDATES) as u32);
     w.put_bit(false); // SBT
-    w.put_bit(false); // affine
+    w.put_bit(tools.affine.enabled()); // sps_affine_enabled_flag
+    if tools.affine.enabled() {
+        // sps_five_minus_max_num_subblock_merge_cand
+        w.put_ue((5 - crate::affine_candidates::MAX_SUBBLOCK_MERGE) as u32);
+        w.put_bit(tools.affine.six()); // sps_6param_affine_enabled_flag
+        w.put_bit(false); // sps_affine_amvr_enabled_flag (AMVR is on)
+        w.put_bit(false); // sps_affine_prof_enabled_flag
+    }
     w.put_bit(false); // BCW
     w.put_bit(false); // CIIP
     if crate::motion::MAX_MERGE_CANDIDATES >= 2 {

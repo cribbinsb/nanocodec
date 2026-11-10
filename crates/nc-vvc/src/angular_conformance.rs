@@ -6,7 +6,7 @@ use crate::{
 };
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_dsp::Dsp;
-use nc_encoder::{Block, PredictionMode};
+use nc_encoder::Block;
 use std::process::Command;
 
 /// Round-to-nearest quantiser offset (1/512 step): the gate checks syntax,
@@ -156,23 +156,19 @@ impl ForcedFrame {
         syntax::block(
             &mut self.writer,
             &mut self.contexts,
-            (false, false),
-            &self.grid.predictors(&block),
+            (false, crate::headers::Tools::default()),
+            &self.grid.predictors(&block).contexts(),
             &syntax::Coding {
-                mode: PredictionMode::IntraDc,
+                inter: None,
                 cu: block,
                 levels,
-                merge: None,
                 skip: false,
-                mvp: 0,
-                amvr: crate::motion::Amvr::Quarter,
                 intra_mode: selected,
                 chroma_mode,
                 isp: None,
             },
         );
-        self.grid
-            .record(&block, PredictionMode::IntraDc, false, selected, &units);
+        self.grid.record(&block, None, false, selected, &units);
     }
     fn encode(mut self) -> (Vec<u8>, Vec<u8>) {
         for y in (0..64).step_by(32) {

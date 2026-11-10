@@ -2,12 +2,12 @@
 use crate::{
     contexts::Contexts,
     decoder_cabac::Reader,
-    motion::{Amvr, Predictors},
-    syntax::{Coding, merge_index},
+    headers::Tools,
+    motion::{Amvr, Motion, MotionGrid, Mv16, Predictors},
+    syntax::{Coding, Inter, InterSyntax, merge_index},
     transform_tree,
 };
 use nc_common::decode::{DecodeError, Result};
-use nc_encoder::{Mv, PredictionMode};
 
 /// Zero levels for the coefficient walk's encoder-side input, which a
 /// decoding walk reads but does not use: the largest TU's samples.
@@ -16,47 +16,36 @@ const ZERO_LEVELS: [i32; 1 << (2 * transform_tree::MAX_TB_LOG2)] =
 
 /// Coding unit `cu`; coefficient-free planes keep empty levels.
 /// Rectangular CUs (multi-type tree leaves) are inter only in our streams.
-/// `isp_enabled`: `sps_isp_enabled_flag`.
+/// `tools`: the SPS's optional tools; `grid`: the coded neighbours
+/// (affine candidate lists), whose regular predictors are `p`.
 pub(crate) fn block(
     r: &mut Reader<'_>,
     c: &mut Contexts,
-    (inter, isp_enabled): (bool, bool),
-    p: &Predictors,
+    (inter, tools): (bool, Tools),
+    (grid, p): (&MotionGrid, &Predictors),
     cu: nc_encoder::Block,
 ) -> Result<Coding> {
-    if inter && r.bin(&mut c.skip[p.skip_ctx])? {
-        let index = merge_index(r, c, 0)?;
-        return Ok(Coding {
-            mode: PredictionMode::Inter(p.merge[index]),
-            cu,
-            levels: Default::default(),
-            merge: Some(index),
-            skip: true,
-            mvp: 0,
-            amvr: Amvr::Quarter,
-            intra_mode: crate::intra::DC,
-            chroma_mode: crate::intra::DC,
-            isp: None,
-        });
-    }
-    let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
+    let neighbours = Neighbours { grid, p, cu, tools };
     let mut coding = Coding {
-        mode: PredictionMode::IntraDc,
+        inter: None,
         cu,
         levels: Default::default(),
-        merge: None,
         skip: false,
-        mvp: 0,
-        amvr: Amvr::Quarter,
         intra_mode: crate::intra::DC,
         chroma_mode: crate::intra::DC,
         isp: None,
     };
+    if inter && r.bin(&mut c.skip[p.skip_ctx])? {
+        coding.skip = true;
+        coding.inter = Some(merge_data(r, c, &neighbours)?);
+        return Ok(coding);
+    }
+    let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
     if intra && !cu.is_square() {
         return Err(DecodeError::Unsupported("VVC rectangular intra CU"));
     }
     if intra {
-        coding.isp = crate::isp::code_split(r, c, isp_enabled, &cu, None)?;
+        coding.isp = crate::isp::code_split(r, c, tools.isp, &cu, None)?;
         if coding.isp.is_some() && !crate::isp::supported(&cu) {
             return Err(DecodeError::Unsupported(
                 "VVC intra sub-partitions of this size",
@@ -74,31 +63,11 @@ pub(crate) fn block(
             coding.levels = isp_units(r, c, &cu, split)?;
             return Ok(coding);
         }
+    } else if r.bin(&mut c.merge)? {
+        coding.inter = Some(merge_data(r, c, &neighbours)?);
     } else {
-        if r.bin(&mut c.merge)? {
-            coding.merge = Some(merge_index(r, c, 0)?);
-        }
-        let mv = if let Some(index) = coding.merge {
-            p.merge[index]
-        } else {
-            let delta = read_mvd(r, c)?;
-            coding.mvp = usize::from(r.bin(&mut c.mvp)?);
-            if delta != [0; 2] {
-                coding.amvr = crate::syntax::amvr_precision(r, c, Amvr::Quarter)?;
-            }
-            let pred = p.amvp[coding.amvr as usize][coding.mvp];
-            let shift = coding.amvr.shift();
-            let component = |p: i16, d: i32| {
-                i16::try_from(i32::from(p) + (d << shift))
-                    .map_err(|_| DecodeError::Unsupported("VVC motion vector range"))
-            };
-            Mv {
-                x: component(pred.x, delta[0])?,
-                y: component(pred.y, delta[1])?,
-            }
-        };
-        coding.mode = PredictionMode::Inter(mv);
-        if coding.merge.is_none() && !r.bin(&mut c.root_cbf)? {
+        coding.inter = Some(amvp(r, c, &neighbours)?);
+        if !r.bin(&mut c.root_cbf)? {
             return Ok(coding);
         }
     }
@@ -112,6 +81,105 @@ pub(crate) fn block(
         }
     }
     Ok(coding)
+}
+
+/// What the motion syntax of CU `cu` derives its candidates from.
+struct Neighbours<'a> {
+    grid: &'a MotionGrid,
+    p: &'a Predictors,
+    cu: nc_encoder::Block,
+    tools: Tools,
+}
+
+/// §7.3.11.7 `merge_data` of a skip or merge CU.
+fn merge_data(r: &mut Reader<'_>, c: &mut Contexts, n: &Neighbours<'_>) -> Result<Inter> {
+    let subblock = crate::syntax::subblock_merge_signalled(n.tools, &n.cu)
+        && crate::syntax::subblock_merge_flag(r, c, n.p.affine_ctx, false)?;
+    if subblock {
+        let index = crate::syntax::subblock_merge_index(r, c, 0)?;
+        let list = crate::affine_candidates::merge_list(
+            n.grid,
+            &n.cu,
+            crate::affine_candidates::MAX_SUBBLOCK_MERGE,
+            n.tools.affine.six(),
+        );
+        return Ok(Inter {
+            motion: Motion::Affine(list[index]),
+            syntax: InterSyntax::SubblockMerge(index),
+        });
+    }
+    let index = merge_index(r, c, 0)?;
+    Ok(Inter {
+        motion: Motion::Vector(n.p.merge[index]),
+        syntax: InterSyntax::Merge(index),
+    })
+}
+
+/// The AMVP motion of an inter CU (§7.3.11.5: affine flags, MVDs,
+/// `mvp_l0_flag`, AMVR).
+fn amvp(r: &mut Reader<'_>, c: &mut Contexts, n: &Neighbours<'_>) -> Result<Inter> {
+    let six = if crate::syntax::affine_signalled(n.tools, &n.cu) {
+        crate::syntax::affine_flags(r, c, n.tools, n.p.affine_ctx, None)?
+    } else {
+        None
+    };
+    if let Some(six) = six {
+        return affine_amvp(r, c, n, six);
+    }
+    let mvd = read_mvd(r, c)?;
+    let mvp = usize::from(r.bin(&mut c.mvp)?);
+    let amvr = if mvd == [0; 2] {
+        Amvr::Quarter
+    } else {
+        crate::syntax::amvr_precision(r, c, Amvr::Quarter)?
+    };
+    let mv = add_mvd(n.p.amvp[amvr as usize][mvp], mvd, amvr)?;
+    Ok(Inter {
+        motion: Motion::Vector(mv),
+        syntax: InterSyntax::Amvp { mvp, amvr, mvd },
+    })
+}
+
+/// An affine AMVP CU of a `six`-parameter model: one MVD per control point,
+/// the later ones relative to the first (§8.5.5.? `cpMvLX`), quarter
+/// samples (no affine AMVR).
+fn affine_amvp(
+    r: &mut Reader<'_>,
+    c: &mut Contexts,
+    n: &Neighbours<'_>,
+    six: bool,
+) -> Result<Inter> {
+    let points = if six { 3 } else { 2 };
+    let mut mvd = [[0; 2]; 3];
+    for delta in &mut mvd[..points] {
+        *delta = read_mvd(r, c)?;
+    }
+    let mvp = usize::from(r.bin(&mut c.mvp)?);
+    let pred = crate::affine_candidates::amvp_list(n.grid, &n.cu, six)[mvp];
+    let mut cp = [Mv16::ZERO; 3];
+    for (i, point) in cp.iter_mut().enumerate().take(points) {
+        let first = if i == 0 { [0; 2] } else { mvd[0] };
+        let delta = [mvd[i][0] + first[0], mvd[i][1] + first[1]];
+        *point = add_mvd(pred.cp[i], delta, Amvr::Quarter)?;
+    }
+    Ok(Inter {
+        motion: Motion::Affine(crate::affine::Model { cp, six }),
+        syntax: InterSyntax::AffineAmvp { mvp, mvd },
+    })
+}
+
+/// Predictor `pred` plus difference `mvd` in `amvr` steps (§8.5.2.1:
+/// `uLX` wraps to 18 bits; our streams stay inside the range).
+fn add_mvd(pred: Mv16, mvd: [i32; 2], amvr: Amvr) -> Result<Mv16> {
+    let shift = amvr.shift();
+    let mv = Mv16 {
+        x: pred.x + (mvd[0] << shift),
+        y: pred.y + (mvd[1] << shift),
+    };
+    if mv.clip() != mv {
+        return Err(DecodeError::Unsupported("VVC motion vector range"));
+    }
+    Ok(mv)
 }
 
 /// §7.3.11.10 `transform_unit` of luma size `size`, as `syntax::transform_unit`.

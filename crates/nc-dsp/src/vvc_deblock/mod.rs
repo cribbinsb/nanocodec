@@ -17,34 +17,53 @@ fn sides(row: &[u8; 16]) -> ([i32; 8], [i32; 8]) {
         std::array::from_fn(|i| i32::from(row[8 + i])),
     )
 }
+/// The long filter's weights by distance from the edge, for a side of 3,
+/// 5 or 7 samples (§8.8.3.6.7 `fP`/`fQ`).
+fn long_weights(length: usize) -> &'static [i32] {
+    match length {
+        7 => &[59, 50, 41, 32, 23, 14, 5],
+        5 => &[58, 45, 32, 19, 6],
+        _ => &[53, 32, 11],
+    }
+}
+/// The long filter's clipping multiples of `tc` (halved) by distance from
+/// the edge (§8.8.3.6.7 `tCPD`/`tCQD`): a 5-sample side takes the first
+/// five of the 7-sample side's.
+fn long_limits(length: usize) -> &'static [i32] {
+    if length == 3 {
+        &[6, 4, 2]
+    } else {
+        &[6, 5, 4, 3, 2, 1, 1]
+    }
+}
+/// `refMiddle` of §8.8.3.6.7 for P and Q reaches `lengths`.
+fn long_middle(p: &[i32; 8], q: &[i32; 8], lengths: [usize; 2]) -> i32 {
+    let sum = |side: &[i32; 8], range: std::ops::Range<usize>| side[range].iter().sum::<i32>();
+    match (lengths[0].max(lengths[1]), lengths[0].min(lengths[1])) {
+        (7, 7) => (2 * (p[0] + q[0]) + sum(p, 1..7) + sum(q, 1..7) + 8) >> 4,
+        (5, 5) => (2 * (sum(p, 0..3) + sum(q, 0..3)) + p[3] + q[3] + p[4] + q[4] + 8) >> 4,
+        (7, 5) => (2 * (sum(p, 0..2) + sum(q, 0..2)) + sum(p, 2..6) + sum(q, 2..6) + 8) >> 4,
+        (5, 3) => (sum(p, 0..4) + sum(q, 0..4) + 4) >> 3,
+        _ => {
+            let (large, small) = if lengths[0] == 7 { (p, q) } else { (q, p) };
+            (2 * (large[0] + small[0])
+                + small[0]
+                + 2 * (small[1] + small[2])
+                + large[1]
+                + small[1]
+                + sum(large, 2..7)
+                + 8)
+                >> 4
+        }
+    }
+}
 fn long_filter(row: &mut [u8; 16], tc: i32, lengths: [usize; 2]) {
     let (p, q) = sides(row);
-    let middle = if lengths == [7, 7] {
-        (2 * (p[0] + q[0]) + p[1..7].iter().sum::<i32>() + q[1..7].iter().sum::<i32>() + 8) >> 4
-    } else {
-        let (large, small) = if lengths[0] == 7 { (&p, &q) } else { (&q, &p) };
-        (2 * (large[0] + small[0])
-            + small[0]
-            + 2 * (small[1] + small[2])
-            + large[1]
-            + small[1]
-            + large[2..7].iter().sum::<i32>()
-            + 8)
-            >> 4
-    };
+    let middle = long_middle(&p, &q, lengths);
     for (which, side) in [p, q].iter().enumerate() {
         let length = lengths[which];
         let far = (side[length - 1] + side[length] + 1) >> 1;
-        let weights: &[i32] = if length == 7 {
-            &[59, 50, 41, 32, 23, 14, 5]
-        } else {
-            &[53, 32, 11]
-        };
-        let limits: &[i32] = if length == 7 {
-            &[6, 5, 4, 3, 2, 1, 1]
-        } else {
-            &[6, 4, 2]
-        };
+        let (weights, limits) = (long_weights(length), long_limits(length));
         for i in 0..length {
             let value = (middle * weights[i] + far * (64 - weights[i]) + 32) >> 6;
             let index = if which == 0 { 7 - i } else { 8 + i };
@@ -87,11 +106,13 @@ fn short_filter(row: &mut [u8; 16], tc: i32, strong: bool, second: [bool; 2]) {
 }
 
 /// Filter four rows across a luma edge. Each row is p7..p0,q0..q7.
-/// `lengths` contains the maximum P/Q reach (3 or 7 samples), or 1 on both
-/// sides beside a transform block 4 samples across (§8.8.3.3: only the
-/// weak filter of p0 and q0, which reads p2..q2).
+/// `lengths` contains the maximum P/Q reach (§8.8.3.3 `maxFilterLengthP/Q`):
+/// 3, 5 or 7 samples on each side of a transform block edge (5 beside an
+/// affine CU), or the same 1 or 2 on both sides: 1 beside a transform block
+/// 4 samples across (only the weak filter of p0 and q0, which reads
+/// p2..q2), 1 or 2 on affine sub-block edges near a transform edge.
 /// # Panics
-/// If a reach is outside the supported square-block subset.
+/// If the reaches are not such a pair.
 pub fn vvc_deblock_luma(edge: &mut [[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) {
     match decision(edge, beta, tc, lengths) {
         LumaFilter::None => {}
@@ -116,7 +137,10 @@ enum LumaFilter {
 }
 
 fn decision(edge: &[[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) -> LumaFilter {
-    assert!(lengths == [1, 1] || lengths.iter().all(|&n| n == 3 || n == 7));
+    assert!(
+        lengths == [1, 1] || lengths == [2, 2] || lengths.iter().all(|&n| matches!(n, 3 | 5 | 7)),
+        "luma deblocking reaches {lengths:?}"
+    );
     let terms = [&edge[0], &edge[3]].map(|row| {
         let (p, q) = sides(row);
         LineTerms::new(&p, &q, lengths)
@@ -138,7 +162,7 @@ struct LineTerms {
     step: i32,
     /// `|p3 − p0| + |q3 − q0|`: flatness for the strong short filter.
     spread: i32,
-    /// Flatness out to p7 / q7 on sides longer than 3, for the long filter.
+    /// Flatness out to the reach on sides longer than 3, for the long filter.
     long_spread: i32,
 }
 
@@ -154,8 +178,10 @@ impl LineTerms {
         let spread = |side: &[i32], length: usize| {
             let mut value = (side[3] - side[0]).abs();
             if length > 3 {
-                value += (side[4] - side[5] - side[6] + side[7]).abs();
-                value = (value + (side[3] - side[7]).abs() + 1) >> 1;
+                if length == 7 {
+                    value += (side[4] - side[5] - side[6] + side[7]).abs();
+                }
+                value = (value + (side[3] - side[length]).abs() + 1) >> 1;
             }
             value
         };

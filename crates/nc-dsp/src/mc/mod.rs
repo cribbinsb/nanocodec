@@ -25,6 +25,11 @@
 //! result by `(x + 32) >> 6` (HEVC §8.5.3.3.4.2). A whole-sample position is
 //! a copy.
 //!
+//! **H.266** (H.266 §8.5.6.3): the same arithmetic over its own tables:
+//! 8-tap luma at sixteenth-sample positions, the 6-tap luma of 4x4 affine
+//! sub-blocks, and 4-tap chroma at 1/32-sample positions ([`SeparableTaps`];
+//! taps from `VVdeC` `InterpolationFilter`, BSD-3-Clause-Clear).
+//!
 //! **H.264** (H.264 §8.4.2.2): luma half-sample samples `b`, `h` from the
 //! 6-tap filter `(1, -5, 20, 20, -5, 1)` with `(x + 16) >> 5`, the centre
 //! `j` from the same filter over unrounded horizontal sums with
@@ -283,6 +288,120 @@ pub(crate) const HEVC_CHROMA: [[i16; 4]; 8] = [
     [-2, 10, 58, -2],
 ];
 
+/// H.266 luma filter `fL` by sixteenth-sample position (H.266 Table 27,
+/// `hpelIfIdx` 0): at quarter positions (4, 8, 12) it is HEVC's `fL`.
+pub(crate) const VVC_LUMA: [[i16; 8]; 16] = [
+    [0, 0, 0, 64, 0, 0, 0, 0],
+    [0, 1, -3, 63, 4, -2, 1, 0],
+    [-1, 2, -5, 62, 8, -3, 1, 0],
+    [-1, 3, -8, 60, 13, -4, 1, 0],
+    [-1, 4, -10, 58, 17, -5, 1, 0],
+    [-1, 4, -11, 52, 26, -8, 3, -1],
+    [-1, 3, -9, 47, 31, -10, 4, -1],
+    [-1, 4, -11, 45, 34, -10, 4, -1],
+    [-1, 4, -11, 40, 40, -11, 4, -1],
+    [-1, 4, -10, 34, 45, -11, 4, -1],
+    [-1, 4, -10, 31, 47, -9, 3, -1],
+    [-1, 3, -8, 26, 52, -11, 4, -1],
+    [0, 1, -5, 17, 58, -10, 4, -1],
+    [0, 1, -4, 13, 60, -8, 3, -1],
+    [0, 1, -3, 8, 62, -5, 2, -1],
+    [0, 1, -2, 4, 63, -3, 1, 0],
+];
+
+/// H.266 6-tap luma filter of 4x4 affine sub-blocks by sixteenth-sample
+/// position (H.266 Table 28), in an 8-tap window with zero outer taps.
+pub(crate) const VVC_AFFINE_LUMA: [[i16; 8]; 16] = [
+    [0, 0, 0, 64, 0, 0, 0, 0],
+    [0, 1, -3, 63, 4, -2, 1, 0],
+    [0, 1, -5, 62, 8, -3, 1, 0],
+    [0, 2, -8, 60, 13, -4, 1, 0],
+    [0, 3, -10, 58, 17, -5, 1, 0],
+    [0, 3, -11, 52, 26, -8, 2, 0],
+    [0, 2, -9, 47, 31, -10, 3, 0],
+    [0, 3, -11, 45, 34, -10, 3, 0],
+    [0, 3, -11, 40, 40, -11, 3, 0],
+    [0, 3, -10, 34, 45, -11, 3, 0],
+    [0, 3, -10, 31, 47, -9, 2, 0],
+    [0, 2, -8, 26, 52, -11, 3, 0],
+    [0, 1, -5, 17, 58, -10, 3, 0],
+    [0, 1, -4, 13, 60, -8, 2, 0],
+    [0, 1, -3, 8, 62, -5, 1, 0],
+    [0, 1, -2, 4, 63, -3, 1, 0],
+];
+
+/// H.266 chroma filter `fC` by 1/32-sample position (H.266 Table 33): at
+/// eighth positions (multiples of 4) it is HEVC's `fC`.
+pub(crate) const VVC_CHROMA: [[i16; 4]; 32] = [
+    [0, 64, 0, 0],
+    [-1, 63, 2, 0],
+    [-2, 62, 4, 0],
+    [-2, 60, 7, -1],
+    [-2, 58, 10, -2],
+    [-3, 57, 12, -2],
+    [-4, 56, 14, -2],
+    [-4, 55, 15, -2],
+    [-4, 54, 16, -2],
+    [-5, 53, 18, -2],
+    [-6, 52, 20, -2],
+    [-6, 49, 24, -3],
+    [-6, 46, 28, -4],
+    [-5, 44, 29, -4],
+    [-4, 42, 30, -4],
+    [-4, 39, 33, -4],
+    [-4, 36, 36, -4],
+    [-4, 33, 39, -4],
+    [-4, 30, 42, -4],
+    [-4, 29, 44, -5],
+    [-4, 28, 46, -6],
+    [-3, 24, 49, -6],
+    [-2, 20, 52, -6],
+    [-2, 18, 53, -5],
+    [-2, 16, 54, -4],
+    [-2, 15, 55, -4],
+    [-2, 14, 56, -4],
+    [-2, 12, 57, -3],
+    [-2, 10, 58, -2],
+    [-1, 7, 60, -2],
+    [0, 4, 62, -2],
+    [0, 2, 63, -1],
+];
+
+/// One separable HEVC-style filter table (HEVC §8.5.3.3.3, H.266
+/// §8.5.6.3): `N` taps at each sub-sample position, an unrounded first
+/// pass, `>> 6` after the second and uni-prediction rounding. The kernels
+/// of every such table share `generic::hevc` (SIMD) and
+/// `scalar::hevc_separable`.
+pub(crate) trait SeparableTaps<const N: usize> {
+    /// The taps by sub-sample position.
+    const TABLE: &'static [[i16; N]];
+}
+/// HEVC `fL`.
+pub(crate) struct HevcLumaTaps;
+impl SeparableTaps<8> for HevcLumaTaps {
+    const TABLE: &'static [[i16; 8]] = &HEVC_LUMA;
+}
+/// HEVC `fC`.
+pub(crate) struct HevcChromaTaps;
+impl SeparableTaps<4> for HevcChromaTaps {
+    const TABLE: &'static [[i16; 4]] = &HEVC_CHROMA;
+}
+/// H.266 `fL`.
+pub(crate) struct VvcLumaTaps;
+impl SeparableTaps<8> for VvcLumaTaps {
+    const TABLE: &'static [[i16; 8]] = &VVC_LUMA;
+}
+/// H.266 affine sub-block luma.
+pub(crate) struct VvcAffineLumaTaps;
+impl SeparableTaps<8> for VvcAffineLumaTaps {
+    const TABLE: &'static [[i16; 8]] = &VVC_AFFINE_LUMA;
+}
+/// H.266 `fC`.
+pub(crate) struct VvcChromaTaps;
+impl SeparableTaps<4> for VvcChromaTaps {
+    const TABLE: &'static [[i16; 4]] = &VVC_CHROMA;
+}
+
 /// H.264 luma half-sample filter (H.264 §8.4.2.2.1).
 pub(crate) const H264_TAPS: [i16; 6] = [1, -5, 20, 20, -5, 1];
 
@@ -303,6 +422,13 @@ pub enum Filter {
     H264Luma,
     /// H.264 bilinear chroma, eighth-sample positions.
     H264Chroma,
+    /// H.266 8-tap luma, sixteenth-sample positions.
+    VvcLuma,
+    /// H.266 6-tap luma of 4x4 affine sub-blocks (an 8-tap window),
+    /// sixteenth-sample positions.
+    VvcAffineLuma,
+    /// H.266 4-tap chroma, 1/32-sample positions.
+    VvcChroma,
 }
 
 impl Filter {
@@ -310,8 +436,13 @@ impl Filter {
     #[must_use]
     pub const fn taps(self) -> usize {
         match self {
-            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp | Filter::HevcLuma => 8,
-            Filter::HevcChroma => 4,
+            Filter::Av1
+            | Filter::Av1Smooth
+            | Filter::Av1Sharp
+            | Filter::HevcLuma
+            | Filter::VvcLuma
+            | Filter::VvcAffineLuma => 8,
+            Filter::HevcChroma | Filter::VvcChroma => 4,
             Filter::H264Luma => 6,
             Filter::H264Chroma => 2,
         }
@@ -321,8 +452,13 @@ impl Filter {
     #[must_use]
     pub const fn before(self) -> usize {
         match self {
-            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp | Filter::HevcLuma => 3,
-            Filter::HevcChroma => 1,
+            Filter::Av1
+            | Filter::Av1Smooth
+            | Filter::Av1Sharp
+            | Filter::HevcLuma
+            | Filter::VvcLuma
+            | Filter::VvcAffineLuma => 3,
+            Filter::HevcChroma | Filter::VvcChroma => 1,
             Filter::H264Luma => 2,
             Filter::H264Chroma => 0,
         }
@@ -332,9 +468,14 @@ impl Filter {
     #[must_use]
     pub const fn positions(self) -> usize {
         match self {
-            Filter::Av1 | Filter::Av1Smooth | Filter::Av1Sharp => 16,
+            Filter::Av1
+            | Filter::Av1Smooth
+            | Filter::Av1Sharp
+            | Filter::VvcLuma
+            | Filter::VvcAffineLuma => 16,
             Filter::HevcLuma | Filter::H264Luma => 4,
             Filter::HevcChroma | Filter::H264Chroma => 8,
+            Filter::VvcChroma => 32,
         }
     }
 }
@@ -396,6 +537,9 @@ pub(crate) struct McFns {
     pub hevc_chroma: [ConvolveFn; 5],
     pub h264_luma: [ConvolveFn; 5],
     pub h264_chroma: [ConvolveFn; 5],
+    pub vvc_luma: [ConvolveFn; 5],
+    pub vvc_affine_luma: [ConvolveFn; 5],
+    pub vvc_chroma: [ConvolveFn; 5],
 }
 
 impl McFns {
@@ -408,6 +552,9 @@ impl McFns {
             Filter::HevcChroma => &self.hevc_chroma,
             Filter::H264Luma => &self.h264_luma,
             Filter::H264Chroma => &self.h264_chroma,
+            Filter::VvcLuma => &self.vvc_luma,
+            Filter::VvcAffineLuma => &self.vvc_affine_luma,
+            Filter::VvcChroma => &self.vvc_chroma,
         }
     }
 }

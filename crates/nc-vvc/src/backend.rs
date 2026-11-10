@@ -1,8 +1,13 @@
 //! VVC backend callbacks for the ordinary shared-engine partition walk.
 use crate::coding_tree::{Allowed, TreeSplit};
 use crate::{
-    cabac::CabacWriter, chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter,
-    inter_intra::InterIntraSearch, motion::MotionGrid, recon, syntax, transform_tree,
+    cabac::CabacWriter,
+    chroma_qp::ChromaQpTable,
+    contexts::Contexts,
+    headers, inter,
+    inter_intra::InterIntraSearch,
+    motion::{Motion, MotionGrid, Mv16},
+    recon, syntax, transform_tree,
 };
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
@@ -10,6 +15,8 @@ use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
     Mv, PartitionShape, PredictionMode, ShapeSet, TimingSignal,
 };
+
+mod motion_choice;
 
 nc_encoder::param_group! {
     /// Directional intra search budget for the experimental VVC backend.
@@ -61,6 +68,24 @@ nc_encoder::param_group! {
             "with vvc.isp, 1 also tries sub-partitions on intra CUs of P pictures (they still code the flag): more search",
         isp_modes: 1.0, [1.0, 2.0],
             "with vvc.isp, the whole-CU directions tried as sub-partitions: 1 the best, 2 also the runner-up (more search)",
+        // Default off until screened (docs/handoff/vvc.md "vvc-quality4").
+        affine: 0.0, [0.0, 2.0],
+            "affine motion (sps_affine_enabled_flag): 0 off, 1 4-parameter models (zoom and rotation), 2 also 6-parameter; CUs from 8x8 may merge an affine model from their neighbours and CUs from 16x16 may code one, predicted per 4x4 sub-block: sharper motion, more search",
+        affine_merge: 1.0, [0.0, 1.0],
+            "with vvc.affine, 1 tries the sub-block merge candidates of every inter CU from 8x8: more search",
+        affine_amvp: 1.0, [0.0, 1.0],
+            "with vvc.affine, 1 fits an affine model to inter CUs from 16x16 (Gauss-Newton steps on the prediction's gradients): more search",
+        affine_iterations: 4.0, [1.0, 8.0],
+            "with vvc.affine_amvp, Gauss-Newton steps per start model: higher fits better, more search",
+        // 0.4 keeps 68% of the fitted models' SATD gain (weighted by their
+        // CUs' cost) at 11% of the inter area (bodycam_bc1, antare,
+        // airport, crowd_mot17_09, 30 f at 300 kbps; docs/handoff/vvc.md).
+        affine_amvp_gate: 0.4, [0.0, 4.0],
+            "with vvc.affine_amvp, fit affine models only to CUs whose vector predicts them worse than this luma SATD per sample over √λ: lower fits more CUs, more search",
+        // 0.1 keeps 90% of the merged models' SATD gain (weighted as for
+        // the AMVP gate) at 83% of the candidate area.
+        affine_merge_gate: 0.1, [0.0, 4.0],
+            "with vvc.affine_merge, try sub-block merge candidates only on CUs whose vector predicts them worse than this luma SATD per sample over √λ: lower tries more CUs, more search",
         alf: 0.0, [0.0, 1.0],
             "1 enables the luma adaptive loop filter with its 16 fixed filter sets, chosen per CTB by squared error and rate: sharper, more filter work",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
@@ -212,6 +237,23 @@ struct IspSearch {
     inter: bool,
 }
 
+/// How affine motion is searched (`vvc.affine_*`).
+#[derive(Debug, Clone, Copy)]
+struct AffineSearch {
+    /// `vvc.affine_merge`: sub-block merge candidates are tried.
+    merge: bool,
+    /// `vvc.affine_amvp`: affine AMVP models are fitted.
+    amvp: bool,
+    /// `vvc.affine_iterations`: refinement steps per start model.
+    iterations: usize,
+    /// `vvc.affine_amvp_gate`: the vector's luma SATD per sample over √λ
+    /// above which models are fitted.
+    amvp_gate: f32,
+    /// `vvc.affine_merge_gate`: the same, above which sub-block merge
+    /// candidates are tried.
+    merge_gate: f32,
+}
+
 /// How ALF parameters are searched (`vvc.alf_*`).
 #[derive(Debug, Clone, Copy)]
 struct AlfSearch {
@@ -280,6 +322,8 @@ pub struct VvcBackend {
     inter_intra_search: InterIntraSearch,
     /// How intra sub-partitions are searched (`vvc.isp_*`).
     isp_search: IspSearch,
+    /// How affine motion is searched (`vvc.affine_*`).
+    affine_search: AffineSearch,
     /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
     dep_quant_lambda: [f32; 3],
     /// `quant.trellis`: trellis quantisation of every coded transform block.
@@ -297,6 +341,36 @@ impl VvcParams {
         IspSearch {
             modes: self.isp_modes.round() as usize,
             inter: self.isp_inter >= 0.5,
+        }
+    }
+
+    /// The SPS's optional tools.
+    fn tools(&self) -> headers::Tools {
+        headers::Tools {
+            alf: self.alf >= 0.5,
+            isp: self.isp >= 0.5,
+            dep_quant: self.dep_quant >= 0.5,
+            affine: self.affine_tool(),
+        }
+    }
+
+    /// How affine motion is searched.
+    fn affine_search(&self) -> AffineSearch {
+        AffineSearch {
+            merge: self.affine_merge >= 0.5,
+            amvp: self.affine_amvp >= 0.5,
+            iterations: self.affine_iterations.round() as usize,
+            amvp_gate: self.affine_amvp_gate,
+            merge_gate: self.affine_merge_gate,
+        }
+    }
+
+    /// The affine motion the SPS enables (`vvc.affine`).
+    fn affine_tool(&self) -> headers::AffineTool {
+        match self.affine.round() as u8 {
+            0 => headers::AffineTool::Off,
+            1 => headers::AffineTool::FourParameter,
+            _ => headers::AffineTool::SixParameter,
         }
     }
 
@@ -448,15 +522,12 @@ impl CodecBackend for VvcBackend {
                 params.dep_quant_key_scale,
             ],
             isp_search: params.isp_search(),
+            affine_search: params.affine_search(),
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
             sao: Vec::new(),
-            tools: headers::Tools {
-                alf: params.alf >= 0.5,
-                isp: params.isp >= 0.5,
-                dep_quant: params.dep_quant >= 0.5,
-            },
+            tools: params.tools(),
             alf: Vec::new(),
             alf_search: AlfSearch::new(&params),
             current: None,
@@ -552,13 +623,19 @@ impl CodecBackend for VvcBackend {
         Some(sse as f32 + self.lambda * (coefficient_bits + mode_bits))
     }
 
+    // Merge candidates off the quarter-sample grid (merged from affine
+    // neighbours) are not offered: the engine prices quarter samples only.
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let p = self.cache_predictors(block);
-        out.extend(p.merge);
-        out.extend(p.amvp[crate::motion::Amvr::Quarter as usize]);
+        out.extend(p.merge.iter().filter_map(|mv| mv.quarter()));
+        out.extend(
+            p.amvp[crate::motion::Amvr::Quarter as usize]
+                .iter()
+                .filter_map(|mv| mv.quarter()),
+        );
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        Some(self.cache_predictors(block).merge[0])
+        self.cache_predictors(block).merge[0].quarter()
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let p = self
@@ -582,15 +659,7 @@ impl CodecBackend for VvcBackend {
                     + isp
                     + c.chroma_mode.bits(false)
             }
-            PredictionMode::Inter(mv) if let Some(index) = merge_position(&p, mv) => {
-                c.skip[p.skip_ctx].bits(true) + syntax::merge_index_bits(c, index)
-            }
-            PredictionMode::Inter(mv) => {
-                c.skip[p.skip_ctx].bits(false)
-                    + c.intra[p.intra_ctx].bits(false)
-                    + c.merge.bits(false)
-                    + syntax::amvp_coding(c, &p, mv).2
-            }
+            PredictionMode::Inter(mv) => self.vector_bits(block, &p, Mv16::from_quarter(mv)),
         }
     }
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -677,6 +746,15 @@ impl CodecBackend for VvcBackend {
     ) {
         let (intra_mode, chroma_mode, isp) =
             self.intra_directions(block, decision.mode, source, reconstruction);
+        let motion = match decision.mode {
+            PredictionMode::IntraDc => None,
+            PredictionMode::Inter(mv) => Some(self.choose_motion(
+                block,
+                Mv16::from_quarter(mv),
+                source,
+                reference.expect("inter frame reference"),
+            )),
+        };
         if self.inter && decision.mode == PredictionMode::IntraDc {
             self.inter_intra_search.add(block);
         }
@@ -699,16 +777,15 @@ impl CodecBackend for VvcBackend {
                 continue;
             }
             let shift = usize::from(plane != PlaneIndex::Y);
-            let inter_prediction = match decision.mode {
-                PredictionMode::IntraDc => None,
-                PredictionMode::Inter(mv) => Some(self.inter_prediction(
+            let inter_prediction = motion.map(|motion| {
+                self.inter_prediction(
                     block,
-                    mv,
+                    &motion,
                     plane,
                     reference.expect("inter frame reference"),
-                )),
-            };
-            let quant = quantizers.plane(plane, decision.mode == PredictionMode::IntraDc);
+                )
+            });
+            let quant = quantizers.plane(plane, motion.is_none());
             for (index, tu) in transform_tree::units(block).enumerate() {
                 let prediction = match &inter_prediction {
                     Some(prediction) if tu == *block => prediction,
@@ -749,7 +826,7 @@ impl CodecBackend for VvcBackend {
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
         }
-        self.push_leaf(block, decision.mode, levels, (intra_mode, chroma_mode, isp));
+        self.push_leaf(block, motion, levels, (intra_mode, chroma_mode, isp));
         self.current = None;
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
@@ -834,12 +911,15 @@ impl CodecBackend for VvcBackend {
                     )
                     .expect("an allowed split");
                 }
-                syntax::Item::Leaf { predictors, coding } => {
+                syntax::Item::Leaf {
+                    contexts: neighbours,
+                    coding,
+                } => {
                     syntax::block(
                         &mut cabac,
                         &mut contexts,
-                        (self.inter, self.tools.isp),
-                        predictors,
+                        (self.inter, self.tools),
+                        neighbours,
                         coding,
                     );
                 }
@@ -878,7 +958,7 @@ impl CodecBackend for VvcBackend {
 }
 
 /// The `merge_idx` of the first merge candidate equal to `mv`.
-fn merge_position(p: &crate::motion::Predictors, mv: Mv) -> Option<usize> {
+fn merge_position(p: &crate::motion::Predictors, mv: Mv16) -> Option<usize> {
     p.merge.iter().position(|&candidate| candidate == mv)
 }
 
@@ -896,37 +976,70 @@ impl VvcBackend {
     fn push_leaf(
         &mut self,
         block: &Block,
-        mode: PredictionMode,
+        motion: Option<Motion>,
         levels: [Vec<i32>; 3],
         (intra_mode, chroma_mode, isp): (u8, u8, Option<crate::isp::Split>),
     ) {
         let p = self.motion.predictors(block);
-        let (merge, (amvr, mvp, _)) = match mode {
-            PredictionMode::IntraDc => (None, Default::default()),
-            PredictionMode::Inter(mv) => (
-                merge_position(&p, mv),
-                syntax::amvp_coding(&self.contexts, &p, mv),
-            ),
-        };
+        let inter = motion.map(|motion| syntax::Inter {
+            motion,
+            syntax: self.inter_syntax(block, &p, motion),
+        });
         let coded = transform_tree::coded_units(block, isp, &levels);
-        let skip = merge.is_some() && !coded.any();
+        let merged = inter.is_some_and(|i| {
+            matches!(
+                i.syntax,
+                syntax::InterSyntax::Merge(_) | syntax::InterSyntax::SubblockMerge(_)
+            )
+        });
+        let skip = merged && !coded.any();
         self.items.push(syntax::Item::Leaf {
-            predictors: p,
+            contexts: p.contexts(),
             coding: syntax::Coding {
-                mode,
+                inter,
                 cu: *block,
                 levels,
-                merge,
                 skip,
-                mvp,
-                amvr,
                 intra_mode,
                 chroma_mode,
                 isp,
             },
         });
-        self.motion.record(block, mode, skip, intra_mode, &coded);
+        self.motion
+            .record(block, motion.as_ref(), skip, intra_mode, &coded);
     }
+
+    /// The cheapest signalling of inter CU motion `motion` given the CU's
+    /// predictors `p`: a merge candidate equal to it, else AMVP.
+    fn inter_syntax(
+        &self,
+        block: &Block,
+        p: &crate::motion::Predictors,
+        motion: Motion,
+    ) -> syntax::InterSyntax {
+        match motion {
+            Motion::Vector(mv) => {
+                if let Some(index) = merge_position(p, mv) {
+                    return syntax::InterSyntax::Merge(index);
+                }
+                let (amvr, mvp, _) = syntax::amvp_coding(&self.contexts, p, mv);
+                syntax::InterSyntax::Amvp {
+                    mvp,
+                    amvr,
+                    mvd: syntax::mvd_of(mv, p.amvp[amvr as usize][mvp], amvr),
+                }
+            }
+            Motion::Affine(model) => {
+                if let Some(index) = self.subblock_merge_position(block, &model) {
+                    return syntax::InterSyntax::SubblockMerge(index);
+                }
+                let preds = crate::affine_candidates::amvp_list(&self.motion, block, model.six);
+                let (mvp, mvd, _) = syntax::affine_amvp_coding(&self.contexts, &preds, &model);
+                syntax::InterSyntax::AffineAmvp { mvp, mvd }
+            }
+        }
+    }
+
     /// Quantise one transform unit of `plane` at `(x, y)` against its
     /// `prediction` (trellis at the plane's λ when on) and store its
     /// reconstruction; returns its levels (empty, allocating nothing, when
@@ -1018,28 +1131,26 @@ impl VvcBackend {
         hit
     }
 
-    /// The inter prediction of `plane` of CU `block` at `mv`: the engine's
-    /// cached luma when it matches.
+    /// The inter prediction of `plane` of CU `block` at `motion`: the
+    /// engine's cached luma when it matches.
     fn inter_prediction(
         &mut self,
         block: &Block,
-        mv: Mv,
+        motion: &Motion,
         plane: PlaneIndex,
         reference: &Picture,
     ) -> Vec<u8> {
-        let shift = usize::from(plane != PlaneIndex::Y);
-        let (x, y) = (block.x >> shift, block.y >> shift);
-        let (w, h) = (block.width() >> shift, block.height() >> shift);
-        let mut prediction = vec![0; w * h];
-        let ref_plane = reference.plane(plane);
-        if plane == PlaneIndex::Y && self.take_cached_luma(block, mv, &mut prediction) {
-            // The engine's exact ranking already interpolated it.
-        } else if plane == PlaneIndex::Y {
-            inter::predict_luma(&self.dsp, ref_plane, x, y, w, h, mv, &mut prediction);
-        } else {
-            inter::predict_chroma(&self.dsp, ref_plane, x, y, w, h, mv, &mut prediction);
+        if plane == PlaneIndex::Y
+            && let Motion::Vector(mv) = motion
+            && let Some(mv) = mv.quarter()
+        {
+            let mut prediction = vec![0; block.area()];
+            if self.take_cached_luma(block, mv, &mut prediction) {
+                // The engine's exact ranking already interpolated it.
+                return prediction;
+            }
         }
-        prediction
+        inter::predict_cu(&self.dsp, reference, plane, block, motion)
     }
 
     /// `block`'s predictors, kept for the engine's following `mode_bits`.

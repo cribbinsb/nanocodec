@@ -5,8 +5,8 @@
 
 use super::generic;
 use super::{
-    Av1Family, CompoundFns, ConvolveFn, HEVC_CHROMA, HEVC_LUMA, McFns, PrepFn, Regular, Sharp,
-    Smooth,
+    Av1Family, CompoundFns, ConvolveFn, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular,
+    SeparableTaps, Sharp, Smooth, VvcAffineLumaTaps, VvcChromaTaps, VvcLumaTaps,
 };
 use crate::simd::simd128::{I16x4, I16x8};
 
@@ -30,20 +30,8 @@ pub(crate) fn mc_fns() -> McFns {
         av1: av1_family::<Regular>(),
         av1_smooth: av1_family::<Smooth>(),
         av1_sharp: av1_family::<Sharp>(),
-        hevc_luma: [
-            hevc_luma_w4,
-            hevc_luma_w8,
-            hevc_luma_w16,
-            hevc_luma_w32,
-            hevc_luma_w64,
-        ],
-        hevc_chroma: [
-            hevc_chroma_w4,
-            hevc_chroma_w8,
-            hevc_chroma_w16,
-            hevc_chroma_w32,
-            hevc_chroma_w64,
-        ],
+        hevc_luma: separable_family::<HevcLumaTaps, 8>(),
+        hevc_chroma: separable_family::<HevcChromaTaps, 4>(),
         h264_luma: [
             h264_luma_w4,
             h264_luma_w8,
@@ -58,7 +46,21 @@ pub(crate) fn mc_fns() -> McFns {
             h264_chroma_w32,
             h264_chroma_w64,
         ],
+        vvc_luma: separable_family::<VvcLumaTaps, 8>(),
+        vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
+        vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
     }
+}
+
+/// The kernels of separable table `T` by width class.
+fn separable_family<T: SeparableTaps<N>, const N: usize>() -> [ConvolveFn; 5] {
+    [
+        separable_w4::<T, N>,
+        separable_w8::<T, N>,
+        separable_w16::<T, N>,
+        separable_w32::<T, N>,
+        separable_w64::<T, N>,
+    ]
 }
 
 /// The AV1 kernels of filter family `F` by width class.
@@ -114,7 +116,7 @@ compound_kernels!(I16x8, 64, prep_w64, average_w64);
 
 /// Defines the five prediction kernels of one width on one lane type.
 macro_rules! width_kernels {
-    ($lanes:ty, $width:literal, $av1:ident, $hevc_luma:ident, $hevc_chroma:ident,
+    ($lanes:ty, $width:literal, $av1:ident, $separable:ident,
      $h264_luma:ident, $h264_chroma:ident) => {
         unsafe fn $av1<F: Av1Family>(
             src: &[u8],
@@ -129,7 +131,7 @@ macro_rules! width_kernels {
             unsafe { generic::av1_convolve::<$lanes, F>(src, ss, dst, ds, $width, h, fx, fy) }
         }
 
-        unsafe fn $hevc_luma(
+        unsafe fn $separable<T: SeparableTaps<N>, const N: usize>(
             src: &[u8],
             ss: usize,
             dst: &mut [u8],
@@ -138,24 +140,9 @@ macro_rules! width_kernels {
             fx: usize,
             fy: usize,
         ) {
-            let (tx, ty) = (&HEVC_LUMA[fx], &HEVC_LUMA[fy]);
-
+            let (tx, ty) = (&T::TABLE[fx], &T::TABLE[fy]);
             // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::hevc::<$lanes, 8>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy)) }
-        }
-
-        unsafe fn $hevc_chroma(
-            src: &[u8],
-            ss: usize,
-            dst: &mut [u8],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            let (tx, ty) = (&HEVC_CHROMA[fx], &HEVC_CHROMA[fy]);
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::hevc::<$lanes, 4>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy)) }
+            unsafe { generic::hevc::<$lanes, N>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy)) }
         }
 
         unsafe fn $h264_luma(
@@ -186,30 +173,13 @@ macro_rules! width_kernels {
     };
 }
 
-width_kernels!(
-    I16x4,
-    4,
-    av1_w4,
-    hevc_luma_w4,
-    hevc_chroma_w4,
-    h264_luma_w4,
-    h264_chroma_w4
-);
-width_kernels!(
-    I16x8,
-    8,
-    av1_w8,
-    hevc_luma_w8,
-    hevc_chroma_w8,
-    h264_luma_w8,
-    h264_chroma_w8
-);
+width_kernels!(I16x4, 4, av1_w4, separable_w4, h264_luma_w4, h264_chroma_w4);
+width_kernels!(I16x8, 8, av1_w8, separable_w8, h264_luma_w8, h264_chroma_w8);
 width_kernels!(
     I16x8,
     16,
     av1_w16,
-    hevc_luma_w16,
-    hevc_chroma_w16,
+    separable_w16,
     h264_luma_w16,
     h264_chroma_w16
 );
@@ -217,8 +187,7 @@ width_kernels!(
     I16x8,
     32,
     av1_w32,
-    hevc_luma_w32,
-    hevc_chroma_w32,
+    separable_w32,
     h264_luma_w32,
     h264_chroma_w32
 );
@@ -226,8 +195,7 @@ width_kernels!(
     I16x8,
     64,
     av1_w64,
-    hevc_luma_w64,
-    hevc_chroma_w64,
+    separable_w64,
     h264_luma_w64,
     h264_chroma_w64
 );

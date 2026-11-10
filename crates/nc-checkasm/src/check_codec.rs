@@ -14,7 +14,7 @@ use crate::check::{CheckReport, MAX_EXTRA_STRIDE, PATTERNS, TestBlock, fill};
 use crate::rng::Rng;
 
 /// Every prediction filter.
-const FILTERS: [Filter; 7] = [
+const FILTERS: [Filter; 10] = [
     Filter::Av1,
     Filter::Av1Smooth,
     Filter::Av1Sharp,
@@ -22,6 +22,9 @@ const FILTERS: [Filter; 7] = [
     Filter::HevcChroma,
     Filter::H264Luma,
     Filter::H264Chroma,
+    Filter::VvcLuma,
+    Filter::VvcAffineLuma,
+    Filter::VvcChroma,
 ];
 /// The AV1 filter families (compound prediction).
 const AV1_FILTERS: [Filter; 3] = [Filter::Av1, Filter::Av1Smooth, Filter::Av1Sharp];

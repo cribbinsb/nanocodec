@@ -3,8 +3,8 @@
 //! HEVC and H.264 follow their equations case by case.
 
 use super::{
-    Av1Family, CompoundFns, H264_TAPS, HEVC_CHROMA, HEVC_LUMA, McFns, PrepFn, Regular, Sharp,
-    Smooth, TAPS,
+    Av1Family, CompoundFns, H264_TAPS, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular,
+    SeparableTaps, Sharp, Smooth, TAPS, VvcAffineLumaTaps, VvcChromaTaps, VvcLumaTaps,
 };
 
 pub(crate) fn mc_fns() -> McFns {
@@ -26,20 +26,8 @@ pub(crate) fn mc_fns() -> McFns {
         av1: av1_family::<Regular>(),
         av1_smooth: av1_family::<Smooth>(),
         av1_sharp: av1_family::<Sharp>(),
-        hevc_luma: [
-            hevc_luma::<4>,
-            hevc_luma::<8>,
-            hevc_luma::<16>,
-            hevc_luma::<32>,
-            hevc_luma::<64>,
-        ],
-        hevc_chroma: [
-            hevc_chroma::<4>,
-            hevc_chroma::<8>,
-            hevc_chroma::<16>,
-            hevc_chroma::<32>,
-            hevc_chroma::<64>,
-        ],
+        hevc_luma: separable_family::<HevcLumaTaps, 8>(),
+        hevc_chroma: separable_family::<HevcChromaTaps, 4>(),
         h264_luma: [
             h264_luma::<4>,
             h264_luma::<8>,
@@ -54,7 +42,21 @@ pub(crate) fn mc_fns() -> McFns {
             h264_chroma::<32>,
             h264_chroma::<64>,
         ],
+        vvc_luma: separable_family::<VvcLumaTaps, 8>(),
+        vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
+        vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
     }
+}
+
+/// The kernels of separable table `T` by width class.
+fn separable_family<T: SeparableTaps<N>, const N: usize>() -> [super::ConvolveFn; 5] {
+    [
+        separable::<T, N, 4>,
+        separable::<T, N, 8>,
+        separable::<T, N, 16>,
+        separable::<T, N, 32>,
+        separable::<T, N, 64>,
+    ]
 }
 
 /// `InterRound0` and `InterRound1` for 8-bit, non-compound prediction.
@@ -185,7 +187,7 @@ fn hevc_round(value: i32) -> u8 {
     clip_u8((value + 32) >> 6)
 }
 
-fn hevc_luma<const W: usize>(
+fn separable<T: SeparableTaps<N>, const N: usize, const W: usize>(
     src: &[u8],
     ss: usize,
     dst: &mut [u8],
@@ -194,36 +196,14 @@ fn hevc_luma<const W: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
-    hevc_separable::<W, 8>(
+    hevc_separable::<W, N>(
         src,
         ss,
         dst,
         ds,
         h,
-        &HEVC_LUMA[frac_x],
-        &HEVC_LUMA[frac_y],
-        frac_x,
-        frac_y,
-    );
-}
-
-fn hevc_chroma<const W: usize>(
-    src: &[u8],
-    ss: usize,
-    dst: &mut [u8],
-    ds: usize,
-    h: usize,
-    frac_x: usize,
-    frac_y: usize,
-) {
-    hevc_separable::<W, 4>(
-        src,
-        ss,
-        dst,
-        ds,
-        h,
-        &HEVC_CHROMA[frac_x],
-        &HEVC_CHROMA[frac_y],
+        &T::TABLE[frac_x],
+        &T::TABLE[frac_y],
         frac_x,
         frac_y,
     );
@@ -357,6 +337,9 @@ mod tests {
             Filter::HevcChroma,
             Filter::H264Luma,
             Filter::H264Chroma,
+            Filter::VvcLuma,
+            Filter::VvcAffineLuma,
+            Filter::VvcChroma,
         ] {
             for fx in 0..filter.positions() {
                 for fy in 0..filter.positions() {
@@ -388,6 +371,9 @@ mod tests {
             Filter::HevcChroma,
             Filter::H264Luma,
             Filter::H264Chroma,
+            Filter::VvcLuma,
+            Filter::VvcAffineLuma,
+            Filter::VvcChroma,
         ] {
             let mut out = [0u8; 64];
             #[allow(unsafe_code)]

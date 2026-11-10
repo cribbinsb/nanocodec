@@ -8,6 +8,14 @@ use nc_common::{Picture, PlaneIndex};
 /// except the P side at a horizontal CTU boundary (line-buffer limit).
 const LARGE_BLOCK: usize = 32;
 const LONG_REACH: usize = 7;
+/// §8.8.3.3: the long filter reaches at most 5 samples into an affine CU.
+const AFFINE_LONG_REACH: usize = 5;
+/// §8.8.3.3: affine sub-block edges (not transform edges) every 8
+/// samples take reach 2 next to the CU's first sub-block edge or within 8
+/// samples of a transform edge or the CU's end, else 3.
+const SUB_BLOCK_NEAR_REACH: usize = 2;
+/// Strength of a sub-block edge whose two sides move apart (§8.8.3.5).
+const MOTION_STRENGTH: u8 = 1;
 /// Edge segment length: luma decisions are made per 4 lines (§8.8.3).
 const SEGMENT: usize = 4;
 /// Smallest CU side (the minimum quadtree node).
@@ -50,22 +58,86 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                     x += MIN_CU;
                     continue;
                 };
-                let block_end = tu.x + tu.width();
-                let segments = if !horizontal {
-                    x..x + 1
-                } else if y == tu.y {
-                    x..block_end.min(picture.width())
-                } else {
-                    x..x
-                };
-                for x in segments.step_by(MIN_CU) {
+                let block_end = (tu.x + tu.width()).min(picture.width());
+                let affine = grid.affine_cu(x, y);
+                if !horizontal {
                     edge(dsp, picture, grid, qp, (x, y), horizontal);
+                    if let Some(cu) = &affine {
+                        for x in (x + MIN_CU..block_end).step_by(MIN_CU) {
+                            sub_block_edge(dsp, picture, grid, qp[0], cu, (x, y), horizontal);
+                        }
+                    }
+                } else if y == tu.y {
+                    for x in (x..block_end).step_by(MIN_CU) {
+                        edge(dsp, picture, grid, qp, (x, y), horizontal);
+                    }
+                } else if let Some(cu) = &affine {
+                    for x in (x..block_end).step_by(MIN_CU) {
+                        sub_block_edge(dsp, picture, grid, qp[0], cu, (x, y), horizontal);
+                    }
                 }
                 if let Some(split) = grid.narrow_sub_partitions(x, y) {
                     sub_partition_edges(picture, qp[0], (&tu, split), y, horizontal);
                 }
-                x = block_end;
+                x = tu.x + tu.width();
             }
+        }
+    }
+}
+
+/// `tC` (§8.8.3.6.2, 8-bit) at `qp` for boundary strength `bs` (1 or 2).
+fn tc(qp: u32, bs: u8) -> i32 {
+    (TC[qp as usize + 2 * (usize::from(bs) - 1)] + 2) >> 2
+}
+
+/// Filter the luma of the edge between two affine sub-blocks at `(x, y)`
+/// inside CU `cu` (8 lines; §8.8.3.2: sub-block edges on the 8-sample
+/// grid that are not transform edges), segment by segment where the
+/// vectors across it differ by half a sample or more.
+fn sub_block_edge(
+    dsp: &nc_dsp::Dsp,
+    picture: &mut Picture,
+    grid: &MotionGrid,
+    qp: u32,
+    cu: &nc_encoder::Block,
+    (x, y): (usize, usize),
+    horizontal: bool,
+) {
+    let tu = crate::transform_tree::unit_of(cu);
+    let (offset, size, transform) = if horizontal {
+        (y - cu.y, cu.height(), tu.height())
+    } else {
+        (x - cu.x, cu.width(), tu.width())
+    };
+    if offset.is_multiple_of(transform) {
+        return; // a transform edge: `edge` filters it
+    }
+    let transform_edge = |at: usize| at < size && at.is_multiple_of(transform);
+    let near = offset == MIN_CU
+        || transform_edge(offset - MIN_CU)
+        || offset + MIN_CU >= size
+        || transform_edge(offset + MIN_CU);
+    let reach = if near {
+        SUB_BLOCK_NEAR_REACH
+    } else {
+        SHORT_REACH
+    };
+    let beta = BETA[qp as usize];
+    let mut view = picture.plane_mut(PlaneIndex::Y).view_mut();
+    for (segment, moved) in grid
+        .segment_motion((x, y), horizontal)
+        .into_iter()
+        .enumerate()
+    {
+        if moved {
+            let along = SEGMENT * segment;
+            let at = if horizontal {
+                (x + along, y)
+            } else {
+                (x, y + along)
+            };
+            let tc = tc(qp, MOTION_STRENGTH);
+            dsp.vvc_deblock_luma_segment(&mut view, at, !horizontal, beta, tc, [reach; 2]);
         }
     }
 }
@@ -81,51 +153,81 @@ fn edge(
     (x, y): (usize, usize),
     horizontal: bool,
 ) {
-    let Some((sizes, strength)) = grid.deblocking_edge(x, y, horizontal) else {
+    let Some(edge) = grid.deblocking_edge(x, y, horizontal) else {
         return;
     };
     let boundary = horizontal && y.is_multiple_of(grid.ctu_size());
-    for plane in PlaneIndex::ALL {
-        let bs = strength[plane as usize];
+    luma_edge(dsp, picture, qp[0], (x, y), horizontal, &edge, boundary);
+    for plane in [PlaneIndex::U, PlaneIndex::V] {
+        let bs = edge.chroma[plane as usize - 1];
         if bs == 0 {
             continue;
         }
-        let qp = qp[usize::from(plane != PlaneIndex::Y)] as usize;
-        let tc = (TC[qp + 2 * (usize::from(bs) - 1)] + 2) >> 2;
-        let beta = BETA[qp];
-        if plane == PlaneIndex::Y && sizes[0].iter().any(|&s| s <= NARROW_BLOCK) {
-            narrow_luma_edge(picture, (x, y), horizontal, beta, tc);
-        } else if plane == PlaneIndex::Y {
-            let lengths = [
-                if sizes[0][0] >= LARGE_BLOCK && !boundary {
-                    LONG_REACH
-                } else {
-                    SHORT_REACH
-                },
-                if sizes[0][1] >= LARGE_BLOCK {
-                    LONG_REACH
-                } else {
-                    SHORT_REACH
-                },
-            ];
-            let mut view = picture.plane_mut(plane).view_mut();
-            dsp.vvc_deblock_luma_edge(&mut view, (x, y), !horizontal, beta, tc, lengths);
-        } else {
-            let perp = if horizontal { y } else { x };
-            let large = sizes[1].iter().all(|&s| s >= 16);
-            if !perp.is_multiple_of(16) || (bs == 1 && !large) {
-                continue;
-            }
-            for segment in [0, SEGMENT] {
-                let (x, y) = if horizontal {
-                    (x / 2 + segment / 2, y / 2)
-                } else {
-                    (x / 2, y / 2 + segment / 2)
-                };
-                let mut samples = gather::<2, 8>(picture, plane, x, y, horizontal);
-                dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
-                store(picture, plane, x, y, horizontal, &samples);
-            }
+        let tc = tc(qp[1], bs);
+        let beta = BETA[qp[1] as usize];
+        let perp = if horizontal { y } else { x };
+        let large = edge.sizes[1].iter().all(|&s| s >= 16);
+        if !perp.is_multiple_of(16) || (bs == 1 && !large) {
+            continue;
+        }
+        for segment in [0, SEGMENT] {
+            let (x, y) = if horizontal {
+                (x / 2 + segment / 2, y / 2)
+            } else {
+                (x / 2, y / 2 + segment / 2)
+            };
+            let mut samples = gather::<2, 8>(picture, plane, x, y, horizontal);
+            dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
+            store(picture, plane, x, y, horizontal, &samples);
+        }
+    }
+}
+
+/// The luma of transform edge `edge` at `(x, y)`: per 4-line segment at its
+/// own strength, with the reaches its transform sizes and CUs allow.
+fn luma_edge(
+    dsp: &nc_dsp::Dsp,
+    picture: &mut Picture,
+    qp: u32,
+    (x, y): (usize, usize),
+    horizontal: bool,
+    edge: &crate::motion::Edge,
+    boundary: bool,
+) {
+    if edge.luma == [0; 2] {
+        return;
+    }
+    let beta = BETA[qp as usize];
+    let sizes = edge.sizes[0];
+    if sizes.iter().any(|&s| s <= NARROW_BLOCK) {
+        // Only beside intra sub-partitions: intra, one strength.
+        narrow_luma_edge(picture, (x, y), horizontal, beta, tc(qp, edge.luma[0]));
+        return;
+    }
+    let reach = |side: usize| {
+        let long = sizes[side] >= LARGE_BLOCK && !(side == 0 && boundary);
+        match (long, edge.affine[side]) {
+            (false, _) => SHORT_REACH,
+            (true, false) => LONG_REACH,
+            (true, true) => AFFINE_LONG_REACH,
+        }
+    };
+    let lengths = [reach(0), reach(1)];
+    let mut view = picture.plane_mut(PlaneIndex::Y).view_mut();
+    if edge.luma[0] == edge.luma[1] {
+        let tc = tc(qp, edge.luma[0]);
+        dsp.vvc_deblock_luma_edge(&mut view, (x, y), !horizontal, beta, tc, lengths);
+        return;
+    }
+    for (segment, bs) in edge.luma.into_iter().enumerate() {
+        if bs > 0 {
+            let along = SEGMENT * segment;
+            let at = if horizontal {
+                (x + along, y)
+            } else {
+                (x, y + along)
+            };
+            dsp.vvc_deblock_luma_segment(&mut view, at, !horizontal, beta, tc(qp, bs), lengths);
         }
     }
 }
@@ -142,10 +244,9 @@ fn sub_partition_edges(
     y: usize,
     horizontal: bool,
 ) {
-    const INTRA_STRENGTH: usize = 2;
-    let qp = qp as usize;
-    let tc = (TC[qp + 2 * (INTRA_STRENGTH - 1)] + 2) >> 2;
-    let beta = BETA[qp];
+    const INTRA_STRENGTH: u8 = 2;
+    let tc = tc(qp, INTRA_STRENGTH);
+    let beta = BETA[qp as usize];
     let parts = crate::isp::parts(cu, split);
     match (split, horizontal) {
         (crate::isp::Split::Vertical, false) => {

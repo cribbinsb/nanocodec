@@ -8,26 +8,47 @@ use crate::{
     cabac::CabacWriter,
     coeff::Bins,
     contexts::Contexts,
-    motion::{Amvr, MAX_MERGE_CANDIDATES, Predictors},
+    motion::{Amvr, MAX_MERGE_CANDIDATES, Motion, Mv16, Predictors},
     transform_tree,
 };
 use nc_common::decode::Result;
-use nc_encoder::Mv;
+
+/// How an inter CU's motion is signalled (§7.3.11.5, §7.3.11.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InterSyntax {
+    /// Regular merge candidate `merge_idx` (a skip CU when no residual).
+    Merge(usize),
+    /// Sub-block (affine) merge candidate `merge_subblock_idx`.
+    SubblockMerge(usize),
+    /// Affine AMVP: `mvp_l0_flag` and the MVD of each control point
+    /// (quarter samples; the second and third are coded relative to the
+    /// first, §7.4.11.7).
+    AffineAmvp { mvp: usize, mvd: [[i32; 2]; 3] },
+    /// AMVP: `mvp_l0_flag`, the MVD precision, and the MVD in its steps.
+    Amvp {
+        mvp: usize,
+        amvr: Amvr,
+        mvd: [i32; 2],
+    },
+}
+
+/// A coded inter CU's motion and its signalling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Inter {
+    pub motion: Motion,
+    pub syntax: InterSyntax,
+}
 
 /// Backend syntax choice for an engine-selected prediction mode.
 #[derive(Debug, Clone)]
 pub(crate) struct Coding {
-    pub mode: nc_encoder::PredictionMode,
+    /// The CU's motion; `None` for an intra CU.
+    pub inter: Option<Inter>,
     /// The coding unit (its luma size sets the transform units).
     pub cu: nc_encoder::Block,
     /// Levels by plane, in `transform_tree` layout.
     pub levels: [Vec<i32>; 3],
-    /// `merge_idx` of a merge (or skip) CU; `None` for AMVP and intra.
-    pub merge: Option<usize>,
     pub skip: bool,
-    pub mvp: usize,
-    /// The MVD precision of an AMVP CU.
-    pub amvr: Amvr,
     pub intra_mode: u8,
     pub chroma_mode: u8,
     /// The intra sub-partitions of an intra CU (`isp.rs`), if split.
@@ -49,51 +70,73 @@ pub(crate) enum Item {
         split: crate::coding_tree::TreeSplit,
     },
     Leaf {
-        predictors: crate::motion::Predictors,
+        contexts: crate::motion::CuContexts,
         coding: Coding,
     },
 }
 
-/// Coding unit `coding`; `isp_enabled`: `sps_isp_enabled_flag`.
+/// Coding unit `coding` in a picture with (`inter`) or without P slices,
+/// with the SPS's optional `tools`.
 pub(crate) fn block(
     w: &mut CabacWriter,
     c: &mut Contexts,
-    (inter, isp_enabled): (bool, bool),
-    p: &crate::motion::Predictors,
+    (inter, tools): (bool, crate::headers::Tools),
+    p: &crate::motion::CuContexts,
     coding: &Coding,
 ) {
-    use nc_encoder::PredictionMode;
     let &Coding {
-        mode,
+        inter: motion,
         cu,
         ref levels,
-        merge,
         skip,
-        mvp,
-        amvr,
         intra_mode,
         chroma_mode,
         isp,
     } = coding;
-    let intra = mode == PredictionMode::IntraDc;
+    let intra = motion.is_none();
     if inter {
         w.encode_bin(&mut c.skip[p.skip_ctx], skip);
         if skip {
-            merge_index(w, c, merge.expect("a skip CU merges")).expect("valid merge index");
+            let syntax = motion.expect("a skip CU merges").syntax;
+            merge_data(w, c, tools, p, &cu, syntax);
             return;
         }
         w.encode_bin(&mut c.intra[p.intra_ctx], intra);
     }
-    if let PredictionMode::Inter(mv) = mode {
-        w.encode_bin(&mut c.merge, merge.is_some());
-        if let Some(index) = merge {
-            merge_index(w, c, index).expect("valid merge index");
+    if let Some(Inter { motion, syntax }) = motion {
+        let merged = matches!(
+            syntax,
+            InterSyntax::Merge(_) | InterSyntax::SubblockMerge(_)
+        );
+        w.encode_bin(&mut c.merge, merged);
+        if merged {
+            merge_data(w, c, tools, p, &cu, syntax);
         } else {
-            let delta = mvd(mv, p.amvp[amvr as usize][mvp], amvr);
-            write_mvd(w, c, delta);
-            w.encode_bin(&mut c.mvp, mvp != 0);
-            if delta != [0; 2] {
-                amvr_precision(w, c, amvr).expect("valid AMVR precision");
+            if affine_signalled(tools, &cu) {
+                let model = match motion {
+                    Motion::Affine(model) => Some(model.six),
+                    Motion::Vector(_) => None,
+                };
+                affine_flags(w, c, tools, p.affine_ctx, model).expect("valid affine flags");
+            }
+            match syntax {
+                InterSyntax::Amvp { mvp, amvr, mvd } => {
+                    write_mvd(w, c, mvd);
+                    w.encode_bin(&mut c.mvp, mvp != 0);
+                    if mvd != [0; 2] {
+                        amvr_precision(w, c, amvr).expect("valid AMVR precision");
+                    }
+                }
+                InterSyntax::AffineAmvp { mvp, mvd } => {
+                    let Motion::Affine(model) = motion else {
+                        unreachable!("affine AMVP codes an affine model");
+                    };
+                    for &delta in &mvd[..model.points()] {
+                        write_mvd(w, c, delta);
+                    }
+                    w.encode_bin(&mut c.mvp, mvp != 0);
+                }
+                InterSyntax::Merge(_) | InterSyntax::SubblockMerge(_) => unreachable!(),
             }
             let present = levels.iter().flatten().any(|&v| v != 0);
             w.encode_bin(&mut c.root_cbf, present);
@@ -102,7 +145,7 @@ pub(crate) fn block(
             }
         }
     } else {
-        crate::isp::code_split(w, c, isp_enabled, &cu, isp).expect("valid ISP flags");
+        crate::isp::code_split(w, c, tools.isp, &cu, isp).expect("valid ISP flags");
         crate::intra::mode(w, c, p.mpm, intra_mode, isp.is_some()).expect("valid intra mode");
         crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
     }
@@ -187,6 +230,104 @@ fn isp_units(
     }
 }
 
+/// §7.3.11.7 `merge_data` of a skip or merge CU (`syntax` a merge).
+fn merge_data(
+    w: &mut CabacWriter,
+    c: &mut Contexts,
+    tools: crate::headers::Tools,
+    p: &crate::motion::CuContexts,
+    cu: &nc_encoder::Block,
+    syntax: InterSyntax,
+) {
+    let subblock = match syntax {
+        InterSyntax::SubblockMerge(index) => Some(index),
+        _ => None,
+    };
+    if subblock_merge_signalled(tools, cu) {
+        subblock_merge_flag(w, c, p.affine_ctx, subblock.is_some()).expect("valid flag");
+    }
+    match (syntax, subblock) {
+        (_, Some(index)) => {
+            subblock_merge_index(w, c, index).expect("valid sub-block merge index");
+        }
+        (InterSyntax::Merge(index), None) => {
+            merge_index(w, c, index).expect("valid merge index");
+        }
+        _ => unreachable!("merge_data codes a merge"),
+    }
+}
+
+/// Whether CU `cu` codes `merge_subblock_flag` (§7.3.11.7:
+/// `MaxNumSubblockMergeCand` > 0, at least 8x8).
+pub(crate) fn subblock_merge_signalled(
+    tools: crate::headers::Tools,
+    cu: &nc_encoder::Block,
+) -> bool {
+    tools.affine.enabled() && cu.width() >= 8 && cu.height() >= 8
+}
+
+/// Whether AMVP CU `cu` codes `inter_affine_flag` (§7.3.11.5: at least
+/// 16x16).
+pub(crate) fn affine_signalled(tools: crate::headers::Tools, cu: &nc_encoder::Block) -> bool {
+    tools.affine.enabled() && cu.width() >= 16 && cu.height() >= 16
+}
+
+/// `merge_subblock_flag` at context `ctx` (affine neighbours).
+pub(crate) fn subblock_merge_flag(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    ctx: usize,
+    subblock: bool,
+) -> Result<bool> {
+    io.bin(&mut c.subblock_merge[ctx], subblock)
+}
+
+/// §7.3.11.7 `merge_subblock_idx`: truncated unary up to
+/// `MaxNumSubblockMergeCand` − 1, the first bin context coded, the rest
+/// bypass (§9.3.4.2, Table 132).
+pub(crate) fn subblock_merge_index(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    index: usize,
+) -> Result<usize> {
+    let last = crate::affine_candidates::MAX_SUBBLOCK_MERGE - 1;
+    if !io.bin(&mut c.subblock_merge_idx, index > 0)? {
+        return Ok(0);
+    }
+    let mut decoded = 1;
+    while decoded < last && io.bypass(u32::from(index > decoded), 1)? == 1 {
+        decoded += 1;
+    }
+    Ok(decoded)
+}
+
+/// Estimated bits of a sub-block merge: the flag and index.
+pub(crate) fn subblock_merge_bits(c: &Contexts, ctx: usize, index: usize) -> f32 {
+    let last = crate::affine_candidates::MAX_SUBBLOCK_MERGE - 1;
+    c.subblock_merge[ctx].bits(true)
+        + c.subblock_merge_idx.bits(index > 0)
+        + index.min(last - 1) as f32
+}
+
+/// `inter_affine_flag` (context `ctx`) and, with 6-parameter models
+/// enabled, `cu_affine_type_flag` of an AMVP CU: `six` is `None` for a
+/// translational CU, else whether its model has 6 parameters.
+pub(crate) fn affine_flags(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    tools: crate::headers::Tools,
+    ctx: usize,
+    six: Option<bool>,
+) -> Result<Option<bool>> {
+    if !io.bin(&mut c.affine[ctx], six.is_some())? {
+        return Ok(None);
+    }
+    if !tools.affine.six() {
+        return Ok(Some(false));
+    }
+    io.bin(&mut c.affine_type, six == Some(true)).map(Some)
+}
+
 /// §7.3.10.7 `merge_idx`: truncated unary up to `MaxNumMergeCand` − 1, the
 /// first bin context coded (§9.3.4.2, Table 132). With two candidates
 /// (`motion::MAX_MERGE_CANDIDATES`) that first bin is the whole index.
@@ -202,12 +343,9 @@ pub(crate) fn merge_index_bits(c: &Contexts, index: usize) -> f32 {
 
 /// The MVD of `mv` from predictor `pred` (both on `amvr`'s grid), in its
 /// steps (§7.4.11.8: `MvdL0` is shifted by `AmvrShift`).
-pub(crate) fn mvd(mv: Mv, pred: Mv, amvr: Amvr) -> [i32; 2] {
+pub(crate) fn mvd_of(mv: Mv16, pred: Mv16, amvr: Amvr) -> [i32; 2] {
     let shift = amvr.shift();
-    [
-        (i32::from(mv.x) - i32::from(pred.x)) >> shift,
-        (i32::from(mv.y) - i32::from(pred.y)) >> shift,
-    ]
+    [(mv.x - pred.x) >> shift, (mv.y - pred.y) >> shift]
 }
 
 /// §7.3.10.5 `amvr_flag` and `amvr_precision_idx` (after a nonzero MVD):
@@ -243,11 +381,11 @@ fn amvr_bits(c: &Contexts, amvr: Amvr) -> f32 {
 /// index and estimated bits (MVD, `mvp_l0_flag` and the AMVR bins). A
 /// coarser precision needs `mv` on its grid and a nonzero MVD (a zero MVD
 /// codes no `amvr_flag`, which means quarter samples).
-pub(crate) fn amvp_coding(c: &Contexts, p: &Predictors, mv: Mv) -> (Amvr, usize, f32) {
+pub(crate) fn amvp_coding(c: &Contexts, p: &Predictors, mv: Mv16) -> (Amvr, usize, f32) {
     let mut best = (Amvr::Quarter, 0, f32::INFINITY);
     for amvr in Amvr::ALL.into_iter().filter(|a| a.holds(mv)) {
         for (index, &pred) in p.amvp[amvr as usize].iter().enumerate() {
-            let delta = mvd(mv, pred, amvr);
+            let delta = mvd_of(mv, pred, amvr);
             let zero = delta == [0; 2];
             if zero && amvr != Amvr::Quarter {
                 continue;
@@ -263,7 +401,36 @@ pub(crate) fn amvp_coding(c: &Contexts, p: &Predictors, mv: Mv) -> (Amvr, usize,
     best
 }
 
-fn write_mvd(w: &mut CabacWriter, c: &mut Contexts, delta: [i32; 2]) {
+/// The cheapest affine AMVP coding of quarter-sample `model` against the
+/// predictors `preds`: `mvp_l0_flag`, the coded MVDs (the later control
+/// points' relative to the first, §7.4.11.7) and their estimated bits.
+pub(crate) fn affine_amvp_coding(
+    c: &Contexts,
+    preds: &[crate::affine::Model; crate::affine_candidates::AFFINE_AMVP],
+    model: &crate::affine::Model,
+) -> (usize, [[i32; 2]; 3], f32) {
+    let mut best = (0, [[0; 2]; 3], f32::INFINITY);
+    for (index, pred) in preds.iter().enumerate() {
+        let mut mvd = [[0; 2]; 3];
+        for i in 0..model.points() {
+            mvd[i] = mvd_of(model.cp[i], pred.cp[i], Amvr::Quarter);
+            if i > 0 {
+                mvd[i] = [mvd[i][0] - mvd[0][0], mvd[i][1] - mvd[0][1]];
+            }
+        }
+        let bits = mvd[..model.points()]
+            .iter()
+            .map(|&delta| mvd_bits(c, delta))
+            .sum::<f32>()
+            + c.mvp.bits(index != 0);
+        if bits < best.2 {
+            best = (index, mvd, bits);
+        }
+    }
+    best
+}
+
+pub(crate) fn write_mvd(w: &mut CabacWriter, c: &mut Contexts, delta: [i32; 2]) {
     for d in delta {
         w.encode_bin(&mut c.mvd[0], d != 0);
     }

@@ -4,14 +4,13 @@
 //! headers use bounded syntax parsing; unsupported reconstruction fails explicitly.
 use crate::{
     chroma_qp::ChromaQpTable, coding_tree, contexts::Contexts, decoder_cabac::Reader,
-    decoder_syntax, headers, inter, motion::MotionGrid, recon,
+    decoder_syntax, headers, motion::MotionGrid, recon,
 };
 use nc_common::{
     Picture, PictureRecycler, PlaneIndex, ShownPicture,
     decode::{BitReader, DecodeError, Result, annex_b_units, unescape_rbsp},
 };
 use nc_dsp::Dsp;
-use nc_encoder::PredictionMode;
 
 // Four luma samples cover the 8-tap interpolation footprint (two for chroma).
 // Shared Plane border extension lets inter prediction borrow edge windows rather
@@ -411,16 +410,44 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     // `sps_sao_enabled_flag` then `sps_alf_enabled_flag` open the tools.
-    // `sps_isp_enabled_flag` and `sps_dep_quant_enabled_flag` are found
-    // below, by comparing the whole SPS.
-    let mut tools = headers::Tools {
+    // `sps_isp_enabled_flag`, `sps_dep_quant_enabled_flag` and the affine
+    // flags are found by comparing the whole SPS; the affine flags set
+    // where the VUI starts.
+    let base = headers::Tools {
         alf: r.read_bits(2)? & 1 != 0,
-        isp: false,
-        dep_quant: false,
+        ..headers::Tools::default()
     };
-    let mut written = nc_common::BitWriter::new();
-    headers::sps_tools(&mut written, tools);
-    r.skip_bits(written.bit_len() - 2)?;
+    let (tools, colour) = headers::AffineTool::ALL
+        .into_iter()
+        .find_map(|affine| {
+            let mut r = r.clone();
+            let tools = headers::Tools { affine, ..base };
+            let mut written = nc_common::BitWriter::new();
+            headers::sps_tools(&mut written, tools);
+            r.skip_bits(written.bit_len() - 2).ok()?;
+            let colour = read_colour(&mut r).ok()?;
+            [false, true]
+                .into_iter()
+                .flat_map(|isp| [false, true].map(move |dep_quant| (isp, dep_quant)))
+                .map(|(isp, dep_quant)| headers::Tools {
+                    isp,
+                    dep_quant,
+                    ..tools
+                })
+                .find(|&candidate| bytes == headers::sps(&geometry, colour, &chroma_qp, candidate))
+                .map(|tools| (tools, colour))
+        })
+        .ok_or(DecodeError::Unsupported("VVC SPS tools"))?;
+    Ok(SequenceInfo {
+        geometry,
+        colour,
+        chroma_qp,
+        tools,
+    })
+}
+
+/// The colour description of our SPS's VUI, `r` at `sps_vui_parameters_present_flag`.
+fn read_colour(r: &mut BitReader<'_>) -> Result<nc_common::ColourInfo> {
     let mut colour = nc_common::ColourInfo::default();
     if r.read_bit()? {
         // The emitted colour-only VUI is exactly five bytes. Bound before reads.
@@ -429,26 +456,10 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         }
         r.align_zero()?;
         r.skip_bits(7)?; // fixed progressive/aspect/overscan/description flags
-        colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
+        colour.description = Some(nc_common::colour::read_code_points(r)?);
         colour.full_range = r.read_bit()?;
     }
-    tools = [false, true]
-        .into_iter()
-        .flat_map(|isp| {
-            [false, true].map(|dep_quant| headers::Tools {
-                isp,
-                dep_quant,
-                ..tools
-            })
-        })
-        .find(|&candidate| bytes == headers::sps(&geometry, colour, &chroma_qp, candidate))
-        .ok_or(DecodeError::Unsupported("VVC SPS tools"))?;
-    Ok(SequenceInfo {
-        geometry,
-        colour,
-        chroma_qp,
-        tools,
-    })
+    Ok(colour)
 }
 
 /// What the decoder keeps from an accepted SPS.
@@ -653,8 +664,8 @@ impl SliceDecoder<'_, '_> {
         let coding = decoder_syntax::block(
             self.reader,
             self.contexts,
-            (self.inter_frame, self.tools.isp),
-            &p,
+            (self.inter_frame, self.tools),
+            (self.motion, &p),
             block,
         )?;
         for plane in PlaneIndex::ALL {
@@ -666,8 +677,14 @@ impl SliceDecoder<'_, '_> {
             }
         }
         let units = crate::transform_tree::coded_units(&block, coding.isp, &coding.levels);
-        self.motion
-            .record(&block, coding.mode, coding.skip, coding.intra_mode, &units);
+        let motion = coding.inter.map(|inter| inter.motion);
+        self.motion.record(
+            &block,
+            motion.as_ref(),
+            coding.skip,
+            coding.intra_mode,
+            &units,
+        );
         Ok(())
     }
 
@@ -710,22 +727,19 @@ impl SliceDecoder<'_, '_> {
     ) -> Result<()> {
         let shift = usize::from(plane != PlaneIndex::Y);
         let qp = self.qp[shift];
-        let inter = match coding.mode {
-            PredictionMode::IntraDc => None,
-            PredictionMode::Inter(mv) => {
-                let (w, h) = (cu.width() >> shift, cu.height() >> shift);
-                let mut pred = vec![0; w * h];
+        let inter = match coding.inter {
+            None => None,
+            Some(inter) => {
                 let reference = self
                     .reference
-                    .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?
-                    .plane(plane);
-                let (x, y) = (cu.x >> shift, cu.y >> shift);
-                if plane == PlaneIndex::Y {
-                    inter::predict_luma(self.dsp, reference, x, y, w, h, mv, &mut pred);
-                } else {
-                    inter::predict_chroma(self.dsp, reference, x, y, w, h, mv, &mut pred);
-                }
-                Some(pred)
+                    .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?;
+                Some(crate::inter::predict_cu(
+                    self.dsp,
+                    reference,
+                    plane,
+                    cu,
+                    &inter.motion,
+                ))
             }
         };
         let mut unit_prediction = Vec::new();

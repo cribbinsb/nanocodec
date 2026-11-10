@@ -3841,17 +3841,71 @@ impl Dsp {
         lengths: [usize; 2],
     ) {
         assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
-        assert!(lengths.iter().all(|&n| n == 3 || n == 7));
+        if !lengths.iter().all(|&n| n == 3 || n == 7) {
+            // Affine and narrow reaches: the scalar reference only.
+            crate::vvc_deblock::vvc_deblock_luma(edge, beta, tc, lengths);
+            return;
+        }
         // SAFETY: per-instance table uses the supported ISA; buffers have fixed sizes.
         unsafe {
             (self.vvc_deblock.luma)(edge, beta, tc, lengths);
         }
     }
+    /// Deblock one 4-line VVC luma segment in place (§8.8.3.6) whose first
+    /// q0 sample is (`x`, `y`) of `dst`, at any reaches
+    /// [`crate::vvc_deblock_luma`] accepts: for segments whose strength or
+    /// reaches differ from the other half of their 8-line edge (affine
+    /// sub-blocks), or reaches the edge kernels do not cover.
+    /// # Panics
+    /// If a sample the lines read (p7..q7) lies outside the plane, or
+    /// `beta`, `tc` or the reaches are out of range.
+    pub fn vvc_deblock_luma_segment(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        beta: i32,
+        tc: i32,
+        lengths: [usize; 2],
+    ) {
+        use crate::vvc_deblock::LUMA_REACH;
+        const LINES: usize = 4;
+        let (width, height) = (dst.width(), dst.height());
+        let inside = if vertical {
+            x >= LUMA_REACH && x + LUMA_REACH <= width && y + LINES <= height
+        } else {
+            y >= LUMA_REACH && y + LUMA_REACH <= height && x + LINES <= width
+        };
+        assert!(inside, "deblocking segment reads outside the plane");
+        // (column, row) of sample `pos` (p7..q7) of line `line`.
+        let at = |line: usize, pos: usize| {
+            if vertical {
+                (x - LUMA_REACH + pos, y + line)
+            } else {
+                (x + line, y - LUMA_REACH + pos)
+            }
+        };
+        let mut rows: [[u8; 16]; LINES] = std::array::from_fn(|line| {
+            std::array::from_fn(|pos| {
+                let (column, row) = at(line, pos);
+                dst.row_mut(row)[column]
+            })
+        });
+        self.vvc_deblock_luma(&mut rows, beta, tc, lengths);
+        for (line, row) in rows.iter().enumerate() {
+            for (pos, &value) in row.iter().enumerate() {
+                let (column, row) = at(line, pos);
+                dst.row_mut(row)[column] = value;
+            }
+        }
+    }
     /// Deblock 8 VVC luma lines in place (§8.8.3.6): the two 4-line
     /// segments of the edge whose first q0 sample is (`x`, `y`) of `dst`,
     /// both between the same two coded blocks (one `β`, `tC` and pair of
-    /// reaches, 3 or 7). `vertical` edges separate horizontally adjacent
-    /// samples. Each segment decides its own filter.
+    /// reaches). `vertical` edges separate horizontally adjacent samples.
+    /// Each segment decides its own filter. Reaches of 3 or 7 run the ISA
+    /// kernels; any other pair [`crate::vvc_deblock_luma`] accepts, its
+    /// scalar reference.
     /// # Panics
     /// If a sample the lines read (p7..q7) lies outside the plane, or
     /// `beta`, `tc` or a reach is out of range.
@@ -3866,7 +3920,17 @@ impl Dsp {
     ) {
         use crate::vvc_deblock::{EDGE_LINES, LUMA_REACH};
         assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
-        assert!(lengths.iter().all(|&n| n == 3 || n == 7));
+        if !lengths.iter().all(|&n| n == 3 || n == 7) {
+            for segment in [0, EDGE_LINES / 2] {
+                let at = if vertical {
+                    (x, y + segment)
+                } else {
+                    (x + segment, y)
+                };
+                self.vvc_deblock_luma_segment(dst, at, vertical, beta, tc, lengths);
+            }
+            return;
+        }
         let (w, h) = (dst.width(), dst.height());
         let inside = if vertical {
             x >= LUMA_REACH && x + LUMA_REACH <= w && y + EDGE_LINES <= h

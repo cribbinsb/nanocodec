@@ -471,3 +471,63 @@ fn dependent_quantization_matches_standard_decoders() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn affine_motion_matches_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // A smooth texture turning and zooming about the centre: affine merge
+    // and AMVP CUs, translational CUs merging sixteenth-sample vectors from
+    // them, sub-block deblocking, inheritance across CTU rows, and models
+    // reaching past the picture edges.
+    for ctu in CTU_SIZES {
+        for (width, height) in [(136, 72), (200, 136)] {
+            for (affine, qp) in [(1., 22), (2., 37), (1., 45)] {
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.params.set("vvc.affine", affine);
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..4 {
+                    let source = turning_texture(width, height, frame);
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(
+                        a == b,
+                        "{width}x{height} ctu{ctu} affine{affine} qp{qp} frame{frame}"
+                    );
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}
+
+/// Frame `frame` of a smooth texture rotating by 0.02 rad and zooming by
+/// 1.5% per frame about the picture centre.
+fn turning_texture(width: usize, height: usize, frame: usize) -> Picture {
+    let mut source = Picture::new(width, height, 0).unwrap();
+    let (angle, zoom) = (0.02 * frame as f64, 1. + 0.015 * frame as f64);
+    for plane in PlaneIndex::ALL {
+        let scale = if plane == PlaneIndex::Y { 1. } else { 2. };
+        let (cx, cy) = (width as f64 / 2. / scale, height as f64 / 2. / scale);
+        let mut v = source.plane_mut(plane).view_mut();
+        for y in 0..v.height() {
+            for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                let (dx, dy) = ((x as f64 - cx) * scale, (y as f64 - cy) * scale);
+                let u = (dx * angle.cos() - dy * angle.sin()) / zoom;
+                let w = (dx * angle.sin() + dy * angle.cos()) / zoom;
+                let texture = (u * 0.21).sin() * (w * 0.17).cos() + 0.5 * ((u + w) * 0.07).sin();
+                *p = (128. + 70. * texture + 9. * plane as usize as f64).clamp(0., 255.) as u8;
+            }
+        }
+    }
+    source
+}

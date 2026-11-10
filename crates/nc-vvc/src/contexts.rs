@@ -120,6 +120,13 @@ pub(crate) struct Contexts {
     pub amvr_flag: Context,
     pub amvr_not_half: Context,
     pub amvr_four: Context,
+    /// `merge_subblock_flag` and `inter_affine_flag` by the number of
+    /// affine left and above CUs; `cu_affine_type_flag`; the first bin of
+    /// `merge_subblock_idx`.
+    pub subblock_merge: [Context; 3],
+    pub affine: [Context; 3],
+    pub affine_type: Context,
+    pub subblock_merge_idx: Context,
     pub root_cbf: Context,
     pub mpm: Context,
     /// `intra_luma_not_planar_flag`: with intra sub-partitions, without.
@@ -159,6 +166,10 @@ impl Contexts {
             amvr_flag: c(59, 0),
             amvr_not_half: c(60, 4),
             amvr_four: c(48, 5),
+            subblock_merge: [c(48, 4), c(57, 4), c(44, 4)],
+            affine: [c(12, 4), c(13, 0), c(14, 0)],
+            affine_type: c(35, 4),
+            subblock_merge_idx: c(5, 0),
             root_cbf: c(5, 4),
             mpm: select(45, 36, 6),
             planar: [select(13, 12, 1), select(28, 20, 5)],

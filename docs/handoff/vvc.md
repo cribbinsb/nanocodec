@@ -1,5 +1,61 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-quality4 (2026-11-10): affine motion (landed off)
+
+Worktree `~/nanocodec-data/worktrees/vvc-quality4`, target
+`targets/vvc-quality4`, binaries and logs in `~/nanocodec-data/work/vvc-quality4/`
+(`bins/`, `s1.log` screen; `tools/rt.sh` encode + recon/ours/VVdeC/FFmpeg md5,
+`tools/ident.sh A B` stream md5 on four clips, `tools/cgq.sh` fixed-QP
+callgrind, `tools/probe.py`, `tools/gate.py` / `gate2.py` (gate statistics
+from a temporary, uncommitted `NC_AFFINE_DIAG` print)).
+
+- **What** (`vvc.affine`, default 0; 1 = 4-parameter, 2 = also 6-parameter):
+  `sps_affine_enabled_flag`, five sub-block merge candidates, no affine
+  AMVR, no PROF. `affine.rs` (model -> 4x4 sub-block vectors at 1/16, the
+  §8.5.5.9 bandwidth fallback, sub-block MC: 6-tap luma, chroma at the mean
+  of the TL/BR luma vectors at 1/32), `affine_candidates.rs` (sub-block merge
+  list: inherited incl. the CTU-row line-buffer case, constructed models
+  0/4/5, zero; affine AMVP list), syntax in `syntax.rs` /
+  `decoder_syntax.rs` (`merge_subblock_flag`/`idx`, `inter_affine_flag`,
+  `cu_affine_type_flag`, CP MVDs relative to the first).
+- **Motion now at 1/16 internally** (`motion::Mv16`; AMVR shifts 2/4/6):
+  the grid keeps the four 4x4 sub-block vectors per 8x8 cell plus the CU's
+  affine model. Regular merge candidates can be 1/16 (from affine
+  neighbours): `inter.rs` predicts them with the VVC 16-phase luma / 32-phase
+  chroma tables (`nc_dsp::Filter::VvcLuma`, `VvcAffineLuma`, `VvcChroma`;
+  SIMD via a generic `SeparableTaps` family shared with HEVC, checkasm
+  covered); on the quarter grid it still uses the HEVC kernels. The engine
+  is offered only quarter-grid candidates.
+- **Deblocking**: per-4-line luma strengths (`motion::Edge`), affine CU
+  sides cap the long filter at 5, internal 8-grid sub-block edges with reach
+  2/3 (`filter::sub_block_edge`); nc-dsp's scalar luma filter gained reaches
+  2 and 5 (`vvc_deblock_luma_segment`; SIMD edge kernel unchanged, 3/7 only).
+- **Our decoder (for Astra)**: `decoder.rs` SPS search over the affine
+  variants (the affine flags move the VUI start), `decoder_syntax::block`
+  now takes the grid (affine lists). The general decoder (`decoder_blocks/`)
+  is untouched. Builds for wasm.
+- **Gates**: `affine_motion_matches_standard_decoders` (rotating/zooming
+  texture, CTU 32/64, affine 1/2): VVdeC + FFmpeg + ours bit-exact; CBR round
+  trips bodycam_bc1 / crowd: MATCH, including 1/16 regular merges. Default
+  streams byte-identical (VVC and HEVC).
+- **Encoder** (`backend/motion_choice.rs`): after the engine's vector, try
+  off-grid regular merges, sub-block merge candidates and a Gauss-Newton fit
+  (`affine_search.rs`, 4-param, from the vector and the best merge), ranked
+  by SATD + √λ·bits on 8x8 coarse predictions, confirmed by full luma RD.
+  Gates `vvc.affine_merge_gate` 0.1 / `vvc.affine_amvp_gate` 0.4 (vector
+  SATD per sample over √λ) and `motion_varies`.
+- **Result: not adopted.** Staged TRAIN (k 0.1, dCPU 0 = quality only):
+  proxy-4 +0.1%, proxy-6 **-0.5%** (full -0.7 / low -0.3), AMBIGUOUS.
+  Cost (callgrind, crowd QP 36, 7 f): +17% total (~+25-30% P); merge only
+  (`vvc.affine_amvp` 0) +9%; COST_CLIPS tune cost of an earlier, less gated
+  build +101% P. At k 0.1 it does not pay. Probes (60 f, CBR 300): antare
+  +0.17 dB, bc1 +0.06, crowd +0.05, airport/boyfriend neutral.
+- **Why small** (vs the VVenC oracle's -3.9%, bodycam -8.5%): affine is only
+  a post-hoc alternative on the engine's leaves; the partition planner never
+  sees it, so the larger CUs affine would allow are never planned. Next, if
+  picked up: price affine merge in `inter_leaf_cost` / the planner's leaf
+  cost; a batched nc-dsp sub-block kernel (the 4x4 MC and its per-call
+  overhead are ~60% of the remaining cost); 6-parameter fit; affine AMVR.
 ## web-vvc (2026-11-10): VVC in the browser build and demo
 
 Worktree `~/nanocodec-data/worktrees/web-vvc`, evidence `~/nanocodec-data/work/web-vvc/`.

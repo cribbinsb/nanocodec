@@ -1,12 +1,17 @@
 //! H.266 §8.5.2 spatial merge/AMVP derivation for one-reference CUs, and
-//! the per-8x8 record of coded CUs that neighbour derivations, split
-//! contexts and deblocking read.
+//! the per-8x8 record of coded CUs (with the vectors of their 4x4
+//! sub-blocks) that neighbour derivations, split contexts and deblocking
+//! read. Affine candidate lists are in `affine_candidates`.
 //!
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
-//! No temporal MVP, affine, subblock prediction or multiple reference indices.
+//! No temporal MVP or multiple reference indices.
 use nc_encoder::Block;
 pub(crate) const GRID_SIZE: usize = 8;
-use nc_encoder::{Mv, PredictionMode};
+/// Motion is stored per 4x4 sub-block (§8.5.5.9: the affine sub-block).
+pub(crate) const SUB_BLOCK: usize = 4;
+/// Sub-blocks per grid cell side.
+const SUBS_PER_CELL: usize = GRID_SIZE / SUB_BLOCK;
+use nc_encoder::Mv;
 
 /// `MaxNumMergeCand`, signalled in the SPS (`sps_six_minus_max_num_merge_cand`).
 /// Two, as HEVC's backend: the second candidate costs one context bin.
@@ -19,18 +24,105 @@ const HISTORY_PRUNED_ENTRIES: usize = 2;
 const SPATIAL_BEFORE_B2: usize = 4;
 // §8.5.2.4's pairwise average is appended only to a list holding two or
 // more candidates and still short of its size; with two entries it never
-// is, so the derivation below has no pairwise (or 1/16-sample) candidate,
-// and `merge_idx` is a single bin (`syntax::merge_index`).
+// is, so the derivation below has no pairwise candidate, and `merge_idx`
+// is a single bin (`syntax::merge_index`).
 const _: () = assert!(MAX_MERGE_CANDIDATES == 2);
+/// §8.8.3.5: a vector difference of half a luma sample (in sixteenths) or
+/// more across an edge gives it boundary strength 1.
+const DEBLOCK_MOTION_STEP: i32 = 8;
+/// §7.4.? `clipToStorageBitDepth`: vectors are stored in 18 bits.
+const MV_STORAGE_BITS: u32 = 18;
+
+/// A motion vector in sixteenth luma samples, the precision every derived
+/// and stored vector has (§8.5.2: `MvL0` after `AmvrShift`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Mv16 {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Mv16 {
+    pub(crate) const ZERO: Self = Self { x: 0, y: 0 };
+
+    /// The engine's quarter-sample vector `mv`.
+    pub(crate) fn from_quarter(mv: Mv) -> Self {
+        Self {
+            x: i32::from(mv.x) << 2,
+            y: i32::from(mv.y) << 2,
+        }
+    }
+
+    /// This vector in quarter samples, if it lies on that grid.
+    pub(crate) fn quarter(self) -> Option<Mv> {
+        if self.x & 3 != 0 || self.y & 3 != 0 {
+            return None;
+        }
+        Some(Mv {
+            x: i16::try_from(self.x >> 2).ok()?,
+            y: i16::try_from(self.y >> 2).ok()?,
+        })
+    }
+
+    /// This vector rounded to a multiple of `1 << shift` (§8.5.2.14, ties
+    /// towards zero).
+    pub(crate) fn round(self, shift: u32) -> Self {
+        if shift == 0 {
+            return self;
+        }
+        let round = |c: i32| ((c + (1 << (shift - 1)) - i32::from(c >= 0)) >> shift) << shift;
+        Self {
+            x: round(self.x),
+            y: round(self.y),
+        }
+    }
+
+    /// This vector clipped to the stored range (`clipToStorageBitDepth`).
+    pub(crate) fn clip(self) -> Self {
+        let limit = 1 << (MV_STORAGE_BITS - 1);
+        Self {
+            x: self.x.clamp(-limit, limit - 1),
+            y: self.y.clamp(-limit, limit - 1),
+        }
+    }
+
+    /// Whether this vector differs from `other` by half a luma sample or
+    /// more in either component (deblocking strength, §8.8.3.5).
+    fn far_from(self, other: Self) -> bool {
+        (self.x - other.x).abs() >= DEBLOCK_MOTION_STEP
+            || (self.y - other.y).abs() >= DEBLOCK_MOTION_STEP
+    }
+}
+
+/// A coded inter CU's motion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Motion {
+    /// One vector for the whole CU.
+    Vector(Mv16),
+    /// An affine model, one vector per 4x4 sub-block.
+    Affine(crate::affine::Model),
+}
+
+/// The neighbour-dependent contexts and intra MPMs of a CU's mode syntax
+/// (what the slice writer keeps of [`Predictors`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CuContexts {
+    pub skip_ctx: usize,
+    pub intra_ctx: usize,
+    pub affine_ctx: usize,
+    pub mpm: [u8; 6],
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Predictors {
     /// The regular merge list (§8.5.2.2), `merge_idx` order.
-    pub merge: [Mv; MAX_MERGE_CANDIDATES],
+    pub merge: [Mv16; MAX_MERGE_CANDIDATES],
     /// The AMVP predictors at each [`Amvr`] precision.
-    pub amvp: [[Mv; 2]; Amvr::ALL.len()],
+    pub amvp: [[Mv16; 2]; Amvr::ALL.len()],
     pub skip_ctx: usize,
     pub intra_ctx: usize,
+    /// `merge_subblock_flag` and `inter_affine_flag` context: affine
+    /// left and above CUs (§9.3.4.2.2).
+    pub affine_ctx: usize,
     pub mpm: [u8; 6],
 }
 /// The adaptive motion vector resolution of an AMVP CU's predictors and
@@ -47,36 +139,36 @@ pub(crate) enum Amvr {
     FourSamples,
 }
 
+impl Predictors {
+    pub(crate) fn contexts(&self) -> CuContexts {
+        CuContexts {
+            skip_ctx: self.skip_ctx,
+            intra_ctx: self.intra_ctx,
+            affine_ctx: self.affine_ctx,
+            mpm: self.mpm,
+        }
+    }
+}
+
 impl Amvr {
     pub(crate) const ALL: [Self; 3] = [Self::Quarter, Self::Integer, Self::FourSamples];
 
-    /// log2 of the precision in quarter samples.
+    /// `AmvrShift`: log2 of the precision in sixteenth samples.
     pub(crate) fn shift(self) -> u32 {
         match self {
-            Self::Quarter => 0,
-            Self::Integer => 2,
-            Self::FourSamples => 4,
+            Self::Quarter => 2,
+            Self::Integer => 4,
+            Self::FourSamples => 6,
         }
     }
 
     /// `v` rounded to the precision (§8.5.2.14, ties towards zero).
-    fn round(self, v: Mv) -> Mv {
-        let shift = self.shift();
-        if shift == 0 {
-            return v;
-        }
-        let round = |c: i16| {
-            let c = i32::from(c);
-            (((c + (1 << (shift - 1)) - i32::from(c >= 0)) >> shift) << shift) as i16
-        };
-        Mv {
-            x: round(v.x),
-            y: round(v.y),
-        }
+    fn round(self, v: Mv16) -> Mv16 {
+        v.round(self.shift())
     }
 
     /// Whether `v` lies on the precision's grid.
-    pub(crate) fn holds(self, v: Mv) -> bool {
+    pub(crate) fn holds(self, v: Mv16) -> bool {
         let mask = (1 << self.shift()) - 1;
         v.x & mask == 0 && v.y & mask == 0
     }
@@ -86,11 +178,11 @@ impl Amvr {
 /// order and padded with zero vectors, without allocating.
 #[derive(Debug, Default, Clone, Copy)]
 struct Candidates {
-    mvs: [Mv; 2],
+    mvs: [Mv16; 2],
     len: usize,
 }
 impl Candidates {
-    fn push(&mut self, mv: Mv) {
+    fn push(&mut self, mv: Mv16) {
         self.mvs[self.len] = mv;
         self.len += 1;
     }
@@ -98,14 +190,18 @@ impl Candidates {
         self.len == self.mvs.len()
     }
     /// The list, its unfilled entries the zero vector.
-    fn padded(self) -> [Mv; 2] {
+    fn padded(self) -> [Mv16; 2] {
         self.mvs
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Cell {
-    mv: Option<Mv>,
+    /// The vectors of the cell's four 4x4 sub-blocks in raster order;
+    /// `None` for intra.
+    mv: Option<[Mv16; SUBS_PER_CELL * SUBS_PER_CELL]>,
+    /// The CU's model, if it is an affine CU.
+    affine: Option<crate::affine::Model>,
     skip: bool,
     /// The CU (split contexts; its position is unused).
     cu: Block,
@@ -130,7 +226,7 @@ pub(crate) struct MotionGrid {
     cols: usize,
     cells: Vec<Option<Cell>>,
     // Normative five-entry history, oldest first. AMVP examines up to four.
-    history: Vec<Mv>,
+    history: Vec<Mv16>,
 }
 impl MotionGrid {
     /// A grid for a `width` x `height` coded picture of `1 << ctu_log2` CTUs.
@@ -171,6 +267,26 @@ impl MotionGrid {
     }
     pub(crate) fn available(&self, x: isize, y: isize) -> bool {
         self.get(x, y).is_some()
+    }
+
+    /// The vector of the coded inter sub-block covering luma sample
+    /// `(x, y)`; `None` if it is not coded yet or intra.
+    pub(crate) fn mv_at(&self, x: isize, y: isize) -> Option<Mv16> {
+        let mvs = self.get(x, y)?.mv?;
+        let sub = |c: isize| (c as usize / SUB_BLOCK) % SUBS_PER_CELL;
+        Some(mvs[sub(y) * SUBS_PER_CELL + sub(x)])
+    }
+
+    /// The coded CU covering luma sample `(x, y)` and its affine model, if
+    /// it is an affine CU (inherited affine candidates, §8.5.5.5).
+    pub(crate) fn affine_at(&self, x: isize, y: isize) -> Option<(Block, crate::affine::Model)> {
+        let cell = self.get(x, y)?;
+        cell.affine.map(|model| (cell.cu, model))
+    }
+
+    /// Whether the CU covering luma sample `(x, y)` is a coded affine CU.
+    fn is_affine(&self, x: isize, y: isize) -> bool {
+        self.get(x, y).is_some_and(|c| c.affine.is_some())
     }
 
     /// For each CTU in raster order, whether every CU coded in it is a skip
@@ -220,46 +336,76 @@ impl MotionGrid {
             .filter(|c| c.tu == c.cu)
             .and_then(|c| c.isp)
     }
-    pub(crate) fn deblocking_edge(
-        &self,
-        x: usize,
-        y: usize,
-        horizontal: bool,
-    ) -> Option<([[usize; 2]; 2], [u8; 3])> {
+    /// The coded block edge at `(x, y)` (8 lines along it), if a transform
+    /// unit starts there: the transform sizes across it and its strengths.
+    pub(crate) fn deblocking_edge(&self, x: usize, y: usize, horizontal: bool) -> Option<Edge> {
         let q = self.get(x as isize, y as isize)?;
         if if horizontal { y != q.tu.y } else { x != q.tu.x } {
             return None;
         }
-        let p = self.get(
-            x as isize - isize::from(!horizontal),
-            y as isize - isize::from(horizontal),
-        )?;
-        let strengths = if let (Some(before), Some(after)) = (p.mv, q.mv) {
-            let motion = (i32::from(before.x) - i32::from(after.x)).abs() >= 2
-                || (i32::from(before.y) - i32::from(after.y)).abs() >= 2;
-            std::array::from_fn(|ch| {
-                u8::from(p.nonzero[ch] || q.nonzero[ch] || (ch == 0 && motion))
-            })
+        let before = |at: usize| at as isize - 1;
+        let (px, py) = if horizontal {
+            (x as isize, before(y))
+        } else {
+            (before(x), y as isize)
+        };
+        let p = self.get(px, py)?;
+        let (luma, chroma) = if p.mv.is_some() && q.mv.is_some() {
+            let motion = self.segment_motion((x, y), horizontal);
+            let coded = p.nonzero[0] || q.nonzero[0];
+            (
+                motion.map(|m| u8::from(coded || m)),
+                [1, 2].map(|ch| u8::from(p.nonzero[ch] || q.nonzero[ch])),
+            )
         } else if q.isp.is_some() && p.cu == q.cu {
             // Between sub-partitions: no chroma edge (§8.8.3.3).
-            [2, 0, 0]
+            ([2; 2], [0; 2])
         } else {
-            [2; 3]
+            ([2; 2], [2; 2])
         };
         // The transform blocks across the edge set the filter lengths:
         // luma's, and chroma's (a sub-partitioned CU's chroma is the CU's).
         let across = |(w, h): (usize, usize)| if horizontal { h } else { w };
-        let chroma = |c: Cell| {
+        let chroma_size = |c: Cell| {
             let block = if c.isp.is_some() { c.cu } else { c.tu };
             across((block.width(), block.height()))
         };
-        Some((
-            [
+        Some(Edge {
+            sizes: [
                 [across(p.transform), across(q.transform)],
-                [chroma(p), chroma(q)],
+                [chroma_size(p), chroma_size(q)],
             ],
-            strengths,
-        ))
+            luma,
+            chroma,
+            affine: [p.affine.is_some(), q.affine.is_some()],
+        })
+    }
+
+    /// For each 4-line segment of the 8 lines from `(x, y)` along an edge,
+    /// whether the inter sub-blocks on its two sides move half a sample or
+    /// more apart (§8.8.3.5).
+    pub(crate) fn segment_motion(&self, (x, y): (usize, usize), horizontal: bool) -> [bool; 2] {
+        std::array::from_fn(|segment| {
+            let (x, y) = (x as isize, y as isize);
+            let along = (SUB_BLOCK * segment) as isize;
+            let (p, q) = if horizontal {
+                ((x + along, y - 1), (x + along, y))
+            } else {
+                ((x - 1, y + along), (x, y + along))
+            };
+            match (self.mv_at(p.0, p.1), self.mv_at(q.0, q.1)) {
+                (Some(p), Some(q)) => p.far_from(q),
+                _ => false,
+            }
+        })
+    }
+
+    /// The affine CU covering luma sample `(x, y)`, if it is one (its
+    /// sub-block edges inside are deblocked too, §8.8.3.2).
+    pub(crate) fn affine_cu(&self, x: usize, y: usize) -> Option<Block> {
+        self.get(x as isize, y as isize)
+            .filter(|c| c.affine.is_some())
+            .map(|c| c.cu)
     }
     /// The neighbour-dependent contexts of coding-tree `node`'s split bins
     /// (§9.3.4.2.2): its left (x − 1, y) and above (x, y − 1) CUs.
@@ -291,18 +437,15 @@ impl MotionGrid {
     pub(crate) fn predictors(&self, block: &Block) -> Predictors {
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);
-        // §8.5.2.3: A1 (left), B1 (above), B0 (above right), A0 (below left).
-        let left = self.get(x - 1, y + h - 1);
-        let above = self.get(x + w - 1, y - 1);
-        let right = self.get(x + w, y - 1);
-        let below = self.get(x - 1, y + h);
-        let corner = self.get(x - 1, y - 1);
-        let mv = |cell: Option<Cell>| cell.and_then(|c| c.mv);
-        let merge = self.merge_list([mv(above), mv(left), mv(right), mv(below), mv(corner)]);
-        let spatial = [
-            mv(below).or(mv(left)),
-            mv(right).or(mv(above)).or(mv(corner)),
-        ];
+        // §8.5.2.3: A1 (left), B1 (above), B0 (above right), A0 (below
+        // left), B2 (above left).
+        let left = self.mv_at(x - 1, y + h - 1);
+        let above = self.mv_at(x + w - 1, y - 1);
+        let right = self.mv_at(x + w, y - 1);
+        let below = self.mv_at(x - 1, y + h);
+        let corner = self.mv_at(x - 1, y - 1);
+        let merge = self.merge_list([above, left, right, below, corner]);
+        let spatial = [below.or(left), right.or(above).or(corner)];
         let amvp = Amvr::ALL.map(|amvr| self.amvp_list(spatial, amvr));
         let left = self.get(x - 1, y);
         let above = self.get(x, y - 1);
@@ -315,12 +458,14 @@ impl MotionGrid {
             intra_ctx: usize::from(
                 left.is_some_and(|c| c.mv.is_none()) || above.is_some_and(|c| c.mv.is_none()),
             ),
+            affine_ctx: usize::from(self.is_affine(x - 1, y))
+                + usize::from(self.is_affine(x, y - 1)),
         }
     }
     /// §8.5.2.8-8.5.2.9: the AMVP list from the left (A) and above (B)
     /// spatial predictors at precision `amvr`: both rounded to it, B dropped
     /// when equal to A, then history (rounded, not deduplicated), then zero.
-    fn amvp_list(&self, [a, b]: [Option<Mv>; 2], amvr: Amvr) -> [Mv; 2] {
+    fn amvp_list(&self, [a, b]: [Option<Mv16>; 2], amvr: Amvr) -> [Mv16; 2] {
         let mut candidates = Candidates::default();
         let (a, b) = (a.map(|v| amvr.round(v)), b.map(|v| amvr.round(v)));
         if let Some(v) = a {
@@ -345,9 +490,9 @@ impl MotionGrid {
     /// vectors `[B1, A1, B0, A0, B2]` (None: unavailable or intra), then
     /// history, then zero vectors. One reference picture: equal vectors are
     /// equal motion.
-    fn merge_list(&self, [b1, a1, b0, a0, b2]: [Option<Mv>; 5]) -> [Mv; MAX_MERGE_CANDIDATES] {
+    fn merge_list(&self, [b1, a1, b0, a0, b2]: [Option<Mv16>; 5]) -> [Mv16; MAX_MERGE_CANDIDATES] {
         let differs =
-            |candidate: Option<Mv>, other: Option<Mv>| candidate.filter(|&v| other != Some(v));
+            |candidate: Option<Mv16>, other: Option<Mv16>| candidate.filter(|&v| other != Some(v));
         let spatial = [b1, differs(a1, b1), differs(b0, b1), differs(a0, a1)];
         let b2 = (spatial.iter().flatten().count() < SPATIAL_BEFORE_B2)
             .then(|| differs(differs(b2, a1), b1))
@@ -370,18 +515,34 @@ impl MotionGrid {
         list.padded()
     }
 
-    /// Record coded CU `block` and its transform units `units`.
+    /// Record coded CU `block` (`motion` `None` for intra) and its
+    /// transform units `units`.
     pub(crate) fn record(
         &mut self,
         block: &Block,
-        mode: PredictionMode,
+        motion: Option<&Motion>,
         skip: bool,
         intra_mode: u8,
         units: &crate::transform_tree::CodedUnits,
     ) {
-        let mv = match mode {
-            PredictionMode::IntraDc => None,
-            PredictionMode::Inter(mv) => Some(mv),
+        let affine = match motion {
+            Some(Motion::Affine(model)) => Some(*model),
+            _ => None,
+        };
+        let field = affine.map(|model| model.field(block.width(), block.height()));
+        // The vectors of the four sub-blocks of the cell at CU offset
+        // (`col`, `row`) in cells.
+        let cell_mvs = |col: usize, row: usize| {
+            motion.map(|m| {
+                std::array::from_fn(|sub| match (m, &field) {
+                    (_, Some(field)) => field.at(
+                        SUBS_PER_CELL * col + sub % SUBS_PER_CELL,
+                        SUBS_PER_CELL * row + sub / SUBS_PER_CELL,
+                    ),
+                    (Motion::Vector(mv), None) => *mv,
+                    (Motion::Affine(_), None) => unreachable!("affine CUs have a field"),
+                })
+            })
         };
         // Sub-partitions narrower than a cell are recorded as their CU.
         let narrow = units
@@ -399,7 +560,8 @@ impl MotionGrid {
             for y in tu.y / GRID_SIZE..(tu.y + tu.height()) / GRID_SIZE {
                 for x in tu.x / GRID_SIZE..(tu.x + tu.width()) / GRID_SIZE {
                     self.cells[y * self.cols + x] = Some(Cell {
-                        mv,
+                        mv: cell_mvs(x - block.x / GRID_SIZE, y - block.y / GRID_SIZE),
+                        affine,
                         skip,
                         cu: *block,
                         tu,
@@ -411,7 +573,8 @@ impl MotionGrid {
                 }
             }
         }
-        if let Some(mv) = mv {
+        // §8.5.2.16: affine CUs leave the history unchanged.
+        if let Some(&Motion::Vector(mv)) = motion {
             self.history.retain(|&old| old != mv);
             if self.history.len() == 5 {
                 self.history.remove(0);
@@ -421,13 +584,29 @@ impl MotionGrid {
     }
 }
 
+/// A transform-unit edge's deblocking inputs (`MotionGrid::deblocking_edge`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Edge {
+    /// The luma, then the chroma, transform block sizes across the edge on
+    /// its P and Q sides.
+    pub sizes: [[usize; 2]; 2],
+    /// Luma boundary strength of each 4-line segment.
+    pub luma: [u8; 2],
+    /// Cb and Cr boundary strength (8 luma lines: one chroma segment).
+    pub chroma: [u8; 2],
+    /// Whether the P and Q sides are affine CUs (their long filters reach
+    /// at most 5 samples, §8.8.3.3).
+    pub affine: [bool; 2],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn amvr_rounding_ties_towards_zero() {
-        let mv = |x, y| Mv { x, y };
+        // Quarter-sample vectors, in sixteenths.
+        let mv = |x: i32, y: i32| Mv16 { x: 4 * x, y: 4 * y };
         assert_eq!(Amvr::Integer.round(mv(2, -2)), mv(0, 0));
         assert_eq!(Amvr::Integer.round(mv(3, -3)), mv(4, -4));
         assert_eq!(Amvr::Integer.round(mv(6, -6)), mv(4, -4));

@@ -31,12 +31,27 @@ pub(crate) fn luma_cost(
     // more than its prediction.
     let mut prediction = vec![0u8; w * h];
     let luma = reference.plane(PlaneIndex::Y);
-    inter::predict_luma(dsp, luma, cu.x, cu.y, w, h, mv, &mut prediction);
+    let mv = crate::motion::Mv16::from_quarter(mv);
+    inter::predict_luma(dsp, luma, (cu.x, cu.y), (w, h), mv, &mut prediction);
+    residual_cost(dsp, source, cu, &prediction, contexts, quant, scratch)
+}
+
+/// Luma reconstruction squared error and coefficient bits of CU `cu` at
+/// luma `prediction` (the CU's samples, row-major), as [`luma_cost`].
+pub(crate) fn residual_cost(
+    dsp: &Dsp,
+    source: &Picture,
+    cu: &Block,
+    prediction: &[u8],
+    contexts: &mut CoeffContexts,
+    quant: recon::Quant,
+    scratch: &mut recon::QuantScratch,
+) -> (u64, f32) {
     let mut bits = BitCost::default();
     let mut unit = Vec::new();
     let mut sse = 0;
     for tu in transform_tree::units(cu) {
-        transform_tree::extract(&prediction, cu, &tu, 0, &mut unit);
+        transform_tree::extract(prediction, cu, &tu, 0, &mut unit);
         let (tw, th) = (tu.width(), tu.height());
         let levels = recon::quantize_rect(
             dsp,
