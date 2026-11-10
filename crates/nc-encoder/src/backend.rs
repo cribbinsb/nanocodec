@@ -308,6 +308,16 @@ pub trait CodecBackend {
         let _ = (block, out);
     }
 
+    /// Further predicted vectors that only seed sub-sample refinement: the
+    /// engine measures each with its cheap (bilinear) distortion beside the
+    /// [`CodecBackend::mv_candidates`] vectors and refines the best of them
+    /// all, but ranks a seed with the exact filter only if refinement keeps
+    /// it. For long predictor lists whose later entries rarely win as they
+    /// stand (AV2's DRL). Called right after `mv_candidates`.
+    fn mv_seeds(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let _ = (block, out);
+    }
+
     /// Optionally accept an integer predicted vector using already measured
     /// residual statistics, before normal candidate refinement/ranking. The
     /// default preserves full decisions; a backend owns any approximate

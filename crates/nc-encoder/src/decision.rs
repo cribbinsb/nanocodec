@@ -162,6 +162,8 @@ pub(crate) struct Choice {
 #[derive(Debug, Default)]
 pub(crate) struct DecisionScratch {
     candidates: Vec<Mv>,
+    /// Refinement-only seeds ([`CodecBackend::mv_seeds`]).
+    seeds: Vec<Mv>,
     prediction: RefCell<Vec<u8>>,
     /// Bilinear distortions already known for ranking candidates (NEW, the
     /// refined cheap vector, the cheap vectors), for `ExactPrune`.
@@ -202,13 +204,16 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
 ) -> Choice {
     let DecisionScratch {
         candidates,
+        seeds,
         prediction,
         bilinear,
     } = scratch;
     candidates.clear();
+    seeds.clear();
     bilinear.clear();
     candidates.push(Mv::ZERO);
     backend.mv_candidates(block, candidates);
+    backend.mv_seeds(block, seeds);
     // `decision.max_cheap_vectors` (default: all) keeps the codec's first
     // few predicted vectors: each costs a measurement, a rate estimate and,
     // at a sub-sample position, an exact prediction. A vector left out can
@@ -327,11 +332,21 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             // Each distinct vector once: merge lists repeat vectors (HEVC
             // crowd_mot17_09 QP 36: 3.7% of all bilinear measurements were
             // such repeats); the first of equal minima wins either way.
+            // The codec's refinement-only seeds compete here too, and only
+            // here: the best of all (refined or not) becomes a candidate.
             let cheap_vectors = &candidates[1..cheap];
+            // Whether the `i`-th vector of cheap vectors then seeds repeats
+            // an earlier one.
+            let measured_before = |i: usize, mv: Mv| {
+                let seen_seeds = i.saturating_sub(cheap_vectors.len());
+                holds(&cheap_vectors[..i.min(cheap_vectors.len())], mv)
+                    || holds(&seeds[..seen_seeds], mv)
+            };
             let best_cheap = cheap_vectors
                 .iter()
+                .chain(seeds.iter())
                 .enumerate()
-                .filter(|&(i, mv)| *mv != search_mv && !holds(&cheap_vectors[..i], *mv))
+                .filter(|&(i, &mv)| mv != search_mv && !measured_before(i, mv))
                 .map(|(_, &mv)| {
                     let distortion = distortion_of(mv).0;
                     bilinear.push((mv, distortion));
@@ -343,18 +358,23 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             // sub-sample move cannot repay its vector bits there.
             let worth =
                 |distortion: f32| distortion >= params.refine_cheap_min_lambdas * lambda * area;
-            if let Some((distortion, mv)) = best_cheap.filter(|&(d, _)| worth(d)) {
-                let (_, refined_distortion, refined) = refine_codec_seed(
-                    (distortion, distortion, mv),
-                    lambda,
-                    area,
-                    params,
-                    refine_cost,
-                );
-                bilinear.push((refined, refined_distortion));
-                if !holds(candidates, refined) {
-                    candidates.push(refined);
+            let best = best_cheap.map(|(distortion, mv)| {
+                if worth(distortion) {
+                    let (_, refined_distortion, refined) = refine_codec_seed(
+                        (distortion, distortion, mv),
+                        lambda,
+                        area,
+                        params,
+                        refine_cost,
+                    );
+                    bilinear.push((refined, refined_distortion));
+                    refined
+                } else {
+                    mv
                 }
+            });
+            if let Some(best) = best.filter(|&mv| !holds(candidates, mv)) {
+                candidates.push(best);
             }
         }
         // The optional probe already measured this integer predictor exactly.

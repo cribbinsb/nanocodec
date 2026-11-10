@@ -87,6 +87,7 @@ nc_encoder::param_group! {
         max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
         cross_frame_cdf: 1.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0; only inter pictures pass theirs on) instead of the defaults; needs av2.cdf_adaptation. Default 1 (vs 0, no CPU): J_real TRAIN proxy-6 -3.4% BETTER (full -3.1% / low -3.7%, every clip better), VAL -2.6% BETTER (full -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y -2.7%, NEG -3.1%; static_otw_homes390 +3.0% alone), no guard, periodic-key pulse -0.14 dB; long GOP (one key, 600 f) YUV +0.07..+0.19 dB per 200 frames, no drift",
         ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
+        drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -287,6 +288,11 @@ fn layering(config: &EncoderConfig) -> Layering {
 
 impl Av2Backend {
     /// Whether inter frames start from their reference's final CDFs.
+    /// DRL entries offered as ranked candidates (`av2.drl_ranked_entries`).
+    fn ranked_drl_entries(&self) -> usize {
+        self.params.drl_ranked_entries.round() as usize
+    }
+
     fn cross_frame_cdf(&self) -> bool {
         self.params.cross_frame_cdf >= 0.5 && self.params.cdf_adaptation >= 0.5
     }
@@ -807,8 +813,26 @@ impl CodecBackend for Av2Backend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let ranked = self.ranked_drl_entries();
         if let Ok(candidates) = self.coder().candidates(block.x, block.y, block.size()) {
-            out.extend(candidates.derived().iter().map(|&v| to_engine(v)));
+            let derived = candidates.derived();
+            out.extend(
+                derived[..ranked.min(derived.len())]
+                    .iter()
+                    .map(|&v| to_engine(v)),
+            );
+        }
+    }
+
+    fn mv_seeds(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let ranked = self.ranked_drl_entries();
+        if let Ok(candidates) = self.coder().candidates(block.x, block.y, block.size()) {
+            let derived = candidates.derived();
+            out.extend(
+                derived[ranked.min(derived.len())..]
+                    .iter()
+                    .map(|&v| to_engine(v)),
+            );
         }
     }
 
