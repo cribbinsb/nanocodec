@@ -165,8 +165,15 @@ pub(crate) struct Analysis<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    /// Analyse the luma of `picture` (`ctu`-sample CTUs).
-    pub(crate) fn new(dsp: &'a Dsp, picture: &Picture, ctu: usize) -> Self {
+    /// Analyse the luma of `picture` (`ctu`-sample CTUs): classify the
+    /// blocks of every CTB (`decisions` `None`, for choosing them) or only
+    /// of the CTBs `decisions` enables (for filtering).
+    pub(crate) fn new(
+        dsp: &'a Dsp,
+        picture: &Picture,
+        ctu: usize,
+        decisions: Option<&[CtbAlf]>,
+    ) -> Self {
         let view = picture.plane(PlaneIndex::Y).view();
         let (width, height) = (view.width(), view.height());
         let stride = width + 2 * PAD;
@@ -189,7 +196,7 @@ impl<'a> Analysis<'a> {
             block_columns,
             classes: Vec::new(),
         };
-        analysis.classes = analysis.classify_all();
+        analysis.classes = analysis.classify(|ctb| decisions.is_none_or(|d| d[ctb].is_some()));
         analysis
     }
 
@@ -207,7 +214,7 @@ impl<'a> Analysis<'a> {
     /// The Laplacian group sums (`nc_dsp` `vvc_alf_laplacians`) of the
     /// classification grid row at picture row `y`; rows across the virtual
     /// boundary are replaced by the nearest on the row's side.
-    fn laplacian_row(&self, y: isize, out: &mut [[u16; 4]]) {
+    fn laplacian_row(&self, y: isize, first_block: usize, out: &mut [[u16; 4]]) {
         let boundary = if y > 0 {
             self.boundary_row(y as usize)
         } else {
@@ -219,53 +226,77 @@ impl<'a> Analysis<'a> {
                 (0, -1) => y,
                 _ => y + dy,
             });
-            &row[PAD - LAPLACIAN_LEAD..]
+            &row[PAD + first_block * BLOCK - LAPLACIAN_LEAD..]
         };
         self.dsp
             .vvc_alf_laplacians(&[row(-1), row(0), row(1), row(2)], out);
     }
 
-    /// Every block's class, from the Laplacians on the 2x2 grid computed
-    /// once: grid row j is at y = 2j − 2, group q of a row sums the points
-    /// at x = 4q − 2 and 4q, and the block at (x, y) sums groups x/4 and
-    /// x/4 + 1 of grid rows y/2 .. y/2 + 4.
-    fn classify_all(&self) -> Vec<[u8; 2]> {
-        let (groups, grid_height) = (self.block_columns + 1, self.height / 2 + 2);
-        let mut grid = vec![[0; 4]; groups * grid_height];
-        for (j, row) in grid.chunks_exact_mut(groups).enumerate() {
-            self.laplacian_row(2 * j as isize - 2, row);
-        }
+    /// The class of every block of the CTBs (raster index) that `needed`
+    /// selects, others zero. Per CTB row, each run of selected CTBs takes
+    /// the Laplacians on its 2x2 grid once: grid row j is at y = 2j − 2,
+    /// group q of a row sums the points at x = 4q − 2 and 4q, and the block
+    /// at (x, y) sums groups x/4 and x/4 + 1 of grid rows y/2 .. y/2 + 4.
+    fn classify(&self, needed: impl Fn(usize) -> bool) -> Vec<[u8; 2]> {
         let block_rows = self.height.div_ceil(BLOCK);
-        let mut classes = Vec::with_capacity(block_rows * self.block_columns);
-        let mut column_sums = vec![[0u16; 4]; groups];
-        for by in 0..block_rows {
-            let y = by * BLOCK;
-            // Laplacian rows y − 2 .. y + 4; next to the virtual boundary
-            // the three on the block's side.
-            let rows = match self.boundary_row(y) {
-                -4 => 0..3,
-                0 => 1..4,
-                _ => 0..4,
-            };
-            // Each group summed over the rows (at most 4 · 2040); the kernel
-            // classifies each block from its two groups.
-            column_sums.fill([0; 4]);
-            let boundary = rows.len() == 3;
-            for j in rows {
-                let row = &grid[(y / 2 + j) * groups..][..groups];
-                // Flat, so the adds vectorise.
-                for (sum, &l) in column_sums
-                    .as_flattened_mut()
-                    .iter_mut()
-                    .zip(row.as_flattened())
-                {
-                    *sum += l;
+        let mut classes = vec![[0; 2]; block_rows * self.block_columns];
+        let ctb_columns = self.width.div_ceil(self.ctu);
+        let ctb_blocks = self.ctu / BLOCK;
+        let mut grid = Vec::new();
+        let mut column_sums = Vec::new();
+        for (ctb_row, y0) in (0..self.height).step_by(self.ctu).enumerate() {
+            let block_rows = y0 / BLOCK..(y0 + self.ctu).min(self.height).div_ceil(BLOCK);
+            let mut column = 0;
+            while column < ctb_columns {
+                if !needed(ctb_row * ctb_columns + column) {
+                    column += 1;
+                    continue;
+                }
+                let first = column;
+                while column < ctb_columns && needed(ctb_row * ctb_columns + column) {
+                    column += 1;
+                }
+                let blocks = first * ctb_blocks..(column * ctb_blocks).min(self.block_columns);
+                let groups = blocks.len() + 1;
+                // Grid rows 2 · block_rows.start .. 2 · block_rows.end + 2.
+                let grid_rows = 2 * block_rows.start..2 * block_rows.end + 2;
+                grid.resize(groups * grid_rows.len(), [0; 4]);
+                for (j, row) in grid_rows.clone().zip(grid.chunks_exact_mut(groups)) {
+                    self.laplacian_row(2 * j as isize - 2, blocks.start, row);
+                }
+                column_sums.resize(groups, [0; 4]);
+                for by in block_rows.clone() {
+                    let y = by * BLOCK;
+                    // Laplacian rows y − 2 .. y + 4; next to the virtual
+                    // boundary the three on the block's side.
+                    let rows = match self.boundary_row(y) {
+                        -4 => 0..3,
+                        0 => 1..4,
+                        _ => 0..4,
+                    };
+                    // Each group summed over the rows (at most 4 · 2040); the
+                    // kernel classifies each block from its two groups.
+                    column_sums.fill([0; 4]);
+                    let boundary = rows.len() == 3;
+                    for j in rows {
+                        let row = &grid[(y / 2 + j - grid_rows.start) * groups..][..groups];
+                        // Flat, so the adds vectorise.
+                        for (sum, &l) in column_sums
+                            .as_flattened_mut()
+                            .iter_mut()
+                            .zip(row.as_flattened())
+                        {
+                            *sum += l;
+                        }
+                    }
+                    let start = by * self.block_columns;
+                    self.dsp.vvc_alf_classify(
+                        &column_sums,
+                        boundary,
+                        &mut classes[start + blocks.start..start + blocks.end],
+                    );
                 }
             }
-            let row = classes.len();
-            classes.resize(row + self.block_columns, [0; 2]);
-            self.dsp
-                .vvc_alf_classify(&column_sums, boundary, &mut classes[row..]);
         }
         classes
     }
