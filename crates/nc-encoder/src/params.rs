@@ -459,6 +459,22 @@ impl StillParams {
 }
 
 param_group! {
+    /// The persistence term of block AQ (`persistence.rs`, `aq.rs`): finer
+    /// quantizers where past frames predict a block well, so it is coded
+    /// well once and then copied, coarser where nothing predicts it. Only
+    /// backends with block-level QP use it; rate control budgets the
+    /// offsets with the variance term's.
+    pub struct PersistParams ("persist") {
+        strength: 0.0, [0.0, 3.0],
+            "QP units per octave of a block's average motion-search error away from the frame's mean (0 = off): higher moves more bits from unpredictable to predictable blocks",
+        still_boost: 0.0, [0.0, 8.0],
+            "QP units finer for blocks the stillness detector (`still.*`) marks still (0 = off): higher refines persistent background more",
+        memory: 0.75, [0.0, 0.95],
+            "weight of the history in each block's moving-average motion error, per frame: higher reacts slower and flickers less",
+    }
+}
+
+param_group! {
     /// Per-layer fixed-QP ladder of hierarchical-P structures
     /// (`structure.rs`; only read when `temporal_layers` > 1 and rate
     /// control is off; rate control applies its own `cbr_*` ladder around
@@ -729,6 +745,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         AnalysisParams::SPECS,
         StillParams::SPECS,
         RateParams::SPECS,
+        PersistParams::SPECS,
         LayerParams::SPECS,
         SceneParams::SPECS,
         RefreshParams::SPECS,

@@ -16,7 +16,7 @@ use nc_analysis::{Analyzer, FrameAnalysis, MotionAnalysis, NoTimer};
 use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_dsp::Dsp;
 
-use crate::aq::{VarianceAq, native_offset};
+use crate::aq::{BlockAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::decision::{
@@ -150,7 +150,7 @@ pub struct Encoder<B: CodecBackend> {
     /// ([`Encoder::look_ahead`]); consumed by the first frame.
     lookahead: Option<Picture>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
-    aq: Option<VarianceAq>,
+    aq: Option<BlockAq>,
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
@@ -236,11 +236,7 @@ impl<B: CodecBackend> Encoder<B> {
             frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config, &backend);
-        let aq = VarianceAq::new(
-            &RateParams::from_overrides(&config.params),
-            B::BLOCK_QP_LOG2,
-        )
-        .filter(|_| B::SUPPORTS_BLOCK_QP);
+        let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
@@ -905,7 +901,7 @@ impl<B: CodecBackend> Encoder<B> {
         let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
 
         if let (Some(aq), Some(analysis)) = (self.aq.as_mut(), analysis) {
-            aq.plan(&analysis.pre);
+            aq.plan(&analysis.pre, motion, still);
         }
         self.block_offsets.clear();
         let mut plan = self.frame_plan(

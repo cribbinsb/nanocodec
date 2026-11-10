@@ -53,6 +53,7 @@ mod mv;
 pub mod params;
 mod partition;
 mod partition_plan;
+mod persistence;
 mod pre_tx_skip;
 mod psy;
 mod qp_cadence;
@@ -92,8 +93,8 @@ pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
-    ParamOverrides, ParamSpec, PlannerParams, QuantParams, RateParams, RefreshParams, SceneParams,
-    StillParams, engine_specs,
+    ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams,
+    RefreshParams, SceneParams, StillParams, engine_specs,
 };
 pub use partition::Block;
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
