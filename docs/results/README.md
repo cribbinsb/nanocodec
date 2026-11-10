@@ -176,26 +176,42 @@ H.264's static-class low-rate loss is against an openh264 that breaks the 1 s bu
 
 12 pristine AOM test sequences that nobody tunes or screens on (CrowdRun, ParkJoy, Riverbed, RushFieldCuts,
 MountainBike, TreesAndGrass, MeridianTalk, DinnerScene, Johnny, DrivingPOV, TouchdownPass, FourPeople; 270p to
-1080p, 130 frames), same real-use CBR method. **Dated: build 319694e, 2026-11-09** (adversarial review,
-`reports/realboard-adv12-2026-11-09-0324.md`); VP9, AV2 and VVC were not yet on this board.
+1080p, 130 frames), same real-use CBR method and full conformance gate, all six codecs at Default. **Dated: build
+89ea5568, 2026-11-10** (`reports/realboard-adv12-2026-11-10-1006.md`). VMAF is plain VMAF v1, for reference only.
 
-| Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM |
-|---|---|---:|---:|---:|
-| H.264 | openh264 | **−18.5%** | **−28.6%** | **−11.5%** |
-| H.264 | x264 `veryfast` | −3.3% | +2.8% | +8.6% |
-| HEVC | SVT-AV1 M12 | **−13.5%** | +1.1% | **−9.5%** |
-| HEVC | x265 `superfast` | **−11.5%** | +15.1% | **−9.4%** |
-| AV1 | SVT-AV1 M12 | **−19.7%** | **−8.8%** | **−6.8%** |
+| Ours | vs | PSNR-YUV | VMAF NEG | VMAF | MS-SSIM |
+|---|---|---:|---:|---:|---:|
+| H.264 | openh264 | **−20.5%** | **−32.3%** | −33.7% | **−14.9%** |
+| H.264 | x264 `veryfast` | **−7.2%** | −2.9% | −9.4% | +3.0% |
+| HEVC | SVT-AV1 M12 | **−16.7%** | +8.2% | −18.3% | **−5.2%** |
+| HEVC | x265 `superfast` | **−14.5%** | +17.0% | +2.1% | **−6.4%** |
+| AV1 | SVT-AV1 M12 | **−23.9%** | **−8.3%** | −14.2% | **−14.9%** |
+| VP9 | SVT-AV1 M12 | **−25.3%** | +6.6% | −0.5% | **−7.5%** |
+| VP9 | our HEVC | −2.3% | +5.0% | +22.8% | −0.5% |
+| AV2 | SVT-AV1 M12 | **−21.3%** | **−20.1%** | −24.2% | **−21.8%** |
+| AV2 | our AV1 | −2.2% | **−17.4%** | −8.9% | **−18.7%** |
+| VVC | SVT-AV1 M12 | **−30.2%** | **−11.0%** | −36.3% | **−12.0%** |
+| VVC | our HEVC | **−13.9%** | **−17.9%** | −22.0% | **−16.7%** |
 
-The wins against openh264 and SVT-AV1 hold. Against x264 and x265 the picture is mixed: large wins on studio,
-conference and dim content (MeridianTalk, Johnny, FourPeople, DinnerScene: −18 to −48% PSNR) and losses on fine
-moving texture (Riverbed, ParkJoy, TreesAndGrass, MountainBike). Our training and VAL clips are pre-compressed
-surveillance and bodycam footage with little fine texture; a pristine texture class was added to the training set
-after this review.
+The wins against openh264 and SVT-AV1 held: on J_real all five codecs compared with SVT-AV1 M12 beat it (HEVC
+−5.3%, VP9 −10.3%, AV2 −14.9%, VVC −17.1%, AV1 −18.2%), though all five still lose Riverbed to it (+5 to +21%).
+Since 2026-11-09 AV1 vs SVT-AV1 doubled (J_real −9.1% → −18.2%, CrowdRun −4% → −25%) and H.264 vs openh264 grew (−19.8% → −22.5%);
+HEVC vs SVT-AV1 slipped (−7.3% → −5.3%, VMAF NEG +1.1% → +8.2%), mostly on DinnerScene (−14.6% → −1.0%), where
+AV1 also lost ground (−27% → −18%). Against x264 and x265 the split by content remains: large wins on studio and
+conference content (MeridianTalk, Johnny, FourPeople: −27 to −45%), losses on fine moving texture (Riverbed
++20 / +28%, ParkJoy +7 / +22%, TreesAndGrass +8 / +11%), though the x264 losses shrank (TreesAndGrass +23% →
++8%). VVC is far ahead of our HEVC here (J_real −17.4%, against −4.6% on VAL), better on all 12 clips and most on
+texture and dim content (MountainBike −25%, DinnerScene −21%, Riverbed −17%). AV2 leads our AV1 by −13.7%, but
+unevenly: −42% on DinnerScene and −21% on MountainBike, behind on TouchdownPass (+12%) and FourPeople (+8%); its
+row against SVT-AV1 has no reliable BD on DinnerScene. VP9 is level with our HEVC (J_real +0.4%: ahead on ParkJoy
+and TreesAndGrass, −17% and −13%, behind on MountainBike, +9%).
 
 ## Known weaknesses
 
-- **Fine pristine texture** (water, foliage, grass), above all against x264 and x265.
+- **Fine pristine texture** (water, foliage, grass), above all against x264 and x265; HEVC, AV1, VP9, AV2 and
+  VVC also lose Riverbed to SVT-AV1 M12 (+5 to +21%).
+- **Dim pristine content:** on DinnerScene HEVC and AV1 lost much of their 2026-11-09 lead over SVT-AV1 (J −1%
+  and −18%, VMAF NEG +10% and +4%).
 - **Flicker:** our H.264 flickers more than openh264 and x264 (+0.2 to +0.25 dB mean frame-to-frame PSNR-Y change); HEVC and
   AV1 flicker slightly more than SVT-AV1 on low-light content (+0.14 to +0.18 dB in that class).
 - **Panning key frames** stand out more than SVT-AV1's (pan-class periodic-key pulse +3 to +4 dB, against an anchor
