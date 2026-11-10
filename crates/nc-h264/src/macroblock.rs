@@ -10,7 +10,7 @@
 //! inverse transforms, so it is exactly what a decoder sees.
 
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, H264Quantizer};
+use nc_dsp::{BlockSize, Dsp, H264Quantizer, copy_square};
 use nc_encoder::Mv;
 
 use crate::cabac::BitCounter;
@@ -1060,25 +1060,9 @@ fn residual_into(
 }
 
 /// Copy the `N` x `N` prediction (raster, stride `N`) into the block of
-/// `plane` at `pos`. Rows are fixed-size arrays: inline moves, not a
-/// `memcpy` call per row.
+/// `plane` at `pos`.
 fn copy_prediction<const N: usize>(plane: &mut Plane, pos: (usize, usize), pred: &[u8]) {
-    let mut dst = plane
-        .region_mut(pos.0 as isize, pos.1 as isize, N, N)
-        .expect("block inside the picture");
-    let stride = dst.stride();
-    // One bounds check for the whole block, then fixed-size row moves (a
-    // per-row view access cost ~20 instructions per 8-sample row). Kept
-    // apart from `copy_rows`: its source stride, even when constant here,
-    // measured +0.3M instructions per crowd P frame.
-    let data = &mut dst.data_mut()[..(N - 1) * stride + N];
-    let rows = pred.as_chunks::<N>().0;
-    for (r, src) in rows[..N].iter().enumerate() {
-        let row: &mut [u8; N] = (&mut data[r * stride..r * stride + N])
-            .try_into()
-            .expect("row of N samples");
-        *row = *src;
-    }
+    copy_rows::<N>(plane, pos, pred, N);
 }
 
 /// Copy the 16x16 luma and 8x8 chroma blocks `src` (e.g. reference picture
@@ -1114,22 +1098,7 @@ fn copy_rows<const N: usize>(
     src: &[u8],
     src_stride: usize,
 ) {
-    let mut dst = plane
-        .region_mut(pos.0 as isize, pos.1 as isize, N, N)
-        .expect("block inside the picture");
-    let stride = dst.stride();
-    // One bounds check for the whole block, then fixed-size row moves (a
-    // per-row view access cost ~20 instructions per 8-sample row).
-    let data = &mut dst.data_mut()[..(N - 1) * stride + N];
-    let src = &src[..(N - 1) * src_stride + N];
-    for r in 0..N {
-        let row: &mut [u8; N] = (&mut data[r * stride..r * stride + N])
-            .try_into()
-            .expect("row of N samples");
-        *row = src[r * src_stride..r * src_stride + N]
-            .try_into()
-            .expect("row of N samples");
-    }
+    copy_square::<N>(&mut block_mut(plane, pos, N), src, src_stride);
 }
 
 /// 2x2 Hadamard transform of a chroma DC block (H.264 eq. 8-328; the same

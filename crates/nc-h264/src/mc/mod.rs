@@ -12,8 +12,8 @@
 #[cfg(test)]
 mod reference;
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
-use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor, copy_square_view};
 use nc_encoder::Mv;
 
 /// Luma macroblock size.
@@ -208,14 +208,8 @@ fn copy_whole_sample<const N: usize>(
     let Some(block) = reference.region(left, top, N, N) else {
         return false;
     };
-    let stride = block.stride();
-    // One bounds check for the whole block, then fixed-size row moves.
-    let data = &block.data()[..(N - 1) * stride + N];
-    for (r, row) in out.as_chunks_mut::<N>().0[..N].iter_mut().enumerate() {
-        *row = data[r * stride..r * stride + N]
-            .try_into()
-            .expect("row of N samples");
-    }
+    let mut dst = PlaneViewMut::new(out, N, N, N).expect("prediction covers the block");
+    copy_square_view::<N>(&mut dst, &block);
     true
 }
 

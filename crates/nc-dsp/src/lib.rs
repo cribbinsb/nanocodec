@@ -1,8 +1,9 @@
 //! Pixel and sample kernels with runtime-selected SIMD implementations.
 //!
 //! This is the only crate (besides the C ABI) allowed to use `unsafe`, and it
-//! is confined to the per-ISA kernel modules under `pixel` and `sample` plus the
-//! dispatch calls in [`Dsp`]. Everything is exposed through safe methods on
+//! is confined to the per-ISA kernel modules under `pixel` and `sample`, the
+//! dispatch calls in [`Dsp`], and two small helpers outside the table
+//! (`prefetch` hints and `block_copy` row moves). Everything is exposed through safe methods on
 //! [`Dsp`] that take [`PlaneView`](nc_common::PlaneView)s.
 //!
 //! Conventions (see `docs/ARCHITECTURE.md` for the full story):
@@ -23,6 +24,7 @@ pub mod av1_restoration;
 mod av2_intra;
 mod av2_txfm;
 mod block;
+mod block_copy;
 mod cdef;
 mod codec_txfm;
 mod convert;
@@ -83,6 +85,7 @@ pub use av1_inverse::{
 pub use av2_txfm::Av2TxSize;
 pub use av2_txfm::typed::{Av2Kernel, Av2TxType};
 pub use block::BlockSize;
+pub use block_copy::{copy_square, copy_square_view};
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefBlock, CdefSource};
 pub use codec_txfm::{
     H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform, VvcLfnst,
