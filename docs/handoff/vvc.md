@@ -69,6 +69,15 @@ CLIP W H FRAMES ARGS`: encode, then recon / ours / VVdeC / FFmpeg md5;
 - Where ISP wins (diagnostic, one key at CBR 300): 15-20% of the tried
   16/32 CUs (static_cam22 302 of 1497, horizontal and vertical alike;
   homes432 mostly horizontal), saving 2-4% of those CUs' RD cost.
+- **`vvc.isp_inter` 1** (P-picture intra CUs too), quality only vs the
+  adopted key-only ISP (`isp5i-q.log`): proxy-4 J_real -0.9% AMBIGUOUS,
+  proxy-6 +0.1% (full +0.0%, low +0.2%): nothing for +10% CPU; stopped.
+  `vvc.isp_modes` 2 (also the runner-up direction) is implemented, not
+  screened.
+- **Next** (ISP): 8x8 CUs (2-sample sub-partitions predicted 4 wide,
+  §8.4.5.1 `predRegDiffFromTB`; 27% of static_cam22's key area is 8x8),
+  implicit MTS for ISP (DST-7 needs `sps_mts_enabled_flag` and its
+  transforms), a faster rectangular transform (SIMD) for cheaper P intra.
 - **Tried**: the rectangular inverse DCT as a separable scalar product
   instead of the zero-padded square (exact, fewer multiplies) cost more x86
   instructions than the AVX2 square kernels: dropped. A SIMD rectangular
