@@ -736,15 +736,24 @@ impl CodecBackend for VvcBackend {
     }
 
     // Merge candidates off the quarter-sample grid (merged from affine
-    // neighbours) are not offered: the engine prices quarter samples only.
+    // neighbours, pairwise averages) are not offered: the engine prices
+    // quarter samples only. Each vector is offered once (the engine measures
+    // every entry; longer merge lists repeat the zero vector).
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let p = self.cache_predictors(block);
-        out.extend(p.merge.as_slice().iter().filter_map(|mv| mv.quarter()));
-        out.extend(
-            p.amvp[crate::motion::Amvr::Quarter as usize]
-                .iter()
-                .filter_map(|mv| mv.quarter()),
-        );
+        let start = out.len();
+        let amvp = &p.amvp[crate::motion::Amvr::Quarter as usize];
+        for mv in p
+            .merge
+            .as_slice()
+            .iter()
+            .chain(amvp)
+            .filter_map(|mv| mv.quarter())
+        {
+            if !out[start..].contains(&mv) {
+                out.push(mv);
+            }
+        }
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         self.cache_predictors(block).merge[0].quarter()
