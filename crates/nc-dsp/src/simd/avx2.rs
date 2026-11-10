@@ -36,7 +36,7 @@ use core::arch::x86_64::{
 
 use core::mem::MaybeUninit;
 
-use super::{I16FilterLanes, I16Lanes, I16x8Shuffles, I32Lanes};
+use super::{I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, packed_pair};
 
 /// Eight `i32` lanes (AVX2).
 #[derive(Debug, Clone, Copy)]
@@ -1359,6 +1359,38 @@ impl I16FilterLanes for I16x8 {
         // SAFETY: AVX2 kernels only (module docs). Mask lanes are all ones
         // or all zeros, so a byte blend is a lane blend.
         unsafe { Self(_mm_blendv_epi8(if_clear.0, if_set.0, self.0)) }
+    }
+}
+
+impl I16Pairs for I16x16 {
+    type Pairs = I32x8;
+
+    #[inline(always)]
+    fn splat_pair(first: i16, second: i16) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm256_set1_epi32(packed_pair(first, second))) }
+    }
+
+    #[inline(always)]
+    fn pair_dot(self, other: Self) -> I32x8 {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { I32x8(_mm256_madd_epi16(self.0, other.0)) }
+    }
+}
+
+impl I16Pairs for I16x8 {
+    type Pairs = I32x4;
+
+    #[inline(always)]
+    fn splat_pair(first: i16, second: i16) -> Self {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { Self(_mm_set1_epi32(packed_pair(first, second))) }
+    }
+
+    #[inline(always)]
+    fn pair_dot(self, other: Self) -> I32x4 {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { I32x4(_mm_madd_epi16(self.0, other.0)) }
     }
 }
 

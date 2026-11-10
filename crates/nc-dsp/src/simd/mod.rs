@@ -373,6 +373,27 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
     fn sum_lanes4(x: [Self::Wide; 4]) -> Self::Wide;
 }
 
+/// Signed 16-bit lanes taken as pairs, with one 32-bit lane per pair: the
+/// pairwise multiply-add of matrix products on 16-bit operands (`vvc_mts`).
+pub(crate) trait I16Pairs: I16Lanes {
+    /// One 32-bit lane per pair of 16-bit lanes.
+    type Pairs: I32Lanes;
+
+    /// Every pair `(first, second)`: even lanes `first`, odd lanes `second`.
+    fn splat_pair(first: i16, second: i16) -> Self;
+    /// `self[2k] * other[2k] + self[2k + 1] * other[2k + 1]` in 32-bit lane
+    /// `k` (the sum of two 16-bit products cannot overflow unless both are
+    /// `-32768 * -32768`).
+    fn pair_dot(self, other: Self) -> Self::Pairs;
+}
+
+/// The two 16-bit halves of a 32-bit lane holding `first` in its low half.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn packed_pair(first: i16, second: i16) -> i32 {
+    (i32::from(second) << 16) | i32::from(first as u16)
+}
+
 /// Sixteen unsigned 8-bit lanes and two eight-lane 16-bit accumulators: the
 /// operations of the 8-bit CDEF kernel (`cdef::narrow`), which holds two
 /// 8-sample rows or four 4-sample rows of a block per vector.

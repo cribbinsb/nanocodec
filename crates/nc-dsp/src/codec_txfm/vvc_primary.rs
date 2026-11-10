@@ -5,7 +5,7 @@ use super::{DCT32, DST4};
 use crate::Dsp;
 
 #[path = "vvc_primary_tables.rs"]
-mod tables;
+pub(crate) mod tables;
 
 const MAX_FREQUENCIES: usize = 32;
 
@@ -21,13 +21,16 @@ pub enum VvcTransformKind {
     Dct8,
 }
 impl VvcTransformKind {
-    fn valid(self, size: usize) -> bool {
+    /// Whether this kind has an `size`-point transform.
+    pub(crate) fn valid(self, size: usize) -> bool {
         match self {
             Self::Dct2 => size.is_power_of_two() && size <= 64,
             Self::Dst7 | Self::Dct8 => [4, 8, 16, 32].contains(&size),
         }
     }
-    fn frequencies(self, size: usize) -> usize {
+    /// The frequencies an `size`-point transform of this kind keeps (the
+    /// 32-point DST-VII / DCT-VIII and the 64-point DCT-II zero the rest).
+    pub(crate) fn frequencies(self, size: usize) -> usize {
         if self != Self::Dct2 && size == 32 {
             16
         } else {
@@ -58,9 +61,20 @@ impl VvcTransformKind {
     }
 }
 
+/// Basis entry `(frequency, sample)` of an `size`-point transform `kind`.
+#[cfg(test)]
+pub(crate) fn basis_entry(
+    kind: VvcTransformKind,
+    size: usize,
+    frequency: usize,
+    sample: usize,
+) -> i32 {
+    kind.basis(size, frequency, sample)
+}
+
 /// Invert already dequantized coefficients; each stage clips to 16 bits.
 /// The one-dimensional ISP case has one rounding stage with shift thirteen.
-pub(super) fn inverse(
+pub(crate) fn inverse(
     size: (usize, usize),
     kinds: [VvcTransformKind; 2],
     coefficients: &[i32],
@@ -143,11 +157,16 @@ impl Dsp {
             self.vvc_inverse_dct(width, height, levels, qp, dependent, out);
             return;
         }
-        let mut scaled = [0; 4096];
         let length = width * height;
         let scaling = super::vvc_inverse::scaling(size, qp, dependent);
-        self.hevc_dequantize(&levels[..length], &scaling, &mut scaled[..length]);
-        inverse(size, kinds, &scaled[..length], out);
+        crate::vvc_mts::with_scratch(length, |scaled| {
+            self.hevc_dequantize(&levels[..length], &scaling, &mut scaled[..length]);
+            if (4..=32).contains(&width) && (4..=32).contains(&height) {
+                self.vvc_inverse_kinds(size, kinds, &scaled[..length], out);
+            } else {
+                inverse(size, kinds, &scaled[..length], out);
+            }
+        });
     }
 }
 

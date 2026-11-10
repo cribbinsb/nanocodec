@@ -7,6 +7,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     quant(candidate, rng, report);
     crate::check_vvc_refinement::check(candidate, reference, rng, report);
     crate::check_vvc_inverse::check(candidate, reference, rng, report);
+    crate::check_vvc_mts::check(candidate, reference, rng, report);
     intra(candidate, reference, rng, report);
     deblock(candidate, reference, rng, report);
     crate::check_vvc_deblock_edge::check(candidate, reference, rng, report);

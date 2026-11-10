@@ -54,7 +54,7 @@ pub(crate) mod scalar;
 pub(crate) mod vvc_forward;
 pub(crate) mod vvc_inverse;
 mod vvc_lfnst;
-mod vvc_primary;
+pub(crate) mod vvc_primary;
 pub use vvc_lfnst::VvcLfnst;
 pub use vvc_primary::VvcTransformKind;
 

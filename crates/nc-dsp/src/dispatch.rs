@@ -75,6 +75,7 @@ pub struct Dsp {
     vvc_alf: crate::vvc_alf::Kernels,
     vvc_refinement: crate::vvc_refinement::Kernels,
     av1_grain: crate::av1_film_grain::kernels::Kernels,
+    pub(crate) vvc_mts: crate::vvc_mts::Kernels,
 }
 
 impl Default for Dsp {
@@ -196,6 +197,7 @@ impl Dsp {
             vvc_alf: crate::vvc_alf::kernels(isa),
             vvc_refinement: crate::vvc_refinement::kernels(isa),
             av1_grain: crate::av1_film_grain::kernels::kernels(isa),
+            vvc_mts: crate::vvc_mts::kernels(isa),
         })
     }
 

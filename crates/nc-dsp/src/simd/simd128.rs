@@ -26,7 +26,7 @@ use core::arch::wasm32::{
 
 use core::mem::MaybeUninit;
 
-use super::{I16FilterLanes, I16Lanes, I16x8Shuffles, I32Lanes};
+use super::{I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, packed_pair};
 use relaxed::{q15_mul_round, select_i16, select_i32};
 
 /// Lane selects and the rounding Q15 multiply, as relaxed-SIMD instructions
@@ -649,6 +649,20 @@ macro_rules! concat_bytes {
             { $k + 15 },
         >($lo, $hi)
     };
+}
+
+impl I16Pairs for I16x8 {
+    type Pairs = I32x4;
+
+    #[inline(always)]
+    fn splat_pair(first: i16, second: i16) -> Self {
+        Self(i32x4_splat(packed_pair(first, second)))
+    }
+
+    #[inline(always)]
+    fn pair_dot(self, other: Self) -> I32x4 {
+        I32x4(i32x4_dot_i16x8(self.0, other.0))
+    }
 }
 
 impl I16x8Shuffles for I16x8 {
