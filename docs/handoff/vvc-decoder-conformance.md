@@ -1,14 +1,14 @@
 # VVC decoder conformance: 8-bit Main
 
 Worktree `~/nanocodec-data/worktrees/vvc-dec-conformance`, branch
-`vvc-dec-conformance`, based on integration `a7780822`. Target directory
+`vvc-dec-conformance`; current checkpoint rebased onto integration `796367cb`. Target directory
 `~/nanocodec-data/targets/vvc-dec-conformance`. Four build jobs maximum;
 `CARGO_BUILD_JOBS=4 BUILD_JOBS=4`. Land only with `tools/dev/land.sh`.
 
 ## Objective and current status
 
 The user requested native decoder support for the official 8-bit Main streams,
-without slowing decoding of our streams. No 10-bit decoder support. The VVC
+without a material slowdown decoding our streams (the user explicitly allows a very small increase). No 10-bit decoder support. The VVC
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by
 other agents and were not changed.
 
@@ -323,3 +323,35 @@ pictures; then additional prediction/transform/filter tools and larger CTUs
 for the remaining vectors, and true monochrome output. General CTU64/128 and
 64-point inverse transforms are still unsupported. Rebase against the VVC
 quality agent's affine work, and preserve the own-stream fast path.
+
+
+### Current-integration own-stream guard
+
+The old frozen encoder's streams are no longer accepted by the current
+integration baseline itself (`legacy-baseline.log`), independently of this
+change. This checkpoint therefore compares an isolated build of integration
+`796367cb` against the candidate on identical streams encoded by that baseline.
+The four three-frame streams pass the shared full FFmpeg/VVdeC/own-decoder gate;
+key-only checks use their identical first-picture prefixes. Every baseline and
+candidate decoded MD5 matches. Executable copies have equal-length paths to
+reduce allocator/startup differences in whole-process instruction counts.
+
+| Check | Integration baseline | Intra candidate | Change |
+| --- | ---: | ---: | ---: |
+| static / 22 | 186,083,830 | 186,141,061 | +0.031% |
+| static / 48 | 57,295,187 | 57,337,588 | +0.074% |
+| pan / 22 | 261,824,047 | 261,882,314 | +0.022% |
+| pan / 48 | 57,472,943 | 57,504,086 | +0.054% |
+| key-only / 22 | 144,260,931 | 144,209,452 | -0.036% |
+| key-only / 48 | 42,205,399 | 42,224,670 | +0.046% |
+
+The user explicitly permits a very small slowdown: this guard is within
+−0.036% to +0.075%. These are whole-process instruction diagnostics, not native
+wall-clock measurements. Baseline SHA-256
+`061d0745b5f56a3838dbfb608856b2831faac19460413b4f568021c113919989`;
+candidate `c051e1d8c6e46f42b6636f21252cc20db63dfbddec314316f9092c881e128c50`.
+Evidence/scripts: `pred-current-own-guard.log`, `pred-current-key-guard.log`,
+`current-own-guard.json`, `current-key-guard.json`, `own_guard_current.py`,
+`key_guard_current.py` in the existing evidence directory. The baseline's
+isolated worktree/target is `vvc-dec-conformance-cost-base`; its frozen executable
+is `nanocodec-before-intra` and the candidate is `nanocodec-after--intra` there.

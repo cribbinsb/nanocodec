@@ -3807,7 +3807,11 @@ impl Dsp {
                 .all(|&v| (0..=255).contains(&v))
         );
         if width == height && width >= 4 {
-            self.vvc_intra_predict(width, mode, top, left, corner, out);
+            // SAFETY: dimensions, direction, reference range and all buffer
+            // lengths were checked above; the table matches the selected ISA.
+            unsafe {
+                (self.vvc_intra)(width, mode, top, left, corner, false, out);
+            }
         } else {
             crate::vvc_intra::rectangular::predict(width, height, mode, top, left, corner, out);
         }
