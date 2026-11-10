@@ -35,8 +35,8 @@ pub(crate) struct Quant {
 
 /// The encoder's 16- and 32-point forward DCTs ([`EXACT_FORWARD`] or, with
 /// the trellis, [`HevcForwardMode::EXACT`]; or HEVC's staged rows:
-/// `vvc.fast_forward`), the 32-point one keeping only its 16 lowest
-/// frequencies per dimension under `vvc.forward_low32`.
+/// `vvc.fast_forward`), each keeping only the lower half of its
+/// frequencies per dimension under `vvc.forward_low16` / `vvc.forward_low32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Forward {
     pub(crate) n16: HevcForwardMode,
