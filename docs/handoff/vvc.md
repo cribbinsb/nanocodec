@@ -408,6 +408,16 @@ Results (staged J_real TRAIN, k 0.1; logs `logs/screen-*.log`):
   `vvc.merge_candidates` 2 (byte-identical); not screened at k 0.6 (TMVP alone would cost
   about +0.4% there, the joint form +6.9%).
 
+- **Landed** 457facdc on top of `vvc.fast_forward` 1 and block QP (d5a26f6b), which entered
+  Default meanwhile; the screens above ran on 89c4b950. Re-probe on the landed base (CBR
+  300, 60 f, `logs/probe-rebased.log`, YUV PSNR off -> on): bodycam_bc1 31.038 -> 31.033,
+  crowd_mot17_09 29.079 -> 29.149, pan_jaad_0223 32.124 -> 32.259, static_cam22 27.229 ->
+  27.241 at -0.5% rate: the gain carries over. Off (`temporal_mvp` 0, 2 candidates) and VVC
+  Fast streams byte-identical to the base.
+- **Next**: the merge search is where the cost is (the pairwise RD check +4.5%; a cheaper
+  rank, or pricing merge candidates inside the engine's ranking, would let Fast take TMVP);
+  screen TMVP alone for Fast at k 0.6 (dCPU about +0.4%, quality -0.4% at Default).
+
 The other cheap items of the gap table (not done here):
 - **ISP on P pictures** (`vvc.isp_inter`): already screened (vvc-quality3 above): proxy-6
   +0.1% quality for +10% CPU; not re-run.
