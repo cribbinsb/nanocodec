@@ -879,7 +879,20 @@ long_pan_bdd_00c12bd0 600 kbps −0.03/+0.05/+0.11 dB, long_crowd_mot20_02
 300 kbps −0.06/−0.05/−0.06 dB (luma +0.00..+0.04), long_bodycam_airport_seg2
 300 kbps +0.05/0.00/+0.04 dB; no drift. Slope 3 probes: crowd chroma keeps
 falling with no luma gain (its gap sits just under the 10 dB pivot); pivot
-8 is untried by screen (probes: crowd YUV +0.10 dB, airport −0.04 dB).
+8 is untried by screen (probes: crowd YUV +0.10 dB, airport −0.04 dB;
+with slope 2 at 8b79b49e: crowd chroma +0.5 dB but luma −0.04, airport
+luma −0.09: a trade, not screened).
+
+**VAL confirmation of both gap landings** (c43fb055 vs 2a44c10e, `--clips
+val`, full gate): val-proxy-5 −2.2%, all 11 natural VAL clips **J_real
+−1.2% BETTER** (full −1.3 / low −1.1; PSNR-YUV −1.8%, NEG −0.8%, MS-SSIM
+−1.1%; bodycam −4.7%, pan −1.7%, lowlight −0.4%, crowd +0.1%, static
++0.4%), worst-1% Y +0.3% / NEG +0.8% (pan_bdd_00cef86b +6.9% alone), no
+guard, periodic-key pulse −0.00 dB. Board vs our AV1 at c43fb055: J_real
+−1.6% (full −1.2 / low −1.9; `reports/realboard-2026-11-09-2348.md`): bodycam
+−5.1/−2.9 (was +0.9/+2.3), pan +1.7/+0.2 (was +3.9/+2.3), lowlight
++5.7/+3.1, static −8.9/−9.6; PSNR-YUV +0.8% (was +2.8); open: pan worst-1%
+NEG +8.0%, lowlight class and worst-1%.
 
 **AV2 loop-filter tools AV1 lacks: oracles say no.** Both oracles stream
 our CBR recon through a FIFO (nothing on disk) and fit the best case per
