@@ -17,24 +17,24 @@
 vvc.inter_intra_dc_only = 1
 # SAO off without statistics in all-skip P CTUs (HEVC Fast's).
 vvc.sao_skip_unchanged = 1
-# HEVC Default's staged 16/32 forward and SAD zero bound 2.
+# HEVC Default's staged 16/32 forward; SAD zero bound 3 (third round below).
 vvc.fast_forward = 1
-vvc.pre_transform_zero_scale = 2
-# Key frames: full RD for the 4 cheapest directions by the proxy; chroma
-# derived from luma (no chroma direction RD).
-vvc.rd_candidates = 4
+vvc.pre_transform_zero_scale = 3
+# Key frames: full RD for the 2 cheapest directions by the proxy (third
+# round below); chroma derived from luma (no chroma direction RD).
+vvc.rd_candidates = 2
 vvc.chroma_search = 0
 # HEVC Fast's sub-pel seed gate. Its move biases (1.1) fail the pan class
 # guard (with the refinement off: proxy-6 pan_jaad_0223 +5.8%) and stay at
 # Default's.
 decision.codec_subpel_seed_lambdas = 0.05
 # Default's cheap-vector refinement off, and SAO classes searched every 4th
-# P picture (HEVC's interval), each staged TRAIN BETTER on top of the
+# P picture (HEVC's interval; 8 since the third round below), each staged TRAIN BETTER on top of the
 # above (k 0.6: J_real -1.5% / -2.0%, quality +0.6% / +0.2%); together VAL
 # BETTER, -4.3% (quality +1.0% / +0.5%), long GOP no drift; Jetson -7.7% /
 # -9.7%, x86 -9.0% / -12.2% (crowd_mot17_09 / bodycam_bc1, CBR 300, 150 f).
 decision.refine_cheap_vector = 0
-vvc.sao_search_interval = 4
+vvc.sao_search_interval = 8
 # Trellis quantisation is a Default quality arm (87ae906c); Fast keeps the
 # plain quantiser, as HEVC and VP9 Fast (and as screened above).
 quant.trellis = 0
@@ -51,3 +51,19 @@ vvc.merge_candidates = 2
 # Default's start-up QP cadence and motion gate are unscreened at Fast: keep the plain cadence.
 rate.cadence_startup_period = 0
 rate.cadence_motion_gate = 0
+# Third round (vvc-cpu5, after VVC Default took the SAO, intra, zero-bound
+# and seed levers above): the SAD zero bound 2 -> 3, key RD directions
+# 4 -> 2, SAO search interval 4 -> 8, and below a single key angular
+# candidate from a step-8 sweep and the exact inter ranking without a margin
+# (HEVC Fast keeps 1.1). Jetson cycles (CBR 600, 150 f, crowd_mot17_09 /
+# bodycam_bc1 / static_cam22): each -2.6 / -1.1 / -0.6 / -0.9 / -1.6% alone,
+# together -7.4 / -5.7 / -5.8% (x86 tune cost -5.3%). Staged J_real vs the previous Fast (k 0.6,
+# dCPU -6%): proxy-4 AMBIGUOUS (worst-1% NEG +2.6, 60 f), proxy-6 BETTER,
+# J_real -2.9% (quality full +0.6% / low +0.7%; pan_jaad_0223 +2.0%,
+# static_cam22 +1.5%), no guard; VAL proxy-5 BETTER, -3.5% (+0.1% / +0.1%),
+# no guard. Long GOP (one key, full gate, Y by thirds): pan_bdd -0.06 /
+# -0.05 / -0.05, chirla -0.13 / +0.18 / -0.06, antare -0.05 / -0.19 / -0.08
+# dB: no drift. docs/handoff/vvc.md "vvc-cpu5".
+vvc.angular_candidates = 1
+vvc.angular_step = 8
+decision.exact_rank_margin = 1.0

@@ -279,6 +279,29 @@ P intra): Fast streams identical.
   1.85x / 1.63x -> 1.64x / 1.65x / 1.46x (about 1.79x -> 1.59x).** VVC Default / Fast 1.65x /
   1.71x / 1.66x -> 1.43x / 1.53x / 1.49x: Fast must get faster (below).
 
+**Landed together upstream:** TMVP and six merge candidates (vvc-tmvp, +6.9% weighted) entered
+Default during this screen (the bundle was screened without it). **Jetson after both landings**
+(fb9845dc, same binary, CBR 600, 150 f, crowd / bodycam / static): VVC/HEVC Default **1.78x /
+1.74x / 1.54x (about 1.68x)**; VVC Default / Fast 1.56x / 1.61x / 1.57x; VVC Fast / HEVC Fast
+1.69x / 1.51x / 1.62x.
+
+**VVC Fast, third round** (`presets/vvc-fast.toml`; Jetson cycles alone vs Fast, crowd / bodycam /
+static): `vvc.pre_transform_zero_scale` 3 (-3.7 / -2.0 / -2.1%), `decision.exact_rank_margin` 1.0
+(-2.0 / -2.3 / -0.4%), `vvc.rd_candidates` 2 (-1.5 / -0.3 / -1.5%), `vvc.angular_candidates` 1
+with `angular_step` 8 (-0.7 / -0.8 / -1.1%), `vvc.sao_search_interval` 8 (-0.6 / -0.9 / -0.4%);
+measured and not taken: `decision.codec_fullpel_probe` 0 (bodycam +0.7%),
+`decision.distortion_row_step` 2 (-0.1 / -0.5 / 0%). Together -7.4 / -5.7 / -5.8%; x86 tune
+cost 123.4 -> 116.9 M per frame (-5.3%).
+- Staged J_real vs the previous Fast (k 0.6, dCPU -6%; `logs/screen-f5.log`): proxy-4 AMBIGUOUS
+  (worst-1% NEG +2.6, 60 f), proxy-6 BETTER, J_real -2.9% (full +0.6%, low +0.7%; pan_jaad_0223
+  +2.0%, static_cam22 +1.5%), no guard. VAL (`logs/screen-f5-val.log`): val-proxy-5 BETTER,
+  -3.5% (+0.1% / +0.1%), no guard. Long GOP (`logs/longgop-f5.log`, Fast vs new Fast, Y by
+  thirds): pan_bdd -0.06 / -0.05 / -0.05, chirla -0.13 / +0.18 / -0.06, antare -0.05 / -0.19 /
+  -0.08 dB: no drift.
+- Jetson after it (same binary): VVC Default / Fast **1.68x / 1.72x / 1.67x**; VVC Fast / HEVC
+  Fast **1.57x / 1.42x / 1.53x** (about 1.61x -> 1.50x; the Fast bar is ~1.3x). x86 tune cost
+  (per frame): VVC Default 204.6, HEVC Default 133.9 (1.53x), VVC Fast 116.9, HEVC Fast 73.0.
+
 **Tried and dropped**
 - `vvc.fast_forward` 2 (staged 16/32 columns as well, HEVC's `fast_forward32_columns`): Jetson
   cycles +1.5% / +1.3% / -1.2% on Default (the staged column pass loses the proven-zero column
