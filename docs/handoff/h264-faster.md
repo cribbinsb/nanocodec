@@ -143,6 +143,7 @@ inline-site attribution of callgrind profiles; `cgi.py` needs
 | intra in place | `predict_intra` predicts each mode on the stack and copies it into the macroblock buffer only while it wins (no iterator-minimum moves of 256-byte predictions) | -2.0 / -3.2% | (with the next) | |
 | search stats | the exact-filter ranking reuses the search vector's statistics measured to seed refinement (H.264 has no planner stats: it was a second variance pass per block) | -1.4 / -1.8% | -2.3 / -4.0% (two together) | -2.0 / -3.5% (5 rounds) |
 | total (third landing) | | | **-7.8 / -13.4%** vs the start | |
+| per-leaf copies | `code_leaf` saves only `lambda_scale` (not the whole `DecisionParams`) around a leaf; `sub_block_vectors` writes each vector once (no zero-fill `memset`) | -0.13 / -0.15% | -0.36 / -0.38% (cycles -0.8 / -0.25%) | |
 
 Jetson time after the third batch (5 rounds, crowd / bodycam): 10.98 / 12.91
 ms against openh264 10.31 / 12.10 ms: **1.065x / 1.067x**. (The engine-rect
