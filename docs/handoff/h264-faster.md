@@ -212,3 +212,22 @@ no guard, pulse +0.07 dB. Long GOP (900 f, one key, CBR 300, PSNR-YUV per
 third): chirla 38.72 / 40.58 / 39.93 -> 38.79 / 40.59 / 39.95, pan_bdd
 31.31 / 28.08 / 30.15 -> 31.34 / 28.09 / 30.16. x86 instructions (60 f,
 CBR 600): static_cam22 -1.7%, crowd_mot17_09 -0.1%, bodycam_bc1 +0.2%.
+
+## Disposable-frame levers (landed off, h264-faster3 agent, 2026-11-10)
+
+Landed without a preset using them (all off by default; streams identical
+and x86 instructions within +0.04% at every codec's Default and Fast,
+`tools/dev/offpath_ab.sh`):
+- per-frame `h264.*` (`CodecBackend::FRAME_PARAM_SPECS`), so `nonbase.h264.*`
+  overlays work; `CodecBackend::STREAM_FIXED_PARAMS` keeps parameter-set
+  syntax and the once-built intra trellis switches out of the overlay;
+- `decision.subpel_half_only`: the fixed-stage sub-pel search stops after
+  the half-sample cross;
+- `analysis.hme_from_seed`: the full-pel window centres on the previous
+  frame's HME vector rescaled to this frame's distance, so a frame nothing
+  references builds no pyramid.
+
+The L1T2 + cheap disposable frames h264-faster candidate built on them
+failed VAL (layering loses bodycam_airport +9.2% and lowlight_pp22_049
++12.4%); it and its measurements stay on branch `h264-faster3`
+(handoff section "Temporal layers with cheap disposable frames").
