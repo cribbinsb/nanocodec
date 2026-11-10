@@ -30,10 +30,12 @@
 //! Media. Ideas only, reimplemented (see `THIRD_PARTY.md`).
 
 use nc_common::PlaneView;
-use nc_dsp::{BlockSize, Dsp};
+use nc_dsp::{Dsp, Variance};
 
 /// Side of the sub-blocks whose texture is judged separately.
 const SUB_BLOCK: usize = 8;
+/// Sub-blocks along a row of the largest block (64 samples).
+const MAX_SUB_BLOCKS_PER_ROW: usize = 64 / SUB_BLOCK;
 /// Samples in a sub-block.
 const SUB_BLOCK_AREA: i64 = (SUB_BLOCK * SUB_BLOCK) as i64;
 
@@ -67,20 +69,21 @@ pub fn residual_quantises_to_zero(
         n.is_multiple_of(SUB_BLOCK),
         "block side {n} is not a multiple of 8"
     );
-    let size = BlockSize::new(SUB_BLOCK, SUB_BLOCK).expect("8x8 is a block size");
     let ac_energy_limit = f64::from(texture_scale) * f64::from(limits.ac).powi(2);
     let mut block_sum = 0_i64;
     // Sum over sub-blocks of sum_i^2 / 64: the energy of the sub-block means.
     let mut mean_energy = 0.0_f64;
+    let mut row_stats = [Variance::default(); MAX_SUB_BLOCKS_PER_ROW];
+    let row_stats = &mut row_stats[..n / SUB_BLOCK];
     for y in (0..n).step_by(SUB_BLOCK) {
-        for x in (0..n).step_by(SUB_BLOCK) {
-            let src_sub = src
-                .sub_view(x, y, SUB_BLOCK, SUB_BLOCK)
-                .expect("sub-block inside the block");
-            let pred_sub = pred
-                .sub_view(x, y, SUB_BLOCK, SUB_BLOCK)
-                .expect("sub-block inside the block");
-            let stats = dsp.variance(size, &src_sub, &pred_sub);
+        let src_row = src
+            .sub_view(0, y, n, SUB_BLOCK)
+            .expect("row inside the block");
+        let pred_row = pred
+            .sub_view(0, y, n, SUB_BLOCK)
+            .expect("row inside the block");
+        dsp.variance_8x8_row(&src_row, &pred_row, row_stats);
+        for stats in row_stats.iter() {
             let sum = i64::from(stats.sum);
             let sum_sq = (sum * sum) as f64 / SUB_BLOCK_AREA as f64;
             if f64::from(stats.sse) - sum_sq >= ac_energy_limit {

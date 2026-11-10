@@ -1834,6 +1834,41 @@ impl Dsp {
         }
     }
 
+    /// [`Self::variance`] of each 8x8 block along a row of `src - pred`:
+    /// block i covers columns 8i..8i+8 of the top 8 rows. One dispatch for
+    /// the row, so tests that judge a residual block by block (the
+    /// encoders' zero-residual test) do not pay the per-call checks of
+    /// [`Self::variance`] for every 8x8 block.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    pub fn variance_8x8_row(
+        &self,
+        src: &PlaneView<'_>,
+        pred: &PlaneView<'_>,
+        out: &mut [Variance],
+    ) {
+        check_covers_row(out.len(), src, "source");
+        check_covers_row(out.len(), pred, "prediction");
+        let block = BlockSize::new(8, 8).expect("8x8 is a block size");
+        let kernel = self.diff.variance[block.width_class()];
+        for (i, stats) in out.iter_mut().enumerate() {
+            let x = 8 * i;
+            // SAFETY: both views cover 8 rows of this block from column `x`
+            // (checked above), and the table matches a supported ISA.
+            *stats = unsafe {
+                kernel(
+                    &src.data()[x..],
+                    src.stride(),
+                    &pred.data()[x..],
+                    pred.stride(),
+                    8,
+                )
+            };
+        }
+    }
+
     /// [`Self::variance`] of `src - pred` and the sums of `pred` itself
     /// ([`VarianceEnergy`]) in one pass.
     ///
@@ -3158,6 +3193,31 @@ mod tests {
                 scalar.satd(size, &s, &r),
                 "satd {size:?}"
             );
+        }
+    }
+
+    #[test]
+    fn variance_8x8_row_matches_per_block_variance() {
+        let (stride, height) = (70, 9);
+        let src: Vec<u8> = (0..stride * height).map(|i| (i * 7 % 251) as u8).collect();
+        let pred: Vec<u8> = (0..stride * height).map(|i| (i * 13 % 241) as u8).collect();
+        let block = BlockSize::new(8, 8).unwrap();
+        let dsp = Dsp::new();
+        for blocks in [1, 2, 4, 8] {
+            let width = 8 * blocks;
+            let s = PlaneView::new(&src[1..], stride, width, 8).unwrap();
+            let p = PlaneView::new(&pred[3..], stride, width, 8).unwrap();
+            let mut row = vec![crate::Variance::default(); blocks];
+            dsp.variance_8x8_row(&s, &p, &mut row);
+            for (i, stats) in row.iter().enumerate() {
+                let s8 = s.sub_view(8 * i, 0, 8, 8).unwrap();
+                let p8 = p.sub_view(8 * i, 0, 8, 8).unwrap();
+                assert_eq!(
+                    *stats,
+                    dsp.variance(block, &s8, &p8),
+                    "{blocks} blocks, {i}"
+                );
+            }
         }
     }
 
