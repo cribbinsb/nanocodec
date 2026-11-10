@@ -15,8 +15,8 @@ use super::{
 };
 use core::arch::aarch64::{
     int16x4_t, int16x8_t, int32x4_t, uint8x16_t, uint8x16x2_t, uint16x4_t, uint16x4x4_t,
-    uint16x8_t, uint32x4_t, vabdq_u16, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u16, vaddq_u32,
-    vaddvq_s64, vandq_u32, vbslq_u8, vbslq_u32, vcgtq_u32, vcombine_s16, vcombine_u8, vcombine_u16,
+    uint16x8_t, uint32x4_t, vabdq_u16, vaddl_high_u8, vaddl_u8, vaddq_u16, vaddq_u32, vaddvq_s64,
+    vandq_u32, vbslq_u8, vbslq_u32, vcgtq_u32, vcombine_s16, vcombine_u8, vcombine_u16,
     vdupq_n_s32, vdupq_n_s64, vdupq_n_u16, vdupq_n_u32, vget_high_s16, vget_high_u16, vget_low_s16,
     vget_low_s32, vget_low_u8, vget_low_u16, vld1_s16, vld1q_s16, vld1q_s32, vld1q_u8, vld4q_u8,
     vld4q_u16, vmaxq_u32, vminq_u32, vmlal_high_s32, vmlal_lane_s16, vmlal_laneq_s16, vmlal_s32,
@@ -25,8 +25,8 @@ use core::arch::aarch64::{
     vreinterpretq_s16_u16, vreinterpretq_u8_u16, vreinterpretq_u8_u32, vreinterpretq_u16_u64,
     vreinterpretq_u32_u8, vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrshlq_s32,
     vshll_high_n_u8, vshll_n_u8, vshlq_n_u32, vshrq_n_u32, vst1q_s32, vst1q_u8, vst1q_u16,
-    vst4_u16, vsubl_high_u8, vsubl_u8, vsubq_s16, vsubq_u16, vsubq_u32, vtrn1q_u16, vtrn1q_u32,
-    vtrn1q_u64, vtrn2q_u16, vtrn2q_u32, vtrn2q_u64,
+    vst4_u16, vsubl_high_u8, vsubl_u8, vsubq_u16, vsubq_u32, vtrn1q_u16, vtrn1q_u32, vtrn1q_u64,
+    vtrn2q_u16, vtrn2q_u32, vtrn2q_u64,
 };
 
 /// Samples per step.
@@ -98,12 +98,22 @@ pub(super) unsafe fn filter_row(
         });
         let x = VVC_ALF_REACH;
         let centre = load_wide(windows[3], x);
-        let twice = centre.map(|c| vaddq_s16(c, c));
+        let centre_bytes = load(windows[3], x);
+        let twice = [
+            vshll_n_u8::<1>(vget_low_u8(centre_bytes)),
+            vshll_high_n_u8::<1>(centre_bytes),
+        ];
+        // a + b − 2c with widening adds, wrapping in u16: the i16 bit
+        // pattern of the sum.
         let sums: [[int16x8_t; 2]; VVC_ALF_TAPS] = std::array::from_fn(|k| {
             let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
-            let a = load_wide(windows[(3 + dy) as usize], (x as isize + dx) as usize);
-            let b = load_wide(windows[(3 - dy) as usize], (x as isize - dx) as usize);
-            [0, 1].map(|h| vsubq_s16(vaddq_s16(a[h], b[h]), twice[h]))
+            let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
+            let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
+            [
+                vsubq_u16(vaddl_u8(vget_low_u8(a), vget_low_u8(b)), twice[0]),
+                vsubq_u16(vaddl_high_u8(a, b), twice[1]),
+            ]
+            .map(|v| vreinterpretq_s16_u16(v))
         });
         // Block b's four samples: half b / 2, low or high four lanes.
         let block: [int32x4_t; 4] = std::array::from_fn(|b| {
@@ -314,52 +324,15 @@ pub(super) unsafe fn samples(
     }
 }
 
-/// `acc + a · v[lane]` (widening).
-#[target_feature(enable = "neon")]
-fn mla_lane(acc: int32x4_t, a: int16x4_t, v: int16x8_t, lane: usize) -> int32x4_t {
-    match lane {
-        0 => vmlal_laneq_s16::<0>(acc, a, v),
-        1 => vmlal_laneq_s16::<1>(acc, a, v),
-        2 => vmlal_laneq_s16::<2>(acc, a, v),
-        3 => vmlal_laneq_s16::<3>(acc, a, v),
-        4 => vmlal_laneq_s16::<4>(acc, a, v),
-        5 => vmlal_laneq_s16::<5>(acc, a, v),
-        6 => vmlal_laneq_s16::<6>(acc, a, v),
-        _ => vmlal_laneq_s16::<7>(acc, a, v),
-    }
-}
-
-/// Gram rows `FIRST..FIRST + COUNT`, upper triangle by quads of columns:
-/// per sample and row, a widening multiply-add by the row's lane for each
-/// quad from the row's own.
-#[target_feature(enable = "neon")]
-fn gram_rows<const FIRST: usize, const COUNT: usize>(
-    samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
-    out: &mut [i32; VVC_ALF_DOT_LANES],
-) {
-    let mut sums = [[vdupq_n_s32(0); 4]; COUNT];
-    for sample in samples {
-        // SAFETY: NEON is enabled; the loads read the sample's 16 values.
-        let (low, high) = unsafe { (vld1q_s16(sample.as_ptr()), vld1q_s16(sample[8..].as_ptr())) };
-        let quads = [
-            vget_low_s16(low),
-            vget_high_s16(low),
-            vget_low_s16(high),
-            vget_high_s16(high),
-        ];
-        for (r, sums) in sums.iter_mut().enumerate() {
-            let i = FIRST + r;
-            let row = if i < 8 { low } else { high };
-            for q in i / 4..4 {
-                sums[q] = mla_lane(sums[q], quads[q], row, i % 8);
-            }
-        }
-    }
+/// Stores accumulated Gram rows `first..` (quads of columns from each
+/// row's own) into the packed upper triangle.
+fn store_rows(sums: &[[int32x4_t; 4]], first: usize, out: &mut [i32; VVC_ALF_DOT_LANES]) {
     for (r, sums) in sums.iter().enumerate() {
-        let i = FIRST + r;
+        let i = first + r;
         for (q, sum) in sums.iter().enumerate().skip(i / 4) {
             let mut values = [0; 4];
-            // SAFETY: NEON is enabled; the store writes exactly `values`.
+            // SAFETY: NEON is always enabled on aarch64; the store writes
+            // exactly `values`.
             unsafe { vst1q_s32(values.as_mut_ptr(), *sum) };
             for (j, value) in (4 * q..)
                 .zip(values)
@@ -371,6 +344,69 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
     }
 }
 
+/// A function accumulating the listed Gram rows over all samples, upper
+/// triangle by quads of columns: each row `(source half: 0 low, 1 high,
+/// lane, first quad)` adds, per sample, the quads from its own times its value by
+/// lane (`smlal` by element; constant lanes, so the rows unroll and the
+/// accumulators stay in registers).
+macro_rules! gram_rows {
+    ($name:ident, $first:literal, [$(($half:literal, $lane:literal, $quad:literal)),+ $(,)?]) => {
+        #[target_feature(enable = "neon")]
+        fn $name(samples: &[[i16; VVC_ALF_SAMPLE_LANES]], out: &mut [i32; VVC_ALF_DOT_LANES]) {
+            const ROWS: usize = [$($lane),+].len();
+            let mut sums = [[vdupq_n_s32(0); 4]; ROWS];
+            for sample in samples {
+                let halves =
+                    // SAFETY: NEON is enabled; the loads read the sample's 16 values.
+                    unsafe { [vld1q_s16(sample.as_ptr()), vld1q_s16(sample[8..].as_ptr())] };
+                let [low, high] = halves;
+                let quads = [
+                    vget_low_s16(low),
+                    vget_high_s16(low),
+                    vget_low_s16(high),
+                    vget_high_s16(high),
+                ];
+                let mut row = 0;
+                $(
+                    for q in $quad..4 {
+                        sums[row][q] = vmlal_laneq_s16::<$lane>(sums[row][q], quads[q], halves[$half]);
+                    }
+                    row += 1;
+                )+
+                debug_assert_eq!(row, ROWS);
+            }
+            store_rows(&sums, $first, out);
+        }
+    };
+}
+
+// Rows 0..6 (22 accumulators) and 6..13 (15).
+gram_rows!(
+    gram_rows_0_6,
+    0,
+    [
+        (0, 0, 0),
+        (0, 1, 0),
+        (0, 2, 0),
+        (0, 3, 0),
+        (0, 4, 1),
+        (0, 5, 1),
+    ]
+);
+gram_rows!(
+    gram_rows_6_13,
+    6,
+    [
+        (0, 6, 1),
+        (0, 7, 1),
+        (1, 0, 2),
+        (1, 1, 2),
+        (1, 2, 2),
+        (1, 3, 2),
+        (1, 4, 3),
+    ]
+);
+
 /// NEON [`super::GramFn`]: rows in two groups whose accumulators fit the
 /// registers; each 32-bit lane sums at most 2^12 products of at most 2^18.
 #[target_feature(enable = "neon")]
@@ -379,8 +415,8 @@ pub(super) unsafe fn gram(
     out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
     out[VVC_ALF_GRAM_TERMS..].fill(0);
-    gram_rows::<0, 6>(samples, out);
-    gram_rows::<6, 7>(samples, out);
+    gram_rows_0_6(samples, out);
+    gram_rows_6_13(samples, out);
 }
 
 /// NEON [`super::DotFn`]: widening multiply-adds into two 64-bit lanes.

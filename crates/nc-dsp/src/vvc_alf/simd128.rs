@@ -15,12 +15,13 @@ use super::{
 };
 use core::arch::wasm32::{
     i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_add_sat, i16x8_narrow_i32x4, i16x8_shuffle,
-    i16x8_sub, i32x4_add, i32x4_dot_i16x8, i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle,
-    i32x4_splat, i32x4_sub, i64x2_add, i64x2_extmul_high_i32x4, i64x2_extmul_low_i32x4,
-    i64x2_extract_lane, i64x2_splat, u8x16_narrow_i16x8, u8x16_shuffle, u16x8_extend_high_u8x16,
-    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_narrow_i32x4, u32x4_extend_high_u16x8,
-    u32x4_extend_low_u16x8, u32x4_gt, u32x4_max, u32x4_min, u32x4_shr, u32x4_splat, u64x2_shuffle,
-    v128, v128_and, v128_bitselect, v128_load, v128_or, v128_store, v128_store64_lane,
+    i16x8_sub, i32x4_add, i32x4_dot_i16x8, i32x4_extract_lane, i32x4_mul, i32x4_shl, i32x4_shr,
+    i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_add, i64x2_extmul_high_i32x4,
+    i64x2_extmul_low_i32x4, i64x2_extract_lane, i64x2_splat, u8x16_narrow_i16x8, u8x16_shuffle,
+    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_narrow_i32x4,
+    u32x4_extend_high_u16x8, u32x4_extend_low_u16x8, u32x4_gt, u32x4_max, u32x4_min, u32x4_shr,
+    u32x4_splat, u64x2_shuffle, v128, v128_and, v128_bitselect, v128_load, v128_or, v128_store,
+    v128_store64_lane,
 };
 
 /// Samples per vector.
@@ -312,55 +313,18 @@ pub(super) unsafe fn samples(
     }
 }
 
-/// Dword `lane` of `v` in every lane.
-#[target_feature(enable = "simd128")]
-fn splat_lane(v: v128, lane: usize) -> v128 {
-    match lane {
-        0 => i32x4_shuffle::<0, 0, 0, 0>(v, v),
-        1 => i32x4_shuffle::<1, 1, 1, 1>(v, v),
-        2 => i32x4_shuffle::<2, 2, 2, 2>(v, v),
-        _ => i32x4_shuffle::<3, 3, 3, 3>(v, v),
-    }
-}
-
-/// Gram rows `FIRST..FIRST + COUNT` over sample pairs, upper triangle by
-/// quads of columns: per pair and row, `i32x4.dot_i16x8_s` adds both
-/// samples' products for each quad from the row's own.
-#[target_feature(enable = "simd128")]
-fn gram_rows<const FIRST: usize, const COUNT: usize>(
-    pairs: &[[[i16; VVC_ALF_SAMPLE_LANES]; 2]],
-    out: &mut [i32; VVC_ALF_DOT_LANES],
-) {
-    let mut sums = [[i32x4_splat(0); 4]; COUNT];
-    for [a, b] in pairs {
-        let load = |values: &[i16]| {
-            let values: &[i16; 8] = values.try_into().expect("eight values");
-            // SAFETY: SIMD128 is enabled; the load reads exactly `values`.
-            unsafe { v128_load(values.as_ptr().cast()) }
-        };
-        let (a_low, a_high, b_low, b_high) =
-            (load(&a[..8]), load(&a[8..]), load(&b[..8]), load(&b[8..]));
-        // Quad q interleaves both samples' columns 4q..4q + 4.
-        let quads = [
-            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a_low, b_low),
-            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a_low, b_low),
-            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a_high, b_high),
-            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a_high, b_high),
-        ];
-        for (r, sums) in sums.iter_mut().enumerate() {
-            let i = FIRST + r;
-            let row = splat_lane(quads[i / 4], i % 4);
-            for q in i / 4..4 {
-                sums[q] = i32x4_add(sums[q], i32x4_dot_i16x8(quads[q], row));
-            }
-        }
-    }
+/// Stores accumulated Gram rows `first..` (quads of columns from each
+/// row's own) into the packed upper triangle.
+fn store_rows(sums: &[[v128; 4]], first: usize, out: &mut [i32; VVC_ALF_DOT_LANES]) {
     for (r, sums) in sums.iter().enumerate() {
-        let i = FIRST + r;
+        let i = first + r;
         for (q, sum) in sums.iter().enumerate().skip(i / 4) {
-            let mut values = [0i32; 4];
-            // SAFETY: SIMD128 is enabled; the store writes exactly `values`.
-            unsafe { v128_store(values.as_mut_ptr().cast(), *sum) };
+            let values = [
+                i32x4_extract_lane::<0>(*sum),
+                i32x4_extract_lane::<1>(*sum),
+                i32x4_extract_lane::<2>(*sum),
+                i32x4_extract_lane::<3>(*sum),
+            ];
             for (j, value) in (4 * q..)
                 .zip(values)
                 .filter(|&(j, _)| (i..VVC_ALF_GRAM_COLUMNS).contains(&j))
@@ -371,6 +335,64 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
     }
 }
 
+/// A function accumulating the listed Gram rows over sample pairs, upper
+/// triangle by quads of columns: each row `(lane, first quad)` broadcasts
+/// its pair from quad `lane / 4` and adds `i32x4.dot_i16x8_s` with each
+/// quad from its own (constant lanes, so the rows unroll).
+macro_rules! gram_rows {
+    ($name:ident, $first:literal, [$(($quad:literal, $dword:literal)),+ $(,)?]) => {
+        #[target_feature(enable = "simd128")]
+        fn $name(
+            pairs: &[[[i16; VVC_ALF_SAMPLE_LANES]; 2]],
+            out: &mut [i32; VVC_ALF_DOT_LANES],
+        ) {
+            const ROWS: usize = [$($dword),+].len();
+            let mut sums = [[i32x4_splat(0); 4]; ROWS];
+            for [a, b] in pairs {
+                let load = |values: &[i16]| {
+                    let values: &[i16; 8] = values.try_into().expect("eight values");
+                    // SAFETY: SIMD128 is enabled; the load reads exactly `values`.
+                    unsafe { v128_load(values.as_ptr().cast()) }
+                };
+                let (a_low, a_high, b_low, b_high) =
+                    (load(&a[..8]), load(&a[8..]), load(&b[..8]), load(&b[8..]));
+                // Quad q interleaves both samples' columns 4q..4q + 4.
+                let quads = [
+                    i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a_low, b_low),
+                    i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a_low, b_low),
+                    i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a_high, b_high),
+                    i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a_high, b_high),
+                ];
+                let mut row = 0;
+                $(
+                    let pair = i32x4_shuffle::<$dword, $dword, $dword, $dword>(
+                        quads[$quad],
+                        quads[$quad],
+                    );
+                    for q in $quad..4 {
+                        sums[row][q] = i32x4_add(sums[row][q], i32x4_dot_i16x8(quads[q], pair));
+                    }
+                    row += 1;
+                )+
+                debug_assert_eq!(row, ROWS);
+            }
+            store_rows(&sums, $first, out);
+        }
+    };
+}
+
+// Rows 0..6 and 6..13: (quad of the row's own column, its dword there).
+gram_rows!(
+    gram_rows_0_6,
+    0,
+    [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1)]
+);
+gram_rows!(
+    gram_rows_6_13,
+    6,
+    [(1, 2), (1, 3), (2, 0), (2, 1), (2, 2), (2, 3), (3, 0)]
+);
+
 /// SIMD128 [`super::GramFn`]: rows in two groups; each 32-bit lane sums at
 /// most 2^12 products of at most 2^18.
 #[target_feature(enable = "simd128")]
@@ -378,10 +400,10 @@ pub(super) unsafe fn gram(
     samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
     out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
-    let (pairs, _) = samples.as_chunks::<VVC_ALF_GRAM_ALIGN>();
     out[VVC_ALF_GRAM_TERMS..].fill(0);
-    gram_rows::<0, 6>(pairs, out);
-    gram_rows::<6, 7>(pairs, out);
+    let (pairs, _) = samples.as_chunks::<VVC_ALF_GRAM_ALIGN>();
+    gram_rows_0_6(pairs, out);
+    gram_rows_6_13(pairs, out);
 }
 
 /// SIMD128 [`super::DotFn`]: extended multiplies into two 64-bit lanes.
