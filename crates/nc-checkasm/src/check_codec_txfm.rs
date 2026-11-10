@@ -410,6 +410,18 @@ fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
     let same = dequantize(candidate) == dequantize(reference);
     record(report, isa, same, || format!("h264_dequantize qp={qp}"));
     check_h264_add_inverse(candidate, reference, (&q, qp), rng, report);
+
+    let stride_c = 8 + rng.below(MAX_EXTRA_STRIDE + 1);
+    let input_c = residual(7 * stride_c + 8, stride_c, mode, rng);
+    let chroma = |dsp: &Dsp| {
+        let mut ac = [[99; 16]; 4];
+        let (dc, count) = dsp.h264_forward_quantize_chroma(&input_c, stride_c, &q, &mut ac);
+        (ac, dc, count)
+    };
+    let same = chroma(candidate) == chroma(reference);
+    record(report, isa, same, || {
+        format!("h264_forward_quantize_chroma qp={qp} intra={intra} mode={mode} stride={stride_c}")
+    });
 }
 
 /// The fused scaling, inverse and add of H.264 reconstruction, on a

@@ -27,7 +27,7 @@ use core::mem::MaybeUninit;
 
 use super::{
     DCT32, DST4, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
-    QUANT_MF_8X8_POS,
+    QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
 };
 use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
@@ -1324,6 +1324,47 @@ fn scale_level(level: i32, ls: i32, shift: i32) -> i32 {
     }
 }
 
+/// H.264 4:2:0 chroma residual of one component, transformed and
+/// quantised: the four 4x4 forward transforms of the 8x8 `residual` (at
+/// `stride`, blocks in raster order), the 2x2 Hadamard of their DCs (eq.
+/// 8-328, which serves the forward transform too) quantised with one more
+/// bit (as `quantize_dc`), and the AC levels in `ac` with each block's
+/// position 0 zero (its DC is coded in `ChromaDCLevel`). Returns the DC
+/// levels and the number of non-zero AC levels.
+///
+/// # Safety
+///
+/// `V4`'s and `V`'s ISAs must be available (module docs); `V4::LANES <= 4`.
+/// `residual` covers 8 rows of 8 at `stride`.
+#[inline(always)]
+pub(crate) unsafe fn h264_forward_quantize_chroma<V4: I32Lanes, V: I32Lanes>(
+    residual: &[i16],
+    stride: usize,
+    q: &H264Quantizer,
+    ac: &mut [[i32; 4 * 4]; 4],
+) -> ([i32; 4], u32) {
+    // SAFETY: forwarded contract.
+    unsafe { h264_forward_4x4::<V4>(residual, stride, 2, ac) };
+    let c: [i32; 4] = core::array::from_fn(|b| ac[b][0]);
+    let mut dc = [
+        c[0] + c[1] + c[2] + c[3],
+        c[0] - c[1] + c[2] - c[3],
+        c[0] + c[1] - c[2] - c[3],
+        c[0] - c[1] - c[2] + c[3],
+    ];
+    let (dc_qbits, dc_offset) = q.forward_terms(1);
+    let mf = &QUANT_MF_4X4_POS[q.rem];
+    // SAFETY: the scalar lane type needs no ISA.
+    unsafe { quantize::<i32>(&mut dc, &mf[..1], dc_offset, dc_qbits, i32::MAX) };
+    for block in ac.iter_mut() {
+        block[0] = 0;
+    }
+    let (qbits, offset) = q.forward_terms(0);
+    // SAFETY: forwarded contract.
+    let nonzero = unsafe { quantize::<V>(ac.as_flattened_mut(), mf, offset, qbits, i32::MAX) };
+    (dc, nonzero)
+}
+
 /// An ISA's H.264 8x8 forward transform, as a type so that drivers inline
 /// it ([`h264_forward_quantize_mb`]).
 pub(crate) trait H264Forward8x8 {
@@ -1538,6 +1579,7 @@ macro_rules! codec_txfm_kernels {
                 h264_dequantize,
                 h264_add_inverse_4x4,
                 h264_add_inverse_8x8,
+                h264_forward_quantize_chroma,
                 quantize,
                 nonzero_mask,
             }
@@ -1632,6 +1674,17 @@ macro_rules! codec_txfm_kernels {
         ) {
             // SAFETY: see the module docs.
             unsafe { g::h264_add_inverse_4x4::<$v4>(levels, dc, scale, blocks_wide, dst, stride) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_forward_quantize_chroma(
+            residual: &[i16],
+            stride: usize,
+            q: &$crate::codec_txfm::H264Quantizer,
+            ac: &mut [[i32; 16]; 4],
+        ) -> ([i32; 4], u32) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_forward_quantize_chroma::<$v4, $v>(residual, stride, q, ac) }
         }
 
         $(#[$attr])*

@@ -478,6 +478,39 @@ fn h264_add_inverse_matches_dequantise_inverse_and_add() {
     }
 }
 
+#[test]
+fn h264_forward_quantize_chroma_matches_the_separate_steps() {
+    let mut rng = Rng(0x5eed_0000_0000_c420);
+    for dsp in dsps() {
+        for qp in [0u8, 12, 26, 39, 51] {
+            for intra in [false, true] {
+                let q = H264Quantizer::new(qp, intra);
+                let residual: Vec<i16> = (0..8 * 11).map(|_| rng.next(255) as i16).collect();
+                let mut ac = [[0; 16]; 4];
+                let (dc, count) = dsp.h264_forward_quantize_chroma(&residual, 11, &q, &mut ac);
+                let mut want = [[0; 16]; 4];
+                dsp.h264_forward_4x4(&residual, 11, 2, &mut want);
+                let c: [i32; 4] = core::array::from_fn(|b| want[b][0]);
+                let mut want_dc = [
+                    c[0] + c[1] + c[2] + c[3],
+                    c[0] - c[1] + c[2] - c[3],
+                    c[0] + c[1] - c[2] - c[3],
+                    c[0] - c[1] - c[2] + c[3],
+                ];
+                dsp.h264_quantize_dc(&mut want_dc, &q);
+                dsp.h264_quantize_4x4(&mut want, &q);
+                for block in &mut want {
+                    block[0] = 0;
+                }
+                assert_eq!(ac, want, "ac qp {qp}");
+                assert_eq!(dc, want_dc, "dc qp {qp}");
+                let nonzero = want.as_flattened().iter().filter(|&&l| l != 0).count();
+                assert_eq!(count as usize, nonzero, "count qp {qp}");
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------ H.264 8x8
 
 /// Rows of `F`: 8 times the basis of the inverse 8x8 transform.

@@ -700,6 +700,14 @@ pub(crate) type H264AddInverse4Fn = unsafe fn(
     dst: &mut [u8],
     stride: usize,
 );
+/// H.264 chroma transform and quantisation of one 4:2:0 component
+/// (`generic::h264_forward_quantize_chroma`).
+pub(crate) type H264ForwardQuantizeChromaFn = unsafe fn(
+    residual: &[i16],
+    stride: usize,
+    q: &H264Quantizer,
+    ac: &mut [[i32; 16]; 4],
+) -> ([i32; 4], u32);
 /// H.264 reconstruction of an 8x8 block in place
 /// (`generic::h264_add_inverse_8x8`).
 pub(crate) type H264AddInverse8Fn =
@@ -741,6 +749,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_dequantize: H264ScaleFn,
     pub h264_add_inverse_4x4: H264AddInverse4Fn,
     pub h264_add_inverse_8x8: H264AddInverse8Fn,
+    pub h264_forward_quantize_chroma: H264ForwardQuantizeChromaFn,
     /// Shared by the HEVC and H.264 quantisers.
     pub quantize: ScaleQuantizeFn,
     /// The non-zero levels of a block as a bit mask (the H.264 CABAC

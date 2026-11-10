@@ -922,6 +922,7 @@ fn transform_chroma(
     skip_chroma: [bool; 2],
     out: &mut Residual,
 ) -> u8 {
+    let mut any_ac = false;
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
         let ac = &mut out.chroma_ac[c];
         if skip_chroma[c] {
@@ -937,23 +938,21 @@ fn transform_chroma(
             MB_CHROMA,
             &mut out.samples,
         );
-        dsp.h264_forward_4x4(
+        let (mut dc, ac_levels) = dsp.h264_forward_quantize_chroma(
             &out.samples[..MB_CHROMA * MB_CHROMA],
             MB_CHROMA,
-            MB_CHROMA / 4,
+            chroma_q,
             ac,
         );
-        let mut dc = hadamard_2x2(&core::array::from_fn(|blk| ac[blk][0]));
-        dsp.h264_quantize_dc(&mut dc, chroma_q);
         apply_planned_dead_zone(&mut dc, min_level);
         out.chroma_dc[c] = dc;
-        dsp.h264_quantize_4x4(ac, chroma_q);
-        for block in ac.iter_mut() {
-            block[0] = 0; // coded in ChromaDCLevel
+        if ac_levels > 0 {
+            apply_planned_dead_zone(ac.as_flattened_mut(), min_level);
+            any_ac = true;
         }
-        apply_planned_dead_zone(ac.as_flattened_mut(), min_level);
     }
-    if kind.is_inter() {
+    // Elimination only ever clears AC levels: nothing to do without any.
+    if kind.is_inter() && any_ac {
         eliminate_sparse_chroma_ac(&mut out.chroma_ac, elimination);
     }
     chroma_pattern(out)
@@ -1099,17 +1098,6 @@ fn copy_rows<const N: usize>(
     src_stride: usize,
 ) {
     copy_square::<N>(&mut block_mut(plane, pos, N), src, src_stride);
-}
-
-/// 2x2 Hadamard transform of a chroma DC block (H.264 eq. 8-328; the same
-/// matrix serves the encoder's forward transform).
-fn hadamard_2x2(c: &[i32; 4]) -> [i32; 4] {
-    [
-        c[0] + c[1] + c[2] + c[3],
-        c[0] - c[1] + c[2] - c[3],
-        c[0] + c[1] - c[2] - c[3],
-        c[0] - c[1] - c[2] + c[3],
-    ]
 }
 
 /// Copy the prediction into `recon` unchanged (`P_Skip`).

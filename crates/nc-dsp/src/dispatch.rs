@@ -3109,6 +3109,29 @@ impl Dsp {
         unsafe { (self.codec_txfm.h264_forward_quantize_mb)(residual, stride, zero_mask, q, out) }
     }
 
+    /// H.264 transform and quantisation of one 4:2:0 chroma component's 8x8
+    /// residual (at `stride`): the four 4x4 forward transforms, the 2x2
+    /// Hadamard of their DCs quantised as [`Self::h264_quantize_dc`], and the
+    /// AC levels in `ac` (raster blocks, position 0 zero) quantised as
+    /// [`Self::h264_quantize_4x4`]. Returns the DC levels and the number of
+    /// non-zero AC levels.
+    ///
+    /// # Panics
+    ///
+    /// If `residual` does not cover 8x8 samples at `stride`.
+    pub fn h264_forward_quantize_chroma(
+        &self,
+        residual: &[i16],
+        stride: usize,
+        q: &H264Quantizer,
+        ac: &mut [[i32; 16]; 4],
+    ) -> ([i32; 4], u32) {
+        check_square_i16(8, residual.len(), stride);
+        // SAFETY: the 8x8 block is checked above; the table matches a
+        // supported ISA.
+        unsafe { (self.codec_txfm.h264_forward_quantize_chroma)(residual, stride, q, ac) }
+    }
+
     /// H.264 scaling of 4x4 blocks (§8.5.12.1, flat weights), every
     /// position; Intra16x16 and chroma callers replace position 0 with the
     /// separately scaled DC.
