@@ -71,6 +71,53 @@ per TU, no row copies in `recon::store`; backend.rs); the key planner's
 `intra_leaf_cost` (16k calls) reuses source references across its DC leaf
 costs; chroma deblocking in place. The 1.3x target needs Fast-type levers
 or structural changes (P-frame intra search shape), not exact cuts.
+## Multi-type tree (engine-rect agent, 2026-11-10): `vvc.mtt`
+
+Worktree `~/nanocodec-data/worktrees/engine-rect`, logs/scripts in
+`~/nanocodec-data/work/engine-rect/` (`rt.sh`: one-clip round trip
+recon/ours/VVdeC/FFmpeg md5; `cost.py`; `ident.sh`). Engine side:
+`docs/handoff/engine.md` "Rectangular partitions".
+
+- **What** (default `vvc.mtt` 0 = previous streams): 1 signals
+  `sps_max_mtt_hierarchy_depth_inter_slice` 1 with
+  `sps_log2_diff_max_bt_min_qt_inter_slice` = CTU − MinQt and
+  `..._max_tt_...` 0 (`MaxTtSizeY` = `MinQtSizeY` rules ternary out); 2 also
+  ternary up to the CTU. Intra slices keep MTT depth 0. One level only:
+  shape leaves never split again (no `split_cu_flag`). Rectangular CUs are
+  **inter only** (no wide-angle intra), at least 8 a side (no §7.3.11.4
+  mode constraints arise), never across the picture edge (the encoder
+  splits edge nodes by quadtree; `split_qt_flag` 1 is coded there when a
+  boundary binary split is also allowed).
+- **Syntax** (`coding_tree.rs`, shared by encoder and our decoder):
+  allowed splits (§6.4.1-6.4.3, as Astra's `decoder_blocks/tree.rs`),
+  `split_cu_flag` ctxSetIdx from the allowed-split count (so enabling MTT
+  changes square nodes' contexts too, and 8x8 nodes now code
+  `split_cu_flag` 0), `split_qt_flag`, `mtt_split_cu_vertical_flag`,
+  `mtt_split_cu_binary_flag` contexts and VVdeC's I/P init tables.
+  `Contexts::split` became `Contexts::tree`.
+- **Residual**: rectangular TBs 4..32 a side: scans per (w, h)
+  (`scan::rect_*`), `coeff::code_rect/emit_rect` (last-position prefix per
+  axis), `VvcQuantizer::rect` (§8.7.3 rectNonTs scaling) and
+  `Dsp::vvc_forward_dct` (encoder) / `vvc_inverse_dct` (existing, used for
+  rectangles only). Implicit TU split of 64x32/32x64/64x16/16x64 into halves.
+  Trellis stays square-only.
+- **Motion grid**: cells keep the CU and TU rectangles: merge/AMVP
+  neighbours at A1 (x−1, y+h−1), B1 (x+w−1, y−1), B0 (x+w, y−1), A0
+  (x−1, y+h); split contexts read neighbour width/height and quadtree depth;
+  deblocking edges at TU origins, filter lengths from the side across the
+  edge.
+- **Decoder changes (for Astra, own-stream fast path only):** `decoder.rs`
+  parses the SPS inter MTT fields (`parse_partitioning`, only our
+  `Partitioning::of_mode` configurations accepted) and walks the coding tree
+  through `coding_tree::code` (`SliceDecoder::node`); rejects shapes across
+  the edge, leaves below 8 and rectangular intra CUs.
+  `decoder_syntax::block` takes the CU block. The general decoder
+  (`decoder_blocks/`) is untouched.
+- **Gates**: `cargo test -p nc-vvc --test conformance -- --ignored` passes
+  (new `multi_type_tree_matches_standard_decoders`: mtt 1/2 x CTU 32/64,
+  planned and random shapes, partial CTUs; VVdeC + FFmpeg + ours). `rt.sh`
+  on crowd/pan 360p/720p and `debug.random_decisions` seeds: all match.
+  Note: VVdeC writes garbage to `-o /dev/stdout`; use a file.
 
 ## vvc-quality (2026-11-09 night): SAO merges, chroma, AMVR, tuned Default, oracle
 
