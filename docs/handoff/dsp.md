@@ -1,5 +1,31 @@
 # Handoff: nc-dsp (SIMD kernels) and loop filters
 
+## Adopted narrow SAD accumulators, reduce once per block (2026-11-10)
+
+Every SAD-type kernel sums in 16-bit lanes across rows and widens once per block, where
+that measured faster (exact: checkasm on AVX2, NEON on the Jetson, SIMD128 and relaxed;
+x86 streams of all six codecs identical). Overflow bounds are in the kernels' comments.
+
+- NEON widths 4/8: `uabal` into u16x8, one `uaddlv` (was `uabd` + `uaddlp` + `uadalp` per
+  load). Dotprod: four-candidate SAD 16..64 wide on `udot`; one-candidate stays `uadalp`
+  (`udot` within noise there; `uabal`/`uabal2` for the wide widths was far slower).
+  NEON SATD 8x8 sums the last stage in u16.
+- SIMD128 `sad`/`sad_x4`: u16 accumulators (one widen, two for 64x64); SATD last stage
+  as a pair maximum in u16. V8 code per row in [wasm-perf.md](wasm-perf.md).
+- AVX2 `sad_quads_8x8_row`: one `pmaddwd` per four rows (callgrind 211 -> 199 instr per
+  call); `psadbw` kernels already reduce once per block.
+- Generic `residual_sad` (all ISAs): |residual| in i16 lanes per span (callgrind x86
+  -4 to -8%).
+
+Jetson (Cortex-A78AE, core 3, quiet, best of 8 interleaved rounds, ns, base -> new):
+
+| kernel | 4x4 | 8x8 | 8x16 | 8x32 | 16x8 | 16x16 | 32x32 | 64x64 |
+|---|---|---|---|---|---|---|---|---|
+| sad | 5.64 -> 5.50 | 9.02 -> 7.68 | 17.3 -> 13.9 | 34.1 -> 26.1 | = | = | = | = |
+| sad_x4 | 24.0 -> 22.6 | 42.0 -> 29.9 | 72.0 -> 48.6 | 132 -> 86 | 38.1 -> 35.7 | 60.1 -> 56.0 | 185 -> 181 | 724 -> 639 |
+| satd (8x8 tiles) | | 26.2 -> 24.7 | 51.3 -> 48.4 | 101 -> 96 | 51.3 -> 48.1 | 102 -> 96 | 402 -> 381 | 1603 -> 1523 |
+| residual_sad | = | 20.2 -> 19.8 | | | | 42.8 -> 36.5 | 148 -> 118 | 578 -> 465 |
+
 ## Adopted guarded 16-bit NEON AV1 inverse 32/64 (2026-11-08)
 
 `txfm/neon_inverse.rs` replaces the 4-lane `generic::<I32x4>` inverse

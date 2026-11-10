@@ -484,6 +484,38 @@ too (its 60 frames are dominated by the Default key picture: ISP, full RD); that
 encoder's cost, not WASM's. The node VVC decode profile (crowd 720p) is still to be taken;
 the native one is in vvc.md "Decode profile of our streams".
 
+## What V8 emits for SAD (2026-11-10, sad-accum)
+
+Checked with `node --no-liftoff --no-wasm-lazy-compilation --print-wasm-code` (node 22.21
+on the 5950X, node 20.20 on the Jetson; both builds include the disassembler) on the
+TurboFan code of `pixel::simd128::sad::<16>`, before and after the narrow-accumulator
+change (`sad-accum`). V8 does no idiom matching here: no `psadbw` appears anywhere in the
+module (0 occurrences in the whole nc-checkasm dump), and `sat(a - b) | sat(b - a)` stays
+three instructions (it is not turned into `uabd` on arm64 either). Hot loop per 16-pixel
+row, besides two loads and loop control (V8 unrolls it twice):
+
+| | x86-64 (AVX) | arm64 |
+|---|---|---|
+| `u8x16_sub_sat` x2, `v128_or` | `vpsubusb` x2, `vpor` | `uqsub` x2, `orr` |
+| `u16x8_extadd_pairwise_u8x16` | `vpmaddubsw` with a splat(1) memory operand, plus a `movq r10, imm` to address it on every row | `uaddlp` |
+| `u32x4_extadd_pairwise_u16x8` (before only) | `vpsrld 16` + `vpblendw` + `vpaddd` | folded with the add into `uadalp` |
+| accumulate | `vpaddd` (before), `vpaddw` (after) | `uadalp .4s` (before), `uadalp .8h` (after: extadd + add fused) |
+| SIMD ops per row | 8 + 1 address load -> 5 + 1 | 5 -> 4 |
+
+So V8 does fuse "pairwise widen + add" into `uadalp` on arm64, but not on x86, where the
+u16 -> u32 widen costs three instructions; keeping u16 accumulators across rows removes
+it (SIMD128 module on the 5950X, scratch kernel bench at load ~22, best of 6 interleaved rounds: sad 16x16 24.0 -> 19.3
+ns, sad_x4 16x16 59.4 -> 46.8, sad 32x32 55.2 -> 46.3, sad_x4 32x32 164 -> 136, sad 64x64
+167 -> 141; the relaxed module gains alike). Other idioms seen:
+`i16x8_shuffle` even/odd lane extraction lowers to `vpsrld`/`vpblendw`/`vpackusdw`
+sequences (the SATD's pairwise stages), and on arm64 V8 emits an explicit bounds check
+(`cmp` + `b.hs`) before every load, which x86 avoids with guard regions. The SIMD128 SATD
+now does the last Hadamard stage as a pair maximum summed in u16 (NEON's `umaxp` trick):
+the 8x8 tile code went from 410 to 391 instructions (12 `vpaddd` and 24 `vpsrld` /
+`vpblendw` -> 1 and 19 / 19, plus 3 `vpmaxuw`); satd 8x8 32.0 -> 27.1 ns, 16x16 93.5 ->
+79.7, 64x64 1278 -> 1084. The host was loaded (20-40) throughout; narrow blocks (4- and
+8-wide) moved within the noise.
+
 ## Next (by value)
 
 - AV2 deblocking decisions: done by av2-cpu6 (115e04c4, see `av2.md` "Exact kernel cuts"):
