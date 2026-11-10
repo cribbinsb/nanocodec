@@ -250,3 +250,13 @@ search and SATD/variance kernels (SIMD agent) and the engine's per-leaf
 control (engine agents). Small exact items seen: `motion::search` clears
 its per-frame `Fields` buffers with a memset (~0.3% host);
 `reconstruct_macroblock` / `transform_chroma` zero-fill scratch (~0.3%).
+
+## Kernels (h264-simd2 agent, 2026-11-10)
+
+The NEON kernel batch (`simd-kernels.md`, "H.264 Fast kernels on the Jetson": byte-lane
+deblocking, dot-product SAD scan / grid / variance energy / block sums, SATD pairwise max)
+took h264-faster ~−4.1% (crowd) / −6.2% (bodycam) Jetson cycles, streams identical.
+Jetson time (`work/h264-simd2/jt.py`, 5 interleaved rounds, rate-matched QPs, landed
+e61f8441): crowd 10.00 ms vs openh264 10.33 (**0.969x**, was 1.010x at the start of the
+batch), bodycam 11.76 vs 12.12 (**0.971x**, was 1.037x). h264-faster is now faster than
+openh264 on both clips.
