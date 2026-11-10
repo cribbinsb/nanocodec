@@ -713,7 +713,11 @@ historical results; the overnight log records the current continuation.
   pictures at half λ, luma only; exact speed-ups first): VAL screen vs the
   previous Default J_real -2.4% (quality -3.65%, NEG -5.0%, static -6.4%,
   lowlight -3.0%, bodycam -3.7%; dCPU host +23%, Jetson +7%). ALF stays off
-  (coordinator: break-even at k 0.1). Board re-run pending.
+  (coordinator: break-even at k 0.1). Board at 87ae906c: **J_real -4.3%**
+  vs HEVC Default (J full -3.9%, J low -4.6%; PSNR-YUV -3.3%, NEG -5.9%,
+  MS-SSIM -2.4%; worst-1% Y -8.8%; periodic pulse -0.16 dB); pan
+  -10.7/-11.9, crowd -5.7/-6.7, static -1.8/-2.4, bodycam -1.9/-1.8,
+  lowlight +0.7/-0.4. Page `~/nanocodec-data/reports/realboard-2026-11-10-0446.md`.
 - Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
   `eval/nceval/rows.py`). Experimental subset: one layer, no
   temporal layers, no HRD timing, not in the C ABI. Review and landing:

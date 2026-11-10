@@ -266,6 +266,15 @@ by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
   key's noise then costs every P frame). `vvc.trellis_min_levels` (trellis
   only blocks with >= 6 dead-zone levels; not landed): Jetson +4.3% but
   quality -0.8% only at proxy-4: cost is in the dense blocks.
+- **Board at 87ae906c** (VAL natural vs HEVC Default, page
+  `reports/realboard-2026-11-10-0446.md`): **J_real -4.3%** (full -3.9, low
+  -4.6; PSNR-YUV -3.3, NEG -5.9, MS-SSIM -2.4, VMAF v1 -5.3; worst-1% Y
+  -8.8, NEG -7.3; periodic pulse -0.16 dB); pan -10.7/-11.9, crowd
+  -5.7/-6.7, static -1.8/-2.4, bodycam -1.9/-1.8, lowlight +0.7/-0.4
+  (lowlight MS-SSIM +5.0%, PSNR-YUV +1.5% are the weakest terms). Was
+  -0.75% at a717f2a1. Fast row: -9.0% vs hevc-fast.
+- **Rectangular TBs** (05a83477): the trellis prices them too (MTT leaves);
+  Default streams unchanged.
 - **ALF** (coordinator, after the ALF-SIMD agent): +23.6% host P / +22..51%
   Jetson cycles for ~-2.9% quality: stays off in Default. A cheaper ALF
   (subsampled statistics, skipping CTBs with tiny pre-ALF error, luma-only
