@@ -15,7 +15,8 @@ webcam or a built-in scene. Encoding and decoding both run locally in your brows
   Forward prediction only, no lookahead, CBR within a strict 1 s buffer, and resilience for lossy links
   (temporal layers, long-term references, intra refresh, keyframe on request).
 - **Decode anywhere, especially the browser.** Our decoders compile to WebAssembly with SIMD, so a page can play our
-  streams with no plugin and no dependence on the browser's own codecs. Fast WASM decode is a first-class target.
+  streams with no plugin and no dependence on the browser's own codecs. WASM decode is fast: on average only 1.4x
+  the native decode time ([browser speeds](#in-the-browser-webassembly)).
 - **One engine, six codecs.** Motion search, mode decision, partitioning, rate control and temporal structure are
   shared; each codec adds only its syntax, transforms, entropy coding and loop filters. An engine improvement lands
   in every codec at once.
