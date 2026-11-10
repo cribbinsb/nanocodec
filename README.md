@@ -95,7 +95,7 @@ library) is in `crates/nc-capi`.
 **Live: https://cribbinsb.github.io/nanocodec/**. Two independent encoder/decoder workers process the same frames
 (webcam, local video or the built-in scene), each with its own codec, bitrate or quantizer, preset and keyframe
 interval. It shows the decoded pixels, bitrate, timing and PSNR, and can download the real streams. Nothing leaves
-the browser. H.264, HEVC, AV1, VP9 and AV2 run in the demo; VVC is native-only for now.
+the browser. All six codecs run in the demo.
 
 ```sh
 rustup target add wasm32-unknown-unknown
