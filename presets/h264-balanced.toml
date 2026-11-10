@@ -22,8 +22,6 @@ h264.intra4x4_gate_satd = 24.314305316120183
 h264.keyframe_qp_offset = 10.969134731669111
 h264.split_gate_satd = 33.347726631353126
 h264.subpel_skip_variance = 24.0
-# Default's start-up QP cadence and motion gate (qp-cascade) are not yet
-# screened on this preset; its owner screens them (H.264 Default VAL -5.0%,
-# Fast -0.4%), so it keeps the plain cadence until then.
-rate.cadence_startup_period = 0
-rate.cadence_motion_gate = 0
+# Takes the Default's start-up QP cadence and motion gate (qp-cascade,
+# boost 4): J_real (k 0.1) TRAIN (18 clips) BETTER -1.7% (lowlight -5.4%,
+# static -2.6%, crowd -2.0%), worst-1% Y -0.4%, pulse -0.08 dB.

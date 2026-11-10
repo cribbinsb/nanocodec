@@ -708,6 +708,19 @@ impl CodecBackend for Av2Backend {
         ("quant.trellis_lambda_scale", 1.0),
         ("rate.first_key_boost_scale", 3.0),
         ("rate.recode_overflow_inter", 1.1),
+        // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
+        // 0.7 cadence scale, for the first 100 frames after a key) and the
+        // cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+        // qp-cascade). J_real (k 0.1, dCPU 0) TRAIN (18 clips): boost 4
+        // BETTER -1.5%, boost 5 BETTER -2.5% (lowlight -5.4%, static -4.0%,
+        // crowd -3.6%, bodycam +0.3%), worst-1% Y -1.2%, pulse -0.22 dB;
+        // VAL (val-proxy-5, full gate) BETTER -5.3% (static -18.2%, crowd
+        // -6.3%), pulse -0.11 dB. Long GOP (900 f, one key, CBR 300): chirla
+        // Y 37.20 -> 37.27, pan_bdd 31.25 -> 31.26. AV2 Fast (k 0.6,
+        // proxy-6) BETTER -2.2%, pulse -0.16 dB.
+        ("rate.cadence_startup_period", 8.0),
+        ("rate.cadence_startup_base_boost", 5.0),
+        ("rate.cadence_motion_gate", 1.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see

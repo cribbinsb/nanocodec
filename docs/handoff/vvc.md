@@ -239,8 +239,8 @@ boost 5**, the pin removed.
 
 **State at the 2026-11-10 session stop (all codecs).** Start-up cadence + motion gate are Default
 in VVC (boost 6), HEVC (6), AV1 (4), H.264 (4) and VP9 (4); in Fast for VVC, HEVC (boost 5), AV1,
-H.264 (h264-fast, h264-faster) and VP9. h264-balanced pins it off until its owner screens it.
-**AV2 not done**: boost 4 staged TRAIN proxy-4 AMBIGUOUS (J -1.7%), proxy-6 AMBIGUOUS (J -1.7%,
+H.264 (h264-fast, h264-faster) and VP9. h264-balanced pinned it off until screened (now adopted, below).
+**AV2 not done (finished below)**: boost 4 staged TRAIN proxy-4 AMBIGUOUS (J -1.7%), proxy-6 AMBIGUOUS (J -1.7%,
 no guard); stopped during the full-TRAIN stage (`logs/av2-su-b4.log`). AV2 boost 6 was never
 screened (chain stopped before it). Next for AV2: rerun `tools/screen.sh av2 su-b4` (staged; the
 proxy points are cached), then `tools/valong.sh av2 4` (VAL + long GOP) and
@@ -248,6 +248,24 @@ proxy points are cached), then `tools/valong.sh av2 4` (VAL + long GOP) and
 Note AV2 already scales cadence offsets by 0.7 (`RateModel::cadence_scale`) and AV2 Fast uses
 nonbase overlays. Tools: `~/nanocodec-data/work/qp-cascade/tools/` (screen.sh, valong.sh,
 fastscreen.sh with BIN=bins/h2: the eval tree now passes options h1 lacks).
+
+**Finished 2026-11-10 (binary from 7c2c1627; logs `av2-su3-b{4,5}`, `av2-su-b5-val`, `av2-fast-su5`,
+`long-av2`, `h264-balanced-su4`; `tools/presetscreen.sh` screens a preset with vs without the cadence).**
+- **AV2 adopts start-up boost 5 in Default (Fast inherits it).** TRAIN (18 clips): boost 4 BETTER -1.5%
+  (worst-1% Y -0.7%, pulse -0.17 dB), boost 5 BETTER **-2.5%** (lowlight -5.4%, static -4.0%, crowd
+  -3.6%, bodycam +0.3%; worst-1% Y -1.2%, pulse -0.22 dB; buffer overrun frames 49 vs 21, no
+  non-compliant point). Boost 5 VAL (val-proxy-5, full gate) BETTER -5.3% (static -18.2%, crowd
+  -6.3%; pulse -0.11 dB); long GOP chirla 37.20 -> 37.27, pan_bdd 31.25 -> 31.26; AV2 Fast (k 0.6,
+  proxy-6) BETTER -2.2%, pulse -0.16 dB.
+- **h264-balanced takes the Default's boost 4** (pin removed): TRAIN BETTER -1.7% (lowlight -5.4%,
+  static -2.6%, pan +0.4%; worst-1% Y -0.4%, pulse -0.08 dB). VAL and long GOP not rerun: the same
+  setting passed both on H.264 Default. h264-faster was handled by its owner (h264-faster3).
+- **VVC temporal layers (7c2c1627) with the cadence:** no double counting. Layered frames take only
+  the `layers.*` ladder, flat frames only the cadence (rate control, fixed QP and `is_high_quality`
+  are exclusive branches). With `layers.adaptive=0` the CBR streams (static_cam22, FourPeople, L3) are
+  byte-identical with the cadence on or off; adaptive streams differ only in their flat frames (the
+  first two after the key) and the rate-control state that follows. `temporal_layers_conformance.sh
+  vvc` passes (12 cases, 30 operating points, Default with the cadence on).
 
 **VP9 at start-up boost 4 (adopted in Default and Fast).** Boost 6 proxy-4 worst-1% Y +3.0%.
 Boost 4: TRAIN BETTER -2.6% (static -6.4%, lowlight -5.2%; worst-1% Y -1.2%; pulse -0.02 dB); VAL
