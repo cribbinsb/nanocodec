@@ -1850,12 +1850,54 @@ list, `MULTITAP_SHARP` whatever the frame filter (dav2d `decode_b`).
   search. SVT M12 `--rtc`, our bar, codes no compound either, so it is not
   a priority.
 
-**Next on quality.** Parity hiding (AVM `decodetxb.c` `enable_parity_hiding`,
-`coeff_base_ph_cdf`, `ph_allowed_tx_types`, eob > `PHTHRESH`): the AV2 CPU
-agent agrees the quality agent takes it, since it has nothing in flight in
-`block_coder.rs`. TCQ is the larger follow-up (a state-dependent
-dequantiser and a 4/8-state trellis). The lowlight class (+2.6% J full)
-and pan worst-1% NEG (+3.4%) are the board's open spots.
+**Parity hiding (`av2.parity_hiding`, default 0; encoder + our decoder).**
+Sequence `enable_parity_hiding` (with TCQ off, right after the TCQ flag)
+and per-frame `allow_parity_hiding` (lossy frames, right after
+`delta_q_present`: AVM reads TCQ and PH after the delta-Q flag, not after
+the quantizer matrices). A luma transform other than IDTX with eob > 4
+and at least four nonzero levels after DC codes its DC as a
+`coeff_base_ph_cdf` index (`level >> 1`, 0..3; context from the five
+template neighbours clipped at 3) plus, from index 3, a high range in
+steps of two (context `hr_level_avg >> 1`); the parity is the sum of the
+levels after DC, **each capped at `MAX_BASE_BR_RANGE` = 6** (not 15: the
+first gate failed on exactly this; dav2d's `tok + (tok == 7)` shows it);
+the DC sign uses `dc_sign_cdf[0][1]`. Shared walk (`coeff.rs`,
+`coeff/parity.rs`), so writer and reader cannot drift.
+- Encoder: `coeff::parity::conform` after the trellis or trimming moves
+  one level by one where the parities disagree. AVM's trellis-off rule
+  (toward the coefficient, least error) lost ~1% at fixed QP, because it
+  raises levels; least squared error + λ · approximate rate
+  (`level_bits`: 2.5 + magnitude for a nonzero level) gains instead.
+  Zero levels under half the first reconstruction step are not
+  candidates.
+- Gate (recon = ours = avmdec = dav2d): 34/34 (random decisions, IDTX
+  and the full inter set, skip mode, odd sizes, lossless).
+- Fixed-QP probes (60 f 720p, q150/q180): lowlight_pp22_049 -0.6/-0.7%,
+  crowd_mot17_09 -0.1/-1.0%, pan_jaad_0101 -0.3/-0.1% (bytes at equal
+  PSNR-YUV, estimated).
+- CPU (crowd 720p CBR 600): key frames +6.4% x86 / +5.0% Jetson
+  (conform runs in every intra RD trial), P frames +0.8% / +1.2%;
+  dCPU 1.1 for the screens.
+- J_real TRAIN (k 0.1): proxy-6 -0.0%, train **-0.3% BETTER** (full -0.4%
+  / low -0.4%; lowlight -0.9/-1.2, static -0.5/-0.8; worst-1% Y +0.0%,
+  NEG +0.1%), no guard, periodic-key pulse -0.02 dB. Long GOP (one key,
+  600 f, YUV per 200 f vs off): long_crowd_mot20_02 +0.02/0.00/-0.02 dB,
+  long_bodycam_airport_seg2 +0.02/+0.02/+0.03, long_pan_bdd_00c12bd0
+  0.00/+0.01/+0.01; no drift.
+- **VAL does not confirm**: all 11 natural clips, full gate, J_real
+  **+0.1% WORSE** (full -0.1% / low +0.0%; pan -0.8/-0.6, bodycam -0.4,
+  but static +0.8/+0.9 and crowd +0.1/+0.4; worst-1% NEG +0.7%). Not
+  adopted; default 0. It stays because our decoder now decodes
+  parity-hidden streams (decoder compliance).
+- Levers left: a trellis that prices the hidden DC (one bit less) and
+  chooses the parity fix itself, instead of a fix after it; and skipping
+  `conform` in estimate-only trials, to cut the key-frame cost.
+
+**Next on quality.** TCQ: a state-dependent dequantiser in the decoder
+and a 4- or 8-state trellis in the encoder. It is AVM's largest
+coefficient tool, and parity hiding is off whenever TCQ is on, so it
+replaces parity hiding rather than adding to it. The board's open spots
+are the lowlight class (+2.6% J full) and pan worst-1% NEG (+3.4%).
 
 ## Gotchas
 
