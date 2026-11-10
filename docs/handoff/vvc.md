@@ -200,8 +200,34 @@ transient but costs 0.4 dB and leaves window flicker at 0.31; (2) the window mea
 content as the default's do, amplified: gain and window flicker scale together (start-up base 4:
 +0.58 dB / +0.10; base 5: +0.79 / +0.16; base 6: +1.0 / +0.22). Keeping base frames no finer than the key removes both the flicker and the whole gain. So at 0.05 dB the window guard
 still rejects the conference gain; that is a guard-threshold decision (coordinator), not a bug.
-VAL was not run for `c3` (stopped pending that decision). Codec defaults are unchanged; the
-VVC Default + Fast-pin diff for the start-up form is saved in `vvc-default.patch`.
+**Flicker calibration and the calibrated guard (coordinator, 2026-11-10).** Window flicker
+(`tools/dev/flicker_calibrate.py`, ladder means, `logs/flickcal-*.log`):
+
+| set | SVT-AV1 M12 rtc | x265 superfast | x264 veryfast | our VVC / HEVC Default | candidate VVC / HEVC |
+|---|---:|---:|---:|---:|---:|
+| conference (3 clips, 130 f) | 0.417 | 0.310 | 0.366 | 0.129 / 0.126 | 0.222 / 0.245 |
+| TRAIN proxy-6 (150 f) | 0.361 | 0.209 | 0.225 | 0.356 / 0.361 | 0.362 / 0.367 |
+
+On conference our Default pumps far less than every real-time anchor and the candidate stays
+0.17-0.19 dB below SVT; on TRAIN both sit at SVT's level. The guard now judges the flicker delta
+minus each clip's headroom below SVT-AV1 rtc (`nceval.flicker_reference`, `jreal.flicker_over_headroom`;
+PROCEDURES "How to judge a change"); uncalibrated clips (VAL) get no headroom, i.e. the plain
++0.05 dB. Re-judged from the cached points: conference VVC BETTER -19.3% (guarded flicker -0.19
+dB, pulse -1.52 dB), HEVC BETTER -20.5% (-0.17 dB, pulse +0.04 dB).
+
+**VAL** (staged, full gate): VVC BETTER **-11.3%** (static_otw_homes390 -34.4%, crowd -15.7%,
+bodycam -3.5%, lowlight -3.7%, pan -0.1%; worst-1% Y -1.3%, NEG -3.6%; window flicker +0.02 dB;
+pulse +0.08 dB). HEVC J_real -9.7% (static -29.8%, crowd -14.6%, pan +0.5%; flicker +0.04 dB) but
+periodic-key pulse **+0.27 dB** (guard 0.25): AMBIGUOUS, so HEVC keeps its defaults for now (diff
+in `hevc-default.patch`).
+
+**Landed: VVC Default** takes the start-up cadence and the motion gate; VVC Fast pins both off.
+(The VVC crate moved under this work: c3 was built at 817f6596, Default streams of the landed
+tree differ from c3's in unrelated VVC changes; the params' A/B is what was screened.)
+
+**First-base burst, not fixed.** A base-role prior scaled from the key (half a key's bits at the
+same step) only moved the dip before the first base frame (FourPeople frames 2-7 at QP 46-47,
+window flicker 0.45 vs 0.40, worst-1% Y 29.5 vs 30.6) and changed Default streams; dropped.
 The layers-conf agent's adaptive temporal layers target the same content: its L3 and this cadence
 are alternatives, not additive (its casc8s0 arm is this cadence without the start-up switch).
 

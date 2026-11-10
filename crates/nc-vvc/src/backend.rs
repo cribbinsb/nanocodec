@@ -513,6 +513,19 @@ impl CodecBackend for VvcBackend {
     // thirds): pan_bdd +0.07 / 0.00 / +0.08 dB, chirla -0.20 / -0.09 /
     // -0.04 dB (YUV -0.06): no drift.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Start-up QP cadence (period 8, base frames 6 QP finer, for the
+        // first 100 frames after a key, then the engine's period 4 / -3 / +1)
+        // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+        // qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.2% (static
+        // -7.2%, crowd -6.1%, pan -3.5%, bodycam +0.1%); VAL BETTER -11.3%
+        // (static_otw_homes390 -34%, crowd -15.7%; pulse +0.08 dB);
+        // conference (adv12 Johnny / FourPeople / MeridianTalk) BETTER -19.3%,
+        // worst-1% Y -6.8%, window flicker +0.09 dB, within the headroom below
+        // SVT-AV1 rtc. Long GOP (900 f, one key, CBR 300): chirla Y 37.94 ->
+        // 38.08, pan_bdd 31.09 -> 31.11.
+        ("rate.cadence_startup_period", 8.0),
+        ("rate.cadence_startup_base_boost", 6.0),
+        ("rate.cadence_motion_gate", 1.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         ("decision.lambda_scale", 0.8),
         ("planner.lambda_scale", 4.0),

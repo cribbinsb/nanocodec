@@ -48,3 +48,6 @@ vvc.alf = 0
 # weighted CPU); not screened for Fast.
 vvc.temporal_mvp = 0
 vvc.merge_candidates = 2
+# Default's start-up QP cadence and motion gate are unscreened at Fast: keep the plain cadence.
+rate.cadence_startup_period = 0
+rate.cadence_motion_gate = 0
