@@ -153,7 +153,7 @@ nc_encoder::param_group! {
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
         mtt: 0.0, [0.0, 2.0],
             "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
-        // Default off until screened (docs/handoff/vvc.md "vvc-tmvp").
+        // On in Default (`DEFAULT_PARAMS`).
         temporal_mvp: 0.0, [0.0, 1.0],
             "1 enables temporal motion vector prediction (sps_temporal_mvp_enabled_flag): merge and AMVP lists also hold the vector of the previous picture's block below-right of (or at the centre of) the CU: cheaper motion where it continues, a few more candidates to evaluate",
         merge_candidates: headers::DEFAULT_MERGE_CANDIDATES as f32, [1.0, 6.0],
@@ -575,6 +575,19 @@ impl CodecBackend for VvcBackend {
         // -0.07 / 0 / -0.04, antare -0.05 / -0.07 / -0.02 dB: no drift.
         // docs/handoff/vvc.md "vvc-cpu4".
         ("vvc.fast_forward", 1.0),
+        // Temporal MVP and six merge candidates (`temporal.rs`,
+        // `motion::MergeList`; eighth-sample pairwise averages within one
+        // quarter sample of the vector tried by RD). Staged J_real (k 0.1,
+        // dCPU +6.9%: x86 P instructions +6.9%, Jetson cycles +6.8% / +7.1%
+        // crowd / bodycam): proxy-6 BETTER, J_real -1.9% (full -2.5%, low
+        // -2.6%; PSNR-YUV -2.6%, NEG -2.9%, worst-1% Y -3.7%, NEG -3.3%),
+        // 0/6 clips worse (pan_jaad_0223 -5.6%), pulse -0.02 dB. VAL (11
+        // clips): BETTER, J_real -1.3% (full -2.0%, low -1.9%), 1/11 worse,
+        // no guard, pulse -0.13 dB. Long GOP: no drift. TMVP alone: TRAIN
+        // BETTER, -0.4%; four candidates alone: proxy-6 +0.1% (stopped).
+        // docs/handoff/vvc.md "vvc-tmvp".
+        ("vvc.temporal_mvp", 1.0),
+        ("vvc.merge_candidates", 6.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     const SUPPORTS_BLOCK_QP: bool = true;

@@ -44,3 +44,7 @@ vvc.isp = 0
 # The adaptive loop filter is a Default quality arm (APS filters, +16.5%
 # weighted CPU); not screened for Fast.
 vvc.alf = 0
+# Temporal MVP and six merge candidates are a Default quality arm (+6.9%
+# weighted CPU); not screened for Fast.
+vvc.temporal_mvp = 0
+vvc.merge_candidates = 2

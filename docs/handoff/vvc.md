@@ -324,6 +324,100 @@ alone: adopting most of the levers below needs Fast to get faster too.
 Together about -19% if additive: VVC/HEVC ~1.95x -> ~1.6x. The 1.3x bar needs more than
 these: P intra, residual RD and the ALF decision are the next structural targets.
 
+## vvc-tmvp (2026-11-10): temporal MVP and longer merge lists
+
+Worktree `~/nanocodec-data/worktrees/vvc-tmvp`, target `targets/vvc-tmvp`, binaries, tools
+and logs in `~/nanocodec-data/work/vvc-tmvp/` (`tools/probe.py BIN CLIP KBPS FRAMES ARGS`,
+`tools/grid.sh BIN KBPS FRAMES "ARGS"...` probes on bodycam_bc1 / crowd_mot17_09 /
+pan_jaad_0223 / static_cam22, `tools/cost.py`, `tools/longgop.sh`; Jetson wrappers in
+`work/vvc-tmvp/w/`, source `~/nanocodec-tools/src/vvc-tmvp`).
+
+**What** (encoder and our decoder share it: `motion.rs`, `temporal.rs`):
+- **TMVP** (`vvc.temporal_mvp`, §8.5.2.11-12): after each committed picture the grid's
+  motion is stored per 8x8 block (the top-left 4x4 sub-block's vector, at storage precision:
+  6-bit mantissa, 4-bit exponent, `temporal::storage_precision` = VVdeC `roundMvComp`;
+  the task said 16x16, that is HEVC's granularity, VVC's is 8x8). The collocated candidate
+  (bottom-right block if in the same CTU row and inside the picture, else the centre;
+  none for CUs of 32 samples or fewer) enters the merge list after the spatial candidates,
+  AMVP when fewer than two spatial predictors are distinct, the affine constructed merge
+  models (bottom-right control point alone: models 1-3 of §8.5.5.6) and affine AMVP (after
+  the corner translations). No scaling: every picture references the previous one, which
+  is also its collocated picture, so both POC distances are 1. `sps_temporal_mvp_enabled_flag`
+  (no SbTMVP), `ph_temporal_mvp_enabled_flag` per P picture (0 under intra refresh,
+  `set_refresh`, as HEVC: a decoder that lost a picture would pick other vectors); no
+  `sh_collocated_*` syntax with one L0 reference.
+- **Merge lists of 1-6** (`vvc.merge_candidates`, §8.5.2.2-6): spatial, temporal, history
+  (up to size − 1), the pairwise average of the first two (§8.5.2.4, ties towards zero),
+  zero; `merge_idx` truncated unary (first bin context, rest bypass), absent at 1; GPM
+  flag present from 2. `mv_candidates` offers each quarter-sample vector once.
+  Eighth-sample pairwise averages are tried by `motion_choice` (SATD rank, luma RD
+  confirm, as affine-merged vectors) when within `vvc.pairwise_merge_reach` (1 quarter
+  sample) of the engine's vector: reach 1 keeps the quality of any reach (probes) at
+  x86 P +4.0% over reach 0 against +12.2% unlimited.
+- **Decoder** (for Astra): the canonical path keeps one `MotionGrid` across pictures
+  (`Decoder::motion`, reset on an SPS whose geometry or tools change; the collocated field
+  is committed only once a picture decoded), reads the SPS tools field by field
+  (`headers::read_sps_tools`, then the whole-SPS comparison as before; replaces the search
+  over tool combinations) and `ph_temporal_mvp_enabled_flag` before `ph_mvd_l1_zero_flag`.
+  The general path (`decoder_blocks`) is unchanged.
+- **CPU, exact (default streams identical at Default and Fast)**: the backend reuses the
+  predictors cached for the block the engine is deciding (skip_vector, mv_candidates,
+  mode_bits by reference, the leaf record, the motion choice): x86 callgrind (crowd 31 f
+  CBR 600) vs the branch base 89c4b950 Default -0.78%, Fast -1.34%; Jetson jperf (40 f CBR
+  300) instructions -0.54% / -0.53%, cycles -0.30% / -0.09% (crowd / bodycam_airport).
+- **Conformance**: `temporal_candidates_and_merge_lists_match_standard_decoders` (CTU 32/64,
+  merge 1/2/4/5/6, TMVP on/off, MTT, 6-parameter affine with TMVP, a key every 5,
+  QP 22/37/45) and `intra_refresh_switches_temporal_candidates_off`: ours, VVdeC and FFmpeg
+  8.0.1 bit-exact; the whole VVC conformance suite passes. Temporal layers and LTR: the VVC
+  backend supports neither (`supports_temporal_layers` / `supports_long_term_reference`
+  false; `tools/ci/temporal_layers_conformance.sh` has no VVC), so TMVP adds no
+  dependency beyond the one reference picture.
+
+| Variant (vs Default) | x86 P instr | Jetson cycles crowd / bodycam | weighted dCPU |
+|---|---:|---:|---:|
+| `vvc.temporal_mvp` 1 | -0.35% | +0.46% / +1.29% | +0.4% |
+| `vvc.merge_candidates` 4 | +6.3% | +5.5% / +6.2% | +6.0% |
+| TMVP + merge 6 | +6.9% | +6.8% / +7.1% | +6.9% |
+| (TMVP + merge 4, no pairwise search) | +1.4% | +0.7% / +2.8% | |
+
+Results (staged J_real TRAIN, k 0.1; logs `logs/screen-*.log`):
+- **TMVP alone** (`screen-tmvp.log`): proxy-4 -0.2% AMBIGUOUS, proxy-6 -0.7% AMBIGUOUS
+  (0/6 worse), TRAIN **BETTER, J_real -0.4%** (full -0.4%, low -0.4%; PSNR-YUV -0.3%, NEG
+  -0.5%, MS-SSIM -0.3%, worst-1% Y -0.6%, NEG -0.6%; texture -1.6%, bodycam -0.6%, pan
+  -0.5%, lowlight +0.8% (city_night +3.4%)), 3/18 worse, no guard, periodic-key pulse
+  -0.03 dB. Far from the VVenC ablation's -4.3%: our engine already offers spatial and
+  history vectors and finds the motion by search; the temporal vector mostly saves an MVD.
+- **Four merge candidates alone** (`screen-m4.log`, with the pairwise search): proxy-4
+  J_real +0.6% (worst-1% NEG guard +2.66: pan_jaad_0117 60 f), proxy-6 **+0.1%** AMBIGUOUS
+  (quality full -0.7%, low -0.3%, dCPU +6.0%); stopped there (the quality does not pay
+  for its CPU at k 0.1 without TMVP).
+- **TMVP + six candidates** (`screen-tm6.log`, adopted): proxy-4 -1.3% AMBIGUOUS, proxy-6
+  **BETTER, J_real -1.9%** (full -2.5%, low -2.6%; PSNR-YUV -2.6%, NEG -2.9%, worst-1% Y
+  -3.7%, NEG -3.3%; pan_jaad_0223 -5.6%, antare -3.3%), 0/6 worse, no guard, pulse -0.02 dB.
+  VAL (`screen-tm6-val.log`, 11 natural clips, full gate): val-proxy-5 -0.7% AMBIGUOUS,
+  all VAL **BETTER, J_real -1.3%** (full -2.0%, low -1.9%; PSNR-YUV -2.1%, NEG -2.3%,
+  worst-1% Y -2.1%, NEG -2.4%; lowlight -3.5%, crowd -2.6%, pan -1.7%, bodycam -1.6%,
+  static -0.7%; static_otw_homes390 +1.9% the one worse clip), no guard, periodic-key pulse
+  -0.13 dB.
+- **Long GOP** (`longgop-tm6.log`, one key, CBR 300, full gate, Y by thirds, off vs on):
+  pan_bdd 900 f 33.33/28.37/31.56 vs 33.42/28.46/31.62, chirla 900 f 37.12/38.69/38.02 vs
+  37.10/38.72/38.04, antare 250 f at 105 kbps 34.89/34.44/32.12 vs 35.01/34.67/32.17: no
+  drift (the collocated chain never breaks: each P picture's field is its reference's).
+- **Default** (`DEFAULT_PARAMS`): `vvc.temporal_mvp` 1, `vvc.merge_candidates` 6
+  (`vvc.pairwise_merge_reach` 1). VVC Fast pins `vvc.temporal_mvp` 0 and
+  `vvc.merge_candidates` 2 (byte-identical); not screened at k 0.6 (TMVP alone would cost
+  about +0.4% there, the joint form +6.9%).
+
+The other cheap items of the gap table (not done here):
+- **ISP on P pictures** (`vvc.isp_inter`): already screened (vvc-quality3 above): proxy-6
+  +0.1% quality for +10% CPU; not re-run.
+- **Dual tree on key pictures, MIP, MTS, LFNST**: not implemented. Each needs new syntax in
+  the encoder and our decoder (dual tree: a separate chroma coding tree per 64x64 and its
+  partition search; MTS: DST-7/DCT-8 kernels, `mts_idx` and the 16x16 zero-out; LFNST and
+  MIP: large normative tables and their signalling), i.e. a task of their own each. With
+  the engine-RD gap above (our TMVP took -0.4% of VVenC's -4.3% alone), expect a fraction
+  of the oracle numbers; MTS first (also unlocks implicit MTS for ISP).
+
 ## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
 
 Worktree `~/nanocodec-data/worktrees/vvc-depquant-alf`, frozen binaries and logs in
