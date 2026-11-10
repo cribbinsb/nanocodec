@@ -98,7 +98,8 @@ mod tests {
         rd_candidates: 0,
         rd_margin_permille: 0,
     };
-    const COARSE: Option<DirectionSearch> = Some(DirectionSearch::CoreAndMpm);
+    const COARSE_SEARCH: DirectionSearch = DirectionSearch::CoreAndMpm { rd_candidates: 0 };
+    const COARSE: Option<DirectionSearch> = Some(COARSE_SEARCH);
     const WIDTH: usize = 256;
     const CTU: usize = 64;
 
@@ -107,10 +108,7 @@ mod tests {
         let mut search = InterIntraSearch::new(RANKED, COARSE, 0.3);
         search.begin_picture();
         let first = Block::square(0, 0, 6);
-        assert_eq!(
-            search.search(&first, WIDTH, CTU),
-            DirectionSearch::CoreAndMpm
-        );
+        assert_eq!(search.search(&first, WIDTH, CTU), COARSE_SEARCH);
         // Two of the first row's four CTUs intra: half the row.
         search.add(&first);
         search.add(&Block::square(64, 0, 6));
@@ -122,15 +120,12 @@ mod tests {
         sparse.add(&Block::square(64, 0, 6));
         assert_eq!(
             sparse.search(&Block::square(0, 64, 6), WIDTH, CTU),
-            DirectionSearch::CoreAndMpm
+            COARSE_SEARCH
         );
         // The next picture starts ranked from the previous share (2/8).
         search.commit(true, WIDTH * 128);
         search.begin_picture();
-        assert_eq!(
-            search.search(&first, WIDTH, CTU),
-            DirectionSearch::CoreAndMpm
-        );
+        assert_eq!(search.search(&first, WIDTH, CTU), COARSE_SEARCH);
         let mut dense = InterIntraSearch::new(RANKED, COARSE, 0.2);
         dense.add(&first);
         dense.add(&Block::square(64, 0, 6));
@@ -139,10 +134,7 @@ mod tests {
         assert_eq!(dense.search(&first, WIDTH, CTU), RANKED);
         // A key picture resets it.
         dense.commit(false, WIDTH * 128);
-        assert_eq!(
-            dense.search(&first, WIDTH, CTU),
-            DirectionSearch::CoreAndMpm
-        );
+        assert_eq!(dense.search(&first, WIDTH, CTU), COARSE_SEARCH);
     }
 
     #[test]
@@ -154,7 +146,7 @@ mod tests {
         search.commit(true, CTU * CTU);
         assert_eq!(
             search.search(&Block::square(0, 0, 4), WIDTH, CTU),
-            DirectionSearch::CoreAndMpm
+            COARSE_SEARCH
         );
     }
 }

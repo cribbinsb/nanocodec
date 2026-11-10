@@ -120,6 +120,15 @@ nc_encoder::param_group! {
         // Jetson -8.1% / -9.0% (crowd_mot17_09 / bodycam_bc1, CBR 300).
         coarse_inter_intra: 1.0, [0.0, 1.0],
             "1 gives P-frame intra CUs full RD over planar, DC, pure horizontal/vertical and the MPMs only (no angular sweep) outside intra-dense pictures: faster, coarser intra",
+        // Skips the full RD (quantise, reconstruct, price) of the coarse
+        // set's directions the SATD proxy ranks below the N cheapest: in
+        // pictures that are not intra-dense, P intra CUs mostly repair
+        // occlusions and brightness changes, where the proxy's order
+        // rarely loses the RD winner by much (HEVC Default keeps one).
+        // Jetson cycles (CBR 600, 150 f, crowd / bodycam / static): 1
+        // -3.9 / -4.0 / -1.4%, 2 -3.4 / -3.2 / -1.3%. BD: not screened yet.
+        coarse_rd_candidates: 0.0, [0.0, 10.0],
+            "with vvc.coarse_inter_intra, full RD only for this many of the core modes and MPMs, the cheapest by the SATD proxy (HEVC Default codes its single cheapest; 0: all of them): lower is faster, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes P-frame intra CUs outside intra-dense pictures with DC and the derived chroma direction, without a search (HEVC's hevc.inter_intra_dc_only; overrides vvc.coarse_inter_intra): faster, coarser intra",
         // 0.3: see `inter_intra` (worst frames 56-99% intra, crowd and
@@ -431,6 +440,29 @@ impl VvcParams {
             rd_margin_permille: self.rd_proxy_margin.round() as u32,
         }
     }
+
+    /// The direction search of P-picture intra CUs: the ranked search, and
+    /// outside intra-dense pictures the coarse one, if enabled.
+    fn inter_intra_search(&self) -> InterIntraSearch {
+        InterIntraSearch::new(
+            crate::intra::DirectionSearch::Ranked {
+                angular_candidates: self.inter_angular_candidates.round() as usize,
+                coarse_step: self.inter_angular_step.round() as u8,
+                rd_candidates: self.inter_rd_candidates.round() as usize,
+                rd_margin_permille: 0,
+            },
+            if self.inter_intra_dc_only >= 0.5 {
+                Some(crate::intra::DirectionSearch::DcOnly)
+            } else if self.coarse_inter_intra >= 0.5 {
+                Some(crate::intra::DirectionSearch::CoreAndMpm {
+                    rd_candidates: self.coarse_rd_candidates.round() as usize,
+                })
+            } else {
+                None
+            },
+            self.coarse_intra_dense_share,
+        )
+    }
 }
 
 impl CodecBackend for VvcBackend {
@@ -567,22 +599,7 @@ impl CodecBackend for VvcBackend {
             chroma_search: params.chroma_search >= 0.5,
             sao_search: SaoSearch::new(&params),
             key_intra_search: params.key_intra_search(),
-            inter_intra_search: InterIntraSearch::new(
-                crate::intra::DirectionSearch::Ranked {
-                    angular_candidates: params.inter_angular_candidates.round() as usize,
-                    coarse_step: params.inter_angular_step.round() as u8,
-                    rd_candidates: params.inter_rd_candidates.round() as usize,
-                    rd_margin_permille: 0,
-                },
-                if params.inter_intra_dc_only >= 0.5 {
-                    Some(crate::intra::DirectionSearch::DcOnly)
-                } else if params.coarse_inter_intra >= 0.5 {
-                    Some(crate::intra::DirectionSearch::CoreAndMpm)
-                } else {
-                    None
-                },
-                params.coarse_intra_dense_share,
-            ),
+            inter_intra_search: params.inter_intra_search(),
             trellis,
             dep_quant_lambda: [
                 params.dep_quant_lambda_scale,

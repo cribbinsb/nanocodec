@@ -340,8 +340,10 @@ pub(crate) enum DirectionSearch {
         rd_margin_permille: u32,
     },
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
-    /// `hevc.coarse_inter_intra` for intra CUs in P frames.
-    CoreAndMpm,
+    /// `hevc.coarse_inter_intra` for intra CUs in P frames; with a non-zero
+    /// `rd_candidates`, only that many of them get full RD, the cheapest by
+    /// the SATD proxy (HEVC Default codes its single cheapest).
+    CoreAndMpm { rd_candidates: usize },
     /// DC alone, the mode the engine's intra test priced, without RD: HEVC's
     /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
     DcOnly,
@@ -505,6 +507,63 @@ fn luma_cost(
     )
 }
 
+/// The directions' SATD proxy for full-RD shortlists: the prediction's
+/// SATD against the source plus √λ times the direction's bits.
+struct DirectionProxy<'a> {
+    dsp: &'a Dsp,
+    references: &'a References,
+    source: &'a nc_common::PlaneView<'a>,
+    /// The source transposed: SATD is transpose invariant, so horizontal
+    /// directions are ranked in the kernel's transposed layout without
+    /// transposing each prediction.
+    transposed: [u8; MAX_BLOCK_SAMPLES],
+    prediction: [u8; MAX_BLOCK_SAMPLES],
+    sqrt_lambda: f32,
+}
+
+impl<'a> DirectionProxy<'a> {
+    fn new(
+        dsp: &'a Dsp,
+        references: &'a References,
+        source: &'a nc_common::PlaneView<'a>,
+        lambda: f32,
+    ) -> Self {
+        let n = source.width();
+        let mut transposed = [0u8; MAX_BLOCK_SAMPLES];
+        for (row, out) in transposed[..n * n].chunks_exact_mut(n).enumerate() {
+            for (column, sample) in out.iter_mut().enumerate() {
+                *sample = source.row(column)[row];
+            }
+        }
+        Self {
+            dsp,
+            references,
+            source,
+            transposed,
+            prediction: [0; MAX_BLOCK_SAMPLES],
+            sqrt_lambda: lambda.sqrt(),
+        }
+    }
+
+    /// The proxy cost of direction `m` with MPM list `candidates`.
+    fn cost(&mut self, m: u8, contexts: &Contexts, candidates: [u8; 6]) -> f32 {
+        let n = self.source.width();
+        let transposed =
+            self.references
+                .predict_oriented(self.dsp, m, &mut self.prediction[..n * n]);
+        let predicted = nc_common::PlaneView::new(&self.prediction, n, n, n).unwrap();
+        let source_transposed = nc_common::PlaneView::new(&self.transposed, n, n, n).unwrap();
+        let source = if transposed {
+            &source_transposed
+        } else {
+            self.source
+        };
+        self.dsp
+            .satd(nc_dsp::BlockSize::new(n, n).unwrap(), source, &predicted) as f32
+            + self.sqrt_lambda * mode_bits(contexts, candidates, m)
+    }
+}
+
 /// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
 /// bit estimates. Chroma follows separately (`chroma::choose`).
 ///
@@ -539,13 +598,23 @@ pub(crate) fn choose(
         .plane(PlaneIndex::Y)
         .region(block.x as isize, block.y as isize, n, n)
         .unwrap();
-    let mut proxy = [0u8; MAX_BLOCK_SAMPLES];
     let selected = match search {
         DirectionSearch::DcOnly => vec![DC],
-        DirectionSearch::CoreAndMpm => {
+        DirectionSearch::CoreAndMpm { rd_candidates } => {
             let mut modes = CORE_MODES.to_vec();
             modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
-            modes
+            if rd_candidates == 0 || modes.len() <= rd_candidates {
+                modes
+            } else {
+                let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
+                let mut ranked: Vec<(u8, f32)> = modes
+                    .into_iter()
+                    .map(|m| (m, proxy.cost(m, contexts, candidates)))
+                    .collect();
+                ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+                ranked.truncate(rd_candidates);
+                ranked.into_iter().map(|(m, _)| m).collect()
+            }
         }
         DirectionSearch::Ranked {
             angular_candidates,
@@ -553,32 +622,12 @@ pub(crate) fn choose(
             rd_candidates,
             rd_margin_permille,
         } => {
-            // SATD is transpose invariant, so horizontal directions are
-            // ranked in the kernel's transposed layout against the
-            // transposed source, without transposing each prediction.
-            let mut transposed_samples = [0u8; MAX_BLOCK_SAMPLES];
-            for (row, out) in transposed_samples[..n * n].chunks_exact_mut(n).enumerate() {
-                for (column, sample) in out.iter_mut().enumerate() {
-                    *sample = source_luma.row(column)[row];
-                }
-            }
-            let source_transposed =
-                nc_common::PlaneView::new(&transposed_samples, n, n, n).unwrap();
+            let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
             shortlist_directions(
                 angular_candidates,
                 coarse_step,
                 (rd_candidates, rd_margin_permille),
-                |m| {
-                    let transposed = references.predict_oriented(dsp, m, &mut proxy[..n * n]);
-                    let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
-                    let source = if transposed {
-                        &source_transposed
-                    } else {
-                        &source_luma
-                    };
-                    dsp.satd(nc_dsp::BlockSize::new(n, n).unwrap(), source, &predicted) as f32
-                        + lambda.sqrt() * mode_bits(contexts, candidates, m)
-                },
+                |m| proxy.cost(m, contexts, candidates),
             )
         }
     };
