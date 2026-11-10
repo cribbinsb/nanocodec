@@ -5,7 +5,138 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## Fable gap diagnosis (vvc-fable, 2026-11-10): the gap is not partition or mode decision
+
+Analysis only: no encoder change landed. Worktree `~/nanocodec-data/worktrees/vvc-fable`; the
+diagnostic hooks are commit 59b58718 on branch `vvc-fable-diag` (env-gated, **never land them**);
+evidence, tools and frozen binaries in `~/nanocodec-data/work/vvc-fable/` (`results.jsonl`
+closed-loop points, `tf.jsonl` teacher-forced points, `st/` streams and dumps, `bins/diag9` the
+last diag build, `bins/base` = 7c2c1627). Everything below is **fixed QP** (42/47/52, 90 frames,
+flat QP both sides: ours `--param rate.cadence_fixed_qp=0 --key-qp-offset 0`), TRAIN clips
+bodycam_bc1 / crowd_mot17_09 / pan_jaad_0223 / static_cam22, anchor VVenC `vr` (vvc-gap below;
+its tool printout: ALF, TMVP, MIP, LFNST, MTS, JCCR, DepQuant off, max TB 64, λ = 0.57·2^((QP−12)/3)
+as ours). **No CBR / J_real measurement was made.**
+
+**Gap re-measured** (key at the P QP on both sides): ours vs `vr` PSNR-YUV **+21.0%**, PSNR-Y
+**+34.8%**, NEG **+27.4%** (bodycam +36.8 / +47.9 Y). The luma gap is far larger than the YUV
+headline because we code chroma 1-1.5 dB better than VVenC.
+
+**Decisions are not the cause.** VVenC's CU partition, intra/inter choice and vectors replayed in
+our encoder (`NC_REPLAY`): YUV +18.5%, Y +34.4%, NEG +25.5% vs `vr`, i.e. 2-3 points better than our
+own decisions (bodycam +37 -> +25 YUV, the one clip where they matter). No planner or decision
+param moves more than 2-3% (planner λ x8 -2.5%, 8x8 inter blocks +2.9%, `decision.lambda_scale`
+1.0/1.4 -1%). The vvc-gap row "engine RD at equal tools -24%" is therefore misattributed.
+
+**Teacher forcing** (`NC_TF`: every P frame coded with VVenC's decisions from VVenC's own decoded
+reference, fed through a FIFO): our P-frame bits vs VVenC's at equal luma PSNR (+0.02..+0.16 dB),
+bodycam QP 42 / 52, crowd QP 42 / 52:
+
+| | bc 42 | bc 52 | crowd 42 | crowd 52 |
+|---|---:|---:|---:|---:|
+| Default | +21% | +78% | +44% | +71% |
+| `vvc.chroma_qp_offset` 6 (chroma PSNR within 0.3 dB of VVenC's) | +9.7% | +41.5% | +16.8% | +19.6% |
+| + TU zero-out at 1.5λ (`NC_ZERO_RD=1.5`; luma -0.03..-0.21 dB) | -13.8% | +10.2% | +5.5% | +3.4% |
+| chroma 6 + ALF off | +3.8% (-0.06 dB) | +41.1% | +11.7% (-0.05 dB) | +18.0% |
+| chroma 6 + merge list 2, TMVP off | +7.9% | +36.0% | +15.4% | +17.9% |
+| chroma 6 + P-frame intra: VVenC's modes, or `vvc.coarse_inter_intra` 0 | +9.1% | +41.1% | **+12.4%** | +17.8% |
+
+- **Chroma allocation** is the largest stage (11-51 points of P-frame bits). It is a metric trade
+  (closed loop, offset 6: Y -5.5%, NEG -5.8%, YUV +23.5%; offset 3: Y -3.3%, YUV +10.6%). Owned by
+  the `chroma-policy` agent: no VVC-only fix.
+- **The quantiser is equivalent to VVenC's RDOQ.** Per-TU comparison on identical coefficients
+  (`NC_LVCMP`, inter luma, CUs up to 32x32; VVenC's actual levels priced with our distortion and bit
+  model): bits ours / VVenC per frame 3795 / 3699 (bc 42), 245 / 188 (bc 52), 5062 / 4777 (crowd 42),
+  892 / 770 (crowd 52); J = D + λR equal within 0.2% in all four. The TUs only we code are J-neutral
+  before signalling cost. VVenC's `QuantThr` (trailing coefficient groups all under one step are
+  dropped; `NC_QTHR=1`) explains 2-5 points only.
+- **Residual keep/drop.** Under replay we code residual in ~196 inter CUs per frame that VVenC
+  leaves empty (about 2 levels each) and leave empty ~80 (bc) / ~63 (crowd) that it codes. A per-TU
+  check (coefficient bits + 1) pays little in closed loop, as H.264's `residual_rd` did: own
+  decisions at 1λ Y -1.5% / YUV +0.1%; at 1.5λ Y -2.9 points, YUV -1.5, NEG -1.0; at 2λ Y -2.4%
+  (static -8.6%, bodycam +2.3%); replay + chroma 6 at 1.5λ Y -5.5 points. Teacher-forced it only moves
+  along the frame's R-D curve (1λ removes 4-10 points of bits for <= 0.04 dB). A shared-engine,
+  signalling-aware (skip -> merge + cbf, about 3-4 bits more) per-CU version was **not built**.
+- **Loop filters are not a loss**: per stage (`NC_SRC` dump) ours add 0.10-0.18 dB luma, VVenC's
+  0.07-0.11 dB; ALF off under replay is +2.8% Y.
+- **64x64 transform** (owned by `vvc-tx64`): VVenC `vr` with `--Log2MaxTbSize 5`, P coding: YUV
+  **+9.5%**, Y +1.9%, NEG +1.1% (bodycam +16.4 / +2.9, pan +14.0 / +3.1, crowd +3.5 / +1.0, static
+  +4.2 / +0.4); all-intra +1.7% / +0.5%. Mostly chroma (one 32x32 chroma TB instead of four 16x16).
+  `results.jsonl` names `vr-tb32` (90 f), `iv-tb32` (8 f).
+
+**P-chain amplification (why per-frame gains do not carry).** Free-running with VVenC's decisions,
+chroma 6 and the 1.5λ zero-out (bodycam QP 42, `tools/tf2.py`, `NC_TF_FRAMES=0`): luma vs VVenC
++0.26 dB at the key, -0.5 dB by frame 10, -0.8 dB by frame 60 at equal bits; teacher-forced every
+frame the same configuration is -0.21 dB at -14% bits. A per-frame inefficiency of ~10% at VVenC's
+quality (bc 42, chroma 6) becomes ~+33% PSNR-Y closed loop: distortion left in a frame is paid
+again by every frame that predicts from it, bits are paid once. So (a) small per-frame items
+(side info, intra-in-P, 64x64 CUs, marginal TUs: 1-4% each) are worth about 3x in the chain, and
+(b) anything that trades a frame's quality for bits at λ (zero-out, stronger trellis λ) looks good
+teacher-forced and nets little closed loop. Judge residual-stage changes closed loop only.
+
+**Key frames and intra.** Closed-loop split (per-frame BD on PSNR-Y, `tools/pbd.py`): key +21.6%
+(bc) / +24.1% (crowd); P frames +49% / +31% own decisions, +41% / +32% replay. All-intra (8 f, QP
+32/37/42/47, `INTRA=1`): ours vs `vr` YUV **+6.4%**, Y **+13.9%**, NEG +12.9% at 0.33x CPU.
+
+| VVenC all-intra, vs `vr` | YUV | Y | | ours all-intra, vs Default | YUV | Y |
+|---|---:|---:|---|---|---:|---:|
+| ISP off | +6.0% | +6.0% | | `vvc.isp` 0 | +1.3% | +1.6% |
+| RDOQ + sign hiding off | +3.2% | +4.7% | | `quant.trellis_key` 0 | +0.8% | +1.0% |
+| MTS on (explicit) | -1.8% | -2.1% | | `vvc.trellis_key_lambda_scale` 1 | -1.0% | +0.2% |
+| MIP on | -1.6% | -1.9% | | `vvc.rd_candidates` 0 or 8 | -0.7% | -0.6% |
+| LFNST on | -0.9% | -1.3% | | `vvc.chroma_search` 1 | -1.7% | 0.0% |
+| implicit MTS on | +0.2% | +0.6% | | `vvc.intra_rounding` 171 | +0.8% | -0.3% |
+| dual tree on | -5.3% | -0.3% | | `planner.intra_bias` 1200 | +3.3% | -1.1% |
+| max TB 32 | +1.7% | +0.5% | | `vvc.chroma_qp_offset` 6 | +8.2% | -3.2% |
+| MRL off / CCLM on | 0.0% / +0.5% | 0.0% / +1.5% | | `vvc.alf` 0 | +2.1% | +2.6% |
+
+- Missing tools do not explain the gap against `vr` (MIP, LFNST, MTS are off in it; 1-2% each to
+  VVenC when on). **ISP is the largest intra item**: worth 6% to VVenC (static 10%), 1.3-1.6% to us;
+  VVenC uses it on 14-38% of intra CUs (all sizes), ours covers square CUs of 16x16 and 32x32 and
+  searches key pictures only. VVenC's chroma direction differs from luma on 2-10% of CUs; ours is
+  never searched by default.
+- Intra CUs in P frames (replay, same blocks): 28-44% more residual bits, fewer mode bits (crowd QP
+  42: residual +10.7% of the frame, mode bits -3.0%). Teacher-forced, VVenC's intra modes and our own
+  full search (`vvc.coarse_inter_intra` 0) both remove 4.3 points on crowd QP 42 and under 1 point
+  elsewhere: the coarse P-frame intra search is the mode-choice part; the rest is not modes.
+- **Not run** (a wait-loop bug blocked them): the all-intra replay of VVenC's intra partition, modes
+  and ISP (splits the gap into mode choice vs residual), and the closed-loop
+  `vvc.coarse_inter_intra` 0 point. Commands below.
+
+**Tools** (`~/nanocodec-data/work/vvc-fable/tools/`; run from that directory inside the memory
+scope; nothing writes YUV, references go through FIFOs; VVenC needs `-o /dev/null`, its cfg sets
+`ReconFile rec.yuv`):
+- `gap.py CONFIGS FRAMES QPS CLIPS [W]` with `OURS=bins/diag9`: the vvc-gap probe plus kind
+  `replay` (`NC_REPLAY=st/${RTAG:-vr}_CLIP_QP.cu`) and leading `NC_*=` tokens passed as environment;
+  `INTRA=1` for all-intra. `bd2.py ANCHOR FRAMES [names]`: BD on YUV, Y and NEG.
+- `mkstreams.sh CLIP QP FRAMES ours|vr|rp`, `mkintra.sh CLIP QP`: streams plus `.cu` dumps from the
+  general decoder (`NC_VVC_STATS=1 NC_VVC_GENERAL=1`: `NC_CU` per-CU mode and residual bits,
+  `NC_FRAME`, `NC_MV` partition and vectors, `NC_LV` levels, `NC_IM` intra modes).
+- `custats.py`, `cujoin.py A.cu B.cu` (matched CUs of two streams), `stages.sh CLIP STREAMS`
+  (distortion after prediction / reconstruction / deblocking / final), `perframe.py`, `pbd.py CLIP`.
+- `tf.py CLIP QPS LABEL [NC_*=.. args]` teacher forcing; `tf2.py` with `TRAJ=1` and
+  `NC_TF_FRAMES=N` (force only the first N frames); `lvcmp.sh CLIP QP` + `lvagg.py` per-TU levels.
+- Do not wait on jobs with `pgrep -f 'tools/gap.py'` from a shell whose own command line contains
+  that string: it matches itself and never returns.
+
+**Next steps** (for the agent continuing; chroma and the 64-point transform have owners):
+1. Intra replay, all-intra: `RTAG=vi INTRA=1 OURS=bins/diag9 python3 tools/gap.py l.txt 8
+   32,37,42,47 CLIPS 4` with `l.txt` lines `ir-full | replay | NC_INTRA_MODES=1 --key-qp-offset 0`
+   and `ir-part | replay | --key-qp-offset 0` (the `st/vi_*` dumps exist), then
+   `bd2.py intra-vr 8 intra-ours ir-part ir-full`.
+2. `vvc.coarse_inter_intra` 0 closed loop (fixed QP, then staged J_real with its CPU), expected to
+   matter on crowd-class content only.
+3. ISP: extend to the sizes VVenC uses (8x8 upward, non-square where legal) and screen
+   `vvc.isp_inter` again once it does; chroma direction search (`vvc.chroma_search`) on keys.
+4. Shared keep/drop check per CU with full signalling cost, judged closed loop under J_real; expect
+   low single digits.
+5. P chain: the remaining per-frame excess after chroma is side info (SAO + ALF 1-5% of P bits at
+   fixed QP), merge signalling and the items above; each is worth about 3x closed loop. Re-run
+   `tf.py` after the chroma and 64x64 work lands to see what is left.
+
 ## Gap vs VVenC (vvc-gap, 2026-11-10): where the bits go
+
+**Superseded in part (Fable gap diagnosis above):** replaying VVenC's decisions in our encoder
+shows the "engine RD" row is not partition or mode decision.
 
 Analysis only, no code changes. **Built at d327b15a, before signalled ALF entered Default**
 (vvc-depquant-alf below, TRAIN PSNR-YUV -4.2%), so the gaps are now about 3-4 points smaller. Worktree `~/nanocodec-data/worktrees/vvc-gap`, evidence
