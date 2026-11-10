@@ -645,6 +645,25 @@ decoders.
   - **Wall time** (`jetson-timed`, `nceval speed`): for absolute speed and
     final rate-matched comparisons only. On the shared board it moves ~1%
     between runs, so it cannot settle a sub-1% question.
+- **Off means free (hard rule).** A lever that lands switched off, or any
+  change that should leave default encodes alone, must cost nothing at
+  defaults: identical streams, x86 callgrind instructions within layout noise
+  (a few 0.01%), Jetson jperf instructions the same and cycles (min of 5)
+  within their spread. Check it before landing, against the parent commit:
+
+  ```sh
+  tools/dev/offpath_ab.sh --jetson HEAD            # your commit vs its parent
+  tools/dev/offpath_ab.sh --jetson --head C crates/nc-av2   # landed C, re-measured at HEAD
+  ```
+
+  It prints both measurements for six codecs at Default and Fast. When the
+  off path costs something, keep the work per block or per frame, not per
+  coefficient or per sample: test the flag once and dispatch to a
+  specialised walk (a `const` generic or associated const, or a separate
+  function), keep hot structs and per-block state the same size, and move
+  the lever's code into `#[cold]` or `#[inline(never)]` helpers.
+  aa2013a1 (`av2.parity_hiding`, off) cost +1.2% x86 / +0.9% Jetson AV2
+  encode through a per-coefficient tally in the shared coefficient walk.
 - **Wall/CPU time:**
   - `python3 -m nceval speed --clip <clip> --encoders ... --core 6 --runs 5` on the PC;
   - the same on the Jetson with `--core 3` from its repo copy, with `NC_DATA_ROOT=/home/mark/nanocodec-data`;
@@ -657,7 +676,8 @@ decoders.
   `crates/nc-encoder/src/params.rs` (engine), with name, default (the
   hand-tuned value), range and a one-line "what raising it trades". Read it
   once per encoder into the typed struct, never per call. Defaults must keep
-  output byte-identical when a constant is migrated.
+  output byte-identical when a constant is migrated, and a lever that is off
+  must cost no CPU ("Off means free" under "Measure speed").
 - **Horizon-dependent parameters need long trials.** The QP cadence and other
   rate-control horizon parameters pay back over many frames: a 30-frame
   realuse trial understated an AV1 cadence change about 10x (+0.32% J_real at
