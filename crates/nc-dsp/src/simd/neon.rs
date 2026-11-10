@@ -14,14 +14,15 @@ use core::arch::aarch64::{
     vcombine_s32, vcreate_u8, vdup_n_s16, vdup_n_u8, vdupq_n_s16, vdupq_n_s32, veorq_s32,
     vget_high_s32, vget_lane_u32, vget_low_s16, vget_low_s32, vget_low_u16, vld1_s16, vld1_u8,
     vld1q_s16, vld1q_s32, vld1q_u8, vmax_s16, vmaxq_s16, vmaxq_s32, vmin_s16, vminq_s16, vminq_s32,
-    vminq_u16, vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmlal_u8, vmlaq_n_s32,
-    vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16, vmull_high_s16, vmull_s16, vmull_u8, vmulq_n_s32,
-    vmulq_s16, vmulq_s32, vneg_s16, vnegq_s16, vorrq_s32, vpadalq_s16, vpaddq_s32, vqmovn_s32,
-    vqmovn_u16, vqmovun_s16, vqmovun_s32, vqrdmulh_s16, vqrdmulhq_s16, vqsubq_u16, vqtbl1q_u8,
-    vreinterpret_u32_u8, vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32,
-    vreinterpretq_u8_s16, vreinterpretq_u16_s16, vreinterpretq_u32_s32, vrshlq_s32, vshl_s16,
-    vshlq_s16, vshlq_s32, vshlq_u32, vshrq_n_s32, vshrq_n_u32, vst1_s16, vst1_u8, vst1q_s16,
-    vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32, vtrnq_s32, vzip1q_s16, vzip2q_s16,
+    vminq_u16, vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmlal_u8, vmlaq_laneq_s32,
+    vmlaq_n_s32, vmovl_s16, vmovl_u8, vmovl_u16, vmul_s16, vmull_high_s16, vmull_s16, vmull_u8,
+    vmulq_n_s32, vmulq_s16, vmulq_s32, vneg_s16, vnegq_s16, vorrq_s32, vpadalq_s16, vpaddq_s32,
+    vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32, vqrdmulh_s16, vqrdmulhq_s16, vqsubq_u16,
+    vqtbl1q_u8, vreinterpret_u32_u8, vreinterpretq_s16_u8, vreinterpretq_s16_u16,
+    vreinterpretq_s32_u32, vreinterpretq_u8_s16, vreinterpretq_u16_s16, vreinterpretq_u32_s32,
+    vrshlq_s32, vshl_s16, vshlq_s16, vshlq_s32, vshlq_u32, vshrq_n_s32, vshrq_n_u32, vst1_s16,
+    vst1_u8, vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32, vtrnq_s32, vzip1q_s16,
+    vzip2q_s16,
 };
 
 use core::mem::MaybeUninit;
@@ -106,6 +107,18 @@ impl I32Lanes for I32x4 {
     fn mul_scalar(self, c: i32) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vmulq_n_s32(self.0, c)) }
+    }
+
+    #[inline(always)]
+    fn mul_add4(self, x: [Self; 4], c: &[i32; 4]) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            let c = vld1q_s32(c.as_ptr());
+            let acc = vmlaq_laneq_s32::<0>(self.0, x[0].0, c);
+            let acc = vmlaq_laneq_s32::<1>(acc, x[1].0, c);
+            let acc = vmlaq_laneq_s32::<2>(acc, x[2].0, c);
+            Self(vmlaq_laneq_s32::<3>(acc, x[3].0, c))
+        }
     }
 
     #[inline(always)]

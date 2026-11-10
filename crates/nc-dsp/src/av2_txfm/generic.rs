@@ -58,26 +58,76 @@ pub(super) const ODD16: [[i32; 8]; 8] = odd_matrix::<8>();
 pub(super) const ODD32: [[i32; 16]; 16] = odd_matrix::<16>();
 pub(super) const ODD64: [[i32; 32]; 32] = odd_matrix::<32>();
 
+/// [`odd_matrix`] transposed: row `i` holds sample `i` of every odd basis
+/// vector, the weights of one inverse output (contiguous for [`dot`]).
+const fn transposed<const H: usize>(matrix: [[i32; H]; H]) -> [[i32; H]; H] {
+    let mut out = [[0; H]; H];
+    let mut r = 0;
+    while r < H {
+        let mut j = 0;
+        while j < H {
+            out[j][r] = matrix[r][j];
+            j += 1;
+        }
+        r += 1;
+    }
+    out
+}
+
+const ODD2_T: [[i32; 1]; 1] = transposed(ODD2);
+const ODD4_T: [[i32; 2]; 2] = transposed(ODD4);
+const ODD8_T: [[i32; 4]; 4] = transposed(ODD8);
+const ODD16_T: [[i32; 8]; 8] = transposed(ODD16);
+const ODD32_T: [[i32; 16]; 16] = transposed(ODD32);
+
+/// `Σ_j x[j] · weights[j]` over the shorter of the two: four products at a
+/// time by [`I32Lanes::mul_add4`], the rest one by one. Wrapping `i32`
+/// sums, so the grouping does not change the result.
+#[inline(always)]
+pub(super) fn dot<V: I32Lanes>(x: &[V], weights: &[i32]) -> V {
+    let n = x.len().min(weights.len());
+    let (x, weights) = (&x[..n], &weights[..n]);
+    let (quads, x_rest) = x.as_chunks::<4>();
+    let (weight_quads, weight_rest) = weights.as_chunks::<4>();
+    let mut acc = V::splat(0);
+    for (quad, weight_quad) in quads.iter().zip(weight_quads) {
+        acc = acc.mul_add4(*quad, weight_quad);
+    }
+    for (value, &weight) in x_rest.iter().zip(weight_rest) {
+        acc = acc.add(value.mul_scalar(weight));
+    }
+    acc
+}
+
+/// `live` rounded up to whole [`dot`] quads, at most `h`: the extra inputs
+/// are zero, so their products add nothing, and a whole quad is one
+/// multiply-accumulate by element on NEON.
+#[inline(always)]
+const fn quad_rounded(live: usize, h: usize) -> usize {
+    let rounded = live.div_ceil(4) * 4;
+    if rounded < h { rounded } else { h }
+}
+
 /// One level of [`inverse_dct`]: with `y[..H]` the `H`-point inverse of the
 /// even coefficients, the odd coefficients `c[(2r + 1) · step]` give `O`,
 /// and `y[i] = E[i] + O[i]`, `y[2H − 1 − i] = E[i] − O[i]` (AVM computes the
 /// same sums as `a ± b` in `inv_txfm_dct2_size*_c`). Only the first
 /// `live` odd inputs can be nonzero ([`live_odd_inputs`]); the products of
-/// the others are skipped, exactly (they add zero).
+/// the others are skipped, exactly (they add zero), up to whole quads
+/// ([`quad_rounded`]). `odd_transposed` is the level's [`transposed`] odd
+/// matrix.
 #[inline(always)]
 fn inverse_level<V: I32Lanes, const H: usize>(
-    odd_matrix: &[[i32; H]; H],
+    odd_transposed: &[[i32; H]; H],
     c: &[V],
     step: usize,
     live: usize,
     y: &mut [V],
 ) {
     let odd_inputs: [V; H] = core::array::from_fn(|r| c[(2 * r + 1) * step]);
-    for i in 0..H {
-        let mut odd = V::splat(0);
-        for r in 0..live {
-            odd = odd.add(odd_inputs[r].mul_scalar(odd_matrix[r][i]));
-        }
+    let live = quad_rounded(live, H);
+    for (i, weights) in odd_transposed.iter().enumerate() {
+        let odd = dot(&odd_inputs[..live], weights);
         let even = y[i];
         y[i] = even.add(odd);
         y[2 * H - 1 - i] = even.sub(odd);
@@ -104,18 +154,18 @@ pub(super) const fn live_odd_inputs(h: usize, step: usize, inputs: usize) -> usi
 #[inline(always)]
 fn inverse_dct<V: I32Lanes, const N: usize>(c: &[V; N], inputs: usize, y: &mut [V; N]) {
     y[0] = c[0].mul_scalar(DC_WEIGHT);
-    inverse_level(&ODD2, c, N / 2, live_odd_inputs(1, N / 2, inputs), y);
+    inverse_level(&ODD2_T, c, N / 2, live_odd_inputs(1, N / 2, inputs), y);
     if N >= 4 {
-        inverse_level(&ODD4, c, N / 4, live_odd_inputs(2, N / 4, inputs), y);
+        inverse_level(&ODD4_T, c, N / 4, live_odd_inputs(2, N / 4, inputs), y);
     }
     if N >= 8 {
-        inverse_level(&ODD8, c, N / 8, live_odd_inputs(4, N / 8, inputs), y);
+        inverse_level(&ODD8_T, c, N / 8, live_odd_inputs(4, N / 8, inputs), y);
     }
     if N >= 16 {
-        inverse_level(&ODD16, c, N / 16, live_odd_inputs(8, N / 16, inputs), y);
+        inverse_level(&ODD16_T, c, N / 16, live_odd_inputs(8, N / 16, inputs), y);
     }
     if N >= 32 {
-        inverse_level(&ODD32, c, N / 32, live_odd_inputs(16, N / 32, inputs), y);
+        inverse_level(&ODD32_T, c, N / 32, live_odd_inputs(16, N / 32, inputs), y);
     }
 }
 
@@ -143,11 +193,7 @@ fn forward_level<V: I32Lanes, const H: usize>(
         if k >= outputs {
             break;
         }
-        let mut acc = differences[0].mul_scalar(row[0]);
-        for j in 1..H {
-            acc = acc.add(differences[j].mul_scalar(row[j]));
-        }
-        y[k] = acc;
+        y[k] = dot(&differences, row);
     }
 }
 

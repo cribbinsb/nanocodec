@@ -73,6 +73,19 @@ pub(crate) trait I32Lanes: Copy {
     fn shl(self, bits: u32) -> Self;
     /// Lane-wise wrapping multiply by a constant.
     fn mul_scalar(self, c: i32) -> Self;
+    /// `self + x[0] · c[0] + .. + x[3] · c[3]`, lane-wise wrapping: four
+    /// lines times four constants of one matrix row (the integer transforms'
+    /// dot products). NEON overrides it with multiply-accumulates by element
+    /// of one loaded constant vector, saving a broadcast load per product.
+    #[allow(clippy::inline_always)] // a kernel building block, as the impls
+    #[inline(always)]
+    fn mul_add4(self, x: [Self; 4], c: &[i32; 4]) -> Self {
+        let mut acc = self;
+        for (x, &c) in x.iter().zip(c) {
+            acc = acc.add(x.mul_scalar(c));
+        }
+        acc
+    }
     /// Lane-wise wrapping multiply.
     fn mul(self, other: Self) -> Self;
     /// Lane-wise absolute value (`i32::MIN` stays as is).
