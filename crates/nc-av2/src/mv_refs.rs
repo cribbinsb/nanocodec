@@ -771,61 +771,100 @@ mod tests {
         4_975_158_960_919_833_534,
     ];
 
-    #[test]
-    fn matches_original_avm_mv_reference_and_context_traces() {
-        let mut reference = 0;
+    /// AVM traces of the six-entry list with the reference MV bank (the
+    /// whole list), from `tools/codegen/check_av2_mv_refs.py`.
+    const FULL_LIST_HASHES: [u64; 20] = [
+        10_124_604_356_780_897_156,
+        10_124_604_356_780_897_156,
+        10_124_604_356_780_897_156,
+        10_124_604_356_780_897_156,
+        14_872_152_748_070_535_610,
+        6_348_782_961_930_729_898,
+        17_457_308_889_268_577_101,
+        8_069_586_520_036_873_239,
+        14_571_438_519_859_541_643,
+        12_682_055_044_823_212_259,
+        2_038_814_211_512_361_940,
+        4_576_082_905_058_028_793,
+        10_871_935_114_642_004_332,
+        9_911_531_742_396_180_873,
+        207_988_313_197_210_709,
+        12_461_661_955_524_228_393,
+        2_583_631_729_601_320_958,
+        786_343_296_595_360_182,
+        5_409_526_391_379_836_242,
+        12_329_721_540_583_931_873,
+    ];
+
+    /// The vector a trace commits for its `step`-th block under `pattern`
+    /// (as the oracle's `leaf`): `(vector, is_new)`.
+    fn trace_vector(pattern: i32, step: i32) -> ((i32, i32), bool) {
+        match pattern {
+            1 if step % 3 != 0 => ((((step / 3) % 3 - 1) * 16, ((step / 5) % 3 - 1) * 16), true),
+            2 => (
+                (((step * 37) % 129 - 64) * 16, ((step * 53) % 129 - 64) * 16),
+                true,
+            ),
+            3 if step % 2 != 0 => ((((step * 17) % 5 - 2) * 2, ((step * 11) % 5 - 2) * 2), true),
+            _ => ((0, 0), false),
+        }
+    }
+
+    /// Hashes of the candidate lists of every 8×8 block (coding order) over
+    /// the oracle's pictures and vector patterns, `record` choosing the
+    /// values each list contributes.
+    fn trace_hashes(config: ListConfig, record: impl Fn(&Candidates) -> Vec<i32>) -> Vec<u64> {
+        let mut hashes = Vec::new();
         for (width, height) in [(8, 8), (24, 16), (64, 64), (72, 40), (128, 136)] {
             for pattern in 0..4 {
-                let mut grid = ReferenceGrid::new(width, height, ListConfig::BASIC).unwrap();
+                let mut grid = ReferenceGrid::new(width, height, config).unwrap();
                 let mut hash = 14_695_981_039_346_656_037_u64;
                 let mut step = 0_i32;
                 crate::partition::write_8x8(&mut Writer::new(), width, height, |_, x, y| {
+                    if x.is_multiple_of(SUPERBLOCK) && y.is_multiple_of(SUPERBLOCK) {
+                        grid.begin_superblock(x, y)?;
+                    }
                     let c = grid.candidates(x, y, 8)?;
-                    for value in [
-                        i32::from(c.count),
-                        c.vectors[0].0,
-                        c.vectors[0].1,
-                        c.vectors[1].0,
-                        c.vectors[1].1,
-                        i32::from(c.mode_context),
-                    ] {
+                    for value in record(&c) {
                         hash = (hash ^ u64::from(value as u32)).wrapping_mul(1_099_511_628_211);
                     }
-                    let (mut row, mut col, mut is_new) = (0, 0, false);
-                    match pattern {
-                        1 => {
-                            is_new = step % 3 != 0;
-                            if is_new {
-                                row = ((step / 3) % 3 - 1) * 16;
-                                col = ((step / 5) % 3 - 1) * 16;
-                            }
-                        }
-                        2 => {
-                            is_new = true;
-                            row = ((step * 37) % 129 - 64) * 16;
-                            col = ((step * 53) % 129 - 64) * 16;
-                        }
-                        3 => {
-                            is_new = step % 2 != 0;
-                            if is_new {
-                                row = ((step * 17) % 5 - 2) * 2;
-                                col = ((step * 11) % 5 - 2) * 2;
-                            }
-                        }
-                        _ => {}
-                    }
-                    grid.commit(x, y, 8, (row, col), is_new)?;
+                    let (vector, is_new) = trace_vector(pattern, step);
+                    grid.commit(x, y, 8, vector, is_new)?;
                     step += 1;
                     Ok(())
                 })
                 .unwrap();
-                assert_eq!(
-                    hash, REFERENCE_HASHES[reference],
-                    "{width}x{height} pattern{pattern}"
-                );
-                reference += 1;
+                hashes.push(hash);
             }
         }
+        hashes
+    }
+
+    #[test]
+    fn matches_original_avm_mv_reference_and_context_traces() {
+        let basic = trace_hashes(ListConfig::BASIC, |c| {
+            vec![
+                i32::from(c.count),
+                c.vectors[0].0,
+                c.vectors[0].1,
+                c.vectors[1].0,
+                c.vectors[1].1,
+                i32::from(c.mode_context),
+            ]
+        });
+        assert_eq!(basic, REFERENCE_HASHES);
+        let full_config = ListConfig {
+            max_drl_bits: 5,
+            ref_mv_bank: true,
+        };
+        let full = trace_hashes(full_config, |c| {
+            let vectors = c.vectors.iter().flat_map(|&(row, col)| [row, col]);
+            std::iter::once(i32::from(c.count))
+                .chain(vectors)
+                .chain([i32::from(c.mode_context)])
+                .collect()
+        });
+        assert_eq!(full, FULL_LIST_HASHES);
     }
 
     #[test]
