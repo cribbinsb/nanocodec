@@ -39,6 +39,11 @@ medium) and TRAIN J_real favoured this one (-1.5 at k 0.6), so it became
 `h264-fast`. Scripts and raw data: `~/nanocodec-data/work/h264-presets/`
 (`pt.py`, `t-jetson.json`, `cg-x86.json`).
 
+**Update (2026-11-10, h264-default-q):** the Default took its quality set
+(h264.md "Default quality set"; `h264-fast` pins it back): Default / Fast is
+now ~1.42x crowd / ~1.27x bodycam Jetson cycles, 1.45x x86 instructions at
+the rate-matched QPs. The text below is the state before.
+
 The ratio is far below the 1.5x rule. Default quality levers that were
 turned down for CPU rather than quality, now worth a k 0.1 screen:
 - `h264.split_gate_lambda` 0.8 (h264.md, "Not adopted"): crowd PSNR BD vs

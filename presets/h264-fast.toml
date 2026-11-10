@@ -9,3 +9,14 @@
 quant.trellis = 0
 h264.inter_zero_luma_scale = 1.25
 decision.subpel_quarter_needs_half_move = 1
+# The Default's speed levers before its quality set (2026-11-10), pinned so
+# this preset's streams do not move with the Default.
+decision.codec_fullpel_probe = 0
+decision.refine_cheap_vector = 0
+decision.subpel_walk = 0
+decision.intra_gate_variance = 50.412422
+h264.intra4x4_all_modes = 0
+analysis.window_half_width = 3
+analysis.mixed_motion = 0
+quant.trellis_lambda_scale = 1
+h264.split_gate_lambda = 0

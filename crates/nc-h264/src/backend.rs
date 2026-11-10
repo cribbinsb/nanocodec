@@ -1304,17 +1304,9 @@ impl CodecBackend for H264Backend {
     /// The shared decision values of the same joint-search set as the
     /// `H264Params` defaults (measured together; validated for H.264 only).
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        ("decision.intra_gate_variance", 50.412_422),
         ("decision.skip_no_refine_lambdas", 0.209_950_97),
         ("decision.subpel_move_bias", 1.201_243_3),
         ("decision.subpel_move_bias_nonzero", 1.066_726),
-        // A lighter source search (candidate C, with `h264.split_refine_mv16`
-        // 0): 16x16 macroblocks gain little from SVT's full window and
-        // mixed-motion candidates. Measured together in the table at
-        // `split_refine_mv16` (instructions, TRAIN/VAL BD-rate) and natively
-        // in docs/handoff/h264.md.
-        ("analysis.window_half_width", 3.0),
-        ("analysis.mixed_motion", 0.0),
         // With `h264.exact_ranking` (default 1): skip refining the search
         // vector when its whole-sample residual variance is under 0.1·λ
         // per sample, where refinement rarely changes the coded result.
@@ -1322,12 +1314,9 @@ impl CodecBackend for H264Backend {
         // QP37) but keeps only about two thirds of the BD gain (150-frame
         // screen, 5 TRAIN clips: −6.9/−2.8% vs −9.7/−6.5% PSNR/VMAF v1).
         ("decision.codec_subpel_seed_lambdas", 0.1),
-        // The legacy engine motion search (the engine defaults moved to
-        // AV1's quality point): kept until a J_real screen measures H.264.
+        // The legacy sub-sample move biases (the engine defaults moved to
+        // AV1's quality point).
         ("decision.subpel_fractional_bias", 1.1),
-        ("decision.codec_fullpel_probe", 0.0),
-        ("decision.refine_cheap_vector", 0.0),
-        ("decision.refine_cheap_min_lambdas", 0.0),
         // Exact-rank pruning off: at 1.1 it saves only 0.3% of P
         // instructions (few sub-sample candidates) for J_real proxy-4
         // +0.2% / +0.2%.
@@ -1356,6 +1345,25 @@ impl CodecBackend for H264Backend {
         ("quant.trellis_states", 1.0),
         // Chroma AC keeps the plain quantiser.
         ("quant.trellis_chroma", 0.0),
+        // The Default's quality set (2026-11-10, docs/handoff/h264.md
+        // "Default quality set"): CPU spent where J_real at k 0.1 pays,
+        // toward Default = 1.4x h264-fast. Single levers, J_real proxy-6
+        // quality / host P instructions: full-pel probe -2.3% / +8.0%,
+        // refining the cheap vector -1.3% / +7.5%, quarter-sample walk
+        // -0.8% / +0.8%, intra gate 25 -0.7% / +0.4%, all Intra_4x4 modes
+        // -0.5% / 0, full-pel window 4 -0.3% / +0.8%, trellis λ x1.3
+        // -0.3% / +1.7%, mixed motion -0.2% / +0.2%, λ split gate 0.8 -0.3%
+        // / +2.8% (TRAIN). h264-fast pins every one of them back.
+        ("decision.codec_fullpel_probe", 1.0),
+        ("decision.refine_cheap_vector", 1.0),
+        ("decision.refine_cheap_min_lambdas", 0.0),
+        ("decision.subpel_walk", 1.0),
+        ("decision.intra_gate_variance", 25.0),
+        ("h264.intra4x4_all_modes", 1.0),
+        ("analysis.window_half_width", 4.0),
+        ("analysis.mixed_motion", 1.0),
+        ("quant.trellis_lambda_scale", 1.3),
+        ("h264.split_gate_lambda", 0.8),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

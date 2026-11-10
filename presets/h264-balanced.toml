@@ -1,7 +1,8 @@
 # H.264 balanced: TRAIN-selected h264-overnight-20261107-v2 trial51.
 # Since this set became the H.264 DEFAULT (H264Params defaults plus the
-# backend's DEFAULT_PARAMS), this preset is an explicit alias kept for
-# scripts; it changes nothing on top of the defaults.
+# backend's DEFAULT_PARAMS), this preset is kept for scripts. It is no
+# longer an alias: the Default's later changes (key QP offset 6, the
+# 2026-11-10 quality set's intra gate 25) are not in it.
 # Full VAL natural clips: PSNR-YUV BD -14.506%, VMAF-NEG BD -12.556%.
 # Current x86 GOP300 instruction cost -11.66% versus the earlier defaults.
 # Explicit tradeoff: strict noise no-loss guard FAILED on one best-measured

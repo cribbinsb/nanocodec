@@ -485,6 +485,16 @@ J_real screen against the same binary with the trellis off.
     trials).
   - It does not pay at k = 0.1 until it runs on the winner only.
 
+### H.264 levers (h264-default-q, 2026-11-10)
+
+`quant.trellis_chroma` now trellises H.264 chroma AC (`macroblock::trellis_chroma_ac`,
+λ x chroma scale x squared step ratio as VP9; H.264 pins it to 0), and
+`h264.trellis_i16x16` / `h264.trellis_i4x4` trellis intra macroblocks (Intra_4x4 per
+block before its reconstruction, `intra4x4::Intra4x4Rdo`). J_real proxy-6 at k 0.1:
+chroma x0.25 / x1 +0.04 / -0.00%, Intra_4x4 -0.04%, I_16x16 (TRAIN) +0.19% (key frames
+trellised lose on static and lowlight): none adopted. The Default's trellis λ is now
+x1.3 (x0.8 +0.16%, x1.3 -0.27%, x1.6 +0.24%; states 2: 0 for +7.8% CPU).
+
 ## Next steps
 
 1. AV1: λ and states are tunable params. A joint search could find a
