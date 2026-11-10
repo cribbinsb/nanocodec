@@ -1296,6 +1296,87 @@ that end up skipped), memcpy/memset +171 (many small copies, no
 frame-sized ones), deblock about +150, coefficient coding +125, intra +88,
 MV candidates about +60.
 
+## Exact kernel cuts: deblocking, CDEF, MC (branch `av2-cpu6`, 2026-11-10)
+
+Scripts: `~/nanocodec-data/work/av2-cpu6/tools/` (`jbuild.sh NAME` ships
+the worktree to the Jetson and builds `nc-NAME` / `ca-NAME` (checkasm);
+`ident6.sh A B` x86 stream identity, six codecs Default + Fast plus AV2
+settings). On the Jetson, `~/nanocodec-scratch/av2-cpu6/jab.sh ROUNDS
+BIN...` (jperf: AV2 encode Default crowd + bodycam, Fast crowd, 60 f CBR
+600; decode of our CBR 600 / 1200 crowd streams `s600.ivf`, `s1200.ivf`)
+and `jident.sh A B` (Jetson stream identity). Every landing below is
+byte-identical (ident6 on x86, jident on the Jetson, checkasm AVX2 / NEON /
+SIMD128 / relaxed, AV2 three-decoder gate ours / avmdec / dav2d 5/5).
+
+| Commit | Change | Jetson cycles (jperf, min of 5) | x86 callgrind |
+|---|---|---|---|
+| 0d8d1eca | CDEF units go to `cdef_filter_blocks` in one call per secondary strength (was one call per 8x8 unit, ~600K per 31 f); `padded_window` by row runs | enc Default -0.9 / -1.4 %, Fast -0.7 %, decode -1.2 % | enc -1.27 % (`cdef_filter_blocks` self 142M -> 61M) |
+| 115e04c4 | AV2 deblocking: one packed-byte kernel per chunk (`DeblockFns::av2_chunk`, `deblock/av2_decide.rs`) decides and ramps 8 segments in one vector of 16-bit lanes; filters by field (`Av2Segments` SoA); horizontal rows by one de-interleaving load (NEON `ld4`) and ramped in place; vertical octets by 8x8 byte transposes; one footprint assert, raw loads | enc Default -1.8 / -1.6 %, Fast -3.1 %, decode -6.7 / -5.7 % | decode -10.3 % (deblock 712M -> 411M), enc -2.9 % |
+| d1fd9fb4 | `prediction::predict`: out-of-picture windows by row runs, in their own function | with cb070d9d: decode -2.3 / -1.6 %, enc -0.3..-0.9 % | decode -2.5 % |
+| cb070d9d | NEON 8-bit CDEF (`cdef::narrow`): one checked window pointer, shift count once per block | (above) | NEON only |
+| 60f37f33 | NEON 8-bit CDEF: taps of one weight summed as bytes before one multiply-accumulate (4 instead of 12 per vector of rows; exact, sums <= 30) | enc Default -0.4..-0.7 %, Fast -0.2..-0.65 %, decode -0.6..-0.8 % | NEON only |
+
+**Rate-matched ratio, Jetson** (`jratio.sh`, crowd 720p 150 f, `--intra-period
+300`, user+sys CPU, min of 3 rotated rounds, core 3; same script on both
+binaries):
+
+| Build | Default 300 / 600 / 1200 | Fast (av2-fast vs av1-fast) 300 / 600 / 1200 |
+|---|---|---|
+| 91c28b90 (session start) | 1.403 / 1.437 / 1.435 | 1.466 / 1.537 / 1.609 |
+| 60f37f33 | 1.378 / 1.411 / 1.411 | 1.423 / 1.497 / 1.581 |
+
+AV2 Default wall CPU -1.9..-2.6 %, Fast -2.6..-3.6 %; AV1 got ~0.5 % faster
+from the shared CDEF kernels. This script reads ~0.03 higher than the
+medians of `jratio2.sh` behind the brief's ~1.37. x86 callgrind
+(`cgratio.sh`, 60 f, at d1fd9fb4 + NEON-only commits): Default 1.284 /
+1.321 / 1.329, Fast 1.378 / 1.452 / 1.550 (Jetson:x86 2:1 weighted
+Default ~1.38x).
+
+**Upstream regressions found while measuring (identical streams, defaults
+off):** aa2013a1 (`av2.parity_hiding`, default 0) costs AV2 Default encode
+~+1.2 % x86 instructions (callgrind 31 f CBR 600: 5.791G -> 5.860G at
+99ea47f9) and ~+0.9 % on the Jetson; de6f1841 (`planner.intra_flat_stop`,
+default off) ~+0.4 % Jetson instructions. Both cut into the ratio above;
+the quality agent was told (it is changing the same coefficient code for
+TCQ).
+
+Also tried and dropped (Jetson jperf, 5 rounds): NEON `find_dir` lane
+shifts by `ext` instead of `tbl` (-0.1..-0.5 % instructions but +0.1..+0.2 %
+encode cycles); horizontal deblock ramps looping to the lanes' maximum
+width instead of per-row `any()` checks (x86 instructions flat, Jetson
+neutral). Bisect separately: two changes measured together hid that one
+of them lost.
+
+How the deblocking rewrite found its cost: the I32-lane decision spent
+more on construction than arithmetic (two 4-lane groups, per-lane filter
+inserts, scalar quad copies through the stack on vertical edges, then
+scalar step clamps and per-line ramp arrays in the glue). In the fused
+kernel the remaining x86 overhead was slice bounds checks (83M of 343M:
+fixed by one assert per chunk) and closures (`from_fn`, `map`), which do
+not inherit `#[target_feature(enable = "avx2")]` and were called out of
+line (174M in a `try_from_fn`): write AVX2 kernels with plain loops.
+
+Where it stands (Jetson perf, 60 f CBR 600, after 115e04c4): decode
+`av2_chunk` 11.9 %, CDEF `block8_interior` 9.3 % + `find_dir` 4.1 % +
+`block4_interior` 3.2 %, `residual_planes` 7.6 %, memcpy 7.1 %,
+`filter_picture` (edge walk + glue) 5.3 %, MC 10.5 % (regular 8-tap
+dotprod kernels, shared with AV1); encode: CDEF 7.3 %, MC ~6.5 %,
+deblock 4.4 %. In `av2_chunk` on the Jetson the vertical gathers (8 rows
+in different cache lines) and the per-segment vertical ramps (widths and
+steps read back from the stack) are the hot spots; `filter_picture` is
+the nc-av2 walk (`mark_block`) plus `Av2Segments::new`. MC: AV2 Default
+uses only `EIGHTTAP_REGULAR`, the NEON dotprod kernel (smooth / sharp
+keep the generic NEON kernels: they matter only with
+`av2.interp_switchable`); AV2 calls MC more often than AV1 (decisions),
+the kernel is the same.
+
+Tried and dropped: NEON AV1 regular 2D blocks of 8+ columns through the
+generic NEON kernel instead of the dot-product rows. The checkasm bench
+favoured it (smooth 2D, the same six-tap shape in the generic kernel, ns:
+16x8 286 vs regular 503, 32x32 1818 vs 2090, 64x64 6999 vs 8174), but in
+real runs it cost +0.3..+0.9 % Jetson cycles (+2..+3 % instructions):
+judge MC changes with jperf runs, not the synthetic bench.
+
 ## Approximate CPU levers and AV2 Fast (branch `av2-fast`, 2026-11-10)
 
 Scripts and logs: `~/nanocodec-data/work/av2-fast/` (`jlev.sh` Jetson

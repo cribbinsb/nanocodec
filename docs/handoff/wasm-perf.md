@@ -481,11 +481,10 @@ the native one is in vvc.md "Decode profile of our streams".
 
 ## Next (by value)
 
-- AV2 deblocking decisions: ~14 % of Jetson AV2 decode after de32406b / d7ebb495; the
-  glue is not the cost (fused decision neutral). Next idea: gather each chunk's first/last
-  lines once as bytes (one load per row on horizontal edges, a byte transpose on vertical
-  ones) and run the cascade on those, instead of per-quad `load_u8_quads` / scalar quad
-  copies; measure on the Jetson.
+- AV2 deblocking decisions: done by av2-cpu6 (115e04c4, see `av2.md` "Exact kernel cuts"):
+  one packed-byte kernel per chunk decides and ramps (horizontal rows by `ld4`, vertical
+  octets by byte transposes, one footprint check); Jetson AV2 decode -6.7 %, x86 decode
+  -10.3 %. WASM decode not re-measured (SIMD128 + relaxed checkasm pass).
 - VVC decode (in the browser build since web-vvc): see `vvc.md` "Decode profile of our
   streams". wasm-perf3 owns the nc-dsp `vvc_deblock` kernels' speed after the VVC CPU
   agent lands its in-place 8-line luma kernel (`vvc_deblock/inplace.rs`); the gather
