@@ -232,6 +232,18 @@ Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE at s
 boost 5 BETTER -1.5% (worst-1% Y +0.0%, pulse -0.18 dB), boost 4 BETTER -0.7%: **HEVC Fast adopts
 boost 5**, the pin removed.
 
+**State at the 2026-11-10 session stop (all codecs).** Start-up cadence + motion gate are Default
+in VVC (boost 6), HEVC (6), AV1 (4), H.264 (4) and VP9 (4); in Fast for VVC, HEVC (boost 5), AV1,
+H.264 (h264-fast) and VP9. h264-faster and h264-balanced pin it off until their owner screens it.
+**AV2 not done**: boost 4 staged TRAIN proxy-4 AMBIGUOUS (J -1.7%), proxy-6 AMBIGUOUS (J -1.7%,
+no guard); stopped during the full-TRAIN stage (`logs/av2-su-b4.log`). AV2 boost 6 was never
+screened (chain stopped before it). Next for AV2: rerun `tools/screen.sh av2 su-b4` (staged; the
+proxy points are cached), then `tools/valong.sh av2 4` (VAL + long GOP) and
+`BOOST=4 tools/fastscreen.sh av2` (av2-fast, k 0.6); adopt in `nc-av2` DEFAULT_PARAMS if all pass.
+Note AV2 already scales cadence offsets by 0.7 (`RateModel::cadence_scale`) and AV2 Fast uses
+nonbase overlays. Tools: `~/nanocodec-data/work/qp-cascade/tools/` (screen.sh, valong.sh,
+fastscreen.sh with BIN=bins/h2: the eval tree now passes options h1 lacks).
+
 **VP9 at start-up boost 4 (adopted in Default and Fast).** Boost 6 proxy-4 worst-1% Y +3.0%.
 Boost 4: TRAIN BETTER -2.6% (static -6.4%, lowlight -5.2%; worst-1% Y -1.2%; pulse -0.02 dB); VAL
 BETTER -6.5% (static -22.0%, crowd -7.8%; pulse +0.19 dB); long GOP chirla 37.14 -> 37.18, pan_bdd
