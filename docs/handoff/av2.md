@@ -1339,7 +1339,14 @@ off):** aa2013a1 (`av2.parity_hiding`, default 0) costs AV2 Default encode
 default off) ~+0.4 % Jetson instructions. Both cut into the ratio above;
 the quality agent was told and fixed the parity-hiding part in 2f9185e7
 (the coefficient walk dispatches once per block; x86 crowd CBR 600 31 f
-5.670G -> 5.658G). de6f1841 is open (VVC agent).
+5.670G -> 5.658G), but on the Jetson that commit trades -0.4..-1.0 %
+instructions for +0.3..+1.0 % cycles (jperf, 7 rounds, crowd / bodycam /
+pan, 60 f CBR 600, against a80755dd): suspect the forced inlining over three
+walk instances; the quality agent is bisecting it. de6f1841 turned out free
+when measured against its parent (`tools/dev/offpath_ab.sh --jetson`: six
+codecs, streams identical, x86 -0.02..+0.02 %, Jetson instructions ±0.01 %,
+cycles within ±0.5 % spread), so its reported +0.4 % came from comparing
+across other commits.
 
 Also tried and dropped (Jetson jperf, 5 rounds): NEON `find_dir` lane
 shifts by `ext` instead of `tbl` (-0.1..-0.5 % instructions but +0.1..+0.2 %
