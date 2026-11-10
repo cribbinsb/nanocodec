@@ -14,6 +14,7 @@ pub(crate) fn reconstruct(
     sequence: &Sequence,
     dimensions: [usize; 2],
     joint_sign: bool,
+    references: &[&Picture],
     dsp: &Dsp,
 ) -> Result<Picture> {
     let mut picture = Picture::new(dimensions[0], dimensions[1], 0)
@@ -28,14 +29,21 @@ pub(crate) fn reconstruct(
             nc_dsp::vvc_joint_chroma(coded, unit.joint, joint_sign, &mut cb, &mut cr);
             mixed = [cb, cr];
         }
-        for index in if unit.channel == 0 { 0..1 } else { 1..3 } {
+        for index in if unit.combined {
+            0..3
+        } else if unit.channel == 0 {
+            0..1
+        } else {
+            1..3
+        } {
             let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
             let n = &unit.node;
+            let shift = usize::from(index != 0);
             let (x, y, width, height) = (
-                n.x >> unit.channel,
-                n.y >> unit.channel,
-                n.width >> unit.channel,
-                n.height >> unit.channel,
+                n.x >> shift,
+                n.y >> shift,
+                n.width >> shift,
+                n.height >> shift,
             );
             let direction = if index == 0 {
                 unit.luma_mode
@@ -43,7 +51,18 @@ pub(crate) fn reconstruct(
                 unit.chroma_mode
             };
             let mut prediction = vec![0; width * height];
-            if direction >= 67 {
+            if let Some(motion) = unit.motion {
+                let reference = references[usize::from(motion.reference)].plane(plane);
+                inter_prediction(
+                    dsp,
+                    reference,
+                    (x, y),
+                    (width, height),
+                    motion.vector,
+                    index == 0,
+                    &mut prediction,
+                );
+            } else if direction >= 67 {
                 cclm::predict(&picture, &available, sequence, unit, plane, &mut prediction);
             } else {
                 let smooth =
@@ -84,4 +103,35 @@ pub(crate) fn reconstruct(
         available.mark(unit);
     }
     Ok(picture)
+}
+
+// Shared interpolation accepts blocks of at least four samples. Predicting a
+// padded chroma block preserves the requested samples and its filter support.
+fn inter_prediction(
+    dsp: &Dsp,
+    reference: &nc_common::Plane,
+    position: (usize, usize),
+    size: (usize, usize),
+    vector: crate::motion::Mv16,
+    luma: bool,
+    out: &mut [u8],
+) {
+    let predict = if luma {
+        crate::inter::predict_luma
+    } else {
+        crate::inter::predict_chroma
+    };
+    if size.0 >= 4 && size.1 >= 4 {
+        predict(dsp, reference, position, size, vector, out);
+    } else {
+        let padded = (size.0.max(4), size.1.max(4));
+        let mut samples = vec![0; padded.0 * padded.1];
+        predict(dsp, reference, position, padded, vector, &mut samples);
+        for (dest, source) in out
+            .chunks_exact_mut(size.0)
+            .zip(samples.chunks_exact(padded.0))
+        {
+            dest.copy_from_slice(&source[..size.0]);
+        }
+    }
 }

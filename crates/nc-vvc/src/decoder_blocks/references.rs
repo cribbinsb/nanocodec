@@ -28,7 +28,13 @@ impl Availability {
         let n = &unit.node;
         for y in (n.y..n.y + n.height).step_by(4) {
             for x in (n.x..n.x + n.width).step_by(4) {
-                self.completed[unit.channel][(y >> 2) * self.stride + (x >> 2)] = true;
+                for channel in if unit.combined {
+                    0..2
+                } else {
+                    unit.channel..unit.channel + 1
+                } {
+                    self.completed[channel][(y >> 2) * self.stride + (x >> 2)] = true;
+                }
             }
         }
     }

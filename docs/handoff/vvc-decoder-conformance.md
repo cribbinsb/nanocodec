@@ -12,12 +12,12 @@ without a material slowdown decoding our streams (the user explicitly allows a v
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by
 other agents and were not changed.
 
-**The objective is NOT complete: current official result is 1/9.**
-CodingToolsSets_A_2 now matches the official output MD5 for both pictures.
+**The objective is NOT complete: current official result is 2/9.**
+CodingToolsSets_A_2 and CodingToolsSets_B_2 match official output MD5 (2 and 9 pictures).
 General dual-tree intra reconstruction supports CTU32, rectangular DCT-II,
 dependent quantization, all ordinary intra directions, CCLM, joint chroma and
 intra deblocking through shared DSP. All 313 official picture headers parse.
-The other eight streams still need additional coding tools, inter/reference
+The other seven streams still need additional coding tools, general B-picture/reference
 management and/or monochrome output. Header acceptance is not a conformance pass.
 
 ## Corpus and gate
@@ -42,7 +42,7 @@ Reference pixels were streamed directly into MD5, never stored as YUV.
 | 8b420_A_2 | 4:2:0 | 49 | unsupported general coding tools |
 | 8b420_B_2 | 4:2:0 | 49 | unsupported general coding tools |
 | CodingToolsSets_A_2 | 4:2:0 | 2 | **pass: official MD5** |
-| CodingToolsSets_B_2 | 4:2:0 | 9 | inter coding tools (first intra picture decodes) |
+| CodingToolsSets_B_2 | 4:2:0 | 9 | **pass: official MD5** |
 | LOSSLESS_A_3 | 4:2:0 | 100 | unsupported general coding tools |
 | QUANT_C_2 | 4:2:0 | 3 | unsupported general coding tools |
 | QUANT_D_4 | 4:2:0 | 3 | unsupported general coding tools |
@@ -363,3 +363,42 @@ smoke tests all pass (`pred-land.log`). CodingToolsSets_B contains one I picture
 and eight **P** pictures (not B pictures), with up to four active L0 references;
 this is the next bounded target before general B-picture support. Local dual-tree
 mode constraints and multi-reference spatial/history candidates are needed.
+
+
+## General P-picture checkpoint (2026-11-10)
+
+CodingToolsSets_B_2 now passes all nine pictures against the official MD5
+`ef5596c9a128c97b9511c215a12dbc35`. General P syntax supports single-tree
+QT/BT/TT, local dual-tree mode constraints, skip/merge/AMVP and multiple short-term
+L0 references. Motion derivation uses the existing sixteenth-sample vector type;
+prediction, inverse residuals and filtering use existing shared DSP kernels.
+The bounded general reference buffer extends picture borders before interpolation,
+including row-alignment padding. The own-stream decoder path is preserved.
+
+Independent pinned VVdeC checks cover all 1,467 coded coefficient blocks and
+1,695 inter-block vectors/reference selections, plus complete filtered-picture
+fingerprints for every picture. The downloaded-corpus regression runs through
+reference retention, prediction and deblocking; optional trace comparisons also
+check individual unfiltered blocks. Four additional motion-list/storage tests
+cover reference-picture matching, history order, merge averaging/zero candidates
+and signed 18-bit MVD wraparound. Host clippy passes; 52 ordinary VVC unit tests
+and all three official-corpus tests pass. Evidence is `inter-*.log` and
+`inter-conformance.json` in the existing evidence directory.
+
+Next bounded target: QUANT_C_2/QUANT_D_4 and LOSSLESS_A_3. They use CTU128,
+32-point maximum transforms, transform skip/BDPCM, MRL and MIP, with no ALF/SAO
+or LFNST/MTS. All begin with QP-zero intra pictures and transform-skip residual
+syntax disabled. Larger dual-tree traversal and their intra/transform syntax
+must be implemented before their inter pictures. The four 8b4xx streams also
+need the general filtering, transform and motion tools; monochrome output
+remains separate work. Header inventory: `next-headers.log`.
+
+
+P-checkpoint own-stream guard: all six decoded hashes remain exact against the
+same integration baseline. Instruction changes are −0.0343% to +0.0693%:
+static Q22 186,131,269; static Q48 57,334,874; pan Q22 261,864,736;
+pan Q48 57,497,288; key Q22 144,211,538; key Q48 42,226,756.
+Candidate SHA-256 `179d9b2989bed7eaf9211ab8652e704cfd793b4a2459c442a6edcd642190e2a4`.
+Scripts `own_guard_inter.py` / `key_guard_inter.py`, reports
+`inter-own-guard.json` / `inter-key-guard.json`, frozen executable
+`nanocodec-after--inter`; the baseline executable and counts are unchanged.

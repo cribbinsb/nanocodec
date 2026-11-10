@@ -1,4 +1,4 @@
-//! H.266 intra coding trees, using the shared CABAC and intra-mode syntax.
+//! H.266 intra and predicted coding trees, using the shared CABAC and intra-mode syntax.
 //! General-tree syntax follows BSD-Clear `VVdeC`; see `THIRD_PARTY.md`.
 mod cclm;
 mod coeff;
@@ -7,8 +7,20 @@ pub(super) use deblock::apply as deblock;
 mod reconstruct;
 mod references;
 pub(super) use reconstruct::reconstruct;
+mod inter_syntax;
+mod motion;
+pub(super) use motion::derive as derive_motion;
 mod transform;
 mod tree;
+mod unit;
+use inter_syntax::Inter;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Constraint {
+    Any,
+    Intra,
+    Inter,
+}
 use crate::{
     contexts::{Context, Contexts},
     decoder_cabac::Reader,
@@ -23,6 +35,10 @@ use tree::{Node, Split};
 pub(super) struct Unit {
     node: Node,
     channel: usize,
+    combined: bool,
+    inter: Option<Inter>,
+    motion: Option<motion::Motion>,
+    skip: bool,
     luma_mode: u8,
     chroma_mode: u8,
     joint: u8,
@@ -40,9 +56,11 @@ struct Parser<'a> {
     coefficients: coeff::Models,
     cclm: [Context; 2],
     joint: [Context; 3],
+    constraint: [Context; 2],
+    ref_index: [Context; 2],
 }
 
-/// Decode supported general intra syntax before reconstruction. Unsupported tools
+/// Decode supported general I/P syntax before reconstruction. Unsupported tools
 /// are rejected before their conditionally present CABAC bins can be misread.
 pub(super) fn parse(
     bytes: &[u8],
@@ -50,7 +68,18 @@ pub(super) fn parse(
     p: &PictureParameters,
     h: &SliceHeader,
 ) -> Result<Vec<Unit>> {
-    if h.kind != 2
+    if h.kind == 0
+        || h.cabac_init
+        || (h.kind != 2
+            && (s.tools.temporal_mvp
+                || s.tools.affine
+                || s.tools.amvr
+                || s.tools.mmvd
+                || s.tools.ciip
+                || s.tools.gpm
+                || s.tools.sbt
+                || s.tools.weighted.contains(&true)
+                || s.tools.wraparound))
         || !h.picture.output
         || h.picture.gdr
         || !s.tools.ladf.is_empty()
@@ -82,6 +111,7 @@ pub(super) fn parse(
     let stride = dimensions[0].div_ceil(4);
     let cells = stride * dimensions[1].div_ceil(4);
     let qp = h.qp as u32;
+    let inter = h.kind != 2;
     let mut parser = Parser {
         sequence: s,
         header: h,
@@ -89,11 +119,22 @@ pub(super) fn parse(
         stride,
         grid: [vec![None; cells], vec![None; cells]],
         units: Vec::new(),
-        contexts: Contexts::new(qp, false),
-        trees: tree::Models::new(qp),
-        coefficients: coeff::Models::new(qp, false),
-        cclm: [Context::new(59, 4, qp), Context::new(27, 9, qp)],
-        joint: std::array::from_fn(|i| Context::new([12, 21, 35][i], [1, 1, 0][i], qp)),
+        contexts: Contexts::new(qp, inter),
+        trees: tree::Models::new(qp, inter),
+        coefficients: coeff::Models::new(qp, inter),
+        constraint: [Context::new(25, 1, qp), Context::new(12, 0, qp)],
+        ref_index: [Context::new(20, 0, qp), Context::new(35, 4, qp)],
+        cclm: [
+            Context::new(if inter { 34 } else { 59 }, 4, qp),
+            Context::new(27, 9, qp),
+        ],
+        joint: std::array::from_fn(|i| {
+            Context::new(
+                (if inter { [27, 36, 45] } else { [12, 21, 35] })[i],
+                [1, 1, 0][i],
+                qp,
+            )
+        }),
     };
     let mut reader = Reader::new(
         bytes
@@ -103,8 +144,18 @@ pub(super) fn parse(
     let ctu = 1 << s.ctu_log2;
     for y in (0..dimensions[1]).step_by(ctu) {
         for x in (0..dimensions[0]).step_by(ctu) {
-            for channel in 0..2 {
-                parser.tree(&mut reader, Node::root(x, y, ctu), channel)?;
+            if inter {
+                parser.tree(&mut reader, Node::root(x, y, ctu), 0, true, Constraint::Any)?;
+            } else {
+                for channel in 0..2 {
+                    parser.tree(
+                        &mut reader,
+                        Node::root(x, y, ctu),
+                        channel,
+                        false,
+                        Constraint::Intra,
+                    )?;
+                }
             }
         }
     }
@@ -120,14 +171,31 @@ impl Parser<'_> {
         }
         self.grid[channel][y / 4 * self.stride + x / 4].map(|index| &self.units[index])
     }
-    fn tree(&mut self, r: &mut Reader<'_>, node: Node, channel: usize) -> Result<()> {
+    fn tree(
+        &mut self,
+        r: &mut Reader<'_>,
+        node: Node,
+        channel: usize,
+        combined: bool,
+        constraint: Constraint,
+    ) -> Result<()> {
         if node.x >= self.dimensions[0] || node.y >= self.dimensions[1] {
             return Ok(());
         }
         if node.width < 4 || node.height < 4 || node.qt_depth + node.mtt_depth > 16 {
             return Err(DecodeError::Malformed("VVC coding tree depth/size"));
         }
-        let partition = &self.header.picture.partitions[if channel == 0 { 0 } else { 2 }];
+        // A local chroma tree contains the unsplit parent of constrained luma children.
+        if channel == 1 && self.header.kind != 2 {
+            return self.unit(r, node, channel, false, Constraint::Intra);
+        }
+        let partition = &self.header.picture.partitions[if self.header.kind != 2 {
+            1
+        } else if channel == 0 {
+            0
+        } else {
+            2
+        }];
         let limits = tree::Limits {
             min_qt: 1 << partition.min_qt_log2,
             min_cb: 1 << self.sequence.min_cb_log2,
@@ -135,7 +203,8 @@ impl Parser<'_> {
             max_tt: 1 << partition.max_tt_log2,
             max_depth: partition.mtt_depth,
             chroma: channel != 0,
-            dual: true,
+            dual: self.header.kind == 2,
+            inter_only: constraint == Constraint::Inter,
         };
         let neighbours = [
             self.neighbour(node.x.wrapping_sub(1), node.y, channel),
@@ -146,101 +215,72 @@ impl Parser<'_> {
             .trees
             .read(r, node, limits, self.dimensions, neighbours)?;
         if split == Split::None {
-            return self.unit(r, node, channel);
+            return self.unit(r, node, channel, combined, constraint);
         }
+        let child_constraint = self.mode_constraint(r, node, split, combined, constraint)?;
+        let separate_chroma =
+            combined && constraint == Constraint::Any && child_constraint == Constraint::Intra;
         for child in node.children(split, node.outside(self.dimensions)) {
-            self.tree(r, child, channel)?;
+            self.tree(
+                r,
+                child,
+                channel,
+                combined && !separate_chroma,
+                child_constraint,
+            )?;
+        }
+        if separate_chroma {
+            self.tree(r, node, 1, false, Constraint::Intra)?;
         }
         Ok(())
     }
-    fn unit(&mut self, r: &mut Reader<'_>, node: Node, channel: usize) -> Result<()> {
-        if node.outside(self.dimensions) {
-            return Err(DecodeError::Malformed("VVC coding unit outside picture"));
+
+    fn mode_constraint(
+        &mut self,
+        r: &mut Reader<'_>,
+        node: Node,
+        split: Split,
+        combined: bool,
+        parent: Constraint,
+    ) -> Result<Constraint> {
+        if !combined || parent != Constraint::Any {
+            return Ok(parent);
         }
-        let max_transform = 1 << self.sequence.max_transform_log2;
-        if node.width >> channel > max_transform || node.height >> channel > max_transform {
-            return Err(DecodeError::Unsupported("VVC transform tree split"));
-        }
-        let mut unit = Unit {
-            node,
-            channel,
-            luma_mode: intra::PLANAR,
-            chroma_mode: intra::PLANAR,
-            joint: 0,
-            levels: std::array::from_fn(|_| Vec::new()),
+        let divisor = if matches!(
+            split,
+            Split::Quad | Split::TripleHorizontal | Split::TripleVertical
+        ) {
+            4
+        } else {
+            2
         };
-        if channel == 0 {
-            let left = self
-                .neighbour(node.x.wrapping_sub(1), node.y + node.height - 1, 0)
-                .map_or(intra::PLANAR, |u| u.luma_mode);
-            let above = if node.y.is_multiple_of(1 << self.sequence.ctu_log2) {
-                intra::PLANAR
-            } else {
-                self.neighbour(node.x + node.width - 1, node.y.wrapping_sub(1), 0)
-                    .map_or(intra::PLANAR, |u| u.luma_mode)
-            };
-            unit.luma_mode = intra::mode(
-                r,
-                &mut self.contexts,
-                intra::mpm(left, above),
-                intra::PLANAR,
-                // This decoder rejects ISP streams (`sequence.tools.isp`).
-                false,
-            )?;
+        let area = node.width * node.height / divisor;
+        let narrow = (node.width == 8 && split == Split::Vertical)
+            || (node.width == 16 && split == Split::TripleVertical);
+        if area >= 64 && !narrow {
+            return Ok(parent);
+        }
+        if area < 32 {
+            return Ok(Constraint::Intra);
+        }
+        let context = usize::from(
+            [
+                self.neighbour(node.x.wrapping_sub(1), node.y, 0),
+                self.neighbour(node.x, node.y.wrapping_sub(1), 0),
+            ]
+            .iter()
+            .any(|u| u.is_some_and(|u| u.inter.is_none())),
+        );
+        Ok(if r.bin(&mut self.constraint[context])? {
+            Constraint::Intra
         } else {
-            unit.luma_mode = self
-                .neighbour(node.x + node.width / 2, node.y + node.height / 2, 0)
-                .ok_or(DecodeError::Malformed("VVC missing collocated luma"))?
-                .luma_mode;
-            unit.chroma_mode = if self.sequence.tools.cclm && r.bin(&mut self.cclm[0])? {
-                // Modes 67/68/69 denote both/left/top cross-component prediction.
-                67 + if r.bin(&mut self.cclm[1])? {
-                    1 + u8::from(r.bypass()?)
-                } else {
-                    0
-                }
-            } else {
-                crate::chroma::code(r, &mut self.contexts, unit.luma_mode, unit.luma_mode)?
-            };
-        }
-        let mut cbf = [false; 3];
-        if channel != 0 {
-            cbf[1] = r.bin(&mut self.contexts.cbf_cb)?;
-            cbf[2] = r.bin(&mut self.contexts.cbf_cr[usize::from(cbf[1])])?;
-        } else {
-            cbf[0] = r.bin(&mut self.contexts.cbf_y)?;
-        }
-        let mask = 2 * u8::from(cbf[1]) + u8::from(cbf[2]);
-        if self.sequence.transforms.joint_cbcr
-            && mask != 0
-            && r.bin(&mut self.joint[usize::from(mask - 1)])?
-        {
-            unit.joint = mask;
-        }
-        for (plane, present) in cbf.into_iter().enumerate() {
-            if present && !(plane == 2 && unit.joint == 3) {
-                let channel = usize::from(plane != 0);
-                unit.levels[plane] = coeff::read(
-                    r,
-                    &mut self.coefficients,
-                    node.width >> channel,
-                    node.height >> channel,
-                    channel,
-                    self.header.dependent_quant,
-                    self.header.sign_hiding,
-                )?;
-            }
-        }
-        let index = self.units.len();
-        for y in (node.y..node.y + node.height).step_by(4) {
-            for x in (node.x..node.x + node.width).step_by(4) {
-                self.grid[unit.channel][y / 4 * self.stride + x / 4] = Some(index);
-            }
-        }
-        self.units.push(unit);
-        Ok(())
+            Constraint::Inter
+        })
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inter_tests;

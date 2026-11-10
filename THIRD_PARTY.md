@@ -531,3 +531,11 @@ affine-aware deblocking filter lengths and the 5-sample long filter in
 `IntraPrediction`, `TrQuant` and `LoopFilter` as normative references. Small
 prepared-reference fixtures and reconstruction fingerprints were captured from
 that reference; no reference decoder is linked into nanocodec.
+
+
+The general P-picture parser and motion derivation in
+`crates/nc-vvc/src/decoder_blocks/{inter_syntax,motion,unit,tree}.rs` and
+reference management in `crates/nc-vvc/src/decoder_dpb.rs` use the same pinned
+BSD-Clear VVdeC `CABACReader`, `UnitTools` and `DecLib` as references. Independent
+coefficient, motion and complete-picture fingerprints cover CodingToolsSets_B;
+interpolation and deblocking arithmetic reuse existing shared DSP kernels.

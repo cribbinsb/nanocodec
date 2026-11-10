@@ -105,6 +105,7 @@ pub(super) struct Limits {
     pub max_depth: u8,
     pub chroma: bool,
     pub dual: bool,
+    pub inter_only: bool,
 }
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independently available normative split modes.
@@ -126,6 +127,7 @@ impl Choices {
             max_depth,
             chroma,
             dual,
+            inter_only,
         } = limits;
         let (w, h) = (n.width, n.height);
         let mut c = Self {
@@ -185,6 +187,16 @@ impl Choices {
             c.th &= area > 32;
             c.tv &= area > 32 && w > 16;
         }
+        if inter_only {
+            if w * h == 32 {
+                c.bh = false;
+                c.bv = false;
+            }
+            if w * h == 64 {
+                c.th = false;
+                c.tv = false;
+            }
+        }
         c
     }
 }
@@ -195,20 +207,49 @@ pub(super) struct Models {
     binary: [Context; 4],
 }
 impl Models {
-    pub fn new(qp: u32) -> Self {
+    pub fn new(qp: u32, inter: bool) -> Self {
         let init = |value, window| Context::new(value, window, qp);
         Self {
             split: std::array::from_fn(|i| {
                 init(
-                    [19, 28, 38, 27, 29, 38, 20, 30, 31][i],
+                    (if inter {
+                        [11, 35, 53, 12, 6, 30, 13, 15, 31]
+                    } else {
+                        [19, 28, 38, 27, 29, 38, 20, 30, 31]
+                    })[i],
                     [12, 13, 8, 8, 13, 12, 5, 9, 9][i],
                 )
             }),
             quad: std::array::from_fn(|i| {
-                init([27, 6, 15, 25, 19, 37][i], [0, 8, 8, 12, 12, 8][i])
+                init(
+                    (if inter {
+                        [20, 14, 23, 18, 19, 6]
+                    } else {
+                        [27, 6, 15, 25, 19, 37]
+                    })[i],
+                    [0, 8, 8, 12, 12, 8][i],
+                )
             }),
-            direction: std::array::from_fn(|i| init([43, 42, 29, 27, 44][i], [9, 8, 9, 8, 5][i])),
-            binary: std::array::from_fn(|i| init([36, 45, 36, 45][i], [12, 13, 12, 13][i])),
+            direction: std::array::from_fn(|i| {
+                init(
+                    (if inter {
+                        [43, 35, 37, 34, 52]
+                    } else {
+                        [43, 42, 29, 27, 44]
+                    })[i],
+                    [9, 8, 9, 8, 5][i],
+                )
+            }),
+            binary: std::array::from_fn(|i| {
+                init(
+                    (if inter {
+                        [43, 37, 21, 22]
+                    } else {
+                        [36, 45, 36, 45]
+                    })[i],
+                    [12, 13, 12, 13][i],
+                )
+            }),
         }
     }
     pub fn read(
@@ -291,6 +332,7 @@ mod tests {
             max_depth: 3,
             chroma: false,
             dual: true,
+            inter_only: false,
         }
     }
     #[test]

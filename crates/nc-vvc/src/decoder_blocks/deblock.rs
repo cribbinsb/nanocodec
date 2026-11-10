@@ -22,7 +22,13 @@ pub(crate) fn apply(
         let n = &unit.node;
         for y in (n.y..n.y + n.height).step_by(4) {
             for x in (n.x..n.x + n.width).step_by(4) {
-                grid[unit.channel][(y >> 2) * stride + (x >> 2)] = index;
+                for channel in if unit.combined {
+                    0..2
+                } else {
+                    unit.channel..unit.channel + 1
+                } {
+                    grid[channel][(y >> 2) * stride + (x >> 2)] = index;
+                }
             }
         }
     }
@@ -48,6 +54,12 @@ pub(crate) fn apply(
                             u.node.width
                         }
                     });
+                    let strength = strength(p, q, plane as usize);
+                    if strength == 0
+                        || (channel == 1 && strength == 1 && sizes.iter().any(|&size| size < 16))
+                    {
+                        continue;
+                    }
                     let boundary = horizontal && y.is_multiple_of(1 << sequence.ctu_log2);
                     let qp = (i32::from(transform::qp(p.joint, plane as usize, sequence, header))
                         + i32::from(transform::qp(q.joint, plane as usize, sequence, header))
@@ -56,8 +68,8 @@ pub(crate) fn apply(
                     let [beta_offset, tc_offset] =
                         header.deblock.offsets[plane as usize].map(i32::from);
                     let beta = crate::filter::BETA[(qp + 2 * beta_offset).clamp(0, 63) as usize];
-                    // Every supported unit is intra, hence boundary strength two.
-                    let tc = (crate::filter::TC[(qp + 2 + 2 * tc_offset).clamp(0, 65) as usize]
+                    let tc = (crate::filter::TC
+                        [(qp + 2 * (strength - 1) + 2 * tc_offset).clamp(0, 65) as usize]
                         + 2)
                         >> 2;
                     if channel == 0 {
@@ -141,4 +153,27 @@ fn store<const L: usize, const W: usize>(
             }
         }
     }
+}
+
+// H.266 §8.8.3: intra edges, coded residuals, then reference/motion changes.
+fn strength(p: &Unit, q: &Unit, plane: usize) -> i32 {
+    if p.inter.is_none() || q.inter.is_none() {
+        return 2;
+    }
+    if [p, q]
+        .iter()
+        .any(|unit| !unit.levels[plane].is_empty() || (plane != 0 && unit.joint != 0))
+    {
+        return 1;
+    }
+    if plane == 0
+        && let (Some(p), Some(q)) = (p.motion, q.motion)
+    {
+        return i32::from(
+            p.reference != q.reference
+                || (p.vector.x - q.vector.x).abs() >= 8
+                || (p.vector.y - q.vector.y).abs() >= 8,
+        );
+    }
+    0
 }

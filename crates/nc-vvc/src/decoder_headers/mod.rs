@@ -8,6 +8,7 @@ mod pps;
 mod ptl;
 pub(super) use pps::PictureParameters;
 mod rpl;
+pub(super) use rpl::Entry as ReferenceEntry;
 mod slice;
 mod sps;
 pub(super) use slice::SliceHeader;

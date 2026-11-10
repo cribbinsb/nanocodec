@@ -49,6 +49,7 @@ pub struct Decoder {
     picture_header: Option<Box<crate::decoder_headers::PictureHeader>>,
     general_sequence: Option<Box<crate::decoder_headers::Sequence>>,
     general_picture: Option<Box<crate::decoder_headers::PictureParameters>>,
+    general_references: Option<Box<crate::decoder_dpb::References>>,
 }
 impl Decoder {
     /// An empty decoder, awaiting SPS and PPS.
@@ -188,6 +189,9 @@ impl Decoder {
         self.picture_header = None;
         if let Ok(info) = parse_sps(rbsp) {
             let changed_profile = self.general_sequence.take().is_some();
+            if changed_profile {
+                self.general_references = None;
+            }
             self.colour = info.colour;
             self.chroma_qp = Some(info.chroma_qp);
             self.tools = info.tools;
@@ -199,6 +203,7 @@ impl Decoder {
         } else {
             let sequence = crate::decoder_headers::Sequence::parse(rbsp)?;
             if self.general_sequence.as_deref() != Some(&sequence) {
+                self.general_references = None;
                 self.reference = None;
                 self.next_poc = None;
             }
@@ -224,7 +229,7 @@ impl Decoder {
         Ok(())
     }
 
-    fn decode_general(&self, rbsp: &[u8], kind: u8, temporal_id: u8) -> Result<Picture> {
+    fn decode_general(&mut self, rbsp: &[u8], kind: u8, temporal_id: u8) -> Result<Picture> {
         let sequence = self.general_sequence.as_ref().unwrap();
         let parameters = self.general_picture.as_ref().unwrap();
         if usize::from(temporal_id - 1) >= sequence.dpb.len() {
@@ -238,12 +243,29 @@ impl Decoder {
             self.picture_header.as_deref(),
         )?;
         let mut units = crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
+        if temporal_id != 1 {
+            return Err(DecodeError::Unsupported(
+                "VVC general temporal-layer references",
+            ));
+        }
+        let references = self.general_references.get_or_insert_with(Default::default);
+        let (_, pocs) = references.prepare(self.reference.take(), sequence, &header, kind)?;
+        crate::decoder_blocks::derive_motion(
+            &mut units,
+            parameters.dimensions.map(|v| v as usize),
+            sequence.ctu_log2,
+            sequence.tools.parallel_merge_log2,
+            &pocs,
+            sequence.tools.max_merge,
+        )?;
+        let references = references.pictures(&pocs);
         crate::decoder_blocks::inverse_residuals(&mut units, sequence, &header, &self.dsp);
         let mut picture = crate::decoder_blocks::reconstruct(
             &units,
             sequence,
             parameters.dimensions.map(|v| v as usize),
             header.picture.joint_sign,
+            &references,
             &self.dsp,
         )?;
         crate::decoder_blocks::deblock(&mut picture, &units, sequence, &header, &self.dsp);
@@ -297,7 +319,7 @@ impl Decoder {
                         ));
                     }
                     let decoded = self.decode_general(&rbsp, kind, unit[1] & 7)?;
-                    // General inter/reference ordering is rejected before decoding.
+                    // Supported general I/P pictures are published in decoding order.
                     // The subset's eight-bit next_poc is unused on this path.
                     picture = Some((decoded, 0));
                 }

@@ -249,7 +249,7 @@ fn isp_units(
     Ok(levels)
 }
 
-fn read_mvd(r: &mut Reader<'_>, c: &mut Contexts) -> Result<[i32; 2]> {
+pub(crate) fn read_mvd(r: &mut Reader<'_>, c: &mut Contexts) -> Result<[i32; 2]> {
     let nonzero = [r.bin(&mut c.mvd[0])?, r.bin(&mut c.mvd[0])?];
     let greater = [
         nonzero[0] && r.bin(&mut c.mvd[1])?,

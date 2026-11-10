@@ -24,8 +24,7 @@ fn official_intra_syntax() {
                     Some(PictureParameters::parse(&rbsp, sequence.as_ref().unwrap()).unwrap());
             }
             kind @ (0..=3 | 7..=10) => {
-                let s = sequence.as_ref().unwrap();
-                let p = picture.as_ref().unwrap();
+                let (s, p) = (sequence.as_ref().unwrap(), picture.as_ref().unwrap());
                 let header = SliceHeader::parse(&rbsp, kind, s, p, None).unwrap();
                 let mut units = parse(&rbsp, s, p, &header).unwrap();
                 for unit in &units {
@@ -87,6 +86,7 @@ fn official_intra_syntax() {
                     s,
                     p.dimensions.map(|v| v as usize),
                     header.picture.joint_sign,
+                    &[],
                     &nc_dsp::Dsp::new(),
                 )
                 .unwrap();
