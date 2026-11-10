@@ -14,6 +14,7 @@
 //! uses. [`FrozenPricer`] prices a writer's frozen rate estimates the same
 //! way, straight from the live models, for the coefficient walk.
 use super::levels::Region;
+use super::models::BaseFamily;
 use super::{Block, models};
 use crate::cdf_models::TileCdfs;
 use crate::entropy::{Cdf, Reader, Writer, fixed_cost_q9};
@@ -45,19 +46,24 @@ pub(super) trait SymbolCoder {
     /// Code a high-range remainder given the running average of earlier ones.
     fn code_high_range(&mut self, value: u32, average: u32) -> Result<u32>;
 
-    /// Code the base symbol of a position in `region` of `block` (the last
-    /// coefficient's family when `last`) in `context` ([`models::base`]).
+    /// Code the base symbol of a position of `block` with `family`'s models
+    /// in `context` ([`models::base`]).
+    #[allow(
+        clippy::inline_always,
+        reason = "once per coded position of every block write"
+    )]
+    #[inline(always)]
     fn code_base(
         &mut self,
         symbol: usize,
         block: Block,
-        (region, last): (Region, bool),
+        family: BaseFamily,
         context: usize,
     ) -> Result<usize>
     where
         Self: Sized,
     {
-        models::base(self, symbol, block, region, last, context)
+        models::base(self, symbol, block, family, context)
     }
 
     /// Code the low-range increment of a position in `region` in `context`
@@ -201,16 +207,20 @@ impl SymbolCoder for FrozenPricer<'_> {
         Ok(value)
     }
 
-    #[inline]
+    #[allow(
+        clippy::inline_always,
+        reason = "once per coded position of every rate estimate"
+    )]
+    #[inline(always)]
     fn code_base(
         &mut self,
         symbol: usize,
         block: Block,
-        family: (Region, bool),
+        family: BaseFamily,
         context: usize,
     ) -> Result<usize> {
         let Some(models) = self.models.as_deref() else {
-            return models::base(self, symbol, block, family.0, family.1, context);
+            return models::base(self, symbol, block, family, context);
         };
         self.q9 += models::base_cost_q9(models, symbol, block.tx, family, context);
         Ok(symbol)

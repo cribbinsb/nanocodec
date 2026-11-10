@@ -21,6 +21,28 @@ const EOB_CHROMA_CONTEXT: usize = 2;
 /// Lossless inter TX4 flag without adaptation: probability one half.
 const LOSSLESS_INTER_TX: [u16; 2] = [16384, 0];
 
+/// Which base-symbol models code a position: its region's, the last
+/// coefficient's family when `last`, and for a luma position of a TCQ
+/// transform in a Q1 state the second quantizer's set (AVM
+/// `coeff_base*_cdf[..][q_i]`; never for the last coefficient or chroma).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BaseFamily {
+    pub region: Region,
+    pub last: bool,
+    pub upper: bool,
+}
+
+impl BaseFamily {
+    /// The family of a plain (non-TCQ) position.
+    pub(super) const fn plain(region: Region, last: bool) -> Self {
+        Self {
+            region,
+            last,
+            upper: false,
+        }
+    }
+}
+
 /// All-zero flag. Y and U share the per-size models; V has its own.
 pub(super) fn all_zero<C: SymbolCoder>(
     coder: &mut C,
@@ -169,12 +191,21 @@ pub(super) fn base<C: SymbolCoder>(
     coder: &mut C,
     symbol: usize,
     block: Block,
-    region: Region,
-    last: bool,
+    family: BaseFamily,
     ctx: usize,
 ) -> Result<usize> {
     let (q, tx) = (block.q, block.tx.index());
-    match (region, last) {
+    if family.upper {
+        return match family.region {
+            Region::LumaLow => coder.code_model(symbol, &t::BASE_LF_TCQ[q][tx][ctx], |m| {
+                &mut m.base_lf_tcq[tx][ctx]
+            }),
+            _ => coder.code_model(symbol, &t::BASE_TCQ[q][tx][ctx], |m| {
+                &mut m.base_tcq[tx][ctx]
+            }),
+        };
+    }
+    match (family.region, family.last) {
         (Region::LumaLow, true) => coder.code_model(symbol, &t::BASE_LF_EOB[q][tx][ctx], |m| {
             &mut m.base_lf_eob[tx][ctx]
         }),
@@ -205,16 +236,26 @@ pub(super) fn base<C: SymbolCoder>(
 /// The rate of base `symbol` under the live adaptive model [`base`]
 /// selects, in 1/512 bit: a frozen estimate prices every coded position,
 /// so it indexes the model directly instead of going through a coder.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "once per coded position of every rate estimate"
+)]
+#[inline(always)]
 pub(super) fn base_cost_q9(
     models: &TileCdfs,
     symbol: usize,
     tx: TxSize,
-    (region, last): (Region, bool),
+    family: BaseFamily,
     ctx: usize,
 ) -> u32 {
     let tx = tx.index();
-    match (region, last) {
+    if family.upper {
+        return match family.region {
+            Region::LumaLow => models.base_lf_tcq[tx][ctx].cost_q9(symbol),
+            _ => models.base_tcq[tx][ctx].cost_q9(symbol),
+        };
+    }
+    match (family.region, family.last) {
         (Region::LumaLow, true) => models.base_lf_eob[tx][ctx].cost_q9(symbol),
         (Region::LumaDefault, true) => models.base_eob[tx][ctx].cost_q9(symbol),
         (Region::ChromaLow, true) => models.uv_base_lf_eob[ctx].cost_q9(symbol),

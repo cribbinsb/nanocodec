@@ -36,6 +36,7 @@ use super::levels::{
     self, BASE_CONTEXTS, CONTEXT_LEVEL_CAP, LOW_RANGE_CONTEXTS, MAP_STRIDE, MAX_BASE_SYMBOLS,
     MAX_LOW_RANGE, NEIGHBOURS, Neighbours, Region, ScanPosition,
 };
+use super::models::BaseFamily;
 use super::symbols::{Pricer, high_range_bits};
 use super::{
     Block, Context, Kind, MAX_LEVEL, PLANE_Y, TxSize, TxType, code_eob, code_tx_type, models,
@@ -180,6 +181,10 @@ impl ContextState {
     }
 }
 
+/// What a TCQ level's price depends on at one position: its template
+/// neighbours and whether it is the block's last level.
+pub(super) type TcqContext = (Neighbours, bool);
+
 /// The costs of every symbol of one model in one context, in 1/512 bit,
 /// stamped with the block they were priced for.
 #[derive(Debug, Clone, Copy, Default)]
@@ -192,10 +197,11 @@ struct CachedCosts {
 /// use in each block. Entries stamped with an earlier block are stale, so
 /// a new block costs no clearing.
 #[derive(Debug)]
-struct CostCache {
+pub(super) struct CostCache {
     /// The current block's stamp (0 marks entries never priced).
     block: u32,
-    /// By region, last-coefficient family and base context.
+    /// By region, last-coefficient family, TCQ quantizer set and base
+    /// context.
     base: Vec<CachedCosts>,
     /// By region and low-range context.
     low_range: Vec<CachedCosts>,
@@ -205,7 +211,7 @@ impl Default for CostCache {
     fn default() -> Self {
         Self {
             block: 0,
-            base: vec![CachedCosts::default(); Region::COUNT * 2 * BASE_CONTEXTS],
+            base: vec![CachedCosts::default(); Region::COUNT * 2 * 2 * BASE_CONTEXTS],
             low_range: vec![CachedCosts::default(); Region::COUNT * LOW_RANGE_CONTEXTS],
         }
     }
@@ -229,7 +235,7 @@ impl<'a> RateModel<'a> {
     /// The model of `block` coded through `writer` as it stands, caching
     /// symbol costs in `costs`. `dc_negative` is the sign of the
     /// unquantised DC coefficient.
-    fn new(
+    pub(super) fn new(
         writer: &'a mut Writer,
         costs: &'a mut CostCache,
         block: CodedBlock,
@@ -244,7 +250,7 @@ impl<'a> RateModel<'a> {
             block.tx,
             block.context,
             block.qindex,
-            (block.kind.set, block.kind.parity_hiding),
+            (block.kind.set, block.kind.levels),
         );
         // The trellis prices DC signs in the plain group: whether the
         // block will hide its parity depends on the levels it chooses.
@@ -270,25 +276,98 @@ impl<'a> RateModel<'a> {
         self.pricer.take_q9() as f32 / COST_UNITS_PER_BIT as f32
     }
 
-    /// The base-symbol costs of `region`'s model for the last coefficient
-    /// or another, in `context`.
-    fn base_costs(
-        &mut self,
-        region: Region,
-        last: bool,
-        context: usize,
-    ) -> [u32; MAX_BASE_SYMBOLS] {
-        let key = (region.index() * 2 + usize::from(last)) * BASE_CONTEXTS + context;
+    /// The base-symbol costs of `family`'s model in `context`.
+    #[allow(
+        clippy::inline_always,
+        reason = "once per trellised position and state"
+    )]
+    #[inline(always)]
+    fn base_costs(&mut self, family: BaseFamily, context: usize) -> [u32; MAX_BASE_SYMBOLS] {
+        let BaseFamily {
+            region,
+            last,
+            upper,
+        } = family;
+        let key = ((region.index() * 2 + usize::from(last)) * 2 + usize::from(upper))
+            * BASE_CONTEXTS
+            + context;
         let entry = &mut self.costs.base[key];
         if entry.block != self.costs.block {
             entry.block = self.costs.block;
             for symbol in 0..region.base_symbols(last) {
-                models::base(&mut self.pricer, symbol, self.block, region, last, context)
+                models::base(&mut self.pricer, symbol, self.block, family, context)
                     .expect("pricing codes nothing and cannot fail");
                 entry.costs[symbol] = self.pricer.take_q9();
             }
         }
         entry.costs
+    }
+
+    /// What a TCQ level's price at `scan_pos` reads of `state`.
+    pub(super) fn tcq_context(&self, state: &ContextState, scan_pos: usize) -> TcqContext {
+        (
+            state.neighbours(self.positions[scan_pos]),
+            state.diagonal == NO_DIAGONAL,
+        )
+    }
+
+    /// The bits of each TCQ level of `candidates` at `scan_pos` in `context`
+    /// under the quantizer `upper` selects ([`super::tcq`]): the base and
+    /// low-range symbols of the low part that keeps its parity (the last
+    /// coefficient's models have no second set), the sign, and the pair
+    /// count of the high-range remainder, priced at the starting Rice
+    /// parameter as for plain levels.
+    pub(super) fn tcq_level_rates(
+        &mut self,
+        (neighbours, last): TcqContext,
+        (scan_pos, upper): (usize, bool),
+        candidates: &[u32],
+        bits: &mut [f32],
+    ) {
+        let at = self.positions[scan_pos];
+        let region = at.region(PLANE_Y);
+        let base_context = if last {
+            levels::last_base_context(scan_pos, self.block.tx)
+        } else {
+            levels::base_context(neighbours, at, region, PLANE_Y)
+        };
+        let family = BaseFamily {
+            region,
+            last,
+            upper: upper && !last,
+        };
+        let base = self.base_costs(family, base_context);
+        let saturation = region.saturation();
+        let base_limit = region.base_levels() + 1;
+        let low_range = candidates
+            .iter()
+            .any(|&l| super::tcq::low_part(l, saturation) >= base_limit)
+            .then(|| {
+                let context = levels::low_range_context(neighbours, at, region);
+                self.low_range_costs(region, context)
+            });
+        let sign_q9 = if at.pos() == 0 {
+            self.dc_sign_q9
+        } else {
+            COST_UNITS_PER_BIT
+        };
+        let offset = u32::from(last);
+        for (&level, out) in candidates.iter().zip(bits) {
+            debug_assert!(level >= offset, "the last coded level is nonzero");
+            let low = super::tcq::low_part(level, saturation);
+            let mut q9 = base[(low.min(base_limit) - offset) as usize];
+            if let Some(low_range) = low_range.filter(|_| low >= base_limit) {
+                q9 += low_range[(low - base_limit).min(MAX_LOW_RANGE) as usize];
+            }
+            let mut extra_bits = 0;
+            if level != 0 {
+                q9 += sign_q9;
+                if super::tcq::has_remainder(low, saturation) {
+                    extra_bits = high_range_bits((level - low) / 2, FIRST_HIGH_RANGE_AVERAGE);
+                }
+            }
+            *out = (q9 + extra_bits * COST_UNITS_PER_BIT) as f32 / COST_UNITS_PER_BIT as f32;
+        }
     }
 
     /// The low-range increment costs of `region` in `context`.
@@ -350,7 +429,7 @@ impl CoeffRateModel for RateModel<'_> {
         } else {
             levels::base_context(neighbours, at, region, plane)
         };
-        let base = self.base_costs(region, last, base_context);
+        let base = self.base_costs(BaseFamily::plain(region, last), base_context);
         let base_limit = region.base_levels() + 1;
         let low_range = (region.has_low_range() && candidates.iter().any(|&l| l >= base_limit))
             .then(|| {
@@ -407,7 +486,7 @@ impl CoeffRateModel for RateModel<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PLANE_U, PLANE_V, TxSetMode, write_typed};
+    use super::super::{LevelCoding, PLANE_U, PLANE_V, TxSetMode, write_typed};
     use super::*;
 
     /// Largest relative difference the block's own CDF adaptation makes.
@@ -521,7 +600,7 @@ mod tests {
                             let kind = Kind {
                                 set: TxSetMode::IntraDct,
                                 tx_type: TxType::DctDct,
-                                parity_hiding: false,
+                                levels: LevelCoding::Plain,
                             };
                             let levels = random_levels(&mut rng, tx, plane);
                             let expected =
@@ -575,7 +654,7 @@ mod tests {
         let kind = Kind {
             set: TxSetMode::IntraDctAdst,
             tx_type: TxType::AdstAdst,
-            parity_hiding: false,
+            levels: LevelCoding::Plain,
         };
         let mut cache = CostCache::default();
         let block = CodedBlock {
@@ -616,7 +695,7 @@ mod tests {
         let kind = Kind {
             set: TxSetMode::IntraDct,
             tx_type: TxType::DctDct,
-            parity_hiding: false,
+            levels: LevelCoding::Plain,
         };
         let mut search = TrellisQuantizer::default();
         let mut writer = Writer::new();

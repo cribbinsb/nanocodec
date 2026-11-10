@@ -435,6 +435,22 @@ pub fn dequantized_magnitude(size: TxSize, qindex: u8, level: u32) -> i32 {
     ((((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32).min(COEFF_MAX)
 }
 
+/// The dequantized magnitude of a TCQ level whose reconstruction index is
+/// `half_steps` half steps (AVM `av2_read_coeffs_txb` with `tcq_mode`: the
+/// index times the step, masked to 24 bits, rounded from Q3 and shifted one
+/// bit more than [`dequantized_magnitude`]), in coefficient units.
+#[must_use]
+pub fn dequantized_half_steps(size: TxSize, qindex: u8, half_steps: u32) -> i32 {
+    let product = half_steps.wrapping_mul(quantizer_step_q3(qindex).unsigned_abs()) & DEQUANT_MASK;
+    ((((product + 4) >> QUANT_BITS) >> (dequant_shift(size) + 1)) as i32).min(COEFF_MAX)
+}
+
+/// A signed dequantized coefficient clipped to the normative 8-bit range.
+#[must_use]
+pub fn clamp_coefficient(value: i32) -> i32 {
+    value.clamp(COEFF_MIN, COEFF_MAX)
+}
+
 /// Squared pixel error per squared coefficient error: AVM's transforms are
 /// orthonormal times eight, divided by two per [`dequant_shift`] bit.
 #[must_use]
@@ -504,10 +520,18 @@ pub fn estimated_error_change(
     qindex: impl Into<Qindices>,
     coefficients: &[i32],
 ) -> f64 {
+    estimated_error_from_change(
+        size,
+        coefficient_error_change(size, levels, qindex, coefficients),
+    )
+}
+
+/// [`estimated_error_change`] from a coefficient error change already
+/// formed (for levels another dequantizer reconstructs).
+#[must_use]
+pub fn estimated_error_from_change(size: TxSize, change: i64) -> f64 {
     let area = (size.width() * size.width()) as f64;
-    coefficient_error_change(size, levels, qindex, coefficients) as f64
-        * coefficient_error_scale(size)
-        + KERNEL_ROUNDING_ERROR[size.index()] * area
+    change as f64 * coefficient_error_scale(size) + KERNEL_ROUNDING_ERROR[size.index()] * area
 }
 
 /// [`quantize`]'s scaling for one transform size and quantizer.
@@ -599,14 +623,7 @@ pub fn dequantize(
     let qindex = qindex.into();
     let area = size.coded_len();
     let levels = &levels[..area];
-    // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
-    // one magnitude does (and vectorizes, unlike `any`).
-    let bits = levels.iter().fold(0, |bits, c| bits | c.unsigned_abs());
-    if bits > MAX_LEVEL.unsigned_abs() {
-        return Err(DecodeError::Malformed(
-            "AV2 coefficient exceeds 20-bit level range",
-        ));
-    }
+    check_level_range(levels)?;
     let step = quantizer_step_q3(qindex.ac).unsigned_abs();
     let shift = dequant_shift(size);
     // Sparse levels: all-zero chunks dequantize to zero without arithmetic.
@@ -637,6 +654,19 @@ pub fn dequantize(
     Ok(())
 }
 
+/// Reject levels past AV2's 20-bit limit, including `i32::MIN`.
+fn check_level_range(levels: &[i32]) -> Result<()> {
+    // An OR of the magnitudes exceeds the all-ones 20-bit limit exactly when
+    // one magnitude does (and vectorizes, unlike `any`).
+    let bits = levels.iter().fold(0, |bits, c| bits | c.unsigned_abs());
+    if bits > MAX_LEVEL.unsigned_abs() {
+        return Err(DecodeError::Malformed(
+            "AV2 coefficient exceeds 20-bit level range",
+        ));
+    }
+    Ok(())
+}
+
 /// Reconstruct the row-major `side × side` residual of coded levels of
 /// transform type `tx_type`; the caller adds its predictor and clips to
 /// 0..255.
@@ -655,13 +685,46 @@ pub fn reconstruct(
     qindex: impl Into<Qindices>,
     residual: &mut [i32],
 ) -> Result<()> {
+    reconstruct_with(
+        dsp,
+        transform,
+        (levels, Dequantizer::Plain),
+        qindex,
+        residual,
+    )
+}
+
+/// How coded levels map to coefficients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dequantizer {
+    /// Each level times its step ([`dequantize`]).
+    Plain,
+    /// The trellis-coded quantizers of a TCQ frame's lossy luma
+    /// ([`crate::coeff::tcq::dequantize`]).
+    Tcq,
+}
+
+/// [`reconstruct`] of levels dequantized by `dequantizer`.
+///
+/// # Errors
+/// As [`reconstruct`].
+///
+/// # Panics
+/// As [`reconstruct`].
+pub fn reconstruct_with(
+    dsp: &Dsp,
+    transform: (TxSize, TxType),
+    (levels, dequantizer): (&[i32], Dequantizer),
+    qindex: impl Into<Qindices>,
+    residual: &mut [i32],
+) -> Result<()> {
     let qindex = qindex.into();
     let eob = crate::coeff::end_of_block(&levels[..transform.0.coded_len()], transform.0);
     with_scratch(transform.0.coded_len(), |coefficients: &mut [i32]| {
         reconstruct_into(
             dsp,
             transform,
-            (levels, eob),
+            (levels, eob, dequantizer),
             qindex,
             coefficients,
             residual,
@@ -684,7 +747,7 @@ pub fn reconstruct(
 pub fn reconstruct_into(
     dsp: &Dsp,
     (size, tx_type): (TxSize, TxType),
-    (levels, eob): (&[i32], usize),
+    (levels, eob, dequantizer): (&[i32], usize, Dequantizer),
     qindex: impl Into<Qindices>,
     coefficients: &mut [i32],
     residual: &mut [i32],
@@ -692,7 +755,13 @@ pub fn reconstruct_into(
     let qindex = qindex.into();
     let lossless = is_lossless(size, tx_type, qindex.ac)?;
     let coefficients = &mut coefficients[..size.coded_len()];
-    dequantize(size, levels, qindex, coefficients)?;
+    match dequantizer {
+        Dequantizer::Tcq if !lossless => {
+            check_level_range(&levels[..size.coded_len()])?;
+            crate::coeff::tcq::dequantize(size, (levels, eob), qindex, coefficients);
+        }
+        _ => dequantize(size, levels, qindex, coefficients)?,
+    }
     if lossless {
         residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
     } else {
@@ -821,7 +890,11 @@ mod tests {
                 reconstruct_into(
                     &dsp,
                     (size, TxType::DctDct),
-                    (&levels, if eob == 0 { 0 } else { size.coded_len() }),
+                    (
+                        &levels,
+                        if eob == 0 { 0 } else { size.coded_len() },
+                        Dequantizer::Plain,
+                    ),
                     qindex,
                     &mut dequantized,
                     &mut inverse,

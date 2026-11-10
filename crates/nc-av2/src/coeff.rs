@@ -4,9 +4,10 @@
 //! transform type (`tx_type`), base and low-range levels in reverse scan
 //! order, then signs and adaptive high-range Rice remainders. All planes and
 //! both prediction kinds are covered; TX64 codes its top-left 32×32 only.
-//! Parity hiding is optional per frame ([`Kind::parity_hiding`], module
-//! [`parity`]); TCQ, forward skip coding and secondary transforms are off in
-//! our sequence header, so their syntax never appears. CDF adaptation is
+//! Parity hiding and trellis-coded quantisation are optional per frame
+//! ([`Kind::levels`], modules [`parity`] and [`tcq`]); forward skip coding
+//! and secondary transforms are off in our sequence header, so their syntax
+//! never appears. CDF adaptation is
 //! optional (see `entropy`).
 //!
 //! The coefficient walk is written once over `SymbolCoder`: the writer
@@ -23,6 +24,7 @@ mod levels;
 mod models;
 pub(crate) mod parity;
 mod symbols;
+pub(crate) mod tcq;
 pub(crate) mod trellis;
 
 pub use crate::tx_size::TxSize;
@@ -33,7 +35,8 @@ use context::EntropyContext;
 pub use context::{Context, entropy_context};
 
 use crate::entropy::{Reader, Writer};
-use levels::{LevelMap, Neighbours, Region, ScanPosition};
+use levels::{LevelMap, Neighbours, ScanPosition};
+use models::BaseFamily;
 use nc_common::decode::{DecodeError, Result};
 use symbols::{FrozenPricer, SymbolCoder};
 
@@ -65,8 +68,33 @@ pub struct Kind {
     pub set: TxSetMode,
     /// The luma transform type; chroma and lossless intra are `DCT_DCT`.
     pub tx_type: TxType,
-    /// The frame hides luma DC parities (`allow_parity_hiding`).
-    pub parity_hiding: bool,
+    /// How the frame codes luma levels.
+    pub levels: LevelCoding,
+}
+
+/// How a frame codes its lossy luma levels; the two tools are exclusive
+/// (AVM reads `allow_parity_hiding` only when `tcq_mode` is off).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LevelCoding {
+    /// Plain levels.
+    #[default]
+    Plain,
+    /// DC parities may be hidden (`allow_parity_hiding`, [`parity`]).
+    ParityHiding,
+    /// Trellis-coded quantisation (`tcq_mode`, [`tcq`]).
+    Tcq,
+}
+
+impl LevelCoding {
+    /// The frame's coding from its header flags.
+    #[must_use]
+    pub const fn of(parity_hiding: bool, tcq: bool) -> Self {
+        match (parity_hiding, tcq) {
+            (_, true) => Self::Tcq,
+            (true, false) => Self::ParityHiding,
+            (false, false) => Self::Plain,
+        }
+    }
 }
 
 impl Kind {
@@ -75,7 +103,7 @@ impl Kind {
     pub const DCT_ONLY: Self = Self {
         set: TxSetMode::IntraDct,
         tx_type: TxType::DctDct,
-        parity_hiding: false,
+        levels: LevelCoding::Plain,
     };
 }
 
@@ -204,7 +232,7 @@ fn write_with<C: SymbolCoder>(
     let mut context = EntropyContext::default();
     code(
         w,
-        Block::new(tx, ctx, qindex, (kind.set, kind.parity_hiding)),
+        Block::new(tx, ctx, qindex, (kind.set, kind.levels)),
         source,
         |pos, value| {
             context.add(pos, value);
@@ -230,7 +258,7 @@ pub fn read(
         tx,
         ctx,
         qindex,
-        (Kind::DCT_ONLY.set, false),
+        (Kind::DCT_ONLY.set, LevelCoding::Plain),
     )? {
         TxType::DctDct => Ok(()),
         _ => Err(DecodeError::Unsupported("AV2 non-DCT transform type")),
@@ -238,9 +266,10 @@ pub fn read(
 }
 
 /// Read one transform block into `coefficients` (layout as for
-/// [`write_typed`]) of a frame with transform set `set` that hides luma DC
-/// parities if `parity_hiding`, returning its transform type (`DCT_DCT`
-/// when all coefficients are zero).
+/// [`write_typed`]) of a frame with transform set `set` coding luma levels
+/// as `levels`, returning its transform type (`DCT_DCT` when all
+/// coefficients are zero). The coefficients are the coded levels; a TCQ
+/// transform dequantizes them with [`tcq::dequantize`].
 /// # Errors
 /// Rejects invalid contexts, unsupported combinations, a wrongly sized slice,
 /// level overflow and exhausted input.
@@ -250,7 +279,7 @@ pub fn read_typed(
     tx: TxSize,
     ctx: Context,
     qindex: u8,
-    (set, parity_hiding): (TxSetMode, bool),
+    (set, levels): (TxSetMode, LevelCoding),
 ) -> Result<TxType> {
     validate(tx, ctx, qindex, coefficients.len())?;
     coefficients.fill(0);
@@ -259,7 +288,7 @@ pub fn read_typed(
         eob: 0,
         tx_type: TxType::DctDct,
     };
-    let block = Block::new(tx, ctx, qindex, (set, parity_hiding));
+    let block = Block::new(tx, ctx, qindex, (set, levels));
     code(r, block, source, |pos, value| {
         coefficients[pos] = value;
     })
@@ -321,20 +350,26 @@ struct Block {
     lossless: bool,
     /// The frame's transform set.
     set: TxSetMode,
-    /// The frame hides luma DC parities.
-    parity_hiding: bool,
+    /// How the frame codes luma levels.
+    levels: LevelCoding,
 }
 
 impl Block {
-    fn new(tx: TxSize, ctx: Context, qindex: u8, (set, parity_hiding): (TxSetMode, bool)) -> Self {
+    fn new(tx: TxSize, ctx: Context, qindex: u8, (set, levels): (TxSetMode, LevelCoding)) -> Self {
         Self {
             tx,
             ctx,
             q: quantizer_category(qindex),
             lossless: qindex == 0,
             set,
-            parity_hiding,
+            levels,
         }
+    }
+
+    /// Whether this transform's levels are trellis-coded (AVM `tcq_enable`:
+    /// lossy luma of a TCQ frame; every type we code is of the 2D class).
+    fn tcq(self) -> bool {
+        self.levels == LevelCoding::Tcq && self.ctx.plane == PLANE_Y && !self.lossless
     }
 }
 
@@ -354,21 +389,48 @@ fn code<C: SymbolCoder>(
     coder: &mut C,
     block: Block,
     source: Source<'_>,
-    mut store: impl FnMut(usize, i32),
+    store: impl FnMut(usize, i32),
 ) -> Result<TxType> {
-    let (tx, ctx) = (block.tx, block.ctx);
     if models::all_zero(coder, usize::from(source.eob == 0), block)? != 0 {
         return Ok(TxType::DctDct);
     }
     let eob = code_eob(coder, source.eob, block)?;
     let tx_type = code_tx_type(coder, eob, block, source.tx_type)?;
-    let source = source.levels;
+    // One walk per level coding, so the plain walk (most blocks of every
+    // frame) carries neither the parity tally nor the TCQ state.
+    if parity::applies(block, tx_type, eob) {
+        code_levels::<C, HIDING_WALK>(coder, block, (source.levels, eob), store)?;
+    } else if block.tcq() {
+        code_levels::<C, TCQ_WALK>(coder, block, (source.levels, eob), store)?;
+    } else {
+        code_levels::<C, PLAIN_WALK>(coder, block, (source.levels, eob), store)?;
+    }
+    Ok(tx_type)
+}
+
+/// The level walks of [`code_levels`]: plain levels, a block that may hide
+/// its DC parity, and trellis-coded levels.
+const PLAIN_WALK: u8 = 0;
+const HIDING_WALK: u8 = 1;
+const TCQ_WALK: u8 = 2;
+
+/// Code the levels of a block whose end of block is `eob` (base and
+/// low-range symbols in reverse scan order, then signs and high-range
+/// remainders) with the level coding `WALK` names.
+fn code_levels<C: SymbolCoder, const WALK: u8>(
+    coder: &mut C,
+    block: Block,
+    (source, eob): (&[i32], usize),
+    mut store: impl FnMut(usize, i32),
+) -> Result<()> {
+    let (tx, ctx) = (block.tx, block.ctx);
+    let (hides, tcq) = (WALK == HIDING_WALK, WALK == TCQ_WALK);
     let positions = &levels::scan_positions(tx)[..eob];
-    let hides = parity::applies(block, tx_type, eob);
     // AVM sums the base and low-range levels after DC (`num_nz`,
     // `sum_abs1` in `av2_read_coeffs_txb`) as they are coded.
     let mut after_dc = parity::Tally::default();
     let mut hidden = false;
+    let mut state = tcq::INITIAL_STATE;
     let mut map = LevelMap::new();
     for (index, &at) in positions.iter().enumerate().rev() {
         let region = at.region(ctx.plane);
@@ -388,15 +450,31 @@ fn code<C: SymbolCoder>(
         } else {
             levels::base_context(neighbours, at, region, ctx.plane)
         };
+        // A TCQ level codes the low part that keeps its parity; the last
+        // coefficient's models have no second quantizer set.
+        let (target, upper) = if tcq {
+            (
+                tcq::low_part(target, region.saturation()),
+                !last && tcq::upper(state),
+            )
+        } else {
+            (target, false)
+        };
         let coefficient = Coefficient {
             at,
-            region,
+            family: BaseFamily {
+                region,
+                last,
+                upper,
+            },
             target,
-            last,
         };
         let level = code_level(coder, neighbours, block, coefficient, base_context)?;
         map.set(at, level);
-        if index > 0 {
+        if tcq {
+            state = tcq::next_state(state, level);
+        }
+        if hides && index > 0 {
             after_dc.add(level);
         }
     }
@@ -416,9 +494,15 @@ fn code<C: SymbolCoder>(
             coder.code_literal(u32::from(negative), 1)? != 0
         };
         let target = source[pos].unsigned_abs();
+        let saturation = at.region(ctx.plane).saturation();
         let level = if hidden && pos == 0 {
             parity::code_hidden_high_range(coder, coded, target, average)?
-        } else if coded == at.region(ctx.plane).saturation() {
+        } else if tcq && tcq::has_remainder(coded, saturation) {
+            // TCQ remainders count pairs, keeping the coded parity.
+            let high = coder.code_high_range(target.saturating_sub(coded) / 2, average)?;
+            average = u32::midpoint(average, high);
+            coded + 2 * high
+        } else if coded == saturation {
             let high = coder.code_high_range(target.saturating_sub(coded), average)?;
             average = u32::midpoint(average, high);
             coded + high
@@ -431,23 +515,31 @@ fn code<C: SymbolCoder>(
         let magnitude = level as i32;
         store(pos, if sign { -magnitude } else { magnitude });
     }
-    Ok(tx_type)
+    Ok(())
 }
 
-/// One coefficient of the level pass: its scan position and region, the
-/// source magnitude to code (the reader's is zero), and whether it is the
-/// last (nonzero by definition).
+/// One coefficient of the level pass: its scan position, its base model
+/// family (whose `last` coefficient is nonzero by definition), and the
+/// source magnitude its base and low-range symbols code (the reader's is
+/// zero).
 #[derive(Debug, Clone, Copy)]
 struct Coefficient {
     at: ScanPosition,
-    region: Region,
+    family: BaseFamily,
     target: u32,
-    last: bool,
 }
 
 /// Code the base symbol and low-range increment of one coefficient whose
 /// template neighbours are `neighbours`, returning its level saturated at
 /// the region's high-range start.
+// Inlined into each walk: called once per coded position, its symbol
+// selection folds away with the walk's constants (out of line it cost
+// about 2% of AV2 encode instructions).
+#[allow(
+    clippy::inline_always,
+    reason = "per-position symbol selection of every walk"
+)]
+#[inline(always)]
 fn code_level<C: SymbolCoder>(
     coder: &mut C,
     neighbours: Neighbours,
@@ -455,17 +547,13 @@ fn code_level<C: SymbolCoder>(
     coefficient: Coefficient,
     base_context: usize,
 ) -> Result<u32> {
-    let Coefficient {
-        at,
-        region,
-        target,
-        last,
-    } = coefficient;
+    let Coefficient { at, family, target } = coefficient;
+    let region = family.region;
     let base_limit = region.base_levels() + 1;
     // The last coefficient is nonzero by definition, so its alphabet omits zero.
-    let offset = u32::from(last);
+    let offset = u32::from(family.last);
     let symbol = target.min(base_limit).saturating_sub(offset) as usize;
-    let mut level = coder.code_base(symbol, block, (region, last), base_context)? as u32 + offset;
+    let mut level = coder.code_base(symbol, block, family, base_context)? as u32 + offset;
     if region.has_low_range() && level > region.base_levels() {
         let increment = target.saturating_sub(base_limit).min(levels::MAX_LOW_RANGE);
         let context = levels::low_range_context(neighbours, at, region);

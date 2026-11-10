@@ -50,6 +50,21 @@ pub struct SequenceHeader {
     /// Frames may hide luma DC parities (`enable_parity_hiding`; each frame
     /// signals `allow_parity_hiding`).
     pub parity_hiding: bool,
+    /// Which lossy frames use trellis-coded quantisation (`enable_tcq`).
+    pub tcq: TcqFrames,
+}
+
+/// Which lossy frames code their luma with trellis-coded quantisation
+/// (AVM `enable_tcq`: `TCQ_DISABLE`, `TCQ_8ST`, `TCQ_8ST_FR`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TcqFrames {
+    /// None.
+    #[default]
+    Off,
+    /// Every lossy frame (the only choice of single pictures).
+    Every,
+    /// Each lossy frame says (`tcq_mode`).
+    Signalled,
 }
 
 /// The sequence's temporal layers and how frames name their reference.
@@ -181,6 +196,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             chroma_delta_q: false,
             dc_delta_q: false,
             parity_hiding: false,
+            tcq: TcqFrames::Off,
             reference_lists: ListConfig::BASIC,
         },
     )?;
@@ -322,8 +338,11 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         s.off("AV2 adaptive screen-content tools")?;
         s.off("AV2 screen-content tools")?;
     }
-    let (chroma_delta_q, dc_delta_q, parity_hiding) =
-        transform(s, single, (h.chroma_delta_q, h.dc_delta_q, h.parity_hiding))?;
+    let (chroma_delta_q, dc_delta_q, parity_hiding, tcq) = transform(
+        s,
+        single,
+        (h.chroma_delta_q, h.dc_delta_q, h.parity_hiding, h.tcq),
+    )?;
     filters(s, single)?;
     s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
     s.off("AV2 film grain")?;
@@ -344,6 +363,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         dc_delta_q,
         reference_lists,
         parity_hiding,
+        tcq,
     })
 }
 
@@ -476,12 +496,13 @@ const BASE_DELTA_ZERO: u32 = 23;
 
 /// The transform and quantizer tools; returns whether frames code the
 /// chroma AC delta (`uv_ac_delta_q_enabled`) and the DC deltas, and may
-/// hide DC parities (`enable_parity_hiding`).
+/// hide DC parities (`enable_parity_hiding`), and which use TCQ
+/// (`enable_tcq`).
 fn transform(
     s: &mut Syntax<'_>,
     single: bool,
-    (chroma_delta_q, dc_delta_q, parity_hiding): (bool, bool, bool),
-) -> Result<(bool, bool, bool)> {
+    (chroma_delta_q, dc_delta_q, parity_hiding, tcq): (bool, bool, bool, TcqFrames),
+) -> Result<(bool, bool, bool, TcqFrames)> {
     for name in [
         "AV2 forward skip coding",
         "AV2 intra identity transform",
@@ -496,9 +517,9 @@ fn transform(
     }
     s.fixed(1, 1, "AV2 full transform partition set")?;
     s.off("AV2 cross-component transform")?;
-    s.off("AV2 trellis coded quantization")?;
-    // With TCQ off, enable_parity_hiding follows.
-    let parity_hiding = s.field(u32::from(parity_hiding), 1)? != 0;
+    let tcq = tcq_frames(s, single, tcq)?;
+    // enable_parity_hiding follows unless every frame uses TCQ.
+    let parity_hiding = tcq != TcqFrames::Every && s.field(u32::from(parity_hiding), 1)? != 0;
     if !single {
         s.off("AV2 average CDF")?;
     }
@@ -513,7 +534,25 @@ fn transform(
     }
     s.fixed(BASE_DELTA_ZERO, 5, "AV2 base UV AC quantizer delta")?;
     let chroma_delta_q = s.field(u32::from(chroma_delta_q), 1)? != 0;
-    Ok((chroma_delta_q, dc_delta_q, parity_hiding))
+    Ok((chroma_delta_q, dc_delta_q, parity_hiding, tcq))
+}
+
+/// `enable_tcq`: a flag, then for sequences of more than one picture
+/// whether each frame signals it (`TCQ_8ST_FR`) or all use it (`TCQ_8ST`).
+fn tcq_frames(s: &mut Syntax<'_>, single: bool, tcq: TcqFrames) -> Result<TcqFrames> {
+    if single && tcq == TcqFrames::Signalled {
+        return Err(DecodeError::Malformed(
+            "AV2 single pictures cannot signal TCQ per frame",
+        ));
+    }
+    if s.field(u32::from(tcq != TcqFrames::Off), 1)? == 0 {
+        return Ok(TcqFrames::Off);
+    }
+    if single || s.field(u32::from(tcq == TcqFrames::Signalled), 1)? == 0 {
+        Ok(TcqFrames::Every)
+    } else {
+        Ok(TcqFrames::Signalled)
+    }
 }
 
 fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
@@ -555,6 +594,7 @@ mod tests {
                     chroma_delta_q: false,
                     dc_delta_q: false,
                     parity_hiding: false,
+                    tcq: TcqFrames::Off,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let payload = write(&h).unwrap();
@@ -592,6 +632,7 @@ mod tests {
             chroma_delta_q: true,
             dc_delta_q: true,
             parity_hiding: false,
+            tcq: TcqFrames::Off,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -633,6 +674,7 @@ mod tests {
                     chroma_delta_q: explicit_references,
                     dc_delta_q: explicit_references,
                     parity_hiding: false,
+                    tcq: TcqFrames::Off,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -658,6 +700,7 @@ mod tests {
                     chroma_delta_q: false,
                     dc_delta_q: false,
                     parity_hiding: false,
+                    tcq: TcqFrames::Off,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let hex = vectors.next().unwrap();
@@ -686,6 +729,7 @@ mod tests {
             chroma_delta_q: false,
             dc_delta_q: false,
             parity_hiding: false,
+            tcq: TcqFrames::Off,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for bad in [

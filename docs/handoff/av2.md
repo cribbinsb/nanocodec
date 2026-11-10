@@ -2066,15 +2066,92 @@ quality would fix both, but the controller has no intra quality model.
 Both classes are under the 0.25 dB guard on the board (+0.19 / +0.18 dB);
 no change.
 
-**TCQ: scoped, not started.** AVM v1.0.0 TCQ (`tcq_mode`,
-`quant_common.c` `tcq_quant` / `tcq_next_state`, `decodetxb.c`): the
-dequantiser follows a state machine over the scan, the coefficient base
-contexts and the high-range reader (`read_high_range`, levels doubled)
-depend on the state, and the encoder needs a 4/8-state Viterbi over each
-transform. It touches `coeff/*` and `block_coder.rs` (the AV2 CPU agent's
-area) and our decoder; dav2d 237229e parses and reconstructs TCQ
-(`obu.c`, `recon_tmpl.c`), so the three-decoder gate is possible. Parity hiding (the cheap sibling) measured TRAIN -0.3% /
-VAL +0.1% and stays off.
+**TCQ: built, conformance-gated, off by default (`av2.tcq`, 0).** See
+the section "Trellis-coded quantisation" below.
+
+## Trellis-coded quantisation (branch `av2-q4`, 2026-11-10)
+
+**Syntax (encoder and our decoder).** The sequence codes `enable_tcq`:
+`sequence::TcqFrames` Off, Every (`TCQ_8ST`) or Signalled (`TCQ_8ST_FR`, a
+per-frame `tcq_mode` bit after `delta_q_present`). `allow_parity_hiding`
+follows only for frames without TCQ, and `enable_parity_hiding` only in
+sequences that are not Every. Frame headers carry `levels:
+coeff::LevelCoding` (Plain, ParityHiding, Tcq; they are exclusive), in
+place of the old `parity_hiding` flag. TCQ applies to lossy luma: every type
+we code is of the 2D class (AVM `tcq_enable`). `coeff/tcq.rs` has:
+- the AVM 8-state machine;
+- the base models of states 2/3/6/7 (`coeff_base*_cdf[..][1]`: generated
+  `BASE_TCQ`, `BASE_LF_TCQ`, `TileCdfs::base_tcq` / `base_lf_tcq`; the
+  last coefficient never uses them);
+- remainders that count pairs from one below the region's saturation, so a
+  coded low part keeps the level's parity;
+- the dequantiser: `2L − [Q1]` half steps, masked to 24 bits, one more
+  shift than plain (`transform::Dequantizer::Tcq`).
+The coefficient walk is specialised per level coding (`code_levels::<WALK>`).
+
+**Encoder.** Every luma transform of a TCQ frame, rate-distortion trials
+included, is chosen by an exact Viterbi search (`TcqQuantizer`):
+- eight states, each with its own coefficient contexts, which the cheaper
+  path into the state keeps;
+- per quantizer and coefficient, the levels at and above the magnitude,
+  and zero when small;
+- an all-zero tail from which any position of at least half a step may
+  become the last level;
+- pricing through the tile's models (`RateModel::tcq_level_rates`), each
+  distinct (neighbours, quantizer) once per position;
+- λ = mode-decision λ × `quant.trellis_lambda_scale`.
+The final coding does not search TCQ luma again (it changed nothing). What
+did not work, each at equal rate, 60 f CBR (crowd_mot17_09 600, pan_jaad_0101
+600, lowlight_pp22_049 1015 kbps), luma vs TCQ off:
+
+| Variant | Y vs off | P instructions vs off |
+|---|---|---|
+| exact search in trials (adopted form) | +0.15 / +0.23 / +0.18 dB | +75% |
+| plain trials, exact search on the winner only (as the trellis) | −0.2 / −0.9 / −0.4 dB | +31% |
+| context-free proxy rate in trials, exact winner | −0.2 / −0.8 / −0.4 dB | +55% |
+| one shared (plain-level) context for every path | −0.0 / +0.0 / +0.1 dB | +32% |
+| coefficients below a quarter step forced to zero | +0.07 / +0.03 / +0.08 dB | — |
+| greedy TCQ for transforms with < 3 plain levels | +0.07 / +0.19 / +0.13 dB | +66% |
+
+Mode decision must see the levels TCQ will code, small levels must stay
+candidates (their parity steers the states), and the contexts must follow
+each path.
+
+**Results (adopted form, `av2.tcq` 2 = inter frames only).**
+- J_real TRAIN, k 0.1, x86 dCPU +72%: proxy-4 quality full −2.6% / low −1.5%
+  (every clip better; worst-1% Y −0.0..−5.4%), J +5.1% WORSE; proxy-6
+  quality full −2.9% / low −2.3%, J +4.6% WORSE. Stopped there: the full
+  TRAIN stage was 26 min at this CPU.
+- Break-even at k 0.1 is about +26% P-frame instructions.
+- Key frames with TCQ (`av2.tcq` 1) cost +239% key instructions (every
+  intra trial is searched) and lost static_cam29 0.3 dB at 60 f.
+- Default 0. Not screened on VAL or long GOP (not adopted); the gate below
+  covers the syntax.
+- Gate (recon = ours = avmdec = dav2d): 17/17
+  (`work/av2-q4/tools/gatelist-tcq.sh`): q40..q220, CBR, random decisions
+  at 642x362 / 72x40 / 136x128, q1, lossless (TCQ off there), keys every 5,
+  three temporal layers, LTR, the full inter set with P intra modes, DRL 5 +
+  bank + skip mode, `tcq=2` with parity hiding on key frames, fixed CDFs.
+
+**Off path.** The coefficient walk now dispatches once per block (plain,
+parity hiding, TCQ), and the per-position pricing helpers are inlined, so
+TCQ off and parity hiding off add nothing per coefficient. Default streams
+are byte-identical. crowd_mot17_09 720p CBR 600, callgrind:
+- 31 f: 5.670G (c4c787c4) → 5.658G;
+- 11 f: 2.813G → 2.785G (−1.0%);
+- coefficient functions vs the pre-parity-hiding 0d8d1eca: about +0.2%,
+  the rest of the gap being later engine speedups.
+
+**Next for TCQ.** It needs about a third of its trial cost to break even
+at k 0.1. Ideas:
+- price each state's context incrementally (the neighbours of a position
+  change only in the path's last two diagonals);
+- prune states whose cost trails the best by more than a margin;
+- run the exact search only on transforms whose plain levels are dense,
+  with a good cheap search for sparse ones (the greedy one above lost half
+  the gain);
+- tune the TCQ λ and rounding (untried; AVM's encoder offsets qindex for
+  TCQ).
 
 ## Gotchas
 

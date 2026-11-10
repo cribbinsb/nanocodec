@@ -13,7 +13,7 @@
 //! ([`conform`]). See `THIRD_PARTY.md` for reference terms.
 use super::levels::{self, Neighbours};
 use super::symbols::SymbolCoder;
-use super::{Block, PLANE_Y, TxSize, TxType, models};
+use super::{Block, LevelCoding, PLANE_Y, TxSize, TxType, models};
 use crate::transform;
 use nc_common::decode::Result;
 
@@ -34,7 +34,7 @@ const SUM_CAP: u32 = 6;
 /// Whether a block of `block`'s frame and plane, of type `tx_type` and end
 /// of block `eob`, may hide its DC parity.
 pub(super) fn applies(block: Block, tx_type: TxType, eob: usize) -> bool {
-    block.parity_hiding
+    block.levels == LevelCoding::ParityHiding
         && block.ctx.plane == PLANE_Y
         && !block.lossless
         && tx_type != TxType::Idtx

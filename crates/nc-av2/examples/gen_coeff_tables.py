@@ -33,6 +33,8 @@ specs = [
  ('UV_BASE_LF_EOB', [4,4,5], 'av2_default_coeff_base_lf_eob_multi_uv_cdfs[a][b]'),
  ('BASE', [4,5,20,4], 'av2_default_coeff_base_multi_cdfs[a][b][c][0]'),
  ('BASE_LF', [4,5,33,6], 'av2_default_coeff_base_lf_multi_cdfs[a][b][c][0]'),
+ ('BASE_TCQ', [4,5,20,4], 'av2_default_coeff_base_multi_cdfs[a][b][c][1]'),
+ ('BASE_LF_TCQ', [4,5,33,6], 'av2_default_coeff_base_lf_multi_cdfs[a][b][c][1]'),
  ('UV_BASE', [4,12,4], 'av2_default_coeff_base_multi_uv_cdfs[a][b]'),
  ('UV_BASE_LF', [4,12,6], 'av2_default_coeff_base_lf_multi_uv_cdfs[a][b]'),
  ('BR', [4,7,4], 'av2_default_coeff_lps_multi_cdfs[a][b]'),

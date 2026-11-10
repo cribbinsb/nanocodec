@@ -7658,6 +7658,4346 @@ pub(super) const BASE_LF: [[[Initial<6>; 33]; 5]; 4] = [
         ],
     ],
 ];
+pub(super) const BASE_TCQ: [[[Initial<4>; 20]; 5]; 4] = [
+    [
+        [
+            Initial {
+                inverse: [24178, 7415, 1873, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [29300, 16536, 7147, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30769, 23603, 16083, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31658, 25072, 18646, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [30207, 27323, 22222, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [18117, 1217, 177, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32462, 6125, 981, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31637, 11558, 3639, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32112, 18129, 8338, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32012, 24972, 17855, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [15209, 1060, 140, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32187, 6163, 1067, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31695, 12032, 3795, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31797, 18367, 8353, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31833, 23945, 16157, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [13212, 1047, 91, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31308, 6173, 1145, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31116, 12162, 3829, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31846, 17440, 7653, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31866, 23089, 14348, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [19051, 452, 28, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31539, 1897, 168, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [30185, 5388, 881, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [31886, 13009, 4420, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32457, 24514, 17343, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [14517, 201, 20, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [30966, 1817, 226, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [29885, 5047, 894, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32480, 13693, 4514, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32014, 23918, 16214, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [8213, 96, 20, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [31911, 1494, 103, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30309, 5283, 806, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31845, 13187, 3919, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32131, 21596, 12762, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [20147, 334, 20, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [27205, 2414, 187, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [28923, 5393, 1071, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30695, 13041, 4888, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32197, 26461, 20720, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [15663, 250, 20, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30876, 1231, 86, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [29620, 4517, 647, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [29141, 12618, 4251, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32251, 25229, 19188, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [477, 63, 20, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [26826, 1152, 152, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31764, 4424, 674, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31506, 11440, 3199, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32022, 22069, 14012, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [17340, 701, 64, 0],
+                rates: [2, 2, 5],
+            },
+            Initial {
+                inverse: [27888, 3137, 1162, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24030, 10559, 3095, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [30970, 16983, 4995, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31081, 24953, 18737, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [20663, 835, 417, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [26056, 4145, 197, 0],
+                rates: [2, 4, 5],
+            },
+            Initial {
+                inverse: [24519, 8249, 2406, 0],
+                rates: [2, 5, 5],
+            },
+            Initial {
+                inverse: [21212, 17888, 5540, 0],
+                rates: [3, 2, 5],
+            },
+            Initial {
+                inverse: [31974, 22739, 15490, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [1136, 68, 28, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [26096, 1026, 63, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31622, 3457, 439, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31289, 8539, 1793, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31091, 21932, 13300, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [25218, 7670, 2218, 0],
+                rates: [2, 3, 5],
+            },
+            Initial {
+                inverse: [29545, 15304, 6118, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [30816, 22640, 14444, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [31679, 25573, 18958, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31533, 28032, 23085, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [17186, 1728, 306, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31815, 5823, 963, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31219, 10832, 3226, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32211, 17170, 7507, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31850, 24695, 17368, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [15096, 1426, 275, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32179, 5175, 868, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31144, 10067, 2851, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32258, 16797, 6966, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32051, 23687, 15817, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [14929, 990, 128, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [30743, 4286, 725, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31547, 8713, 2195, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31601, 14852, 5493, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [31929, 22177, 13349, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [19586, 726, 40, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32277, 2824, 228, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [30907, 6808, 1278, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31421, 13837, 4602, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32509, 22168, 13681, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [12839, 215, 20, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31286, 1855, 143, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31123, 5326, 791, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31618, 12381, 3541, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32365, 20519, 11396, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [7707, 79, 20, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31434, 983, 60, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [29086, 3371, 376, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31928, 9396, 1846, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32436, 17472, 7675, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [20341, 421, 20, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30703, 2041, 111, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [31558, 5221, 807, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [30521, 13540, 4963, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32622, 25070, 18080, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [14000, 134, 20, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [30790, 1093, 84, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [29509, 4015, 695, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32035, 12639, 4079, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [31771, 23552, 16208, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [1616, 50, 20, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27551, 762, 66, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [30410, 2928, 374, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31746, 9709, 2425, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31931, 20140, 11325, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [20834, 1090, 48, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31955, 3432, 360, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [29943, 8219, 2117, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32673, 17081, 8017, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32292, 26837, 21093, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [17631, 632, 33, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31521, 2827, 294, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [30129, 7750, 2075, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [30714, 16171, 6775, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32539, 25479, 18630, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [696, 40, 20, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [26183, 1143, 99, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31209, 4954, 815, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32294, 12253, 3771, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32284, 21487, 13053, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [24296, 4933, 715, 0],
+                rates: [3, 3, 6],
+            },
+            Initial {
+                inverse: [31416, 8783, 1413, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31277, 18593, 7304, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32262, 23937, 14980, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30698, 28284, 24490, 0],
+                rates: [2, 5, 3],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [18842, 1127, 69, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32670, 4662, 460, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32582, 9624, 2082, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32456, 15736, 5605, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32385, 22283, 13079, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [12940, 488, 39, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32062, 3671, 338, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32221, 9021, 1681, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32551, 15418, 5044, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32406, 20669, 10704, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [12839, 527, 36, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [31897, 3544, 341, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32348, 8544, 1453, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32052, 13869, 3970, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32280, 19808, 9202, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [19783, 745, 40, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32722, 3119, 203, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32034, 7280, 1250, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32088, 14027, 4360, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32486, 21133, 11752, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [9912, 187, 20, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32263, 1926, 114, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32177, 5780, 785, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32052, 12787, 3507, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32590, 19814, 10043, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [5275, 75, 20, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [31612, 1232, 76, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30915, 4373, 502, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32394, 10906, 2342, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32655, 17947, 7592, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [22155, 516, 30, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31819, 2530, 125, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [32094, 6032, 760, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [31771, 12811, 3825, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32738, 22741, 14542, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [14900, 216, 20, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32243, 1494, 79, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [30782, 5028, 684, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32535, 12613, 3646, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [32285, 22089, 13883, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [894, 49, 20, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [28441, 1156, 90, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31317, 3940, 505, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32432, 10900, 2708, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32303, 19789, 10354, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [20235, 688, 41, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32293, 2883, 244, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [31125, 7095, 1544, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32492, 13891, 5017, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32483, 23556, 15793, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [17442, 392, 22, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [31119, 1711, 84, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [30892, 6210, 1072, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [31740, 13308, 4226, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32676, 21835, 13322, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [605, 46, 20, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [27250, 1112, 73, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31740, 4289, 541, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32299, 10582, 2505, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32711, 19137, 9888, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [17944, 1560, 780, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [31421, 3292, 449, 0],
+                rates: [1, 5, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [20192, 593, 23, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32748, 1790, 50, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [31211, 4654, 343, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32213, 9279, 1535, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32010, 17007, 6391, 0],
+                rates: [2, 2, 5],
+            },
+            Initial {
+                inverse: [15070, 145, 20, 0],
+                rates: [2, 4, 5],
+            },
+            Initial {
+                inverse: [32168, 979, 23, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [29715, 3934, 195, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [27011, 7528, 1107, 0],
+                rates: [2, 3, 6],
+            },
+            Initial {
+                inverse: [32125, 20560, 6425, 0],
+                rates: [2, 2, 5],
+            },
+            Initial {
+                inverse: [8179, 27, 20, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [30002, 360, 25, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [26560, 3074, 186, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [29144, 6213, 740, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [20518, 374, 21, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32668, 1687, 57, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31725, 5243, 475, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [31440, 11018, 2268, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32456, 16231, 5540, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [8309, 211, 20, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32182, 1105, 42, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [31152, 4184, 298, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31372, 8908, 1299, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31080, 14330, 3789, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [3826, 52, 20, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32303, 526, 27, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [29883, 2778, 104, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32396, 6348, 495, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31899, 12474, 2749, 0],
+                rates: [4, 5, 3],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [24284, 400, 21, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32378, 1807, 52, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [31915, 5385, 468, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31724, 10827, 2250, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32650, 18753, 7977, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [13473, 255, 20, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [30222, 1076, 27, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [31215, 3961, 317, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [32062, 10144, 2047, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32345, 16344, 7134, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [134, 38, 20, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [26328, 751, 47, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [30267, 2829, 229, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31817, 7485, 1120, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [31294, 14293, 4076, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [21196, 374, 20, 0],
+                rates: [3, 3, 6],
+            },
+            Initial {
+                inverse: [32307, 1644, 63, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32104, 4467, 394, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32218, 10264, 2206, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32160, 20198, 10466, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [18951, 194, 20, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [30993, 929, 29, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [29202, 3888, 406, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32259, 10174, 2215, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32091, 19058, 9004, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [150, 37, 20, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [26823, 657, 24, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [30591, 2486, 198, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [30179, 7848, 1344, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32599, 16094, 6072, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24576, 16384, 8192, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+];
+pub(super) const BASE_LF_TCQ: [[[Initial<6>; 33]; 5]; 4] = [
+    [
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 24597, 10756, 4557, 2291, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 25364, 16196, 9964, 4490, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [32764, 27716, 19370, 13986, 9377, 0],
+                rates: [3, 4, 3],
+            },
+            Initial {
+                inverse: [32764, 27949, 22142, 19204, 14761, 0],
+                rates: [3, 5, 4],
+            },
+            Initial {
+                inverse: [32763, 28855, 23037, 20188, 18928, 0],
+                rates: [4, 5, 3],
+            },
+            Initial {
+                inverse: [32763, 30161, 26724, 23839, 20789, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32719, 30643, 28599, 25423, 22176, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31479, 31471, 29450, 28142, 26939, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [27028, 6121, 799, 309, 36, 0],
+                rates: [3, 2, 5],
+            },
+            Initial {
+                inverse: [32764, 13646, 4653, 1417, 440, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 21292, 12482, 6795, 3650, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 24373, 16879, 10390, 5752, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 26537, 19589, 13736, 9644, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 27229, 22015, 17227, 13097, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32635, 30173, 27010, 23596, 20722, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [25843, 5680, 1018, 400, 62, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31906, 14824, 5594, 2054, 694, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32038, 21166, 12318, 6729, 3737, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [31586, 24464, 16706, 10710, 6360, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32180, 27655, 22513, 18043, 14329, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 22468, 10468, 4636, 1929, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 18178, 8682, 4697, 3050, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 25176, 16720, 11074, 7113, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 26782, 20228, 15301, 11722, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 27961, 24208, 19026, 14922, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [30081, 30056, 25827, 22408, 19047, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 28800, 26785, 23696, 20814, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31170, 31164, 29433, 27378, 25582, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [12663, 4740, 620, 72, 46, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 8948, 2192, 491, 93, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 13186, 5508, 2389, 1073, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 19772, 11154, 5789, 2897, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 24370, 16969, 11044, 7137, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32738, 26658, 20469, 14918, 10264, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32696, 29401, 25626, 22173, 19025, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [23631, 2207, 247, 69, 36, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32760, 6791, 1340, 303, 111, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32756, 12199, 4001, 1311, 409, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32587, 18629, 9274, 4310, 1850, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32629, 26313, 20065, 14971, 10936, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 20184, 7483, 3251, 1202, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 14557, 6140, 2480, 1740, 0],
+                rates: [2, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 23787, 15703, 9921, 6359, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26677, 20366, 16367, 11384, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [28940, 28764, 24908, 20463, 16584, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [32763, 29101, 25228, 22168, 18830, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32762, 30107, 25775, 23452, 20724, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 30790, 28828, 26696, 25308, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [8140, 3268, 848, 103, 36, 0],
+                rates: [3, 4, 3],
+            },
+            Initial {
+                inverse: [32764, 5718, 1157, 170, 60, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 9733, 3367, 1207, 406, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 16909, 8376, 4265, 2198, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 23574, 15752, 10431, 6631, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32763, 26001, 19545, 14111, 10249, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [32761, 28865, 25345, 22113, 19235, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [23710, 1354, 91, 32, 28, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32693, 3550, 513, 122, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32673, 6444, 1360, 342, 105, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32636, 13777, 5293, 1868, 628, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32053, 25812, 19613, 14610, 10887, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32763, 29760, 14259, 6107, 2268, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [29479, 23066, 14049, 11901, 8602, 0],
+                rates: [2, 5, 3],
+            },
+            Initial {
+                inverse: [32747, 23468, 19611, 16704, 10661, 0],
+                rates: [3, 3, 3],
+            },
+            Initial {
+                inverse: [32732, 28353, 23078, 20565, 17012, 0],
+                rates: [3, 2, 5],
+            },
+            Initial {
+                inverse: [32540, 30851, 28067, 24006, 19898, 0],
+                rates: [3, 5, 3],
+            },
+            Initial {
+                inverse: [31996, 31225, 28138, 24754, 22736, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32481, 31119, 28322, 25956, 23877, 0],
+                rates: [3, 2, 5],
+            },
+            Initial {
+                inverse: [32748, 31324, 30019, 29327, 27468, 0],
+                rates: [4, 5, 3],
+            },
+            Initial {
+                inverse: [23134, 9298, 1120, 224, 112, 0],
+                rates: [2, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 6062, 1374, 178, 51, 0],
+                rates: [3, 5, 4],
+            },
+            Initial {
+                inverse: [30528, 14347, 6038, 3199, 1803, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [29527, 20824, 14464, 10068, 6016, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32726, 25221, 19005, 14460, 10443, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [28998, 26633, 21594, 15630, 12237, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32758, 30061, 27421, 24752, 21559, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [21028, 1162, 95, 32, 28, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [30813, 3483, 374, 83, 36, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [31725, 8184, 2447, 869, 312, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32456, 17127, 7868, 3486, 1424, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32746, 26763, 21647, 17588, 14553, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32222, 31676, 27307, 24030, 13107, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31928, 30667, 28987, 20165, 16384, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32378, 31793, 31208, 21065, 17359, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32412, 32234, 31878, 31165, 25288, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32542, 32316, 31638, 29378, 28248, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32555, 32342, 31917, 31066, 30853, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [31928, 31508, 31088, 30247, 29407, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32161, 31858, 30948, 30341, 30037, 0],
+                rates: [2, 4, 5],
+            },
+            Initial {
+                inverse: [26390, 23971, 18473, 7037, 2419, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [31143, 27190, 18097, 13485, 8917, 0],
+                rates: [2, 5, 5],
+            },
+            Initial {
+                inverse: [32689, 26976, 22136, 18249, 15551, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31795, 29524, 26604, 24657, 21737, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31969, 30370, 27573, 25175, 21579, 0],
+                rates: [2, 4, 5],
+            },
+            Initial {
+                inverse: [30720, 26624, 18432, 16384, 14336, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32231, 30619, 27217, 26680, 24352, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [22357, 4323, 209, 46, 36, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [24995, 3422, 906, 249, 36, 0],
+                rates: [2, 5, 5],
+            },
+            Initial {
+                inverse: [32183, 12448, 3724, 745, 319, 0],
+                rates: [2, 4, 6],
+            },
+            Initial {
+                inverse: [30050, 17668, 6342, 3020, 1208, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32512, 28117, 22187, 18944, 16427, 0],
+                rates: [4, 5, 3],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26926, 12897, 5843, 2466, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 22881, 15694, 9528, 5846, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 27209, 19597, 13659, 9819, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 27646, 23169, 18026, 13800, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 29837, 25607, 22262, 18538, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32764, 30998, 28757, 25541, 23419, 0],
+                rates: [3, 5, 3],
+            },
+            Initial {
+                inverse: [32764, 30103, 27989, 25445, 23166, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32760, 31424, 30241, 28232, 26613, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [30060, 9131, 1465, 433, 183, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 16106, 5931, 1931, 656, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 20231, 11504, 6088, 2693, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 23538, 16269, 10436, 6265, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26510, 19920, 14606, 10148, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 27350, 22320, 17320, 13106, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [32743, 29606, 26359, 23513, 20696, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [23604, 6662, 1593, 447, 166, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32746, 13968, 4843, 1629, 565, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32730, 20508, 11112, 5595, 2527, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32623, 23952, 15849, 9891, 5782, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32202, 27717, 22337, 17478, 13323, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [32508, 16384, 10663, 5461, 3901, 0],
+                rates: [1, 5, 6],
+            },
+            Initial {
+                inverse: [32764, 24959, 11582, 4798, 1981, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 17292, 8669, 4489, 2595, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 24301, 15820, 9996, 6297, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26730, 20883, 15570, 11405, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 28110, 23551, 19300, 15389, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [31396, 31120, 26743, 23112, 19545, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 29445, 26315, 23141, 20433, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32758, 30842, 28973, 27036, 25168, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [12872, 8044, 1111, 234, 36, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 11339, 3166, 785, 224, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 13473, 5138, 1946, 850, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 19774, 10767, 5596, 2841, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 24137, 16517, 10847, 6961, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26188, 19956, 14689, 10490, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32699, 29463, 25877, 22291, 19117, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [21985, 2770, 390, 86, 36, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32581, 6775, 1233, 284, 85, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32676, 11344, 3603, 1147, 364, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32741, 17787, 8236, 3491, 1381, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32418, 25972, 19561, 14350, 10388, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 19964, 8234, 3527, 1463, 0],
+                rates: [3, 3, 3],
+            },
+            Initial {
+                inverse: [32764, 15538, 7651, 3926, 2365, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 24258, 16642, 10827, 6959, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26595, 21085, 15822, 11528, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32478, 28314, 23332, 19227, 15404, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 29038, 25148, 21637, 18324, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 29673, 26544, 23277, 20306, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32643, 31185, 29363, 27347, 25494, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [9964, 6759, 1067, 195, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 8856, 2373, 630, 158, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 12909, 5706, 2279, 976, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 19654, 11020, 6061, 3074, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 24262, 17112, 11354, 7072, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 25784, 19766, 14486, 10273, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32735, 28684, 24931, 21651, 18462, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [24394, 2028, 168, 39, 35, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32759, 4805, 695, 131, 36, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32742, 8702, 2325, 630, 168, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [32742, 16105, 6727, 2647, 946, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32724, 24359, 17146, 11775, 7972, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 21118, 8985, 3591, 1772, 0],
+                rates: [3, 3, 3],
+            },
+            Initial {
+                inverse: [32381, 17599, 9129, 5251, 3543, 0],
+                rates: [3, 3, 3],
+            },
+            Initial {
+                inverse: [32764, 23957, 16751, 11377, 7865, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 27009, 21431, 16640, 12961, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32738, 29127, 25564, 21295, 17147, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [30922, 30642, 27577, 23370, 20342, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32057, 31893, 28207, 26762, 24137, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [32743, 31714, 30619, 29686, 28706, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [17167, 5471, 742, 189, 36, 0],
+                rates: [2, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 7282, 1905, 483, 116, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [32714, 13640, 6011, 2821, 1386, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32707, 20271, 12029, 6911, 4087, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 24878, 17881, 12450, 8303, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32440, 26477, 20744, 15940, 12432, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32754, 29504, 26094, 23090, 20267, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [24645, 1236, 88, 32, 28, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32630, 4415, 636, 109, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32123, 8790, 2645, 827, 274, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [32528, 16663, 7473, 3228, 1320, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32668, 25737, 19595, 14806, 11400, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 25478, 11830, 6015, 2236, 0],
+                rates: [2, 3, 3],
+            },
+            Initial {
+                inverse: [32660, 20504, 15174, 10450, 7607, 0],
+                rates: [1, 3, 3],
+            },
+            Initial {
+                inverse: [31379, 28702, 21133, 15146, 10694, 0],
+                rates: [3, 3, 3],
+            },
+            Initial {
+                inverse: [32645, 29223, 27247, 20561, 16844, 0],
+                rates: [2, 3, 6],
+            },
+            Initial {
+                inverse: [32754, 28627, 24529, 22603, 19649, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [32344, 30442, 27556, 23719, 20663, 0],
+                rates: [4, 5, 6],
+            },
+            Initial {
+                inverse: [31972, 30676, 28538, 26469, 23308, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32361, 31585, 30193, 28984, 27705, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [29257, 3611, 936, 201, 67, 0],
+                rates: [1, 5, 5],
+            },
+            Initial {
+                inverse: [32725, 8277, 2257, 1119, 612, 0],
+                rates: [2, 3, 3],
+            },
+            Initial {
+                inverse: [32743, 15322, 8333, 4497, 2443, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32600, 23864, 15371, 9450, 5593, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32703, 25971, 20357, 14375, 10544, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32372, 27513, 21633, 16327, 12553, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32757, 30121, 27631, 25498, 23467, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [23667, 1652, 51, 32, 28, 0],
+                rates: [3, 4, 3],
+            },
+            Initial {
+                inverse: [32443, 5819, 1002, 151, 36, 0],
+                rates: [3, 5, 4],
+            },
+            Initial {
+                inverse: [32130, 11236, 3600, 1188, 422, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [32369, 18746, 9854, 4842, 2280, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32627, 27629, 23072, 19119, 15887, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 27473, 11939, 4642, 1918, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 21394, 13261, 7845, 4200, 0],
+                rates: [2, 4, 5],
+            },
+            Initial {
+                inverse: [32733, 26751, 16906, 10288, 6309, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26404, 22913, 15841, 11177, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32762, 29898, 24273, 20241, 16075, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32764, 31142, 29678, 25249, 23050, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32763, 28875, 26693, 23363, 20652, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32763, 30201, 29062, 25235, 23655, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32704, 8252, 1363, 397, 113, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 15786, 4770, 1242, 347, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 18776, 9018, 4376, 1675, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 20562, 11611, 6185, 3766, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32762, 23975, 15638, 10676, 5913, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 25217, 18586, 12101, 7121, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32738, 27985, 22054, 16372, 11905, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [24427, 6619, 912, 140, 42, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32673, 11103, 2516, 547, 154, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32762, 16315, 6256, 2040, 460, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32737, 20806, 10151, 4557, 1659, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32612, 24548, 15728, 8927, 4254, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 27192, 11023, 4555, 1947, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 16569, 7675, 3629, 2264, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 25391, 14646, 9174, 5568, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32752, 27077, 20506, 14966, 11073, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 27947, 22921, 18788, 14490, 0],
+                rates: [4, 5, 4],
+            },
+            Initial {
+                inverse: [31246, 30318, 26149, 22269, 18611, 0],
+                rates: [3, 5, 4],
+            },
+            Initial {
+                inverse: [32544, 29851, 26107, 22256, 19431, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32727, 30186, 27456, 25048, 22289, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [7137, 6422, 463, 119, 36, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 12126, 2875, 630, 142, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 13053, 4731, 1823, 687, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 19751, 9922, 4758, 2205, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 23251, 14746, 9178, 5263, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 25334, 18210, 12273, 8048, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32727, 28181, 23176, 18280, 13784, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [25142, 2478, 179, 38, 34, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 6609, 888, 137, 36, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 11192, 3165, 740, 173, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32758, 17448, 7417, 2880, 957, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32739, 23664, 15689, 9724, 5565, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 21778, 8268, 3899, 1550, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 14209, 6839, 3316, 1931, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 24142, 14821, 8958, 5147, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 26235, 20480, 14920, 10355, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [32761, 27674, 22849, 18056, 13881, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 28627, 24468, 20414, 16811, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32758, 29691, 26223, 22322, 19259, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32223, 30922, 28723, 26260, 24149, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [6257, 5956, 511, 163, 36, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 9897, 2222, 457, 96, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 12723, 5555, 2391, 981, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 19304, 10432, 5302, 2624, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 24089, 16413, 10496, 6075, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32764, 25260, 18571, 13042, 8660, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32699, 27402, 22425, 17994, 14251, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [27639, 2246, 132, 32, 28, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 5431, 726, 113, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32758, 9034, 2381, 576, 130, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 16099, 6401, 2302, 706, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32759, 22970, 14752, 8969, 5230, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 19552, 8530, 3550, 1590, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 14005, 6588, 3741, 2415, 0],
+                rates: [2, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 23022, 15240, 8948, 5517, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 25827, 19449, 14282, 9663, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31811, 28541, 24089, 18716, 14228, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31946, 28585, 24608, 19779, 15785, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31472, 31110, 28346, 27196, 24503, 0],
+                rates: [2, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 31090, 29774, 27913, 26231, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [25279, 4745, 328, 66, 36, 0],
+                rates: [3, 2, 3],
+            },
+            Initial {
+                inverse: [32764, 8572, 2060, 422, 86, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 12431, 5299, 2257, 960, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 18467, 9701, 5168, 2720, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32762, 24003, 16357, 10578, 6346, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [32755, 25468, 18491, 13600, 9320, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32683, 28576, 24419, 20377, 16973, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [28207, 1642, 95, 32, 28, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32763, 4851, 520, 91, 36, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32735, 8766, 2309, 626, 133, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [32731, 15707, 6388, 2335, 778, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32693, 23528, 15759, 10265, 6639, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 20783, 9466, 4811, 2273, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 14761, 9226, 4906, 3044, 0],
+                rates: [3, 3, 3],
+            },
+            Initial {
+                inverse: [31886, 27522, 18182, 11839, 7602, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 27416, 24483, 17885, 12970, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 28498, 23875, 20730, 17767, 0],
+                rates: [3, 5, 6],
+            },
+            Initial {
+                inverse: [32694, 29896, 26887, 24049, 20565, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32466, 29595, 26704, 23622, 20629, 0],
+                rates: [3, 5, 4],
+            },
+            Initial {
+                inverse: [32484, 31146, 28789, 27146, 25451, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [28398, 4029, 466, 70, 36, 0],
+                rates: [2, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 8315, 2218, 559, 175, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 12893, 5853, 2765, 1288, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [31812, 22593, 13468, 7683, 4460, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 24861, 18153, 12255, 8491, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [31887, 26956, 20776, 15877, 11539, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 30140, 26644, 23726, 21355, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [23173, 1593, 105, 32, 28, 0],
+                rates: [4, 3, 4],
+            },
+            Initial {
+                inverse: [32726, 5341, 810, 128, 36, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32694, 9385, 2728, 820, 276, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32167, 17020, 7765, 3437, 1491, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32501, 24929, 18160, 12946, 9269, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+    [
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 25782, 9557, 3000, 876, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 12318, 5862, 2784, 716, 0],
+                rates: [2, 5, 3],
+            },
+            Initial {
+                inverse: [28290, 27598, 12761, 3521, 1667, 0],
+                rates: [3, 2, 3],
+            },
+            Initial {
+                inverse: [32649, 20539, 16978, 10092, 5343, 0],
+                rates: [2, 4, 6],
+            },
+            Initial {
+                inverse: [32040, 29855, 26943, 11651, 10194, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32021, 7311, 455, 32, 28, 0],
+                rates: [2, 5, 6],
+            },
+            Initial {
+                inverse: [32764, 11608, 1692, 107, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32758, 9139, 1228, 219, 38, 0],
+                rates: [2, 3, 3],
+            },
+            Initial {
+                inverse: [31417, 14019, 3716, 1520, 169, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [28913, 23130, 15420, 13493, 9638, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [21329, 2051, 50, 32, 28, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [29985, 3671, 265, 32, 28, 0],
+                rates: [4, 3, 5],
+            },
+            Initial {
+                inverse: [30086, 9470, 1760, 251, 84, 0],
+                rates: [4, 2, 6],
+            },
+            Initial {
+                inverse: [31882, 13284, 2657, 1771, 886, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 26701, 8284, 2973, 1153, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 17291, 6663, 3204, 1511, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 22461, 13375, 6952, 3385, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [29829, 26530, 18296, 11446, 7410, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 26210, 19910, 16237, 9921, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32397, 29468, 24069, 18299, 13605, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [30886, 29558, 24687, 19926, 15720, 0],
+                rates: [4, 2, 5],
+            },
+            Initial {
+                inverse: [32231, 27933, 24710, 22024, 18801, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [4632, 4480, 142, 48, 36, 0],
+                rates: [1, 3, 3],
+            },
+            Initial {
+                inverse: [32764, 10833, 1439, 137, 36, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 11212, 3217, 719, 125, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 15192, 5322, 1751, 365, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 20460, 9988, 4194, 1489, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31999, 20966, 12088, 6768, 2683, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [32583, 24276, 16522, 11907, 7200, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [22575, 1703, 76, 32, 28, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 4539, 275, 32, 28, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 7458, 1023, 106, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 11421, 2460, 406, 36, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32235, 16953, 5935, 1677, 430, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [30720, 8192, 6144, 4096, 2048, 0],
+                rates: [1, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 23082, 7303, 2943, 1099, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 14157, 5797, 2588, 1279, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 22283, 12708, 6041, 2804, 0],
+                rates: [3, 4, 3],
+            },
+            Initial {
+                inverse: [32659, 28218, 19550, 12907, 8190, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 27445, 22222, 16786, 11920, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 28543, 23071, 18449, 14522, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32593, 29807, 25394, 21013, 17158, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32263, 30328, 26424, 22484, 19120, 0],
+                rates: [4, 5, 3],
+            },
+            Initial {
+                inverse: [4091, 4061, 195, 32, 28, 0],
+                rates: [2, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 9055, 1268, 140, 36, 0],
+                rates: [3, 3, 4],
+            },
+            Initial {
+                inverse: [32764, 11078, 3939, 1138, 315, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 16022, 6860, 2791, 936, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 21772, 12160, 6071, 2726, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 22656, 14404, 8060, 4149, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32763, 24591, 16847, 11241, 7269, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [23931, 1669, 80, 32, 28, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 3835, 257, 36, 32, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32763, 6656, 1027, 135, 36, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 11806, 2888, 551, 79, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32607, 19081, 8726, 3443, 1107, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 20075, 7636, 2708, 1033, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 16157, 6368, 3863, 2116, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 20982, 13948, 7173, 4107, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32758, 26948, 18535, 13290, 8402, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [31251, 26858, 21643, 16419, 11177, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [30982, 26911, 21961, 18477, 12857, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32219, 30095, 27055, 24996, 20089, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32756, 29059, 26710, 23991, 20836, 0],
+                rates: [4, 2, 5],
+            },
+            Initial {
+                inverse: [21313, 6028, 489, 51, 36, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 9491, 1559, 223, 36, 0],
+                rates: [3, 3, 6],
+            },
+            Initial {
+                inverse: [32764, 12919, 4305, 1447, 464, 0],
+                rates: [4, 3, 6],
+            },
+            Initial {
+                inverse: [32764, 17581, 8275, 3489, 1501, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32472, 23208, 14188, 8128, 4197, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 23949, 16469, 11496, 7263, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32763, 25398, 19723, 15003, 11082, 0],
+                rates: [4, 5, 5],
+            },
+            Initial {
+                inverse: [25516, 1712, 70, 32, 28, 0],
+                rates: [4, 4, 6],
+            },
+            Initial {
+                inverse: [32761, 4046, 247, 40, 36, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [32763, 7389, 1160, 170, 36, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32574, 13754, 4348, 1272, 295, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32093, 20352, 10557, 4737, 2177, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+        [
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 18425, 6963, 2382, 790, 0],
+                rates: [3, 3, 5],
+            },
+            Initial {
+                inverse: [32764, 13976, 6423, 2926, 1335, 0],
+                rates: [2, 4, 4],
+            },
+            Initial {
+                inverse: [32709, 26834, 16048, 7228, 3958, 0],
+                rates: [1, 4, 4],
+            },
+            Initial {
+                inverse: [32764, 25638, 20420, 13836, 8595, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 27291, 22116, 16628, 13174, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32260, 29658, 25398, 22203, 18064, 0],
+                rates: [3, 4, 3],
+            },
+            Initial {
+                inverse: [32015, 30168, 26044, 21891, 18603, 0],
+                rates: [3, 5, 5],
+            },
+            Initial {
+                inverse: [32648, 30791, 28270, 25782, 23022, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [23351, 4681, 332, 67, 36, 0],
+                rates: [3, 4, 6],
+            },
+            Initial {
+                inverse: [32764, 8389, 1647, 370, 84, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32764, 11339, 3881, 1315, 499, 0],
+                rates: [2, 4, 4],
+            },
+            Initial {
+                inverse: [32065, 20435, 9890, 4228, 1908, 0],
+                rates: [3, 4, 4],
+            },
+            Initial {
+                inverse: [32744, 23102, 14409, 8069, 4762, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32269, 25768, 18430, 13451, 9318, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32751, 29196, 23480, 19444, 17031, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [22674, 1302, 62, 32, 28, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [32449, 4184, 456, 49, 36, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32549, 7666, 1297, 280, 36, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32265, 14006, 4493, 1239, 330, 0],
+                rates: [4, 4, 5],
+            },
+            Initial {
+                inverse: [32271, 21620, 12753, 7207, 3809, 0],
+                rates: [4, 4, 4],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+            Initial {
+                inverse: [27307, 21845, 16384, 10923, 5461, 0],
+                rates: [3, 4, 5],
+            },
+        ],
+    ],
+];
 pub(super) const UV_BASE: [[Initial<4>; 12]; 4] = [
     [
         Initial {
@@ -9572,8 +13912,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    13_062_416_227_455_334_373,
-    280_942_729_345_615_893,
-    10_733_361_469_411_578_875,
-    9_546_796_054_531_169_925,
+    2_961_185_087_296_850_622,
+    16_961_514_839_461_540_216,
+    6_185_726_203_247_623_904,
+    4_980_764_124_783_063_077,
 ];

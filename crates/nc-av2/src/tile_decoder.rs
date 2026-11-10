@@ -15,6 +15,7 @@ use crate::block_coder::{
 use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
+use crate::coeff::LevelCoding;
 use crate::deblock::{self, DeblockParams};
 use crate::entropy::Reader;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
@@ -22,7 +23,7 @@ use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
 use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::{PartitionReader, SUPERBLOCK};
-use crate::transform::{PlaneQindex, QuantDeltas};
+use crate::transform::{Dequantizer, PlaneQindex, QuantDeltas};
 use crate::tx_partition::{self, Layout};
 use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
@@ -50,8 +51,8 @@ pub(crate) struct TileParams {
     pub tx_set: TxSetMode,
     /// The sequence's motion-vector reference lists.
     pub reference_lists: ListConfig,
-    /// Luma DC parities are hidden (`allow_parity_hiding`).
-    pub parity_hiding: bool,
+    /// How lossy luma levels are coded (parity hiding, TCQ).
+    pub levels: LevelCoding,
 }
 
 /// Where a block's predictions come from.
@@ -78,7 +79,7 @@ struct TileDecoder<'r> {
     /// Each plane's qindex (dequantization and deblocking).
     plane_qindex: PlaneQindex,
     tx_set: TxSetMode,
-    parity_hiding: bool,
+    level_coding: LevelCoding,
     reference: Option<InterReference<'r>>,
     /// Fixed probabilities of the per-block filter symbol.
     filter_symbols: FilterSymbols,
@@ -171,7 +172,7 @@ pub(crate) fn decode(
         qindex: params.qindex,
         plane_qindex: PlaneQindex::new(params.qindex, params.quant_deltas),
         tx_set: params.tx_set,
-        parity_hiding: params.parity_hiding,
+        level_coding: params.levels,
         reference,
         filter_symbols: FilterSymbols::new(),
         state: BlockState::new(width, height, params.reference_lists)?,
@@ -499,15 +500,20 @@ impl TileDecoder<'_> {
                     tx,
                     context,
                     self.qindex,
-                    (self.tx_set, self.parity_hiding),
+                    (self.tx_set, self.level_coding),
                 )?;
                 let coded = levels.iter().any(|&c| c != 0);
                 if coded {
                     let residual = &mut self.residual[..area];
-                    transform::reconstruct(
+                    let dequantizer = if self.level_coding == LevelCoding::Tcq && plane == 0 {
+                        Dequantizer::Tcq
+                    } else {
+                        Dequantizer::Plain
+                    };
+                    transform::reconstruct_with(
                         &self.dsp,
                         (tx, tx_type),
-                        levels,
+                        (levels, dequantizer),
                         self.plane_qindex.of(index),
                         residual,
                     )?;

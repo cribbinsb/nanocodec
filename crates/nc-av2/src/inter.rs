@@ -704,6 +704,7 @@ fn encode_inter_impl(
         chroma_delta_q: false,
         dc_delta_q: false,
         parity_hiding: false,
+        tcq: crate::sequence::TcqFrames::Off,
         reference_lists: crate::mv_refs::ListConfig::BASIC,
     };
     let header = crate::frame_header::InterHeader {
@@ -712,7 +713,7 @@ fn encode_inter_impl(
         quant_deltas: QuantDeltas::NONE,
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
-        parity_hiding: false,
+        levels: crate::coeff::LevelCoding::Plain,
         refresh_flags: 255,
         reference: None,
         adaptive_cdf,

@@ -265,15 +265,19 @@ fn written_entropy_context_matches_the_block() {
 }
 
 /// Luma blocks of every set mode round-trip with each type our encoder may
-/// give them, through both the fixed and the adaptive models.
+/// give them, through both the fixed and the adaptive models, plain and
+/// trellis-coded (TCQ's state-selected models and paired remainders).
 #[test]
 fn typed_luma_blocks_round_trip_in_every_set() {
     let mut rng = Lcg(23);
-    for set in [
+    for (set, coding) in [
         TxSetMode::Full,
         TxSetMode::IntraDctAdst,
         TxSetMode::IntraDct,
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|set| [(set, LevelCoding::Plain), (set, LevelCoding::Tcq)])
+    {
         for adaptive in [false, true] {
             let mut cases = Vec::new();
             for tx in TxSize::ALL {
@@ -300,7 +304,7 @@ fn typed_luma_blocks_round_trip_in_every_set() {
                 let kind = Kind {
                     set,
                     tx_type: *tx_type,
-                    parity_hiding: false,
+                    levels: coding,
                 };
                 write_typed(&mut writer, block, *tx, *ctx, 100, kind).unwrap();
             }
@@ -312,11 +316,11 @@ fn typed_luma_blocks_round_trip_in_every_set() {
             for (tx, ctx, block, tx_type) in &cases {
                 let mut decoded = vec![0; tx.coded_len()];
                 let read_type =
-                    read_typed(&mut reader, &mut decoded, *tx, *ctx, 100, (set, false)).unwrap();
+                    read_typed(&mut reader, &mut decoded, *tx, *ctx, 100, (set, coding)).unwrap();
                 assert_eq!(
                     (&decoded, read_type),
                     (block, *tx_type),
-                    "{set:?} {tx:?} {ctx:?}"
+                    "{set:?} {coding:?} {tx:?} {ctx:?}"
                 );
             }
         }
@@ -332,7 +336,7 @@ fn full_set_rejects_types_outside_the_subset() {
     let full = |tx_type| Kind {
         set: TxSetMode::Full,
         tx_type,
-        parity_hiding: false,
+        levels: LevelCoding::Plain,
     };
     let inter = Context {
         is_inter: true,

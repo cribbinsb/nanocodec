@@ -56,6 +56,10 @@ pub struct TileCdfs {
     pub base: [[Cdf<4>; 20]; 5],
     /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][a][b][0]` (q selected at construction; a/b are array axes).
     pub base_lf: [[Cdf<6>; 33]; 5],
+    /// AVM `av2_default_coeff_base_multi_cdfs[q][a][b][1]` (q selected at construction; a/b are array axes).
+    pub base_tcq: [[Cdf<4>; 20]; 5],
+    /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][a][b][1]` (q selected at construction; a/b are array axes).
+    pub base_lf_tcq: [[Cdf<6>; 33]; 5],
     /// AVM `av2_default_coeff_base_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
     pub uv_base: [Cdf<4>; 12],
     /// AVM `av2_default_coeff_base_lf_multi_uv_cdfs[q][a]` (q selected at construction; a/b are array axes).
@@ -179,6 +183,8 @@ impl TileCdfs {
             uv_base_lf_eob: defaults::UV_BASE_LF_EOB[q].map(Initial::build),
             base: defaults::BASE[q].map(|value| value.map(Initial::build)),
             base_lf: defaults::BASE_LF[q].map(|value| value.map(Initial::build)),
+            base_tcq: defaults::BASE_TCQ[q].map(|value| value.map(Initial::build)),
+            base_lf_tcq: defaults::BASE_LF_TCQ[q].map(|value| value.map(Initial::build)),
             uv_base: defaults::UV_BASE[q].map(Initial::build),
             uv_base_lf: defaults::UV_BASE_LF[q].map(Initial::build),
             br: defaults::BR[q].map(Initial::build),
@@ -289,6 +295,16 @@ impl TileCdfs {
             }
         }
         for v0 in &mut self.base_lf {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.base_tcq {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.base_lf_tcq {
             for v1 in v0 {
                 v1.restart_adaptation();
             }
@@ -497,6 +513,16 @@ mod tests {
                 }
             }
             for v0 in &mut models.base_lf {
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
+            }
+            for v0 in &mut models.base_tcq {
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
+            }
+            for v0 in &mut models.base_lf_tcq {
                 for v1 in v0 {
                     trace(v1, &mut hash);
                 }

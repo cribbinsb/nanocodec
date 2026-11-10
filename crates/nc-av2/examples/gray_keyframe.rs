@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         chroma_delta_q: false,
         dc_delta_q: false,
         parity_hiding: false,
+        tcq: nc_av2::sequence::TcqFrames::Off,
         reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
     };
     let mut packet = Vec::new();
@@ -55,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             quant_deltas: nc_av2::transform::QuantDeltas::NONE,
             transform_select: false,
             tx_set: nc_av2::tx_type::TxSetMode::IntraDct,
-            parity_hiding: false,
+            levels: nc_av2::coeff::LevelCoding::Plain,
             deblock: nc_av2::deblock::DeblockParams::OFF,
             cdef: nc_av2::cdef::CdefParams::OFF,
         };

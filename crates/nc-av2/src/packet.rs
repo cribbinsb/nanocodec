@@ -31,15 +31,16 @@ pub fn coded_size(width: usize, height: usize) -> (usize, usize) {
 
 /// The video sequence header for visible `width` x `height` pictures with
 /// `layering` and motion-vector reference lists `reference_lists`. Frames
-/// may code a chroma quantizer delta (one bit per frame when zero), and
-/// hide luma DC parities when `parity_hiding`.
+/// may code a chroma quantizer delta (one bit per frame when zero), hide
+/// luma DC parities when `parity_hiding`, and signal TCQ per frame when
+/// `tcq`.
 #[must_use]
 pub fn sequence_header(
     width: usize,
     height: usize,
     layering: sequence::Layering,
     reference_lists: ListConfig,
-    parity_hiding: bool,
+    (parity_hiding, tcq): (bool, bool),
 ) -> sequence::SequenceHeader {
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
@@ -57,6 +58,11 @@ pub fn sequence_header(
         chroma_delta_q: true,
         dc_delta_q: true,
         parity_hiding,
+        tcq: if tcq {
+            sequence::TcqFrames::Signalled
+        } else {
+            sequence::TcqFrames::Off
+        },
         reference_lists,
     }
 }

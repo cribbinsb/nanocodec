@@ -382,6 +382,13 @@ Additional native AV2 modules reference the same pinned release:
   the `setup_loopfilter` header syntax, reimplemented and checked bit-exact
   against avmdec and dav2d on encoded streams.
 
+- `src/coeff/tcq.rs`: trellis-coded quantisation of `av2/common/quant_common.c`
+  (`tcq_init_state`, `tcq_next_state`, `tcq_quant`), `quant_common.h`
+  (`tcq_enable`) and the TCQ high-range and dequantisation paths of
+  `av2/decoder/decodetxb.c`, reimplemented in Rust; the encoder's 8-state
+  Viterbi search is our own. Checked against avmdec and dav2d on encoded
+  streams.
+
 - `src/cdef.rs`: CDEF of `av2/common/cdef.c` and `cdef_block.c`
   (`av2_cdef_compute_sb_list`, `is_8x8_block_skip`, `adjust_strength`,
   `av2_cdef_filter_fb`) and the `setup_cdef` header syntax, on nc-dsp's

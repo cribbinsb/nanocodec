@@ -9,6 +9,7 @@ use crate::block_coder::{
 use crate::cdef::{self, CdefParams};
 use crate::cdf_models::TileCdfs;
 use crate::chroma_weight::{self, ChromaWeight};
+use crate::coeff::LevelCoding;
 use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader, REFERENCE_SLOTS, REFRESH_ALL};
@@ -16,7 +17,7 @@ use crate::interp_filter::FrameFilter;
 use crate::mv_refs::{self, InterMode, ListConfig};
 use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
-use crate::sequence::{Layering, SequenceHeader};
+use crate::sequence::{Layering, SequenceHeader, TcqFrames};
 use crate::transform::{self, PlaneQindex, QuantDeltas};
 use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
@@ -88,6 +89,7 @@ nc_encoder::param_group! {
         cross_frame_cdf: 1.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0; only inter pictures pass theirs on) instead of the defaults; needs av2.cdf_adaptation. Default 1 (vs 0, no CPU): J_real TRAIN proxy-6 -3.4% BETTER (full -3.1% / low -3.7%, every clip better), VAL -2.6% BETTER (full -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y -2.7%, NEG -3.1%; static_otw_homes390 +3.0% alone), no guard, periodic-key pulse -0.14 dB; long GOP (one key, 600 f) YUV +0.07..+0.19 dB per 200 frames, no drift",
         ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
         parity_hiding: 0.0, [0.0, 1.0], "the sequence enables parity hiding and lossy frames use it (allow_parity_hiding): luma transforms other than IDTX with more than four positions and at least four nonzero levels after DC leave the DC level's parity to the sum of those levels; the encoder fixes a disagreeing parity by the one-level move of least squared error plus lambda times approximate rate. Default 0: J_real TRAIN -0.3% BETTER (quality -0.4%, dCPU +1.1%: key frames +5-6%, P +1%) but VAL +0.1% WORSE (static +0.8%)",
+        tcq: 0.0, [0.0, 2.0], "trellis-coded quantisation of lossy luma (enable_tcq per frame, tcq_mode): 0 off, 1 every lossy frame, 2 inter frames only; the luma levels of each transform are chosen by an 8-state Viterbi search over the two interleaved quantizers (distortion plus lambda times rate), and frames using it never hide parities. Default 0: with 2, J_real TRAIN proxy-6 quality full -2.9% / low -2.3% but P-frame instructions +72-75% (trials are searched exactly), J +4.6% at k 0.1; key frames cost +239% with 1",
         skip_mode: 0.0, [0.0, 1.0], "inter frames with one fixed filter enable skip mode (skip_mode_flag): a block may code the same-reference compound NEAR_NEARMV of its skip-mode list (two neighbouring vectors averaged, MULTITAP_SHARP) with one flag and a DRL index, chosen where it predicts more cheaply than the single-reference choice by error plus signalling",
         skip_mode_candidates: 2.0, [1.0, 6.0], "leading skip-mode list entries each block ranks (av2.skip_mode); rounded",
         drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
@@ -291,10 +293,25 @@ fn layering(config: &EncoderConfig) -> Layering {
 
 impl Av2Backend {
     /// Whether inter frames start from their reference's final CDFs.
-    /// Whether this frame hides luma DC parities (`av2.parity_hiding`;
-    /// lossy frames of a sequence that enables it).
-    fn parity_hiding_enabled(&self) -> bool {
-        self.sequence.parity_hiding && self.params.parity_hiding >= 0.5 && self.qindex != 0
+    /// How this frame codes its lossy luma levels: trellis-coded where
+    /// `av2.tcq` covers the frame (1 every lossy frame, 2 inter frames
+    /// only), else with hidden DC parities where `av2.parity_hiding` is on;
+    /// lossless frames are plain.
+    fn level_coding(&self) -> LevelCoding {
+        let tcq_frames = match self.params.tcq.round() as u8 {
+            0 => false,
+            1 => true,
+            _ => !self.key,
+        };
+        if self.qindex == 0 {
+            LevelCoding::Plain
+        } else if tcq_frames && self.sequence.tcq == TcqFrames::Signalled {
+            LevelCoding::Tcq
+        } else if self.sequence.parity_hiding && self.params.parity_hiding >= 0.5 {
+            LevelCoding::ParityHiding
+        } else {
+            LevelCoding::Plain
+        }
     }
 
     /// Whether this frame enables skip mode (`av2.skip_mode`): inter frames
@@ -760,7 +777,10 @@ impl CodecBackend for Av2Backend {
                 config.height,
                 layering(config),
                 reference_lists(&ToolParams::from_overrides(&config.params)),
-                ToolParams::from_overrides(&config.params).parity_hiding >= 0.5,
+                {
+                    let tools = ToolParams::from_overrides(&config.params);
+                    (tools.parity_hiding >= 0.5, tools.tcq >= 0.5)
+                },
             ),
             references: FrameReferences::FLAT,
         })
@@ -1005,7 +1025,7 @@ impl CodecBackend for Av2Backend {
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             tx_set: self.tx_set,
-            parity_hiding: self.parity_hiding_enabled(),
+            levels: self.level_coding(),
             inter_tx: InterTxSearch {
                 candidates: inter_tx.candidates(),
                 min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
@@ -1118,7 +1138,7 @@ impl CodecBackend for Av2Backend {
                     quant_deltas: self.quant_deltas,
                     transform_select: self.qindex != 0,
                     tx_set: self.tx_set,
-                    parity_hiding: self.parity_hiding_enabled(),
+                    levels: self.level_coding(),
                     adaptive_cdf,
                     deblock: self.deblock,
                     cdef: self.cdef,
@@ -1133,7 +1153,7 @@ impl CodecBackend for Av2Backend {
                 quant_deltas: self.quant_deltas,
                 transform_select: self.qindex != 0,
                 tx_set: self.tx_set,
-                parity_hiding: self.parity_hiding_enabled(),
+                levels: self.level_coding(),
                 refresh_flags,
                 reference,
                 adaptive_cdf,
