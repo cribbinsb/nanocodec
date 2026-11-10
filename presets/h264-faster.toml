@@ -5,6 +5,16 @@
 # Jetson, CBR 600 kbps rung, chart clips: see the handoff for fps and BD.
 quant.trellis = 0
 decision.subpel_quarter_needs_half_move = 1
+# h264-fast's pins of the Default's pre-quality-set values (so the streams do
+# not move with the Default); the window width is set below.
+decision.codec_fullpel_probe = 0
+decision.refine_cheap_vector = 0
+decision.subpel_walk = 0
+decision.intra_gate_variance = 50.412422
+h264.intra4x4_all_modes = 0
+analysis.mixed_motion = 0
+quant.trellis_lambda_scale = 1
+h264.split_gate_lambda = 0
 # Residual and partition work skipped on near-zero residual and flat MBs.
 h264.inter_zero_luma_scale = 2
 h264.split_gate_satd = 96
