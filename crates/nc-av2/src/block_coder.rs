@@ -2652,7 +2652,7 @@ impl BlockCoder {
         source: &Picture,
         recon: &mut Picture,
         intra: bool,
-        storage: &mut nc_dsp::CdefSource,
+        scratch: &mut cdef::CdefScratch,
     ) -> CdefParams {
         if self.lossless() {
             return CdefParams::OFF;
@@ -2667,7 +2667,14 @@ impl BlockCoder {
                 if search {
                     cdef::random_indices(random, params, &mut self.cdef_indices);
                 }
-                cdef::filter_picture(recon, &self.state, &self.cdef_indices, params, dsp, storage);
+                cdef::filter_picture(
+                    recon,
+                    &self.state,
+                    &self.cdef_indices,
+                    params,
+                    dsp,
+                    &mut scratch.source,
+                );
                 params
             }
             (None, CdefMode::Model) => cdef::choose_and_filter(
@@ -2678,7 +2685,7 @@ impl BlockCoder {
                 step,
                 intra,
                 dsp,
-                storage,
+                scratch,
             ),
             (None, CdefMode::Search(options)) => cdef::search_and_filter(
                 source,
@@ -2690,7 +2697,7 @@ impl BlockCoder {
                 options,
                 lambda,
                 dsp,
-                storage,
+                scratch,
             ),
         };
         self.cdef_params

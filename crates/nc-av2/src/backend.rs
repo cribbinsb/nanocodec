@@ -244,8 +244,9 @@ pub struct Av2Backend {
     /// `decision.psy_strength`, which the filter search shares with the
     /// engine's ranking.
     psy_strength: f32,
-    /// CDEF's padded copy of the unfiltered plane, reused across frames.
-    cdef_source: nc_dsp::CdefSource,
+    /// CDEF's copy of the unfiltered plane and the search's buffers, reused
+    /// across frames.
+    cdef_scratch: crate::cdef::CdefScratch,
     /// `MSE_Y / MSE_C` of the last committed frame, measured while
     /// `av2.chroma_weight_adapt` is on.
     chroma_error_ratio: Option<f64>,
@@ -631,7 +632,7 @@ impl CodecBackend for Av2Backend {
             tx_set: TxSetMode::IntraDct,
             frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
             psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
-            cdef_source: nc_dsp::CdefSource::new(),
+            cdef_scratch: crate::cdef::CdefScratch::default(),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
             dsp: nc_dsp::Dsp::new(),
@@ -936,7 +937,7 @@ impl CodecBackend for Av2Backend {
         }
         self.cdef = if self.params.cdef >= 0.5 {
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.cdef(source, recon, self.key, &mut self.cdef_source)
+            coder.cdef(source, recon, self.key, &mut self.cdef_scratch)
         } else {
             CdefParams::OFF
         };

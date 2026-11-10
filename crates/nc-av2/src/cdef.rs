@@ -722,7 +722,7 @@ pub(crate) fn choose_and_filter(
     step: f32,
     intra: bool,
     dsp: &Dsp,
-    storage: &mut CdefSource,
+    scratch: &mut CdefScratch,
 ) -> CdefParams {
     let (model, damping) = model_strengths(step, intra);
     if model.is_off() {
@@ -748,7 +748,7 @@ pub(crate) fn choose_and_filter(
             planes,
             (1, |_: &Unit| 0),
             dsp,
-            storage,
+            scratch,
         );
         errors[1] < errors[0]
     };
@@ -768,7 +768,7 @@ pub(crate) fn choose_and_filter(
         return CdefParams::OFF;
     }
     let params = CdefParams::with_sets(damping, &[set]).expect("strengths within syntax range");
-    apply(picture, &units, params, dsp, storage);
+    apply(picture, &units, params, dsp, &mut scratch.source);
     params
 }
 
@@ -825,6 +825,17 @@ pub(crate) struct SearchOptions {
     pub row_period: usize,
 }
 
+/// The CDEF search's reusable buffers, kept by the backend across frames.
+#[derive(Debug, Default)]
+pub(crate) struct CdefScratch {
+    /// The unfiltered plane the filter reads.
+    pub source: CdefSource,
+    /// One candidate's trial filtering of a plane ([`unit_errors`]). Kept,
+    /// and only grown, so a frame does not zero-fill a new plane-sized
+    /// buffer per plane (~0.6% of x86 instructions in `memset`).
+    trial: Vec<u8>,
+}
+
 /// The encoder's strength search: measure every luma and chroma candidate
 /// (around the quantiser model, `step` on AV1's `ac_qlookup` scale) per
 /// filter block on every `row_period`-th row of units, choose up to
@@ -845,7 +856,7 @@ pub(crate) fn search_and_filter(
     options: SearchOptions,
     lambda: f64,
     dsp: &Dsp,
-    storage: &mut CdefSource,
+    scratch: &mut CdefScratch,
 ) -> CdefParams {
     let (model, damping) = model_strengths(step, intra);
     let luma = candidates(model.luma, &LUMA_PRIMARIES, &LUMA_SECONDARIES);
@@ -884,7 +895,7 @@ pub(crate) fn search_and_filter(
             planes,
             (coded.len(), row),
             dsp,
-            storage,
+            scratch,
         )
     });
     let [luma_errors, chroma_errors] = &tables;
@@ -923,7 +934,7 @@ pub(crate) fn search_and_filter(
             .expect("filtered units have an index");
     }
     let params = CdefParams::with_sets(damping, &sets).expect("strengths within syntax range");
-    apply(picture, &units, params, dsp, storage);
+    apply(picture, &units, params, dsp, &mut scratch.source);
     params
 }
 
@@ -939,10 +950,13 @@ fn unit_errors(
     planes: &[PlaneIndex],
     (rows, row): (usize, impl Fn(&Unit) -> usize),
     dsp: &Dsp,
-    storage: &mut CdefSource,
+    scratch: &mut CdefScratch,
 ) -> Vec<u64> {
     let mut errors = vec![0; rows * candidates.len()];
-    let mut filtered = Vec::new();
+    let CdefScratch {
+        source: storage,
+        trial,
+    } = scratch;
     for &plane in planes {
         let unfiltered = picture.plane(plane).view();
         let original = source.plane(plane).view();
@@ -950,7 +964,10 @@ fn unit_errors(
         storage.fill_from(&unfiltered);
         let side = UNIT >> usize::from(plane != PlaneIndex::Y);
         // Only refreshed rows are read, so earlier contents may stay.
-        filtered.resize(width * height, 0);
+        if trial.len() < width * height {
+            trial.resize(width * height, 0);
+        }
+        let filtered = &mut trial[..width * height];
         let measured_rows = unit_rows(units, plane, side);
         for (index, &candidate) in candidates.iter().enumerate() {
             let measured = if candidate.is_off() {
@@ -963,10 +980,10 @@ fn unit_errors(
                 for &y in &measured_rows {
                     filtered[y * width..(y + 1) * width].copy_from_slice(unfiltered.row(y));
                 }
-                let mut out = PlaneViewMut::new(&mut filtered, width, width, height)
+                let mut out = PlaneViewMut::new(filtered, width, width, height)
                     .expect("a plane-sized buffer");
                 filter_units(dsp, storage, &mut out, units, damping, plane, |_| candidate);
-                PlaneView::new(&filtered, width, width, height).expect("a plane-sized buffer")
+                PlaneView::new(filtered, width, width, height).expect("a plane-sized buffer")
             };
             for unit in units {
                 errors[row(unit) * candidates.len() + index] +=
