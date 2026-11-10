@@ -227,6 +227,10 @@ impl InterTxTypes {
 
 /// Native AV2 backend on the shared engine.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent per-stream and per-frame switches"
+)]
 pub struct Av2Backend {
     /// Coded picture size: the visible size padded to whole 8x8 blocks.
     coded_width: usize,
@@ -279,6 +283,9 @@ pub struct Av2Backend {
     sequence: SequenceHeader,
     /// The current frame's temporal layer, reference slot and refreshes.
     references: FrameReferences,
+    /// Lossy frames code superblock quantizer deltas
+    /// ([`CodecBackend::enable_block_qp`]).
+    block_qp: bool,
 }
 
 /// The sequence's layering for `config`: layered and long-term-reference
@@ -332,6 +339,13 @@ impl Av2Backend {
 
     fn cross_frame_cdf(&self) -> bool {
         self.params.cross_frame_cdf >= 0.5 && self.params.cdf_adaptation >= 0.5
+    }
+
+    /// The frame header's `delta_q` (`log2(delta_q_res)`, coded 0): lossy
+    /// frames code superblock deltas once the engine enabled block QP;
+    /// lossless frames have no delta syntax.
+    fn frame_delta_q(&self) -> Option<u8> {
+        (self.block_qp && self.qindex != 0).then_some(0)
     }
 
     /// Start the frame's block coder with `options`, from the inherited
@@ -641,6 +655,11 @@ impl CodecBackend for Av2Backend {
     /// state crosses frames); `commit_frame` advances the order hint.
     const RECODE: bool = true;
 
+    /// Superblock quantizer deltas (`delta_q`, [`crate::delta_q`]): one
+    /// qindex per 64x64 superblock, set by its first block.
+    const SUPPORTS_BLOCK_QP: bool = true;
+    const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
+
     /// Exact-rank pruning off: at 1.1, `J_real` proxy-4 J-full +0.3% /
     /// J-low +0.3% (the static clip gave no curve) for -2.0% P
     /// instructions; outside the near-free bar the engine default met on
@@ -784,6 +803,7 @@ impl CodecBackend for Av2Backend {
                 },
             ),
             references: FrameReferences::FLAT,
+            block_qp: false,
         })
     }
 
@@ -817,6 +837,10 @@ impl CodecBackend for Av2Backend {
 
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
         self.random = Some(rng);
+    }
+
+    fn enable_block_qp(&mut self) {
+        self.block_qp = true;
     }
 
     /// The shared kernel that computes the frame's filter exactly; motion
@@ -1012,6 +1036,7 @@ impl CodecBackend for Av2Backend {
             lambda_per_step_squared: f64::from(self.params.lambda_per_step_squared),
             rounding: self.rounding(),
             quant_deltas: self.quant_deltas,
+            delta_q: self.frame_delta_q().is_some(),
             filter: self.frame_filter,
             skip_mode: self
                 .skip_mode_enabled()
@@ -1079,6 +1104,7 @@ impl CodecBackend for Av2Backend {
         recon: &mut Picture,
     ) {
         let coder = self.coder();
+        coder.set_block_offset(decision.qp_offset);
         let position = (block.x, block.y);
         match (decision.mode, reference) {
             (PredictionMode::Inter(mv), Some(reference)) => {
@@ -1145,6 +1171,7 @@ impl CodecBackend for Av2Backend {
                     adaptive_cdf,
                     deblock: self.deblock,
                     cdef: self.cdef,
+                    delta_q: self.frame_delta_q(),
                 },
                 &tile,
             )
@@ -1165,6 +1192,7 @@ impl CodecBackend for Av2Backend {
                 cdef: self.cdef,
                 filter: self.frame_filter,
                 skip_mode: self.skip_mode_enabled(),
+                delta_q: self.frame_delta_q(),
             };
             packet::inter(
                 &self.sequence,
@@ -1463,6 +1491,39 @@ mod tests {
             recons.push(bytes(encoder.reconstruction()));
         }
         assert_ne!(recons[0], recons[1], "the filter must change the picture");
+    }
+
+    /// Block AQ codes superblock quantizer deltas (`delta_q`) that our
+    /// decoder follows exactly (dequantization and per-block deblocking),
+    /// and changes the stream; without AQ the header codes none.
+    #[test]
+    fn block_qp_streams_reconstruct_exactly_and_differ() {
+        let packets = |aq_strength: f32| {
+            let mut config = config();
+            (config.width, config.height, config.quantizer) = (192, 128, 150);
+            config.params.set("rate.aq_strength", aq_strength);
+            config.params.set("rate.aq_max_offset", 12.0);
+            let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+            let mut decoder = crate::Decoder::default();
+            (0..4)
+                .map(|frame| {
+                    // A flat left half beside the moving pattern.
+                    let mut source = moving(192, 128, frame);
+                    for plane in PlaneIndex::ALL {
+                        let mut view = source.plane_mut(plane).view_mut();
+                        let half = view.width() / 2;
+                        for y in 0..view.height() {
+                            view.row_mut(y)[..half].fill(90 + frame as u8);
+                        }
+                    }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder.decode_ref(&packet.data).unwrap();
+                    assert_eq!(bytes(decoded), bytes(encoder.reconstruction()));
+                    packet.data
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(packets(0.0), packets(3.0));
     }
 
     /// A pattern scrolling by whole samples, so inter frames use vectors.

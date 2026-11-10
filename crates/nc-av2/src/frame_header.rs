@@ -54,6 +54,9 @@ pub struct KeyframeHeader {
     /// (`allow_parity_hiding`) or trellis-coded (`tcq_mode`), each only in
     /// sequences that enable it; lossless frames are plain.
     pub levels: LevelCoding,
+    /// Superblock quantizer deltas (`delta_q_present`): `log2(delta_q_res)`
+    /// when coded, `None` without; lossless frames have none.
+    pub delta_q: Option<u8>,
 }
 
 fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
@@ -82,6 +85,13 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
     }
     if frame.quantizer == 0 && frame.cdef.is_on() {
         return Err(DecodeError::Malformed("AV2 lossless frames have no CDEF"));
+    }
+    if frame.delta_q.is_some_and(|res_log2| {
+        frame.quantizer == 0 || res_log2 >= 1 << crate::delta_q::DELTA_Q_RES_BITS
+    }) {
+        return Err(DecodeError::Malformed(
+            "AV2 quantizer deltas need a lossy frame and a coded resolution",
+        ));
     }
     // Without DC deltas the steps are equal: U's DC takes its AC delta.
     let deltas = frame.quant_deltas;
@@ -149,7 +159,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
     bits.put_bit(false); // segmentation_enabled
     bits.put_bit(false); // using_qmatrix
     if frame.quantizer != 0 {
-        bits.put_bit(false); // delta_q_present
+        write_delta_q_present(&mut bits, frame.delta_q);
         write_level_coding(&mut bits, seq, frame.levels);
         frame.deblock.write(&mut bits);
         frame.cdef.write(&mut bits, seq.single_picture);
@@ -179,6 +189,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             adaptive_cdf: false,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            delta_q: None,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -210,8 +221,13 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     let quant_deltas = read_quant_deltas(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
-    let (deblock, cdef, transform_select, levels) =
-        read_lossy_tools(&mut bits, seq, (quantizer, seq.single_picture))?;
+    let LossyTools {
+        delta_q,
+        levels,
+        deblock,
+        cdef,
+        transform_select,
+    } = read_lossy_tools(&mut bits, seq, (quantizer, seq.single_picture))?;
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
         if bits.read_bit()? {
@@ -229,6 +245,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             deblock,
             cdef,
             levels,
+            delta_q,
         },
         bits.position() / 8,
     ))
@@ -290,6 +307,8 @@ pub struct InterHeader {
     pub skip_mode: bool,
     /// How lossy luma levels are coded, as [`KeyframeHeader::levels`].
     pub levels: LevelCoding,
+    /// Superblock quantizer deltas, as [`KeyframeHeader::delta_q`].
+    pub delta_q: Option<u8>,
 }
 
 fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
@@ -305,6 +324,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             adaptive_cdf: frame.adaptive_cdf,
             deblock: frame.deblock,
             cdef: frame.cdef,
+            delta_q: frame.delta_q,
         },
     )?;
     if seq.single_picture {
@@ -397,7 +417,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bit(false); // segmentation
     bits.put_bit(false); // quantization matrix
     if frame.quantizer != 0 {
-        bits.put_bit(false); // delta-Q
+        write_delta_q_present(&mut bits, frame.delta_q);
         write_level_coding(&mut bits, seq, frame.levels);
         frame.deblock.write(&mut bits);
         frame.cdef.write(&mut bits, false);
@@ -412,28 +432,57 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     Ok(bits.into_bytes())
 }
 
+/// The tools a lossy frame codes after its quantizer, as read.
+struct LossyTools {
+    delta_q: Option<u8>,
+    levels: LevelCoding,
+    deblock: DeblockParams,
+    cdef: CdefParams,
+    transform_select: bool,
+}
+
 /// The tools a lossy frame (`quantizer` nonzero) codes after its
-/// quantizer: `delta_q_present` (off), the level coding, deblocking, CDEF
-/// (`single`: of a single picture) and the transform mode; lossless frames
-/// have none of them.
+/// quantizer: `delta_q_present` (with `delta_q_res`), the level coding,
+/// deblocking, CDEF (`single`: of a single picture) and the transform mode;
+/// lossless frames have none of them.
 fn read_lossy_tools(
     bits: &mut BitReader<'_>,
     seq: &SequenceHeader,
     (quantizer, single): (u8, bool),
-) -> Result<(DeblockParams, CdefParams, bool, LevelCoding)> {
+) -> Result<LossyTools> {
     if quantizer == 0 {
-        return Ok((
-            DeblockParams::OFF,
-            CdefParams::OFF,
-            false,
-            LevelCoding::Plain,
-        ));
+        return Ok(LossyTools {
+            delta_q: None,
+            levels: LevelCoding::Plain,
+            deblock: DeblockParams::OFF,
+            cdef: CdefParams::OFF,
+            transform_select: false,
+        });
     }
-    fixed(bits, 0, 1, "AV2 delta quantizers")?;
+    let delta_q = if bits.read_bit()? {
+        Some(bits.read_bits(crate::delta_q::DELTA_Q_RES_BITS)? as u8)
+    } else {
+        None
+    };
     let levels = read_level_coding(bits, seq)?;
     let deblock = DeblockParams::read(bits)?;
     let cdef = CdefParams::read(bits, single)?;
-    Ok((deblock, cdef, bits.read_bit()?, levels))
+    Ok(LossyTools {
+        delta_q,
+        levels,
+        deblock,
+        cdef,
+        transform_select: bits.read_bit()?,
+    })
+}
+
+/// `delta_q_present`, then `log2(delta_q_res)` when present (AVM
+/// `read_uncompressed_header`, after the quantizer matrices).
+fn write_delta_q_present(bits: &mut BitWriter, delta_q: Option<u8>) {
+    bits.put_bit(delta_q.is_some());
+    if let Some(res_log2) = delta_q {
+        bits.put_bits(u32::from(res_log2), crate::delta_q::DELTA_Q_RES_BITS);
+    }
 }
 
 /// A lossy frame's `tcq_mode` (coded only when the sequence lets each
@@ -507,6 +556,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             cdef: CdefParams::OFF,
             filter: FrameFilter::Fixed(InterpFilter::Regular),
             skip_mode: false,
+            delta_q: None,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -555,8 +605,13 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     let quant_deltas = read_quant_deltas(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
-    let (deblock, cdef, transform_select, levels) =
-        read_lossy_tools(&mut bits, seq, (quantizer, false))?;
+    let LossyTools {
+        delta_q,
+        levels,
+        deblock,
+        cdef,
+        transform_select,
+    } = read_lossy_tools(&mut bits, seq, (quantizer, false))?;
     fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
     let skip_mode = bits.read_bit()?;
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
@@ -580,6 +635,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         filter,
         skip_mode,
         levels,
+        delta_q,
     };
     validate_inter(seq, frame)?;
     Ok((frame, bits.position() / 8))
@@ -698,6 +754,7 @@ mod tests {
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
+                    delta_q: None,
                 };
                 let bytes = write_keyframe(&sequence, key).unwrap();
                 assert_eq!(
@@ -719,6 +776,7 @@ mod tests {
                     cdef: CdefParams::OFF,
                     filter: FrameFilter::Fixed(InterpFilter::Regular),
                     skip_mode: false,
+                    delta_q: None,
                 };
                 let filters = [
                     InterpFilter::Regular,
@@ -775,6 +833,7 @@ mod tests {
                 cdef: CdefParams::OFF,
                 filter: FrameFilter::Fixed(InterpFilter::Regular),
                 skip_mode: false,
+                delta_q: None,
             };
             let bytes = write_inter(&seq, frame).unwrap();
             assert_eq!(parse_inter(&seq, &bytes).unwrap(), (frame, bytes.len()));
@@ -822,6 +881,7 @@ mod tests {
             adaptive_cdf: true,
             deblock: DeblockParams::from_qindex(120),
             cdef: CdefParams::OFF,
+            delta_q: None,
         };
         let inter = InterHeader {
             order_hint: 1,
@@ -838,6 +898,7 @@ mod tests {
             cdef: CdefParams::OFF,
             filter: FrameFilter::Fixed(InterpFilter::Regular),
             skip_mode: false,
+            delta_q: None,
         };
         (key, inter)
     }
@@ -969,6 +1030,7 @@ mod tests {
                     cdef: CdefParams::OFF,
                     filter: FrameFilter::Fixed(InterpFilter::Regular),
                     skip_mode: false,
+                    delta_q: None,
                 };
                 let prefix = write_inter(&seq, frame).unwrap();
                 assert_eq!(prefix, INTER_REFERENCE[index]);
@@ -1032,6 +1094,7 @@ mod tests {
                         adaptive_cdf: false,
                         deblock: DeblockParams::OFF,
                         cdef: CdefParams::OFF,
+                        delta_q: None,
                     };
                     let prefix = write_keyframe(&seq, frame).unwrap();
                     for len in 0..prefix.len() {

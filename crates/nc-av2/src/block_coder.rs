@@ -16,6 +16,7 @@ use crate::coeff::trellis::{CodedBlock, TrellisQuantizer};
 use crate::coeff::{LevelCoding, LevelStats};
 use crate::coeff_trim::{Trim, TrimOptions};
 use crate::deblock::{BlockEdges, DeblockParams};
+use crate::delta_q::SuperblockQindex;
 use crate::entropy::Writer;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
@@ -165,6 +166,9 @@ pub(crate) struct CoderOptions {
     pub rounding: [transform::Rounding; TxSize::ALL.len()],
     /// The frame's quantizer offsets (header `quant_deltas`).
     pub quant_deltas: QuantDeltas,
+    /// The frame codes superblock quantizer deltas (`delta_q_present`,
+    /// [`crate::delta_q`]): blocks follow [`BlockCoder::set_block_offset`].
+    pub delta_q: bool,
     /// The frame's interpolation filter mode (inter pictures).
     pub filter: FrameFilter,
     /// Inter-picture blocks may code skip mode (`skip_mode_flag`), each
@@ -479,10 +483,48 @@ impl BlockCoding {
     }
 }
 
+/// The quantizer-dependent tools of one qindex: its per-plane quantizers
+/// and the Lagrange multipliers of trimming, the trellis, parity hiding and
+/// TCQ, which scale with its step ([`quantizer_settings`]).
+#[derive(Debug, Clone, Copy)]
+struct QuantizerSettings {
+    qindex: PlaneQindex,
+    trim: Option<Trim>,
+    trellis: Option<TrellisLambdas>,
+    parity_hiding: Option<f64>,
+    tcq: Option<TcqSearch>,
+}
+
+/// The [`QuantizerSettings`] of a block coded at `qindex` in a frame with
+/// `options`.
+fn quantizer_settings(options: &CoderOptions, qindex: u8) -> QuantizerSettings {
+    let lambda = options.lambda_per_step_squared * pixel_step(qindex) * pixel_step(qindex);
+    let chroma_weight = options.chroma_weight;
+    QuantizerSettings {
+        qindex: PlaneQindex::new(qindex, options.quant_deltas),
+        trim: options.trim.map(|trim| Trim {
+            lambda,
+            chroma_weight,
+            options: trim,
+        }),
+        trellis: options
+            .trellis
+            .map(|trellis| trellis_lambdas(trellis, lambda, chroma_weight)),
+        parity_hiding: (options.levels == LevelCoding::ParityHiding).then_some(lambda),
+        tcq: (options.levels == LevelCoding::Tcq).then(|| TcqSearch {
+            lambda: lambda as f32 * options.trellis.map_or(1.0, |t| t.lambda_scale),
+            prune_bits: options.tcq_prune_bits,
+        }),
+    }
+}
+
 /// Forward and inverse transform of one transform block, with its scratch.
 #[derive(Debug)]
 struct Quantizer {
     dsp: Dsp,
+    /// The frame's base qindex, which selects the coefficient models.
+    frame_qindex: u8,
+    /// The quantizer of the block being coded, per plane.
     qindex: PlaneQindex,
     rounding: [transform::Rounding; TxSize::ALL.len()],
     trim: Option<Trim>,
@@ -520,29 +562,49 @@ struct Quantizer {
 
 impl Quantizer {
     fn new(
-        qindex: PlaneQindex,
+        frame_qindex: u8,
         rounding: [transform::Rounding; TxSize::ALL.len()],
-        (trim, trellis): (Option<Trim>, Option<TrellisLambdas>),
-        (zero_test, parity_hiding, tcq): (bool, Option<f64>, Option<TcqSearch>),
+        settings: QuantizerSettings,
+        zero_test: bool,
         texture_zero_scale: Option<f32>,
     ) -> Self {
-        Self {
+        let mut quantizer = Self {
             dsp: Dsp::new(),
-            qindex,
+            frame_qindex,
+            qindex: settings.qindex,
             rounding,
-            trim: trim.filter(|_| qindex.luma.ac != 0),
-            trellis: trellis.filter(|_| qindex.luma.ac != 0),
+            trim: None,
+            trellis: None,
             search: TrellisQuantizer::default(),
             zero_test,
-            parity_hiding,
-            tcq: tcq.filter(|_| qindex.luma.ac != 0),
+            parity_hiding: None,
+            tcq: None,
             tcq_search: TcqQuantizer::default(),
             texture_zero_scale,
             residual: vec![0; MAX_PLANE_AREA],
             coefficients: vec![0; TxSize::Tx64.coded_len()],
             dequantized: vec![0; TxSize::Tx64.coded_len()],
             inverse: vec![0; MAX_PLANE_AREA],
-        }
+        };
+        quantizer.configure(settings);
+        quantizer
+    }
+
+    /// Quantize at `settings` from now on (a block's own qindex).
+    fn configure(&mut self, settings: QuantizerSettings) {
+        let QuantizerSettings {
+            qindex,
+            trim,
+            trellis,
+            parity_hiding,
+            tcq,
+        } = settings;
+        let lossy = qindex.luma.ac != 0;
+        self.qindex = qindex;
+        self.trim = trim.filter(|_| lossy);
+        self.trellis = trellis.filter(|_| lossy);
+        self.parity_hiding = parity_hiding;
+        self.tcq = tcq.filter(|_| lossy);
     }
 
     /// Quantize the difference between `source` (`plane` at `position`) and
@@ -645,7 +707,7 @@ impl Quantizer {
             let block = CodedBlock {
                 tx,
                 context: rate.context,
-                qindex: self.qindex.luma.ac,
+                qindex: self.frame_qindex,
                 steps: qindex,
                 kind: coeff::Kind {
                     set: rate.set,
@@ -668,7 +730,7 @@ impl Quantizer {
             let block = CodedBlock {
                 tx,
                 context: rate.context,
-                qindex: self.qindex.luma.ac,
+                qindex: self.frame_qindex,
                 steps: qindex,
                 kind: coeff::Kind {
                     set: rate.set,
@@ -827,7 +889,13 @@ impl Quantizer {
 /// Encoder state of one tile.
 #[derive(Debug)]
 pub(crate) struct BlockCoder {
+    /// The frame's base qindex (lossless test, coefficient models, CDEF).
     qindex: u8,
+    /// The qindex of the block being coded (its quantizers and λ): the
+    /// frame's, or its superblock's with [`CoderOptions::delta_q`].
+    block_qindex: u8,
+    /// The superblock quantizer deltas' state ([`crate::delta_q`]).
+    superblock_qindex: SuperblockQindex,
     key: bool,
     options: CoderOptions,
     /// Chroma squared error in luma units for the block decisions
@@ -919,11 +987,11 @@ impl BlockCoder {
         if matches!(options.cdef, CdefMode::Search(_)) && qindex != 0 {
             writer.record();
         }
-        let plane_qindex = PlaneQindex::new(qindex, options.quant_deltas);
-        let lambda = options.lambda_per_step_squared * pixel_step(qindex) * pixel_step(qindex);
         let chroma_weight = options.chroma_weight;
         Ok(Self {
             qindex,
+            block_qindex: qindex,
+            superblock_qindex: SuperblockQindex::new(qindex, options.delta_q.then_some(0)),
             key,
             options,
             chroma_weight,
@@ -932,26 +1000,10 @@ impl BlockCoder {
             partitions: PartitionWriter::new(width, height)?,
             state: BlockState::new(width, height, options.reference_lists)?,
             quantizer: Quantizer::new(
-                plane_qindex,
+                qindex,
                 options.rounding,
-                (
-                    options.trim.map(|trim| Trim {
-                        lambda,
-                        chroma_weight,
-                        options: trim,
-                    }),
-                    options
-                        .trellis
-                        .map(|trellis| trellis_lambdas(trellis, lambda, chroma_weight)),
-                ),
-                (
-                    !key,
-                    (options.levels == LevelCoding::ParityHiding).then_some(lambda),
-                    (options.levels == LevelCoding::Tcq).then(|| TcqSearch {
-                        lambda: lambda as f32 * options.trellis.map_or(1.0, |t| t.lambda_scale),
-                        prune_bits: options.tcq_prune_bits,
-                    }),
-                ),
+                quantizer_settings(&options, qindex),
+                !key,
                 options.zero_test_texture_scale.filter(|_| !key),
             ),
             prediction: Default::default(),
@@ -1003,8 +1055,52 @@ impl BlockCoder {
     /// # Errors
     /// Rejects a position off the superblock grid.
     pub fn begin_superblock(&mut self, x: usize, y: usize) -> Result<()> {
+        self.superblock_qindex.start_superblock();
         self.partitions.begin_superblock(x);
         self.state.motion.begin_superblock(x, y)
+    }
+
+    /// Code the next block `offset` native qindex steps from the frame's:
+    /// the first block of a superblock sets the superblock's qindex (with
+    /// [`CoderOptions::delta_q`]), later ones inherit it.
+    pub fn set_block_offset(&mut self, offset: i16) {
+        let qindex = self.superblock_qindex.block_qindex(self.qindex, offset);
+        self.quantize_at(qindex);
+    }
+
+    /// Point the quantizers and λ at `qindex`.
+    fn quantize_at(&mut self, qindex: u8) {
+        if qindex != self.block_qindex {
+            self.block_qindex = qindex;
+            self.quantizer
+                .configure(quantizer_settings(&self.options, qindex));
+        }
+    }
+
+    /// The superblock quantizer delta of a block of side `size` whose
+    /// `skip_txfm` is `skip`, after its CDEF index (AVM
+    /// `read_delta_q_params`). Trials price it; [`Self::commit_delta_q`]
+    /// records it once the block is final.
+    fn write_delta_q(&mut self, size: usize, skip: bool) -> Result<()> {
+        if self
+            .superblock_qindex
+            .codes_delta(size == crate::partition::SUPERBLOCK, skip)
+        {
+            self.superblock_qindex
+                .write(&mut self.writer, self.block_qindex)?;
+        }
+        Ok(())
+    }
+
+    /// The block of side `size` (`skip`: skipped) is final: a superblock's
+    /// first block that coded no delta keeps the inherited qindex, which
+    /// AV2 deblocking then reads as the block's own.
+    fn commit_delta_q(&mut self, size: usize, skip: bool) {
+        let coded = self
+            .superblock_qindex
+            .codes_delta(size == crate::partition::SUPERBLOCK, skip);
+        self.superblock_qindex.commit(self.block_qindex, coded);
+        self.quantize_at(self.superblock_qindex.current());
     }
 
     /// Code the engine's partition decision for a square node.
@@ -1024,8 +1120,14 @@ impl BlockCoder {
         }
     }
 
+    /// λ of the block being coded (at its own qindex).
     pub fn lambda(&self) -> f64 {
-        let step = pixel_step(self.qindex);
+        self.lambda_at(self.block_qindex)
+    }
+
+    /// λ of a block at `qindex`.
+    fn lambda_at(&self, qindex: u8) -> f64 {
+        let step = pixel_step(qindex);
         self.options.lambda_per_step_squared * step * step
     }
 
@@ -1163,6 +1265,7 @@ impl BlockCoder {
         let coded =
             self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
+        self.commit_delta_q(size, false);
         store_block(recon, (x, y), size, &coded);
         self.recycle(coded);
         self.state
@@ -1812,6 +1915,7 @@ impl BlockCoder {
                 .model(0, &IS_INTER[context], |m| &mut m.is_inter[context])?;
         }
         self.cdef_index((x, y), false);
+        self.write_delta_q(size, false)?;
         let lossless = self.lossless();
         intra_modes::write_block(&mut self.writer, lossless, modes, luma, chroma)?;
         if !lossless {
@@ -1949,6 +2053,7 @@ impl BlockCoder {
             chosen.as_ref().map(|(coded, layout)| (coded, *layout)),
         )?;
         let skip = chosen.is_none();
+        self.commit_delta_q(size, skip);
         let layout = chosen.as_ref().map_or_else(
             || skipped_layout(block_log2, self.lossless()),
             |&(_, layout)| layout,
@@ -2988,6 +3093,7 @@ impl BlockCoder {
                 &mut m.block_skip[skip_context]
             })?;
         self.cdef_index((x, y), residual.is_none());
+        self.write_delta_q(size, residual.is_none())?;
         match signal {
             Signal::Single {
                 mv,
@@ -3271,7 +3377,8 @@ impl BlockCoder {
         if self.lossless() {
             return CdefParams::OFF;
         }
-        let lambda = self.lambda();
+        // Frame-level filter: the frame's λ, whatever the last block's was.
+        let lambda = self.lambda_at(self.qindex);
         let dsp = &self.quantizer.dsp;
         let step = cdef_model_step(self.qindex);
         self.cdef_params = match (self.random.as_mut(), self.options.cdef) {

@@ -17,6 +17,7 @@ use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
 use crate::coeff::LevelCoding;
 use crate::deblock::{self, DeblockParams};
+use crate::delta_q::SuperblockQindex;
 use crate::entropy::Reader;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
@@ -53,6 +54,8 @@ pub(crate) struct TileParams {
     pub reference_lists: ListConfig,
     /// How lossy luma levels are coded (parity hiding, TCQ).
     pub levels: LevelCoding,
+    /// Superblock quantizer deltas: `log2(delta_q_res)` when coded.
+    pub delta_q: Option<u8>,
 }
 
 /// Where a block's predictions come from.
@@ -76,8 +79,13 @@ pub(crate) struct InterReference<'r> {
 struct TileDecoder<'r> {
     /// The frame's base qindex (lossless test, coefficient CDF category).
     qindex: u8,
-    /// Each plane's qindex (dequantization and deblocking).
+    /// The current block's qindex per plane (dequantization and
+    /// deblocking): the frame's, or its superblock's with deltas.
     plane_qindex: PlaneQindex,
+    /// The frame's quantizer offsets, applied to every block qindex.
+    quant_deltas: QuantDeltas,
+    /// The superblock quantizer deltas' state ([`crate::delta_q`]).
+    superblock_qindex: SuperblockQindex,
     tx_set: TxSetMode,
     level_coding: LevelCoding,
     reference: Option<InterReference<'r>>,
@@ -171,6 +179,8 @@ pub(crate) fn decode(
     let mut decoder = TileDecoder {
         qindex: params.qindex,
         plane_qindex: PlaneQindex::new(params.qindex, params.quant_deltas),
+        quant_deltas: params.quant_deltas,
+        superblock_qindex: SuperblockQindex::new(params.qindex, params.delta_q),
         tx_set: params.tx_set,
         level_coding: params.levels,
         reference,
@@ -199,6 +209,7 @@ pub(crate) fn decode(
     for y in (0..height).step_by(SUPERBLOCK) {
         for x in (0..width).step_by(SUPERBLOCK) {
             decoder.state.motion.begin_superblock(x, y)?;
+            decoder.superblock_qindex.start_superblock();
             partitions.read_superblock(&mut reader, x, y, &mut |reader, x, y, size| {
                 if x + size > width || y + size > height {
                     return Err(DecodeError::Unsupported(
@@ -255,16 +266,18 @@ impl TileDecoder<'_> {
         if is_inter {
             self.inter_block(reader, (x, y), size)
         } else {
-            self.read_cdef_index(reader, (x, y), false)?;
+            self.read_cdef_index(reader, ((x, y), size), false)?;
             self.intra_block(reader, (x, y), size)
         }
     }
 
-    /// `read_cdef`, after the block's skip flag (intra blocks never skip).
+    /// `read_cdef`, after the block's skip flag (intra blocks never skip),
+    /// then the superblock quantizer delta (`read_delta_q_params`), which
+    /// sets the qindex the block dequantizes and deblocks with.
     fn read_cdef_index(
         &mut self,
         reader: &mut Reader<'_>,
-        position: (usize, usize),
+        (position, size): ((usize, usize), usize),
         skip: bool,
     ) -> Result<()> {
         cdef::read_index(
@@ -274,7 +287,12 @@ impl TileDecoder<'_> {
             position,
             skip,
             self.cdef_defaults.as_deref_mut(),
-        )
+        )?;
+        let qindex = self
+            .superblock_qindex
+            .read(reader, size == SUPERBLOCK, skip)?;
+        self.plane_qindex = PlaneQindex::new(qindex, self.quant_deltas);
+        Ok(())
     }
 
     fn intra_block(
@@ -333,7 +351,7 @@ impl TileDecoder<'_> {
         let reference = self.reference.expect("inter blocks only in inter pictures");
         let skip_context = self.state.skip_context(x, y, size);
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
-        self.read_cdef_index(reader, (x, y), skip)?;
+        self.read_cdef_index(reader, ((x, y), size), skip)?;
         let (mode, mv) = self.read_vector(reader, (x, y), size)?;
         let filter = match reference.filter {
             FrameFilter::Fixed(filter) => filter,
@@ -364,7 +382,7 @@ impl TileDecoder<'_> {
         let reference = self.reference.expect("skip mode only in inter pictures");
         let skip_context = self.state.skip_context(x, y, size) + SKIP_MODE_SKIP_CONTEXTS;
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
-        self.read_cdef_index(reader, (x, y), skip)?;
+        self.read_cdef_index(reader, ((x, y), size), skip)?;
         let candidates = self.state.motion.skip_candidates(x, y, size)?;
         let index = mv_refs::read_skip_drl(reader, candidates.max_drl_bits)?;
         let pair = candidates.pair(index);

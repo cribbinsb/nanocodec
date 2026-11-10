@@ -9528,6 +9528,10 @@ pub(super) const CDEF_INDEX0: [Initial<2>; 4] = [
         rates: [1, 2, 3],
     },
 ];
+pub(super) const DELTA_Q: Initial<8> = Initial {
+    inverse: [16174, 9443, 6344, 4543, 3410, 2669, 2155, 0],
+    rates: [1, 3, 4],
+};
 pub(super) const SWITCHABLE_INTERP: [Initial<3>; 4] = [
     Initial {
         inverse: [2793, 20, 0],
@@ -13912,8 +13916,8 @@ pub(super) const BASE_LF_TCQ: [[[Initial<6>; 33]; 5]; 4] = [
 ];
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    6_662_406_281_451_994_302,
-    13_678_479_548_530_584_584,
-    10_427_619_667_091_972_692,
-    16_407_343_938_046_702_937,
+    2_424_810_029_735_014_194,
+    17_585_956_956_048_100_572,
+    3_788_897_492_358_744_080,
+    14_359_412_390_699_619_957,
 ];

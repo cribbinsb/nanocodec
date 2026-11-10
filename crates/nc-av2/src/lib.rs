@@ -11,6 +11,7 @@ pub mod obu;
 pub mod cdef;
 pub mod cdf_models;
 pub mod deblock;
+mod delta_q;
 pub mod entropy;
 pub mod frame_header;
 pub mod sequence;

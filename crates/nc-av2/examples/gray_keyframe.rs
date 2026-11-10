@@ -59,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             levels: nc_av2::coeff::LevelCoding::Plain,
             deblock: nc_av2::deblock::DeblockParams::OFF,
             cdef: nc_av2::cdef::CdefParams::OFF,
+            delta_q: None,
         };
         let mut payload = frame_header::write_keyframe(&sequence, frame)?;
         payload.extend(dc_tile::encode(dc)?);
