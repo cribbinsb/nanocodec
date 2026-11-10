@@ -47,7 +47,7 @@ has no threads), under V8 (node 22, cross-checked in headless Chromium). Decode:
 | AV1 | 276 | 727 | 26 / 46 | 75 / 160 |
 | VP9 | 336 | 942 | 24 | 70 |
 | AV2 | 224 | 677 | 18 | 56 |
-| VVC (experimental) | 214 | 585 | 35 / 50 | 112 / 170 |
+| VVC | 214 | 585 | 35 / 50 | 112 / 170 |
 
 WebAssembly takes 1.2–1.8x the native time to decode and 1.7–3.0x to encode. Method, both SIMD modules and raw
 data: [docs/results/](docs/results/README.md#in-the-browser-webassembly).
@@ -75,7 +75,7 @@ Our own Rust decoders, natively and in WebAssembly. 8-bit only (no 10-bit).
 | AV1 | Main profile, 8-bit 4:2:0: 176/176 libaom conformance vectors |
 | VP9 | Profile 0: 303/303 conformance vectors |
 | AV2 | Our streams, bit-exact with avmdec and dav2d |
-| VVC | Our streams, bit-exact with VVdeC and FFmpeg; Main-profile conformance in progress |
+| VVC | 8-bit Main: 9/9 official 8-bit conformance streams (ITU H.266.1) |
 
 Encoder output is also checked against the standard decoders (H.264: JM and FFmpeg; HEVC: HM and FFmpeg; AV1: aomdec
 and dav1d; VP9: vpxdec and FFmpeg; AV2: avmdec and dav2d; VVC: VVdeC and FFmpeg) by per-frame hashes against the
