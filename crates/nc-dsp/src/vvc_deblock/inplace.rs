@@ -11,7 +11,7 @@
 //! p7..p0 and q0..q7 are loaded as two vectors and transposed (twice 8x8).
 #![allow(unsafe_code, clippy::inline_always)]
 
-use super::{LumaFilter, VvcLumaEdge};
+use super::{EDGE_LINES, LUMA_REACH, LumaFilter, VvcLumaEdge};
 use crate::deblock::hevc::transpose;
 use crate::simd::{I16FilterLanes, I16x8Shuffles};
 
@@ -22,12 +22,22 @@ const POSITIONS: usize = 16;
 /// Lines per segment (each decides its own filter).
 const SEGMENT: usize = 4;
 
-/// Index of position `pos` (p7 = −8 … q7 = 7) of line `line`.
+/// Index of position `k` (p7 = 0 … q7 = 15) of line `line`, from the
+/// first line's p7 (`origin`): plain arithmetic, the range was checked once
+/// by [`checked_origin`].
 #[inline(always)]
-fn index(e: &VvcLumaEdge, line: usize, pos: isize) -> usize {
-    (e.base + line * e.along)
-        .checked_add_signed(pos * e.across as isize)
-        .expect("deblocking sample inside the plane")
+fn index(e: &VvcLumaEdge, origin: usize, line: usize, k: usize) -> usize {
+    origin + line * e.along + k * e.across
+}
+
+/// The first line's p7, after one check that every sample a call touches
+/// (p7..q7 of all eight lines, and each 8-sample row load) lies in `plane`.
+#[inline(always)]
+fn checked_origin(plane: &[u8], e: &VvcLumaEdge) -> usize {
+    let origin = e.base - LUMA_REACH * e.across;
+    let last = origin + (EDGE_LINES - 1) * e.along + (POSITIONS - 1) * e.across;
+    assert!(last < plane.len(), "deblocking sample inside the plane");
+    origin
 }
 
 /// Positions each side of the edge that a call reads and may write: p7..q7
@@ -46,19 +56,19 @@ fn reach(e: &VvcLumaEdge) -> usize {
 /// Positions p7..q7 of the 8 lines, one vector per position (index `k` is
 /// position `k − 8`); positions beyond [`reach`] stay zero.
 #[inline(always)]
-fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge) -> [V; POSITIONS] {
+fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge, origin: usize) -> [V; POSITIONS] {
     let mut out = [V::splat(0); POSITIONS];
     let reach = reach(e);
     let centre = POSITIONS / 2;
     if e.along == 1 {
         for k in centre - reach..centre + reach {
-            out[k] = V::load_u8(&plane[index(e, 0, k as isize - 8)..]);
+            out[k] = V::load_u8(&plane[index(e, origin, 0, k)..]);
         }
     } else {
         // Transposed blocks of 8 positions, from the first position read.
         for start in (centre - reach..centre + reach).step_by(LANES) {
             let block = transpose(std::array::from_fn(|line| {
-                V::load_u8(&plane[index(e, line, start as isize - 8)..])
+                V::load_u8(&plane[index(e, origin, line, start)..])
             }));
             out[start..start + LANES].copy_from_slice(&block);
         }
@@ -69,19 +79,24 @@ fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge) -> [V; POSITIONS] {
 /// Store positions p7..q7 (clamped to 8 bits) of the 8 lines, within
 /// [`reach`].
 #[inline(always)]
-fn store<V: I16x8Shuffles>(plane: &mut [u8], e: &VvcLumaEdge, values: &[V; POSITIONS]) {
+fn store<V: I16x8Shuffles>(
+    plane: &mut [u8],
+    e: &VvcLumaEdge,
+    origin: usize,
+    values: &[V; POSITIONS],
+) {
     let reach = reach(e);
     let centre = POSITIONS / 2;
     if e.along == 1 {
         for k in centre - reach..centre + reach {
-            values[k].store_u8_sat(&mut plane[index(e, 0, k as isize - 8)..]);
+            values[k].store_u8_sat(&mut plane[index(e, origin, 0, k)..]);
         }
     } else {
         for start in (centre - reach..centre + reach).step_by(LANES) {
             let block = &values[start..start + LANES];
             let rows = transpose::<V>(block.try_into().expect("8 positions"));
             for (line, row) in rows.iter().enumerate() {
-                let at = index(e, line, start as isize - 8);
+                let at = index(e, origin, line, start);
                 let mut bytes = [0u8; LANES];
                 row.store_u8_sat(&mut bytes);
                 plane[at..at + LANES].copy_from_slice(&bytes);
@@ -197,7 +212,8 @@ fn times<V: I16FilterLanes>(v: V, k: i16) -> V {
 /// V's ISA is enabled (dispatch contract); every index is bounds checked.
 #[inline(always)]
 pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &VvcLumaEdge) {
-    let values = load::<V>(plane, e);
+    let origin = checked_origin(plane, e);
+    let values = load::<V>(plane, e, origin);
     let p: [V; 8] = std::array::from_fn(|i| values[7 - i]);
     let q: [V; 8] = std::array::from_fn(|i| values[8 + i]);
     let filters = decide(&p, &q, e);
@@ -244,7 +260,7 @@ pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e
             }),
         );
     }
-    store(plane, e, &out);
+    store(plane, e, origin, &out);
 }
 
 /// §8.8.3.6.7: the long filter of `lengths` (3 or 7 per side).

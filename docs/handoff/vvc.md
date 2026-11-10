@@ -160,6 +160,26 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
   the per-index `checked_add_signed` bounds checks in `inplace::index`
   (one up-front range check would do). Each is an nc-dsp kernel change
   with checkasm and Jetson confirmation.
+- **Deblocking candidates, measured** (coordinator's three):
+  - one up-front bounds check in the in-place luma edge (`inplace::
+    checked_origin`; indices from the first line's p7 by plain arithmetic
+    instead of a `checked_add_signed` + `expect` per load/store): exact
+    (checkasm AVX2 + NEON, 24/24 identity), x86 luma edge -8.7%; Jetson
+    jperf 40 f vvc-fast instructions -0.68% / -0.87%, cycles -0.29% /
+    -0.79%; Default -0.40% / -0.54% instructions. Landed.
+  - an early decision from lines 0/3 before the full load: **not worth
+    it**. A diagnostic count (150 f, CBR 300, crowd / bodycam, Default and
+    Fast) found only 2-3% of luma edge calls where both segments filter
+    nothing (e.g. vvc-fast crowd 14.5k of 500k calls); 60-80% take the long
+    filter. Skipping the load for them saves at most ~0.1%.
+  - chroma in place: line-level profile (`CARGO_PROFILE_RELEASE_DEBUG=
+    line-tables-only`, 12 f crowd vvc-fast): the gather/store in
+    `filter.rs` is only ~0.5M per frame; the chroma kernel itself ~1.9M per
+    frame (81.5k calls of 2 lines at ~285 instructions). An in-place kernel
+    of all 4 chroma lines of an edge on lanes (one call instead of two, no
+    gather) might save ~1-1.5M per P frame (~1.5%). Not done.
+  - The luma kernel (~1400 instructions per 8-line edge, most edges long)
+    is now the bulk: the long filter's 16-position transposes and blends.
 - MTT (engine-partition agent, edf8f325) is parked: its scalar rectangular
   forward DCT (`codec_txfm/vvc_forward.rs`, plus a 4 KB zero fill per
   call) is most of `vvc.mtt` 1's +16-26%.
