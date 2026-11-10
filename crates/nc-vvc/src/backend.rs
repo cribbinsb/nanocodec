@@ -137,8 +137,9 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 };
 const PERIODIC_KEY_BOOST_SCALE: f64 = 0.7;
 
-/// How SAO parameters are searched (`vvc.sao_*`).
-#[derive(Debug, Clone, Copy)]
+/// How SAO parameters are searched (`vvc.sao_*`), and the classes reused
+/// between search pictures.
+#[derive(Debug)]
 struct SaoSearch {
     /// `vvc.sao_stats_row_step`: statistics on every Nth row.
     row_step: usize,
@@ -148,6 +149,11 @@ struct SaoSearch {
     luma_lambda_scale: f32,
     /// `vvc.sao_search_interval`: classes searched every Nth P picture.
     interval: u8,
+    /// The classes of the last searched picture, and those of the picture
+    /// being coded once it is a search picture (committed in
+    /// `commit_frame`, so a recode never sees them).
+    classes: Vec<crate::sao::Classes>,
+    pending: Option<Vec<crate::sao::Classes>>,
 }
 impl SaoSearch {
     fn new(params: &VvcParams) -> Self {
@@ -156,6 +162,8 @@ impl SaoSearch {
             skip_unchanged: params.sao_skip_unchanged >= 0.5,
             luma_lambda_scale: params.sao_luma_lambda_scale,
             interval: params.sao_search_interval.round() as u8,
+            classes: Vec::new(),
+            pending: None,
         }
     }
 }
@@ -205,11 +213,6 @@ pub struct VvcBackend {
     contexts: Contexts,
     chroma_search: bool,
     sao_search: SaoSearch,
-    /// The classes of the last searched picture (`vvc.sao_search_interval`),
-    /// and those of the picture being coded once it is a search picture
-    /// (committed in `commit_frame`, so a recode never sees them).
-    sao_classes: Vec<crate::sao::Classes>,
-    pending_sao_classes: Option<Vec<crate::sao::Classes>>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
@@ -331,8 +334,6 @@ impl CodecBackend for VvcBackend {
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
             sao_search: SaoSearch::new(&params),
-            sao_classes: Vec::new(),
-            pending_sao_classes: None,
             key_intra_search: crate::intra::DirectionSearch::Ranked {
                 angular_candidates: params.angular_candidates.round() as usize,
                 coarse_step: params.angular_step.round() as u8,
@@ -508,7 +509,7 @@ impl CodecBackend for VvcBackend {
         };
         self.items.clear();
         self.sao.clear();
-        self.pending_sao_classes = None;
+        self.sao_search.pending = None;
         self.alf.clear();
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
@@ -681,8 +682,8 @@ impl CodecBackend for VvcBackend {
         self.next_poc = self.poc.wrapping_add(1);
         let samples = self.geometry.coded_width * self.geometry.coded_height;
         self.inter_intra_search.commit(self.inter, samples);
-        if let Some(classes) = self.pending_sao_classes.take() {
-            self.sao_classes = classes;
+        if let Some(classes) = self.sao_search.pending.take() {
+            self.sao_search.classes = classes;
         }
     }
     fn end_frame(&mut self) -> Vec<u8> {
@@ -906,13 +907,13 @@ impl VvcBackend {
         let searched = !self.inter
             || self.sao_search.interval <= 1
             || self.poc.is_multiple_of(self.sao_search.interval)
-            || self.sao_classes.is_empty();
+            || self.sao_search.classes.is_empty();
         let skipped =
             (self.sao_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus());
         let search = crate::sao::Search {
             row_step: self.sao_search.row_step,
             skipped: skipped.as_deref(),
-            classes: (!searched).then_some(self.sao_classes.as_slice()),
+            classes: (!searched).then_some(self.sao_search.classes.as_slice()),
         };
         self.sao = crate::sao::decide(
             &self.dsp,
@@ -930,16 +931,19 @@ impl VvcBackend {
             // the last search's until it is coded again.
             let mut classes = crate::sao::classes(&self.sao);
             if let Some(skipped) = &skipped
-                && classes.len() == self.sao_classes.len()
+                && classes.len() == self.sao_search.classes.len()
             {
-                for ((class, old), &skip) in classes.iter_mut().zip(&self.sao_classes).zip(skipped)
+                for ((class, old), &skip) in classes
+                    .iter_mut()
+                    .zip(&self.sao_search.classes)
+                    .zip(skipped)
                 {
                     if skip {
                         *class = *old;
                     }
                 }
             }
-            self.pending_sao_classes = Some(classes);
+            self.sao_search.pending = Some(classes);
         }
     }
 
