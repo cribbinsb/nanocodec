@@ -661,8 +661,23 @@ impl CodecBackend for VvcBackend {
     // One `cu_qp_delta` per CTB quantization group; a 32x32 CTU repeats its
     // 64x64 square's offset (an exact, slightly redundant delta).
     const BLOCK_QP_LOG2: u8 = 6;
+    /// Single-layer streams only: our decoder takes `cu_qp_delta` in the
+    /// subset's own parameter sets, while a layered SPS goes to its general
+    /// path, which has no `cu_qp_delta` yet (`decoder_blocks::validate_tools`).
+    /// Layered streams keep one QP per picture until it does.
     fn enable_block_qp(&mut self) {
-        self.block_qp = Some(block_qp::BlockQp::new());
+        if self.temporal_layers == 1 {
+            self.block_qp = Some(block_qp::BlockQp::new());
+        }
+    }
+
+    /// The engine's offset where block QP is coded, else the picture's.
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        if self.block_qp.is_some() {
+            requested
+        } else {
+            0
+        }
     }
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         check_config(config)?;

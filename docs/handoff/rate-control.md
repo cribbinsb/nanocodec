@@ -219,6 +219,14 @@ coded a zero delta per superblock on every frame; TRAIN proxy-4 +0.1%
 against 7c2c1627 afterwards, aomdec = dav1d = ffmpeg = ours on the demo and
 two 720p CBR streams).
 
+VVC with temporal layers codes no block QP: its layered SPS goes to our
+decoder's general path, which rejects `cu_qp_delta`
+(`decoder_blocks::validate_tools`; upstream, VVC layers + any block AQ was
+already undecodable by our decoder, and the reuse term made block QP the
+default). Single-layer VVC is unchanged. Layered VVC therefore gets no reuse
+refinement (and rate control still budgets the offsets it does not code)
+until the general decoder parses `cu_qp_delta`.
+
 Waterfall demo, left strip PSNR-Y at landing (rebased build vs
 `variance-integration` 7c2c1627; 30 frames before the key / at the key /
 next frame / frames +30..+120):
