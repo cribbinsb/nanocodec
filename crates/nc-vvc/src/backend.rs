@@ -543,6 +543,18 @@ impl CodecBackend for VvcBackend {
         ("vvc.alf_skip_unchanged", 1.0),
         ("vvc.alf_stats_row_step", 4.0),
         ("vvc.alf_detail_weight", 0.25),
+        // HEVC Default's staged 16/32-point forward rows (approximate
+        // coefficients; proven-zero column groups skipped, under the
+        // trellis too). Staged J_real (k 0.1, dCPU -3.9%: x86 tune cost
+        // -2.2%, Jetson -5.4 / -4.8 / -3.9% cycles crowd / bodycam / static
+        // at CBR 600, weighted 2:1): TRAIN BETTER, J_real -0.7% (full -0.3%,
+        // low -0.3%; static -1.7% / -2.2%, worst-1% Y +0.4%), no guard,
+        // periodic-key pulse -0.03 dB. VAL (11 clips): BETTER, J_real -0.9%
+        // (full -0.4%, low -0.6%), no guard, pulse -0.02 dB. Long GOP (one
+        // key, full gate, Y by thirds): pan_bdd -0.02 / -0.01 / 0, chirla
+        // -0.07 / 0 / -0.04, antare -0.05 / -0.07 / -0.02 dB: no drift.
+        // docs/handoff/vvc.md "vvc-cpu4".
+        ("vvc.fast_forward", 1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

@@ -264,7 +264,7 @@ the VVC-HEVC gap. x86 callgrind (crowd, CBR 600, 13 frames): P 181.5 vs 93.6 M, 
 
 | Lever | Jetson | x86 tune cost (P / key) | screen (staged TRAIN, k 0.1) |
 |---|---|---|---|
-| `vvc.fast_forward` 1 | -5.4 / -4.8 / -3.9% | -2.2% (-2.3 / -1.1) | running |
+| `vvc.fast_forward` 1 | -5.4 / -4.8 / -3.9% | -2.2% (-2.3 / -1.1) | **adopted**: TRAIN BETTER -0.7% (quality -0.3 / -0.3), VAL BETTER -0.9% (-0.4 / -0.6), long GOP no drift |
 | `vvc.sao_search_interval` 4 | -3.7 / -3.0 / -3.7% | -2.9% (-3.1 / 0) | queued |
 | `vvc.coarse_rd_candidates` 2 (new) | -3.4 / -3.2 / -1.3% (1: -3.9 / -4.0 / -1.4%) | | queued |
 | `vvc.chroma_search` 0 | -3.5 / -2.5 / -3.8% | -1.2% (-0.9 / -6.3) | queued |
@@ -278,6 +278,11 @@ the VVC-HEVC gap. x86 callgrind (crowd, CBR 600, 13 frames): P 181.5 vs 93.6 M, 
 The screens run on `bins/s2` (ffwd on `bins/s1`, identical streams), one at a time
 (`tools/chain.sh`), logs `logs/screen-NAME.{log,json}`; each winner then needs its VAL
 confirmation (`screen.sh NAME-val DCPU val PARAM`) and, for SAO/ALF, a long-GOP check.
+
+With `vvc.fast_forward` in Default (Jetson, same binary, CBR 600, 150 f): **VVC/HEVC 1.91x /
+1.87x / 1.64x** (about 1.80x); VVC Default / VVC Fast 1.65x / 1.70x / 1.66x (Fast pins it
+already). Preset separation (Default >= 1.5x Fast) leaves room for about 10% more on Default
+alone: adopting most of the levers below needs Fast to get faster too.
 
 Together about -19% if additive: VVC/HEVC ~1.95x -> ~1.6x. The 1.3x bar needs more than
 these: P intra, residual RD and the ALF decision are the next structural targets.
