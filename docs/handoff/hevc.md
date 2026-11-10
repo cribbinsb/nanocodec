@@ -3,6 +3,15 @@
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Directional P-frame intra estimate (p-intra, 2026-11-10)
+
+The Default turns on the engine's directional intra estimate
+(`decision.intra_directional` 1, `decision.intra_directional_dc_ratio` 2)
+with HEVC's SATD fallback (`backend/intra.rs` `inter_fallback`): J_real
+TRAIN BETTER (J -0.1%, quality -0.4%), cost-clip P frames +1.8%;
+`hevc-fast` keeps it off. Details and the other codecs:
+[h264.md, "P-frame intra: directional estimate"](h264.md#p-frame-intra-directional-estimate-p-intra-2026-11-10-hevc-default-on-h264-off).
+
 ## HEVC CPU: exact cuts, luma-decided inter split, Fast levers (2026-11-09, worktree `hevc-cpu`)
 
 Tools in `~/nanocodec-data/work/hevc-cpu/`: `ident.sh A B` (byte identity

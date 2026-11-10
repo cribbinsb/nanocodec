@@ -87,3 +87,7 @@ quant.trellis = 0
 # -3.5%, pan -1.9%, static -1.6%, bodycam +0.3%), worst-1% Y +0.0%, pulse
 # -0.18 dB; boost 4 BETTER -0.7%. CPU-neutral.
 rate.cadence_startup_base_boost = 5
+# The Default's directional P-frame intra estimate stays off: Fast codes
+# small P-frame intra CUs DC only (hevc.inter_intra_dc_only), where the
+# estimate's direction cannot be used (not screened at k 0.6).
+decision.intra_directional = 0

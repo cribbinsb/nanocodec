@@ -811,6 +811,19 @@ impl CodecBackend for HevcBackend {
         ("quant.trellis_key", 1.0),
         ("quant.trellis_states", 1.0),
         ("quant.trellis_chroma", 0.0),
+        // Directional P-frame intra estimate (`decision.intra_directional`,
+        // engine `intra_estimate.rs`) with this backend's SATD fallback
+        // (`inter_fallback`), estimated only where DC intra costs under 2x
+        // inter: J_real staged TRAIN (18 clips, k 0.1) BETTER, quality -0.4%
+        // full / -0.4% low (PSNR-YUV -0.6%, NEG -0.0%, VMAF v1 -0.2%), 5/18
+        // clips worse (lowlight_city_night +1.1%), no guard, periodic-key
+        // pulse -0.04 dB. Fixed QP 60 f (QP 41-51): Riverbed -4.3% PSNR-YUV
+        // / -3.4% VMAF, ParkJoy -1.0%, TreesAndGrass -0.3%. CPU: cost-clip P
+        // frames +1.8% mid / +1.4% hi, key frames 0. hevc-fast keeps it off
+        // (its small P-frame intra CUs are DC only). docs/handoff/h264.md,
+        // "P-frame intra: directional estimate".
+        ("decision.intra_directional", 1.0),
+        ("decision.intra_directional_dc_ratio", 2.0),
     ];
 
     // A flat field-by-field initialisation of the backend's state.
