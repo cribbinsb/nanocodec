@@ -198,13 +198,9 @@ fn laplacians(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
 }
 
 fn gram(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
-    for len in [
-        0,
-        VVC_ALF_GRAM_ALIGN,
-        6 * VVC_ALF_GRAM_ALIGN,
-        512,
-        VVC_ALF_GRAM_MAX_SAMPLES,
-    ] {
+    // Every even tail of an eight-sample step, a CTB's sampling and the cap.
+    let lengths = (0..=8).map(|n| n * VVC_ALF_GRAM_ALIGN);
+    for len in lengths.chain([512, VVC_ALF_GRAM_MAX_SAMPLES]) {
         for extreme in [false, true] {
             let bound = VVC_ALF_GRAM_MAX_MAGNITUDE;
             let samples: Vec<[i16; VVC_ALF_SAMPLE_LANES]> = (0..len)
