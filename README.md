@@ -9,6 +9,10 @@ Six codecs share one Rust engine: **H.264, HEVC, AV1, VP9, AV2 and VVC (H.266)**
 **[Try the live browser demo](https://cribbinsb.github.io/nanocodec/)**: compare two codecs side by side on your
 webcam or a built-in scene. Encoding and decoding both run locally in your browser.
 
+**Read more:** [how it is built](docs/ARCHITECTURE.md) · [the story of building it: what worked, what didn't,
+and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE.md) ·
+[detailed results and method](docs/results/README.md).
+
 ## Why it exists
 
 - **Encode on the edge.** Real time on one core of an embedded ARM CPU (NVIDIA Jetson class) as well as x86.
