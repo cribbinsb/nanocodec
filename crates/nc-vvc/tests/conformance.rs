@@ -671,11 +671,44 @@ fn temporal_candidates_and_merge_lists_match_standard_decoders() {
                     stream.extend(packet);
                     expected.extend(b);
                 }
-                eprintln!(
-                    "CASE ctu{ctu} tmvp{temporal} merge{merge} mtt{mtt} affine{affine} qp{qp}"
-                );
                 check_external(&vvdec, &stream, &expected, width, height, qp);
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn intra_refresh_switches_temporal_candidates_off() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Under intra refresh a P picture's merge index must not depend on the
+    // collocated motion (a decoder that lost a picture has other motion):
+    // ph_temporal_mvp_enabled_flag 0 while the SPS enables TMVP.
+    let (width, height, qp) = (200, 136, 37);
+    let mut c = config_ctu(width, height, qp, 64);
+    c.intra_period = 1000;
+    c.params.set("vvc.temporal_mvp", 1.);
+    c.params.set("vvc.merge_candidates", 4.);
+    let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+    let mut decoder = nc_vvc::Decoder::new();
+    let mut stream = Vec::new();
+    let mut expected = Vec::new();
+    for frame in 0..10 {
+        if frame == 4 {
+            encoder
+                .set_intra_refresh(Some(nc_encoder::IntraRefresh { period: 4 }))
+                .unwrap();
+        }
+        let source = turning_texture(width, height, frame);
+        let packet = encoder.encode(&source).data;
+        let own = decoder.decode(&packet).unwrap();
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        yuv::write_frame(&mut a, &own).unwrap();
+        yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+        assert!(a == b, "frame{frame}");
+        stream.extend(packet);
+        expected.extend(b);
+    }
+    check_external(&vvdec, &stream, &expected, width, height, qp);
 }
