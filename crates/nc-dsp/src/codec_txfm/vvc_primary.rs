@@ -7,6 +7,8 @@ use crate::Dsp;
 #[path = "vvc_primary_tables.rs"]
 mod tables;
 
+const MAX_FREQUENCIES: usize = 32;
+
 /// H.266 primary transform basis for one dimension.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VvcTransformKind {
@@ -29,7 +31,7 @@ impl VvcTransformKind {
         if self != Self::Dct2 && size == 32 {
             16
         } else {
-            size.min(32)
+            size.min(MAX_FREQUENCIES)
         }
     }
     fn basis(self, size: usize, frequency: usize, sample: usize) -> i32 {
@@ -82,18 +84,34 @@ pub(super) fn inverse(
     }
     let mut intermediate = [0; 4096];
     let [horizontal, vertical] = kinds;
+    let horizontal_count = horizontal.frequencies(width);
+    let vertical_count = vertical.frequencies(height);
+    let mut weights = [0; MAX_FREQUENCIES];
+    // Each output coordinate uses the same basis across every orthogonal
+    // line. Resolve the transform kind and size once per weight, rather than
+    // repeating that lookup for every multiply in every line.
     for y in 0..height {
-        for x in 0..horizontal.frequencies(width) {
-            let sum = (0..vertical.frequencies(height))
-                .map(|k| vertical.basis(height, k, y) * coefficients[k * width + x])
+        for (k, weight) in weights[..vertical_count].iter_mut().enumerate() {
+            *weight = vertical.basis(height, k, y);
+        }
+        for x in 0..horizontal_count {
+            let sum = weights[..vertical_count]
+                .iter()
+                .enumerate()
+                .map(|(k, &weight)| weight * coefficients[k * width + x])
                 .sum();
             intermediate[y * width + x] = rounded(sum, 7);
         }
     }
-    for y in 0..height {
-        for x in 0..width {
-            let sum = (0..horizontal.frequencies(width))
-                .map(|k| horizontal.basis(width, k, x) * intermediate[y * width + k])
+    for x in 0..width {
+        for (k, weight) in weights[..horizontal_count].iter_mut().enumerate() {
+            *weight = horizontal.basis(width, k, x);
+        }
+        for y in 0..height {
+            let sum = weights[..horizontal_count]
+                .iter()
+                .zip(&intermediate[y * width..y * width + horizontal_count])
+                .map(|(&weight, &coefficient)| weight * coefficient)
                 .sum();
             out[y * width + x] = rounded(sum, 12);
         }

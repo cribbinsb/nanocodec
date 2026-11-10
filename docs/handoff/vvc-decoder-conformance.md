@@ -718,3 +718,47 @@ frozen as `nanocodec-after-refinement`. Reports `refinement-own-guard.json` and
 All own-stream measurements decreased (0.26–1.01%); no material slowdown was
 introduced. Full VVC support beyond the pinned first-edition 8-bit selection
 remains a separate task.
+
+
+## Decoder workspace and transform-basis reuse (2026-11-10)
+
+After completing conformance, the user requested decoder performance work.
+The general refinement controller now reuses bounded search, prediction, border
+and output arrays across regions. Interior DMVR bilinear windows borrow the
+reference plane directly; border windows reuse clamped scratch storage. DMVR
+metadata reserves its final region count once. These changes keep the existing
+motion/reconstruction path and shared DSP APIs.
+
+An existing general-stream instruction profile identified repeated
+`VvcTransformKind::basis` lookup as substantial work. The shared inverse primary
+transform now computes weights once for each output coordinate and reuses them
+across the orthogonal lines. The product order, rounding, clipping, zero-out and
+one-dimensional ISP path retain their previous semantics. Ordinary DCT-II
+blocks still use the existing SIMD-backed transform path.
+
+This isolated bundle passes the independent primary-transform fixtures, both
+three-picture public-decoder regressions and **all nine official full streams**.
+All six frozen own-stream output hashes also match. Whole-process Callgrind
+comparison against the exact conformance landing `876d2bd7`:
+
+| Decode case | Baseline instructions | Candidate instructions | Change |
+| --- | ---: | ---: | ---: |
+| static_chirla_s000c3_360p-q48 | 56,706,586 | 56,704,341 | -0.0040% |
+| pan_jaad_0117_360p-q22 | 260,418,737 | 260,416,512 | -0.0009% |
+| 8b420_A_2-three | 2,218,261,707 | 1,419,932,342 | -35.9890% |
+| 8b400_B_2-three | 10,382,133,658 | 7,372,102,269 | -28.9924% |
+
+The own-stream deltas are effectively unchanged; the two official-prefix
+reductions are 35.99% and 28.99%. These are instruction counts for the stated
+prefixes, not timing or complete-stream speedups. This table isolates workspace
+and basis reuse, before the separately developed refinement SIMD and in-place
+chroma filtering changes.
+
+Frozen baseline `nanocodec-scratch-baseline` SHA-256
+`baf174494662254c99dca57bc3b4cc8b1d61863141756d44b310184fdabbb573`;
+candidate `nanocodec-scratch-candidate` SHA-256
+`c93f5869ffff4982f594044287aee845e370e5505d8b03ff0ef42e7ab4b5c834`.
+Evidence under the existing scratch directory: `scratch-check.log`,
+`scratch-conformance.json`, `scratch-compare.json` and their reproducible scripts.
+The official-prefix baseline counts are reused from the SIMD agent's report
+only after checking the same frozen binary hash and output MD5.
