@@ -1,5 +1,6 @@
 //! Motion-compensated prediction kernels for the three codecs, all 8-bit,
-//! single-reference ("uni-prediction", default weights).
+//! single-reference ("uni-prediction", default weights), plus AV1's
+//! equal-weight compound prediction ([`CompoundFns`]).
 //!
 //! **AV1** (AV1 §7.11.3.4; libaom `av1_convolve_2d_sr_c` for 8-bit,
 //! non-compound): the regular `EIGHTTAP`, `EIGHTTAP_SMOOTH` or
@@ -338,10 +339,56 @@ impl Filter {
     }
 }
 
+/// An AV1 compound-precision prediction kernel (the [`ConvolveFn`]
+/// contract with `i16` outputs; module docs of `generic::av1_prep`).
+pub(crate) type PrepFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+);
+
+/// The rounded average of two compound predictions (`p0`, `p1` at
+/// `src_stride`, `h` rows of the kernel's width) into `dst`.
+pub(crate) type AverageFn = unsafe fn(
+    p0: &[i16],
+    p1: &[i16],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+);
+
+/// One ISA's AV1 compound kernels by width class (4..64): compound-precision
+/// prediction per filter family (regular, smooth, sharp) and the
+/// equal-weight average (AV1 §7.11.3.4 with `InterRound1` = 7, §7.11.3.15).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CompoundFns {
+    pub prep: [[PrepFn; 5]; 3],
+    pub average: [AverageFn; 5],
+}
+
+impl CompoundFns {
+    /// The prediction kernels of an AV1 `filter` family; `None` for the
+    /// other codecs' filters.
+    pub(crate) fn prep(&self, filter: Filter) -> Option<&[PrepFn; 5]> {
+        match filter {
+            Filter::Av1 => Some(&self.prep[0]),
+            Filter::Av1Smooth => Some(&self.prep[1]),
+            Filter::Av1Sharp => Some(&self.prep[2]),
+            _ => None,
+        }
+    }
+}
+
 /// One ISA's prediction kernels, indexed by width class (4..64), per
 /// [`Filter`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct McFns {
+    pub compound: CompoundFns,
     pub av1: [ConvolveFn; 5],
     pub av1_smooth: [ConvolveFn; 5],
     pub av1_sharp: [ConvolveFn; 5],

@@ -117,6 +117,139 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     }
 }
 
+/// AV1 prediction of a `w`x`h` block from its window (module contract)
+/// with filter family `F` at compound precision (`InterRound1` = 7, AV1
+/// §7.11.3.4): one of a compound block's two predictions, unclipped, for
+/// [`av1_average`]. With halved taps the passes round `(sum + 2) >> 2` and
+/// `(sum + 32) >> 6`; a pass whose offset is zero is the identity, scaling
+/// by 16 (`<< 4`) when both are.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn av1_prep<V: I16Lanes, F: Av1Family>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    if F::OUTER_ZERO {
+        av1_prep_taps::<V, F, 6>(src, src_stride, dst, dst_stride, (w, h), (frac_x, frac_y));
+    } else {
+        av1_prep_taps::<V, F, TAPS>(src, src_stride, dst, dst_stride, (w, h), (frac_x, frac_y));
+    }
+}
+
+/// [`av1_prep`] over the central `N` taps of each filter, as
+/// [`av1_taps`].
+#[inline(always)]
+fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    (w, h): (usize, usize),
+    (frac_x, frac_y): (usize, usize),
+) {
+    if (frac_x, frac_y) == (0, 0) {
+        for r in 0..h {
+            let row = &src[(r + TAP_CENTRE) * src_stride + TAP_CENTRE..];
+            for c0 in (0..w).step_by(V::LANES) {
+                V::load_u8(&row[c0..])
+                    .mul(V::splat(COMPOUND_SCALE))
+                    .store(&mut dst[r * dst_stride + c0..]);
+            }
+        }
+        return;
+    }
+    let lead = (TAPS - N) / 2;
+    let (taps_x, taps_y) = (F::taps(w, frac_x), F::taps(h, frac_y));
+    let mut fx = [0_i16; N];
+    let mut fy = [0_i16; N];
+    for ((x, y), (&tx, &ty)) in fx
+        .iter_mut()
+        .zip(&mut fy)
+        .zip(taps_x[lead..].iter().zip(&taps_y[lead..]))
+    {
+        (*x, *y) = (tx / 2, ty / 2);
+    }
+    match (frac_x, frac_y) {
+        (_, 0) => {
+            for r in 0..h {
+                let row = &src[(r + TAP_CENTRE) * src_stride + lead..];
+                for c0 in (0..w).step_by(V::LANES) {
+                    first_pass::<V>(row, c0, &fx, (2, 2)).store(&mut dst[r * dst_stride + c0..]);
+                }
+            }
+        }
+        (0, _) => {
+            for r in 0..h {
+                for c0 in (0..w).step_by(V::LANES) {
+                    let mut sum = V::splat(0);
+                    for (t, &tap) in fy.iter().enumerate() {
+                        let s = V::load_u8(&src[(r + t + lead) * src_stride + c0 + TAP_CENTRE..]);
+                        sum = sum.add(s.mul(V::splat(tap)));
+                    }
+                    sum.add(V::splat(2))
+                        .sra(2)
+                        .store(&mut dst[r * dst_stride + c0..]);
+                }
+            }
+        }
+        _ => separable_2d_with::<V, N, _>(
+            &src[lead * src_stride + lead..],
+            src_stride,
+            (w, h),
+            &fx,
+            &fy,
+            (2, 2),
+            &mut CompoundOutput {
+                dst,
+                stride: dst_stride,
+            },
+        ),
+    }
+}
+
+/// Scale of a whole-sample compound prediction (`1 << (14 - 8 - 2)`
+/// halved-tap bits: the sample in the compound domain).
+const COMPOUND_SCALE: i16 = 16;
+
+/// The rounded average of two compound predictions of a `w`x`h` block
+/// (AV1 §7.11.3.15 at equal weights: `Round2(p0 + p1, 5)`, clipped):
+/// `p0` and `p1` at `src_stride`, `dst` at `dst_stride`. Two predictions
+/// sum within 16 bits (each below `2^14` in magnitude).
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+#[inline(always)]
+pub(crate) unsafe fn av1_average<V: I16Lanes>(
+    p0: &[i16],
+    p1: &[i16],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+) {
+    for r in 0..h {
+        for c0 in (0..w).step_by(V::LANES) {
+            let at = r * src_stride + c0;
+            V::load(&p0[at..])
+                .add(V::load(&p1[at..]))
+                .add(V::splat(16))
+                .sra(5)
+                .store_u8_sat(&mut dst[r * dst_stride + c0..]);
+        }
+    }
+}
+
 /// Two-pass filter of a `w`x`h` block: horizontal sums rounded by
 /// `first = (round, shift)` (no rounding when `shift` is 0), then the
 /// vertical filter in 32 bits, rounded by `last` and clipped to 8 bits. Each
@@ -136,8 +269,69 @@ fn separable_2d<V: I16Lanes, const N: usize>(
     h: usize,
     fx: &[i16; N],
     fy: &[i16; N],
-    (first_round, first_shift): (i16, u32),
+    first: (i16, u32),
     (last_round, last_shift): (i32, u32),
+) {
+    let mut output = ByteOutput {
+        dst,
+        stride: dst_stride,
+        round: last_round,
+        shift: last_shift,
+    };
+    separable_2d_with::<V, N, _>(src, src_stride, (w, h), fx, fy, first, &mut output);
+}
+
+/// Where [`separable_2d_with`] puts each vertical accumulator of
+/// `V::LANES` outputs (a trait rather than a closure so that the store
+/// always inlines: as a call it cost ~4% of AV2 P-frame instructions).
+trait VerticalOutput<V: I16Lanes> {
+    fn store(&mut self, acc: V::Acc, row: usize, c0: usize);
+}
+
+/// Final 8-bit samples: `clamp((acc + round) >> shift)`.
+struct ByteOutput<'a> {
+    dst: &'a mut [u8],
+    stride: usize,
+    round: i32,
+    shift: u32,
+}
+
+impl<V: I16Lanes> VerticalOutput<V> for ByteOutput<'_> {
+    #[inline(always)]
+    fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
+        V::acc_round_shift_store_u8(
+            acc,
+            self.round,
+            self.shift,
+            &mut self.dst[row * self.stride + c0..],
+        );
+    }
+}
+
+/// Compound-precision samples: `(acc + 32) >> 6` in 16 bits.
+struct CompoundOutput<'a> {
+    dst: &'a mut [i16],
+    stride: usize,
+}
+
+impl<V: I16Lanes> VerticalOutput<V> for CompoundOutput<'_> {
+    #[inline(always)]
+    fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
+        V::acc_round_shift_narrow(acc, 32, 6).store(&mut self.dst[row * self.stride + c0..]);
+    }
+}
+
+/// [`separable_2d`]'s passes, handing each vertical accumulator of
+/// `V::LANES` outputs, with its row and first column, to `output`.
+#[inline(always)]
+fn separable_2d_with<V: I16Lanes, const N: usize, O: VerticalOutput<V>>(
+    src: &[u8],
+    src_stride: usize,
+    (w, h): (usize, usize),
+    fx: &[i16; N],
+    fy: &[i16; N],
+    (first_round, first_shift): (i16, u32),
+    output: &mut O,
 ) {
     let first = (first_round, first_shift);
     for c0 in (0..w).step_by(V::LANES) {
@@ -153,8 +347,7 @@ fn separable_2d<V: I16Lanes, const N: usize>(
             for t in (0..N).step_by(2) {
                 acc = V::acc_mul_add2(acc, window[t], fy[t], window[t + 1], fy[t + 1]);
             }
-            let out = &mut dst[r * dst_stride + c0..];
-            V::acc_round_shift_store_u8(acc, last_round, last_shift, out);
+            output.store(acc, r, c0);
             window.copy_within(1.., 0);
         }
     }

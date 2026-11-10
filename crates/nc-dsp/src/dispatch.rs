@@ -937,6 +937,90 @@ impl Dsp {
         }
     }
 
+    /// AV1 compound-precision prediction of a `size` block into `dst` (`h`
+    /// rows at `dst_stride`): [`Self::predict`]'s contract with an AV1
+    /// filter, `InterRound1` = 7 and unclipped `i16` outputs (AV1 §7.11.3.4),
+    /// one of the two predictions [`Self::average_compound`] combines.
+    ///
+    /// # Panics
+    ///
+    /// If `filter` is not an AV1 filter, or as [`Self::predict`].
+    pub fn predict_compound(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        (frac_x, frac_y): (usize, usize),
+        dst: &mut [i16],
+        dst_stride: usize,
+    ) {
+        let kernels = self
+            .mc
+            .compound
+            .prep(filter)
+            .unwrap_or_else(|| panic!("{filter:?} has no compound prediction"));
+        let (w, h) = (size.width(), size.height());
+        let extra = filter.taps() - 1;
+        assert!(
+            window.width() >= w + extra && window.height() >= h + extra,
+            "{filter:?} compound window {}x{} is smaller than {}x{}",
+            window.width(),
+            window.height(),
+            w + extra,
+            h + extra
+        );
+        assert!(
+            frac_x < filter.positions() && frac_y < filter.positions(),
+            "{filter:?} sub-sample offsets ({frac_x}, {frac_y}) out of range"
+        );
+        check_covers_i16(size, dst.len(), dst_stride, "compound prediction");
+        // SAFETY: the window and destination cover the block (checked
+        // above); the table matches a supported ISA (checked in `with_isa`).
+        unsafe {
+            (kernels[size.width_class()])(
+                window.data(),
+                window.stride(),
+                dst,
+                dst_stride,
+                h,
+                frac_x,
+                frac_y,
+            );
+        }
+    }
+
+    /// The equal-weight average of two compound predictions of a `size`
+    /// block (`p0`, `p1` at `src_stride`), rounded and clipped into `dst`
+    /// (AV1 §7.11.3.15).
+    ///
+    /// # Panics
+    ///
+    /// If a buffer does not cover the block.
+    pub fn average_compound(
+        &self,
+        size: BlockSize,
+        (p0, p1): (&[i16], &[i16]),
+        src_stride: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        check_covers_i16(size, p0.len(), src_stride, "first compound prediction");
+        check_covers_i16(size, p1.len(), src_stride, "second compound prediction");
+        check_covers(size, &dst.as_view(), "destination");
+        let dst_stride = dst.stride();
+        // SAFETY: every buffer covers the block (checked above); the table
+        // matches a supported ISA.
+        unsafe {
+            (self.mc.compound.average[size.width_class()])(
+                p0,
+                p1,
+                src_stride,
+                dst.data_mut(),
+                dst_stride,
+                size.height(),
+            );
+        }
+    }
+
     /// A prediction kernel for one H.264 filter and block size, resolved
     /// once (no per-call dispatch, size checks or view construction): for
     /// the per-macroblock hot path.

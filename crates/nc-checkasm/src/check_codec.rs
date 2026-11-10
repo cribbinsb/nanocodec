@@ -1,4 +1,5 @@
-//! Bit-exactness checks of the codec kernels (prediction, residual,
+//! Bit-exactness checks of the codec kernels (prediction, AV1 compound
+//! prediction and average, residual,
 //! variance, AV1 transforms and quantisation) against scalar; the HEVC and
 //! H.264 transforms are in `check_codec_txfm`.
 //!
@@ -22,6 +23,11 @@ const FILTERS: [Filter; 7] = [
     Filter::H264Luma,
     Filter::H264Chroma,
 ];
+/// The AV1 filter families (compound prediction).
+const AV1_FILTERS: [Filter; 3] = [Filter::Av1, Filter::Av1Smooth, Filter::Av1Sharp];
+/// Magnitude bound of a compound prediction sample: 255 in the compound
+/// domain (x16) with the sharp filter's overshoot, below `2^14`.
+const COMPOUND_MAGNITUDE: usize = 1 << 13;
 /// Sub-sample positions of the sub-pixel variance (1/8).
 const VARIANCE_POSITIONS: usize = 8;
 /// Largest quantiser step tried (AV1 8-bit `ac_q` at qindex 255 is 1828).
@@ -46,6 +52,10 @@ pub(crate) fn check_codec_kernels(
             for filter in FILTERS {
                 check_predict(candidate, reference, filter, size, rng, report);
             }
+            for filter in AV1_FILTERS {
+                check_predict_compound(candidate, reference, filter, size, rng, report);
+            }
+            check_average_compound(candidate, reference, size, rng, report);
             check_residuals(candidate, reference, size, rng, report);
         }
     }
@@ -130,6 +140,76 @@ fn check_predict(
             "predict {filter:?} {w}x{h} {pattern:?} frac=({fx},{fy}) stride={}",
             window.stride
         )
+    });
+}
+
+fn check_predict_compound(
+    candidate: &Dsp,
+    reference: &Dsp,
+    filter: Filter,
+    size: BlockSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (w, h) = (size.width(), size.height());
+    let extra = filter.taps() - 1;
+    let pattern = PATTERNS[rng.below(PATTERNS.len())];
+    let window = TestBlock::new(w + extra, h + extra, 1, rng);
+    let other = TestBlock::new(w + extra, h + extra, 1, rng);
+    let (data, _) = fill(pattern, &window, &other, rng);
+    let view = window.view(&data, 0);
+    let pick = |rng: &mut Rng| {
+        if rng.below(3) == 0 {
+            0
+        } else {
+            rng.below(filter.positions())
+        }
+    };
+    let (fx, fy) = (pick(rng), pick(rng));
+    let stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    let start: Vec<i16> = (0..(h - 1) * stride + w)
+        .map(|_| rng.below(1 << 15) as i16)
+        .collect();
+    let run = |dsp: &Dsp| {
+        let mut out = start.clone();
+        dsp.predict_compound(filter, size, &view, (fx, fy), &mut out, stride);
+        out
+    };
+    let same = run(candidate) == run(reference);
+    record(report, candidate.isa(), same, || {
+        format!(
+            "predict_compound {filter:?} {w}x{h} {pattern:?} frac=({fx},{fy}) stride={}",
+            window.stride
+        )
+    });
+}
+
+fn check_average_compound(
+    candidate: &Dsp,
+    reference: &Dsp,
+    size: BlockSize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let (w, h) = (size.width(), size.height());
+    let src_stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    let len = (h - 1) * src_stride + w;
+    // Both signs and both clipping ends: the sum of two predictions spans
+    // well beyond 0..255 after rounding.
+    let sample =
+        |rng: &mut Rng| rng.below(2 * COMPOUND_MAGNITUDE) as i16 - COMPOUND_MAGNITUDE as i16 / 4;
+    let p0: Vec<i16> = (0..len).map(|_| sample(rng)).collect();
+    let p1: Vec<i16> = (0..len).map(|_| sample(rng)).collect();
+    let (start, stride) = destination(w, h, rng);
+    let run = |dsp: &Dsp| {
+        let mut out = start.clone();
+        let mut dst = PlaneViewMut::new(&mut out, stride, w, h).expect("buffer fits");
+        dsp.average_compound(size, (&p0, &p1), src_stride, &mut dst);
+        out
+    };
+    let same = run(candidate) == run(reference);
+    record(report, candidate.isa(), same, || {
+        format!("average_compound {w}x{h}")
     });
 }
 

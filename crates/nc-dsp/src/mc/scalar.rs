@@ -2,10 +2,27 @@
 //! it: AV1 always runs both passes (an identity filter folds away exactly);
 //! HEVC and H.264 follow their equations case by case.
 
-use super::{Av1Family, H264_TAPS, HEVC_CHROMA, HEVC_LUMA, McFns, Regular, Sharp, Smooth, TAPS};
+use super::{
+    Av1Family, CompoundFns, H264_TAPS, HEVC_CHROMA, HEVC_LUMA, McFns, PrepFn, Regular, Sharp,
+    Smooth, TAPS,
+};
 
 pub(crate) fn mc_fns() -> McFns {
     McFns {
+        compound: CompoundFns {
+            prep: [
+                prep_family::<Regular>(),
+                prep_family::<Smooth>(),
+                prep_family::<Sharp>(),
+            ],
+            average: [
+                av1_average::<4>,
+                av1_average::<8>,
+                av1_average::<16>,
+                av1_average::<32>,
+                av1_average::<64>,
+            ],
+        },
         av1: av1_family::<Regular>(),
         av1_smooth: av1_family::<Smooth>(),
         av1_sharp: av1_family::<Sharp>(),
@@ -43,6 +60,10 @@ pub(crate) fn mc_fns() -> McFns {
 /// `InterRound0` and `InterRound1` for 8-bit, non-compound prediction.
 const ROUND0: u32 = 3;
 const ROUND1: u32 = 11;
+/// `InterRound1` for compound prediction, and `InterPostRound` of the
+/// equal-weight average (AV1 §7.11.3.15: `Round2(p0 + p1, 1 + 4)`).
+const ROUND1_COMPOUND: u32 = 7;
+const AVERAGE_ROUND: u32 = 5;
 
 fn round2(value: i32, bits: u32) -> i32 {
     (value + (1 << (bits - 1))) >> bits
@@ -68,6 +89,70 @@ fn av1_convolve<const W: usize, F: Av1Family>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    av1_passes::<W, F>(src, src_stride, h, (frac_x, frac_y), ROUND1, |r, c, v| {
+        dst[r * dst_stride + c] = clip_u8(v);
+    });
+}
+
+/// The AV1 compound-precision kernels of filter family `F` by width class.
+fn prep_family<F: Av1Family>() -> [PrepFn; 5] {
+    [
+        av1_prep::<4, F>,
+        av1_prep::<8, F>,
+        av1_prep::<16, F>,
+        av1_prep::<32, F>,
+        av1_prep::<64, F>,
+    ]
+}
+
+fn av1_prep<const W: usize, F: Av1Family>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    av1_passes::<W, F>(
+        src,
+        src_stride,
+        h,
+        (frac_x, frac_y),
+        ROUND1_COMPOUND,
+        |r, c, v| {
+            dst[r * dst_stride + c] = v as i16;
+        },
+    );
+}
+
+fn av1_average<const W: usize>(
+    p0: &[i16],
+    p1: &[i16],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+) {
+    for r in 0..h {
+        for c in 0..W {
+            let at = r * src_stride + c;
+            let sum = i32::from(p0[at]) + i32::from(p1[at]);
+            dst[r * dst_stride + c] = clip_u8(round2(sum, AVERAGE_ROUND));
+        }
+    }
+}
+
+/// Both AV1 filter passes of a `W`-wide block (AV1 §7.11.3.4), the
+/// vertical one rounded by `round1`, handing `store` each output.
+fn av1_passes<const W: usize, F: Av1Family>(
+    src: &[u8],
+    src_stride: usize,
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+    round1: u32,
+    mut store: impl FnMut(usize, usize, i32),
+) {
     let fx = F::taps(W, frac_x);
     let fy = F::taps(h, frac_y);
     let rows = h + TAPS - 1;
@@ -86,7 +171,7 @@ fn av1_convolve<const W: usize, F: Av1Family>(
             let sum: i32 = (0..TAPS)
                 .map(|t| i32::from(fy[t]) * intermediate[(r + t) * W + c])
                 .sum();
-            dst[r * dst_stride + c] = round2(sum, ROUND1).clamp(0, 255) as u8;
+            store(r, c, round2(sum, round1));
         }
     }
 }

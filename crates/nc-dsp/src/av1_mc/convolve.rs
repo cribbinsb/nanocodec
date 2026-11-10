@@ -240,7 +240,9 @@ impl Dsp {
     /// Predict a `w`x`h` block from `window` at compound precision (AV1
     /// §7.11.3.4 with `InterRound1` = 7) into `dst` (`h` rows of `w` at
     /// `dst_stride`): one of the two predictions a compound blend or mask
-    /// combines. `window` as for [`Self::av1_predict`].
+    /// combines. `window` as for [`Self::av1_predict`]; unscaled
+    /// single-family blocks of 4 to 64 samples run the SIMD compound kernels
+    /// ([`Self::predict_compound`]).
     ///
     /// # Panics
     ///
@@ -258,6 +260,10 @@ impl Dsp {
             dst_stride >= w && dst.len() >= (h - 1) * dst_stride + w,
             "AV1 compound prediction buffer too small for {w}x{h}"
         );
+        if let Some((filter, size, frac_x, frac_y)) = simd_case(filters, (w, h), (x, y)) {
+            self.predict_compound(filter, size, window, (frac_x, frac_y), dst, dst_stride);
+            return;
+        }
         block_inter_prediction(
             filters,
             window,
