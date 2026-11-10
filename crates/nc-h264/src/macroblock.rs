@@ -378,6 +378,13 @@ impl Residual {
         }
     }
 
+    /// Take the chroma levels and pattern of `other`.
+    pub fn copy_chroma_from(&mut self, other: &Self) {
+        self.chroma_dc = other.chroma_dc;
+        self.chroma_ac = other.chroma_ac;
+        self.cbp_chroma = other.cbp_chroma;
+    }
+
     /// Keep only the inter luma quadrants in `quadrants` (bit per raster
     /// quadrant); the others become zero.
     pub fn retain_luma_quadrants(&mut self, quadrants: u8) {
@@ -479,9 +486,10 @@ impl MbQuantizers {
         &self.luma[0]
     }
 
-    /// The luma quantiser with inter rounding.
-    pub fn luma_inter(&self) -> &H264Quantizer {
-        &self.luma[1]
+    /// Chroma `Qstep` over luma `Qstep` of a macroblock coded as `kind`.
+    pub fn chroma_step_ratio(&self, kind: ResidualKind) -> f32 {
+        let (luma, chroma) = self.for_kind(kind);
+        (chroma.step() / luma.step()) as f32
     }
 
     fn for_kind(&self, kind: ResidualKind) -> (&H264Quantizer, &H264Quantizer) {
@@ -584,41 +592,80 @@ pub fn transform_macroblock(
     };
 }
 
-/// What trellis quantisation (`quant.trellis`) of a macroblock's luma
-/// needs besides the levels: the rate model's bin prices, the
-/// `coded_block_flag` neighbours outside the macroblock, λ (sample SSE per
+/// What trellis quantisation (`quant.trellis`) of a macroblock's residual
+/// needs besides the levels: the rate model's bin prices, λ (sample SSE per
 /// bit) and the survivors per scan position.
-pub struct LumaTrellis<'a> {
+#[derive(Clone, Copy)]
+pub struct TrellisSettings<'a> {
     pub bins: &'a BitCounter<'a>,
+    pub lambda: f32,
+    pub max_states: usize,
+}
+
+/// [`TrellisSettings`] for a macroblock's luma, with the `coded_block_flag`
+/// neighbours outside the macroblock.
+pub struct LumaTrellis<'a> {
+    pub settings: TrellisSettings<'a>,
     /// Whether the 4x4 block left of row `by` (in the left macroblock) is
     /// coded, as `condTermFlagA` (§9.3.3.1.1.9).
     pub left_coded: [bool; 4],
     /// Whether the 4x4 block above column `bx` is coded (`condTermFlagB`).
     pub above_coded: [bool; 4],
-    pub lambda: f32,
-    pub max_states: usize,
 }
 
-/// Trellis-quantise the coded luma blocks of an inter macroblock in `out`
-/// (its 4x4 or 8x8 levels, after quantisation and elimination), re-deriving
-/// their coefficients from the luma residual `out` still holds, and update
-/// `cbp_luma`. Blocks the plain quantiser left empty stay empty.
-pub fn trellis_inter_luma(
+/// [`TrellisSettings`] for a macroblock's chroma AC, with the
+/// `coded_block_flag` neighbours outside the macroblock per component.
+pub struct ChromaTrellis<'a> {
+    pub settings: TrellisSettings<'a>,
+    /// `condTermFlagA` of row `by` of component `c` (`[c][by]`).
+    pub left_coded: [[bool; 2]; 2],
+    /// `condTermFlagB` of column `bx` of component `c` (`[c][bx]`).
+    pub above_coded: [[bool; 2]; 2],
+}
+
+/// `ctxIdxInc` of a `coded_block_flag` (§9.3.3.1.1.9) from `condTermFlagA`
+/// and `condTermFlagB`.
+fn cbf_ctx_inc(left: bool, above: bool) -> usize {
+    usize::from(left) + 2 * usize::from(above)
+}
+
+/// The forward quantiser of `q`'s 4x4 blocks as the trellis needs it.
+pub(crate) fn scale_4x4(q: &H264Quantizer) -> BlockScale<'static> {
+    let step = q.step();
+    let (mf, qbits) = q.forward_scale_4x4();
+    BlockScale {
+        mf,
+        qbits,
+        step_sse: (step * step) as f32,
+    }
+}
+
+/// Trellis-quantise the coded luma blocks of an inter or `I_16x16`
+/// macroblock in `out` (its 4x4, 8x8 or AC levels, after quantisation and
+/// elimination), re-deriving their coefficients from the luma residual `out`
+/// still holds, and update `cbp_luma`. Blocks the plain quantiser left
+/// empty stay empty; `I_16x16` DC levels keep the plain quantiser.
+pub fn trellis_luma(
     dsp: &Dsp,
     out: &mut Residual,
-    luma_q: &H264Quantizer,
+    quantizers: &MbQuantizers,
     trellis: &LumaTrellis<'_>,
     search: &mut TrellisQuantizer,
 ) {
-    let step = luma_q.step();
-    let step_sse = (step * step) as f32;
-    let settings = |model| (model, trellis.lambda, trellis.max_states);
+    debug_assert_ne!(out.kind, ResidualKind::Intra4x4, "see intra4x4");
+    let (luma_q, _) = quantizers.for_kind(out.kind);
+    let TrellisSettings {
+        bins,
+        lambda,
+        max_states,
+    } = trellis.settings;
     if out.kind == ResidualKind::Inter8x8 {
+        let step = luma_q.step();
         let (mf, qbits) = luma_q.forward_scale_8x8();
         let scale = BlockScale {
             mf,
             qbits,
-            step_sse,
+            step_sse: (step * step) as f32,
         };
         for b8 in 0..4 {
             if (out.cbp_luma >> b8) & 1 == 0 {
@@ -627,20 +674,28 @@ pub fn trellis_inter_luma(
             let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
             let mut coeffs = [0; 64];
             dsp.h264_forward_8x8(&out.samples[qy * MB + qx..], MB, &mut coeffs);
-            let mut model = RateModel::new(trellis.bins, TrellisBlock::Luma8x8);
+            let mut model = RateModel::new(bins, TrellisBlock::Luma8x8);
             let levels = &mut out.luma_8x8[b8];
-            if !search.quantize(&mut model, &coeffs, &ZIGZAG_8X8, settings(scale), levels) {
+            if !search.quantize(
+                &mut model,
+                &coeffs,
+                &ZIGZAG_8X8,
+                (scale, lambda, max_states),
+                levels,
+            ) {
                 out.cbp_luma &= !(1 << b8);
             }
         }
         return;
     }
-    let (mf, qbits) = luma_q.forward_scale_4x4();
-    let scale = BlockScale {
-        mf,
-        qbits,
-        step_sse,
+    // I_16x16 codes the AC of every block (positions 1..16) and its DC
+    // apart; inter 4x4 blocks code all sixteen positions.
+    let (cat, scan) = if out.kind == ResidualKind::Intra16x16 {
+        (BlockCat::LumaAc, &ZIGZAG_4X4[1..])
+    } else {
+        (BlockCat::Luma4x4, &ZIGZAG_4X4[..])
     };
+    let scale = scale_4x4(luma_q);
     let mut coeffs = [[0; 16]; 16];
     dsp.h264_forward_4x4(&out.samples, MB, MB / 4, &mut coeffs);
     let coded = |out: &Residual, blk: usize| out.luma[blk].iter().any(|&l| l != 0);
@@ -664,22 +719,115 @@ pub fn trellis_inter_luma(
                 trellis.above_coded[bx]
             };
             let block = TrellisBlock::Small {
-                cat: BlockCat::Luma4x4,
-                cbf_ctx_inc: usize::from(a) + 2 * usize::from(b),
+                cat,
+                cbf_ctx_inc: cbf_ctx_inc(a, b),
             };
-            let mut model = RateModel::new(trellis.bins, block);
-            let levels = &mut out.luma[blk];
+            let mut model = RateModel::new(bins, block);
             search.quantize(
                 &mut model,
                 &coeffs[blk],
-                &ZIGZAG_4X4,
-                settings(scale),
-                levels,
+                scan,
+                (scale, lambda, max_states),
+                &mut out.luma[blk],
             );
         }
-        if blocks_of_8x8(b8).iter().all(|&blk| !coded(out, blk)) {
+        if out.kind != ResidualKind::Intra16x16
+            && blocks_of_8x8(b8).iter().all(|&blk| !coded(out, blk))
+        {
             out.cbp_luma &= !(1 << b8);
         }
+    }
+    // I_16x16 signals its AC for the whole macroblock or not at all.
+    if out.kind == ResidualKind::Intra16x16 && all_zero(out.luma.as_flattened()) {
+        out.cbp_luma = 0;
+    }
+}
+
+/// Trellis-quantise the coded chroma AC blocks of the macroblock at luma
+/// `(x, y)` in `out`, re-deriving their coefficients from `source` and
+/// `pred`, and update `cbp_chroma`. Blocks the plain quantiser left empty
+/// stay empty; the DC levels keep the plain quantiser.
+#[allow(clippy::too_many_arguments)]
+pub fn trellis_chroma_ac(
+    dsp: &Dsp,
+    source: &Picture,
+    pred: &Prediction,
+    (x, y): (usize, usize),
+    quantizers: &MbQuantizers,
+    trellis: &ChromaTrellis<'_>,
+    search: &mut TrellisQuantizer,
+    out: &mut Residual,
+) {
+    if out.cbp_chroma != CBP_CHROMA_AC {
+        return;
+    }
+    let (_, chroma_q) = quantizers.for_kind(out.kind);
+    let scale = scale_4x4(chroma_q);
+    let TrellisSettings {
+        bins,
+        lambda,
+        max_states,
+    } = trellis.settings;
+    for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+        let coded = |out: &Residual, blk: usize| !all_zero(&out.chroma_ac[c][blk]);
+        if (0..4).all(|blk| !coded(out, blk)) {
+            continue;
+        }
+        residual_into(
+            dsp,
+            source.plane(plane),
+            (x / 2, y / 2),
+            &pred.chroma[c],
+            MB_CHROMA,
+            &mut out.samples,
+        );
+        let mut coeffs = [[0; 16]; 4];
+        dsp.h264_forward_4x4(
+            &out.samples[..MB_CHROMA * MB_CHROMA],
+            MB_CHROMA,
+            MB_CHROMA / 4,
+            &mut coeffs,
+        );
+        for (blk, coeffs) in coeffs.iter().enumerate() {
+            if !coded(out, blk) {
+                continue;
+            }
+            let (bx, by) = (blk % 2, blk / 2);
+            let a = if bx > 0 {
+                coded(out, blk - 1)
+            } else {
+                trellis.left_coded[c][by]
+            };
+            let b = if by > 0 {
+                coded(out, blk - 2)
+            } else {
+                trellis.above_coded[c][bx]
+            };
+            let block = TrellisBlock::Small {
+                cat: BlockCat::ChromaAc,
+                cbf_ctx_inc: cbf_ctx_inc(a, b),
+            };
+            let mut model = RateModel::new(bins, block);
+            search.quantize(
+                &mut model,
+                coeffs,
+                &ZIGZAG_4X4[1..],
+                (scale, lambda, max_states),
+                &mut out.chroma_ac[c][blk],
+            );
+        }
+    }
+    out.cbp_chroma = chroma_pattern(out);
+}
+
+/// `CodedBlockPatternChroma` of the chroma levels in `out`.
+fn chroma_pattern(out: &Residual) -> u8 {
+    if !all_zero(out.chroma_ac.as_flattened().as_flattened()) {
+        CBP_CHROMA_AC
+    } else if !all_zero(out.chroma_dc.as_flattened()) {
+        CBP_CHROMA_DC
+    } else {
+        CBP_CHROMA_NONE
     }
 }
 
@@ -769,15 +917,7 @@ fn transform_chroma(
     if kind.is_inter() {
         eliminate_sparse_chroma_ac(&mut out.chroma_ac, elimination);
     }
-    let any_ac = !all_zero(out.chroma_ac.as_flattened().as_flattened());
-    let any_dc = !all_zero(out.chroma_dc.as_flattened());
-    if any_ac {
-        CBP_CHROMA_AC
-    } else if any_dc {
-        CBP_CHROMA_DC
-    } else {
-        CBP_CHROMA_NONE
-    }
+    chroma_pattern(out)
 }
 
 /// Write `pred + residual` (normative scaling and inverse transforms,

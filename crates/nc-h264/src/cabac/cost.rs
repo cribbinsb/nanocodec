@@ -76,6 +76,12 @@ impl<'a> BitCounter<'a> {
         }
     }
 
+    /// A counter on the same context states with nothing counted.
+    #[must_use]
+    pub fn fresh(&self) -> Self {
+        Self::new(self.contexts, self.costs)
+    }
+
     /// Bits counted so far.
     #[must_use]
     pub fn bits(&self) -> f32 {

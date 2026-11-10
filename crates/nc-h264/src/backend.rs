@@ -20,13 +20,13 @@ use nc_encoder::{
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
 use crate::deblock::{DeblockControl, deblock_picture};
-use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
+use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::macroblock::{
-    CBP_CHROMA_NONE, Elimination, IntraModes, LumaTrellis, MbQuantizers, Prediction, Residual,
-    ResidualKind, ResidualSkip, inter_residual_skip, intra_4x4_residual, predict_inter,
-    predict_inter_chroma, predict_intra, reconstruct_macroblock, residual_skip_views,
-    residual_skip_within, transform_macroblock, trellis_inter_luma, write_prediction,
-    write_prediction_views,
+    CBP_CHROMA_AC, CBP_CHROMA_NONE, ChromaTrellis, Elimination, IntraModes, LumaTrellis,
+    MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip, TrellisSettings,
+    inter_residual_skip, intra_4x4_residual, predict_inter, predict_inter_chroma, predict_intra,
+    reconstruct_macroblock, residual_skip_views, residual_skip_within, transform_macroblock,
+    trellis_chroma_ac, trellis_luma, write_prediction, write_prediction_views,
 };
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
@@ -37,7 +37,8 @@ use crate::params::{
 };
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
-use crate::residual_rd::{choose_quadrants, luma_gains, prunable_quadrants};
+use crate::residual::trellis::TrellisQuantizer;
+use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
 use crate::syntax::{CodedMb, write_macroblock};
 
 mod stress;
@@ -145,6 +146,33 @@ nc_encoder::param_group! {
         /// remove exceeds this multiple of λ times their CABAC bits.
         residual_rd_lambda: 0.0, [0.0, 4.0],
             "sparse inter luma quadrants kept only if their squared-error gain exceeds this many lambda per CABAC bit (0: off): higher drops more",
+        /// With `quant.trellis` on, also trellis-quantise `I_16x16`
+        /// macroblocks (luma AC; with `quant.trellis_chroma` > 0 their
+        /// chroma AC), in key frames only when `quant.trellis_key` is 1.
+        trellis_i16x16: 0.0, [0.0, 1.0],
+            "1 also trellis-quantises I_16x16 macroblocks' luma AC (and chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
+        /// As `trellis_i16x16` for `I_NxN` macroblocks: each 4x4 block is
+        /// trellised before it is reconstructed, so later blocks predict
+        /// from the trellised reconstruction.
+        trellis_i4x4: 0.0, [0.0, 1.0],
+            "1 also trellis-quantises Intra_4x4 luma blocks (and the macroblock's chroma AC with quant.trellis_chroma): slower, fewer bits per intra macroblock",
+        /// Coded inter luma uses the 8x8 transform (`inter_residual_kind`);
+        /// this also codes it with 4x4 transforms and keeps the one with the
+        /// lower squared error plus λ times its CABAC bits.
+        transform_size_rd: 0.0, [0.0, 1.0],
+            "1 chooses each coded inter macroblock's luma transform size (4x4 or 8x8) by rate-distortion cost: slower, better compression",
+        /// Intra macroblocks by squared error plus λ times their CABAC bits
+        /// instead of SATD: each `Intra_4x4` block's mode among the
+        /// `intra_rd_candidates` best by SATD, and `Intra_4x4` against the
+        /// `Intra_16x16` mode SATD chose.
+        intra_rd: 0.0, [0.0, 2.0],
+            "rate-distortion intra decisions (rounded): 0 off (SATD), 1 in key frames, 2 in every frame; higher is slower, better intra",
+        intra_rd_candidates: 9.0, [1.0, 9.0],
+            "with intra_rd, the Intra_4x4 modes per block (lowest SATD cost first, rounded) coded and priced: lower is faster",
+        /// The shortlist (module comment of `intra4x4`) evaluates 5-7 of
+        /// the nine `Intra4x4PredMode`s per block.
+        intra4x4_all_modes: 0.0, [0.0, 1.0],
+            "1 evaluates all nine Intra_4x4 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
     }
 }
 
@@ -231,6 +259,9 @@ pub struct H264Backend {
     /// The levels of the macroblock being coded, reused across macroblocks
     /// (see [`Residual::reset`]).
     residual: Box<Residual>,
+    /// The 4x4-transform alternative of a coded inter macroblock
+    /// (`h264.transform_size_rd`), allocated on first use.
+    alt_residual: Option<Box<Residual>>,
     /// The macroblock accepted by `try_static_skip` and its skip
     /// prediction, consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
@@ -253,29 +284,51 @@ pub struct H264Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
-    /// `quant.trellis`: trellis quantisation of inter macroblocks' luma.
+    /// `quant.trellis`: trellis quantisation of coded residuals.
     trellis: Option<H264Trellis>,
 }
 
-/// The registered trellis controls (`nc_encoder::QuantParams`) and the
-/// search's buffers. Inter macroblocks' luma only: the DC blocks, chroma
-/// and `Intra_4x4` (quantised while predicting) keep the plain quantiser.
+/// The registered trellis controls (`nc_encoder::QuantParams`,
+/// `h264.trellis_i16x16`, `h264.trellis_i4x4`) and the search's buffers. Inter macroblocks' luma,
+/// optionally their chroma AC and intra macroblocks' AC; the DC blocks and
+/// `Intra_4x4` luma (quantised while predicting) keep the plain quantiser.
 #[derive(Debug)]
 struct H264Trellis {
     /// Multiple of the mode-decision λ.
     lambda_scale: f32,
+    /// Further multiple of λ for chroma AC (`None`: chroma untouched),
+    /// before the squared chroma/luma step ratio.
+    chroma_scale: Option<f32>,
+    /// `I_16x16` and `I_NxN` macroblocks too (`h264.trellis_i16x16`,
+    /// `h264.trellis_i4x4`).
+    intra: [bool; 2],
+    /// Key frames too (`quant.trellis_key`; only intra macroblocks there).
+    key_frames: bool,
     /// Survivors per scan position.
     max_states: usize,
     search: crate::residual::trellis::TrellisQuantizer,
 }
 
 impl H264Trellis {
-    fn from_params(quant: &QuantParams) -> Option<Self> {
+    fn from_params(quant: &QuantParams, tuning: &H264Params) -> Option<Self> {
         (quant.trellis >= 0.5).then(|| Self {
             lambda_scale: quant.trellis_lambda_scale,
+            chroma_scale: (quant.trellis_chroma > 0.0).then_some(quant.trellis_chroma),
+            intra: [tuning.trellis_i16x16 >= 0.5, tuning.trellis_i4x4 >= 0.5],
+            key_frames: quant.trellis_key >= 0.5,
             max_states: quant.trellis_states.round() as usize,
             search: crate::residual::trellis::TrellisQuantizer::default(),
         })
+    }
+
+    /// Whether macroblocks coded as `kind` in a `slice` are trellised.
+    fn covers(&self, kind: ResidualKind, slice: SliceKind) -> bool {
+        let kind_covered = match kind {
+            ResidualKind::Inter | ResidualKind::Inter8x8 => true,
+            ResidualKind::Intra16x16 => self.intra[0],
+            ResidualKind::Intra4x4 => self.intra[1],
+        };
+        kind_covered && (slice != SliceKind::I || self.key_frames)
     }
 }
 
@@ -341,14 +394,13 @@ impl H264Backend {
     /// `Intra_4x4` reconstructs its luma into `recon` as it goes; if
     /// `Intra_16x16` wins, its reconstruction overwrites that.
     fn choose_intra(
-        &self,
+        &mut self,
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
         pred: &mut Prediction,
     ) -> MbChoice {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
-        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
         // Lambda is in the squared-error domain, SATD is not.
         // Intra_4x4 is only searched where Intra_16x16 predicts poorly: a
@@ -365,18 +417,16 @@ impl H264Backend {
         if refresh_edge || (modes.luma_satd as f32) < self.tuning.intra4x4_gate_satd * 256.0 {
             return MbChoice::Intra16x16(modes);
         }
-        let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
-        let i4 = code_intra_4x4(
-            &self.dsp,
-            source,
-            recon,
-            (x, y),
-            top_right_mb,
-            self.quantizers.luma_intra(),
-            self.satd_lambda,
-            |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
-        );
-        if i4.cost < modes.luma_satd as f32 {
+        let rd = self.intra_rd_covers(self.slice);
+        let i16_cost = rd.then(|| self.intra_16x16_rd_cost(&block, source, recon, modes, pred));
+        let i4 = self.code_intra_4x4_mb(source, recon, (col, row), rd);
+        let i4_wins = match i16_cost {
+            Some(i16_cost) => {
+                self.intra_4x4_rd_cost(&block, source, recon, modes, &i4, pred) < i16_cost
+            }
+            None => i4.cost < modes.luma_satd as f32,
+        };
+        if i4_wins {
             MbChoice::Intra4x4 {
                 modes,
                 i4: Box::new(i4),
@@ -384,6 +434,169 @@ impl H264Backend {
         } else {
             MbChoice::Intra16x16(modes)
         }
+    }
+
+    /// Whether intra macroblocks of a `slice` are decided by rate-distortion
+    /// cost (`h264.intra_rd`: 1 in key frames, 2 in every frame).
+    fn intra_rd_covers(&self, slice: SliceKind) -> bool {
+        match self.tuning.intra_rd.round() as u8 {
+            0 => false,
+            1 => slice == SliceKind::I,
+            _ => true,
+        }
+    }
+
+    /// Code the luma of macroblock `(col, row)` as `Intra_4x4` into `recon`,
+    /// each block trellised if the trellis covers `Intra_4x4` and its mode
+    /// chosen by rate-distortion cost if `rd`.
+    fn code_intra_4x4_mb(
+        &mut self,
+        source: &Picture,
+        recon: &mut Picture,
+        (col, row): (usize, usize),
+        rd: bool,
+    ) -> Intra4x4Result {
+        let (x, y) = (col * MB_SIZE, row * MB_SIZE);
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
+        let covered = self.lambda_scale <= 1.0
+            && self
+                .trellis
+                .as_ref()
+                .is_some_and(|t| t.covers(ResidualKind::Intra4x4, self.slice));
+        let cabac = self.cabac.as_ref().filter(|_| covered || rd);
+        let bins = cabac.map(|c| c.bit_counter(&self.bin_costs));
+        let luma = bins.as_ref().map(|bins| {
+            let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
+                cond_term_flag(m, true, |m| m.luma_block_coded(bx, by))
+            };
+            let (lambda_scale, max_states) = self
+                .trellis
+                .as_ref()
+                .map_or((1.0, 1), |t| (t.lambda_scale, t.max_states));
+            LumaTrellis {
+                settings: TrellisSettings {
+                    bins,
+                    lambda: self.rd_lambda * lambda_scale,
+                    max_states,
+                },
+                left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
+                above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
+            }
+        });
+        let mut own_search = None;
+        let search = match self.trellis.as_mut() {
+            Some(t) => &mut t.search,
+            None => own_search.get_or_insert_with(TrellisQuantizer::default),
+        };
+        let rdo = luma.as_ref().map(|luma| Intra4x4Rdo {
+            luma,
+            search,
+            trellis: covered,
+            mode_rd: rd.then(|| ModeRd {
+                lambda: self.rd_lambda,
+                satd_lambda: self.satd_lambda,
+                candidates: self.tuning.intra_rd_candidates.round() as usize,
+            }),
+        });
+        code_intra_4x4(
+            &self.dsp,
+            source,
+            recon,
+            (x, y),
+            top_right_mb,
+            self.quantizers.luma_intra(),
+            (self.satd_lambda, self.tuning.intra4x4_all_modes >= 0.5),
+            |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
+            rdo,
+        )
+    }
+
+    /// Luma squared error plus λ times the CABAC bits of the macroblock
+    /// `block` coded as `Intra_16x16` in `modes` (prediction in `pred`),
+    /// reconstructed into `recon`. Uses `self.residual`.
+    fn intra_16x16_rd_cost(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        modes: IntraModes,
+        pred: &Prediction,
+    ) -> f32 {
+        let choice = MbChoice::Intra16x16(modes);
+        self.transform_residual(
+            &choice,
+            ResidualSkip::NONE,
+            source,
+            pred,
+            (block.x, block.y),
+        );
+        self.trellis_residual(block, source, pred);
+        let residual = &*self.residual;
+        reconstruct_macroblock(
+            &self.dsp,
+            recon,
+            pred,
+            block.x,
+            block.y,
+            residual,
+            &self.quantizers,
+        );
+        let distortion = luma_sse(&self.dsp, source, recon, (block.x, block.y));
+        distortion + self.rd_lambda * self.mb_bits(block, &CodedMb::Intra16x16 { modes, residual })
+    }
+
+    /// [`Self::intra_16x16_rd_cost`] of the macroblock coded as `Intra_4x4`
+    /// with luma `i4` (already reconstructed into `recon`) and chroma in
+    /// `modes`.
+    fn intra_4x4_rd_cost(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &Picture,
+        modes: IntraModes,
+        i4: &Intra4x4Result,
+        pred: &Prediction,
+    ) -> f32 {
+        intra_4x4_residual(
+            &self.dsp,
+            source,
+            pred,
+            block.x,
+            block.y,
+            &self.quantizers,
+            &i4.levels,
+            &mut self.residual,
+        );
+        self.trellis_residual(block, source, pred);
+        let residual = &*self.residual;
+        let coded = CodedMb::Intra4x4 {
+            luma_modes: i4.modes,
+            chroma: modes.chroma,
+            residual,
+        };
+        luma_sse(&self.dsp, source, recon, (block.x, block.y))
+            + self.rd_lambda * self.mb_bits(block, &coded)
+    }
+
+    /// CABAC bits of macroblock `block` coded as `coded`, priced with the
+    /// slice's contexts as they stand.
+    fn mb_bits(&self, block: &Block, coded: &CodedMb<'_>) -> f32 {
+        let (col, row) = Self::mb_index(block);
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
+        let mut counter = cabac.bit_counter(&self.bin_costs);
+        let mut qp = self.qp_tracker;
+        write_macroblock(
+            &mut counter,
+            &self.dsp,
+            self.slice,
+            coded,
+            &nb,
+            &mut qp,
+            self.mb_qp,
+        );
+        counter.bits()
     }
 
     /// The motion partitioning and prediction of the inter macroblock at
@@ -574,8 +787,9 @@ impl H264Backend {
             }
         };
         self.transform_residual(&choice, zero, source, &pred, (x, y));
-        if matches!(choice, MbChoice::Inter { .. }) {
-            self.trellis_inter_residual(block);
+        self.trellis_residual(block, source, &pred);
+        if let MbChoice::Inter { partition, mvs } = choice {
+            self.transform_size_rd(block, (partition, mvs), zero, source, &pred, recon);
         }
         let reconstructed = match choice {
             MbChoice::Inter { partition, mvs }
@@ -637,37 +851,209 @@ impl H264Backend {
         self.mb_pred = Some(pred);
     }
 
-    /// Trellis quantisation (`quant.trellis`) of the coded inter luma in
-    /// `self.residual`, priced with the slice's contexts as they stand. Not
-    /// past the λ-headroom cap, where the planned dead zone decides levels.
-    fn trellis_inter_residual(&mut self, block: &Block) {
-        let Some(trellis) = self.trellis.as_mut() else {
+    /// Trellis quantisation (`quant.trellis`) of the coded residual in
+    /// `self.residual` of the macroblock `block` predicted by `pred`, priced
+    /// with the slice's contexts as they stand. Not past the λ-headroom cap,
+    /// where the planned dead zone decides levels. Only the gate is inlined
+    /// into the macroblock coder: inlining the search's setup there cost
+    /// ~0.1% of host instructions in spills on every macroblock.
+    #[inline]
+    fn trellis_residual(&mut self, block: &Block, source: &Picture, pred: &Prediction) {
+        let Some(trellis) = self.trellis.as_ref() else {
             return;
         };
-        if self.residual.cbp_luma == 0 || self.lambda_scale > 1.0 || self.random.is_some() {
-            return;
+        let residual = &*self.residual;
+        let kind = residual.kind;
+        let luma = residual.cbp_luma != 0 && kind != ResidualKind::Intra4x4;
+        let chroma = trellis.chroma_scale.is_some() && residual.cbp_chroma == CBP_CHROMA_AC;
+        if (luma || chroma)
+            && trellis.covers(kind, self.slice)
+            && self.lambda_scale <= 1.0
+            && self.random.is_none()
+        {
+            self.trellis_coded_residual(block, source, pred, luma);
         }
+    }
+
+    /// [`Self::trellis_residual`] past its gate: the luma if `luma`, and the
+    /// chroma AC if `quant.trellis_chroma` asks for it.
+    #[inline(never)]
+    fn trellis_coded_residual(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        pred: &Prediction,
+        luma: bool,
+    ) {
+        let trellis = self.trellis.as_mut().expect("gated by trellis_residual");
+        let kind = self.residual.kind;
+        let chroma = trellis
+            .chroma_scale
+            .filter(|_| self.residual.cbp_chroma == CBP_CHROMA_AC);
         let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
         let bins = cabac.bit_counter(&self.bin_costs);
         let (col, row) = Self::mb_index(block);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        // condTermFlagN for an inter block (§9.3.3.1.1.9): unavailable or
-        // skipped neighbours count as uncoded.
-        let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
-            m.is_some_and(|m| !m.is_skip() && m.luma_block_coded(bx, by))
-        };
-        let luma = LumaTrellis {
+        let intra = !kind.is_inter();
+        let lambda = self.rd_lambda * trellis.lambda_scale;
+        let settings = |lambda| TrellisSettings {
             bins: &bins,
-            left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
-            above_coded: std::array::from_fn(|bx| coded(nb.above, bx, 3)),
-            lambda: self.rd_lambda * trellis.lambda_scale,
+            lambda,
             max_states: trellis.max_states,
         };
-        let luma_q = self.quantizers.luma_inter();
-        trellis_inter_luma(
+        if luma {
+            let luma = LumaTrellis {
+                settings: settings(lambda),
+                left_coded: std::array::from_fn(|by| {
+                    cond_term_flag(nb.left, intra, |m| m.luma_block_coded(3, by))
+                }),
+                above_coded: std::array::from_fn(|bx| {
+                    cond_term_flag(nb.above, intra, |m| m.luma_block_coded(bx, 3))
+                }),
+            };
+            trellis_luma(
+                &self.dsp,
+                &mut self.residual,
+                &self.quantizers,
+                &luma,
+                &mut trellis.search,
+            );
+        }
+        if let Some(chroma_scale) = chroma {
+            let ratio = self.quantizers.chroma_step_ratio(kind);
+            let flag = |bits: u8, bx: usize, by: usize| (bits >> (by * 2 + bx)) & 1 != 0;
+            let chroma = ChromaTrellis {
+                settings: settings(lambda * chroma_scale * ratio * ratio),
+                left_coded: std::array::from_fn(|c| {
+                    std::array::from_fn(|by| {
+                        cond_term_flag(nb.left, intra, |m| flag(m.chroma_ac_coded[c], 1, by))
+                    })
+                }),
+                above_coded: std::array::from_fn(|c| {
+                    std::array::from_fn(|bx| {
+                        cond_term_flag(nb.above, intra, |m| flag(m.chroma_ac_coded[c], bx, 1))
+                    })
+                }),
+            };
+            trellis_chroma_ac(
+                &self.dsp,
+                source,
+                pred,
+                (block.x, block.y),
+                &self.quantizers,
+                &chroma,
+                &mut trellis.search,
+                &mut self.residual,
+            );
+        }
+    }
+
+    /// [`Self::choose_transform_size`] if `h264.transform_size_rd` asks for
+    /// it and the macroblock codes luma with the 8x8 transform.
+    #[inline]
+    fn transform_size_rd(
+        &mut self,
+        block: &Block,
+        motion: (MbPartition, [Mv; 4]),
+        zero: ResidualSkip,
+        source: &Picture,
+        pred: &Prediction,
+        recon: &mut Picture,
+    ) {
+        if self.tuning.transform_size_rd >= 0.5
+            && self.residual.kind == ResidualKind::Inter8x8
+            && self.residual.cbp_luma != 0
+            && self.lambda_scale <= 1.0
+            && self.random.is_none()
+        {
+            self.choose_transform_size(block, motion, zero, source, pred, recon);
+        }
+    }
+
+    /// `h264.transform_size_rd`: code the luma of the inter macroblock
+    /// `block` (in `self.residual` with 8x8 transforms) with 4x4 transforms
+    /// too, and keep whichever has the lower luma squared error plus λ times
+    /// the macroblock's CABAC bits. The chroma is the same in both. Leaves
+    /// `recon` holding some reconstruction of the macroblock; the caller
+    /// reconstructs the winner.
+    #[inline(never)]
+    fn choose_transform_size(
+        &mut self,
+        block: &Block,
+        (partition, mvs): (MbPartition, [Mv; 4]),
+        zero: ResidualSkip,
+        source: &Picture,
+        pred: &Prediction,
+        recon: &mut Picture,
+    ) {
+        let (x, y) = (block.x, block.y);
+        let mut alt = self
+            .alt_residual
+            .take()
+            .unwrap_or_else(|| Box::new(Residual::empty(ResidualKind::Inter)));
+        transform_macroblock(
+            &self.dsp,
+            source,
+            pred,
+            x,
+            y,
+            ResidualKind::Inter,
+            &self.quantizers,
+            ResidualSkip {
+                chroma: [true; 2],
+                ..zero
+            },
+            &mut alt,
+        );
+        alt.copy_chroma_from(&self.residual);
+        core::mem::swap(&mut self.residual, &mut alt);
+        // `self.residual` holds the 4x4 alternative here, `alt` the 8x8 one.
+        if self.residual.cbp_luma != 0 {
+            self.trellis_residual_luma(block);
+        }
+        let mut cost = |residual: &Residual| {
+            reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
+            let coded = CodedMb::Inter {
+                partition,
+                mvs,
+                residual,
+            };
+            luma_sse(&self.dsp, source, recon, (x, y))
+                + self.rd_lambda * self.mb_bits(block, &coded)
+        };
+        if cost(&alt) <= cost(&self.residual) {
+            core::mem::swap(&mut self.residual, &mut alt);
+        }
+        self.alt_residual = Some(alt);
+    }
+
+    /// Trellis quantisation of the coded luma in `self.residual` (an inter
+    /// macroblock's), as [`Self::trellis_coded_residual`] does it.
+    fn trellis_residual_luma(&mut self, block: &Block) {
+        let Some(trellis) = self.trellis.as_mut() else {
+            return;
+        };
+        let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
+        let bins = cabac.bit_counter(&self.bin_costs);
+        let (col, row) = Self::mb_index(block);
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let luma = LumaTrellis {
+            settings: TrellisSettings {
+                bins: &bins,
+                lambda: self.rd_lambda * trellis.lambda_scale,
+                max_states: trellis.max_states,
+            },
+            left_coded: std::array::from_fn(|by| {
+                cond_term_flag(nb.left, false, |m| m.luma_block_coded(3, by))
+            }),
+            above_coded: std::array::from_fn(|bx| {
+                cond_term_flag(nb.above, false, |m| m.luma_block_coded(bx, 3))
+            }),
+        };
+        trellis_luma(
             &self.dsp,
             &mut self.residual,
-            luma_q,
+            &self.quantizers,
             &luma,
             &mut trellis.search,
         );
@@ -968,6 +1354,8 @@ impl CodecBackend for H264Backend {
         // less rate (CBR undershoot).
         ("quant.trellis", 1.0),
         ("quant.trellis_states", 1.0),
+        // Chroma AC keeps the plain quantiser.
+        ("quant.trellis_chroma", 0.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -1033,6 +1421,7 @@ impl CodecBackend for H264Backend {
             sub_vectors: None,
             predicted: Cell::new(None),
             residual: Box::new(Residual::empty(ResidualKind::Inter)),
+            alt_residual: None,
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
             mb_pred: None,
@@ -1040,7 +1429,10 @@ impl CodecBackend for H264Backend {
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,
             random: None,
-            trellis: H264Trellis::from_params(&QuantParams::from_overrides(&config.params)),
+            trellis: H264Trellis::from_params(
+                &QuantParams::from_overrides(&config.params),
+                &tuning,
+            ),
         })
     }
 
@@ -1369,6 +1761,17 @@ fn write_coded(
         info
     });
     mbs[index] = Some(info);
+}
+
+/// condTermFlagN of a `coded_block_flag` (§9.3.3.1.1.9) for a block in a
+/// neighbouring macroblock `m`: unavailable counts as coded for an intra
+/// current macroblock and uncoded for an inter one, skipped as uncoded,
+/// otherwise the neighbour block's `flag`.
+fn cond_term_flag(m: Option<&MbInfo>, current_intra: bool, flag: impl Fn(&MbInfo) -> bool) -> bool {
+    match m {
+        None => current_intra,
+        Some(m) => !m.is_skip() && flag(m),
+    }
 }
 
 /// The residual kind of a coded inter macroblock. Coded inter luma always

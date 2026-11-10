@@ -312,13 +312,17 @@ mod tests {
                 cat: BlockCat::ChromaAc,
                 cbf_ctx_inc: 3,
             },
+            TrellisBlock::Small {
+                cat: BlockCat::LumaAc,
+                cbf_ctx_inc: 2,
+            },
             TrellisBlock::Luma8x8,
         ] {
             for _ in 0..20 {
                 let (scan, n): (&[usize], usize) = match block {
                     TrellisBlock::Luma8x8 => (&ZIGZAG_8X8, 64),
                     TrellisBlock::Small {
-                        cat: BlockCat::ChromaAc,
+                        cat: BlockCat::ChromaAc | BlockCat::LumaAc,
                         ..
                     } => (&ZIGZAG_4X4[1..], 16),
                     TrellisBlock::Small { .. } => (&ZIGZAG_4X4, 16),
@@ -344,7 +348,7 @@ mod tests {
                         );
                     }
                     TrellisBlock::Small { cat, cbf_ctx_inc } => {
-                        let scan = if cat == BlockCat::ChromaAc {
+                        let scan = if matches!(cat, BlockCat::ChromaAc | BlockCat::LumaAc) {
                             &SCAN_4X4_AC
                         } else {
                             &SCAN_4X4

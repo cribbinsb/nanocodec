@@ -213,6 +213,7 @@ impl H264Backend {
                 };
                 (mode, neighbours.predict(mode), 0.0)
             },
+            None,
         );
         MbChoice::Intra4x4 {
             modes,

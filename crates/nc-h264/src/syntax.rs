@@ -267,14 +267,20 @@ fn write_intra_4x4_modes(cabac: &mut impl BinSink, modes: &[u8; 16], nb: &Neighb
         let (bx, by) = block_position(blk_idx);
         let mode = modes[by * 4 + bx];
         let predicted = nb.predicted_intra_4x4_mode(bx, by, &decoded);
-        cabac.encode_decision(PREV_INTRA_PRED_MODE_CTX, mode == predicted);
-        if mode != predicted {
-            let rem = if mode < predicted { mode } else { mode - 1 };
-            for bit in 0..3 {
-                cabac.encode_decision(REM_INTRA_PRED_MODE_CTX, (rem >> bit) & 1 != 0);
-            }
-        }
+        write_intra_4x4_mode(cabac, mode, predicted);
         decoded[by * 4 + bx] = mode;
+    }
+}
+
+/// `prev_intra4x4_pred_mode_flag` and `rem_intra4x4_pred_mode` of one block
+/// coded in `mode` whose predicted mode is `predicted`.
+pub(crate) fn write_intra_4x4_mode(cabac: &mut impl BinSink, mode: u8, predicted: u8) {
+    cabac.encode_decision(PREV_INTRA_PRED_MODE_CTX, mode == predicted);
+    if mode != predicted {
+        let rem = if mode < predicted { mode } else { mode - 1 };
+        for bit in 0..3 {
+            cabac.encode_decision(REM_INTRA_PRED_MODE_CTX, (rem >> bit) & 1 != 0);
+        }
     }
 }
 
