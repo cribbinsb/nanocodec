@@ -1,5 +1,85 @@
 # Experimental H.266 / VVC handoff
 
+## Gap vs VVenC (vvc-gap, 2026-11-10): where the bits go
+
+Analysis only, no code changes. **Built at d327b15a, before signalled ALF entered Default**
+(vvc-depquant-alf below, TRAIN PSNR-YUV -4.2%), so the gaps are now about 3-4 points smaller. Worktree `~/nanocodec-data/worktrees/vvc-gap`, evidence
+`~/nanocodec-data/work/vvc-gap/`. `tools/gap.py CONFIGS FRAMES QPS CLIPS`: streamed fixed-QP
+points, PSNR plus VMAF NEG, no YUV written. Our points pass our own decoder's hash gate;
+VVenC points are not gated. `tools/bd.py ANCHOR 90 [names]` gives the mini-BD. `results.jsonl`
+holds every point. The config lists are `anchors.txt`, `ablate.txt`, `engine.txt`, `ours2.txt`
+and `gop.txt`; VVenC's GOP files are in `cfg/`.
+
+The setup: VVenC a455d51e (`vvencFFapp`), one thread, 8-bit, and low-delay **P** made from
+`cfg/experimental/lowdelay_{faster,fast}.cfg`. The base is `cfg/p1.cfg`: GOP 1, one reference
+and a flat QP, i.e. our structure without our cadence; BIM and GOPQPA are off for pure fixed
+QP. The runs were 90 frames, QP 42/47/52 (every point ≤ 50% of the source rate; QP 37 was
+over it on bodycam), on the TRAIN clips bodycam_bc1, crowd_mot17_09, pan_jaad_0223 and
+static_cam22, plus lowlight_city_night for the anchors. BD is PSNR-YUV; NEG is given where
+it was measured. One clip-QP point is about ±1% noise. CPU is encoder user+sys time on a
+loaded host (load ~15/30), so the ratios are approximate.
+
+**Anchors (vs our VVC Default, 5 clips)**
+
+| Encoder | PSNR-YUV | NEG | CPU |
+|---|---:|---:|---:|
+| our vvc-fast | +9.2% | +7.7% | 0.74x |
+| VVenC faster, flat P | **-19.0%** | -22.4% | 4.9x |
+| VVenC fast, flat P | -27.9% | -30.8% | 8.4x |
+| VVenC faster, its own LD structure as P (GOP 8 cascade, 4 refs, BIM, MCTF) | -43.7% | -46.8% | 4.1x |
+| VVenC restricted to about our tool set (`vr`: QT only, SAO, SDH, RDOQ, AMVR, ISP, merge 2, no ALF/CCLM/TMVP/MCTF/dual tree) | -16.2% | -24.3% | 4.4x |
+
+Our Default codes the fixed-QP cadence (period 4, base -3, leaf +1). It is worth -2.1% vs
+flat (`ours-flat`). VVenC `vr` with the same cadence (`cfg/p4cad.cfg`) is -2.6% vs `vr`, and
+**our Default is +24.3% vs it** (bodycam +38, crowd +26, pan +18, static +15). That is the
+engine gap at equal tools and equal frame QPs. From `vr` it is not RDOQ (off: +0.1%),
+search range 16 (+0.1%), Hadamard ME (+0.4%) or SAO (+0.8%).
+
+**Ranked decomposition** (ablating one tool at a time; "from vf" means faster flat P plus or
+minus that tool):
+
+| # | Factor | Value at our point | Ours | CPU class |
+|---|---|---:|---|---|
+| 1 | Frame QP/λ structure: VVenC GOP 8 LD cascade (leaves about +10 QP over the GOP-8 picture) vs our cadence, on `vr` | **-19.8%** (1 ref), -23.8% (4 refs incl. the base pictures) | cadence 4 (-3/+1) on; a deeper cadence probe (`rate.cadence_period` 8, base 6, leaf 3) gives only -4.5% | none (cheaper) |
+| 2 | Engine RD at equal tools and frame QPs (partition and mode decision) | **-24%** (bodycam -38%) | — | VVenC `vr` 4.4x ours; this is what exhaustive RD buys |
+| 3 | Block importance (BIM from MCTF motion error, causal here) | -8.3% from vf; MCTF+BIM -10.7% on `vr`; only about -3% on top of the GOP-8 cascade (overlaps #1) | no | medium (motion on past pictures) |
+| 4 | MTT (P), depth 1 / 2 | -4.1% / -6.3% from vf (1.9x / 2.3x VVenC CPU) | `vvc.mtt` exists: depth 1 is **+6.1%** for us (a symptom of #2) | high |
+| 5 | Deblocking | -4.4% | yes | — |
+| 6 | TMVP | -4.3% (bodycam -8.1%) | no | low |
+| 7 | ALF + CC-ALF (CC-ALF alone 0.0%) | -3.5% | fixed sets +0.2% here; signalled luma ALF since adopted (above) | medium-high |
+| 8 | AMVR | -3.0% from vf, -4.8% on `vr` | yes | low |
+| 9 | Merge list 4 vs 2 | -2.6% | 2 (the merge-6 branch gave -0.3%) | low |
+| 10 | Dual tree (key pictures) | -2.6% (pan / static -4.5%) | no | low (keys) |
+| 11 | ISP | -2.5% from vf; -3.5% on `vr`, all pictures | key pictures | low |
+| 12 | MIP / MTS / LFNST | -1.9% / -1.7% / -1.1% | no | low-medium (mostly intra) |
+| 13 | MCTF prefilter alone; SbTMVP; MRL; CCLM; min QT 4 | -1.2%; -0.9%; -0.6%; -0.5%; -0.4% | no | — |
+| — | Within noise (±1%): 4 refs with flat QP, DepQuant, RDOQ level, SDH, FastSearch, SAO on, EDO, JCCR, SBT, CIIP, affine (+0.7%), MMVD (+1.7%) | ~0 | | |
+| — | PerceptQPA | +23% PSNR (perceptual tool; NEG not measured) | | |
+
+VVenC fast vs faster: -10.7% for 1.7x CPU.
+
+**Top 3 levers**
+
+1. **Frame-level QP/λ structure.** It is the largest factor and costs no CPU. On VVenC's
+   own engine, a GOP 8 cascade over plain IPP with one reference is -20% vs our cadence.
+   Referencing the base pictures as well adds about -4%: a second reference or an LTR to
+   the last base picture. Start by tuning the existing `rate.cadence_*` parameters jointly
+   (period 8, a coarse leaf, λ following the frame QP) at fixed QP and under CBR J_real.
+   The worst-1% and flicker guards decide how much of this survives; the fixed-QP PSNR
+   gain is an upper bound. It is shared-engine policy, so keep it as a VVC backend default
+   if the aim is VVC vs HEVC.
+2. **Partition and mode-decision RD.** With VVenC's tools and frame QPs we are +24% behind,
+   and MTT makes us worse (+6%) where it helps VVenC (-4..-6%). Until this is fixed, MTT,
+   affine and the other partition-dependent tools cannot pay. Next step: compare CU-size
+   and skip/merge statistics per CTU with a VVenC tracing run on bodycam_bc1 (our worst
+   clip), and check the planner's split and λ against full RD on a few CTUs.
+3. **TMVP plus a 4-entry merge list.** About -4.3% and -2.6% (bodycam -8%) at low CPU. TMVP
+   is also the cheapest step towards using the co-located motion that bodycam and pan
+   need.
+
+Not worth it at this operating point: DepQuant, SBT, MMVD, JCCR, CIIP, affine (consistent
+with its closure above), more references with a flat QP, CC-ALF alone.
+
 ## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
 
 Worktree `~/nanocodec-data/worktrees/vvc-depquant-alf`, frozen binaries and logs in
