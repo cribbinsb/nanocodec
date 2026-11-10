@@ -72,6 +72,7 @@ pub struct Dsp {
     vvc_intra: crate::vvc_intra::PredictFn,
     vvc_deblock: crate::vvc_deblock::Kernels,
     vvc_alf: crate::vvc_alf::Kernels,
+    av1_grain: crate::av1_film_grain::kernels::Kernels,
 }
 
 impl Default for Dsp {
@@ -190,6 +191,7 @@ impl Dsp {
             vvc_intra: crate::vvc_intra::kernel(isa),
             vvc_deblock: crate::vvc_deblock::kernels(isa),
             vvc_alf: crate::vvc_alf::kernels(isa),
+            av1_grain: crate::av1_film_grain::kernels::kernels(isa),
         })
     }
 
@@ -4231,5 +4233,85 @@ impl Dsp {
         );
         // SAFETY: the table matches this CPU; the lengths are checked above.
         unsafe { (self.vvc_alf.classify)(groups, boundary, out) }
+    }
+}
+
+impl Dsp {
+    /// Apply AV1 grain to a luma row. Grain is in -128..=127 and scaling in
+    /// 0..=255; `shift` is 8..=11. Writes exactly `source.len()` pixels.
+    ///
+    /// # Panics
+    /// Panics for short buffers, invalid shift, or reversed clipping bounds.
+    pub fn av1_grain_luma_row(
+        &self,
+        source: &[u8],
+        grain: &[i16],
+        scaling: &[i32; 256],
+        shift: u8,
+        bounds: [u8; 2],
+        out: &mut [u8],
+    ) {
+        assert!(grain.len() >= source.len() && out.len() >= source.len());
+        assert!((8..=11).contains(&shift) && bounds[0] <= bounds[1]);
+        // SAFETY: table is selected for this CPU; buffers and shift checked.
+        unsafe {
+            (self.av1_grain.luma)(
+                source,
+                grain,
+                scaling,
+                shift,
+                bounds,
+                &mut out[..source.len()],
+            );
+        }
+    }
+
+    /// Apply AV1 grain to a 4:2:0 chroma row, using pairs of colocated luma
+    /// samples (an odd final luma sample is duplicated). Coefficients are
+    /// centered `[mult, luma_mult, offset]`; `[0, 64, 0]` scales from luma.
+    /// Grain/scaling and shift obey the luma-row contract.
+    ///
+    /// # Panics
+    /// Panics for short buffers, invalid shift, or reversed clipping bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn av1_grain_chroma_row(
+        &self,
+        source: &[u8],
+        luma: &[u8],
+        grain: &[i16],
+        scaling: &[i32; 256],
+        shift: u8,
+        bounds: [u8; 2],
+        coefficients: [i16; 3],
+        out: &mut [u8],
+    ) {
+        assert!(grain.len() >= source.len() && out.len() >= source.len());
+        assert!(luma.len() >= source.len().saturating_mul(2).saturating_sub(1));
+        assert!((8..=11).contains(&shift) && bounds[0] <= bounds[1]);
+        // SAFETY: table is selected for this CPU; buffers and shift checked.
+        unsafe {
+            (self.av1_grain.chroma)(
+                source,
+                luma,
+                grain,
+                scaling,
+                shift,
+                bounds,
+                coefficients,
+                &mut out[..source.len()],
+            );
+        }
+    }
+
+    /// Blend grain overlap samples in -128..=127 with AV1's weights:
+    /// `[27, 17]`, `[17, 27]`, or `[23, 22]`.
+    ///
+    /// # Panics
+    /// Panics if `old` is shorter than `new`, or weights are invalid.
+    pub fn av1_grain_blend_row(&self, old: &[i16], new: &mut [i16], weights: [i16; 2]) {
+        assert!(old.len() >= new.len());
+        assert!(matches!(weights, [27, 17] | [17, 27] | [23, 22]));
+        // SAFETY: table is selected for this CPU and buffers checked.
+        unsafe { (self.av1_grain.blend)(old, new, weights) }
     }
 }

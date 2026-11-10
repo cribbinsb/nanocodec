@@ -209,7 +209,7 @@ impl Decoder {
         }
         let size = (saved.header.size.upscaled_width, saved.header.size.height);
         let mut output = self.pictures.take(size.0, size.1, 0)?;
-        film_grain::apply(params, &saved.picture, size, &mut output)?;
+        film_grain::apply(&self.dsp, params, &saved.picture, size, &mut output)?;
         Ok(Some(output))
     }
 

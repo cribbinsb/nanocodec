@@ -5,7 +5,7 @@
 
 use nc_common::decode::DecodeError;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneViewMut};
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_add_film_grain};
+use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
 
 use super::frame_header::FilmGrainParams;
 
@@ -60,6 +60,7 @@ fn writable(plane: &mut Plane, (width, height): (usize, usize)) -> Option<PlaneV
 /// Add film grain to the `width` x `height` (upscaled) frame `input`,
 /// writing the shown frame to `output`.
 pub(crate) fn apply(
+    dsp: &nc_dsp::Dsp,
     params: &FilmGrainParams,
     input: &Picture,
     (width, height): (usize, usize),
@@ -85,7 +86,7 @@ pub(crate) fn apply(
             "AV1 film grain output smaller than its frame",
         ));
     };
-    av1_add_film_grain(
+    dsp.av1_add_film_grain(
         &synthesis_params(params),
         [&luma, &cb, &cr],
         (width, height),
@@ -116,7 +117,7 @@ mod tests {
             grain_seed: 1234,
             ..FilmGrainParams::default()
         };
-        apply(&params, &input, (64, 48), &mut output).unwrap();
+        apply(&nc_dsp::Dsp::new(), &params, &input, (64, 48), &mut output).unwrap();
         for plane in PlaneIndex::ALL {
             assert_eq!(
                 output.plane(plane).view().data(),

@@ -11,6 +11,8 @@
 //! (`av1_add_film_grain`; BSD-2-Clause, see `THIRD_PARTY.md`).
 
 mod gaussian;
+pub(crate) mod kernels;
+mod synthesis;
 
 use nc_common::{PlaneView, PlaneViewMut};
 
@@ -127,12 +129,12 @@ fn round2(value: i32, bits: u32) -> i32 {
 /// A grain template: `rows` x `columns` values.
 struct Template {
     columns: usize,
-    values: Vec<i32>,
+    values: Vec<i16>,
 }
 
 impl Template {
     fn at(&self, row: usize, column: usize) -> i32 {
-        self.values[row * self.columns + column]
+        i32::from(self.values[row * self.columns + column])
     }
 }
 
@@ -150,7 +152,7 @@ fn white_noise(
                 round2(
                     i32::from(GAUSSIAN_SEQUENCE[random.next(GAUSSIAN_BITS)]),
                     shift,
-                )
+                ) as i16
             } else {
                 0
             }
@@ -168,6 +170,26 @@ fn ar_positions(lag: usize) -> impl Iterator<Item = (isize, isize)> {
         .take_while(|&(dr, dc)| !(dr == 0 && dc == 0))
 }
 
+/// Resolve the AR neighbourhood once per template. Zero coefficients contribute
+/// nothing; removing them preserves the recurrence and its rounding exactly.
+fn ar_taps(lag: usize, columns: usize, coefficients: &[u8]) -> Vec<(isize, i32)> {
+    ar_positions(lag)
+        .zip(coefficients)
+        .filter_map(|((row, column), &value)| {
+            let coefficient = i32::from(value) - 128;
+            (coefficient != 0).then_some((row * columns as isize + column, coefficient))
+        })
+        .collect()
+}
+
+fn ar_sum(template: &Template, index: usize, taps: &[(isize, i32)]) -> i32 {
+    taps.iter()
+        .map(|&(offset, coefficient)| {
+            coefficient * i32::from(template.values[(index as isize + offset) as usize])
+        })
+        .sum()
+}
+
 /// The grain templates of the three planes (AV1 §7.18.3.3).
 fn templates(p: &Av1FilmGrainParams) -> [Template; 3] {
     let shift = GAUSSIAN_PRECISION - 8 + u32::from(p.grain_scale_shift);
@@ -180,19 +202,13 @@ fn templates(p: &Av1FilmGrainParams) -> [Template; 3] {
         p.y_points.count > 0,
     );
     if p.y_points.count > 0 {
+        let taps = ar_taps(lag, luma.columns, &p.ar_coeffs_y_plus_128);
         for y in AR_PADDING..LUMA_TEMPLATE.0 {
             for x in AR_PADDING..LUMA_TEMPLATE.1 - AR_PADDING {
-                let sum: i32 = ar_positions(lag)
-                    .zip(&p.ar_coeffs_y_plus_128)
-                    .map(|((dr, dc), &c)| {
-                        let row = (y as isize + dr) as usize;
-                        let column = (x as isize + dc) as usize;
-                        (i32::from(c) - 128) * luma.at(row, column)
-                    })
-                    .sum();
                 let index = y * luma.columns + x;
-                luma.values[index] =
-                    (luma.values[index] + round2(sum, ar_shift)).clamp(GRAIN_MIN, GRAIN_MAX);
+                let sum = ar_sum(&luma, index, &taps);
+                luma.values[index] = (i32::from(luma.values[index]) + round2(sum, ar_shift))
+                    .clamp(GRAIN_MIN, GRAIN_MAX) as i16;
             }
         }
     }
@@ -207,16 +223,11 @@ fn templates(p: &Av1FilmGrainParams) -> [Template; 3] {
             return grain;
         }
         let luma_coefficient = coefficients[ar_positions(lag).count()];
+        let taps = ar_taps(lag, grain.columns, coefficients);
         for y in AR_PADDING..CHROMA_TEMPLATE.0 {
             for x in AR_PADDING..CHROMA_TEMPLATE.1 - AR_PADDING {
-                let mut sum: i32 = ar_positions(lag)
-                    .zip(coefficients)
-                    .map(|((dr, dc), &c)| {
-                        let row = (y as isize + dr) as usize;
-                        let column = (x as isize + dc) as usize;
-                        (i32::from(c) - 128) * grain.at(row, column)
-                    })
-                    .sum();
+                let index = y * grain.columns + x;
+                let mut sum = ar_sum(&grain, index, &taps);
                 if p.y_points.count > 0 {
                     // The co-located 2x2 luma grain, averaged.
                     let (ly, lx) = (
@@ -229,9 +240,8 @@ fn templates(p: &Av1FilmGrainParams) -> [Template; 3] {
                         + luma.at(ly + 1, lx + 1);
                     sum += (i32::from(luma_coefficient) - 128) * round2(luma_sum, 2);
                 }
-                let index = y * grain.columns + x;
-                grain.values[index] =
-                    (grain.values[index] + round2(sum, ar_shift)).clamp(GRAIN_MIN, GRAIN_MAX);
+                grain.values[index] = (i32::from(grain.values[index]) + round2(sum, ar_shift))
+                    .clamp(GRAIN_MIN, GRAIN_MAX) as i16;
             }
         }
         grain
@@ -283,70 +293,6 @@ fn scaling_lut<const N: usize>(points: &Av1ScalingPoints<N>) -> [i32; 256] {
     lut
 }
 
-/// The noise image of one plane (AV1 §7.18.3.5): `width` x `height`
-/// grain values from 32x32-luma blocks of the template at random offsets,
-/// blended across block edges when `overlap` is set.
-fn noise_image(
-    p: &Av1FilmGrainParams,
-    template: &Template,
-    plane: usize,
-    (width, height): (usize, usize),
-) -> Vec<i32> {
-    let sub = usize::from(plane > 0);
-    let (plane_w, plane_h) = ((width + sub) >> sub, (height + sub) >> sub);
-    let block = BLOCK >> sub;
-    let reach = OVERLAP >> sub;
-    let half_w = width.div_ceil(2);
-    let stripe_width = ((half_w.div_ceil(BLOCK / 2) * BLOCK) >> sub) + block + reach;
-    let mut image = vec![0i32; plane_w * plane_h];
-    let mut previous: Option<Vec<i32>> = None;
-    for stripe_index in 0..height.div_ceil(2).div_ceil(BLOCK / 2) {
-        // One stripe of `block + reach` rows (§7.18.3.5 noiseStripe).
-        let mut stripe = vec![0i32; (block + reach) * stripe_width];
-        let mut random = Random(stripe_seed(p.grain_seed, stripe_index));
-        for x in (0..half_w).step_by(BLOCK / 2) {
-            let rand = random.next(8);
-            let (offset_x, offset_y) = (rand >> 4, rand & 15);
-            let base_x = if sub == 1 {
-                6 + offset_x
-            } else {
-                9 + offset_x * 2
-            };
-            let base_y = if sub == 1 {
-                6 + offset_y
-            } else {
-                9 + offset_y * 2
-            };
-            let x0 = (x * 2) >> sub;
-            for i in 0..block + reach {
-                for j in 0..block + reach {
-                    let mut g = template.at(base_y + i, base_x + j);
-                    if p.overlap && x > 0 && j < reach {
-                        let old = stripe[i * stripe_width + x0 + j];
-                        g = blend_overlap(old, g, j, sub);
-                    }
-                    stripe[i * stripe_width + x0 + j] = g;
-                }
-            }
-        }
-        let first_row = stripe_index * block;
-        for i in 0..block.min(plane_h.saturating_sub(first_row)) {
-            for x in 0..plane_w {
-                let mut g = stripe[i * stripe_width + x];
-                if p.overlap
-                    && i < reach
-                    && let Some(prev) = &previous
-                {
-                    g = blend_overlap(prev[(i + block) * stripe_width + x], g, i, sub);
-                }
-                image[(first_row + i) * plane_w + x] = g;
-            }
-        }
-        previous = Some(stripe);
-    }
-    image
-}
-
 /// `RandomRegister` of luma stripe `index`.
 fn stripe_seed(seed: u16, index: usize) -> u16 {
     let n = index as u16;
@@ -379,74 +325,5 @@ pub fn av1_add_film_grain(
     (width, height): (usize, usize),
     output: [&mut PlaneViewMut<'_>; 3],
 ) {
-    let template = templates(p);
-    let noise: Vec<Vec<i32>> = (0..3)
-        .map(|plane| noise_image(p, &template[plane], plane, (width, height)))
-        .collect();
-    let scaling_shift = u32::from(p.grain_scaling_minus_8) + 8;
-    let (min, max_luma, max_chroma) = if p.clip_to_restricted_range {
-        (RESTRICTED_MIN, RESTRICTED_MAX_LUMA, RESTRICTED_MAX_CHROMA)
-    } else {
-        (0, 255, 255)
-    };
-    let luma_lut = scaling_lut(&p.y_points);
-    let chroma_luts = if p.chroma_scaling_from_luma {
-        [luma_lut, luma_lut]
-    } else {
-        [scaling_lut(&p.cb_points), scaling_lut(&p.cr_points)]
-    };
-    let [out_y, out_u, out_v] = output;
-    let (chroma_w, chroma_h) = (width.div_ceil(2), height.div_ceil(2));
-    let luma_in = input[0];
-    for (index, (source, dst)) in [(input[1], out_u), (input[2], out_v)]
-        .into_iter()
-        .enumerate()
-    {
-        let points = if index == 0 {
-            &p.cb_points
-        } else {
-            &p.cr_points
-        };
-        let (mult, luma_mult, offset) = if p.chroma_scaling_from_luma {
-            (0, 64, 0)
-        } else {
-            let (m, lm, o) = if index == 0 { p.cb_mult } else { p.cr_mult };
-            (i32::from(m) - 128, i32::from(lm) - 128, i32::from(o) - 256)
-        };
-        let enabled = points.count > 0 || p.chroma_scaling_from_luma;
-        for y in 0..chroma_h {
-            let luma_row = luma_in.row(2 * y);
-            for x in 0..chroma_w {
-                let orig = i32::from(source.row(y)[x]);
-                let out = if enabled {
-                    let lx = 2 * x;
-                    let next = (lx + 1).min(width - 1);
-                    let average = round2(i32::from(luma_row[lx]) + i32::from(luma_row[next]), 1);
-                    let merged =
-                        (((average * luma_mult + mult * orig) >> 6) + offset).clamp(0, 255);
-                    let grain = noise[index + 1][y * chroma_w + x];
-                    let scaled = round2(chroma_luts[index][merged as usize] * grain, scaling_shift);
-                    (orig + scaled).clamp(min, max_chroma)
-                } else {
-                    orig
-                };
-                dst.row_mut(y)[x] = out as u8;
-            }
-        }
-    }
-    for y in 0..height {
-        for x in 0..width {
-            let orig = i32::from(luma_in.row(y)[x]);
-            let out = if p.y_points.count > 0 {
-                let scaled = round2(
-                    luma_lut[orig as usize] * noise[0][y * width + x],
-                    scaling_shift,
-                );
-                (orig + scaled).clamp(min, max_luma)
-            } else {
-                orig
-            };
-            out_y.row_mut(y)[x] = out as u8;
-        }
-    }
+    crate::Dsp::new().av1_add_film_grain(p, input, (width, height), output);
 }

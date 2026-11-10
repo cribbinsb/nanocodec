@@ -93,6 +93,71 @@ VMAF v0.6.1 and PSNR-Y at native size, decoded with grain (dav1d).
   It needs SIMD kernels (noise image, blend, scaling LUT apply) before grain
   can ship.
 
+## Decoder speed implementation (2026-11-10)
+
+The decoder now passes its existing `Dsp` instance into grain synthesis.
+Templates use i16 storage with i32 AR accumulation; AR neighbourhood offsets and
+nonzero coefficients are resolved once per template. Scaling tables and grain
+templates were already computed once per frame. The changing `grain_seed` still
+requires fresh templates; reusing a template solely because the other parameters
+match would be incorrect.
+
+Synthesis streams two reusable stripe buffers per enabled plane instead of
+building three full-frame noise images. Disabled planes are copied directly.
+Rows use shared scalar/AVX2/NEON/SIMD128 add-and-clip, chroma-indexing and overlap
+kernels. Random draws, AR recurrence, horizontal-before-vertical overlap and
+odd-size sample replication are unchanged. Kernel contracts and cross-platform
+checks: [av1-grain-simd.md](av1-grain-simd.md).
+
+Host callgrind, frozen 12-frame prefixes of the existing 360p streams:
+
+| Stream | Before instructions | After instructions | Change |
+| --- | ---: | ---: | ---: |
+| waterfall grain | 648,031,753 | 295,662,578 | -54.38% |
+| waterfall off | 250,045,426 | 250,043,699 | -0.0007% |
+| midnight_sun grain | 630,031,343 | 276,371,187 | -56.13% |
+| midnight_sun off | 231,623,826 | 231,622,497 | -0.0006% |
+
+Against the corresponding grain-disabled streams, instruction overhead falls
+from **159.17% to 18.24%** on waterfall and **172.01% to 19.32%** on midnight_sun.
+These are instruction counts, not timing claims. The first 12 crowd frames do
+not show an active-grain saving and are retained as an unchanged-output guard
+(177,197,243 → 177,197,722 instructions).
+
+All five prefixes match both dav1d and aomdec. Full-stream checks also match both:
+waterfall/midnight_sun grain and off at 90 frames each, and crowd grain at 300
+frames. The official 10-frame `av1-1-b8-23-film_grain-50` vector passes. All 80
+independent libaom synthesis fixtures pass on scalar and AVX2, covering every AR
+lag, overlap, chroma scaling and odd dimensions; AVX2 checkasm passes 1,071,752
+cases, including 10,335 grain-row cases. All 80 full-frame fixtures and all
+1,071,752 checkasm cases also pass on native NEON and Node SIMD128. Host,
+aarch64 and WebAssembly clippy are clean.
+
+Jetson hardware instruction counts over the full 90-frame streams confirm the
+saving (minimum of two interleaved rounds; no timing claim):
+
+| Stream | Before instructions | After instructions | Change |
+| --- | ---: | ---: | ---: |
+| waterfall grain | 3,710,305,598 | 1,771,437,725 | -52.26% |
+| waterfall off | 1,371,212,773 | 1,371,214,574 | +0.00013% |
+| midnight_sun grain | 3,572,082,478 | 1,622,131,146 | -54.59% |
+| midnight_sun off | 1,228,925,191 | 1,228,925,786 | +0.00005% |
+
+Native grain overhead falls **170.59% → 29.19%** on waterfall and
+**190.67% → 32.00%** on midnight_sun. The latter is slightly above the
+approximate 20–30% target; the primary waterfall case reaches it. Both frozen
+native binaries reproduce the dav1d/aomdec output hashes. Native logs, repeated
+counts and binary fingerprints are in `~/nanocodec-data/work/av1-grain-simd/` and
+summarized in the linked SIMD handoff. Browser SIMD correctness is validated;
+these native instruction results are not a browser timing claim.
+
+Evidence: `~/nanocodec-data/work/av1-grain-control/{measure.json,measure.log,
+full-hashes.json,full-check.log,host-check.log}`; scripts alongside reproduce
+streamed output hashes and counts without decoded files. Baseline executable
+SHA-256 `59a0fc8806c010bfb24d3f82d96f81729bc2b443fcacd9efe3ff2e3cf34d06b3`;
+candidate `1920c8bad59070cb515521685495814aaec38c1b9716c060ff051e720a030718`,
+controller/kernel commit `92f2328d`. No timing benchmarks were run.
+
 ## Visual verdict (crops in `~/nanocodec-data/results/av1-grain/crops/`)
 
 All crops are 2x nearest. Panels: source, off, grain 0.7, (grain 1.0), H.264.

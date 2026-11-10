@@ -353,9 +353,14 @@ See `docs/handoff/av1.md` for scope, gates, reuse and remaining reference gaps.
 reconstruction on smooth blocks) and signals AV1 film grain. It is gated to
 content that lost a lot of it, and the output is exact with dav1d, aomdec and
 our decoder. The look is mixed: better water spray, noisier clean skies.
-VMAF v0.6.1 drops 2 to 4. Encoder Jetson CPU +1.4 to 2.6%, our decoder 2.7x
-instructions (scalar synthesis). Not adopted; the nceval gate cannot yet run
-grain streams. See `docs/handoff/av1-grain.md`.
+VMAF v0.6.1 drops 2 to 4. Encoder Jetson CPU +1.4 to 2.6%. Decoder synthesis
+now streams reusable stripes through shared AVX2/NEON/SIMD128 row kernels:
+Jetson grain overhead fell from 171–191% to 29–32% on two 90-frame clips;
+host 12-frame checks show 18–19%. Grain-disabled instruction counts are unchanged
+within noise. All three ISAs pass 1,071,752 checkasm cases and 80 independent
+film-grain fixtures; full outputs match dav1d/aomdec. Grain remains an optional
+quality feature; the nceval grain/reconstruction gate still needs its separate
+support. See `docs/handoff/av1-grain.md`.
 
 ## AV1 fast preset
 

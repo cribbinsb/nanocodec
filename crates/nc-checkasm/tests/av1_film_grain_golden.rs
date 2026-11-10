@@ -10,7 +10,8 @@
 
 use nc_checkasm::rng::Rng;
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_add_film_grain};
+use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
+use nc_dsp::{Dsp, Isa};
 
 /// The harness's seed.
 const SEED: u64 = 14;
@@ -135,24 +136,29 @@ fn film_grain_matches_libaom() {
             &PlaneView::new(&cb, cw, cw, ch).unwrap(),
             &PlaneView::new(&cr, cw, cw, ch).unwrap(),
         ];
-        av1_add_film_grain(
-            &p,
-            input,
-            (width, height),
-            [
-                &mut PlaneViewMut::new(&mut oy, width, width, height).unwrap(),
-                &mut PlaneViewMut::new(&mut ou, cw, cw, ch).unwrap(),
-                &mut PlaneViewMut::new(&mut ov, cw, cw, ch).unwrap(),
-            ],
-        );
-        let got = format!(
-            "{} {} {}",
-            fnv(&PlaneView::new(&oy, width, width, height).unwrap()),
-            fnv(&PlaneView::new(&ou, cw, cw, ch).unwrap()),
-            fnv(&PlaneView::new(&ov, cw, cw, ch).unwrap())
-        );
-        if got != want {
-            failures.push(case);
+        for isa in Isa::ALL {
+            let Some(dsp) = Dsp::with_isa(isa) else {
+                continue;
+            };
+            dsp.av1_add_film_grain(
+                &p,
+                input,
+                (width, height),
+                [
+                    &mut PlaneViewMut::new(&mut oy, width, width, height).unwrap(),
+                    &mut PlaneViewMut::new(&mut ou, cw, cw, ch).unwrap(),
+                    &mut PlaneViewMut::new(&mut ov, cw, cw, ch).unwrap(),
+                ],
+            );
+            let got = format!(
+                "{} {} {}",
+                fnv(&PlaneView::new(&oy, width, width, height).unwrap()),
+                fnv(&PlaneView::new(&ou, cw, cw, ch).unwrap()),
+                fnv(&PlaneView::new(&ov, cw, cw, ch).unwrap())
+            );
+            if got != want {
+                failures.push((case, isa));
+            }
         }
     }
     assert!(

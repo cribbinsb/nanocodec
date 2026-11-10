@@ -255,6 +255,11 @@ Ideas only, reimplemented (no code copied):
 
 ## dav1d — BSD-2-Clause
 
+AV1 film-grain row scaling, chroma indexing and overlap arithmetic in
+`nc-dsp/src/av1_film_grain/kernels` are independently reimplemented from
+dav1d 1.5.4 `src/filmgrain_tmpl.c` (2018–2025 VideoLAN and dav1d authors).
+The SIMD implementation uses our shared lane framework.
+
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
 
