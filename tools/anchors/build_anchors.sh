@@ -25,16 +25,18 @@
 #   bin/aom-inspect: per-block modes/MVs/tx/qindex/skip and per-symbol bit
 #   accounting for any AV1 stream (eval/nceval/streamstats.py). Kept separate
 #   so the normal libaom library and tools stay a plain release build.
-#   Opt-in tools: libvpx avm dav2d vvdec (not built by the default all-tools
-#   invocation). vvdec installs bin/vvdecapp, the VVC conformance gate's
-#   second decoder (eval/nceval/conformance.py).
+#   Opt-in tools: libvpx avm dav2d vvdec ffmpeg (not built by the default
+#   all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
+#   gate's second decoder (eval/nceval/conformance.py). ffmpeg installs
+#   bin/ffmpeg-decode, a static decode-only FFmpeg (with the pinned dav1d)
+#   that is the gates' libavcodec decoder for H.264/HEVC/VVC/AV1/VP9.
 # Default prefix: $HOME/nanocodec-data/anchors/$(uname -m)
 
 set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec ffmpeg)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -306,6 +308,38 @@ build_vvdec() {
     install -m 755 "$BLD/tree/bin/release-static/vvdecapp" "$PREFIX/bin/vvdecapp"
 }
 
+build_ffmpeg() {
+    # The gates must not depend on whichever ffmpeg is first on PATH (a conda
+    # FFmpeg 7.1.1 mis-decodes VVC ALF streams, versions.env). A static,
+    # decode-only build: exactly the demuxers, parsers and decoders the gates
+    # use, raw output, and no autodetected system libraries, so the binary's
+    # hash is its whole identity (nceval.conformance's verified-stream cache).
+    # Its libdav1d is the pinned dav1d, built here as a private static library.
+    local ffmpeg_src=$SRC dav1d_prefix="$BLD/dav1d"
+    fetch_source dav1d "$DAV1D_URL" "$DAV1D_REF" "$DAV1D_COMMIT"  # sets SRC
+    local dav1d_src=$SRC
+    SRC=$ffmpeg_src
+    # meson finds the venv's pinned ninja on PATH (the Jetson has no system one).
+    PATH="$PREFIX/venv/bin:$PATH" run meson setup "$BLD/dav1d-build" "$dav1d_src" \
+        --prefix="$dav1d_prefix" --libdir=lib --buildtype=release \
+        --default-library=static -Denable_tests=false -Denable_tools=false
+    PATH="$PREFIX/venv/bin:$PATH" run meson install -C "$BLD/dav1d-build"
+    (cd "$BLD" && PKG_CONFIG_PATH="$dav1d_prefix/lib/pkgconfig" run "$SRC/configure" \
+        --prefix="$BLD/install" --pkg-config-flags=--static \
+        --disable-autodetect --disable-everything --disable-doc --disable-network \
+        --disable-ffplay --disable-ffprobe --disable-shared --enable-static \
+        --enable-libdav1d \
+        --enable-decoder=h264,hevc,vvc,vp9,libdav1d,rawvideo \
+        --enable-parser=h264,hevc,vvc,vp9,av1 \
+        --enable-demuxer=h264,hevc,vvc,ivf,rawvideo \
+        --enable-bsf=vp9_superframe_split \
+        --enable-encoder=rawvideo --enable-muxer=rawvideo \
+        --enable-filter=scale,format,null,copy \
+        --enable-protocol=file,pipe)
+    run make -C "$BLD" -j "$JOBS" ffmpeg
+    install -m 755 "$BLD/ffmpeg" "$PREFIX/bin/ffmpeg-decode"
+}
+
 build_jm() {
     copy_source_to_build
     # CFLAGS goes through the environment so the Makefile's own `CFLAGS +=`
@@ -354,6 +388,12 @@ build_tool() {
             commit=$LIBAOM_COMMIT
             : >"$CURRENT_LOG"
             fetch_source libaom "$LIBAOM_URL" "$ref" "$commit" ;;
+        ffmpeg)
+            # Its private libdav1d is part of the binary: a dav1d bump rebuilds it.
+            ref=$FFMPEG_REF
+            commit=$FFMPEG_COMMIT-$DAV1D_COMMIT
+            : >"$CURRENT_LOG"
+            fetch_source ffmpeg "$FFMPEG_URL" "$ref" "$FFMPEG_COMMIT" ;;
         harness)
             [[ -f $HARNESS_DIR/CMakeLists.txt ]] \
                 || die "harness sources not found at $SCRIPT_DIR/../openh264-harness"

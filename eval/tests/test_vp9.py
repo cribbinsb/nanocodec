@@ -29,9 +29,12 @@ def test_realtime_job_and_unsupported_layers():
 
 
 def test_gate_uses_independent_native_ffmpeg_decoder():
-    with patch("nceval.conformance.find_tool", side_effect=lambda tool, _: Path("/" + tool)):
+    fake = lambda tool, _: Path("/" + tool)  # noqa: E731
+    with patch("nceval.conformance.find_tool", side_effect=fake), \
+            patch("nceval.conformance.find_anchor_tool", side_effect=fake):
         first, second = DECODERS[Codec.VP9]
         cmd = first.command(Path("/in.ivf"), Path("/out.yuv"), Codec.VP9, None)
+        assert cmd[0] == "/ffmpeg-decode"
         assert cmd[cmd.index("-c:v") + 1] == "vp9"
         assert "libvpx-vp9" not in cmd
         assert second.command(Path("/in.ivf"), Path("/out.yuv"), Codec.VP9, None)[0] == "/vpxdec"

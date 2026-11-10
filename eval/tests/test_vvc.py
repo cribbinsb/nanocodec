@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval.codecs import Codec
-from nceval.conformance import DECODERS
+from nceval.conformance import DECODERS, VVC_MIN_FFMPEG_VERSION
 from nceval.encoders.nanocodec import nanocodec_encoders
 from nceval.tune import quantizer_bounds
 
@@ -24,9 +24,12 @@ def test_vvc_gates_use_native_ffmpeg_and_vvdec_single_thread():
     def fake(tool, _):
         return Path("/" + tool)
     with patch("nceval.conformance.find_tool", side_effect=fake), \
-            patch("nceval.conformance.find_anchor_tool", side_effect=fake):
+            patch("nceval.conformance.find_anchor_tool", side_effect=fake), \
+            patch("nceval.conformance.require_ffmpeg_version") as version_check:
         first, second = DECODERS[Codec.VVC]
         cmd = first.command(Path("/in.vvc"), Path("/dev/fd/7"), Codec.VVC, None)
+        assert cmd[0] == "/ffmpeg-decode"
+        version_check.assert_called_with(Path("/ffmpeg-decode"), VVC_MIN_FFMPEG_VERSION)
         assert cmd[cmd.index("-c:v") + 1] == "vvc"
         assert cmd[cmd.index("-f") + 1] == "vvc"
         assert "-xerror" in cmd
@@ -52,6 +55,50 @@ def test_vvdec_resolves_from_anchors_only(tmp_path, monkeypatch):
     pinned.write_text("#!/bin/sh\n")
     pinned.chmod(0o755)
     assert DECODERS[Codec.VVC][1].binary(paths) == pinned
+
+
+def _fake_ffmpeg(directory: Path, banner: str) -> Path:
+    binary = directory / "ffmpeg-decode"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text(f"#!/bin/sh\necho '{banner}'\n")
+    binary.chmod(0o755)
+    return binary
+
+
+def test_vvc_gate_refuses_ffmpeg_before_8(tmp_path):
+    import pytest
+    from nceval.config import Paths
+    paths = Paths(data_root=tmp_path, anchors=tmp_path / "anchors", nanocodec_bin=tmp_path / "bin")
+    _fake_ffmpeg(tmp_path / "anchors" / "bin", "ffmpeg version 7.1.1 Copyright (c) 2000-2025")
+    with pytest.raises(RuntimeError, match=r"FFmpeg 7\.1; the VVC gate needs FFmpeg >= 8\.0"):
+        DECODERS[Codec.VVC][0].binary(paths)
+    # Other codecs' gates are unaffected by the VVC-only bug.
+    assert DECODERS[Codec.HEVC][0].binary(paths) == tmp_path / "anchors" / "bin" / "ffmpeg-decode"
+
+
+def test_vvc_gate_accepts_pinned_and_distribution_ffmpeg_8(tmp_path):
+    from nceval.conformance import require_ffmpeg_version
+    for index, banner in enumerate(("ffmpeg version n8.0.1 Copyright (c) 2000-2025",
+                                    "ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025")):
+        require_ffmpeg_version(_fake_ffmpeg(tmp_path / str(index), banner), VVC_MIN_FFMPEG_VERSION)
+
+
+def test_vvc_gate_refuses_unversioned_ffmpeg(tmp_path):
+    import pytest
+    from nceval.conformance import require_ffmpeg_version
+    binary = _fake_ffmpeg(tmp_path, "ffmpeg version N-120000-gdeadbeef")
+    with pytest.raises(RuntimeError, match="unrecognised version"):
+        require_ffmpeg_version(binary, VVC_MIN_FFMPEG_VERSION)
+
+
+def test_gate_ffmpeg_never_comes_from_path(tmp_path, monkeypatch):
+    import pytest
+    from nceval.config import Paths
+    paths = Paths(data_root=tmp_path, anchors=tmp_path / "anchors", nanocodec_bin=tmp_path / "bin")
+    _fake_ffmpeg(tmp_path / "path", "ffmpeg version 8.0.1")
+    monkeypatch.setenv("PATH", str(tmp_path / "path"))
+    with pytest.raises(FileNotFoundError):
+        DECODERS[Codec.H264][0].binary(paths)
 
 
 def test_untyped_vvc_frames_take_their_packet_key_flag():

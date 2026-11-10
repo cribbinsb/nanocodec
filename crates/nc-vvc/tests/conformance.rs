@@ -4,6 +4,36 @@ use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, Strea
 use nc_vvc::VvcBackend;
 use std::process::Command;
 
+/// `FFmpeg` releases before this mis-decode VVC ALF streams: they read
+/// uninitialised `CC-ALF` indexes whenever ALF is on (`FFmpeg` ticket 11325).
+const MIN_FFMPEG_VERSION: (u32, u32) = (8, 0);
+
+/// The `FFmpeg` to check against: `NC_FFMPEG`, the pinned decode-only build
+/// (`anchors/<arch>/bin/ffmpeg-decode`, `build_anchors.sh ffmpeg`), never one
+/// on `PATH`. Panics unless it reports a release >= [`MIN_FFMPEG_VERSION`].
+fn pinned_ffmpeg() -> String {
+    let ffmpeg = std::env::var("NC_FFMPEG").expect("NC_FFMPEG must point to FFmpeg >= 8.0");
+    let banner = Command::new(&ffmpeg)
+        .arg("-version")
+        .output()
+        .unwrap()
+        .stdout;
+    let banner = String::from_utf8_lossy(&banner);
+    let version = banner
+        .strip_prefix("ffmpeg version ")
+        .map(|v| v.trim_start_matches('n'))
+        .and_then(|v| {
+            let mut parts = v.split(|c: char| !c.is_ascii_digit());
+            Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+        });
+    assert!(
+        version.is_some_and(|v: (u32, u32)| v >= MIN_FFMPEG_VERSION),
+        "{ffmpeg} is not FFmpeg >= 8.0 (older ones mis-decode VVC ALF, ticket 11325): {}",
+        banner.lines().next().unwrap_or("")
+    );
+    ffmpeg
+}
+
 /// The CTU sizes we code (`vvc.ctu_size`).
 const CTU_SIZES: [usize; 2] = [32, 64];
 
@@ -32,7 +62,7 @@ fn config_ctu(width: usize, height: usize, qp: u32, ctu: usize) -> EncoderConfig
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn standard_decoders_match_reconstruction() {
     let vvdec = std::env::var("NC_VVDEC").expect("NC_VVDEC must point to vvdecapp");
     let sizes = [(2, 2), (32, 32), (64, 64), (66, 34), (128, 96), (136, 72)];
@@ -98,7 +128,7 @@ fn check_external(
         std::process::id()
     ));
     std::fs::write(&path, stream).unwrap();
-    let ffmpeg = Command::new("ffmpeg")
+    let ffmpeg = Command::new(pinned_ffmpeg())
         .args(["-v", "error", "-threads", "1", "-f", "vvc", "-i"])
         .arg(&path)
         .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
@@ -133,7 +163,7 @@ fn check_external(
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn explicit_motion_and_mixed_intra_match_standard_decoders() {
     use nc_encoder::{
         Block, BlockDecision, CodecBackend, FramePlan, FrameReferences, FrameType, Mv,
@@ -214,7 +244,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn skip_chain_poc_wrap_and_key_recovery_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     let mut c = config(64, 64, 22);
@@ -234,7 +264,7 @@ fn skip_chain_poc_wrap_and_key_recovery_match_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn small_partitions_and_texture_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     let cases = [(3, 32), (4, 32), (5, 32), (4, 64), (5, 64), (6, 64)];
@@ -288,7 +318,7 @@ fn small_partitions_and_texture_match_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn colour_and_key_offset_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     for description in [
@@ -333,7 +363,7 @@ fn colour_and_key_offset_match_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn multi_type_tree_matches_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // Binary, then binary and ternary leaves; planned (seed 0) and random
@@ -388,7 +418,7 @@ fn multi_type_tree_matches_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn intra_sub_partitions_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // Sharp oblique edges, which sub-partitions predict well, beside
@@ -431,7 +461,7 @@ fn intra_sub_partitions_match_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn dependent_quantization_matches_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // Every state and both quantisers: dense texture at fine and coarse
@@ -473,7 +503,7 @@ fn dependent_quantization_matches_standard_decoders() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn affine_motion_matches_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // A smooth texture turning and zooming about the centre: affine merge
@@ -533,7 +563,7 @@ fn turning_texture(width: usize, height: usize, frame: usize) -> Picture {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn adaptive_loop_filter_matches_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // Signalled (APS) filters with and without the fixed sets, and the

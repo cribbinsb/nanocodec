@@ -85,7 +85,7 @@ The plan requires every anchor to run on one thread, pinned with
 | aomenc | `--threads=1` (row-mt has no effect with one thread) |
 | aomdec | `--threads=1` |
 | dav1d | `--threads 1` |
-| ffmpeg (decode) | `-threads 1` |
+| ffmpeg-decode (gate decode, pinned n8.0.1 build) | `-threads 1` |
 | ldecod, TAppDecoder | single-threaded already; HM may link OpenMP, so set `OMP_NUM_THREADS=1` |
 | vmaf | `--threads 1` |
 
@@ -143,6 +143,13 @@ harness does not do these yet either):
   first on `PATH`. HM's optional OpenSSL search found conda's `libssl.so`
   and broke the static link; the recipe turns that search off. No other
   tool links anything outside the prefix and the system libc/libstdc++.
+  Its FFmpeg 7.1.1 also mis-decodes VVC ALF (ticket 11325), so the
+  conformance gates never use an `ffmpeg` from `PATH`: they run
+  `bin/ffmpeg-decode`, a static decode-only FFmpeg n8.0.1 with the pinned
+  dav1d (`build_anchors.sh ffmpeg`, opt-in). It is deliberately not named
+  `ffmpeg`: metric preprocessing (XPSNR, the display-VMAF upscale) and the
+  VP9/VVC curve fingerprints still resolve `ffmpeg` via `find_tool`, and
+  renaming it would change their identity.
 - **x265 on the Jetson:** its SVE/SVE2 kernels need `-march=armv9-a`, which
   gcc 11 rejects; they are disabled on aarch64 (the A78AE has no SVE).
 - **Jetson Python:** no `ensurepip`, so the venv is created without pip and

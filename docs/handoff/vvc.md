@@ -154,7 +154,8 @@ Findings:
   uninitialised when ALF is on without CC-ALF (fixed in f80af3657f, first in n8.0). The conda
   env's `ffmpeg` on PATH is 7.1.1 and `nceval.config.find_tool` takes it before
   `/usr/bin/ffmpeg` (8.0.1, which matches): gates and `tests/conformance.rs` must use FFmpeg
-  >= 8.0 for VVC (e.g. `PATH=/usr/bin:$PATH`, or an `ffmpeg` in `anchors/<arch>/bin`).
+  >= 8.0 for VVC. **Fixed (ffmpeg-pin):** the gates use the pinned `anchors/<arch>/bin/ffmpeg-decode`
+  (n8.0.1) only and the VVC gate refuses FFmpeg < 8.0; the Rust tests take `NC_FFMPEG` and check it.
 - **DepQuant not pursued**: it already runs only on the coded block (as the trellis), yet costs
   +107% x86 (a Viterbi with per-block allocation and f32 template work) and its quality is
   mixed (crowd -0.24 dB); AV2's TCQ found the final-only form loses its gain (trials need the
@@ -1658,6 +1659,7 @@ Run the external gate:
 ```sh
 export CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/<your-area>"
 export NC_VVDEC="$HOME/nanocodec-data/anchors/$(uname -m)/bin/vvdecapp"
+export NC_FFMPEG="$HOME/nanocodec-data/anchors/$(uname -m)/bin/ffmpeg-decode"  # >= 8.0, checked
 cargo test -p nc-vvc --test conformance -- --ignored --test-threads=1
 ```
 
@@ -1665,7 +1667,8 @@ Only temporary compressed streams are written and deleted after decoding.
 For measurements use `nceval.point` with the isolated binary and full gates.
 The harness takes `vvdecapp` only from the anchors prefix (pinned VVdeC
 `d261469`, `tools/anchors/build_anchors.sh vvdec`; x86_64 and aarch64 are
-built), never from $PATH. The scoreboard has a VVC row (bar: our HEVC
+built), never from $PATH; likewise its FFmpeg is the pinned decode-only `ffmpeg-decode`
+(n8.0.1, `build_anchors.sh ffmpeg`), and the VVC gate refuses any FFmpeg < 8.0. The scoreboard has a VVC row (bar: our HEVC
 Default); see docs/STATUS.md "VVC objectives". The adapter rejects temporal layers above one.
 
 References: VVenC `a455d51e335c97b40eeea7bb90e3ad52b84c6e83` (BSD-3-Clause-Clear;

@@ -11,6 +11,11 @@ For each codec two independent decoders are run (CLAUDE.md "Testing"):
 The reference decoders are strict and catch syntax errors that ffmpeg would
 silently conceal; ffmpeg is run with error concealment disabled as well.
 
+"ffmpeg" here is always the pinned decode-only build in the anchors prefix
+(bin/ffmpeg-decode, tools/anchors/versions.env), never one on $PATH: a conda
+FFmpeg 7.1.1 first on PATH once mis-decoded VVC ALF streams (ticket 11325),
+so the VVC gate also refuses any FFmpeg older than 8.0.
+
 Decoders write into pipes (/dev/fd/N) that are hashed frame by frame, so a
 check writes no decoded video at all.
 
@@ -26,10 +31,12 @@ did not pass.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from . import dav2d_crop, jm_split
@@ -45,6 +52,13 @@ DECODE_TIMEOUT_SECONDS = 600
 # point in ~0.35 CPU-s, and the shared slot limiter (nceval.slots) provides
 # the parallelism. Thread count never changes the decoded pixels.
 FFMPEG_DECODE_THREADS = 1
+# FFmpeg before 8.0 reads uninitialised CC-ALF indexes whenever VVC ALF is on
+# (ticket 11325, fixed in f80af3657f, first released in n8.0), so it can
+# mis-decode our ALF streams at random (docs/handoff/vvc.md).
+VVC_MIN_FFMPEG_VERSION = (8, 0)
+# "ffmpeg version n8.0.1" (a tag build), "ffmpeg version 8.0.1-3ubuntu2" (a
+# distribution). A git snapshot ("N-12345-g...") has no comparable version.
+_FFMPEG_VERSION = re.compile(r"^ffmpeg version n?(\d+)\.(\d+)")
 
 
 @dataclass
@@ -69,8 +83,18 @@ class _Decoder:
         raise NotImplementedError
 
 
+@dataclass(frozen=True)
 class _Ffmpeg(_Decoder):
-    tool = "ffmpeg"
+    min_version: tuple[int, int] = (0, 0)  # refuse an older FFmpeg for this gate
+
+    tool = "ffmpeg-decode"
+
+    def binary(self, paths: Paths) -> Path:
+        # The pinned build (build_anchors.sh ffmpeg), never one on $PATH.
+        binary = find_anchor_tool(self.tool, paths)
+        if self.min_version > (0, 0):
+            require_ffmpeg_version(binary, self.min_version)
+        return binary
 
     def command(self, bitstream, out_yuv, codec, paths):
         demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.VVC: "vvc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
@@ -156,7 +180,7 @@ class _Dav2d(_Decoder):
 DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {
     Codec.H264: (_Ffmpeg("ffmpeg"), _Jm("jm")),
     Codec.HEVC: (_Ffmpeg("ffmpeg"), _Hm("hm")),
-    Codec.VVC: (_Ffmpeg("ffmpeg-native-vvc"), _Vvdec("vvdec")),
+    Codec.VVC: (_Ffmpeg("ffmpeg-native-vvc", VVC_MIN_FFMPEG_VERSION), _Vvdec("vvdec")),
     Codec.AV1: (_Ffmpeg("ffmpeg-dav1d"), _Aomdec("aomdec")),
     Codec.VP9: (_Ffmpeg("ffmpeg-native-vp9"), _Vpxdec("vpxdec")),
     Codec.AV2: (_Avmdec("avmdec"), _Dav2d("dav2d")),
@@ -164,6 +188,28 @@ DECODERS: dict[Codec, tuple[_Decoder, _Decoder]] = {
 
 
 OWN_DECODER_NAME = "nanocodec"
+
+
+def require_ffmpeg_version(binary: Path, minimum: tuple[int, int]) -> None:
+    """Raise RuntimeError unless `binary` reports an FFmpeg >= `minimum`."""
+    stat = binary.stat()
+    version = _ffmpeg_version(binary.resolve(), stat.st_size, stat.st_mtime_ns)
+    if version is None or version < minimum:
+        found = "an unrecognised version" if version is None else ".".join(map(str, version))
+        wanted = ".".join(map(str, minimum))
+        raise RuntimeError(
+            f"{binary} is FFmpeg {found}; the VVC gate needs FFmpeg >= {wanted} "
+            f"(older ones mis-decode VVC ALF, ticket 11325). "
+            f"Run tools/anchors/build_anchors.sh ffmpeg.")
+
+
+@lru_cache(maxsize=16)
+def _ffmpeg_version(binary: Path, size: int, mtime_ns: int) -> tuple[int, int] | None:
+    """`binary`'s (major, minor), once per build (size and mtime key the cache)."""
+    banner = subprocess.run([str(binary), "-hide_banner", "-version"], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, check=True).stdout
+    match = _FFMPEG_VERSION.match(banner)
+    return (int(match[1]), int(match[2])) if match else None
 
 
 def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: int,

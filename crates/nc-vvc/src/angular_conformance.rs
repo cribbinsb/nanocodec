@@ -9,6 +9,36 @@ use nc_dsp::Dsp;
 use nc_encoder::Block;
 use std::process::Command;
 
+/// `FFmpeg` releases before this mis-decode VVC ALF streams: they read
+/// uninitialised `CC-ALF` indexes whenever ALF is on (`FFmpeg` ticket 11325).
+const MIN_FFMPEG_VERSION: (u32, u32) = (8, 0);
+
+/// The `FFmpeg` to check against: `NC_FFMPEG`, the pinned decode-only build
+/// (`anchors/<arch>/bin/ffmpeg-decode`, `build_anchors.sh ffmpeg`), never one
+/// on `PATH`. Panics unless it reports a release >= [`MIN_FFMPEG_VERSION`].
+fn pinned_ffmpeg() -> String {
+    let ffmpeg = std::env::var("NC_FFMPEG").expect("NC_FFMPEG must point to FFmpeg >= 8.0");
+    let banner = Command::new(&ffmpeg)
+        .arg("-version")
+        .output()
+        .unwrap()
+        .stdout;
+    let banner = String::from_utf8_lossy(&banner);
+    let version = banner
+        .strip_prefix("ffmpeg version ")
+        .map(|v| v.trim_start_matches('n'))
+        .and_then(|v| {
+            let mut parts = v.split(|c: char| !c.is_ascii_digit());
+            Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+        });
+    assert!(
+        version.is_some_and(|v: (u32, u32)| v >= MIN_FFMPEG_VERSION),
+        "{ffmpeg} is not FFmpeg >= 8.0 (older ones mis-decode VVC ALF, ticket 11325): {}",
+        banner.lines().next().unwrap_or("")
+    );
+    ffmpeg
+}
+
 /// Round-to-nearest quantiser offset (1/512 step): the gate checks syntax,
 /// not the encoder's dead zone.
 const NEAREST_ROUNDING_512THS: i32 = 256;
@@ -213,7 +243,7 @@ impl ForcedFrame {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn all_directions_match_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     for leaf_log2 in [3, 4, 5] {
@@ -242,7 +272,7 @@ fn all_directions_match_standard_decoders() {
                 std::process::id()
             ));
             std::fs::write(&path, stream).unwrap();
-            let ffmpeg = Command::new("ffmpeg")
+            let ffmpeg = Command::new(pinned_ffmpeg())
                 .args(["-v", "error", "-threads", "1", "-f", "vvc", "-i"])
                 .arg(&path)
                 .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
