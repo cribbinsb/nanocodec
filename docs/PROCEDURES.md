@@ -99,7 +99,8 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   suite's time, a codec change checks that codec and its front ends, and an nc-dsp
   change still checks (nearly) the whole workspace. `NC_LAND_FULL=1` forces the full gate.
   Measured 2026-11-10 (warm target dir, -j8, load ~11 on 32 threads), checks only:
-  docs commit 121 s -> 0.1 s, eval commit 112 s -> 8 s, nc-vvc change 116 s -> 5 s,
+  docs commit 121 s -> 0.1 s, eval commit 112 s -> 8 s, nc-vvc change 116 s -> 9 s
+  (it now reaches nc-web, so the browser module rebuilds too),
   nc-dsp change 240 s -> 44 s.
   Build parallelism follows the load rules: `CARGO_BUILD_JOBS` defaults to 4, or 8 when
   the 1-minute load leaves 16 of the cores free; the eval suite runs under pytest-xdist
