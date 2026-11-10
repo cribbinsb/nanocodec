@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the nanocodec test-clip inventory (ENCODER_PLAN.md §4.1).
+"""Build the nanocodec test-clip inventory (eval/README.md "Methodology: Clips").
 
 Walks the (read-only) source trees, probes every video file with ffprobe,
 measures cheap content statistics on a short downscaled sample with ffmpeg
@@ -79,8 +79,8 @@ GM_MIN_GAIN = 0.8             # best shift must cut the residual by ≥ 20%
 # Bitrate rule (CLAUDE.md "Testing"): never test above half the source rate.
 TEST_BITRATE_FRACTION = 0.5
 
-# RD ranges (ENCODER_PLAN.md §4.3): ~150–800 kbps at 720p, scaled by pixel
-# count for other resolutions. Primary operating point is 720p30.
+# RD ranges (eval/README.md "Methodology: Rate–distortion and metrics"):
+# ~150–800 kbps at 720p, scaled by pixel count for other resolutions. Primary operating point is 720p30.
 REF_PIXELS = 1280 * 720
 REF_RD_KBPS = (150.0, 800.0)
 PRIMARY_MID_KBPS = 500.0

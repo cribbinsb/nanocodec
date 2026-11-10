@@ -1,6 +1,6 @@
-//! Source-frame analysis for the shared encoder engine (`ENCODER_PLAN.md` §2.1,
-//! §2.4): everything computed from the input pictures alone, before any
-//! codec-specific decision.
+//! Source-frame analysis for the shared encoder engine (`docs/ARCHITECTURE.md`
+//! §5 "Source analysis"): everything computed from the input pictures alone,
+//! before any codec-specific decision.
 //!
 //! - [`pyramid`]: half/quarter-resolution luma for hierarchical search.
 //! - [`preanalysis`]: per-8x8 statistics, static detection.

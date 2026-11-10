@@ -1,6 +1,6 @@
 # eval — the nanocodec evaluation harness
 
-Implements the methodology in `ENCODER_PLAN.md` §4: clip sets, anchor
+Implements the methodology below ("Methodology"): clip sets, anchor
 encoders, a conformance gate on every stream, quality metrics, BD-rate
 reports and pinned single-core speed runs.
 
@@ -22,6 +22,82 @@ eval/
 Data lives outside the repo, under `$NC_DATA_ROOT` (default
 `~/nanocodec-data`): `anchors/` (tools), `inventory/`, `clips/`, `work/`
 (bitstreams), `results/results.sqlite`.
+
+## Methodology
+
+The rules every measurement follows. The real-use objective (CBR ladder,
+J_real, guards) is in `docs/PROCEDURES.md` "Adoption rule: J_real"; the
+published board's method is `docs/results/README.md` "Method".
+
+### Clips
+
+- **Inventory** (`inventory/`): every source file in `/mldata/video` and
+  `/mldata/tracking_original`, with its **source bitrate** and a content
+  class (static, bodycam, drone, crowd, low-light, pan).
+- **Clip sets** (`clipset/`): short native-fps excerpts at 360p–1080p
+  (mainly 720p), balanced by class and converted once to raw YUV with a
+  recorded hash.
+- **Splits:** TRAIN tunes heuristics and thresholds; VAL confirms each
+  change and is never screened on; the held-out set is used only for
+  reported numbers. Every heuristic needs this split: early tuning overfit
+  to single clips.
+- **Synthetic noise:** clean clips plus calibrated sensor noise
+  (`clipset/add_noise.py`), scored against the clean original
+  (`docs/ARCHITECTURE.md` §1).
+- **50% rule:** no test point above half the clip's source bitrate (many
+  sources are already compressed).
+
+### Anchors
+
+Every anchor runs the same low-delay setup as ours: P frames only (no
+B-frames, reordering or lookahead), one thread, fixed intra period, no
+scene-cut keyframes, the same frame count, and temporal layers matched where
+the anchor supports them. Each configuration is pinned explicitly in
+`nceval/encoders/` (versions in `tools/anchors/versions.env`).
+
+- **openh264-baseline** (the H.264 bar): `CAMERA_VIDEO_REAL_TIME`,
+  `MEDIUM_COMPLEXITY`, Constrained Baseline / CAVLC, AQ, scene-change and
+  background detection at their defaults (on), denoise and LTR off, frame
+  skip off.
+- **openh264-high:** the same with CABAC, `HIGH_COMPLEXITY` and all analysis
+  on. openh264 has no 8×8 transform, so this is the best openh264 can do.
+- **SVT-AV1 M12 `--rtc`:** the AV1/HEVC bar (`docs/ARCHITECTURE.md` §1); x264, x265,
+  kvazaar, libaom and libvpx are reference points.
+- **Preview operating point** (one product use case, reported separately and
+  must not regress, not tuned for): openh264 `LOW_COMPLEXITY`, ≤512 px,
+  about 6 fps, GOP 5, two temporal layers, 256 kbps. It needs constant
+  parameter-set ids across IDRs (the CMAF writer otherwise cuts a segment
+  every GOP) and no frame dropping.
+
+### Rate–distortion and metrics
+
+- **Fixed-QP sweeps** (`nceval/sweep.py`) isolate coding efficiency from
+  rate control: per-clip quantisers chosen so curves overlap in quality,
+  covering about 150–800 kbps at 720p, scaled by pixel count.
+- **BD-rate** (`nceval/bdrate.py`): PCHIP over the overlapping range only,
+  reported per clip, per content class and overall, because an overall
+  number alone hides class-dependent results.
+- **Metrics:** adoption decisions use J_real's set (PSNR-YUV 6:1:1, VMAF
+  NEG, MS-SSIM); `nceval/metrics.py` documents the others and the
+  measurement profiles. No metric is computed on a stream that failed the
+  conformance gate.
+
+### Speed
+
+`nceval/speed.py`: pinned to one core, a warm-up, then interleaved (ABBA)
+timed rounds and medians, plus `perf stat` instructions and cycles where
+available. Each encoder is timed near the same bitrate, and the result is
+the ratio to the anchor on the same machine and clip. Instruction counts
+and the Jetson procedure: `docs/PROCEDURES.md` "Measure speed".
+
+### Diagnostics: the standard stats map
+
+Every loss must be explainable without re-running anything heavy, so
+bitstreams and per-frame data (bytes, type, layer, QP, per-frame quality) are
+kept for every point. `nceval/streamstats.py` extracts a codec-neutral stats
+map (bits by category, area by block size and mode, MV and transform
+statistics) **decoder-side**, so it works the same for our streams and the
+anchors'; usage in `docs/PROCEDURES.md` "Inspect a stream".
 
 ## The reference evaluation (maintained entry point)
 

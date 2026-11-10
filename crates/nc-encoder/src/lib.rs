@@ -1,20 +1,25 @@
 //! The shared nanocodec encoder engine.
 //!
-//! One engine drives all three codecs (H.264, HEVC, AV1). It owns everything
+//! One engine drives every codec backend. It owns everything
 //! that is codec-independent — configuration, the frame loop, the square
 //! block-partition walk, block decisions, the reconstruction buffer — and
 //! reaches each codec only through the [`CodecBackend`] trait. Codec crates
 //! sit one layer above this crate (see `docs/ARCHITECTURE.md`); this crate
 //! never depends on any of them.
 //!
-//! Current scope (`ENCODER_PLAN.md` §5, phase 3 bring-up): key frames every
-//! `intra_period` frames, single-reference inter frames in between, in a
-//! flat chain or a hierarchical-P structure of up to three temporal layers
-//! (the `structure` module); every
-//! leaf block is coded at one fixed size and fixed quantiser. Key-frame
-//! blocks are DC intra; inter-frame blocks choose between whole-sample
-//! motion vectors and DC intra (see the `decision` module). The trait grows
-//! towards `ENCODER_PLAN.md` §2.6 without changing how backends are driven.
+//! The pipeline follows SVT-AV1 real-time M12 (`docs/ARCHITECTURE.md` §2,
+//! `docs/reference/svt-av1-m12-rtc.md`; layout in `docs/handoff/engine.md`):
+//! - frame planning: key frames (periodic, on request or at scene cuts),
+//!   single-reference inter frames in a flat chain or hierarchical-P of up to
+//!   three temporal layers (`structure`), a long-term reference with
+//!   receiver feedback (`ltr`) and intra refresh (`refresh`);
+//! - per superblock, a statistics-driven partition plan (`key_plan`,
+//!   `partition_plan`, with rectangular shapes where the backend declares
+//!   them), then a non-RD mode decision per leaf (`decision`): ranked inter
+//!   candidates with sub-pel refinement, intra from a shortlist, still-block
+//!   skips;
+//! - shared quantisation and filter tools (`aq`, `trellis`, CDEF strength
+//!   model and search) and the quality-capped rate control.
 //!
 //! - [`EncoderConfig`]: what to encode.
 //! - [`CodecBackend`]: what a codec implements.

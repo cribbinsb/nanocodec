@@ -3,9 +3,9 @@
 //! The engine decides *what* to code (frame type, partitioning, per-block
 //! modes); a backend decides *how* it is written: syntax, entropy coding,
 //! transforms, quantisation and reconstruction, all of which differ between
-//! H.264, HEVC and AV1. `ENCODER_PLAN.md` §2.6 sketches where this trait is
-//! heading; it currently carries DC intra plus single-reference inter
-//! prediction at whole-sample vectors.
+//! codecs. Distortions are sample-domain squared error and `lambda()` is per
+//! bit, so the engine compares costs across backends without knowing their
+//! syntax.
 //!
 //! Call order for one frame:
 //!

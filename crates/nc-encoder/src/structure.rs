@@ -1,7 +1,7 @@
 //! The reference/GOP manager: which earlier frame each frame predicts from,
 //! which reference slots it replaces, and its temporal layer.
 //!
-//! Structures (`DESIGN_NOTES.md` §6.1; SVT-AV1 real-time `--hierarchical-levels`,
+//! Structures (`docs/ARCHITECTURE.md` §6.1; SVT-AV1 real-time `--hierarchical-levels`,
 //! `docs/reference/svt-av1-m12-rtc.md` §1 "Reference structure"):
 //!
 //! ```text

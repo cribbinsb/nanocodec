@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add realistic synthetic sensor noise to clean clips (DESIGN_NOTES.md §6.4a).
+"""Add realistic synthetic sensor noise to clean clips (docs/ARCHITECTURE.md §1).
 
 Purpose: measure whether an encoder recovers a *clean* picture from noisy
 input. The noisy clip is encoded; quality is scored against the clean

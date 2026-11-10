@@ -3,7 +3,7 @@
 A clip set is a JSON file listing clips that have already been extracted to
 raw 8-bit 4:2:0 YUV (see eval/clipset/). Each clip carries the metadata the
 harness needs to enforce the test rules, in particular the source bitrate:
-no test point may exceed 50% of it (DESIGN_NOTES.md §9).
+no test point may exceed 50% of it (eval/README.md "Methodology: Clips").
 
 Example clip set file:
 
@@ -25,7 +25,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-# Never test a clip above this fraction of its source bitrate (DESIGN_NOTES §9).
+# Never test a clip above this fraction of its source bitrate (eval/README.md "Methodology").
 MAX_FRACTION_OF_SOURCE_BITRATE = 0.5
 
 CONTENT_CLASSES = ("static", "pan", "bodycam", "drone", "crowd", "lowlight", "texture",

@@ -1,4 +1,4 @@
-//! H.264 signalling of the engine's temporal structure (`DESIGN_NOTES.md`
+//! H.264 signalling of the engine's temporal structure (`docs/ARCHITECTURE.md`
 //! §6.1): `nal_ref_idc`, `frame_num` and the one reference list
 //! modification a layered structure needs.
 //!

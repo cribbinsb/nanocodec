@@ -1,4 +1,4 @@
-"""BD-rate reports from the results database (ENCODER_PLAN.md §4.3).
+"""BD-rate reports from the results database (eval/README.md "Methodology").
 
 For every encoder in the database (same coding structure and platform), the
 BD-rate against the anchor is computed per clip, then averaged per content

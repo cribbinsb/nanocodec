@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::plane::Plane;
 
-/// Chroma subsampling. Only 4:2:0 is supported (`DESIGN_NOTES.md`: 8-bit 4:2:0 only).
+/// Chroma subsampling. Only 4:2:0 is supported (`docs/ARCHITECTURE.md` §1: 8-bit 4:2:0 only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromaFormat {
     /// Chroma at half resolution horizontally and vertically.

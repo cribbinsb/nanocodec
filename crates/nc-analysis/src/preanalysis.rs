@@ -2,7 +2,7 @@
 //!
 //! For every 8x8 luma block: its mean and variance, its SAD against the
 //! co-located block of the previous frame, and whether it is *static*.
-//! Static blocks are the fast path of the encoder (`DESIGN_NOTES.md` §6.2): they
+//! Static blocks are the fast path of the encoder (`docs/ARCHITECTURE.md` §5): they
 //! are coded as skip unless a later, codec-level quality check objects.
 //!
 //! A block is static when, against the previous frame at zero motion:
@@ -14,7 +14,8 @@
 //!
 //! "Small" scales with the measured noise level, so sensor noise on a still
 //! scene does not read as motion. All thresholds are provisional: they are
-//! named here so tuning (`ENCODER_PLAN.md` §4.6) has one place to change them.
+//! named here so tuning (`docs/PROCEDURES.md` "Tunable parameters and
+//! tuning") has one place to change them.
 //!
 //! The noise level comes from the caller (see `noise`).
 //!

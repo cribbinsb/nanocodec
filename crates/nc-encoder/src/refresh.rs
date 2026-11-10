@@ -1,6 +1,6 @@
 //! Intra refresh: a column of intra blocks sweeping across the picture, so
 //! a decoder that lost a frame (or joined mid-stream) recovers without a key
-//! frame (`DESIGN_NOTES.md` §6.5a, GDR-style).
+//! frame (`docs/ARCHITECTURE.md` §6.1, GDR-style).
 //!
 //! Each inter frame codes one *intra range* of columns intra; it advances
 //! left to right by a whole number of the codec's smallest blocks per frame

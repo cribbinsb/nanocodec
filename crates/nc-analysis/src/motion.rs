@@ -1,5 +1,5 @@
 //! Motion estimation on source frames, following SVT-AV1 real-time M12
-//! (`docs/reference/svt-av1-m12-rtc.md` §1; `ENCODER_PLAN.md` §0a, §2.4).
+//! (`docs/reference/svt-av1-m12-rtc.md` §1; `docs/ARCHITECTURE.md` §2).
 //!
 //! Per 64x64 superblock (SB), against the previous source frame:
 //!

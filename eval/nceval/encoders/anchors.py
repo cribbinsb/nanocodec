@@ -1,4 +1,5 @@
-"""Adapters for the third-party anchor encoders (ENCODER_PLAN.md §4.2).
+"""Adapters for the third-party anchor encoders (eval/README.md
+"Methodology: Anchors").
 
 Each class pins one configuration. Flags are kept explicit even when they
 repeat a preset's default, so a preset change upstream cannot silently alter

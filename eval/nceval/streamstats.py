@@ -1,4 +1,4 @@
-"""Standard stats map of a coded stream (ENCODER_PLAN.md §4.5a).
+"""Standard stats map of a coded stream (eval/README.md "Methodology: Diagnostics").
 
 Extracted decoder-side from the bitstream, so it works the same for any
 encoder, ours or an anchor. One codec-neutral schema per frame:

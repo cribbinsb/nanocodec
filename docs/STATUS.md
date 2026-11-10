@@ -200,7 +200,7 @@ versus SVT: PSNR+12.600%/V1−.690%; uniform parity remains unfinished.
 See [AV1 Fast handoff](handoff/av1-fast.md). Browser20cdd65 includes the accepted HEVC early merge plus AV1 seed.1;
 eight WASM/native/standard CQP+CBR checks and served-byte verification pass.
 
-Read with `docs/PROCEDURES.md` (how), `ENCODER_PLAN.md` (why), `CLAUDE.md`
+Read with `docs/PROCEDURES.md` (how), `docs/ARCHITECTURE.md` (why), `CLAUDE.md`
 (rules). Per-area detail and next steps are in `docs/handoff/<area>.md`; the
 AV1 gap diagnosis is in `docs/analysis/av1-vs-svt.md`; the full list of
 next ideas is `docs/IDEAS.md`. Branch:

@@ -1,7 +1,7 @@
 # Anchor encoders, reference decoders and metric tools
 
 Pinned builds of the external tools used by the evaluation suite
-(ENCODER_PLAN.md §4). Every version (git tag + commit hash) is in
+(`eval/README.md` "Methodology"). Every version (git tag + commit hash) is in
 `versions.env`.
 
 | Tool | Version | Installed binaries | Role |

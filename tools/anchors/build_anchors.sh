@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # build_anchors.sh — fetch and build the pinned anchor encoders, reference
-# decoders and metric tools used by the evaluation suite (ENCODER_PLAN.md §4).
+# decoders and metric tools used by the evaluation suite (eval/README.md
+# "Methodology").
 #
 # Every source is pinned in versions.env (tag + commit hash). The script is
 # idempotent: a tool is rebuilt only when its pinned commit or its build

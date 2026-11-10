@@ -1,4 +1,4 @@
-"""Single-core encode speed measurement (ENCODER_PLAN.md §4.4).
+"""Single-core encode speed measurement (eval/README.md "Methodology: Speed").
 
 Method:
   - every run is pinned to one core with taskset;

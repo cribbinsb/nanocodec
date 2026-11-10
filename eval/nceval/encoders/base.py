@@ -2,7 +2,8 @@
 
 An adapter turns an EncodeJob (clip, quantiser, coding structure) into one
 command line for a specific encoder configuration. Every adapter must produce
-a *low-delay* configuration comparable with ours (ENCODER_PLAN.md §4.2):
+a *low-delay* configuration comparable with ours (eval/README.md
+"Methodology: Anchors"):
 
   - P frames only: no B-frames, no reordering, no lookahead;
   - a single thread;

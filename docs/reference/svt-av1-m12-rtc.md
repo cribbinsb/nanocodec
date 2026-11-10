@@ -1,7 +1,7 @@
 # SVT-AV1 v4.3.0 `--rtc 1 --preset 12`: what it does per frame and per superblock
 
 SVT-AV1 real-time M12 is nanocodec's primary design guide and bar
-(ENCODER_PLAN §0a). This is an implementation-level reading of the code path
+(`docs/ARCHITECTURE.md` §2). This is an implementation-level reading of the code path
 we measured: the pinned v4.3.0 tree in the anchors build, full build
 (`RTC_BUILD=OFF`, `MOBILE_BUILD=OFF`). All `file:function` references are
 under `Source/Lib/Codec/` unless the path is given. **[inferred]** marks
@@ -493,23 +493,23 @@ and context logic, then ME.
 
 ---
 
-## 9. Mapping onto our engine (ENCODER_PLAN §2)
+## 9. Mapping onto our engine
 
 ### Copy algorithmically (shared engine)
-1. **ME (§2.4):** the zz-SAD gates (1, 1.33 and 2 per pixel), HME L0 with 2×2
+1. **ME:** the zz-SAD gates (1, 1.33 and 2 per pixel), HME L0 with 2×2
    quadrants at ¼ resolution, a tiny 8×3 full-res refinement, the single
    all-blocks 8×8-to-64 SAD kernel, and `me_8x8_cost_variance`. It is simpler
    than our planned EPZS search; start with SVT's version and add EPZS
    predictors only if measurements show a gain.
-2. **Partitioning (§2.5 step 2):** VLPD0 as specified — variance of the full-pel
+2. **Partitioning:** VLPD0 as specified — variance of the full-pel
    ME prediction on the reconstructed reference, capped at λ/1024 per pixel,
    doubled split rate, and the QP/variance parent bias in [900, 1200]. Plus
    `depth_removal` and the max-size cap. No ±1 refinement at our default tier.
 3. **Mode decision:** {NEAREST, 1×NEAR, NEW} plus gated DC; residual-variance
    ranking; one survivor; the transform-skip score, block-skip RD, chroma energy
-   skip; coefficient shaving; the linear eob rate. This is close to plan §2.5
-   steps 3–5 but cheaper: variance instead of SATD, and one survivor instead of
-   1–2.
+   skip; coefficient shaving; the linear eob rate. This is close to our original
+   plan (SATD ranking, 1–2 survivors) but cheaper: variance instead of SATD,
+   and one survivor.
 4. **Fixed-stage subpel** (4 half-pel + 4 quarter-pel, bilinear `svf`, 110% bias,
    skip on static references) and the per-SB reference statistics (`sb_intra`,
    `sb_skip`, `sb_64x64_mvp`, me_dist/var) that drive the detectors.
@@ -532,8 +532,8 @@ and context logic, then ME.
 - **Cyclic refresh did not contribute to the −49%.** It was off in our CQP runs,
   and in SVT it is base-layer and CBR-only. Measure it separately in CBR.
 - **No LTR or background reference in flat rtc** (one LAST reference). For
-  static surveillance scenes, the background LTR and static fast path in plan
-  §2.2/§2.5 are things SVT does not do.
+  static surveillance scenes, a background LTR and a guarded static fast path
+  are things SVT does not do.
 - **The static-block test is only "zz-SAD < 1 per pixel".** Our pre-analysis
   background map, with a chroma guard and noise awareness, should do better.
   Sensor noise easily exceeds 1/px, so SVT's bypass rarely fires on camera

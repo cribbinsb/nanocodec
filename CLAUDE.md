@@ -6,7 +6,7 @@ notes). Keep them current: they are how work is handed over.
 
 Extreme-speed, low-latency video encoder for a constrained subset of
 H.264 / HEVC / AV1, with initial VP9 / AV2 support, plus matching subset decoders. Live camera content,
-low bitrate, forward prediction only. Full design: `DESIGN_NOTES.md`.
+low bitrate, forward prediction only. Full design: `docs/ARCHITECTURE.md`.
 
 ## Code quality is a hard requirement
 
@@ -72,11 +72,11 @@ tools/  eval/  docs/
 - Toolchain: rustup in ~/.cargo (PC and Jetson). Targets: x86_64,
   aarch64 (Jetson), wasm32-unknown-unknown (+simd128).
 
-## Key design decisions (see DESIGN_NOTES.md for detail)
+## Key design decisions (see docs/ARCHITECTURE.md for detail)
 
 - **SVT-AV1 real-time (M12 `--rtc`) is the primary guide and the bar.** Our AV1
   must match or beat it on BD-rate and CPU; its real-time pipeline is the
-  reference architecture for the shared engine (ENCODER_PLAN §0a).
+  reference architecture for the shared engine (docs/ARCHITECTURE.md §2).
 
 - All three codecs are built together on one shared analysis/mode-decision
   engine; each codec plugs in through the `CodecBackend` trait.

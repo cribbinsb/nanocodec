@@ -121,7 +121,7 @@ crates/
 eval/   evaluation harness       tools/   build, CI and dev scripts       web/   browser demo
 ```
 
-Design: [DESIGN_NOTES.md](DESIGN_NOTES.md). Current state: [docs/STATUS.md](docs/STATUS.md). Per-area notes:
+Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The story so far: [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md). Current state: [docs/STATUS.md](docs/STATUS.md). Per-area notes:
 [docs/handoff/](docs/handoff/). How to build, measure and land changes: [docs/PROCEDURES.md](docs/PROCEDURES.md).
 
 ## Licence

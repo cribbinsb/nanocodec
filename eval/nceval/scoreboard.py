@@ -2,7 +2,7 @@
 
     python3 -m nceval scoreboard [--status docs/STATUS.md] [--over-budget]
 
-Rows (CLAUDE.md, ENCODER_PLAN, PROCEDURES adoption bars): H.264 vs
+Rows (CLAUDE.md, docs/ARCHITECTURE.md §1, PROCEDURES adoption bars): H.264 vs
 openh264-baseline; HEVC and AV1, Default and Fast, vs SVT-AV1 M12 (rtc); VP9
 vs our own HEVC and AV2 vs our own AV1 (Default rows; their bars are BD ~ 0
 and BD <= 0 against those rows). For each row:

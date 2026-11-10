@@ -1,4 +1,4 @@
-"""Fixed-QP rate-distortion sweeps (ENCODER_PLAN.md §4.3).
+"""Fixed-QP rate-distortion sweeps (eval/README.md "Methodology").
 
 For each (encoder, clip) the sweep picks quantisers that land near a set of
 target bitrates, rather than using one fixed QP list for every encoder:

@@ -786,7 +786,7 @@ decoders.
 
 - **Every SIMD kernel has a scalar reference.** `cargo run --release -p nc-checkasm` checks bit-exactness; `-- --bench` gives timings.
 - **Comparison with SVT-AV1's own kernels and assembly:** `tools/bench-svt/` (`run.sh`, `ASM.md`).
-- **Conventions:** see `docs/ARCHITECTURE.md`.
+- **Conventions:** see `docs/ARCHITECTURE.md` §8 "Kernels and dispatch".
 
 ## Clips
 

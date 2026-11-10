@@ -1,6 +1,6 @@
 """openh264 adapters: the baselines every target is measured against.
 
-Two configurations (ENCODER_PLAN.md §4.2.1):
+Two configurations (eval/README.md "Methodology: Anchors"):
 
   openh264-baseline  Constrained Baseline, CAVLC, MEDIUM_COMPLEXITY,
                      minimal extras. The bar for the headline targets.

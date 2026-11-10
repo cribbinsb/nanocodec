@@ -1,273 +1,401 @@
 # nanocodec architecture
 
-How the code is organised and the conventions every crate follows.
-`CLAUDE.md` holds the binding rules; `ENCODER_PLAN.md` holds the encoder
-design. This document explains how the pieces fit.
+What nanocodec is for, how it is built, and why it is built that way.
+`CLAUDE.md` holds the binding rules; `docs/PROCEDURES.md` holds the how-to
+(build, measure, land); `docs/STATUS.md` says where things stand. The story of
+what was tried and what paid off is [RETROSPECTIVE.md](RETROSPECTIVE.md).
 
-## Crates and layering
+## 1. Goals and constraints
+
+nanocodec encodes live camera video (fixed cameras, bodycams, drones, robots)
+on small edge devices and decodes it anywhere, especially in a web page.
+
+- **Real time on one core.** One Cortex-A78AE core (Jetson Orin Nano class)
+  must encode the stream; x86 (AVX2) is the second platform. Single-threaded
+  today, but thread-ready: no globals, per-row state.
+- **Low delay.** Forward prediction only (P frames, encode order = display
+  order), no lookahead, no B-frames.
+- **Low bitrate, real rate control.** Typical operating point 720p30 at a few
+  hundred kbps. CBR within a 1 s buffer; the target is a ceiling (undershoot
+  is allowed, padding never is), with a quality cap so easy scenes do not
+  spend bits on noise.
+- **Resilience at frame level.** The loss model is "a frame arrives whole or
+  not at all", so there are no slices: one slice or tile per frame.
+  Resilience comes from temporal layers, a long-term reference with receiver
+  feedback, intra refresh and keyframe on request.
+- **Standards-strict.** Every stream is plain, conformant H.264, HEVC, AV1,
+  VP9, AV2 or VVC. No custom syntax, ever: it would lose the reference
+  decoders we test against and hardware decode on receivers. Speed comes
+  from the encoder's choices within the standard.
+- **WASM decode is the primary browser path.** Our own decoders compile to
+  WebAssembly (SIMD128), so a page plays our streams with no dependence on
+  the browser's codecs. WebCodecs is an optional extra. 8-bit 4:2:0 only.
+- **Noise is removed, not reproduced.** Sensor noise is unwanted at these
+  rates: a clean picture is the better result. No film-grain synthesis; the
+  encoder drops isolated small coefficients, biases static blocks to skip and
+  keeps AQ from reading noise as texture. Noise robustness is measured on
+  clean clips with synthetic sensor noise, scored against the clean original.
+
+The bars: H.264 must beat openh264 (realtime, medium complexity) at about its
+CPU; AV1 must match or beat **SVT-AV1 M12 `--rtc`** on BD-rate and CPU, on
+every content class, on both platforms; HEVC should land near it minus the
+format gap; VP9 near our HEVC; AV2 at or below our AV1.
+
+## 2. Design principles
+
+- **SVT-AV1 real-time is the reference architecture.** Its real-time
+  pipeline (one cheap analysis pass, motion search once, block sizes from
+  statistics, a single light mode-decision pass that also writes the
+  bitstream) is followed closely, and departures need a measurement. It is
+  BSD-3, so its algorithms are reimplemented with attribution. The
+  code-level reading is `docs/reference/svt-av1-m12-rtc.md`. The RD-search
+  structure of the HEVC reference encoder, x265 or kvazaar is too slow for
+  this budget: trimming it stalls at several times openh264's CPU.
+- **One engine, many codecs.** Analysis, motion search, partition planning,
+  mode decision, rate control, references and temporal structure are written
+  once. Each codec adds only its syntax, transforms, entropy coding,
+  prediction filters and loop filters. An engine improvement lands in every
+  codec, and building the codecs together kept the abstraction from becoming
+  H.264-shaped.
+- **Every heuristic is a measured, registered parameter.** Thresholds and
+  early exits are named parameters with a default, a range and a stated
+  trade-off, so presets are points found by a joint Pareto search (§9), not
+  hand-set knobs. A lever that is off must cost nothing.
+- **Clean structure over clever code.** Speed lives in small kernels with
+  scalar references; everything else reads plainly. Rust was chosen because
+  all maintenance is done by AI agents: the compiler enforces memory safety
+  and Cargo enforces the module boundaries that conventions alone would not
+  keep.
+- **Borrowed ideas, not borrowed code.** openh264, kvazaar, SVT-AV1, libaom
+  and dav1d (BSD-style) are reimplemented in idiomatic Rust with attribution
+  in `THIRD_PARTY.md`. GPL/LGPL code (x264, x265, ffmpeg) is never copied.
+
+## 3. Crates and layering
 
 ```
-layer 5   nc-capi   nc-cli   nc-checkasm          front ends and tools
-layer 4   nc-h264   nc-hevc   nc-av1              one CodecBackend each
-layer 3   nc-encoder                              shared engine + CodecBackend trait
-layer 2   nc-analysis                             pyramid, ME, pre-analysis, AQ
-layer 1   nc-dsp                                  pixel kernels + SIMD dispatch
-layer 0   nc-common                               pictures, views, YUV I/O, errors
+layer 5   nc-capi  nc-cli  nc-web  nc-checkasm      front ends and tools
+layer 4   nc-h264  nc-hevc  nc-av1  nc-vp9          one CodecBackend each,
+          nc-av2   nc-vvc                           plus that codec's decoder
+layer 3   nc-encoder                                shared engine + CodecBackend trait
+layer 2   nc-analysis                               pyramid, ME, pre-analysis
+layer 1   nc-dsp                                    pixel kernels + SIMD dispatch
+layer 0   nc-common                                 pictures, views, bit I/O, YUV I/O
 ```
 
-A crate depends only on crates in lower layers. `tools/ci/check_layering.py`
-enforces this, so the shared engine can never reach into a codec, and
-codecs never depend on each other. Crates are created when they get real
-code: today the workspace has `nc-common`, `nc-dsp`, `nc-analysis` and
-`nc-checkasm`.
+A crate depends only on crates in lower layers; `tools/ci/check_layering.py`
+enforces it, so the engine can never reach into a codec and codecs never
+depend on each other. `unsafe` is allowed only in `nc-dsp` kernels and the C
+ABI of `nc-capi`; every other crate has `#![forbid(unsafe_code)]`.
 
-`unsafe` is allowed only in `nc-dsp` kernel modules (and later in the C ABI
-of `nc-capi`). Every other crate has `#![forbid(unsafe_code)]`.
+- `nc-capi`: a C ABI (`include/nanocodec.h`) over a safe, codec-independent
+  encoder session; panics are caught at the boundary.
+- `nc-cli`: the `nanocodec` command (encode, decode, params, stream tools).
+- `nc-web`: browser bindings; encoder and decoder run in separate workers
+  and only compressed bytes cross between them.
+- `nc-checkasm`: SIMD-vs-scalar bit-exactness checks and kernel benchmarks.
 
-## Pictures and views (`nc-common`)
+## 4. Pictures and views (`nc-common`)
 
 - `Plane` owns one plane of 8-bit samples.
   - **Rows:** the first visible sample of every row is 64-byte aligned
     (`ROW_ALIGNMENT`), and `stride` is a multiple of 64.
-  - **Border:** a padded border surrounds the visible area, so motion
-    compensation and sub-pel filters can read outside the picture without
-    clamping. `extend_borders()` fills it by edge replication, the
-    out-of-picture rule of all three codecs.
-  - **Memory:** alignment comes from over-allocating a `Vec<u8>`; no
-    `unsafe` is involved.
-- `Picture` is three planes in 8-bit 4:2:0. Chroma gets half the luma border.
-- `PlaneView` / `PlaneViewMut` are borrowed rectangular windows: data,
-  stride, width and height.
-  - The constructor checks once that the slice covers every row:
-    `len ≥ (h − 1) · stride + w`.
-  - Code holding a view can rely on that. This is the invariant SIMD kernels
-    build on.
-  - `Plane::region(x, y, w, h)` takes signed coordinates, so a view can
-    reach into the border. `Plane::padded_view()` is the whole padded area
-    as one view; motion searches address candidates inside it by position
-    (see `Dsp::sad_x4_at`) instead of building a view per candidate, which
-    profiling showed cost more than the SAD itself.
-- `yuv::{read_frame, write_frame}` read and write packed I420, the format of
-  all evaluation clips and decoder output.
+  - **Border:** a padded border lets motion compensation and sub-pel filters
+    read outside the picture without clamping; `extend_borders()` fills it by
+    edge replication, the out-of-picture rule of every codec here.
+  - Alignment comes from over-allocating a `Vec<u8>`; no `unsafe`.
+- `Picture` is three planes in 8-bit 4:2:0; chroma gets half the luma border.
+- `PlaneView` / `PlaneViewMut` are borrowed rectangular windows. The
+  constructor checks once that the slice covers every row
+  (`len ≥ (h − 1) · stride + w`); SIMD kernels build on that invariant.
+  `Plane::region` takes signed coordinates, so a view can reach into the
+  border; motion searches address candidates by position inside one padded
+  view (`Dsp::sad_x4_at`) because building a view per candidate cost more
+  than the SAD itself.
+- Bit writers/readers and `yuv::{read_frame, write_frame}` (packed I420) live
+  here too.
 
-## Kernels and dispatch (`nc-dsp`)
+## 5. Source analysis (`nc-analysis`)
+
+Everything computed from the input pictures alone, once per frame, by
+`Analyzer`, before any codec decision:
+
+```
+pyramid     1/2, 1/4 luma (2x2 box means)
+pre         per 8x8: mean, variance, 8x8 + 4x4 SADs vs the previous source;
+            chroma 4x4 SADs; static flag; frame mean luma
+motion      per 64x64 superblock, after SVT-AV1 M12 rtc:
+            zero-vector SAD gates (static bypass / one position / window at
+            zero / full search); HME at 1/4 res seeded by last frame's vector
+            or camera motion; a small full-pel window with the 8x8-grid
+            kernel, giving the best vector of all 85 square blocks
+            8x8..64x64; per-SB me_dist and 8x8 cost variance
+global      camera motion (translation + zoom), least squares on the 16x16 field
+noise       running sensor-noise sigma from the flattest blocks' best matches
+still       persistent stillness: static runs plus a calm neighbourhood
+link        the reference each frame searches against under hierarchical-P
+```
+
+- A block is **static** when its 8x8 SAD is small, no 4x4 quarter changed on
+  its own (a small object moving in a still block) and neither chroma block
+  changed (colour-only changes). "Small" scales with the measured noise, so
+  sensor noise on a still scene does not read as motion. Static superblocks
+  skip the search entirely; this is the main speed lever on fixed cameras.
+- Motion search runs on **source** frames, so it is codec-independent and
+  shared. Sub-pel refinement and the final vector choice run later, per
+  codec, against that codec's own reconstruction.
+- Live camera input rarely cuts, but sudden motion (whip-pans, motion after a
+  still period) fails the zero-vector gates and gets the full search;
+  lighting jumps show in the frame mean luma.
+- Timing goes through the `StageTimer` trait (the library never reads a
+  clock; wasm32 has none); `examples/analyze.rs` prints per-stage ms/frame
+  and search-path counts.
+
+## 6. The shared engine (`nc-encoder`)
+
+Per frame:
+
+```
+ input → analysis (nc-analysis)
+       → frame plan: frame type, reference, temporal layer, QP (rate control)
+       → per superblock: partition plan → per leaf: mode decision
+              → backend: predict, transform, quantise (trellis), reconstruct,
+                entropy-code immediately (single pass)
+       → loop filters (backend; strengths from shared models/searches)
+       → packet + per-frame metadata; rate-control update; reference update
+```
+
+### 6.1 References, GOP and temporal layers
+
+- `structure` owns which earlier frame each frame predicts from, which
+  reference slots it replaces and its temporal layer: a flat chain, or
+  hierarchical-P with up to three layers (L1T2/L1T3). Every frame references
+  only earlier frames, so dropping the top layer never breaks decoding; a
+  per-layer QP cascade gives the base layer more bits.
+  Signalling is per codec (H.264 `nal_ref_idc` / sliding window / reference
+  list modification, HEVC TemporalId + RPS, AV1/AV2 refresh flags and
+  temporal-layer OBU extensions, VP9 reference slots).
+- `qp_cadence`: flat IPP streams still give every fourth frame "base"
+  treatment, SVT's virtual three-layer allocation, changing only the frame
+  quantizer, so the stream stays plain IPP.
+- `ltr`: a long-term reference referenced for recovery only after the
+  receiver acknowledges it, so recovery after a lost frame is a cheap P frame.
+- `refresh`: GDR-style intra refresh, a column of intra blocks sweeping
+  across the picture so a decoder that lost a frame or joined late recovers
+  without a key frame.
+- Key frames: periodic, on request, or at a detected scene cut (`scene`).
+- Each packet carries metadata (temporal layer, references used, recovery
+  point, discardable) so a transport can act without parsing the bitstream.
+
+### 6.2 Partition planning
+
+The block structure is chosen **from statistics before coding**, not by
+trying every split:
+
+- `partition_plan`: SVT-AV1's "very light PD0" for inter frames. The size cap
+  comes from the 8x8 cost spread, depth removal from `me_dist`; each leaf is
+  costed as its whole-sample prediction variance (capped at λ/8 per sample)
+  plus λ times its partition bits, with a parent bias. Fully static nodes are
+  never split.
+- Rectangular shapes (`shape`) are offered where the backend declares them.
+- `key_plan`: the key-frame partition plan per superblock.
+- Leaves carry their measured residual statistics so mode decision reuses
+  them.
+
+### 6.3 Mode decision
+
+`decision` follows SVT's real-time "light PD1" pass: a non-RD ranking with a
+real cost check only where it matters.
+
+- Inter candidates (zero, the codec's cheap predicted vectors, the motion
+  search result) are ranked by residual variance + λ·bits; sub-pel
+  refinement runs on the winner only (SVT's fixed-stage cross, half then
+  quarter, with a bias towards the integer vector).
+- Intra is tried only when inter is poor, from a shortlist (`intra_candidates`)
+  ranked by SATD; the codec's full mode set is reached through it.
+- Still blocks take a zero-residual skip (`still_skip`, `zero_residual`,
+  `pre_tx_skip`) with a quality guard: an unguarded background skip costs
+  far more bits than it saves.
+- `psy` adds a psychovisual term; `random_decisions` drives the syntax-
+  coverage stress test (every legal decision exercised, PROCEDURES
+  "Syntax-coverage stress test").
+
+### 6.4 Quantisation and RD
+
+- Distortions are sample-domain squared error and `lambda()` is per bit, so
+  the engine compares costs across codecs without knowing their syntax.
+- `trellis`: shared trellis quantisation (RDOQ). A dynamic program over scan
+  positions in reverse scan order chooses a transform block's levels
+  together, minimising distortion + λ·bits under the codec's real entropy
+  contexts, which each backend supplies. Bitstream syntax is unchanged; only
+  levels differ.
+- `aq`: spatial AQ from luma variance with a noise floor; `chroma_offset`:
+  a noise-adaptive chroma quantizer offset (a finer chroma step pays on clean
+  content but would spend bits on noise).
+- `symbol_cost`: table-driven bit estimates, so ranking never trial-encodes.
+
+### 6.5 Loop-filter decisions
+
+Backends own their filters (deblocking, SAO, CDEF); the engine owns the
+shared strength logic: `cdef_model` (strengths from Q) and `cdef_search`
+(a small strength-set search, reused across frames where it pays).
+
+### 6.6 Rate control
+
+`rate_control` is low-delay, frame level: packet-size feedback into a virtual
+1 s VBV, a per-codec rate model (`CodecBackend::rate_model`), no lookahead,
+no re-encode and no padding. `quality_cap` sets the finest quantizer any
+frame may use (the target is a ceiling), informed by `refinement_gain`'s
+online measure of whether finer inter frames still buy quality;
+`startup_lookahead` sizes the first
+key frame from the first two source frames' motion. Frame dropping is opt-in
+(`RateControlConfig::frame_drop`), because analytics users need every frame.
+Fixed QP remains available and is what BD-rate sweeps use.
+
+## 7. The `CodecBackend` trait and the codecs
+
+The engine decides *what* to code (frame type, partitioning, modes); the
+backend decides *how* it is written. Through `CodecBackend` a codec declares
+its geometry (superblock and minimum block size, legal shapes), supplies
+predicted vectors and seeds, partition/mode/vector bit costs, its rate model
+and λ, and then encodes each decided block (prediction, transform, quantise,
+reconstruct, entropy-code), filters the frame and returns the packet. Default
+methods let a codec opt out of capabilities it does not have (temporal
+layers, long-term references, intra-leaf costs).
+
+| Codec | Profile and tools (encoder) | Decoder |
+|---|---|---|
+| H.264 (`nc-h264`) | High, CABAC; 16x16 to 8x8 inter partitions, intra 4x4/16x16, 8x8 transform; quarter-sample MC; trellis; deblocking | 8-bit High conformance suite |
+| HEVC (`nc-hevc`) | Main; CTU 64, 2Nx2N CUs 8–64 (NxN intra at 8x8), angular intra, merge/AMVP/TMVP, transform trees to 4x4 with DST; deblocking + SAO edge offset | full Main / Main Still Picture, MD5-exact on the JCT-VC Main set |
+| AV1 (`nc-av1`) | Main 8-bit 4:2:0; SB64 with square and rectangular partitions; directional intra with angle deltas, filter intra, CfL; single-reference inter plus LTR slot; adaptive CDFs; trellis on P frames; deblocking + CDEF | toward full Main conformance (libaom vectors, see `docs/handoff/av1-decoder.md`) |
+| VP9 (`nc-vp9`) | Profile 0; 64x64 to 8x8 partitions, DC intra, single-reference inter, transforms to 32x32, deblocking | any conforming Profile 0 stream |
+| AV2 (`nc-av2`, experimental) | 8-bit 4:2:0 I/P; intra modes except CfL, skip, quarter-pel motion | our emitted subset |
+| VVC (`nc-vvc`, experimental) | 8-bit 4:2:0 quadtree, 67 intra modes, skip/merge/AMVP, DCT-II, deblocking + SAO | our emitted subset |
+
+Each backend keeps its own reconstructed references, since reconstruction
+differs per codec. Per-codec detail and supported subsets live in each
+crate's module docs and `docs/handoff/<codec>.md`.
+
+## 8. Kernels and dispatch (`nc-dsp`)
 
 ```
 Dsp (per encoder/decoder instance, Copy)
  ├─ isa: Isa                        Scalar | Avx2 | Neon | Simd128
- ├─ pixel: PixelFns                 difference kernels, one table per ISA
- │    sad[width class]              4, 8, 16, 32, 64
- │    sad_x4[width class]           one source vs four candidates
- │    sad_x4_quarters_16x16         sad_x4 reported per 8x8 quarter
- │    satd_4x4, satd_8x8            tiled over the block
- └─ sample: SampleFns               single-plane kernels
-      moments_8x8                   sum and sum of squares
-      downscale_2x                  2x2 box mean, for the pyramid
+ ├─ pixel: PixelFns                 SAD (4..64 wide), SAD x4, SATD 4x4/8x8
+ └─ sample: SampleFns               moments, 2x downscale, ...
 ```
 
-- **Selection.**
-  - `Dsp::new()` picks `Isa::best()`; `Dsp::with_isa(isa)` picks one
-    explicitly (tests, benchmarks), returning `None` if the ISA cannot run
-    here.
-  - x86-64 detects AVX2 at run time. `AArch64` always has NEON. wasm32 has
-    SIMD128 exactly when built with `-C target-feature=+simd128`.
-  - There is no global state.
-- **Safe API.** `Dsp::sad/sad_x4/satd(size, &PlaneView, ...)` check the
-  views against the `BlockSize`, then call the kernel. The `*_at`
-  variants take candidate positions inside one reference view and check
-  each with two comparisons.
-- **Soundness argument**, written down once in `dispatch.rs`:
-  1. Tables are only built for supported ISAs.
-  2. Every call validates views first.
-- **Kernel contract** (`pixel/mod.rs`): kernels are `unsafe fn`s that may
-  assume:
-  1. the slices cover the block;
-  2. the block edges are valid;
-  3. the CPU supports the ISA.
-- **Per-ISA modules** (`pixel/` and `sample/`, each with
-  `{scalar,avx2,neon,simd128}.rs`) contain kernels only.
-  - SIMD functions carry `#[target_feature(enable = ...)]`, so arithmetic
-    intrinsics are safe calls.
-  - `unsafe` blocks surround only the loads, each with a `// SAFETY:`
-    comment.
-  - Closures don't inherit target features, so SIMD code avoids
-    `array::map` with intrinsics.
-- **Scalar is the definition.** Each SIMD kernel must return bit-identical
-  results to `pixel::scalar`. Results that differ only in ordering, like
-  Hadamard butterfly order, are fine as long as the final value is
-  identical.
-- **Measured exceptions.** A table entry may point at the scalar kernel when
-  that is faster on an ISA (wasm32 4x4 SAD: the compiler already vectorises
-  the scalar version). The choice is explicit in that ISA's table, with the
-  measurement in a comment.
-
-### Codec kernels and the lane traits
-
-Prediction, residual and transform kernels do the same arithmetic in every
-lane, so each is written **once**, generic over a small vector trait, and
-instantiated per ISA:
+- **Selection.** `Dsp::new()` picks `Isa::best()`; `Dsp::with_isa(isa)` picks
+  one explicitly (tests, benchmarks). x86-64 detects AVX2 at run time;
+  aarch64 always has NEON; wasm32 has SIMD128 when built with
+  `-C target-feature=+simd128`. The table belongs to each instance; there is
+  no global state.
+- **Safe API, unsafe kernels.** `Dsp` methods check views against the block
+  size, then call the kernel. Kernels are `unsafe fn`s that may assume the
+  slices cover the block, the block edges are valid and the CPU supports the
+  ISA; the soundness argument is written once in `dispatch.rs`. `unsafe`
+  blocks surround only loads, each with a `// SAFETY:` comment.
+- **Scalar is the definition.** Every SIMD kernel returns bit-identical
+  results to its scalar reference, checked by `nc-checkasm`. A table entry
+  may point at the scalar kernel where that is faster (wasm32 4x4 SAD), with
+  the measurement in a comment.
+- **Codec kernels are written once** over small lane traits (`simd/`:
+  `I32Lanes`, `I16Lanes` and loop-filter extras), and instantiated per ISA by
+  thin `#[target_feature]` wrappers that pick the vector width from the
+  block width:
 
 ```
-simd/            I32Lanes, I16Lanes traits + one vector type per ISA/width
-                 (avx2: I32x8, I32x4, I16x16, I16x8, I16x4; neon and simd128:
-                 I32x4, I16x8, I16x4; `i32` is the one-lane scalar I32Lanes);
-                 loop-filter extras: I16FilterLanes (two short rows per
-                 vector, unsigned min / saturating subtract, lane masks) and
-                 I16x8Shuffles (byte shuffles, interleaves, pairwise
-                 multiply-add on the 8-lane types)
-txfm/            AV1 DCT_DCT 4..32 forward / inverse+add, quantise, dequantise
-  dct.rs         1-D butterflies, GENERATED from libaom (tools/codegen)
-  generic.rs     2-D drivers: lane-parallel passes with a tile transpose
-codec_txfm/      HEVC DCT 4..32 + DST 4x4, HM quantiser, spec scaling;
-                 H.264 4x4 / 8x8 transforms, Intra16x16 DC Hadamard,
-                 quantise / scale (bit-exact with nc-hevc / nc-h264's code)
-  generic.rs     1-D transforms, two 2-D drivers, the per-ISA kernel macro
-mc/              prediction: AV1 regular filter, HEVC luma/chroma,
-                 H.264 luma (6-tap + quarter averages) / chroma (bilinear)
-diff/            residual, add-residual, variance, sub-pixel variance
-cdef/            AV1 CDEF block filter (8x8 luma, 4x4 chroma) on a padded
-                 16-bit plane copy (`CdefSource`), the direction a const
-                 parameter so every tap is a fixed window position; direction
-                 search (libaom `cdef_find_dir`)
-sao/             HEVC SAO edge offset: per-category statistics (16-bit lane
-                 sums, flushed to 32 bits) and apply
-deblock/         H.264 deblocking of one luma (16 lines) / chroma (8 lines)
-                 edge; HEVC deblocking of 8 luma lines (two segments) / 4..8
-                 chroma lines; one lane per line, decisions as 0/1 lane masks
-                 (vertical edges transposed in registers for HEVC)
+txfm/        AV1 DCT 4..32 forward / inverse+add, quantise, dequantise
+             (1-D butterflies generated from libaom by tools/codegen)
+codec_txfm/  HEVC DCT 4..32 + DST 4x4, H.264 4x4 / 8x8 + DC Hadamard
+mc/          AV1, HEVC, H.264 interpolation filters
+diff/        residual, add-residual, variance, sub-pixel variance
+cdef/ sao/ deblock/   loop filters, one lane per line, decisions as lane masks
 ```
 
-- **Per-ISA files are thin:** a `#[target_feature]` wrapper per kernel that
-  calls the generic function with that ISA's vector type, choosing the
-  vector width from the block width (AVX2: 16 lanes from 16 wide, 8 at 8, 4
-  at 4).
-- **Soundness:** lane loads and stores index their slices first, so they
-  cannot leave their arguments. The only remaining precondition is the CPU,
-  which the dispatch argument covers (`simd` module docs).
-- **References:** the transform reference is the same butterfly code on one
-  `i32` lane (64-bit `half_btf`, as libaom). It was checked bit-exact against
-  libaom's own `av1_fwd_txfm2d_*_c` / `av1_inv_txfm2d_add_*_c` on 2400
-  random and extreme cases per run, on x86 and on the Jetson. The HEVC and
-  H.264 kernels' scalar instances are unit-tested against literal ports of
-  the backends' scalar code (`codec_txfm/tests.rs`). Prediction and
-  residual references are separate plain per-sample code.
-- **Calling them from a backend:** see the `Dsp` method docs. In short:
-  - `predict(Filter, size, window, frac_x, frac_y, dst)`: `window` starts at
-    the reference sample under the block, offset by the whole-sample vector,
-    minus `Filter::before()`, and must cover `w + taps - 1` by
-    `h + taps - 1` samples. Clamp or extend reference borders before taking
-    the view (planes have padded borders).
-  - `av1_forward_dct(DctSize, residual, stride, out)`, `av1_quantize`,
-    `av1_dequantize`, `av1_inverse_dct_add(DctSize, coeffs, dst)`:
-    coefficients use libaom's column-major layout; residuals must come from
-    8-bit samples.
-  - `residual`, `add_residual`, `variance`, `sub_pixel_variance` (libaom
-    `svf` semantics, 1/8-sample offsets) for mode decision.
-  - Loop filters: `cdef_find_dir` (8x8 luma blocks of the unfiltered
-    plane), `cdef_filter` (fill a `CdefSource` from the unfiltered plane
-    once, then filter blocks straight into the reconstruction),
-    `sao_edge_stats` / `sao_edge_apply` (whole-plane views plus a
-    rectangle whose neighbours lie inside the plane),
-    `h264_deblock_luma_edge` / `h264_deblock_chroma_edge` and
-    `hevc_deblock_luma_edge` / `hevc_deblock_chroma_edge` (edges are
-    filtered in the standard's order by the caller; the lines of one edge
-    are independent; HEVC luma decisions happen inside the kernel).
-- **Branch-free lane decisions:** with only lane-wise arithmetic, a
-  comparison is `min(max(b - a, 0), 1)` (1 where `a < b`) and a select is
-  `old + mask * (new - old)`; the loop-filter kernels are written this way.
+- **References.** The AV1 transform reference is the same butterfly code on
+  one `i32` lane, checked bit-exact against libaom's C on random and extreme
+  inputs on x86 and the Jetson; HEVC/H.264 kernels are tested against literal
+  ports of the backends' scalar code.
+- **Branch-free lane decisions:** a comparison is `min(max(b - a, 0), 1)` and
+  a select is `old + mask * (new - old)`.
+- **SATD** is the sum of absolute 2-D Walsh-Hadamard coefficients of the
+  difference: 8x8 tiles when both edges are ≥ 8, else 4x4, normalised as in
+  the HEVC reference software (`(s + 1) >> 1`, `(s + 2) >> 2`). The SIMD
+  horizontal stages use pairwise add/sub (`phaddw/phsubw`, `uzp1/uzp2`), so
+  no transpose is needed.
 
-### SATD definition
+**Adding a kernel:** declare its type and table field (`pixel/mod.rs` or
+`sample/mod.rs`); write an obvious scalar reference with hand-computed unit
+tests; add each SIMD version to that ISA's table; add a `Dsp` method that
+validates views and calls the kernel inside a commented `unsafe` block; add
+it to `nc-checkasm` (`check.rs`, `bench.rs`); run it on the Jetson and under
+node (SIMD128), since CI here only cross-checks aarch64.
 
-SATD is the sum of absolute 2-D Walsh-Hadamard coefficients of the
-difference block.
+## 9. Decoders and WASM
 
-- It uses 8×8 tiles when both block edges are ≥ 8, and 4×4 tiles otherwise.
-- Tile sums are normalised as in the HEVC reference software:
-  `(s + 1) >> 1` for 4×4 and `(s + 2) >> 2` for 8×8.
-- In SIMD, the vertical stages are butterflies across row registers. The
-  horizontal stages are pairwise add/sub on pairs of rows: `phaddw/phsubw`
-  on x86, and `uzp1/uzp2` or even/odd shuffles on NEON/WASM, giving the same
-  lane order. Together they form the full transform with no transpose.
+- Each codec crate carries its decoder. They share the normative helpers and
+  `nc-dsp` kernels with the encoder's reconstruction path, so a decoder is
+  essentially entropy decoding plus code the encoder already has.
+- The goal is standard profile compliance (8-bit only) without slowing the
+  decode of our own streams: H.264, HEVC and VP9 pass their conformance
+  suites; AV1 is close; AV2 and VVC decode our emitted subset. A decoder that
+  meets syntax it does not support rejects the stream rather than guessing.
+- Every stream we report decodes bit-exactly in two standard decoders per
+  codec and in our own decoder, compared by per-frame hashes against the
+  encoder's reconstruction.
+- `nc-web` builds encoder and decoder to WebAssembly with SIMD128; the
+  browser demo (`web/`) compares two codecs side by side. WASM decode runs at
+  roughly 1.2–1.8× the native time (README "In the browser").
 
-## Source analysis (`nc-analysis`)
+## 10. Presets and parameter tuning
 
-Everything computed from input pictures alone, per frame, by `Analyzer`:
+- Every heuristic threshold or multiplier is registered in a `param_group!`
+  (`nc-encoder/src/params.rs` for the engine, the backend crates for theirs)
+  and read once per encoder. `nanocodec params` lists them; `--preset`,
+  `--params FILE` and `--param name=value` set them.
+- Each codec has two presets, the built-in files in `presets/`: **Default**
+  (the quality point) and **Fast** (the speed point, which carries the CPU
+  bar). Default must cost at least 1.5× Fast's CPU and buy real quality for
+  it.
+- Presets are points on a Pareto front found by a joint multi-objective
+  search over the registered parameters (`eval/nceval/tune.py`, Optuna TPE)
+  on TRAIN clips, then confirmed on VAL and on the Jetson. Levers interact,
+  so tuning them one at a time misses the front.
+- CPU is judged on the Jetson (primary) and x86 together, weighted about 2:1;
+  a change may not regress one platform to win the other.
 
-```
-ingest      fill the padded frame's border (callers write frames straight
-            into Analyzer::next_frame_mut; analyze() copies instead)
-pyramid     1/2, 1/4 luma (2x2 box means)
-pre         per 8x8: mean, variance, 8x8 + 4x4 SADs vs previous source
-            (row kernels); chroma 4x4 SADs (whole frame); static flag;
-            frame mean luma
-motion      per 64x64 SB, after SVT-AV1 M12 rtc
-            (docs/reference/svt-av1-m12-rtc.md §1):
-            zz SAD (every other row) gates: static bypass / one position /
-            window at zero / full search; HME at 1/4 res (33x17 window,
-            SAD-scan kernel, centre seeded by last frame's SB vector or
-            camera motion); full-pel 8x3 window with the 8x8-grid kernel,
-            giving the best vector of all 85 square blocks 8x8..64x64;
-            per-SB me_dist and 8x8 cost variance
-global      translation + zoom least-squares fit to the 16x16 field
-noise       running sensor-noise sigma from the flattest blocks' best-match
-            SADs (sets next frame's static thresholds)
-```
+## 11. Evaluation
 
-`effort.rs` counts superblocks per search path and positions per searched
-SB for the HME and full-pel stages; `examples/analyze.rs` prints them next
-to the per-stage times.
+The harness (`eval/`, `python3 -m nceval`) is the ground truth for every
+decision. In short:
 
-- Superblocks whose 8x8 blocks pre-analysis all found static skip the
-  search, as do those under SVT's 1-per-pixel zz test.
-- Live camera input has no scene cuts; sudden motion (whip-pans, motion
-  after a still period) fails the zz gates and gets the full search.
-  Lighting/exposure jumps show up in the frame mean luma.
-- The search works per superblock: where part of a superblock's match
-  leaves the picture, its blocks may not all get their exact vector.
-- All thresholds are named constants marked provisional; they are tuned
-  against the evaluation harness, not guessed twice. Each early exit's
-  comment states what it skips and its measured effect.
-- Stage timing goes through the `StageTimer` trait: the library never reads
-  a clock (wasm32 has none). `examples/analyze.rs` prints ms/frame per stage
-  for a raw I420 clip.
+- **Clips:** live camera content in content classes (static, bodycam, crowd,
+  low-light, pan, plus pristine texture), split into TRAIN (tuning), VAL
+  (confirmation, never screened on) and held-out sets; never above half the
+  source bitrate.
+- **Anchors** run the same low-delay, single-thread setup: openh264, x264,
+  x265, SVT-AV1 M12 `--rtc`, libvpx and libaom, pinned in
+  `tools/anchors/versions.env`.
+- **Objective:** every encoder in its own real-time CBR at a common rate
+  ladder; J_real is the class-balanced BD-rate over PSNR-YUV, VMAF NEG and
+  MS-SSIM (full range and the low-rate half) plus a CPU term, with guards on
+  every class, worst frames, flicker and buffer compliance.
+- **Speed:** single-core CPU per frame at matched rate on the Jetson and the
+  PC; instruction counts (callgrind, Jetson counters) for small changes.
 
-## Adding a kernel
+Methodology detail: [eval/README.md](../eval/README.md) "Methodology"; the
+published results and their method: [docs/results/](results/README.md);
+procedures and adoption rules: [PROCEDURES.md](PROCEDURES.md).
 
-1. **Signature.** Add the kernel type to `pixel/mod.rs` (difference
-   kernels) or `sample/mod.rs` (single-plane kernels), with its contract in
-   the module docs if it differs, and a field in the function table.
-2. **Scalar reference.** Implement it in the module's `scalar.rs`. Make it obvious
-   rather than fast, and add unit tests against hand-computed values.
-3. **SIMD versions.** Implement it in each SIMD module and register it in
-   that module's `pixel_fns()`.
-4. **Public method.** Add a `Dsp` method that validates its views, then
-   calls the kernel inside `unsafe { }` with a `// SAFETY:` comment.
-5. **checkasm.** Add the kernel to `nc-checkasm`, in `check.rs` (comparison
-   across sizes and patterns) and `bench.rs`.
-6. **Verify.** Run `tools/ci/check.sh`. Then build and run `nc-checkasm` on
-   the Jetson (NEON) and under node (`tools/ci/wasi-run.mjs`, SIMD128). CI
-   on this PC only cross-checks aarch64 code; it cannot execute it.
+## 12. Checks and toolchain
 
-## Checks
+`tools/ci/check.sh` runs `cargo fmt --check`, clippy with `-D warnings` for
+the host, wasm32 and aarch64, the tests, `nc-checkasm` on host SIMD and on
+SIMD128 under node's WASI, and the layering check; `--quick` skips the
+wasm32 and aarch64 steps. Workspace lints are clippy `pedantic` with a short,
+commented allow-list in `Cargo.toml`; public items need docs.
 
-`tools/ci/check.sh` runs:
-- `cargo fmt --check`;
-- clippy with `-D warnings` for the host, wasm32 and aarch64;
-- the tests;
-- `nc-checkasm` on host SIMD and on SIMD128 under node's WASI;
-- the layering check.
-
-`--quick` skips the wasm32 and aarch64 steps.
-
-Workspace lints are clippy `pedantic` with a short, commented allow-list
-(`Cargo.toml`). Public items need docs (`missing_docs`).
-
-## Toolchain
-
-- rustup lives in `~/.cargo` on both machines; it is not on PATH by default,
-  so scripts prepend it.
-- Targets: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`
-  (cross-check here, native on the Jetson), `wasm32-unknown-unknown`
-  (browser) and `wasm32-wasip1` (running tests under node).
-- Jetson checkout for native NEON runs: `/home/mark/nanocodec-tools/src/nanocodec`,
-  synced with `rsync`.
+Rust stable via rustup in `~/.cargo` on both machines (not on PATH by
+default; scripts prepend it). Targets: `x86_64-unknown-linux-gnu`,
+`aarch64-unknown-linux-gnu` (cross-checked here, native on the Jetson),
+`wasm32-unknown-unknown` (browser) and `wasm32-wasip1` (tests under node).

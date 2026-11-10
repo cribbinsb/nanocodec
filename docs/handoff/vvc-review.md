@@ -14,7 +14,7 @@ Astra's worktree and branch were not touched.
   and no `encode_picture`. The engine owns frame planning, temporal structure,
   partition traversal, motion estimation, inter/intra admission, rate control
   and recode (`RECODE = true`). The backend only supplies the per-codec column
-  of DESIGN_NOTES §6.3a:
+  of `docs/ARCHITECTURE.md` §7 (the `CodecBackend` trait):
   - legal shapes (`superblock_log2` 5, `min_block_log2` 3, quadtree split bits);
   - MV predictors (`mv_candidates`/`skip_vector` from a §8.5.2 spatial
     merge/AMVP grid, `motion.rs`) and `mode_bits` rate estimates;

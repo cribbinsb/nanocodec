@@ -1,4 +1,4 @@
-"""Quality metrics for a verified decode (ENCODER_PLAN.md §4.3).
+"""Quality metrics for a verified decode (eval/README.md "Methodology").
 
 Primary:   psnr_yuv (6:1:1), vmaf_v1 (v1.0.16_3d0h at native geometry)
 Secondary: psnr_y; opt-in xpsnr_y/xpsnr_yuv (ffmpeg) and float_ms_ssim
@@ -35,7 +35,8 @@ VMAF display copy is ever written (those cost ~2-3 GB of disk traffic per
 same components, so both routes give identical numbers.
 
 Besides the sequence values, per-frame PSNR and VMAF are returned so the
-results database can explain *where* an encoder loses (ENCODER_PLAN §4.5a).
+results database can explain *where* an encoder loses (eval/README.md
+"Methodology: Diagnostics").
 """
 
 from __future__ import annotations

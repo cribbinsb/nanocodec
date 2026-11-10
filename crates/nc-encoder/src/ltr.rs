@@ -1,4 +1,4 @@
-//! Long-term reference with receiver feedback (`DESIGN_NOTES.md` §6.5a).
+//! Long-term reference with receiver feedback (`docs/ARCHITECTURE.md` §6.1).
 //!
 //! A flat chain predicts every frame from the previous one, so one lost
 //! frame corrupts everything after it until a key frame. With a long-term

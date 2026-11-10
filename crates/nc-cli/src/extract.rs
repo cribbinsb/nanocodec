@@ -1,6 +1,6 @@
 //! Temporal sub-stream extraction for trick play and seeking: keep the
 //! access units of temporal layers up to `--max-layer` of a hierarchical-P
-//! stream and drop the rest, without re-encoding (`DESIGN_NOTES.md` §6.1).
+//! stream and drop the rest, without re-encoding (`docs/ARCHITECTURE.md` §6.1).
 //!
 //! The kept stream is itself conforming: H.264 drops by `nal_ref_idc`
 //! (`nc_h264::access_unit_layer`), HEVC by `TemporalId` (sub-bitstream

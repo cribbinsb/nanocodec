@@ -1,7 +1,7 @@
 //! How an analysed frame relates to the source frames kept for reference.
 //!
 //! A flat IPP chain always searches against the previous source frame. A
-//! hierarchical-P structure (`DESIGN_NOTES.md` §6.1) searches against
+//! hierarchical-P structure (`docs/ARCHITECTURE.md` §6.1) searches against
 //! whichever earlier frame the codec will predict from, possibly several
 //! frames back. The [`Analyzer`](crate::Analyzer) therefore keeps the source
 //! of each reference *slot* the encoder keeps a reconstruction for, and each

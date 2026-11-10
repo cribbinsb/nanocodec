@@ -1,5 +1,5 @@
 {
-  "description": "Reference (anchor) evaluation: ENCODER_PLAN.md section 4. Run with: python3 -m nceval reference",
+  "description": "Reference (anchor) evaluation: eval/README.md, Methodology. Run with: python3 -m nceval reference",
   "suites": [
     {
       "name": "quick",

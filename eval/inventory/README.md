@@ -1,7 +1,7 @@
 # Clip inventory
 
 `build_inventory.py` builds the test-clip inventory described in
-ENCODER_PLAN.md §4.1. It needs Python 3 (standard library only) and the
+`eval/README.md` "Methodology: Clips". It needs Python 3 (standard library only) and the
 ffprobe/ffmpeg CLI (7.1).
 
 ```

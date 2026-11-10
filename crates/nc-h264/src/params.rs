@@ -2,7 +2,7 @@
 //!
 //! One SPS and one PPS, both with the stream's parameter set id (0), are
 //! re-sent before every IDR picture with identical content (constant ids keep
-//! CMAF segmenters happy, see `ENCODER_PLAN.md` §4.2.1). A resolution change
+//! CMAF segmenters happy, see `eval/README.md` "Methodology: Anchors"). A resolution change
 //! switches to the other id (0 ↔ 1): the new SPS changes content, and
 //! decoders that re-activate a parameter set only when its id changes (JM)
 //! would otherwise keep the old picture size.

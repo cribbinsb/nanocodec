@@ -1,13 +1,14 @@
 //! nanocodec's AV1 backend.
 //!
 //! Implements [`nc_encoder::CodecBackend`] for AV1 Main profile, 8-bit
-//! 4:2:0. Current scope (`ENCODER_PLAN.md` §5, inter bring-up): shown key
-//! frames of DC-predicted blocks, and shown inter frames predicted from one
-//! reference slot (`LAST_FRAME` only; the previous frame in a flat chain, or
-//! the engine's hierarchical-P reference with temporal-layer OBU extensions)
-//! with whole-sample vectors or DC intra;
-//! `DCT_DCT` at block size, fixed quantiser; CDEF on, loop restoration and
-//! deblocking off.
+//! 4:2:0 (subset: `docs/ARCHITECTURE.md` §7): shown key frames and shown
+//! inter frames predicted from one reference slot (the previous frame, the
+//! engine's hierarchical-P reference with temporal-layer OBU extensions, or
+//! the long-term reference), on square and rectangular partitions of 64x64
+//! superblocks; directional, filter and chroma-from-luma intra; sub-pel
+//! motion; trellis-quantised residuals with adaptive CDFs; deblocking and
+//! CDEF, no loop restoration. The decoder (`decoder/`) aims at full Main
+//! profile conformance.
 //!
 //! Module map:
 //! - `backend`: block and frame syntax, reconstruction — [`Av1Backend`];

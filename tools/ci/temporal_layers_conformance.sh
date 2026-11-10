@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Conformance of hierarchical-P (temporal layer) streams and of their lower
-# operating points (DESIGN_NOTES.md §6.1, docs/handoff/hierarchical-p.md).
+# operating points (docs/ARCHITECTURE.md §6.1, docs/handoff/hierarchical-p.md).
 #
 # For each codec and structure (2 and 3 temporal layers) a moving, noisy
 # test pattern is encoded with keys that interrupt mini-GOPs (intra period
