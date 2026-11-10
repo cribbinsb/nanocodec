@@ -767,7 +767,14 @@ impl CodecBackend for VvcBackend {
         self.cache_predictors(block).merge[0].quarter()
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let p = self.predictors(block);
+        let computed;
+        let p = match &self.current {
+            Some((cached, p)) if cached == block => p,
+            _ => {
+                computed = self.motion.predictors(block);
+                &computed
+            }
+        };
         let c = &self.contexts;
         match *mode {
             PredictionMode::IntraDc => {
@@ -785,7 +792,7 @@ impl CodecBackend for VvcBackend {
                     + isp
                     + c.chroma_mode.bits(false)
             }
-            PredictionMode::Inter(mv) => self.vector_bits(block, &p, Mv16::from_quarter(mv)),
+            PredictionMode::Inter(mv) => self.vector_bits(block, p, Mv16::from_quarter(mv)),
         }
     }
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -1375,11 +1382,17 @@ impl VvcBackend {
         self.tools.temporal_mvp && self.inter && self.refresh.is_none()
     }
 
-    /// `block`'s predictors, kept for the engine's following `mode_bits`.
-    fn cache_predictors(&mut self, block: &Block) -> crate::motion::Predictors {
-        let p = self.motion.predictors(block);
-        self.current = Some((*block, p));
-        p
+    /// `block`'s predictors, kept for the engine's following calls about
+    /// it (`current` is cleared whenever a CU is coded).
+    fn cache_predictors(&mut self, block: &Block) -> &crate::motion::Predictors {
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != block)
+        {
+            self.current = Some((*block, self.motion.predictors(block)));
+        }
+        &self.current.as_ref().expect("cached above").1
     }
 
     /// The current picture's forward quantisers.

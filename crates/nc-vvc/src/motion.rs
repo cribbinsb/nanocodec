@@ -120,13 +120,13 @@ pub(crate) struct CuContexts {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MergeList {
     mvs: [Mv16; MAX_MERGE_CANDIDATES],
-    len: usize,
+    len: u8,
 }
 
 impl MergeList {
     /// The list's candidates.
     pub(crate) fn as_slice(&self) -> &[Mv16] {
-        &self.mvs[..self.len]
+        &self.mvs[..usize::from(self.len)]
     }
 
     /// The `merge_idx` of the first candidate equal to `mv`.
@@ -644,7 +644,7 @@ impl MotionGrid {
         // Unfilled entries are the zero candidates (one reference index).
         let mut list = MergeList {
             mvs: [Mv16::ZERO; MAX_MERGE_CANDIDATES],
-            len: size,
+            len: size as u8,
         };
         let mut len = 0;
         for v in spatial.into_iter().chain([b2, temporal]).flatten() {
