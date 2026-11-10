@@ -329,6 +329,12 @@ param_group! {
             "exact-filter codecs: the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
         subpel_quarter_needs_half_move: 0.0, [0.0, 1.0],
             "1 skips the quarter-sample stage when no half-sample move won (four of the eight refinement evaluations): faster, fewer quarter-sample vectors",
+        // A disposable-frame lever (h264-faster3): stopping after the
+        // half-sample cross saves the quarter stage's four evaluations per
+        // refined block; the coded predictions stay at whole or half
+        // samples. Measured in docs/handoff/h264-faster.md.
+        subpel_half_only: 0.0, [0.0, 1.0],
+            "1 ends the fixed-stage sub-sample search after its half-sample stage (the `decision.subpel_walk` search is unaffected): faster, coarser vectors",
         subpel_walk_max_noise_sigma: 255.0, [0.0, 255.0],
             "retain the legacy sub-pel search above this estimated sensor-noise sigma: lower limits coordinate-walk refinement to cleaner input",
         subpel_walk: 0.0, [0.0, 2.0],

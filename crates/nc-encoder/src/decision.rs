@@ -52,6 +52,40 @@ use crate::refresh::RefreshWindow;
 /// The fixed-stage search: half-sample then quarter-sample crosses, in
 /// quarter-sample units.
 const SUBPEL_STEPS: [i16; 2] = [2, 1];
+
+/// When the fixed-stage search runs its quarter-sample stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuarterStage {
+    /// After every half-sample stage.
+    Always,
+    /// Only around a half-sample winner
+    /// (`decision.subpel_quarter_needs_half_move`).
+    AfterHalfMove,
+    /// Never: vectors stop at half samples (`decision.subpel_half_only`).
+    Never,
+}
+
+impl QuarterStage {
+    fn of(params: &DecisionParams) -> Self {
+        if params.subpel_half_only >= 0.5 {
+            Self::Never
+        } else if params.subpel_quarter_needs_half_move >= 0.5 {
+            Self::AfterHalfMove
+        } else {
+            Self::Always
+        }
+    }
+
+    /// Whether the quarter stage is skipped after a half stage that left
+    /// the vector at `centre`, refined from `start`.
+    fn skips(self, centre: Mv, start: Mv) -> bool {
+        match self {
+            Self::Always => false,
+            Self::AfterHalfMove => centre == start,
+            Self::Never => true,
+        }
+    }
+}
 /// Area from which `decision.codec_subpel_seed_lambdas_large` applies (32x32).
 const LARGE_BLOCK_AREA: f32 = 32.0 * 32.0;
 /// Integer-probe order matches the decision-neutral omitted-candidate oracle.
@@ -488,7 +522,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                     params.subpel_move_bias_nonzero,
                     params.subpel_fractional_bias,
                 ),
-                params.subpel_quarter_needs_half_move >= 0.5,
+                QuarterStage::of(params),
                 BatchedCost {
                     one: &cost_of,
                     four: &cost_of_four,
@@ -733,7 +767,7 @@ fn refine_codec_subpel(
                 params.subpel_move_bias_nonzero,
                 params.subpel_fractional_bias,
             ),
-            params.subpel_quarter_needs_half_move >= 0.5,
+            QuarterStage::of(params),
             cost,
         );
     }
@@ -1058,7 +1092,7 @@ fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
     (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
-    quarter_needs_half_move: bool,
+    quarter: QuarterStage,
     mut cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
@@ -1067,9 +1101,7 @@ fn refine_subpel(
     }
     for step in SUBPEL_STEPS {
         let centre = best.2;
-        // Quarter-sample stage only around a half-sample winner
-        // (`decision.subpel_quarter_needs_half_move`).
-        if quarter_needs_half_move && step == 1 && centre == start {
+        if step == 1 && quarter.skips(centre, start) {
             break;
         }
         // SVT biases only moves away from the zero vector. Leaving a
@@ -1118,7 +1150,7 @@ pub(crate) fn refined_vector<B: CodecBackend>(
         (start_distortion, start_distortion, start),
         0.0,
         no_bias,
-        false,
+        QuarterStage::Always,
         cost,
     )
     .2

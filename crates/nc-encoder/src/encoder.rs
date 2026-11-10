@@ -2149,7 +2149,8 @@ fn validated_params<B: CodecBackend>(
     ordinary
         .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
         .map_err(ConfigError::Param)?;
-    EffortOverlay::from_overrides(params, B::FRAME_PARAM_SPECS).map_err(ConfigError::Param)
+    EffortOverlay::from_overrides(params, B::FRAME_PARAM_SPECS, B::STREAM_FIXED_PARAMS)
+        .map_err(ConfigError::Param)
 }
 
 /// The QP cadence of `config`, scaled for `backend` (`RateModel::cadence_scale`).

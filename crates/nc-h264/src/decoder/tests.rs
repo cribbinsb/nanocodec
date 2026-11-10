@@ -696,3 +696,48 @@ fn shown_pictures_equal_decoded_ones() {
         }
     }
 }
+#[test]
+fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
+    const FRAMES: usize = 8;
+    let layered = |settings: &[(&str, f32)]| {
+        let mut params = ParamOverrides::default();
+        params.set("layers.count", 2.0);
+        params.set("layers.adaptive", 0.0);
+        for &(name, value) in settings {
+            params.set(name, value);
+        }
+        let cfg = EncoderConfig {
+            intra_period: 300,
+            ..config(64, 48, 30, params)
+        };
+        let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+        let mut dec = Decoder::new();
+        (0..FRAMES)
+            .map(|index| {
+                let frame = enc.encode(&panning(64, 48, index));
+                equal(&dec.decode(&frame.data).unwrap(), enc.reconstruction());
+                frame
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = layered(&[]);
+    let cheap = layered(&[
+        ("decision.nonbase_disposable_only", 1.0),
+        ("nonbase.h264.deblock_inter", 0.0),
+        ("nonbase.h264.inter_zero_luma_scale", 3.0),
+        ("nonbase.decision.subpel_half_only", 1.0),
+    ]);
+    // Only the disposable T1 frames run the cheap settings; T0 frames
+    // reference only T0 frames, so they stay identical.
+    for (a, b) in plain.iter().zip(&cheap) {
+        assert_eq!(a.data == b.data, a.metadata.temporal_layer == 0);
+    }
+}
+#[test]
+fn stream_fixed_parameters_are_not_per_frame() {
+    for name in ["nonbase.h264.chroma_qp_offset", "nonbase.h264.trellis_i4x4"] {
+        let mut params = ParamOverrides::default();
+        params.set(name, 1.0);
+        assert!(Encoder::<crate::H264Backend>::new(config(32, 32, 30, params)).is_err());
+    }
+}

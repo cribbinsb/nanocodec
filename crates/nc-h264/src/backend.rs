@@ -1577,6 +1577,16 @@ impl CodecBackend for H264Backend {
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+    /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
+    /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
+    /// The chroma QP offset is PPS syntax, and the intra trellis switches
+    /// are read once into [`H264Trellis`].
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
+        "h264.chroma_qp_offset",
+        "h264.trellis_i16x16",
+        "h264.trellis_i4x4",
+    ];
 
     /// The shared decision values of the same joint-search set as the
     /// `H264Params` defaults (measured together; validated for H.264 only).
@@ -1743,6 +1753,15 @@ impl CodecBackend for H264Backend {
                 &tuning,
             ),
         })
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        let tuning = H264Params::from_overrides(params);
+        // The cached quantisers embed the zero-residual bounds and rounding.
+        if !tuning.same_quantizers(&self.tuning) {
+            self.quantizer_cache.fill(None);
+        }
+        self.tuning = tuning;
     }
 
     fn superblock_log2(&self) -> u8 {
@@ -2115,6 +2134,16 @@ fn inter_residual_kind(zero: ResidualSkip) -> ResidualKind {
 }
 
 impl H264Params {
+    /// Whether `other` builds the same [`MbQuantizers`] as `self`.
+    fn same_quantizers(&self, other: &Self) -> bool {
+        // The values come from the same overrides: equal exactly, or changed.
+        let same = |a: f32, b: f32| a.to_bits() == b.to_bits();
+        self.elimination() == other.elimination()
+            && same(self.inter_rounding_divisor, other.inter_rounding_divisor)
+            && same(self.inter_zero_luma_scale, other.inter_zero_luma_scale)
+            && same(self.inter_zero_chroma_scale, other.inter_zero_chroma_scale)
+    }
+
     /// The sparse-residual elimination thresholds, as whole cost units.
     fn elimination(&self) -> Elimination {
         let units = |v: f32| v.round() as u32;

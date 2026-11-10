@@ -1218,7 +1218,7 @@ pub fn write_prediction(recon: &mut Picture, pred: &Prediction, x: usize, y: usi
 /// AC below `CHROMA_AC`. Sparse ±1 levels cost more bits (cbp, significance
 /// map, contexts) than the distortion they remove, especially at low rates.
 /// The thresholds are tunable (`h264.eliminate_*`, see [`crate::H264Params`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elimination {
     /// Drop an inter 8x8 luma block costing less than this.
     pub luma_8x8: u32,

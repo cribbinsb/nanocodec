@@ -95,7 +95,8 @@ pub(crate) struct EffortOverlay {
 impl EffortOverlay {
     /// The overlay `params` asks for, or `None` without `nonbase.`
     /// settings. `params` holds both kinds of setting;
-    /// `backend_frame_specs` are the backend's per-frame groups.
+    /// `backend_frame_specs` are the backend's per-frame groups and
+    /// `backend_fixed` the names in them that stay fixed for the stream.
     ///
     /// # Errors
     ///
@@ -104,6 +105,7 @@ impl EffortOverlay {
     pub fn from_overrides(
         params: &ParamOverrides,
         backend_frame_specs: &[&[ParamSpec]],
+        backend_fixed: &[&str],
     ) -> Result<Option<Self>, ParamError> {
         let (nonbase, ordinary) = params.split_prefix(NONBASE_PREFIX);
         if nonbase.is_empty() {
@@ -125,6 +127,7 @@ impl EffortOverlay {
                 .flat_map(|group| group.iter())
                 .any(|spec| spec.name == name)
                 && !CADENCE_PARAMS.contains(&name)
+                && !backend_fixed.contains(&name)
         };
         if let Some(name) = nonbase.names().find(|name| !per_frame(name)) {
             return Err(ParamError::NotPerFrame(format!("{NONBASE_PREFIX}{name}")));
@@ -161,7 +164,11 @@ mod tests {
     #[test]
     fn no_nonbase_settings_means_no_overlay() {
         let o = overrides(&[("decision.max_cheap_vectors", 2.0)]);
-        assert!(EffortOverlay::from_overrides(&o, &[]).unwrap().is_none());
+        assert!(
+            EffortOverlay::from_overrides(&o, &[], &[])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -171,7 +178,9 @@ mod tests {
             ("nonbase.decision.max_cheap_vectors", 2.0),
             ("nonbase.analysis.window_half_width", 2.0),
         ]);
-        let overlay = EffortOverlay::from_overrides(&o, &[]).unwrap().unwrap();
+        let overlay = EffortOverlay::from_overrides(&o, &[], &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(
             overlay.params(FrameRole::Base).decision.max_cheap_vectors,
             8.0
@@ -194,18 +203,23 @@ mod tests {
     fn rejects_unknown_out_of_range_and_fixed_parameters() {
         let unknown = overrides(&[("nonbase.decision.nope", 1.0)]);
         assert_eq!(
-            EffortOverlay::from_overrides(&unknown, &[]).unwrap_err(),
+            EffortOverlay::from_overrides(&unknown, &[], &[]).unwrap_err(),
             ParamError::Unknown("nonbase.decision.nope".into())
         );
         let range = overrides(&[("nonbase.decision.max_cheap_vectors", 99.0)]);
         assert!(matches!(
-            EffortOverlay::from_overrides(&range, &[]),
+            EffortOverlay::from_overrides(&range, &[], &[]),
             Err(ParamError::OutOfRange { .. })
+        ));
+        let backend_fixed = overrides(&[("nonbase.decision.lambda_scale", 1.5)]);
+        assert!(matches!(
+            EffortOverlay::from_overrides(&backend_fixed, &[], &["decision.lambda_scale"]),
+            Err(ParamError::NotPerFrame(_))
         ));
         for fixed in ["rate.cadence_base_boost", "decision.base_period"] {
             let o = overrides(&[(&format!("nonbase.{fixed}"), 1.0)]);
             assert!(matches!(
-                EffortOverlay::from_overrides(&o, &[]),
+                EffortOverlay::from_overrides(&o, &[], &[]),
                 Err(ParamError::NotPerFrame(_))
             ));
         }

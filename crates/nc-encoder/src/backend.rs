@@ -151,6 +151,11 @@ pub trait CodecBackend {
     /// default.
     const FRAME_PARAM_SPECS: &'static [&'static [crate::ParamSpec]] = &[];
 
+    /// Parameters of the [`CodecBackend::FRAME_PARAM_SPECS`] groups that
+    /// stay fixed for the stream (parameter-set syntax, state built once):
+    /// they may not take a non-base frame value.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[];
+
     /// This codec's own defaults for shared engine parameters (`decision.*`,
     /// `planner.*`), applied beneath the caller's settings. A value measured
     /// for one codec must not silently change the others, so each backend
