@@ -80,8 +80,21 @@ fn official_general_refined_b_pictures() {
     decode_prefix(frames, Some(expected));
 }
 
+#[test]
+#[ignore = "requires official corpus"]
+fn official_geometric_transform_edge_deblocking() {
+    // POC 8 has an uncoded TU boundary inside a geometric CU at (304,204).
+    // Comparing its geometric motion field there incorrectly filters three
+    // luma pixels. The independent VVdeC hash covers POCs 0, 8 and 16.
+    decode_named_prefix("8b420_A_2", 3, Some(0x3989_a3af_3b20_6f41));
+}
+
 fn decode_prefix(limit: usize, reference_hash: Option<u64>) {
     let name = std::env::var("NC_VVC_GENERAL_STREAM").unwrap_or_else(|_| "8b400_B_2".into());
+    decode_named_prefix(&name, limit, reference_hash);
+}
+
+fn decode_named_prefix(name: &str, limit: usize, reference_hash: Option<u64>) {
     let root = std::env::var("NC_VVC_CORPUS")
         .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
     let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
@@ -122,7 +135,7 @@ fn decode_prefix(limit: usize, reference_hash: Option<u64>) {
         }
     }
     // Independent streamed VVdeC output, POC 0 then POC 16.
-    let expected = reference_hash.unwrap_or_else(|| match name.as_str() {
+    let expected = reference_hash.unwrap_or_else(|| match name {
         "8b400_A_2" => 0xce5d_eec6_1029_afda,
         "8b400_B_2" => 0xa0a2_c709_227e_fffe,
         "8b420_A_2" => 0x28ff_398c_a163_7695,

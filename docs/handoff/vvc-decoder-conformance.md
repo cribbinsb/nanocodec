@@ -12,12 +12,15 @@ without a material slowdown decoding our streams (the user explicitly allows a v
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by
 other agents and were not changed.
 
-**The objective is NOT complete: current official result is 5/9 (B work landed as `64132204`).**
-CodingToolsSets_A_2, CodingToolsSets_B_2, QUANT_C_2/QUANT_D_4 and LOSSLESS_A_3 match official output MD5 (117 pictures total).
-General dual-tree intra reconstruction supports CTU32, rectangular DCT-II,
-dependent quantization, all ordinary intra directions, CCLM, joint chroma and
-intra deblocking through shared DSP. All 313 official picture headers parse.
-The remaining four streams still need additional coding tools and/or monochrome output. Header acceptance is not a conformance pass.
+**Current official result: 9/9, all 313 pictures MD5-exact (2026-11-10).**
+All nine pinned 8-bit streams pass through the public decoder and shared DSP,
+including monochrome, general B pictures, BDOF and DMVR. No 10-bit output support
+was added. This is conformance to this pinned nine-stream selection, not a claim
+of supporting every VVC stream or later conformance edition. Own-stream hashes
+and instruction counts are checked separately; see the final checkpoint below.
+
+The following implementation notes record earlier checkpoints chronologically;
+their partial suite totals describe those checkpoints, not current coverage.
 
 ## Corpus and gate
 
@@ -36,19 +39,19 @@ Reference pixels were streamed directly into MD5, never stored as YUV.
 
 | Stream | Format | Pictures | Current first failure |
 | --- | --- | ---: | --- |
-| 8b400_A_2 | monochrome | 49 | unsupported general coding tools |
-| 8b400_B_2 | monochrome | 49 | unsupported general coding tools |
-| 8b420_A_2 | 4:2:0 | 49 | unsupported general coding tools |
-| 8b420_B_2 | 4:2:0 | 49 | unsupported general coding tools |
+| 8b400_A_2 | monochrome | 49 | **pass: official MD5** |
+| 8b400_B_2 | monochrome | 49 | **pass: official MD5** |
+| 8b420_A_2 | 4:2:0 | 49 | **pass: official MD5** |
+| 8b420_B_2 | 4:2:0 | 49 | **pass: official MD5** |
 | CodingToolsSets_A_2 | 4:2:0 | 2 | **pass: official MD5** |
 | CodingToolsSets_B_2 | 4:2:0 | 9 | **pass: official MD5** |
 | LOSSLESS_A_3 | 4:2:0 | 100 | **pass: official MD5** |
 | QUANT_C_2 | 4:2:0 | 3 | **pass: official MD5** |
 | QUANT_D_4 | 4:2:0 | 3 | **pass: official MD5** |
 
-The prior baseline failed before picture syntax, at canonical SPS checks or
-APS NAL rejection. The new parser validates headers before rejecting the
-unimplemented general coding tree.
+The original baseline failed before picture syntax, at canonical SPS checks or
+APS NAL rejection. General coding-tree and reconstruction support now covers
+all nine selected streams.
 
 ```sh
 python3 -I tools/dev/vvc_conformance_fetch.py
@@ -660,3 +663,58 @@ fixtures. An optional `prepared_prof_matches_reference` test reads
 `NC_VVC_OPTICAL_TRACE` captured from VVdeC (input samples, model corrections and
 output), isolating arithmetic from motion/reference gathering. All 822 captured
 PROF blocks from the 1080p monochrome prefix match (`prof-kernel-test.log`).
+
+
+## BDOF / DMVR and complete pinned suite (2026-11-10)
+
+The complete pinned suite passes **9/9, all 313 pictures**. Both monochrome
+streams and both general 4:2:0 streams match their complete official MD5s, not
+just prefixes. `refinement-conformance.json` and `refinement-check.log` under the
+scratch work directory record the run. The independent reference is the same
+pinned BSD-Clear VVdeC used to verify the manifest; no reference pixels were
+written to disk.
+
+BDOF and DMVR are shared `nc-dsp` operations called by the existing decoder's
+motion/reconstruction path. BDOF reuses optical-flow gradient arithmetic with
+PROF. DMVR searches 16×16-or-smaller regions over shared bilinear predictions,
+then existing interpolation applies the original merge-window padding. Spatial
+motion, HMVP and deblocking retain unrefined vectors; temporal motion storage
+receives the refined vectors. PROF retains its small stack padding buffer.
+The 10-bit intermediate bilinear values represent 8-bit source pixels; they do
+not introduce 10-bit decoding.
+
+Independent prepared-reference comparisons covered 588 BDOF regions and 2,582
+DMVR regions. Six BDOF and seventeen DMVR fixtures are checked in, covering
+rectangles, fractional corrections, search boundaries and BDOF eligibility.
+The ordinary shared DSP tests and host clippy passed. The public-decoder
+`official_general_refined_b_pictures` checks a three-picture monochrome prefix;
+its stream, length and expected FNV can be overridden with
+`NC_VVC_GENERAL_STREAM`, `NC_VVC_GENERAL_FRAMES`, `NC_VVC_PREFIX_HASH`.
+
+The last two full-stream mismatches came from comparing motion across an
+uncoded transform-only boundary inside a geometric CU. H.266 boundary strength
+allows residuals there, but motion comparison requires a CU or coding-subblock
+boundary. `official_geometric_transform_edge_deblocking` fixes the 4:2:0 A
+three-picture prefix and independent reference fingerprint in a regression.
+Optional `NC_VVC_GENERAL_RECO_TRACE` now checks pre-filter, post-deblock and final
+regions by POC through the public decoder; these hooks exist only in test builds.
+
+All six frozen own streams remain hash-exact. Whole-process Callgrind counts
+against the original pre-intra baseline, including intervening integration
+changes and the separately landed deblocking optimization:
+
+| Check | Instructions | Change |
+| --- | ---: | ---: |
+| static_chirla_s000c3_360p-q22 | 185,191,463 | -0.4796% |
+| static_chirla_s000c3_360p-q48 | 56,717,639 | -1.0080% |
+| pan_jaad_0117_360p-q22 | 260,504,387 | -0.5040% |
+| pan_jaad_0117_360p-q48 | 56,900,231 | -0.9965% |
+| key-q22 | 143,889,607 | -0.2574% |
+| key-q48 | 41,858,389 | -0.8222% |
+
+Candidate SHA-256 `eb719a1f96b31cbb9db5032cb174c01a8ca3297cd477cb2a4c19dac226675bda`,
+frozen as `nanocodec-after-refinement`. Reports `refinement-own-guard.json` and
+`refinement-own-guard.log`. These are instruction counts, not timing benchmarks.
+All own-stream measurements decreased (0.26–1.01%); no material slowdown was
+introduced. Full VVC support beyond the pinned first-edition 8-bit selection
+remains a separate task.

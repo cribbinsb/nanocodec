@@ -64,6 +64,10 @@ pub(super) use transform::inverse_residuals;
 use tree::{Node, Split};
 
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent normative CU and refinement flags"
+)]
 pub(super) struct Unit {
     node: Node,
     channel: usize,
@@ -389,3 +393,6 @@ mod b_reconstruction_tests;
 mod general_inter_tests;
 #[cfg(test)]
 mod general_tools_tests;
+
+#[cfg(test)]
+pub(crate) use general_tools_tests::compare as compare_trace;

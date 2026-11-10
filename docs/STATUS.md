@@ -9,15 +9,13 @@ tiles, palette/intrabc, in the order of
 [AV1 decoder handoff](handoff/av1-decoder.md). Our own streams decode
 within ~0.5% of the pre-inter baseline (Jetson, callgrind, WASM).
 
-**VVC decoder conformance (2026-11-10):** 5/9 official 8-bit streams pass.
-CodingToolsSets_A/B, QUANT_C/D and LOSSLESS_A_3 are MD5-exact, using shared DSP for intra,
-CCLM, joint chroma, inverse transforms and both-list inter prediction. General B
-pictures include affine, temporal motion, CIIP, geometric prediction and display
-reordering. The four remaining streams’ first I pictures now match VVdeC,
-including ISP/MTS/LFNST, 64×64 transforms, LMCS and chroma ALF. SBT and affine
-PROF also reconstruct each remaining stream’s first B picture exactly, and all
-196 pictures parse. BDOF/DMVR remain;
-see [decoder handoff](handoff/vvc-decoder-conformance.md).
+**VVC decoder conformance (2026-11-10):** **9/9 official 8-bit streams pass,
+all 313 pictures MD5-exact.** General I/B pictures and monochrome output use the
+existing decoder and shared DSP, including rectangular prediction, CCLM, joint
+chroma, ISP/MTS/LFNST, 64×64 transforms, LMCS/ALF, SBT, affine PROF, BDOF and
+DMVR. The last mismatch was boundary strength at a transform-only edge inside a
+geometric CU. No 10-bit decoding was added. Scope is the pinned first-edition
+8-bit selection; see [decoder handoff](handoff/vvc-decoder-conformance.md).
 
 **Experimental H.266/VVC (2026-11-09, isolated branch):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine

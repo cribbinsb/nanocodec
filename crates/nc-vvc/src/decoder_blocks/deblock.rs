@@ -233,6 +233,15 @@ fn strength(
     {
         return 1;
     }
+    // H.266 §8.8.3.5: a transform-only boundary can gain strength from
+    // residuals, but motion is compared only at CU or coding-subblock edges.
+    // In particular, geometric motion changes inside a CU do not create one.
+    if std::ptr::eq(p.unit, q.unit)
+        && q.unit.affine_models.iter().all(Option::is_none)
+        && q.unit.subblocks.is_empty()
+    {
+        return 0;
+    }
     if plane == 0
         && let (Some(p), Some(q)) = (
             super::motion::at(

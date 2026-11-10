@@ -70,7 +70,7 @@ fn official_general_intra_reconstruction() {
                     reshape.as_ref().map(|m| (m, header.picture.chroma_scale)),
                 )
                 .unwrap();
-                compare(&picture, "NC_RECO ");
+                compare(&picture, "NC_RECO ", 0);
                 if let Some(model) = &reshape {
                     dsp.vvc_inverse_lmcs(
                         model,
@@ -78,9 +78,9 @@ fn official_general_intra_reconstruction() {
                     );
                 }
                 deblock(&mut picture, &parsed.units, s, &header, &dsp);
-                compare(&picture, "NC_DBF ");
+                compare(&picture, "NC_DBF ", 0);
                 apply_filters(&mut picture, &parsed.filters, s, &header, &banks, &dsp).unwrap();
-                compare(&picture, "NC_FINAL ");
+                compare(&picture, "NC_FINAL ", 0);
                 assert_picture(&name, &picture, s.chroma);
                 return;
             }
@@ -89,7 +89,7 @@ fn official_general_intra_reconstruction() {
     }
     panic!("no picture");
 }
-fn compare(picture: &nc_common::Picture, prefix: &str) {
+pub(crate) fn compare(picture: &nc_common::Picture, prefix: &str, poc: i32) {
     let Ok(path) = std::env::var("NC_VVC_GENERAL_RECO_TRACE") else {
         return;
     };
@@ -101,6 +101,9 @@ fn compare(picture: &nc_common::Picture, prefix: &str) {
             .split_whitespace()
             .map(|s| s.parse().unwrap())
             .collect();
+        if v[0] != poc as usize {
+            continue;
+        }
         if filtered {
             v.insert(4, 4);
             v.insert(5, 4);
@@ -117,7 +120,7 @@ fn compare(picture: &nc_common::Picture, prefix: &str) {
         }
         assert_eq!(
             hash, *expected as u64,
-            "plane {plane} ({x},{y}) {width}x{height}"
+            "POC {poc} {prefix}plane {plane} ({x},{y}) {width}x{height}"
         );
         count += 1;
     }

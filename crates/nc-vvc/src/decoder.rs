@@ -347,6 +347,8 @@ impl Decoder {
             &self.dsp,
             reshape.as_ref().map(|m| (m, header.picture.chroma_scale)),
         )?;
+        #[cfg(test)]
+        crate::decoder_blocks::compare_trace(&picture, "NC_RECO ", poc);
         if let Some(model) = &reshape {
             self.dsp.vvc_inverse_lmcs(
                 model,
@@ -354,6 +356,8 @@ impl Decoder {
             );
         }
         crate::decoder_blocks::deblock(&mut picture, &units, sequence, &header, &self.dsp);
+        #[cfg(test)]
+        crate::decoder_blocks::compare_trace(&picture, "NC_DBF ", poc);
         crate::decoder_blocks::apply_filters(
             &mut picture,
             &parsed.filters,
@@ -362,6 +366,8 @@ impl Decoder {
             &self.adaptation[0],
             &self.dsp,
         )?;
+        #[cfg(test)]
+        crate::decoder_blocks::compare_trace(&picture, "NC_FINAL ", poc);
         Ok(picture)
     }
 

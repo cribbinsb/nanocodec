@@ -53,6 +53,7 @@ impl Dsp {
     /// sixteenth-sample units. The boolean enables BDOF for this region.
     /// # Panics
     /// If dimensions are not 8 or 16, or either padded window is too short.
+    #[must_use]
     pub fn vvc_dmvr(&self, size: (usize, usize), inputs: [&[i16]; 2]) -> ([i32; 2], bool) {
         let (width, height) = size;
         assert!([8, 16].contains(&width) && [8, 16].contains(&height));
