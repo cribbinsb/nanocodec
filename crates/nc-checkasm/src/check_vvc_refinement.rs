@@ -18,6 +18,9 @@ fn compare<T: PartialEq>(actual: T, expected: T, kind: &str, report: &mut CheckR
 }
 fn bilinear(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     for (w, h) in [
+        (0, 0),
+        (0, 3),
+        (3, 0),
         (1, 1),
         (4, 7),
         (7, 4),

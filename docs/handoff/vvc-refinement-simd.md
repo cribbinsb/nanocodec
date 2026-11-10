@@ -17,8 +17,8 @@ use four vector lanes plus a two-column scalar tail; no loads cross the
 validated padded region. Integer-border gradients are computed before the
 sample and gradient borders are extended for flow sums.
 
-Checkasm adds 9,124 cases per ISA: all 256 bilinear phase pairs across eight
-sizes and four patterns, DMVR thresholds/full-range inputs/all integer search
+Checkasm adds 12,196 cases per ISA: all 256 bilinear phase pairs across eleven
+sizes (including empty bilinear outputs permitted by the existing API) and four patterns, DMVR thresholds/full-range inputs/all integer search
 positions, all 16 BDOF rectangle shapes with signed extremes and guarded
 outputs, and PROF correction/saturation cases. Existing captured VVdeC BDOF,
 DMVR and PROF fixtures now run on every supported ISA instead of only the
