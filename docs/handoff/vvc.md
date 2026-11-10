@@ -507,6 +507,63 @@ alone: adopting most of the levers below needs Fast to get faster too.
 Together about -19% if additive: VVC/HEVC ~1.95x -> ~1.6x. The 1.3x bar needs more than
 these: P intra, residual RD and the ALF decision are the next structural targets.
 
+## vvc-mts (2026-11-10): multiple transform selection (landed off)
+
+Worktree `~/nanocodec-data/worktrees/vvc-mts`, target `targets/vvc-mts`, binaries and logs in
+`~/nanocodec-data/work/vvc-mts/` (`tools/cqp.sh BIN LABEL PARAMS...`: fixed-QP mini-BD on
+bodycam_bc1 / crowd_mot17_09 / pan_jaad_0223 / static_cam22, 60 f; `tools/cost.py`;
+`tools/offcg.sh BASE CAND [ARGS]`: off-path callgrind diff).
+
+**What** (all off: `vvc.mts` 0 in Default and VVC Fast):
+- **nc-dsp `vvc_mts`**: the §8.7.4.2 primary transforms of any DCT-II / DST-VII / DCT-VIII pair
+  for 4- to 32-point sides (32-point DST-VII / DCT-VIII zero-out to 16 frequencies): the
+  normative inverse (`vvc_inverse_primary` routes its 2-D blocks here, so Astra's general
+  decoder gets the SIMD too) and the encoder forward (`vvc_forward_primary`; a DCT-II pair
+  equals `vvc_forward_dct`). Plain scalar reference; AVX2 / NEON / SIMD128 kernels are matrix
+  products on interleaved basis tables with a 16-bit pairwise multiply-add (new lane trait
+  `simd::I16Pairs`). checkasm `check_vvc_mts`: AVX2, SIMD128 (node) and NEON (Jetson) ok.
+  Working memory sized to the block (`with_scratch`): zeroing a 64x64 buffer per block was
+  43% of an implicit-MTS key frame (x86 callgrind).
+- **Syntax / our decoder** (`mts.rs`, `headers::write_mts` / `read_mts`): `sps_mts_enabled_flag`
+  with the explicit intra / inter flags (`vvc.mts_intra`, `vvc.mts_inter`); `mts_idx` after the
+  transform units (no side above 32, an AC level, nothing beyond 16x16; truncated unary, four
+  contexts, VVenC init); the luma rule `mts::luma`: explicit by `mts_idx`, implicit (DST-VII on
+  sides 4..16) for ISP and, with explicit intra off, for every intra CU. The canonical decoder
+  reads and reconstructs it; VVdeC + FFmpeg 8.0.1 + ours bit-exact
+  (`multiple_transform_selection_matches_standard_decoders`: explicit intra/inter, implicit
+  intra, dependent quantisation, MTT leaves, CTU 32/64, QP 17..45).
+- **Search** (`mts::choose`, after the engine's mode decision, CUs of one transform unit up to
+  `vvc.mts_max_side` 16): the DCT-II is coded first; when its levels number at least
+  `vvc.mts_min_levels` (2), the DCT-II and the first `vvc.mts_candidates` (4) indices are ranked
+  by a transform-domain estimate (forward + quantiser; Parseval: only the nonzero levels'
+  error less their energy; approximate level bins), an estimated winner is confirmed by exact
+  RD at `vvc.mts_lambda_scale` x λ and re-coded; levels that can no longer signal `mts_idx`
+  (trellis leaves only DC) fall back to the DCT-II. `vvc.mts_intra_search` 0 keeps intra on
+  the DCT-II; `vvc.mts_predicted` 1 tries only the pair the residual's half-energies suggest.
+
+**Results** (Default anchor, same binary):
+- Fixed-QP mini-BD (PSNR-YUV / VMAF v1): explicit intra + inter -0.1% / -0.6%; explicit intra
+  only -0.1% / +0.3%; explicit inter only +0.3% / -1.2%; **implicit intra (explicit off) +0.6% /
+  +0.9%** (the older VVenC oracle also had implicit MTS +0.3%); predicted single pair +0.5% /
+  +0.9%. Inter at λ x2 / x4: +0.7% / +1.3% PSNR: the fewer blocks pick MTS, the worse, i.e.
+  most of the gross gain is eaten by `mts_idx` signalling (P-slice init gives bin 0 P(1) ~0.83,
+  so a DCT-II block pays ~2.6 bits until the context adapts, every picture).
+- Where it wins (probe, 720p CBR 600, 30 f): 40-50% of tried blocks, 5-11% of their RD cost;
+  inter 32x32 hold 4-9% of the gain (hence `mts_max_side` 16).
+- **J_real staged TRAIN, k 0.1**: full (intra + inter, dCPU +50%): proxy-4 **WORSE, J +4.0%**
+  (quality full -1.0%, low -1.1%: static -2.5% / -3.9%, others ~0). Quality only (dCPU 0):
+  intra only proxy-4 -0.4%, proxy-6 **+0.5%** (full +0.4, low +0.6); inter only proxy-4 -0.7%,
+  proxy-6 **+0.5%** (full +0.3, low +0.6); both stopped there: no quality gain to pay any CPU.
+  **Not adopted**; VVC Fast stays off.
+- CPU (x86 tune cost, P / key vs Default 215M / 3844M): explicit intra + inter +50% / +2.6%
+  (before the reorder and `mts_max_side`); intra only +3.4% / +2.6%; implicit only +2.4% / +7.6%.
+- **Off path**: streams byte-identical (Default, VVC Fast, fixed QP); instructions (31 f crowd CBR 600, final rebased build) x86 Default -0.78% (block-sized buffers in the rectangular inverse: ISP; memset -38M), VVC Fast +0.32% (no ISP, so none of that saving; the per-block transform test shifts the inlining around `quantize_rect` / `recon::add` / `encode_block`: const-generic and forced-inline restructurings all measured between +0.17% and +0.58%); Jetson Default (earlier build) instructions +0.07%, cycles +0.08%, within spread. Other codecs within ±0.03%.
+
+**Next, if picked up**: the value is in static content at CBR (static_cam22 -2.5..-3.9%); a
+search that decides intra direction and MTS jointly, MTS inside the engine's inter leaf cost,
+and an encoder rule against the `mts_idx` overhead (zeroing a lone AC ±1 so the block becomes
+DC-only and signals nothing) are the levers; implicit intra MTS is a loss here.
+
 ## vvc-tmvp (2026-11-10): temporal MVP and longer merge lists
 
 Worktree `~/nanocodec-data/worktrees/vvc-tmvp`, target `targets/vvc-tmvp`, binaries, tools
@@ -609,7 +666,8 @@ The other cheap items of the gap table (not done here):
   partition search; MTS: DST-7/DCT-8 kernels, `mts_idx` and the 16x16 zero-out; LFNST and
   MIP: large normative tables and their signalling), i.e. a task of their own each. With
   the engine-RD gap above (our TMVP took -0.4% of VVenC's -4.3% alone), expect a fraction
-  of the oracle numbers; MTS first (also unlocks implicit MTS for ISP).
+  of the oracle numbers; MTS first (also unlocks implicit MTS for ISP). MTS: done, see
+  vvc-mts above (landed off; no J_real gain).
 
 ## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
 
