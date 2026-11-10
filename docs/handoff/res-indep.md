@@ -102,6 +102,31 @@ large-block codec. MS-SSIM is within 0.01.
   tripped the crowd guard (+4.5%, `J_real` +1.8%). A fixed 3 bits: +0.5%. A
   fixed 1 bit: −0.9%, a little more merging than this estimate.
 
+- AV1 `av1.ceiling_tx_split` (2): a 64x64 inter block uses four TX_32X32
+  from twice the λ at qindex 255. AV1's TX_64X64 dequantiser divides by 4
+  (§7.12.3), so at qindex 255 one level adds 1828/512 = 3.6 sample values of
+  basis amplitude. 180p and 360p CrowdRun at 100 kbps quantise at about 6.3
+  (TX_16X16 at qindex 212); TX_32X32 gives 7.1. 720p AV1 100 kbps, PSNR-Y /
+  MS-SSIM: CrowdRun 20.00/.584 → 20.21/.605 (visibly fewer checkerboard
+  patches), ParkJoy 19.75/.600 → 19.78/.603, FoodMarket unchanged. Splitting
+  from just past the ceiling cost FoodMarket VMAF −1.6.
+
+The 180p check (Mark's challenge). At 720p a 64x64 block covers the same
+picture as a 180p macroblock (225 of each per frame). FoodMarket 100 kbps:
+720p with 64x64 blocks and TX_64X64 scores 26.92/.780, against 180p AV1
+26.67/.782 and 180p H.264 26.48/.772. So at FoodMarket's rate the format is
+not the limit: the qindex 255 step (3.6 per level) is coarser than what 360p
+(3.25 at q214) or 180p (2.9 at q171) actually use. At CrowdRun 100 kbps
+TX_64X64 is 1.75x too fine (AC) and 1.4x (DC). The TX_32X32 split above is
+the in-format answer.
+
+Audit: motion range is not binding (720p ParkJoy horizontal vectors p99 66,
+max 75 px, the same as 360p in 720p units; seeds reach past the HME ±64).
+The noise, still and static thresholds are per sample or per 8x8 block.
+OBMC cannot remove the dominant seams: they are inherited (copied by
+skipped blocks from the reference, `blocky-seams.md`), and OBMC only blends
+neighbouring vectors' predictions at block edges.
+
 ## Next
 
 - Patchwork: OBMC in the AV1/AV2 encoders (the decoders support it), or a

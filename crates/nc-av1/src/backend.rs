@@ -513,6 +513,9 @@ nc_encoder::param_group! {
         // instructions +10.3% (q180) / +5.0% (q220). AV1 Fast keeps 0.
         inter_tx_split: 1.0, [0.0, 1.0],
             "inter transform split: 1 codes inter frames with TX_MODE_SELECT and splits an inter block's transform into four where an RD estimate prefers it (AV1 §5.11.17)",
+        /// See `Av1Backend::choose_tx_split`.
+        ceiling_tx_split: 2.0, [0.0, 64.0],
+            "code a 64x64 inter block as four 32x32 transforms where rate control plans at least this multiple of the λ at qindex 255 (0 = never): a 64x64 transform cannot quantise coarser; lower splits earlier past the ceiling, fewer stale skipped patches at starved rates",
         inter_tx_split_energy: 0.25, [0.0, 4.0],
             "skip the transform-split trial where the prediction error per sample is below this × λ: higher is faster, splitting fewer weak residuals",
         inter_tx_split_concentration: 0.0, [0.0, 4.0],
@@ -1996,6 +1999,30 @@ impl Av1Backend {
             > f64::from(self.params.inter_tx_split_concentration) * total as f64
     }
 
+    /// Past qindex 255 (`lambda_scale` > 1) rate control wants a coarser
+    /// step than AV1 has, and `TX_64X64` is the size that cannot follow:
+    /// its dequantiser divides by 4 against `TX_32X32`'s 2 (§7.12.3), so at
+    /// qindex 255 one level is 1828/512 = 3.6 sample values of basis
+    /// amplitude, a `TX_32X32` level twice that. The 180p and 360p encodes of
+    /// the same `CrowdRun` at 100 kbps quantise at about 6.3 (`TX_16X16` at
+    /// qindex 212); 720p `TX_64X64` at 3.6 skipped 83% of the picture
+    /// (stale patches). Four `TX_32X32`s at 7.1 code the same low
+    /// frequencies coarser. Splitting from just past the ceiling (720p
+    /// AV1, 100 kbps, PSNR-Y / MS-SSIM): `CrowdRun` 20.00/.584 →
+    /// 20.22/.609, `ParkJoy` 19.75/.600 → 19.82/.609, but `FoodMarket`
+    /// 26.83/.769 → 26.83/.767 and VMAF −1.6, where the planned step is
+    /// barely past the largest and `TX_32X32` is too coarse. From twice the
+    /// λ (√2 the step) `FoodMarket` is unchanged and `CrowdRun` keeps the gain.
+    fn split_past_ceiling(&self, block: &Block) -> Option<TxSplit> {
+        (self.params.ceiling_tx_split > 0.0
+            && self.lambda_scale >= self.params.ceiling_tx_split
+            && block.log2_size() == CEILING_SPLIT_LOG2)
+            .then_some(TxSplit {
+                split: true,
+                quadrants: [false; 4],
+            })
+    }
+
     fn choose_tx_split(
         &mut self,
         block: &Block,
@@ -2008,6 +2035,9 @@ impl Av1Backend {
         }
         if let Some(random) = self.random.as_mut() {
             return random.tx_split();
+        }
+        if let Some(split) = self.split_past_ceiling(block) {
+            return split;
         }
         let n = block.size();
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);
@@ -3582,6 +3612,10 @@ fn scaled_qindex(base_q_idx: u32, scale: f64) -> u32 {
         .unwrap_or(AC_QLOOKUP.len() - 1);
     (found as u32).max(QINDEX_MIN)
 }
+
+/// Block size (log2) whose transform splits past the largest quantizer
+/// (`av1.ceiling_tx_split`): the 64x64 transform's dequantiser is the finest.
+const CEILING_SPLIT_LOG2: u8 = 6;
 
 /// `single_ref_p1`, `single_ref_p3`, `single_ref_p4`: the three binary
 /// choices that select `LAST_FRAME`, as indices into `single_ref[ctx]`.
