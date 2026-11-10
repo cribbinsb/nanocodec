@@ -173,9 +173,24 @@ archive` extracts can silently reuse the previous binary (archive files keep
 commit-time mtimes, older than the last build). `ship.sh` now touches the
 sources; compare binary checksums when two revisions measure identically.
 
-Where the control time still is (host P frames, crowd): `decide_inter_leaf`
-self ~7% (of it: static-skip block copies `copy_rows` ~15%, candidate
-dedup `holds` + ranking loop ~15%), `residual_skip_views` glue ~290
-instructions per call, `Neighbours::of` + `predict_mv` ~2.5%, Psy
-`prediction_energy` for whole-sample candidates ~2% (a separate variance
-pass of the reference block).
+Where the control time still is (Jetson self time after the fourth landing,
+crowd / bodycam): `code_leaf` (the inlined decision) 6.2 / 4.9%,
+`code_macroblock` 3.9 / 4.7%, CABAC `write_residual` + `write_residual_block`
++ `write_coded` ~11 / ~6%, `code_picture` (deblock control) 2.5 / 2.7%,
+`residual_skip_views` glue 1.4 / 1.0%, `Measurer::source_energy` (the
+moments path, vectorised with a large prologue for four cells) ~1%,
+`motion::search` glue 1.8 / 2.3%. Candidate next steps:
+
+1. Psy `prediction_energy` of whole-sample candidates is a second pass over
+   the reference block the ranking just measured. A fused measure+energy
+   would remove it, but `variance_energy_w16` on NEON costs ~2.8x a
+   `variance::<16>` call (Jetson profile), so it only pays once that kernel
+   is near 1.3x (SIMD agent's area).
+2. Candidate dedup (`holds` + the `rank_with_stats` loop) is still ~1% of
+   host P instructions; a grouped compare and a vectorised `holds` both
+   measured worse. A per-block packed candidate set may still win.
+3. Static-skip block copies (`copy_rows`, ~1% on crowd): the iterator form
+   was slower; a kernel copy (nc-dsp) is the remaining option.
+4. `luma_energy` for 16x16: a scalar four-cell path may beat the
+   vectorised generic loop on the Jetson.
+5. Entropy coding (~11% of crowd on the Jetson) is untouched here.
