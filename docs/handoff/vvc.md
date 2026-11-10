@@ -68,6 +68,13 @@ Findings:
 - Next (ALF): a 4-row NEON filter kernel (coefficient vectors built once per block row), a
   transposed NEON Gram, chroma ALF / CC-ALF (VVenC's oracle -5.7% includes them), reusing the
   previous picture's bank (fewer APS bits at low rates), clipping (non-linear ALF keeps detail).
+- **FFmpeg 7.1.1 mis-decodes ALF streams** (seen: `small_partitions_and_texture_match_standard_decoders`
+  with ALF in Default, 200x136 CTU 32 QP 22: one 16x16 Cr block wrong in the IDR after a
+  picture with an APS, VVdeC and ours agree). Cause: FFmpeg ticket 11325, CC-ALF indexes read
+  uninitialised when ALF is on without CC-ALF (fixed in f80af3657f, first in n8.0). The conda
+  env's `ffmpeg` on PATH is 7.1.1 and `nceval.config.find_tool` takes it before
+  `/usr/bin/ffmpeg` (8.0.1, which matches): gates and `tests/conformance.rs` must use FFmpeg
+  >= 8.0 for VVC (e.g. `PATH=/usr/bin:$PATH`, or an `ffmpeg` in `anchors/<arch>/bin`).
 - **DepQuant not pursued**: it already runs only on the coded block (as the trellis), yet costs
   +107% x86 (a Viterbi with per-block allocation and f32 template work) and its quality is
   mixed (crowd -0.24 dB); AV2's TCQ found the final-only form loses its gain (trials need the
