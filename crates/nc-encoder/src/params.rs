@@ -263,7 +263,12 @@ param_group! {
             "lowest parent bias (‰)",
         bias_max: 1200.0, [1000.0, 1500.0],
             "highest parent bias (‰)",
-        high_8x8_cost_variance: 50_000.0, [5_000.0, 500_000.0],
+        /// SVT's `HIGH_8x8_DIST_VAR_TH` (50000) capped too often for us; 3x
+        /// keeps more 64x64 leaves where the planner's cost already prefers
+        /// them. Real-use screen at k 0.1: AV1 proxy-6 `J_real` −0.6%, HEVC
+        /// proxy-4 −0.3%, no guards (500000: AV1 −0.7%); 720p AV1
+        /// `FoodMarket` 100 kbps MS-SSIM .769 → .773.
+        high_8x8_cost_variance: 150_000.0, [5_000.0, 1_000_000.0],
             "8x8 cost spread above which blocks are capped at 32x32: lower caps more",
         depth_removal_th_32_16: 25.0, [0.0, 200.0],
             "depth removal 32→16 improvement threshold (‰): higher removes small blocks more",
