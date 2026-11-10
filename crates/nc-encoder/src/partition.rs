@@ -27,6 +27,7 @@ pub struct Block {
 impl Block {
     /// The square block of side `1 << log2_size` at (`x`, `y`).
     #[must_use]
+    #[inline]
     pub const fn square(x: usize, y: usize, log2_size: u8) -> Self {
         Self {
             x,
@@ -38,6 +39,7 @@ impl Block {
 
     /// The `1 << log2_width` x `1 << log2_height` block at (`x`, `y`).
     #[must_use]
+    #[inline]
     pub const fn rect(x: usize, y: usize, log2_width: u8, log2_height: u8) -> Self {
         Self {
             x,
@@ -49,6 +51,7 @@ impl Block {
 
     /// Whether width and height are equal.
     #[must_use]
+    #[inline]
     pub const fn is_square(&self) -> bool {
         self.log2_width == self.log2_height
     }
@@ -56,6 +59,7 @@ impl Block {
     /// log2 of the side of a square block. Backends that declare no
     /// rectangular shapes only ever receive squares.
     #[must_use]
+    #[inline]
     pub fn log2_size(&self) -> u8 {
         debug_assert!(self.is_square(), "log2_size of a rectangle {self:?}");
         self.log2_width
@@ -63,36 +67,42 @@ impl Block {
 
     /// Side length of a square block, in luma samples.
     #[must_use]
+    #[inline]
     pub fn size(&self) -> usize {
         1 << self.log2_size()
     }
 
     /// Width in luma samples.
     #[must_use]
+    #[inline]
     pub const fn width(&self) -> usize {
         1 << self.log2_width
     }
 
     /// Height in luma samples.
     #[must_use]
+    #[inline]
     pub const fn height(&self) -> usize {
         1 << self.log2_height
     }
 
     /// Area in luma samples.
     #[must_use]
+    #[inline]
     pub const fn area(&self) -> usize {
         self.width() * self.height()
     }
 
     /// log2 of the shorter side.
     #[must_use]
+    #[inline]
     pub fn log2_min_side(&self) -> u8 {
         self.log2_width.min(self.log2_height)
     }
 
     /// The four quadrants of a square block, in raster (coding) order.
     #[must_use]
+    #[inline]
     pub fn quadrants(&self) -> [Block; 4] {
         let half = self.size() / 2;
         let child = |dx, dy| Block::square(self.x + dx, self.y + dy, self.log2_size() - 1);
@@ -106,6 +116,7 @@ impl Block {
 
     /// True if the whole block lies inside a `width` x `height` frame.
     #[must_use]
+    #[inline]
     pub fn is_inside(&self, width: usize, height: usize) -> bool {
         self.x + self.width() <= width && self.y + self.height() <= height
     }

@@ -113,6 +113,7 @@ const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// (unchanged since the previous *source* frame, noise-aware; see
 /// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
 /// are never static.
+#[inline]
 pub(crate) fn is_static(pre: &PreAnalysis, block: &Block) -> bool {
     covers_all(&pre.blocks, block, |b| b.is_static)
 }
@@ -120,12 +121,14 @@ pub(crate) fn is_static(pre: &PreAnalysis, block: &Block) -> bool {
 /// Whether every 8x8 block covered by `block` is still (static for several
 /// frames with a static neighbourhood; see `nc_analysis::still`). Blocks
 /// reaching outside the analysed picture are never still.
+#[inline]
 pub(crate) fn is_still(still: &StillMap, block: &Block) -> bool {
     covers_all(&still.blocks, block, |&b| b)
 }
 
 /// Whether `test` holds for every cell of the 8x8 analysis `grid` that
 /// `block` covers (false if `block` reaches outside the grid).
+#[inline]
 fn covers_all<T>(grid: &Grid<T>, block: &Block, test: impl Fn(&T) -> bool) -> bool {
     let columns = 1usize << (block.log2_width.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
     let rows = 1usize << (block.log2_height.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
@@ -981,7 +984,7 @@ impl<'a> Measurer<'a> {
     /// Whole-sample and exact distortions on every `row_step`th row only
     /// (1 or 2; blocks below 8x8 keep every row).
     pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
-        let (w, h) = (self.block.width(), self.block.height());
+        let (w, h) = (self.src.width(), self.src.height());
         self.even_rows = (row_step >= 1.5)
             .then(|| BlockSize::new(w, h / 2))
             .flatten();
@@ -1019,6 +1022,7 @@ impl<'a> Measurer<'a> {
     }
 
     /// Whether intra refresh allows predicting the block from `mv`.
+    #[inline]
     pub(crate) fn allows(&self, mv: Mv) -> bool {
         self.refresh.is_none_or(|w| w.allows(&self.block, mv))
     }
@@ -1057,12 +1061,12 @@ impl<'a> Measurer<'a> {
         let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
         let before = filter.before() as isize;
         let extra = filter.taps() - 1;
-        let span = (self.block.width() + extra, self.block.height() + extra);
+        let span = (self.src.width() + extra, self.src.height() + extra);
         let (x0, y0) = (
             self.block.x as isize + dx as isize - before,
             self.block.y as isize + dy as isize - before,
         );
-        let area = self.block.area();
+        let area = self.src.width() * self.src.height();
         if let Some(buffer) = self.prediction {
             let mut buffer = buffer.borrow_mut();
             if buffer.len() < area {
@@ -1092,7 +1096,7 @@ impl<'a> Measurer<'a> {
         fy: usize,
         pred: &mut [u8],
     ) -> (Variance, Option<u64>) {
-        let (w, h) = (self.block.width(), self.block.height());
+        let (w, h) = (self.src.width(), self.src.height());
         let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
         if let Some(window) = self.plane.region(x0, y0, span_w, span_h) {
             self.dsp
@@ -1108,7 +1112,7 @@ impl<'a> Measurer<'a> {
             let measured = self
                 .dsp
                 .variance_energy(self.size, &self.src, &dst.as_view());
-            let area = self.block.area() as u32;
+            let area = (self.src.width() * self.src.height()) as u32;
             (
                 measured.residual,
                 Some(u64::from(measured.prediction.n_variance(area))),
@@ -1146,7 +1150,7 @@ impl<'a> Measurer<'a> {
     /// caller holds them (exact sub-sample predictions), otherwise the
     /// whole-sample reference block; 0 for vectors intra refresh forbids.
     fn prediction_energy(&self, mv: Mv, pixels: Option<&[u8]>) -> u64 {
-        let (w, h) = (self.block.width(), self.block.height());
+        let (w, h) = (self.src.width(), self.src.height());
         let energy = |view: &PlaneView<'_>| ac_energy(self.dsp, self.size, view);
         if let Some(pixels) = pixels {
             return energy(&PlaneView::new(pixels, w, w, h).expect("prediction covers the block"));
@@ -1212,8 +1216,8 @@ impl<'a> Measurer<'a> {
     fn inside(&self, x: isize, y: isize) -> bool {
         x >= 0
             && y >= 0
-            && (x as usize) + self.block.width() < self.padded.width()
-            && (y as usize) + self.block.height() < self.padded.height()
+            && (x as usize) + self.src.width() < self.padded.width()
+            && (y as usize) + self.src.height() < self.padded.height()
     }
 
     /// Residual statistics of the block at `mv`.
@@ -1221,7 +1225,7 @@ impl<'a> Measurer<'a> {
         if !self.allows(mv) {
             return FORBIDDEN_STATS;
         }
-        let (w, h) = (self.block.width(), self.block.height());
+        let (w, h) = (self.src.width(), self.src.height());
         let (dx, dy) = mv.full_pel();
         // Every vector reads a (w + 1) x (h + 1) window: within the padded
         // plane it is measured in place, otherwise from a clamped copy.
