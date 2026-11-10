@@ -170,6 +170,7 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
             }),
         );
         push("variance", size, time(|| dsp.variance(size, &s, &p).sse));
+        push("block_sums", size, time(|| dsp.block_sums(size, &s).sse));
         push(
             "variance_energy",
             size,

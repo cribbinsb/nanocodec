@@ -103,6 +103,39 @@ pub(super) unsafe fn variance_energy<const W: usize>(
     }
 }
 
+/// Whole-block sums of `src`'s own samples with two dot products per 16
+/// samples (sum against ones, squares against itself). As the psy AC
+/// energy (`nc_encoder::psy::ac_energy`, formerly a variance pass against
+/// zeros): h264-faster −0.4% (crowd) / −0.8% (bodycam) Jetson cycles. Only
+/// 16/32/64 widths use this table entry, as for [`variance`].
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn block_sums<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    h: usize,
+) -> Variance {
+    assert!(matches!(W, 16 | 32 | 64));
+    assert!(super::generic::covers(src.len(), src_stride, h, W));
+    let mut squares = vdupq_n_u32(0);
+    let mut sum = vdupq_n_u32(0);
+    let ones = vdupq_n_u8(1);
+    // SAFETY: the exact-width window is checked above; every 16-byte load
+    // ends within its row.
+    unsafe {
+        for c in (0..W).step_by(16) {
+            for r in 0..h {
+                let x = vld1q_u8(src.as_ptr().add(r * src_stride + c));
+                squares = dot(squares, x, x);
+                sum = dot(sum, x, ones);
+            }
+        }
+    }
+    Variance {
+        sse: vaddvq_u32(squares),
+        sum: vaddvq_u32(sum) as i32,
+    }
+}
+
 /// The checked reference window holds W+1 bytes per row for h+1 rows;
 /// source holds W bytes per row for h rows. W is16,32 or64.
 #[target_feature(enable = "neon,dotprod")]

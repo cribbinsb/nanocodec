@@ -13,20 +13,11 @@
 use nc_common::PlaneView;
 use nc_dsp::{BlockSize, Dsp};
 
-/// Side of the largest block [`ac_energy`] measures.
-const MAX_BLOCK_SIDE: usize = 64;
-
-/// A block of zero samples: the variance kernel against it gives a block's
-/// own sums.
-static ZEROS: [u8; MAX_BLOCK_SIDE * MAX_BLOCK_SIDE] = [0; MAX_BLOCK_SIDE * MAX_BLOCK_SIDE];
-
 /// `n · variance` of the `size` block `view` (at most 64x64): its AC energy.
 #[must_use]
 pub fn ac_energy(dsp: &Dsp, size: BlockSize, view: &PlaneView<'_>) -> u64 {
-    let zeros = PlaneView::new(&ZEROS, MAX_BLOCK_SIDE, size.width(), size.height())
-        .expect("64x64 covers every block");
     let area = (size.width() * size.height()) as u32;
-    u64::from(dsp.variance(size, view, &zeros).n_variance(area))
+    u64::from(dsp.block_sums(size, view).n_variance(area))
 }
 
 /// The psychovisual penalty, in squared-error units, of a prediction with

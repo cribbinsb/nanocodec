@@ -39,6 +39,13 @@ pub(crate) fn diff_fns() -> DiffFns {
             variance_energy::<32>,
             variance_energy::<64>,
         ],
+        block_sums: [
+            block_sums::<4>,
+            block_sums::<8>,
+            block_sums::<16>,
+            block_sums::<32>,
+            block_sums::<64>,
+        ],
         sub_pixel_variance: [
             sub_pixel_variance::<4>,
             sub_pixel_variance::<8>,
@@ -100,6 +107,17 @@ fn variance<const W: usize>(
             let d = i32::from(src[r * src_stride + c]) - i32::from(pred[r * pred_stride + c]);
             sum += d;
             sse += (d * d) as u32;
+        }
+    }
+    Variance { sse, sum }
+}
+
+fn block_sums<const W: usize>(src: &[u8], src_stride: usize, h: usize) -> Variance {
+    let (mut sse, mut sum) = (0u32, 0i32);
+    for r in 0..h {
+        for &x in &src[r * src_stride..r * src_stride + W] {
+            sum += i32::from(x);
+            sse += u32::from(x) * u32::from(x);
         }
     }
     Variance { sse, sum }

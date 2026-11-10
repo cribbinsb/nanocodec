@@ -206,6 +206,14 @@ fn check_residuals(
     });
 
     let (got, want) = (
+        candidate.block_sums(size, &s),
+        reference.block_sums(size, &s),
+    );
+    record(report, isa, got == want, || {
+        format!("block_sums {w}x{h} {pattern:?}: got {got:?}, want {want:?}")
+    });
+
+    let (got, want) = (
         candidate.variance_energy(size, &s, &p),
         reference.variance_energy(size, &s, &p),
     );

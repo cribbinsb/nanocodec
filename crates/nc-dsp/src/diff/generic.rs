@@ -135,6 +135,39 @@ pub(crate) unsafe fn variance<V: I16Lanes, const W: usize>(
     }
 }
 
+/// The sums of `src`'s own samples: [`variance`] against zero without the
+/// second load and the subtraction.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+///
+/// # Panics
+///
+/// If `src` does not hold `h` rows of `W` samples at its stride.
+#[inline(always)]
+pub(crate) unsafe fn block_sums<V: I16Lanes, const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    h: usize,
+) -> Variance {
+    assert!(covers(src.len(), src_stride, h, W));
+    let (mut sum, mut sse) = (V::acc_zero(), V::acc_zero());
+    for r in 0..h {
+        // SAFETY: the assertion above covers rows `0..h` of `W` samples.
+        let source = unsafe { row::<W>(src, src_stride, r) };
+        for c0 in (0..W).step_by(V::LANES) {
+            let x = V::load_u8(&source[c0..]);
+            sum = V::acc_add(sum, x);
+            sse = V::acc_add_sq(sse, x);
+        }
+    }
+    Variance {
+        sse: V::acc_sum(sse) as u32,
+        sum: V::acc_sum(sum) as i32,
+    }
+}
+
 /// [`variance`] of `src - pred` and the sums of `pred` itself, in one pass.
 ///
 /// # Safety

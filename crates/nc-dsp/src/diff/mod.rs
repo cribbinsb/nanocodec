@@ -12,6 +12,10 @@
 //!   the same pass, the prediction's own sums ([`VarianceEnergy`]), whose
 //!   `n · variance` is the prediction's AC energy (the engine's psychovisual
 //!   term, `nc_encoder::psy`).
+//! - **Block sums:** the sum and sum of squares of one block's own samples
+//!   (a [`Variance`] against zero): `n · variance` is its AC energy, the
+//!   psychovisual term's measure of a source block or a whole-sample
+//!   prediction.
 //! - **Sub-pixel variance:** the variance of `src` against a bilinear
 //!   prediction at 1/8-sample offsets, exactly libaom's
 //!   `aom_sub_pixel_variance` (two passes, each `(a * f0 + b * f1 + 64) >> 7`
@@ -117,6 +121,8 @@ pub(crate) type VarianceEnergyFn = unsafe fn(
     pred_stride: usize,
     h: usize,
 ) -> VarianceEnergy;
+/// Sums of the samples of `src` (`w` wide) as a [`Variance`] against zero.
+pub(crate) type BlockSumsFn = unsafe fn(src: &[u8], src_stride: usize, h: usize) -> Variance;
 /// Variance of `src` against a bilinear sub-pixel prediction from `rf`.
 pub(crate) type SubpelVarianceFn = unsafe fn(
     rf: &[u8],
@@ -136,5 +142,6 @@ pub(crate) struct DiffFns {
     pub add_residual: [AddResidualFn; 5],
     pub variance: [VarianceFn; 5],
     pub variance_energy: [VarianceEnergyFn; 5],
+    pub block_sums: [BlockSumsFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
 }

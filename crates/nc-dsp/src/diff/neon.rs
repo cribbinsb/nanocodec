@@ -45,6 +45,13 @@ pub(crate) fn diff_fns() -> DiffFns {
             variance_energy_w32,
             variance_energy_w64,
         ],
+        block_sums: [
+            block_sums_w4,
+            block_sums_w8,
+            block_sums_w16,
+            block_sums_w32,
+            block_sums_w64,
+        ],
         sub_pixel_variance: [
             sub_pixel_variance_w4,
             sub_pixel_variance_w8,
@@ -63,6 +70,11 @@ pub(crate) fn diff_fns() -> DiffFns {
             super::neon_dotprod::variance_energy::<16>,
             super::neon_dotprod::variance_energy::<32>,
             super::neon_dotprod::variance_energy::<64>,
+        ]);
+        functions.block_sums[2..].copy_from_slice(&[
+            super::neon_dotprod::block_sums::<16>,
+            super::neon_dotprod::block_sums::<32>,
+            super::neon_dotprod::block_sums::<64>,
         ]);
         functions.sub_pixel_variance[2..].copy_from_slice(&[
             super::neon_dotprod::subpel::<16>,
@@ -211,3 +223,20 @@ width_kernels!(
     variance_energy_w64,
     sub_pixel_variance_w64
 );
+
+/// Defines one width's block-sums kernel on a lane type.
+macro_rules! block_sums_kernel {
+    ($lanes:ty, $width:literal, $name:ident) => {
+        #[target_feature(enable = "neon")]
+        unsafe fn $name(src: &[u8], src_stride: usize, h: usize) -> Variance {
+            // SAFETY: NEON is enabled for this function.
+            unsafe { generic::block_sums::<$lanes, $width>(src, src_stride, h) }
+        }
+    };
+}
+
+block_sums_kernel!(I16x4, 4, block_sums_w4);
+block_sums_kernel!(I16x8, 8, block_sums_w8);
+block_sums_kernel!(I16x8, 16, block_sums_w16);
+block_sums_kernel!(I16x8, 32, block_sums_w32);
+block_sums_kernel!(I16x8, 64, block_sums_w64);

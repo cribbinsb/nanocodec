@@ -1856,6 +1856,22 @@ impl Dsp {
         }
     }
 
+    /// The sum and sum of squares of the `size` block `src`'s own samples:
+    /// [`Self::variance`] against a block of zeros, in one load per sample.
+    /// `n_variance(area)` of the result is the block's AC energy.
+    ///
+    /// # Panics
+    ///
+    /// If `src` does not cover a `size` block.
+    #[must_use]
+    pub fn block_sums(&self, size: BlockSize, src: &PlaneView<'_>) -> Variance {
+        check_covers(size, src, "source");
+        // SAFETY: as for `residual`.
+        unsafe {
+            (self.diff.block_sums[size.width_class()])(src.data(), src.stride(), size.height())
+        }
+    }
+
     /// [`Self::variance`] of each 8x8 block along a row of `src - pred`:
     /// block i covers columns 8i..8i+8 of the top 8 rows. One dispatch for
     /// the row, so tests that judge a residual block by block (the
