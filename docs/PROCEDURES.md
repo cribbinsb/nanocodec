@@ -22,27 +22,15 @@ No run in this project may take more than 30 minutes of wall time; aim for under
 Size every screen, VAL and sweep to fit: staged proxies, 150 frames, outer QPs, cached
 anchors. If a run would exceed the budget, cut its scope or split it; never just wait.
 
-## Proportionate effort (overrides the rest of this file where they conflict)
+## Judgement over procedure (read this first)
 
-Size the evidence to the decision. Every hour spent confirming the obvious is an hour not
-spent on the next lever.
-
-- **Probe before building or screening.** A direct 10-15 minute probe (fixed-QP mini-BD on
-  3-4 clips plus instruction counts) comes first. If the probe cannot plausibly pass J at the
-  preset's k, drop the idea and say so; do not build it out or run TRAIN on it.
-- **Exact changes** (streams byte-identical): identity check + instruction counts only. No
-  screens, no Jetson cycle timing unless the change targets a Jetson-specific cost.
-- **Jetson:** use `jperf` instruction counts (deterministic, load-independent) for A/B work;
-  never wait for the board to go idle. Cycle timing only for the final adoption number or
-  a chart, batched with other agents' runs.
-- **Screens:** stop as soon as the answer is clear. A clear pass or clear fail at a proxy
-  stage ends the screen; run the next stage only when the result is marginal. Run the VAL
-  confirmation in parallel with TRAIN, not after it.
-- **Long GOP:** only for rate-control, temporal-structure and loop-filter changes, one clip.
-- **Do not re-measure** numbers that are already documented and still valid.
-- **Time-box directions:** report a go/no-go within an hour of starting one. One clearly
-  negative probe ends a direction unless there is a specific, stated reason to expect
-  otherwise.
+The rules in this file exist to stop real mistakes; they are not a checklist to run in
+full every time. Before each measurement ask: what decision does this inform, and what is
+the cheapest evidence that settles it? Then do that and stop. A quick direct probe that
+kills a weak idea beats a two-hour pipeline that confirms it slowly. Exact changes need
+proof they are exact, not quality screens. If a rule costs far more than the mistake it
+guards against in this case, say so and use your judgement; if a rule is generally wrong,
+change it here. Report what you skipped and why.
 
 ## Rules for agents working in parallel
 
