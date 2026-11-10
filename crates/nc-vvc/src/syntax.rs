@@ -1,8 +1,9 @@
 //! H.266 §7.3.10 coding-unit and transform residual syntax.
 //!
 //! Binarization checked against `VVenC` `CABACWriter` (BSD-3-Clause-Clear;
-//! see `THIRD_PARTY.md`). Square quadtree coding units, each one transform
-//! unit unless larger than the largest transform (`transform_tree`).
+//! see `THIRD_PARTY.md`). Quadtree coding units and the rectangular leaves
+//! of one multi-type tree level, each one transform unit unless larger than
+//! the largest transform (`transform_tree`).
 use crate::{
     cabac::CabacWriter,
     coeff::Bins,
@@ -17,8 +18,8 @@ use nc_encoder::Mv;
 #[derive(Debug, Clone)]
 pub(crate) struct Coding {
     pub mode: nc_encoder::PredictionMode,
-    /// log2 of the CU's luma side.
-    pub log2_size: u8,
+    /// The coding unit (its luma size sets the transform units).
+    pub cu: nc_encoder::Block,
     /// Levels by plane, in `transform_tree` layout.
     pub levels: [Vec<i32>; 3],
     /// `merge_idx` of a merge (or skip) CU; `None` for AMVP and intra.
@@ -59,7 +60,7 @@ pub(crate) fn block(
     use nc_encoder::PredictionMode;
     let &Coding {
         mode,
-        log2_size,
+        cu,
         ref levels,
         merge,
         skip,
@@ -98,21 +99,29 @@ pub(crate) fn block(
         crate::intra::mode(w, c, p.mpm, intra_mode).expect("valid intra mode");
         crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
     }
-    let count = transform_tree::count(log2_size);
-    let luma_samples = 1 << (2 * transform_tree::unit_log2(log2_size));
+    let count = transform_tree::count(&cu);
+    let tu = transform_tree::unit_of(&cu);
+    let luma_flag = intra || transform_tree::splits(&cu);
     for index in 0..count {
         let unit = std::array::from_fn(|plane| {
-            let samples = luma_samples >> (2 * usize::from(plane != 0));
+            let samples = tu.area() >> (2 * usize::from(plane != 0));
             transform_tree::unit_levels(&levels[plane], index, samples)
         });
-        transform_unit(w, c, unit, intra || transform_tree::splits(log2_size));
+        transform_unit(w, c, unit, (tu.width(), tu.height()), luma_flag);
     }
 }
 
 /// §7.3.11.10 `transform_unit`: the coded flags and residuals of one TU.
 /// `luma_flag`: `tu_y_coded_flag` is coded even when both chroma flags are
 /// zero (intra CUs, CUs of several TUs); otherwise it is inferred 1.
-fn transform_unit(w: &mut CabacWriter, c: &mut Contexts, levels: [&[i32]; 3], luma_flag: bool) {
+/// `size` is the TU's luma width and height.
+fn transform_unit(
+    w: &mut CabacWriter,
+    c: &mut Contexts,
+    levels: [&[i32]; 3],
+    (width, height): (usize, usize),
+    luma_flag: bool,
+) {
     let present = levels.each_ref().map(|v| v.iter().any(|&c| c != 0));
     w.encode_bin(&mut c.cbf_cb, present[1]);
     w.encode_bin(&mut c.cbf_cr[usize::from(present[1])], present[2]);
@@ -121,12 +130,13 @@ fn transform_unit(w: &mut CabacWriter, c: &mut Contexts, levels: [&[i32]; 3], lu
     }
     for (plane, level) in levels.iter().enumerate() {
         if present[plane] {
-            crate::coeff::emit(
+            let shift = usize::from(plane != 0);
+            crate::coeff::emit_rect(
                 w,
                 &mut c.coeff,
                 level,
-                level.len().isqrt(),
-                usize::from(plane != 0),
+                (width >> shift, height >> shift),
+                shift,
             );
         }
     }

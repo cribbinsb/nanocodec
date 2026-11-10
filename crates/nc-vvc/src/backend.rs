@@ -451,7 +451,7 @@ impl CodecBackend for VvcBackend {
         let (intra_mode, chroma_mode) =
             self.intra_directions(block, decision.mode, source, reconstruction);
         let mut levels: [Vec<i32>; 3] = Default::default();
-        let count = transform_tree::count(block.log2_size());
+        let count = transform_tree::count(block);
         let quantizers = self.quantizers();
         let mut unit_prediction = Vec::new();
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
@@ -500,7 +500,7 @@ impl CodecBackend for VvcBackend {
                     source,
                     reconstruction,
                     plane,
-                    (tu.x >> shift, tu.y >> shift),
+                    (tu.x >> shift, tu.y >> shift, tu.width() >> shift),
                     prediction,
                     (quant, lambdas),
                 );
@@ -521,7 +521,7 @@ impl CodecBackend for VvcBackend {
             predictors: p,
             coding: syntax::Coding {
                 mode: decision.mode,
-                log2_size: block.log2_size(),
+                cu: *block,
                 levels,
                 merge,
                 skip,
@@ -659,28 +659,29 @@ impl VvcBackend {
         source: &Picture,
         reconstruction: &mut Picture,
         plane: PlaneIndex,
-        (x, y): (usize, usize),
+        unit: (usize, usize, usize),
         prediction: &[u8],
         (quant, lambdas): (recon::Quant, [f32; 2]),
     ) -> Vec<i32> {
+        // The trellis prices square blocks only (`recon::quantize_rect`).
+        let width = unit.2;
         let trellis = self
             .trellis
             .as_mut()
+            .filter(|_| width * width == prediction.len())
             .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas));
         let scratch = &mut self.quant_scratch[0];
-        let level = recon::quantize(
-            &self.dsp, source, plane, x, y, prediction, quant, trellis, scratch,
+        let level = recon::quantize_rect(
+            &self.dsp, source, plane, unit, prediction, quant, trellis, scratch,
         );
-        let qp = quant.qp;
         recon::store(
             &self.dsp,
             reconstruction,
             plane,
-            x,
-            y,
+            unit,
             prediction,
             level,
-            qp,
+            quant.qp,
         );
         level.to_vec()
     }
@@ -713,15 +714,16 @@ impl VvcBackend {
         reference: &Picture,
     ) -> Vec<u8> {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let (x, y, side) = (block.x >> shift, block.y >> shift, block.size() >> shift);
-        let mut prediction = vec![0; side * side];
+        let (x, y) = (block.x >> shift, block.y >> shift);
+        let (w, h) = (block.width() >> shift, block.height() >> shift);
+        let mut prediction = vec![0; w * h];
         let ref_plane = reference.plane(plane);
         if plane == PlaneIndex::Y && self.take_cached_luma(block, mv, &mut prediction) {
             // The engine's exact ranking already interpolated it.
         } else if plane == PlaneIndex::Y {
-            inter::predict_luma(&self.dsp, ref_plane, x, y, side, side, mv, &mut prediction);
+            inter::predict_luma(&self.dsp, ref_plane, x, y, w, h, mv, &mut prediction);
         } else {
-            inter::predict_chroma(&self.dsp, ref_plane, x, y, side, side, mv, &mut prediction);
+            inter::predict_chroma(&self.dsp, ref_plane, x, y, w, h, mv, &mut prediction);
         }
         prediction
     }

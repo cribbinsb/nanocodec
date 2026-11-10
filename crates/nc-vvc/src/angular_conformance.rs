@@ -117,8 +117,7 @@ impl ForcedFrame {
                 &self.dsp,
                 &mut self.picture,
                 plane,
-                block.x >> shift,
-                block.y >> shift,
+                (block.x >> shift, block.y >> shift, block.size() >> shift),
                 &pred,
                 &coeff,
                 self.qp,
@@ -133,7 +132,7 @@ impl ForcedFrame {
             &self.grid.predictors(&block),
             &syntax::Coding {
                 mode: PredictionMode::IntraDc,
-                log2_size: block.log2_size(),
+                cu: block,
                 levels,
                 merge: None,
                 skip: false,

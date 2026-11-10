@@ -1,8 +1,9 @@
-//! H.266 §7.3.11.9 implicit transform tree: a coding unit wider than the
-//! largest transform block is split into equal transform units, without
-//! syntax. Our SPS signals `sps_max_luma_transform_size_64_flag` 0
+//! H.266 §7.3.11.9 implicit transform tree: a coding unit wider or taller
+//! than the largest transform block is split into equal transform units,
+//! without syntax. Our SPS signals `sps_max_luma_transform_size_64_flag` 0
 //! (`MaxTbSizeY` 32), so a 64x64 CU (64x64 CTUs) codes four 32x32 luma /
-//! 16x16 chroma transform units in z-order; every smaller CU is one TU.
+//! 16x16 chroma transform units in z-order, a 64x32 or 32x64 CU (or a
+//! ternary 64x16 / 16x64 one) two halves; every smaller CU is one TU.
 //!
 //! A CU's levels of one plane (`syntax::Coding::levels`) are empty when no
 //! TU codes any, else every TU's back to back in [`units`] order, each in
@@ -15,49 +16,53 @@ pub(crate) const MAX_TB_LOG2: u8 = 5;
 /// The most transform units of one CU (a 64x64 CU's four).
 pub(crate) const MAX_UNITS: usize = 4;
 
-/// log2 of the luma side of the transform units of a CU of `cu_log2`.
-pub(crate) fn unit_log2(cu_log2: u8) -> u8 {
-    cu_log2.min(MAX_TB_LOG2)
+/// The luma transform-unit size of coding unit `cu` (at `cu`'s position).
+pub(crate) fn unit_of(cu: &Block) -> Block {
+    Block::rect(
+        cu.x,
+        cu.y,
+        cu.log2_width.min(MAX_TB_LOG2),
+        cu.log2_height.min(MAX_TB_LOG2),
+    )
 }
 
-/// The number of transform units of a CU of `cu_log2`.
-pub(crate) fn count(cu_log2: u8) -> usize {
-    1 << (2 * (cu_log2 - unit_log2(cu_log2)))
+/// The number of transform units of coding unit `cu`.
+pub(crate) fn count(cu: &Block) -> usize {
+    cu.area() / unit_of(cu).area()
 }
 
 /// The luma transform units of coding unit `cu`, in decoding order
-/// (§7.3.11.9: quadrants while larger than `MaxTbSizeY`; square CUs only).
+/// (§7.3.11.9: halves while wider or taller than `MaxTbSizeY`, the vertical
+/// cut first only when wider than tall; for our CUs that is raster order).
 pub(crate) fn units(cu: &Block) -> impl Iterator<Item = Block> {
-    let log2_size = unit_log2(cu.log2_size());
-    let per_side = 1usize << (cu.log2_size() - log2_size);
-    let side = 1usize << log2_size;
-    // Two levels at most (64 -> 32), so raster order within the CU is the
-    // quadtree's z-order.
-    debug_assert!(count(cu.log2_size()) <= MAX_UNITS);
-    (0..per_side * per_side).map(move |i| {
-        Block::square(
-            cu.x + i % per_side * side,
-            cu.y + i / per_side * side,
-            log2_size,
+    let unit = unit_of(cu);
+    let columns = cu.width() / unit.width();
+    debug_assert!(count(cu) <= MAX_UNITS);
+    (0..count(cu)).map(move |i| {
+        Block::rect(
+            cu.x + i % columns * unit.width(),
+            cu.y + i / columns * unit.height(),
+            unit.log2_width,
+            unit.log2_height,
         )
     })
 }
 
 /// Whether a TU of `cu` signals `tu_y_coded_flag` even when the CU is
 /// inter and both chroma flags are zero (§7.3.11.10: the luma flag is
-/// inferred only for a CU of one transform unit).
-pub(crate) fn splits(cu_log2: u8) -> bool {
-    cu_log2 > MAX_TB_LOG2
+/// inferred only for a CU no wider or taller than `MaxTbSizeY`).
+pub(crate) fn splits(cu: &Block) -> bool {
+    cu.log2_width.max(cu.log2_height) > MAX_TB_LOG2
 }
 
 /// Whether luma position `(x, y)` inside `cu` lies in a transform unit
 /// decoded before `tu` (§6.4.4: a neighbouring sample is available once
 /// decoded; within a CU, the TUs before it in [`units`] order).
 pub(crate) fn decoded_before(cu: &Block, tu: &Block, x: usize, y: usize) -> bool {
-    let inside = (cu.x..cu.x + cu.size()).contains(&x) && (cu.y..cu.y + cu.size()).contains(&y);
+    let inside = (cu.x..cu.x + cu.width()).contains(&x) && (cu.y..cu.y + cu.height()).contains(&y);
     let order = |x: usize, y: usize| {
-        let per_side = cu.size() >> tu.log2_size();
-        (y - cu.y) / tu.size() * per_side + (x - cu.x) / tu.size()
+        let columns = cu.width() / tu.width();
+        (y - cu.y) / tu.height() * columns + (x - cu.x) / tu.width()
     };
     inside && order(x, y) < order(tu.x, tu.y)
 }
@@ -105,8 +110,8 @@ impl CodedUnits {
 
 /// The coded planes of each transform unit of CU `cu` from its `levels`.
 pub(crate) fn coded_units(cu: &Block, levels: &[Vec<i32>; 3]) -> CodedUnits {
-    let count = count(cu.log2_size());
-    let luma_samples = 1 << (2 * unit_log2(cu.log2_size()));
+    let count = count(cu);
+    let luma_samples = unit_of(cu).area();
     let mut flags = [[false; 3]; MAX_UNITS];
     for (index, unit) in flags.iter_mut().enumerate().take(count) {
         for (plane, coded) in unit.iter_mut().enumerate() {
@@ -119,15 +124,15 @@ pub(crate) fn coded_units(cu: &Block, levels: &[Vec<i32>; 3]) -> CodedUnits {
     CodedUnits { flags, count }
 }
 
-/// Copy transform unit `tu` of a prediction of `cu` (`side` samples per
-/// row, `shift` 1 for chroma) into `out`, `tu`'s side squared samples.
+/// Copy transform unit `tu` of a prediction of `cu` (`cu`'s width per row,
+/// `shift` 1 for chroma) into `out`, `tu`'s area of samples.
 pub(crate) fn extract(prediction: &[u8], cu: &Block, tu: &Block, shift: usize, out: &mut Vec<u8>) {
-    let side = cu.size() >> shift;
-    let n = tu.size() >> shift;
+    let stride = cu.width() >> shift;
+    let (w, h) = (tu.width() >> shift, tu.height() >> shift);
     let (dx, dy) = ((tu.x - cu.x) >> shift, (tu.y - cu.y) >> shift);
     out.clear();
-    for row in prediction[dy * side..].chunks_exact(side).take(n) {
-        out.extend_from_slice(&row[dx..dx + n]);
+    for row in prediction[dy * stride..].chunks_exact(stride).take(h) {
+        out.extend_from_slice(&row[dx..dx + w]);
     }
 }
 
@@ -143,11 +148,25 @@ mod tests {
             tus,
             [(64, 128, 5), (96, 128, 5), (64, 160, 5), (96, 160, 5)]
         );
-        assert!(splits(cu.log2_size()));
-        assert_eq!(count(cu.log2_size()), 4);
+        assert!(splits(&cu));
+        assert_eq!(count(&cu), 4);
         let small = Block::square(8, 8, 5);
         assert_eq!(units(&small).count(), 1);
-        assert!(!splits(small.log2_size()));
+        assert!(!splits(&small));
+    }
+
+    #[test]
+    fn long_rectangles_split_into_halves() {
+        let wide = Block::rect(0, 32, 6, 5);
+        let tus: Vec<Block> = units(&wide).collect();
+        assert_eq!(tus, [Block::square(0, 32, 5), Block::square(32, 32, 5)]);
+        let tall = Block::rect(16, 0, 4, 6);
+        let tus: Vec<Block> = units(&tall).collect();
+        assert_eq!(tus, [Block::rect(16, 0, 4, 5), Block::rect(16, 32, 4, 5)]);
+        assert!(splits(&tall));
+        let short = Block::rect(0, 0, 5, 3);
+        assert_eq!(units(&short).collect::<Vec<_>>(), [short]);
+        assert!(!splits(&short));
     }
 
     #[test]

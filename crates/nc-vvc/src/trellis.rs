@@ -295,7 +295,7 @@ impl CoeffRateModel for RateModel<'_> {
             last: None,
             coded_groups: 0,
             group_levels: 0,
-            budget: context_bin_budget(self.side) as u16,
+            budget: context_bin_budget(self.side * self.side) as u16,
             zero_bins: 0,
             zero_bits: 0.,
         }

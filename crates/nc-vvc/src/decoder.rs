@@ -524,13 +524,8 @@ impl SliceDecoder<'_, '_> {
             return Ok(());
         }
         let p = self.motion.predictors(&block);
-        let coding = decoder_syntax::block(
-            self.reader,
-            self.contexts,
-            self.inter_frame,
-            &p,
-            block.log2_size(),
-        )?;
+        let coding =
+            decoder_syntax::block(self.reader, self.contexts, self.inter_frame, &p, block)?;
         for plane in PlaneIndex::ALL {
             self.reconstruct(&block, &coding, plane)?;
         }
@@ -558,23 +553,23 @@ impl SliceDecoder<'_, '_> {
         let inter = match coding.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
-                let side = cu.size() >> shift;
-                let mut pred = vec![0; side * side];
+                let (w, h) = (cu.width() >> shift, cu.height() >> shift);
+                let mut pred = vec![0; w * h];
                 let reference = self
                     .reference
                     .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?
                     .plane(plane);
                 let (x, y) = (cu.x >> shift, cu.y >> shift);
                 if plane == PlaneIndex::Y {
-                    inter::predict_luma(self.dsp, reference, x, y, side, side, mv, &mut pred);
+                    inter::predict_luma(self.dsp, reference, x, y, w, h, mv, &mut pred);
                 } else {
-                    inter::predict_chroma(self.dsp, reference, x, y, side, side, mv, &mut pred);
+                    inter::predict_chroma(self.dsp, reference, x, y, w, h, mv, &mut pred);
                 }
                 Some(pred)
             }
         };
         let mut unit_prediction = Vec::new();
-        let samples = (cu.size() >> shift).pow(2) / crate::transform_tree::count(cu.log2_size());
+        let samples = (cu.area() >> (2 * shift)) / crate::transform_tree::count(cu);
         for (index, tu) in crate::transform_tree::units(cu).enumerate() {
             let pred = match &inter {
                 Some(pred) if tu == *cu => pred,
@@ -602,8 +597,7 @@ impl SliceDecoder<'_, '_> {
                 self.dsp,
                 self.picture,
                 plane,
-                tu.x >> shift,
-                tu.y >> shift,
+                (tu.x >> shift, tu.y >> shift, tu.width() >> shift),
                 pred,
                 crate::transform_tree::unit_levels(&coding.levels[plane as usize], index, samples),
                 qp,

@@ -136,11 +136,12 @@ const STAGED_MIN_SIDE: usize = 16;
 const MAX_BASIS: u64 = 90;
 
 /// An upper bound on every coefficient magnitude of the forward DCT of a
-/// `2^log2` residual whose absolute values sum to `abs_sum`: each pass sums
-/// at most `MAX_BASIS` times its input magnitudes and rounds, then shifts by
-/// `log2 - 1` and `log2 + 6` (8-bit); the rounding adds at most 4.
-fn forward_bound(log2: u32, abs_sum: u64) -> u64 {
-    ((MAX_BASIS * MAX_BASIS * abs_sum) >> (2 * log2 + 5)) + 4
+/// residual of `2^log2_area` samples whose absolute values sum to `abs_sum`:
+/// each pass sums at most `MAX_BASIS` times its input magnitudes and
+/// rounds, then shifts by `log2(width) - 1` and `log2(height) + 6` (8-bit);
+/// the rounding adds at most 4.
+fn forward_bound(log2_area: u32, abs_sum: u64) -> u64 {
+    ((MAX_BASIS * MAX_BASIS * abs_sum) >> (log2_area + 5)) + 4
 }
 
 /// Working memory of [`quantize`] sized for the largest transform block,
@@ -194,11 +195,41 @@ pub(crate) fn quantize<'a>(
     scratch: &'a mut QuantScratch,
 ) -> &'a [i32] {
     let side = pred.len().isqrt();
+    quantize_rect(
+        dsp,
+        source,
+        plane,
+        (x, y, side),
+        pred,
+        quant,
+        trellis,
+        scratch,
+    )
+}
+
+/// [`quantize`] of a block `width` samples wide (`pred.len() / width`
+/// high) at `(x, y)`. Rectangular blocks are never trellis quantised (the
+/// trellis prices square blocks only): `trellis` applies to squares.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one block's complete quantiser inputs"
+)]
+pub(crate) fn quantize_rect<'a>(
+    dsp: &nc_dsp::Dsp,
+    source: &Picture,
+    plane: PlaneIndex,
+    (x, y, width): (usize, usize, usize),
+    pred: &[u8],
+    quant: Quant,
+    trellis: Option<Trellis<'_>>,
+    scratch: &'a mut QuantScratch,
+) -> &'a [i32] {
+    let height = pred.len() / width;
     let source = source
         .plane(plane)
-        .region(x as isize, y as isize, side, side)
+        .region(x as isize, y as isize, width, height)
         .unwrap();
-    let prediction = PlaneView::new(pred, side, side, side).unwrap();
+    let prediction = PlaneView::new(pred, width, width, height).unwrap();
     if quantize_into(dsp, &source, &prediction, quant, trellis, scratch) {
         &scratch.levels[..pred.len()]
     } else {
@@ -212,8 +243,7 @@ pub(crate) struct Trellis<'a> {
     pub(crate) block: crate::trellis::BlockTrellis<'a>,
 }
 
-/// [`quantize`] of a `side`² block into `scratch.levels`; false when every
-/// level is zero.
+/// [`quantize_rect`] into `scratch.levels`; false when every level is zero.
 fn quantize_into(
     dsp: &nc_dsp::Dsp,
     source: &PlaneView<'_>,
@@ -222,26 +252,37 @@ fn quantize_into(
     trellis: Option<Trellis<'_>>,
     scratch: &mut QuantScratch,
 ) -> bool {
-    let side = prediction.width();
-    let samples = side * side;
-    let quantizer =
-        VvcQuantizer::with_rounding(quant.qp as u8, side.ilog2() as u8, quant.rounding_512ths);
-    let size = BlockSize::new(side, side).unwrap();
+    let (width, height) = (prediction.width(), prediction.height());
+    let square = width == height;
+    let samples = width * height;
+    let quantizer = VvcQuantizer::rect_with_rounding(
+        quant.qp as u8,
+        width.ilog2() as u8,
+        height.ilog2() as u8,
+        quant.rounding_512ths,
+    );
+    let size = BlockSize::new(width, height).unwrap();
     // Most inter blocks are proven zero from the residual's SAD alone, before
     // any residual or transform work (HEVC's `pre_transform_zero_limit`).
     let zero_limit = u64::from(quantizer.largest_zero_coefficient());
     let sad = u64::from(dsp.sad(size, source, prediction));
-    if forward_bound(side.ilog2(), sad) * 100 <= zero_limit * u64::from(quant.zero_bound_percent) {
+    if forward_bound(width.ilog2() + height.ilog2(), sad) * 100
+        <= zero_limit * u64::from(quant.zero_bound_percent)
+    {
         return false;
     }
     let residual = &mut scratch.residual[..samples];
-    dsp.residual(size, source, prediction, residual, side);
+    dsp.residual(size, source, prediction, residual, width);
+    let side = width;
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
     let limit = quantizer.largest_zero_coefficient();
-    let coded = if side >= STAGED_MIN_SIDE && quant.forward != HevcForwardMode::EXACT {
+    let coded = if !square {
+        dsp.vvc_forward_dct(width, height, residual, coefficients);
+        true
+    } else if side >= STAGED_MIN_SIDE && quant.forward != HevcForwardMode::EXACT {
         dsp.hevc_forward_staged_unless_zero(tx, residual, side, limit, quant.forward, coefficients)
     } else {
         dsp.hevc_forward_unless_zero(tx, residual, side, limit, coefficients)
@@ -253,17 +294,18 @@ fn quantize_into(
     if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
         return false;
     }
-    let mut coded = CodedGroups::of(levels, side);
-    if quant.shave_gap > 0 && !shave_isolated_ones(levels, side, coded, quant.shave_gap) {
+    let size = (width, height);
+    let mut coded = CodedGroups::of(levels, size);
+    if quant.shave_gap > 0 && !shave_isolated_ones(levels, size, coded, quant.shave_gap) {
         return false;
     }
-    if let Some(Trellis { search, block }) = trellis {
+    if let Some(Trellis { search, block }) = trellis.filter(|_| square) {
         if !search.quantize(block, coefficients, &quantizer, quant.qp, levels) {
             return false;
         }
-        coded = CodedGroups::of(levels, side);
+        coded = CodedGroups::of(levels, size);
     }
-    hide_signs(coefficients, levels, side, coded, &quantizer);
+    hide_signs(coefficients, levels, size, coded, &quantizer);
     true
 }
 
@@ -289,12 +331,14 @@ const LARGER_LEVEL_BITS: f64 = 1.0;
 pub(crate) fn hide_signs(
     coefficients: &[i32],
     levels: &mut [i32],
-    side: usize,
+    (width, height): (usize, usize),
     coded: CodedGroups,
     quantizer: &VvcQuantizer,
 ) {
     use crate::{coeff::SIGN_HIDING_THRESHOLD, scan::GROUP_SIZE};
-    let spans = crate::scan::positions(side).as_chunks::<GROUP_SIZE>().0;
+    let spans = crate::scan::rect_positions(width, height)
+        .as_chunks::<GROUP_SIZE>()
+        .0;
     for (index, span) in spans.iter().enumerate() {
         // Most groups of a coded block are empty.
         if !coded.contains(index) {
@@ -368,15 +412,15 @@ pub(crate) fn hide_signs(
 /// remains.
 pub(crate) fn shave_isolated_ones(
     levels: &mut [i32],
-    side: usize,
+    size: (usize, usize),
     coded: CodedGroups,
     min_gap: usize,
 ) -> bool {
-    let positions = crate::scan::positions(side);
-    let Some(mut last) = previous_nonzero(levels, side, coded, positions.len()) else {
+    let positions = crate::scan::rect_positions(size.0, size.1);
+    let Some(mut last) = previous_nonzero(levels, size, coded, positions.len()) else {
         return false;
     };
-    while let Some(previous) = previous_nonzero(levels, side, coded, last) {
+    while let Some(previous) = previous_nonzero(levels, size, coded, last) {
         if levels[positions[last]].abs() != 1 || last - previous < min_gap {
             break;
         }
@@ -394,12 +438,12 @@ pub(crate) fn shave_isolated_ones(
 pub(crate) struct CodedGroups(u64);
 
 impl CodedGroups {
-    pub(crate) fn of(levels: &[i32], side: usize) -> Self {
-        let columns = side / 4;
+    pub(crate) fn of(levels: &[i32], (width, height): (usize, usize)) -> Self {
+        let columns = width / 4;
         let mut mask = 0;
-        for (index, &group) in crate::scan::groups(side).iter().enumerate() {
+        for (index, &group) in crate::scan::rect_groups(width, height).iter().enumerate() {
             let (x, y) = (group % columns * 4, group / columns * 4);
-            if (y..y + 4).any(|row| levels[row * side + x..][..4].iter().any(|&v| v != 0)) {
+            if (y..y + 4).any(|row| levels[row * width + x..][..4].iter().any(|&v| v != 0)) {
                 mask |= 1 << index;
             }
         }
@@ -423,9 +467,14 @@ impl CodedGroups {
 
 /// The highest scan index below `end` whose level is nonzero; groups not in
 /// `coded` are skipped whole.
-fn previous_nonzero(levels: &[i32], side: usize, coded: CodedGroups, end: usize) -> Option<usize> {
+fn previous_nonzero(
+    levels: &[i32],
+    (width, height): (usize, usize),
+    coded: CodedGroups,
+    end: usize,
+) -> Option<usize> {
     use crate::scan::GROUP_SIZE;
-    let positions = crate::scan::positions(side);
+    let positions = crate::scan::rect_positions(width, height);
     let mut end = end;
     while let Some(index) = coded.last_below(end.div_ceil(GROUP_SIZE)) {
         let start = index * GROUP_SIZE;
@@ -438,24 +487,25 @@ fn previous_nonzero(levels: &[i32], side: usize, coded: CodedGroups, end: usize)
     None
 }
 
+/// Store the reconstruction of the block `width` samples wide
+/// (`pred.len() / width` high) at `(x, y)`: `pred` plus the inverse
+/// transform of `levels`.
 pub(crate) fn store(
     dsp: &nc_dsp::Dsp,
     picture: &mut Picture,
     plane: PlaneIndex,
-    x: usize,
-    y: usize,
+    (x, y, width): (usize, usize, usize),
     pred: &[u8],
     levels: &[i32],
     qp: u32,
 ) {
-    let side = pred.len().isqrt();
+    let height = pred.len() / width;
     let mut view = picture
         .plane_mut(plane)
-        .region_mut(x as isize, y as isize, side, side)
+        .region_mut(x as isize, y as isize, width, height)
         .unwrap();
-    for row in 0..side {
-        view.row_mut(row)
-            .copy_from_slice(&pred[row * side..(row + 1) * side]);
+    for (row, samples) in pred.chunks_exact(width).enumerate() {
+        view.row_mut(row).copy_from_slice(samples);
     }
     add(dsp, &mut view, levels, qp);
 }
@@ -464,6 +514,10 @@ pub(crate) fn store(
 pub(crate) fn add(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
     if levels.iter().all(|&level| level == 0) {
         return; // no residual: the reconstruction is the prediction
+    }
+    if prediction.width() != prediction.height() {
+        add_rect(dsp, prediction, levels, qp);
+        return;
     }
     // Scratch sized to the block: zeroing a 32x32 buffer for every 8x8
     // block cost more than the inverse transform itself.
@@ -503,6 +557,26 @@ fn add_sized<const N: usize>(
     );
 }
 
+/// [`add`] for a rectangular block: the normative rectangular inverse
+/// scaling and DCT (§8.7.3, §8.7.4), then the residual added.
+fn add_rect(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
+    let (width, height) = (prediction.width(), prediction.height());
+    let samples = width * height;
+    let mut wide = [0; MAX_SAMPLES];
+    dsp.vvc_inverse_dct(width, height, levels, qp as u8, false, &mut wide[..samples]);
+    // Within ±23040 as for squares (`add_sized`).
+    let mut residual = [0i16; MAX_SAMPLES];
+    for (out, &value) in residual.iter_mut().zip(&wide[..samples]) {
+        *out = value as i16;
+    }
+    dsp.add_residual(
+        BlockSize::new(width, height).unwrap(),
+        prediction,
+        &residual[..samples],
+        width,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CodedGroups, shave_isolated_ones};
@@ -514,8 +588,8 @@ mod tests {
         levels[positions[0]] = 3;
         levels[positions[20]] = -1;
         levels[positions[40]] = 1;
-        let coded = CodedGroups::of(&levels, 8);
-        assert!(shave_isolated_ones(&mut levels, 8, coded, 8));
+        let coded = CodedGroups::of(&levels, (8, 8));
+        assert!(shave_isolated_ones(&mut levels, (8, 8), coded, 8));
         assert_eq!(levels.iter().filter(|&&v| v != 0).count(), 1);
         assert_eq!(levels[positions[0]], 3);
 
@@ -525,14 +599,14 @@ mod tests {
         levels[positions[5]] = 2;
         levels[positions[30]] = 1;
         levels[positions[33]] = -1;
-        let coded = CodedGroups::of(&levels, 8);
-        assert!(shave_isolated_ones(&mut levels, 8, coded, 8));
+        let coded = CodedGroups::of(&levels, (8, 8));
+        assert!(shave_isolated_ones(&mut levels, (8, 8), coded, 8));
         assert_eq!(levels.iter().filter(|&&v| v != 0).count(), 4);
 
         let mut lone = [0i32; 64];
         lone[positions[63]] = 1;
-        let coded = CodedGroups::of(&lone, 8);
-        assert!(shave_isolated_ones(&mut lone, 8, coded, 8));
+        let coded = CodedGroups::of(&lone, (8, 8));
+        assert!(shave_isolated_ones(&mut lone, (8, 8), coded, 8));
         assert_eq!(lone[positions[63]], 1);
     }
 }

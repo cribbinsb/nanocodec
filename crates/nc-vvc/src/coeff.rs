@@ -63,8 +63,8 @@ fn position_group(pos: usize) -> usize {
 
 /// Context-coded bins one transform block may spend: H.266 caps them at
 /// 1.75 times its sample count (§7.3.11.11 `remBinsPass1`).
-pub(crate) const fn context_bin_budget(side: usize) -> usize {
-    side * side * 28 / 16
+pub(crate) const fn context_bin_budget(samples: usize) -> usize {
+    samples * 28 / 16
 }
 
 /// A position's flags are context coded only while at least this many bins
@@ -148,23 +148,25 @@ const MAX_SIDE: usize = 32;
 const PAD: usize = 2;
 
 /// The magnitudes (in the end, the signed levels) decoded so far of a block,
-/// on a grid `side + PAD` wide and tall whose padding stays zero: every
+/// on a grid `PAD` wider and taller than the block whose padding stays zero: every
 /// position's [`TEMPLATE`] lies inside it, so it is read without bounds
 /// tests. `AREA` is the padded grid's area (one instance per block size).
 struct Levels<const AREA: usize> {
     values: [i32; AREA],
-    /// Row stride and log2 of the block side.
+    /// Row stride, log2 of the block width, and its height.
     stride: usize,
     log2: u32,
+    height: usize,
 }
 
 impl<const AREA: usize> Levels<AREA> {
-    fn new(side: usize) -> Self {
-        debug_assert_eq!((side + PAD) * (side + PAD), AREA);
+    fn new(width: usize, height: usize) -> Self {
+        debug_assert!((width + PAD) * (height + PAD) <= AREA);
         Self {
             values: [0; AREA],
-            stride: side + PAD,
-            log2: side.ilog2(),
+            stride: width + PAD,
+            log2: width.ilog2(),
+            height,
         }
     }
 
@@ -190,11 +192,11 @@ impl<const AREA: usize> Levels<AREA> {
 
     /// The block's levels in raster order.
     fn to_vec(&self) -> Vec<i32> {
-        let side = 1 << self.log2;
+        let width = 1 << self.log2;
         self.values
             .chunks_exact(self.stride)
-            .take(side)
-            .flat_map(|row| &row[..side])
+            .take(self.height)
+            .flat_map(|row| &row[..width])
             .copied()
             .collect()
     }
@@ -209,7 +211,7 @@ pub(crate) fn pass_one_magnitude(magnitude: u32) -> u32 {
 fn contexts<const AREA: usize>(
     values: &Levels<AREA>,
     pos: usize,
-    side: usize,
+    width: usize,
     ch: usize,
 ) -> (usize, usize) {
     let (mut sum, mut count) = (0, 0);
@@ -217,7 +219,7 @@ fn contexts<const AREA: usize>(
         sum += pass_one_magnitude(a);
         count += u32::from(a != 0);
     }
-    template_contexts(sum, count, pos % side + pos / side, ch)
+    template_contexts(sum, count, pos % width + pos / width, ch)
 }
 
 /// The `sig_coeff_flag` and greater-than/parity context offsets of a
@@ -295,14 +297,14 @@ fn remainder(io: &mut impl Bins, value: u32, rice: u32) -> Result<u32> {
 /// coefficient group holding one, found from its four raster rows (much
 /// cheaper than walking a sparse block's scan backwards), then its last
 /// nonzero position.
-fn last_significant(source: &[i32], side: usize, scan: &[usize]) -> usize {
-    let columns = side / 4;
-    let groups = crate::scan::groups(side);
+fn last_significant(source: &[i32], (width, height): (usize, usize), scan: &[usize]) -> usize {
+    let columns = width / 4;
+    let groups = crate::scan::rect_groups(width, height);
     // Branch-free per group: the OR of its sixteen levels.
     let coded = |group: usize| {
         let (x, y) = (group % columns * 4, group / columns * 4);
         (y..y + 4)
-            .flat_map(|row| &source[row * side + x..][..4])
+            .flat_map(|row| &source[row * width + x..][..4])
             .fold(0, |any, &v| any | v)
             != 0
     };
@@ -320,17 +322,18 @@ fn last_position(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
     source: &[i32],
-    side: usize,
+    (width, height): (usize, usize),
     ch: usize,
     scan: &[usize],
 ) -> Result<usize> {
-    let last = last_significant(source, side, scan);
-    let (x, y) = (scan[last] % side, scan[last] / side);
-    let gx = last_prefix(io, &mut c.last_x[ch], x, side, ch)?;
-    let gy = last_prefix(io, &mut c.last_y[ch], y, side, ch)?;
+    let last = last_significant(source, (width, height), scan);
+    let (x, y) = (scan[last] % width, scan[last] / width);
+    // §9.3.4.2.4: each coordinate's prefix contexts follow its own side.
+    let gx = last_prefix(io, &mut c.last_x[ch], x, width, ch)?;
+    let gy = last_prefix(io, &mut c.last_y[ch], y, height, ch)?;
     let x = last_suffix(io, gx, x)?;
     let y = last_suffix(io, gy, y)?;
-    Ok(crate::scan::indices(side)[y * side + x])
+    Ok(crate::scan::rect_indices(width, height)[y * width + x])
 }
 
 /// The group's sign bins, in reverse scan order (`nonzero`: scan indices,
@@ -377,11 +380,25 @@ pub(crate) fn code(
     side: usize,
     ch: usize,
 ) -> Result<Vec<i32>> {
-    match side {
-        4 => walk::<{ padded_area(4) }>(io, c, source, side, ch).map(|v| v.to_vec()),
-        8 => walk::<{ padded_area(8) }>(io, c, source, side, ch).map(|v| v.to_vec()),
-        16 => walk::<{ padded_area(16) }>(io, c, source, side, ch).map(|v| v.to_vec()),
-        MAX_SIDE => walk::<{ padded_area(MAX_SIDE) }>(io, c, source, side, ch).map(|v| v.to_vec()),
+    code_rect(io, c, source, (side, side), ch)
+}
+
+/// [`code`] of a `width` x `height` block (each side 4 to 32).
+pub(crate) fn code_rect(
+    io: &mut impl Bins,
+    c: &mut CoeffContexts,
+    source: &[i32],
+    size: (usize, usize),
+    ch: usize,
+) -> Result<Vec<i32>> {
+    // Squares walk on a grid of their own size; rectangles on the largest.
+    match size {
+        (4, 4) => walk::<{ padded_area(4) }>(io, c, source, size, ch).map(|v| v.to_vec()),
+        (8, 8) => walk::<{ padded_area(8) }>(io, c, source, size, ch).map(|v| v.to_vec()),
+        (16, 16) => walk::<{ padded_area(16) }>(io, c, source, size, ch).map(|v| v.to_vec()),
+        (w, h) if is_coded_size(w, h) => {
+            walk::<{ padded_area(MAX_SIDE) }>(io, c, source, size, ch).map(|v| v.to_vec())
+        }
         _ => Err(DecodeError::Unsupported("VVC transform size")),
     }
 }
@@ -395,14 +412,32 @@ pub(crate) fn emit(
     side: usize,
     ch: usize,
 ) {
-    let coded = match side {
-        4 => walk::<{ padded_area(4) }>(io, c, levels, side, ch).map(drop),
-        8 => walk::<{ padded_area(8) }>(io, c, levels, side, ch).map(drop),
-        16 => walk::<{ padded_area(16) }>(io, c, levels, side, ch).map(drop),
-        MAX_SIDE => walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, side, ch).map(drop),
+    emit_rect(io, c, levels, (side, side), ch);
+}
+
+/// [`emit`] of a `width` x `height` block.
+pub(crate) fn emit_rect(
+    io: &mut impl Bins,
+    c: &mut CoeffContexts,
+    levels: &[i32],
+    size: (usize, usize),
+    ch: usize,
+) {
+    let coded = match size {
+        (4, 4) => walk::<{ padded_area(4) }>(io, c, levels, size, ch).map(drop),
+        (8, 8) => walk::<{ padded_area(8) }>(io, c, levels, size, ch).map(drop),
+        (16, 16) => walk::<{ padded_area(16) }>(io, c, levels, size, ch).map(drop),
+        (w, h) if is_coded_size(w, h) => {
+            walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, size, ch).map(drop)
+        }
         _ => Err(DecodeError::Unsupported("VVC transform size")),
     };
     coded.expect("an encoder's levels are valid");
+}
+
+/// Whether a `width` x `height` transform block is one we code.
+fn is_coded_size(width: usize, height: usize) -> bool {
+    [4, 8, 16, MAX_SIDE].contains(&width) && [4, 8, 16, MAX_SIDE].contains(&height)
 }
 
 /// [`Levels`]' area for a `side`-square block.
@@ -415,22 +450,23 @@ fn walk<const AREA: usize>(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
     source: &[i32],
-    side: usize,
+    (width, height): (usize, usize),
     ch: usize,
 ) -> Result<Levels<AREA>> {
-    let scan = crate::scan::positions(side);
-    let last = last_position(io, c, source, side, ch, scan)?;
-    let mut values = Levels::<AREA>::new(side);
-    let groups = crate::scan::groups(side);
+    let scan = crate::scan::rect_positions(width, height);
+    let last = last_position(io, c, source, (width, height), ch, scan)?;
+    let mut values = Levels::<AREA>::new(width, height);
+    let groups = crate::scan::rect_groups(width, height);
+    let (columns, rows) = (width / 4, height / 4);
     let mut significant = [false; MAX_GROUPS];
-    let mut budget = context_bin_budget(side);
+    let mut budget = context_bin_budget(width * height);
     for g in (0..=last / GROUP_SIZE).rev() {
         let first = g * GROUP_SIZE;
         let end = (first + GROUP_SIZE - 1).min(last);
         let gp = groups[g];
-        let gs = side / 4;
         let ctx = usize::from(
-            (gp % gs + 1 < gs && significant[gp + 1]) || (gp / gs + 1 < gs && significant[gp + gs]),
+            (gp % columns + 1 < columns && significant[gp + 1])
+                || (gp / columns + 1 < rows && significant[gp + columns]),
         );
         let present = scan[first..=end].iter().any(|&p| source[p] != 0);
         if g != 0 && g != last / GROUP_SIZE && !io.bin(&mut c.group[ch][ctx], present)? {
@@ -446,7 +482,7 @@ fn walk<const AREA: usize>(
                 bypass.push(sp);
                 continue;
             }
-            let (sig_ctx, mut level_ctx) = contexts(&values, p, side, ch);
+            let (sig_ctx, mut level_ctx) = contexts(&values, p, width, ch);
             let inferred = sp == last || (sp == first && g != 0 && nonzero.is_empty());
             let sig = if inferred {
                 true

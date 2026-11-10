@@ -14,20 +14,20 @@ use nc_encoder::{Mv, PredictionMode};
 const ZERO_LEVELS: [i32; 1 << (2 * transform_tree::MAX_TB_LOG2)] =
     [0; 1 << (2 * transform_tree::MAX_TB_LOG2)];
 
-/// One CU of luma side `1 << log2_size`; coefficient-free planes keep
-/// empty levels.
+/// Coding unit `cu`; coefficient-free planes keep empty levels.
+/// Rectangular CUs (multi-type tree leaves) are inter only in our streams.
 pub(crate) fn block(
     r: &mut Reader<'_>,
     c: &mut Contexts,
     inter: bool,
     p: &Predictors,
-    log2_size: u8,
+    cu: nc_encoder::Block,
 ) -> Result<Coding> {
     if inter && r.bin(&mut c.skip[p.skip_ctx])? {
         let index = merge_index(r, c, 0)?;
         return Ok(Coding {
             mode: PredictionMode::Inter(p.merge[index]),
-            log2_size,
+            cu,
             levels: Default::default(),
             merge: Some(index),
             skip: true,
@@ -40,7 +40,7 @@ pub(crate) fn block(
     let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
     let mut coding = Coding {
         mode: PredictionMode::IntraDc,
-        log2_size,
+        cu,
         levels: Default::default(),
         merge: None,
         skip: false,
@@ -49,6 +49,9 @@ pub(crate) fn block(
         intra_mode: crate::intra::DC,
         chroma_mode: crate::intra::DC,
     };
+    if intra && !cu.is_square() {
+        return Err(DecodeError::Unsupported("VVC rectangular intra CU"));
+    }
     if intra {
         coding.intra_mode =
             crate::intra::supported(crate::intra::mode(r, c, p.mpm, crate::intra::DC)?)?;
@@ -81,11 +84,11 @@ pub(crate) fn block(
             return Ok(coding);
         }
     }
-    let luma_flag = intra || transform_tree::splits(log2_size);
-    let side = 1 << transform_tree::unit_log2(log2_size);
-    let count = transform_tree::count(log2_size);
+    let luma_flag = intra || transform_tree::splits(&cu);
+    let tu = transform_tree::unit_of(&cu);
+    let count = transform_tree::count(&cu);
     for index in 0..count {
-        let unit = transform_unit(r, c, side, luma_flag)?;
+        let unit = transform_unit(r, c, (tu.width(), tu.height()), luma_flag)?;
         for (levels, unit) in coding.levels.iter_mut().zip(unit) {
             transform_tree::place(levels, count, index, unit);
         }
@@ -93,11 +96,11 @@ pub(crate) fn block(
     Ok(coding)
 }
 
-/// §7.3.11.10 `transform_unit` of luma side `side`, as `syntax::transform_unit`.
+/// §7.3.11.10 `transform_unit` of luma size `size`, as `syntax::transform_unit`.
 fn transform_unit(
     r: &mut Reader<'_>,
     c: &mut Contexts,
-    side: usize,
+    (width, height): (usize, usize),
     luma_flag: bool,
 ) -> Result<[Vec<i32>; 3]> {
     let cb = r.bin(&mut c.cbf_cb)?;
@@ -106,13 +109,14 @@ fn transform_unit(
     let mut levels: [Vec<i32>; 3] = Default::default();
     for (plane, present) in [y, cb, cr].into_iter().enumerate() {
         if present {
-            let side = side >> usize::from(plane != 0);
-            levels[plane] = crate::coeff::code(
+            let shift = usize::from(plane != 0);
+            let size = (width >> shift, height >> shift);
+            levels[plane] = crate::coeff::code_rect(
                 r,
                 &mut c.coeff,
-                &ZERO_LEVELS[..side * side],
-                side,
-                usize::from(plane != 0),
+                &ZERO_LEVELS[..size.0 * size.1],
+                size,
+                shift,
             )?;
         }
     }
