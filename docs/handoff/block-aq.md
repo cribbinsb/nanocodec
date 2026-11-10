@@ -97,9 +97,16 @@ go in coding order to the first distinct offsets of the frame, then an offset
 takes the nearest in use. The engine asks the backend which offset it codes
 (`CodecBackend::block_qp_offset`, identity elsewhere) before deciding each
 block, so λ, coding and rate control see the coded value. One offset per
-64x64 superblock; tree probabilities from the last segmented frame's ids;
-explicit ids (no temporal prediction). With block QP on, segmentation
-replaces `vp9.skip_filter_off`. Verified ours = vpxdec = ffmpeg per frame
+64x64 superblock; explicit ids (no temporal prediction), coded with the
+frame's own tree probabilities (the tile recorder counts the ids and the
+header sends the probabilities, so a frame refining a few blocks pays
+almost nothing for the rest). Segmentation is on only on frames whose
+blocks may carry offsets (`FramePlan::block_qp`: block AQ active, or the
+stress test); other frames leave it to `vp9.skip_filter_off`. With the
+reuse term on, segment ids on every block of every frame cost TRAIN
+proxy-4 J_real +2.9% (`static_cam22` 60 f: the first key alone 48.7 KB
+against 46.0 KB); on active frames only, with the last segmented frame's
+probabilities, still +1.7%. Verified ours = vpxdec = ffmpeg per frame
 (AQ 1-3, qindex 8-250, CBR, forced layers, random seeds); AQ off
 byte-identical. Waterfall 360p15 300 kbps (whole PSNR / VMAF 0.6.1, left
 strip PSNR / VMAF): frame QP 23.74 / 51.66, 29.26 / 73.37; variance AQ 1
