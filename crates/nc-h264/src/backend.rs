@@ -1033,6 +1033,7 @@ impl H264Backend {
                 partition,
                 mvs,
                 ref_idx: self.coded_ref_idx(),
+                mvp: self.known_mvp(block),
                 residual,
             },
         };
@@ -1224,12 +1225,14 @@ impl H264Backend {
             self.trellis_residual_luma(block);
         }
         let ref_idx = self.coded_ref_idx();
+        let mvp = self.known_mvp(block);
         let mut cost = |residual: &Residual| {
             reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
             let coded = CodedMb::Inter {
                 partition,
                 mvs,
                 ref_idx,
+                mvp,
                 residual,
             };
             luma_sse(&self.dsp, source, recon, (x, y))
@@ -1287,6 +1290,7 @@ impl H264Backend {
     ) -> bool {
         let skip_mv = self.skip_mv_of(block);
         let ref_idx = self.coded_ref_idx();
+        let mvp = self.known_mvp(block);
         let lambda = self.residual_rd_multiplier() * self.rd_lambda;
         let residual = &mut *self.residual;
         let considered = prunable_quadrants(residual, self.lambda_scale > 1.0);
@@ -1322,6 +1326,7 @@ impl H264Backend {
             partition,
             mvs,
             ref_idx,
+            mvp,
             residual,
         });
         (residual.cbp_luma, residual.cbp_chroma) = coded_pattern;
@@ -1462,6 +1467,16 @@ impl H264Backend {
             Some(cache) if cache.index == Self::mb_index(block) => self.usable_skip(cache.skip),
             _ => self.predicted_vectors(block).skip,
         }
+    }
+
+    /// The 16x16 predicted vector of `block` for its coded reference index,
+    /// if mode decision already derived it (cached, see `predicted_vectors`).
+    fn known_mvp(&self, block: &Block) -> Option<Mv> {
+        let cache = self.predicted.get()?;
+        let coded_ref = self.coded_ref_idx().unwrap_or(0);
+        (cache.index == Self::mb_index(block) && cache.ref_idx == coded_ref)
+            .then_some(cache.mvp)
+            .flatten()
     }
 
     /// The coded `ref_idx_l0` of the macroblock being coded: `None` when

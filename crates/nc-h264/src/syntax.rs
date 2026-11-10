@@ -87,6 +87,10 @@ pub enum CodedMb<'a> {
         /// `ref_idx_l0` of every partition, or `None` when the slice has
         /// one active reference (then index 0, not coded).
         ref_idx: Option<u8>,
+        /// The predicted vector of a `P_L0_16x16` macroblock when the caller
+        /// already derived it (mode decision does), so it is not derived
+        /// again (§8.4.1.3); `None` derives it.
+        mvp: Option<Mv>,
         /// The residual.
         residual: &'a Residual,
     },
@@ -216,6 +220,7 @@ fn write_macroblock_layer(
             partition,
             mvs,
             ref_idx,
+            mvp,
             residual,
         } => {
             write_mb_type_p(cabac, partition);
@@ -223,7 +228,7 @@ fn write_macroblock_layer(
                 write_ref_indices(cabac, partition, ref_idx, nb);
             }
             let ref_idx = ref_idx.unwrap_or(0);
-            let abs_mvd = write_motion(cabac, partition, &mvs, ref_idx, nb);
+            let abs_mvd = write_motion(cabac, partition, &mvs, (ref_idx, mvp), nb);
             let mut info = new_info(MbKind::Inter, mvs, abs_mvd, residual);
             info.ref_idx = ref_idx;
             write_coded_block_pattern(cabac, residual, nb);
@@ -513,13 +518,14 @@ pub fn ref_idx_ctx(bin: usize, first_inc: usize) -> usize {
 }
 
 /// `mvd_l0` of every partition in order (§7.3.5.1 / §7.3.5.2), each against
-/// its predicted vector for reference index `ref_idx`; returns `|mvd|` per
-/// quadrant for later contexts.
+/// its predicted vector for reference index `ref_idx` (`known_mvp`, if
+/// given, for a `P_L0_16x16` macroblock); returns `|mvd|` per quadrant for
+/// later contexts.
 fn write_motion(
     cabac: &mut impl BinSink,
     partition: MbPartition,
     mvs: &[Mv; 4],
-    ref_idx: u8,
+    (ref_idx, known_mvp): (u8, Option<Mv>),
     nb: &Neighbours<'_>,
 ) -> [[u16; 2]; 4] {
     let mut own = [None; 4];
@@ -527,7 +533,13 @@ fn write_motion(
     for part in 0..partition.count() {
         let (x8, y8, w8, h8) = partition.rect(part);
         let mv = mvs[y8 * 2 + x8];
-        let mvp = predict_mv(nb, &own, partition, part, ref_idx);
+        let mvp = match known_mvp {
+            Some(mvp) if partition == MbPartition::P16x16 => {
+                debug_assert_eq!(mvp, predict_mv(nb, &own, partition, part, ref_idx));
+                mvp
+            }
+            _ => predict_mv(nb, &own, partition, part, ref_idx),
+        };
         let mvd = Mv {
             x: mv.x - mvp.x,
             y: mv.y - mvp.y,
