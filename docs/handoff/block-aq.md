@@ -47,7 +47,28 @@ visible change). `planner.intra_bias=1200` restores key-frame texture
 (waterfall strip +1.1 dB, +5 VMAF) but costs ~1 VMAF on midnight_sun; left
 as a parameter.
 
+## Screens and checks (2026-11-10, AV1, persist 2 + still 3)
+
+- J_real staged screen, k 0.1 (`work/persist-aq/screen_av1_p2s3.log`), proxy-4:
+  WORSE. J_real +3.8% (full +2.3%, low +5.2%); native VMAF v1 BD +6.2%
+  (pan +13.5%), PSNR +5.1%, NEG +4.5%, MS-SSIM -2.7% (better); guards pan
+  and crowd quality, worst-1%. dFlicker +0.00 dB. Stopped after proxy-4
+  (one free slot: proxy-6 alone would have taken over 45 min).
+- Long GOP, single key, static_otw_homes390 300 f, CBR: 150 kbps VMAF v1
+  thirds 82.2/84.2/85.9 -> 82.0/83.9/85.8, PSNR-YUV -0.4..-0.7 dB; 350 kbps
+  VMAF +0.7..+1.2 per third, PSNR flat; flicker lower (0.094 -> 0.066,
+  0.207 -> 0.170 dB). No drift.
+- **The default buffer change (dd7f537f, 500 -> 1000 ms) already fixes the
+  waterfall vegetation**: with it the frame-QP base left strip is PSNR 29.7 /
+  VMAF 75.2 (was 25.4 / 54.7 at 500 ms), and persist adds only +0.2 dB /
+  +1.2 VMAF there for -2.2 whole-frame VMAF (crops:
+  `work/persist-aq/png/av1_newbase_waterfall_f60.png`). The starved region
+  was starved by the key frame's budget, not by the single frame QP.
+- A co-located-difference signal (`persist.signal`, branch
+  `persist-aq-signal`, not landed) is no better on waterfall, pan or crowd.
+
+Verdict: keep the persistence term off; the block-QP plumbing stays.
+
 ## Next
 
-Flicker and long-GOP checks, the k 0.1 screen (AV1, persist 2 + still 3),
-then block QP for HEVC (cu_qp_delta), VVC, VP9 (segmentation), AV2.
+Block QP for HEVC (cu_qp_delta), VVC, VP9 (segmentation), AV2.
