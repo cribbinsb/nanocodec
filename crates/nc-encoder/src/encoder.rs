@@ -19,7 +19,7 @@ use nc_dsp::Dsp;
 use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
-use crate::decision::{DecisionScratch, choose_inter_mode, is_static, is_still};
+use crate::decision::{DecisionScratch, choose_inter_mode, is_static, is_still, leaf_extent};
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
@@ -1299,7 +1299,8 @@ impl<B: CodecBackend> Encoder<B> {
         if split {
             return NodeSplit::Split(None);
         }
-        let random_shape = if inter
+        let random_shape = if B::RECTANGULAR_LEAVES
+            && inter
             && self.window.is_none()
             && node.is_inside(self.coded_width, self.coded_height)
         {
@@ -1358,13 +1359,13 @@ impl<B: CodecBackend> Encoder<B> {
                 .is_some_and(|mv| w.allows(node, mv))
         });
         let mode = if skip_allowed
-            && frame.pre.is_some_and(|pre| is_static(pre, node))
+            && frame.pre.is_some_and(|pre| is_static::<B>(pre, node))
             && self.backend.try_static_skip(
                 node,
                 source,
                 reference,
                 recon,
-                frame.still.is_some_and(|still| is_still(still, node)),
+                frame.still.is_some_and(|still| is_still::<B>(still, node)),
             ) {
             let skip = self
                 .backend
@@ -1379,7 +1380,7 @@ impl<B: CodecBackend> Encoder<B> {
             );
             None
         } else if self.frame_decision_params.static_zero_vector >= 0.5
-            && frame.still.is_some_and(|still| is_still(still, node))
+            && frame.still.is_some_and(|still| is_still::<B>(still, node))
             && refresh.is_none_or(|w| w.allows(node, Mv::ZERO))
         {
             // A reliably still block (static for several frames, away from
@@ -1393,7 +1394,9 @@ impl<B: CodecBackend> Encoder<B> {
             // The pre-analysis moments give the source block's energy
             // exactly, saving a variance pass, where its 8x8 cells hold only
             // picture samples (not replicated border).
-            let inside = node.is_inside(self.config.width, self.config.height);
+            let (width, height) = leaf_extent::<B>(node);
+            let inside =
+                node.x + width <= self.config.width && node.y + height <= self.config.height;
             let source_moments = frame.pre.filter(|_| inside);
             let choice = choose_inter_mode(
                 &self.dsp,
@@ -1845,10 +1848,7 @@ struct FrameInputs<'a> {
 /// search result exists (no analysis, or a block in the padded area outside
 /// the visible picture).
 pub(crate) fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
-    square_search_vector(
-        motion,
-        &Block::square(block.x, block.y, block.log2_min_side()),
-    )
+    square_search_vector(motion, block.x, block.y, block.log2_min_side())
 }
 
 /// The distinct motion-search vectors of the squares of `block`'s shorter
@@ -1868,7 +1868,7 @@ pub(crate) fn search_vectors(
         } else {
             (block.x, block.y + tile * side)
         };
-        let mv = square_search_vector(motion, &Block::square(x, y, block.log2_min_side()));
+        let mv = square_search_vector(motion, x, y, block.log2_min_side());
         if !out[..count].contains(&mv) {
             out[count] = mv;
             count += 1;
@@ -1881,16 +1881,15 @@ pub(crate) fn search_vectors(
 /// quarter-high ternary leaf).
 pub(crate) const MAX_TILING_SQUARES: usize = 4;
 
-/// [`search_vector`] of a square block.
-fn square_search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
+/// [`search_vector`] of the square of side `1 << log2` at (`x`, `y`).
+fn square_search_vector(motion: Option<&MotionAnalysis>, x: usize, y: usize, log2: u8) -> Mv {
     let Some(motion) = motion else {
         return Mv::ZERO;
     };
-    let size = block.size();
-    let (col, row) = ((block.x / size) as isize, (block.y / size) as isize);
-    let mv = match block.log2_size() {
+    let (col, row) = ((x >> log2) as isize, (y >> log2) as isize);
+    let mv = match log2 {
         3 => motion.fine.try_get(col, row).map(|b| b.mv),
-        4..=6 => motion.aggregated[usize::from(block.log2_size() - 4)]
+        4..=6 => motion.aggregated[usize::from(log2 - 4)]
             .blocks
             .try_get(col, row)
             .map(|b| b.mv),

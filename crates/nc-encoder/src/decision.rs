@@ -22,6 +22,7 @@ use nc_analysis::still::StillMap;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
 use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -114,24 +115,29 @@ const PRE_ANALYSIS_BLOCK_LOG2: u8 = 3;
 /// `nc_analysis::preanalysis`). Blocks reaching outside the analysed picture
 /// are never static.
 #[inline]
-pub(crate) fn is_static(pre: &PreAnalysis, block: &Block) -> bool {
-    covers_all(&pre.blocks, block, |b| b.is_static)
+pub(crate) fn is_static<B: CodecBackend>(pre: &PreAnalysis, block: &Block) -> bool {
+    covers_all::<B, _>(&pre.blocks, block, |b| b.is_static)
 }
 
 /// Whether every 8x8 block covered by `block` is still (static for several
 /// frames with a static neighbourhood; see `nc_analysis::still`). Blocks
 /// reaching outside the analysed picture are never still.
 #[inline]
-pub(crate) fn is_still(still: &StillMap, block: &Block) -> bool {
-    covers_all(&still.blocks, block, |&b| b)
+pub(crate) fn is_still<B: CodecBackend>(still: &StillMap, block: &Block) -> bool {
+    covers_all::<B, _>(&still.blocks, block, |&b| b)
 }
 
 /// Whether `test` holds for every cell of the 8x8 analysis `grid` that
 /// `block` covers (false if `block` reaches outside the grid).
 #[inline]
-fn covers_all<T>(grid: &Grid<T>, block: &Block, test: impl Fn(&T) -> bool) -> bool {
-    let columns = 1usize << (block.log2_width.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
-    let rows = 1usize << (block.log2_height.saturating_sub(PRE_ANALYSIS_BLOCK_LOG2));
+fn covers_all<B: CodecBackend, T>(
+    grid: &Grid<T>,
+    block: &Block,
+    test: impl Fn(&T) -> bool,
+) -> bool {
+    let (width, height) = leaf_extent::<B>(block);
+    let columns = (width >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
+    let rows = (height >> PRE_ANALYSIS_BLOCK_LOG2).max(1);
     let (col0, row0) = (
         block.x >> PRE_ANALYSIS_BLOCK_LOG2,
         block.y >> PRE_ANALYSIS_BLOCK_LOG2,
@@ -281,7 +287,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // Refinement uses no rate term. Do not ask the backend to price a
         // vector here only to discard that work afterward.
         let distortion = |stats: Variance| {
-            let distortion = n_variance(stats, block) as f32;
+            let distortion = n_variance::<B>(stats, block) as f32;
             (distortion, distortion)
         };
         let distortion_of = |mv: Mv| distortion(stats_of(mv));
@@ -297,7 +303,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         let start = distortion(search_stats);
         let area = block.area() as f32;
         let integer = integer_probe_worth_trying(start.0, lambda, area, params)
-            .then(|| best_integer_neighbor(search_mv, start.0, block, stats_of))
+            .then(|| best_integer_neighbor::<B>(search_mv, start.0, block, stats_of))
             .flatten();
         let (_, new_distortion, new) = refine_codec_seed(
             (start.0, start.1, search_mv),
@@ -395,7 +401,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 } else {
                     measurer.measure_exact(mv, filter)
                 };
-                let distortion = n_variance(stats, block) as f32;
+                let distortion = n_variance::<B>(stats, block) as f32;
                 let cost = distortion + rate;
                 if best_cost.is_none_or(|best| cost < best) {
                     best_cost = Some(cost);
@@ -406,14 +412,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         let inter = InterChoice {
             cost: inter_cost,
             distortion: inter_distortion,
-            dc: dc_error(params, inter_stats, block),
+            dc: dc_error::<B>(params, inter_stats, block),
             mv: inter_mv,
         };
         return intra_or_inter(backend, &measurer, block, lambda, params, inter);
     }
 
     let cost = |mv: Mv, stats: Variance| -> (f32, f32) {
-        let distortion = n_variance(stats, block) as f32;
+        let distortion = n_variance::<B>(stats, block) as f32;
         let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
         (cost, distortion)
     };
@@ -453,7 +459,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // Only the DC-aware intra decision needs the winner's residual mean:
     // the planner's vectors are cached, others are measured once more.
     let dc = if params.intra_test_dc >= 0.5 {
-        dc_error(params, stats_of(inter_mv), block)
+        dc_error::<B>(params, stats_of(inter_mv), block)
     } else {
         0.0
     };
@@ -485,7 +491,7 @@ fn integer_probe_worth_trying(
 /// A decision-neutral13f TRAIN oracle found omitted integer winners on11.53%
 /// of Antare area (0.986% summed inter-RD potential, not a bitrate gain).
 /// Keep the original candidate pool/refinement and try only one extra survivor.
-fn best_integer_neighbor(
+fn best_integer_neighbor<B: CodecBackend>(
     start: Mv,
     start_distortion: f32,
     block: &Block,
@@ -508,7 +514,7 @@ fn best_integer_neighbor(
         };
         let mv = Mv { x, y };
         let stats = stats_of(mv);
-        let candidate = n_variance(stats, block) as f32;
+        let candidate = n_variance::<B>(stats, block) as f32;
         if candidate < distortion {
             distortion = candidate;
             best = Some((mv, stats));
@@ -701,10 +707,54 @@ const PRUNED: (f32, f32, Variance) = (f32::INFINITY, f32::INFINITY, FORBIDDEN_ST
 /// Cache improving exact pixels with the same rate-weighted ordering as rank.
 /// The first `cheap` candidates are the codec's cheap vectors (rate scale 1).
 #[allow(clippy::too_many_arguments)]
+/// [`rank_cached_exact`]'s cost of `mv` with residual `stats` (and, for an
+/// exact sub-sample prediction, its `pixels` and their AC `energy` if
+/// measured): distortion plus `rate`, plus the psy penalty while the
+/// candidate can still win; an improving candidate becomes the cached best
+/// and its pixels the backend's cached prediction.
+// Always inlined: as a call it costs H.264 about 0.3% of its instructions
+// (callgrind, h264-faster crowd 720p), more than its whole body.
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "measured: a call costs more than the body"
+)]
+fn consider_exact<B: CodecBackend>(
+    backend: &mut B,
+    (block, mv, filter): (&Block, Mv, Filter),
+    (measurer, psy): (&Measurer<'_, B>, Option<Psy>),
+    rate: f32,
+    cached_best_cost: &mut Option<f32>,
+    (stats, pixels, energy): (Variance, Option<&[u8]>, Option<u64>),
+) -> (f32, f32, Variance) {
+    let distortion = n_variance::<B>(stats, block) as f32;
+    let base = distortion + rate;
+    // The penalty is never negative: a candidate already at or above
+    // the best cost cannot win, so its prediction energy (a variance
+    // pass, ~3% of P-frame instructions when always measured) is not
+    // needed. The ranking is unchanged.
+    let cost = match psy {
+        Some(psy) if cached_best_cost.is_none_or(|best| base < best) => {
+            let energy = energy.unwrap_or_else(|| measurer.prediction_energy(mv, pixels));
+            base + psy.penalty(energy)
+        }
+        _ => base,
+    };
+    // Mirror rank's strict comparison, including first-candidate
+    // and tie behavior; integer winners need no filtered cache.
+    if cached_best_cost.is_none_or(|best| cost < best) {
+        *cached_best_cost = Some(cost);
+        if let Some(pixels) = pixels {
+            backend.cache_exact_luma(block, mv, filter, pixels, stats);
+        }
+    }
+    (cost, distortion, stats)
+}
+
 fn rank_cached_exact<B: CodecBackend>(
     backend: &mut B,
     block: &Block,
-    (measurer, psy): (&Measurer<'_>, Option<Psy>),
+    (measurer, psy): (&Measurer<'_, B>, Option<Psy>),
     candidates: &[Mv],
     cheap: usize,
     filter: Filter,
@@ -723,28 +773,14 @@ fn rank_cached_exact<B: CodecBackend>(
             return PRUNED;
         }
         let mut consider = |stats: Variance, pixels: Option<&[u8]>, energy: Option<u64>| {
-            let distortion = n_variance(stats, block) as f32;
-            let base = distortion + rate;
-            // The penalty is never negative: a candidate already at or above
-            // the best cost cannot win, so its prediction energy (a variance
-            // pass, ~3% of P-frame instructions when always measured) is not
-            // needed. The ranking is unchanged.
-            let cost = match psy {
-                Some(psy) if cached_best_cost.is_none_or(|best| base < best) => {
-                    let energy = energy.unwrap_or_else(|| measurer.prediction_energy(mv, pixels));
-                    base + psy.penalty(energy)
-                }
-                _ => base,
-            };
-            // Mirror rank's strict comparison, including first-candidate
-            // and tie behavior; integer winners need no filtered cache.
-            if cached_best_cost.is_none_or(|best| cost < best) {
-                cached_best_cost = Some(cost);
-                if let Some(pixels) = pixels {
-                    backend.cache_exact_luma(block, mv, filter, pixels, stats);
-                }
-            }
-            (cost, distortion, stats)
+            consider_exact(
+                backend,
+                (block, mv, filter),
+                (measurer, psy),
+                rate,
+                &mut cached_best_cost,
+                (stats, pixels, energy),
+            )
         };
         if exact {
             measurer.with_exact_prediction(mv, filter, |stats, pixels, energy| {
@@ -766,7 +802,7 @@ struct Psy {
 
 impl Psy {
     /// The term for the measurer's block, or `None` when it is off.
-    fn of(params: &DecisionParams, measurer: &Measurer<'_>) -> Option<Self> {
+    fn of<B: CodecBackend>(params: &DecisionParams, measurer: &Measurer<'_, B>) -> Option<Self> {
         (params.psy_strength > 0.0).then(|| Self {
             strength: params.psy_strength,
             source_energy: measurer.source_energy(),
@@ -794,9 +830,9 @@ struct InterChoice {
 
 /// The residual DC error of `stats` over `block` (`sse - n_variance`, the
 /// part mean-removed ranking ignores), or 0 unless `decision.intra_test_dc`.
-fn dc_error(params: &DecisionParams, stats: Variance, block: &Block) -> f32 {
+fn dc_error<B: CodecBackend>(params: &DecisionParams, stats: Variance, block: &Block) -> f32 {
     if params.intra_test_dc >= 0.5 {
-        (u64::from(stats.sse) - n_variance(stats, block)) as f32
+        (u64::from(stats.sse) - n_variance::<B>(stats, block)) as f32
     } else {
         0.0
     }
@@ -814,7 +850,7 @@ fn dc_error(params: &DecisionParams, stats: Variance, block: &Block) -> f32 {
 /// +0.35dB PSNR-YUV; crowd09 Q47 -1.2% rate at +0.20dB.
 fn intra_or_inter<B: CodecBackend>(
     backend: &B,
-    measurer: &Measurer<'_>,
+    measurer: &Measurer<'_, B>,
     block: &Block,
     lambda: f32,
     params: &DecisionParams,
@@ -898,8 +934,22 @@ fn refine_subpel(
 
 /// `n · variance` of residual statistics over `block`: the sum of squared
 /// residuals minus the squared residual sum over the area.
-pub(crate) fn n_variance(stats: Variance, block: &Block) -> u64 {
-    u64::from(stats.n_variance(block.area() as u32))
+pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64 {
+    let (width, height) = leaf_extent::<B>(block);
+    u64::from(stats.n_variance((width * height) as u32))
+}
+
+/// Width and height of leaf `block` of backend `B`: for square-only
+/// backends ([`CodecBackend::RECTANGULAR_LEAVES`] false) the side twice, so
+/// the compiler sees one value (the square path's cost).
+#[inline]
+pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
+    if B::RECTANGULAR_LEAVES {
+        (block.width(), block.height())
+    } else {
+        let side = block.width();
+        (side, side)
+    }
 }
 
 /// Residual statistics of one block at many vectors, with the source view
@@ -910,7 +960,10 @@ pub(crate) fn n_variance(stats: Variance, block: &Block) -> u64 {
 /// (SVT's `svf`). Reference samples outside the picture repeat its edge:
 /// reconstructions carry extended borders, and vectors that reach past them
 /// use a clamped copy of the reference window.
-pub(crate) struct Measurer<'a> {
+pub(crate) struct Measurer<'a, B: CodecBackend> {
+    /// The backend whose leaves are measured (square-only or not:
+    /// [`leaf_extent`]).
+    backend: PhantomData<fn() -> B>,
     dsp: &'a Dsp,
     src: PlaneView<'a>,
     plane: &'a Plane,
@@ -949,16 +1002,17 @@ const FORBIDDEN_STATS: Variance = Variance {
     sum: 0,
 };
 
-impl<'a> Measurer<'a> {
+impl<'a, B: CodecBackend> Measurer<'a, B> {
     pub(crate) fn new(
         dsp: &'a Dsp,
         source: &'a Picture,
         reference: &'a Picture,
         block: &Block,
     ) -> Self {
-        let (w, h) = (block.width(), block.height());
+        let (w, h) = leaf_extent::<B>(block);
         let plane = reference.plane(PlaneIndex::Y);
         Self {
+            backend: PhantomData,
             dsp,
             src: source
                 .plane(PlaneIndex::Y)
@@ -981,10 +1035,16 @@ impl<'a> Measurer<'a> {
         }
     }
 
+    /// The block's width and height ([`leaf_extent`]).
+    #[inline]
+    fn extent(&self) -> (usize, usize) {
+        leaf_extent::<B>(&self.block)
+    }
+
     /// Whole-sample and exact distortions on every `row_step`th row only
     /// (1 or 2; blocks below 8x8 keep every row).
     pub(crate) fn with_row_step(mut self, row_step: f32) -> Self {
-        let (w, h) = (self.src.width(), self.src.height());
+        let (w, h) = self.extent();
         self.even_rows = (row_step >= 1.5)
             .then(|| BlockSize::new(w, h / 2))
             .flatten();
@@ -1061,12 +1121,13 @@ impl<'a> Measurer<'a> {
         let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
         let before = filter.before() as isize;
         let extra = filter.taps() - 1;
-        let span = (self.src.width() + extra, self.src.height() + extra);
+        let (w, h) = self.extent();
+        let span = (w + extra, h + extra);
         let (x0, y0) = (
             self.block.x as isize + dx as isize - before,
             self.block.y as isize + dy as isize - before,
         );
-        let area = self.src.width() * self.src.height();
+        let area = w * h;
         if let Some(buffer) = self.prediction {
             let mut buffer = buffer.borrow_mut();
             if buffer.len() < area {
@@ -1096,7 +1157,7 @@ impl<'a> Measurer<'a> {
         fy: usize,
         pred: &mut [u8],
     ) -> (Variance, Option<u64>) {
-        let (w, h) = (self.src.width(), self.src.height());
+        let (w, h) = self.extent();
         let mut dst = PlaneViewMut::new(pred, w, w, h).expect("block fits");
         if let Some(window) = self.plane.region(x0, y0, span_w, span_h) {
             self.dsp
@@ -1112,7 +1173,8 @@ impl<'a> Measurer<'a> {
             let measured = self
                 .dsp
                 .variance_energy(self.size, &self.src, &dst.as_view());
-            let area = (self.src.width() * self.src.height()) as u32;
+            let (w, h) = self.extent();
+            let area = (w * h) as u32;
             (
                 measured.residual,
                 Some(u64::from(measured.prediction.n_variance(area))),
@@ -1139,7 +1201,7 @@ impl<'a> Measurer<'a> {
         let block = &self.block;
         let energy = self
             .source_moments
-            .filter(|_| block.is_square())
+            .filter(|_| !B::RECTANGULAR_LEAVES || block.is_square())
             .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_width))
             .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
         self.source_energy.set(Some(energy));
@@ -1150,7 +1212,7 @@ impl<'a> Measurer<'a> {
     /// caller holds them (exact sub-sample predictions), otherwise the
     /// whole-sample reference block; 0 for vectors intra refresh forbids.
     fn prediction_energy(&self, mv: Mv, pixels: Option<&[u8]>) -> u64 {
-        let (w, h) = (self.src.width(), self.src.height());
+        let (w, h) = self.extent();
         let energy = |view: &PlaneView<'_>| ac_energy(self.dsp, self.size, view);
         if let Some(pixels) = pixels {
             return energy(&PlaneView::new(pixels, w, w, h).expect("prediction covers the block"));
@@ -1216,8 +1278,8 @@ impl<'a> Measurer<'a> {
     fn inside(&self, x: isize, y: isize) -> bool {
         x >= 0
             && y >= 0
-            && (x as usize) + self.src.width() < self.padded.width()
-            && (y as usize) + self.src.height() < self.padded.height()
+            && (x as usize) + self.extent().0 < self.padded.width()
+            && (y as usize) + self.extent().1 < self.padded.height()
     }
 
     /// Residual statistics of the block at `mv`.
@@ -1225,7 +1287,7 @@ impl<'a> Measurer<'a> {
         if !self.allows(mv) {
             return FORBIDDEN_STATS;
         }
-        let (w, h) = (self.src.width(), self.src.height());
+        let (w, h) = self.extent();
         let (dx, dy) = mv.full_pel();
         // Every vector reads a (w + 1) x (h + 1) window: within the padded
         // plane it is measured in place, otherwise from a clamped copy.
@@ -1294,15 +1356,15 @@ static ZEROS: [u8; 64 * 64] = [0; 64 * 64];
 /// `n · variance` of the source luma of `block`: the residual variance of a
 /// flat (DC) prediction, used as intra's distortion when ranking. The
 /// variance kernel against a zero block gives the plain sums of the source.
-pub(crate) fn source_variance(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
-    let (w, h) = (block.width(), block.height());
+pub(crate) fn source_variance<B: CodecBackend>(dsp: &Dsp, source: &Picture, block: &Block) -> u64 {
+    let (w, h) = leaf_extent::<B>(block);
     let size = BlockSize::new(w, h).expect("partition blocks are kernel sizes");
     let src = source
         .plane(PlaneIndex::Y)
         .region(block.x as isize, block.y as isize, w, h)
         .expect("block inside the picture");
     let zeros = PlaneView::new(&ZEROS, 64, w, h).expect("64x64 covers every block");
-    n_variance(dsp.variance(size, &src, &zeros), block)
+    n_variance::<B>(dsp.variance(size, &src, &zeros), block)
 }
 
 #[cfg(test)]
@@ -1310,8 +1372,8 @@ mod tests {
     use super::*;
 
     fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
-        n_variance(
-            Measurer::new(&Dsp::new(), source, reference, block).measure(mv),
+        n_variance::<RankingCacheBackend>(
+            Measurer::<RankingCacheBackend>::new(&Dsp::new(), source, reference, block).measure(mv),
             block,
         )
     }
@@ -1360,11 +1422,16 @@ mod tests {
         let max_full_pel = i16::MAX - (MV_UNITS_PER_SAMPLE as i16 - 1);
         for edge in [i16::MIN, max_full_pel] {
             let mut calls = 0;
-            let best = best_integer_neighbor(Mv { x: edge, y: edge }, 100.0, &block, |mv| {
-                assert!(mv.is_full_pel());
-                calls += 1;
-                Variance { sum: 0, sse: 100 }
-            });
+            let best = best_integer_neighbor::<RankingCacheBackend>(
+                Mv { x: edge, y: edge },
+                100.0,
+                &block,
+                |mv| {
+                    assert!(mv.is_full_pel());
+                    calls += 1;
+                    Variance { sum: 0, sse: 100 }
+                },
+            );
             assert_eq!(calls, 2);
             assert!(best.is_none());
         }
@@ -1374,13 +1441,13 @@ mod tests {
     fn integer_probe_stops_when_zero_variance_cannot_be_improved() {
         let block = Block::square(0, 0, 4);
         assert!(
-            best_integer_neighbor(Mv::ZERO, 0.0, &block, |_| {
+            best_integer_neighbor::<RankingCacheBackend>(Mv::ZERO, 0.0, &block, |_| {
                 panic!("zero-variance seed must not probe")
             })
             .is_none()
         );
         let mut calls = 0;
-        let winner = best_integer_neighbor(Mv::ZERO, 100.0, &block, |_| {
+        let winner = best_integer_neighbor::<RankingCacheBackend>(Mv::ZERO, 100.0, &block, |_| {
             calls += 1;
             Variance { sse: 0, sum: 0 }
         })
@@ -1394,7 +1461,7 @@ mod tests {
     fn integer_probe_keeps_strict_ties_and_returns_measured_statistics() {
         let block = Block::square(0, 0, 4);
         let mut calls = Vec::new();
-        let best = best_integer_neighbor(Mv::ZERO, 100.0, &block, |mv| {
+        let best = best_integer_neighbor::<RankingCacheBackend>(Mv::ZERO, 100.0, &block, |mv| {
             calls.push(mv);
             Variance {
                 sum: 0,
@@ -1417,8 +1484,11 @@ mod tests {
             ))
         );
         assert!(
-            best_integer_neighbor(Mv::ZERO, 100.0, &block, |_| Variance { sum: 0, sse: 100 })
-                .is_none()
+            best_integer_neighbor::<RankingCacheBackend>(Mv::ZERO, 100.0, &block, |_| Variance {
+                sum: 0,
+                sse: 100
+            })
+            .is_none()
         );
         let defaults = DecisionParams::default();
         assert_eq!(defaults.codec_fullpel_probe, 1.0);
@@ -1588,7 +1658,7 @@ mod tests {
         let source = picture_with(|y, x| (((x + 1) * 13 + y * 7 + ((x + 1) ^ y) * 3) % 251) as u8);
         let dsp = Dsp::new();
         let block = Block::square(8, 8, 3);
-        let measurer = Measurer::new(&dsp, &source, &reference, &block);
+        let measurer = Measurer::<RankingCacheBackend>::new(&dsp, &source, &reference, &block);
         assert_eq!(measurer.measure(Mv { x: 4, y: 0 }).sse, 0);
         let mut backend = RankingCacheBackend { saved: None };
         let params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());

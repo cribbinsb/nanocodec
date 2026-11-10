@@ -98,6 +98,13 @@ impl PreAnalysis {
     /// Cells overhanging the picture edge hold replicated border samples, so
     /// callers use it only for blocks inside the analysed picture.
     #[must_use]
+    // Always inlined into mode decision: as a call it cost H.264 ~0.1% of
+    // its instructions (callgrind, h264-faster crowd 720p).
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: the call costs more than the body"
+    )]
     pub fn luma_energy(&self, x: usize, y: usize, log2_size: u8) -> Option<u64> {
         let cells = 1usize << log2_size.checked_sub(BLOCK_LOG2)?;
         let (col0, row0) = (x / BLOCK, y / BLOCK);

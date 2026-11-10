@@ -91,7 +91,7 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
                 .backend
                 .intra_leaf_cost(self.source, node)
                 .expect("transform planning is resolved only for supporting backends"),
-            _ => source_variance(self.dsp, self.source, node) as f32,
+            _ => source_variance::<B>(self.dsp, self.source, node) as f32,
         };
         distortion + self.lambda() * self.backend.partition_bits(node, false)
     }

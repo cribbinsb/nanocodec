@@ -46,8 +46,9 @@
 //!   (`planner.rect_motion_gate`: every search vector of one leaf differs
 //!   from every one of the next by that many samples): leaves predicted by
 //!   about one vector rarely repay the extra block's bits;
-//! - its measurement stops as soon as the summed cost reaches the plan it
-//!   competes with (costs are nonnegative, so this is exact).
+//! - its measurement stops as soon as the summed cost (times
+//!   `planner.rect_bias`) reaches the plan it competes with (costs are
+//!   nonnegative, so this is exact).
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -166,7 +167,7 @@ impl<B: CodecBackend> Planner<'_, B> {
                 stats,
             )
         });
-        let is_static = leaf.is_some() && self.pre.is_some_and(|pre| is_static(pre, &node));
+        let is_static = leaf.is_some() && self.pre.is_some_and(|pre| is_static::<B>(pre, &node));
         if is_static {
             return leaf.map_or((0.0, Partition::Leaf(None)), |(cost, stats)| {
                 (cost, Partition::Leaf(Some(stats)))
@@ -229,7 +230,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         leaf_cost: f32,
         best: (f32, Partition),
     ) -> (f32, Partition) {
-        if !self.shapes {
+        if !B::RECTANGULAR_LEAVES || !self.shapes {
             return best;
         }
         let shapes = self.backend.partition_shapes(node);
@@ -244,6 +245,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         };
         let min_side = (self.params.rect_min_log2.round() as u8).max(self.backend.min_block_log2());
         let lambda = self.backend.lambda() * self.params.lambda_scale;
+        let bias = self.params.rect_bias / 1000.0;
         let mut chosen = None;
         for shape in shapes.iter() {
             if shape.log2_min_side(node.log2_size()) < min_side {
@@ -259,15 +261,15 @@ impl<B: CodecBackend> Planner<'_, B> {
                 * (self.backend.shape_bits(node, shape) + parts.len() as f32 * self.leaf_bits());
             let mut stats = [None; MAX_SHAPE_PARTS];
             for (slot, part) in stats.iter_mut().zip(parts) {
-                if cost >= bound {
+                if bias * cost >= bound {
                     break;
                 }
                 let (distortion, part_stats) = self.distortion(part);
                 cost += distortion;
                 *slot = Some(part_stats);
             }
-            if cost < bound {
-                bound = cost;
+            if bias * cost < bound {
+                bound = bias * cost;
                 chosen = Some((cost, Partition::Shaped(shape, Box::new(stats))));
             }
         }
@@ -345,7 +347,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         };
         let distortion = [stats.search, stats.zero]
             .iter()
-            .map(|&s| n_variance(s, node) as f32)
+            .map(|&s| n_variance::<B>(s, node) as f32)
             .fold(f32::MAX, f32::min)
             .min(cap);
         (distortion, stats)
@@ -353,13 +355,13 @@ impl<B: CodecBackend> Planner<'_, B> {
 
     /// The best of rectangular `node`'s tiling-square search vectors
     /// ([`search_vectors`]) by residual variance, with its statistics.
-    fn best_search_vector(&self, measurer: &Measurer<'_>, node: &Block) -> (Mv, Variance) {
+    fn best_search_vector(&self, measurer: &Measurer<'_, B>, node: &Block) -> (Mv, Variance) {
         let mut vectors = [Mv::ZERO; MAX_TILING_SQUARES];
         let count = search_vectors(self.motion, node, &mut vectors);
         vectors[..count]
             .iter()
             .map(|&mv| (mv, measurer.measure(mv)))
-            .min_by_key(|&(_, stats)| n_variance(stats, node))
+            .min_by_key(|&(_, stats)| n_variance::<B>(stats, node))
             .expect("a block has a tiling square")
     }
 
@@ -459,6 +461,7 @@ mod tests {
         shapes: bool,
     }
     impl CodecBackend for ShapeBackend {
+        const RECTANGULAR_LEAVES: bool = true;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
             Ok(Self { shapes: true })
         }

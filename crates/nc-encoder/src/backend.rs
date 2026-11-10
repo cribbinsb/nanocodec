@@ -346,12 +346,20 @@ pub trait CodecBackend {
         0.0
     }
 
+    /// Whether this backend can receive rectangular leaves (it declares
+    /// [`CodecBackend::partition_shapes`]). The engine's per-leaf
+    /// arithmetic is monomorphised on it: for square-only backends a leaf's
+    /// width is its height at compile time, so they keep the square path's
+    /// cost (callgrind: the general width/height path cost H.264 +0.35%).
+    const RECTANGULAR_LEAVES: bool = false;
+
     /// The rectangular partitions (`shape.rs`) this backend can code for
     /// square inter-frame `node` as leaves, besides the quadtree split.
     /// The engine plans them only on inter frames, only for nodes wholly
     /// inside the picture, and never under intra refresh. Rectangular
     /// leaves are always predicted inter: the engine never chooses intra
-    /// for them. None by default, which keeps the square quadtree.
+    /// for them. None by default, which keeps the square quadtree; a
+    /// backend declaring shapes sets [`CodecBackend::RECTANGULAR_LEAVES`].
     fn partition_shapes(&self, node: &Block) -> crate::ShapeSet {
         let _ = node;
         crate::ShapeSet::EMPTY

@@ -179,6 +179,8 @@ pub struct VvcBackend {
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
+    // Multi-type tree leaves (`vvc.mtt`) are rectangular.
+    const RECTANGULAR_LEAVES: bool = true;
     // Depth removal (dropping blocks below 32x32 where the motion analysis
     // says they barely help) only at coarse quantizers, as HEVC Default:
     // the analysis statistics it reads are per 64x64 superblock, so it acts
