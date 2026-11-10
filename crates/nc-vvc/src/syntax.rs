@@ -8,7 +8,7 @@ use crate::{
     cabac::CabacWriter,
     coeff::Bins,
     contexts::Contexts,
-    motion::{Amvr, MAX_MERGE_CANDIDATES, Motion, Mv16, Predictors},
+    motion::{Amvr, Motion, Mv16, Predictors},
     transform_tree,
 };
 use nc_common::decode::Result;
@@ -280,7 +280,7 @@ fn merge_data(
             subblock_merge_index(w, c, index).expect("valid sub-block merge index");
         }
         (InterSyntax::Merge(index), None) => {
-            merge_index(w, c, index).expect("valid merge index");
+            merge_index(w, c, tools.merge_candidates, index).expect("valid merge index");
         }
         _ => unreachable!("merge_data codes a merge"),
     }
@@ -357,17 +357,32 @@ pub(crate) fn affine_flags(
     io.bin(&mut c.affine_type, six == Some(true)).map(Some)
 }
 
-/// §7.3.10.7 `merge_idx`: truncated unary up to `MaxNumMergeCand` − 1, the
-/// first bin context coded (§9.3.4.2, Table 132). With two candidates
-/// (`motion::MAX_MERGE_CANDIDATES`) that first bin is the whole index.
-pub(crate) fn merge_index(io: &mut impl Bins, c: &mut Contexts, index: usize) -> Result<usize> {
-    debug_assert!(index < MAX_MERGE_CANDIDATES);
-    Ok(usize::from(io.bin(&mut c.merge_idx, index > 0)?))
+/// §7.3.11.7 `merge_idx` of a list of `size` (`MaxNumMergeCand`):
+/// truncated unary up to `size` − 1, the first bin context coded, the rest
+/// bypass (§9.3.4.2, Table 132); absent from a one-entry list.
+pub(crate) fn merge_index(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    size: usize,
+    index: usize,
+) -> Result<usize> {
+    debug_assert!(index < size);
+    if size == 1 || !io.bin(&mut c.merge_idx, index > 0)? {
+        return Ok(0);
+    }
+    let mut decoded = 1;
+    while decoded < size - 1 && io.bypass(u32::from(index > decoded), 1)? == 1 {
+        decoded += 1;
+    }
+    Ok(decoded)
 }
 
 /// Estimated bits of [`merge_index`], without changing state.
-pub(crate) fn merge_index_bits(c: &Contexts, index: usize) -> f32 {
-    c.merge_idx.bits(index > 0)
+pub(crate) fn merge_index_bits(c: &Contexts, size: usize, index: usize) -> f32 {
+    if size == 1 {
+        return 0.;
+    }
+    c.merge_idx.bits(index > 0) + index.min(size - 2) as f32
 }
 
 /// The MVD of `mv` from predictor `pred` (both on `amvr`'s grid), in its

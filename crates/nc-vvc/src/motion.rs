@@ -1,10 +1,12 @@
-//! H.266 §8.5.2 spatial merge/AMVP derivation for one-reference CUs, and
-//! the per-8x8 record of coded CUs (with the vectors of their 4x4
-//! sub-blocks) that neighbour derivations, split contexts and deblocking
-//! read. Affine candidate lists are in `affine_candidates`.
+//! H.266 §8.5.2 merge/AMVP derivation for one-reference CUs (spatial,
+//! temporal from `temporal`, history, pairwise average and zero
+//! candidates), and the per-8x8 record of coded CUs (with the vectors of
+//! their 4x4 sub-blocks) that neighbour derivations, split contexts and
+//! deblocking read. Affine candidate lists are in `affine_candidates`.
 //!
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
-//! No temporal MVP or multiple reference indices.
+//! No multiple reference indices.
+use crate::temporal::MotionField;
 use nc_encoder::Block;
 pub(crate) const GRID_SIZE: usize = 8;
 /// Motion is stored per 4x4 sub-block (§8.5.5.9: the affine sub-block).
@@ -13,20 +15,18 @@ pub(crate) const SUB_BLOCK: usize = 4;
 const SUBS_PER_CELL: usize = GRID_SIZE / SUB_BLOCK;
 use nc_encoder::Mv;
 
-/// `MaxNumMergeCand`, signalled in the SPS (`sps_six_minus_max_num_merge_cand`).
-/// Two, as HEVC's backend: the second candidate costs one context bin.
-pub(crate) const MAX_MERGE_CANDIDATES: usize = 2;
+/// The largest `MaxNumMergeCand` (§7.4.3.4: `sps_six_minus_max_num_merge_cand`
+/// codes 6 minus it).
+pub(crate) const MAX_MERGE_CANDIDATES: usize = 6;
 /// §8.5.2.6: history candidates fill the list up to one short of its size;
 /// they are compared with A1 and B1 only for the two most recent entries.
 const HISTORY_PRUNED_ENTRIES: usize = 2;
 /// §8.5.2.3: B2 is considered only while fewer spatial candidates than this
 /// have entered the list.
 const SPATIAL_BEFORE_B2: usize = 4;
-// §8.5.2.4's pairwise average is appended only to a list holding two or
-// more candidates and still short of its size; with two entries it never
-// is, so the derivation below has no pairwise candidate, and `merge_idx`
-// is a single bin (`syntax::merge_index`).
-const _: () = assert!(MAX_MERGE_CANDIDATES == 2);
+// The collocated field has the grid's cell granularity: a cell's first
+// sub-block vector is the field's entry (`MotionGrid::commit_motion_field`).
+const _: () = assert!(GRID_SIZE == 1 << crate::temporal::FIELD_LOG2);
 /// §8.8.3.5: a vector difference of half a luma sample (in sixteenths) or
 /// more across an edge gives it boundary strength 1.
 const DEBLOCK_MOTION_STEP: i32 = 8;
@@ -112,10 +112,39 @@ pub(crate) struct CuContexts {
     pub mpm: [u8; 6],
 }
 
+/// A regular merge list (§8.5.2.2) of `MaxNumMergeCand` entries, in
+/// `merge_idx` order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MergeList {
+    mvs: [Mv16; MAX_MERGE_CANDIDATES],
+    len: usize,
+}
+
+impl MergeList {
+    /// The list's candidates.
+    pub(crate) fn as_slice(&self) -> &[Mv16] {
+        &self.mvs[..self.len]
+    }
+
+    /// The `merge_idx` of the first candidate equal to `mv`.
+    pub(crate) fn position(&self, mv: Mv16) -> Option<usize> {
+        self.as_slice()
+            .iter()
+            .position(|&candidate| candidate == mv)
+    }
+}
+
+impl std::ops::Index<usize> for MergeList {
+    type Output = Mv16;
+    fn index(&self, index: usize) -> &Mv16 {
+        &self.as_slice()[index]
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Predictors {
     /// The regular merge list (§8.5.2.2), `merge_idx` order.
-    pub merge: [Mv16; MAX_MERGE_CANDIDATES],
+    pub merge: MergeList,
     /// The AMVP predictors at each [`Amvr`] precision.
     pub amvp: [[Mv16; 2]; Amvr::ALL.len()],
     pub skip_ctx: usize,
@@ -257,24 +286,50 @@ pub(crate) struct MotionGrid {
     cells: Vec<Option<Cell>>,
     // Normative five-entry history, oldest first. AMVP examines up to four.
     history: Vec<Mv16>,
+    /// `MaxNumMergeCand`.
+    merge_candidates: usize,
+    /// The motion of the last committed picture: the next picture's
+    /// collocated picture.
+    collocated: MotionField,
+    /// Whether this picture uses temporal candidates
+    /// (`ph_temporal_mvp_enabled_flag`).
+    temporal: bool,
 }
 impl MotionGrid {
-    /// A grid for a `width` x `height` coded picture of `1 << ctu_log2` CTUs.
-    pub(crate) fn new(width: usize, height: usize, ctu_log2: u8) -> Self {
+    /// A grid for a `width` x `height` coded picture of `1 << ctu_log2`
+    /// CTUs, with merge lists of `merge_candidates` (`MaxNumMergeCand`).
+    pub(crate) fn new(width: usize, height: usize, ctu_log2: u8, merge_candidates: usize) -> Self {
+        debug_assert!((1..=MAX_MERGE_CANDIDATES).contains(&merge_candidates));
         let cols = width.div_ceil(GRID_SIZE);
         Self {
             ctu_log2,
             cols,
             cells: vec![None; cols * height.div_ceil(GRID_SIZE)],
             history: Vec::with_capacity(5),
+            merge_candidates,
+            collocated: MotionField::new(width, height),
+            temporal: false,
         }
     }
     pub(crate) fn ctu_size(&self) -> usize {
         1 << self.ctu_log2
     }
-    pub(crate) fn reset(&mut self) {
+    /// Start a picture, with (`temporal`) or without temporal candidates
+    /// from the last committed picture.
+    pub(crate) fn reset(&mut self, temporal: bool) {
         self.cells.fill(None);
         self.history.clear();
+        self.temporal = temporal;
+    }
+
+    /// Keep the coded picture's motion as the next picture's collocated
+    /// motion (§8.5.2.11), once the picture is final.
+    pub(crate) fn commit_motion_field(&mut self) {
+        self.collocated.store(
+            self.cells
+                .iter()
+                .map(|cell| cell.and_then(|c| c.mv).map(|mvs| mvs[0])),
+        );
     }
     pub(crate) fn begin_ctu(&mut self, x: usize) {
         // §8.5.2.16: history is reset at the start of each tile CTU row.
@@ -495,9 +550,10 @@ impl MotionGrid {
         let right = self.mv_at(x + w, y - 1);
         let below = self.mv_at(x - 1, y + h);
         let corner = self.mv_at(x - 1, y - 1);
-        let merge = self.merge_list([above, left, right, below, corner]);
+        let temporal = self.temporal_candidate(block);
+        let merge = self.merge_list([above, left, right, below, corner], temporal);
         let spatial = [below.or(left), right.or(above).or(corner)];
-        let amvp = Amvr::ALL.map(|amvr| self.amvp_list(spatial, amvr));
+        let amvp = Amvr::ALL.map(|amvr| self.amvp_list(spatial, temporal, amvr));
         let left = self.get(x - 1, y);
         let above = self.get(x, y - 1);
         Predictors {
@@ -513,10 +569,33 @@ impl MotionGrid {
                 + usize::from(self.is_affine(x, y - 1)),
         }
     }
+    /// The collocated vector of `block` (§8.5.2.11), if this picture uses
+    /// temporal candidates.
+    pub(crate) fn temporal_candidate(&self, block: &Block) -> Option<Mv16> {
+        self.temporal
+            .then(|| self.collocated.candidate(block, self.ctu_log2))
+            .flatten()
+    }
+
+    /// The collocated vector below and right of `block` alone, if this
+    /// picture uses temporal candidates (§8.5.5.6's bottom-right control
+    /// point).
+    pub(crate) fn temporal_corner(&self, block: &Block) -> Option<Mv16> {
+        self.temporal
+            .then(|| self.collocated.bottom_right(block, self.ctu_log2))
+            .flatten()
+    }
+
     /// §8.5.2.8-8.5.2.9: the AMVP list from the left (A) and above (B)
     /// spatial predictors at precision `amvr`: both rounded to it, B dropped
-    /// when equal to A, then history (rounded, not deduplicated), then zero.
-    fn amvp_list(&self, [a, b]: [Option<Mv16>; 2], amvr: Amvr) -> [Mv16; 2] {
+    /// when equal to A, then the collocated vector `temporal` (rounded),
+    /// then history (rounded, not deduplicated), then zero.
+    fn amvp_list(
+        &self,
+        [a, b]: [Option<Mv16>; 2],
+        temporal: Option<Mv16>,
+        amvr: Amvr,
+    ) -> [Mv16; 2] {
         let mut candidates = Candidates::default();
         let (a, b) = (a.map(|v| amvr.round(v)), b.map(|v| amvr.round(v)));
         if let Some(v) = a {
@@ -526,6 +605,11 @@ impl MotionGrid {
             && a != Some(v)
         {
             candidates.push(v);
+        }
+        if let Some(v) = temporal
+            && !candidates.full()
+        {
+            candidates.push(amvr.round(v));
         }
         // Only already coded spatial cells are available.
         for &v in self.history.iter().take(4) {
@@ -538,32 +622,48 @@ impl MotionGrid {
     }
 
     /// §8.5.2.2-8.5.2.6: the regular merge list from the spatial neighbours'
-    /// vectors `[B1, A1, B0, A0, B2]` (None: unavailable or intra), then
-    /// history, then zero vectors. One reference picture: equal vectors are
+    /// vectors `[B1, A1, B0, A0, B2]` (None: unavailable or intra), then the
+    /// collocated vector `temporal`, history, the pairwise average of the
+    /// first two and zero vectors. One reference picture: equal vectors are
     /// equal motion.
-    fn merge_list(&self, [b1, a1, b0, a0, b2]: [Option<Mv16>; 5]) -> [Mv16; MAX_MERGE_CANDIDATES] {
+    fn merge_list(
+        &self,
+        [b1, a1, b0, a0, b2]: [Option<Mv16>; 5],
+        temporal: Option<Mv16>,
+    ) -> MergeList {
+        let size = self.merge_candidates;
         let differs =
             |candidate: Option<Mv16>, other: Option<Mv16>| candidate.filter(|&v| other != Some(v));
         let spatial = [b1, differs(a1, b1), differs(b0, b1), differs(a0, a1)];
         let b2 = (spatial.iter().flatten().count() < SPATIAL_BEFORE_B2)
             .then(|| differs(differs(b2, a1), b1))
             .flatten();
-        let mut list = Candidates::default();
-        for v in spatial.into_iter().chain([b2]).flatten() {
-            if list.full() {
-                break;
+        // Unfilled entries are the zero candidates (one reference index).
+        let mut list = MergeList {
+            mvs: [Mv16::ZERO; MAX_MERGE_CANDIDATES],
+            len: size,
+        };
+        let mut len = 0;
+        for v in spatial.into_iter().chain([b2, temporal]).flatten() {
+            if len == size {
+                return list;
             }
-            list.push(v);
+            list.mvs[len] = v;
+            len += 1;
         }
         for (age, &v) in self.history.iter().rev().enumerate() {
-            if list.len >= MAX_MERGE_CANDIDATES - 1 {
+            if len + 1 >= size {
                 break;
             }
             if age >= HISTORY_PRUNED_ENTRIES || (a1 != Some(v) && b1 != Some(v)) {
-                list.push(v);
+                list.mvs[len] = v;
+                len += 1;
             }
         }
-        list.padded()
+        if len >= 2 && len < size {
+            list.mvs[len] = pairwise_average(list.mvs[0], list.mvs[1]);
+        }
+        list
     }
 
     /// Record coded CU `block` (`motion` `None` for intra) and its
@@ -650,6 +750,16 @@ pub(crate) struct Edge {
     pub affine: [bool; 2],
 }
 
+/// §8.5.2.4 with §8.5.2.14 rounding (right shift 1, ties towards zero):
+/// the average of two candidates' vectors.
+fn pairwise_average(a: Mv16, b: Mv16) -> Mv16 {
+    let half = |sum: i32| (sum + 1 - i32::from(sum >= 0)) >> 1;
+    Mv16 {
+        x: half(a.x + b.x),
+        y: half(a.y + b.y),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -660,6 +770,14 @@ mod tests {
         assert!(std::mem::size_of::<Option<super::Cell>>() <= 84);
     }
     use super::*;
+
+    #[test]
+    fn pairwise_average_rounds_towards_zero() {
+        let mv = |x: i32, y: i32| Mv16 { x, y };
+        assert_eq!(pairwise_average(mv(16, -24), mv(8, 8)), mv(12, -8));
+        assert_eq!(pairwise_average(mv(4, -4), mv(0, 0)), mv(2, -2));
+        assert_eq!(pairwise_average(mv(3, -3), mv(0, 0)), mv(1, -1));
+    }
 
     #[test]
     fn amvr_rounding_ties_towards_zero() {

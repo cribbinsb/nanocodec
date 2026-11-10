@@ -153,6 +153,11 @@ nc_encoder::param_group! {
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
         mtt: 0.0, [0.0, 2.0],
             "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
+        // Default off until screened (docs/handoff/vvc.md "vvc-tmvp").
+        temporal_mvp: 0.0, [0.0, 1.0],
+            "1 enables temporal motion vector prediction (sps_temporal_mvp_enabled_flag): merge and AMVP lists also hold the vector of the previous picture's block below-right of (or at the centre of) the CU: cheaper motion where it continues, a few more candidates to evaluate",
+        merge_candidates: headers::DEFAULT_MERGE_CANDIDATES as f32, [1.0, 6.0],
+            "regular merge list size (MaxNumMergeCand): spatial, temporal, history, pairwise average and zero candidates; each further index costs a bypass bin: more merge choices, more candidates to evaluate",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
             "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
     }
@@ -349,6 +354,9 @@ pub struct VvcBackend {
     colour: nc_common::ColourInfo,
     key_qp_offset: i32,
     rate_control: bool,
+    /// The intra-refresh window of the current frame (`set_refresh`), if
+    /// any: then it uses no temporal candidates.
+    refresh: Option<nc_encoder::RefreshWindow>,
     inter: bool,
     poc: u8,
     next_poc: u8,
@@ -416,6 +424,8 @@ impl VvcParams {
             isp: self.isp >= 0.5,
             dep_quant: self.dep_quant >= 0.5,
             affine: self.affine_tool(),
+            temporal_mvp: self.temporal_mvp >= 0.5,
+            merge_candidates: self.merge_candidates.round() as usize,
         }
     }
 
@@ -568,26 +578,7 @@ impl CodecBackend for VvcBackend {
         self.block_qp = Some(block_qp::BlockQp::new());
     }
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
-        if config.codec != Codec::Vvc {
-            return Err(ConfigError::Unsupported("VvcBackend requires Codec::Vvc"));
-        }
-        if config.width > headers::MAX_DIMENSION || config.height > headers::MAX_DIMENSION {
-            return Err(ConfigError::Unsupported(
-                "experimental VVC dimensions are limited to 4096",
-            ));
-        }
-        if config.quantizer > headers::MAX_QP {
-            return Err(ConfigError::Quantizer {
-                value: config.quantizer,
-                min: 0,
-                max: headers::MAX_QP,
-            });
-        }
-        if config.signal.timing != TimingSignal::Nominal {
-            return Err(ConfigError::Unsupported(
-                "experimental VVC has no HRD timing yet",
-            ));
-        }
+        check_config(config)?;
         let params = VvcParams::from_overrides(&config.params);
         let ctu_size = params.ctu_size.round() as usize;
         let ctu_log2 = ctu_size.ilog2() as u8;
@@ -623,6 +614,7 @@ impl CodecBackend for VvcBackend {
                     + params.key_qp_offset_delta.round() as i32
             }),
             rate_control: false,
+            refresh: None,
             chroma_search: params.chroma_search >= 0.5,
             sao_search: SaoSearch::new(&params),
             key_intra_search: params.key_intra_search(),
@@ -653,7 +645,12 @@ impl CodecBackend for VvcBackend {
             next_poc: 0,
             lambda: 1.,
             dsp: Dsp::new(),
-            motion: MotionGrid::new(geometry.coded_width, geometry.coded_height, ctu_log2),
+            motion: MotionGrid::new(
+                geometry.coded_width,
+                geometry.coded_height,
+                ctu_log2,
+                params.tools().merge_candidates,
+            ),
             block_qp: None,
         })
     }
@@ -742,7 +739,7 @@ impl CodecBackend for VvcBackend {
     // neighbours) are not offered: the engine prices quarter samples only.
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let p = self.cache_predictors(block);
-        out.extend(p.merge.iter().filter_map(|mv| mv.quarter()));
+        out.extend(p.merge.as_slice().iter().filter_map(|mv| mv.quarter()));
         out.extend(
             p.amvp[crate::motion::Amvr::Quarter as usize]
                 .iter()
@@ -783,6 +780,9 @@ impl CodecBackend for VvcBackend {
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
     }
+    fn set_refresh(&mut self, window: Option<&nc_encoder::RefreshWindow>) {
+        self.refresh = window.cloned();
+    }
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
             (i64::from(plan.quantizer) - i64::from(self.key_qp_offset))
@@ -801,7 +801,7 @@ impl CodecBackend for VvcBackend {
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         self.begin_block_qp_frame();
-        self.motion.reset();
+        self.motion.reset(self.temporal_mvp());
         self.current = None;
         self.cached_luma = None;
     }
@@ -997,8 +997,12 @@ impl CodecBackend for VvcBackend {
         }
     }
     fn commit_frame(&mut self) {
-        // Recode attempts and dropped frames must not advance the reference POC.
+        // Recode attempts and dropped frames must not advance the reference
+        // POC or replace the collocated motion.
         self.next_poc = self.poc.wrapping_add(1);
+        if self.tools.temporal_mvp {
+            self.motion.commit_motion_field();
+        }
         let samples = self.geometry.coded_width * self.geometry.coded_height;
         self.inter_intra_search.commit(self.inter, samples);
         if let Some(classes) = self.sao_search.pending.take() {
@@ -1079,6 +1083,7 @@ impl CodecBackend for VvcBackend {
             self.poc,
             self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
             self.block_qp.is_some(),
+            self.tools.temporal_mvp.then(|| self.temporal_mvp()),
         );
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();
@@ -1112,9 +1117,34 @@ impl CodecBackend for VvcBackend {
     }
 }
 
+/// Reject what this backend cannot code of `config` (before its parameters).
+fn check_config(config: &EncoderConfig) -> Result<(), ConfigError> {
+    if config.codec != Codec::Vvc {
+        return Err(ConfigError::Unsupported("VvcBackend requires Codec::Vvc"));
+    }
+    if config.width > headers::MAX_DIMENSION || config.height > headers::MAX_DIMENSION {
+        return Err(ConfigError::Unsupported(
+            "experimental VVC dimensions are limited to 4096",
+        ));
+    }
+    if config.quantizer > headers::MAX_QP {
+        return Err(ConfigError::Quantizer {
+            value: config.quantizer,
+            min: 0,
+            max: headers::MAX_QP,
+        });
+    }
+    if config.signal.timing != TimingSignal::Nominal {
+        return Err(ConfigError::Unsupported(
+            "experimental VVC has no HRD timing yet",
+        ));
+    }
+    Ok(())
+}
+
 /// The `merge_idx` of the first merge candidate equal to `mv`.
 fn merge_position(p: &crate::motion::Predictors, mv: Mv16) -> Option<usize> {
-    p.merge.iter().position(|&candidate| candidate == mv)
+    p.merge.position(mv)
 }
 
 /// The encoder's forward rounding offsets, in 1/512 of a step.
@@ -1317,6 +1347,15 @@ impl VvcBackend {
         self.current
             .filter(|(cached, _)| cached == block)
             .map_or_else(|| self.motion.predictors(block), |(_, p)| p)
+    }
+
+    /// Whether the current picture uses temporal candidates
+    /// (`ph_temporal_mvp_enabled_flag`). Not under intra refresh: after a
+    /// loss the decoder's collocated motion differs from the encoder's, so
+    /// a merge index would select a different vector and the clean region
+    /// would not recover (as HEVC's backend).
+    fn temporal_mvp(&self) -> bool {
+        self.tools.temporal_mvp && self.inter && self.refresh.is_none()
     }
 
     /// `block`'s predictors, kept for the engine's following `mode_bits`.

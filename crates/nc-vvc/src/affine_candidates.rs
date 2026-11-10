@@ -1,7 +1,8 @@
 //! H.266 affine candidate lists of one-reference CUs: the sub-block merge
 //! list (§8.5.5.2: inherited, then constructed, then zero models; no
 //! sub-block temporal candidate) and the affine AMVP list (§8.5.5.7), from
-//! the coded neighbours in the `MotionGrid`.
+//! the coded neighbours in the `MotionGrid` and, in pictures using
+//! temporal candidates, the collocated motion.
 //!
 //! Derived from `VVdeC` `UnitTools::getAffineMergeCand`,
 //! `fillAffineMvpCand` and `xInheritedAffineMv` (BSD-3-Clause-Clear;
@@ -34,19 +35,32 @@ pub(crate) fn merge_list(grid: &MotionGrid, cu: &Block, limit: usize, six: bool)
         }
     }
     // Constructed from the corners' vectors (§8.5.5.6): top-left B2, B3,
-    // A2; top-right B1, B0; bottom-left A1, A0 (no temporal corner).
+    // A2; top-right B1, B0; bottom-left A1, A0; bottom-right the collocated
+    // block. 6-parameter models from three corners (a missing top-left,
+    // top-right or bottom-left one completed as the parallelogram's fourth
+    // corner), then 4-parameter models.
     let first =
         |positions: &[(isize, isize)]| positions.iter().find_map(|&(x, y)| grid.mv_at(x, y));
     let lt = first(&[corners.b2, corners.b3, corners.a2]);
     let rt = first(&[corners.b1, corners.b0]);
     let lb = first(&[corners.a1, corners.a0]);
+    let rb = grid.temporal_corner(cu);
+    let fourth = |a: Mv16, b: Mv16, c: Mv16| {
+        Mv16 {
+            x: a.x + b.x - c.x,
+            y: a.y + b.y - c.y,
+        }
+        .clip()
+    };
+    let three = |a: Option<Mv16>, b: Option<Mv16>, c: Option<Mv16>| {
+        six.then(|| a.zip(b).zip(c).map(|((a, b), c)| (a, b, c)))
+            .flatten()
+    };
     let constructed = [
-        six.then(|| {
-            lt.zip(rt)
-                .zip(lb)
-                .map(|((lt, rt), lb)| model([lt, rt, lb], true))
-        })
-        .flatten(),
+        three(lt, rt, lb).map(|(lt, rt, lb)| model([lt, rt, lb], true)),
+        three(lt, rt, rb).map(|(lt, rt, rb)| model([lt, rt, fourth(rb, lt, rt)], true)),
+        three(lt, lb, rb).map(|(lt, lb, rb)| model([lt, fourth(rb, lt, lb), lb], true)),
+        three(rt, lb, rb).map(|(rt, lb, rb)| model([fourth(rt, lb, rb), rt, lb], true)),
         lt.zip(rt)
             .map(|(lt, rt)| model([lt, rt, Mv16::ZERO], false)),
         lt.zip(lb).map(|(lt, lb)| {
@@ -97,12 +111,21 @@ pub(crate) fn amvp_list(grid: &MotionGrid, cu: &Block, six: bool) -> [Model; AFF
             let cp = corner.map(Option::unwrap_or_default);
             list.push(Model { cp, six });
         }
-        // Then translational models from single corners, bottom-left first.
+        // Then translational models from single corners, bottom-left
+        // first, then from the collocated vector.
         for v in corner.into_iter().rev().flatten() {
             if list.len() >= AFFINE_AMVP {
                 break;
             }
             list.push(Model { cp: [v; 3], six });
+        }
+        if list.len() < AFFINE_AMVP
+            && let Some(v) = grid.temporal_candidate(cu)
+        {
+            list.push(Model {
+                cp: [v.round(QUARTER); 3],
+                six,
+            });
         }
     }
     list.resize(

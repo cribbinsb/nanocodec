@@ -30,6 +30,7 @@ mod decoder_syntax;
 mod inter;
 mod inter_cost;
 mod motion;
+mod temporal;
 
 mod coeff;
 mod coeff_contexts;

@@ -131,8 +131,9 @@ impl VvcBackend {
     /// The cheapest regular merge candidate off the quarter-sample grid.
     fn off_grid_merge(&self, s: &Search<'_>) -> Option<(Motion, f32)> {
         let mut best = None;
-        for (index, &candidate) in s.p.merge.iter().enumerate() {
-            if candidate.quarter().is_none() && !s.p.merge[..index].contains(&candidate) {
+        let merge = s.p.merge.as_slice();
+        for (index, &candidate) in merge.iter().enumerate() {
+            if candidate.quarter().is_none() && !merge[..index].contains(&candidate) {
                 let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
                 let satd = s.frame.satd(&vector_prediction(&s.frame, candidate));
                 let cost = satd as f32 + s.satd_lambda * bits;
@@ -267,7 +268,7 @@ impl VvcBackend {
             };
             return c.skip[p.skip_ctx].bits(true)
                 + not_subblock
-                + syntax::merge_index_bits(c, index);
+                + syntax::merge_index_bits(c, self.tools.merge_candidates, index);
         }
         let not_affine = if syntax::affine_signalled(self.tools, cu) {
             c.affine[p.affine_ctx].bits(false)

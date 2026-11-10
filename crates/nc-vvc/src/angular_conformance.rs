@@ -80,7 +80,7 @@ impl ForcedFrame {
             dsp: Dsp::new(),
             source,
             picture: Picture::new(64, 64, 0).unwrap(),
-            grid: MotionGrid::new(64, 64, GEOMETRY.ctu_log2),
+            grid: MotionGrid::new(64, 64, GEOMETRY.ctu_log2, headers::DEFAULT_MERGE_CANDIDATES),
             contexts: Contexts::new(qp, false),
             writer: CabacWriter::new(),
             qp,
@@ -221,7 +221,7 @@ impl ForcedFrame {
         self.writer.encode_terminate(true);
         let mut coded = self.writer.finish();
         coded.trailing_bits();
-        let mut slice = headers::slice(self.qp, false, 0, None, false);
+        let mut slice = headers::slice(self.qp, false, 0, None, false, None);
         slice.extend(coded.into_bytes());
         let mut packet = Vec::new();
         headers::nal(

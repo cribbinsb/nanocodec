@@ -621,3 +621,61 @@ fn adaptive_loop_filter_matches_standard_decoders() {
     }
     assert!(signalled_pictures > 0, "no picture signalled ALF filters");
 }
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn temporal_candidates_and_merge_lists_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Turning and zooming texture: vectors vary across the picture and
+    // continue in time, so collocated, history, pairwise and zero merge
+    // candidates are all chosen; a key mid-stream resets the collocated
+    // motion; a picture edge inside a CTU limits the bottom-right blocks;
+    // multi-type tree leaves and both CTU sizes.
+    for ctu in CTU_SIZES {
+        for (temporal, merge, mtt, affine) in [
+            (1., 2., 0., 0.),
+            (1., 4., 0., 0.),
+            (0., 4., 1., 0.),
+            (1., 6., 1., 0.),
+            (1., 1., 0., 0.),
+            (1., 5., 0., 2.),
+        ] {
+            for qp in [22, 37, 45] {
+                let (width, height) = (200, 136);
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.intra_period = 5;
+                c.params.set("vvc.temporal_mvp", temporal);
+                c.params.set("vvc.merge_candidates", merge);
+                c.params.set("vvc.mtt", mtt);
+                c.params.set("vvc.affine", affine);
+                c.params.set(
+                    "vvc.alf",
+                    std::env::var("ALF").map_or(1., |v| v.parse().unwrap()),
+                );
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..7 {
+                    let source = turning_texture(width, height, frame);
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    let case = format!(
+                        "ctu{ctu} tmvp{temporal} merge{merge} mtt{mtt} affine{affine} qp{qp}"
+                    );
+                    assert!(a == b, "{case} frame{frame}");
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                eprintln!(
+                    "CASE ctu{ctu} tmvp{temporal} merge{merge} mtt{mtt} affine{affine} qp{qp}"
+                );
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}

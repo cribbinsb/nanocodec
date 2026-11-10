@@ -4,7 +4,11 @@
 //! see `THIRD_PARTY.md`). Optional coding tools are disabled explicitly.
 use crate::chroma_qp::ChromaQpTable;
 pub(crate) use crate::coding_tree::Partitioning;
-use nc_common::{BitWriter, nal};
+use nc_common::{
+    BitWriter,
+    decode::{BitReader, DecodeError, Result},
+    nal,
+};
 
 /// §7.4.3.4: `CtbLog2SizeY` is `sps_log2_ctu_size_minus5` + 5; a larger
 /// CTU also signals `sps_max_luma_transform_size_64_flag` (§7.3.2.4).
@@ -77,7 +81,8 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
 }
 
 /// The optional coding tools a stream's SPS enables.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the SPS's flags")]
 pub(crate) struct Tools {
     /// `sps_alf_enabled_flag` (luma: fixed sets or APS filters, `alf.rs`).
     pub alf: bool,
@@ -88,6 +93,27 @@ pub(crate) struct Tools {
     pub dep_quant: bool,
     /// `sps_affine_enabled_flag` and its model (`affine.rs`).
     pub affine: AffineTool,
+    /// `sps_temporal_mvp_enabled_flag` (collocated candidates: `temporal.rs`;
+    /// no sub-block temporal candidates).
+    pub temporal_mvp: bool,
+    /// `MaxNumMergeCand` (`motion::MergeList`), 1 to 6.
+    pub merge_candidates: usize,
+}
+
+/// Two merge candidates, as HEVC's backend: the second costs one context bin.
+pub(crate) const DEFAULT_MERGE_CANDIDATES: usize = 2;
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            alf: false,
+            isp: false,
+            dep_quant: false,
+            affine: AffineTool::Off,
+            temporal_mvp: false,
+            merge_candidates: DEFAULT_MERGE_CANDIDATES,
+        }
+    }
 }
 
 /// The affine motion an SPS enables (§7.4.3.4 `sps_affine_enabled_flag`,
@@ -104,8 +130,6 @@ pub(crate) enum AffineTool {
 }
 
 impl AffineTool {
-    pub(crate) const ALL: [Self; 3] = [Self::Off, Self::FourParameter, Self::SixParameter];
-
     pub(crate) fn enabled(self) -> bool {
         self != Self::Off
     }
@@ -240,14 +264,17 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_bit(true); // RPL1 copies RPL0
     w.put_ue(0); // no SPS RPLs
     w.put_bit(false); // wraparound
-    w.put_bit(false); // temporal MVP
+    w.put_bit(tools.temporal_mvp); // sps_temporal_mvp_enabled_flag
+    if tools.temporal_mvp {
+        w.put_bit(false); // sps_sbtmvp_enabled_flag
+    }
     w.put_bit(true); // AMVR (sps_amvr_enabled_flag)
     w.put_bit(false); // BDOF
     w.put_bit(false); // SMVD
     w.put_bit(false); // DMVR
     w.put_bit(false); // MMVD
     // sps_six_minus_max_num_merge_cand
-    w.put_ue((6 - crate::motion::MAX_MERGE_CANDIDATES) as u32);
+    w.put_ue((crate::motion::MAX_MERGE_CANDIDATES - tools.merge_candidates) as u32);
     w.put_bit(false); // SBT
     w.put_bit(tools.affine.enabled()); // sps_affine_enabled_flag
     if tools.affine.enabled() {
@@ -259,7 +286,7 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     }
     w.put_bit(false); // BCW
     w.put_bit(false); // CIIP
-    if crate::motion::MAX_MERGE_CANDIDATES >= 2 {
+    if tools.merge_candidates >= 2 {
         w.put_bit(false); // sps_gpm_enabled_flag (present from two merge candidates)
     }
     w.put_ue(0); // parallel merge level minus two
@@ -278,6 +305,52 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_bit(false); // virtual boundaries
     w.put_bit(false); // HRD
     w.put_bit(false); // field sequence
+}
+
+/// The tools [`sps_tools`] wrote at `r`, which it leaves at the VUI flag.
+/// Fields this subset fixes are skipped, not checked: the decoder compares
+/// the whole SPS with the one these tools write.
+pub(crate) fn read_sps_tools(r: &mut BitReader<'_>) -> Result<Tools> {
+    let mut tools = Tools::default();
+    r.skip_bits(1)?; // SAO
+    tools.alf = r.read_bit()?;
+    if tools.alf {
+        r.skip_bits(1)?; // CC-ALF
+    }
+    r.skip_bits(6)?; // LMCS, weighted (bi)prediction, LTR, IDR RPL, RPL1 copies RPL0
+    r.read_ue()?; // SPS RPLs
+    r.skip_bits(1)?; // wraparound
+    tools.temporal_mvp = r.read_bit()?;
+    if tools.temporal_mvp {
+        r.skip_bits(1)?; // sub-block TMVP
+    }
+    r.skip_bits(5)?; // AMVR, BDOF, SMVD, DMVR, MMVD
+    let fewer = r.read_ue()? as usize;
+    if fewer >= crate::motion::MAX_MERGE_CANDIDATES {
+        return Err(DecodeError::Malformed("VVC MaxNumMergeCand"));
+    }
+    tools.merge_candidates = crate::motion::MAX_MERGE_CANDIDATES - fewer;
+    r.skip_bits(1)?; // SBT
+    if r.read_bit()? {
+        r.read_ue()?; // sub-block merge candidates
+        tools.affine = if r.read_bit()? {
+            AffineTool::SixParameter
+        } else {
+            AffineTool::FourParameter
+        };
+        r.skip_bits(2)?; // affine AMVR, PROF
+    }
+    r.skip_bits(2)?; // BCW, CIIP
+    if tools.merge_candidates >= 2 {
+        r.skip_bits(1)?; // GPM
+    }
+    r.read_ue()?; // parallel merge level
+    tools.isp = r.read_bit()?;
+    // MRL, MIP, CCLM, chroma collocation (2), palette, IBC, LADF, scaling lists.
+    r.skip_bits(9)?;
+    tools.dep_quant = r.read_bit()?;
+    r.skip_bits(4)?; // sign hiding, virtual boundaries, HRD, field sequence
+    Ok(tools)
 }
 
 pub(crate) fn sps(
@@ -370,13 +443,17 @@ pub(crate) enum SliceAlf {
 }
 
 /// The slice header with its embedded picture header. `alf`: `None` when
-/// the SPS has no ALF; `block_qp`: the PPS enables `cu_qp_delta`.
+/// the SPS has no ALF; `block_qp`: the PPS enables `cu_qp_delta`;
+/// `temporal_mvp`: `ph_temporal_mvp_enabled_flag` of an inter picture,
+/// `None` when the SPS has no TMVP (the collocated picture is the only
+/// reference, so no `sh_collocated_*` syntax follows).
 pub(crate) fn slice(
     qp: u32,
     inter: bool,
     poc: u8,
     alf: Option<SliceAlf>,
     block_qp: bool,
+    temporal_mvp: Option<bool>,
 ) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
@@ -401,6 +478,9 @@ pub(crate) fn slice(
         }
     }
     if inter {
+        if let Some(temporal) = temporal_mvp {
+            w.put_bit(temporal); // ph_temporal_mvp_enabled_flag
+        }
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
         w.put_ue(1); // P slice
         slice_alf(&mut w, alf);

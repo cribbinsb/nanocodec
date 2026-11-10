@@ -38,6 +38,10 @@ pub struct Decoder {
     chroma_qp: Option<ChromaQpTable>,
     /// The SPS's optional tools.
     tools: headers::Tools,
+    /// The coded motion of the picture being decoded and, once it is
+    /// decoded, of the latest picture (the next one's collocated motion);
+    /// `None` until a picture of the SPS's geometry starts.
+    motion: Option<MotionGrid>,
     /// The latest decoded picture (coded size): the next P picture's
     /// reference, and what [`Self::shown`] shows.
     reference: Option<Picture>,
@@ -225,14 +229,19 @@ impl Decoder {
             }
             self.colour = info.colour;
             self.chroma_qp = Some(info.chroma_qp);
+            if self.tools != info.tools {
+                self.motion = None;
+            }
             self.tools = info.tools;
             if changed_profile || self.geometry != Some(info.geometry) {
+                self.motion = None;
                 self.reference = None;
                 self.next_poc = None;
             }
             self.geometry = Some(info.geometry);
         } else {
             let sequence = crate::decoder_headers::Sequence::parse(rbsp)?;
+            self.motion = None;
             if self.general_sequence.as_deref() != Some(&sequence) {
                 self.general_references = None;
                 self.reference = None;
@@ -346,6 +355,43 @@ impl Decoder {
         Ok(picture)
     }
 
+    /// Decode one of our own streams' pictures (`predicted`: a P picture)
+    /// on the canonical path; returns it and its POC.
+    fn decode_own(&mut self, rbsp: &[u8], predicted: bool) -> Result<(Picture, u8)> {
+        let geometry = self
+            .geometry
+            .ok_or(DecodeError::Malformed("slice before SPS"))?;
+        if predicted && !self.reference_border_ready {
+            if let Some(reference) = &mut self.reference {
+                reference.extend_borders();
+            }
+            self.reference_border_ready = true;
+        }
+        let chroma_qp = self
+            .chroma_qp
+            .ok_or(DecodeError::Malformed("slice before SPS"))?;
+        let motion = self.motion.get_or_insert_with(|| {
+            MotionGrid::new(
+                geometry.coded_width,
+                geometry.coded_height,
+                geometry.ctu_log2,
+                self.tools.merge_candidates,
+            )
+        });
+        decode_slice(
+            rbsp,
+            &geometry,
+            &chroma_qp,
+            (self.tools, self.pps_block_qp == Some(true)),
+            predicted,
+            (self.reference.as_ref(), motion),
+            &self.alf_banks,
+            self.next_poc,
+            &self.dsp,
+            &mut self.pictures,
+        )
+    }
+
     fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<()> {
         self.shown = false;
         let mut picture = None;
@@ -406,32 +452,7 @@ impl Decoder {
                     if unit[1] & 7 != 1 {
                         return Err(DecodeError::Unsupported("VVC subset temporal layer"));
                     }
-                    let geometry = self
-                        .geometry
-                        .ok_or(DecodeError::Malformed("slice before SPS"))?;
-                    let predicted = kind == headers::TRAIL_NUT;
-                    if predicted && !self.reference_border_ready {
-                        if let Some(reference) = &mut self.reference {
-                            reference.extend_borders();
-                        }
-                        self.reference_border_ready = true;
-                    }
-                    let chroma_qp = self
-                        .chroma_qp
-                        .ok_or(DecodeError::Malformed("slice before SPS"))?;
-                    let (decoded, poc) = decode_slice(
-                        &rbsp,
-                        &geometry,
-                        &chroma_qp,
-                        (self.tools, self.pps_block_qp == Some(true)),
-                        predicted,
-                        self.reference.as_ref(),
-                        &self.alf_banks,
-                        self.next_poc,
-                        &self.dsp,
-                        &mut self.pictures,
-                    )?;
-                    picture = Some((decoded, poc));
+                    picture = Some(self.decode_own(&rbsp, kind == headers::TRAIL_NUT)?);
                 }
                 _ => {
                     return Err(DecodeError::Unsupported(
@@ -445,6 +466,9 @@ impl Decoder {
         // All-intra streams and the final output need no border work.
         if let Some(replaced) = self.reference.replace(coded) {
             self.pictures.give(replaced);
+        }
+        if let Some(motion) = self.motion.as_mut().filter(|_| self.tools.temporal_mvp) {
+            motion.commit_motion_field();
         }
         self.reference_border_ready = false;
         self.next_poc = Some(poc.wrapping_add(1));
@@ -532,35 +556,11 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let mut r = BitReader::new(bytes);
     r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
-    // `sps_sao_enabled_flag` then `sps_alf_enabled_flag` open the tools.
-    // `sps_isp_enabled_flag`, `sps_dep_quant_enabled_flag` and the affine
-    // flags are found by comparing the whole SPS; the affine flags set
-    // where the VUI starts.
-    let base = headers::Tools {
-        alf: r.read_bits(2)? & 1 != 0,
-        ..headers::Tools::default()
-    };
-    let (tools, colour) = headers::AffineTool::ALL
-        .into_iter()
-        .find_map(|affine| {
-            let mut r = r.clone();
-            let tools = headers::Tools { affine, ..base };
-            let mut written = nc_common::BitWriter::new();
-            headers::sps_tools(&mut written, tools);
-            r.skip_bits(written.bit_len() - 2).ok()?;
-            let colour = read_colour(&mut r).ok()?;
-            [false, true]
-                .into_iter()
-                .flat_map(|isp| [false, true].map(move |dep_quant| (isp, dep_quant)))
-                .map(|(isp, dep_quant)| headers::Tools {
-                    isp,
-                    dep_quant,
-                    ..tools
-                })
-                .find(|&candidate| bytes == headers::sps(&geometry, colour, &chroma_qp, candidate))
-                .map(|tools| (tools, colour))
-        })
-        .ok_or(DecodeError::Unsupported("VVC SPS tools"))?;
+    let tools = headers::read_sps_tools(&mut r)?;
+    let colour = read_colour(&mut r)?;
+    if bytes != headers::sps(&geometry, colour, &chroma_qp, tools) {
+        return Err(DecodeError::Unsupported("VVC SPS tools"));
+    }
     Ok(SequenceInfo {
         geometry,
         colour,
@@ -635,14 +635,20 @@ fn decode_slice(
     chroma_qp: &ChromaQpTable,
     (tools, block_qp): (headers::Tools, bool),
     inter_frame: bool,
-    reference: Option<&Picture>,
+    (reference, motion): (Option<&Picture>, &mut MotionGrid),
     alf_banks: &[Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
     next_poc: Option<u8>,
     dsp: &Dsp,
     pictures: &mut PictureRecycler,
 ) -> Result<(Picture, u8)> {
     let (header, data) = parse_slice_header(bytes, (tools, block_qp), inter_frame, alf_banks)?;
-    let OwnSliceHeader { poc, qp, alf, bank } = header;
+    let OwnSliceHeader {
+        poc,
+        qp,
+        alf,
+        bank,
+        temporal_mvp,
+    } = header;
     if inter_frame && (reference.is_none() || next_poc != Some(poc)) {
         return Err(DecodeError::Malformed(
             "missing or out-of-order VVC reference",
@@ -658,13 +664,13 @@ fn decode_slice(
     // this picture serves as a reference.
     let border = if inter_frame { REFERENCE_BORDER } else { 0 };
     let mut picture = pictures.take(cw, ch, border)?;
-    let mut motion = MotionGrid::new(cw, ch, geometry.ctu_log2);
+    motion.reset(temporal_mvp == Some(true));
     let mut sao = Vec::new();
     let mut alf_decisions: Vec<crate::alf::CtbAlf> = Vec::new();
     let mut slice = SliceDecoder {
         reader: &mut reader,
         contexts: &mut contexts,
-        motion: &mut motion,
+        motion: &mut *motion,
         picture: &mut picture,
         inter_frame,
         reference,
@@ -722,7 +728,7 @@ fn decode_slice(
         frame: [qp, chroma_qp.map(qp)],
         blocks: block_qp_map.as_ref().map(|map| (map, chroma_qp)),
     };
-    crate::filter::apply(dsp, &mut picture, &motion, &deblock_qp);
+    crate::filter::apply(dsp, &mut picture, motion, &deblock_qp);
     crate::sao::apply(dsp, &mut picture, &sao, ctu);
     if alf_decisions.iter().any(Option::is_some) {
         crate::alf::Analysis::new(dsp, &picture, ctu, |ctb| alf_decisions[ctb].is_some()).apply(
@@ -742,6 +748,8 @@ struct OwnSliceHeader<'b> {
     alf: Option<headers::SliceAlf>,
     /// The luma ALF APS bank the slice names, if any.
     bank: Option<&'b crate::alf_aps::SignalledFilters>,
+    /// `ph_temporal_mvp_enabled_flag`; `None` without TMVP in the SPS.
+    temporal_mvp: Option<bool>,
 }
 
 /// Parse the slice header (with its embedded picture header) of one of our
@@ -761,6 +769,9 @@ fn parse_slice_header<'a, 'b>(
         // one bit each, validated by the canonical header below.
         r.skip_bits(1 + usize::from(inter_frame))?;
     }
+    let temporal_mvp = (inter_frame && tools.temporal_mvp)
+        .then(|| r.read_bit())
+        .transpose()?;
     if inter_frame {
         r.skip_bits(4)?; // L1-zero flag, P slice type
     } else if poc != 0 {
@@ -779,11 +790,20 @@ fn parse_slice_header<'a, 'b>(
     let qp = qp as u32;
     r.skip_bits(3)?; // SAO luma/chroma and sign hiding flags, validated by canonical header
     r.trailing_bits()?;
-    let prefix = headers::slice(qp, inter_frame, poc, alf, block_qp);
+    let prefix = headers::slice(qp, inter_frame, poc, alf, block_qp, temporal_mvp);
     if !bytes.starts_with(&prefix) {
         return Err(DecodeError::Unsupported("VVC slice header"));
     }
-    Ok((OwnSliceHeader { poc, qp, alf, bank }, r.remaining_bytes()?))
+    Ok((
+        OwnSliceHeader {
+            poc,
+            qp,
+            alf,
+            bank,
+            temporal_mvp,
+        },
+        r.remaining_bytes()?,
+    ))
 }
 
 struct SliceDecoder<'a, 'b> {

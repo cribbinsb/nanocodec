@@ -118,7 +118,7 @@ fn merge_data(r: &mut Reader<'_>, c: &mut Contexts, n: &Neighbours<'_>) -> Resul
             syntax: InterSyntax::SubblockMerge(index),
         });
     }
-    let index = merge_index(r, c, 0)?;
+    let index = merge_index(r, c, n.tools.merge_candidates, 0)?;
     Ok(Inter {
         motion: Motion::Vector(n.p.merge[index]),
         syntax: InterSyntax::Merge(index),
