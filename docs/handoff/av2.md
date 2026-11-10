@@ -908,6 +908,24 @@ qindex 100, −15 at 160, −18 from 172): proxy-6 J_real +0.4%, PSNR-YUV
 −1.9% but NEG +1.6%, MS-SSIM +1.3%, worst-1% NEG guard (+2.35; bodycam_antare
 +6.9%). A finer luma DC costs AV2 luma AC detail. Code removed.
 
+**λ 0.10 alone** (`av2.lambda_per_step_squared`, 0.135 = AV1's value,
+never retuned for AV2): luma +0.08..+0.09 dB at equal rate on pan,
+crowd and lowlight (fixed QP pan: +0.12 dB Y at equal rate), but chroma
+−0.3 dB as the rate controller's coarser qindex reaches chroma. J_real
+TRAIN vs 0.135: +0.0% (WORSE by the rule): NEG −1.1%, MS-SSIM −0.4%,
+worst-1% Y −1.6% / NEG −1.2%, PSNR-YUV +1.8%; −0.8% instructions.
+
+**Adopted: λ 0.10 with chroma offset −20** (was 0.135 / −16): the finer
+chroma offset gives back what the lower λ costs chroma. Probes 150 f CBR:
+Y and YUV up on pan, crowd, lowlight_bdd and bodycam_airport. J_real TRAIN
+vs c43fb055: **−0.1% BETTER** (−0.2% with the −0.8% instructions at k
+0.1; full −0.1 / low −0.1; PSNR-YUV −0.5%, NEG −0.1%, MS-SSIM +0.3%),
+worst-1% Y −0.8% / NEG −0.4%, flicker 0, periodic-key pulse −0.18 dB, no
+guard (proxy-4 −1.1%, proxy-6 −0.6%). Long GOP (one key, 600 f), YUV per
+200 f: long_pan_bdd_00c12bd0 600 kbps +0.03/+0.05/+0.03 dB,
+long_crowd_mot20_02 300 kbps +0.05/+0.05/+0.07, long_static_chirla 150
+kbps +0.15/+0.13/+0.03; no drift.
+
 **Chroma rounding offset** (a chroma-only addition to the rounding offset,
 +16 so P chroma rounds at 48/128 like AV1; key chroma at 64): J_real TRAIN
 −0.1% (full −0.0 / low −0.2), BETTER by the rule but neutral: PSNR-YUV
