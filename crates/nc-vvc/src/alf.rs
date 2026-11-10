@@ -6,10 +6,18 @@
 //! set or none. At the ALF virtual boundary four luma rows above each CTU
 //! row's bottom, rows across it are not read (symmetric padding).
 //!
+//! The filter rows, the classification Laplacians and the statistics' Gram
+//! matrices are `nc-dsp` kernels; this module picks rows (padding, virtual
+//! boundaries), classes and coefficients.
+//!
 //! Tables and arithmetic follow `VVenC` `AdaptiveLoopFilter` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`).
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{Picture, PlaneIndex, PlaneView, decode::Result};
+use nc_dsp::{
+    Dsp, VVC_ALF_BLOCK as BLOCK, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
+    VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS as TAPS,
+};
 
 /// Fixed filter sets a CTB may choose (`alf_luma_fixed_filter_idx`, 4 bypass bits).
 pub(crate) const FIXED_SETS: usize = 16;
@@ -17,10 +25,6 @@ const FIXED_SET_BITS: u32 = 4;
 const FIXED_FILTER_COUNT: usize = 64;
 /// Luma classes: 5 activities times 5 direction classes.
 const CLASSES: usize = 25;
-/// Taps of the 7x7 diamond besides the centre, each applied to a symmetric pair.
-const TAPS: usize = 12;
-/// Classification and filter-switching block side.
-const BLOCK: usize = 4;
 /// The virtual boundary lies this many luma rows above each CTU row's bottom.
 const VIRTUAL_BOUNDARY_ABOVE: usize = 4;
 /// Coefficient precision (`AlfNumBits` 8, sum scaled by 2^7) and, on the two
@@ -34,21 +38,6 @@ const BOUNDARY_ACTIVITY_SCALE: i32 = 96;
 const MAX_ACTIVITY: i32 = 15;
 const ACTIVITY_CLASS: [u8; 16] = [0, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4];
 
-/// (dx, dy) of each tap's first sample; the second is its mirror.
-const TAP_OFFSETS: [(isize, isize); TAPS] = [
-    (0, 3),
-    (1, 2),
-    (0, 2),
-    (-1, 2),
-    (2, 1),
-    (1, 1),
-    (0, 1),
-    (-1, 1),
-    (-2, 1),
-    (3, 0),
-    (2, 0),
-    (1, 0),
-];
 /// Coefficient order of the transposed filters (transpose index 1..3).
 const TRANSPOSES: [[usize; TAPS]; 4] = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -160,14 +149,18 @@ struct Class {
 /// block, six after) and the filter (three) read, replicated from the edge
 /// (§8.8.5.2 clamps sample positions to the picture).
 const PAD: usize = 8;
+/// Columns left of column 0 that the Laplacian kernel's rows start at.
+const LAPLACIAN_LEAD: usize = 3;
 /// Sampling steps (rows, columns) of the encoder's filter statistics.
 const STATS_ROW_STEP: usize = 2;
-const STATS_COLUMN_STEP: usize = 4;
+/// (The tap-sum kernel samples every `VVC_ALF_SAMPLE_STEP`th column.)
+const STATS_COLUMN_STEP: usize = VVC_ALF_SAMPLE_STEP;
 
 /// The deblocked, SAO-filtered luma of a picture, edge-padded, and the
 /// class of each of its 4x4 blocks: what filtering and the encoder's
 /// decision read.
-pub(crate) struct Analysis {
+pub(crate) struct Analysis<'a> {
+    dsp: &'a Dsp,
     width: usize,
     height: usize,
     stride: usize,
@@ -177,9 +170,9 @@ pub(crate) struct Analysis {
     classes: Vec<Class>,
 }
 
-impl Analysis {
+impl<'a> Analysis<'a> {
     /// Analyse the luma of `picture` (`ctu`-sample CTUs).
-    pub(crate) fn new(picture: &Picture, ctu: usize) -> Self {
+    pub(crate) fn new(dsp: &'a Dsp, picture: &Picture, ctu: usize) -> Self {
         let view = picture.plane(PlaneIndex::Y).view();
         let (width, height) = (view.width(), view.height());
         let stride = width + 2 * PAD;
@@ -193,6 +186,7 @@ impl Analysis {
         }
         let block_columns = width.div_ceil(BLOCK);
         let mut analysis = Self {
+            dsp,
             width,
             height,
             stride,
@@ -216,57 +210,40 @@ impl Analysis {
         (y % self.ctu) as isize - (self.ctu - VIRTUAL_BOUNDARY_ABOVE) as isize
     }
 
-    /// Laplacians (vertical, horizontal, two diagonals) at (`x`, `y`) and
-    /// (`x + 1`, `y + 1`), the subsampled pair of §8.8.5.3, for every grid
-    /// point `x = 2i − 2` of row `y`; rows across the virtual boundary are
-    /// replaced by the nearest on the row's side.
-    fn laplacian_row(&self, y: isize, out: &mut [[i32; 4]]) {
+    /// The Laplacian group sums (`nc_dsp` `vvc_alf_laplacians`) of the
+    /// classification grid row at picture row `y`; rows across the virtual
+    /// boundary are replaced by the nearest on the row's side.
+    fn laplacian_row(&self, y: isize, out: &mut [[u16; 4]]) {
         let boundary = if y > 0 {
             self.boundary_row(y as usize)
         } else {
             isize::MIN
         };
         let row = |dy: isize| {
-            self.row(match (boundary, dy) {
+            let row = self.row(match (boundary, dy) {
                 (-2, 2) => y + 1,
                 (0, -1) => y,
                 _ => y + dy,
-            })
+            });
+            &row[PAD - LAPLACIAN_LEAD..]
         };
-        let rows = [row(-1), row(0), row(1), row(2)];
-        for (i, out) in out.iter_mut().enumerate() {
-            // Columns x − 1 .. x + 2 of the four rows (x = 2i − 2, padded).
-            let px = 2 * i + PAD - 2;
-            let [up, centre, down, down2]: [&[u8; 4]; 4] =
-                rows.map(|r| r[px - 1..px + 3].try_into().expect("four samples"));
-            let at = |r: &[u8; 4], dx: usize| i32::from(r[dx]);
-            // The pair's two centres (offsets 1 and 2 of the windows), doubled.
-            let first = 2 * at(centre, 1);
-            let second = 2 * at(down, 2);
-            *out = [
-                (first - at(up, 1) - at(down, 1)).abs()
-                    + (second - at(centre, 2) - at(down2, 2)).abs(),
-                (first - at(centre, 2) - at(centre, 0)).abs()
-                    + (second - at(down, 3) - at(down, 1)).abs(),
-                (first - at(up, 0) - at(down, 2)).abs()
-                    + (second - at(centre, 1) - at(down2, 3)).abs(),
-                (first - at(down, 0) - at(up, 2)).abs()
-                    + (second - at(down2, 1) - at(centre, 3)).abs(),
-            ];
-        }
+        self.dsp
+            .vvc_alf_laplacians(&[row(-1), row(0), row(1), row(2)], out);
     }
 
     /// Every block's class, from the Laplacians on the 2x2 grid computed
-    /// once: point (i, j) is at (2i − 2, 2j − 2), and the block at (x, y)
-    /// sums the 4x4 points from (x/2, y/2).
+    /// once: grid row j is at y = 2j − 2, group q of a row sums the points
+    /// at x = 4q − 2 and 4q, and the block at (x, y) sums groups x/4 and
+    /// x/4 + 1 of grid rows y/2 .. y/2 + 4.
     fn classify_all(&self) -> Vec<Class> {
-        let (grid_width, grid_height) = (self.width / 2 + 2, self.height / 2 + 2);
-        let mut grid = vec![[0; 4]; grid_width * grid_height];
-        for (j, row) in grid.chunks_exact_mut(grid_width).enumerate() {
+        let (groups, grid_height) = (self.block_columns + 1, self.height / 2 + 2);
+        let mut grid = vec![[0; 4]; groups * grid_height];
+        for (j, row) in grid.chunks_exact_mut(groups).enumerate() {
             self.laplacian_row(2 * j as isize - 2, row);
         }
         let block_rows = self.height.div_ceil(BLOCK);
         let mut classes = Vec::with_capacity(block_rows * self.block_columns);
+        let mut column_sums = vec![[0u16; 4]; groups];
         for by in 0..block_rows {
             let y = by * BLOCK;
             // Laplacian rows y − 2 .. y + 4; next to the virtual boundary
@@ -276,17 +253,21 @@ impl Analysis {
                 0 => 1..4,
                 _ => 0..4,
             };
-            for bx in 0..self.block_columns {
-                let mut sums = [0; 4];
-                for j in rows.clone() {
-                    let start = (y / 2 + j) * grid_width + bx * BLOCK / 2;
-                    for point in &grid[start..start + 4] {
-                        for (sum, l) in sums.iter_mut().zip(point) {
-                            *sum += l;
-                        }
+            // Each group summed over the rows (at most 4 · 2040), then each
+            // block's two groups.
+            column_sums.fill([0; 4]);
+            let boundary = rows.len() == 3;
+            for j in rows {
+                let row = &grid[(y / 2 + j) * groups..][..groups];
+                for (sum, group) in column_sums.iter_mut().zip(row) {
+                    for (sum, &l) in sum.iter_mut().zip(group) {
+                        *sum += l;
                     }
                 }
-                classes.push(classify(sums, rows.len() == 3));
+            }
+            for pair in column_sums.windows(2) {
+                let sums = std::array::from_fn(|d| i32::from(pair[0][d]) + i32::from(pair[1][d]));
+                classes.push(classify(sums, boundary));
             }
         }
         classes
@@ -334,7 +315,7 @@ fn classify(sums: [i32; 4], boundary: bool) -> Class {
     }
 }
 
-impl Analysis {
+impl Analysis<'_> {
     fn class(&self, x: usize, y: usize) -> Class {
         self.classes[y / BLOCK * self.block_columns + x / BLOCK]
     }
@@ -357,45 +338,41 @@ impl Analysis {
         (rows, if reach == 0 { BOUNDARY_SHIFT } else { SHIFT })
     }
 
-    /// The symmetric tap sums (each pair minus twice the centre) at padded
-    /// column `px` of tap rows `rows`, in canonical tap order.
-    fn tap_sums(rows: &[&[u8]; 7], px: usize) -> [i32; TAPS] {
-        // Seven-sample windows: one bounds check per row, constant indices after.
-        let windows: [&[u8; 7]; 7] =
-            std::array::from_fn(|i| rows[i][px - 3..px + 4].try_into().expect("seven samples"));
-        let centre = i32::from(windows[3][3]);
-        TAP_OFFSETS.map(|(dx, dy)| {
-            let a = windows[(3 + dy) as usize][(3 + dx) as usize];
-            let b = windows[(3 - dy) as usize][(3 - dx) as usize];
-            i32::from(a) + i32::from(b) - 2 * centre
-        })
-    }
-
-    /// Filter CTB `ctb` with fixed `set` into `output`.
-    fn filter_ctb(&self, (x0, y0, w, h): Ctb, set: u8, output: &mut nc_common::PlaneViewMut<'_>) {
+    /// Filter CTB `ctb` with fixed `set` into `output`; `coefficients`
+    /// holds at least a CTB row's blocks.
+    fn filter_ctb(
+        &self,
+        (x0, y0, w, h): Ctb,
+        set: u8,
+        coefficients: &mut [[i16; TAPS]],
+        output: &mut nc_common::PlaneViewMut<'_>,
+    ) {
+        let coefficients = &mut coefficients[..w.div_ceil(BLOCK)];
         for y in y0..y0 + h {
-            let (rows, shift) = self.tap_rows(y);
-            let out = &mut output.row_mut(y)[x0..x0 + w];
-            for (block, out) in out.chunks_mut(BLOCK).enumerate() {
-                let bx = x0 + block * BLOCK;
-                let coefficients = coefficients(set, self.class(bx, y));
-                for (i, out) in out.iter_mut().enumerate() {
-                    let px = bx + i + PAD;
-                    let sums = Self::tap_sums(&rows, px);
-                    let sum: i32 = sums.iter().zip(&coefficients).map(|(s, c)| s * c).sum();
-                    let centre = i32::from(rows[3][px]);
-                    *out = (centre + ((sum + (1 << (shift - 1))) >> shift)).clamp(0, 255) as u8;
+            // Blocks keep their classes for four rows.
+            if (y - y0).is_multiple_of(BLOCK) {
+                for (block, c) in coefficients.iter_mut().enumerate() {
+                    *c = self::coefficients(set, self.class(x0 + block * BLOCK, y));
                 }
             }
+            let (rows, shift) = self.tap_rows(y);
+            let rows = rows.map(|row| &row[x0 + PAD - VVC_ALF_REACH..]);
+            self.dsp.vvc_alf_filter_row(
+                &rows,
+                coefficients,
+                shift,
+                &mut output.row_mut(y)[x0..x0 + w],
+            );
         }
     }
 
     /// Apply each CTB's decision (raster order) to the luma of `picture`.
     pub(crate) fn apply(&self, picture: &mut Picture, decisions: &[CtbAlf]) {
         let mut output = picture.plane_mut(PlaneIndex::Y).view_mut();
+        let mut coefficients = vec![[0; TAPS]; self.ctu.div_ceil(BLOCK)];
         for (ctb, decision) in ctbs(self.width, self.height, self.ctu).zip(decisions) {
             if let Some(set) = *decision {
-                self.filter_ctb(ctb, set, &mut output);
+                self.filter_ctb(ctb, set, &mut coefficients, &mut output);
             }
         }
     }
@@ -405,7 +382,8 @@ impl Analysis {
     /// of every set is estimated from per-class statistics of the tap sums
     /// (sampled every [`STATS_ROW_STEP`] rows and [`STATS_COLUMN_STEP`] columns), as a quadratic in
     /// the coefficients: filtering is linear in them, so one pass serves
-    /// all 16 sets.
+    /// all 16 sets. The scaled changes are integers far below 2^53, so
+    /// their conversion to `f64` is exact.
     pub(crate) fn decide(&self, source: &Picture, lambda: f32, contexts: &Contexts) -> Vec<CtbAlf> {
         let original = source.plane(PlaneIndex::Y).view();
         let columns = self.width.div_ceil(self.ctu);
@@ -413,25 +391,20 @@ impl Analysis {
             .alf_ctb
             .map(|c| c.bits(true) + FIXED_SET_BITS as f32);
         let off_bits = contexts.alf_ctb.map(|c| c.bits(false));
+        let weights = FIXED_FILTERS.map(|filter| filter_weights(&filter));
         let mut decisions: Vec<CtbAlf> = Vec::new();
+        let plan = FilterPlan::new();
+        let mut gathered = std::array::from_fn(|_| Vec::new());
         for ctb in ctbs(self.width, self.height, self.ctu) {
-            let stats = self.statistics(ctb, &original);
+            let stats = self.statistics(ctb, &original, &mut gathered);
+            let changes = plan.set_changes(&stats, &weights);
             let index = decisions.len();
             let left = (ctb.0 > 0).then(|| decisions[index - 1]);
             let up = (ctb.1 > 0).then(|| decisions[index - columns]);
             let context = flag_context(left, up);
             let mut best = (None, lambda * off_bits[context]);
-            for set in 0..FIXED_SETS as u8 {
-                let change: f64 = stats
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.count > 0)
-                    .map(|(class, s)| {
-                        s.change(
-                            &FIXED_FILTERS[usize::from(CLASS_TO_FILTER[usize::from(set)][class])],
-                        )
-                    })
-                    .sum();
+            for (set, &change) in (0..).zip(&changes) {
+                let change = change as f64 / f64::from(1 << (2 * SHIFT));
                 let cost = change as f32 * (STATS_ROW_STEP * STATS_COLUMN_STEP) as f32
                     + lambda * on_bits[context];
                 if cost < best.1 {
@@ -443,73 +416,178 @@ impl Analysis {
         decisions
     }
 
-    /// Per-class tap-sum statistics of CTB `ctb` against `original`.
-    fn statistics(&self, (x0, y0, w, h): Ctb, original: &PlaneView<'_>) -> Vec<ClassStatistics> {
+    /// Per-class tap-sum statistics of CTB `ctb` against `original`: the
+    /// sampled tap sums and errors are written into per-class columns
+    /// (counted first, so each sample is written once), whose Gram matrices
+    /// are the statistics.
+    fn statistics(
+        &self,
+        (x0, y0, w, h): Ctb,
+        original: &PlaneView<'_>,
+        columns: &mut [Vec<i16>; VVC_ALF_GRAM_COLUMNS],
+    ) -> Vec<ClassStatistics> {
         let mut stats = vec![ClassStatistics::default(); CLASSES];
-        for y in (y0..y0 + h).step_by(STATS_ROW_STEP) {
-            let (rows, _) = self.tap_rows(y);
+        let rows = (y0..y0 + h).step_by(STATS_ROW_STEP);
+        for y in rows.clone() {
+            for x in sampled_columns(x0, w, y).step_by(STATS_COLUMN_STEP) {
+                stats[usize::from(self.class(x, y).index)].count += 1;
+            }
+        }
+        // Each class a run of columns padded with zeros to whole kernel steps.
+        let mut starts = [0; CLASSES + 1];
+        for class in 0..CLASSES {
+            starts[class + 1] =
+                starts[class] + (stats[class].count as usize).next_multiple_of(VVC_ALF_GRAM_ALIGN);
+        }
+        for column in columns.iter_mut() {
+            column.clear();
+            column.resize(starts[CLASSES], 0);
+        }
+        let mut next = starts;
+        let mut sums = [[0; VVC_ALF_SAMPLES]; TAPS];
+        for y in rows {
+            let (taps, _) = self.tap_rows(y);
             let source = original.row(y);
-            // Staggered by row pair, so every block column is sampled.
-            let stagger = y / STATS_ROW_STEP % 2 * STATS_ROW_STEP + y / (2 * STATS_ROW_STEP) % 2;
-            for x in (x0 + stagger..x0 + w).step_by(STATS_COLUMN_STEP) {
-                let class = self.class(x, y);
-                let sums = Self::tap_sums(&rows, x + PAD);
-                let error = i64::from(rows[3][x + PAD]) - i64::from(source[x]);
-                // Into the order of the untransposed coefficients.
-                let mut canonical = [0i64; TAPS];
-                for (k, &j) in TRANSPOSES[usize::from(class.transpose)].iter().enumerate() {
-                    canonical[j] = i64::from(sums[k]);
+            // Runs of up to `VVC_ALF_SAMPLES` sampled columns per kernel call.
+            let sampled = sampled_columns(x0, w, y);
+            for start in sampled.clone().step_by(STATS_COLUMN_STEP * VVC_ALF_SAMPLES) {
+                let count = (sampled.end - start)
+                    .div_ceil(STATS_COLUMN_STEP)
+                    .min(VVC_ALF_SAMPLES);
+                let windows = taps.map(|row| &row[start + PAD - VVC_ALF_REACH..]);
+                self.dsp.vvc_alf_tap_sums(&windows, count, &mut sums);
+                for i in 0..count {
+                    let x = start + i * STATS_COLUMN_STEP;
+                    let class = self.class(x, y);
+                    let at = &mut next[usize::from(class.index)];
+                    // Tap sums (at most 510) in the order of the untransposed
+                    // coefficients, then the error.
+                    for (sums, &j) in sums.iter().zip(&TRANSPOSES[usize::from(class.transpose)]) {
+                        columns[j][*at] = sums[i];
+                    }
+                    columns[TAPS][*at] = i16::from(taps[3][x + PAD]) - i16::from(source[x]);
+                    *at += 1;
                 }
-                stats[usize::from(class.index)].add(&canonical, error);
+            }
+        }
+        for (class, stats) in stats.iter_mut().enumerate() {
+            if stats.count > 0 {
+                let run = starts[class]..starts[class + 1];
+                let columns = std::array::from_fn(|c| &columns[c][run.clone()]);
+                self.dsp.vvc_alf_gram(&columns, &mut stats.gram);
             }
         }
         stats
     }
 }
 
-/// Sums over a class's samples of the tap-sum products and of the tap sums
-/// times the reconstruction error: the squared-error change of filtering
-/// with `c` is `2 c·b / 2^7 + cᵀ A c / 2^14` (rounding and clipping aside).
-#[derive(Clone, Copy)]
+/// The span of CTB columns `x0..x0 + w` from which statistics sample
+/// every [`STATS_COLUMN_STEP`]th column on row `y`: staggered by row pair
+/// so that every block column is sampled.
+fn sampled_columns(x0: usize, w: usize, y: usize) -> std::ops::Range<usize> {
+    let stagger = y / STATS_ROW_STEP % 2 * STATS_ROW_STEP + y / (2 * STATS_ROW_STEP) % 2;
+    x0 + stagger..x0 + w
+}
+
+/// The Gram matrix of a class's samples (tap sums, then the
+/// reconstruction error): the tap-sum products `A` (the first [`TAPS`]
+/// rows and columns) and the tap sums times the error `b` (the last
+/// column). The squared-error change of filtering with `c` is
+/// `2 c·b / 2^7 + cᵀ A c / 2^14` (rounding and clipping aside).
+#[derive(Clone, Copy, Default)]
 struct ClassStatistics {
     count: u32,
-    products: [[i64; TAPS]; TAPS],
-    errors: [i64; TAPS],
+    gram: [[i64; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
 }
 
-impl Default for ClassStatistics {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            products: [[0; TAPS]; TAPS],
-            errors: [0; TAPS],
-        }
-    }
-}
+/// The Gram entries the squared-error change reads: `A`'s upper triangle,
+/// then `b`.
+const CHANGE_TERMS: usize = TAPS * (TAPS + 1) / 2 + TAPS;
 
 impl ClassStatistics {
-    fn add(&mut self, sums: &[i64; TAPS], error: i64) {
-        self.count += 1;
-        for i in 0..TAPS {
-            self.errors[i] += sums[i] * error;
-            for j in i..TAPS {
-                self.products[i][j] += sums[i] * sums[j];
+    /// The entries [`filter_weights`] weigh, in its order. Each fits 32
+    /// bits (`nc_dsp::VVC_ALF_GRAM_MAX_SAMPLES` bounds them).
+    fn change_terms(&self) -> [i32; CHANGE_TERMS] {
+        let mut terms = [0; CHANGE_TERMS];
+        let upper = (0..TAPS).flat_map(|i| (i..TAPS).map(move |j| (i, j)));
+        let error = (0..TAPS).map(|i| (i, TAPS));
+        for (term, (i, j)) in terms.iter_mut().zip(upper.chain(error)) {
+            *term = self.gram[i][j] as i32;
+        }
+        terms
+    }
+}
+
+/// The weights of filter `c` on [`ClassStatistics::change_terms`] whose
+/// dot product is the squared-error change scaled by 2^14:
+/// `cᵀ A c + 2^8 c·b`.
+fn filter_weights(c: &[i8; TAPS]) -> [i32; CHANGE_TERMS] {
+    let c = c.map(i32::from);
+    let mut weights = [0; CHANGE_TERMS];
+    let upper = (0..TAPS).flat_map(|i| (i..TAPS).map(move |j| (i, j)));
+    let quadratic = upper.map(|(i, j)| if i == j { c[i] * c[i] } else { 2 * c[i] * c[j] });
+    // 2^14 · 2 c·b / 2^7.
+    let linear = c.iter().map(|&c| c << (SHIFT + 1));
+    for (weight, value) in weights.iter_mut().zip(quadratic.chain(linear)) {
+        *weight = value;
+    }
+    weights
+}
+
+/// The distinct filters each class uses across the fixed sets (sets share
+/// filters), so a CTB evaluates each once per class.
+struct FilterPlan {
+    /// Per class, its distinct filters, and how many there are.
+    filters: [([u8; FIXED_SETS], usize); CLASSES],
+    /// Per set and class, the index of the set's filter in the class's list.
+    slots: [[u8; CLASSES]; FIXED_SETS],
+}
+
+impl FilterPlan {
+    fn new() -> Self {
+        let mut filters = [([0; FIXED_SETS], 0); CLASSES];
+        let mut slots = [[0; CLASSES]; FIXED_SETS];
+        for (class, (list, len)) in filters.iter_mut().enumerate() {
+            for (set, slots) in slots.iter_mut().enumerate() {
+                let filter = CLASS_TO_FILTER[set][class];
+                let slot = list[..*len]
+                    .iter()
+                    .position(|&f| f == filter)
+                    .unwrap_or_else(|| {
+                        list[*len] = filter;
+                        *len += 1;
+                        *len - 1
+                    });
+                slots[class] = slot as u8;
             }
         }
+        Self { filters, slots }
     }
 
-    fn change(&self, filter: &[i8; TAPS]) -> f64 {
-        let c = filter.map(f64::from);
-        let mut linear = 0.;
-        let mut quadratic = 0.;
-        for i in 0..TAPS {
-            linear += c[i] * self.errors[i] as f64;
-            quadratic += c[i] * c[i] * self.products[i][i] as f64;
-            for j in i + 1..TAPS {
-                quadratic += 2. * c[i] * c[j] * self.products[i][j] as f64;
+    /// Each fixed set's squared-error change over the classes of `stats`,
+    /// scaled by 2^14, in exact integers.
+    fn set_changes(
+        &self,
+        stats: &[ClassStatistics],
+        weights: &[[i32; CHANGE_TERMS]; FIXED_FILTER_COUNT],
+    ) -> [i64; FIXED_SETS] {
+        let mut changes = [0; FIXED_SETS];
+        for (class, stats) in stats.iter().enumerate().filter(|(_, s)| s.count > 0) {
+            let terms = stats.change_terms();
+            let (list, len) = &self.filters[class];
+            let mut evaluated = [0; FIXED_SETS];
+            for (value, &filter) in evaluated.iter_mut().zip(&list[..*len]) {
+                *value = weights[usize::from(filter)]
+                    .iter()
+                    .zip(&terms)
+                    .map(|(&w, &t)| i64::from(w) * i64::from(t))
+                    .sum::<i64>();
+            }
+            for (change, slots) in changes.iter_mut().zip(&self.slots) {
+                *change += evaluated[usize::from(slots[class])];
             }
         }
-        2. * linear / f64::from(1 << SHIFT) + quadratic / f64::from(1 << (2 * SHIFT))
+        changes
     }
 }
 
@@ -517,10 +595,10 @@ impl ClassStatistics {
 type Ctb = (usize, usize, usize, usize);
 
 /// The transposed coefficients of fixed set `set` for `class`.
-fn coefficients(set: u8, class: Class) -> [i32; TAPS] {
+fn coefficients(set: u8, class: Class) -> [i16; TAPS] {
     let filter =
         &FIXED_FILTERS[usize::from(CLASS_TO_FILTER[usize::from(set)][usize::from(class.index)])];
-    TRANSPOSES[usize::from(class.transpose)].map(|i| i32::from(filter[i]))
+    TRANSPOSES[usize::from(class.transpose)].map(|i| i16::from(filter[i]))
 }
 
 /// The CTB grid of a `width` x `height` luma plane with `ctu`-sample CTUs,

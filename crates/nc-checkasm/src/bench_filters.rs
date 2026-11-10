@@ -12,6 +12,7 @@ const EDGE: (usize, usize) = (8, 8);
 const RECT: (usize, usize, usize, usize) = (1, 1, SIDE - 1, SIDE - 1);
 
 pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    bench_vvc_alf(dsp, push);
     // A shallow edge plus low noise keeps both narrow and strong filters active.
     let input: [u8; AREA] =
         core::array::from_fn(|i| 120 + u8::from(i % SIDE >= EDGE.0) * 4 + (i % 3) as u8);
@@ -247,4 +248,76 @@ fn bench_av2_lines(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64
             );
         }
     }
+}
+
+/// VVC ALF on a 64x4 block row of a CTB (four filter rows; two Laplacian
+/// grid rows, reported as 64x4 too), and the statistics of 512 samples
+/// (a 64x64 CTB sampled every 2 rows and 4 columns, reported as 64x8).
+fn bench_vvc_alf(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    const WIDTH: usize = 64;
+    const SAMPLES: usize = 512;
+    let data: Vec<Vec<u8>> = (0..7)
+        .map(|r| {
+            (0..WIDTH + 8)
+                .map(|x| (120 + (x * 7 + r * 13) % 23) as u8)
+                .collect()
+        })
+        .collect();
+    let rows: [&[u8]; 7] = std::array::from_fn(|r| data[r].as_slice());
+    let coefficients: Vec<[i16; nc_dsp::VVC_ALF_TAPS]> = (0..WIDTH / 4)
+        .map(|b| std::array::from_fn(|k| ((b + 3 * k) % 17) as i16 - 8))
+        .collect();
+    let block_row = BlockSize::new(WIDTH, 4).expect("block");
+    let mut out = [0; WIDTH];
+    push(
+        "vvc_alf_filter_row",
+        block_row,
+        time(|| {
+            for _ in 0..4 {
+                dsp.vvc_alf_filter_row(&rows, &coefficients, 7, &mut out);
+            }
+            u32::from(out[5])
+        }),
+    );
+    let grid: [&[u8]; 4] = std::array::from_fn(|r| rows[r]);
+    let mut groups = [[0; 4]; WIDTH / 4 + 1];
+    push(
+        "vvc_alf_laplacians",
+        block_row,
+        time(|| {
+            for _ in 0..2 {
+                dsp.vvc_alf_laplacians(&grid, &mut groups);
+            }
+            u32::from(groups[3][1])
+        }),
+    );
+    let mut sums = [[0; nc_dsp::VVC_ALF_SAMPLES]; nc_dsp::VVC_ALF_TAPS];
+    push(
+        "vvc_alf_tap_sums",
+        BlockSize::new(WIDTH, 4).expect("block"),
+        time(|| {
+            // Two sampled rows per 64x4 block row.
+            for _ in 0..2 {
+                dsp.vvc_alf_tap_sums(&rows, nc_dsp::VVC_ALF_SAMPLES, &mut sums);
+            }
+            sums[3][7] as u32
+        }),
+    );
+    let values: Vec<Vec<i16>> = (0..nc_dsp::VVC_ALF_GRAM_COLUMNS)
+        .map(|c| {
+            (0..SAMPLES)
+                .map(|n| ((n * 31 + c * 7) % 401) as i16 - 200)
+                .collect()
+        })
+        .collect();
+    let columns: [&[i16]; nc_dsp::VVC_ALF_GRAM_COLUMNS] = std::array::from_fn(|c| &values[c][..]);
+    let mut gram = [[0; nc_dsp::VVC_ALF_GRAM_COLUMNS]; nc_dsp::VVC_ALF_GRAM_COLUMNS];
+    push(
+        "vvc_alf_gram",
+        BlockSize::new(WIDTH, SAMPLES / WIDTH).expect("block"),
+        time(|| {
+            dsp.vvc_alf_gram(&columns, &mut gram);
+            gram[2][5] as u32
+        }),
+    );
 }

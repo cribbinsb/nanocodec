@@ -1,0 +1,152 @@
+//! The VVC ALF kernels (`Dsp::vvc_alf_filter_row`, `vvc_alf_laplacians`,
+//! `vvc_alf_gram`) against the scalar reference: every width remainder,
+//! both rounding shifts, extreme samples and coefficients (saturation of
+//! the filtered value), and statistics at the documented value bounds.
+use crate::{check::CheckReport, rng::Rng};
+use nc_dsp::{
+    Dsp, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_MAX_MAGNITUDE,
+    VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS,
+};
+
+/// Widths up to two 64-sample CTBs plus every remainder of the vector steps.
+const WIDTHS: [usize; 12] = [1, 3, 4, 7, 8, 12, 16, 20, 31, 64, 68, 128];
+
+/// A row of `len` samples: noise, extremes, or a flat area with an edge.
+fn row(rng: &mut Rng, pattern: usize, len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|x| match pattern {
+            0 => 0,
+            1 => 255,
+            2 => {
+                if rng.below(2) == 0 {
+                    0
+                } else {
+                    255
+                }
+            }
+            3 => 100 + u8::from(x >= len / 2) * 60,
+            _ => rng.byte(),
+        })
+        .collect()
+}
+
+pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    filter(candidate, reference, rng, report);
+    laplacians(candidate, reference, rng, report);
+    tap_sums(candidate, reference, rng, report);
+    gram(candidate, reference, rng, report);
+}
+
+fn tap_sums(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for count in 0..=VVC_ALF_SAMPLES {
+        for pattern in 0..8 {
+            let len = VVC_ALF_SAMPLE_STEP * count + 2 * VVC_ALF_REACH;
+            let data: Vec<Vec<u8>> = (0..7).map(|_| row(rng, pattern, len)).collect();
+            let rows: [&[u8]; 7] = std::array::from_fn(|r| data[r].as_slice());
+            let run = |dsp: &Dsp| {
+                let mut out = [[0; VVC_ALF_SAMPLES]; VVC_ALF_TAPS];
+                dsp.vvc_alf_tap_sums(&rows, count, &mut out);
+                out
+            };
+            report.cases += 1;
+            if run(candidate) != run(reference) {
+                report.failures.push(format!(
+                    "{} vvc_alf_tap_sums count={count} pattern={pattern}",
+                    candidate.isa()
+                ));
+            }
+        }
+    }
+}
+
+fn filter(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for width in WIDTHS {
+        for pattern in 0..8 {
+            let data: Vec<Vec<u8>> = (0..7)
+                .map(|_| row(rng, pattern, width + 2 * VVC_ALF_REACH))
+                .collect();
+            let rows: [&[u8]; 7] = std::array::from_fn(|r| data[r].as_slice());
+            // Fixed-set range (|c| ≤ 64) and the signalled range's extremes.
+            let limit = if pattern % 2 == 0 { 64 } else { 128 };
+            let coefficients: Vec<[i16; VVC_ALF_TAPS]> = (0..width.div_ceil(4))
+                .map(|_| std::array::from_fn(|_| rng.below(2 * limit) as i16 - limit as i16))
+                .collect();
+            for shift in [7, 10] {
+                let run = |dsp: &Dsp| {
+                    let mut out = vec![0; width];
+                    dsp.vvc_alf_filter_row(&rows, &coefficients, shift, &mut out);
+                    out
+                };
+                report.cases += 1;
+                if run(candidate) != run(reference) {
+                    report.failures.push(format!(
+                        "{} vvc_alf_filter_row width={width} pattern={pattern} shift={shift}",
+                        candidate.isa()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn laplacians(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for groups in [1, 2, 3, 4, 5, 8, 17, 33] {
+        for pattern in 0..8 {
+            let data: Vec<Vec<u8>> = (0..4).map(|_| row(rng, pattern, 4 * groups + 2)).collect();
+            let rows: [&[u8]; 4] = std::array::from_fn(|r| data[r].as_slice());
+            let run = |dsp: &Dsp| {
+                let mut out = vec![[0; 4]; groups];
+                dsp.vvc_alf_laplacians(&rows, &mut out);
+                out
+            };
+            report.cases += 1;
+            if run(candidate) != run(reference) {
+                report.failures.push(format!(
+                    "{} vvc_alf_laplacians groups={groups} pattern={pattern}",
+                    candidate.isa()
+                ));
+            }
+        }
+    }
+}
+
+fn gram(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for len in [
+        0,
+        VVC_ALF_GRAM_ALIGN,
+        3 * VVC_ALF_GRAM_ALIGN,
+        512,
+        VVC_ALF_GRAM_MAX_SAMPLES,
+    ] {
+        for extreme in [false, true] {
+            let bound = VVC_ALF_GRAM_MAX_MAGNITUDE;
+            let data: Vec<Vec<i16>> = (0..VVC_ALF_GRAM_COLUMNS)
+                .map(|_| {
+                    (0..len)
+                        .map(|_| {
+                            // All at the bound: the largest sums.
+                            if extreme {
+                                bound
+                            } else {
+                                rng.below(2 * bound as usize + 1) as i16 - bound
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let columns: [&[i16]; VVC_ALF_GRAM_COLUMNS] = std::array::from_fn(|c| &data[c][..]);
+            let run = |dsp: &Dsp| {
+                let mut out = [[0; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS];
+                dsp.vvc_alf_gram(&columns, &mut out);
+                out
+            };
+            report.cases += 1;
+            if run(candidate) != run(reference) {
+                report.failures.push(format!(
+                    "{} vvc_alf_gram len={len} extreme={extreme}",
+                    candidate.isa()
+                ));
+            }
+        }
+    }
+}

@@ -70,6 +70,7 @@ pub struct Dsp {
     hevc_weight: crate::hevc_weight::WeightFn,
     vvc_intra: crate::vvc_intra::PredictFn,
     vvc_deblock: crate::vvc_deblock::Kernels,
+    vvc_alf: crate::vvc_alf::Kernels,
 }
 
 impl Default for Dsp {
@@ -187,6 +188,7 @@ impl Dsp {
             hevc_weight: crate::hevc_weight::kernel(isa),
             vvc_intra: crate::vvc_intra::kernel(isa),
             vvc_deblock: crate::vvc_deblock::kernels(isa),
+            vvc_alf: crate::vvc_alf::kernels(isa),
         })
     }
 
@@ -3765,5 +3767,90 @@ impl Dsp {
         unsafe {
             (self.vvc_deblock.chroma)(edge, beta, tc, large, boundary);
         }
+    }
+}
+
+impl Dsp {
+    /// One row of the H.266 luma ALF (`vvc_alf` module docs): `rows` are
+    /// the seven rows the taps read (`dy` −3..=3), each starting
+    /// [`VVC_ALF_REACH`](crate::VVC_ALF_REACH) columns left of `out[0]`;
+    /// `coefficients[i]` filters `out[4i..4i + 4]`; the tap sum is rounded
+    /// by `shift`.
+    /// # Panics
+    /// If a row is shorter than `out.len() + 6`, the coefficients do not
+    /// cover `out` in 4-sample blocks, or `shift` is outside 1..=16.
+    pub fn vvc_alf_filter_row(
+        &self,
+        rows: &[&[u8]; 7],
+        coefficients: &[[i16; crate::VVC_ALF_TAPS]],
+        shift: u32,
+        out: &mut [u8],
+    ) {
+        use crate::vvc_alf::{VVC_ALF_BLOCK, VVC_ALF_REACH};
+        assert!((1..=16).contains(&shift));
+        assert_eq!(coefficients.len(), out.len().div_ceil(VVC_ALF_BLOCK));
+        assert!(
+            rows.iter()
+                .all(|row| row.len() >= out.len() + 2 * VVC_ALF_REACH)
+        );
+        // SAFETY: the table matches this CPU; the lengths are checked above.
+        unsafe { (self.vvc_alf.filter_row)(rows, coefficients, shift, out) }
+    }
+
+    /// The Laplacian sums of one ALF classification grid row (`vvc_alf`
+    /// module docs): `rows` are the rows above, at, below and two below
+    /// it, each starting 3 columns left of column 0 (group `q` covers
+    /// columns `4q − 2 ..= 4q + 1`);
+    /// `out[q]` is group `q`'s `[vertical, horizontal, diagonal 0,
+    /// diagonal 1]`.
+    /// # Panics
+    /// If a row is shorter than `4 * out.len() + 2`.
+    pub fn vvc_alf_laplacians(&self, rows: &[&[u8]; 4], out: &mut [[u16; 4]]) {
+        assert!(rows.iter().all(|row| row.len() >= 4 * out.len() + 2));
+        // SAFETY: the table matches this CPU; the lengths are checked above.
+        unsafe { (self.vvc_alf.laplacians)(rows, out) }
+    }
+
+    /// The ALF tap sums `a + b − 2c` (unweighted, in tap order) at columns
+    /// `4i`, `i < count`, into `out[tap][i]`, for the encoder's statistics:
+    /// `rows` as for [`Self::vvc_alf_filter_row`].
+    /// # Panics
+    /// If `count` exceeds [`VVC_ALF_SAMPLES`](crate::VVC_ALF_SAMPLES) or a
+    /// row is shorter than `4 * count + 6`.
+    pub fn vvc_alf_tap_sums(
+        &self,
+        rows: &[&[u8]; 7],
+        count: usize,
+        out: &mut [[i16; crate::VVC_ALF_SAMPLES]; crate::VVC_ALF_TAPS],
+    ) {
+        use crate::vvc_alf::{VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES};
+        assert!(count <= VVC_ALF_SAMPLES);
+        assert!(
+            rows.iter()
+                .all(|row| row.len() >= VVC_ALF_SAMPLE_STEP * count + 2 * VVC_ALF_REACH)
+        );
+        // SAFETY: the table matches this CPU; the lengths are checked above.
+        unsafe { (self.vvc_alf.tap_sums)(rows, count, out) }
+    }
+
+    /// The Gram matrix `out[i][j] = Σ columns[i][n] · columns[j][n]` of the
+    /// ALF statistics columns (tap sums, then the error). Values must lie
+    /// within ±[`VVC_ALF_GRAM_MAX_MAGNITUDE`](crate::VVC_ALF_GRAM_MAX_MAGNITUDE);
+    /// beyond it SIMD sums may wrap.
+    /// # Panics
+    /// If the columns differ in length, or their length is not a multiple
+    /// of [`VVC_ALF_GRAM_ALIGN`](crate::VVC_ALF_GRAM_ALIGN) or exceeds
+    /// [`VVC_ALF_GRAM_MAX_SAMPLES`](crate::VVC_ALF_GRAM_MAX_SAMPLES).
+    pub fn vvc_alf_gram(
+        &self,
+        columns: &[&[i16]; crate::VVC_ALF_GRAM_COLUMNS],
+        out: &mut [[i64; crate::VVC_ALF_GRAM_COLUMNS]; crate::VVC_ALF_GRAM_COLUMNS],
+    ) {
+        use crate::vvc_alf::{VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_MAX_SAMPLES};
+        let len = columns[0].len();
+        assert!(columns.iter().all(|column| column.len() == len));
+        assert!(len.is_multiple_of(VVC_ALF_GRAM_ALIGN) && len <= VVC_ALF_GRAM_MAX_SAMPLES);
+        // SAFETY: the table matches this CPU; the lengths are checked above.
+        unsafe { (self.vvc_alf.gram)(columns, out) }
     }
 }

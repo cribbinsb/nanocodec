@@ -555,7 +555,7 @@ impl CodecBackend for VvcBackend {
         self.alf.clear();
         if self.tools.alf {
             let ctu = self.geometry.ctu_size();
-            let analysis = crate::alf::Analysis::new(recon, ctu);
+            let analysis = crate::alf::Analysis::new(&self.dsp, recon, ctu);
             self.alf = analysis.decide(source, self.lambda, &self.contexts);
             analysis.apply(recon, &self.alf);
         }

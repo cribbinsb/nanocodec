@@ -102,3 +102,10 @@ pub use vvc_deblock::{vvc_deblock_chroma, vvc_deblock_luma};
 
 mod vvc_intra;
 pub use vvc_intra::VvcIntraMode;
+
+mod vvc_alf;
+pub use vvc_alf::{
+    VVC_ALF_BLOCK, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_MAX_MAGNITUDE,
+    VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES,
+    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS,
+};

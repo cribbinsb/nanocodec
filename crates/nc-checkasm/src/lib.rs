@@ -40,6 +40,7 @@ mod check_vp9_inverse;
 mod check_vp9_mc;
 mod check_vp9_quant;
 mod check_vvc;
+mod check_vvc_alf;
 mod check_vvc_angular;
 mod check_vvc_deblock_edge;
 mod check_vvc_inverse;
