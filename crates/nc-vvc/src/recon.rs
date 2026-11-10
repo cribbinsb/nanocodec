@@ -469,16 +469,39 @@ pub(crate) fn shave_isolated_ones(
 #[derive(Clone, Copy)]
 pub(crate) struct CodedGroups(u64);
 
+/// The side of a coefficient group, and the widest coded block.
+const GROUP_SIDE: usize = 4;
+const MAX_SIDE: usize = 32;
+
 impl CodedGroups {
     pub(crate) fn of(levels: &[i32], (width, height): (usize, usize)) -> Self {
-        let columns = width / 4;
-        let mut mask = 0;
-        for (index, &group) in crate::scan::rect_groups(width, height).iter().enumerate() {
-            let (x, y) = (group % columns * 4, group / columns * 4);
-            if (y..y + 4).any(|row| levels[row * width + x..][..4].iter().any(|&v| v != 0)) {
-                mask |= 1 << index;
+        let columns = width / GROUP_SIDE;
+        // Each band of four rows ORs its rows together (contiguous, so it
+        // vectorises, with no early exit to defeat that), then each group of
+        // the band tests its four columns; the raster group bits are then put
+        // in coding order.
+        let mut raster = 0u64;
+        for (band, rows) in levels[..width * height]
+            .chunks_exact(GROUP_SIDE * width)
+            .enumerate()
+        {
+            let mut any = [0i32; MAX_SIDE];
+            for row in rows.chunks_exact(width) {
+                for (any, &level) in any.iter_mut().zip(row) {
+                    *any |= level;
+                }
+            }
+            for (column, group) in any[..width].as_chunks::<GROUP_SIDE>().0.iter().enumerate() {
+                let coded = group.iter().fold(0, |a, &v| a | v) != 0;
+                raster |= u64::from(coded) << (band * columns + column);
             }
         }
+        let mask = crate::scan::rect_groups(width, height)
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, &group)| {
+                mask | (raster >> group & 1) << index
+            });
         Self(mask)
     }
 
@@ -695,6 +718,35 @@ fn add_rect_scaled(
 #[cfg(test)]
 mod tests {
     use super::{CodedGroups, shave_isolated_ones};
+
+    #[test]
+    fn coded_groups_mark_exactly_the_groups_with_levels() {
+        for &(width, height) in &[(4, 4), (8, 4), (4, 32), (16, 8), (32, 32)] {
+            let groups = crate::scan::rect_groups(width, height);
+            for seed in 0..40u32 {
+                let mut state = seed.wrapping_mul(2_654_435_761) | 1;
+                let levels: Vec<i32> = (0..width * height)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        if state % 23 == 0 {
+                            (state >> 8) as i32 % 5 - 2
+                        } else {
+                            0
+                        }
+                    })
+                    .collect();
+                let coded = CodedGroups::of(&levels, (width, height));
+                for (index, &group) in groups.iter().enumerate() {
+                    let (x, y) = (group % (width / 4) * 4, group / (width / 4) * 4);
+                    let nonzero = (y..y + 4)
+                        .any(|row| levels[row * width + x..][..4].iter().any(|&v| v != 0));
+                    assert_eq!(coded.contains(index), nonzero, "{width}x{height} {seed}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn isolated_trailing_ones_are_dropped_and_the_first_level_kept() {
