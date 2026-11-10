@@ -259,8 +259,9 @@ const MAX_DOWNSCALE_HEIGHT: usize = 6;
 /// Longest scan the SAD-scan check tries (the motion search scans 32).
 const MAX_SCAN_POSITIONS: usize = 33;
 
-/// Longest row of blocks the moments check tries.
-const MAX_MOMENTS_BLOCKS: usize = 5;
+/// Longest row of blocks the moments check tries: two of the widest
+/// (four-block) groups and a tail.
+const MAX_MOMENTS_BLOCKS: usize = 9;
 
 fn check_moments(
     candidate: &Dsp,

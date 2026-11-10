@@ -10,10 +10,10 @@
 use core::arch::x86_64::{
     __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi16,
     _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128, _mm256_cvtepu8_epi16,
-    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16,
-    _mm256_packus_epi16, _mm256_permute4x64_epi64, _mm256_sad_epu8, _mm256_set1_epi8,
-    _mm256_set1_epi16, _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_srli_epi16,
-    _mm256_storeu_si256,
+    _mm256_extracti128_si256, _mm256_hadd_epi32, _mm256_loadu_si256, _mm256_madd_epi16,
+    _mm256_maddubs_epi16, _mm256_packus_epi16, _mm256_permute4x64_epi64, _mm256_sad_epu8,
+    _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setr_epi64x, _mm256_setzero_si256,
+    _mm256_srli_epi16, _mm256_storeu_si256,
 };
 
 use super::{Moments, SampleFns, scalar};
@@ -33,13 +33,66 @@ pub(crate) unsafe fn sample_fns() -> SampleFns {
     }
 }
 
-/// [`moments_8x8`] for each block along a row.
+/// Blocks measured per iteration of [`moments_8x8_row`]: one 32-byte load
+/// per row covers four 8x8 blocks.
+const MOMENTS_GROUP: usize = 4;
+
+/// [`moments_8x8`] for each block along a row, four blocks per 32-byte
+/// row load ([`moments_8x8_quad`]), single blocks for the tail.
 #[target_feature(enable = "avx2")]
 unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
-    for (i, m) in out.iter_mut().enumerate() {
-        // SAFETY: block i lies inside the row (kernel contract).
-        *m = unsafe { moments_8x8(&src[8 * i..], src_stride) };
+    let groups = out.len() / MOMENTS_GROUP;
+    let (quads, tail) = out.as_chunks_mut::<MOMENTS_GROUP>();
+    for (g, quad) in quads.iter_mut().enumerate() {
+        // SAFETY: blocks 4g..4g + 4 lie inside the row (kernel contract).
+        *quad = unsafe { moments_8x8_quad(&src[32 * g..], src_stride) };
     }
+    for (i, m) in tail.iter_mut().enumerate() {
+        let block = MOMENTS_GROUP * groups + i;
+        // SAFETY: the block lies inside the row (kernel contract).
+        *m = unsafe { moments_8x8(&src[8 * block..], src_stride) };
+    }
+}
+
+/// Moments of four horizontally adjacent 8x8 blocks. `vpsadbw` against zero
+/// sums each 8-byte quarter of a row (one block's row) into its own u64
+/// lane; squares of each 16-byte half, widened, `vpmaddwd` into i32 lanes
+/// whose 128-bit halves hold one block each (at most 8 rows x 2 x 255^2).
+///
+/// # Safety
+///
+/// Kernel contract for a 32-sample-wide block.
+#[target_feature(enable = "avx2")]
+unsafe fn moments_8x8_quad(src: &[u8], src_stride: usize) -> [Moments; MOMENTS_GROUP] {
+    let zero = _mm256_setzero_si256();
+    let (mut sums, mut squares_01, mut squares_23) = (zero, zero, zero);
+    for y in 0..8 {
+        // SAFETY: row y (32 bytes) is inside the four blocks.
+        let v = unsafe { _mm256_loadu_si256(src.as_ptr().add(y * src_stride).cast()) };
+        sums = _mm256_add_epi64(sums, _mm256_sad_epu8(v, zero));
+        let (lo, hi) = (
+            _mm256_cvtepu8_epi16(_mm256_castsi256_si128(v)),
+            _mm256_cvtepu8_epi16(_mm256_extracti128_si256::<1>(v)),
+        );
+        squares_01 = _mm256_add_epi32(squares_01, _mm256_madd_epi16(lo, lo));
+        squares_23 = _mm256_add_epi32(squares_23, _mm256_madd_epi16(hi, hi));
+    }
+    // Two horizontal adds leave block 0's total in 32-bit lane 0, block 2's
+    // in lane 1, block 1's in lane 4 and block 3's in lane 5.
+    let pairs = _mm256_hadd_epi32(squares_01, squares_23);
+    let totals = _mm256_hadd_epi32(pairs, pairs);
+    let mut sum = [0u64; MOMENTS_GROUP];
+    let mut square = [0u32; 8];
+    // SAFETY: both arrays are 32 bytes.
+    unsafe {
+        _mm256_storeu_si256(sum.as_mut_ptr().cast(), sums);
+        _mm256_storeu_si256(square.as_mut_ptr().cast(), totals);
+    }
+    let lane_of_block = [0, 4, 1, 5];
+    core::array::from_fn(|b| Moments {
+        sum: sum[b] as u32,
+        sum_sq: square[lane_of_block[b]],
+    })
 }
 
 /// # Safety

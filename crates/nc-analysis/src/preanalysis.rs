@@ -158,54 +158,64 @@ impl StaticLimits {
 ///
 /// Both pictures must have borders of at least one block, so blocks that
 /// overhang the right or bottom edge read replicated samples.
+///
+/// One pass in strips of two block rows: each 8-row chroma strip holds the
+/// chroma of two luma block rows, so its 4x4 SADs are measured once and read
+/// straight into both rows' statistics (no per-frame chroma grid), while the
+/// rows' luma is still in cache. The output grid is filled in place, row by
+/// row.
 #[must_use]
 pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f32) -> PreAnalysis {
     let cols = cur.width().div_ceil(BLOCK);
     let rows = cur.height().div_ceil(BLOCK);
     let limits = StaticLimits::for_noise(noise_sigma);
-    let mut blocks = Vec::with_capacity(cols * rows);
+    let mut blocks = vec![BlockStats::default(); cols * rows];
     // Kernels work on a whole row of blocks per call.
     let mut moments = vec![Moments::default(); cols];
     let mut quads = vec![[0u32; 4]; cols];
-    let chroma = prev.map(|prev| chroma_sads(dsp, cur, prev, cols, rows));
-    // Counted row by row while the row's stats are still in cache.
+    let mut chroma = [
+        vec![[0u32; 4]; cols.div_ceil(CHROMA_PAIR)],
+        vec![[0u32; 4]; cols.div_ceil(CHROMA_PAIR)],
+    ];
     let (mut static_count, mut luma_sum) = (0usize, 0u64);
-    for row in 0..rows {
-        let luma = luma_row(cur, row, cols);
-        dsp.moments_8x8_row(&luma, &mut moments);
-        let start = blocks.len();
-        // `extend` over zipped slices writes the row without a capacity
-        // check per block (a `push` loop kept its state on the stack).
-        match (prev, &chroma) {
-            (Some(prev), Some(chroma)) => {
-                dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
-                let chroma_row = chroma.row_run(0, row, cols);
-                blocks.extend(moments.iter().zip(&quads).zip(chroma_row).map(
-                    |((m, quad), chroma)| {
-                        let sad = quad.iter().sum();
-                        BlockStats {
-                            mean: m.mean_8x8(),
-                            sum: m.sum as u16,
-                            sum_sq_dev: m.sum_sq_dev_8x8(),
-                            sad_prev: Some(sad),
-                            is_static: sad <= limits.block
-                                && quad.iter().all(|&q| q <= limits.sub_block)
-                                && chroma.iter().all(|&c| c <= limits.sub_block),
-                        }
-                    },
-                ));
-            }
-            _ => blocks.extend(moments.iter().map(|m| BlockStats {
-                mean: m.mean_8x8(),
-                sum: m.sum as u16,
-                sum_sq_dev: m.sum_sq_dev_8x8(),
-                sad_prev: None,
-                is_static: false,
-            })),
+    for (strip, out_rows) in blocks.chunks_mut(CHROMA_PAIR * cols).enumerate() {
+        if let Some(prev) = prev {
+            chroma_strip_sads(dsp, cur, prev, strip, &mut chroma);
         }
-        let new = &blocks[start..];
-        static_count += new.iter().filter(|b| b.is_static).count();
-        luma_sum += new.iter().map(|b| u64::from(b.mean)).sum::<u64>();
+        for (half, out) in out_rows.chunks_exact_mut(cols).enumerate() {
+            let row = CHROMA_PAIR * strip + half;
+            let luma = luma_row(cur, row, cols);
+            dsp.moments_8x8_row(&luma, &mut moments);
+            let Some(prev) = prev else {
+                for (stats, m) in out.iter_mut().zip(&moments) {
+                    *stats = block_stats(*m, None, false);
+                    luma_sum += u64::from(stats.mean);
+                }
+                continue;
+            };
+            dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
+            // Each chroma 8x8 block covers a pair of luma blocks per row: its
+            // top quadrant pair belongs to the strip's first luma row, the
+            // bottom pair to the second, one quadrant per luma block.
+            let pairs = out
+                .chunks_mut(CHROMA_PAIR)
+                .zip(moments.chunks(CHROMA_PAIR))
+                .zip(quads.chunks(CHROMA_PAIR))
+                .zip(chroma[0].iter().zip(&chroma[1]));
+            for (((stats, moments), quads), (u, v)) in pairs {
+                for (i, ((stats, m), quad)) in stats.iter_mut().zip(moments).zip(quads).enumerate()
+                {
+                    let q = CHROMA_PAIR * half + i;
+                    let sad = quad[0] + quad[1] + quad[2] + quad[3];
+                    let busiest = quad[0].max(quad[1]).max(quad[2]).max(quad[3]);
+                    let is_static =
+                        sad <= limits.block && busiest.max(u[q]).max(v[q]) <= limits.sub_block;
+                    static_count += usize::from(is_static);
+                    *stats = block_stats(*m, Some(sad), is_static);
+                    luma_sum += u64::from(stats.mean);
+                }
+            }
+        }
     }
     // Integer sums convert to `f64` exactly, as the per-block means did.
     let mean_luma = luma_sum as f64 / blocks.len() as f64;
@@ -216,6 +226,21 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
     }
 }
 
+/// The statistics of a block with luma `moments`.
+#[inline]
+fn block_stats(moments: Moments, sad_prev: Option<u32>, is_static: bool) -> BlockStats {
+    BlockStats {
+        mean: moments.mean_8x8(),
+        sum: moments.sum as u16,
+        sum_sq_dev: moments.sum_sq_dev_8x8(),
+        sad_prev,
+        is_static,
+    }
+}
+
+/// Luma block rows (and columns) per 8x8 chroma block in 4:2:0.
+const CHROMA_PAIR: usize = 2;
+
 /// The 8-row luma strip holding block row `row`.
 fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
     picture
@@ -224,55 +249,32 @@ fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
         .expect("block row inside padded plane")
 }
 
-/// For every 8x8 luma block, the SADs of its two 4x4 chroma blocks (U, V)
-/// against the previous frame.
-///
-/// Computed for the whole frame with the 8x8 quadrant kernel on the chroma
-/// planes: each 8x8 chroma block's four 4x4 quadrants are the chroma of a
-/// 2x2 group of luma blocks. Cheaper than checking each block's chroma on
-/// its own, even though blocks whose luma already moved do not need it.
-fn chroma_sads(
+/// The 4x4 quadrant SADs (U into `out[0]`, V into `out[1]`) of every 8x8
+/// chroma block of chroma strip `strip` against the previous frame: each
+/// chroma 8x8 block's four quadrants are the chroma of a 2x2 group of luma
+/// blocks. Measuring the whole strip with the quadrant kernel is cheaper
+/// than checking each block's chroma on its own, even though blocks whose
+/// luma already moved do not need it.
+fn chroma_strip_sads(
     dsp: &Dsp,
     cur: &Picture,
     prev: &Picture,
-    cols: usize,
-    rows: usize,
-) -> Grid<[u32; 2]> {
-    const PAIR: usize = 2; // luma blocks per chroma 8x8 block, each way
-    let chroma_cols = cols.div_ceil(PAIR);
-    let mut sads = Grid::filled(cols, rows, [0u32; 2]);
-    let mut quads = vec![[0u32; 4]; chroma_cols];
-    for (index, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        for chroma_row in 0..rows.div_ceil(PAIR) {
-            let y = (chroma_row * BLOCK) as isize;
-            let width = chroma_cols * BLOCK;
-            let (a, b) = (
-                cur.plane(plane).region(0, y, width, BLOCK),
-                prev.plane(plane).region(0, y, width, BLOCK),
-            );
-            let (a, b) = (
-                a.expect("chroma block row inside padded plane"),
-                b.expect("chroma block row inside padded plane"),
-            );
-            dsp.sad_quads_8x8_row(&a, &b, &mut quads);
-            // Quadrants are raster order: the top pair belongs to luma block
-            // row 2r, the bottom pair to 2r + 1. Whole grid rows at a time (a
-            // checked `get_mut` per quadrant cost ~0.4M instructions per
-            // 1080x720 frame).
-            for dr in 0..PAIR {
-                let row = PAIR * chroma_row + dr;
-                if row >= rows {
-                    break;
-                }
-                for (pair, q) in sads.row_mut(row).chunks_mut(PAIR).zip(&quads) {
-                    for (cell, &sad) in pair.iter_mut().zip(&q[PAIR * dr..PAIR * (dr + 1)]) {
-                        cell[index] = sad;
-                    }
-                }
-            }
-        }
+    strip: usize,
+    out: &mut [Vec<[u32; 4]>; 2],
+) {
+    let y = (strip * BLOCK) as isize;
+    for (plane, quads) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(out) {
+        let width = quads.len() * BLOCK;
+        let (a, b) = (
+            cur.plane(plane).region(0, y, width, BLOCK),
+            prev.plane(plane).region(0, y, width, BLOCK),
+        );
+        let (a, b) = (
+            a.expect("chroma block row inside padded plane"),
+            b.expect("chroma block row inside padded plane"),
+        );
+        dsp.sad_quads_8x8_row(&a, &b, quads);
     }
-    sads
 }
 
 #[cfg(test)]

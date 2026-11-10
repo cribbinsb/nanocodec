@@ -56,9 +56,9 @@ impl Moments {
     /// `(64 * sum_sq - sum^2) / 64` rounded down. Divide by 64 for the variance.
     #[must_use]
     pub fn sum_sq_dev_8x8(self) -> u32 {
-        let n = u64::from(Self::SAMPLES_8X8);
-        let sum = u64::from(self.sum);
-        ((n * u64::from(self.sum_sq) - sum * sum) / n) as u32
+        // `64 * sum_sq` is a multiple of 64, so the floor of the quotient
+        // is `sum_sq - ceil(sum^2 / 64)`; `sum^2` (at most 16320^2) fits u32.
+        self.sum_sq - (self.sum * self.sum).div_ceil(Self::SAMPLES_8X8)
     }
 }
 

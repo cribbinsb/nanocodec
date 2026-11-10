@@ -4,7 +4,10 @@
 //!
 //! Each level is a 2x box-filtered downscale of the level above (odd edges
 //! drop their last sample), with padded borders so searches can reach past
-//! the picture edge exactly as at full resolution.
+//! the picture edge exactly as at full resolution. Only HME level 1 reads
+//! the half level's border, so it is extended on demand
+//! ([`Pyramid::ensure_half_border`]): with level 1 off (the H.264 speed
+//! presets) the border is never written, about 250 KB per 720p frame.
 
 use nc_common::{Plane, Result};
 use nc_dsp::Dsp;
@@ -19,6 +22,8 @@ pub const LEVEL_BORDER: usize = 104;
 pub struct Pyramid {
     half: Plane,
     quarter: Plane,
+    /// Whether `half`'s border holds the current level's edge samples.
+    half_border: bool,
 }
 
 impl Pyramid {
@@ -32,10 +37,12 @@ impl Pyramid {
         Ok(Self {
             half: Plane::new(width / 2, height / 2, LEVEL_BORDER)?,
             quarter: Plane::new(width / 4, height / 4, LEVEL_BORDER)?,
+            half_border: false,
         })
     }
 
-    /// Rebuild every level from `luma` and extend their borders.
+    /// Rebuild every level from `luma` and extend the quarter level's
+    /// border (the half level's waits for [`Self::ensure_half_border`]).
     ///
     /// # Panics
     ///
@@ -47,12 +54,22 @@ impl Pyramid {
             "pyramid built from a plane of a different size"
         );
         dsp.downscale_2x(&luma.view(), &mut self.half.view_mut());
-        self.half.extend_borders();
+        self.half_border = false;
         dsp.downscale_2x(&self.half.view(), &mut self.quarter.view_mut());
         self.quarter.extend_borders();
     }
 
-    /// Half resolution.
+    /// Extend the half level's border, if this build has not yet: before a
+    /// search reads the half level ([`Self::half`]).
+    pub fn ensure_half_border(&mut self) {
+        if !self.half_border {
+            self.half.extend_borders();
+            self.half_border = true;
+        }
+    }
+
+    /// Half resolution. Its border is valid only after
+    /// [`Self::ensure_half_border`].
     #[must_use]
     pub fn half(&self) -> &Plane {
         &self.half

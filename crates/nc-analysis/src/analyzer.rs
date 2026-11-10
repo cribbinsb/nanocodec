@@ -368,6 +368,15 @@ impl Analyzer {
             timed(timer, Stage::Pyramid, || frame.build_pyramid(dsp));
         }
 
+        // HME level 1 is the only reader of the half levels' borders.
+        if self.search.hme_level1 {
+            let prev = self.slots[link.reference.slot];
+            for i in [Some(index), prev].into_iter().flatten() {
+                if self.frames[i].pyramid_built {
+                    self.frames[i].pyramid.ensure_half_border();
+                }
+            }
+        }
         let cur = &self.frames[index];
         let prev = self.slots[link.reference.slot].map(|i| &self.frames[i]);
         let last = self.last.take();
