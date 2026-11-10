@@ -1304,7 +1304,7 @@ instruction counts per lever via `tools/dev/jperf.py`, `cg.sh` /
 proxy-4 lever ranking, `tools/xcheck.py` AV2 candidate vs AV1 Fast,
 `longgop.sh`, `tools/gate.sh` recon/ours/avmdec/dav2d).
 
-**Adopted in Default: `av2.trial_distortion` 1.** The inter RD trials
+**`av2.trial_distortion` (adopted in d95e83ee, reverted to 0 after VAL).** The inter RD trials
 estimate each coded plane's squared error from its transform coefficients
 (Parseval: prediction SSE plus, over the nonzero levels, `(c - dq)^2 - c^2`
 times `coefficient_error_scale`; `transform::coefficient_error_change`)
@@ -1320,6 +1320,19 @@ pulse +0.04 dB. Long GOP (one key, 600 f, YUV per 200 f vs off): pan 600
 0.00/+0.04/−0.01 dB. Gate 6/6 (CBR pan/bodycam, q160, keys every 10,
 `inter_tx_types` 2, trellis off). With the trellis off (Fast) it saves
 only ~0.5%: the winner must then be reconstructed anyway.
+
+VAL (11 clips, k 0.1) passed overall (J −0.1, no guard) but
+bodycam_airport lost +5.6% / +6.4% (NEG +12.8%; the board's AV2-vs-AV1
+lead fell from −1.6% to −1.25%). Airport codes at ~50 dB, where the
+estimate's bias is a large share of the coding error: the integer
+kernels' rounding (measured per sample: TX4 −0.17, TX8 −0.05, TX16 +0.04,
+TX32 +0.15) and the 64-point transforms (not an orthogonal projection:
+~10% low). Value 1 now skips 64x64 and adds the rounding term
+(`transform::estimated_error_change`; same CPU, Jetson −2.9% / −4.1%),
+but flips airport to over-estimation (val-proxy +5.5% / +3.8%). The
+default is back to 0 (streams identical to before d95e83ee). Next: gate
+the estimate by quantizer (only where the step dwarfs the rounding), and
+VAL-screen before any default change (coordinator rule).
 
 ## CPU (branch `av2-cpu`, 2026-11-08)
 

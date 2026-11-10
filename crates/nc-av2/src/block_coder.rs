@@ -188,6 +188,9 @@ pub(crate) struct CoderOptions {
 pub(crate) enum TrialDistortion {
     /// On the plane's reconstruction.
     Reconstructed,
+    /// From the coefficients for transforms up to 32x32; 64x64 transforms
+    /// are reconstructed.
+    EstimatedBelow64,
     /// From the transform coefficients ([`Output::Estimate`]); only the
     /// coding that is kept is reconstructed.
     Estimated,
@@ -607,7 +610,7 @@ impl Quantizer {
                 )?;
             }
             Output::Estimate(change) if stats.eob() != 0 => {
-                *change += estimated_error_change(tx, levels, qindex, coefficients);
+                *change += transform::estimated_error_change(tx, levels, qindex, coefficients);
             }
             Output::Estimate(_) => {}
         }
@@ -2329,7 +2332,7 @@ impl BlockCoder {
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
         let set = self.options.tx_set;
-        let estimate = self.estimates_distortion(quantisation);
+        let estimate = self.estimates_distortion(quantisation, layout.tx(plane));
         let mut estimated_change = 0.0;
         let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
@@ -2384,15 +2387,20 @@ impl BlockCoder {
         Ok(())
     }
 
-    /// Whether a `quantisation` coding of inter planes estimates its
-    /// distortion instead of reconstructing (`av2.trial_distortion`): the
-    /// plain trials only, with `DCT_DCT` transforms (random decisions pick
-    /// other types) and not lossless.
-    fn estimates_distortion(&self, quantisation: Quantisation) -> bool {
-        self.options.trial_distortion == TrialDistortion::Estimated
-            && quantisation == Quantisation::Plain
-            && self.random.is_none()
-            && !self.lossless()
+    /// Whether a `quantisation` coding of inter planes with transforms `tx`
+    /// estimates its distortion instead of reconstructing
+    /// (`av2.trial_distortion`): the plain trials only, with `DCT_DCT`
+    /// transforms (random decisions pick other types) and not lossless.
+    fn estimates_distortion(&self, quantisation: Quantisation, tx: TxSize) -> bool {
+        let sizes = match self.options.trial_distortion {
+            TrialDistortion::Reconstructed => false,
+            // A 64-point transform codes only its low 32x32 frequencies and
+            // is not an orthogonal projection: on noise the estimate is up to
+            // ~10% low, which favours coding noise over skipping.
+            TrialDistortion::EstimatedBelow64 => tx != TxSize::Tx64,
+            TrialDistortion::Estimated => true,
+        };
+        sizes && quantisation == Quantisation::Plain && self.random.is_none() && !self.lossless()
     }
 
     /// Reconstruct `plane` of the inter coding `coded` (with `layout`, of
@@ -3117,18 +3125,6 @@ fn sse(
         .expect("blocks lie inside the picture");
     let samples = PlaneView::new(samples, side, side, side).expect("square raster");
     u64::from(dsp.variance(size, &source, &samples).sse)
-}
-
-/// The change in squared pixel error that `levels` buy over coding nothing,
-/// estimated from the transform's `coefficients` ([`Output::Estimate`]).
-fn estimated_error_change(
-    tx: TxSize,
-    levels: &[i32],
-    qindex: Qindices,
-    coefficients: &[i32],
-) -> f64 {
-    transform::coefficient_error_change(tx, levels, qindex, coefficients) as f64
-        * transform::coefficient_error_scale(tx)
 }
 
 /// Squared error of the prediction alone (the skipped block), per plane.

@@ -482,6 +482,34 @@ pub fn coefficient_error_change(
     total
 }
 
+/// Mean squared error per sample that the integer kernels' rounding adds
+/// to (or, negative, removes from) a coded transform's reconstruction
+/// beyond its coefficient error, by size: the bias of
+/// [`coefficient_error_change`]'s estimate, measured on uniform residuals
+/// at qindex 40..130 (about constant across quantizers). It matters only
+/// at fine quantizers, where the coding error itself is a fraction of a
+/// sample (`bodycam_airport`, ~50 dB). 64-point transforms are not
+/// estimated (their estimate is ~10% low: not an orthogonal projection).
+const KERNEL_ROUNDING_ERROR: [f64; 5] = [-0.17, -0.05, 0.04, 0.15, 0.0];
+
+/// The squared pixel error a coded transform's reconstruction adds to the
+/// prediction's, estimated from its coefficients: Parseval over the
+/// levels' quantization error ([`coefficient_error_change`] times
+/// [`coefficient_error_scale`]) plus the kernels' rounding
+/// ([`KERNEL_ROUNDING_ERROR`]).
+#[must_use]
+pub fn estimated_error_change(
+    size: TxSize,
+    levels: &[i32],
+    qindex: impl Into<Qindices>,
+    coefficients: &[i32],
+) -> f64 {
+    let area = (size.width() * size.width()) as f64;
+    coefficient_error_change(size, levels, qindex, coefficients) as f64
+        * coefficient_error_scale(size)
+        + KERNEL_ROUNDING_ERROR[size.index()] * area
+}
+
 /// [`quantize`]'s scaling for one transform size and quantizer.
 #[derive(Debug, Clone, Copy)]
 struct LevelQuantizer {
@@ -807,8 +835,11 @@ mod tests {
                 } else {
                     sse(&|i| i64::from(residual[i]) - i64::from(inverse[i]))
                 };
-                let change = coefficient_error_change(size, &levels, qindex, &coefficients);
-                let estimate = predicted as f64 + change as f64 * coefficient_error_scale(size);
+                let estimate = if eob == 0 {
+                    predicted as f64
+                } else {
+                    predicted as f64 + estimated_error_change(size, &levels, qindex, &coefficients)
+                };
                 // 64-point transforms code only their low 32x32 frequencies,
                 // and the kernels' rounding is about one per sample.
                 let relative = if size == TxSize::Tx64 { 0.12 } else { 0.05 };
