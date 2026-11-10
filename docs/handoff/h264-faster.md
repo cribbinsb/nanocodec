@@ -193,4 +193,39 @@ moments path, vectorised with a large prologue for four cells) ~1%,
    was slower; a kernel copy (nc-dsp) is the remaining option.
 4. `luma_energy` for 16x16: a scalar four-cell path may beat the
    vectorised generic loop on the Jetson.
-5. Entropy coding (~11% of crowd on the Jetson) is untouched here.
+5. Entropy coding (~11% of crowd on the Jetson): see the h264-exact2 section.
+
+## Entropy coding (h264-exact2 agent, 2026-11-10)
+
+Worktree `~/nanocodec-data/worktrees/h264-exact2`, data
+`~/nanocodec-data/work/h264-exact2/` (same scripts as h264-exact, plus
+`fdiff.py A.out B.out`: per-function self-Ir differences of two callgrind
+profiles); Jetson `work/h264-exact2/{jp.sh,jt.py,jprof.sh}` (`jp.sh BIN...`:
+jperf counts of h264-faster crowd QP 39 / bodycam QP 45, 150 f). All exact
+(96/96 identity, syntax stress 64/64).
+
+| commit | change | Jetson cycles crowd / bodycam |
+|---|---|---|
+| 1128b574 | residual writer driven by a significance bit mask (finding the last level by scanning all positions was a third of `write_residual_block`); branch-free `EncodeDecision` (select LPS/MPS, unconditional clz renormalisation: MPS-vs-LPS is a coin toss on significance bins); macroblocks coded through a `CabacWriter` holding the coder registers by value, each block's levels on a local writer (`BinSink::code_run`), `put_byte` taking and returning `(low, queue)` as scalars | -2.85 / -2.48% (instr -1.46 / -0.80%; host instr -0.8 / -0.2%: x86 gains little from it) |
+| f4a0c9f5 | `Neighbours::of` indexes the row above once | host -0.16 / -0.09% |
+| (this landing) | `Dsp::nonzero_mask` kernel (AVX2 movemask, NEON narrow + lane bits + addv; checkasm every length 0..=64) feeds the significance mask; on aarch64 LLVM kept the bit-by-bit mask scalar (~4 instr per level) | -0.37 / -0.15% |
+
+Jetson time after f4a0c9f5 (`jt.py`, 5 rounds, rate-matched QPs): crowd
+10.54 ms vs openh264 10.30 (**1.024x**, was 1.062x), bodycam 12.53 vs
+12.01 (**1.043x**, was 1.062x).
+
+Jetson self time after these (crowd): `write_coded` 3.7%, `write_residual`
+3.2%, `write_residual_block` 0.9% (entropy ~8.5%, was ~11%).
+
+Tried and dropped: a residual-level `code_run` over the whole macroblock
+residual (+0.06% host: `write_residual_block` stays out of line, so the
+local writer escapes); `copy_rows` by walking row slices or by exact chunks
+(-0.03..-0.06% host: the per-row checks are not the cost, `code_leaf`
+spills are); vectorising the mask in safe Rust (LLVM keeps 16- and 64-lane
+`!= 0` folds scalar on aarch64, with or without a multiply bit-gather).
+
+Next: bins outside the level runs (CBF, CBP, mvd, mb_type) still load and
+store the registers through the writer pointer; inlining the hot small
+writers into one local run is the remaining CABAC lever (~1% Jetson at
+most). Candidate dedup and the psy energy pass were not touched (see items
+1-2 above).
