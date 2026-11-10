@@ -50,6 +50,9 @@ pub fn vvc_isp_predict(
 }
 
 /// Planar (`planar`) or DC, then PDPC (§8.4.5.2.15, nScale from both sides).
+// Keep the existing ISP call inlined when the general decoder also uses
+// these equations; sharing must not change the own-stream prediction path.
+#[allow(clippy::inline_always)]
 #[inline(always)]
 pub(super) fn smooth(
     (width, height): (usize, usize),
