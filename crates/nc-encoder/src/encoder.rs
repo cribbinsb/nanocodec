@@ -1537,12 +1537,15 @@ impl<B: CodecBackend> Encoder<B> {
                 // Rank modes with the λ of the quantizer the block is coded
                 // at: λ scales with the squared step (one frame λ would rank
                 // a block coded 8 QP finer as if residual bits cost 6x more).
-                let frame_params = self.frame_decision_params;
+                // Only the λ scale changes, so only it is saved and restored
+                // (copying the whole parameter set twice per leaf showed up
+                // as memcpy calls).
+                let frame_lambda_scale = self.frame_decision_params.lambda_scale;
                 if qp_offset != 0 {
                     self.frame_decision_params.lambda_scale *= self.block_lambda_ratio(qp_offset);
                 }
                 let decided = self.decide_inter_leaf(&node, planned, frame, pictures, clean);
-                self.frame_decision_params = frame_params;
+                self.frame_decision_params.lambda_scale = frame_lambda_scale;
                 let Some(mode) = decided else {
                     // A static skip: coded at the frame quantizer.
                     if self.aq.is_some() {
@@ -1617,20 +1620,21 @@ const MAX_SUB_BLOCKS: usize = 64;
 fn sub_block_vectors(motion: Option<&MotionAnalysis>, block: &Block, out: &mut [Mv]) -> usize {
     let per_side = block.size() >> SUB_BLOCK_LOG2;
     let (col0, row0) = (block.x >> SUB_BLOCK_LOG2, block.y >> SUB_BLOCK_LOG2);
-    let out = &mut out[..per_side * per_side];
-    out.fill(Mv::ZERO);
-    let Some(motion) = motion else {
-        return per_side * per_side;
-    };
+    let count = per_side * per_side;
     // Whole rows of the field at a time: a per-cell `try_get` cost ~47
-    // instructions per sub-block (~0.6M per static 1080x720 P frame).
-    for (r, out_row) in out.chunks_exact_mut(per_side).enumerate() {
-        let cells = motion.fine.row_run(col0, row0 + r, per_side);
-        for (v, b) in out_row.iter_mut().zip(cells) {
-            *v = Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y));
+    // instructions per sub-block (~0.6M per static 1080x720 P frame). Each
+    // vector is written once (cells past the field are zero), with no
+    // separate zero fill: for a macroblock's four vectors that fill was a
+    // `memset` call.
+    for (r, out_row) in out[..count].chunks_exact_mut(per_side).enumerate() {
+        let cells = motion.map_or(&[][..], |m| m.fine.row_run(col0, row0 + r, per_side));
+        for (i, v) in out_row.iter_mut().enumerate() {
+            *v = cells.get(i).map_or(Mv::ZERO, |b| {
+                Mv::from_full_pel(i32::from(b.mv.x), i32::from(b.mv.y))
+            });
         }
     }
-    per_side * per_side
+    count
 }
 
 /// A partition-walk node's fate.
