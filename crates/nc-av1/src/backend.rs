@@ -55,7 +55,9 @@ use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
+mod delta_q;
 mod stress;
+use delta_q::DeltaQ;
 use stress::RandomSyntax;
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
@@ -225,6 +227,12 @@ pub struct Av1Backend {
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
     frame_q_idx: u32,
+    /// `CurrentQIndex` of the block being coded (`frame_q_idx` outside
+    /// `encode_block`, so the engine's decisions see the frame λ and scale
+    /// it themselves): `steps`, `chroma_steps` and `lambda()` follow it.
+    block_q_idx: u32,
+    /// Superblock quantizer deltas (`BlockDecision::qp_offset`).
+    delta_q: DeltaQ,
     /// One offset shared by chroma quantization and the eventual frame header.
     frame_chroma_delta_q: i32,
     /// Registered frame-kind rounding, converted once rather than per block.
@@ -545,6 +553,9 @@ impl CodecBackend for Av1Backend {
     // λ, the zero-residual limits and the luma residual RD check follow the
     // planned step. CBR 150 f, crowd_mot20_06 at 150 kbps: 273 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+    // Superblock `delta_qindex` (AV1 §5.11.12, `delta_q`).
+    const SUPPORTS_BLOCK_QP: bool = true;
+    const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
     /// Every `av1.*` parameter is read per frame (`set_frame_params`) except
@@ -665,6 +676,8 @@ impl CodecBackend for Av1Backend {
             quantizer_mode: QuantizerMode::Fixed,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
+            block_q_idx: config.quantizer,
+            delta_q: DeltaQ::default(),
             frame_chroma_delta_q: noise_adapted_chroma_delta(
                 params.chroma_delta_q,
                 0.0,
@@ -738,6 +751,10 @@ impl CodecBackend for Av1Backend {
 
     /// Every reference names a slot (`ref_frame_idx`) and every frame its
     /// `refresh_frame_flags`, so the long-term slot needs nothing new.
+    fn enable_block_qp(&mut self) {
+        self.delta_q.enable();
+    }
+
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
         self.random = Some(RandomSyntax::new(rng));
     }
@@ -777,7 +794,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn lambda(&self) -> f32 {
-        let q = (self.frame_q_idx as usize).min(AC_QLOOKUP.len() - 1);
+        let q = (self.block_q_idx as usize).min(AC_QLOOKUP.len() - 1);
         let step = f32::from(AC_QLOOKUP[q]) / AC_Q_PER_SAMPLE_STEP;
         self.params.lambda_per_step_squared * step * step * self.lambda_scale
     }
@@ -993,13 +1010,11 @@ impl CodecBackend for Av1Backend {
         if let Some(random) = self.random.as_mut() {
             self.frame_chroma_delta_q = random.chroma_delta_q();
         }
-        self.steps = QuantSteps::for_qindex(self.frame_q_idx);
+        self.set_block_qindex(self.frame_q_idx);
+        self.delta_q.start_frame(self.frame_q_idx);
         self.loop_filter = self.frame_loop_filter();
         self.tx_mode = self.frame_tx_mode();
         self.txfm.start_frame();
-        self.chroma_steps = QuantSteps::for_qindex(
-            (self.frame_q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
-        );
         match self.kind {
             FrameKind::Key => *self.cdfs = CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
             FrameKind::Inter => {
@@ -1037,6 +1052,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn begin_superblock(&mut self, x: usize, _y: usize) {
+        self.delta_q.start_superblock();
         if x == 0 {
             // AV1 §5.11.2: left contexts are cleared at the start of every
             // superblock row of the tile.
@@ -1066,6 +1082,10 @@ impl CodecBackend for Av1Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        let block_q_idx = self
+            .delta_q
+            .block_qindex(self.frame_q_idx, decision.qp_offset);
+        self.use_block_qindex(block_q_idx);
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
@@ -1118,6 +1138,7 @@ impl CodecBackend for Av1Backend {
         self.writer
             .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
         self.write_cdef_index(block, skip);
+        self.write_delta_qindex(block, block_q_idx, skip);
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size() - MI_LOG2 as u8,
             skip,
@@ -1162,6 +1183,7 @@ impl CodecBackend for Av1Backend {
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
         self.record_block(block, info, tx_split);
         self.current = None;
+        self.use_block_qindex(self.frame_q_idx);
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -1197,6 +1219,7 @@ impl CodecBackend for Av1Backend {
             height: self.height,
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
+            delta_q_present: self.delta_q.present(),
             loop_filter: self.loop_filter,
             tx_mode_select: self.tx_mode == TxMode::Select,
             disable_cdf_update: !self.adapts_cdfs(),
@@ -1635,6 +1658,38 @@ impl Av1Backend {
                 self.cdef_slots[index] = Some(self.writer.reserve_literal());
             }
         }
+    }
+
+    /// Quantize the following blocks at `q_idx` (`CurrentQIndex`); chroma
+    /// adds the frame's `chroma_delta_q`, clamped as the decoder's
+    /// `get_dc_quant` does (AV1 §7.12.2).
+    fn set_block_qindex(&mut self, q_idx: u32) {
+        self.block_q_idx = q_idx;
+        self.steps = QuantSteps::for_qindex(q_idx);
+        self.chroma_steps = QuantSteps::for_qindex(
+            (q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
+        );
+    }
+
+    /// [`Self::set_block_qindex`] where `q_idx` differs from the current
+    /// one (most blocks of most frames keep the frame quantizer).
+    fn use_block_qindex(&mut self, q_idx: u32) {
+        if q_idx != self.block_q_idx {
+            self.set_block_qindex(q_idx);
+        }
+    }
+
+    /// `read_delta_qindex()` of `block`, coded at `q_idx`, after its `skip`
+    /// and `cdef_idx` (AV1 §5.11.5, §5.11.12).
+    fn write_delta_qindex(&mut self, block: &Block, q_idx: u32, skip: bool) {
+        let whole_superblock =
+            block.log2_width == SUPERBLOCK_LOG2 && block.log2_height == SUPERBLOCK_LOG2;
+        self.delta_q.write(
+            &mut self.writer,
+            &mut self.cdfs.delta_q,
+            q_idx,
+            whole_superblock && skip,
+        );
     }
 
     /// The effective offset cached at frame start for quantization and header
@@ -2947,7 +3002,7 @@ impl Av1Backend {
         let area = (block.size() * block.size()) as f32;
         let (above, left) = self.neighbours(block);
         let energy =
-            100.0 * (sse as f32) < self.params.pre_tx_skip_energy * area * self.frame_q_idx as f32;
+            100.0 * (sse as f32) < self.params.pre_tx_skip_energy * area * self.block_q_idx as f32;
         let neighbours = above.zip(left).map(|(above, left)| {
             (
                 above.skip && left.skip,
@@ -2977,7 +3032,7 @@ impl Av1Backend {
             energy,
             neighbours,
             rd,
-            nc_encoder::QuantizerBand::from_av1_qindex(self.frame_q_idx),
+            nc_encoder::QuantizerBand::from_av1_qindex(self.block_q_idx),
             self.params.pre_tx_luma_dominant > 0.0,
         ) as f32
             >= self.pre_tx_score_this_frame

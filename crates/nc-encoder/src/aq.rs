@@ -12,7 +12,10 @@
 //! (`PreAnalysis`), so no pixel pass is added. Offsets are converted to the
 //! codec's native quantizer through its step table, so a QP unit means the
 //! same step ratio in every codec. Only backends with block-level QP syntax
-//! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
+//! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets. Cells are
+//! pooled per aligned square of the codec's quantizer granularity
+//! (`CodecBackend::BLOCK_QP_LOG2`), so every leaf inside one shares its
+//! offset, and rate control budgets the offsets the codec can code.
 
 use nc_analysis::preanalysis::PreAnalysis;
 
@@ -33,6 +36,9 @@ pub(crate) struct VarianceAq {
     strength: f64,
     /// Largest offset either way, in QP units (`rate.aq_max_offset`).
     max_offset: f64,
+    /// log2 of the side of the square sharing one offset
+    /// (`CodecBackend::BLOCK_QP_LOG2`).
+    unit_log2: u8,
     cols: usize,
     /// log2 variance of every cell of the current frame.
     log_variance: Vec<f64>,
@@ -44,11 +50,13 @@ pub(crate) struct VarianceAq {
 }
 
 impl VarianceAq {
-    /// `None` when `rate.aq_strength` is 0 (AQ off).
-    pub fn new(params: &RateParams) -> Option<Self> {
+    /// `None` when `rate.aq_strength` is 0 (AQ off). Offsets are planned
+    /// per aligned `1 << unit_log2` square (cells of 8x8 at 3 or below).
+    pub fn new(params: &RateParams, unit_log2: u8) -> Option<Self> {
         (params.aq_strength > 0.).then(|| Self {
             strength: f64::from(params.aq_strength),
             max_offset: f64::from(params.aq_max_offset),
+            unit_log2,
             cols: 0,
             log_variance: Vec::new(),
             bit_weight: Vec::new(),
@@ -74,6 +82,31 @@ impl VarianceAq {
         );
         let count = self.log_variance.len().max(1) as f64;
         self.mean = self.log_variance.iter().sum::<f64>() / count;
+        if self.unit_log2 > CELL_LOG2 {
+            self.pool_units();
+        }
+    }
+
+    /// Give every cell the mean log variance of its quantizer square (the
+    /// cells of it inside the picture), so each leaf and each cell of rate
+    /// control's estimate carries the offset the codec can code there.
+    fn pool_units(&mut self) {
+        let rows = self.log_variance.len() / self.cols;
+        let side = 1usize << (self.unit_log2 - CELL_LOG2);
+        for row0 in (0..rows).step_by(side) {
+            for col0 in (0..self.cols).step_by(side) {
+                let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(self.cols));
+                let index = |row: usize, col: usize| row * self.cols + col;
+                let sum: f64 = (row0..row1)
+                    .flat_map(|row| (col0..col1).map(move |col| (row, col)))
+                    .map(|(row, col)| self.log_variance[index(row, col)])
+                    .sum();
+                let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
+                for row in row0..row1 {
+                    self.log_variance[index(row, col0)..index(row, col1)].fill(mean);
+                }
+            }
+        }
     }
 
     /// `(expected bits weight, offset in QP units)` of every cell: the
@@ -98,10 +131,10 @@ impl VarianceAq {
             return 0.;
         }
         let rows = self.bit_weight.len() / self.cols;
-        let size = (block.size() >> CELL_LOG2).max(1);
+        let (width, height) = cell_extent(block);
         let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
-        (row0..(row0 + size).min(rows))
-            .flat_map(|row| (col0..(col0 + size).min(self.cols)).map(move |col| (row, col)))
+        (row0..(row0 + height).min(rows))
+            .flat_map(|row| (col0..(col0 + width).min(self.cols)).map(move |col| (row, col)))
             .map(|(row, col)| self.bit_weight[row * self.cols + col])
             .sum()
     }
@@ -113,11 +146,11 @@ impl VarianceAq {
             return 0.;
         }
         let rows = self.log_variance.len() / self.cols;
-        let size = (block.size() >> CELL_LOG2).max(1);
+        let (width, height) = cell_extent(block);
         let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
         let (mut sum, mut count) = (0., 0.);
-        for row in row0..(row0 + size).min(rows) {
-            for col in col0..(col0 + size).min(self.cols) {
+        for row in row0..(row0 + height).min(rows) {
+            for col in col0..(col0 + width).min(self.cols) {
                 sum += self.log_variance[row * self.cols + col];
                 count += 1.;
             }
@@ -127,6 +160,12 @@ impl VarianceAq {
         }
         (self.strength * (sum / count - self.mean)).clamp(-self.max_offset, self.max_offset)
     }
+}
+
+/// `(width, height)` of `block` in cells (at least one each).
+fn cell_extent(block: &Block) -> (usize, usize) {
+    let cells = |log2: u8| (1usize << log2 >> CELL_LOG2).max(1);
+    (cells(block.log2_width), cells(block.log2_height))
 }
 
 /// A QP-unit offset as a native quantizer offset from `quantizer`, within
@@ -150,7 +189,7 @@ mod tests {
     fn flat_blocks_get_finer_and_busy_blocks_coarser() {
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 1.);
-        let mut aq = VarianceAq::new(&RateParams::from_overrides(&o)).unwrap();
+        let mut aq = VarianceAq::new(&RateParams::from_overrides(&o), 0).unwrap();
         // Left half flat (variance 4), right half busy (variance 256).
         let cells = (0..4)
             .map(|i| BlockStats {
@@ -169,6 +208,31 @@ mod tests {
         let steps: Vec<f64> = (0..52).map(|q| step_ratio(f64::from(q))).collect();
         assert_eq!(native_offset(&steps, (0, 51), 30, -3.), -3);
         assert_eq!(native_offset(&steps, (0, 51), 50, 3.), 1);
-        assert!(VarianceAq::new(&RateParams::default()).is_none());
+        assert!(VarianceAq::new(&RateParams::default(), 0).is_none());
+    }
+
+    #[test]
+    fn leaves_share_the_offset_of_their_quantizer_square() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 1.);
+        let mut aq = VarianceAq::new(&RateParams::from_overrides(&o), 4).unwrap();
+        // One 16x16 square: a flat and a busy column; a busy square beside it.
+        let cells = (0..8)
+            .map(|i| BlockStats {
+                sum_sq_dev: if i % 4 == 0 { 4 * 64 } else { 256 * 64 },
+                ..BlockStats::default()
+            })
+            .collect();
+        aq.plan(&PreAnalysis {
+            blocks: Grid::from_cells(4, 2, cells),
+            static_fraction: 0.,
+            mean_luma: 0.,
+        });
+        let leaf = |x, y| aq.offset_qp(&Block::square(x, y, 3));
+        let square = aq.offset_qp(&Block::square(0, 0, 4));
+        for (x, y) in [(0, 0), (8, 0), (0, 8), (8, 8)] {
+            assert!((leaf(x, y) - square).abs() < 1e-9);
+        }
+        assert!(leaf(0, 0) < leaf(16, 0));
     }
 }

@@ -203,6 +203,8 @@ pub struct FrameHeader {
     /// `DeltaQUDc` = `DeltaQUAc` (−64..=63), shared by U and V
     /// (`separate_uv_delta_q = 0`): chroma quantiser offset in qindex units.
     pub chroma_delta_q: i32,
+    /// `delta_q_present`: superblocks code `delta_qindex` (§5.11.12).
+    pub delta_q_present: bool,
     /// Deblocking levels and sharpness of the frame.
     pub loop_filter: LoopFilterParams,
     /// `TX_MODE_SELECT` (blocks signal transform sizes) rather than
@@ -290,7 +292,14 @@ impl FrameHeader {
         }
         w.put_bit(false); // using_qmatrix
         w.put_bit(false); // segmentation_enabled
-        w.put_bit(false); // delta_q_present (coded because base_q_idx > 0)
+        // delta_q_params() (coded because base_q_idx > 0), §5.9.17.
+        w.put_bit(self.delta_q_present);
+        if self.delta_q_present {
+            w.put_bits(0, 2); // delta_q_res: deltas in qindex units
+            // delta_lf_params(), §5.9.18: allow_intrabc is 0, so
+            // delta_lf_present is coded; the loop filter stays frame-level.
+            w.put_bit(false);
+        }
         self.loop_filter.write(w); // loop_filter_params()
         self.cdef.write(w, self.cdef_alternate); // cdef_params()
         // lr_params(): loop restoration is disabled in the sequence header.

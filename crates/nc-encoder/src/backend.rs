@@ -143,6 +143,13 @@ pub trait CodecBackend {
     /// QP syntax. The engine sends non-zero offsets only to backends that do.
     const SUPPORTS_BLOCK_QP: bool = false;
 
+    /// log2 of the side of the aligned square that shares one block
+    /// quantizer (H.264 a macroblock, AV1 a superblock, whose first block
+    /// sets `CurrentQIndex`): the engine plans one offset per such square,
+    /// so every leaf inside it gets the same [`BlockDecision::qp_offset`].
+    /// 0: each leaf has its own.
+    const BLOCK_QP_LOG2: u8 = 0;
+
     /// Whether the backend applies [`FramePlan::lambda_scale`]: rate control
     /// plans past the largest quantizer (`rate.lambda_headroom_octaves`)
     /// only for backends that do. Scaling λ alone is not enough: residual
@@ -152,6 +159,12 @@ pub trait CodecBackend {
     /// (HEVC and AV1 with λ alone: `crowd_mot20_06` at 150 kbps, rate +25%
     /// and +1%, -2 to -3 dB).
     const SUPPORTS_LAMBDA_HEADROOM: bool = false;
+
+    /// The engine will send non-zero [`BlockDecision::qp_offset`]s (AQ or
+    /// the syntax stress test is on), called once before the first frame.
+    /// Backends whose block-QP syntax costs bits even at offset 0 (AV1
+    /// `delta_q_present`) enable it only then, so other streams are unchanged.
+    fn enable_block_qp(&mut self) {}
 
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.

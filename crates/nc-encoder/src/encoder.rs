@@ -236,8 +236,11 @@ impl<B: CodecBackend> Encoder<B> {
             frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config, &backend);
-        let aq = VarianceAq::new(&RateParams::from_overrides(&config.params))
-            .filter(|_| B::SUPPORTS_BLOCK_QP);
+        let aq = VarianceAq::new(
+            &RateParams::from_overrides(&config.params),
+            B::BLOCK_QP_LOG2,
+        )
+        .filter(|_| B::SUPPORTS_BLOCK_QP);
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
@@ -257,9 +260,7 @@ impl<B: CodecBackend> Encoder<B> {
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
         let mut backend = backend;
-        if let Some(random) = &random {
-            backend.enable_random_decisions(DebugRng::new(random.backend_seed()));
-        }
+        enable_backend_options(&mut backend, random.as_ref(), aq.is_some());
         let encoder = Self {
             recode_identity,
             config,
@@ -1584,6 +1585,22 @@ impl<B: CodecBackend> Encoder<B> {
         let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
         let ratio = self.quantizer_steps[coded] / frame;
         (ratio * ratio) as f32
+    }
+}
+
+/// Turn on the backend options the engine's settings need: the syntax
+/// stress test's random choices, and block-QP syntax when blocks may carry
+/// quantizer offsets (variance AQ or random offsets).
+fn enable_backend_options<B: CodecBackend>(
+    backend: &mut B,
+    random: Option<&RandomDecisions>,
+    aq: bool,
+) {
+    if let Some(random) = random {
+        backend.enable_random_decisions(DebugRng::new(random.backend_seed()));
+    }
+    if B::SUPPORTS_BLOCK_QP && (aq || random.is_some()) {
+        backend.enable_block_qp();
     }
 }
 

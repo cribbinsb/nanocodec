@@ -15,9 +15,9 @@
 use crate::coeff::CoeffCdfs;
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
-    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF,
-    INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF,
-    TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DELTA_Q_CDF, DRL_CDF, FILTER_INTRA_CDF,
+    FILTER_INTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF,
+    SINGLE_REF_CDF, SKIP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
 
@@ -190,6 +190,8 @@ pub struct CdfContext {
     pub txfm_split: [Cdf<2>; 21],
     /// Intra `tx_depth`, by size category and neighbour context.
     pub tx_depth: [[Cdf<3>; 3]; 4],
+    /// `delta_q_abs` of superblock quantizer deltas.
+    pub delta_q: Cdf<4>,
     /// Motion-vector difference CDFs (`MvCtx` 0).
     pub mv: MvCdfs,
     /// Transform type and coefficient CDFs.
@@ -220,6 +222,7 @@ impl CdfContext {
             drl: DRL_CDF.cdfs(),
             txfm_split: TXFM_PARTITION_CDF.cdfs(),
             tx_depth: TX_SIZE_CDF.cdfs(),
+            delta_q: Cdf::new(DELTA_Q_CDF),
             mv: MvCdfs::default(),
             coeff: CoeffCdfs::new(q_ctx),
         }
@@ -258,6 +261,7 @@ impl ResetCounters for CdfContext {
         self.drl.reset_counters();
         self.txfm_split.reset_counters();
         self.tx_depth.reset_counters();
+        self.delta_q.reset_counters();
         self.mv.reset_counters();
         self.coeff.reset_counters();
     }

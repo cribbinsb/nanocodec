@@ -1311,6 +1311,7 @@ impl H264Params {
 impl CodecBackend for H264Backend {
     // mb_qp_delta (§7.3.5) carries `BlockDecision::qp_offset`.
     const SUPPORTS_BLOCK_QP: bool = true;
+    const BLOCK_QP_LOG2: u8 = MB_LOG2;
     /// `begin_frame` reads only committed state (reference bookkeeping,
     /// `idr_pic_id`); `commit_frame` advances it.
     const RECODE: bool = true;

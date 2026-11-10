@@ -731,3 +731,115 @@ fn shown_frames_equal_decoded_ones() {
         }
     }
 }
+
+#[test]
+fn superblock_quantizer_deltas_roundtrip() {
+    // Two superblocks per frame: the first one whole, the second split into
+    // four 32x32 blocks whose later offsets the superblock's first overrides.
+    // Offsets cover the direct (|delta| < 3) and escaped `delta_q_abs` codes
+    // of both signs, a clamp at qindex 1, and whole skipped superblocks
+    // (a repeated frame) that code no delta.
+    let mut cfg = config(128, 64, 140, 6);
+    cfg.params.set("av1.cdef_per_superblock", 0.0);
+    let mut encoder = Av1Backend::new(&cfg).unwrap();
+    encoder.enable_block_qp();
+    let mut decoder = Decoder::new();
+    let mut previous: Option<Picture> = None;
+    let offsets: [[i16; 2]; 4] = [[-40, 2], [0, -1], [100, -200], [-3, 3]];
+    for (index, [whole, split]) in offsets.into_iter().enumerate() {
+        let key = index == 0;
+        encoder.begin_frame(&FramePlan {
+            index: index as u64,
+            frame_type: if key {
+                FrameType::Key
+            } else {
+                FrameType::Inter
+            },
+            quantizer: cfg.quantizer,
+            references: nc_encoder::FrameReferences::FLAT,
+            lambda_scale: 1.0,
+        });
+        // Frame 2 repeats its reference exactly: every block is skipped.
+        let input = match (index, &previous) {
+            (2, Some(reference)) => reference.clone(),
+            _ => source(128, 64, index),
+        };
+        let mut expected = Picture::new(128, 64, 64).unwrap();
+        let mode = if key {
+            PredictionMode::IntraDc
+        } else {
+            PredictionMode::Inter(nc_encoder::Mv::ZERO)
+        };
+        let decision = |qp_offset| BlockDecision { mode, qp_offset };
+        encoder.begin_superblock(0, 0);
+        let sb = Block::square(0, 0, 6);
+        encoder.write_partition(&sb, false);
+        encoder.encode_block(
+            &sb,
+            &decision(whole),
+            &input,
+            previous.as_ref(),
+            &mut expected,
+        );
+        encoder.begin_superblock(64, 0);
+        encoder.write_partition(&Block::square(64, 0, 6), true);
+        for (i, (x, y)) in [(64, 0), (96, 0), (64, 32), (96, 32)]
+            .into_iter()
+            .enumerate()
+        {
+            let leaf = Block::square(x, y, 5);
+            encoder.write_partition(&leaf, false);
+            let offset = if i == 0 { split } else { split + 9 * i as i16 };
+            encoder.encode_block(
+                &leaf,
+                &decision(offset),
+                &input,
+                previous.as_ref(),
+                &mut expected,
+            );
+        }
+        // Deblocking reaches transform edges inside the blocks.
+        encoder.filter_frame(&input, &mut expected);
+        let packet = encoder.end_frame();
+        encoder.commit_frame();
+        assert_eq!(decoder.peek_header(&packet).delta_q_res, Some(0));
+        let decoded = decoder.decode(&packet).unwrap();
+        assert_picture(&decoded, &expected);
+        expected.extend_borders();
+        previous = Some(expected);
+    }
+}
+
+#[test]
+fn variance_aq_streams_roundtrip_and_differ() {
+    let packets = |aq_strength: f32| {
+        let mut cfg = config(192, 128, 120, 6);
+        cfg.intra_period = 300;
+        cfg.params.set("rate.aq_strength", aq_strength);
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        (0..4)
+            .map(|frame| {
+                // Flat left half, the busy pattern on the right.
+                let mut input = source(192, 128, frame);
+                for plane in PlaneIndex::ALL {
+                    let mut v = input.plane_mut(plane).view_mut();
+                    for y in 0..v.height() {
+                        let half = v.width() / 2;
+                        v.row_mut(y)[..half].fill(100 + frame as u8);
+                    }
+                }
+                input.extend_borders();
+                let packet = encoder.encode(&input);
+                let header = decoder.peek_header(&packet.data);
+                assert_eq!(header.delta_q_res.is_some(), aq_strength > 0.0);
+                assert_picture(
+                    &decoder.decode(&packet.data).unwrap(),
+                    encoder.reconstruction(),
+                );
+                packet.data
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(packets(0.0), packets(2.0));
+}
