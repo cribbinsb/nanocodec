@@ -37,7 +37,7 @@
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
 use nc_common::{Plane, PlaneView};
-use nc_dsp::{BlockSize, Dsp, GridBest, GridRows};
+use nc_dsp::{BlockSize, Dsp, GridBest, GridRows, prefetch_block};
 
 use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
@@ -351,6 +351,9 @@ pub fn search(dsp: &Dsp, inputs: &MotionInputs<'_>, effort: &mut MotionEffort) -
             }),
         };
         let (stats, centre, grid_best) = sb.run(effort);
+        if sb_col + 1 < sb_cols {
+            full.prefetch_window(sb_col + 1, sb_row, centre, inputs.config);
+        }
         *sb_stats.get_mut(sb_col, sb_row) = stats;
         *hme.get_mut(sb_col, sb_row) = centre;
         fields.store(sb_col, sb_row, &grid_best);
@@ -395,6 +398,25 @@ impl<'a> Level<'a> {
         self.cur
             .region(x, y, size, size)
             .expect("block inside padded plane")
+    }
+
+    /// Hint the reference rows of the full-pel window of SB (`sb_col`,
+    /// `sb_row`) centred on `centre` (neighbouring SBs mostly move alike, so
+    /// the left SB's centre is the guess). The hint is issued before the
+    /// SB's zero SAD and HME, which hide the fetch; without it the grid
+    /// kernel's first positions wait on reference cache misses. Exact (a
+    /// hint only); Jetson h264-faster cycles -0.77% crowd / -0.43% bodycam
+    /// (aarch64 only, see `nc_dsp::prefetch_block`).
+    fn prefetch_window(&self, sb_col: usize, sb_row: usize, centre: Mv, config: SearchConfig) {
+        let corner = Mv::new(
+            centre.x - config.window_half_width,
+            centre.y - config.window_half_height,
+        )
+        .clamped(FINE_LIMIT);
+        let (x, y) = self.position((sb_col * SB) as isize, (sb_row * SB) as isize, corner);
+        let width = SB + 2 * config.window_half_width as usize;
+        let height = SB + 2 * config.window_half_height as usize;
+        prefetch_block(&self.reference, x, y, width, height);
     }
 
     /// Position in the padded reference of the block at visible (`x`, `y`)

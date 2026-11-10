@@ -41,6 +41,8 @@ mod hevc_weight;
 mod lpf_bytes;
 mod mc;
 mod pixel;
+#[allow(unsafe_code)]
+mod prefetch;
 pub mod reversible_wht4;
 mod sample;
 mod sao;
@@ -89,6 +91,7 @@ pub use diff::{SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
 pub use dispatch::{Dsp, H264Predictor};
 pub use mc::Filter;
 pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
+pub use prefetch::prefetch_block;
 pub use sample::Moments;
 pub use sao::{SAO_EO_NEIGHBOURS, SaoStats};
 pub use txfm::low_keep as av1_low_keep;
