@@ -763,6 +763,20 @@ impl CodecBackend for HevcBackend {
     ///
     /// See docs/handoff/hevc.md.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Start-up QP cadence (period 8, base frames 6 QP finer, for the
+        // first 100 frames after a key, then the engine's period 4 / -3 / +1)
+        // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+        // qp-cascade). J_real (k 0.1, dCPU 0): proxy-6 BETTER -4.5% (static
+        // -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); VAL J_real -9.7%
+        // (static_otw_homes390 -29.8%, crowd -14.6%), periodic-key pulse
+        // +0.27 dB against the 0.25 guard (coordinator: negligible, adopted);
+        // conference (adv12) BETTER -20.5%, worst-1% Y -5.6%, window flicker
+        // +0.12 dB, within the headroom below SVT-AV1 rtc. Long GOP (900 f,
+        // one key, CBR 300): chirla Y 37.66 -> 37.63 at -0.4% rate, pan_bdd
+        // 30.37 -> 30.40.
+        ("rate.cadence_startup_period", 8.0),
+        ("rate.cadence_startup_base_boost", 6.0),
+        ("rate.cadence_motion_gate", 1.0),
         ("decision.intra_gate_variance", 0.0),
         ("decision.codec_subpel_seed_lambdas", 0.05),
         ("decision.subpel_move_bias", 1.1),

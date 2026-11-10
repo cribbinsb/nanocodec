@@ -81,3 +81,6 @@ hevc.sao_skip_unchanged = 1
 # Trellis quantisation is a Default quality arm (J_real quality -2.2% for
 # about +16% host / +23% Jetson CPU); Fast keeps the plain quantiser.
 quant.trellis = 0
+# Default's start-up QP cadence and motion gate are unscreened at Fast: keep the plain cadence.
+rate.cadence_startup_period = 0
+rate.cadence_motion_gate = 0

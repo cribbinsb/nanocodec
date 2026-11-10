@@ -218,8 +218,8 @@ dB, pulse -1.52 dB), HEVC BETTER -20.5% (-0.17 dB, pulse +0.04 dB).
 **VAL** (staged, full gate): VVC BETTER **-11.3%** (static_otw_homes390 -34.4%, crowd -15.7%,
 bodycam -3.5%, lowlight -3.7%, pan -0.1%; worst-1% Y -1.3%, NEG -3.6%; window flicker +0.02 dB;
 pulse +0.08 dB). HEVC J_real -9.7% (static -29.8%, crowd -14.6%, pan +0.5%; flicker +0.04 dB) but
-periodic-key pulse **+0.27 dB** (guard 0.25): AMBIGUOUS, so HEVC keeps its defaults for now (diff
-in `hevc-default.patch`).
+periodic-key pulse **+0.27 dB** (guard 0.25): AMBIGUOUS; adopted as HEVC Default anyway
+(coordinator: 0.02 dB over the guard is negligible), HEVC Fast pins both off.
 
 **Landed: VVC Default** takes the start-up cadence and the motion gate; VVC Fast pins both off.
 (The VVC crate moved under this work: c3 was built at 817f6596, Default streams of the landed
