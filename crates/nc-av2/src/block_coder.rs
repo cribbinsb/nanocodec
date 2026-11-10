@@ -1933,7 +1933,8 @@ impl BlockCoder {
         let Signal::Single { mv, .. } = single.signal else {
             unreachable!("a single-reference block");
         };
-        let mut best = (self.prediction_cost(single, single_sse)?, None);
+        let single_cost = self.prediction_cost(single, single_sse)?;
+        let mut best = (single_cost, None);
         let ranked = usize::from(candidates.count).min(ranked);
         for index in 0..ranked {
             let block = skip_block(index);
@@ -1954,7 +1955,8 @@ impl BlockCoder {
         };
         let block = skip_block(index);
         let sse = self.predict_skip_mode(&block, source, reference)?;
-        Ok(Some((block, sse)))
+        // The ranking was approximate: the exact prediction must still win.
+        Ok((self.prediction_cost(&block, sse)? < single_cost).then_some((block, sse)))
     }
 
     /// Each plane's error of the skip-mode block `block` for ranking, its
