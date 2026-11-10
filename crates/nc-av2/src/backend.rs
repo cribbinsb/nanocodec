@@ -676,8 +676,9 @@ impl CodecBackend for Av2Backend {
                 max: MAX_QINDEX,
             });
         }
-        config
-            .params
+        // Non-base settings (`nonbase.<name>`) are the engine's to check.
+        let (_, ordinary) = config.params.split_prefix(nc_encoder::NONBASE_PREFIX);
+        ordinary
             .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
         if config.key_qp_offset.is_some() {
