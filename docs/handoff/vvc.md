@@ -112,6 +112,25 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   32.93/28.09/31.28 vs 32.88/27.87/31.19, chirla 36.58/38.26/37.62 vs
   36.60/38.11/37.63: no drift. VVdeC + FFmpeg + ours bit-exact
   (conformance suite, full-gate CBR probes).
+- **MMVD** (branch `vvc-mmvd`, not landed; VVdeC + FFmpeg bit-exact):
+  `merge_data` with `mmvd_merge_flag` / `mmvd_cand_flag` / distance /
+  direction; an inter vector one axis step (power of two quarter samples)
+  from merge candidate 0 or 1 is coded as MMVD where cheaper than AMVP;
+  `vvc.mmvd_candidates` offers the nearest MMVD vectors to the engine.
+  Probes (CBR 300, 60 f, 0/4/8 candidates): neutral (within ±0.04 dB).
+- **Real-use TPE study** `vvc-quality-rt3` (`work/vvc-quality/tools/tune.sh`:
+  60 f, rungs 0 and 3, crowd_mot17_09 / bodycam_bc1 / static_cam22 /
+  pan_jaad_0117 / lowlight_bdd_00c497ae / crowd_mot20_02, 31 trials on the
+  CTU-64 build before AMVR): the front's quality points share
+  `decision.lambda_scale` ~0.75-0.8, `planner.lambda_scale` ~3.5-4,
+  `vvc.chroma_inter_rounding` ~170-190; the rounded trial 27 (λ 0.8,
+  planner λ 4, chroma inter 170, inter 133, intra 196, SAO luma λ 1.4,
+  shave 9, depth removal 0.8) screened at proxy-4: J_real -2.7%, pulse
+  +0.08 dB (TRAIN confirmation below). Pitfall: a tune seed trial equal to
+  the defaults races the anchor's identical points in the realuse cache
+  (FileNotFoundError on the rate log); seed only non-default points.
+- **ALF** is now the ALF-SIMD agent's (nc-dsp kernels; `alf.rs` is theirs
+  until they report).
 - **VVenC tool oracle** (`work/vvc-quality/oracle/`, VVenC built for
   analysis only, never linked): low-delay P, one reference, QT-only 64 CTUs
   with SAO + SDH + RDOQ as the base, crowd09 / bodycam_bc1 / static_cam22,
