@@ -1951,6 +1951,50 @@ byte-identical (default 0).
   100 f -0.39/0.00/+0.02 dB (40 -> 11), 600 kbps -0.22/+0.01/-0.06 (41 ->
   1). The cost is early refinement; no drift.
 
+## Lowlight, periodic-key pulse, TCQ scoping (branch `av2-q4`, 2026-11-10)
+
+**Lowlight_pp22_049** (the lowlight class's +2.6% J full; 150 f CBR,
+`tools/probe.py` at c4c787c4): AV2 trails AV1 on P-frame luma at the top
+rungs only (508 kbps Y 40.90 vs 41.22, 1015 kbps 43.37 vs 43.91 dB at
+equal rate; keys +0.5..+0.7 dB above AV1's with the same bits). One run
+each at 1015 kbps, Y vs 43.37: `rate.cadence_scale` 1.0 +0.10 (worst-1%
+and flicker guards failed before), `av2.cdef_search_row_period` 2 +0.11,
+`av2.inter_tx_types` 1 +0.09, `av2.max_drl_bits` 2 +0.02, trellis λ 0.7
++0.07, `av2.coeff_trim` 0 -0.01, `av2.skip_estimate` 0 0.00,
+`av2.p_tx_split` 2 -0.05, λ 0.17 -0.13, `decision.exact_rank_margin` 0.5
+-1.37. CDEF search sampling is not specific to noise: period 4 gives
++0.03..+0.05 dB YUV on crowd, pan, static and both lowlight clips, period
+2 +0.03..+0.09, for +2..+3.5% instructions (period 4, 11 f incl. key;
+AV1 already samples every 4th row). J_real TRAIN for period 4 (k 0.1,
+dCPU 4): proxy-4 +0.6%, proxy-6 +0.2% (quality full -0.4 / low -0.1):
+the PSNR gain does not reach NEG/MS-SSIM; stopped, not adopted. What is
+left is the structural P-frame gap at high rate on grain, where dense
+residuals dominate: TCQ (below) is the AV2 tool aimed at it.
+
+**Periodic-key pulse** (IP 2 s, two lowest rungs, `probe.py` pulse =
+key Y - median of the 8 P frames before; AV1 / AV2):
+`crowd_pp22_051` 127 kbps +0.28 / +0.41 dB, 254 +0.23 / +0.45;
+`static_cam29` 131 -0.85 / -0.72, 262 -1.00 / -0.97 (static keys sit
+*below* their P frames in both codecs; the term is |pulse|). An AV2
+`rate.periodic_key_boost_scale` 0.7 (VVC's value) changes nothing (crowd
++0.38/+0.48, static -0.87/-0.96): the key floor (`rate.key_level_offset`
+3) sets these keys, not the budget. Crowd wants a lower floor and static
+a higher one, and `key_level_static_scaling` cannot tell them apart
+(both have still cameras). A key aimed at the recent P frames' measured
+quality would fix both, but the controller has no intra quality model.
+Both classes are under the 0.25 dB guard on the board (+0.19 / +0.18 dB);
+no change.
+
+**TCQ: scoped, not started.** AVM v1.0.0 TCQ (`tcq_mode`,
+`quant_common.c` `tcq_quant` / `tcq_next_state`, `decodetxb.c`): the
+dequantiser follows a state machine over the scan, the coefficient base
+contexts and the high-range reader (`read_high_range`, levels doubled)
+depend on the state, and the encoder needs a 4/8-state Viterbi over each
+transform. It touches `coeff/*` and `block_coder.rs` (the AV2 CPU agent's
+area) and our decoder; dav2d 237229e parses and reconstructs TCQ
+(`obu.c`, `recon_tmpl.c`), so the three-decoder gate is possible. Parity hiding (the cheap sibling) measured TRAIN -0.3% /
+VAL +0.1% and stays off.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.
