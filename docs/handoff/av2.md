@@ -1164,6 +1164,14 @@ CBR 600 60 f, Jetson `jperf` instructions (60 f CBR 600):
   test, AV1, still-skip) takes a row of 8x8 variances under one check
   (x86 −0.44%; AV1 gets it too).
 
+- The CDEF search keeps its trial plane across frames (`CdefScratch`
+  in the backend; it was zero-filled per plane per frame: x86 −0.67%).
+
+Ratio after these (rate-matched vs AV1 Default, same binary): Jetson
+(150 f, 3 rounds) 1.338 / 1.383 / 1.391 at CBR 300 / 600 / 1200; x86
+callgrind (60 f) 1.325 / 1.359 / 1.363 (before the CDEF scratch):
+**~1.37x weighted** (from ~1.40x; AV1 shares the zero-test cut).
+
 Tried and dropped: chunked zero test in `end_of_block` (+0.17% x86),
 `copy_row` in `PlaneViewMut::copy_from` (+0.1%), `add_residual` with
 the residual truncated to i16 (+0.1%: per-row calls of 4..32 samples
