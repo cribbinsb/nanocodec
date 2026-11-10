@@ -88,41 +88,60 @@ const MERGE_UP_BITS: f32 = 2.;
 /// One CTU's edge statistics: every plane (Y, U, V) under every class.
 type CtuStats = [[SaoStats; CLASSES]; 3];
 
+/// Each CTU's luma and chroma edge-offset class (None: off).
+pub(crate) type Classes = [Option<u8>; 2];
+
+/// How [`decide`] searches.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Search<'a> {
+    /// Statistics read every `row_step`-th row (1..=4, weighted back to the
+    /// full count: HEVC's `hevc.sao_stats_row_step`), which leaves the
+    /// classification unchanged.
+    pub row_step: usize,
+    /// CTUs whose CUs are all skip CUs (`vvc.sao_skip_unchanged`): they
+    /// copy already filtered reference samples, so SAO stays off there,
+    /// without statistics (HEVC's `hevc.sao_skip_unchanged`).
+    pub skipped: Option<&'a [bool]>,
+    /// Each CTU's classes from the last searched picture
+    /// (`vvc.sao_search_interval`): only their statistics are gathered and
+    /// their offsets re-derived, a quarter of the work (HEVC's class reuse).
+    pub classes: Option<&'a [Classes]>,
+}
+
 /// Choose each CTU's edge-offset classes and offsets: its own best, or its
 /// left or upper neighbour's parameters where merging them (§7.3.11.3,
-/// coded by [`code`] whenever they are equal) costs less. Statistics read
-/// every `row_step`-th row (1..=4, weighted back to the full count: HEVC's
-/// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
+/// coded by [`code`] whenever they are equal) costs less.
 /// `lambdas` are the luma and chroma channels' (`Quantizers::chroma_lambda`);
-/// CTUs are `ctu` luma samples square, in raster order. CTUs marked in
-/// `skipped` (every CU a skip CU: `vvc.sao_skip_unchanged`) copy already
-/// filtered reference samples: SAO off, without statistics (HEVC's
-/// `hevc.sao_skip_unchanged`).
+/// CTUs are `ctu` luma samples square, in raster order.
 pub(crate) fn decide(
     dsp: &Dsp,
     source: &Picture,
     recon: &Picture,
     lambdas: [f32; 2],
-    row_step: usize,
     ctu: usize,
-    skipped: Option<&[bool]>,
+    search: &Search,
 ) -> Vec<CtuSao> {
     let columns = recon.width().div_ceil(ctu);
     let mut all: Vec<CtuSao> = Vec::new();
     for y in (0..recon.height()).step_by(ctu) {
         for x in (0..recon.width()).step_by(ctu) {
-            if skipped.is_some_and(|s| s[all.len()]) {
+            let index = all.len();
+            if search.skipped.is_some_and(|s| s[index]) {
                 all.push(CtuSao::default());
                 continue;
             }
-            let stats = ctu_statistics(dsp, source, recon, (x, y), ctu, row_step);
-            let (mut chosen, mut best) = own_parameters(&stats, lambdas);
-            let index = all.len();
+            let allowed = search.classes.map(|c| c[index]);
+            let stats = ctu_statistics(dsp, source, recon, (x, y), ctu, search.row_step, allowed);
+            let (mut chosen, mut best) = own_parameters(&stats, lambdas, allowed);
             let neighbours = [
                 (x > 0).then(|| (all[index - 1], MERGE_LEFT_BITS)),
                 (y > 0).then(|| (all[index - columns], MERGE_UP_BITS)),
             ];
             for (neighbour, bits) in neighbours.into_iter().flatten() {
+                // Reused classes leave the other classes without statistics.
+                if allowed.is_some_and(|a| !within(&neighbour, a)) {
+                    continue;
+                }
                 let cost = change(&stats, &neighbour) + lambdas[0] * bits;
                 if cost < best {
                     (chosen, best) = (neighbour, cost);
@@ -134,7 +153,39 @@ pub(crate) fn decide(
     all
 }
 
-/// The edge statistics of the `ctu`-sample CTU at luma `position`.
+/// The classes `params` chose, for reuse by later pictures.
+pub(crate) fn classes(params: &[CtuSao]) -> Vec<Classes> {
+    params.iter().map(|p| p.classes).collect()
+}
+
+/// Whether every channel `params` turns on uses the class in `allowed`.
+fn within(params: &CtuSao, allowed: Classes) -> bool {
+    params
+        .classes
+        .iter()
+        .zip(allowed)
+        .all(|(class, allowed)| class.is_none() || *class == allowed)
+}
+
+/// The classes a channel may take: all four, or only the reused one.
+fn candidate_classes(allowed: Option<Classes>, channel: usize) -> Vec<u8> {
+    match allowed {
+        None => (0..CLASSES as u8).collect(),
+        Some(classes) => classes[channel].into_iter().collect(),
+    }
+}
+
+/// The planes of channel 0 (luma) and channel 1 (chroma).
+fn channel_planes(channel: usize) -> &'static [PlaneIndex] {
+    if channel == 0 {
+        &[PlaneIndex::Y]
+    } else {
+        &[PlaneIndex::U, PlaneIndex::V]
+    }
+}
+
+/// The edge statistics of the `ctu`-sample CTU at luma `position`, of the
+/// `allowed` classes only when given.
 fn ctu_statistics(
     dsp: &Dsp,
     source: &Picture,
@@ -142,35 +193,35 @@ fn ctu_statistics(
     position: (usize, usize),
     ctu: usize,
     row_step: usize,
+    allowed: Option<Classes>,
 ) -> CtuStats {
     let mut stats = CtuStats::default();
-    for plane in PlaneIndex::ALL {
-        for (class, stats) in stats[plane as usize].iter_mut().enumerate() {
-            *stats = dsp.sao_edge_stats_sampled(
-                class as u8,
-                &source.plane(plane).view(),
-                &recon.plane(plane).view(),
-                bounds(recon, plane, position, ctu, class as u8),
-                row_step,
-            );
+    for channel in 0..2 {
+        for class in candidate_classes(allowed, channel) {
+            for &plane in channel_planes(channel) {
+                stats[plane as usize][usize::from(class)] = dsp.sao_edge_stats_sampled(
+                    class,
+                    &source.plane(plane).view(),
+                    &recon.plane(plane).view(),
+                    bounds(recon, plane, position, ctu, class),
+                    row_step,
+                );
+            }
         }
     }
     stats
 }
 
-/// A CTU's best own parameters (each channel off or its cheapest class)
-/// and their cost: the squared-error change plus λ times their bits.
-fn own_parameters(stats: &CtuStats, lambdas: [f32; 2]) -> (CtuSao, f32) {
+/// A CTU's best own parameters (each channel off or its cheapest class
+/// among the `allowed` ones) and their cost: the squared-error change plus
+/// λ times their bits.
+fn own_parameters(stats: &CtuStats, lambdas: [f32; 2], allowed: Option<Classes>) -> (CtuSao, f32) {
     let mut ctu = CtuSao::default();
     let mut total = 0.;
     for (channel, lambda) in lambdas.into_iter().enumerate() {
-        let planes: &[PlaneIndex] = if channel == 0 {
-            &[PlaneIndex::Y]
-        } else {
-            &[PlaneIndex::U, PlaneIndex::V]
-        };
+        let planes = channel_planes(channel);
         let mut best = 0.;
-        for class in 0..CLASSES as u8 {
+        for class in candidate_classes(allowed, channel) {
             let mut cost = lambda * CLASS_BITS;
             let mut values = [[0; 4]; 3];
             for &plane in planes {

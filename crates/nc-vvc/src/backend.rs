@@ -49,6 +49,8 @@ nc_encoder::param_group! {
             "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
+        sao_search_interval: 1.0, [1.0, 8.0],
+            "SAO classes are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's search interval 4; with vvc.sao_skip_unchanged, all-skip CTUs keep their last classes): higher gathers a quarter of the statistics more often, coarser SAO",
         sao_skip_unchanged: 0.0, [0.0, 1.0],
             "1 switches SAO off without statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples; HEVC's hevc.sao_skip_unchanged): faster",
         // On everywhere it tripped the worst-1% NEG guard (proxy-6 +3.6,
@@ -144,6 +146,8 @@ struct SaoSearch {
     skip_unchanged: bool,
     /// `vvc.sao_luma_lambda_scale`.
     luma_lambda_scale: f32,
+    /// `vvc.sao_search_interval`: classes searched every Nth P picture.
+    interval: u8,
 }
 impl SaoSearch {
     fn new(params: &VvcParams) -> Self {
@@ -151,6 +155,7 @@ impl SaoSearch {
             row_step: params.sao_stats_row_step.round() as usize,
             skip_unchanged: params.sao_skip_unchanged >= 0.5,
             luma_lambda_scale: params.sao_luma_lambda_scale,
+            interval: params.sao_search_interval.round() as u8,
         }
     }
 }
@@ -200,6 +205,11 @@ pub struct VvcBackend {
     contexts: Contexts,
     chroma_search: bool,
     sao_search: SaoSearch,
+    /// The classes of the last searched picture (`vvc.sao_search_interval`),
+    /// and those of the picture being coded once it is a search picture
+    /// (committed in `commit_frame`, so a recode never sees them).
+    sao_classes: Vec<crate::sao::Classes>,
+    pending_sao_classes: Option<Vec<crate::sao::Classes>>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
@@ -321,6 +331,8 @@ impl CodecBackend for VvcBackend {
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
             sao_search: SaoSearch::new(&params),
+            sao_classes: Vec::new(),
+            pending_sao_classes: None,
             key_intra_search: crate::intra::DirectionSearch::Ranked {
                 angular_candidates: params.angular_candidates.round() as usize,
                 coarse_step: params.angular_step.round() as u8,
@@ -496,6 +508,7 @@ impl CodecBackend for VvcBackend {
         };
         self.items.clear();
         self.sao.clear();
+        self.pending_sao_classes = None;
         self.alf.clear();
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
@@ -653,20 +666,7 @@ impl CodecBackend for VvcBackend {
     }
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
-        self.sao = crate::sao::decide(
-            &self.dsp,
-            source,
-            recon,
-            [
-                self.lambda * self.sao_search.luma_lambda_scale,
-                self.quantizers().chroma_lambda(self.lambda),
-            ],
-            self.sao_search.row_step,
-            self.geometry.ctu_size(),
-            (self.sao_search.skip_unchanged && self.inter)
-                .then(|| self.motion.skipped_ctus())
-                .as_deref(),
-        );
+        self.decide_sao(source, recon);
         crate::sao::apply(&self.dsp, recon, &self.sao, self.geometry.ctu_size());
         self.alf.clear();
         if self.tools.alf {
@@ -681,6 +681,9 @@ impl CodecBackend for VvcBackend {
         self.next_poc = self.poc.wrapping_add(1);
         let samples = self.geometry.coded_width * self.geometry.coded_height;
         self.inter_intra_search.commit(self.inter, samples);
+        if let Some(classes) = self.pending_sao_classes.take() {
+            self.sao_classes = classes;
+        }
     }
     fn end_frame(&mut self) -> Vec<u8> {
         // A picture whose CTBs all leave ALF off disables it in its slice.
@@ -893,6 +896,50 @@ impl VvcBackend {
             inter_zero_bound_percent: self.inter_zero_bound_percent,
             shave_gap: self.shave_gap,
             forward: self.forward,
+        }
+    }
+
+    /// This picture's SAO parameters (`self.sao`): classes searched on key
+    /// pictures and every `vvc.sao_search_interval`-th P picture, reused in
+    /// between.
+    fn decide_sao(&mut self, source: &Picture, recon: &Picture) {
+        let searched = !self.inter
+            || self.sao_search.interval <= 1
+            || self.poc.is_multiple_of(self.sao_search.interval)
+            || self.sao_classes.is_empty();
+        let skipped =
+            (self.sao_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus());
+        let search = crate::sao::Search {
+            row_step: self.sao_search.row_step,
+            skipped: skipped.as_deref(),
+            classes: (!searched).then_some(self.sao_classes.as_slice()),
+        };
+        self.sao = crate::sao::decide(
+            &self.dsp,
+            source,
+            recon,
+            [
+                self.lambda * self.sao_search.luma_lambda_scale,
+                self.quantizers().chroma_lambda(self.lambda),
+            ],
+            self.geometry.ctu_size(),
+            &search,
+        );
+        if searched && self.sao_search.interval > 1 {
+            // A skipped CTU's "off" says nothing about its classes: it keeps
+            // the last search's until it is coded again.
+            let mut classes = crate::sao::classes(&self.sao);
+            if let Some(skipped) = &skipped
+                && classes.len() == self.sao_classes.len()
+            {
+                for ((class, old), &skip) in classes.iter_mut().zip(&self.sao_classes).zip(skipped)
+                {
+                    if skip {
+                        *class = *old;
+                    }
+                }
+            }
+            self.pending_sao_classes = Some(classes);
         }
     }
 
