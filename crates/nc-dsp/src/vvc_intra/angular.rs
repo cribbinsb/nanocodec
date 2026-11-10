@@ -7,12 +7,12 @@ pub(super) const MAX_SIDE: usize = 32;
 /// the corner and two sides, plus the last interpolation taps.
 pub(super) const MAIN_LEN: usize = 3 * MAX_SIDE + 3;
 const MAIN_ORIGIN: usize = MAX_SIDE;
-const ANGLES: [i32; 17] = [0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 29, 32];
-const INVERSE: [i32; 17] = [
+pub(super) const ANGLES: [i32; 17] = [0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 29, 32];
+pub(super) const INVERSE: [i32; 17] = [
     0, 16384, 8192, 5461, 4096, 2731, 2048, 1638, 1365, 1170, 1024, 910, 819, 712, 630, 565, 512,
 ];
 const FILTER_THRESHOLD: [u8; 4] = [24, 14, 2, 0];
-const CUBIC: [[i32; 4]; 32] = [
+pub(super) const CUBIC: [[i32; 4]; 32] = [
     [0, 64, 0, 0],
     [-1, 63, 2, 0],
     [-2, 62, 4, 0],

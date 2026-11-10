@@ -386,3 +386,46 @@ fn multi_type_tree_matches_standard_decoders() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn intra_sub_partitions_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Sharp oblique edges, which sub-partitions predict well, beside
+    // picture and CTU edges (the references of later sub-partitions).
+    for ctu in CTU_SIZES {
+        for (width, height) in [(66, 34), (200, 136)] {
+            for qp in [22, 37] {
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.params.set("vvc.isp", 1.);
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..3 {
+                    let mut source = Picture::new(width, height, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                                let u = x + frame * 2;
+                                let band = (u * 3 + y * 7 + plane as usize * 5) / 11 % 3;
+                                *p = (40 + band * 80 + (u * y) % 9) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(a == b, "{width}x{height} ctu{ctu} qp{qp} frame{frame}");
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}

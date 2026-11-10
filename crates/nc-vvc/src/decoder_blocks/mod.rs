@@ -174,6 +174,8 @@ impl Parser<'_> {
                 &mut self.contexts,
                 intra::mpm(left, above),
                 intra::PLANAR,
+                // This decoder rejects ISP streams (`sequence.tools.isp`).
+                false,
             )?;
         } else {
             unit.luma_mode = self

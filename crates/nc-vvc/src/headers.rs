@@ -79,6 +79,8 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
 pub(crate) struct Tools {
     /// `sps_alf_enabled_flag` (luma, fixed filter sets: `alf.rs`).
     pub alf: bool,
+    /// `sps_isp_enabled_flag` (intra sub-partitions: `isp.rs`).
+    pub isp: bool,
 }
 
 /// The SPS up to the VUI flag, around the chroma QP table: [`sps_head`],
@@ -221,7 +223,7 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
         w.put_bit(false); // sps_gpm_enabled_flag (present from two merge candidates)
     }
     w.put_ue(0); // parallel merge level minus two
-    w.put_bit(false); // ISP
+    w.put_bit(tools.isp); // sps_isp_enabled_flag
     w.put_bit(false); // MRL
     w.put_bit(false); // MIP
     w.put_bit(false); // CCLM

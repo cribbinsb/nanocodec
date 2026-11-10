@@ -104,7 +104,7 @@ mod vvc_deblock;
 pub use vvc_deblock::{vvc_deblock_chroma, vvc_deblock_luma};
 
 mod vvc_intra;
-pub use vvc_intra::VvcIntraMode;
+pub use vvc_intra::{VvcIntraMode, vvc_isp_predict};
 
 mod vvc_alf;
 pub use vvc_alf::{

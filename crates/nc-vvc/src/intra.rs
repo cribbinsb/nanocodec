@@ -45,16 +45,23 @@ pub(crate) fn mpm(left: u8, above: u8) -> [u8; 6] {
     [PLANAR, left, above, tail[0], tail[1], tail[2]]
 }
 
+/// §7.3.11.5 luma direction syntax; `isp`: the CU uses intra
+/// sub-partitions, which selects `intra_luma_not_planar_flag`'s context
+/// (§9.3.4.2.2: ctxInc = !`intra_subpartitions_mode_flag`).
 pub(crate) fn mode(
     io: &mut impl Bins,
     c: &mut Contexts,
     candidates: [u8; 6],
     selected: u8,
+    isp: bool,
 ) -> Result<u8> {
     let index = candidates.iter().position(|&m| m == selected);
     if io.bin(&mut c.mpm, index.is_some())? {
         let mut idx = 0;
-        if io.bin(&mut c.planar, index.is_some_and(|i| i > 0))? {
+        if io.bin(
+            &mut c.planar[usize::from(!isp)],
+            index.is_some_and(|i| i > 0),
+        )? {
             idx = 1;
             while idx < 5 && io.bypass(u32::from(index.is_some_and(|i| i > idx)), 1)? != 0 {
                 idx += 1;
@@ -83,11 +90,12 @@ pub(crate) fn mode(
     }
 }
 
-/// Exact mode signalling estimate; the two context bins occur at most once.
+/// Exact signalling estimate of [`mode`] without sub-partitions; the two
+/// context bins occur at most once.
 pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 {
     if let Some(index) = candidates.iter().position(|&m| m == selected) {
         c.mpm.bits(true)
-            + c.planar.bits(index != 0)
+            + c.planar[1].bits(index != 0)
             + if index == 0 { 0. } else { index.min(4) as f32 }
     } else {
         let remaining =
@@ -249,6 +257,11 @@ impl References {
             side: n,
             luma,
         }
+    }
+
+    /// The unfiltered edges (top, left: twice the side each) and corner.
+    pub(crate) fn raw_edges(&self) -> (&[i32], &[i32], i32) {
+        (&self.raw.top, &self.raw.left, self.raw.corner)
     }
 
     pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
@@ -434,7 +447,7 @@ pub(crate) fn leaf_cost(
 ) -> f32 {
     let mut snapshot = contexts.clone();
     let mut bits = BitCost::default();
-    mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC).expect("valid intra mode");
+    mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC, false).expect("valid intra mode");
     let distortion: u64 = transform_tree::units(block)
         .map(|tu| {
             let references = References::new(source, None, PlaneIndex::Y, &tu, block);
@@ -572,7 +585,7 @@ pub(crate) fn choose(
         .map(|selected| {
             let mut snapshot = contexts.clone();
             let mut bits = BitCost::default();
-            mode(&mut bits, &mut snapshot, candidates, selected).expect("valid intra mode");
+            mode(&mut bits, &mut snapshot, candidates, selected, false).expect("valid intra mode");
             let distortion = luma_cost(
                 dsp,
                 source,
@@ -677,7 +690,7 @@ mod tests {
                     let mut snapshot = contexts.clone();
                     let mut bits = BitCost::default();
                     assert_eq!(
-                        mode(&mut bits, &mut snapshot, candidates, selected).unwrap(),
+                        mode(&mut bits, &mut snapshot, candidates, selected, false).unwrap(),
                         selected
                     );
                     assert!((mode_bits(&contexts, candidates, selected) - bits.0).abs() < 1e-5);

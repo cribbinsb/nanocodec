@@ -86,12 +86,12 @@ fn edge(
         let beta = BETA[qp];
         if plane == PlaneIndex::Y {
             let lengths = [
-                if sizes[0] >= LARGE_BLOCK && !boundary {
+                if sizes[0][0] >= LARGE_BLOCK && !boundary {
                     LONG_REACH
                 } else {
                     SHORT_REACH
                 },
-                if sizes[1] >= LARGE_BLOCK {
+                if sizes[0][1] >= LARGE_BLOCK {
                     LONG_REACH
                 } else {
                     SHORT_REACH
@@ -101,7 +101,7 @@ fn edge(
             dsp.vvc_deblock_luma_edge(&mut view, (x, y), !horizontal, beta, tc, lengths);
         } else {
             let perp = if horizontal { y } else { x };
-            let large = sizes.iter().all(|&s| s >= 16);
+            let large = sizes[1].iter().all(|&s| s >= 16);
             if !perp.is_multiple_of(16) || (bs == 1 && !large) {
                 continue;
             }

@@ -149,11 +149,11 @@ impl ForcedFrame {
             );
             levels[plane as usize] = coeff;
         }
-        let nonzero = levels.each_ref().map(|c| c.iter().any(|&v| v != 0));
+        let units = crate::transform_tree::coded_units(&block, None, &levels);
         syntax::block(
             &mut self.writer,
             &mut self.contexts,
-            false,
+            (false, false),
             &self.grid.predictors(&block),
             &syntax::Coding {
                 mode: PredictionMode::IntraDc,
@@ -165,10 +165,11 @@ impl ForcedFrame {
                 amvr: crate::motion::Amvr::Quarter,
                 intra_mode: selected,
                 chroma_mode,
+                isp: None,
             },
         );
         self.grid
-            .record(&block, PredictionMode::IntraDc, false, selected, &[nonzero]);
+            .record(&block, PredictionMode::IntraDc, false, selected, &units);
     }
     fn encode(mut self) -> (Vec<u8>, Vec<u8>) {
         for y in (0..64).step_by(32) {

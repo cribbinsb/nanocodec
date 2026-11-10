@@ -30,6 +30,8 @@ pub(crate) struct Coding {
     pub amvr: Amvr,
     pub intra_mode: u8,
     pub chroma_mode: u8,
+    /// The intra sub-partitions of an intra CU (`isp.rs`), if split.
+    pub isp: Option<crate::isp::Split>,
 }
 
 /// Decisions recorded during the shared walk. Like HEVC, entropy coding waits
@@ -52,10 +54,11 @@ pub(crate) enum Item {
     },
 }
 
+/// Coding unit `coding`; `isp_enabled`: `sps_isp_enabled_flag`.
 pub(crate) fn block(
     w: &mut CabacWriter,
     c: &mut Contexts,
-    inter: bool,
+    (inter, isp_enabled): (bool, bool),
     p: &crate::motion::Predictors,
     coding: &Coding,
 ) {
@@ -70,6 +73,7 @@ pub(crate) fn block(
         amvr,
         intra_mode,
         chroma_mode,
+        isp,
     } = coding;
     let intra = mode == PredictionMode::IntraDc;
     if inter {
@@ -98,8 +102,13 @@ pub(crate) fn block(
             }
         }
     } else {
-        crate::intra::mode(w, c, p.mpm, intra_mode).expect("valid intra mode");
+        crate::isp::code_split(w, c, isp_enabled, &cu, isp).expect("valid ISP flags");
+        crate::intra::mode(w, c, p.mpm, intra_mode, isp.is_some()).expect("valid intra mode");
         crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
+    }
+    if let Some(split) = isp {
+        isp_units(w, c, &cu, split, levels);
+        return;
     }
     let count = transform_tree::count(&cu);
     let tu = transform_tree::unit_of(&cu);
@@ -140,6 +149,40 @@ fn transform_unit(
                 (width >> shift, height >> shift),
                 shift,
             );
+        }
+    }
+}
+
+/// §7.3.11.8-10 the transform units of an ISP CU: one per sub-partition,
+/// the CU's chroma flags and residuals with the last (§7.3.11.10 `chromaAvailable`).
+fn isp_units(
+    w: &mut CabacWriter,
+    c: &mut Contexts,
+    cu: &nc_encoder::Block,
+    split: crate::isp::Split,
+    levels: &[Vec<i32>; 3],
+) {
+    let parts = crate::isp::parts(cu, split);
+    let mut coded = [false; crate::isp::PARTS];
+    for (index, part) in parts.iter().enumerate() {
+        let luma = transform_tree::unit_levels(&levels[0], index, part.area());
+        coded[index] = luma.iter().any(|&v| v != 0);
+        let last = index == crate::isp::PARTS - 1;
+        let chroma = [&levels[1], &levels[2]].map(|v| last && v.iter().any(|&l| l != 0));
+        if last {
+            w.encode_bin(&mut c.cbf_cb, chroma[0]);
+            w.encode_bin(&mut c.cbf_cr[usize::from(chroma[0])], chroma[1]);
+        }
+        crate::isp::code_luma_flag(w, c, index, &coded[..index], coded[index])
+            .expect("a coded last sub-partition after empty ones");
+        if coded[index] {
+            crate::coeff::emit_rect(w, &mut c.coeff, luma, (part.width(), part.height()), 0);
+        }
+        for (plane, present) in chroma.into_iter().enumerate() {
+            if present {
+                let size = (cu.width() / 2, cu.height() / 2);
+                crate::coeff::emit_rect(w, &mut c.coeff, &levels[plane + 1], size, 1);
+            }
         }
     }
 }

@@ -90,38 +90,70 @@ pub(crate) fn place(levels: &mut Vec<i32>, count: usize, index: usize, unit: Vec
     levels[index * samples..(index + 1) * samples].copy_from_slice(&unit);
 }
 
-/// Which planes of each transform unit of a CU code coefficients.
+/// The transform units of a CU and which planes of each code coefficients.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CodedUnits {
-    flags: [[bool; 3]; MAX_UNITS],
+    units: [(Block, [bool; 3]); MAX_UNITS],
     count: usize,
+    /// The luma units are intra sub-partitions (`isp.rs`): the CU's chroma
+    /// is one block, coded with the last.
+    isp: bool,
 }
 
 impl CodedUnits {
-    /// Per transform unit in [`units`] order: luma, Cb, Cr.
-    pub(crate) fn as_slice(&self) -> &[[bool; 3]] {
-        &self.flags[..self.count]
+    /// Per transform unit in decoding order: its luma block and whether
+    /// luma, Cb and Cr code coefficients.
+    pub(crate) fn as_slice(&self) -> &[(Block, [bool; 3])] {
+        &self.units[..self.count]
     }
 
     pub(crate) fn any(&self) -> bool {
-        self.as_slice().iter().flatten().any(|&coded| coded)
+        self.as_slice()
+            .iter()
+            .flat_map(|(_, f)| f)
+            .any(|&coded| coded)
+    }
+
+    pub(crate) fn isp(&self) -> bool {
+        self.isp
     }
 }
 
-/// The coded planes of each transform unit of CU `cu` from its `levels`.
-pub(crate) fn coded_units(cu: &Block, levels: &[Vec<i32>; 3]) -> CodedUnits {
-    let count = count(cu);
-    let luma_samples = unit_of(cu).area();
-    let mut flags = [[false; 3]; MAX_UNITS];
-    for (index, unit) in flags.iter_mut().enumerate().take(count) {
-        for (plane, coded) in unit.iter_mut().enumerate() {
-            let samples = luma_samples >> (2 * usize::from(plane != 0));
-            *coded = unit_levels(&levels[plane], index, samples)
-                .iter()
-                .any(|&v| v != 0);
+/// The transform units of CU `cu` (its sub-partitions `isp`, if split) and
+/// their coded planes from its `levels`.
+pub(crate) fn coded_units(
+    cu: &Block,
+    isp: Option<crate::isp::Split>,
+    levels: &[Vec<i32>; 3],
+) -> CodedUnits {
+    let mut units = [(*cu, [false; 3]); MAX_UNITS];
+    let coded = |levels: &[i32]| levels.iter().any(|&v| v != 0);
+    let count = if let Some(split) = isp {
+        let parts = crate::isp::parts(cu, split);
+        for (index, (unit, part)) in units.iter_mut().zip(parts).enumerate() {
+            unit.0 = part;
+            unit.1[0] = coded(unit_levels(&levels[0], index, part.area()));
         }
+        let last = &mut units[crate::isp::PARTS - 1].1;
+        last[1] = coded(&levels[1]);
+        last[2] = coded(&levels[2]);
+        crate::isp::PARTS
+    } else {
+        let luma_samples = unit_of(cu).area();
+        for (index, (unit, tu)) in units.iter_mut().zip(self::units(cu)).enumerate() {
+            unit.0 = tu;
+            for (plane, flag) in unit.1.iter_mut().enumerate() {
+                let samples = luma_samples >> (2 * usize::from(plane != 0));
+                *flag = coded(unit_levels(&levels[plane], index, samples));
+            }
+        }
+        count(cu)
+    };
+    CodedUnits {
+        units,
+        count,
+        isp: isp.is_some(),
     }
-    CodedUnits { flags, count }
 }
 
 /// Copy transform unit `tu` of a prediction of `cu` (`cu`'s width per row,

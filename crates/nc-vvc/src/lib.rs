@@ -31,6 +31,7 @@ mod coeff_contexts;
 
 mod inter_intra;
 mod intra;
+mod isp;
 
 mod filter;
 

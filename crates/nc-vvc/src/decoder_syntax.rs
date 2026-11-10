@@ -16,10 +16,11 @@ const ZERO_LEVELS: [i32; 1 << (2 * transform_tree::MAX_TB_LOG2)] =
 
 /// Coding unit `cu`; coefficient-free planes keep empty levels.
 /// Rectangular CUs (multi-type tree leaves) are inter only in our streams.
+/// `isp_enabled`: `sps_isp_enabled_flag`.
 pub(crate) fn block(
     r: &mut Reader<'_>,
     c: &mut Contexts,
-    inter: bool,
+    (inter, isp_enabled): (bool, bool),
     p: &Predictors,
     cu: nc_encoder::Block,
 ) -> Result<Coding> {
@@ -35,6 +36,7 @@ pub(crate) fn block(
             amvr: Amvr::Quarter,
             intra_mode: crate::intra::DC,
             chroma_mode: crate::intra::DC,
+            isp: None,
         });
     }
     let intra = !inter || r.bin(&mut c.intra[p.intra_ctx])?;
@@ -48,14 +50,30 @@ pub(crate) fn block(
         amvr: Amvr::Quarter,
         intra_mode: crate::intra::DC,
         chroma_mode: crate::intra::DC,
+        isp: None,
     };
     if intra && !cu.is_square() {
         return Err(DecodeError::Unsupported("VVC rectangular intra CU"));
     }
     if intra {
-        coding.intra_mode =
-            crate::intra::supported(crate::intra::mode(r, c, p.mpm, crate::intra::DC)?)?;
+        coding.isp = crate::isp::code_split(r, c, isp_enabled, &cu, None)?;
+        if coding.isp.is_some() && !crate::isp::supported(&cu) {
+            return Err(DecodeError::Unsupported(
+                "VVC intra sub-partitions of this size",
+            ));
+        }
+        coding.intra_mode = crate::intra::supported(crate::intra::mode(
+            r,
+            c,
+            p.mpm,
+            crate::intra::DC,
+            coding.isp.is_some(),
+        )?)?;
         coding.chroma_mode = crate::chroma::code(r, c, coding.intra_mode, coding.intra_mode)?;
+        if let Some(split) = coding.isp {
+            coding.levels = isp_units(r, c, &cu, split)?;
+            return Ok(coding);
+        }
     } else {
         if r.bin(&mut c.merge)? {
             coding.merge = Some(merge_index(r, c, 0)?);
@@ -118,6 +136,46 @@ fn transform_unit(
                 size,
                 shift,
             )?;
+        }
+    }
+    Ok(levels)
+}
+
+/// The transform units of an ISP CU, as `syntax::isp_units`: luma levels
+/// of the sub-partitions back to back, the CU's chroma with the last.
+fn isp_units(
+    r: &mut Reader<'_>,
+    c: &mut Contexts,
+    cu: &nc_encoder::Block,
+    split: crate::isp::Split,
+) -> Result<[Vec<i32>; 3]> {
+    let mut levels: [Vec<i32>; 3] = Default::default();
+    let mut coded = [false; crate::isp::PARTS];
+    for (index, part) in crate::isp::parts(cu, split).iter().enumerate() {
+        let last = index == crate::isp::PARTS - 1;
+        let mut chroma = [false; 2];
+        if last {
+            chroma[0] = r.bin(&mut c.cbf_cb)?;
+            chroma[1] = r.bin(&mut c.cbf_cr[usize::from(chroma[0])])?;
+        }
+        coded[index] = crate::isp::code_luma_flag(r, c, index, &coded[..index], false)?;
+        if coded[index] {
+            let size = (part.width(), part.height());
+            let unit =
+                crate::coeff::code_rect(r, &mut c.coeff, &ZERO_LEVELS[..part.area()], size, 0)?;
+            transform_tree::place(&mut levels[0], crate::isp::PARTS, index, unit);
+        }
+        for (plane, present) in chroma.into_iter().enumerate() {
+            if present {
+                let size = (cu.width() / 2, cu.height() / 2);
+                levels[plane + 1] = crate::coeff::code_rect(
+                    r,
+                    &mut c.coeff,
+                    &ZERO_LEVELS[..size.0 * size.1],
+                    size,
+                    1,
+                )?;
+            }
         }
     }
     Ok(levels)

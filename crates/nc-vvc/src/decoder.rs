@@ -367,8 +367,10 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     // `sps_sao_enabled_flag` then `sps_alf_enabled_flag` open the tools.
-    let tools = headers::Tools {
+    // `sps_isp_enabled_flag` is found below, by comparing the whole SPS.
+    let mut tools = headers::Tools {
         alf: r.read_bits(2)? & 1 != 0,
+        isp: false,
     };
     let mut written = nc_common::BitWriter::new();
     headers::sps_tools(&mut written, tools);
@@ -384,9 +386,18 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
         colour.full_range = r.read_bit()?;
     }
-    if bytes != headers::sps(&geometry, colour, &chroma_qp, tools) {
-        return Err(DecodeError::Unsupported("VVC SPS tools"));
-    }
+    tools.isp = [false, true]
+        .into_iter()
+        .find(|&isp| {
+            bytes
+                == headers::sps(
+                    &geometry,
+                    colour,
+                    &chroma_qp,
+                    headers::Tools { isp, ..tools },
+                )
+        })
+        .ok_or(DecodeError::Unsupported("VVC SPS tools"))?;
     Ok(SequenceInfo {
         geometry,
         colour,
@@ -471,6 +482,7 @@ fn decode_slice(
         dsp,
         qp: [qp, chroma_qp.map(qp)],
         partitioning: geometry.partitioning,
+        tools,
     };
     let columns = cw.div_ceil(ctu);
     for y in (0..ch).step_by(ctu) {
@@ -540,6 +552,8 @@ struct SliceDecoder<'a, 'b> {
     qp: [u32; 2],
     /// The inter slices' coding-tree constraints.
     partitioning: coding_tree::Partitioning,
+    /// The SPS's optional tools.
+    tools: headers::Tools,
 }
 impl SliceDecoder<'_, '_> {
     /// §7.3.11.4 `coding_tree` of `node`: nodes crossing the picture's
@@ -600,20 +614,51 @@ impl SliceDecoder<'_, '_> {
     /// Decode and reconstruct coding unit `block`.
     fn coding_unit(&mut self, block: nc_encoder::Block) -> Result<()> {
         let p = self.motion.predictors(&block);
-        let coding =
-            decoder_syntax::block(self.reader, self.contexts, self.inter_frame, &p, block)?;
+        let coding = decoder_syntax::block(
+            self.reader,
+            self.contexts,
+            (self.inter_frame, self.tools.isp),
+            &p,
+            block,
+        )?;
         for plane in PlaneIndex::ALL {
-            self.reconstruct(&block, &coding, plane)?;
+            match coding.isp {
+                Some(split) if plane == PlaneIndex::Y => {
+                    self.reconstruct_isp(&block, &coding, split);
+                }
+                _ => self.reconstruct(&block, &coding, plane)?,
+            }
         }
-        let nonzero = crate::transform_tree::coded_units(&block, &coding.levels);
-        self.motion.record(
-            &block,
-            coding.mode,
-            coding.skip,
-            coding.intra_mode,
-            nonzero.as_slice(),
-        );
+        let units = crate::transform_tree::coded_units(&block, coding.isp, &coding.levels);
+        self.motion
+            .record(&block, coding.mode, coding.skip, coding.intra_mode, &units);
         Ok(())
+    }
+
+    /// Predict and reconstruct the luma of CU `cu` coded with intra
+    /// sub-partitions `split`, one after the other.
+    fn reconstruct_isp(
+        &mut self,
+        cu: &nc_encoder::Block,
+        coding: &crate::syntax::Coding,
+        split: crate::isp::Split,
+    ) {
+        let references =
+            crate::intra::References::new(self.picture, Some(self.motion), PlaneIndex::Y, cu, cu);
+        for (index, part) in crate::isp::parts(cu, split).into_iter().enumerate() {
+            let previous = crate::isp::previous_in(self.picture, cu, split, index);
+            let pred =
+                crate::isp::prediction(&references, cu, split, index, coding.intra_mode, &previous);
+            recon::store(
+                self.dsp,
+                self.picture,
+                PlaneIndex::Y,
+                (part.x, part.y, part.width()),
+                &pred,
+                crate::transform_tree::unit_levels(&coding.levels[0], index, part.area()),
+                self.qp[0],
+            );
+        }
     }
 
     /// Predict and reconstruct `plane` of CU `cu`, transform unit by

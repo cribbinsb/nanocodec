@@ -1,0 +1,318 @@
+//! H.266 intra sub-partitions (ISP, §7.3.11.5, §8.4.5.1): an intra CU's
+//! luma coded as four transform blocks, horizontal strips or vertical
+//! columns, each predicted in the CU's direction from the reconstruction of
+//! the one before it. Chroma stays one transform block per CU, coded with
+//! the last sub-partition (§7.3.11.10).
+//!
+//! References (§8.4.5.2.8): the first sub-partition's are the CU's own
+//! (unfiltered); each later one reads the previous sub-partition's last row
+//! (strips) or column (columns), repeated beyond the CU, and the CU's left
+//! (strips) or top (columns) references from its own offset. Syntax, cbf
+//! contexts and reference setup follow `VVenC` `CABACWriter` and `VVdeC`
+//! `IntraPrediction` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
+use crate::{
+    coeff::{Bins, BitCost},
+    contexts::Contexts,
+    intra::References,
+    recon,
+    transform_tree::MAX_TB_LOG2,
+};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut, decode::Result};
+use nc_dsp::Dsp;
+use nc_encoder::Block;
+
+/// `intra_subpartitions_split_flag` (§7.4.12.5): 0 horizontal, 1 vertical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Split {
+    /// Strips as wide as the CU, top to bottom.
+    Horizontal,
+    /// Columns as tall as the CU, left to right.
+    Vertical,
+}
+
+impl Split {
+    pub(crate) const ALL: [Self; 2] = [Self::Horizontal, Self::Vertical];
+}
+
+/// Sub-partitions of every CU we split (`NumIntraSubPartitions`: two only
+/// for 4x8 and 8x4 CUs, which our quadtree never makes).
+pub(crate) const PARTS: usize = 4;
+
+/// log2 of the smallest sub-partition side the encoder makes: the 8x8
+/// neighbour grid (`motion::GRID_SIZE`) records each transform block and
+/// deblocks its edges, so a 32x32 CU is the only one split (a 16x16 CU's
+/// 4-sample strips would need a 4-sample grid and the length-1 luma filter).
+const MIN_PART_LOG2: u8 = 3;
+
+/// Whether CU `cu` signals `intra_subpartitions_mode_flag` (§7.3.11.5:
+/// no side above `MaxTbSizeY`, more than 16 samples).
+pub(crate) fn signalled(cu: &Block) -> bool {
+    cu.log2_width.max(cu.log2_height) <= MAX_TB_LOG2 && cu.log2_width + cu.log2_height > 4
+}
+
+/// Whether our encoder and decoder split CU `cu` (see [`MIN_PART_LOG2`]).
+pub(crate) fn supported(cu: &Block) -> bool {
+    signalled(cu) && cu.is_square() && cu.log2_size() >= MIN_PART_LOG2 + 2
+}
+
+/// The sub-partitions of `cu` in decoding order.
+pub(crate) fn parts(cu: &Block, split: Split) -> [Block; PARTS] {
+    debug_assert!(supported(cu));
+    std::array::from_fn(|i| match split {
+        Split::Horizontal => Block::rect(
+            cu.x,
+            cu.y + i * (cu.height() / PARTS),
+            cu.log2_width,
+            cu.log2_height - 2,
+        ),
+        Split::Vertical => Block::rect(
+            cu.x + i * (cu.width() / PARTS),
+            cu.y,
+            cu.log2_width - 2,
+            cu.log2_height,
+        ),
+    })
+}
+
+/// §7.3.11.5 `intra_subpartitions_mode_flag` and split flag of CU `cu`
+/// (`enabled`: `sps_isp_enabled_flag`); returns the split (the selection
+/// when writing or pricing).
+pub(crate) fn code_split(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    enabled: bool,
+    cu: &Block,
+    split: Option<Split>,
+) -> Result<Option<Split>> {
+    if !enabled || !signalled(cu) || !io.bin(&mut c.isp_mode, split.is_some())? {
+        return Ok(None);
+    }
+    Ok(Some(
+        if io.bin(&mut c.isp_split, split == Some(Split::Vertical))? {
+            Split::Vertical
+        } else {
+            Split::Horizontal
+        },
+    ))
+}
+
+/// §7.3.11.10 `tu_y_coded_flag` of sub-partition `index` (`coded`); the
+/// last one's is inferred 1 when no earlier sub-partition coded any
+/// (`InferTuCbfLuma`). Its context is 2 + the previous flag (§9.3.4.2.5).
+pub(crate) fn code_luma_flag(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    index: usize,
+    earlier: &[bool],
+    coded: bool,
+) -> Result<bool> {
+    if index == PARTS - 1 && !earlier.iter().any(|&f| f) {
+        return Ok(true);
+    }
+    let previous = index > 0 && earlier[index - 1];
+    io.bin(&mut c.cbf_y_isp[usize::from(previous)], coded)
+}
+
+/// The edges of sub-partition `index` of `cu`: `cu_refs` are the CU's own
+/// references (from the reconstruction before the CU), `previous` the
+/// previous sub-partition's reconstructed last row (strips) or column
+/// (columns). The edges are `refW` = nCbW + nTbW and `refH` = nCbH + nTbH
+/// long (§8.4.5.2).
+fn edges(
+    cu_refs: &References,
+    cu: &Block,
+    split: Split,
+    index: usize,
+    previous: &[u8],
+) -> (Vec<i32>, Vec<i32>, i32) {
+    let (top, left, corner) = cu_refs.raw_edges();
+    let part = parts(cu, split)[index];
+    let (ref_w, ref_h) = (cu.width() + part.width(), cu.height() + part.height());
+    if index == 0 {
+        return (top[..ref_w].to_vec(), left[..ref_h].to_vec(), corner);
+    }
+    let (line_length, other_length) = match split {
+        Split::Horizontal => (ref_w, ref_h),
+        Split::Vertical => (ref_h, ref_w),
+    };
+    // The previous sub-partition's line, then (beyond the CU, not yet
+    // decoded) its last sample repeated (§8.4.5.2.8 substitution).
+    let line: Vec<i32> = previous
+        .iter()
+        .map(|&v| i32::from(v))
+        .chain(std::iter::repeat(i32::from(previous[previous.len() - 1])))
+        .take(line_length)
+        .collect();
+    // The CU's other edge from this sub-partition's offset, its corner the
+    // sample before; when that edge lies outside the picture every one of
+    // its samples, and the corner, take the line's first (the first
+    // available sample of §8.4.5.2.8's chain).
+    let (offset, other, outside) = match split {
+        Split::Horizontal => (part.y - cu.y, left, cu.x == 0),
+        Split::Vertical => (part.x - cu.x, top, cu.y == 0),
+    };
+    let (other, corner) = if outside {
+        (vec![line[0]; other_length], line[0])
+    } else {
+        (
+            other[offset..offset + other_length].to_vec(),
+            other[offset - 1],
+        )
+    };
+    match split {
+        Split::Horizontal => (line, other, corner),
+        Split::Vertical => (other, line, corner),
+    }
+}
+
+/// The luma prediction of sub-partition `index` of `cu` in direction `mode`.
+pub(crate) fn prediction(
+    cu_refs: &References,
+    cu: &Block,
+    split: Split,
+    index: usize,
+    mode: u8,
+    previous: &[u8],
+) -> Vec<u8> {
+    let part = parts(cu, split)[index];
+    let (top, left, corner) = edges(cu_refs, cu, split, index, previous);
+    let mut out = vec![0; part.area()];
+    nc_dsp::vvc_isp_predict(
+        (part.width(), part.height()),
+        mode,
+        &top,
+        &left,
+        corner,
+        &mut out,
+    );
+    out
+}
+
+/// The previous sub-partition's line that sub-partition `index` reads:
+/// row `part.y - 1` (strips) or column `part.x - 1` (columns) of `cu`'s
+/// reconstruction `samples` (`width` per row).
+fn previous_line(samples: &[u8], width: usize, cu: &Block, split: Split, index: usize) -> Vec<u8> {
+    if index == 0 {
+        return Vec::new();
+    }
+    let part = parts(cu, split)[index];
+    match split {
+        Split::Horizontal => {
+            let row = part.y - cu.y - 1;
+            samples[row * width..(row + 1) * width].to_vec()
+        }
+        Split::Vertical => {
+            let column = part.x - cu.x - 1;
+            samples.chunks_exact(width).map(|row| row[column]).collect()
+        }
+    }
+}
+
+/// [`previous_line`] read from the picture being reconstructed.
+pub(crate) fn previous_in(picture: &Picture, cu: &Block, split: Split, index: usize) -> Vec<u8> {
+    let view = picture
+        .plane(PlaneIndex::Y)
+        .region(cu.x as isize, cu.y as isize, cu.width(), cu.height())
+        .unwrap();
+    let samples: Vec<u8> = (0..cu.height())
+        .flat_map(|y| view.row(y).to_vec())
+        .collect();
+    previous_line(&samples, cu.width(), cu, split, index)
+}
+
+/// The RD cost of coding `cu`'s luma with sub-partitions `split` in
+/// direction `mode`: reconstruction SSE plus λ times the ISP flags, the
+/// direction (MPM list `mpm`), the coded flags and the coefficients, each
+/// sub-partition quantised and reconstructed before the next is predicted.
+#[allow(clippy::too_many_arguments, reason = "one CU's complete search inputs")]
+pub(crate) fn cost(
+    dsp: &Dsp,
+    source: &Picture,
+    cu_refs: &References,
+    cu: &Block,
+    (split, mode, mpm): (Split, u8, [u8; 6]),
+    contexts: &Contexts,
+    (quant, lambda): (recon::Quant, f32),
+    scratch: &mut recon::QuantScratch,
+) -> f32 {
+    let mut c = contexts.clone();
+    let mut bits = BitCost::default();
+    code_split(&mut bits, &mut c, true, cu, Some(split)).expect("valid ISP flags");
+    crate::intra::mode(&mut bits, &mut c, mpm, mode, true).expect("valid intra mode");
+    let width = cu.width();
+    let mut samples = vec![0u8; cu.area()];
+    let mut coded = [false; PARTS];
+    let mut distortion = 0u64;
+    for (index, part) in parts(cu, split).into_iter().enumerate() {
+        let previous = previous_line(&samples, width, cu, split, index);
+        let mut pred = prediction(cu_refs, cu, split, index, mode, &previous);
+        let levels = recon::quantize_rect(
+            dsp,
+            source,
+            PlaneIndex::Y,
+            (part.x, part.y, part.width()),
+            &pred,
+            quant,
+            None,
+            scratch,
+        );
+        coded[index] = levels.iter().any(|&v| v != 0);
+        if index == PARTS - 1 && !coded.iter().any(|&f| f) {
+            // The last flag would be inferred 1 with nothing to code: a
+            // CU without luma residual cannot use ISP (as `VVenC`).
+            return f32::INFINITY;
+        }
+        code_luma_flag(&mut bits, &mut c, index, &coded[..index], coded[index])
+            .expect("valid coded flag");
+        let (w, h) = (part.width(), part.height());
+        {
+            let mut view = PlaneViewMut::new(&mut pred, w, w, h).unwrap();
+            recon::add(dsp, &mut view, levels, quant.qp);
+        }
+        if coded[index] {
+            crate::coeff::emit_rect(&mut bits, &mut c.coeff, levels, (w, h), 0);
+        }
+        let source_view = source
+            .plane(PlaneIndex::Y)
+            .region(part.x as isize, part.y as isize, w, h)
+            .unwrap();
+        for (row, line) in pred.chunks_exact(w).enumerate() {
+            let source_row = source_view.row(row);
+            distortion += line
+                .iter()
+                .zip(source_row)
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum::<u64>();
+            let (dx, dy) = (part.x - cu.x, part.y - cu.y + row);
+            samples[dy * width + dx..dy * width + dx + w].copy_from_slice(line);
+        }
+    }
+    distortion as f32 + lambda * bits.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_32_cu_splits_into_four_strips_or_columns() {
+        let cu = Block::square(32, 64, 5);
+        let strips = parts(&cu, Split::Horizontal);
+        assert_eq!(strips[1], Block::rect(32, 72, 5, 3));
+        let columns = parts(&cu, Split::Vertical);
+        assert_eq!(columns[3], Block::rect(56, 64, 3, 5));
+        assert!(supported(&cu));
+        assert!(!supported(&Block::square(0, 0, 4)) && signalled(&Block::square(0, 0, 3)));
+        assert!(!signalled(&Block::square(0, 0, 2)) && !signalled(&Block::square(0, 0, 6)));
+    }
+
+    #[test]
+    fn the_last_flag_is_inferred_after_empty_sub_partitions() {
+        let mut c = Contexts::new(32, false);
+        let mut bits = BitCost::default();
+        assert!(code_luma_flag(&mut bits, &mut c, 3, &[false; 3], true).unwrap());
+        assert_eq!(bits.0, 0.);
+        code_luma_flag(&mut bits, &mut c, 3, &[false, true, false], false).unwrap();
+        assert!(bits.0 > 0.);
+    }
+}

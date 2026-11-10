@@ -112,6 +112,9 @@ struct Cell {
     /// The transform unit holding this cell (deblocking edges and lengths,
     /// §8.8.3: `transform_tree`).
     tu: Block,
+    /// The CU's luma units are intra sub-partitions: its chroma is one
+    /// transform block (`cu`), and the edges between them are luma only.
+    isp: bool,
     intra_mode: u8,
     /// Coded coefficients of this cell's transform unit, by plane.
     nonzero: [bool; 3],
@@ -209,7 +212,7 @@ impl MotionGrid {
         x: usize,
         y: usize,
         horizontal: bool,
-    ) -> Option<([usize; 2], [u8; 3])> {
+    ) -> Option<([[usize; 2]; 2], [u8; 3])> {
         let q = self.get(x as isize, y as isize)?;
         if if horizontal { y != q.tu.y } else { x != q.tu.x } {
             return None;
@@ -224,12 +227,20 @@ impl MotionGrid {
             std::array::from_fn(|ch| {
                 u8::from(p.nonzero[ch] || q.nonzero[ch] || (ch == 0 && motion))
             })
+        } else if q.isp && p.cu == q.cu {
+            // Between sub-partitions: no chroma edge (§8.8.3.3).
+            [2, 0, 0]
         } else {
             [2; 3]
         };
-        // The sides across the edge set the filter lengths.
+        // The transform blocks across the edge set the filter lengths:
+        // luma's, and chroma's (a sub-partitioned CU's chroma is the CU's).
         let across = |tu: Block| if horizontal { tu.height() } else { tu.width() };
-        Some(([across(p.tu), across(q.tu)], strengths))
+        let chroma = |c: Cell| across(if c.isp { c.cu } else { c.tu });
+        Some((
+            [[across(p.tu), across(q.tu)], [chroma(p), chroma(q)]],
+            strengths,
+        ))
     }
     /// The neighbour-dependent contexts of coding-tree `node`'s split bins
     /// (§9.3.4.2.2): its left (x − 1, y) and above (x, y − 1) CUs.
@@ -340,21 +351,20 @@ impl MotionGrid {
         list.padded()
     }
 
-    /// Record coded CU `block`; `tu_nonzero` holds each transform unit's
-    /// coded planes, in `transform_tree::units` order.
+    /// Record coded CU `block` and its transform units `units`.
     pub(crate) fn record(
         &mut self,
         block: &Block,
         mode: PredictionMode,
         skip: bool,
         intra_mode: u8,
-        tu_nonzero: &[[bool; 3]],
+        units: &crate::transform_tree::CodedUnits,
     ) {
         let mv = match mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => Some(mv),
         };
-        for (tu, &nonzero) in crate::transform_tree::units(block).zip(tu_nonzero) {
+        for &(tu, nonzero) in units.as_slice() {
             for y in tu.y / GRID_SIZE..(tu.y + tu.height()) / GRID_SIZE {
                 for x in tu.x / GRID_SIZE..(tu.x + tu.width()) / GRID_SIZE {
                     self.cells[y * self.cols + x] = Some(Cell {
@@ -362,6 +372,7 @@ impl MotionGrid {
                         skip,
                         cu: *block,
                         tu,
+                        isp: units.isp(),
                         intra_mode,
                         nonzero,
                     });

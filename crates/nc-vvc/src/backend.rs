@@ -45,6 +45,9 @@ nc_encoder::param_group! {
         // HEVC Default's 4: there, +0.5% / +0.75% PSNR-YUV / VMAF BD vs 2
         // for -2.7% instructions; SAO statistics are 18% of a VVC P frame
         // at every row (pan_jaad_0101 300 kbps, callgrind).
+        // Default off until screened (docs/handoff/vvc.md "ISP").
+        isp: 0.0, [0.0, 1.0],
+            "1 enables intra sub-partitions (sps_isp_enabled_flag): 32x32 intra CUs may code their luma as four strips or columns, each predicted from the one before (every intra CU from 8x8 then codes the mode flag): sharper intra, a second RD pass per such CU",
         alf: 0.0, [0.0, 1.0],
             "1 enables the luma adaptive loop filter with its 16 fixed filter sets, chosen per CTB by squared error and rate: sharper, more filter work",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
@@ -401,6 +404,7 @@ impl CodecBackend for VvcBackend {
             sao: Vec::new(),
             tools: headers::Tools {
                 alf: params.alf >= 0.5,
+                isp: params.isp >= 0.5,
             },
             alf: Vec::new(),
             alf_search: AlfSearch::new(&params),
@@ -516,9 +520,15 @@ impl CodecBackend for VvcBackend {
                 // Price the shared engine's DC candidate with the actual MPM list.
                 // Direction refinement happens after the engine selects intra.
                 let direction = crate::intra::mode_bits(c, p.mpm, crate::intra::DC);
+                let isp = if self.tools.isp && crate::isp::signalled(block) {
+                    c.isp_mode.bits(false)
+                } else {
+                    0.
+                };
                 c.skip[p.skip_ctx].bits(false)
                     + c.intra[p.intra_ctx].bits(true)
                     + direction
+                    + isp
                     + c.chroma_mode.bits(false)
             }
             PredictionMode::Inter(mv) if let Some(index) = merge_position(&p, mv) => {
@@ -613,17 +623,29 @@ impl CodecBackend for VvcBackend {
         reference: Option<&Picture>,
         reconstruction: &mut Picture,
     ) {
-        let (intra_mode, chroma_mode) =
+        let (intra_mode, chroma_mode, isp) =
             self.intra_directions(block, decision.mode, source, reconstruction);
         if self.inter && decision.mode == PredictionMode::IntraDc {
             self.inter_intra_search.add(block);
         }
+        // A sub-partitioned luma quantised to nothing is coded whole instead.
+        let mut isp_luma = isp.and_then(|split| {
+            self.reconstruct_isp(block, split, intra_mode, source, reconstruction)
+                .map(|luma| (split, luma))
+        });
+        let isp = isp_luma.as_ref().map(|&(split, _)| split);
         let mut levels: [Vec<i32>; 3] = Default::default();
         let count = transform_tree::count(block);
         let quantizers = self.quantizers();
         let mut unit_prediction = Vec::new();
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
         for plane in PlaneIndex::ALL {
+            if plane == PlaneIndex::Y
+                && let Some((_, luma)) = isp_luma.take()
+            {
+                levels[0] = luma;
+                continue;
+            }
             let shift = usize::from(plane != PlaneIndex::Y);
             let inter_prediction = match decision.mode {
                 PredictionMode::IntraDc => None,
@@ -675,32 +697,7 @@ impl CodecBackend for VvcBackend {
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
         }
-        let p = self.motion.predictors(block);
-        let (merge, (amvr, mvp, _)) = match decision.mode {
-            PredictionMode::IntraDc => (None, Default::default()),
-            PredictionMode::Inter(mv) => (
-                merge_position(&p, mv),
-                syntax::amvp_coding(&self.contexts, &p, mv),
-            ),
-        };
-        let coded = transform_tree::coded_units(block, &levels);
-        let skip = merge.is_some() && !coded.any();
-        self.items.push(syntax::Item::Leaf {
-            predictors: p,
-            coding: syntax::Coding {
-                mode: decision.mode,
-                cu: *block,
-                levels,
-                merge,
-                skip,
-                mvp,
-                amvr,
-                intra_mode,
-                chroma_mode,
-            },
-        });
-        self.motion
-            .record(block, decision.mode, skip, intra_mode, coded.as_slice());
+        self.push_leaf(block, decision.mode, levels, (intra_mode, chroma_mode, isp));
         self.current = None;
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
@@ -785,7 +782,13 @@ impl CodecBackend for VvcBackend {
                     .expect("an allowed split");
                 }
                 syntax::Item::Leaf { predictors, coding } => {
-                    syntax::block(&mut cabac, &mut contexts, self.inter, predictors, coding);
+                    syntax::block(
+                        &mut cabac,
+                        &mut contexts,
+                        (self.inter, self.tools.isp),
+                        predictors,
+                        coding,
+                    );
                 }
             }
         }
@@ -835,6 +838,42 @@ struct Rounding {
 }
 
 impl VvcBackend {
+    /// Record coded CU `block` (its `levels` and directions) for the slice
+    /// data and in the neighbour grid.
+    fn push_leaf(
+        &mut self,
+        block: &Block,
+        mode: PredictionMode,
+        levels: [Vec<i32>; 3],
+        (intra_mode, chroma_mode, isp): (u8, u8, Option<crate::isp::Split>),
+    ) {
+        let p = self.motion.predictors(block);
+        let (merge, (amvr, mvp, _)) = match mode {
+            PredictionMode::IntraDc => (None, Default::default()),
+            PredictionMode::Inter(mv) => (
+                merge_position(&p, mv),
+                syntax::amvp_coding(&self.contexts, &p, mv),
+            ),
+        };
+        let coded = transform_tree::coded_units(block, isp, &levels);
+        let skip = merge.is_some() && !coded.any();
+        self.items.push(syntax::Item::Leaf {
+            predictors: p,
+            coding: syntax::Coding {
+                mode,
+                cu: *block,
+                levels,
+                merge,
+                skip,
+                mvp,
+                amvr,
+                intra_mode,
+                chroma_mode,
+                isp,
+            },
+        });
+        self.motion.record(block, mode, skip, intra_mode, &coded);
+    }
     /// Quantise one transform unit of `plane` at `(x, y)` against its
     /// `prediction` (trellis at the plane's λ when on) and store its
     /// reconstruction; returns its levels (empty, allocating nothing, when
@@ -999,16 +1038,17 @@ impl VvcBackend {
         }
     }
 
-    /// Refine directions within an intra leaf selected by the shared engine.
+    /// Refine directions within an intra leaf selected by the shared
+    /// engine: luma, chroma and the intra sub-partitions, if any.
     fn intra_directions(
         &mut self,
         block: &Block,
         mode: PredictionMode,
         source: &Picture,
         reconstruction: &Picture,
-    ) -> (u8, u8) {
+    ) -> (u8, u8, Option<crate::isp::Split>) {
         if mode != PredictionMode::IntraDc {
-            return (crate::intra::DC, crate::intra::DC);
+            return (crate::intra::DC, crate::intra::DC, None);
         }
         let search = if self.inter {
             self.inter_intra_search.search(
@@ -1021,9 +1061,9 @@ impl VvcBackend {
         };
         if search == crate::intra::DirectionSearch::DcOnly {
             // Chroma derived from luma, no search either.
-            return (crate::intra::DC, crate::intra::DC);
+            return (crate::intra::DC, crate::intra::DC, None);
         }
-        let intra_mode = crate::intra::choose(
+        let (intra_mode, cost) = crate::intra::choose(
             &self.dsp,
             source,
             reconstruction,
@@ -1034,8 +1074,8 @@ impl VvcBackend {
             self.lambda,
             search,
             &mut self.quant_scratch[0],
-        )
-        .0;
+        );
+        let isp = self.choose_isp(block, intra_mode, cost, source, reconstruction);
         let chroma_mode = if self.chroma_search {
             crate::chroma::choose(
                 &self.dsp,
@@ -1053,6 +1093,91 @@ impl VvcBackend {
         } else {
             intra_mode
         };
-        (intra_mode, chroma_mode)
+        (intra_mode, chroma_mode, isp)
+    }
+
+    /// Whether `block`, whose best whole-CU luma direction `mode` costs
+    /// `cost` (`intra::choose`, without the ISP flag), codes cheaper as
+    /// intra sub-partitions in that direction, and with which split.
+    fn choose_isp(
+        &mut self,
+        block: &Block,
+        mode: u8,
+        cost: f32,
+        source: &Picture,
+        reconstruction: &Picture,
+    ) -> Option<crate::isp::Split> {
+        if !self.tools.isp || !crate::isp::supported(block) {
+            return None;
+        }
+        let whole = cost + self.lambda * self.contexts.isp_mode.bits(false);
+        let references = crate::intra::References::new(
+            reconstruction,
+            Some(&self.motion),
+            PlaneIndex::Y,
+            block,
+            block,
+        );
+        let quant = self.quantizers().plane(PlaneIndex::Y, true);
+        let mpm = self.motion.intra_mpm(block);
+        crate::isp::Split::ALL
+            .into_iter()
+            .map(|split| {
+                let cost = crate::isp::cost(
+                    &self.dsp,
+                    source,
+                    &references,
+                    block,
+                    (split, mode, mpm),
+                    &self.contexts,
+                    (quant, self.lambda),
+                    &mut self.quant_scratch[0],
+                );
+                (split, cost)
+            })
+            .filter(|&(_, cost)| cost < whole)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(split, _)| split)
+    }
+
+    /// Reconstruct the luma of `block` as intra sub-partitions `split` in
+    /// direction `mode`, one after the other; returns its levels, or `None`
+    /// when they are all zero (the trellis may zero what the search's
+    /// quantiser kept): the last sub-partition's coded flag would then be
+    /// inferred 1 with nothing to code, so the CU cannot use ISP.
+    fn reconstruct_isp(
+        &mut self,
+        block: &Block,
+        split: crate::isp::Split,
+        mode: u8,
+        source: &Picture,
+        reconstruction: &mut Picture,
+    ) -> Option<Vec<i32>> {
+        let references = crate::intra::References::new(
+            reconstruction,
+            Some(&self.motion),
+            PlaneIndex::Y,
+            block,
+            block,
+        );
+        let quantizers = self.quantizers();
+        let quant = quantizers.plane(PlaneIndex::Y, true);
+        let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
+        let mut levels = Vec::new();
+        for (index, part) in crate::isp::parts(block, split).into_iter().enumerate() {
+            let previous = crate::isp::previous_in(reconstruction, block, split, index);
+            let prediction =
+                crate::isp::prediction(&references, block, split, index, mode, &previous);
+            let level = self.reconstruct_unit(
+                source,
+                reconstruction,
+                PlaneIndex::Y,
+                (part.x, part.y, part.width()),
+                &prediction,
+                (quant, lambdas),
+            );
+            transform_tree::place(&mut levels, crate::isp::PARTS, index, level);
+        }
+        levels.iter().any(|&v| v != 0).then_some(levels)
     }
 }
