@@ -100,7 +100,8 @@ struct Entered {
 /// Prices one transform block's levels.
 pub(crate) struct RateModel<'a> {
     contexts: &'a CoeffContexts,
-    side: usize,
+    /// Block width and height.
+    size: (usize, usize),
     /// Channel type: 0 luma, 1 chroma.
     ch: usize,
     /// Each scan position's [`Decided`] cell and diagonal.
@@ -114,13 +115,18 @@ pub(crate) struct RateModel<'a> {
 }
 
 impl<'a> RateModel<'a> {
-    fn new(contexts: &'a CoeffContexts, side: usize, ch: usize, decided: &'a Decided) -> Self {
+    fn new(
+        contexts: &'a CoeffContexts,
+        size: (usize, usize),
+        ch: usize,
+        decided: &'a Decided,
+    ) -> Self {
         Self {
             contexts,
-            side,
+            size,
             ch,
-            places: places(side),
-            groups: crate::scan::groups(side),
+            places: places(size),
+            groups: crate::scan::rect_groups(size.0, size.1),
             decided,
             entered: None,
             last_bits: [[None; MAX_SIDE]; 2],
@@ -144,16 +150,22 @@ impl<'a> RateModel<'a> {
         (pass_one, count, whole)
     }
 
+    /// The block's coefficient-group grid: columns and rows.
+    fn group_grid(&self) -> (usize, usize) {
+        let group_side = GROUP_SIZE.isqrt();
+        (self.size.0 / group_side, self.size.1 / group_side)
+    }
+
     fn group_is_coded(&self, state: &ContextState, gx: usize, gy: usize) -> bool {
-        let columns = self.side / GROUP_SIZE.isqrt();
-        gx < columns && gy < columns && state.coded_groups >> (gy * columns + gx) & 1 != 0
+        let (columns, rows) = self.group_grid();
+        gx < columns && gy < rows && state.coded_groups >> (gy * columns + gx) & 1 != 0
     }
 
     /// Close group `index` (scan order): record whether it is coded and
     /// price its `sb_coded_flag`, inferred for the first and the last group.
     fn close_group(&self, state: &mut ContextState, index: usize) -> f32 {
         let raster = self.groups[index];
-        let columns = self.side / GROUP_SIZE.isqrt();
+        let (columns, _) = self.group_grid();
         let coded = state.group_levels > 0;
         if coded {
             state.coded_groups |= 1 << raster;
@@ -296,7 +308,7 @@ impl CoeffRateModel for RateModel<'_> {
             last: None,
             coded_groups: 0,
             group_levels: 0,
-            budget: context_bin_budget(self.side * self.side) as u16,
+            budget: context_bin_budget(self.size.0 * self.size.1) as u16,
             zero_bins: 0,
             zero_bits: 0.,
         }
@@ -308,12 +320,12 @@ impl CoeffRateModel for RateModel<'_> {
         let coordinates = [cell % DECIDED_STRIDE, cell / DECIDED_STRIDE];
         let mut bits = 0.;
         for (axis, value) in coordinates.into_iter().enumerate() {
-            let contexts = if axis == 0 {
-                &self.contexts.last_x[self.ch]
+            let (contexts, side) = if axis == 0 {
+                (&self.contexts.last_x[self.ch], self.size.0)
             } else {
-                &self.contexts.last_y[self.ch]
+                (&self.contexts.last_y[self.ch], self.size.1)
             };
-            let (side, ch) = (self.side, self.ch);
+            let ch = self.ch;
             bits += *self.last_bits[axis][value]
                 .get_or_insert_with(|| last_coordinate_bits(contexts, value, side, ch));
         }
@@ -376,22 +388,22 @@ pub(crate) struct TrellisQuantizer {
 const DECIDED_STRIDE: usize = MAX_SIDE + 2;
 const DECIDED_CELLS: usize = DECIDED_STRIDE * DECIDED_STRIDE;
 
-/// A scan position of a square block: its [`Decided`] cell and its
+/// A scan position of a transform block: its [`Decided`] cell and its
 /// anti-diagonal `x + y` (the significance and level contexts' band),
-/// tabulated so the search's inner step does no division by the side.
+/// tabulated so the search's inner step does no division by the width.
 #[derive(Debug, Clone, Copy)]
 struct Place {
     cell: u16,
     diag: u8,
 }
 
-/// The [`Place`]s of a `side`-square block in scan order.
-const fn place_table<const N: usize>(side: usize) -> [Place; N] {
-    let scan = crate::scan::positions(side);
+/// The [`Place`]s of a `width` x `height` block in scan order.
+const fn place_table<const N: usize>(width: usize, height: usize) -> [Place; N] {
+    let scan = crate::scan::rect_positions(width, height);
     let mut out = [Place { cell: 0, diag: 0 }; N];
     let mut i = 0;
     while i < N {
-        let (x, y) = (scan[i] % side, scan[i] / side);
+        let (x, y) = (scan[i] % width, scan[i] / width);
         out[i] = Place {
             cell: Decided::cell(x, y) as u16,
             diag: (x + y) as u8,
@@ -401,21 +413,39 @@ const fn place_table<const N: usize>(side: usize) -> [Place; N] {
     out
 }
 
-const PLACES_4: [Place; 16] = place_table(4);
-const PLACES_8: [Place; 64] = place_table(8);
-const PLACES_16: [Place; 256] = place_table(16);
-const PLACES_32: [Place; 1024] = place_table(32);
+/// Defines the [`Place`] table of every transform size and [`places`].
+macro_rules! place_tables {
+    ($(($w:literal, $h:literal, $name:ident)),* $(,)?) => {
+        $(const $name: [Place; $w * $h] = place_table($w, $h);)*
 
-/// [`place_table`] of a `side`-square block.
-fn places(side: usize) -> &'static [Place] {
-    match side {
-        4 => &PLACES_4,
-        8 => &PLACES_8,
-        16 => &PLACES_16,
-        32 => &PLACES_32,
-        _ => panic!("unsupported VVC trellis block size"),
-    }
+        /// [`place_table`] of a `width` x `height` block.
+        fn places((width, height): (usize, usize)) -> &'static [Place] {
+            match (width, height) {
+                $(($w, $h) => &$name,)*
+                _ => panic!("unsupported VVC trellis block size"),
+            }
+        }
+    };
 }
+
+place_tables!(
+    (4, 4, P4X4),
+    (4, 8, P4X8),
+    (4, 16, P4X16),
+    (4, 32, P4X32),
+    (8, 4, P8X4),
+    (8, 8, P8X8),
+    (8, 16, P8X16),
+    (8, 32, P8X32),
+    (16, 4, P16X4),
+    (16, 8, P16X8),
+    (16, 16, P16X16),
+    (16, 32, P16X32),
+    (32, 4, P32X4),
+    (32, 8, P32X8),
+    (32, 16, P32X16),
+    (32, 32, P32X32),
+);
 
 /// The survivor's levels (see the module comment), zero everywhere else
 /// and between blocks.
@@ -484,7 +514,7 @@ pub(crate) struct BlockTrellis<'a> {
 }
 
 impl TrellisQuantizer {
-    /// Choose the levels of a `side`² block from its transform coefficients
+    /// Choose the levels of a `size` (width, height) block from its transform coefficients
     /// `coefficients` (raster order), by distortion plus λ times the rate.
     /// On entry `levels` holds the plain quantiser's levels, whose last
     /// nonzero one is at scan index `last`; the search spans up to it and
@@ -498,10 +528,10 @@ impl TrellisQuantizer {
         quantizer: &VvcQuantizer,
         qp: u32,
         levels: &mut [i32],
+        size: (usize, usize),
         last: usize,
     ) -> bool {
-        let side = levels.len().isqrt();
-        let positions = crate::scan::positions(side);
+        let positions = crate::scan::rect_positions(size.0, size.1);
         let step_sse = 2f32.powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
         self.candidates.clear();
         self.candidates.extend(positions[..=last].iter().map(|&p| {
@@ -518,7 +548,7 @@ impl TrellisQuantizer {
             })
         }));
         self.chosen.resize(last + 1, 0);
-        let mut model = RateModel::new(block.contexts, side, block.ch, &self.decided);
+        let mut model = RateModel::new(block.contexts, size, block.ch, &self.decided);
         let coded = self.search.quantize(
             &mut model,
             &self.candidates,
@@ -526,7 +556,7 @@ impl TrellisQuantizer {
             1,
             &mut self.chosen,
         );
-        self.decided.clear(places(side));
+        self.decided.clear(places(size));
         for (i, &p) in positions[..=last].iter().enumerate() {
             let level = if i < coded { self.chosen[i] as i32 } else { 0 };
             levels[p] = if coefficients[p] < 0 { -level } else { level };
@@ -604,7 +634,7 @@ impl TrellisQuant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coeff::{Bins, code};
+    use crate::coeff::{Bins, code_rect};
     use crate::contexts::Context;
 
     /// Prices bins at the context states as they stand, as the model does.
@@ -621,6 +651,9 @@ mod tests {
         }
     }
 
+    /// Transform block sides (each of width and height).
+    const TB_SIDES: [usize; 4] = [4, 8, 16, 32];
+
     /// Summed level rates equal `coeff::code`'s cost without adaptation,
     /// less the signs it hides.
     #[test]
@@ -630,12 +663,13 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             seed >> 16
         };
-        for side in [4, 8, 16, 32] {
+        for size in TB_SIDES.into_iter().flat_map(|w| TB_SIDES.map(|h| (w, h))) {
+            let (width, height) = size;
             for ch in [0, 1] {
                 for density in [3, 6, 9] {
-                    let positions = crate::scan::positions(side);
-                    let mut levels = vec![0_i32; side * side];
-                    let span = (side * side).min(80);
+                    let positions = crate::scan::rect_positions(width, height);
+                    let mut levels = vec![0_i32; width * height];
+                    let span = (width * height).min(80);
                     for &p in &positions[..span] {
                         let v = match next() % 12 {
                             n if n >= density => 0,
@@ -647,7 +681,7 @@ mod tests {
                         levels[p] = v;
                     }
                     levels[positions[2]] = 5;
-                    if side > 4 {
+                    if width * height > GROUP_SIZE {
                         // An empty group between coded ones.
                         for &p in &positions[GROUP_SIZE..2 * GROUP_SIZE] {
                             levels[p] = 0;
@@ -655,11 +689,11 @@ mod tests {
                     }
                     let contexts = CoeffContexts::new(32, true);
                     let mut cost = StaticCost::default();
-                    code(&mut cost, &mut contexts.clone(), &levels, side, ch).unwrap();
+                    code_rect(&mut cost, &mut contexts.clone(), &levels, size, ch).unwrap();
                     // `code` charges a sign per level; hidden ones save it.
-                    let hidden = hidden_signs(&levels, side) as f32;
+                    let hidden = hidden_signs(&levels, size) as f32;
                     let decided = Decided::default();
-                    let mut model = RateModel::new(&contexts, side, ch, &decided);
+                    let mut model = RateModel::new(&contexts, size, ch, &decided);
                     let last = positions.iter().rposition(|&p| levels[p] != 0).unwrap();
                     let mut bits = model.eob_rate(last);
                     let mut state = model.initial_state();
@@ -673,7 +707,7 @@ mod tests {
                     bits += model.final_rate(&state) - hidden;
                     assert!(
                         (bits - cost.0).abs() < 1e-3 * cost.0,
-                        "side {side} ch {ch} density {density}: {bits} vs {}",
+                        "size {size:?} ch {ch} density {density}: {bits} vs {}",
                         cost.0
                     );
                 }
@@ -682,8 +716,8 @@ mod tests {
     }
 
     /// Groups whose first sign `code` infers from the level parity.
-    fn hidden_signs(levels: &[i32], side: usize) -> usize {
-        crate::scan::positions(side)
+    fn hidden_signs(levels: &[i32], (width, height): (usize, usize)) -> usize {
+        crate::scan::rect_positions(width, height)
             .as_chunks::<GROUP_SIZE>()
             .0
             .iter()
@@ -727,7 +761,15 @@ mod tests {
             };
             let positions = crate::scan::positions(8);
             let last = positions.iter().rposition(|&p| levels[p] != 0).unwrap();
-            let coded = trellis.quantize(block, &coefficients, &quantizer, 32, &mut levels, last);
+            let coded = trellis.quantize(
+                block,
+                &coefficients,
+                &quantizer,
+                32,
+                &mut levels,
+                (8, 8),
+                last,
+            );
             assert_eq!(coded, !expect_empty);
             if !expect_empty {
                 assert_eq!(levels, nearest);

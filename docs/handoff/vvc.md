@@ -307,7 +307,9 @@ recon/ours/VVdeC/FFmpeg md5; `cost.py`; `ident.sh`). Engine side:
   axis), `VvcQuantizer::rect` (§8.7.3 rectNonTs scaling) and
   `Dsp::vvc_forward_dct` (encoder) / `vvc_inverse_dct` (existing, used for
   rectangles only). Implicit TU split of 64x32/32x64/64x16/16x64 into halves.
-  Trellis stays square-only.
+  The trellis covers rectangular TBs too (vvc-quality2: per-shape scan
+  places, group grid, last-position prefix per axis; its rate model matches
+  `coeff::code_rect` for all 16 shapes, unit test).
 - **Motion grid**: cells keep the CU and TU rectangles: merge/AMVP
   neighbours at A1 (x−1, y+h−1), B1 (x+w−1, y−1), B0 (x+w, y−1), A0
   (x−1, y+h); split contexts read neighbour width/height and quadtree depth;

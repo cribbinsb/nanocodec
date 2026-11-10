@@ -208,8 +208,7 @@ pub(crate) fn quantize<'a>(
 }
 
 /// [`quantize`] of a block `width` samples wide (`pred.len() / width`
-/// high) at `(x, y)`. Rectangular blocks are never trellis quantised (the
-/// trellis prices square blocks only): `trellis` applies to squares.
+/// high) at `(x, y)`, trellis quantised when `trellis` is given.
 #[allow(
     clippy::too_many_arguments,
     reason = "one block's complete quantiser inputs"
@@ -299,11 +298,19 @@ fn quantize_into(
     if quant.shave_gap > 0 && !shave_isolated_ones(levels, size, coded, quant.shave_gap) {
         return false;
     }
-    if let Some(Trellis { search, block }) = trellis.filter(|_| square) {
+    if let Some(Trellis { search, block }) = trellis {
         let Some(last) = previous_nonzero(levels, size, coded, samples) else {
             return false;
         };
-        if !search.quantize(block, coefficients, &quantizer, quant.qp, levels, last) {
+        if !search.quantize(
+            block,
+            coefficients,
+            &quantizer,
+            quant.qp,
+            levels,
+            size,
+            last,
+        ) {
             return false;
         }
         coded = CodedGroups::of(levels, size);

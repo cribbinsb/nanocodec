@@ -119,12 +119,8 @@ scans!(
     (32, 32, G32X32, S32X32, I32X32),
 );
 
-/// [`rect_groups`] of a `side`-square block.
-pub(crate) const fn groups(side: usize) -> &'static [usize] {
-    rect_groups(side, side)
-}
-
 /// [`rect_positions`] of a `side`-square block.
+#[cfg(test)]
 pub(crate) const fn positions(side: usize) -> &'static [usize] {
     rect_positions(side, side)
 }

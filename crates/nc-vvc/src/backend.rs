@@ -792,12 +792,9 @@ impl VvcBackend {
         prediction: &[u8],
         (quant, lambdas): (recon::Quant, [f32; 2]),
     ) -> Vec<i32> {
-        // The trellis prices square blocks only (`recon::quantize_rect`).
-        let width = unit.2;
         let trellis = self
             .trellis
             .as_mut()
-            .filter(|_| width * width == prediction.len())
             .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas));
         let scratch = &mut self.quant_scratch[0];
         let level = recon::quantize_rect(
