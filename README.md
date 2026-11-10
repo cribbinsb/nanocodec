@@ -30,23 +30,28 @@ webcam or a built-in scene. Encoding and decoding both run locally in your brows
 **How to read the charts:** up is fewer bits for the same quality (BD-rate against x264 `medium`, lower is better),
 right is faster (single-thread encode frames per second at 720p). Top: one Jetson Orin Nano ARM core; bottom: one
 Ryzen 9 5950X x86 core. Every encoder, ours and the references, runs its own real-time CBR on the same ladder
-(150–1200 kbps at 720p30, 11 held-out natural clips); quality is the mean of PSNR-YUV, VMAF NEG and MS-SSIM.
+(150–1200 kbps at 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF NEG and MS-SSIM.
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
-| H.264 | Default | −7.1% | 85 | PC_H264 | −24.0% vs openh264 |
-| H.264 | Fast | −5.4% | 89 | PC_H264F | −16.1% vs x264 `veryfast` |
-| HEVC | Default | −42.2% | 48 | PC_HEVC | −11.0% vs x265 `medium` |
-| HEVC | Fast | −37.7% | 73 | PC_HEVCF | −5.6% vs x265 `superfast` |
-| AV1 | Default | −45.3% | 38 | PC_AV1 | −23.5% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (−0.6%) |
-| AV1 | Fast | −37.1% | 60 | PC_AV1F | −11.5% vs SVT-AV1 M12 `--rtc` |
-| VP9 | Default | −43.1% | 33 | PC_VP9 | −35.1% vs libvpx realtime (cpu-used 7) |
-| VP9 | Fast | −39.2% | 46 | PC_VP9F | −34.5% vs libvpx realtime (cpu-used 9) |
-| AV2 | Default | −43.7% | 25 | PC_AV2 | level with SVT-AV1 M8 (−0.1%) |
-| VVC | Default | −35.3% | 20 | PC_VVC | +2.0% vs x265 `medium` (young encoder) |
+| H.264 | Default | −7.1% | 96 | 168 | −24.0% vs openh264 |
+| H.264 | Fast | −5.4% | 102 | 176 | −16.1% vs x264 `veryfast` |
+| H.264 | Faster | −10.6% | 107 | 262 | −21.6% vs openh264 (111 / 195 fps) |
+| HEVC | Default | −42.2% | 49 | 97 | −11.0% vs x265 `medium`; −16.4% vs SVT-AV1 M12 `--rtc` |
+| HEVC | Fast | −37.7% | 73 | 137 | −5.6% vs x265 `superfast` |
+| AV1 | Default | −45.3% | 40 | 80 | −23.5% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (−0.6%) |
+| AV1 | Fast | −37.1% | 61 | 126 | −11.5% vs SVT-AV1 M12 `--rtc` |
+| VP9 | Default | −43.1% | 33 | 72 | −35.1% vs libvpx realtime (cpu-used 7) |
+| VP9 | Fast | −39.2% | 47 | 97 | −34.5% vs libvpx realtime (cpu-used 9) |
+| AV2 | Default | −44.4%† | 28 | 65 | −4.3% vs our AV1; −5.0% vs SVT-AV1 M8 |
+| AV2 | Fast | −41.6% | 39 | 86 | +10.7% vs AV2 Default |
+| VVC | Default | −44.7% | 27 | 59 | −4.3% vs our HEVC; −14.8% vs x265 `medium` |
+| VVC | Fast | −42.3% | 42 | 81 | +5.8% vs VVC Default |
 
-For reference: SVT-AV1 M12 `--rtc` −32.4% at 71 fps, x265 `medium` −36.2% at 8 fps, openh264 +23.1% at 111 fps
-(Jetson). Negative means fewer bits than the comparison for the same quality.
+For reference (Jetson / PC fps): SVT-AV1 M12 `--rtc` −32.4% at 71 / 154, SVT-AV1 M8 −45.2% at 14 / 45, x265 `medium`
+−36.2% at 8 / 26, x264 `medium` 0% at 27 / 68, openh264 +23.1% at 111 / 195. Negative means fewer bits than the
+comparison for the same quality. † AV2 Default has no reliable overlap on the static clips, so its mean is over four
+of the five content classes. Builds: 21e57063.
 
 Full tables, per-class results, results on content we never tuned on, the method and the caveats:
 **[docs/results/](docs/results/README.md)**.
@@ -55,7 +60,7 @@ Full tables, per-class results, results on content we never tuned on, the method
 
 Each codec has a **Default** (quality point) and a **Fast** preset (speed point):
 `--preset h264-fast | hevc-fast | av1-fast | vp9-fast | av2-fast | vvc-fast`. H.264 also has `h264-faster`, a speed
-point close to openh264 that still beats it by about 21% ([details](docs/handoff/h264-faster.md)).
+point close to openh264's speed that still uses about 22% fewer bits ([details](docs/handoff/h264-faster.md)).
 
 ## Decoders
 

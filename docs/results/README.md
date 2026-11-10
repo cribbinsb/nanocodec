@@ -5,6 +5,7 @@ results on content we never tuned on, and the known weaknesses. Negative BD-rate
 comparison encoder for the same quality.
 
 - [Bitrate vs speed](#bitrate-vs-speed)
+- [Per metric](#per-metric)
 - [Real-use scoreboard (J_real)](#real-use-scoreboard-j_real)
 - [Per content class](#per-content-class)
 - [Content we never tuned on](#content-we-never-tuned-on)
@@ -23,9 +24,33 @@ are the per-clip interquartile range) and single-thread encode speed (horizontal
 table for every encoder and preset, the head-to-head pairs measured on the same points, and the exact command lines
 are in **[bd-vs-speed.md](bd-vs-speed.md)** (data: [bd-vs-speed.csv](bd-vs-speed.csv)).
 
+## Per metric
+
+The chart's head-to-head pairs split by metric: class-balanced full-overlap BD-rate on the same points as the
+charts (build 21e57063, 11 VAL clips, CBR ladder, full gate). Ours-vs-ours rows drop any rung either side overshot.
+
+| Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | (VMAF v1) |
+|---|---|---:|---:|---:|---:|---:|
+| H.264 | openh264 | **−25.4%** | **−31.3%** | **−18.2%** | −15.5% | −34.3% |
+| H.264 `h264-faster` | openh264 | **−22.8%** | **−28.5%** | **−15.2%** | −12.2% | −32.9% |
+| H.264 | x264 `veryfast` | **−21.1%** | **−25.5%** | **−10.5%** | −26.8% | −24.7% |
+| HEVC | SVT-AV1 M12 `--rtc` | **−21.6%** | **−8.6%** | **−20.7%** | −39.8% | −26.8% |
+| HEVC | x265 `superfast` | **−17.2%** | **−6.6%** | **−16.2%** | −14.4% | −21.6% |
+| HEVC Fast | x265 `superfast` | **−8.4%** | +3.1% | **−8.5%** | −8.5% | −14.2% |
+| AV1 | SVT-AV1 M12 `--rtc` | **−33.2%** | **−13.8%** | **−24.0%** | −45.1% | −30.3% |
+| VP9 | our HEVC | −4.8% | −3.4% | +3.7% | −0.9% | +10.8% |
+| AV2 | our AV1 | −2.0% | −3.7% | −5.1% | −5.8% | −1.1% |
+| AV2 | SVT-AV1 M12 `--rtc` | **−31.8%** | **−18.0%** | **−29.0%** | −48.3% | −30.1% |
+| VVC | our HEVC | −3.3% | −5.9% | −2.4% | −8.8% | −5.3% |
+| VVC | x265 `medium` | **−13.7%** | **−17.7%** | **−6.4%** | −22.0% | −26.9% |
+
+Plain VMAF v1 is shown for reference only (see [Method](#method)). Against SVT-AV1 our worst frames are much
+better (worst-1% −40 to −48%).
+
 ## Real-use scoreboard (J_real)
 
-The scoreboard each encoder change is judged against. Each of our encoders is compared with its bar: openh264 for
+The scoreboard each encoder change is judged against (it adds the low-rate half, flicker and key-frame pulse
+terms, and the Fast presets). Each of our encoders is compared with its bar: openh264 for
 H.264, SVT-AV1 M12 `--rtc` for HEVC and AV1, and our own encoders for VP9 (vs our HEVC), AV2 (vs our AV1) and VVC
 (vs our HEVC, same preset class). x264 `veryfast` and x265 `superfast` rows are context.
 
@@ -150,18 +175,25 @@ the held-out pristine set above, which is never used for tuning or screening.
 **Conformance.** Every stream on the board passed the full gate: both standard decoders, bit-exact with our
 encoder's reconstruction and our own decoder (per-frame hashes).
 
-**Speed.** Single-thread encode CPU time per frame (rusage), 150 frames of 720p, median of three rotated rounds after
-a warm-up; each point is paired with the x264 `medium` anchor in the same window, and speed is the geometric mean of
-the per-clip anchor/point time ratios. Each encoder runs at a fixed quantizer chosen to land it at about 600 kbps on
-three clips (lowlight_city_night, crowd_mot17_09, bodycam_bc1). Jetson: Orin Nano, one Cortex-A78AE core at a
-locked 1.728 GHz. PC: one Ryzen 9 5950X core (AVX2). Exact settings are in [bd-vs-speed.md](bd-vs-speed.md).
+**Speed.** Single-thread encode CPU time per frame (rusage), 150 frames of 720p, on the same streams as the quality
+axis: each encoder runs at a fixed quantizer chosen to land it at about 600 kbps on three clips
+(lowlight_city_night, crowd_mot17_09, bodycam_bc1). fps = 1000 / geometric-mean ms per frame; speed relative to
+x264 `medium` is the geometric mean of the per-clip time ratios.
+- **Jetson** Orin Nano: one Cortex-A78AE core, clock locked at 1.728 GHz; median of three rotated rounds after a
+  warm-up, the anchor timed in the same lock window (or reused across windows, since it repeats within ~0.3 ms/frame).
+- **PC** Ryzen 9 5950X (AVX2), a shared machine: each run pinned to one core and paired with an x264 `medium` run on
+  the same core in interleaved rounds, so machine load slows both; the minimum of five rounds per clip, after a
+  warm-up.
+
+Exact settings are in [bd-vs-speed.md](bd-vs-speed.md).
 
 Full procedures: [PROCEDURES.md](../PROCEDURES.md), "Adoption rule: J_real".
 
 ## Caveats
 
 - 11 short clips (150 frames): differences of a few percent are within the per-clip spread.
-- The chart and the scoreboard use different builds and anchors; compare within one table, not across them.
+- The charts and per-metric table (build 21e57063) and the J_real board (mostly 58b3314) use different builds;
+  compare within one table, not across them.
 - A clip without a reliable rate overlap has no BD: the chart's clip column shows unscored clips, and an encoder
   with BD on fewer than half the clips is flagged. The usual cause is the static clips, where x264 undershoots its
   targets (about 90 kbps at the 150 kbps rung) while our encoders reach them.
