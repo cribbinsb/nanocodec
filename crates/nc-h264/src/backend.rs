@@ -188,8 +188,8 @@ nc_encoder::param_group! {
         /// (`transform_size_8x8_flag`, High profile), tried above its own
         /// gate and before `Intra_4x4`, which then stops as soon as it
         /// costs more than the best so far.
-        intra8x8: 0.0, [0.0, 1.0],
-            "1 also tries Intra_8x8 macroblocks (8x8 transform): slower, better intra",
+        intra8x8: 0.0, [0.0, 2.0],
+            "Intra_8x8 macroblocks (8x8 transform; rounded): 0 never, 1 in key frames, 2 in every frame; higher is slower, better intra",
         intra8x8_gate_satd: 24.314_306, [0.0, 64.0],
             "with intra8x8, Intra_8x8 tried only above this Intra_16x16 SATD/sample: higher is faster",
         intra8x8_all_modes: 0.0, [0.0, 1.0],
@@ -535,7 +535,7 @@ impl H264Backend {
             .is_some_and(|w| w.on_dirty_edge(&block));
         let above = |gate: f32| modes.luma_satd as f32 >= gate * 256.0;
         let try_4x4 = above(self.tuning.intra4x4_gate_satd);
-        let try_8x8 = self.tuning.intra8x8 >= 0.5 && above(self.tuning.intra8x8_gate_satd);
+        let try_8x8 = self.intra_8x8_covers(self.slice) && above(self.tuning.intra8x8_gate_satd);
         if refresh_edge || !(try_4x4 || try_8x8) {
             return MbChoice::Intra16x16(modes);
         }
@@ -593,6 +593,16 @@ impl H264Backend {
             restore_luma(recon, (x, y), &luma);
         }
         best
+    }
+
+    /// Whether `Intra_8x8` is tried in a `slice` (`h264.intra8x8`: 1 in key
+    /// frames, 2 in every frame).
+    fn intra_8x8_covers(&self, slice: SliceKind) -> bool {
+        match self.tuning.intra8x8.round() as u8 {
+            0 => false,
+            1 => slice == SliceKind::I,
+            _ => true,
+        }
     }
 
     /// Whether intra macroblocks of a `slice` are decided by rate-distortion

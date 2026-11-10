@@ -134,7 +134,7 @@ H264_MATRIX=(
   "1280 720 20 3 30 i8x8"
 )
 declare -A H264_TOOL_ARGS=(
-  [i8x8]="--param h264.intra8x8=1 --param h264.intra8x8_all_modes=1 --param h264.intra4x4_gate_satd=0"
+  [i8x8]="--param h264.intra8x8=2 --param h264.intra8x8_all_modes=1 --param h264.intra4x4_gate_satd=0"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
