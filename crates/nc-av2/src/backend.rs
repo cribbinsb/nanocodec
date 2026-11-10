@@ -590,6 +590,10 @@ impl Av2Backend {
 
 impl CodecBackend for Av2Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
+    /// Every `av2.*` setting is read when a frame begins (the block coder,
+    /// filters and quantizer offsets are built from `self.params` there),
+    /// so each may take a non-base frame value (`nonbase.av2.<name>`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
     /// `begin_frame` builds a fresh block coder from the plan (no CDF
     /// state crosses frames); `commit_frame` advances the order hint.
     const RECODE: bool = true;
@@ -863,6 +867,10 @@ impl CodecBackend for Av2Backend {
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        self.params = ToolParams::from_overrides(params);
     }
 
     fn set_noise_sigma(&mut self, sigma: f32) {
