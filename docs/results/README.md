@@ -28,52 +28,52 @@ MS-SSIM.
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
-| H.264 | Default | −12.8%‡ | 96 | 168 | −24.0% vs openh264 |
-| H.264 | Fast | −11.3%‡ | 102 | 176 | −16.1% vs x264 `veryfast` |
-| H.264 | Faster | −10.6% | 107 | 262 | −21.6% vs openh264 (111 / 195 fps) |
-| HEVC | Default | −45.4%‡ | 49 | 97 | −11.0% vs x265 `medium`; −16.4% vs SVT-AV1 M12 `--rtc` |
-| HEVC | Fast | −41.0%‡ | 73 | 137 | −5.6% vs x265 `superfast` |
-| AV1 | Default | −45.7%‡ | 40 | 80 | −23.5% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (−0.6%) |
-| AV1 | Fast | −38.3%‡ | 61 | 126 | −11.5% vs SVT-AV1 M12 `--rtc` |
-| VP9 | Default | −43.1% | 33 | 72 | −35.1% vs libvpx realtime (cpu-used 7) |
-| VP9 | Fast | −42.0%‡ | 47 | 97 | −34.5% vs libvpx realtime (cpu-used 9) |
-| AV2 | Default | −47.5%‡ | 28 | 65 | −4.3% vs our AV1; −5.0% vs SVT-AV1 M8 |
-| AV2 | Fast | −44.2%‡ | 39 | 86 | +10.7% vs AV2 Default |
-| VVC | Default | −47.5%‡ | 27 | 59 | −4.3% vs our HEVC; −14.8% vs x265 `medium` |
-| VVC | Fast | −45.1%‡ | 42 | 81 | +5.8% vs VVC Default |
+| H.264 | Default | −13.6% | 96 | 168 | −23.0% vs openh264 |
+| H.264 | Fast | −12.1% | 102 | 176 | −17.9% vs x264 `veryfast` |
+| H.264 | Faster | −11.8% | 107 | 262 | −20.6% vs openh264 (111 / 195 fps) |
+| HEVC | Default | −45.7% | 49 | 97 | −8.6% vs x265 `medium`; −9.3% vs SVT-AV1 M12 `--rtc` |
+| HEVC | Fast | −41.7% | 73 | 137 | −2.4% vs x265 `superfast` |
+| AV1 | Default | −49.8% | 40 | 80 | −19.1% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (+1.2%) |
+| AV1 | Fast | −43.4% | 61 | 126 | −7.7% vs SVT-AV1 M12 `--rtc` |
+| VP9 | Default | −47.1% | 33 | 72 | −39.8% vs libvpx realtime (cpu-used 7) |
+| VP9 | Fast | −43.8% | 47 | 97 | −35.6% vs libvpx realtime (cpu-used 9) |
+| AV2 | Default | −51.1% | 28 | 65 | −4.1% vs our AV1; −3.7% vs SVT-AV1 M8 |
+| AV2 | Fast | −46.5% | 39 | 86 | +15.8% vs AV2 Default |
+| VVC | Default | −48.7% | 27 | 59 | −6.7% vs our HEVC; −15.2% vs x265 `medium` |
+| VVC | Fast | −46.3% | 42 | 81 | +5.6% vs VVC Default |
 
-For reference (Jetson / PC fps): SVT-AV1 M12 `--rtc` −35.5%‡ at 71 / 154, SVT-AV1 M8 −47.5%‡ at 14 / 45, x265
-`medium` −38.4%‡ at 8 / 26, x264 `medium` 0% at 27 / 68, openh264 +23.1% at 111 / 195. Negative means fewer bits than
-the comparison for the same quality. ‡ Some clips (bodycam_airport for most encoders, static clips for AV1 and AV2)
-have no reliable rate overlap with x264 `medium`; they are measured through one intermediate encoder that overlaps
-both, and the direct-only means are in [bd-vs-speed.md](bd-vs-speed.md). Builds: 21e57063.
+For reference (Jetson / PC fps): SVT-AV1 M12 `--rtc` −38.9% at 71 / 154, SVT-AV1 M8 −49.1% at 14 / 45, x265
+`medium` −41.3% at 8 / 26, x264 `medium` 0% at 27 / 68, openh264 +21.9% at 111 / 195. Negative means fewer bits than
+the comparison for the same quality. Every encoder is scored directly on all 11 clips: on the four clips where some
+curve did not overlap x264's (the three static clips and bodycam_airport), every encoder also ran 40 and 75 kbps
+rungs (see [Caveats](#caveats)). Builds: 21e57063.
 
-The full table for every encoder and preset, the head-to-head pairs measured on the same points, every chained
-clip and the exact command lines are in **[bd-vs-speed.md](bd-vs-speed.md)** (data:
+The full table for every encoder and preset, the head-to-head pairs measured on the same points and the exact
+command lines are in **[bd-vs-speed.md](bd-vs-speed.md)** (data:
 [bd-vs-speed.csv](bd-vs-speed.csv)); see also [Caveats](#caveats).
 
 ## Per metric
 
 The chart's head-to-head pairs split by metric: class-balanced full-overlap BD-rate on the same points as the
-charts (build 21e57063, 11 VAL clips, CBR ladder, full gate). Ours-vs-ours rows drop any rung either side overshot.
+charts (build 21e57063, 11 VAL clips, CBR ladder plus the 40/75 kbps rungs on four clips, full gate). Ours-vs-ours rows drop any rung either side overshot.
 
 | Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | (VMAF v1) |
 |---|---|---:|---:|---:|---:|---:|
-| H.264 | openh264 | **−25.4%** | **−31.3%** | **−18.2%** | −15.5% | −34.3% |
-| H.264 `h264-faster` | openh264 | **−22.8%** | **−28.5%** | **−15.2%** | −12.2% | −32.9% |
-| H.264 | x264 `veryfast` | **−21.1%** | **−25.5%** | **−10.5%** | −26.8% | −24.7% |
-| HEVC | SVT-AV1 M12 `--rtc` | **−21.6%** | **−8.6%** | **−20.7%** | −39.8% | −26.8% |
-| HEVC | x265 `superfast` | **−17.2%** | **−6.6%** | **−16.2%** | −14.4% | −21.6% |
-| HEVC Fast | x265 `superfast` | **−8.4%** | +3.1% | **−8.5%** | −8.5% | −14.2% |
-| AV1 | SVT-AV1 M12 `--rtc` | **−33.2%** | **−13.8%** | **−24.0%** | −45.1% | −30.3% |
-| VP9 | our HEVC | −4.8% | −3.4% | +3.7% | −0.9% | +10.8% |
-| AV2 | our AV1 | −2.0% | −3.7% | −5.1% | −5.8% | −1.1% |
-| AV2 | SVT-AV1 M12 `--rtc` | **−31.8%** | **−18.0%** | **−29.0%** | −48.3% | −30.1% |
-| VVC | our HEVC | −3.3% | −5.9% | −2.4% | −8.8% | −5.3% |
-| VVC | x265 `medium` | **−13.7%** | **−17.7%** | **−6.4%** | −22.0% | −26.9% |
+| H.264 | openh264 | **−24.6%** | **−30.5%** | **−17.5%** | −14.7% | −35.7% |
+| H.264 `h264-faster` | openh264 | **−22.2%** | **−27.8%** | **−14.2%** | −11.5% | −34.4% |
+| H.264 | x264 `veryfast` | **−19.8%** | **−28.0%** | **−10.6%** | −29.5% | −29.1% |
+| HEVC | SVT-AV1 M12 `--rtc` | **−16.8%** | −1.4% | **−16.5%** | −46.3% | −23.0% |
+| HEVC | x265 `superfast` | **−14.7%** | **−4.4%** | **−13.6%** | −22.6% | −18.8% |
+| HEVC Fast | x265 `superfast` | **−5.8%** | +4.4% | **−6.1%** | −16.8% | −11.4% |
+| AV1 | SVT-AV1 M12 `--rtc` | **−31.2%** | **−8.7%** | **−21.5%** | −44.9% | −30.5% |
+| VP9 | our HEVC | −5.6% | −4.0% | +2.3% | −1.0% | +8.7% |
+| AV2 | our AV1 | +0.1% | −4.4% | −6.0% | −5.0% | +1.8% |
+| AV2 | SVT-AV1 M12 `--rtc` | **−31.5%** | **−14.3%** | **−27.9%** | −49.0% | −28.8% |
+| VVC | our HEVC | −5.4% | −8.2% | −4.3% | −8.8% | −7.0% |
+| VVC | x265 `medium` | **−14.6%** | **−17.8%** | **−7.7%** | −29.1% | −25.9% |
 
 Plain VMAF v1 is shown for reference only (see [Method](#method)). Against SVT-AV1 our worst frames are much
-better (worst-1% −40 to −48%).
+better (worst-1% −45 to −49%).
 
 ## Real-use scoreboard (J_real)
 
@@ -222,15 +222,14 @@ Full procedures: [PROCEDURES.md](../PROCEDURES.md), "Adoption rule: J_real".
 - 11 short clips (150 frames): differences of a few percent are within the per-clip spread.
 - The charts and per-metric table (build 21e57063) and the J_real board (mostly 58b3314) use different builds;
   compare within one table, not across them.
-- A clip without a reliable rate overlap with x264 `medium` is chained through one intermediate encoder that
-  overlaps both (the two BD-rates composed on the bitrate ratio; never more than one intermediate), marked ‡ in the
-  tables; [bd-vs-speed.md](bd-vs-speed.md) lists every chained clip and the direct-only mean. The usual causes are
-  the static clips, where x264 undershoots its targets (about 90 kbps at the 150 kbps rung) while our encoders reach
-  them, and bodycam_airport, where most encoders sit 3–10 dB above x264. A chained clip is less certain than a
-  direct one; a clip no intermediate reaches has no BD (the clips column shows it), and an encoder with BD on fewer
-  than half the clips is flagged.
-- Several reference encoders have rate-invalid points (openh264 15, libvpx 9–10, libaom 4): they cannot reach the
-  lowest rungs on fast 720p content or break the 1 s buffer. They stay on their curves.
+- Where some encoder's curve had no reliable rate overlap with x264 `medium` on the real-use ladder (the three
+  static clips, where x264 undershoots its targets, about 90 kbps at the 150 kbps rung, and bodycam_airport, where
+  most encoders sit 3–10 dB above x264 at the same rate), **every** encoder, ours and the references alike, also
+  ran 40 and 75 kbps rungs on that clip, so that every curve reaches down into x264's quality range. With them all
+  encoders are scored directly on all 11 clips (nothing chained or left out; the fallbacks are described in
+  [bd-vs-speed.md](bd-vs-speed.md)). The low rungs also enter the head-to-head pairs on those four clips.
+- Several reference encoders have rate-invalid points (openh264 22, libvpx 15–16, libaom 6–8; the low rungs added
+  up to seven each): they cannot reach the lowest rungs or break the 1 s buffer. They stay on their curves.
 - Speed is timed at a fixed quantizer, which switches x264/x265 adaptive quantisation off and is a few percent cheaper
   than their CBR mode.
 - The reference encoders' real-time modes are tuned for latency, not for these metrics.

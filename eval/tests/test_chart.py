@@ -206,3 +206,42 @@ def test_polyline_boxes_cover_every_segment():
     assert all(-1 <= b[1] and b[3] <= 11 for b in boxes)
     for x, y in ((0, 0), (5, 0), (10, 5), (10, 10)):
         assert any(chart.box_distance(b, x, y) <= chart.POLYLINE_STEP / 2 for b in boxes)
+
+
+def test_low_rungs_go_only_to_clips_some_curve_misses():
+    clips = [type("Clip", (), {"name": n})() for n in ("a", "b")]
+    fam = lambda name: cbr.Family(name, cbr.Codec.AV1, Path("/" + name))  # noqa: E731
+    families = [fam("x264-medium"), fam("P"), fam("Q")]
+    curves = {(f.name, c.name): (f.name, c.name) for f in families for c in clips}
+    missing = {("Q", "b")}  # Q's curve on b has no reliable overlap
+
+    def compare_clip(anchor, test):
+        return terms(None if test in missing else -10.0)
+    with patch.object(chart.jreal, "compare_clip", side_effect=compare_clip):
+        assert [c.name for c in chart.low_rung_clips(curves, families, clips)] == ["b"]
+
+
+def test_every_point_shares_one_clip_set():
+    clips = [type("Clip", (), {"name": n, "content_class": k})()
+             for n, k in (("a", "pan"), ("b", "pan"), ("c", "static"))]
+    direct = {"P": {"a": {"j": -1.0}, "b": {"j": None}, "c": {"j": -2.0}},
+              "Q": {"a": {"j": -3.0}, "b": {"j": -4.0}, "c": {"j": -5.0}}}
+    assert [c.name for c in chart.common_clips(direct, ["P", "Q"], clips)] == ["a", "c"]
+    # b's class keeps clip a, so b is never rescued by chaining
+    assert chart.rescue_classes({}, "x264-medium", [], clips, [clips[0], clips[2]], direct) == {}
+
+
+def test_a_vanishing_class_is_chained_only_for_every_point_at_once():
+    clips = [type("Clip", (), {"name": n, "content_class": k})()
+             for n, k in (("a", "pan"), ("s1", "static"), ("s2", "static"))]
+    fam = lambda name: cbr.Family(name, cbr.Codec.AV1, Path("/" + name))  # noqa: E731
+    families = [fam("x264-medium"), fam("P"), fam("Q")]
+    direct = {"x264-medium": {n: {"j": 0.0} for n in ("a", "s1", "s2")},
+              "P": {"a": {"j": -1.0}, "s1": {"j": None}, "s2": {"j": None}},
+              "Q": {"a": {"j": -1.0}, "s1": {"j": -2.0}, "s2": {"j": None}}}
+    # P chains on s1 and s2, Q on nothing: s1 (only P unscored) is kept, s2 is not
+    links = {("P", "s1"): "P@s1", ("P", "s2"): "P@s2"}
+    with patch.object(chart, "chain_clip",
+                      side_effect=lambda c, a, f, clip, fs, d: links.get((f.name, clip.name))):
+        rescued = chart.rescue_classes({}, "x264-medium", families, clips, [clips[0]], direct)
+    assert rescued == {"s1": {"P": "P@s1"}}
