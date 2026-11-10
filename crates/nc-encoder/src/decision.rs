@@ -249,12 +249,13 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     // The planner already measured the block at the search vector and at
     // zero; every other vector is measured here. (Caching every measured
     // vector was tried: revisits are too rare to pay for the lookups.)
-    let stats_of = |mv: Mv| match planned {
-        _ if !measurer.allows(mv) => FORBIDDEN_STATS,
-        Some(p) if mv == search_mv => p.search,
-        Some(p) if mv == Mv::ZERO => p.zero,
-        _ => measurer.measure(mv),
+    let known_stats = |mv: Mv| match planned {
+        _ if !measurer.allows(mv) => Some(FORBIDDEN_STATS),
+        Some(p) if mv == search_mv => Some(p.search),
+        Some(p) if mv == Mv::ZERO => Some(p.zero),
+        _ => None,
     };
+    let stats_of = |mv: Mv| known_stats(mv).unwrap_or_else(|| measurer.measure(mv));
     // `stats_of` for the four vectors of one refinement stage, measured in
     // one batch.
     let stats_of_four = |mvs: [Mv; 4]| {
@@ -302,8 +303,13 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         };
         // Kept for the ranking, which measures the search vector (a NEW
         // candidate) again otherwise: without planner statistics (H.264)
-        // that was a second variance pass per block.
-        let search_stats = stats_of(search_mv);
+        // that was a second variance pass per block. With the psy term on,
+        // the same pass also gives the reference block's AC energy.
+        let (search_stats, search_energy) = match known_stats(search_mv) {
+            Some(stats) => (stats, None),
+            None if search_mv.is_full_pel() => measurer.measure_with_energy(search_mv),
+            None => (measurer.measure(search_mv), None),
+        };
         let start = distortion(search_stats);
         let area = leaf_area::<B>(block) as f32;
         let integer = integer_probe_worth_trying(start.0, lambda, area, params)
@@ -378,10 +384,20 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             }
         }
         // The optional probe already measured this integer predictor exactly.
-        let stats_of = |mv| match integer {
-            Some((key, stats)) if mv == key => stats,
-            _ if mv == search_mv => search_stats,
-            _ => stats_of(mv),
+        let known_stats = |mv| match integer {
+            Some((key, stats)) if mv == key => Some(stats),
+            _ if mv == search_mv => Some(search_stats),
+            _ => known_stats(mv),
+        };
+        let stats_of = |mv| known_stats(mv).unwrap_or_else(|| measurer.measure(mv));
+        // Whole-sample vectors the ranking measures itself also take the
+        // reference block's AC energy from that pass where the psy term
+        // will need it.
+        let stats_and_energy = |mv| {
+            if mv == search_mv {
+                return (search_stats, search_energy);
+            }
+            known_stats(mv).map_or_else(|| measurer.measure_with_energy(mv), |stats| (stats, None))
         };
         let new_rate_scale = params.new_rate_scale;
         let prune = ExactPrune {
@@ -400,7 +416,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 lambda,
                 new_rate_scale,
                 &prune,
-                stats_of,
+                stats_and_energy,
             )
         } else {
             let mut best_cost: Option<f32> = None;
@@ -780,7 +796,7 @@ fn rank_cached_exact<B: CodecBackend>(
     lambda: f32,
     new_rate_scale: f32,
     prune: &ExactPrune<'_>,
-    mut stats_of: impl FnMut(Mv) -> Variance,
+    mut stats_and_energy: impl FnMut(Mv) -> (Variance, Option<u64>),
 ) -> ((f32, f32, Mv), Variance) {
     let mut cached_best_cost = None;
     rank_with_stats(candidates, |i, mv| {
@@ -806,7 +822,8 @@ fn rank_cached_exact<B: CodecBackend>(
                 consider(stats, Some(pixels), energy)
             })
         } else {
-            consider(stats_of(mv), None, None)
+            let (stats, energy) = stats_and_energy(mv);
+            consider(stats, None, energy)
         }
     })
 }
@@ -1246,18 +1263,54 @@ impl<'a> Measurer<'a> {
                 .predict(filter, self.size, &window, fx, fy, &mut dst);
         }
         if self.energy {
-            let measured = self
-                .dsp
-                .variance_energy(self.size, &self.src, &dst.as_view());
-            let (w, h) = self.extent();
-            let area = (w * h) as u32;
-            (
-                measured.residual,
-                Some(u64::from(measured.prediction.n_variance(area))),
-            )
+            let (stats, energy) = self.stats_and_energy(&dst.as_view());
+            (stats, Some(energy))
         } else {
             (self.residual_stats(&dst.as_view()), None)
         }
+    }
+
+    /// Residual statistics of `pred` against the source over every row, and
+    /// `pred`'s AC energy ([`crate::psy::ac_energy`]), in one pass.
+    fn stats_and_energy(&self, pred: &PlaneView<'_>) -> (Variance, u64) {
+        let measured = self.dsp.variance_energy(self.size, &self.src, pred);
+        let (w, h) = self.extent();
+        let area = (w * h) as u32;
+        (
+            measured.residual,
+            u64::from(measured.prediction.n_variance(area)),
+        )
+    }
+
+    /// [`Self::measure`] of the whole-sample vector `mv` and, when the
+    /// measurer measures energy and every row, the reference block's AC
+    /// energy from the same pass (`variance_energy`, ~1.2x a `variance`
+    /// pass on NEON, where [`Self::prediction_energy`] later is a second
+    /// one over the same samples). Even-row distortion and forbidden
+    /// vectors have no fused form and report no energy.
+    // Out of line: inlined, the gate for measurers without energy grew
+    // `code_leaf` and cost h264-faster +0.6% Jetson cycles (bodycam) for
+    // AV1's 0.03% host instructions.
+    fn measure_with_energy(&self, mv: Mv) -> (Variance, Option<u64>) {
+        debug_assert!(mv.is_full_pel());
+        if !self.energy || self.even_rows.is_some() || !self.allows(mv) {
+            return (self.measure(mv), None);
+        }
+        let (w, h) = self.extent();
+        let (dx, dy) = mv.full_pel();
+        let (x, y) = (
+            self.block.x as isize + dx as isize,
+            self.block.y as isize + dy as isize,
+        );
+        let (stats, energy) = if let Some(view) = self.plane.region(x, y, w, h) {
+            self.stats_and_energy(&view)
+        } else {
+            let gathered = clamped_window(self.plane, x, y, w, h);
+            self.stats_and_energy(
+                &PlaneView::new(&gathered, w, w, h).expect("window covers its samples"),
+            )
+        };
+        (stats, Some(energy))
     }
 
     /// Take the source block's AC energy from `pre`'s 8x8 moments, which
