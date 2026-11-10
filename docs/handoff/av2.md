@@ -2161,6 +2161,77 @@ at k 0.1. Ideas:
 - tune the TCQ λ and rounding (untried; AVM's encoder offsets qindex for
   TCQ).
 
+## TCQ cost (branch `av2-tcq`, 2026-11-10)
+
+Goal: make `av2.tcq` 2 affordable (it was +74% P instructions for
+quality full −2.9% / low −2.3%; break-even at k 0.1 is ~+25%). Not
+reached: the best affordable form is still J > 0. Default unchanged
+(`av2.tcq` 0). Scripts: `~/nanocodec-data/work/av2-tcq/tools/`
+(`probe.py` CBR/`QP=` probe, `trio.sh` the three 60 f probe points,
+`gatelist-tcq.sh` + `gate.sh` the three-decoder gate, `jbuild.sh` Jetson
+build; Jetson `~/nanocodec-scratch/av2-tcq/jtcq.sh BIN params`).
+
+**Exact speedups (landed; TCQ streams byte-identical, default streams
+byte-identical).** x86 callgrind, crowd_mot17_09 720p CBR 600, 11 f,
+P-frame instructions vs TCQ off: +74% → **+44%**. Default path (TCQ off)
+−0.9% P (the plain trellis shares the cheaper neighbour reads and lazy
+base pricing). Where the old cost went: 252k searched positions per 10
+P frames (13k searches, ~3.6 searched positions per coded one), ~7 live
+states each, ~4200 instructions per position. Changes:
+- survivors as flat arrays swapped by reference (the old `Option<Node>`
+  copies moved ~2.8 KB per position);
+- one rate memo per position keyed by (quantizer, capped base magnitude,
+  `levels::luma_base_magnitude`): the 8 paths read 1-3 distinct
+  contexts; misses price by key without re-reading neighbours;
+- candidate symbols prepared once per position (`TcqSymbols`), the
+  half-step dequantizer looked up once (`HalfStepDequantizer`);
+- neighbour reads via a slot table and the row stored in `ScanPosition`;
+- base costs priced per symbol on first use (`CostCache`, `UNPRICED`).
+Jetson (60 f crowd / bodycam incl. key, before lazy pricing): exact TCQ
+instructions +33% / +42%, cycles +37% / +50%.
+
+**Pruning (`av2.tcq_prune_bits`, landed, default 0 = exact).** Luma Y at
+equal rate vs TCQ off, 60 f CBR crowd 600 / pan_jaad_0101 600 /
+lowlight_pp22_049 1015 (`trio.sh`), and P instructions:
+
+| prune bits | Y vs off (dB) | P instr vs off |
+|---|---|---|
+| exact | +0.15 / +0.23 / +0.18 | +44% |
+| 8 | +0.13 / +0.23 / +0.17 | +39% |
+| 5 | +0.12 / +0.20 / +0.16 | +32% |
+| 3 | +0.12 / +0.13 / +0.10 | +25% |
+| 0 (one survivor) | +0.02 / −0.01 / −0.09 | +22% |
+
+J_real (prune 5, `--dcpu 35`, k 0.1): proxy-4 full −2.9% / low −2.0%,
+proxy-6 full −2.8% / low −2.2%, J +1.0% (no guard); TRAIN below. Jetson
+prune 5: instructions +23% / +28% but cycles +37% / +47%: the pruned
+search is branchy, so on the Jetson it saves instructions, not time.
+
+**What did not work** (all measured with `trio.sh`, Y vs TCQ off):
+- plain trials, TCQ only on the final coding of the winner (idea 1;
+  reproduced the handoff's result): −0.24 / −0.87 / −0.38 dB at +22% P.
+  At fixed q200 on pan it codes 6% fewer bits at −0.45 dB: TCQ's union
+  grid of half steps makes plain trial costs a poor proxy (it changes
+  which layouts and skips win);
+- a plain pre-trial screening skip before the TCQ trials (skip when the
+  plain cost exceeds the skip cost by 5% / 20%): −0.24..−0.84 /
+  −0.06..−0.55 dB;
+- pruning against the all-zero tail (not just among states): loses all
+  of the gain;
+- TCQ λ × 0.7 / × 1.4: no better than 1.0 on YUV.
+
+**Where the remaining cost is** (prune 5): fixed per-position work
+(candidates, symbols, the tail's end-of-block pricing at every position
+of at least half a step, ~35M of the remaining ~450M) is about half; the
+rest is per live state (context key, relax, the 104-byte context copy and
+advance). Next ideas, none tried: copy-on-write contexts (a level-0 child
+can share its parent's context once diagonal entry clears in place, and
+paths sharing a buffer share its key); an end-of-block cost memo by
+(class, top extra bit, type context); a branch-light state loop for the
+Jetson (all eight states, no INF tests). Even all of these together are
+unlikely to reach the ~+10% the CPU target asks for; TCQ looks like a
+Default-quality tool only if Mark accepts ~+25-30% P CPU.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.
