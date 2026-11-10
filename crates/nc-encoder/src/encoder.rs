@@ -39,7 +39,8 @@ use crate::params::{
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
 use crate::qp_cadence::{
-    CadenceRole, LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, step_ratio,
+    CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
+    step_ratio,
 };
 use crate::quality_cap::residual_sigma;
 use crate::random_decisions::{DebugRng, RandomDecisions};
@@ -393,10 +394,13 @@ impl<B: CodecBackend> Encoder<B> {
         pre: Option<&PreAnalysis>,
         motion: Option<&MotionAnalysis>,
     ) -> FramePlan {
+        let cadence_motion = motion
+            .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.config.width));
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
             hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
+            hint.motion = cadence_motion;
             if let Some(aq) = self.aq.as_ref() {
                 hint.block_qp_offset = controller.effective_block_offset(aq.cells());
             }
@@ -417,9 +421,10 @@ impl<B: CodecBackend> Encoder<B> {
                 * step_ratio(self.ladder.offset(references.position));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else if self.cadence_fixed_qp && !self.cadence.is_flat() {
-            let strength = self
-                .cadence
-                .strength(pre.map_or(0., |p| f64::from(p.static_fraction)));
+            let strength = self.cadence.strength(
+                pre.map_or(0., |p| f64::from(p.static_fraction)),
+                cadence_motion,
+            );
             let step = self.quantizer_steps[self.config.quantizer as usize]
                 * step_ratio(self.cadence.offset(index - self.last_key_index, strength));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
@@ -1984,6 +1989,17 @@ fn motion_signal(
         compensable: (distance == 1).then(|| motion.compensable_share()),
         still_fraction,
     }
+}
+
+/// The motion the QP cadence's motion gate reads, when the frame was
+/// analysed against its immediate predecessor (the compensable share is
+/// not comparable over longer distances).
+fn cadence_motion_hint(motion: &MotionAnalysis, distance: u32, width: usize) -> Option<MotionHint> {
+    let signal = motion_signal(motion, 0., distance, width);
+    signal.compensable.map(|compensable| MotionHint {
+        camera_motion: f64::from(signal.camera_motion),
+        compensable: f64::from(compensable),
+    })
 }
 
 /// The reconstruction pool (`slots` reference slots) and, when the coded

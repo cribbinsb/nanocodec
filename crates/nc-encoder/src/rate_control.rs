@@ -7,8 +7,8 @@
 use crate::layer::LayerPosition;
 use crate::params::RateParams;
 use crate::qp_cadence::{
-    CadenceRole, LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, static_strength,
-    step_ratio,
+    CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
+    static_strength, step_ratio,
 };
 use crate::quality_cap::max_quality_step;
 use crate::refinement_gain::RefinementGain;
@@ -287,6 +287,9 @@ pub(crate) struct Complexity {
     /// The frame's temporal residual noise (`quality_cap::residual_sigma`),
     /// or `None` without motion analysis (first frame).
     pub residual_sigma: Option<f64>,
+    /// The frame's motion against its predecessor, for the cadence's motion
+    /// gate (`None` without it).
+    pub motion: Option<MotionHint>,
 }
 impl Complexity {
     pub fn from_preanalysis(pre: Option<&nc_analysis::preanalysis::PreAnalysis>) -> Self {
@@ -297,6 +300,7 @@ impl Complexity {
                 static_fraction: 0.,
                 block_qp_offset: 0.,
                 residual_sigma: None,
+                motion: None,
             },
             |pre| {
                 pre.blocks.cells().iter().fold(
@@ -306,6 +310,7 @@ impl Complexity {
                         static_fraction: f64::from(pre.static_fraction),
                         block_qp_offset: 0.,
                         residual_sigma: None,
+                        motion: None,
                     },
                     |mut sum, b| {
                         sum.spatial += 1. + f64::from(b.sum_sq_dev).sqrt();
@@ -971,7 +976,7 @@ impl RateController {
         let h = hint.value(key);
         let budget = self.budget(key);
         let slot = self.model_slot(key, index, layer);
-        let strength = self.cadence.strength(hint.static_fraction);
+        let strength = self.cadence.strength(hint.static_fraction, hint.motion);
         let exponent = self.settings.config.rate_exponent;
         let level_step = if key {
             self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))
@@ -1306,6 +1311,7 @@ mod tests {
         static_fraction: 0.,
         block_qp_offset: 0.,
         residual_sigma: None,
+        motion: None,
     };
     #[test]
     fn tiny_buffer_large_key_loan_does_not_invent_credit() {

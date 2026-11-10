@@ -16,6 +16,16 @@
 //! itself, positions that are multiples of the period are base frames, odd
 //! positions are leaf frames and the rest are middle frames.
 //!
+//! The offsets apply in proportion to a strength (0..1): by default the
+//! frame's still-block share (`rate.cadence_static_scaling`). With
+//! `rate.cadence_motion_gate` a frame with little camera motion and a low
+//! compensable share also gets the full cadence: on clean talking-head
+//! content (conference) the still-block share is low although later frames
+//! inherit most of the picture, and the scaled cadence left those streams
+//! almost flat (layers-conf, docs/handoff/hierarchical-p.md "Conference
+//! content": period 8 unscaled -10..-20% PSNR-YUV vs flat CBR in HEVC, H.264
+//! and AV1). Camera motion still turns it off.
+//!
 //! An optional start-up period (`rate.cadence_startup_period`) applies to the
 //! first `rate.cadence_startup_frames` after a key, rounded up to a whole
 //! start-up cycle so the period changes only at a base frame. A deeper
@@ -31,6 +41,21 @@ use crate::structure::MAX_TEMPORAL_LAYERS;
 
 /// QP units per octave of quantizer step (H.264 §8.5.12.1: step doubles every 6 QP).
 pub(crate) const QP_UNITS_PER_OCTAVE: f64 = 6.;
+
+/// Fraction of each motion limit below which the motion gate gives the full
+/// cadence; between it and the limit the strength falls linearly to 0, so
+/// a scene near a limit does not flip between full and no cadence.
+const MOTION_FULL_FRACTION: f64 = 0.75;
+
+/// The motion of one inter frame against its immediate predecessor, as
+/// the motion gate reads it (`structure::MotionSignal`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MotionHint {
+    /// Camera motion in luma samples per frame.
+    pub camera_motion: f64,
+    /// Compensable share of the frame difference.
+    pub compensable: f64,
+}
 
 /// Pseudo-layer role of an inter frame within the cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +110,8 @@ pub(crate) struct QpCadence {
     leaf_penalty: f64,
     /// 0: full offsets on every frame; 1: offsets scaled by the static share.
     static_scaling: f64,
+    /// Motion limits of the motion gate, or `None` when it is off.
+    motion_limits: Option<MotionHint>,
 }
 
 impl QpCadence {
@@ -107,6 +134,10 @@ impl QpCadence {
             },
             leaf_penalty: f64::from(params.cadence_leaf_penalty),
             static_scaling: f64::from(params.cadence_static_scaling),
+            motion_limits: (params.cadence_motion_gate >= 0.5).then(|| MotionHint {
+                camera_motion: f64::from(params.cadence_max_camera_motion),
+                compensable: f64::from(params.cadence_max_compensable),
+            }),
         }
     }
 
@@ -149,11 +180,16 @@ impl QpCadence {
         }
     }
 
-    /// Offset strength (0..1) for a frame with this share of static blocks.
-    /// A finer base frame pays off only where later frames inherit it by
-    /// copying; under camera motion every frame re-codes the picture.
-    pub fn strength(&self, static_fraction: f64) -> f64 {
-        static_strength(self.static_scaling, static_fraction)
+    /// Offset strength (0..1) for a frame with this share of static blocks
+    /// and, with the motion gate, this motion. A finer base frame pays off
+    /// only where later frames inherit it; under camera motion every frame
+    /// re-codes the picture.
+    pub fn strength(&self, static_fraction: f64, motion: Option<MotionHint>) -> f64 {
+        let still = static_strength(self.static_scaling, static_fraction);
+        match (self.motion_limits, motion) {
+            (Some(limits), Some(motion)) => still.max(low_motion_strength(motion, limits)),
+            _ => still,
+        }
     }
 
     /// Quantizer offset of the inter frame `distance` frames after the last
@@ -217,6 +253,21 @@ impl LayerLadder {
     }
 }
 
+/// Strength (0..1) the motion gate gives a frame: 1 below
+/// `MOTION_FULL_FRACTION` of both limits, 0 at either limit.
+fn low_motion_strength(motion: MotionHint, limits: MotionHint) -> f64 {
+    let load = |value: f64, limit: f64| {
+        if limit > 0. {
+            value / limit
+        } else {
+            f64::INFINITY
+        }
+    };
+    let worst = load(motion.camera_motion, limits.camera_motion)
+        .max(load(motion.compensable, limits.compensable));
+    ((1. - worst) / (1. - MOTION_FULL_FRACTION)).clamp(0., 1.)
+}
+
 /// Strength (0..1) of a static-content boost: `scaling` 0 applies it fully,
 /// 1 in proportion to the share of static blocks.
 pub(crate) fn static_strength(scaling: f64, static_fraction: f64) -> f64 {
@@ -255,8 +306,8 @@ mod tests {
     fn default_is_the_static_scaled_four_frame_cadence() {
         let c = QpCadence::from_params(&RateParams::default());
         assert_eq!(c.cycle(1).count(), 4);
-        assert_eq!(c.offset(4, c.strength(1.)), -3.);
-        assert_eq!(c.offset(4, c.strength(0.)), 0.);
+        assert_eq!(c.offset(4, c.strength(1., None)), -3.);
+        assert_eq!(c.offset(4, c.strength(0., None)), 0.);
         let flat = cadence(1., 3., 1.);
         assert!(flat.is_flat());
         assert!((1..9).all(|d| flat.offset(d, 1.) == 0.));
@@ -306,12 +357,37 @@ mod tests {
     }
 
     #[test]
+    fn motion_gate_gives_low_motion_frames_the_full_cadence() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.cadence_motion_gate", 1.);
+        o.set("rate.cadence_max_camera_motion", 2.);
+        o.set("rate.cadence_max_compensable", 0.6);
+        let c = QpCadence::from_params(&RateParams::from_overrides(&o));
+        let motion = |camera_motion, compensable| {
+            Some(MotionHint {
+                camera_motion,
+                compensable,
+            })
+        };
+        // A talking head: few still blocks, little motion.
+        assert_eq!(c.strength(0.1, motion(0.2, 0.3)), 1.);
+        // Halfway between 75% of the camera limit and the limit.
+        assert!((c.strength(0., motion(1.75, 0.1)) - 0.5).abs() < 1e-12);
+        // A pan: only the still share counts.
+        assert!((c.strength(0.3, motion(3., 0.1)) - 0.3).abs() < 1e-12);
+        assert!((c.strength(0.3, motion(0.1, 0.9)) - 0.3).abs() < 1e-12);
+        assert!((c.strength(0.3, None) - 0.3).abs() < 1e-12);
+        let off = QpCadence::from_params(&RateParams::default());
+        assert!((off.strength(0.1, motion(0.2, 0.3)) - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
     fn static_scaling_fades_offsets_under_motion() {
         let mut c = cadence(4., 3., 1.);
-        assert_eq!(c.strength(0.2), 1.);
+        assert_eq!(c.strength(0.2, None), 1.);
         c.static_scaling = 1.;
-        assert!((c.strength(0.2) - 0.2).abs() < 1e-12);
-        assert_eq!(c.strength(1.), 1.);
+        assert!((c.strength(0.2, None) - 0.2).abs() < 1e-12);
+        assert_eq!(c.strength(1., None), 1.);
     }
 
     #[test]
