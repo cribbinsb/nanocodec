@@ -64,27 +64,37 @@ gain); HEVC vs x265 on pan (+3.4 / +8.3 % Fast) with NEG +12..15 % on pan and
 lowlight; H.264 flicker (+0.2 dB, 10/11 clips) and bodycam vs x264; pan key
 pulse +3..4 dB vs SVT; lowlight flicker vs SVT; VP9 motion classes.
 
-## Bitrate-vs-speed chart (2026-11-09, refreshed at a7780822)
+## Bitrate-vs-speed chart (2026-11-09, refreshed at 21e57063 on 2026-11-10)
 
 `docs/results/bd-vs-speed.{svg,md,csv}` (README Results): every codec/preset and the
 reference encoders vs one neutral anchor, x264 medium zerolatency, on the real-use ladder
 (VAL natural, 150 f, full gate). Code: `eval/nceval/chart.py` (`measure` caches points per
-family and `--part`, `render` writes the outputs and a "selected pairs" table),
-`tools/dev/anchor_chart_timing.py` (PC QP scan to the 600 kbps rung, Jetson timing under
-`jetson-timed.sh`, one lock per point, merge). Anchor families by name in `cbr.preset_anchor`
-(`x264-<preset>`, `x265-<preset>`, `svtav1-m<N>`, `libvpx-vp9-cpu<N>`, `libaom-av1-cpu<N>`).
-Refreshed at a7780822 (one build for every codec, now with the H.264 and VP9 Fast presets;
-external anchors' points and timings reused from the first run); raw speed inputs in `docs/results/bd-vs-speed-{plan,timing}.json`.
-To refresh: rebuild ours, `chart measure --points <ours> --part 1/2` and `2/2` per family,
-re-scan and re-time only our points, `chart render --timing ... --meta ...`.
-The README CBR tables come from the same cache (pairs script: `~/nanocodec-data/work/chart2/readme_pairs.py`).
+family and `--part`, `render` writes the outputs and a "selected pairs" table, ours vs ours
+paired as on the board), `tools/dev/anchor_chart_timing.py` (PC QP scan to the 600 kbps
+rung, Jetson timing under `jetson-timed.sh`, one lock per point, merge). Anchor families by
+name in `cbr.preset_anchor` (`x264-<preset>`, `x265-<preset>`, `svtav1-m<N>`,
+`libvpx-vp9-cpu<N>`, `libaom-av1-cpu<N>`).
+Refreshed at 21e57063 with 13 points of ours (adds H.264 Faster, AV2 Fast, VVC Fast);
+external anchors' quality points and Jetson timings reused from the first run. The Jetson's
+core 3 is clock-locked and x264 medium repeats within ~0.3 ms/frame across lock windows, so
+`time --anchor-from t-X.json` reuses one fresh anchor timing instead of re-timing it per
+point (used for the last five points at 21e57063).
+x86 chart: `docs/results/bd-vs-speed-x86.{svg,csv}` (`render --timing-x86`), timed by
+`anchor_chart_timing.py time-host` on the PC with the same streams: each run pinned to one
+logical CPU (`--cpus`, one per physical core; CPUs 1 and 17 are offline), every point paired
+with x264 medium on the same CPU in interleaved rounds, minimum of 5 per clip (the machine is
+shared; pairing cancels its load). Raw speed inputs: `docs/results/bd-vs-speed-{plan,timing,timing-x86}.json`.
+To refresh: rebuild ours (and the Jetson build of the same commit), `scan --points <ours>`,
+`chart measure --points <ours> --part 1/2` and `2/2` per family, time only our points on the
+Jetson and the PC, merge, `chart render --timing ... --timing-x86 ... --meta ...`.
+Scripts of the last refresh: `~/nanocodec-data/work/chart3/` (`queue*.sh`, `jdrive*.sh`, `hostq.sh`).
 Labels avoid markers, spread bars and the 0% line, and a label without a leader must be nearer its own
-marker than any other (`place_labels`).
+marker than any other (`place_labels`); the plot is 900×700 px so the −35…−46% cluster stays legible.
 
 Gotchas: two processes measuring the same point identity (another agent boarding the same
 build) race on the bitstream path ("No such file" / "decoded 32 frames"); re-run the part.
 A point with a whole content class unscored (no reliable overlap with x264 medium, which
-undershoots on static clips) is marked † (our AV1 at b24f626; none at a7780822). libvpx/libaom (and openh264) hit rate floors at the 150 kbps
+undershoots on static clips) is marked † (our AV1 at b24f626; none at a7780822; AV2 at 21e57063, no static clip). libvpx/libaom (and openh264) hit rate floors at the 150 kbps
 rung on fast pans (no frame dropping); those points stay on their curves.
 
 ## Gotchas

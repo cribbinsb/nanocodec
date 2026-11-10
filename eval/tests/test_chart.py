@@ -83,6 +83,17 @@ def test_outputs_list_every_point():
     assert svg.startswith("<svg") and "nanocodec-av1" in svg and "Pareto" in svg
 
 
+def test_x86_outputs_name_their_platform():
+    points = [point("x264-medium", 0.0, fps=30), point("nanocodec-av1", -30, fps=20, ours=True)]
+    x86 = [point("x264-medium", 0.0, fps=90), point("nanocodec-av1", -30, fps=120, ours=True)]
+    assert chart.csv_text(x86, chart.pareto(x86), chart.X86).startswith(
+        "family,label,ours,bd_j_pct,bd_psnr_yuv_pct,iqr_low_pct,iqr_high_pct,clips_scored,"
+        "clips,fps_x86")
+    table = chart.markdown_table(points, chart.pareto(points), x86)
+    assert "fps (x86, 1 core)" in table and "| 120.0 | 12.00× |" in table
+    assert "Ryzen" in chart.svg_chart(x86, chart.pareto(x86), "test", chart.X86)
+
+
 def test_pairs_table_marks_partial_pairs():
     table = chart.pairs_table([("openh264", point("nanocodec-av1", -52.0, scored=10,
                                                      ours=True, missing=("static",)))])

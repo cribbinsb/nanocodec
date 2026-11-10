@@ -15,13 +15,21 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
   time  (Jetson, under ~/nanocodec-data/jetson-timed.sh, one point per lock):
         core 3 at its fixed 1.728 GHz, a warm-up run of the point and the anchor
         (x264 medium) per clip, then three rounds in rotated order; encode CPU
-        time (rusage) per frame, median per clip.
+        time (rusage) per frame, median per clip. `--anchor-from t-X.json`
+        reuses that file's anchor times instead of re-timing the anchor.
+  time-host (PC, from eval/ with PYTHONPATH=.): the same streams on this
+        machine (x86), which is shared, so each run is pinned to one logical
+        CPU (one per physical core, `--cpus`), every point is paired with the
+        anchor on the same CPU in interleaved rounds (shared-machine load hits
+        both), and each takes the minimum of HOST_ROUNDS runs per clip.
   merge (either): collect the per-point timing files into one timing.json for
         `nceval.chart render --timing`.
 
     python3 tools/dev/anchor_chart_timing.py scan --binary BIN --presets-dir DIR --plan plan.json
     jetson-timed.sh python3 anchor_chart_timing.py time --plan plan.json --point x265-medium \
         --nanocodec BIN --out t-x265-medium.json
+    PYTHONPATH=. python3 ../tools/dev/anchor_chart_timing.py time-host --plan plan.json \
+        --binary BIN --presets-dir DIR --points a,b --cpus 9,11 --out-dir host/
     python3 tools/dev/anchor_chart_timing.py merge --out timing.json t-*.json
 """
 
@@ -32,6 +40,7 @@ import hashlib
 import json
 import os
 import pathlib
+import queue
 import resource
 import statistics
 import subprocess
@@ -53,9 +62,14 @@ JETSON_CLIPS = {
 }
 JETSON_TOOLS = pathlib.Path("/home/mark/nanocodec-data/anchors/aarch64/bin")
 TIMING_CORE = 3
+JETSON_PLATFORM = "Jetson Orin Nano, Cortex-A78AE core 3 at 1.728 GHz, one thread"
 CORE_KHZ = "1728000"
 ROUNDS = 3
 QUIET_LOAD = 1.5  # jetson-timed.sh's own refusal threshold
+#: Host timing: rounds per clip (minimum taken: on a shared machine, load only
+#: ever adds time) and its platform note.
+HOST_ROUNDS = 5
+HOST_PLATFORM = "Ryzen 9 5950X (x86-64, AVX2), one thread pinned to one core"
 SCAN_WORKERS = 4
 
 
@@ -154,8 +168,16 @@ def time_point(args: argparse.Namespace) -> None:
             raise SystemExit(f"core {TIMING_CORE} is not pinned at {CORE_KHZ} kHz")
     plan = json.loads(pathlib.Path(args.plan).read_text())
     labels = {"point": args.point, "anchor": plan["anchor"]}
+    # The core's clock is locked and the anchor repeats within ~0.3 ms/frame
+    # across lock windows (~20 windows, 2026-11-09), so one fresh anchor
+    # timing may stand in for the paired one.
+    cached_anchor = None
+    if args.anchor_from:
+        cached_anchor = json.loads(pathlib.Path(args.anchor_from).read_text())["clips"]
+        del labels["anchor"]
     result = {"point": args.point, "anchor": plan["anchor"], "nanocodec_sha256": sha256(
-              pathlib.Path(args.nanocodec)), "load_at_start": os.getloadavg()[0], "clips": {}}
+              pathlib.Path(args.nanocodec)), "load_at_start": os.getloadavg()[0], "clips": {},
+              "anchor_from": args.anchor_from}
     for clip in CLIPS:
         with tempfile.TemporaryDirectory(dir=JETSON_WORK) as tmp:
             out = pathlib.Path(tmp) / "s.bin"
@@ -180,10 +202,103 @@ def time_point(args: argparse.Namespace) -> None:
             "samples": samples, "streams": streams,
             "budget_fraction": streams["point"]["bytes"]
             / plan["points"][args.point][clip]["target_bytes"]}
+        if cached_anchor:
+            result["clips"][clip]["ms_per_frame"]["anchor"] = \
+                cached_anchor[clip]["ms_per_frame"]["anchor"]
         med = result["clips"][clip]["ms_per_frame"]
         print(f"{args.point} {clip}: {med['point']:.1f} ms/f, anchor {med['anchor']:.1f} ms/f, "
               f"{result['clips'][clip]['budget_fraction']:.3f} of the byte budget", flush=True)
         pathlib.Path(args.out).write_text(json.dumps(result, indent=1) + "\n")
+
+
+# --- time-host (PC) -------------------------------------------------------------------
+
+def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int) -> float:
+    """CPU time per frame of one run pinned to `cpu` (this child's own rusage,
+    so concurrent timing threads do not mix)."""
+    # taskset execs the encoder in place, so the rusage is the encoder's
+    child = subprocess.Popen(["taskset", "-c", str(cpu), *cmd], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    _, status, usage = os.wait4(child.pid, 0)
+    if status != 0:
+        raise SystemExit(f"{cmd[0]} failed (status {status})")
+    return (usage.ru_utime + usage.ru_stime) * 1000 / FRAMES
+
+
+def host_time_point(plan: dict, name: str, tools: dict[str, str], clips: dict,
+                    cpu: int) -> dict:
+    """One point and the anchor on one CPU: warm-up, then HOST_ROUNDS interleaved
+    rounds per clip, minimum per role."""
+    labels = {"point": name, "anchor": plan["anchor"]}
+    result = {"point": name, "anchor": plan["anchor"], "platform": HOST_PLATFORM, "cpu": cpu,
+              "load_at_start": os.getloadavg()[0], "clips": {}}
+    for clip in CLIPS:
+        with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
+            out = pathlib.Path(tmp) / "s.bin"
+            cmds = {role: [tools[n]] + [str(clips[clip].yuv) if a == "{INPUT}" else
+                                        str(out) if a == "{OUTPUT}" else a
+                                        for a in plan["points"][n][clip]["argv"][1:]]
+                    for role, n in labels.items()}
+            streams = {}
+            for role, cmd in cmds.items():  # warm-up; the stream must be the planned one
+                pinned_cpu_ms_per_frame(cmd, cpu)
+                streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
+                planned = plan["points"][labels[role]][clip]["bytes"]
+                if streams[role]["bytes"] != planned:
+                    raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
+                                     f"planned {planned}")
+            samples: dict[str, list[float]] = {role: [] for role in cmds}
+            for round_index in range(HOST_ROUNDS):
+                order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
+                for role in order:
+                    samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu))
+        result["clips"][clip] = {
+            "ms_per_frame": {r: min(v) for r, v in samples.items()},
+            "samples": samples, "streams": streams,
+            "budget_fraction": streams["point"]["bytes"]
+            / plan["points"][name][clip]["target_bytes"]}
+    return result
+
+
+def time_host(args: argparse.Namespace) -> None:
+    from nceval.chart import chart_families
+    from nceval.config import load_paths
+    from nceval.realuse import main_clips
+    from nceval.slots import cpu_slots
+
+    plan = json.loads(pathlib.Path(args.plan).read_text())
+    names = args.points.split(",")
+    families = chart_families(pathlib.Path(args.binary).resolve(),
+                              pathlib.Path(args.presets_dir), names)
+    clips = main_clips(load_paths())
+    sample = clips[CLIPS[0]]
+    tools = {f.name: str(f.command(sample, FRAMES, INTRA_PERIOD, pathlib.Path("o"), None,
+                                   qp=1)[0]) for f in families}
+    cpus = [int(c) for c in args.cpus.split(",")]
+    out_dir = pathlib.Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pending: queue.SimpleQueue[str] = queue.SimpleQueue()
+    for name in names:
+        if not (out_dir / f"t-{name}.json").is_file():
+            pending.put(name)
+
+    def worker(cpu: int) -> None:
+        while True:
+            try:
+                name = pending.get_nowait()
+            except queue.Empty:
+                return
+            record = host_time_point(plan, name, tools, clips, cpu)
+            (out_dir / f"t-{name}.json").write_text(json.dumps(record, indent=1) + "\n")
+            ratio = statistics.geometric_mean(
+                [c["ms_per_frame"]["anchor"] / c["ms_per_frame"]["point"]
+                 for c in record["clips"].values()])
+            print(f"{name:28s} cpu {cpu:2d} {ratio:.2f}x the anchor", flush=True)
+
+    # two slots per CPU: its SMT sibling is left idle as far as the slots reach
+    with cpu_slots(2 * len(cpus)), ThreadPoolExecutor(len(cpus)) as pool:
+        for job in [pool.submit(worker, cpu) for cpu in cpus]:
+            job.result()
 
 
 # --- merge -----------------------------------------------------------------------------
@@ -204,9 +319,10 @@ def merge(args: argparse.Namespace) -> None:
         for clip, value in clips.items():
             anchor_runs.setdefault(clip, []).append(value["ms_per_frame"]["anchor"])
         anchor = record["anchor"]
+        platform = record.get("platform", JETSON_PLATFORM)
     points.setdefault(anchor, {"ms_per_frame": {c: statistics.mean(v)
                                                 for c, v in anchor_runs.items()}})
-    meta = {"platform": "Jetson Orin Nano, Cortex-A78AE core 3 at 1.728 GHz, one thread",
+    meta = {"platform": platform,
             "rung_kbps": RUNG_KBPS, "frames": FRAMES, "clips": list(CLIPS), "anchor": anchor}
     pathlib.Path(args.out).write_text(json.dumps({**meta, "points": points}, indent=1) + "\n")
 
@@ -224,11 +340,20 @@ def main(argv: list[str]) -> None:
     t.add_argument("--point", required=True)
     t.add_argument("--nanocodec", required=True, help="our aarch64 build of the same commit")
     t.add_argument("--out", required=True)
+    t.add_argument("--anchor-from", help="a timing file whose anchor times to reuse "
+                   "instead of timing the anchor in this lock window")
+    h = sub.add_parser("time-host")
+    h.add_argument("--plan", required=True)
+    h.add_argument("--binary", required=True, help="our x86 build (the scan's)")
+    h.add_argument("--presets-dir", required=True)
+    h.add_argument("--points", required=True, help="comma-separated families")
+    h.add_argument("--cpus", required=True, help="logical CPUs, one per physical core")
+    h.add_argument("--out-dir", required=True)
     m = sub.add_parser("merge")
     m.add_argument("--out", required=True)
     m.add_argument("files", nargs="+")
     args = parser.parse_args(argv)
-    {"scan": scan, "time": time_point, "merge": merge}[args.command](args)
+    {"scan": scan, "time": time_point, "time-host": time_host, "merge": merge}[args.command](args)
 
 
 if __name__ == "__main__":

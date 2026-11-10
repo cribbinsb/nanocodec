@@ -20,10 +20,12 @@ achieved-rate curves:
 
 Speed comes from a timing file (tools/dev/anchor_chart_timing.py: Jetson
 core 3, single thread, rate-matched to the 600 kbps rung), as frames per
-second and as speed relative to the anchor.
+second and as speed relative to the anchor. A second timing file from the
+PC (`--timing-x86`) gives the same chart with x86 speed (`-x86` outputs).
 
     python3 -m nceval.chart measure --binary BIN [--points a,b] [--part I/N]
-    python3 -m nceval.chart render --binary BIN --timing FILE [--meta FILE] [--out DIR]
+    python3 -m nceval.chart render --binary BIN --timing FILE [--timing-x86 FILE]
+        [--meta FILE] [--out DIR]
     (both take --binary-for FAMILY=PATH for a codec merged after BIN's commit)
 
 `measure` caches points (each invocation is budgeted under 30 min; split
@@ -58,7 +60,7 @@ from .stages import balanced_parts
 ANCHOR = "x264-medium"
 #: Our points: (family, chart label).
 OURS = (("nanocodec-h264", "H.264"), ("nanocodec-h264@h264-fast", "H.264 Fast"),
-        ("nanocodec-hevc", "HEVC"),
+        ("nanocodec-h264@h264-faster", "H.264 Faster"), ("nanocodec-hevc", "HEVC"),
         ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-av1", "AV1"),
         ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-vp9", "VP9"),
         ("nanocodec-vp9@vp9-fast", "VP9 Fast"), ("nanocodec-av2", "AV2"),
@@ -88,14 +90,20 @@ OUTPUT_STEM = "bd-vs-speed"
 SELECTED_PAIRS = (
     ("nanocodec-h264", "openh264-baseline"), ("nanocodec-h264", "x264-veryfast"),
     ("nanocodec-h264", "x264-medium"), ("nanocodec-h264@h264-fast", "x264-veryfast"),
+    ("nanocodec-h264@h264-faster", "openh264-baseline"),
+    ("nanocodec-h264@h264-fast", "nanocodec-h264"), ("nanocodec-h264@h264-faster", "nanocodec-h264"),
     ("nanocodec-hevc", "x265-medium"), ("nanocodec-hevc@hevc-fast", "x265-superfast"),
-    ("nanocodec-hevc", "svtav1-m12"),
+    ("nanocodec-hevc", "svtav1-m12"), ("nanocodec-hevc@hevc-fast", "nanocodec-hevc"),
     ("nanocodec-av1", "openh264-baseline"), ("nanocodec-av1@av1-fast", "openh264-baseline"),
     ("nanocodec-av1", "svtav1-m8"), ("nanocodec-av1", "svtav1-m12"),
     ("nanocodec-av1@av1-fast", "svtav1-m12"), ("nanocodec-av1", "libaom-av1-cpu8"),
+    ("nanocodec-av1@av1-fast", "nanocodec-av1"),
     ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-vp9@vp9-fast", "libvpx-vp9-cpu9"),
-    ("nanocodec-av2", "svtav1-m8"),
-    ("nanocodec-vvc", "x265-medium"))
+    ("nanocodec-vp9@vp9-fast", "nanocodec-vp9"),
+    ("nanocodec-av2", "svtav1-m8"), ("nanocodec-av2", "nanocodec-av1"),
+    ("nanocodec-av2@av2-fast", "nanocodec-av2"),
+    ("nanocodec-vvc", "x265-medium"), ("nanocodec-vvc", "nanocodec-hevc"),
+    ("nanocodec-vvc@vvc-fast", "nanocodec-vvc"))
 
 
 @dataclass(frozen=True)
@@ -205,9 +213,10 @@ def interquartile(values: list[float]) -> tuple[float, float] | None:
 
 
 def versus(curves: dict, anchor: str, test: Family, clips: list[Clip], runner: Runner,
-           label: str) -> ChartPoint:
-    """`test` vs `anchor` on the cached curves, as one chart point."""
-    per_clip = compare(curves, anchor, test.name, clips)
+           label: str, paired: bool = False) -> ChartPoint:
+    """`test` vs `anchor` on the cached curves, as one chart point (`paired`:
+    ours vs ours, so rungs either arm overshot are dropped, as on the board)."""
+    per_clip = compare(curves, anchor, test.name, clips, paired=paired)
     for row in per_clip.values():
         row["j"] = per_clip_j(row)
     scored = [row["j"] for row in per_clip.values() if row["j"] is not None]
@@ -231,7 +240,8 @@ def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
     by_name = {f.name: f for f in families}
     points = [versus(curves, families[0].name, f, clips, runner, labels[f.name])
               for f in families]
-    pairs = [(labels[ref], versus(curves, ref, by_name[ours], clips, runner, labels[ours]))
+    pairs = [(labels[ref], versus(curves, ref, by_name[ours], clips, runner, labels[ours],
+                                  paired=by_name[ref].own))
              for ours, ref in SELECTED_PAIRS if ours in by_name and ref in by_name]
     return points, pairs
 
@@ -248,6 +258,20 @@ def pairs_table(pairs: list[tuple[str, ChartPoint]]) -> str:
 
 
 # --- speed -----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SpeedPlatform:
+    """Where the speed axis was timed: output suffix, CSV column, axis title."""
+    suffix: str
+    column: str
+    axis: str
+
+
+JETSON = SpeedPlatform("", "fps_jetson", "encode speed, 720p frames/s on one Jetson Orin "
+                       "Nano core (log scale; faster →)")
+X86 = SpeedPlatform("-x86", "fps_x86", "encode speed, 720p frames/s on one Ryzen 9 5950X "
+                    "core (log scale; faster →)")
+
 
 def geomean(values: list[float]) -> float:
     return math.exp(sum(math.log(v) for v in values) / len(values))
@@ -293,11 +317,12 @@ def fmt(value: float | None, spec: str = "+.1f", unit: str = "%") -> str:
     return "n/a" if value is None else f"{value:{spec}}{unit}"
 
 
-def csv_text(points: list[ChartPoint], front: list[ChartPoint]) -> str:
+def csv_text(points: list[ChartPoint], front: list[ChartPoint],
+             platform: SpeedPlatform = JETSON) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["family", "label", "ours", "bd_j_pct", "bd_psnr_yuv_pct", "iqr_low_pct",
-                     "iqr_high_pct", "clips_scored", "clips", "fps_jetson",
+                     "iqr_high_pct", "clips_scored", "clips", platform.column,
                      "speed_vs_anchor", "pareto", "flagged", "rate_invalid_points"])
     for p in points:
         num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
@@ -308,16 +333,23 @@ def csv_text(points: list[ChartPoint], front: list[ChartPoint]) -> str:
     return out.getvalue()
 
 
-def markdown_table(points: list[ChartPoint], front: list[ChartPoint]) -> str:
+def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
+                   x86: list[ChartPoint] | None = None) -> str:
+    """The chart's table; `x86` (the same points with x86 speed) adds its columns."""
+    on_x86 = {p.family: p for p in x86 or []}
+    x86_front = {p.family for p in pareto(x86 or [])}
+    x86_head = " fps (x86, 1 core) | x86 speed vs x264 medium |" if x86 else ""
     lines = ["| Encoder | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | fps (Jetson, 1 core) "
-             "| speed vs x264 medium | clips | notes |",
-             "|---|---:|---:|---|---:|---:|---:|---|"]
+             f"| speed vs x264 medium |{x86_head} clips | notes |",
+             "|---|---:|---:|---|---:|---:|" + ("---:|---:|" if x86 else "") + "---:|---|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
         name = f"**{p.label}**" if p.ours else p.label
         iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
         notes = []
         if p in front:
             notes.append("Pareto")
+        if p.family in x86_front:
+            notes.append("Pareto x86")
         if p.flagged:
             notes.append("FLAGGED: too little curve overlap")
         elif p.partial:
@@ -329,7 +361,9 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint]) -> str:
             notes.append(f"{p.refused} pts refused")
         lines.append(f"| {name} | {fmt(p.bd_j)} | {fmt(p.bd_psnr)} | {iqr} | "
                      f"{fmt(p.fps, '.1f', '')} | {fmt(p.speed, '.2f', '×')} | "
-                     f"{p.scored}/{p.clips} | {'; '.join(notes)} |")
+                     + (f"{fmt(on_x86[p.family].fps, '.1f', '')} | "
+                        f"{fmt(on_x86[p.family].speed, '.2f', '×')} | " if x86 else "")
+                     + f"{p.scored}/{p.clips} | {'; '.join(notes)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -342,8 +376,8 @@ class Frame:
     bd_hi: float
     left: int = 70
     top: int = 40
-    width: int = 760
-    height: int = 460
+    width: int = 900
+    height: int = 700
 
     def x(self, fps: float) -> float:
         span = math.log(self.fps_hi) - math.log(self.fps_lo)
@@ -353,6 +387,8 @@ class Frame:
         return self.top + (self.bd_hi - bd) / (self.bd_hi - self.bd_lo) * self.height
 
 
+#: Rounds per clip of the x86 timing (anchor_chart_timing.HOST_ROUNDS), for the note.
+X86_ROUNDS = 5
 #: Colours (dataviz reference palette, light mode): ours vs reference encoders;
 #: marker shape names the reference program, so identity is never colour alone.
 OURS_COLOUR, REFERENCE_COLOUR, FRONT_COLOUR = "#2a78d6", "#eb6834", "#52514e"
@@ -401,7 +437,8 @@ LABEL_OFFSETS = ((10, 4, "start"), (-10, 4, "end"), (0, -11, "middle"), (0, 20, 
                  (0, -26, "middle"), (0, 34, "middle"), (16, -24, "start"), (-16, -24, "end"),
                  (16, 32, "start"), (-16, 32, "end"), (0, -40, "middle"), (0, 48, "middle"),
                  (24, -38, "start"), (-24, -38, "end"), (24, 46, "start"), (-24, 46, "end"),
-                 (0, -54, "middle"), (0, 62, "middle"))
+                 (0, -54, "middle"), (0, 62, "middle"), (32, -52, "start"), (-32, -52, "end"),
+                 (32, 60, "start"), (-32, 60, "end"), (0, -70, "middle"), (0, 78, "middle"))
 LEADER_FROM = 8
 CHAR_WIDTH = {False: 6.6, True: 7.3}  # px per character at 12 px, regular / bold
 #: A label without a leader must be at least this much nearer its own marker than
@@ -461,7 +498,8 @@ def log_ticks(lo: float, hi: float) -> list[float]:
     return ticks
 
 
-def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) -> str:
+def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
+              platform: SpeedPlatform = JETSON) -> str:
     timed = [p for p in points if p.fps is not None and p.bd_j is not None]
     bds = [v for p in timed for v in ((p.iqr or (p.bd_j, p.bd_j)) + (p.bd_j,))]
     frame = Frame(min(p.fps for p in timed) / FPS_PAD, max(p.fps for p in timed) * FPS_PAD,
@@ -490,8 +528,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) 
         out.append(f'<text x="{x:.1f}" y="{frame.top + frame.height + 16}" '
                    f'text-anchor="middle" fill="{MUTED}">{tick:g}</text>')
     out.append(f'<text x="{frame.left + frame.width / 2}" y="{frame.top + frame.height + 36}" '
-               f'text-anchor="middle" fill="{INK}">encode speed, 720p frames/s on one Jetson Orin '
-               f'Nano core (log scale; faster →)</text>')
+               f'text-anchor="middle" fill="{INK}">{platform.axis}</text>')
     out.append(f'<text transform="translate(18,{frame.top + frame.height / 2}) rotate(-90)" '
                f'text-anchor="middle" fill="{INK}">BD-rate vs x264 medium (J composite; '
                f'lower is better)</text>')
@@ -548,6 +585,14 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str) 
     return "\n".join(out) + "\n"
 
 
+#: The methodology's x86 speed paragraph (with --timing-x86).
+X86_NOTE = """
+- **x86 speed (`{stem}-x86.svg`, `.csv`):** the same streams (same quantizers and
+  binaries' x86 builds) on a Ryzen 9 5950X, a shared machine, so each run is pinned
+  to one logical CPU (one per physical core) and every point is paired with an x264
+  medium run on the same CPU in interleaved rounds (machine load slows both); the
+  minimum of {rounds} rounds per clip, after a warm-up."""
+
 METHODOLOGY = """\
 ## Method
 
@@ -579,14 +624,16 @@ METHODOLOGY = """\
   anchor undershoots its targets (about 90 kbps at the 150 kbps rung) while our encoders
   reach them, so the PSNR ranges barely overlap.
 - **Speed axis:** {platform}, encode CPU time per frame (rusage), median of three
-  rotated rounds after a warm-up, each point paired with the anchor in the same lock
-  window; fixed quantizer chosen on the PC to land each encoder at about {rung} kbps
+  rotated rounds after a warm-up, the anchor timed in the same lock window as the point
+  or, since the core's clock is locked and the anchor repeats within ~0.3 ms/frame
+  across lock windows, one fresh anchor timing reused for several points; fixed
+  quantizer chosen on the PC to land each encoder at about {rung} kbps
   (150 frames, 720p) on lowlight_city_night, crowd_mot17_09 and bodycam_bc1;
   fps = 1000 / geometric-mean ms per frame; speed = geometric mean of the per-clip
-  anchor / point time ratios.
-- **Caveats:** our VVC is an early version (rate control and quality work are
-  ongoing); speed is single-core on one ARM core (x86 ratios differ, mostly in
-  SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
+  anchor / point time ratios.{x86_note}
+- **Caveats:** our VVC and AV2 are young (rate control and quality work are
+  ongoing); the main speed axis is single-core on one ARM core (x86 ratios differ,
+  mostly in SIMD coverage); fixed-QP timing switches x264/x265 adaptive quantisation off
   (cheaper than their CBR mode by a few percent); the quality axis is 11 short clips,
   so differences of a few percent are within the per-clip spread; the reference
   encoders' real-time modes are tuned for latency, not for these metrics.
@@ -599,8 +646,11 @@ def render(args: argparse.Namespace) -> None:
     clips = chart_clips(args.clipset)
     runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
     points, pairs = quality_points(runner, families, clips, args.frames)
+    untimed = points
     if args.timing:
         points = with_speed(points, json.loads(Path(args.timing).read_text()))
+    x86 = (with_speed(untimed, json.loads(Path(args.timing_x86).read_text()))
+           if args.timing_x86 else None)
     front = pareto(points)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -608,20 +658,30 @@ def render(args: argparse.Namespace) -> None:
     stem.with_suffix(".csv").write_text(csv_text(points, front))
     meta = json.loads(Path(args.meta).read_text()) if args.meta else {}
     page = [f"# {args.title}\n", f"![bitrate vs speed]({stem.name}.svg)\n",
-            markdown_table(points, front),
+            *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
+               f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
+            markdown_table(points, front, x86),
             "## Selected pairs\n\nDirect BD-rate of our encoders against the reference "
-            "encoders, on the same points (no anchor in between).\n", pairs_table(pairs)]
+            "encoders and against each other, on the same points (no anchor in between; "
+            "ours vs ours drops the rungs either arm overshot, as on the board).\n", pairs_table(pairs)]
     if meta:
         timing = json.loads(Path(args.timing).read_text()) if args.timing else {}
         page.append(METHODOLOGY.format(
             clips=len(clips), classes=len({c.content_class for c in clips}),
             frames=args.frames, min_scored=MIN_SCORED_FRACTION,
             platform=timing.get("platform", "n/a"), rung=timing.get("rung_kbps", "n/a"),
+            x86_note=X86_NOTE.format(stem=stem.name, rounds=X86_ROUNDS) if x86 else "",
             **meta))
     stem.with_suffix(".md").write_text("\n".join(page))
     if any(p.fps for p in points):
         stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle))
-    print(markdown_table(points, front))
+    if x86:
+        x86_stem = stem.with_name(stem.name + X86.suffix)
+        x86_front = pareto(x86)
+        x86_stem.with_suffix(".csv").write_text(csv_text(x86, x86_front, X86))
+        x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, args.subtitle, X86))
+        print(f"wrote {x86_stem}.{{csv,svg}}")
+    print(markdown_table(points, front, x86))
     print(pairs_table(pairs))
     print(f"wrote {stem}.{{csv,md{',svg' if any(p.fps for p in points) else ''}}}")
 
@@ -648,6 +708,8 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--part", help="I/N: only part I of N class-balanced clip parts")
     r = sub.choices["render"]
     r.add_argument("--timing", help="timing JSON (tools/dev/anchor_chart_timing.py)")
+    r.add_argument("--timing-x86", help="the PC's timing JSON (anchor_chart_timing.py "
+                   "time-host): adds the x86 chart")
     r.add_argument("--out", default="../docs/results")
     r.add_argument("--subtitle", default="")
     r.add_argument("--title", default="Bitrate vs encode speed")
