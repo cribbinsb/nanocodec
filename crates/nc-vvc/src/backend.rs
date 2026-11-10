@@ -87,7 +87,11 @@ nc_encoder::param_group! {
         affine_merge_gate: 0.1, [0.0, 4.0],
             "with vvc.affine_merge, try sub-block merge candidates only on CUs whose vector predicts them worse than this luma SATD per sample over √λ: lower tries more CUs, more search",
         alf: 0.0, [0.0, 1.0],
-            "1 enables the luma adaptive loop filter with its 16 fixed filter sets, chosen per CTB by squared error and rate: sharper, more filter work",
+            "1 enables the luma adaptive loop filter: per CTB off, one of the 16 fixed filter sets or (vvc.alf_aps) the picture's signalled filters, chosen by squared error and rate: sharper, more filter work",
+        alf_aps: 1.0, [0.0, 1.0],
+            "with vvc.alf, 1 lets a picture signal its own luma filters in an APS (Wiener filters of its statistics, classes merged by rate and distortion) when their bits pay: sharper, a little more search",
+        alf_fixed_sets: 1.0, [0.0, 1.0],
+            "with vvc.alf, 0 never evaluates the 16 fixed filter sets (CTBs choose between off and the APS filters): faster decision, fewer filter choices",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
             "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
         sao_stats_row_step: 4.0, [1.0, 4.0],
@@ -254,19 +258,28 @@ struct AffineSearch {
     merge_gate: f32,
 }
 
-/// How ALF parameters are searched (`vvc.alf_*`).
-#[derive(Debug, Clone, Copy)]
+/// The `aps_adaptation_parameter_set_id` of every picture's luma ALF bank.
+const ALF_APS_ID: u8 = 0;
+
+/// How ALF parameters are searched (`vvc.alf_*`), and the search's buffers.
+#[derive(Debug)]
 struct AlfSearch {
     /// `vvc.alf_skip_unchanged`: all-skip P-frame CTBs keep ALF off.
     skip_unchanged: bool,
-    /// `vvc.alf_stats_row_step`.
-    row_step: usize,
+    /// `vvc.alf_stats_row_step` and `vvc.alf_aps`.
+    options: crate::alf::DecideOptions,
+    scratch: Box<crate::alf::DecideScratch>,
 }
 impl AlfSearch {
     fn new(params: &VvcParams) -> Self {
         Self {
             skip_unchanged: params.alf_skip_unchanged >= 0.5,
-            row_step: params.alf_stats_row_step.round() as usize,
+            options: crate::alf::DecideOptions {
+                row_step: params.alf_stats_row_step.round() as usize,
+                signalled: params.alf_aps >= 0.5,
+                fixed: params.alf_fixed_sets >= 0.5,
+            },
+            scratch: Box::default(),
         }
     }
 }
@@ -301,8 +314,8 @@ pub struct VvcBackend {
     sao: Vec<crate::sao::CtuSao>,
     /// The SPS's optional tools (`vvc.alf`).
     tools: headers::Tools,
-    /// Each CTB's luma ALF decision this picture.
-    alf: Vec<crate::alf::CtbAlf>,
+    /// This picture's luma ALF decision.
+    alf: crate::alf::Decision,
     alf_search: AlfSearch,
     /// The predictors of the block the engine is deciding (set by
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
@@ -528,7 +541,7 @@ impl CodecBackend for VvcBackend {
             items: Vec::new(),
             sao: Vec::new(),
             tools: params.tools(),
-            alf: Vec::new(),
+            alf: crate::alf::Decision::default(),
             alf_search: AlfSearch::new(&params),
             current: None,
             cached_luma: None,
@@ -681,7 +694,7 @@ impl CodecBackend for VvcBackend {
         self.items.clear();
         self.sao.clear();
         self.sao_search.pending = None;
-        self.alf.clear();
+        self.alf = crate::alf::Decision::default();
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
         self.poc = if self.inter { self.next_poc } else { 0 };
@@ -836,7 +849,7 @@ impl CodecBackend for VvcBackend {
         self.loop_filter_frame(recon);
         self.decide_sao(source, recon);
         crate::sao::apply(&self.dsp, recon, &self.sao, self.geometry.ctu_size());
-        self.alf.clear();
+        self.alf = crate::alf::Decision::default();
         if self.tools.alf {
             let ctu = self.geometry.ctu_size();
             // All-skip P-frame CTBs copy samples their reference already
@@ -850,9 +863,10 @@ impl CodecBackend for VvcBackend {
                 self.lambda,
                 &self.contexts,
                 is_skipped,
-                self.alf_search.row_step,
+                self.alf_search.options,
+                &mut self.alf_search.scratch,
             );
-            analysis.apply(recon, &self.alf);
+            analysis.apply(recon, &self.alf.ctbs, self.alf.signalled.as_ref());
         }
     }
     fn commit_frame(&mut self) {
@@ -866,7 +880,8 @@ impl CodecBackend for VvcBackend {
     }
     fn end_frame(&mut self) -> Vec<u8> {
         // A picture whose CTBs all leave ALF off disables it in its slice.
-        let alf_enabled = self.alf.iter().any(Option::is_some);
+        let alf_enabled = self.alf.ctbs.iter().any(Option::is_some);
+        let signalled = self.alf.signalled.is_some();
         let mut cabac = CabacWriter::new();
         let mut contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
@@ -886,13 +901,16 @@ impl CodecBackend for VvcBackend {
                     )
                     .expect("valid SAO");
                     if alf_enabled {
-                        let decision = |i: usize| self.alf[i];
+                        let decision = |i: usize| self.alf.ctbs[i];
                         crate::alf::code(
                             &mut cabac,
                             &mut contexts,
                             decision(index),
-                            (*x > 0).then(|| decision(index - 1)),
-                            (*y > 0).then(|| decision(index - columns)),
+                            (
+                                (*x > 0).then(|| decision(index - 1)),
+                                (*y > 0).then(|| decision(index - columns)),
+                            ),
+                            signalled,
                         )
                         .expect("valid ALF");
                     }
@@ -932,7 +950,13 @@ impl CodecBackend for VvcBackend {
             self.qp,
             self.inter,
             self.poc,
-            self.tools.alf.then_some(alf_enabled),
+            self.tools.alf.then_some(if alf_enabled {
+                headers::SliceAlf::On {
+                    aps: signalled.then_some(ALF_APS_ID),
+                }
+            } else {
+                headers::SliceAlf::Off
+            }),
         );
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();
@@ -943,6 +967,11 @@ impl CodecBackend for VvcBackend {
                 &mut out,
             );
             headers::nal(headers::PPS_NUT, &headers::pps(&self.geometry), &mut out);
+        }
+        // Each picture carries the bank it uses, so no picture depends on
+        // another's APS (a lost picture never breaks a later one).
+        if let Some(bank) = self.alf.signalled.as_ref().filter(|_| alf_enabled) {
+            headers::nal(headers::PREFIX_APS_NUT, &bank.rbsp(ALF_APS_ID), &mut out);
         }
         headers::nal(
             if self.inter {

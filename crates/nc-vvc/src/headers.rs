@@ -22,6 +22,8 @@ pub(crate) const MAX_QP: u32 = 63;
 pub(crate) const MAX_DIMENSION: usize = 4096;
 pub(crate) const SPS_NUT: u8 = 15;
 pub(crate) const PPS_NUT: u8 = 16;
+/// Prefix adaptation parameter set (ALF filters, `alf_aps.rs`).
+pub(crate) const PREFIX_APS_NUT: u8 = 17;
 pub(crate) const IDR_N_LP: u8 = 8;
 pub(crate) const TRAIL_NUT: u8 = 0;
 const MAIN_10_PROFILE: u32 = 1;
@@ -353,13 +355,21 @@ pub(crate) fn pps(geometry: &Geometry) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// Bits of the slice's ALF syntax after `sh_alf_enabled_flag` 1: no luma
-/// APS (`sh_num_alf_aps_ids_luma` 0, CTBs choose fixed sets), Cb and Cr off.
-pub(crate) const SLICE_ALF_BITS: usize = 5;
+/// A slice's luma ALF (`sh_alf_enabled_flag` and the APS it names; Cb and
+/// Cr always off).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SliceAlf {
+    Off,
+    /// CTBs may choose a fixed set or, with `aps`, the filters of that
+    /// luma ALF APS (`sh_alf_aps_id_luma[0]`, `alf_aps.rs`).
+    On {
+        aps: Option<u8>,
+    },
+}
 
 /// The slice header with its embedded picture header. `alf`: `None` when
-/// the SPS has no ALF, else `sh_alf_enabled_flag` (luma only).
-pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<bool>) -> Vec<u8> {
+/// the SPS has no ALF.
+pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<SliceAlf>) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
     w.put_bit(!inter); // IRAP
@@ -396,14 +406,23 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<bool>) -> Vec<u8>
     w.into_bytes()
 }
 
-/// `sh_alf_enabled_flag` and, when set, [`SLICE_ALF_BITS`] more.
-fn slice_alf(w: &mut BitWriter, alf: Option<bool>) {
-    if let Some(enabled) = alf {
-        w.put_bit(enabled);
-        if enabled {
-            w.put_bits(0, 3); // sh_num_alf_aps_ids_luma
+/// `sh_alf_enabled_flag` and, when set, the luma APS ids (none or one),
+/// then `sh_alf_cb_enabled_flag` and `sh_alf_cr_enabled_flag` 0 (§7.3.7).
+fn slice_alf(w: &mut BitWriter, alf: Option<SliceAlf>) {
+    match alf {
+        None => {}
+        Some(SliceAlf::Off) => w.put_bit(false),
+        Some(SliceAlf::On { aps }) => {
+            w.put_bit(true);
+            w.put_bits(u32::from(aps.is_some()), APS_ID_BITS); // sh_num_alf_aps_ids_luma
+            if let Some(id) = aps {
+                w.put_bits(u32::from(id), APS_ID_BITS); // sh_alf_aps_id_luma[0]
+            }
             w.put_bit(false); // sh_alf_cb_enabled_flag
             w.put_bit(false); // sh_alf_cr_enabled_flag
         }
     }
 }
+
+/// Bits of `sh_num_alf_aps_ids_luma` and of each `sh_alf_aps_id_luma`.
+pub(crate) const APS_ID_BITS: u32 = 3;

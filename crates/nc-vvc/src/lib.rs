@@ -7,6 +7,7 @@ mod affine;
 mod affine_candidates;
 mod affine_search;
 mod alf;
+mod alf_aps;
 mod backend;
 mod cabac;
 mod chroma;

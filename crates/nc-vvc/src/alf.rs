@@ -1,10 +1,11 @@
-//! H.266 §8.8.5 adaptive loop filter (ALF), luma, with the 16 fixed filter
-//! sets (no adaptation parameter sets): each 4x4 block is classified by its
-//! local Laplacian activity and direction (§8.8.5.3) into one of 25 classes
-//! and filtered with a 7x7 diamond (12 symmetric taps, §8.8.5.2) from its
-//! CTB's fixed set, transposed by the block's direction. Every CTB chooses a
-//! set or none. At the ALF virtual boundary four luma rows above each CTU
-//! row's bottom, rows across it are not read (symmetric padding).
+//! H.266 §8.8.5 adaptive loop filter (ALF), luma: each 4x4 block is
+//! classified by its local Laplacian activity and direction (§8.8.5.3) into
+//! one of 25 classes and filtered with a 7x7 diamond (12 symmetric taps,
+//! §8.8.5.2) from its CTB's filter set, transposed by the block's direction.
+//! Every CTB chooses none, one of the 16 fixed sets, or the filters the
+//! slice's APS signals (`alf_aps.rs`). At the ALF virtual boundary four luma
+//! rows above each CTU row's bottom, rows across it are not read (symmetric
+//! padding).
 //!
 //! The filter rows, the classification Laplacians and the statistics' Gram
 //! matrices are `nc-dsp` kernels; this module picks rows (padding, virtual
@@ -12,6 +13,7 @@
 //!
 //! Tables and arithmetic follow `VVenC` `AdaptiveLoopFilter` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`).
+use crate::alf_aps::{CLASSES, Gram, SignalledFilters, Units};
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{Picture, PlaneIndex, PlaneView, decode::Result};
 use nc_dsp::{
@@ -24,8 +26,6 @@ use nc_dsp::{
 pub(crate) const FIXED_SETS: usize = 16;
 const FIXED_SET_BITS: u32 = 4;
 const FIXED_FILTER_COUNT: usize = 64;
-/// Luma classes: 5 activities times 5 direction classes.
-const CLASSES: usize = 25;
 /// The virtual boundary lies this many luma rows above each CTU row's bottom.
 const VIRTUAL_BOUNDARY_ABOVE: usize = 4;
 /// Coefficient precision (`AlfNumBits` 8, sum scaled by 2^7) and, on the two
@@ -120,8 +120,22 @@ const CLASS_TO_FILTER: [[u8; CLASSES]; FIXED_SETS] = [
     [16, 31, 32, 15, 60, 30, 4, 17, 19, 25, 22, 20, 4, 53, 19, 21, 22, 46, 25, 55, 26, 48, 63, 58, 55],
 ];
 
-/// One CTB's luma ALF: off, or a fixed filter set.
-pub(crate) type CtbAlf = Option<u8>;
+/// The filters of a CTB whose luma ALF is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CtbFilter {
+    /// Fixed set `alf_luma_fixed_filter_idx`.
+    Fixed(u8),
+    /// The slice's APS filters (`alf_use_aps_flag`).
+    Signalled,
+}
+
+/// One CTB's luma ALF: off, or its filters.
+pub(crate) type CtbAlf = Option<CtbFilter>;
+
+/// Rounds of the encoder's APS derivation: the first from every candidate
+/// CTB's statistics, each later one from the CTBs the previous round's bank
+/// was chosen for.
+const SIGNALLED_ROUNDS: usize = 2;
 
 /// A 4x4 block's class (0..25) and transpose index (0..4).
 #[derive(Debug, Clone, Copy, Default)]
@@ -349,25 +363,39 @@ impl Analysis<'_> {
         }
     }
 
-    /// Apply each CTB's decision (raster order) to the luma of `picture`.
-    pub(crate) fn apply(&self, picture: &mut Picture, decisions: &[CtbAlf]) {
+    /// Apply each CTB's decision (raster order) to the luma of `picture`;
+    /// `signalled` is the slice's APS bank, if it has one.
+    pub(crate) fn apply(
+        &self,
+        picture: &mut Picture,
+        decisions: &[CtbAlf],
+        signalled: Option<&SignalledFilters>,
+    ) {
         let mut output = picture.plane_mut(PlaneIndex::Y).view_mut();
         let sets: Vec<SetCoefficients> = (0..FIXED_SETS as u8).map(set_coefficients).collect();
+        let signalled = signalled.map(|bank| class_coefficients(|class| bank.filter(class)));
         let mut coefficients = vec![[0; TAPS]; self.ctu.div_ceil(BLOCK)];
         for (ctb, decision) in ctbs(self.width, self.height, self.ctu).zip(decisions) {
-            if let Some(set) = *decision {
-                self.filter_ctb(ctb, &sets[usize::from(set)], &mut coefficients, &mut output);
-            }
+            let set = match *decision {
+                None => continue,
+                Some(CtbFilter::Fixed(set)) => &sets[usize::from(set)],
+                Some(CtbFilter::Signalled) => signalled
+                    .as_ref()
+                    .expect("a signalled CTB has its slice's bank"),
+            };
+            self.filter_ctb(ctb, set, &mut coefficients, &mut output);
         }
     }
 
-    /// Choose each CTB's fixed set (or none) by luma squared error against
-    /// `source` plus `lambda` times the signalling bits. The error change
-    /// of every set is estimated from per-class statistics of the tap sums
-    /// (sampled every `row_step`th row and [`STATS_COLUMN_STEP`]th column), as a quadratic in
-    /// the coefficients: filtering is linear in them, so one pass serves
-    /// all 16 sets. The scaled changes are integers far below 2^53, so
-    /// their conversion to `f64` is exact.
+    /// Choose each CTB's filters (or none) by luma squared error against
+    /// `source` plus `lambda` times the signalling bits, and with
+    /// `options.signalled` whether the slice signals an APS bank (derived
+    /// from these statistics, `alf_aps::derive`) and its bits pay. The error
+    /// change of every filter is estimated from per-class statistics of the
+    /// tap sums (sampled every `row_step`th row and [`STATS_COLUMN_STEP`]th
+    /// column), as a quadratic in the coefficients: filtering is linear in
+    /// them, so one pass serves all filters. The scaled changes are integers
+    /// far below 2^53, so their conversion to `f64` is exact.
     ///
     /// CTBs `skipped` names (raster index; their blocks need not be
     /// classified) stay off without statistics.
@@ -377,42 +405,78 @@ impl Analysis<'_> {
         lambda: f32,
         contexts: &Contexts,
         skipped: impl Fn(usize) -> bool,
-        row_step: usize,
-    ) -> Vec<CtbAlf> {
+        options: DecideOptions,
+        scratch: &mut DecideScratch,
+    ) -> Decision {
         let original = source.plane(PlaneIndex::Y).view();
-        let columns = self.width.div_ceil(self.ctu);
-        let on_bits = contexts
-            .alf_ctb
-            .map(|c| c.bits(true) + FIXED_SET_BITS as f32);
-        let off_bits = contexts.alf_ctb.map(|c| c.bits(false));
-        let weights = FIXED_FILTERS.map(|filter| filter_weights(&filter));
-        let mut decisions: Vec<CtbAlf> = Vec::new();
         let plan = FilterPlan::new();
-        let mut samples = Vec::new();
-        let mut stats = vec![ClassStatistics::default(); CLASSES];
-        for ctb in ctbs(self.width, self.height, self.ctu) {
-            if skipped(decisions.len()) {
-                decisions.push(None);
+        // Kept between pictures: each CTB's entry is overwritten in place.
+        let count = ctbs(self.width, self.height, self.ctu).count();
+        scratch.ctbs.resize_with(count, CtbStatistics::default);
+        for ((index, ctb), statistics) in ctbs(self.width, self.height, self.ctu)
+            .enumerate()
+            .zip(&mut scratch.ctbs)
+        {
+            statistics.candidate = !skipped(index);
+            if !statistics.candidate {
                 continue;
             }
-            self.statistics(ctb, &original, row_step, &mut samples, &mut stats);
-            let changes = plan.set_changes(self.dsp, &stats, &weights);
-            let index = decisions.len();
-            let left = (ctb.0 > 0).then(|| decisions[index - 1]);
-            let up = (ctb.1 > 0).then(|| decisions[index - columns]);
-            let context = flag_context(left, up);
-            let mut best = (None, lambda * off_bits[context]);
-            for (set, &change) in (0..).zip(&changes) {
-                let change = change as f64 / f64::from(1 << (2 * SHIFT));
-                let cost = change as f32 * (row_step * STATS_COLUMN_STEP) as f32
-                    + lambda * on_bits[context];
-                if cost < best.1 {
-                    best = (Some(set), cost);
-                }
+            self.statistics(
+                ctb,
+                &original,
+                options.row_step,
+                &mut scratch.samples,
+                &mut statistics.classes,
+            );
+            if options.fixed {
+                statistics.fixed =
+                    plan.set_changes(self.dsp, &statistics.classes, &scratch.weights);
             }
-            decisions.push(best.0);
         }
-        decisions
+        let chooser = Chooser {
+            dsp: self.dsp,
+            columns: self.width.div_ceil(self.ctu),
+            units: Units {
+                error_scale: (options.row_step * STATS_COLUMN_STEP) as f64
+                    / f64::from(1 << (2 * SHIFT)),
+                lambda: f64::from(lambda),
+            },
+            contexts,
+            ctbs: &scratch.ctbs,
+        };
+        let (ctbs, cost) = chooser.choose(None, options.fixed);
+        let mut best = (
+            cost,
+            Decision {
+                ctbs,
+                signalled: None,
+            },
+        );
+        if !options.signalled {
+            return best.1;
+        }
+        let mut chosen: Vec<bool> = scratch.ctbs.iter().map(|s| s.candidate).collect();
+        for _ in 0..SIGNALLED_ROUNDS {
+            let Some(bank) = alf_aps_bank(&scratch.ctbs, &chosen, chooser.units) else {
+                break;
+            };
+            let (ctbs, cost) = chooser.choose(Some(&bank), options.fixed);
+            let cost = cost + chooser.units.lambda * f64::from(bank.bits());
+            chosen = ctbs
+                .iter()
+                .map(|d| *d == Some(CtbFilter::Signalled))
+                .collect();
+            if cost < best.0 {
+                best = (
+                    cost,
+                    Decision {
+                        ctbs,
+                        signalled: Some(bank),
+                    },
+                );
+            }
+        }
+        best.1
     }
 
     /// Per-class tap-sum statistics of CTB `ctb` against `original` into
@@ -426,7 +490,7 @@ impl Analysis<'_> {
         original: &PlaneView<'_>,
         row_step: usize,
         samples: &mut Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
-        stats: &mut [ClassStatistics],
+        stats: &mut [ClassStatistics; CLASSES],
     ) {
         for stats in stats.iter_mut() {
             stats.count = 0;
@@ -505,7 +569,7 @@ fn sampled_columns(x0: usize, w: usize, y: usize, row_step: usize) -> std::ops::
 /// rows and columns) and the tap sums times the error `b` (the last
 /// column). The squared-error change of filtering with `c` is
 /// `2 c·b / 2^7 + cᵀ A c / 2^14` (rounding and clipping aside).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct ClassStatistics {
     count: u32,
     /// The packed upper triangle (`nc_dsp::vvc_alf_gram_index`).
@@ -576,7 +640,7 @@ impl FilterPlan {
     fn set_changes(
         &self,
         dsp: &Dsp,
-        stats: &[ClassStatistics],
+        stats: &[ClassStatistics; CLASSES],
         weights: &[[i32; VVC_ALF_DOT_LANES]; FIXED_FILTER_COUNT],
     ) -> [i64; FIXED_SETS] {
         let mut changes = [0; FIXED_SETS];
@@ -597,14 +661,21 @@ impl FilterPlan {
 /// A CTB as a luma rectangle (x, y, width, height).
 type Ctb = (usize, usize, usize, usize);
 
-/// A fixed set's coefficients by class and transpose index.
+/// A filter set's coefficients by class and transpose index.
 type SetCoefficients = [[[i16; TAPS]; 4]; CLASSES];
+
+/// The transposed coefficients of the filter `filter` gives each class.
+fn class_coefficients<'f>(filter: impl Fn(usize) -> &'f [i8; TAPS]) -> SetCoefficients {
+    std::array::from_fn(|class| {
+        let filter = filter(class);
+        VVC_ALF_TRANSPOSES.map(|order| order.map(|i| i16::from(filter[i])))
+    })
+}
 
 /// The transposed coefficients of fixed set `set` for every class.
 fn set_coefficients(set: u8) -> SetCoefficients {
-    std::array::from_fn(|class| {
-        let filter = &FIXED_FILTERS[usize::from(CLASS_TO_FILTER[usize::from(set)][class])];
-        VVC_ALF_TRANSPOSES.map(|order| order.map(|i| i16::from(filter[i])))
+    class_coefficients(|class| {
+        &FIXED_FILTERS[usize::from(CLASS_TO_FILTER[usize::from(set)][class])]
     })
 }
 
@@ -624,18 +695,166 @@ fn flag_context(left: Option<CtbAlf>, up: Option<CtbAlf>) -> usize {
     usize::from(left.flatten().is_some()) + usize::from(up.flatten().is_some())
 }
 
-/// One CTB's luma ALF syntax (§7.3.11.3): `alf_ctb_flag`, then (no APS in
-/// the slice) `alf_luma_fixed_filter_idx`. Returns the decision as coded.
+/// One CTB's luma ALF syntax (§7.3.11.3): `alf_ctb_flag`, then, when the
+/// slice names an APS (`signalled`), `alf_use_aps_flag` (one APS: no
+/// `alf_luma_prev_filter_idx`), else or when that is 0
+/// `alf_luma_fixed_filter_idx`. Returns the decision as coded.
 pub(crate) fn code(
     io: &mut impl Bins,
     c: &mut Contexts,
     decision: CtbAlf,
-    left: Option<CtbAlf>,
-    up: Option<CtbAlf>,
+    (left, up): (Option<CtbAlf>, Option<CtbAlf>),
+    signalled: bool,
 ) -> Result<CtbAlf> {
     if !io.bin(&mut c.alf_ctb[flag_context(left, up)], decision.is_some())? {
         return Ok(None);
     }
-    let set = io.bypass(u32::from(decision.unwrap_or(0)), FIXED_SET_BITS)?;
-    Ok(Some(set as u8))
+    if signalled && io.bin(&mut c.alf_use_aps, decision == Some(CtbFilter::Signalled))? {
+        return Ok(Some(CtbFilter::Signalled));
+    }
+    let set = match decision {
+        Some(CtbFilter::Fixed(set)) => set,
+        _ => 0,
+    };
+    let set = io.bypass(u32::from(set), FIXED_SET_BITS)?;
+    Ok(Some(CtbFilter::Fixed(set as u8)))
+}
+
+/// How [`Analysis::decide`] searches.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DecideOptions {
+    /// Statistics sample every this many rows (`vvc.alf_stats_row_step`).
+    pub(crate) row_step: usize,
+    /// Whether the slice may signal an APS bank (`vvc.alf_aps`).
+    pub(crate) signalled: bool,
+    /// Whether CTBs may choose the fixed sets (`vvc.alf_fixed_sets`).
+    pub(crate) fixed: bool,
+}
+
+/// A picture's ALF decision: each CTB's filters (raster order) and the APS
+/// bank the slice signals, if any.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Decision {
+    pub(crate) ctbs: Vec<CtbAlf>,
+    pub(crate) signalled: Option<SignalledFilters>,
+}
+
+/// One CTB's statistics: per class, and every fixed set's squared-error
+/// change (scaled by 2^14, per sampled position); none unless `candidate`.
+#[derive(Debug, Clone, Copy)]
+struct CtbStatistics {
+    candidate: bool,
+    classes: [ClassStatistics; CLASSES],
+    fixed: [i64; FIXED_SETS],
+}
+
+impl Default for CtbStatistics {
+    fn default() -> Self {
+        Self {
+            candidate: false,
+            classes: [ClassStatistics::default(); CLASSES],
+            fixed: [0; FIXED_SETS],
+        }
+    }
+}
+
+/// The encoder decision's buffers, kept between pictures.
+#[derive(Debug)]
+pub(crate) struct DecideScratch {
+    ctbs: Vec<CtbStatistics>,
+    samples: Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
+    /// Each fixed filter's weights on a Gram matrix (`filter_weights`).
+    weights: [[i32; VVC_ALF_DOT_LANES]; FIXED_FILTER_COUNT],
+}
+
+impl Default for DecideScratch {
+    fn default() -> Self {
+        Self {
+            ctbs: Vec::new(),
+            samples: Vec::new(),
+            weights: FIXED_FILTERS.map(|filter| filter_weights(&filter)),
+        }
+    }
+}
+
+/// The per-CTB choice, given the CTBs' statistics and the bank (if any).
+struct Chooser<'a> {
+    dsp: &'a Dsp,
+    columns: usize,
+    units: Units,
+    contexts: &'a Contexts,
+    ctbs: &'a [CtbStatistics],
+}
+
+impl Chooser<'_> {
+    /// Each CTB's cheapest filters (raster order, so that the flag contexts
+    /// follow the left and upper choices) with the slice's APS bank
+    /// `signalled`, and their summed cost (the bank's own bits aside).
+    fn choose(&self, signalled: Option<&SignalledFilters>, fixed: bool) -> (Vec<CtbAlf>, f64) {
+        let lambda = self.units.lambda;
+        let bits = |c: crate::contexts::Context, value: bool| f64::from(c.bits(value));
+        let use_aps = |value: bool| {
+            if signalled.is_some() {
+                bits(self.contexts.alf_use_aps, value)
+            } else {
+                0.
+            }
+        };
+        let weights: Option<Vec<[i32; VVC_ALF_DOT_LANES]>> = signalled.map(|bank| {
+            (0..CLASSES)
+                .map(|class| filter_weights(bank.filter(class)))
+                .collect()
+        });
+        let mut decisions: Vec<CtbAlf> = Vec::with_capacity(self.ctbs.len());
+        let mut total = 0.;
+        for (index, statistics) in self.ctbs.iter().enumerate() {
+            let left = (index % self.columns > 0).then(|| decisions[index - 1]);
+            let up = (index >= self.columns).then(|| decisions[index - self.columns]);
+            let flag = self.contexts.alf_ctb[flag_context(left, up)];
+            let mut best = (None, lambda * bits(flag, false));
+            if statistics.candidate {
+                let on = lambda * bits(flag, true);
+                let fixed_bits = lambda * (f64::from(FIXED_SET_BITS) + use_aps(false));
+                for (set, &change) in (0..).zip(&statistics.fixed).filter(|_| fixed) {
+                    let cost = change as f64 * self.units.error_scale + on + fixed_bits;
+                    if cost < best.1 {
+                        best = (Some(CtbFilter::Fixed(set)), cost);
+                    }
+                }
+                if let Some(weights) = &weights {
+                    let change: i64 = statistics
+                        .classes
+                        .iter()
+                        .zip(weights)
+                        .filter(|(s, _)| s.count > 0)
+                        .map(|(s, w)| self.dsp.vvc_alf_dot(w, &s.gram))
+                        .sum();
+                    let cost = change as f64 * self.units.error_scale + on + lambda * use_aps(true);
+                    if cost < best.1 {
+                        best = (Some(CtbFilter::Signalled), cost);
+                    }
+                }
+            }
+            total += best.1;
+            decisions.push(best.0);
+        }
+        (decisions, total)
+    }
+}
+
+/// The APS bank derived from the class statistics of the CTBs `chosen`
+/// selects.
+fn alf_aps_bank(ctbs: &[CtbStatistics], chosen: &[bool], units: Units) -> Option<SignalledFilters> {
+    let mut grams: Vec<Option<Gram>> = vec![None; CLASSES];
+    for (statistics, _) in ctbs.iter().zip(chosen).filter(|&(s, &c)| s.candidate && c) {
+        for (sum, class) in grams.iter_mut().zip(&statistics.classes) {
+            if class.count > 0 {
+                let sum = sum.get_or_insert([0; VVC_ALF_DOT_LANES]);
+                for (s, &g) in sum.iter_mut().zip(&class.gram) {
+                    *s += i64::from(g);
+                }
+            }
+        }
+    }
+    crate::alf_aps::derive(&grams, units)
 }

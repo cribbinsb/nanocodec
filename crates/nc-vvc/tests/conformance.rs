@@ -531,3 +531,59 @@ fn turning_texture(width: usize, height: usize, frame: usize) -> Picture {
     }
     source
 }
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn adaptive_loop_filter_matches_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Signalled (APS) filters with and without the fixed sets, and the
+    // fixed sets alone; blurred moving texture so that filtering pays,
+    // both CTU sizes (virtual boundaries), a picture edge inside a CTU.
+    let mut signalled_pictures = 0;
+    for ctu in CTU_SIZES {
+        for (aps, fixed) in [(1., 1.), (1., 0.), (0., 1.)] {
+            for qp in [27, 37, 45] {
+                let (width, height) = (200, 136);
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.params.set("vvc.alf", 1.);
+                c.params.set("vvc.alf_aps", aps);
+                c.params.set("vvc.alf_fixed_sets", fixed);
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..4 {
+                    let mut source = Picture::new(width, height, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                                let u = (x + frame * 2) as f32;
+                                let wave =
+                                    (u * 0.7).sin() * 40. + (y as f32 * 0.45 + u * 0.2).cos() * 30.;
+                                *p = (128. + wave + ((x * 7 + y * 3) % 11) as f32) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source).data;
+                    // Prefix APS NAL units (type 17) in the Annex B packet.
+                    signalled_pictures += usize::from(
+                        packet
+                            .windows(5)
+                            .any(|w| w[..4] == [0, 0, 1, 0] && w[4] >> 3 == 17),
+                    );
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(a == b, "ctu{ctu} aps{aps} fixed{fixed} qp{qp} frame{frame}");
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+    assert!(signalled_pictures > 0, "no picture signalled ALF filters");
+}

@@ -17,6 +17,8 @@ use nc_dsp::Dsp;
 // than allocate and gather the same clamped samples for every boundary CU.
 const REFERENCE_BORDER: usize = 4;
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+/// ALF APS ids (`aps_adaptation_parameter_set_id` of ALF APSs: 0..=7).
+const ALF_APS_IDS: usize = 8;
 /// Our SPS's fixed prefix (`headers::sps_head`): IDs, chroma format, CTU
 /// size and PTL without GCI or sub-profiles; the CTU size follows the IDs
 /// and chroma format (§7.3.2.4).
@@ -46,6 +48,8 @@ pub struct Decoder {
     /// Parameter NALs awaiting the next single-slice picture in the streaming API.
     pending: Vec<u8>,
     adaptation: [[Option<Box<crate::decoder_headers::Adaptation>>; 8]; 3],
+    /// Our own streams' luma ALF APS banks, by APS id.
+    alf_banks: [Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
     picture_header: Option<Box<crate::decoder_headers::PictureHeader>>,
     general_sequence: Option<Box<crate::decoder_headers::Sequence>>,
     general_picture: Option<Box<crate::decoder_headers::PictureParameters>>,
@@ -306,6 +310,15 @@ impl Decoder {
                     reader.finish(false)?;
                     self.picture_header = Some(Box::new(header));
                 }
+                headers::PREFIX_APS_NUT if picture.is_none() && self.general_sequence.is_none() => {
+                    let aps = crate::decoder_headers::Adaptation::parse(&rbsp)?;
+                    let bank = crate::alf_aps::SignalledFilters::from_adaptation(&aps)
+                        .ok_or(DecodeError::Unsupported("VVC APS outside the subset"))?;
+                    *self
+                        .alf_banks
+                        .get_mut(usize::from(aps.id))
+                        .ok_or(DecodeError::Malformed("VVC ALF APS id"))? = Some(Box::new(bank));
+                }
                 17 | 18 if self.general_sequence.is_some() => {
                     let parameters = crate::decoder_headers::Adaptation::parse(&rbsp)?;
                     let kind = parameters.kind();
@@ -349,6 +362,7 @@ impl Decoder {
                         self.tools,
                         predicted,
                         self.reference.as_ref(),
+                        &self.alf_banks,
                         self.next_poc,
                         &self.dsp,
                         &mut self.pictures,
@@ -507,6 +521,42 @@ fn read_colour(r: &mut BitReader<'_>) -> Result<nc_common::ColourInfo> {
     Ok(colour)
 }
 
+/// The slice header's ALF syntax (`None` without ALF in the SPS) and the
+/// luma APS bank it names, if any.
+fn slice_alf<'b>(
+    r: &mut BitReader<'_>,
+    tools: headers::Tools,
+    alf_banks: &'b [Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
+) -> Result<(
+    Option<headers::SliceAlf>,
+    Option<&'b crate::alf_aps::SignalledFilters>,
+)> {
+    let alf = if tools.alf {
+        Some(if r.read_bit()? {
+            let aps = match r.read_bits(headers::APS_ID_BITS)? {
+                0 => None,
+                1 => Some(r.read_bits(headers::APS_ID_BITS)? as u8),
+                _ => return Err(DecodeError::Unsupported("VVC ALF APS count")),
+            };
+            r.skip_bits(2)?; // Cb and Cr flags, validated by the canonical header
+            headers::SliceAlf::On { aps }
+        } else {
+            headers::SliceAlf::Off
+        })
+    } else {
+        None
+    };
+    let bank = match alf {
+        Some(headers::SliceAlf::On { aps: Some(id) }) => Some(
+            alf_banks[usize::from(id)]
+                .as_deref()
+                .ok_or(DecodeError::Malformed("missing VVC ALF APS"))?,
+        ),
+        _ => None,
+    };
+    Ok((alf, bank))
+}
+
 /// What the decoder keeps from an accepted SPS.
 struct SequenceInfo {
     geometry: headers::Geometry,
@@ -522,6 +572,7 @@ fn decode_slice(
     tools: headers::Tools,
     inter_frame: bool,
     reference: Option<&Picture>,
+    alf_banks: &[Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
     next_poc: Option<u8>,
     dsp: &Dsp,
     pictures: &mut PictureRecycler,
@@ -541,15 +592,7 @@ fn decode_slice(
     } else {
         r.skip_bits(1)?; // no-output flag
     }
-    let alf = if tools.alf {
-        let enabled = r.read_bit()?;
-        if enabled {
-            r.skip_bits(headers::SLICE_ALF_BITS)?; // validated by the canonical header
-        }
-        Some(enabled)
-    } else {
-        None
-    };
+    let (alf, bank) = slice_alf(&mut r, tools, alf_banks)?;
     if inter_frame {
         r.skip_bits(6)?; // local RPL0/RPL1
     }
@@ -601,7 +644,7 @@ fn decode_slice(
                 left,
                 up,
             )?);
-            if alf == Some(true) {
+            if matches!(alf, Some(headers::SliceAlf::On { .. })) {
                 let index = alf_decisions.len();
                 let left = (x > 0).then(|| alf_decisions[index - 1]);
                 let up = (y > 0).then(|| alf_decisions[index - columns]);
@@ -609,8 +652,8 @@ fn decode_slice(
                     slice.reader,
                     slice.contexts,
                     None,
-                    left,
-                    up,
+                    (left, up),
+                    bank.is_some(),
                 )?);
             }
             slice.motion.begin_ctu(x);
@@ -626,8 +669,11 @@ fn decode_slice(
     crate::filter::apply(dsp, &mut picture, &motion, [qp, chroma_qp.map(qp)]);
     crate::sao::apply(dsp, &mut picture, &sao, ctu);
     if alf_decisions.iter().any(Option::is_some) {
-        crate::alf::Analysis::new(dsp, &picture, ctu, |ctb| alf_decisions[ctb].is_some())
-            .apply(&mut picture, &alf_decisions);
+        crate::alf::Analysis::new(dsp, &picture, ctu, |ctb| alf_decisions[ctb].is_some()).apply(
+            &mut picture,
+            &alf_decisions,
+            bank,
+        );
     }
     Ok((picture, poc))
 }
