@@ -1378,6 +1378,8 @@ there; CPU = Jetson instructions vs AV1 Fast, 150 f, crowd / bodycam):
 | F10 (F5 without sub-pel gates and key cuts) | −6.4 / −7.0 | 1.64 / 1.45 | worst NEG +4.0 |
 | **F12 = av2-fast** (F10 + sub-pel gates on non-base frames) | −5.7 / −6.4 | 1.55 / 1.36 (cycles 1.44 / 1.31) | worst NEG +5.1 |
 | F13 (F12 + key K1, skip 16, non-base window 2 and row step 2) | +0.1 / −0.5 | ~−4% | pan class +7.7 |
+| F14 (F12 + non-base deblocking off, `nonbase.av2.deblock` 0) | −1.5 / −2.5 | −6.2% vs F12 | pan class +3.9, worst Y/NEG |
+| F15 (F12 + non-base `p_tx_split` 0) | −4.4 / −5.9 | −3.5% vs F12 | pan class +3.5, worst NEG +8.1 |
 
 Key-frame cuts cost static and worst-frame quality (≈3% J against AV1
 Fast for ~3% CPU over 150 frames); deblocking off costs ~8% in the
@@ -1395,7 +1397,8 @@ AV2 Default costs 2.1-2.25x AV1 Fast, and every bundle that reaches
 structural speed in exact work (deblock, CDEF apply, the coefficient
 walk, the key-frame intra search) or a cheaper trellis-free quantiser.
 Non-base effort works for AV2 since 8158f7a3 (the backend used to reject
-`nonbase.*`).
+`nonbase.*`), and every `av2.*` setting may take a non-base value since
+4f4a3aa5 (`FRAME_PARAM_SPECS`; gate OK with non-base deblocking and CDEF).
 
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
