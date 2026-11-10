@@ -961,19 +961,17 @@ impl<B: CodecBackend> Encoder<B> {
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
             };
-            let mut reuse = self.reuse.take();
-            if let Some(term) = reuse.as_mut() {
+            if let Some(term) = self.reuse.as_mut() {
                 term.plan(&frame);
             }
-            let offsets = reuse.as_ref().map(ReuseTerm::offsets);
+            let offsets = self.reuse.as_ref().map(ReuseTerm::offsets);
             if let Some(aq) = self.aq.as_mut() {
                 aq.plan(&analysis.pre, motion, offsets);
             } else if key {
                 // Without block quantizers a key carries the reuse term as
                 // one frame offset.
-                key_reuse_offset = reuse.as_ref().map_or(0., ReuseTerm::frame_offset);
+                key_reuse_offset = self.reuse.as_ref().map_or(0., ReuseTerm::frame_offset);
             }
-            self.reuse = reuse;
         }
         self.block_offsets.clear();
         let mut plan = self.frame_plan(

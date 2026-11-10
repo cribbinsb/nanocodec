@@ -638,7 +638,7 @@ param_group! {
         key_cap_gop: 0.0, [0.0, 1.0],
             "rate control: most bits a key may take, as a share of its repayment phase's bits (the key period, at most the repay horizon; 0 = none): lower keeps short GOPs of static content on target, where the key level floor would otherwise spend the whole GOP on the key",
         key_repay_seconds: 10.0, [0.1, 60.0],
-            "rate control: longest time over which a periodic key's extra bits are repaid by the following P frames (the key period if shorter): lower recovers sooner after a key in long or single-key streams",
+            "rate control: longest time over which a key's extra bits are repaid by the following P frames (the key period if shorter): lower recovers sooner after a key in long or single-key streams",
         // x264's rate control does the same: its QP may reach 69 for
         // analysis while the coded QP stops at 51, which is how it reaches
         // targets our H.264 overshoots by 70% with every P frame at QP 51.

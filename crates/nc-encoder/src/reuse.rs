@@ -10,18 +10,21 @@
 //! every 8x8 cell's reconstruction error after every frame and makes the
 //! long-run quality a fixed point the encoder returns to:
 //!
-//! - **Target.** A cell's long-run quality is the better of what it has
-//!   achieved since its content last changed (`best`: the lowest error since
-//!   the source moved by more than that error) and what coding it at the
-//!   inter level would deliver: the error of its last coding scaled by the
-//!   squared ratio of the steps (distortion grows with the squared step).
-//!   The first restores content a later frame degraded; the second lifts
-//!   content that never was coded well (a starved first key).
-//! - **Gate.** An inter frame refines a quantizer square while its still
-//!   cells together are worse than their targets, beyond their source's own
-//!   frame-to-frame change (sensor noise: a copy holds an earlier frame's).
-//!   Once refined the gate closes and the cells are copied for free, so the
-//!   term costs nothing where nothing degraded.
+//! - **Target.** A cell's long-run quality is the better of what it had
+//!   before a coding made it markedly worse (`restore`: the error before a
+//!   jump beyond the measurement spread, kept until the cell is back or its
+//!   source moves) and what coding it at the inter level would deliver: the
+//!   error of its last coding scaled by the squared ratio of the steps
+//!   (distortion grows with the squared step). The first restores content
+//!   a later frame degraded; the second lifts content that never was coded
+//!   well (a starved first key). Slow drift is not a jump and is left
+//!   alone: refining it on `crowd_pp22_027` re-refined a fifth of the still
+//!   cells every frame (H.264 600 kbps: -0.55 dB at equal rate).
+//! - **Gate.** An inter frame refines a quantizer square while any of its
+//!   still cells is worse than its target beyond the measurement spread
+//!   and its source's own frame-to-frame change (sensor noise: a copy holds
+//!   an earlier frame's). Once refined the gate closes and the cells are
+//!   copied for free, so the term costs nothing where nothing degraded.
 //! - **Price.** A block reused by `R` later frames carries its distortion
 //!   into each of them while its bits are paid once: minimising
 //!   `D·(1 + R) + λ·bits` is the frame's problem at `λ / (1 + R)`, and since
@@ -33,8 +36,8 @@
 //!   length), never past the next scheduled key. The step never goes below
 //!   the cell's noise, which the next frame replaces.
 //! - **Keys** code every block again: a still cell gets the step that keeps
-//!   its target (the inter level's step where the target is the level's),
-//!   no finer than its price.
+//!   it no worse than it is (or its target, if better), no finer than its
+//!   price.
 //!
 //! Measured: `crates/nc-cli/tests/static_recovery.rs`; the looped waterfall
 //! in `docs/handoff/rate-control.md`.
@@ -62,14 +65,14 @@ const UNIFORM_NOISE_PER_SQUARED_STEP: f64 = 1. / 12.;
 /// Gaussian (`π/2`): turns a cell's frame-to-frame SAD into the mean
 /// squared change of its source.
 const GAUSSIAN_SQUARE_PER_SQUARED_ABS: f64 = std::f64::consts::FRAC_PI_2;
-/// Spread allowed above a cell's best error before it counts as degraded:
-/// three standard deviations of a mean squared error over a cell's 64
-/// samples (a Gaussian error's square has relative deviation `sqrt(2)`, so
-/// the mean of 64 has `sqrt(2/64)`). Copies of an unchanged reconstruction
-/// fluctuate within it with the source's noise; a degraded re-coding (the
-/// looped waterfall's periodic key: 3.5x) is far outside it.
-const BEST_TOLERANCE: f64 = 1. + TOLERANCE_SIGMAS * std::f64::consts::SQRT_2 / CELL as f64;
-/// Standard deviations of [`BEST_TOLERANCE`].
+/// Spread of a cell's error measurement: three standard deviations of a
+/// mean squared error over a cell's 64 samples (a Gaussian error's square
+/// has relative deviation `sqrt(2)`, so the mean of 64 has `sqrt(2/64)`).
+/// Copies of an unchanged reconstruction fluctuate within it with the
+/// source's noise; a degraded re-coding (the looped waterfall's periodic
+/// key: 3.5x) is far outside it.
+const SPREAD: f64 = 1. + TOLERANCE_SIGMAS * std::f64::consts::SQRT_2 / CELL as f64;
+/// Standard deviations of [`SPREAD`].
 const TOLERANCE_SIGMAS: f64 = 3.;
 /// Independent noise realisations in a cell's frame-to-frame change (its
 /// source's noise variance is half the change).
@@ -120,8 +123,9 @@ pub(crate) struct ReuseTerm {
     /// Mean squared luma error of every cell's reconstruction against its
     /// source after the last coded frame; empty before the first.
     error: Vec<f64>,
-    /// The lowest such error since the cell's source last changed by more.
-    best: Vec<f64>,
+    /// The error to restore every cell to: what it had before a coding
+    /// made it worse beyond [`SPREAD`]; infinite when nothing is owed.
+    restore: Vec<f64>,
     /// Error and sample step of every cell's last coding (key frames and
     /// refinements; other inter frames copy still cells).
     coded_error: Vec<f64>,
@@ -142,7 +146,7 @@ impl ReuseTerm {
             square_log2: block_qp_log2.map(|log2| log2.saturating_sub(CELL_LOG2)),
             cols: 0,
             error: Vec::new(),
-            best: Vec::new(),
+            restore: Vec::new(),
             coded_error: Vec::new(),
             coded_step: Vec::new(),
             change: Vec::new(),
@@ -188,10 +192,10 @@ impl ReuseTerm {
         let at_level = |cell: usize| {
             self.coded_error[cell] * (frame.sample_step / self.coded_step[cell]).powi(2)
         };
-        let target = |cell: usize| self.best[cell].min(at_level(cell));
-        // Both are noisy measurements (the best is a minimum of them): a
-        // copy is worse than its target only beyond their spread.
-        let degraded_from = |cell: usize| target(cell) * BEST_TOLERANCE;
+        let target = |cell: usize| self.restore[cell].min(at_level(cell));
+        // A copy is worse than its target only beyond the measurements'
+        // spread.
+        let degraded_from = |cell: usize| target(cell) * SPREAD;
         // A still cell's price: its reuse-weighted offset, never finer than
         // the step whose quantisation noise is its source's own noise.
         let price = |cell: usize| {
@@ -211,21 +215,25 @@ impl ReuseTerm {
                     .filter_map(|cell| price(cell).map(|p| (cell, p)))
                     .collect();
                 if frame.key {
-                    // Keep each cell's target, at no more than its price: the
-                    // step of its last coding scaled to the target error.
+                    // Keep each cell no worse than it is (or at its target),
+                    // at no more than its price: the step of its last coding
+                    // scaled to that error.
                     for (cell, price) in cells {
+                        let keep = self.error[cell].min(target(cell));
                         let keep_step = self.coded_step[cell]
-                            * (target(cell) / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
+                            * (keep / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
                         let keep = offset_to(keep_step, frame.sample_step);
                         self.offsets[cell] = price.max(keep.min(0.));
                     }
                     continue;
                 }
-                let excess: f64 = cells
+                // The square shares one quantizer: refine it when any still
+                // cell in it is degraded (the others, already at their
+                // target, quantise to little more at the finer step).
+                let degraded = cells
                     .iter()
-                    .map(|&(cell, _)| self.error[cell] - degraded_from(cell) - self.change[cell])
-                    .sum();
-                if excess > 0. {
+                    .any(|&(cell, _)| self.error[cell] > degraded_from(cell) + self.change[cell]);
+                if degraded {
                     for (cell, price) in cells {
                         self.offsets[cell] = price;
                     }
@@ -252,9 +260,9 @@ impl ReuseTerm {
             recon.plane(PlaneIndex::Y).view(),
         );
         let (cols, rows) = (width.div_ceil(CELL), height.div_ceil(CELL));
-        let fresh = self.cols != cols || self.best.len() != cols * rows;
+        let fresh = self.cols != cols || self.restore.len() != cols * rows;
         self.cols = cols;
-        self.error.clear();
+        let previous = std::mem::take(&mut self.error);
         for row in 0..rows {
             for col in 0..cols {
                 let (x, y) = (col * CELL, row * CELL);
@@ -265,7 +273,8 @@ impl ReuseTerm {
             }
         }
         if fresh {
-            self.best.clone_from(&self.error);
+            self.restore.clear();
+            self.restore.resize(self.error.len(), f64::INFINITY);
             self.coded_error.clone_from(&self.error);
             self.coded_step.clear();
             self.coded_step.resize(self.error.len(), coded.sample_step);
@@ -279,11 +288,23 @@ impl ReuseTerm {
                 self.coded_step[cell] = coded.sample_step * step_ratio(offset);
             }
         }
-        for (cell, (best, &error)) in self.best.iter_mut().zip(&self.error).enumerate() {
-            // A source that moved by more than the best error makes that
-            // reconstruction history meaningless: start again from now.
-            let moved = self.change.get(cell).is_none_or(|&c| c > *best);
-            *best = if moved { error } else { best.min(error) };
+        for (cell, (restore, (&error, &before))) in self
+            .restore
+            .iter_mut()
+            .zip(self.error.iter().zip(&previous))
+            .enumerate()
+        {
+            let change = self.change.get(cell).copied().unwrap_or(f64::INFINITY);
+            if change > before {
+                // The source moved by more than the old reconstruction's
+                // error: that history means nothing for the new content.
+                *restore = f64::INFINITY;
+            } else if error > before * SPREAD + change {
+                // A coding made the cell markedly worse.
+                *restore = restore.min(before);
+            } else if error <= *restore * SPREAD {
+                *restore = f64::INFINITY;
+            }
         }
     }
 }
@@ -350,9 +371,9 @@ mod tests {
     /// What coding at step 16 delivers in these tests (`Δ²/12`).
     const LEVEL: f64 = 256. / 12.;
 
-    /// A term over `error.len()` cells that has seen `best`, last coded
-    /// every cell at step 16 with error [`LEVEL`], and now measures `error`.
-    fn term(best: Vec<f64>, error: Vec<f64>) -> ReuseTerm {
+    /// A term over `error.len()` cells owed `restore`, that last coded
+    /// every cell at step 16 with error [`LEVEL`] and now measures `error`.
+    fn term(restore: Vec<f64>, error: Vec<f64>) -> ReuseTerm {
         let cells = error.len();
         ReuseTerm {
             cols: cells,
@@ -360,7 +381,7 @@ mod tests {
             coded_error: vec![LEVEL; cells],
             coded_step: vec![16.; cells],
             error,
-            best,
+            restore,
             ..ReuseTerm::new(Some(0))
         }
     }
@@ -383,9 +404,10 @@ mod tests {
             horizon: None,
             sample_step: 16.,
         };
-        // Degraded from its best (5 -> 9), worse than the level (50), at
-        // its best (5), and degraded but not still.
-        let mut t = term(vec![5., 50., 5., 5.], vec![9., 50., 5., 50.]);
+        // Owed 5 at 9, worse than the level (50), owed 5 at 5, and owed 5 at
+        // 50 but not still.
+        let inf = f64::INFINITY;
+        let mut t = term(vec![5., inf, 5., 5.], vec![9., 50., 5., 50.]);
         t.plan(&frame);
         let price = reuse_offset(3.);
         assert_eq!(t.offsets(), &[price, price, 0., 0.]);
@@ -414,9 +436,10 @@ mod tests {
             horizon: Some(3),
             sample_step: 16.,
         };
-        // Best 21.3/4 needs half the step (-6, the price at reuse 3); best
-        // 21.3/64 would need an eighth, more than the price allows.
-        let mut t = term(vec![LEVEL / 4., LEVEL / 64., 1.], vec![1.; 3]);
+        // Error 21.3/4 needs half the step to keep (-6, the price at reuse
+        // 3); 21.3/64 would need an eighth, more than the price allows.
+        let inf = f64::INFINITY;
+        let mut t = term(vec![inf; 3], vec![LEVEL / 4., LEVEL / 64., 1.]);
         t.plan(&frame);
         let offsets = t.offsets();
         assert!((offsets[0] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
@@ -425,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn the_best_error_restarts_when_the_source_moves() {
+    fn a_jump_is_owed_until_restored_or_the_source_moves() {
         let dsp = Dsp::new();
         let source = Picture::new(8, 8, 0).unwrap();
         let mut recon = Picture::new(8, 8, 0).unwrap();
@@ -438,14 +461,17 @@ mod tests {
                 sample_step: 16.,
             };
             t.observe(&dsp, (&source, &recon), (8, 8), coded);
+            t.restore[0]
         };
-        // Error 4, then a better 1: the best follows the minimum...
-        code(&mut t, 2, 0.);
-        code(&mut t, 1, 0.);
-        code(&mut t, 2, 0.);
-        assert_eq!((t.error[0], t.best[0]), (4., 1.));
-        // ...until the source moves by more than it.
-        code(&mut t, 2, 9.);
-        assert_eq!(t.best[0], 4.);
+        assert_eq!(code(&mut t, 1, 0.), f64::INFINITY);
+        // Error 1 -> 1.21 is within the spread, 1 -> 9 a jump...
+        assert_eq!(code(&mut t, 1, 0.), f64::INFINITY);
+        assert_eq!(code(&mut t, 3, 0.), 1.);
+        // ...owed while it lasts, cleared once restored...
+        assert_eq!(code(&mut t, 3, 0.), 1.);
+        assert_eq!(code(&mut t, 1, 0.), f64::INFINITY);
+        // ...or once the source moves by more than the old error.
+        assert_eq!(code(&mut t, 3, 0.), 1.);
+        assert_eq!(code(&mut t, 3, 20.), f64::INFINITY);
     }
 }

@@ -445,9 +445,9 @@ pub(crate) struct RateController {
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
     fullness: f64,
-    /// Outstanding nominal periodic-key allocation, amortized by subsequent Ps.
-    /// Subtracting it from actual target debt prevents expected key bursts from
-    /// causing a second, unintended quality penalty on the following frames.
+    /// Outstanding key loan (what the last key borrowed), amortized by the
+    /// frames after it. Subtracting it from actual target debt keeps a key's
+    /// planned burst from a second, unintended penalty on those frames.
     scheduled_key_debt: f64,
     last_index: u64,
     occupancy: f64,
@@ -622,7 +622,7 @@ impl RateController {
     fn uniform_budget(&self) -> f64 {
         self.settings.config.target_bps as f64 / self.frame_fps
     }
-    /// Frames over which a periodic key's loan is repaid: the key period,
+    /// Frames over which a key's loan is repaid: the key period,
     /// capped at `rate.key_repay_seconds` so very long or infinite periods
     /// (single-key streams, intra refresh) still repay the first key.
     fn repay_frames(&self) -> u32 {
