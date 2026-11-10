@@ -27,6 +27,8 @@ impl Parser<'_> {
             mip: None,
             reference_line: 0,
             isp: None,
+            sbt: None,
+            prof: self.sequence.tools.prof && !self.header.picture.motion.prof_disabled,
             lfnst: 0,
             mts: 0,
             luma_mode: intra::PLANAR,
@@ -51,6 +53,7 @@ impl Parser<'_> {
         if intra && (channel != 0 || combined) {
             self.chroma_prediction(r, &mut unit)?;
         }
+        self.sbt_mode(r, &mut unit)?;
         self.residuals(r, &mut unit)?;
         self.transform_selection(r, &mut unit)?;
         self.finish_unit(unit);

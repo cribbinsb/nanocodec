@@ -8,6 +8,22 @@ struct EdgeBlock<'a> {
     transform: &'a Transform,
 }
 
+impl EdgeBlock<'_> {
+    fn bounds(&self, channel: usize) -> (usize, usize, usize, usize) {
+        if let Some(selection) = self.unit.sbt
+            && std::ptr::eq(self.transform, self.unit.transforms.as_ptr())
+        {
+            return selection.uncoded(self.unit.node);
+        }
+        let block = if channel == 0 {
+            self.transform.block
+        } else {
+            self.transform.chroma_block.unwrap()
+        };
+        (block.x, block.y, block.width(), block.height())
+    }
+}
+
 fn edge_blocks(units: &[Unit]) -> Vec<EdgeBlock<'_>> {
     units
         .iter()
@@ -63,12 +79,8 @@ pub(crate) fn apply(
                         continue;
                     }
                     let sizes = [p, q].map(|u| {
-                        let n = if channel == 0 {
-                            u.transform.block
-                        } else {
-                            u.transform.chroma_block.unwrap()
-                        };
-                        if horizontal { n.height() } else { n.width() }
+                        let (_, _, width, height) = u.bounds(channel);
+                        if horizontal { height } else { width }
                     });
                     let strength = strength(p, q, plane as usize, (x, y), horizontal, header);
                     if strength == 0
@@ -283,18 +295,12 @@ fn luma_lengths(
     boundary: bool,
 ) -> [usize; 2] {
     let size = |u: &EdgeBlock<'_>| {
-        if horizontal {
-            u.transform.block.height()
-        } else {
-            u.transform.block.width()
-        }
+        let (_, _, width, height) = u.bounds(0);
+        if horizontal { height } else { width }
     };
     if std::ptr::eq(p, q) {
-        let origin = if horizontal {
-            q.transform.block.y
-        } else {
-            q.transform.block.x
-        };
+        let (x, y, _, _) = q.bounds(0);
+        let origin = if horizontal { y } else { x };
         let distance = (position - origin).min(origin + size(q) - position);
         return [if distance <= 4 {
             1

@@ -317,6 +317,7 @@ impl Decoder {
             pocs.clone(),
         ));
         let references = pocs.each_ref().map(|list| references.pictures(list));
+        crate::decoder_blocks::validate_refinement(&units, &header, poc, [&pocs[0], &pocs[1]])?;
         crate::decoder_blocks::inverse_residuals(&mut units, sequence, &header, &self.dsp);
         let mut picture = crate::decoder_blocks::reconstruct(
             &units,

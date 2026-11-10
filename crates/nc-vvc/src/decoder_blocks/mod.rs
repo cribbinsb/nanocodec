@@ -13,6 +13,7 @@ pub(crate) struct Parsed {
     pub units: Vec<Unit>,
     pub filters: Vec<filter_syntax::CtuFilters>,
 }
+mod sbt;
 mod skip_coeff;
 pub(super) use deblock::apply as deblock;
 mod reconstruct;
@@ -25,6 +26,8 @@ mod amvp_syntax;
 mod initialization;
 mod inter_models;
 mod inter_prediction;
+mod prof;
+pub(crate) use prof::validate_refinement;
 mod inter_syntax;
 mod intra_syntax;
 mod isp;
@@ -75,6 +78,8 @@ pub(super) struct Unit {
     mip: Option<(u8, bool)>,
     reference_line: u8,
     isp: Option<crate::isp::Split>,
+    sbt: Option<sbt::Sbt>,
+    prof: bool,
     lfnst: u8,
     mts: u8,
     luma_mode: u8,
@@ -99,6 +104,7 @@ struct Parser<'a> {
     ref_index: [Context; 2],
     inter_models: inter_models::Models,
     transform_models: transform_syntax::Models,
+    sbt_models: sbt::Models,
 }
 
 /// Decode supported general I/P syntax before reconstruction. Unsupported tools
@@ -145,6 +151,7 @@ pub(super) fn parse_filtered(
         skip_coefficients: skip_coeff::Models::new(qp, init_kind),
         intra_models: intra_syntax::Models::new(qp, init_kind),
         transform_models: transform_syntax::Models::new(qp, init_kind),
+        sbt_models: sbt::Models::new(qp, init_kind),
         constraint: initialization::bank([[25, 20], [25, 12], [35, 35]], [1, 0], qp, init_kind),
         ref_index: initialization::bank([[5, 35], [20, 35], [35, 35]], [0, 4], qp, init_kind),
         cclm: initialization::bank([[26, 27], [34, 27], [59, 27]], [4, 9], qp, init_kind),
@@ -208,13 +215,7 @@ pub(super) fn parse_filtered(
     })
 }
 fn validate_tools(s: &Sequence, p: &PictureParameters, h: &SliceHeader) -> Result<()> {
-    if h.kind != 2
-        && (s.tools.sbt
-            || s.tools.weighted.contains(&true)
-            || s.tools.wraparound
-            || !h.picture.motion.bdof_disabled
-            || !h.picture.motion.dmvr_disabled
-            || !h.picture.motion.prof_disabled)
+    if h.kind != 2 && (s.tools.weighted.contains(&true) || s.tools.wraparound)
         || !h.picture.output
         || h.picture.gdr
         || !s.tools.ladf.is_empty()
@@ -380,5 +381,7 @@ mod extended_tests;
 #[cfg(test)]
 mod b_reconstruction_tests;
 
+#[cfg(test)]
+mod general_inter_tests;
 #[cfg(test)]
 mod general_tools_tests;

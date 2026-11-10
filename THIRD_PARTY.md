@@ -577,3 +577,10 @@ LMCS and nonlinear/chroma ALF implementations use `CABACReader`, `UnitTools`,
 `TrQuant`, `IntraPrediction`, `Reshape`, `Buffer` and `AdaptiveLoopFilter` as
 arithmetic and syntax references. Independent transform fixtures and official
 picture-region fingerprints were captured from that reference decoder.
+
+SBT coding/zero-out constraints and decoder affine PROF refinement in
+`nc-vvc/src/decoder_blocks/` and `nc-dsp/src/vvc_optical_flow.rs` use the same
+BSD-Clear VVdeC `CABACReader`, `UnitTools`, `TrQuant` and `InterPrediction`
+references. `nc-vvc/src/affine.rs` shares the model derivatives and normative
+bidirectional reference-area limit. Independent first-B-picture fingerprints
+are captured from VVdeC, with decoded output streamed into hashes.

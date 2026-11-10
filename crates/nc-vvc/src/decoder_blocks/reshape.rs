@@ -11,9 +11,6 @@ pub(crate) fn model(
     if !header.lmcs {
         return Ok(None);
     }
-    if header.kind != 2 {
-        return Err(DecodeError::Unsupported("VVC inter LMCS reconstruction"));
-    }
     let id = header
         .picture
         .lmcs

@@ -101,6 +101,9 @@ fn primary_kinds(unit: &Unit, sequence: &Sequence) -> [VvcTransformKind; 2] {
     if !mts[0] || (unit.isp.is_some() && unit.lfnst != 0) {
         return [Dct2; 2];
     }
+    if let Some(selection) = unit.sbt {
+        return selection.primary(unit.node);
+    }
     let implicit = unit.inter.is_none() && !mts[1] && unit.lfnst == 0 && unit.mip.is_none();
     if implicit || unit.isp.is_some() {
         let block = unit.transforms[0].block;

@@ -14,8 +14,9 @@ CodingToolsSets_A/B, QUANT_C/D and LOSSLESS_A_3 are MD5-exact, using shared DSP 
 CCLM, joint chroma, inverse transforms and both-list inter prediction. General B
 pictures include affine, temporal motion, CIIP, geometric prediction and display
 reordering. The four remaining streams’ first I pictures now match VVdeC,
-including ISP/MTS/LFNST, 64×64 transforms, LMCS and chroma ALF. Their advanced
-B-picture tools remain;
+including ISP/MTS/LFNST, 64×64 transforms, LMCS and chroma ALF. SBT and affine
+PROF also reconstruct each remaining stream’s first B picture exactly, and all
+196 pictures parse. BDOF/DMVR remain;
 see [decoder handoff](handoff/vvc-decoder-conformance.md).
 
 **Experimental H.266/VVC (2026-11-09, isolated branch):**

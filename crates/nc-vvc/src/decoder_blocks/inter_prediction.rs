@@ -89,6 +89,17 @@ pub(super) fn predict(
             );
         }
     }
+    combine(dsp, motion, &samples[0], &samples[1], size, out);
+}
+pub(super) fn combine(
+    dsp: &Dsp,
+    motion: Motion,
+    first: &[i16],
+    second: &[i16],
+    size: (usize, usize),
+    out: &mut [u8],
+) {
+    let (w, h) = size;
     let weights = match motion.lists {
         [Some(_), None] => HevcWeights {
             w0: 1,
@@ -113,9 +124,9 @@ pub(super) fn predict(
         }
     };
     let mut destination = PlaneViewMut::new(out, w, w, h).unwrap();
-    dsp.hevc_weighted_prediction(weights, &samples[0], &samples[1], &mut destination);
+    dsp.hevc_weighted_prediction(weights, first, second, &mut destination);
 }
-fn precision(
+pub(super) fn precision(
     dsp: &Dsp,
     reference: &nc_common::Plane,
     (x, y): (usize, usize),
@@ -212,10 +223,26 @@ pub(super) fn predict_unit(
         predict(dsp, references, motion, (plane, false), position, size, out);
         return;
     }
+    affine(dsp, references, unit, motion, (plane, block), out);
+}
+
+fn affine(
+    dsp: &Dsp,
+    references: [&[&Picture]; 2],
+    unit: &super::Unit,
+    motion: Motion,
+    (plane, block): (PlaneIndex, nc_encoder::Block),
+    out: &mut [u8],
+) {
+    let chroma = usize::from(plane != PlaneIndex::Y);
+    let position = (block.x >> chroma, block.y >> chroma);
+    let size = (block.width() >> chroma, block.height() >> chroma);
     let n = unit.node;
-    let fields = unit
-        .affine_models
-        .map(|m| m.map(|m| m.field(n.width, n.height)));
+    let fields = unit.affine_models.map(|m| {
+        m.map(|m| {
+            m.field_for_prediction(n.width, n.height, motion.lists.iter().all(Option::is_some))
+        })
+    });
     for y in (0..size.1).step_by(4) {
         for x in (0..size.0).step_by(4) {
             let (col, row) = (
@@ -244,15 +271,26 @@ pub(super) fn predict_unit(
                 }
             }
             let mut pixels = [0; 16];
-            predict(
-                dsp,
-                references,
-                local,
-                (plane, true),
-                (position.0 + x, position.1 + y),
-                (4, 4),
-                &mut pixels,
-            );
+            if unit.prof && chroma == 0 {
+                super::prof::predict(
+                    dsp,
+                    references,
+                    local,
+                    fields,
+                    (position.0 + x, position.1 + y),
+                    &mut pixels,
+                );
+            } else {
+                predict(
+                    dsp,
+                    references,
+                    local,
+                    (plane, true),
+                    (position.0 + x, position.1 + y),
+                    (4, 4),
+                    &mut pixels,
+                );
+            }
             for dy in 0..4 {
                 out[(y + dy) * size.0 + x..(y + dy) * size.0 + x + 4]
                     .copy_from_slice(&pixels[dy * 4..dy * 4 + 4]);

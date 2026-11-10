@@ -301,10 +301,11 @@ pub(super) fn at(unit: &Unit, x: usize, y: usize) -> Option<Motion> {
             },
         };
     }
+    let bidirectional = motion.lists.iter().all(Option::is_some);
     for (vector, model) in motion.lists.iter_mut().zip(unit.affine_models) {
         if let (Some(vector), Some(model)) = (vector, model) {
             vector.vector = model
-                .field(n.width, n.height)
+                .field_for_prediction(n.width, n.height, bidirectional)
                 .at((x - n.x) / 4, (y - n.y) / 4);
         }
     }

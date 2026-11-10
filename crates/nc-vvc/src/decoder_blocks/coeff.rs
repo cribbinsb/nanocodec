@@ -137,6 +137,7 @@ fn last_prefix(
     models: &mut [Context],
     side: usize,
     channel: usize,
+    limit_side: usize,
 ) -> Result<usize> {
     let log2 = side.ilog2() as usize;
     let offset = if channel == 0 {
@@ -149,7 +150,10 @@ fn last_prefix(
     } else {
         (side >> 3).min(2)
     };
-    let limit = GROUP_START.iter().rposition(|&v| v < side.min(32)).unwrap();
+    let limit = GROUP_START
+        .iter()
+        .rposition(|&v| v < limit_side.min(32))
+        .unwrap();
     let mut group = 0;
     while group < limit && r.bin(&mut models[offset + (group >> shift)])? {
         group += 1;
@@ -171,9 +175,22 @@ fn last_position(
     height: usize,
     channel: usize,
     scan: &Scan,
+    zero_out: bool,
 ) -> Result<usize> {
-    let gx = last_prefix(r, &mut models.common.last_x[channel], width, channel)?;
-    let gy = last_prefix(r, &mut models.common.last_y[channel], height, channel)?;
+    let gx = last_prefix(
+        r,
+        &mut models.common.last_x[channel],
+        width,
+        channel,
+        if zero_out { width.min(16) } else { width },
+    )?;
+    let gy = last_prefix(
+        r,
+        &mut models.common.last_y[channel],
+        height,
+        channel,
+        if zero_out { height.min(16) } else { height },
+    )?;
     let x = last_suffix(r, gx)?;
     let y = last_suffix(r, gy)?;
     scan.positions
@@ -266,6 +283,7 @@ pub(super) fn read(
     channel: usize,
     dependent: bool,
     hiding: bool,
+    zero_out: bool,
 ) -> Result<Vec<i32>> {
     if ![1, 2, 4, 8, 16, 32, 64].contains(&width)
         || ![1, 2, 4, 8, 16, 32, 64].contains(&height)
@@ -273,7 +291,7 @@ pub(super) fn read(
     {
         return Err(DecodeError::Unsupported("VVC residual geometry"));
     }
-    if !dependent && hiding && width == height && (4..=32).contains(&width) {
+    if !zero_out && !dependent && hiding && width == height && (4..=32).contains(&width) {
         return crate::coeff::code(
             r,
             &mut models.common,
@@ -282,7 +300,9 @@ pub(super) fn read(
             channel,
         );
     }
-    read_general(r, models, width, height, channel, dependent, hiding)
+    read_general(
+        r, models, width, height, channel, dependent, hiding, zero_out,
+    )
 }
 fn read_general(
     r: &mut Reader<'_>,
@@ -292,9 +312,10 @@ fn read_general(
     channel: usize,
     dependent: bool,
     hiding: bool,
+    zero_out: bool,
 ) -> Result<Vec<i32>> {
     let scan = Scan::new(width, height);
-    let last = last_position(r, models, width, height, channel, &scan)?;
+    let last = last_position(r, models, width, height, channel, &scan, zero_out)?;
     let mut walk = Walk {
         values: vec![0; width * height],
         adjustment: vec![0; width * height],
@@ -310,6 +331,12 @@ fn read_general(
     let mut significant = vec![false; scan.columns * scan.rows];
     for group in (0..=last / scan.group_size).rev() {
         let raster = scan.groups[group];
+        if zero_out
+            && ((width == 32 && raster % scan.columns >= 4)
+                || (height == 32 && raster / scan.columns >= 4))
+        {
+            continue;
+        }
         let adjacent = (raster % scan.columns + 1 < scan.columns && significant[raster + 1])
             || (raster / scan.columns + 1 < scan.rows && significant[raster + scan.columns]);
         if group != 0
@@ -522,6 +549,7 @@ mod tests {
                             channel,
                             false,
                             true,
+                            false,
                         )
                         .unwrap();
                         assert_eq!(

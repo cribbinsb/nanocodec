@@ -544,7 +544,7 @@ frozen executable `nanocodec-after--bidir`, reports `bidir-own-guard.json` /
 counts, not timing benchmarks. The 5/9 public result is `bidir-conformance.json`.
 
 
-## General intra tools checkpoint (2026-11-10)
+## General intra tools checkpoint (`b969d99e`, 2026-11-10)
 
 The first I picture of each remaining stream now matches pinned VVdeC through
 all reconstruction and filtering stages. This is **not** four more conformance
@@ -598,3 +598,65 @@ Candidate SHA-256 `91ae0c1991055d548eed905e10fd58686555ac65f1d1254e0db56f43cb4b7
 frozen as `nanocodec-after-general-intra`. Reports: `general-intra-conformance.json`,
 `general-intra-first-cli.json`, `general-intra-own-guard.json`; validation log
 `general-intra-validation.log`. These are instruction counts, not timing runs.
+
+
+## SBT / affine PROF checkpoint (2026-11-10)
+
+All 49 pictures of each remaining stream parse with valid CABAC termination
+(196 total). `official_general_inter_syntax` checks this; select the stream via
+`NC_VVC_GENERAL_STREAM`. `NC_VVC_GENERAL_FRAMES` optionally bounds the prefix.
+
+The first I and B pictures (POC 0/16) now match independent VVdeC fingerprints
+for all four remaining streams. SBT uses the existing CU prediction and shared
+primary transforms. Its full-CU prediction is reused for the coded residual
+region, preserving the affine chroma grid for two-sample-wide residuals. Filter
+control represents the uncoded region's true extent, including three-quarter
+regions. SBT coefficient zero-out retains original scan/context geometry while
+omitting the forbidden high-frequency groups. Explicit MTS/transform skip are
+suppressed where required.
+
+Affine PROF uses a shared DSP kernel and the existing high-precision MC/weighted
+combination path. The shared affine model exposes derivatives and the normative
+bidirectional bandwidth bound; its existing uni-prediction entry point is
+unchanged. Inter LMCS maps the prediction before CIIP blending and reuses the
+existing inverse-picture mapping and VPDU chroma scaling.
+
+| Stream | First two pictures' reference MD5 |
+| --- | --- |
+| 8b400_A_2 | 9e18e24836f0bf67cde3f26ebb37247c |
+| 8b400_B_2 | bf3d4a22ea032e3c1459ec43718638d0 |
+| 8b420_A_2 | 1f40a902a92f0264a5767c13e22e05e6 |
+| 8b420_B_2 | ee96a2b2f0fd776990f21fc1946c8757 |
+
+`official_general_first_b_picture` drives the public decoder and output reordering
+against these independent fingerprints. Current host clippy, unit tests, all four
+new first-B tests and all ten downloaded official regressions pass
+(`sbt-prof-regressions.log`). These are prefix checks, **not additional complete
+conformance passes**. Remaining implementation: BDOF and DMVR, including their
+reference padding and temporal-motion interactions. Production still rejects
+pictures requiring these refinements explicitly.
+
+Release CLI output also matches the four first-two-picture MD5s. Full official
+result remains 5/9; the remaining streams now reach BDOF/DMVR reconstruction.
+Six frozen own-stream hashes remain exact. Whole-process Callgrind counts
+against the same pre-intra baseline (including intervening integration changes):
+
+| Check | Instructions | Change |
+| --- | ---: | ---: |
+| static_chirla_s000c3_360p-q22 | 186,026,589 | -0.0308% |
+| static_chirla_s000c3_360p-q48 | 57,125,215 | -0.2967% |
+| pan_jaad_0117_360p-q22 | 261,817,655 | -0.0024% |
+| pan_jaad_0117_360p-q48 | 57,336,083 | -0.2381% |
+| key-q22 | 143,979,512 | -0.1951% |
+| key-q48 | 42,091,482 | -0.2699% |
+
+Candidate SHA-256 `ce677462e121dab5c8e07208aa5255ded476ddac83f628f07e7013784bef932b`,
+frozen as `nanocodec-after-sbt-prof`. Reports `sbt-prof-conformance.json`,
+`sbt-prof-first-cli.json`, `sbt-prof-own-guard.json`; log `sbt-prof-validation.log`.
+These are instruction-count diagnostics, not timing benchmarks.
+
+The shared PROF kernel additionally has eight checked-in independent prepared
+fixtures. An optional `prepared_prof_matches_reference` test reads
+`NC_VVC_OPTICAL_TRACE` captured from VVdeC (input samples, model corrections and
+output), isolating arithmetic from motion/reference gathering. All 822 captured
+PROF blocks from the 1080p monochrome prefix match (`prof-kernel-test.log`).

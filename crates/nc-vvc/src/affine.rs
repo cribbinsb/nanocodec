@@ -41,6 +41,16 @@ impl Model {
     /// The sub-block vector field of this model on a CU of `width` x
     /// `height` luma samples (§8.5.5.9).
     pub(crate) fn field(&self, width: usize, height: usize) -> Field {
+        self.field_for_prediction(width, height, false)
+    }
+
+    /// Decoder fields also apply the bidirectional reference-area limit.
+    pub(crate) fn field_for_prediction(
+        &self,
+        width: usize,
+        height: usize,
+        bidirectional: bool,
+    ) -> Field {
         let [lt, rt, lb] = self.cp.map(|v| (i64::from(v.x), i64::from(v.y)));
         let scale = |d: i64, log2: u32| d << (MODEL_SHIFT - log2);
         let (log2_w, log2_h) = (width.ilog2(), height.ilog2());
@@ -51,7 +61,19 @@ impl Model {
             (-hor.1, hor.0)
         };
         let base = (lt.0 << MODEL_SHIFT, lt.1 << MODEL_SHIFT);
-        let fallback = spread_over_limit(hor, ver).then(|| {
+        let over_limit = if bidirectional {
+            let step = 4 << (MODEL_SHIFT + 4);
+            let span = |a: i64, b: i64, step: i64| {
+                let values = [0, 4 * a + step, 4 * b, 4 * a + 4 * b + step];
+                ((values.iter().max().unwrap() - values.iter().min().unwrap()) >> (MODEL_SHIFT + 4))
+                    + SPREAD_TAPS
+                    + 3
+            };
+            span(hor.0, ver.0, step) * span(ver.1, hor.1, step) > SPREAD_LONG * SPREAD_LONG
+        } else {
+            spread_over_limit(hor, ver)
+        };
+        let fallback = over_limit.then(|| {
             let (half_w, half_h) = (width as i64 / 2, height as i64 / 2);
             Mv16 {
                 x: round_shift(base.0 + hor.0 * half_w + ver.0 * half_h, MODEL_SHIFT),
@@ -81,6 +103,22 @@ pub(crate) struct Field {
 }
 
 impl Field {
+    /// Per-sample PROF corrections, in 1/32-sample units, relative to a 4×4 centre.
+    /// Constant fields and the bandwidth fallback have no optical-flow refinement.
+    pub(crate) fn refinement(&self) -> Option<[[i32; 2]; 16]> {
+        if self.fallback.is_some() || (self.hor == (0, 0) && self.ver == (0, 0)) {
+            return None;
+        }
+        Some(std::array::from_fn(|i| {
+            let x = 4 * (i % 4) as i64 - 6;
+            let y = 4 * (i / 4) as i64 - 6;
+            [
+                round_shift(self.hor.0 * x + self.ver.0 * y, 8).clamp(-31, 31),
+                round_shift(self.hor.1 * x + self.ver.1 * y, 8).clamp(-31, 31),
+            ]
+        }))
+    }
+
     /// The vector of sub-block (`col`, `row`): the model at its centre.
     pub(crate) fn at(&self, col: usize, row: usize) -> Mv16 {
         if let Some(mv) = self.fallback {

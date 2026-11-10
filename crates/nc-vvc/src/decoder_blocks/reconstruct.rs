@@ -27,7 +27,7 @@ pub(crate) fn reconstruct(
     for unit in units {
         let mut isp = super::isp::Prediction::prepare(unit, &picture, &available);
         let ciip = super::ciip::prepare(unit, &picture, &available, dsp);
-        for transform in &unit.transforms {
+        for (transform_index, transform) in unit.transforms.iter().enumerate() {
             let mut mixed = [Vec::new(), Vec::new()];
             if transform.joint != 0 {
                 let coded = &transform.levels[if transform.joint == 1 { 2 } else { 1 }];
@@ -59,13 +59,28 @@ pub(crate) fn reconstruct(
                     n.width() >> shift,
                     n.height() >> shift,
                 );
-                let mut prediction = if let Some(isp) = isp.as_mut().filter(|_| index == 0) {
+                // SBT's base entry already predicts the whole CU. Reuse it so
+                // narrow chroma residuals retain the CU's affine subblock grid.
+                let overlay = unit.sbt.is_some() && transform_index != 0;
+                let mut prediction = if overlay {
+                    let view = picture.plane(plane).view();
+                    (y..y + height)
+                        .flat_map(|row| view.row(row)[x..x + width].iter().copied())
+                        .collect()
+                } else if let Some(isp) = isp.as_mut().filter(|_| index == 0) {
                     isp.predict(n, unit.luma_mode, &picture, &available, dsp)
                 } else {
                     predict(
                         unit, n, index, &picture, &available, sequence, references, dsp,
                     )
                 };
+                if !overlay
+                    && index == 0
+                    && unit.motion.is_some()
+                    && let Some((model, _)) = reshape
+                {
+                    dsp.vvc_forward_lmcs(model, &mut prediction);
+                }
                 super::ciip::blend(unit, n, index, &ciip[index], &mut prediction, dsp);
                 let residual = if transform.joint != 0 && index != 0 {
                     &mixed[index - 1]

@@ -22,6 +22,20 @@ impl Transform {
     }
 }
 
+/// Predict the full CU, then overlay its one coded SBT region through the
+/// ordinary reconstruction loop. The first entry consumes no residual syntax.
+pub(super) fn sbt_units(node: Node, selection: super::sbt::Sbt) -> Vec<Transform> {
+    vec![
+        Transform::empty(Block::rect(
+            node.x,
+            node.y,
+            node.width.ilog2() as u8,
+            node.height.ilog2() as u8,
+        )),
+        Transform::empty(selection.coded(node)),
+    ]
+}
+
 /// ISP luma subpartitions share the existing geometry/flag helpers. Chroma
 /// belongs to the final subpartition and retains the full CU dimensions.
 pub(super) fn isp_units(node: Node, split: crate::isp::Split) -> Vec<Transform> {
@@ -80,6 +94,9 @@ impl Parser<'_> {
         let mut earlier = Vec::new();
         let count = transforms.len();
         for (index, transform) in transforms.iter_mut().enumerate() {
+            if unit.sbt.is_some() && index == 0 {
+                continue;
+            }
             let isp = unit.isp.map(|_| (index, count, earlier.as_slice()));
             self.residual_unit(reader, unit, transform, split, isp)?;
             earlier.push(!transform.levels[0].is_empty());
@@ -112,7 +129,7 @@ impl Parser<'_> {
                     false,
                 )?
             } else {
-                (!intra && !split && !cbf[1] && !cbf[2])
+                (!intra && (!split || unit.sbt.is_some()) && !cbf[1] && !cbf[2])
                     || self.coded_flag(reader, unit, 0, false)?
             };
         }
@@ -149,6 +166,11 @@ impl Parser<'_> {
                             channel,
                             self.header.dependent_quant,
                             self.header.sign_hiding,
+                            plane == 0
+                                && unit.sbt.is_some()
+                                && self.sequence.transforms.mts[0]
+                                && block.width() <= 32
+                                && block.height() <= 32,
                         )?
                     };
             }

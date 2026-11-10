@@ -232,6 +232,7 @@ impl Parser<'_> {
             transform.chroma_block.unwrap()
         };
         if !transform.skip[plane]
+            && unit.sbt.is_none()
             && (unit.isp.is_none() || plane != 0)
             && self.sequence.transforms.skip_log2.is_some_and(|log2| {
                 block.width() >> channel <= 1 << log2 && block.height() >> channel <= 1 << log2

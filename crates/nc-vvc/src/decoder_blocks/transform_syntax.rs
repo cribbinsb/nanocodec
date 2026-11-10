@@ -103,6 +103,7 @@ impl Parser<'_> {
         if explicit
             && unit.channel == 0
             && unit.isp.is_none()
+            && unit.sbt.is_none()
             && unit.bdpcm[0] == 0
             && unit.node.width <= 32
             && unit.node.height <= 32
