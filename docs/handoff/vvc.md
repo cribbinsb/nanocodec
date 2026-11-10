@@ -225,6 +225,11 @@ in `hevc-default.patch`).
 (The VVC crate moved under this work: c3 was built at 817f6596, Default streams of the landed
 tree differ from c3's in unrelated VVC changes; the params' A/B is what was screened.)
 
+**AV1 quick check** (proxy-4, 60 f): J_real -1.7% but worst-1% Y +3.8% / NEG +5.9% (crowd
++8..+15%): WORSE, AV1 keeps its defaults. Its crowd clips lose worst frames where VVC/HEVC gained.
+Next for AV1/HEVC: HEVC's periodic-key pulse (+0.27 dB) and AV1's crowd worst frames; a gentler
+start-up boost (4-5) is the first thing to try for both.
+
 **First-base burst, not fixed.** A base-role prior scaled from the key (half a key's bits at the
 same step) only moved the dip before the first base frame (FourPeople frames 2-7 at QP 46-47,
 window flicker 0.45 vs 0.40, worst-1% Y 29.5 vs 30.6) and changed Default streams; dropped.
