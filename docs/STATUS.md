@@ -703,6 +703,12 @@ historical results; the overnight log records the current continuation.
   rate-invalid points, overruns 34 vs HEVC 95. Page
   `~/nanocodec-data/reports/realboard-2026-11-09-1811.md`. CPU: Jetson
   3.4x (crowd) / 4.1x (bodycam) HEVC Default, rate-matched (bar 1.3x).
+- 2026-11-10 at a717f2a1 (SAO merges, chroma QP offset 0, CTU 64, AMVR,
+  periodic keys at 0.7 boost, a jointly tuned Default point; docs/handoff/vvc.md):
+  **J_real -0.75%** (J full -0.3%, J low -1.2%; PSNR-YUV -0.1%, NEG -1.0%,
+  MS-SSIM +0.2%; worst-1% Y -8.5%, NEG -5.2%; periodic pulse -0.28 dB); pan
+  -7.8%, crowd -4.9%, bodycam +2.0%, lowlight +3.0%, static +4.2%. First
+  objective (<= 0) met. Page `~/nanocodec-data/reports/realboard-2026-11-10-0117.md`.
 - Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
   `eval/nceval/rows.py`). Experimental subset: one layer, no
   temporal layers, no HRD timing, not in the C ABI. Review and landing:

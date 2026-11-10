@@ -89,6 +89,13 @@ TRAIN). At 150 kbps VVC now beats HEVC Default on PSNR-YUV on static_cam22
 (+0.18 dB), crowd_mot17_09 (+0.18), bodycam_bc1 (+0.14) and ties on
 lowlight_bdd (-0.04): luma +0.2..+0.44 dB, chroma still 0.3-1.2 dB lower.
 
+**Board at a717f2a1** (VAL natural, vs HEVC Default, page
+`reports/realboard-2026-11-10-0117.md`): **J_real -0.75%** (full -0.3, low
+-1.2; PSNR-YUV -0.1, NEG -1.0, MS-SSIM +0.2, VMAF v1 -1.7; worst-1% Y -8.5,
+NEG -5.2; flicker -0.03 dB; periodic pulse -0.28 dB); pan -7.6/-7.9,
+crowd -4.1/-5.7, bodycam +2.0/+1.9, lowlight +3.6/+2.3, static +4.8/+3.5.
+(+16.0% at 2a44c10e; CTU 64 is the CTU64 agent's.)
+
 Next steps (largest first): rectangular partitions (engine-partition
 agent; oracle -9..-13%), ALF (ALF-SIMD agent; fixed sets -2.9% quality at
 proxy-4 once cheap; APS filters would add more), a second TPE round around
