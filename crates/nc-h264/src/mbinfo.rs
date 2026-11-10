@@ -159,16 +159,21 @@ impl<'a> Neighbours<'a> {
     /// ~150 instructions per call.
     #[inline]
     pub fn of(mbs: &'a [Option<MbInfo>], cols: usize, col: usize, row: usize) -> Self {
-        let get = |c: Option<usize>, r: Option<usize>| match (c, r) {
-            (Some(c), Some(r)) if c < cols => mbs[r * cols + c].as_ref(),
-            _ => None,
+        // The row above as one slice, indexed by column: one multiply and
+        // one bounds check, not one per neighbour.
+        let above: &[Option<MbInfo>] = match row.checked_sub(1) {
+            Some(above_row) => &mbs[above_row * cols..][..cols],
+            None => &[],
         };
-        let above_row = row.checked_sub(1);
+        let at = |row: &'a [Option<MbInfo>], c: Option<usize>| {
+            c.and_then(|c| row.get(c)).and_then(Option::as_ref)
+        };
+        let left = col.checked_sub(1);
         Self {
-            left: get(col.checked_sub(1), Some(row)),
-            above: get(Some(col), above_row),
-            above_right: get(Some(col + 1), above_row),
-            above_left: get(col.checked_sub(1), above_row),
+            left: left.and_then(|c| mbs[row * cols + c].as_ref()),
+            above: at(above, Some(col)),
+            above_right: at(above, Some(col + 1)),
+            above_left: at(above, left),
         }
     }
 }
