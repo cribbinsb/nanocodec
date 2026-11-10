@@ -249,7 +249,6 @@ impl FastForward {
         let mode = |staging| HevcForwardMode {
             staging,
             zero_columns,
-            low_half: false,
         };
         Self {
             // No 16-point column lever: see `fast_forward32_columns`.

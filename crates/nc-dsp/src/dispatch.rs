@@ -2839,13 +2839,12 @@ impl Dsp {
         );
         check_square_i16(n, residual.len(), stride);
         check_coeffs(n, out.len());
-        let kernel = if mode.low_half {
-            self.codec_txfm.hevc_forward_low[usize::from(transform.log2() - 4)]
-        } else {
-            self.codec_txfm.hevc_forward_bounded[usize::from(transform.log2() - 2)]
-        };
         // SAFETY: supported ISA and checked slices; only 16/32-point DCTs.
-        unsafe { kernel(residual, stride, zero_limit, out, mode) }
+        unsafe {
+            (self.codec_txfm.hevc_forward_bounded[usize::from(transform.log2() - 2)])(
+                residual, stride, zero_limit, out, mode,
+            )
+        }
     }
 
     /// HEVC normative inverse transform (§8.6.4.2) of row-major `coeffs`

@@ -176,7 +176,6 @@ fn check_hevc_forward_modes(
     let forward_mode = HevcForwardMode {
         staging: STAGINGS[rng.below(STAGINGS.len())],
         zero_columns: rng.below(2) == 0,
-        low_half: rng.below(2) == 0,
     };
     if forward_mode == HevcForwardMode::EXACT {
         return;

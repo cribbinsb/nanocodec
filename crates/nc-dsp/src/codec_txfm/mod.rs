@@ -647,22 +647,12 @@ pub enum HevcForwardStaging {
 /// quantised levels are unchanged; the raw coefficients there (all within
 /// the zero limit) become zero, which only steers sign hiding and the
 /// trellis, so it is an encoder approximation like staging.
-///
-/// `low_half` keeps only the `N / 2` lowest frequencies in each dimension
-/// (as AV1's `av1_forward_dct_low`): the row pass feeds only the low
-/// columns to the column pass, which computes only their low outputs, and
-/// every other coefficient is zero. The kept coefficients are those of the
-/// mode without `low_half`; the proven-zero test covers only them, so it
-/// may stop a block whose energy lies entirely in the dropped frequencies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HevcForwardMode {
     /// Which passes run AV1's staged butterflies.
     pub staging: HevcForwardStaging,
     /// Skip proven-zero column groups of the exact column pass.
     pub zero_columns: bool,
-    /// Compute and keep only the lower half of the frequencies per
-    /// dimension.
-    pub low_half: bool,
 }
 
 impl HevcForwardMode {
@@ -675,7 +665,6 @@ impl HevcForwardMode {
         Self {
             staging,
             zero_columns: false,
-            low_half: false,
         }
     }
 }
@@ -724,8 +713,6 @@ pub(crate) struct CodecTxfmFns {
     /// Indexed by [`HevcTransform`].
     pub hevc_forward: [HevcForwardFn; 5],
     pub hevc_forward_bounded: [HevcForwardBoundedFn; 4],
-    /// The 16- and 32-point forwards of [`HevcForwardMode::low_half`].
-    pub hevc_forward_low: [HevcForwardBoundedFn; 2],
     /// Indexed by [`HevcTransform`].
     pub hevc_inverse: [HevcInverseFn; 5],
     pub hevc_dequantize: HevcScaleFn,
