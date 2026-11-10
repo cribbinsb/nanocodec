@@ -206,6 +206,9 @@ pub struct VvcBackend {
     /// Quantiser working memory, one per plane of a chroma pair (luma
     /// uses the first).
     quant_scratch: Box<[recon::QuantScratch; 2]>,
+    /// Quantiser working memory of [`CodecBackend::inter_leaf_cost`], which
+    /// the planner calls through a shared reference.
+    planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
 }
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
@@ -322,6 +325,7 @@ impl CodecBackend for VvcBackend {
             ),
             trellis,
             quant_scratch: Box::default(),
+            planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
             sao: Vec::new(),
             tools: headers::Tools {
@@ -397,6 +401,28 @@ impl CodecBackend for VvcBackend {
             self.lambda,
             &mut self.quant_scratch[0],
         ))
+    }
+
+    fn inter_leaf_cost(
+        &self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        mv: Mv,
+    ) -> Option<f32> {
+        let quant = self.quantizers().plane(PlaneIndex::Y, false);
+        let mut contexts = self.contexts.coeff.clone();
+        let (sse, coefficient_bits) = crate::inter_cost::luma_cost(
+            &self.dsp,
+            source,
+            reference,
+            (block, mv),
+            &mut contexts,
+            quant,
+            &mut self.planning_scratch.borrow_mut(),
+        );
+        let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
+        Some(sse as f32 + self.lambda * (coefficient_bits + mode_bits))
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {

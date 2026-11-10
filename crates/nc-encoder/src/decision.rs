@@ -932,6 +932,36 @@ fn refine_subpel(
     best
 }
 
+/// Whole-sample `start` (residual `start_stats`) of `block` refined to sub-sample
+/// precision by residual variance alone: the half- then quarter-sample
+/// cross walk of mode decision ([`refine_subpel`]) without rate, move bias
+/// or early exit. Partition planning prices shapes at the vectors mode
+/// decision would reach (`planner.rect_rd`).
+pub(crate) fn refined_vector<B: CodecBackend>(
+    measurer: &Measurer<'_>,
+    block: &Block,
+    (start, start_stats): (Mv, Variance),
+) -> Mv {
+    let distortion = |stats: Variance| {
+        let distortion = n_variance::<B>(stats, block) as f32;
+        (distortion, distortion)
+    };
+    let cost = BatchedCost {
+        one: &|mv| distortion(measurer.measure(mv)),
+        four: &|mvs| measurer.measure_four(mvs).map(distortion),
+    };
+    let (start_distortion, _) = distortion(start_stats);
+    let no_bias = (1.0, 1.0, 1.0);
+    refine_subpel(
+        (start_distortion, start_distortion, start),
+        0.0,
+        no_bias,
+        false,
+        cost,
+    )
+    .2
+}
+
 /// `n · variance` of residual statistics over `block`: the sum of squared
 /// residuals minus the squared residual sum over the area.
 pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64 {

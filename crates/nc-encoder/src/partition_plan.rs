@@ -49,6 +49,14 @@
 //! - its measurement stops as soon as the summed cost (times
 //!   `planner.rect_bias`) reaches the plan it competes with (costs are
 //!   nonnegative, so this is exact).
+//!
+//! The variance model overrates shapes: it misses the transform, which codes
+//! smooth residual cheaply, and on whole samples a second vector gains what
+//! the square leaf's sub-sample refinement would gain anyway. With
+//! `planner.rect_rd` the backend's coded cost
+//! ([`CodecBackend::inter_leaf_cost`], at sub-sample refined vectors)
+//! confirms each planned shape against the square plan: the variance model
+//! proposes, the coded cost decides.
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -56,12 +64,12 @@ use nc_common::Picture;
 use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
-use crate::decision::{Measurer, is_square_leaf, is_static, leaf_area, n_variance};
+use crate::decision::{Measurer, is_square_leaf, is_static, leaf_area, n_variance, refined_vector};
 use crate::encoder::{MAX_TILING_SQUARES, search_vector, search_vectors};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::PlannerParams;
 use crate::partition::Block;
-use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
+use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
@@ -244,20 +252,12 @@ impl<B: CodecBackend> Planner<'_, B> {
             Partition::Leaf(_) => limits.bias * leaf_cost / 1000.0,
             _ => best.0,
         };
-        let min_side = (self.params.rect_min_log2.round() as u8).max(self.backend.min_block_log2());
         let lambda = self.backend.lambda() * self.params.lambda_scale;
         let bias = self.params.rect_bias / 1000.0;
         let mut chosen = None;
-        for shape in shapes.iter() {
-            if shape.log2_min_side(node.log2_size()) < min_side {
-                continue;
-            }
+        for shape in self.worth_measuring(node, shapes) {
             let parts = shape.parts(node);
             let parts = &parts[..shape.part_count()];
-            let gate = self.params.rect_motion_gate;
-            if gate > 0.0 && !self.motion_separates(parts, gate) {
-                continue;
-            }
             let mut cost = lambda
                 * (self.backend.shape_bits(node, shape) + parts.len() as f32 * self.leaf_bits());
             let mut stats = [None; MAX_SHAPE_PARTS];
@@ -274,7 +274,96 @@ impl<B: CodecBackend> Planner<'_, B> {
                 chosen = Some((cost, Partition::Shaped(shape, Box::new(stats))));
             }
         }
-        chosen.unwrap_or(best)
+        match chosen {
+            Some(shaped)
+                if self.params.rect_rd < 0.5
+                    || self.coded_cost_confirms(node, &best.1, &shaped.1) =>
+            {
+                shaped
+            }
+            _ => best,
+        }
+    }
+
+    /// The shapes of `shapes` worth measuring at `node`: leaves no smaller
+    /// than `planner.rect_min_log2` that the motion search separates
+    /// (`planner.rect_motion_gate`).
+    fn worth_measuring(
+        &self,
+        node: &Block,
+        shapes: ShapeSet,
+    ) -> impl Iterator<Item = PartitionShape> + use<'_, B> {
+        let min_side = (self.params.rect_min_log2.round() as u8).max(self.backend.min_block_log2());
+        let gate = self.params.rect_motion_gate;
+        let node = *node;
+        shapes.iter().filter(move |shape| {
+            let parts = shape.parts(&node);
+            shape.log2_min_side(node.log2_size()) >= min_side
+                && (gate <= 0.0 || self.motion_separates(&parts[..shape.part_count()], gate))
+        })
+    }
+
+    /// Whether the backend's rate-distortion cost (`planner.rect_rd`,
+    /// [`CodecBackend::inter_leaf_cost`]) confirms the variance model's
+    /// choice of `shaped` over the `square` plan of `node`: the shape's
+    /// leaves and symbols cost less than the square leaf, or than a quad
+    /// split into four leaves (a deeper split is kept). The variance model
+    /// proposes, the coded cost decides: it prices a few nodes, and
+    /// rejects shapes that save prediction variance the transform would
+    /// have coded cheaply anyway. True where the backend has no estimate.
+    fn coded_cost_confirms(&self, node: &Block, square: &Partition, shaped: &Partition) -> bool {
+        let lambda = self.backend.lambda();
+        let leaf = |block: &Block, stats: &LeafStats| {
+            self.coded_cost(block, stats)
+                .map(|cost| cost + lambda * self.backend.partition_bits(block, false))
+        };
+        let square_cost = match square {
+            Partition::Leaf(Some(stats)) => leaf(node, stats),
+            Partition::Split(children) => node.quadrants().iter().zip(children.iter()).try_fold(
+                lambda * self.backend.partition_bits(node, true),
+                |sum, (child, plan)| match plan {
+                    Partition::Leaf(Some(stats)) => leaf(child, stats).map(|cost| sum + cost),
+                    _ => None,
+                },
+            ),
+            _ => return false,
+        };
+        let Partition::Shaped(shape, stats) = shaped else {
+            unreachable!("the variance model proposes a shape");
+        };
+        let shape_cost = shape
+            .parts(node)
+            .iter()
+            .zip(stats.iter())
+            .take(shape.part_count())
+            .try_fold(
+                lambda * self.backend.shape_bits(node, *shape),
+                |sum, (part, stats)| {
+                    let stats = stats
+                        .as_ref()
+                        .expect("a proposed shape measured every leaf");
+                    self.coded_cost(part, stats).map(|cost| sum + cost)
+                },
+            );
+        // No estimate at all: the variance model decides.
+        let Some(shape_cost) = shape_cost else {
+            return true;
+        };
+        square_cost.is_some_and(|square| shape_cost < square)
+    }
+
+    /// The backend's rate-distortion cost of leaf `block`
+    /// ([`CodecBackend::inter_leaf_cost`]) at its planned search vector
+    /// refined to sub-sample precision ([`refined_vector`]): whole-sample
+    /// vectors overstate what a second vector gains, since mode decision
+    /// refines the square leaf's vector too (pan: a 64x64 leaf
+    /// whose motion is fractional splits into halves at neighbouring whole
+    /// samples).
+    fn coded_cost(&self, block: &Block, stats: &LeafStats) -> Option<f32> {
+        let measurer = Measurer::new::<B>(self.dsp, self.source, self.reference, block);
+        let mv = refined_vector::<B>(&measurer, block, (stats.search_mv, stats.search));
+        self.backend
+            .inter_leaf_cost(self.source, self.reference, block, mv)
     }
 
     /// Whether the motion search separates neighbouring `parts`: every
@@ -457,14 +546,19 @@ mod tests {
     use nc_common::PlaneIndex;
 
     /// A backend with one bit per partition symbol that declares binary
-    /// shapes when `shapes` is set.
+    /// shapes when `shapes` is set; with `rect_coded_cost`, its
+    /// `inter_leaf_cost` prices rectangles at that and squares at nothing.
     struct ShapeBackend {
         shapes: bool,
+        rect_coded_cost: Option<f32>,
     }
     impl CodecBackend for ShapeBackend {
         const RECTANGULAR_LEAVES: bool = true;
         fn new(_: &crate::config::EncoderConfig) -> Result<Self, crate::config::ConfigError> {
-            Ok(Self { shapes: true })
+            Ok(Self {
+                shapes: true,
+                rect_coded_cost: None,
+            })
         }
         fn superblock_log2(&self) -> u8 {
             5
@@ -487,6 +581,10 @@ mod tests {
         }
         fn shape_bits(&self, _: &Block, _: PartitionShape) -> f32 {
             1.0
+        }
+        fn inter_leaf_cost(&self, _: &Picture, _: &Picture, block: &Block, _: Mv) -> Option<f32> {
+            self.rect_coded_cost
+                .map(|cost| if block.is_square() { 0.0 } else { cost })
         }
         fn begin_frame(&mut self, _: &FramePlan) {}
         fn begin_superblock(&mut self, _: usize, _: usize) {}
@@ -518,7 +616,7 @@ mod tests {
 
     /// The plan of a 32x32 block whose residual against the reference is
     /// +40 in its top half and -40 in its bottom half.
-    fn plan_of_two_halves(shapes: bool) -> Partition {
+    fn plan_of_two_halves(shapes: bool, rect_coded_cost: Option<f32>) -> Partition {
         let source = picture_with(|r, c| (100 + (r * 3 + c * 5) % 17) as u8);
         let reference = picture_with(|r, c| {
             let s = 100 + (r * 3 + c * 5) % 17;
@@ -527,11 +625,15 @@ mod tests {
         let params = PlannerParams {
             rect_motion_gate: 0.0,
             inter_min_log2: 3.0,
+            rect_rd: if rect_coded_cost.is_some() { 1.0 } else { 0.0 },
             ..PlannerParams::default()
         };
         let planner = Planner {
             dsp: &Dsp::new(),
-            backend: &ShapeBackend { shapes },
+            backend: &ShapeBackend {
+                shapes,
+                rect_coded_cost,
+            },
             source: &source,
             reference: &reference,
             motion: None,
@@ -547,11 +649,28 @@ mod tests {
     #[test]
     fn halves_with_different_residuals_plan_a_horizontal_shape() {
         assert!(matches!(
-            plan_of_two_halves(true),
+            plan_of_two_halves(true, None),
             Partition::Shaped(PartitionShape::Horizontal, _)
         ));
         // Without declared shapes the quadtree splits instead.
-        assert!(matches!(plan_of_two_halves(false), Partition::Split(_)));
+        assert!(matches!(
+            plan_of_two_halves(false, None),
+            Partition::Split(_)
+        ));
+    }
+
+    #[test]
+    fn the_coded_cost_confirms_or_rejects_a_planned_shape() {
+        // `planner.rect_rd`: cheap coded rectangles keep the shape, dear
+        // ones fall back to the square plan.
+        assert!(matches!(
+            plan_of_two_halves(true, Some(0.0)),
+            Partition::Shaped(PartitionShape::Horizontal, _)
+        ));
+        assert!(matches!(
+            plan_of_two_halves(true, Some(1e9)),
+            Partition::Split(_)
+        ));
     }
 
     #[test]

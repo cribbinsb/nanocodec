@@ -280,12 +280,44 @@ recon/ours/VVdeC/FFmpeg md5; `cost.py`; `ident.sh`). Engine side:
   (-0.03..-0.14 dB); `planner.rect_against_leaf` 0 (shapes only instead of
   quad splits) +1.75% PSNR-YUV BD. static_cam22 is worse in every
   configuration (+0.4..+3.5%).
-- **Next**: the planner's leaf-cost model (whole-sample capped variance,
-  no per-leaf mode bits) misjudges rectangles; candidates: price the shape
-  with the real mode decision on its leaves at the largest sizes only
-  (64x64 nodes: few, and where VVenC's MTT gains concentrate), or a
-  transform-aware leaf cost (`intra_leaf_cost`-style SATD of the residual).
-  Check rectangular leaves forced inter (no intra) on occlusions first.
+- **Cost model round (engine-rect2 agent, 2026-11-10 early morning)**.
+  Fixed-QP diagnostics (cqp screen, the three clips above, 60 f, PSNR-YUV /
+  VMAF v1 BD; tools `work/engine-rect2/{cq.sh,cq2.sh,scr.sh,rt.sh}`):
+  - MTT syntax with no shape at all (`planner.rect_min_log2` 6) is already
+    +0.29% / +0.65% vs mtt 0: the planner prices the extra
+    `split_qt_flag` (at `planner.lambda_scale` 4) and splits less. Key
+    frames are unchanged. static_cam22 at QP 36: -0.2% bits, -0.007 dB.
+  - Leaf areas (QP 36, 30 f, mtt 1, variance planner): shapes are mostly
+    16x8/8x16 and 32x16/16x32 (pan: 30% of the area); 64x32 is 1-3%.
+    Shapes only at 64x64 nodes (`rect_min_log2` 5): +0.85%. Shapes of
+    16 or more (`rect_min_log2` 4) with RD veto: +0.21%. The gains are in
+    the small shapes.
+  - RD pricing at the leaf's *whole-sample* vector: 64x64 nodes only
+    +0.24% vs the no-shape tree; every size +0.01% (crowd -1.1%, pan
+    +1.4%). Pan splits fractional motion into two whole-sample halves.
+  - At *sub-sample refined* vectors (`decision::refined_vector`): every
+    size, every shape RD-priced: -1.13% / -1.36% vs no-shape, -0.86% /
+    -0.74% vs mtt 0, all clips better, static too; but +81% (crowd) /
+    +138% (pan) x86 instructions.
+  - **`planner.rect_rd` 1** (the variance model proposes, the coded cost
+    confirms): -0.97% / -0.62% vs mtt 0 (crowd -2.2%, pan 0.0%, static
+    -0.7%); instructions vs mtt 0 (QP 36, 13 f): crowd +32%, pan +70%
+    (mtt 1 alone: +16% / +26%, mostly coding the extra rectangular CUs:
+    the rectangular forward DCT is a scalar matrix product,
+    `codec_txfm/vvc_forward.rs`). With gate 2: -0.12% / +0.13%.
+  - Real use (staged TRAIN, k 0.1, quality only): proxy-4 J_real -0.5%,
+    proxy-6 -0.2% (full -0.7%, low +0.2%; PSNR -1.0%, NEG -1.3%;
+    crowd -2.1%, pan -1.1%, static -0.2%, bodycam +0.7%); stopped before
+    the full stage (CPU rules it out at k 0.1, ~+40-70%). All four
+    conformance round trips (mtt 1/2, CTU 32/64, CBR) match VVdeC, FFmpeg
+    and ours.
+- **Next** (MTT stays off): the CPU is the blocker. Levers: a butterfly or
+  SIMD rectangular forward DCT (it costs mtt 1 itself +10-15%), the coded
+  cost only against leaf square plans (a split plan prices four children),
+  cheaper confirmation (SATD of the refined residual instead of
+  quantise-and-price). Low rates gain nothing yet (J-low +0.2%): the MTT
+  syntax overhead (+0.3%) matters most there.
+
 
 ## vvc-quality (2026-11-09 night): SAO merges, chroma, AMVR, tuned Default, oracle
 

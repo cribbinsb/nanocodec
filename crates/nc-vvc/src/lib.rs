@@ -23,6 +23,7 @@ mod decoder_metadata;
 pub use decoder::Decoder;
 mod decoder_syntax;
 mod inter;
+mod inter_cost;
 mod motion;
 
 mod coeff;

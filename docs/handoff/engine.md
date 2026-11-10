@@ -1,6 +1,6 @@
 # Shared engine (`crates/nc-encoder`) — handoff
 
-Last updated 2026-11-09 night (rectangular partitions; earlier: lever round, tip `4528531`).
+Last updated 2026-11-10 early morning (rectangular partitions: off-path cost, `planner.rect_rd`; earlier: lever round, tip `4528531`).
 
 Several agents edit the engine: the AV1 agent (this note's original author), the H.264 agent, and the speed agents. Announce any edit to `decision.rs`, `encoder.rs` or `partition_plan.rs` to the others first, and rebase rather than overwrite.
 
@@ -63,27 +63,40 @@ Design (slices 1-2 landed with the capability off: byte-identical):
 
 ### Results and state (2026-11-10 ~03:00)
 
-- **Off-path cost** (capability off, everything byte-identical, 96/96
-  six-codec identity): the generic width/height path first cost h264-faster
-  +0.75% host instructions. Now `CodecBackend::RECTANGULAR_LEAVES` (default
-  false, VVC true) monomorphises the Measurer and per-leaf helpers
-  (`decision::leaf_extent`: square-only backends see the side twice),
-  `consider_exact` and `PreAnalysis::luma_energy` are always inlined
-  (`#[inline(always)]` with a measured reason), square search-vector lookups
-  build no Block. Fair callgrind (tip with the two rect commits reverted,
-  crowd 720p 13 f): h264-faster +0.17%, H.264 Default +0.17%, HEVC Default
-  +0.09%, hevc-fast +0.04%. Jetson jperf (h264-faster QP 39, 60 f, 5
-  rounds): instructions +0.28% crowd / +0.26% bodycam, cycles +0.71% /
-  +0.67%. Remaining: inlining placement (H.264's `try_static_skip` and the
-  pre-analysis energy around the split `code_leaf`; forcing `code_leaf`
-  inline made it worse). Profiles and tools: `work/engine-rect/cg/`
-  (`cgrun.sh`, `diff.py`), Jetson `work/engine-rect/bin/{cf3,mono2}`.
+- **Off-path cost: zero within noise (`d662c852`, engine-rect2 agent).**
+  The first try (generic `Measurer<B>`, `#[inline(always)]` helpers) left
+  h264-faster +0.17% x86 instructions, +0.7% Jetson cycles: a generic
+  Measurer had every method inlined into its single caller per backend
+  (ARM `nm`: no out-of-line `measure`, `new`, `allows`...). Now `Measurer`
+  is not generic (only `Measurer::new::<B>` is), the leaf tests read the
+  constant (`decision::{leaf_extent, is_square_leaf, leaf_area,
+  leaf_log2_min_side}`), `search_vector::<B>`, and H.264's
+  `try_static_skip` has an `#[inline]` hint. Baseline = tip with the rect
+  commits reverted (`worktrees/engine-rect2-base`). Jetson jperf
+  (h264-faster QP 39, 60 f, min of 7): cycles +0.08% crowd / +0.09% bodycam
+  (identical binaries spread ~0.3%), instructions +0.09% / +0.23%. x86
+  callgrind (crowd 720p 13 f): h264-faster +0.03%, H.264 Default +0.07%,
+  HEVC Default +0.16%, hevc-fast +0.11%; HEVC Jetson cycles -0.1/-0.3%
+  (instructions +0.35%). Tried and worse: guarding the shape arm of
+  `code_node` (no effect), `#[inline(never)]` on `decide_inter_leaf` (x86
+  +0.21%, Jetson cycles -0.1%), on `measure_four`, `#[inline]` on
+  `Dsp::prediction_variance_x4` (all worse). Inlining here is fragile:
+  measure both platforms (`work/engine-rect2/{cg/cgrun.sh,jship.sh}`;
+  `jship.sh` must touch the sources after `git archive` or cargo reuses the
+  old build).
 - **Planner knobs** (all default to the first behaviour): `planner.rect_min_log2`
   3, `planner.rect_motion_gate` 1 (whole samples every leaf's search vectors
   must differ by), `planner.rect_bias` 1000‰, `planner.rect_against_leaf` 1.
-- **VVC MTT is not adopted** (`vvc.mtt` stays 0); see `vvc.md` "Multi-type
-  tree" for the screens. Our cheap planner picks shapes that save bits at
-  matched QP but lose more PSNR; static content loses even with few shapes.
+- **`planner.rect_rd` (default 0): the coded cost confirms shapes.** The
+  variance model proposes a shape, then `CodecBackend::inter_leaf_cost`
+  (VVC: luma prediction at the leaf's search vector refined to sub-sample
+  by `decision::refined_vector`, quantised and priced TUs, mode bits)
+  decides it against the square plan (the leaf, or a split into four
+  leaves). Finds: whole-sample RD pricing is worse than none (a fractional
+  motion splits into two whole-sample halves); the sub-sample refinement
+  makes it pay; variance-only proposals cost far less than RD-pricing every
+  shape and lose nothing. VVC results in `vvc.md` "Multi-type tree": best
+  MTT so far, but not adopted for CPU.
 - **AV1/AV2 not started**: their encoders code square blocks with square
   transforms only (AV1 `Partition::Horz` appears only at the frame edge), so
   a screen needs rectangular prediction/transform/mode-info support in each

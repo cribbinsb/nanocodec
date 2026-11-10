@@ -394,6 +394,23 @@ pub trait CodecBackend {
         None
     }
 
+    /// Estimated rate-distortion cost of coding inter-frame `block` as one
+    /// leaf predicted from `reference` at `mv`: its luma reconstruction
+    /// squared error plus [`CodecBackend::lambda`] times its mode and
+    /// coefficient bits, with the entropy state as it stands. For partition
+    /// planning (`planner.rect_rd`): it must not change coded state. `None`
+    /// (the default) without such an estimate.
+    fn inter_leaf_cost(
+        &self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        mv: Mv,
+    ) -> Option<f32> {
+        let _ = (source, reference, block, mv);
+        None
+    }
+
     /// Whether [`CodecBackend::intra_leaf_cost`] is implemented. Without it,
     /// `planner.intra_plan = 2` keeps the configured fixed key-frame size.
     fn supports_intra_leaf_cost(&self) -> bool {
