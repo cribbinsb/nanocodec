@@ -48,6 +48,8 @@ nc_encoder::param_group! {
         // Default off until screened (docs/handoff/vvc.md "ISP").
         isp: 0.0, [0.0, 1.0],
             "1 enables intra sub-partitions (sps_isp_enabled_flag): 32x32 intra CUs may code their luma as four strips or columns, each predicted from the one before (every intra CU from 8x8 then codes the mode flag): sharper intra, a second RD pass per such CU",
+        isp_inter: 0.0, [0.0, 1.0],
+            "with vvc.isp, 1 also tries sub-partitions on intra CUs of P pictures (they still code the flag): more search",
         isp_modes: 1.0, [1.0, 2.0],
             "with vvc.isp, the whole-CU directions tried as sub-partitions: 1 the best, 2 also the runner-up (more search)",
         alf: 0.0, [0.0, 1.0],
@@ -260,6 +262,8 @@ pub struct VvcBackend {
     inter_intra_search: InterIntraSearch,
     /// `vvc.isp_modes`.
     isp_modes: usize,
+    /// `vvc.isp_inter`: sub-partitions searched in P pictures too.
+    isp_inter: bool,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
@@ -403,6 +407,7 @@ impl CodecBackend for VvcBackend {
             ),
             trellis,
             isp_modes: params.isp_modes.round() as usize,
+            isp_inter: params.isp_inter >= 0.5,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
@@ -1113,7 +1118,7 @@ impl VvcBackend {
         source: &Picture,
         reconstruction: &Picture,
     ) -> (u8, Option<crate::isp::Split>) {
-        if !self.tools.isp || !crate::isp::supported(block) {
+        if !self.tools.isp || !crate::isp::supported(block) || (self.inter && !self.isp_inter) {
             return (best, None);
         }
         let whole = cost + self.lambda * self.contexts.isp_mode.bits(false);
