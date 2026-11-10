@@ -63,6 +63,81 @@ With it, **`vvc.coarse_inter_intra` is on by default**:
   bodycam 5.14 -> 4.58 s, so **VVC/HEVC Default 1.83x / 1.77x -> 1.68x /
   1.58x**.
 
+### VVC Fast (`presets/vvc-fast.toml`)
+
+Registered in the CLI (`--preset vvc-fast`), the J_real board
+(`rows.py`: row VVC Fast vs `nanocodec-hevc@hevc-fast`) and the BD-vs-speed
+chart. The browser encoder rejects VVC altogether (`nc-web` preset(): "VVC
+is available through the native CLI only"), so there is nothing to
+register there until VVC is in the web build.
+
+New Fast levers (landed, default off): `vvc.inter_intra_dc_only` (HEVC
+Fast's DC-only P intra, under the intra-dense gate) and
+`vvc.sao_skip_unchanged` (ee49edaa).
+
+Single levers vs Default (`logs/lev-*.log`: proxy-4 clips, 60 f, not
+staged, k 0.6, no dCPU) and their CPU (Jetson jperf 40 f cycles, crowd /
+bc1; x86 tune cost per frame):
+
+| Lever | J full / low | Jetson | x86 | Fast |
+|---|---|---|---|---|
+| `vvc.inter_intra_dc_only` 1 | -0.2 / -0.7 | -21% / -18% | -10.6% (vs old Default) | yes |
+| `vvc.sao_skip_unchanged` 1 | -0.4 / -1.0 | (user time -4.4% / -1.0%) | -1.4% | yes |
+| `vvc.fast_forward` 1 | -0.2 / -0.2 | -3.9% / -3.7% | -1.7% | yes |
+| `vvc.pre_transform_zero_scale` 2 | -0.3 / -0.7 | -3.8% / -2.3% | -1.4% | yes |
+| `vvc.rd_candidates` 4 (key) | -0.5 / -0.8 | -2.2% / -1.1% | key -12% | yes |
+| `vvc.chroma_search` 0 | -0.1 / -0.3 | -5.6% / -3.4% | -1.5% (key -8%) | yes |
+| `decision.codec_subpel_seed_lambdas` 0.05 | +0.0 / -0.2 | -0.8% / -0.4% | -0.5% | yes |
+| `decision.refine_cheap_vector` 0 | -0.0 / -0.7 | -2.8% / -2.7% | -5.1% | no: with bias, pan guard |
+| HEVC Fast's sub-pel biases 1.1 | +0.3 / -0.4 (pan_jaad_0117 +1.3) | -1.2% / -1.5% | -2.0% | no: with rcv0, pan guard |
+| `vvc.angular_candidates` 1, step 8 (key) | +0.5 / +0.4 | -3.2% / -2.0% | key -12% | no |
+| `planner.depth_removal_min_quantizer` 0 | **+4.4 / +1.4**, crowd/pan guards | -0.9% / -1.8% | -5.4% | no |
+| `planner.intra_min_log2` 4 (on FC) | **+3.9 / +3.4**, static +10.9 | | key -19% | no |
+| `decision.codec_fullpel_probe` 0, `subpel_quarter_needs_half_move` 1 | | +0.5% / +1.9%, 0% | | no CPU gain on ARM |
+
+Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
+- the old-base F1 (all of the above incl. depth removal 0): proxy-4 quality
+  +9.4%, WORSE (class guards): depth removal 0 was the culprit;
+- FC (Fast levers incl. rcv0 + biases): proxy-4 BETTER (quality +2.1%),
+  proxy-6 pan quality +4.2% (pan_jaad_0223 +5.8%, guard): stopped;
+- **FD = the preset** (no rcv0 / biases; `logs/screen-FD-all.log`, every
+  stage): proxy-4 BETTER, proxy-6 BETTER (quality +1.1%), TRAIN **BETTER,
+  J_real -15.4%** (quality full +0.8% / low +0.9%; PSNR-YUV +1.3, NEG +0.4,
+  MS-SSIM +0.7, worst-1% Y +0.6, NEG +0.3; worst class crowd +1.6 / +2.0),
+  no guard, periodic-key pulse -0.03 dB; dCPU -27% weighted. VAL
+  (`logs/screen-FD-val.log`): val-proxy-5 **BETTER, J_real -14.5%**
+  (quality full +1.0% / low +1.3%, worst-1% Y +1.6%, NEG -0.9%), no guard,
+  pulse +0.03 dB. Long GOP (`logs/longgop-FD.log`, full gate, Y by thirds,
+  Fast vs Default): pan_bdd 32.95/28.05/31.34 vs 33.00/28.09/31.37, chirla
+  36.37/38.29/37.74 vs 36.43/38.21/37.55, antare 34.49/33.75/31.66 vs
+  34.52/33.84/31.73: no drift.
+- Next Fast step: screen `decision.refine_cheap_vector` 0 alone on top of
+  the preset (Jetson -2.8%, x86 -5.1%; the biases look like the pan loser).
+
+CPU, rate-matched (CBR 300 kbps, 150 f, crowd_mot17_09 / bodycam_bc1):
+
+| | Jetson user s | x86 callgrind G | vs HEVC Fast (Jetson / x86) |
+|---|---|---|---|
+| HEVC Fast | 1.56 / 2.16 | 6.37 / 8.81 | 1 |
+| HEVC Default | 2.26 / 2.91 | 9.87 / 12.85 | |
+| VVC Default (c5) | 3.85 / 4.62 | 17.95 / 22.40 | 2.47x / 2.14x; 2.82x / 2.54x |
+| **VVC Fast (FD)** | **2.81 / 3.46** | **13.05 / 16.78** | **1.80x / 1.60x; 2.05x / 1.91x** |
+| FC (+ rcv0, biases; pan guard) | 2.58 / 3.14 | 11.96 / 15.17 | 1.66x / 1.45x; 1.88x / 1.72x |
+
+Weighted 2:1, VVC Fast is **~1.79x HEVC Fast** (target 1.3x) and VVC
+Default ~2.5x; Default/Fast 1.37x (Jetson) / 1.36x (x86). The parameter
+levers stop here. Where a Fast P frame still differs from HEVC Fast's (x86,
+crowd 300 kbps, per P frame, F1 bundle 75M vs HEVC Fast 45M): deblocking
+`filter::apply` 9.7M vs ~2.2M, SAO statistics 9.2M vs ~2.6M (HEVC also
+reuses SAO classes between search frames), quantise/store/add 20M vs ~15M,
+CABAC replay `end_frame` 3.7M vs 1.8M; key frames 1.35G vs 0.33G (VVC's
+angular search and transform planner; `planner.intra_min_log2` 4 and
+`vvc.angular_candidates` 1 lose quality on static). The 1.3x needs
+structural work: a cheaper deblocking pass (chroma in place, decisions
+shared across the 4-line segments), SAO class reuse as a Fast lever (it
+cost static_cam22 3.1% in Default), and a cheaper key-frame search.
+
+
 ## vvc-cpu3 (2026-11-09/10 night): exact CPU cuts at CTU 64
 
 Worktree `~/nanocodec-data/worktrees/vvc-cpu3`, target `targets/vvc-cpu3`,

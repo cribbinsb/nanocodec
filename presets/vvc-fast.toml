@@ -1,0 +1,28 @@
+# VVC Fast: the speed point (docs/PROCEDURES.md "Preset roles"). Bars
+# (coordinator, 2026-11-10): CPU <= ~1.3x our HEVC Fast (Jetson:x86 2:1),
+# J_real vs our HEVC Fast (board row); each lever judged at Fast's k 0.6 with
+# every guard. Staged J_real vs Default (k 0.6, dCPU -27%): TRAIN BETTER,
+# -15.4% (quality full +0.8% / low +0.9%), no guard; VAL BETTER, -14.5%
+# (+1.0% / +1.3%); long GOP no drift. CPU (CBR 300, 150 f, crowd / bodycam):
+# Jetson 1.80x / 1.60x HEVC Fast (Default 2.47x / 2.14x), x86 2.05x / 1.91x.
+# Evidence: docs/handoff/vvc.md "vvc-fast", logs in
+# ~/nanocodec-data/work/vvc-fast/logs (lev-*.log: each lever alone vs Default,
+# proxy-4 clips, 60 f).
+#
+# P-frame intra CUs DC-only outside intra-dense pictures (HEVC Fast's
+# hevc.inter_intra_dc_only; intra-dense pictures keep the ranked search):
+# Jetson -13% / -17% user time vs Default (crowd_mot17_09 / bodycam_bc1).
+vvc.inter_intra_dc_only = 1
+# SAO off without statistics in all-skip P CTUs (HEVC Fast's).
+vvc.sao_skip_unchanged = 1
+# HEVC Default's staged 16/32 forward and SAD zero bound 2.
+vvc.fast_forward = 1
+vvc.pre_transform_zero_scale = 2
+# Key frames: full RD for the 4 cheapest directions by the proxy; chroma
+# derived from luma (no chroma direction RD).
+vvc.rd_candidates = 4
+vvc.chroma_search = 0
+# HEVC Fast's sub-pel seed gate. Its move biases (1.1) and Default's
+# cheap-vector refinement off fail the pan class guard together (proxy-6
+# pan_jaad_0223 +5.8%), so they stay at Default's.
+decision.codec_subpel_seed_lambdas = 0.05
