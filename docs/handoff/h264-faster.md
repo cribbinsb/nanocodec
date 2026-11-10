@@ -136,10 +136,18 @@ inline-site attribution of callgrind profiles; `cgi.py` needs
 | total (first landing) | | | **-3.3 / -4.5%** | |
 | intra edges | Intra 16x16 / chroma neighbours gathered once per block and plane (`predict::Edges`), plane mode by ramp | -2.8 / -4.3% | (with the next two) | |
 | directional | vertical / horizontal predictors built by whole rows, not a per-sample `from_fn` | -1.3 / -2.1% | | |
-| chroma src | chroma mode choice takes the source views once | -0.2 / -0.3% | -1.7 / -4.7% (three together) | -1.2 / -2.2% (5 rounds) |
+| chroma src | chroma mode choice takes the source views once | -0.2 / -0.3% | -1.7 / -4.7% (three together; single-step Jetson builds of "intra edges" were stale, see gotchas) | -1.2 / -2.2% (5 rounds) |
 | rank index | ranking closures tell cheap vectors by first-occurrence index, no `holds(cheap)` search | -0.3 / -0.4% | | |
 | deblock table | thresholds of every qPav / QPc built once per picture; tC0 by masked bS | -0.55 / -0.6% | | |
 | total (second landing) | | | **-6.2 / -10.4%** vs the start | |
+| intra in place | `predict_intra` predicts each mode on the stack and copies it into the macroblock buffer only while it wins (no iterator-minimum moves of 256-byte predictions) | -2.0 / -3.2% | (with the next) | |
+| search stats | the exact-filter ranking reuses the search vector's statistics measured to seed refinement (H.264 has no planner stats: it was a second variance pass per block) | -1.4 / -1.8% | -2.3 / -4.0% (two together) | -2.0 / -3.5% (5 rounds) |
+| total (third landing) | | | **-7.8 / -13.4%** vs the start | |
+
+Jetson time after the third batch (5 rounds, crowd / bodycam): 10.98 / 12.91
+ms against openh264 10.31 / 12.10 ms: **1.065x / 1.067x**. (The engine-rect
+landing between batches 2 and 3 cost ~+1% host instructions on H.264; its
+author has a partial fix pending.)
 
 Jetson time after the second batch (5 rounds, crowd / bodycam): 11.04 / 13.25
 ms against openh264 10.29 / 12.11 ms: **1.07x / 1.09x** (was 1.12x / 1.17x).
@@ -158,6 +166,11 @@ max-based skip-test thresholds in `residual_skip_views` (+0.2%); chroma DC
 prediction by rows (+0.05%); a generic (not `&dyn Fn`) per-sample fill in
 the Intra 4x4 predictor (+1.1%: inlining bloat); `Neighbours::of` via row
 slices (-0.02%).
+
+Gotcha: Jetson builds of several revisions into one target dir from `git
+archive` extracts can silently reuse the previous binary (archive files keep
+commit-time mtimes, older than the last build). `ship.sh` now touches the
+sources; compare binary checksums when two revisions measure identically.
 
 Where the control time still is (host P frames, crowd): `decide_inter_leaf`
 self ~7% (of it: static-skip block copies `copy_rows` ~15%, candidate
