@@ -2171,9 +2171,14 @@ from (as AVM's frame contexts carry them; unbuilt sets have nothing for
 `restart_adaptation` to move). `TileCdfs` is `Clone` rather than `Copy`
 (its users clone it where they copied). x86 31 f crowd 5.645G → 5.614G,
 byte-identical; gate 19/19 (the TCQ list plus adaptive estimates and keys
-every 6 with cross-frame contexts). Jetson cycles: see the landing
-commit; single jperf runs of min-of-5..12 rounds move ±0.6% between runs
-for the same binary, so compare averages of several runs.
+every 6 with cross-frame contexts). Jetson cycles, three
+quiet-gated jperf runs (load ≤ 1.22 at start, min of 5 rounds, all
+binaries interleaved), mean vs a80755dd, crowd / bodycam: a80755dd copy
++0.63 / +0.23, dc9cc899 +1.26 / +0.71, a83c1b61's nc-av2 +0.60 / +0.22,
+i.e. level with the parent copy. Single runs of the same binary move up to
+±0.6% (±2% while other agents compile on the board), and the binary
+listed first reads slightly faster: compare averages against a copy of
+the base listed second.
 
 **Next for TCQ.** It needs about a third of its trial cost to break even
 at k 0.1. Ideas:
