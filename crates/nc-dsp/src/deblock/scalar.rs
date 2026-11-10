@@ -9,6 +9,7 @@ pub(crate) fn deblock_fns() -> DeblockFns {
     DeblockFns {
         luma: luma_edge,
         chroma: chroma_edge,
+        chroma_pair,
         hevc_luma: hevc_luma_edge,
         hevc_chroma: hevc_chroma_edge,
         av2_ramps: super::av2::apply_ramps,
@@ -75,6 +76,12 @@ fn luma_edge(plane: &mut [u8], e: &Edge) {
             plane[at(q0i, e.across, i as isize - 4)] = out[i].clamp(0, 255) as u8;
         }
     }
+}
+
+/// [`chroma_edge`] in each plane.
+fn chroma_pair(u: &mut [u8], v: &mut [u8], e: &Edge) {
+    chroma_edge(u, e);
+    chroma_edge(v, e);
 }
 
 fn chroma_edge(plane: &mut [u8], e: &Edge) {

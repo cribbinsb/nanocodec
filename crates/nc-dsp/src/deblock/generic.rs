@@ -1,10 +1,11 @@
-//! H.264 deblocking written once over [`I16FilterLanes`]: one lane per line
-//! across the edge. Every value fits 16 bits (at most `8 · 255` before a
-//! shift). Decisions are all-ones lane masks combined with `and` and applied
-//! with `blend` (no multiplies), and the bS == 4 filter is only computed for
-//! edges that have a bS == 4 entry (intra macroblock edges).
+//! H.264 single-plane chroma deblocking written once over
+//! [`I16FilterLanes`]: one lane per line across the edge. Every value fits
+//! 16 bits (at most `4 · 255` before a shift). Decisions are all-ones lane
+//! masks combined with `and` and applied with `blend` (no multiplies).
+//! Luma, and chroma of both planes at once, use the byte lanes of
+//! `h264_bytes`.
 
-use super::{CHROMA_LINES, Edge, LUMA_LINES};
+use super::{CHROMA_LINES, Edge};
 use crate::simd::{I16FilterLanes, I16Lanes, I16x8Shuffles};
 
 /// Largest lane count of any vector type (AVX2 `I16x16`).
@@ -143,45 +144,6 @@ fn normal_delta<V: I16Lanes>([p1, p0, q0, q1]: [V; 4], tc: V) -> V {
     clip(delta, tc)
 }
 
-#[allow(clippy::inline_always)]
-#[inline(always)]
-pub(crate) unsafe fn luma<V: I16FilterLanes, T: I16x8Shuffles + I16FilterLanes>(
-    plane: &mut [u8],
-    e: &Edge,
-) {
-    if e.bs.contains(&STRONG_BS) {
-        luma_edge::<V, T, true>(plane, e);
-    } else {
-        luma_edge::<V, T, false>(plane, e);
-    }
-}
-
-/// [`luma`] with the strong filter compiled in (`STRONG`) or out (no entry of
-/// the edge has bS == 4, so no lane can select it).
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn luma_edge<V: I16FilterLanes, T: I16x8Shuffles + I16FilterLanes, const STRONG: bool>(
-    plane: &mut [u8],
-    e: &Edge,
-) {
-    if e.along == 1 {
-        // Horizontal edge: lines are contiguous, one load per position.
-        let mut first = 0;
-        while first < LUMA_LINES {
-            luma_lines::<V, STRONG>(plane, e, first);
-            first += V::LANES;
-        }
-    } else {
-        // Vertical edge: each line's eight samples are one row; eight rows
-        // at a time are loaded whole and transposed in registers.
-        let mut first = 0;
-        while first < LUMA_LINES {
-            luma_lines_transposed::<T, STRONG>(plane, e, first);
-            first += TRANSPOSED_LINES;
-        }
-    }
-}
-
 /// Lines per transposed group (an 8x8 tile of samples p3..q3).
 const TRANSPOSED_LINES: usize = 8;
 
@@ -209,134 +171,6 @@ fn store_transposed<T: I16x8Shuffles>(plane: &mut [u8], e: &Edge, first: usize, 
         // SAFETY: inside the plane, as checked by the dispatcher (`index`).
         unsafe { row.store_u8_sat_at(plane.as_mut_ptr().add(index(e, first + line, -4))) };
     }
-}
-
-#[allow(clippy::inline_always)]
-#[inline(always)]
-#[allow(clippy::similar_names)]
-fn luma_lines<V: I16FilterLanes, const STRONG: bool>(plane: &mut [u8], e: &Edge, first: usize) {
-    let Some((bs, tc0)) = strengths::<V>(e, first, 4) else {
-        return;
-    };
-    let positions = load_lines::<V, 8>(plane, e, first);
-    let out = luma_filter::<V, STRONG>(e, bs, tc0, positions);
-    store_lines(plane, e, first, -3, out);
-}
-
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn luma_lines_transposed<T: I16x8Shuffles + I16FilterLanes, const STRONG: bool>(
-    plane: &mut [u8],
-    e: &Edge,
-    first: usize,
-) {
-    let Some((bs, tc0)) = strengths::<T>(e, first, 4) else {
-        return;
-    };
-    let positions = load_transposed::<T>(plane, e, first);
-    let [p2, p1, p0, q0, q1, q2] = luma_filter::<T, STRONG>(e, bs, tc0, positions);
-    // p3 and q3 are written back unchanged.
-    store_transposed(
-        plane,
-        e,
-        first,
-        [positions[0], p2, p1, p0, q0, q1, q2, positions[7]],
-    );
-}
-
-/// The filtered p2..q2 of lines whose samples p3..q3 are `positions`
-/// (§8.7.2.3, §8.7.2.4).
-#[allow(clippy::inline_always)]
-#[inline(always)]
-#[allow(clippy::similar_names)]
-fn luma_filter<V: I16FilterLanes, const STRONG: bool>(
-    e: &Edge,
-    bs: V,
-    tc0: V,
-    positions: [V; 8],
-) -> [V; 6] {
-    let (alpha, beta) = (V::splat(e.alpha), V::splat(e.beta));
-    let [p3, p2, p1, p0, q0, q1, q2, q3] = positions;
-    let flag = filter_flag(bs, [p1, p0, q0, q1], alpha, beta);
-    let ap_small = less(p2.sub(p0).abs(), beta);
-    let aq_small = less(q2.sub(q0).abs(), beta);
-    let two = V::splat(2);
-
-    // bS < 4 (§8.7.2.3): tC = tC0 + (ap < β) + (aq < β); the masks are −1.
-    let delta = normal_delta([p1, p0, q0, q1], tc0.sub(ap_small).sub(aq_small));
-    let average = p0.add(q0).add(V::splat(1)).sra(1);
-    let weak_p1 = p1.add(clip(p2.add(average).sub(p1.mul(two)).sra(1), tc0));
-    let weak_q1 = q1.add(clip(q2.add(average).sub(q1.mul(two)).sra(1), tc0));
-    let weak = [
-        p2,
-        ap_small.blend(weak_p1, p1),
-        p0.add(delta),
-        q0.sub(delta),
-        aq_small.blend(weak_q1, q1),
-        q2,
-    ];
-
-    let filtered = if STRONG {
-        // bS == 4 (§8.7.2.4).
-        let strong = less(p0.sub(q0).abs(), V::splat(e.alpha >> 2).add(two));
-        let (strong_p, strong_q) = (ap_small.and(strong), aq_small.and(strong));
-        let [sp2, sp1, sp0] = strong_side(p3, p2, p1, p0, q0, q1, strong_p);
-        let [sq2, sq1, sq0] = strong_side(q3, q2, q1, q0, p0, p1, strong_q);
-        let strong_out = [sp2, sp1, sp0, sq0, sq1, sq2];
-        let is_four = less(V::splat(i16::from(STRONG_BS) - 1), bs);
-        let mut out = weak;
-        for k in 0..6 {
-            out[k] = is_four.blend(strong_out[k], weak[k]);
-        }
-        out
-    } else {
-        weak
-    };
-    let original = [p2, p1, p0, q0, q1, q2];
-    let mut out = original;
-    for k in 0..6 {
-        out[k] = flag.blend(filtered[k], original[k]);
-    }
-    out
-}
-
-/// The bS == 4 outputs of one side, (x2, x1, x0) for x = p (or q, with the
-/// sides swapped): §8.7.2.4 equations 8-475..8-477 / 8-482..8-484.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn strong_side<V: I16FilterLanes>(
-    x3: V,
-    x2: V,
-    x1: V,
-    x0: V,
-    y0: V,
-    y1: V,
-    is_strong: V,
-) -> [V; 3] {
-    let (two, four) = (V::splat(2), V::splat(4));
-    [
-        is_strong.blend(
-            x3.mul(two)
-                .add(x2.mul(V::splat(3)))
-                .add(x1)
-                .add(x0)
-                .add(y0)
-                .add(four)
-                .sra(3),
-            x2,
-        ),
-        is_strong.blend(x2.add(x1).add(x0).add(y0).add(two).sra(2), x1),
-        is_strong.blend(
-            x2.add(x1.mul(two))
-                .add(x0.mul(two))
-                .add(y0.mul(two))
-                .add(y1)
-                .add(four)
-                .sra(3),
-            x1.mul(two).add(x0).add(y1).add(two).sra(2),
-        ),
-    ]
 }
 
 #[allow(clippy::inline_always)]

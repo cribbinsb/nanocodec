@@ -30,7 +30,7 @@ use crate::deblock::av2::{
     AV2_DECIDE_REACH, AV2_DECIDE_SEGMENTS, AV2_EDGE_LINES, Av2EdgeFilter, Av2Segments,
 };
 use crate::deblock::{
-    self, DeblockFns, Edge, H264MbEdges, HEVC_LINES, HEVC_REACH, HevcEdge, h264_mb,
+    self, DeblockFns, Edge, H264EdgeParams, H264MbEdges, HEVC_LINES, HEVC_REACH, HevcEdge, h264_mb,
 };
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
 use crate::mc::{self, ConvolveFn, Filter, McFns};
@@ -1629,13 +1629,30 @@ impl Dsp {
         (x, y): (usize, usize),
         edges: &H264MbEdges,
     ) {
+        let position = |vertical: bool, offset: usize| {
+            if vertical {
+                (x + offset, y)
+            } else {
+                (x, y + offset)
+            }
+        };
+        let same_geometry =
+            (u.width(), u.height(), u.stride()) == (v.width(), v.height(), v.stride());
+        if same_geometry {
+            // Planes are independent, so filtering each edge in both
+            // before the next keeps every plane's own edge order.
+            h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
+                let pos = position(vertical, offset);
+                let edge = h264_chroma_edge(u, pos, vertical, e);
+                // SAFETY: the table matches this CPU; `h264_chroma_edge`
+                // checked the edge against `u`, whose geometry `v` shares.
+                unsafe { (self.deblock.chroma_pair)(u.data_mut(), v.data_mut(), &edge) }
+            });
+            return;
+        }
         let filter_plane = |plane: &mut PlaneViewMut<'_>| {
             h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
-                let pos = if vertical {
-                    (x + offset, y)
-                } else {
-                    (x, y + offset)
-                };
+                let pos = position(vertical, offset);
                 self.h264_deblock_chroma_edge(plane, pos, vertical, e.bs, e.tc0, (e.alpha, e.beta));
             });
         };
@@ -1662,11 +1679,13 @@ impl Dsp {
         tc0: [u8; 4],
         (alpha, beta): (u8, u8),
     ) {
-        // A vertical edge's lines are transposed through 8-sample loads
-        // (p3..q3), so its reach is checked as for luma; a horizontal one
-        // reads only p1..q1.
-        let reach = if vertical { 4 } else { 2 };
-        let edge = deblock_edge(dst, (x, y), vertical, reach, 8, bs, tc0, (alpha, beta));
+        let params = H264EdgeParams {
+            bs,
+            tc0,
+            alpha,
+            beta,
+        };
+        let edge = h264_chroma_edge(dst, (x, y), vertical, &params);
         // SAFETY: as for `h264_deblock_luma_edge`.
         unsafe { (self.deblock.chroma)(dst.data_mut(), &edge) }
     }
@@ -3122,6 +3141,29 @@ fn deblock_edge(
         beta: i16::from(beta),
         tc0: tc0.map(i16::from),
     }
+}
+
+/// Check an H.264 4:2:0 chroma edge against `dst` and resolve it to kernel
+/// form. A vertical edge's lines may be transposed through 8-sample loads
+/// (p3..q3), so its reach is checked as for luma; a horizontal one reads
+/// only p1..q1.
+fn h264_chroma_edge(
+    dst: &PlaneViewMut<'_>,
+    (x, y): (usize, usize),
+    vertical: bool,
+    e: &H264EdgeParams,
+) -> Edge {
+    let reach = if vertical { 4 } else { 2 };
+    deblock_edge(
+        dst,
+        (x, y),
+        vertical,
+        reach,
+        8,
+        e.bs,
+        e.tc0,
+        (e.alpha, e.beta),
+    )
 }
 
 /// Check an HEVC edge of `lines` lines (reading p3..q3) against `dst` and

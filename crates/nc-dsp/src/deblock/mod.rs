@@ -38,6 +38,13 @@ pub(crate) mod av2_decide;
 pub(crate) mod av2_ramp;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+pub(crate) mod h264_bytes;
 pub(crate) mod h264_mb;
 #[allow(unsafe_code)]
 pub(crate) mod hevc;
@@ -112,6 +119,10 @@ pub(crate) struct Edge {
 /// An edge kernel.
 pub(crate) type EdgeFn = unsafe fn(plane: &mut [u8], edge: &Edge);
 
+/// An H.264 chroma edge kernel for both 4:2:0 planes at once: `u` and `v`
+/// share the edge's geometry (stride) and parameters.
+pub(crate) type ChromaPairFn = unsafe fn(u: &mut [u8], v: &mut [u8], edge: &Edge);
+
 /// Lines of an HEVC edge kernel call (two luma segments).
 pub(crate) const HEVC_LINES: usize = 8;
 /// Luma lines per HEVC decision segment.
@@ -147,6 +158,8 @@ pub(crate) struct DeblockFns {
     pub luma: EdgeFn,
     /// H.264 chroma.
     pub chroma: EdgeFn,
+    /// H.264 chroma, both planes.
+    pub chroma_pair: ChromaPairFn,
     /// HEVC luma.
     pub hevc_luma: HevcEdgeFn,
     /// HEVC chroma.

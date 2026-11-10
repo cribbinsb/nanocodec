@@ -1,7 +1,8 @@
-//! AVX2 deblocking kernels: H.264 luma on I16x16, chroma on I16x8; HEVC on I16x8.
+//! AVX2 deblocking kernels: H.264 on sixteen byte lanes (`h264_bytes`; single-plane
+//! chroma on I16x8); HEVC on I16x8.
 
 use super::{DeblockFns, Edge, HevcEdge, generic, hevc};
-use crate::simd::avx2::{I16x8, I16x16};
+use crate::simd::avx2::I16x8;
 
 /// The AVX2 table.
 ///
@@ -12,6 +13,7 @@ pub(crate) unsafe fn deblock_fns() -> DeblockFns {
     DeblockFns {
         luma,
         chroma,
+        chroma_pair,
         hevc_luma,
         hevc_chroma,
         av2_ramps,
@@ -40,14 +42,22 @@ unsafe fn av1_edge(
 
 #[target_feature(enable = "avx2")]
 unsafe fn luma(plane: &mut [u8], edge: &Edge) {
-    // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { generic::luma::<I16x16, I16x8>(plane, edge) }
+    // SAFETY: AVX2 (and so SSE4.1) is enabled for this function (dispatch
+    // contract).
+    unsafe { super::h264_bytes::luma::<super::h264_bytes::x86::B>(plane, edge) }
 }
 
 #[target_feature(enable = "avx2")]
 unsafe fn chroma(plane: &mut [u8], edge: &Edge) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe { generic::chroma::<I16x8, I16x8>(plane, edge) }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn chroma_pair(u: &mut [u8], v: &mut [u8], edge: &Edge) {
+    // SAFETY: AVX2 (and so SSE4.1) is enabled for this function (dispatch
+    // contract).
+    unsafe { super::h264_bytes::chroma_pair::<super::h264_bytes::x86::B>(u, v, edge) }
 }
 
 #[target_feature(enable = "avx2")]
