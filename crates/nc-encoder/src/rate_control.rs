@@ -48,6 +48,11 @@ pub struct RateControlConfig {
     /// maximum quantizer would overflow the buffer: the only way to hold an
     /// unreachable target. Off by default.
     pub frame_drop: bool,
+    /// Measure each frame's temporal noise (`RateControlStats::residual_sigma`, a
+    /// rate-log diagnostic that no decision reads). Off by default: its
+    /// median over the frame's 8x8 blocks cost about 1% of an H.264 speed
+    /// preset's instructions (x86 callgrind, h264-faster 720p).
+    pub temporal_noise_stat: bool,
 }
 /// Default [`RateControlConfig::buffer_ms`].
 pub const DEFAULT_BUFFER_MS: u32 = 1000;
@@ -74,6 +79,7 @@ impl RateControlConfig {
             initial_key_complexity: 8.,
             initial_bits_per_pixel: None,
             frame_drop: false,
+            temporal_noise_stat: false,
         }
     }
 }
@@ -207,8 +213,9 @@ pub struct RateControlStats {
     /// on a stream shorter than the repayment horizon can tell the planned
     /// key burst from a real overshoot.
     pub key_loan_bits: f64,
-    /// Smoothed temporal residual noise (luma samples) that sets the noise
-    /// floor of the quality cap (`quality_cap.rs`).
+    /// Smoothed temporal residual noise (luma samples), a diagnostic
+    /// (`quality_cap::residual_sigma`); 0 unless
+    /// [`RateControlConfig::temporal_noise_stat`] is on.
     pub residual_sigma: f64,
 }
 #[derive(Debug, Clone, Copy)]
@@ -872,6 +879,12 @@ impl RateController {
     /// the first): the quantizer the frames around a key are coded at.
     pub fn inter_level(&self) -> Option<u32> {
         self.last_inter_quantizer
+    }
+
+    /// Whether the encoder should measure each frame's temporal noise
+    /// ([`Complexity::residual_sigma`]).
+    pub fn wants_temporal_noise(&self) -> bool {
+        self.settings.config.temporal_noise_stat
     }
 
     /// Whether the encoder should report each inter frame's luma distortion

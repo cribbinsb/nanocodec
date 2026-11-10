@@ -408,7 +408,9 @@ impl<B: CodecBackend> Encoder<B> {
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
-            hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
+            if controller.wants_temporal_noise() {
+                hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
+            }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
             if let Some(aq) = self.aq.as_ref().filter(|aq| aq.active()) {
