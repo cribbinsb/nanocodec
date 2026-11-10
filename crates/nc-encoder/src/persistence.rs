@@ -103,3 +103,34 @@ impl PersistenceTracker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::ParamOverrides;
+
+    fn tracker(strength: f32, still_boost: f32) -> PersistenceTracker {
+        let mut o = ParamOverrides::default();
+        o.set("persist.strength", strength);
+        o.set("persist.still_boost", still_boost);
+        PersistenceTracker::new(&PersistParams::from_overrides(&o)).unwrap()
+    }
+
+    #[test]
+    fn predictable_cells_get_finer_and_still_cells_finer_still() {
+        let mut t = tracker(1., 2.);
+        // Two cells: error 2 and 8 per sample (mean log2 = 2); the first still.
+        t.cols = 2;
+        t.error = vec![2., 8.];
+        t.still = vec![true, false];
+        let mut offsets = [0.; 2];
+        t.add_offsets(2, &mut offsets);
+        assert!((offsets[0] - (-1. - 2.)).abs() < 1e-9);
+        assert!((offsets[1] - 1.).abs() < 1e-9);
+        // A grid of another shape gets nothing.
+        let mut other = [0.; 3];
+        t.add_offsets(3, &mut other);
+        assert_eq!(other, [0.; 3]);
+        assert!(PersistenceTracker::new(&PersistParams::default()).is_none());
+    }
+}

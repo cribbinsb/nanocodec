@@ -9,3 +9,5 @@ Latest continuation and experiment state: [overnight.md](overnight.md).
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
 
 Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).
+
+Block AQ (per-block QP per codec, variance and persistence terms, AV1 texture-smoothing diagnosis): [block-aq.md](block-aq.md).
