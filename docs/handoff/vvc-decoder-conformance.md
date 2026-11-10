@@ -800,3 +800,11 @@ Host evidence: `performance-check.log`, `performance-conformance.json`,
 in the existing scratch directory. Cross evidence:
 `~/nanocodec-data/work/vvc-refinement-cross/cross-check.log` and
 `native-check.log`, with the matching scripts and exported source revision.
+
+Native Jetson verification of the same combined source also preserves all six
+own-stream and both official-prefix hashes. User-space instruction counters,
+minimum of two interleaved rounds, decrease by **1.60–4.55% on the six own
+streams** and **33.75–41.94% on the two official prefixes**. The
+[native table and provenance](vvc-deblocking.md#combined-native-jetson-instruction-verification)
+record all eight cases and both executable hashes. This is an eight-case native
+counter/hash check; the complete nine-stream conformance run is the host gate.

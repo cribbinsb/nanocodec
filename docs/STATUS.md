@@ -17,6 +17,15 @@ DMVR. The last mismatch was boundary strength at a transform-only edge inside a
 geometric CU. No 10-bit decoding was added. Scope is the pinned first-edition
 8-bit selection; see [decoder handoff](handoff/vvc-decoder-conformance.md).
 
+**VVC decoder performance (2026-11-10):** shared refinement SIMD
+(AVX2/NEON/SIMD128), in-place chroma deblocking, bounded scratch reuse and cached
+primary-transform basis weights preserve 9/9 conformance. Each ISA passes
+1,159,912 checkasm comparisons. Jetson instruction counts decrease 1.60–4.55%
+on six tested own streams and 33.75–41.94% on two official three-picture
+prefixes; corresponding combined host prefix reductions are 29.75–36.32%.
+These are instruction counts, not timing claims; see the
+[combined decoder evidence](handoff/vvc-decoder-conformance.md#combined-decoder-performance-validation-2026-11-10).
+
 **Experimental H.266/VVC (2026-11-09, isolated branch):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine
 block path, native CLI encode/decode, and a bounded subset decoder. Initial
