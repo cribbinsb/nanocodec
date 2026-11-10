@@ -759,12 +759,14 @@ impl RateController {
     /// cadence cycle (or mini-GOP of a layered structure):
     /// `Σ_roles m_r·h / (s·ratio_r)^e = n·budget`, solved for `s`.
     /// A role not yet observed borrows the mean of the observed roles.
+    /// `distance`: frames since the last key (which cadence cycle applies).
     fn inter_level_step(
         &self,
         hint: f64,
         budget: f64,
         strength: f64,
         layer: LayerPosition,
+        distance: u64,
     ) -> Option<f64> {
         let exponent = self.settings.config.rate_exponent;
         if layer.is_flat() && self.cadence.is_flat() {
@@ -786,8 +788,8 @@ impl RateController {
             frames += 1.;
         };
         if layer.is_flat() {
-            for role in self.cadence.cycle() {
-                add(role, self.cadence.offset(role, strength));
+            for d in self.cadence.cycle(distance) {
+                add(self.cadence.role(d), self.cadence.offset(d, strength));
             }
         } else {
             for position in layer.cycle() {
@@ -974,7 +976,7 @@ impl RateController {
         let level_step = if key {
             self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))
         } else {
-            self.inter_level_step(h, budget, strength, layer)
+            self.inter_level_step(h, budget, strength, layer, index - self.last_key_index)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
         // Block-level offsets change the frame's effective step: the frame
@@ -1012,8 +1014,8 @@ impl RateController {
             let step = self.steps[level as usize] * step_ratio(self.ladder.offset(layer));
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         } else {
-            let role = self.cadence.role(index - self.last_key_index);
-            let step = self.steps[level as usize] * step_ratio(self.cadence.offset(role, strength));
+            let offset = self.cadence.offset(index - self.last_key_index, strength);
+            let step = self.steps[level as usize] * step_ratio(offset);
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
         self.quality_capped = q < floor || goal < floor || held;

@@ -15,6 +15,15 @@
 //! Positions count from the most recent key frame: position 0 is the key
 //! itself, positions that are multiples of the period are base frames, odd
 //! positions are leaf frames and the rest are middle frames.
+//!
+//! An optional start-up period (`rate.cadence_startup_period`) applies to the
+//! first `rate.cadence_startup_frames` after a key, rounded up to a whole
+//! start-up cycle so the period changes only at a base frame. A deeper
+//! cadence pays while the frames still inherit a recent key, but over a long
+//! static scene its rarer base frames must each re-refine more decay (VVC
+//! `long_static_chirla_s024c2`, one key, 300 kbps: period 8 base frames took
+//! ~70% of every 8-frame budget and the other frames ran ~3 QP coarser,
+//! -0.13 dB Y vs period 4; with 5 s keys period 8 won +0.28 dB).
 
 use crate::layer::LayerPosition;
 use crate::params::RateParams;
@@ -64,6 +73,12 @@ impl CadenceRole {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QpCadence {
     period: u64,
+    /// Period of the first `startup_frames` frames after a key (0 = none).
+    startup_period: u64,
+    /// QP units subtracted on the start-up base frames.
+    startup_base_boost: f64,
+    /// The last start-up frame: a base frame of the start-up cadence.
+    startup_end: u64,
     /// QP units subtracted on base frames.
     base_boost: f64,
     /// QP units added on leaf frames.
@@ -74,9 +89,22 @@ pub(crate) struct QpCadence {
 
 impl QpCadence {
     pub fn from_params(params: &RateParams) -> Self {
+        let startup_period = params.cadence_startup_period.round() as u64;
+        let startup_frames = params.cadence_startup_frames.round() as u64;
         Self {
             period: (params.cadence_period.round() as u64).max(1),
+            startup_period,
+            startup_end: if startup_period > 1 {
+                startup_frames.div_ceil(startup_period) * startup_period
+            } else {
+                0
+            },
             base_boost: f64::from(params.cadence_base_boost),
+            startup_base_boost: if params.cadence_startup_base_boost > 0. {
+                f64::from(params.cadence_startup_base_boost)
+            } else {
+                f64::from(params.cadence_base_boost)
+            },
             leaf_penalty: f64::from(params.cadence_leaf_penalty),
             static_scaling: f64::from(params.cadence_static_scaling),
         }
@@ -87,6 +115,7 @@ impl QpCadence {
     pub fn scaled(self, scale: f64) -> Self {
         Self {
             base_boost: self.base_boost * scale,
+            startup_base_boost: self.startup_base_boost * scale,
             leaf_penalty: self.leaf_penalty * scale,
             ..self
         }
@@ -94,12 +123,24 @@ impl QpCadence {
 
     /// Whether every inter frame gets the same quantizer (the cadence is off).
     pub fn is_flat(&self) -> bool {
-        self.period <= 1 || (self.base_boost == 0. && self.leaf_penalty == 0.)
+        (self.period <= 1 && self.startup_end == 0)
+            || (self.base_boost == 0. && self.startup_base_boost == 0. && self.leaf_penalty == 0.)
+    }
+
+    /// The period in force at `distance` frames after the last key, and
+    /// the distance its cycles count from.
+    fn period_at(&self, distance: u64) -> (u64, u64) {
+        if distance <= self.startup_end {
+            (self.startup_period, 0)
+        } else {
+            (self.period, self.startup_end)
+        }
     }
 
     /// Role of the inter frame `distance` frames after the last key (`distance >= 1`).
     pub fn role(&self, distance: u64) -> CadenceRole {
-        if self.period > 1 && distance.is_multiple_of(self.period) {
+        let (period, origin) = self.period_at(distance);
+        if period > 1 && (distance - origin).is_multiple_of(period) {
             CadenceRole::Base
         } else if distance % 2 == 1 {
             CadenceRole::Leaf
@@ -115,24 +156,32 @@ impl QpCadence {
         static_strength(self.static_scaling, static_fraction)
     }
 
-    /// Quantizer offset of `role` at `strength`, in QP units (negative is finer).
-    pub fn offset(&self, role: CadenceRole, strength: f64) -> f64 {
+    /// Quantizer offset of the inter frame `distance` frames after the last
+    /// key at `strength`, in QP units (negative is finer).
+    pub fn offset(&self, distance: u64, strength: f64) -> f64 {
         if self.is_flat() {
             return 0.;
         }
+        let base_boost = if distance <= self.startup_end {
+            self.startup_base_boost
+        } else {
+            self.base_boost
+        };
         strength
-            * match role {
-                CadenceRole::Base => -self.base_boost,
+            * match self.role(distance) {
+                CadenceRole::Base => -base_boost,
                 CadenceRole::Middle => 0.,
                 CadenceRole::Leaf => self.leaf_penalty,
             }
     }
 
-    /// The roles of one full cadence cycle, in coding order.
-    pub fn cycle(&self) -> Vec<CadenceRole> {
-        (1..=self.period)
-            .map(|distance| self.role(distance))
-            .collect()
+    /// The distances from the last key of the cadence cycle holding the
+    /// frame `distance` frames after it (`distance >= 1`), in coding order.
+    pub fn cycle(&self, distance: u64) -> std::ops::RangeInclusive<u64> {
+        let (period, origin) = self.period_at(distance);
+        let period = period.max(1);
+        let start = origin + (distance - origin - 1) / period * period;
+        start + 1..=start + period
     }
 }
 
@@ -205,23 +254,55 @@ mod tests {
     #[test]
     fn default_is_the_static_scaled_four_frame_cadence() {
         let c = QpCadence::from_params(&RateParams::default());
-        assert_eq!(c.cycle().len(), 4);
-        assert_eq!(c.offset(CadenceRole::Base, c.strength(1.)), -3.);
-        assert_eq!(c.offset(CadenceRole::Base, c.strength(0.)), 0.);
+        assert_eq!(c.cycle(1).count(), 4);
+        assert_eq!(c.offset(4, c.strength(1.)), -3.);
+        assert_eq!(c.offset(4, c.strength(0.)), 0.);
         let flat = cadence(1., 3., 1.);
         assert!(flat.is_flat());
-        assert!((1..9).all(|d| flat.offset(flat.role(d), 1.) == 0.));
+        assert!((1..9).all(|d| flat.offset(d, 1.) == 0.));
     }
 
     #[test]
     fn four_frame_roles_follow_svt_pseudo_layers() {
         use CadenceRole::{Base, Leaf, Middle};
         let c = cadence(4., 3., 1.);
-        assert_eq!(c.cycle(), [Leaf, Middle, Leaf, Base]);
-        assert_eq!(c.offset(Base, 1.), -3.);
-        assert_eq!(c.offset(Leaf, 1.), 1.);
-        assert_eq!(c.offset(Middle, 1.), 0.);
-        assert_eq!(c.offset(Base, 0.5), -1.5);
+        assert_eq!(
+            c.cycle(3).map(|d| c.role(d)).collect::<Vec<_>>(),
+            [Leaf, Middle, Leaf, Base]
+        );
+        assert_eq!(c.offset(4, 1.), -3.);
+        assert_eq!(c.offset(5, 1.), 1.);
+        assert_eq!(c.offset(6, 1.), 0.);
+        assert_eq!(c.offset(8, 0.5), -1.5);
+    }
+
+    #[test]
+    fn startup_period_switches_at_a_base_frame() {
+        use CadenceRole::{Base, Leaf, Middle};
+        let mut o = ParamOverrides::default();
+        o.set("rate.cadence_period", 4.);
+        o.set("rate.cadence_startup_period", 8.);
+        o.set("rate.cadence_startup_frames", 12.);
+        o.set("rate.cadence_startup_base_boost", 6.);
+        o.set("rate.cadence_static_scaling", 0.);
+        let c = QpCadence::from_params(&RateParams::from_overrides(&o));
+        // 12 frames round up to the start-up base frame 16.
+        assert_eq!(c.role(4), Middle);
+        assert_eq!(c.role(8), Base);
+        assert_eq!(c.role(12), Middle);
+        assert_eq!(c.role(16), Base);
+        assert_eq!(c.role(20), Base);
+        assert_eq!(c.cycle(10), 9..=16);
+        assert_eq!(
+            c.cycle(17).map(|d| c.role(d)).collect::<Vec<_>>(),
+            [Leaf, Middle, Leaf, Base]
+        );
+        assert_eq!(c.cycle(16), 9..=16);
+        assert_eq!(c.offset(16, 1.), -6.);
+        assert_eq!(c.offset(20, 1.), -3.);
+        let plain = cadence(4., 3., 1.);
+        assert_eq!(plain.role(8), Base);
+        assert_eq!(plain.role(6), Middle);
     }
 
     #[test]

@@ -417,12 +417,11 @@ impl<B: CodecBackend> Encoder<B> {
                 * step_ratio(self.ladder.offset(references.position));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else if self.cadence_fixed_qp && !self.cadence.is_flat() {
-            let role = self.cadence.role(index - self.last_key_index);
             let strength = self
                 .cadence
                 .strength(pre.map_or(0., |p| f64::from(p.static_fraction)));
             let step = self.quantizer_steps[self.config.quantizer as usize]
-                * step_ratio(self.cadence.offset(role, strength));
+                * step_ratio(self.cadence.offset(index - self.last_key_index, strength));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else {
             self.config.quantizer
