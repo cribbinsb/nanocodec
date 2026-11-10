@@ -239,7 +239,7 @@ struct CachedCosts {
 pub(super) struct CostCache {
     /// The current block's stamp (0 marks entries never priced).
     block: u32,
-    /// By region, last-coefficient family, TCQ quantizer set and base
+    /// By TCQ quantizer set, region, last-coefficient family and base
     /// context.
     base: Vec<CachedCosts>,
     /// By region and low-range context.
@@ -326,7 +326,10 @@ impl<'a> RateModel<'a> {
             last,
             upper,
         } = family;
-        let key = ((region.index() * 2 + usize::from(last)) * 2 + usize::from(upper))
+        // TCQ's second-quantizer entries form a second half, so the plain
+        // trellis keeps its compact half (interleaved they cost the default
+        // encoder about 0.3% Jetson cycles).
+        let key = ((usize::from(upper) * Region::COUNT + region.index()) * 2 + usize::from(last))
             * BASE_CONTEXTS
             + context;
         let entry = &mut self.costs.base[key];

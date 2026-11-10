@@ -2150,6 +2150,25 @@ are byte-identical. crowd_mot17_09 720p CBR 600, callgrind:
 - coefficient functions vs the pre-parity-hiding 0d8d1eca: about +0.2%,
   the rest of the gap being later engine speedups.
 
+**Jetson cycles of the off path (2f9185e7 → follow-up).** 2f9185e7 cut
+instructions but the off-path speed agent measured Jetson cycles up
+(jperf, 60 f CBR 600, a80755dd → 2f9185e7: crowd +1.0%, bodycam +0.8%, pan
++0.3%). Bisected on the Jetson (min of 5-7 rounds; parent vs its own copy
+reads −0.14%, the noise floor):
+- the forced inlines are not the cause: dropping them all is +2.9% /
+  +2.2% cycles (and +1.5% instructions); moving the parity-hiding and TCQ
+  walks out of line (`#[cold]`) is +1.5% / +0.9%, worse than inlined;
+- the TCQ CDF sets in `TileCdfs` are. Without them crowd reads +0.4..+0.6%,
+  and with them generated last (`check_av2_cdf_models.py` sorts `_tcq`
+  families to the end of `TileCdfs`) crowd reads +0.3..+0.5% and bodycam
+  +0.3%. Splitting the trellis cost cache into a plain half and a TCQ half
+  changed nothing measurable (kept: the plain half stays compact).
+After the follow-up the residual is about +0.3% Jetson cycles vs a80755dd
+on crowd and bodycam (about 2× the noise floor), and pan is level; x86
+callgrind 31 f crowd 5.658G → 5.645G, byte-identical. Removing the rest
+would need the TCQ models out of `TileCdfs` (a separate set only TCQ frames
+allocate), which `Copy` scratch models and slot contexts make invasive.
+
 **Next for TCQ.** It needs about a third of its trial cost to break even
 at k 0.1. Ideas:
 - price each state's context incrementally (the neighbours of a position

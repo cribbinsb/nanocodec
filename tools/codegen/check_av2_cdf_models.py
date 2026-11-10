@@ -70,7 +70,10 @@ def specs():
     # strength sets, an alphabet of k + 2 symbols.
     additions += [(f'cdef_index{k + 3}', [], k + 2, f'default_cdef_cdf[{k}]') for k in range(6)]
     result.extend((*s, False) for s in additions)
-    return result
+    # TCQ's second-quantizer base sets go last: only TCQ frames read them,
+    # and among the hot models they spread the default encoder's working
+    # set (Jetson cycles +0.7% on crowd 720p).
+    return sorted(result, key=lambda group: group[0].endswith('_tcq'))
 
 
 def rust_type(base, dims):
