@@ -37,3 +37,8 @@ h264.exact_ranking = 0
 # Intra_8x8 (the Default's since 2026-11-10) costs +2.7% P-frame instructions
 # for -0.5% quality: J +1.1 at k 0.6.
 h264.intra8x8 = 0
+# Default's start-up QP cadence and motion gate (qp-cascade) are not yet
+# screened on this preset; its owner screens them (H.264 Default VAL -5.0%,
+# Fast -0.4%), so it keeps the plain cadence until then.
+rate.cadence_startup_period = 0
+rate.cadence_motion_gate = 0

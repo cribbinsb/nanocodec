@@ -23,3 +23,6 @@ h264.split_gate_lambda = 0
 # Intra_8x8 (the Default's since 2026-11-10) costs +2.7% P-frame instructions
 # for -0.5% quality: J +1.1 at k 0.6.
 h264.intra8x8 = 0
+# Fast keeps Default's start-up QP cadence (base boost 4) and cadence motion
+# gate: proxy-6 J_real (k 0.6) vs both off BETTER -0.4% (crowd -2.4%), no
+# guard, pulse -0.04 dB; CPU-neutral (docs/handoff/vvc.md, qp-cascade).

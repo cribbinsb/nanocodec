@@ -232,6 +232,12 @@ Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE at s
 boost 5 BETTER -1.5% (worst-1% Y +0.0%, pulse -0.18 dB), boost 4 BETTER -0.7%: **HEVC Fast adopts
 boost 5**, the pin removed.
 
+**H.264 at start-up boost 4 (adopted in Default and Fast).** Boost 6: TRAIN WORSE (worst-1% Y
++2.4%, lowlight +15.8%). Boost 4: TRAIN BETTER -1.8% (lowlight -5.4%, static -2.6%; pulse -0.06
+dB); VAL BETTER -5.0% (static -22.5%, crowd -4.5%, bodycam +2.2%; pulse +0.05 dB); long GOP chirla
+38.14 -> 38.18, pan_bdd 27.04 -> 27.06; h264-fast (k 0.6, proxy-6) BETTER -0.4%. h264-faster and
+h264-balanced pin it off until their owner screens them.
+
 **AV1 at start-up boost 4 (adopted in Default; Fast inherits it).** TRAIN (18 clips, staged
 to the full set) BETTER -2.6% (static -5.8%, lowlight -6.1%, crowd -3.1%; worst-1% Y -0.4%, pulse
 -0.12 dB); VAL BETTER -6.5% (static_otw_homes390 -25%, crowd -6.9%, bodycam +1.2%; pulse -0.08

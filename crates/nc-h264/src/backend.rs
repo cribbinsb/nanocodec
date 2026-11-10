@@ -1581,6 +1581,18 @@ impl CodecBackend for H264Backend {
     /// The shared decision values of the same joint-search set as the
     /// `H264Params` defaults (measured together; validated for H.264 only).
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Start-up QP cadence (period 8, base frames 4 QP finer, for the
+        // first 100 frames after a key, then the engine's period 4 / -3 / +1)
+        // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+        // qp-cascade). J_real (k 0.1, dCPU 0): boost 6 TRAIN WORSE (worst-1%
+        // Y +2.4%, lowlight +15.8%); boost 4 TRAIN (18 clips) BETTER -1.8%
+        // (lowlight -5.4%, static -2.6%), pulse -0.06 dB; VAL BETTER -5.0%
+        // (static -22.5%, crowd -4.5%, bodycam +2.2%), pulse +0.05 dB. Long
+        // GOP (900 f, one key, CBR 300): chirla Y 38.14 -> 38.18, pan_bdd
+        // 27.04 -> 27.06.
+        ("rate.cadence_startup_period", 8.0),
+        ("rate.cadence_startup_base_boost", 4.0),
+        ("rate.cadence_motion_gate", 1.0),
         ("decision.skip_no_refine_lambdas", 0.209_950_97),
         ("decision.subpel_move_bias", 1.201_243_3),
         ("decision.subpel_move_bias_nonzero", 1.066_726),

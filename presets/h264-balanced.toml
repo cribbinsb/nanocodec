@@ -22,3 +22,8 @@ h264.intra4x4_gate_satd = 24.314305316120183
 h264.keyframe_qp_offset = 10.969134731669111
 h264.split_gate_satd = 33.347726631353126
 h264.subpel_skip_variance = 24.0
+# Default's start-up QP cadence and motion gate (qp-cascade) are not yet
+# screened on this preset; its owner screens them (H.264 Default VAL -5.0%,
+# Fast -0.4%), so it keeps the plain cadence until then.
+rate.cadence_startup_period = 0
+rate.cadence_motion_gate = 0
