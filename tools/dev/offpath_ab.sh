@@ -122,9 +122,9 @@ if ((jetson)); then
   done
   scp -q "$repo/tools/dev/jperf.py" "$JETSON:$remote/jperf.py"
   echo "== Jetson jperf (min of $rounds), $FRAMES f crowd 720p CBR 600, Default"
-  # All codecs under one hold of the timing lock. Output goes to a remote
-  # file first: jetson-timed.sh leaves a sleeping watchdog that would hold
-  # the ssh channel's stdout open for its full 10 minutes.
+  # All codecs under one hold of the timing lock, output through a remote
+  # file so that nothing left behind on the Jetson can hold the ssh channel
+  # open (jetson-timed.sh's watchdog sleep once did, for 10 minutes).
   runs=""
   for codec in "${CODECS[@]}"; do
     runs+="echo '  $codec'; python3 ~/$remote/jperf.py --rounds $rounds ~/$remote/off ~/$remote/on \
