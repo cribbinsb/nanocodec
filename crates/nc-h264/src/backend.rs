@@ -349,8 +349,7 @@ impl H264Backend {
     ) -> MbChoice {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
-        let (intra_pred, modes) = predict_intra(&self.dsp, source, recon, x, y);
-        *pred = intra_pred;
+        let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
         // Lambda is in the squared-error domain, SATD is not.
         // Intra_4x4 is only searched where Intra_16x16 predicts poorly: a
         // smooth macroblock gains nothing from per-4x4 directions. Quick

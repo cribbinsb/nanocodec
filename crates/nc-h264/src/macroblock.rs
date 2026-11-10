@@ -58,16 +58,19 @@ pub struct IntraModes {
 }
 
 /// Intra prediction of the macroblock at `(x, y)` from the (unfiltered)
-/// reconstruction of the current picture: the `Intra_16x16` mode and the
-/// chroma mode with the lowest SATD against the source, among those whose
-/// neighbours exist (§8.3.3, §8.3.4). Ties keep the earlier mode, DC first.
+/// reconstruction of the current picture into `pred`: the `Intra_16x16`
+/// mode and the chroma mode with the lowest SATD against the source, among
+/// those whose neighbours exist (§8.3.3, §8.3.4). Ties keep the earlier
+/// mode, DC first. Each mode is predicted on the stack and copied into
+/// `pred` only when it wins so far (moving every candidate through an
+/// iterator minimum cost about five 256-byte copies per macroblock).
 pub fn predict_intra(
     dsp: &Dsp,
     source: &Picture,
     recon: &Picture,
-    x: usize,
-    y: usize,
-) -> (Prediction, IntraModes) {
+    (x, y): (usize, usize),
+    pred: &mut Prediction,
+) -> IntraModes {
     let avail = Availability::at(x, y);
     let luma_edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
     let src_y = source
@@ -75,14 +78,18 @@ pub fn predict_intra(
         .region(x as isize, y as isize, MB, MB)
         .expect("macroblock inside the picture");
     let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
-    let (luma_mode, luma, luma_satd) = Intra16x16Mode::usable(avail)
-        .map(|mode| {
-            let pred = luma_16x16(&luma_edges, mode);
-            let view = PlaneView::new(&pred, MB, MB, MB).expect("prediction covers the macroblock");
-            (mode, pred, dsp.satd(size_16, &src_y, &view))
-        })
-        .min_by_key(|&(_, _, satd)| satd)
-        .expect("DC is always usable");
+    let mut best_luma: Option<(Intra16x16Mode, u32)> = None;
+    for mode in Intra16x16Mode::usable(avail) {
+        let candidate = luma_16x16(&luma_edges, mode);
+        let view =
+            PlaneView::new(&candidate, MB, MB, MB).expect("prediction covers the macroblock");
+        let satd = dsp.satd(size_16, &src_y, &view);
+        if best_luma.is_none_or(|(_, best)| satd < best) {
+            best_luma = Some((mode, satd));
+            pred.luma = candidate;
+        }
+    }
+    let (luma_mode, luma_satd) = best_luma.expect("DC is always usable");
 
     let size_8 = BlockSize::new(MB_CHROMA, MB_CHROMA).expect("8x8 is a kernel size");
     let (cx, cy) = (x / 2, y / 2);
@@ -94,27 +101,30 @@ pub fn predict_intra(
             .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
             .expect("macroblock inside the picture")
     });
-    let (chroma_mode, chroma) = ChromaMode::usable(avail)
-        .map(|mode| (mode, chroma_edges.map(|edges| chroma_8x8(&edges, mode))))
-        .min_by_key(|(_, preds)| {
-            src_chroma
-                .iter()
-                .zip(preds)
-                .map(|(src, pred)| {
-                    let view = PlaneView::new(pred, MB_CHROMA, MB_CHROMA, MB_CHROMA)
-                        .expect("prediction covers the block");
-                    dsp.satd(size_8, src, &view)
-                })
-                .sum::<u32>()
-        })
-        .expect("DC is always usable");
+    let mut best_chroma: Option<(ChromaMode, u32)> = None;
+    for mode in ChromaMode::usable(avail) {
+        let candidate = chroma_edges.map(|edges| chroma_8x8(&edges, mode));
+        let satd = src_chroma
+            .iter()
+            .zip(&candidate)
+            .map(|(src, plane)| {
+                let view = PlaneView::new(plane, MB_CHROMA, MB_CHROMA, MB_CHROMA)
+                    .expect("prediction covers the block");
+                dsp.satd(size_8, src, &view)
+            })
+            .sum::<u32>();
+        if best_chroma.is_none_or(|(_, best)| satd < best) {
+            best_chroma = Some((mode, satd));
+            pred.chroma = candidate;
+        }
+    }
+    let (chroma_mode, _) = best_chroma.expect("DC is always usable");
 
-    let modes = IntraModes {
+    IntraModes {
         luma: luma_mode,
         chroma: chroma_mode,
         luma_satd,
-    };
-    (Prediction { luma, chroma }, modes)
+    }
 }
 
 /// Motion-compensated prediction from `reference` (§8.4.2.2), one vector
