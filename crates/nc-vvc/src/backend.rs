@@ -588,6 +588,13 @@ impl CodecBackend for VvcBackend {
         // guard, periodic-key pulse +0.03 dB. Long GOP (900 f, one key): no
         // drift (chirla -0.17 / -0.04 / -0.04 dB by thirds, pan_bdd -0.01).
         // docs/handoff/vvc.md "vvc-quality3".
+        // Extended to 8x8 CUs (2-sample strips and columns; vvc-intra):
+        // all-intra fixed QP vs 16/32 only -2.0% PSNR-YUV, -2.2% Y (static
+        // -4.4%). Staged J_real (k 0.1, dCPU +1.1%: x86 tune cost +2.3%,
+        // key +29%; Jetson cycles +0.9% / +0.1% crowd / bodycam): TRAIN
+        // BETTER (full -0.3%, low -0.3%; static -0.7%), VAL BETTER, J_real
+        // -0.2% (full -0.4%, low -0.3%; worst-1% Y -0.9%), no guard, pulse
+        // +0.04 dB; long GOP no drift (chirla +0.05 / +0.15 / +0.11 dB).
         ("vvc.isp", 1.0),
         // Luma ALF with each picture's own APS filters (`alf_aps.rs`): the
         // bank's CTBs decided on their exact error change plus a quarter of

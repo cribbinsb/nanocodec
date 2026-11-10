@@ -5,6 +5,55 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## vvc-intra (2026-11-10 night): intra replay, ISP on 8x8 CUs
+
+Worktree `~/nanocodec-data/worktrees/vvc-intra`, target `targets/vvc-intra`; binaries, logs and
+tools in `~/nanocodec-data/work/vvc-intra/` (`bins/`, `logs/`; `tools/rt.sh` streamed round trip
+recon / ours / VVdeC / FFmpeg 8, `tools/cost.py` x86 tune cost, `tools/jbuild.sh` +
+`tools/jtime.sh` Jetson build and jperf, `tools/screen.sh`, `tools/longgop.sh`).
+
+**All-intra replay** (the step the Fable diagnosis could not run; fixed QP 32-47, 8 f, the four
+TRAIN clips, vs VVenC `vr`, YUV / Y BD; `results.jsonl` names `ir*`, `intra-isp8`):
+
+| ours, all-intra | YUV | Y |
+|---|---:|---:|
+| own decisions (before) | +6.4% | +13.9% |
+| own decisions, ISP on 8x8 (landed below) | +4.3% | +11.4% |
+| VVenC's partition, our modes and ISP (`ir8-part`) | **-0.6%** | +6.0% |
+| VVenC's partition, modes and ISP flags (`ir8-full`) | +1.8% | +9.5% |
+
+VVenC's all-intra partition is square only (no MTT in `vr`), so the replay is exact apart from
+its 64x64 ISP CUs (we cap transforms at 32). Split: **partition choice ~5 points** (YUV 4.9, Y
+5.4), **mode choice none** (VVenC's own modes do 2.4 / 3.5 points worse in our encoder than our
+mode search on the same blocks), and the rest (+6% Y at -0.6% YUV) is the chroma-for-luma trade
+(chroma-policy) and residual coding. Before 8x8 ISP the replay was confounded: VVenC uses ISP on
+13-35% of its 8x8 CUs, which we could not replay (`ir-full` +5.3 / +13.8 was worse than
+`ir-part` +2.1 / +9.3). So the intra item left is the **key-picture partition** (planner owners).
+
+**ISP on 8x8 CUs** (adopted, `vvc.isp` 1 now covers 8x8 to 32x32; `isp.rs`): 8x2 strips and
+2x8 columns. Narrow luma transform blocks: 1x16 / 2x8 coefficient groups (`scan::group_shape`,
+the scan tables, trellis places, `CodedGroups`, `last_significant`), the forward DCT with the
+2-point basis and an untransformed 1-sample side (nc-dsp `vvc_forward`), `VvcQuantizer::rect`
+from 16 samples, a scalar residual and residual add for blocks the kernels do not take. 2-wide
+columns predict as one 4-wide region (§8.4.5.1 `predRegDiffFromTB`) through `isp::Predictor`
+(shared by the encoder search, its reconstruction and the subset decoder; it caches the region).
+Deblocking filters only the sub-partition edges on the 4-sample grid. nc-dsp's square-CU
+`vvc_isp_predict` is gone: `vvc_intra_predict_isp` gives identical output (tested over all
+directions) and handles every shape. With MTS enabled 8x8 CUs keep no ISP (no 2-point DST
+kernels; MTS is off everywhere). The search stops a candidate once its partial cost reaches the
+best (exact: both terms only grow; key instructions +35% -> +29%).
+- Conformance: `intra_sub_partitions_match_standard_decoders` now also with `vvc.isp_inter` 1;
+  `tools/rt.sh` crowd / bodycam / lowlight / pan at QP 32 / 45, CBR 300, `isp_inter` 1 at QP 37,
+  CBR 150 at CTU 32: recon = ours = VVdeC = FFmpeg 8 on all 20.
+- CPU: x86 tune cost +2.3% (key +29%, P +0.9%); Jetson cycles +0.9% / +0.1% (crowd / bodycam,
+  CBR 300, 150 f); with ISP off, P instructions +0.13% (the narrow branches in the quantiser).
+- Quality: all-intra -2.0% YUV / -2.2% Y vs ISP on 16/32 only (static -4.4%). Staged J_real
+  (k 0.1, dCPU +1.1%): TRAIN BETTER (full -0.3%, low -0.3%, 5/18 worse), VAL BETTER, J_real
+  -0.2% (full -0.4%, low -0.3%; worst-1% Y -0.9%, NEG -0.9%), no guard, pulse +0.04 dB. Long GOP
+  (900 f, one key, CBR 300, Y by thirds): pan_bdd 33.47 / 28.47 / 31.68 vs 33.48 / 28.46 /
+  31.68, chirla 37.32 / 38.71 / 38.09 vs 37.27 / 38.56 / 37.98.
+- `vvc.isp_inter` 1 on top: x86 P +9.6% (unchanged by 8x8: +0.4% more), not re-screened yet.
+
 ## Fable gap diagnosis (vvc-fable, 2026-11-10): the gap is not partition or mode decision
 
 Analysis only: no encoder change landed. Worktree `~/nanocodec-data/worktrees/vvc-fable`; the
