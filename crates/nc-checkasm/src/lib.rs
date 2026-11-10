@@ -47,6 +47,7 @@ mod check_vvc_alf;
 mod check_vvc_angular;
 mod check_vvc_deblock_edge;
 mod check_vvc_inverse;
+mod check_vvc_refinement;
 pub mod rng;
 
 pub use bench::{BenchResult, bench};

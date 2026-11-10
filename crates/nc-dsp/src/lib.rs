@@ -112,6 +112,7 @@ mod vvc_bdof;
 mod vvc_dmvr;
 mod vvc_lmcs;
 mod vvc_optical_flow;
+mod vvc_refinement;
 pub use vvc_lmcs::VvcLmcs;
 
 mod vvc_recon;

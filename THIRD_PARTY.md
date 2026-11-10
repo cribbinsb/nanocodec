@@ -596,3 +596,9 @@ Decoder BDOF and DMVR in `nc-dsp/src/vvc_bdof.rs`, `vvc_dmvr.rs` and
 `InterPrediction`, `InterpolationFilter`, `RdCost` and `UnitTools` arithmetic
 references. The accompanying prepared prediction/search fixtures were captured
 from that pinned reference decoder; picture outputs are streamed into hashes.
+
+Shared AVX2/NEON/SIMD128 lane implementations in
+`nc-dsp/src/vvc_refinement/` independently implement the same BDOF, DMVR and
+PROF equations, with the existing scalar references and captured VVdeC
+fixtures. They use the project's existing SIMD lane framework. The same
+BSD-Clear VVdeC attribution above applies.

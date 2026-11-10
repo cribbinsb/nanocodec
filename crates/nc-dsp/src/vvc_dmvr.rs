@@ -1,5 +1,6 @@
 //! VVC decoder motion-vector refinement on prepared bilinear luma predictions.
 //! Search and fractional refinement follow BSD-Clear `VVdeC` `InterPrediction`.
+#![allow(unsafe_code)]
 use crate::Dsp;
 
 const SEARCH_RADIUS: usize = 2;
@@ -32,19 +33,11 @@ impl Dsp {
         out: &mut [i16],
     ) {
         let (width, height) = size;
-        let (fx, fy) = (phases.0 as i32, phases.1 as i32);
         assert!(phases.0 < 16 && phases.1 < 16);
         assert!(input.width() > width && input.height() > height && out.len() >= width * height);
-        for y in 0..height {
-            let top = input.row(y);
-            let bottom = input.row(y + 1);
-            for x in 0..width {
-                let horizontal = |row: &[u8]| {
-                    (i32::from(row[x]) * (16 - fx) + i32::from(row[x + 1]) * fx + 2) >> 2
-                };
-                out[y * width + x] =
-                    ((horizontal(top) * (16 - fy) + horizontal(bottom) * fy + 8) >> 4) as i16;
-            }
+        // SAFETY: window, phase and output checked; instance ISA is supported.
+        unsafe {
+            (self.vvc_refinement_kernels().bilinear)(size, input, phases, out);
         }
     }
 
@@ -63,66 +56,102 @@ impl Dsp {
                 .iter()
                 .all(|p| p.len() >= stride * (height + 2 * SEARCH_RADIUS))
         );
-        let sad = |dx: i32, dy: i32| {
-            let mut sum = 0;
-            // H.266 DMVR samples every second row; the search's SAD normalization
-            // cancels the factor of two used by the full-height SAD primitive.
-            for y in (0..height).step_by(2) {
-                for x in 0..width {
-                    let at = (y + SEARCH_RADIUS) * stride + x + SEARCH_RADIUS;
-                    let offset = dy * stride as i32 + dx;
-                    sum += (i32::from(inputs[0][(at as i32 + offset) as usize])
-                        - i32::from(inputs[1][(at as i32 - offset) as usize]))
-                    .abs();
-                }
-            }
-            sum
-        };
-        let center = sad(0, 0);
-        let biased_center = center - (center >> 2);
-        let mut best = biased_center;
-        let area = (width * height) as i32;
-        if best < area {
-            return ([0; 2], false);
-        }
-        let mut costs = [0; SEARCH_WIDTH * SEARCH_WIDTH];
-        let mut displacement = [0; 2];
-        for y in -2..=2 {
-            for x in -2..=2 {
-                let cost = if x == 0 && y == 0 {
-                    biased_center
-                } else {
-                    sad(x, y)
-                };
-                costs[((y + 2) * SEARCH_WIDTH as i32 + x + 2) as usize] = cost;
-                if cost < best {
-                    best = cost;
-                    displacement = [x, y];
-                }
-            }
-        }
-        let [x, y] = displacement;
-        let mut vector = displacement.map(|v| v * 16);
-        if x.abs() < 2 && y.abs() < 2 {
-            let at = ((y + 2) * SEARCH_WIDTH as i32 + x + 2) as usize;
-            vector[0] += fractional(costs[at], costs[at - 1], costs[at + 1]);
-            vector[1] += fractional(
-                costs[at],
-                costs[at - SEARCH_WIDTH],
-                costs[at + SEARCH_WIDTH],
-            );
-        }
-        (vector, best >= 2 * area)
+        // SAFETY: dimensions and padded windows checked; instance ISA is supported.
+        unsafe { (self.vvc_refinement_kernels().dmvr)(size, inputs) }
     }
+}
+
+pub(crate) fn bilinear(
+    size: (usize, usize),
+    input: &nc_common::PlaneView<'_>,
+    phases: (usize, usize),
+    out: &mut [i16],
+) {
+    let (width, height) = size;
+    let (fx, fy) = (phases.0 as i32, phases.1 as i32);
+    for y in 0..height {
+        let top = input.row(y);
+        let bottom = input.row(y + 1);
+        for x in 0..width {
+            let horizontal =
+                |row: &[u8]| (i32::from(row[x]) * (16 - fx) + i32::from(row[x + 1]) * fx + 2) >> 2;
+            out[y * width + x] =
+                ((horizontal(top) * (16 - fy) + horizontal(bottom) * fy + 8) >> 4) as i16;
+        }
+    }
+}
+pub(crate) fn scalar(size: (usize, usize), inputs: [&[i16]; 2]) -> ([i32; 2], bool) {
+    let (width, height) = size;
+    let stride = width + 2 * SEARCH_RADIUS;
+    let sad = |dx: i32, dy: i32| {
+        let mut sum = 0;
+        // H.266 DMVR samples every second row; the search's SAD normalization
+        // cancels the factor of two used by the full-height SAD primitive.
+        for y in (0..height).step_by(2) {
+            for x in 0..width {
+                let at = (y + SEARCH_RADIUS) * stride + x + SEARCH_RADIUS;
+                let offset = dy * stride as i32 + dx;
+                sum += (i32::from(inputs[0][(at as i32 + offset) as usize])
+                    - i32::from(inputs[1][(at as i32 - offset) as usize]))
+                .abs();
+            }
+        }
+        sum
+    };
+
+    search(size, sad)
+}
+#[inline]
+pub(crate) fn search(
+    size: (usize, usize),
+    mut sad: impl FnMut(i32, i32) -> i32,
+) -> ([i32; 2], bool) {
+    let (width, height) = size;
+    let center = sad(0, 0);
+    let biased_center = center - (center >> 2);
+    let mut best = biased_center;
+    let area = (width * height) as i32;
+    if best < area {
+        return ([0; 2], false);
+    }
+    let mut costs = [0; SEARCH_WIDTH * SEARCH_WIDTH];
+    let mut displacement = [0; 2];
+    for y in -2..=2 {
+        for x in -2..=2 {
+            let cost = if x == 0 && y == 0 {
+                biased_center
+            } else {
+                sad(x, y)
+            };
+            costs[((y + 2) * SEARCH_WIDTH as i32 + x + 2) as usize] = cost;
+            if cost < best {
+                best = cost;
+                displacement = [x, y];
+            }
+        }
+    }
+    let [x, y] = displacement;
+    let mut vector = displacement.map(|v| v * 16);
+    if x.abs() < 2 && y.abs() < 2 {
+        let at = ((y + 2) * SEARCH_WIDTH as i32 + x + 2) as usize;
+        vector[0] += fractional(costs[at], costs[at - 1], costs[at + 1]);
+        vector[1] += fractional(
+            costs[at],
+            costs[at - SEARCH_WIDTH],
+            costs[at + SEARCH_WIDTH],
+        );
+    }
+    (vector, best >= 2 * area)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn captured_dmvr_regions_match_reference() {
-        let dsp = crate::Dsp::new();
-        for &(size, first, second, expected) in super::fixtures::CASES {
-            assert_eq!(dsp.vvc_dmvr(size, [first, second]), expected);
+        for dsp in crate::Isa::ALL.into_iter().filter_map(crate::Dsp::with_isa) {
+            for &(size, first, second, expected) in super::fixtures::CASES {
+                assert_eq!(dsp.vvc_dmvr(size, [first, second]), expected);
+            }
         }
     }
 

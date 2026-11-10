@@ -1,5 +1,6 @@
 //! VVC prediction refinement arithmetic shared by decoder motion controllers.
 //! PROF follows BSD-Clear `VVdeC` `InterPrediction`; see `THIRD_PARTY.md`.
+#![allow(unsafe_code)]
 pub(super) fn gradient(samples: &[i16], stride: usize, at: usize) -> [i32; 2] {
     [
         i32::from(samples[at + 1] >> 6) - i32::from(samples[at - 1] >> 6),
@@ -24,13 +25,20 @@ impl crate::Dsp {
                 .flatten()
                 .all(|&v| (-31..=31).contains(&v))
         );
-        for (index, value) in out.iter_mut().enumerate() {
-            let at = (index / 4 + 1) * 6 + index % 4 + 1;
-            let [gx, gy] = gradient(samples, 6, at);
-            let correction =
-                (gx * corrections[index][0] + gy * corrections[index][1]).clamp(-8192, 8191);
-            *value = (i32::from(samples[at]) + correction).clamp(-32768, 32767) as i16;
+        // SAFETY: corrections validated; fixed arrays provide complete windows.
+        unsafe {
+            (self.vvc_refinement_kernels().prof)(samples, corrections, out);
         }
+    }
+}
+
+pub(crate) fn scalar(samples: &[i16; 36], corrections: &[[i32; 2]; 16], out: &mut [i16; 16]) {
+    for (index, value) in out.iter_mut().enumerate() {
+        let at = (index / 4 + 1) * 6 + index % 4 + 1;
+        let [gx, gy] = gradient(samples, 6, at);
+        let correction =
+            (gx * corrections[index][0] + gy * corrections[index][1]).clamp(-8192, 8191);
+        *value = (i32::from(samples[at]) + correction).clamp(-32768, 32767) as i16;
     }
 }
 
@@ -38,13 +46,15 @@ impl crate::Dsp {
 mod tests {
     #[test]
     fn captured_prof_blocks_match_reference() {
-        for &(bidirectional, samples, corrections, expected) in super::fixtures::CASES {
-            let mut actual = [0; 16];
-            crate::Dsp::new().vvc_prof_refine(&samples, &corrections, &mut actual);
-            if !bidirectional {
-                actual = actual.map(|v| ((i32::from(v) + 32) >> 6).clamp(0, 255) as i16);
+        for dsp in crate::Isa::ALL.into_iter().filter_map(crate::Dsp::with_isa) {
+            for &(bidirectional, samples, corrections, expected) in super::fixtures::CASES {
+                let mut actual = [0; 16];
+                dsp.vvc_prof_refine(&samples, &corrections, &mut actual);
+                if !bidirectional {
+                    actual = actual.map(|v| ((i32::from(v) + 32) >> 6).clamp(0, 255) as i16);
+                }
+                assert_eq!(actual, expected);
             }
-            assert_eq!(actual, expected);
         }
     }
 

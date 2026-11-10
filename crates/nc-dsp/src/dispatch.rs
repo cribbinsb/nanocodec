@@ -73,6 +73,7 @@ pub struct Dsp {
     vvc_intra: crate::vvc_intra::PredictFn,
     vvc_deblock: crate::vvc_deblock::Kernels,
     vvc_alf: crate::vvc_alf::Kernels,
+    vvc_refinement: crate::vvc_refinement::Kernels,
     av1_grain: crate::av1_film_grain::kernels::Kernels,
 }
 
@@ -193,6 +194,7 @@ impl Dsp {
             vvc_intra: crate::vvc_intra::kernel(isa),
             vvc_deblock: crate::vvc_deblock::kernels(isa),
             vvc_alf: crate::vvc_alf::kernels(isa),
+            vvc_refinement: crate::vvc_refinement::kernels(isa),
             av1_grain: crate::av1_film_grain::kernels::kernels(isa),
         })
     }
@@ -4331,5 +4333,11 @@ impl Dsp {
         assert!(matches!(weights, [27, 17] | [17, 27] | [23, 22]));
         // SAFETY: table is selected for this CPU and buffers checked.
         unsafe { (self.av1_grain.blend)(old, new, weights) }
+    }
+}
+
+impl Dsp {
+    pub(crate) fn vvc_refinement_kernels(&self) -> crate::vvc_refinement::Kernels {
+        self.vvc_refinement
     }
 }
