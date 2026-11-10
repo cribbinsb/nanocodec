@@ -88,13 +88,33 @@ To refresh: rebuild ours (and the Jetson build of the same commit), `scan --poin
 `chart measure --points <ours> --part 1/2` and `2/2` per family, time only our points on the
 Jetson and the PC, merge, `chart render --timing ... --timing-x86 ... --meta ...`.
 Scripts of the last refresh: `~/nanocodec-data/work/chart3/` (`queue*.sh`, `jdrive*.sh`, `hostq.sh`).
-Labels avoid markers, spread bars and the 0% line, and a label without a leader must be nearer its own
+Labels avoid markers, spread bars, the 0% line and the Pareto front, and a label without a leader must be nearer its own
 marker than any other (`place_labels`); the plot is 900×700 px so the −35…−46% cluster stays legible.
+
+**Chained clips (2026-11-10, chart4).** A (point, clip) without a reliable overlap with x264
+medium is chained through ONE intermediate encoder with a reliable direct overlap with both
+(`chart.chain_clip`): each headline metric's full and low-rate BD composed on the bitrate ratio,
+(1+a)(1+b)−1, then BD-J from them; both legs unpaired, as the direct comparison. The intermediate's
+leg always comes from the direct rows, so a chain never has two hops. Choice (`choose_intermediate`):
+same codec lineage (H.264; HEVC/VVC; VP9/AV1/AV2) first, then same side (ours / reference), then
+the larger of the two legs' smaller headline-metric overlap fraction (`jreal.curve_overlap`), then
+name. Marked ‡ in the md/csv (`clips_chained`, `bd_j_direct_pct`, `chained` = clip:via:BD-J), with
+a "Chained clips" table; the chart labels carry no ‡ (most points have one). At 21e57063 it chains
+bodycam_airport for 17 points (x264 has three rungs there and most encoders sit 3–10 dB above it;
+via H.264 Faster or libvpx, typically −55…−68%), and the static clips for AV1 / AV2 (via AV1 Fast /
+VP9): AV2 −44.4%† → −47.5%, AV1 −45.3 → −45.7%. bodycam_airport stays unscored for AV1, AV1 Fast, AV2 and
+VP9 (their curves are above every candidate intermediate's), so the airport chain moves the
+other points by 2–6 points but not these four: weigh that when reading the AOM-lineage rows.
+Chained legs cross quality ranges the point and anchor do not share: less certain than direct BD.
+
+Re-rendering needs the frozen binary byte-identical (point identities hash its content): the
+chart3 copy was deleted; `~/nanocodec-data/targets/chart4/frozen-21e57063` is a rebuild of
+21e57063 that hits every cached point (1176/1176).
 
 Gotchas: two processes measuring the same point identity (another agent boarding the same
 build) race on the bitstream path ("No such file" / "decoded 32 frames"); re-run the part.
-A point with a whole content class unscored (no reliable overlap with x264 medium, which
-undershoots on static clips) is marked † (our AV1 at b24f626; none at a7780822; AV2 at 21e57063, no static clip). libvpx/libaom (and openh264) hit rate floors at the 150 kbps
+A point still missing a whole content class after chaining is marked † (before chaining:
+our AV1 at b24f626; none at a7780822; AV2 at 21e57063, no static clip; none after it). libvpx/libaom (and openh264) hit rate floors at the 150 kbps
 rung on fast pans (no frame dropping); those points stay on their curves.
 
 ## Gotchas

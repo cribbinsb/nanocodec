@@ -20,7 +20,8 @@ comparison encoder for the same quality.
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](bd-vs-speed-x86.svg)
 
 Every encoder, ours and the references, on one scale: class-balanced BD-rate against x264 `medium` (vertical, bars
-are the per-clip interquartile range) and single-thread encode speed (horizontal; top Jetson, bottom PC). The full
+are the per-clip interquartile range; clips without an overlap with x264 are chained through one intermediate
+encoder, see [Caveats](#caveats)) and single-thread encode speed (horizontal; top Jetson, bottom PC). The full
 table for every encoder and preset, the head-to-head pairs measured on the same points, and the exact command lines
 are in **[bd-vs-speed.md](bd-vs-speed.md)** (data: [bd-vs-speed.csv](bd-vs-speed.csv)).
 
@@ -194,9 +195,13 @@ Full procedures: [PROCEDURES.md](../PROCEDURES.md), "Adoption rule: J_real".
 - 11 short clips (150 frames): differences of a few percent are within the per-clip spread.
 - The charts and per-metric table (build 21e57063) and the J_real board (mostly 58b3314) use different builds;
   compare within one table, not across them.
-- A clip without a reliable rate overlap has no BD: the chart's clip column shows unscored clips, and an encoder
-  with BD on fewer than half the clips is flagged. The usual cause is the static clips, where x264 undershoots its
-  targets (about 90 kbps at the 150 kbps rung) while our encoders reach them.
+- A clip without a reliable rate overlap with x264 `medium` is chained through one intermediate encoder that
+  overlaps both (the two BD-rates composed on the bitrate ratio; never more than one intermediate), marked ‡ in the
+  tables; [bd-vs-speed.md](bd-vs-speed.md) lists every chained clip and the direct-only mean. The usual causes are
+  the static clips, where x264 undershoots its targets (about 90 kbps at the 150 kbps rung) while our encoders reach
+  them, and bodycam_airport, where most encoders sit 3–10 dB above x264. A chained clip is less certain than a
+  direct one; a clip no intermediate reaches has no BD (the clips column shows it), and an encoder with BD on fewer
+  than half the clips is flagged.
 - Several reference encoders have rate-invalid points (openh264 15, libvpx 9–10, libaom 4): they cannot reach the
   lowest rungs on fast 720p content or break the 1 s buffer. They stay on their curves.
 - Speed is timed at a fixed quantizer, which switches x264/x265 adaptive quantisation off and is a few percent cheaper

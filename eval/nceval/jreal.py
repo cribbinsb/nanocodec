@@ -82,7 +82,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .bdrate import bd_rate
+from .bdrate import BdResult, bd_rate
 
 #: The metrics J_real averages; plain VMAF v1 is reported beside them only
 #: (sharpening can buy it; NEG exists to stop that).
@@ -156,9 +156,9 @@ def periodic_pulse(psnr_y: Sequence[float], keys: Sequence[bool],
     return sum(jumps) / len(jumps) if jumps else None
 
 
-def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
-             min_points: int = BD_MIN_POINTS) -> float | None:
-    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable."""
+def curve_bd_result(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
+                    min_points: int = BD_MIN_POINTS) -> BdResult | None:
+    """BD-rate of `metric` on achieved-rate curves with its overlap; None when unusable."""
     transform = BD_TRANSFORMS.get(metric, lambda x: x)
 
     def axes(points: list[dict]) -> tuple[list[float], list[float]]:
@@ -173,10 +173,23 @@ def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool =
     a_rate, a_q = axes(anchor)
     t_rate, t_q = axes(test)
     try:
-        result = bd_rate(a_rate, a_q, t_rate, t_q, min_points=min_points, low_half=low_half)
+        return bd_rate(a_rate, a_q, t_rate, t_q, min_points=min_points, low_half=low_half)
     except ValueError:  # too few points, or quality not increasing with rate
         return None
-    return result.bd_rate_percent if result.reliable else None
+
+
+def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
+             min_points: int = BD_MIN_POINTS) -> float | None:
+    """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable."""
+    result = curve_bd_result(anchor, test, metric, low_half, min_points)
+    return result.bd_rate_percent if result and result.reliable else None
+
+
+def curve_overlap(anchor: list[dict], test: list[dict]) -> float:
+    """The smallest overlap fraction (bdrate.BdResult) of the headline metrics' curves, 0
+    when one is unusable: how well two encoders' curves can be compared on a clip."""
+    results = [curve_bd_result(anchor, test, metric) for metric in HEADLINE_METRICS]
+    return min((r.overlap_fraction if r else 0.0) for r in results)
 
 
 def matched_delta(anchor: list[dict], test: list[dict], key, samples: int = MATCHED_RATE_SAMPLES
@@ -212,13 +225,21 @@ def compare_clip(anchor: list[dict], test: list[dict],
     terms["d_periodic_pulse_psnr_y"] = (
         matched_delta(anchor, test, lambda p: abs(p["periodic_key_pulse_psnr_y"]))
         if len(periodic) == len(anchor) + len(test) else None)
-    for name, prefix in (("quality", "bd_"), ("quality_low", "low_")):
-        values = [terms[f"{prefix}{m}"] for m in HEADLINE_METRICS]
-        terms[name] = None if None in values else sum(values) / len(values)
+    terms.update(headline_quality(terms))
     for side, points in (("test", test), ("anchor", anchor)):
         terms[f"{side}_overruns"] = sum(p.get("overruns", 0) for p in points)
         terms[f"{side}_noncompliant"] = sum(1 for p in points if noncompliant(p))
     return terms
+
+
+def headline_quality(terms: dict[str, float | None]) -> dict[str, float | None]:
+    """`quality` and `quality_low`: the mean of the headline metrics' full-overlap and
+    low-rate BD terms (`bd_<metric>`, `low_<metric>`), None unless all are present."""
+    quality = {}
+    for name, prefix in (("quality", "bd_"), ("quality_low", "low_")):
+        values = [terms[f"{prefix}{m}"] for m in HEADLINE_METRICS]
+        quality[name] = None if None in values else sum(values) / len(values)
+    return quality
 
 
 def noncompliant(point: dict) -> bool:

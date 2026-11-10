@@ -13,10 +13,14 @@ achieved-rate curves:
     VMAF v1 is not used;
   - BD-PSNR: the same with PSNR-YUV alone;
   - spread: the interquartile range of the per-clip BD-J;
-  - clips whose curves lack a reliable overlap with the anchor's
-    (bdrate.MIN_OVERLAP_FRACTION) have no BD; a point with too few scored
-    clips is flagged, drawn hollow and kept off the Pareto front, one with
-    a whole class unscored is marked partial; nothing is extrapolated.
+  - a clip whose curve lacks a reliable overlap with the anchor's
+    (bdrate.MIN_OVERLAP_FRACTION) is chained through ONE intermediate
+    encoder that overlaps both (`chain_clip`: BD to the intermediate and
+    the intermediate's direct BD to the anchor, composed on the bitrate
+    ratio), marked ‡; a clip no intermediate reaches has no BD; a point
+    with too few scored clips is flagged, drawn hollow and kept off the
+    Pareto front, one with a whole class unscored is marked partial;
+    nothing is extrapolated.
 
 Speed comes from a timing file (tools/dev/anchor_chart_timing.py: Jetson
 core 3, single thread, rate-matched to the 600 kbps rung), as frames per
@@ -49,6 +53,7 @@ from . import jreal
 from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import Family, anchor_families
 from .clips import Clip
+from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import PRESETS_DIR
 from .gatepolicy import GatePolicy
@@ -84,6 +89,17 @@ BUILT_IN_ANCHORS = ("svtav1-m12", "openh264-baseline")
 #: class-balanced BD is over the classes it has.
 MIN_SCORED_FRACTION = 0.5
 PARTIAL_MARK = "†"
+#: Marks a point with clips chained through an intermediate encoder.
+CHAIN_MARK = "‡"
+#: Codec lineages: a chained clip prefers an intermediate of the point's own
+#: lineage (AV1 for AV2) and of its own side (ours or a reference program),
+#: whose curves are most alike, before any other.
+LINEAGES = (frozenset({Codec.H264}), frozenset({Codec.HEVC, Codec.VVC}),
+            frozenset({Codec.VP9, Codec.AV1, Codec.AV2}))
+#: The per-metric BD terms composed through the intermediate: the inputs of
+#: BD-J (jreal.headline_quality) and of BD-PSNR-YUV.
+CHAINED_TERMS = tuple(f"{prefix}{metric}" for prefix in ("bd_", "low_")
+                      for metric in jreal.HEADLINE_METRICS)
 OUTPUT_STEM = "bd-vs-speed"
 #: Direct comparisons shown under the chart: (ours, reference), each BD on the
 #: same real-use points, without the neutral anchor in between.
@@ -107,6 +123,16 @@ SELECTED_PAIRS = (
 
 
 @dataclass(frozen=True)
+class ChainedClip:
+    """A clip whose BD vs the anchor goes through one intermediate encoder."""
+    clip: str
+    intermediate: str
+    to_intermediate: float  # BD-J of the point vs the intermediate
+    intermediate_to_anchor: float  # the intermediate's direct BD-J vs the anchor
+    j: float  # the composed BD-J of the point vs the anchor
+
+
+@dataclass(frozen=True)
 class ChartPoint:
     family: str
     label: str
@@ -121,6 +147,9 @@ class ChartPoint:
     refused: int
     fps: float | None = None
     speed: float | None = None  # relative to the anchor (anchor = 1)
+    chained: tuple[ChainedClip, ...] = ()
+    #: BD-J over the directly compared clips only (equal to bd_j without chained clips).
+    direct_bd_j: float | None = None
 
     @property
     def flagged(self) -> bool:
@@ -212,23 +241,137 @@ def interquartile(values: list[float]) -> tuple[float, float] | None:
     return quartiles[0], quartiles[2]
 
 
-def versus(curves: dict, anchor: str, test: Family, clips: list[Clip], runner: Runner,
-           label: str, paired: bool = False) -> ChartPoint:
-    """`test` vs `anchor` on the cached curves, as one chart point (`paired`:
-    ours vs ours, so rungs either arm overshot are dropped, as on the board)."""
-    per_clip = compare(curves, anchor, test.name, clips, paired=paired)
-    for row in per_clip.values():
+def per_clip_rows(curves: dict, anchor: str, test: str, clips: list[Clip],
+                  paired: bool = False) -> dict[str, dict]:
+    """compare's per-clip terms of `test` vs `anchor`, each with its BD-J (`j`)."""
+    rows = compare(curves, anchor, test, clips, paired=paired)
+    for row in rows.values():
         row["j"] = per_clip_j(row)
-    scored = [row["j"] for row in per_clip.values() if row["j"] is not None]
-    scored_classes = {row["class"] for row in per_clip.values() if row["j"] is not None}
+    return rows
+
+
+def compose(first: float | None, second: float | None) -> float | None:
+    """Two BD-rates in percent chained: bitrate ratios multiply, (1+a)(1+b) - 1."""
+    if first is None or second is None:
+        return None
+    return ((1 + first / 100) * (1 + second / 100) - 1) * 100
+
+
+def chained_row(to_intermediate: dict, intermediate_to_anchor: dict) -> dict:
+    """One clip's BD terms vs the anchor through an intermediate: every headline
+    metric's full and low-rate BD composed, then BD-J from them as for a direct row.
+
+    Each leg's low-rate half is that leg's own (its anchor's lower log-rate half),
+    so the chained low-rate term approximates the direct one."""
+    row = {"class": to_intermediate["class"]}
+    for term in CHAINED_TERMS:
+        row[term] = compose(to_intermediate.get(term), intermediate_to_anchor.get(term))
+    row.update(jreal.headline_quality(row))
+    row["j"] = per_clip_j(row)
+    return row
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A possible intermediate on one clip: its codec and side, the point's row vs
+    it, its DIRECT row vs the anchor, and the smaller of the two legs' curve overlaps."""
+    name: str
+    codec: Codec
+    own: bool
+    to_intermediate: dict
+    to_anchor: dict
+    overlap: float
+
+
+def lineage(codec: Codec) -> frozenset[Codec]:
+    return next((group for group in LINEAGES if codec in group), frozenset({codec}))
+
+
+def choose_intermediate(test: Family, candidates: list[Candidate]) -> Candidate | None:
+    """The intermediate for one clip: among the candidates with a BD-J on both legs,
+    the point's own lineage first, then its own side (ours / reference), then the
+    best overlap, then by name (deterministic)."""
+    usable = [c for c in candidates
+              if c.to_intermediate.get("j") is not None and c.to_anchor.get("j") is not None]
+    if not usable:
+        return None
+    return min(usable, key=lambda c: (c.codec not in lineage(test.codec), c.own != test.own,
+                                      -c.overlap, c.name))
+
+
+def chain_clip(curves: dict, anchor: str, test: Family, clip: Clip, families: list[Family],
+               direct: dict[str, dict[str, dict]]) -> tuple[ChainedClip, dict] | None:
+    """`test` vs `anchor` on `clip` through one intermediate, or None.
+
+    `direct[family][clip]` holds every family's DIRECT row vs the anchor; the
+    intermediate's leg comes only from there, so a chain never has more than one
+    hop (a clip chained for one family never serves another's chain)."""
+    candidates = []
+    for family in families:
+        if family.name in (anchor, test.name) or direct[family.name][clip.name]["j"] is None:
+            continue
+        a, t = curves[(family.name, clip.name)], curves[(test.name, clip.name)]
+        leg = {"class": clip.content_class, **jreal.compare_clip(a, t)}
+        leg["j"] = per_clip_j(leg)
+        overlap = min(jreal.curve_overlap(a, t),
+                      jreal.curve_overlap(curves[(anchor, clip.name)], a))
+        candidates.append(Candidate(family.name, family.codec, family.own, leg,
+                                    direct[family.name][clip.name], overlap))
+    chosen = choose_intermediate(test, candidates)
+    if chosen is None:
+        return None
+    row = chained_row(chosen.to_intermediate, chosen.to_anchor)
+    if row["j"] is None:
+        return None
+    return ChainedClip(clip.name, chosen.name, chosen.to_intermediate["j"],
+                       chosen.to_anchor["j"], row["j"]), row
+
+
+def chart_point(test: Family, label: str, per_clip: dict[str, dict], clips: list[Clip],
+                runner: Runner, chained: dict[str, tuple[ChainedClip, dict]] | None = None
+                ) -> ChartPoint:
+    """One chart point from its direct per-clip rows and any chained clips' rows."""
+    chained = chained or {}
+    rows = {clip: chained[clip][1] if clip in chained else row for clip, row in per_clip.items()}
+    scored = [row["j"] for row in rows.values() if row["j"] is not None]
+    scored_classes = {row["class"] for row in rows.values() if row["j"] is not None}
     return ChartPoint(
         family=test.name, label=label, ours=test.own,
-        bd_j=balanced_pair(per_clip, "quality", "quality_low"),
-        bd_psnr=balanced_pair(per_clip, "bd_psnr_yuv", "low_psnr_yuv"),
+        bd_j=balanced_pair(rows, "quality", "quality_low"),
+        bd_psnr=balanced_pair(rows, "bd_psnr_yuv", "low_psnr_yuv"),
         iqr=interquartile(scored), scored=len(scored), clips=len(clips),
         missing_classes=tuple(sorted({c.content_class for c in clips} - scored_classes)),
         rate_invalid=len(runner.unreachable.get(test.name, ())),
-        refused=len(runner.refused.get(test.name, ())))
+        refused=len(runner.refused.get(test.name, ())),
+        chained=tuple(chained[clip][0] for clip in sorted(chained)),
+        direct_bd_j=balanced_pair(per_clip, "quality", "quality_low"))
+
+
+def versus(curves: dict, anchor: str, test: Family, clips: list[Clip], runner: Runner,
+           label: str, paired: bool = False) -> ChartPoint:
+    """`test` vs `anchor` on the cached curves, directly, as one chart point
+    (`paired`: ours vs ours, so rungs either arm overshot are dropped, as on the board)."""
+    return chart_point(test, label, per_clip_rows(curves, anchor, test.name, clips, paired),
+                       clips, runner)
+
+
+def anchor_points(curves: dict, families: list[Family], clips: list[Clip], runner: Runner,
+                  labels: dict[str, str]) -> list[ChartPoint]:
+    """Every family vs the anchor (families[0]): direct where the curves overlap,
+    else chained through one intermediate (chain_clip)."""
+    anchor = families[0].name
+    direct = {f.name: per_clip_rows(curves, anchor, f.name, clips) for f in families}
+    points = []
+    for family in families:
+        chained = {}
+        for clip in clips:
+            if family.name != anchor and direct[family.name][clip.name]["j"] is None:
+                link = chain_clip(curves, anchor, family, clip, families, direct)
+                if link:
+                    chained[clip.name] = link
+        points.append(chart_point(family, labels[family.name], direct[family.name], clips,
+                                  runner, chained))
+    return points
 
 
 def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
@@ -238,8 +381,7 @@ def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
     curves = runner.measure("chart render", families, clips, frames)
     labels = dict(OURS + REFERENCES)
     by_name = {f.name: f for f in families}
-    points = [versus(curves, families[0].name, f, clips, runner, labels[f.name])
-              for f in families]
+    points = anchor_points(curves, families, clips, runner, labels)
     pairs = [(labels[ref], versus(curves, ref, by_name[ours], clips, runner, labels[ours],
                                   paired=by_name[ref].own))
              for ours, ref in SELECTED_PAIRS if ours in by_name and ref in by_name]
@@ -323,13 +465,16 @@ def csv_text(points: list[ChartPoint], front: list[ChartPoint],
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["family", "label", "ours", "bd_j_pct", "bd_psnr_yuv_pct", "iqr_low_pct",
                      "iqr_high_pct", "clips_scored", "clips", platform.column,
-                     "speed_vs_anchor", "pareto", "flagged", "rate_invalid_points"])
+                     "speed_vs_anchor", "pareto", "flagged", "rate_invalid_points",
+                     "clips_chained", "bd_j_direct_pct", "chained"])
     for p in points:
         num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
+        chained = ";".join(f"{c.clip}:{c.intermediate}:{c.j:.2f}" for c in p.chained)
         writer.writerow([p.family, p.label, int(p.ours), num(p.bd_j, 2), num(p.bd_psnr, 2),
                          num(p.iqr and p.iqr[0], 2), num(p.iqr and p.iqr[1], 2), p.scored,
                          p.clips, num(p.fps, 2), num(p.speed, 3), int(p in front),
-                         int(p.flagged), p.rate_invalid])
+                         int(p.flagged), p.rate_invalid, len(p.chained),
+                         num(p.direct_bd_j, 2), chained])
     return out.getvalue()
 
 
@@ -339,9 +484,9 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
     on_x86 = {p.family: p for p in x86 or []}
     x86_front = {p.family for p in pareto(x86 or [])}
     x86_head = " fps (x86, 1 core) | x86 speed vs x264 medium |" if x86 else ""
-    lines = ["| Encoder | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | fps (Jetson, 1 core) "
-             f"| speed vs x264 medium |{x86_head} clips | notes |",
-             "|---|---:|---:|---|---:|---:|" + ("---:|---:|" if x86 else "") + "---:|---|"]
+    lines = ["| Encoder | BD-J | BD-J direct only | BD-PSNR-YUV | per-clip IQR (BD-J) "
+             f"| fps (Jetson, 1 core) | speed vs x264 medium |{x86_head} clips | notes |",
+             "|---|---:|---:|---:|---|---:|---:|" + ("---:|---:|" if x86 else "") + "---:|---|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
         name = f"**{p.label}**" if p.ours else p.label
         iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
@@ -355,15 +500,41 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
         elif p.partial:
             notes.append(f"{PARTIAL_MARK} no {', '.join(p.missing_classes)} clip with a "
                          f"reliable overlap: mean over the other classes")
+        if p.chained:
+            notes.append(f"{CHAIN_MARK} {chained_count(p)}")
         if p.rate_invalid:
             notes.append(f"{p.rate_invalid} rate-invalid pts")
         if p.refused:
             notes.append(f"{p.refused} pts refused")
-        lines.append(f"| {name} | {fmt(p.bd_j)} | {fmt(p.bd_psnr)} | {iqr} | "
+        direct = fmt(p.direct_bd_j) if p.chained else ""
+        lines.append(f"| {name} | {fmt(p.bd_j)}{CHAIN_MARK if p.chained else ''} | {direct} | "
+                     f"{fmt(p.bd_psnr)} | {iqr} | "
                      f"{fmt(p.fps, '.1f', '')} | {fmt(p.speed, '.2f', '×')} | "
                      + (f"{fmt(on_x86[p.family].fps, '.1f', '')} | "
                         f"{fmt(on_x86[p.family].speed, '.2f', '×')} | " if x86 else "")
                      + f"{p.scored}/{p.clips} | {'; '.join(notes)} |")
+    return "\n".join(lines) + "\n"
+
+
+def chained_count(p: ChartPoint) -> str:
+    return f"{len(p.chained)} clip{'s' if len(p.chained) > 1 else ''} chained"
+
+
+def chained_table(points: list[ChartPoint]) -> str:
+    """Every chained clip: the intermediate and both legs (empty when none)."""
+    rows = [(p, c) for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0))
+            for c in p.chained]
+    if not rows:
+        return ""
+    labels = {p.family: p.label for p in points}
+    lines = [f"## Chained clips ({CHAIN_MARK})\n",
+             "Clips without a reliable overlap with x264 medium, measured through one "
+             "intermediate encoder (see Method).\n",
+             "| Encoder | clip | via | BD-J vs via | via vs x264 medium | chained BD-J |",
+             "|---|---|---|---:|---:|---:|"]
+    for p, c in rows:
+        lines.append(f"| {p.label} | {c.clip} | {labels.get(c.intermediate, c.intermediate)} | "
+                     f"{fmt(c.to_intermediate)} | {fmt(c.intermediate_to_anchor)} | {fmt(c.j)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -447,7 +618,8 @@ LABEL_CLEARANCE = 4.0
 
 
 def chart_label(p: ChartPoint) -> str:
-    """A point's label on the chart, with its flagged / partial mark."""
+    """A point's label on the chart, with its flagged / partial mark. Chained clips
+    are marked in the table only: most points have one, and the marks crowd the plot."""
     return p.label + (" (flagged)" if p.flagged else PARTIAL_MARK if p.partial else "")
 
 
@@ -489,6 +661,21 @@ def place_labels(items: list[tuple[ChartPoint, float, float]],
         dx, dy, anchor = LABEL_OFFSETS[index]
         placed[p.family] = (cx + dx, cy + dy, anchor, index >= LEADER_FROM)
     return placed
+
+
+#: Spacing (px) of the small boxes that stand for a polyline in label placement.
+POLYLINE_STEP = 4.0
+
+
+def polyline_boxes(vertices: list[tuple[float, float]]) -> list[tuple[float, float, float, float]]:
+    """A polyline as small boxes every POLYLINE_STEP px, so that labels avoid it."""
+    boxes = []
+    for (x0, y0), (x1, y1) in zip(vertices, vertices[1:]):
+        steps = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / POLYLINE_STEP))
+        for i in range(steps + 1):
+            x, y = x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps
+            boxes.append((x - 1, y - 1, x + 1, y + 1))
+    return boxes
 
 
 def log_ticks(lo: float, hi: float) -> list[float]:
@@ -542,11 +729,12 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
             out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{frame.y(p.iqr[0]):.1f}" '
                        f'y2="{frame.y(p.iqr[1]):.1f}" stroke="{colour}" stroke-opacity="0.45" '
                        f'stroke-width="2"/>')
-    # the spread bars and the anchor's 0% line, which labels must not cross
+    # the spread bars, the anchor's 0% line and the Pareto front, which labels must not cross
     zero = frame.y(0)
     bars = [(cx - 1, frame.y(p.iqr[1]), cx + 1, frame.y(p.iqr[0]))
             for p, cx, _ in items if p.iqr] + [
-        (frame.left, zero - 1, frame.left + frame.width, zero + 1)]
+        (frame.left, zero - 1, frame.left + frame.width, zero + 1)] + polyline_boxes(
+        [(frame.x(p.fps), frame.y(p.bd_j)) for p in front])
     labels = place_labels(items, bars)
     for p, cx, cy in items:
         speed = f", {p.speed:.2f}× x264 medium" if p.speed else ""
@@ -578,9 +766,10 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
                f'stroke="{FRONT_COLOUR}" stroke-width="1.5" stroke-dasharray="5 4"/>')
     out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">Pareto front</text>')
-    out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">Vertical bars: '
-               f'interquartile range of per-clip BD. {PARTIAL_MARK} one class without a '
-               f'reliable overlap with the anchor (see table). Hollow: flagged.</text>')
+    out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">Bars: '
+               f'interquartile range of per-clip BD. Clips without an overlap with x264 '
+               f'are chained via one other encoder ({CHAIN_MARK} in the table). '
+               f'{PARTIAL_MARK} class missing. Hollow: flagged.</text>')
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
@@ -617,12 +806,25 @@ METHODOLOGY = """\
   CB = mean over content classes of the class means, Q_low = the lower-rate half of
   the overlap (the J_real quality composite, docs/PROCEDURES.md). BD-PSNR-YUV is the
   same with PSNR-YUV alone. Plain VMAF v1 is not used. The bars are the interquartile
-  range of the per-clip BD-J. A clip without a reliable overlap has no BD (never
-  extrapolated): a point with BD on fewer than {min_scored:.0%} of the clips is flagged,
-  and one missing a whole content class is marked † (its class-balanced mean is over the
-  classes it has; the clips column shows every unscored clip). The usual cause is a curve entirely above the anchor's: on the static clips the
-  anchor undershoots its targets (about 90 kbps at the 150 kbps rung) while our encoders
-  reach them, so the PSNR ranges barely overlap.
+  range of the per-clip BD-J. A clip without a reliable overlap with the anchor is the
+  usual case of a curve entirely above the anchor's: on the static clips the anchor
+  undershoots its targets (about 90 kbps at the 150 kbps rung) while our encoders reach
+  them, and on bodycam_airport (three rungs) most encoders sit 3–10 dB above x264.
+  Such a clip is **chained** (‡) through ONE intermediate encoder with a reliable overlap
+  with both: BD(point→anchor) = (1 + BD(point→intermediate)) × (1 + BD(intermediate→anchor))
+  − 1, per metric and for the full and low-rate terms, both legs on all points (as the
+  direct comparison), the second leg always a direct one (never two hops). The
+  intermediate is, among those with both legs reliable, of the point's own codec lineage
+  (H.264; HEVC/VVC; VP9/AV1/AV2) first, then of its own side (ours or a reference
+  encoder), then the best overlap (the smaller of the two legs' headline-metric overlap
+  fractions), then by name. The "BD-J direct only" column is the mean over the direct
+  clips alone, and the "Chained clips" table lists every chained clip with both legs.
+  A clip no intermediate reaches has no BD (never extrapolated): a point with BD on
+  fewer than {min_scored:.0%} of the clips is flagged, and one still missing a whole
+  content class is marked † (its class-balanced mean is over the classes it has; the
+  clips column shows every unscored clip). A chain compares the point and the anchor
+  over quality ranges their curves do not share, so a chained clip is less certain than
+  a direct one.
 - **Speed axis:** {platform}, encode CPU time per frame (rusage), median of three
   rotated rounds after a warm-up, the anchor timed in the same lock window as the point
   or, since the core's clock is locked and the anchor repeats within ~0.3 ms/frame
@@ -661,6 +863,7 @@ def render(args: argparse.Namespace) -> None:
             *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86),
+            *([chained_table(points)] if any(p.chained for p in points) else []),
             "## Selected pairs\n\nDirect BD-rate of our encoders against the reference "
             "encoders and against each other, on the same points (no anchor in between; "
             "ours vs ours drops the rungs either arm overshot, as on the board).\n", pairs_table(pairs)]

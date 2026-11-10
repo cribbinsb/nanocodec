@@ -116,3 +116,91 @@ def test_labels_avoid_bars():
     bar = (108.0, 150.0, 300.0, 250.0)  # blocks everything right of the marker
     x, _, anchor, _ = chart.place_labels([(p, 100.0, 200.0)], bars=[bar])["A"]
     assert x <= 100.0 or anchor != "start"
+
+
+def terms(value):
+    """A clip's BD terms, all `value` (None: no reliable overlap)."""
+    row = {term: value for term in chart.CHAINED_TERMS}
+    row.update(quality=value, quality_low=value)
+    return row
+
+
+def test_compose_multiplies_bitrate_ratios():
+    assert chart.compose(-20.0, -50.0) == pytest.approx(-60.0)
+    assert chart.compose(10.0, -10.0) == pytest.approx(-1.0)
+    assert chart.compose(0.0, -30.0) == pytest.approx(-30.0)
+    assert chart.compose(None, -30.0) is None and chart.compose(-30.0, None) is None
+
+
+def test_chained_row_composes_every_metric_then_bd_j():
+    leg = {"class": "static", **terms(-20.0)}
+    leg["bd_psnr_yuv"] = -40.0  # one metric differs: quality is the mean of the composed ones
+    row = chart.chained_row(leg, {"class": "static", **terms(-50.0)})
+    assert row["class"] == "static" and row["bd_psnr_yuv"] == pytest.approx(-70.0)
+    assert row["low_psnr_yuv"] == pytest.approx(-60.0)
+    assert row["quality"] == pytest.approx((-70.0 - 60.0 - 60.0) / 3)
+    assert row["j"] == pytest.approx((row["quality"] + row["quality_low"]) / 2)
+    assert chart.chained_row(leg, {"class": "static", **terms(None)})["j"] is None
+
+
+def candidate(name, codec, overlap, own=True, legs=(-10.0, -20.0)):
+    return chart.Candidate(name, codec, own, {"j": legs[0]}, {"j": legs[1]}, overlap)
+
+
+def test_intermediate_prefers_lineage_then_side_then_overlap():
+    av2 = cbr.Family("nanocodec-av2", cbr.Codec.AV2, Path("/nc"), own=True)
+    hevc = candidate("nanocodec-hevc", cbr.Codec.HEVC, 0.9)
+    svt = candidate("svtav1-m12", cbr.Codec.AV1, 0.8, own=False)
+    av1 = candidate("nanocodec-av1", cbr.Codec.AV1, 0.6)
+    vp9 = candidate("nanocodec-vp9", cbr.Codec.VP9, 0.7)
+    assert chart.choose_intermediate(av2, [hevc, svt, av1, vp9]) is vp9  # best overlap of ours
+    assert chart.choose_intermediate(av2, [hevc, svt, av1]) is av1  # our side over SVT
+    assert chart.choose_intermediate(av2, [hevc, svt]) is svt  # lineage over overlap
+    assert chart.choose_intermediate(av2, [hevc]) is hevc
+    tie = candidate("nanocodec-av1@av1-fast", cbr.Codec.AV1, 0.6)
+    assert chart.choose_intermediate(av2, [tie, av1]) is av1  # by name: deterministic
+    unscored = candidate("nanocodec-vp9", cbr.Codec.VP9, 0.9, legs=(None, -20.0))
+    assert chart.choose_intermediate(av2, [unscored]) is None
+
+
+def test_chains_never_take_more_than_one_hop():
+    """P reaches the anchor only via C -> B -> anchor (C has no direct BD): no chain.
+    With a direct leg P -> B it chains through B."""
+    clip = type("Clip", (), {"name": "c", "content_class": "static"})()
+    fam = lambda name: cbr.Family(name, cbr.Codec.AV1, Path("/" + name))  # noqa: E731
+    anchor, p, b, c = fam("x264-medium"), fam("P"), fam("B"), fam("C")
+    curves = {(f.name, "c"): f.name for f in (anchor, p, b, c)}
+    direct = {"x264-medium": {"c": {"j": 0.0, **terms(0.0)}},
+              "P": {"c": {"j": None}}, "B": {"c": {"class": "static", "j": -30.0, **terms(-30.0)}},
+              "C": {"c": {"j": None}}}
+
+    def run(legs):
+        compare_clip = lambda a, t: terms(legs.get((t, a)))  # noqa: E731
+        with patch.object(chart.jreal, "compare_clip", side_effect=compare_clip), \
+                patch.object(chart.jreal, "curve_overlap", return_value=0.8):
+            return chart.chain_clip(curves, anchor.name, p, clip, [anchor, p, b, c], direct)
+
+    assert run({("P", "C"): -10.0, ("C", "B"): -10.0}) is None
+    link, row = run({("P", "C"): -10.0, ("P", "B"): -20.0})
+    assert link.intermediate == "B" and link.j == pytest.approx(-44.0)
+    assert row["j"] == pytest.approx(-44.0)
+
+
+def test_chained_points_report_both_means_and_their_clips():
+    chained = chart.ChainedClip("static_cam29", "nanocodec-av1", -10.0, -40.0, -46.0)
+    p = chart.ChartPoint(**{**point("nanocodec-av2", -47.0, fps=20, ours=True).__dict__,
+                            "chained": (chained,), "direct_bd_j": -44.0})
+    front = chart.pareto([p])
+    table = chart.markdown_table([p], front)
+    assert "| -47.0%‡ | -44.0% |" in table and "‡ 1 clip chained" in table
+    assert "| static_cam29 | nanocodec-av1 | -10.0% | -40.0% | -46.0% |" in chart.chained_table([p])
+    assert chart.csv_text([p], front).splitlines()[1].endswith(
+        ",1,-44.00,static_cam29:nanocodec-av1:-46.00")
+    assert chart.chart_label(p) == "nanocodec-av2"  # marked in the table only
+
+
+def test_polyline_boxes_cover_every_segment():
+    boxes = chart.polyline_boxes([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)])
+    assert all(-1 <= b[1] and b[3] <= 11 for b in boxes)
+    for x, y in ((0, 0), (5, 0), (10, 5), (10, 10)):
+        assert any(chart.box_distance(b, x, y) <= chart.POLYLINE_STEP / 2 for b in boxes)
