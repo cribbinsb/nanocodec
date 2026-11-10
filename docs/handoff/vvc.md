@@ -14,6 +14,10 @@ binaries and tools in `~/nanocodec-data/work/vvc-affine2/` (`bins/`; `tools/iden
   and decoder) and the search's 8x8 coarse prediction; the AMVP fit's translation start
   reuses the vector's prediction. Streams byte-identical; affine conformance passes.
   Host callgrind (crowd QP 36, 7 f, affine 1): affine's cost **+17.4% -> +15.4%**.
+  Jetson jperf (CBR 300, 30 f; bc1 / pan): affine 1 -1.7% / -2.75% instructions,
+  -0.3% / -1.6% cycles; affine 0 -0.01% instructions, cycles ±0.35% (one round, noise).
+  On the Jetson affine itself costs +36% / +45% instructions (+32% / +41% cycles) at
+  CBR 300, much more than on the host.
 - **Planner pricing of affine: no gain** (branch `vvc-affine2-plan`, not landed). The
   planner asked the backend for a 4-parameter model of a square leaf's 8x8 search field
   (`CodecBackend::sub_block_model`, `affine_field.rs`: least squares, gates on corner
@@ -38,8 +42,7 @@ binaries and tools in `~/nanocodec-data/work/vvc-affine2/` (`bins/`; `tools/iden
   beats the vector's search cost by 20% -0.3 point; step gain 0.05 plus margin 0.2 together
   give -0.85% quality at +14.4% (vs -0.90% at +15.4%). The cost is spread over the search
   (`model_satd` ~45%, `luma_rd` ~28%, the rest final MC and lists), so no single gate pays.
-- **Not done**: 6-parameter fit / affine AMVR (step 4: the earlier steps did not pay), Jetson
-  jperf of the landed change (below if measured), J_real screen (with quality -0.5..-0.9%
+- **Not done**: 6-parameter fit / affine AMVR (step 4: the earlier steps did not pay), J_real screen (with quality -0.5..-0.9%
   at +14% CPU, k 0.1 gives J_real of about +0.5%: not worth a TRAIN run).
 - **Next, if affine is picked up again**: the remaining gap is the search, not the planner.
   Price affine merge inside the engine's candidate ranking (merged models as candidates with
