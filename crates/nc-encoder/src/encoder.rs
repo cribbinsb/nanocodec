@@ -1586,7 +1586,7 @@ impl<B: CodecBackend> Encoder<B> {
 
 /// Turn on the backend options the engine's settings need: the syntax
 /// stress test's random choices, and block-QP syntax when blocks may carry
-/// quantizer offsets (variance AQ or random offsets).
+/// quantizer offsets (block AQ or random offsets).
 fn enable_backend_options<B: CodecBackend>(
     backend: &mut B,
     random: Option<&RandomDecisions>,
