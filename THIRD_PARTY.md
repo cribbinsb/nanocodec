@@ -27,6 +27,16 @@ Used in `crates/nc-av1`:
 - `src/loopfilter.rs`: deblocking edge selection, filter length and level
   thresholds (`av1/common/av1_loopfilter.c`) and the pick-from-Q level fit
   (`av1/encoder/picklpf.c`).
+- `src/grain.rs`: the film grain seed sequence
+  (`av1/encoder/encoder_utils.c`), the AR coefficient shift choice, chroma
+  scaling as a function of luma and the luma-correlation rescaling of
+  `aom_noise_model_get_grain_parameters` (`aom_dsp/noise_model.c`).
+
+Used in `crates/nc-analysis`:
+- `src/grain.rs`: the noise model design of `aom_dsp/noise_model.c` (AR fit
+  of the noise on flat blocks, an extra chroma term on co-located luma
+  noise, noise strength per intensity bin), reimplemented with Yule-Walker
+  equations on the reconstruction's residual.
 
 Used in `crates/nc-dsp`:
 - `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..64`,

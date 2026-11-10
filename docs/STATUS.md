@@ -344,6 +344,16 @@ families retain old output; current native360p CBR cost is effectively neutral.
 Historical fast candidate presets retain their measured0/0 chroma settings.
 See `docs/handoff/av1.md` for scope, gates, reuse and remaining reference gaps.
 
+## AV1 film grain (experimental, off by default)
+
+`grain.enable=1` measures the texture coding removed (source against the
+reconstruction on smooth blocks) and signals AV1 film grain. It is gated to
+content that lost a lot of it, and the output is exact with dav1d, aomdec and
+our decoder. The look is mixed: better water spray, noisier clean skies.
+VMAF v0.6.1 drops 2 to 4. Encoder Jetson CPU +1.4 to 2.6%, our decoder 2.7x
+instructions (scalar synthesis). Not adopted; the nceval gate cannot yet run
+grain streams. See `docs/handoff/av1-grain.md`.
+
 ## AV1 fast preset
 
 Since ad3a648 Fast pins the engine sub-pel margins, no cheap-vector

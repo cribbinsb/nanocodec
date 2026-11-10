@@ -31,7 +31,8 @@ on small edge devices and decodes it anywhere, especially in a web page.
   WebAssembly (SIMD128), so a page plays our streams with no dependence on
   the browser's codecs. WebCodecs is an optional extra. 8-bit 4:2:0 only.
 - **Noise is removed, not reproduced.** Sensor noise is unwanted at these
-  rates: a clean picture is the better result. No film-grain synthesis; the
+  rates: a clean picture is the better result. Film-grain synthesis is an
+  experiment only (AV1 `grain.enable`, off; `docs/handoff/av1-grain.md`); the
   encoder drops isolated small coefficients, biases static blocks to skip and
   keeps AQ from reading noise as texture. Noise robustness is measured on
   clean clips with synthetic sensor noise, scored against the clean original.

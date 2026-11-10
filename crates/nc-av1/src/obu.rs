@@ -3,7 +3,7 @@
 //! The headers describe exactly the subset this encoder produces: profile 0
 //! (8-bit 4:2:0), 64x64 superblocks, one tile, CDEF on, and every other
 //! optional tool off (filter intra, intra edge filter, loop restoration,
-//! superres, screen content, order hints, film grain). Every field is written
+//! superres, screen content, order hints; film grain only when enabled). Every field is written
 //! explicitly with its spec name so the header can be checked line by line
 //! against §5.5 and §5.9.
 //!
@@ -20,6 +20,7 @@ use nc_common::{BitWriter, leb128};
 use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 use crate::cdef::CdefParams;
+use crate::grain::FrameGrain;
 use crate::loopfilter::LoopFilterParams;
 
 /// OBU types used (AV1 §6.2.2).
@@ -87,6 +88,7 @@ pub fn sequence_header(
     signal: StreamSignal,
     frame_rate: FrameRate,
     filter_intra: bool,
+    film_grain: bool,
 ) -> Vec<u8> {
     let colour = signal.colour;
     let mut w = BitWriter::new();
@@ -140,7 +142,7 @@ pub fn sequence_header(
     w.put_bit(colour.full_range); // color_range
     w.put_bits(CHROMA_SAMPLE_POSITION_UNKNOWN, 2); // chroma_sample_position
     w.put_bit(false); // separate_uv_delta_q
-    w.put_bit(false); // film_grain_params_present
+    w.put_bit(film_grain); // film_grain_params_present
     w.trailing_bits();
     w.into_bytes()
 }
@@ -221,6 +223,8 @@ pub struct FrameHeader {
     /// `LAST_FRAME`), and `refresh_frame_flags`. Unused for key frames,
     /// which refresh every slot.
     pub references: SlotUse,
+    /// `film_grain_params()`, when the sequence header enables film grain.
+    pub film_grain: Option<FrameGrain>,
 }
 
 /// The reference slots an inter frame reads and refreshes.
@@ -316,7 +320,9 @@ impl FrameHeader {
                 w.put_bit(false); // is_global
             }
         }
-        // film_grain_params(): not coded.
+        if let Some(grain) = &self.film_grain {
+            grain.write(w, inter); // film_grain_params()
+        }
         w.byte_align_zero();
     }
 

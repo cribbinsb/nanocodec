@@ -243,6 +243,23 @@ fn templates(p: &Av1FilmGrainParams) -> [Template; 3] {
     [luma, cb, cr]
 }
 
+/// Root-mean-square grain value of each plane's template (Y, Cb, Cr) for
+/// `p`'s seed, AR filter and shifts, over the part the AR filter shaped:
+/// the noise a unit scaling adds, which an encoder divides out to choose
+/// scaling points for a target noise level. Zero for a plane without grain.
+#[must_use]
+pub fn av1_grain_template_rms(p: &Av1FilmGrainParams) -> [f64; 3] {
+    templates(p).map(|t| {
+        let rows = t.values.len() / t.columns;
+        let shaped: Vec<i32> = (AR_PADDING..rows)
+            .flat_map(|y| (AR_PADDING..t.columns - AR_PADDING).map(move |x| (y, x)))
+            .map(|(y, x)| t.at(y, x))
+            .collect();
+        let energy: f64 = shaped.iter().map(|&v| f64::from(v * v)).sum();
+        (energy / shaped.len() as f64).sqrt()
+    })
+}
+
 /// The scaling lookup of a plane (AV1 §7.18.3.4): piecewise-linear
 /// through the points, flat outside them.
 fn scaling_lut<const N: usize>(points: &Av1ScalingPoints<N>) -> [i32; 256] {

@@ -32,6 +32,7 @@ use crate::coeff::trellis::{RateModel, TrellisQuantizer};
 use crate::coeff::{
     CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context,
 };
+use crate::grain::{GrainParams, GrainState};
 use crate::inter;
 use crate::intra::{
     FILTER_INTRA_MODES, LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed, filter_intra_size_context,
@@ -287,6 +288,8 @@ pub struct Av1Backend {
     random: Option<RandomSyntax>,
     /// `quant.trellis`: trellis quantisation of the coded block.
     trellis: Option<TrellisSettings>,
+    /// Film grain signalling (`grain.enable`); `None` when off.
+    grain: Option<GrainState>,
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`).
@@ -557,7 +560,8 @@ impl CodecBackend for Av1Backend {
     const SUPPORTS_BLOCK_QP: bool = true;
     const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
 
-    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
+        &[Av1Params::SPECS, GrainParams::SPECS];
     /// Every `av1.*` parameter is read per frame (`set_frame_params`) except
     /// `av1.base_period`, which `new` rejects as a non-base setting.
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
@@ -718,6 +722,10 @@ impl CodecBackend for Av1Backend {
             txfm: TxfmContexts::new(2 * config.width.div_ceil(8)),
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
+            grain: GrainState::new(
+                GrainParams::from_overrides(&config.params),
+                config.signal.colour.full_range,
+            ),
         })
     }
 
@@ -1207,6 +1215,11 @@ impl CodecBackend for Av1Backend {
         if (recon.width(), recon.height()) != (self.width, self.height) {
             recon.replicate_beyond(self.width, self.height);
         }
+        if let Some(grain) = &mut self.grain {
+            let reference =
+                (self.kind == FrameKind::Inter).then_some(self.references.reference.slot as u8);
+            grain.plan(source, recon, (self.width, self.height), reference);
+        }
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
@@ -1229,6 +1242,7 @@ impl CodecBackend for Av1Backend {
                 reference: refs.reference.slot as u8,
                 refresh: refs.refresh.0,
             },
+            film_grain: self.grain.as_ref().map(GrainState::syntax),
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -1249,6 +1263,7 @@ impl CodecBackend for Av1Backend {
                     self.signal,
                     self.frame_rate,
                     self.filter_intra_enabled(),
+                    self.grain.is_some(),
                 ),
             );
         }
@@ -1267,6 +1282,10 @@ impl CodecBackend for Av1Backend {
             }
         }
         std::mem::swap(&mut self.cdef_memory, &mut self.committed_cdef_memory);
+        if let Some(grain) = &mut self.grain {
+            let (key, refresh) = (self.kind == FrameKind::Key, self.references.refresh);
+            grain.commit(|slot| key || refresh.contains(slot));
+        }
         self.committed_kind = self.kind;
     }
 }

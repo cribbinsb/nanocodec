@@ -9,6 +9,8 @@
 //!   the best vector of every square block from 8x8 to 64x64.
 //! - [`global`]: camera motion (translation + zoom) fitted to the 16x16 field.
 //! - [`noise`]: sensor-noise level from flat blocks' best matches.
+//! - [`grain`]: film grain noise model (AR filter, strength per intensity)
+//!   of the texture coding removed.
 //! - [`still`]: persistent stillness (static runs plus a calm
 //!   neighbourhood) for the static-content levers.
 //! - [`link`]: which earlier source frame a frame is searched against.
@@ -23,6 +25,7 @@
 mod analyzer;
 pub mod effort;
 pub mod global;
+pub mod grain;
 pub mod grid;
 pub mod link;
 pub mod motion;

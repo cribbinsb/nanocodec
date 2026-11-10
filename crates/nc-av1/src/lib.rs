@@ -19,6 +19,7 @@
 //! - `mvcoding`: motion-vector difference coding and its bit cost;
 //! - `inter`: motion-compensated prediction;
 //! - `cdef`: the CDEF loop filter and its strength choice;
+//! - `grain`: film grain parameters from the texture coding removed;
 //! - `cdf`: adaptive CDFs and the per-frame CDF context;
 //! - `coeff`: coefficient coding and its contexts;
 //! - `range_coder`: the symbol (range) encoder;
@@ -36,6 +37,7 @@ mod cdf;
 mod cfl;
 mod coeff;
 mod decoder_range;
+mod grain;
 mod inter;
 mod intra;
 mod loopfilter;
