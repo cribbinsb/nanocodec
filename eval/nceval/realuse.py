@@ -54,6 +54,7 @@ from .cbr_stats import replay_buffer
 from .framepipe import ProcessFailed
 from .framestats import probe_frames
 from .clips import Clip, load_clipset
+from .flicker_reference import REFERENCE_WINDOW_FLICKER_DB
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .encoders.nanocodec import PRESETS_DIR, read_preset
@@ -220,7 +221,8 @@ def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
         if paired:
             a, t, wins, losses = jreal.pair_rungs(a, t)
         rows[clip.name] = {"class": clip.content_class, "points": [len(a), len(t)],
-                           **jreal.compare_clip(a, t, min_points),
+                           **jreal.compare_clip(a, t, min_points,
+                                                REFERENCE_WINDOW_FLICKER_DB.get(clip.name)),
                            "rate_wins": wins, "rate_losses": losses}
     return rows
 
@@ -438,6 +440,7 @@ def format_stage(stage: dict) -> str:
 def format_summary(summary: dict) -> str:
     rows = []
     for term, label in CLIP_COLUMNS + (("d_flicker_psnr_y", "dFlicker"),
+                                       ("d_flicker_guard_psnr_y", "dFlkGrd"),
                                        ("d_flicker_frame_psnr_y", "dFlick1"),
                                        ("d_first_pulse_psnr_y", "dKey1"),
                                        ("d_periodic_pulse_psnr_y", "dKeyN")):

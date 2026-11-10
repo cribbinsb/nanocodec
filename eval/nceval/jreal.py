@@ -40,7 +40,10 @@ dropped from that metric's curve):
                        VMAF NEG, MS-SSIM (as -10 log10(1 - x)) and VMAF v1
   bd_worst_psnr_y, bd_worst_vmaf_neg   BD-rate on the worst-1% curves
   d_flicker_psnr_y     test minus anchor flicker (dB; d_flicker_frame_psnr_y
-                       the frame-to-frame form, report only), and
+                       the frame-to-frame form, report only); the guard judges
+                       d_flicker_guard_psnr_y, the same minus the clip's
+                       headroom below the calibrated real-time reference
+                       (nceval.flicker_reference; coordinator, 2026-11-10), and
   d_first_pulse_psnr_y, d_periodic_pulse_psnr_y   test minus anchor |first-key|
                        and |periodic-key| pulse (dB); all three deltas are
                        interpolated in log rate and averaged over the overlap
@@ -159,6 +162,17 @@ def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
     }
 
 
+def flicker_over_headroom(delta: float | None, anchor: list[dict],
+                          reference: float | None) -> float | None:
+    """The flicker delta the guard judges: `delta` minus the headroom between
+    the anchor's mean window flicker and the reference's (never negative
+    headroom; no reference, no headroom)."""
+    if delta is None or reference is None or not anchor:
+        return delta
+    anchor_level = sum(p["flicker_psnr_y"] for p in anchor) / len(anchor)
+    return delta - max(0.0, reference - anchor_level)
+
+
 def window_flicker(psnr_y: Sequence[float], keys: Sequence[bool]) -> float:
     """Mean |change| of the mean PSNR-Y between consecutive whole
     FLICKER_WINDOW-frame windows, counted from each key (key frames and a
@@ -237,9 +251,13 @@ def matched_delta(anchor: list[dict], test: list[dict], key, samples: int = MATC
     return float(np.mean(np.interp(rates, t_rate, t_value) - np.interp(rates, a_rate, a_value)))
 
 
-def compare_clip(anchor: list[dict], test: list[dict],
-                 min_points: int = BD_MIN_POINTS) -> dict[str, float | None]:
-    """Every J_real term of one clip (see the module docstring)."""
+def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_POINTS,
+                 reference_flicker: float | None = None) -> dict[str, float | None]:
+    """Every J_real term of one clip (see the module docstring).
+
+    `reference_flicker`: the clip's calibrated real-time reference window
+    flicker (nceval.flicker_reference); the guarded flicker delta is reduced
+    by how far the anchor lies below it."""
     terms: dict[str, float | None] = {}
     for metric in REPORTED_METRICS:
         terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
@@ -247,6 +265,8 @@ def compare_clip(anchor: list[dict], test: list[dict],
     for metric in WORST_METRICS:
         terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
     terms["d_flicker_psnr_y"] = matched_delta(anchor, test, lambda p: p["flicker_psnr_y"])
+    terms["d_flicker_guard_psnr_y"] = flicker_over_headroom(
+        terms["d_flicker_psnr_y"], anchor, reference_flicker)
     terms["d_flicker_frame_psnr_y"] = (
         matched_delta(anchor, test, lambda p: p["flicker_frame_psnr_y"])
         if all("flicker_frame_psnr_y" in p for p in anchor + test) else None)
@@ -304,7 +324,8 @@ def compliance(per_clip: dict[str, dict]) -> dict:
 
 TERMS = ("quality", "quality_low",
          *(f"bd_{m}" for m in REPORTED_METRICS), *(f"low_{m}" for m in REPORTED_METRICS),
-         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_flicker_frame_psnr_y",
+         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_flicker_guard_psnr_y",
+         "d_flicker_frame_psnr_y",
          "d_first_pulse_psnr_y", "d_periodic_pulse_psnr_y")
 
 
@@ -369,7 +390,8 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
             check(f"class {name} {term}", value, CLASS_GUARD_PCT, True)
     for metric in WORST_METRICS:
         check(f"bd_{metric}", summary[f"bd_{metric}"]["balanced"], WORST_GUARD_PCT, True)
-    check("d_flicker_psnr_y", summary["d_flicker_psnr_y"]["balanced"], FLICKER_GUARD_DB, False)
+    flicker = summary.get("d_flicker_guard_psnr_y", summary["d_flicker_psnr_y"])
+    check("d_flicker_guard_psnr_y", flicker["balanced"], FLICKER_GUARD_DB, False)
     check("d_periodic_pulse_psnr_y", summary["d_periodic_pulse_psnr_y"]["balanced"],
           PULSE_GUARD_DB, False)
     buffer = summary.get("compliance")

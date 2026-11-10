@@ -245,7 +245,11 @@ together).
   k = 0.6 for Fast and engine changes and 0.1 for Default quality arms.
   Negative is better.
 - **Guards** (class-balanced; reject whatever J_real says): any class's Q_full
-  or Q_low > +3 %; worst-1 % BD > +2 %; Δflicker > +0.05 dB; Δperiodic pulse >
+  or Q_low > +3 %; worst-1 % BD > +2 %; Δflicker > +0.05 dB beyond the clip's headroom (how far the anchor's window
+  flicker lies below SVT-AV1 M12 rtc's on that clip, calibrated in
+  `nceval.flicker_reference` with `tools/dev/flicker_calibrate.py`: a candidate at or
+  below the real-time reference is acceptable; uncalibrated clips get none; coordinator,
+  2026-11-10); Δperiodic pulse >
   +0.25 dB; more buffer-non-compliant points than the anchor; more compliance
   losses than wins.
 

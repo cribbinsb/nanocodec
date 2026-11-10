@@ -182,3 +182,13 @@ def test_a_candidate_that_breaks_the_buffer_is_rejected():
                                                       with_buffer(curve(scale=0.8), 1.8, 10))}}
     verdict = jreal.objective(jreal.summarise(rows))
     assert verdict["decision"] == "worse" and any("buffer" in g for g in verdict["guards"])
+
+
+def test_flicker_guard_allows_headroom_below_the_reference():
+    anchor = [{"flicker_psnr_y": 0.1}, {"flicker_psnr_y": 0.2}]
+    # the anchor (0.15) lies 0.25 dB below a 0.40 reference: a +0.2 delta is inside it
+    assert jreal.flicker_over_headroom(0.2, anchor, 0.40) == pytest.approx(-0.05)
+    # an anchor above the reference gets no headroom; no reference, none either
+    assert jreal.flicker_over_headroom(0.2, anchor, 0.10) == pytest.approx(0.2)
+    assert jreal.flicker_over_headroom(0.2, anchor, None) == pytest.approx(0.2)
+    assert jreal.flicker_over_headroom(None, anchor, 0.40) is None
