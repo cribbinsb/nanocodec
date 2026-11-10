@@ -54,6 +54,13 @@ best (exact: both terms only grow; key instructions +35% -> +29%).
   31.68, chirla 37.32 / 38.71 / 38.09 vs 37.27 / 38.56 / 37.98.
 - `vvc.isp_inter` 1 on top: x86 P +9.6% (unchanged by 8x8: +0.4% more), not re-screened yet.
 
+**Chroma direction search on key pictures** (adopted: `vvc.chroma_search` 1 with the new
+`vvc.chroma_search_inter` 0; Fast keeps 0): the five-candidate full-RD chroma search of key-picture
+intra CUs only. x86 tune cost +0.42% (key +6.3%), Jetson cycles +0.3% / +0.4%. Staged J_real
+(k 0.1): TRAIN BETTER, -0.2% (full -0.2%, low -0.3%; PSNR-YUV -0.6%, NEG 0.0%), VAL BETTER,
+-0.5% (full -0.5%, low -0.6%; static -1.6%), no guard, pulse +0.02 dB; long GOP neutral. All
+pictures (`chroma_search_inter` 1) costs +1.3% x86 (P +1.0%): not screened.
+
 ## Fable gap diagnosis (vvc-fable, 2026-11-10): the gap is not partition or mode decision
 
 Analysis only: no encoder change landed. Worktree `~/nanocodec-data/worktrees/vvc-fable`; the
