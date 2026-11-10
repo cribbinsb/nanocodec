@@ -2,6 +2,7 @@
 //!
 //! Canonical parameter sets retain the own-stream fast path. General 8-bit Main
 //! headers use bounded syntax parsing; unsupported reconstruction fails explicitly.
+use crate::quant_group::{QpMap, QuantGroup};
 use crate::{
     chroma_qp::ChromaQpTable, coding_tree, contexts::Contexts, decoder_cabac::Reader,
     decoder_syntax, headers, motion::MotionGrid, recon,
@@ -29,7 +30,9 @@ const SPS_BITS_BEFORE_CTU_SIZE: usize = 13;
 #[derive(Debug, Default)]
 pub struct Decoder {
     geometry: Option<headers::Geometry>,
-    pps_ready: bool,
+    /// Whether the PPS enables `cu_qp_delta` (`quant_group.rs`); `None`
+    /// until one of our PPSs arrives after the SPS.
+    pps_block_qp: Option<bool>,
     colour: nc_common::ColourInfo,
     /// The SPS's chroma QP map; `None` until an SPS arrives.
     chroma_qp: Option<ChromaQpTable>,
@@ -212,7 +215,7 @@ impl Decoder {
     }
 
     fn accept_sps(&mut self, rbsp: &[u8]) -> Result<()> {
-        self.pps_ready = false;
+        self.pps_block_qp = None;
         self.general_picture = None;
         self.picture_header = None;
         if let Ok(info) = parse_sps(rbsp) {
@@ -250,10 +253,12 @@ impl Decoder {
         let geometry = self
             .geometry
             .ok_or(DecodeError::Malformed("PPS before SPS"))?;
-        if rbsp != headers::pps(&geometry) {
-            return Err(DecodeError::Unsupported("VVC PPS tools"));
-        }
-        self.pps_ready = true;
+        let block_qp = match rbsp {
+            _ if rbsp == headers::pps(&geometry, false) => false,
+            _ if rbsp == headers::pps(&geometry, true) => true,
+            _ => return Err(DecodeError::Unsupported("VVC PPS tools")),
+        };
+        self.pps_block_qp = Some(block_qp);
         Ok(())
     }
 
@@ -395,7 +400,7 @@ impl Decoder {
                     picture = Some((decoded, 0));
                 }
                 kind @ (headers::IDR_N_LP | headers::TRAIL_NUT)
-                    if picture.is_none() && self.pps_ready =>
+                    if picture.is_none() && self.pps_block_qp.is_some() =>
                 {
                     if unit[1] & 7 != 1 {
                         return Err(DecodeError::Unsupported("VVC subset temporal layer"));
@@ -417,7 +422,7 @@ impl Decoder {
                         &rbsp,
                         &geometry,
                         &chroma_qp,
-                        self.tools,
+                        (self.tools, self.pps_block_qp == Some(true)),
                         predicted,
                         self.reference.as_ref(),
                         &self.alf_banks,
@@ -627,7 +632,7 @@ fn decode_slice(
     bytes: &[u8],
     geometry: &headers::Geometry,
     chroma_qp: &ChromaQpTable,
-    tools: headers::Tools,
+    (tools, block_qp): (headers::Tools, bool),
     inter_frame: bool,
     reference: Option<&Picture>,
     alf_banks: &[Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
@@ -635,37 +640,14 @@ fn decode_slice(
     dsp: &Dsp,
     pictures: &mut PictureRecycler,
 ) -> Result<(Picture, u8)> {
-    let mut r = BitReader::new(bytes);
-    r.skip_bits(6)?; // embedded PH flags and PPS id
-    let poc = r.read_bits(8)? as u8;
-    if inter_frame {
-        if reference.is_none() || next_poc != Some(poc) {
-            return Err(DecodeError::Malformed(
-                "missing or out-of-order VVC reference",
-            ));
-        }
-        r.skip_bits(4)?; // L1-zero flag, P slice type
-    } else if poc != 0 {
-        return Err(DecodeError::Malformed("VVC IDR POC"));
-    } else {
-        r.skip_bits(1)?; // no-output flag
+    let (header, data) = parse_slice_header(bytes, (tools, block_qp), inter_frame, alf_banks)?;
+    let OwnSliceHeader { poc, qp, alf, bank } = header;
+    if inter_frame && (reference.is_none() || next_poc != Some(poc)) {
+        return Err(DecodeError::Malformed(
+            "missing or out-of-order VVC reference",
+        ));
     }
-    let (alf, bank) = slice_alf(&mut r, tools, alf_banks)?;
-    if inter_frame {
-        r.skip_bits(6)?; // local RPL0/RPL1
-    }
-    let qp = 26i64 + i64::from(r.read_se()?);
-    if !(0..=i64::from(headers::MAX_QP)).contains(&qp) {
-        return Err(DecodeError::Malformed("VVC QP"));
-    }
-    let qp = qp as u32;
-    r.skip_bits(3)?; // SAO luma/chroma and sign hiding flags, validated by canonical header
-    r.trailing_bits()?;
-    let prefix = headers::slice(qp, inter_frame, poc, alf);
-    if !bytes.starts_with(&prefix) {
-        return Err(DecodeError::Unsupported("VVC slice header"));
-    }
-    let mut reader = Reader::new(r.remaining_bytes()?)?;
+    let mut reader = Reader::new(data)?;
     let mut contexts = Contexts::new(qp, inter_frame).with_dependent_quantization(tools.dep_quant);
     let (cw, ch) = (geometry.coded_width, geometry.coded_height);
     let ctu = geometry.ctu_size();
@@ -689,6 +671,13 @@ fn decode_slice(
         qp: [qp, chroma_qp.map(qp)],
         partitioning: geometry.partitioning,
         tools,
+        block_qp: block_qp.then(|| {
+            let mut map = QpMap::default();
+            map.reset(cw, ch, qp);
+            (QuantGroup::new(qp), map)
+        }),
+        slice_qp: qp,
+        chroma_qp,
     };
     let columns = cw.div_ceil(ctu);
     for y in (0..ch).step_by(ctu) {
@@ -715,16 +704,24 @@ fn decode_slice(
                 )?);
             }
             slice.motion.begin_ctu(x);
+            if let Some((group, map)) = slice.block_qp.as_mut() {
+                group.begin_group(crate::quant_group::row_start_prediction(map, x, y));
+            }
             slice.node(coding_tree::Node {
                 block: nc_encoder::Block::square(x, y, geometry.ctu_log2),
                 mtt_depth: 0,
             })?;
         }
     }
+    let block_qp_map = slice.block_qp.map(|(_, map)| map);
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("missing VVC end of slice"));
     }
-    crate::filter::apply(dsp, &mut picture, &motion, [qp, chroma_qp.map(qp)]);
+    let deblock_qp = crate::filter::DeblockQp {
+        frame: [qp, chroma_qp.map(qp)],
+        blocks: block_qp_map.as_ref().map(|map| (map, chroma_qp)),
+    };
+    crate::filter::apply(dsp, &mut picture, &motion, &deblock_qp);
     crate::sao::apply(dsp, &mut picture, &sao, ctu);
     if alf_decisions.iter().any(Option::is_some) {
         crate::alf::Analysis::new(dsp, &picture, ctu, |ctb| alf_decisions[ctb].is_some()).apply(
@@ -734,6 +731,58 @@ fn decode_slice(
         );
     }
     Ok((picture, poc))
+}
+
+/// What a slice of our own streams signals in its header.
+struct OwnSliceHeader<'b> {
+    poc: u8,
+    qp: u32,
+    /// `None` without ALF in the SPS.
+    alf: Option<headers::SliceAlf>,
+    /// The luma ALF APS bank the slice names, if any.
+    bank: Option<&'b crate::alf_aps::SignalledFilters>,
+}
+
+/// Parse the slice header (with its embedded picture header) of one of our
+/// pictures, validated by regenerating it canonically; returns it and the
+/// slice data after it.
+fn parse_slice_header<'a, 'b>(
+    bytes: &'a [u8],
+    (tools, block_qp): (headers::Tools, bool),
+    inter_frame: bool,
+    alf_banks: &'b [Option<Box<crate::alf_aps::SignalledFilters>>; ALF_APS_IDS],
+) -> Result<(OwnSliceHeader<'b>, &'a [u8])> {
+    let mut r = BitReader::new(bytes);
+    r.skip_bits(6)?; // embedded PH flags and PPS id
+    let poc = r.read_bits(8)? as u8;
+    if block_qp {
+        // ph_cu_qp_delta_subdiv_intra_slice (and _inter_slice), ue(v) 0:
+        // one bit each, validated by the canonical header below.
+        r.skip_bits(1 + usize::from(inter_frame))?;
+    }
+    if inter_frame {
+        r.skip_bits(4)?; // L1-zero flag, P slice type
+    } else if poc != 0 {
+        return Err(DecodeError::Malformed("VVC IDR POC"));
+    } else {
+        r.skip_bits(1)?; // no-output flag
+    }
+    let (alf, bank) = slice_alf(&mut r, tools, alf_banks)?;
+    if inter_frame {
+        r.skip_bits(6)?; // local RPL0/RPL1
+    }
+    let qp = 26i64 + i64::from(r.read_se()?);
+    if !(0..=i64::from(headers::MAX_QP)).contains(&qp) {
+        return Err(DecodeError::Malformed("VVC QP"));
+    }
+    let qp = qp as u32;
+    r.skip_bits(3)?; // SAO luma/chroma and sign hiding flags, validated by canonical header
+    r.trailing_bits()?;
+    let prefix = headers::slice(qp, inter_frame, poc, alf, block_qp);
+    if !bytes.starts_with(&prefix) {
+        return Err(DecodeError::Unsupported("VVC slice header"));
+    }
+    Ok((OwnSliceHeader { poc, qp, alf, bank }, r.remaining_bytes()?))
 }
 
 struct SliceDecoder<'a, 'b> {
@@ -750,6 +799,11 @@ struct SliceDecoder<'a, 'b> {
     partitioning: coding_tree::Partitioning,
     /// The SPS's optional tools.
     tools: headers::Tools,
+    /// The quantization groups and `QpY` map, when the PPS enables
+    /// `cu_qp_delta`.
+    block_qp: Option<(QuantGroup, QpMap)>,
+    slice_qp: u32,
+    chroma_qp: &'a ChromaQpTable,
 }
 impl SliceDecoder<'_, '_> {
     /// §7.3.11.4 `coding_tree` of `node`: nodes crossing the picture's
@@ -810,13 +864,27 @@ impl SliceDecoder<'_, '_> {
     /// Decode and reconstruct coding unit `block`.
     fn coding_unit(&mut self, block: nc_encoder::Block) -> Result<()> {
         let p = self.motion.predictors(&block);
+        let pending = self
+            .block_qp
+            .as_ref()
+            .is_some_and(|(group, _)| group.delta_pending());
         let coding = decoder_syntax::block(
             self.reader,
             self.contexts,
             (self.inter_frame, self.tools),
             (self.motion, &p),
             block,
+            pending,
         )?;
+        let qp_y = match self.block_qp.as_mut() {
+            Some((group, map)) => {
+                let qp_y = group.finish_decoded(coding.qp_delta);
+                map.record(&block, qp_y);
+                qp_y
+            }
+            None => self.slice_qp,
+        };
+        self.qp = [qp_y, self.chroma_qp.map(qp_y)];
         for plane in PlaneIndex::ALL {
             match coding.isp {
                 Some(split) if plane == PlaneIndex::Y => {

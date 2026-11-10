@@ -1,7 +1,9 @@
 //! H.266 §8.8 deblocking control through the shared engine's frame-filter hook.
 //! Threshold tables/strength rules checked against `VVenC` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Pixel arithmetic lives in `nc-dsp`.
+use crate::chroma_qp::ChromaQpTable;
 use crate::motion::MotionGrid;
+use crate::quant_group::QpMap;
 use nc_common::{Picture, PlaneIndex};
 
 /// §8.8.3 (maxFilterLengthP/Q): a side of at least 32 luma samples uses the long (7-sample) filter,
@@ -41,7 +43,46 @@ pub(crate) const BETA: [i32; 64] = [
 /// Deblock `picture`. `qp` holds the luma QP and the chroma QP (§8.8.3.6.5:
 /// with one slice QP both sides of every chroma edge share the mapped chroma
 /// QP, which therefore indexes the chroma thresholds).
-pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: [u32; 2]) {
+/// The QPs deblocking filters at: the picture's, or with block QP each
+/// edge's mean of its two sides (§8.8.3.6): luma `(QpQ + QpP + 1) >> 1` of
+/// the CUs' `QpY`, chroma the same mean of their chroma QPs (each `QpY`
+/// through the SPS table; mapping the luma mean instead differs from
+/// `VVdeC` and `FFmpeg` where the sides' QPs differ).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DeblockQp<'a> {
+    /// Luma and chroma QP of the picture.
+    pub(crate) frame: [u32; 2],
+    /// Every CU's `QpY` and the chroma QP table, when CUs carry their own.
+    pub(crate) blocks: Option<(&'a QpMap, &'a ChromaQpTable)>,
+}
+
+impl DeblockQp<'_> {
+    /// Luma and chroma QP of the edge at luma (`x`, `y`) between the block
+    /// above or left of it and the one at it.
+    fn edge(&self, (x, y): (usize, usize), horizontal: bool) -> [u32; 2] {
+        let Some((map, chroma)) = self.blocks else {
+            return self.frame;
+        };
+        let (px, py) = if horizontal { (x, y - 1) } else { (x - 1, y) };
+        let (p, q) = (map.at(px, py), map.at(x, y));
+        [
+            (p + q).div_ceil(2),
+            (chroma.map(p) + chroma.map(q)).div_ceil(2),
+        ]
+    }
+
+    /// Luma QP of an edge inside the CU at luma (`x`, `y`).
+    fn inside(&self, (x, y): (usize, usize)) -> u32 {
+        self.blocks.map_or(self.frame[0], |(map, _)| map.at(x, y))
+    }
+}
+
+pub(crate) fn apply(
+    dsp: &nc_dsp::Dsp,
+    picture: &mut Picture,
+    grid: &MotionGrid,
+    qp: &DeblockQp<'_>,
+) {
     for horizontal in [false, true] {
         // Edges lie on TU boundaries, and TUs are at least 8 a side, so
         // only every second 4-sample column (vertical edges) or row
@@ -60,11 +101,12 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                 };
                 let block_end = (tu.x + tu.width()).min(picture.width());
                 let affine = grid.affine_cu(x, y);
+                let inside = qp.inside((x, y));
                 if !horizontal {
                     edge(dsp, picture, grid, qp, (x, y), horizontal);
                     if let Some(cu) = &affine {
                         for x in (x + MIN_CU..block_end).step_by(MIN_CU) {
-                            sub_block_edge(dsp, picture, grid, qp[0], cu, (x, y), horizontal);
+                            sub_block_edge(dsp, picture, grid, inside, cu, (x, y), horizontal);
                         }
                     }
                 } else if y == tu.y {
@@ -73,11 +115,11 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                     }
                 } else if let Some(cu) = &affine {
                     for x in (x..block_end).step_by(MIN_CU) {
-                        sub_block_edge(dsp, picture, grid, qp[0], cu, (x, y), horizontal);
+                        sub_block_edge(dsp, picture, grid, inside, cu, (x, y), horizontal);
                     }
                 }
                 if let Some(split) = grid.narrow_sub_partitions(x, y) {
-                    sub_partition_edges(picture, qp[0], (&tu, split), y, horizontal);
+                    sub_partition_edges(picture, inside, (&tu, split), y, horizontal);
                 }
                 x = tu.x + tu.width();
             }
@@ -149,13 +191,14 @@ fn edge(
     dsp: &nc_dsp::Dsp,
     picture: &mut Picture,
     grid: &MotionGrid,
-    qp: [u32; 2],
+    qp: &DeblockQp<'_>,
     (x, y): (usize, usize),
     horizontal: bool,
 ) {
     let Some(edge) = grid.deblocking_edge(x, y, horizontal) else {
         return;
     };
+    let qp = qp.edge((x, y), horizontal);
     let boundary = horizontal && y.is_multiple_of(grid.ctu_size());
     luma_edge(dsp, picture, qp[0], (x, y), horizontal, &edge, boundary);
     for plane in [PlaneIndex::U, PlaneIndex::V] {

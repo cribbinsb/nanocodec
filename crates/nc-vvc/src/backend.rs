@@ -16,6 +16,7 @@ use nc_encoder::{
     Mv, PartitionShape, PredictionMode, ShapeSet, TimingSignal,
 };
 
+mod block_qp;
 mod motion_choice;
 
 nc_encoder::param_group! {
@@ -396,6 +397,8 @@ pub struct VvcBackend {
     /// Quantiser working memory of [`CodecBackend::inter_leaf_cost`], which
     /// the planner calls through a shared reference.
     planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
+    /// Block-level QP (`cu_qp_delta`), once the engine enables it.
+    block_qp: Option<block_qp::BlockQp>,
 }
 impl VvcParams {
     /// How intra sub-partitions are searched.
@@ -557,6 +560,13 @@ impl CodecBackend for VvcBackend {
         ("vvc.fast_forward", 1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
+    const SUPPORTS_BLOCK_QP: bool = true;
+    // One `cu_qp_delta` per CTB quantization group; a 32x32 CTU repeats its
+    // 64x64 square's offset (an exact, slightly redundant delta).
+    const BLOCK_QP_LOG2: u8 = 6;
+    fn enable_block_qp(&mut self) {
+        self.block_qp = Some(block_qp::BlockQp::new());
+    }
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vvc {
             return Err(ConfigError::Unsupported("VvcBackend requires Codec::Vvc"));
@@ -644,6 +654,7 @@ impl CodecBackend for VvcBackend {
             lambda: 1.,
             dsp: Dsp::new(),
             motion: MotionGrid::new(geometry.coded_width, geometry.coded_height, ctu_log2),
+            block_qp: None,
         })
     }
     fn superblock_log2(&self) -> u8 {
@@ -789,12 +800,14 @@ impl CodecBackend for VvcBackend {
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
+        self.begin_block_qp_frame();
         self.motion.reset();
         self.current = None;
         self.cached_luma = None;
     }
     fn begin_superblock(&mut self, x: usize, y: usize) {
         self.items.push(syntax::Item::Ctu { x, y });
+        self.begin_quant_group(x, y);
         self.motion.begin_ctu(x);
         self.current = None;
     }
@@ -845,6 +858,7 @@ impl CodecBackend for VvcBackend {
         reference: Option<&Picture>,
         reconstruction: &mut Picture,
     ) {
+        self.begin_block_qp(decision.qp_offset);
         let (intra_mode, chroma_mode, isp) =
             self.intra_directions(block, decision.mode, source, reconstruction);
         let motion = match decision.mode {
@@ -931,11 +945,23 @@ impl CodecBackend for VvcBackend {
             }
             self.inter_predictions[plane as usize] = buffer;
         }
-        self.push_leaf(block, motion, levels, (intra_mode, chroma_mode, isp));
+        let residual = transform_tree::coded_units(block, isp, &levels).any();
+        let qp_delta = self.end_block_qp(block, residual);
+        self.push_leaf(
+            block,
+            motion,
+            levels,
+            (intra_mode, chroma_mode, isp),
+            qp_delta,
+        );
         self.current = None;
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
-        crate::filter::apply(&self.dsp, recon, &self.motion, self.quantizers().qp);
+        let qp = crate::filter::DeblockQp {
+            frame: self.quantizers().qp,
+            blocks: self.block_qp.as_ref().map(|b| (&b.map, &self.chroma_qp)),
+        };
+        crate::filter::apply(&self.dsp, recon, &self.motion, &qp);
     }
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
@@ -1052,6 +1078,7 @@ impl CodecBackend for VvcBackend {
             self.inter,
             self.poc,
             self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
+            self.block_qp.is_some(),
         );
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();
@@ -1061,7 +1088,11 @@ impl CodecBackend for VvcBackend {
                 &headers::sps(&self.geometry, self.colour, &self.chroma_qp, self.tools),
                 &mut out,
             );
-            headers::nal(headers::PPS_NUT, &headers::pps(&self.geometry), &mut out);
+            headers::nal(
+                headers::PPS_NUT,
+                &headers::pps(&self.geometry, self.block_qp.is_some()),
+                &mut out,
+            );
         }
         // Each picture carries the bank it uses, so no picture depends on
         // another's APS (a lost picture never breaks a later one).
@@ -1103,6 +1134,7 @@ impl VvcBackend {
         motion: Option<Motion>,
         levels: [Vec<i32>; 3],
         (intra_mode, chroma_mode, isp): (u8, u8, Option<crate::isp::Split>),
+        qp_delta: Option<i32>,
     ) {
         let p = self.predictors(block);
         let inter = motion.map(|motion| syntax::Inter {
@@ -1127,6 +1159,7 @@ impl VvcBackend {
                 intra_mode,
                 chroma_mode,
                 isp,
+                qp_delta,
             },
         });
         self.motion

@@ -53,6 +53,9 @@ pub(crate) struct Coding {
     pub chroma_mode: u8,
     /// The intra sub-partitions of an intra CU (`isp.rs`), if split.
     pub isp: Option<crate::isp::Split>,
+    /// The `CuQpDeltaVal` the CU's first transform unit with a coded block
+    /// carries (`quant_group.rs`); `None` when it codes none.
+    pub qp_delta: Option<i32>,
 }
 
 /// Decisions recorded during the shared walk. Like HEVC, entropy coding waits
@@ -92,7 +95,9 @@ pub(crate) fn block(
         intra_mode,
         chroma_mode,
         isp,
+        qp_delta,
     } = coding;
+    let mut qp_delta = qp_delta;
     let intra = motion.is_none();
     if inter {
         w.encode_bin(&mut c.skip[p.skip_ctx], skip);
@@ -150,7 +155,7 @@ pub(crate) fn block(
         crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
     }
     if let Some(split) = isp {
-        isp_units(w, c, &cu, split, levels);
+        isp_units(w, c, &cu, split, levels, qp_delta);
         return;
     }
     let count = transform_tree::count(&cu);
@@ -161,26 +166,46 @@ pub(crate) fn block(
             let samples = tu.area() >> (2 * usize::from(plane != 0));
             transform_tree::unit_levels(&levels[plane], index, samples)
         });
-        transform_unit(w, c, unit, (tu.width(), tu.height()), luma_flag);
+        transform_unit(
+            w,
+            c,
+            unit,
+            (tu.width(), tu.height()),
+            luma_flag,
+            &mut qp_delta,
+        );
+    }
+}
+
+/// `cu_qp_delta_abs`/`cu_qp_delta_sign_flag` of a transform unit with a
+/// coded block, when the CU still carries its group's delta (§7.3.11.10).
+fn write_qp_delta(w: &mut CabacWriter, c: &mut Contexts, qp_delta: &mut Option<i32>) {
+    if let Some(delta) = qp_delta.take() {
+        crate::quant_group::code_delta(w, &mut c.cu_qp_delta, delta).expect("valid QP delta");
     }
 }
 
 /// §7.3.11.10 `transform_unit`: the coded flags and residuals of one TU.
 /// `luma_flag`: `tu_y_coded_flag` is coded even when both chroma flags are
 /// zero (intra CUs, CUs of several TUs); otherwise it is inferred 1.
-/// `size` is the TU's luma width and height.
+/// `size` is the TU's luma width and height; `qp_delta`: the CU's delta
+/// while still to be coded.
 fn transform_unit(
     w: &mut CabacWriter,
     c: &mut Contexts,
     levels: [&[i32]; 3],
     (width, height): (usize, usize),
     luma_flag: bool,
+    qp_delta: &mut Option<i32>,
 ) {
     let present = levels.each_ref().map(|v| v.iter().any(|&c| c != 0));
     w.encode_bin(&mut c.cbf_cb, present[1]);
     w.encode_bin(&mut c.cbf_cr[usize::from(present[1])], present[2]);
     if luma_flag || present[1] || present[2] {
         w.encode_bin(&mut c.cbf_y, present[0]);
+    }
+    if present.contains(&true) {
+        write_qp_delta(w, c, qp_delta);
     }
     for (plane, level) in levels.iter().enumerate() {
         if present[plane] {
@@ -204,6 +229,7 @@ fn isp_units(
     cu: &nc_encoder::Block,
     split: crate::isp::Split,
     levels: &[Vec<i32>; 3],
+    mut qp_delta: Option<i32>,
 ) {
     let parts = crate::isp::parts(cu, split);
     let mut coded = [false; crate::isp::PARTS];
@@ -218,6 +244,9 @@ fn isp_units(
         }
         crate::isp::code_luma_flag(w, c, index, &coded[..index], coded[index])
             .expect("a coded last sub-partition after empty ones");
+        if coded[index] || chroma.contains(&true) {
+            write_qp_delta(w, c, &mut qp_delta);
+        }
         if coded[index] {
             crate::coeff::emit_rect(w, &mut c.coeff, luma, (part.width(), part.height()), 0);
         }

@@ -315,3 +315,46 @@ fn shown_pictures_equal_decoded_ones() {
     assert!(shown.decode_shown(&[0, 0, 1]).is_err());
     assert!(shown.shown().is_none(), "a failed decode shows nothing");
 }
+
+/// A picture whose left half is flat and right half busy, so variance AQ
+/// gives its CTBs different quantizers (`cu_qp_delta`).
+fn split_texture(w: usize, h: usize, frame: usize) -> Picture {
+    let mut p = source(w, h, frame + 2);
+    for plane in PlaneIndex::ALL {
+        let mut view = p.plane_mut(plane).view_mut();
+        let half = view.width() / 2;
+        for y in 0..view.height() {
+            view.row_mut(y)[..half].fill(100 + (y / 16) as u8);
+        }
+    }
+    p
+}
+
+#[test]
+fn block_qp_streams_reconstruct_exactly_and_differ() {
+    let (w, h) = (192, 136);
+    for (qp, intra_period) in [(4, 1), (30, 3), (49, 3)] {
+        let mut sizes = Vec::new();
+        for strength in [0., 3.] {
+            let mut c = config(w, h, qp);
+            c.intra_period = intra_period;
+            c.params.set("rate.aq_strength", strength);
+            c.params.set("rate.aq_max_offset", 12.);
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = Decoder::new();
+            let mut total = 0;
+            for frame in 0..4 {
+                let packet = encoder.encode(&split_texture(w, h, frame));
+                total += packet.data.len();
+                let decoded = decoder.decode(&packet.data).unwrap();
+                assert_eq!(
+                    bytes(&decoded),
+                    bytes(encoder.reconstruction()),
+                    "QP{qp} AQ {strength} frame {frame}"
+                );
+            }
+            sizes.push(total);
+        }
+        assert_ne!(sizes[0], sizes[1], "QP{qp}: AQ changed nothing");
+    }
+}

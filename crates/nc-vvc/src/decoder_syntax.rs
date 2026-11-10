@@ -4,6 +4,7 @@ use crate::{
     decoder_cabac::Reader,
     headers::Tools,
     motion::{Amvr, Motion, MotionGrid, Mv16, Predictors},
+    quant_group::DeltaRead,
     syntax::{Coding, Inter, InterSyntax, merge_index},
     transform_tree,
 };
@@ -24,6 +25,7 @@ pub(crate) fn block(
     (inter, tools): (bool, Tools),
     (grid, p): (&MotionGrid, &Predictors),
     cu: nc_encoder::Block,
+    delta_pending: bool,
 ) -> Result<Coding> {
     let neighbours = Neighbours { grid, p, cu, tools };
     let mut coding = Coding {
@@ -34,6 +36,12 @@ pub(crate) fn block(
         intra_mode: crate::intra::DC,
         chroma_mode: crate::intra::DC,
         isp: None,
+        qp_delta: None,
+    };
+    let mut delta = if delta_pending {
+        DeltaRead::Pending
+    } else {
+        DeltaRead::Absent
     };
     if inter && r.bin(&mut c.skip[p.skip_ctx])? {
         coding.skip = true;
@@ -60,7 +68,8 @@ pub(crate) fn block(
         )?)?;
         coding.chroma_mode = crate::chroma::code(r, c, coding.intra_mode, coding.intra_mode)?;
         if let Some(split) = coding.isp {
-            coding.levels = isp_units(r, c, &cu, split)?;
+            coding.levels = isp_units(r, c, &cu, split, &mut delta)?;
+            coding.qp_delta = delta.value();
             return Ok(coding);
         }
     } else if r.bin(&mut c.merge)? {
@@ -75,11 +84,12 @@ pub(crate) fn block(
     let tu = transform_tree::unit_of(&cu);
     let count = transform_tree::count(&cu);
     for index in 0..count {
-        let unit = transform_unit(r, c, (tu.width(), tu.height()), luma_flag)?;
+        let unit = transform_unit(r, c, (tu.width(), tu.height()), luma_flag, &mut delta)?;
         for (levels, unit) in coding.levels.iter_mut().zip(unit) {
             transform_tree::place(levels, count, index, unit);
         }
     }
+    coding.qp_delta = delta.value();
     Ok(coding)
 }
 
@@ -188,10 +198,14 @@ fn transform_unit(
     c: &mut Contexts,
     (width, height): (usize, usize),
     luma_flag: bool,
+    delta: &mut DeltaRead,
 ) -> Result<[Vec<i32>; 3]> {
     let cb = r.bin(&mut c.cbf_cb)?;
     let cr = r.bin(&mut c.cbf_cr[usize::from(cb)])?;
     let y = (!luma_flag && !cb && !cr) || r.bin(&mut c.cbf_y)?;
+    if y || cb || cr {
+        read_qp_delta(r, c, delta)?;
+    }
     let mut levels: [Vec<i32>; 3] = Default::default();
     for (plane, present) in [y, cb, cr].into_iter().enumerate() {
         if present {
@@ -216,6 +230,7 @@ fn isp_units(
     c: &mut Contexts,
     cu: &nc_encoder::Block,
     split: crate::isp::Split,
+    delta: &mut DeltaRead,
 ) -> Result<[Vec<i32>; 3]> {
     let mut levels: [Vec<i32>; 3] = Default::default();
     let mut coded = [false; crate::isp::PARTS];
@@ -227,6 +242,9 @@ fn isp_units(
             chroma[1] = r.bin(&mut c.cbf_cr[usize::from(chroma[0])])?;
         }
         coded[index] = crate::isp::code_luma_flag(r, c, index, &coded[..index], false)?;
+        if coded[index] || chroma.contains(&true) {
+            read_qp_delta(r, c, delta)?;
+        }
         if coded[index] {
             let size = (part.width(), part.height());
             let unit =
@@ -247,6 +265,15 @@ fn isp_units(
         }
     }
     Ok(levels)
+}
+
+/// `cu_qp_delta_abs`/`cu_qp_delta_sign_flag` when `delta` is still to be
+/// read (§7.3.11.10).
+fn read_qp_delta(r: &mut Reader<'_>, c: &mut Contexts, delta: &mut DeltaRead) -> Result<()> {
+    if *delta == DeltaRead::Pending {
+        *delta = DeltaRead::Read(crate::quant_group::code_delta(r, &mut c.cu_qp_delta, 0)?);
+    }
+    Ok(())
 }
 
 pub(crate) fn read_mvd(r: &mut Reader<'_>, c: &mut Contexts) -> Result<[i32; 2]> {

@@ -196,6 +196,7 @@ impl ForcedFrame {
                 intra_mode: selected,
                 chroma_mode,
                 isp: None,
+                qp_delta: None,
             },
         );
         self.grid.record(&block, None, false, selected, &units);
@@ -220,7 +221,7 @@ impl ForcedFrame {
         self.writer.encode_terminate(true);
         let mut coded = self.writer.finish();
         coded.trailing_bits();
-        let mut slice = headers::slice(self.qp, false, 0, None);
+        let mut slice = headers::slice(self.qp, false, 0, None, false);
         slice.extend(coded.into_bytes());
         let mut packet = Vec::new();
         headers::nal(
@@ -233,9 +234,21 @@ impl ForcedFrame {
             ),
             &mut packet,
         );
-        headers::nal(headers::PPS_NUT, &headers::pps(&GEOMETRY), &mut packet);
+        headers::nal(
+            headers::PPS_NUT,
+            &headers::pps(&GEOMETRY, false),
+            &mut packet,
+        );
         headers::nal(headers::IDR_N_LP, &slice, &mut packet);
-        crate::filter::apply(&self.dsp, &mut self.picture, &self.grid, [self.qp; 2]);
+        crate::filter::apply(
+            &self.dsp,
+            &mut self.picture,
+            &self.grid,
+            &crate::filter::DeblockQp {
+                frame: [self.qp; 2],
+                blocks: None,
+            },
+        );
         let mut expected = Vec::new();
         yuv::write_frame(&mut expected, &self.picture).unwrap();
         (packet, expected)

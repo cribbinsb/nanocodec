@@ -142,6 +142,8 @@ pub(crate) struct Contexts {
     pub cbf_y_isp: [Context; 2],
     pub cbf_cb: Context,
     pub cbf_cr: [Context; 2],
+    /// `cu_qp_delta_abs`: the prefix's first bin, its others.
+    pub cu_qp_delta: [Context; 2],
     pub coeff: crate::coeff_contexts::CoeffContexts,
 }
 impl Contexts {
@@ -183,6 +185,10 @@ impl Contexts {
             cbf_y_isp: [select(5, 20, 8), select(7, 7, 9)],
             cbf_cb: select(12, 25, 5),
             cbf_cr: [select(33, 25, 2), select(28, 29, 1)],
+            cu_qp_delta: [c(
+                crate::quant_group::DELTA_INIT,
+                crate::quant_group::DELTA_WINDOW,
+            ); 2],
             coeff: crate::coeff_contexts::CoeffContexts::new(qp, inter),
         }
     }

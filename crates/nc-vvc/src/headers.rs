@@ -320,7 +320,9 @@ pub(crate) fn sps(
     w.into_bytes()
 }
 
-pub(crate) fn pps(geometry: &Geometry) -> Vec<u8> {
+/// The PPS. `block_qp`: `pps_cu_qp_delta_enabled_flag`, block quantizers
+/// coded as `cu_qp_delta` in CTB quantization groups (`quant_group.rs`).
+pub(crate) fn pps(geometry: &Geometry, block_qp: bool) -> Vec<u8> {
     let (width, height) = (geometry.coded_width, geometry.coded_height);
     let mut w = BitWriter::new();
     w.put_bits(0, 6); // PPS id
@@ -341,7 +343,7 @@ pub(crate) fn pps(geometry: &Geometry) -> Vec<u8> {
     w.put_bit(false); // weighted biprediction
     w.put_bit(false); // wraparound
     w.put_se(0); // initial QP minus 26
-    w.put_bit(false); // CU QP deltas
+    w.put_bit(block_qp); // pps_cu_qp_delta_enabled_flag
     w.put_bit(false); // chroma tool offsets
     w.put_bit(true); // deblocking control present
     w.put_bit(false); // deblocking override
@@ -368,8 +370,14 @@ pub(crate) enum SliceAlf {
 }
 
 /// The slice header with its embedded picture header. `alf`: `None` when
-/// the SPS has no ALF.
-pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<SliceAlf>) -> Vec<u8> {
+/// the SPS has no ALF; `block_qp`: the PPS enables `cu_qp_delta`.
+pub(crate) fn slice(
+    qp: u32,
+    inter: bool,
+    poc: u8,
+    alf: Option<SliceAlf>,
+    block_qp: bool,
+) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
     w.put_bit(!inter); // IRAP
@@ -383,6 +391,15 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<SliceAlf>) -> Vec
     } // intra slices allowed
     w.put_ue(0); // PPS id
     w.put_bits(u32::from(poc), POC_BITS);
+    if block_qp {
+        // ph_cu_qp_delta_subdiv_intra_slice, then (P pictures)
+        // ph_cu_qp_delta_subdiv_inter_slice: quantization groups are CTBs
+        // (§7.3.2.8, §7.4.3.8).
+        w.put_ue(QUANT_GROUP_SUBDIV);
+        if inter {
+            w.put_ue(QUANT_GROUP_SUBDIV);
+        }
+    }
     if inter {
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
         w.put_ue(1); // P slice
@@ -423,6 +440,9 @@ fn slice_alf(w: &mut BitWriter, alf: Option<SliceAlf>) {
         }
     }
 }
+
+/// `ph_cu_qp_delta_subdiv_*_slice`: 0, one quantization group per CTB.
+pub(crate) const QUANT_GROUP_SUBDIV: u32 = 0;
 
 /// Bits of `sh_num_alf_aps_ids_luma` and of each `sh_alf_aps_id_luma`.
 pub(crate) const APS_ID_BITS: u32 = 3;
