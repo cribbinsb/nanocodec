@@ -1,5 +1,51 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-affine2 (2026-11-10): affine planning, batched sub-block MC, gates (affine stays off)
+
+Worktree `~/nanocodec-data/worktrees/vvc-affine2`, target `targets/vvc-affine2`,
+binaries and tools in `~/nanocodec-data/work/vvc-affine2/` (`bins/`; `tools/ident2.sh A
+"ARGS" B "ARGS"` stream md5 of two configurations, `tools/minibd.py` fixed-QP mini-BD
+(PSNR-YUV, own decoder; diagnostic), plus the vvc-quality4 tools).
+
+- **Landed (exact)**: `Dsp::predict_sub_blocks` (nc-dsp; one checked batch of
+  sub-blocks with their own offsets and phases, straight to the ISA kernels; checkasm
+  `check_sub_blocks.rs` on AVX2, NEON, SIMD128), `inter::predict_sub_blocks` (window
+  placement, per-sub-block clamped fallback) serving the affine 4x4 prediction (encoder
+  and decoder) and the search's 8x8 coarse prediction; the AMVP fit's translation start
+  reuses the vector's prediction. Streams byte-identical; affine conformance passes.
+  Host callgrind (crowd QP 36, 7 f, affine 1): affine's cost **+17.4% -> +15.4%**.
+- **Planner pricing of affine: no gain** (branch `vvc-affine2-plan`, not landed). The
+  planner asked the backend for a 4-parameter model of a square leaf's 8x8 search field
+  (`CodecBackend::sub_block_model`, `affine_field.rs`: least squares, gates on corner
+  reach and unexplained share) and priced the leaf at the cheaper of the one-vector and
+  model distortion; mode decision started its fit from that model. Probes (60 f, CBR 300):
+  bc1 / antare / airport / crowd all within 0.01 dB; bc1 fixed QP 37/42 unchanged; the
+  fits cost +0.8% instructions. Diagnostics (bc1, 30 f): fits pass on 5211 16x16, 228 32x32
+  and 414 64x64 nodes, and the model beats the vector on 28 / 7 / 55 of them. A whole-sample
+  8x8 field cannot see the sub-sample zoom affine codes. Coarser partitions do not unlock
+  affine either: with `planner.lambda_scale` 8 affine gains about -2% on bc1 (vs -1.5%).
+  **The "larger CUs are never planned" diagnosis is wrong.**
+- **Where affine stands** (fixed-QP mini-BD vs affine 0, 60 f, QP 32/37/42, PSNR-YUV):
+  full -0.90% (bc1 -1.4, antare -1.5, airport **+1.9**, crowd -2.1, static -1.0, pan -1.1),
+  merge only -0.53% (about +9% instructions), the flags alone +0.21% (airport +0.9%: at
+  47-137 kbps, `merge_subblock_flag` on every skip CU is visible). Even ungated (gates 0,
+  8 iterations, 6-parameter) bc1 gains only -1.5%. Final choice at QP 37 on bc1: affine
+  merge 7.3% of the area, AMVP 1.1%, off-grid merges 6.7%. The VVenC oracle's -8.4% on
+  bc1 is against a QT-only base that is about 30% more efficient than ours at fixed QP, with
+  exhaustive RDO; our post-hoc search reaches about a fifth of it.
+- **Gates tried, not kept** (callgrind as above): `affine_iterations` 2 -0.3 points;
+  stopping the fit on a gain below 5% -1.0 point; accepting a model without luma RD when it
+  beats the vector's search cost by 20% -0.3 point; step gain 0.05 plus margin 0.2 together
+  give -0.85% quality at +14.4% (vs -0.90% at +15.4%). The cost is spread over the search
+  (`model_satd` ~45%, `luma_rd` ~28%, the rest final MC and lists), so no single gate pays.
+- **Not done**: 6-parameter fit / affine AMVR (step 4: the earlier steps did not pay), Jetson
+  jperf of the landed change (below if measured), J_real screen (with quality -0.5..-0.9%
+  at +14% CPU, k 0.1 gives J_real of about +0.5%: not worth a TRAIN run).
+- **Next, if affine is picked up again**: the remaining gap is the search, not the planner.
+  Price affine merge inside the engine's candidate ranking (merged models as candidates with
+  their own prediction), so skip/merge decisions see them; and look for the content VVenC
+  wins on (its per-CU stats would need a tracing build).
+
 ## vvc-quality4 (2026-11-10): affine motion (landed off)
 
 Worktree `~/nanocodec-data/worktrees/vvc-quality4`, target
