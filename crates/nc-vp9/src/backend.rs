@@ -453,6 +453,18 @@ impl CodecBackend for Vp9Backend {
     /// +0.01/+0.04/-0.02, homes390 300 kbps -0.05/-0.08/-0.10. vp9-fast keeps
     /// it off.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Start-up QP cadence (period 8, base frames 4 QP finer, for the
+        // first 100 frames after a key, then the engine's period 4 / -3 / +1)
+        // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+        // qp-cascade). J_real (k 0.1, dCPU 0): boost 6 proxy-4 worst-1% Y
+        // +3.0%; boost 4 TRAIN (18 clips) BETTER -2.6% (static -6.4%,
+        // lowlight -5.2%, crowd -2.9%), worst-1% Y -1.2%, pulse -0.02 dB;
+        // VAL BETTER -6.5% (static -22.0%, crowd -7.8%, bodycam -2.2%), pulse
+        // +0.19 dB. Long GOP (900 f, one key, CBR 300): chirla Y 37.14 ->
+        // 37.18, pan_bdd 30.67 -> 30.70.
+        ("rate.cadence_startup_period", 8.0),
+        ("rate.cadence_startup_base_boost", 4.0),
+        ("rate.cadence_motion_gate", 1.0),
         ("decision.codec_subpel_seed_lambdas", 0.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),

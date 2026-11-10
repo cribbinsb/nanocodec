@@ -232,6 +232,11 @@ Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE at s
 boost 5 BETTER -1.5% (worst-1% Y +0.0%, pulse -0.18 dB), boost 4 BETTER -0.7%: **HEVC Fast adopts
 boost 5**, the pin removed.
 
+**VP9 at start-up boost 4 (adopted in Default and Fast).** Boost 6 proxy-4 worst-1% Y +3.0%.
+Boost 4: TRAIN BETTER -2.6% (static -6.4%, lowlight -5.2%; worst-1% Y -1.2%; pulse -0.02 dB); VAL
+BETTER -6.5% (static -22.0%, crowd -7.8%; pulse +0.19 dB); long GOP chirla 37.14 -> 37.18, pan_bdd
+30.67 -> 30.70; vp9-fast (k 0.6, proxy-6) BETTER -1.3%.
+
 **H.264 at start-up boost 4 (adopted in Default and Fast).** Boost 6: TRAIN WORSE (worst-1% Y
 +2.4%, lowlight +15.8%). Boost 4: TRAIN BETTER -1.8% (lowlight -5.4%, static -2.6%; pulse -0.06
 dB); VAL BETTER -5.0% (static -22.5%, crowd -4.5%, bodycam +2.2%; pulse +0.05 dB); long GOP chirla
