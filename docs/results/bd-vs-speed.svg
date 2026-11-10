@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 850" width="1000" height="850" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
 <rect width="1000" height="850" fill="#fcfcfb"/>
-<text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs encode speed, relative to x264 medium</text>
+<text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs encode speed on one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano), relative to x264 medium</text>
 <text x="70" y="35" fill="#52514e">nanocodec 21e57063, VAL natural, 150 frames, CBR 150–1200 kbps</text>
 <line x1="70" x2="970" y1="699.0" y2="699.0" stroke="#e4e3df" stroke-width="1"/>
 <text x="62" y="703.0" text-anchor="end" fill="#52514e">-50%</text>

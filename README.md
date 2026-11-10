@@ -27,35 +27,7 @@ webcam or a built-in scene. Encoding and decoding both run locally in your brows
 
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/bd-vs-speed-x86.svg)
 
-**How to read the charts:** up is fewer bits for the same quality (BD-rate against x264 `medium`, lower is better),
-right is faster (single-thread encode frames per second at 720p). Top: one Jetson Orin Nano ARM core; bottom: one
-Ryzen 9 5950X x86 core. Every encoder, ours and the references, runs its own real-time CBR on the same ladder
-(150–1200 kbps at 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF NEG and MS-SSIM.
-
-| Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
-|---|---|---:|---:|---:|---|
-| H.264 | Default | −12.8%‡ | 96 | 168 | −24.0% vs openh264 |
-| H.264 | Fast | −11.3%‡ | 102 | 176 | −16.1% vs x264 `veryfast` |
-| H.264 | Faster | −10.6% | 107 | 262 | −21.6% vs openh264 (111 / 195 fps) |
-| HEVC | Default | −45.4%‡ | 49 | 97 | −11.0% vs x265 `medium`; −16.4% vs SVT-AV1 M12 `--rtc` |
-| HEVC | Fast | −41.0%‡ | 73 | 137 | −5.6% vs x265 `superfast` |
-| AV1 | Default | −45.7%‡ | 40 | 80 | −23.5% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (−0.6%) |
-| AV1 | Fast | −38.3%‡ | 61 | 126 | −11.5% vs SVT-AV1 M12 `--rtc` |
-| VP9 | Default | −43.1% | 33 | 72 | −35.1% vs libvpx realtime (cpu-used 7) |
-| VP9 | Fast | −42.0%‡ | 47 | 97 | −34.5% vs libvpx realtime (cpu-used 9) |
-| AV2 | Default | −47.5%‡ | 28 | 65 | −4.3% vs our AV1; −5.0% vs SVT-AV1 M8 |
-| AV2 | Fast | −44.2%‡ | 39 | 86 | +10.7% vs AV2 Default |
-| VVC | Default | −47.5%‡ | 27 | 59 | −4.3% vs our HEVC; −14.8% vs x265 `medium` |
-| VVC | Fast | −45.1%‡ | 42 | 81 | +5.8% vs VVC Default |
-
-For reference (Jetson / PC fps): SVT-AV1 M12 `--rtc` −35.5%‡ at 71 / 154, SVT-AV1 M8 −47.5%‡ at 14 / 45, x265
-`medium` −38.4%‡ at 8 / 26, x264 `medium` 0% at 27 / 68, openh264 +23.1% at 111 / 195. Negative means fewer bits than
-the comparison for the same quality. ‡ Some clips (bodycam_airport for most encoders, static clips for AV1 and AV2)
-have no reliable rate overlap with x264 `medium`; they are measured through one intermediate encoder that overlaps
-both, and the direct-only means are in [bd-vs-speed.md](docs/results/bd-vs-speed.md). Builds: 21e57063.
-
-Full tables, per-class results, results on content we never tuned on, the method and the caveats:
-**[docs/results/](docs/results/README.md)**.
+How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
 ## Presets
 

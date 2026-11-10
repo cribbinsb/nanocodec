@@ -91,7 +91,9 @@ def test_x86_outputs_name_their_platform():
         "clips,fps_x86")
     table = chart.markdown_table(points, chart.pareto(points), x86)
     assert "fps (x86, 1 core)" in table and "| 120.0 | 12.00× |" in table
-    assert "Ryzen" in chart.svg_chart(x86, chart.pareto(x86), "test", chart.X86)
+    svg = chart.svg_chart(x86, chart.pareto(x86), "test", chart.X86)
+    assert "speed on one x86-64 core (AMD Ryzen 9 5950X)," in svg
+    assert "core (NVIDIA Jetson Orin Nano)," in chart.svg_chart(points, chart.pareto(points), "t")
 
 
 def test_pairs_table_marks_partial_pairs():
