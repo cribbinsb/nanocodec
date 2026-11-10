@@ -662,7 +662,15 @@ impl CodecBackend for VvcBackend {
         ("vvc.sao_skip_unchanged", 1.0),
         ("vvc.coarse_rd_candidates", 2.0),
         ("vvc.rd_candidates", 4.0),
-        ("vvc.chroma_search", 0.0),
+        // The chroma direction searched on key pictures only (five
+        // candidates, full RD; P pictures keep the derived direction).
+        // Staged J_real (k 0.1, dCPU +0.4%: x86 tune cost +0.42%, key
+        // +6.3%): TRAIN BETTER, J_real -0.2% (full -0.2%, low -0.3%;
+        // PSNR-YUV -0.6%, NEG 0.0%), VAL BETTER, J_real -0.5% (full -0.5%,
+        // low -0.6%; static -1.6%), no guard, pulse +0.02 dB. All-intra
+        // fixed QP: PSNR-YUV -1.7%, Y 0.0%. docs/handoff/vvc.md "vvc-intra".
+        ("vvc.chroma_search", 1.0),
+        ("vvc.chroma_search_inter", 0.0),
         ("vvc.pre_transform_zero_scale", 2.0),
         ("decision.codec_subpel_seed_lambdas", 0.05),
     ];
