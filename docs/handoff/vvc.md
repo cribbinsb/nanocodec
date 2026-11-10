@@ -128,9 +128,15 @@ inter in every backend. Per-layer λ (`decision.base_lambda_scale`, `nonbase.dec
 and the cadence offsets are already registered params, so nothing in VVenC's structure is missing
 from the engine except that reference.
 
-Next: (1) if fixed-QP VVC streams matter (fixed-QP comparisons vs HEVC certainly do), give VVC
-a key offset like HEVC's (`--key-qp-offset 8`: -19.7% at fixed QP). (2) Screen
-`period 8 / base 6 / leaf 1` (static-scaled) through proxy-6 and VAL for VVC and HEVC. For
+**Landed: VVC fixed-QP key offset** (`nc_encoder::fixed_qp_key_offset`, shared with HEVC,
+whose streams are unchanged; `vvc.key_qp_offset_delta` like `hevc.key_qp_offset_delta`). Keys
+at fixed QP are coded 9 QP finer at a 60-frame intra period, +3 per factor of 5 (12 at 300),
+within 6..12; before, VVC keys were at the P QP. Probe (fixed QP 42/47/52, 150 f, PSNR-YUV BD
+vs 0, bodycam_bc1 / crowd_mot17_09 / static_cam22; `kq*.txt`): period 60: 9 -20.9%, 12 -19.5%,
+15 -15.3%; period 300: 9 -19.8%, 12 -20.4%, 15 -19.5%. VVC's optimum is 3 QP below HEVC's.
+Rate control is unaffected (CBR keys are sized by the controller), so J_real does not change.
+
+Next: screen `period 8 / base 6 / leaf 1` (static-scaled) through proxy-6 and VAL for VVC and HEVC. For
 h264-faster's L1T2: under CBR the per-frame quality swing of a QP cascade is what the flicker
 guard punishes, and the static scaling is what kept it inside the limit here.
 

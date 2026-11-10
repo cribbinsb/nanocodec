@@ -45,6 +45,7 @@ mod frame_role;
 mod input;
 mod intra_candidates;
 mod key_plan;
+mod key_qp;
 mod layer;
 mod ltr;
 mod mv;
@@ -83,6 +84,7 @@ pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
 pub use intra_candidates::{
     IntraModeSet, directions_by_orientation, shortlist_intra, with_neighbours,
 };
+pub use key_qp::{KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset};
 pub use layer::LayerPosition;
 pub use ltr::long_term_slot;
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};

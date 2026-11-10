@@ -96,17 +96,10 @@ const QP_MAX: u32 = 51;
 const LAMBDA_AT_QP12: f32 = 0.57;
 /// Quantiser rounding offsets are in 512ths of a step.
 const ROUNDING_UNITS_PER_STEP: f32 = 512.0;
-/// How many QP finer than the configured (P-frame) QP key frames are coded,
-/// for an intra period of `period` frames. A key frame is referenced
-/// (directly or through the chain) by every frame up to the next one, so
-/// the longer the period the more its quality pays off (SVT-AV1 CQP scales
-/// the key-frame quantiser step by 0.24, about −12 QP). Fitted to the quick
-/// clips with SAO on: 12 is best at 60 frames (2 s), 15 at 300 frames
-/// (10 s); 3 QP per factor of 5 in between, extrapolated within 9..=15.
-fn key_frame_qp_offset(period: u32) -> i32 {
-    let fives = (f64::from(period.max(1)) / 60.0).ln() / 5f64.ln();
-    (12.0 + 3.0 * fives).round().clamp(9.0, 15.0) as i32
-}
+/// Fixed-QP key-frame QP offset at the 60-frame reference period
+/// (`nc_encoder::fixed_qp_key_offset`). Fitted to the quick clips with SAO
+/// on: 12 is best at 60 frames (2 s), 15 at 300 frames (10 s).
+const KEY_QP_OFFSET_AT_REFERENCE: f64 = 12.0;
 /// Approximate signalling cost of the CU-level syntax, in bits, for mode
 /// ranking only.
 mod cost {
@@ -850,7 +843,8 @@ impl CodecBackend for HevcBackend {
             current: None,
             rate_control_enabled: false,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
-                key_frame_qp_offset(config.intra_period) + params.key_qp_offset_delta.round() as i32
+                nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
+                    + params.key_qp_offset_delta.round() as i32
             }),
             rounding,
             frame_quantization,

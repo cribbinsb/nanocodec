@@ -136,6 +136,8 @@ nc_encoder::param_group! {
             "with quant.trellis, 1 lets a level rise to the nearest above the dead-zone quantiser's (HEVC's trellis); 0 only lowers levels: cheaper, keeps the dead zones",
         trellis_key_lambda_scale: 1.0, [0.0, 2.0],
             "with quant.trellis and quant.trellis_key, a further multiple of the trellis λ on key pictures: lower keeps more of the key's levels (the copies after a key inherit its quality)",
+        key_qp_offset_delta: 0.0, [-6.0, 6.0],
+            "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
@@ -193,6 +195,12 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     ..nc_encoder::RateModel::QP
 };
 const PERIODIC_KEY_BOOST_SCALE: f64 = 0.7;
+/// Fixed-QP key-frame QP offset at the 60-frame reference period
+/// (`nc_encoder::fixed_qp_key_offset`; HEVC uses 12). Fixed QP 42/47/52,
+/// 150 f, PSNR-YUV BD vs offset 0 on `bodycam_bc1`, `crowd_mot17_09` and
+/// `static_cam22`: intra period 60: 9 -20.9%, 12 -19.5%, 15 -15.3%; period
+/// 300: 9 -19.8%, 12 -20.4%, 15 -19.5% (docs/handoff/vvc.md, qp-cascade).
+const KEY_QP_OFFSET_AT_REFERENCE: f64 = 9.0;
 
 /// How SAO parameters are searched (`vvc.sao_*`), and the classes reused
 /// between search pictures.
@@ -551,7 +559,10 @@ impl CodecBackend for VvcBackend {
             },
             chroma_qp: ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
             colour: config.signal.colour,
-            key_qp_offset: config.key_qp_offset.unwrap_or(0),
+            key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
+                nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)
+                    + params.key_qp_offset_delta.round() as i32
+            }),
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
             sao_search: SaoSearch::new(&params),
