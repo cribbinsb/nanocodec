@@ -57,6 +57,61 @@ mod round_trips {
     }
 
     #[test]
+    fn block_qp_streams_reconstruct_exactly_and_differ() {
+        // Six CTBs, a flat left half and a busy right half: variance AQ
+        // gives the CTBs different QPs (cu_qp_delta of both signs, up to
+        // the clamps at QP 0 and 51), predicted from CTB to CTB.
+        let (width, height) = (192, 128);
+        for qp in [4, 30, 49] {
+            let packets = |aq_strength: f32| {
+                let mut params = ParamOverrides::default();
+                params.set("rate.aq_strength", aq_strength);
+                params.set("rate.aq_max_offset", 12.0);
+                let config = EncoderConfig {
+                    codec: Codec::Hevc,
+                    width,
+                    height,
+                    frame_rate: FrameRate { num: 30, den: 1 },
+                    quantizer: qp,
+                    intra_period: 3,
+                    block_log2: 6,
+                    key_qp_offset: None,
+                    temporal_layers: 1,
+                    signal: nc_encoder::StreamSignal::default(),
+                    params,
+                };
+                let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+                let mut decoder = Decoder::new();
+                (0..4)
+                    .map(|frame| {
+                        let mut source = Picture::new(width, height, 0).unwrap();
+                        for p in PlaneIndex::ALL {
+                            let mut v = source.plane_mut(p).view_mut();
+                            let half = v.width() / 2;
+                            for y in 0..v.height() {
+                                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                    *s = if x < half {
+                                        (100 + y / 8 + frame) as u8
+                                    } else {
+                                        ((x * 37 + y * 91 + x * y * 5 + frame * 13) % 256) as u8
+                                    };
+                                }
+                            }
+                        }
+                        let packet = encoder.encode(&source);
+                        let decoded = decoder
+                            .decode(&packet.data)
+                            .unwrap_or_else(|e| panic!("qp{qp} aq{aq_strength} frame{frame}: {e}"));
+                        compare(&decoded, encoder.reconstruction());
+                        packet.data
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_ne!(packets(0.0), packets(3.0), "qp{qp}: AQ changed nothing");
+        }
+    }
+
+    #[test]
     fn colour_signalling_reaches_the_decoder() {
         use nc_encoder::{ColourDescription, ColourInfo};
         for colour in [

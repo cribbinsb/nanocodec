@@ -30,6 +30,7 @@ struct InitTable {
     merge_idx: u8,
     mvp_flag: u8,
     rqt_root_cbf: u8,
+    cu_qp_delta_abs: u8,
     abs_mvd_greater0: u8,
     abs_mvd_greater1: u8,
     transform_split: [[u8; 3]; 2],
@@ -58,6 +59,8 @@ const INIT: InitTable = InitTable {
     merge_idx: 122,
     mvp_flag: 168,
     rqt_root_cbf: 79,
+    // Table 9-24: the same value for both contexts and every initType.
+    cu_qp_delta_abs: 154,
     abs_mvd_greater0: 140,
     abs_mvd_greater1: 198,
     transform_split: [[153, 138, 138], [124, 138, 94]],
@@ -128,6 +131,8 @@ pub struct Contexts {
     pub mvp_flag: Context,
     /// `rqt_root_cbf`.
     pub rqt_root_cbf: Context,
+    /// `cu_qp_delta_abs` prefix bins, by `ctxInc` (bin 0, bins 1 to 4).
+    pub cu_qp_delta_abs: [Context; 2],
     /// `abs_mvd_greater0_flag` (both components).
     pub abs_mvd_greater0: Context,
     /// `abs_mvd_greater1_flag` (both components).
@@ -174,6 +179,7 @@ impl Contexts {
             merge_idx: one(INIT.merge_idx),
             mvp_flag: one(INIT.mvp_flag),
             rqt_root_cbf: one(INIT.rqt_root_cbf),
+            cu_qp_delta_abs: [one(INIT.cu_qp_delta_abs); 2],
             abs_mvd_greater0: one(INIT.abs_mvd_greater0),
             abs_mvd_greater1: one(INIT.abs_mvd_greater1),
             transform_split: init(&INIT.transform_split[t], slice_qp),

@@ -47,6 +47,7 @@ mod inter;
 mod mvpred;
 mod predict;
 mod quant;
+mod quant_group;
 mod rate;
 mod residual;
 mod residual_trellis;

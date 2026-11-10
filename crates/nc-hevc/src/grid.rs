@@ -42,6 +42,9 @@ pub struct Cell {
     pub cu: u32,
     /// Identifier of the covering luma transform block.
     pub tu: u32,
+    /// `QpY` of the covering CU (§8.6.1), for deblocking and the syntax
+    /// writer's QP prediction.
+    pub qp: i8,
 }
 
 impl Cell {

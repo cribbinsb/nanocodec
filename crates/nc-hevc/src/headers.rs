@@ -107,6 +107,12 @@ const CHROMA_SUBSAMPLING: usize = 2;
 pub const LOG2_MIN_CB: u32 = 3;
 /// CTU size 64.
 pub const LOG2_CTB: u32 = 6;
+/// `diff_cu_qp_delta_depth` (HEVC §7.4.3.3) with block QP: quantization
+/// groups are whole CTBs. The engine plans offsets per 64x64 square
+/// (`BLOCK_QP_LOG2`, as AV1's superblock `delta_q`), so a finer group would
+/// only add deltas; a CTB group also makes `qPY_PRED` simply the previous
+/// group's last `QpY` (§8.6.1: left/above count only inside the CTB).
+pub const QUANT_GROUP_DEPTH: u32 = 0;
 /// Smallest transform block, 4x4.
 pub const LOG2_MIN_TB: u32 = 2;
 /// Largest transform block, 32x32.
@@ -167,6 +173,9 @@ pub struct StreamInfo {
     /// A long-term reference is kept (`ltr.interval`): slices carry their
     /// own reference picture sets ([`SliceReferenceSet::Explicit`]).
     pub long_term: bool,
+    /// CUs carry `cu_qp_delta` (`cu_qp_delta_enabled_flag`), one per
+    /// CTB-sized quantization group (`diff_cu_qp_delta_depth` 0).
+    pub block_qp: bool,
 }
 
 impl StreamInfo {
@@ -354,7 +363,10 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.put_se(info.init_qp - 26); // init_qp_minus26
     w.put_bit(false); // constrained_intra_pred_flag
     w.put_bit(false); // transform_skip_enabled_flag
-    w.put_bit(false); // cu_qp_delta_enabled_flag
+    w.put_bit(info.block_qp); // cu_qp_delta_enabled_flag
+    if info.block_qp {
+        w.put_ue(QUANT_GROUP_DEPTH); // diff_cu_qp_delta_depth
+    }
     w.put_se(info.chroma_qp_offset); // pps_cb_qp_offset
     w.put_se(info.chroma_qp_offset); // pps_cr_qp_offset
     w.put_bit(false); // pps_slice_chroma_qp_offsets_present_flag

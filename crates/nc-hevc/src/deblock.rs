@@ -1,5 +1,7 @@
-//! The HEVC deblocking filter (HEVC §8.7.2) for one slice, no tiles and a
-//! constant QP, with the PPS `beta`/`tc` offsets and chroma QP offset.
+//! The HEVC deblocking filter (HEVC §8.7.2) for one slice and no tiles,
+//! with the PPS `beta`/`tc` offsets and chroma QP offset. Each edge piece
+//! filters at the mean `QpY` of its two sides (§8.7.2.5.3), read from the
+//! grid (one QP per picture unless block QP is on).
 //!
 //! All vertical edges of the picture are filtered first, then all
 //! horizontal edges on the result (§8.7.2.1). Edges lie on the 8x8 luma
@@ -53,11 +55,10 @@ enum Direction {
     Horizontal,
 }
 
-/// What the filter strength depends on besides the boundary strengths.
+/// What the filter strength depends on besides the boundary strengths and
+/// the blocks' QPs.
 #[derive(Debug, Clone, Copy)]
 pub struct Strength {
-    /// The slice QP (`QpP == QpQ`: one QP per picture).
-    pub qp: i32,
     /// `cQpPicOffset` (`pps_cb_qp_offset`, equal for Cr).
     pub chroma_qp_offset: i32,
     /// `slice_beta_offset_div2`.
@@ -67,9 +68,9 @@ pub struct Strength {
 }
 
 impl Strength {
-    /// `β` (§8.7.2.5.3).
-    fn beta(&self) -> u8 {
-        BETA_TABLE[(self.qp + 2 * self.beta_offset_div2).clamp(0, 51) as usize] as u8
+    /// `β` at `qPL` `qp` (§8.7.2.5.3).
+    fn beta(&self, qp: i32) -> u8 {
+        BETA_TABLE[(qp + 2 * self.beta_offset_div2).clamp(0, 51) as usize] as u8
     }
 
     /// `tC` of a segment of boundary strength `bs` at QP `qp` (0 for none:
@@ -103,6 +104,8 @@ struct EdgeStrengths {
     /// `bS` of the left (vertical) or top (horizontal) edge of each cell,
     /// indexed `[row * cols + col]`; 0 on the picture boundary.
     bs: Vec<u8>,
+    /// `qPL = (QpQ + QpP + 1) >> 1` of the same edge pieces (§8.7.2.5.3).
+    qp: Vec<i8>,
     cols: usize,
     rows: usize,
     /// Some piece has a nonzero strength. Mostly skipped pictures often
@@ -114,13 +117,25 @@ impl EdgeStrengths {
     fn new(grid: &Grid, dir: Direction) -> Self {
         let (cols, rows) = (grid.cols(), grid.rows());
         let mut bs = vec![0u8; cols * rows];
+        let mut qp = vec![0i8; cols * rows];
         let mut any = 0;
+        let mean_qp = |p: &Cell, q: &Cell| ((i16::from(p.qp) + i16::from(q.qp) + 1) >> 1) as i8;
         match dir {
             Direction::Vertical => {
-                for (row, out) in bs.chunks_exact_mut(cols).enumerate() {
+                for (row, (out, qps)) in bs
+                    .chunks_exact_mut(cols)
+                    .zip(qp.chunks_exact_mut(cols))
+                    .enumerate()
+                {
                     let cells = grid.row(row);
-                    for ((v, p), q) in out[1..].iter_mut().zip(cells).zip(&cells[1..]) {
+                    for (((v, l), p), q) in out[1..]
+                        .iter_mut()
+                        .zip(&mut qps[1..])
+                        .zip(cells)
+                        .zip(&cells[1..])
+                    {
                         *v = strength(p, q);
+                        *l = mean_qp(p, q);
                         any |= *v;
                     }
                 }
@@ -128,9 +143,11 @@ impl EdgeStrengths {
             Direction::Horizontal => {
                 for row in 1..rows {
                     let out = &mut bs[row * cols..(row + 1) * cols];
+                    let qps = &mut qp[row * cols..(row + 1) * cols];
                     let (above, below) = (grid.row(row - 1), grid.row(row));
-                    for ((v, p), q) in out.iter_mut().zip(above).zip(below) {
+                    for (((v, l), p), q) in out.iter_mut().zip(qps).zip(above).zip(below) {
                         *v = strength(p, q);
+                        *l = mean_qp(p, q);
                         any |= *v;
                     }
                 }
@@ -138,6 +155,7 @@ impl EdgeStrengths {
         }
         Self {
             bs,
+            qp,
             cols,
             rows,
             any_edge: any != 0,
@@ -147,6 +165,11 @@ impl EdgeStrengths {
     /// `bS` of the edge piece of the cell containing luma sample `(x, y)`.
     fn at(&self, x: usize, y: usize) -> u8 {
         self.bs[(y / EDGE_SPACING) * self.cols + x / EDGE_SPACING]
+    }
+
+    /// `qPL` of the edge piece of the cell containing luma sample `(x, y)`.
+    fn qp_at(&self, x: usize, y: usize) -> i32 {
+        i32::from(self.qp[(y / EDGE_SPACING) * self.cols + x / EDGE_SPACING])
     }
 }
 
@@ -177,18 +200,18 @@ fn filter_luma(
     bs: &EdgeStrengths,
     strength: &Strength,
 ) {
-    let beta = strength.beta();
-    // One QP per picture, so tC depends only on bS (0, 1 or 2).
-    let tc_by_bs = [0, 1, 2].map(|b| strength.tc(b, strength.qp));
     let mut view = recon.plane_mut(PlaneIndex::Y).view_mut();
     let vertical = dir == Direction::Vertical;
-    // Each kernel call covers both 4-sample segments of one 8-sample piece.
+    // Each kernel call covers both 4-sample segments of one 8-sample piece,
+    // which lie in the same pair of 8x8 cells and so share bS and qPL.
     for row in 0..bs.rows {
-        let pieces = &bs.bs[row * bs.cols..(row + 1) * bs.cols];
-        for (col, &b) in pieces.iter().enumerate() {
-            let tc = tc_by_bs[usize::from(b)];
+        let range = row * bs.cols..(row + 1) * bs.cols;
+        for (col, (&b, &qp)) in bs.bs[range.clone()].iter().zip(&bs.qp[range]).enumerate() {
+            let qp = i32::from(qp);
+            let tc = strength.tc(b, qp);
             if tc != 0 {
                 let at = (col * EDGE_SPACING, row * EDGE_SPACING);
+                let beta = strength.beta(qp);
                 dsp.hevc_deblock_luma_edge(&mut view, at, vertical, [tc, tc], beta);
             }
         }
@@ -203,9 +226,14 @@ fn filter_chroma(
     strength: &Strength,
 ) {
     let (w, h) = (bs.cols * EDGE_SPACING, bs.rows * EDGE_SPACING);
-    // QpP == QpQ: QpC is the chroma QP of the slice QP plus cQpPicOffset;
-    // chroma edges are filtered only at boundary strength 2.
-    let tc = strength.tc(2, chroma_qp(strength.qp + strength.chroma_qp_offset));
+    // QpC is the chroma QP of qPL plus cQpPicOffset (§8.7.2.5.5); chroma
+    // edges are filtered only at boundary strength 2.
+    let tc_at = |x: usize, y: usize| {
+        strength.tc(
+            CHROMA_BS,
+            chroma_qp(bs.qp_at(x, y) + strength.chroma_qp_offset),
+        )
+    };
     let vertical = dir == Direction::Vertical;
     // Kernel calls cover up to CHROMA_PIECE chroma lines (two per luma
     // segment) of an edge on the chroma grid.
@@ -234,7 +262,7 @@ fn filter_chroma(
                     (x + s * SEGMENT, y)
                 };
                 if bs.at(sx, sy) == CHROMA_BS {
-                    *t = tc;
+                    *t = tc_at(sx, sy);
                 }
             }
             if tcs != [0; 4] {

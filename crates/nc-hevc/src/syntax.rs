@@ -19,10 +19,16 @@ use crate::grid::Grid;
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SIGN_DATA_HIDING};
 use crate::mvpred::MAX_MERGE_CANDIDATES;
 use crate::predict::{CHROMA_DM, ModeCode};
+use crate::quant_group::QuantGroup;
 use crate::residual::write_residual;
 use crate::sao::{self, PictureSao};
 use crate::scan::{ScanKind, Scans};
 
+/// `cu_qp_delta_abs` prefix: truncated unary bins before the Exp-Golomb
+/// suffix (§9.3.3.10).
+const QP_DELTA_PREFIX: u32 = 5;
+/// Exp-Golomb order of the `cu_qp_delta_abs` suffix.
+const QP_DELTA_EG_ORDER: u32 = 0;
 /// Bits of `rem_intra_luma_pred_mode` (fixed length, bypass).
 const REM_INTRA_MODE_BITS: u32 = 5;
 /// Bits of `intra_chroma_pred_mode` 0..=3 after its first bin (bypass).
@@ -248,13 +254,16 @@ pub enum Item {
 
 /// Write `slice_segment_data()` for `items` and return its bits, including
 /// the trailing bits. `sao` holds the SAO parameters and the components they
-/// cover when SAO is on.
+/// cover when SAO is on. With `block_qp` (`cu_qp_delta_enabled_flag`) each
+/// CU's `QpY` is read from `grid` and coded as `cu_qp_delta`.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn write_slice_data(
     items: &[Item],
     levels: &[i32],
     slice: SliceKind,
     qp: i32,
+    block_qp: bool,
     grid: &Grid,
     transform: TransformSyntax<'_>,
     sao: Option<(&PictureSao, sao::Components)>,
@@ -263,10 +272,14 @@ pub fn write_slice_data(
     let mut w = CabacWriter::new();
     // Contexts are initialised at the start of every slice (§9.3.2.2).
     let mut ctx = Contexts::for_slice(slice, qp);
+    let mut group = block_qp.then(|| QuantGroup::new(qp));
     let mut first_ctu = true;
     for item in items {
         match item {
             Item::Ctu { x, y } => {
+                if let Some(group) = group.as_mut() {
+                    group.begin_group();
+                }
                 if !first_ctu {
                     // end_of_slice_segment_flag of the previous CTU.
                     w.encode_terminate(false);
@@ -288,7 +301,18 @@ pub fn write_slice_data(
                     w.encode_bin(&mut ctx.split_cu_flag[ctx_inc], *split);
                 }
             }
-            Item::Cu(cu) => write_cu(&mut w, &mut ctx, grid, &tables, slice, cu),
+            Item::Cu(cu) => {
+                let mut qp = group.as_mut().map(|group| CuQp {
+                    group,
+                    qp: i32::from(grid.at(cu.block.x, cu.block.y).qp),
+                });
+                write_cu(&mut w, &mut ctx, grid, &tables, slice, cu, &mut qp);
+                if let Some(CuQp { group, qp }) = qp {
+                    let residual = cu.tus.as_slice().iter().any(TransformUnit::coded);
+                    let coded = group.finish_cu(qp, residual);
+                    debug_assert_eq!(coded, qp, "recorded QpY disagrees with the deltas");
+                }
+            }
         }
     }
     // end_of_slice_segment_flag = 1, then rbsp_slice_segment_trailing_bits().
@@ -340,6 +364,13 @@ pub struct TransformSyntax<'a> {
     pub intra_depth: u8,
 }
 
+/// The quantization group of the CU being written and the CU's `QpY`
+/// (with `cu_qp_delta_enabled_flag`).
+struct CuQp<'g> {
+    group: &'g mut QuantGroup,
+    qp: i32,
+}
+
 struct Tables<'a> {
     transform: TransformSyntax<'a>,
     /// The picture's level store.
@@ -353,6 +384,7 @@ fn write_cu(
     tables: &Tables<'_>,
     slice: SliceKind,
     cu: &CuRecord,
+    qp: &mut Option<CuQp<'_>>,
 ) {
     let block = &cu.block;
     if slice == SliceKind::Predicted {
@@ -378,7 +410,7 @@ fn write_cu(
             let tree = TreeKind::Intra {
                 split: luma.split(),
             };
-            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), tree);
+            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), tree, qp);
         }
         CuKind::Merge { merge_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -386,7 +418,15 @@ fn write_cu(
             w.encode_bin(&mut ctx.merge_flag, true);
             write_merge_idx(w, ctx, merge_idx);
             // rqt_root_cbf is inferred 1 for a merged 2Nx2N CU.
-            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), TreeKind::Inter);
+            write_transform_tree(
+                w,
+                ctx,
+                tables,
+                block,
+                cu.tus.as_slice(),
+                TreeKind::Inter,
+                qp,
+            );
         }
         CuKind::Amvp { mv, pred, mvp_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -397,7 +437,15 @@ fn write_cu(
             let residual = cu.tus.as_slice().iter().any(TransformUnit::coded);
             w.encode_bin(&mut ctx.rqt_root_cbf, residual);
             if residual {
-                write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), TreeKind::Inter);
+                write_transform_tree(
+                    w,
+                    ctx,
+                    tables,
+                    block,
+                    cu.tus.as_slice(),
+                    TreeKind::Inter,
+                    qp,
+                );
             }
         }
     }
@@ -473,6 +521,7 @@ fn write_transform_tree(
     block: &Block,
     tus: &[TransformUnit],
     tree: TreeKind,
+    qp: &mut Option<CuQp<'_>>,
 ) {
     debug_assert!(!tus.is_empty());
     let min_log2 = min_transform_log2(
@@ -485,7 +534,7 @@ fn write_transform_tree(
         depth: 0,
         parent_chroma: (true, true),
     };
-    write_transform_node(w, ctx, tables, node, tus, tree, min_log2);
+    write_transform_node(w, ctx, tables, node, tus, tree, min_log2, qp);
 }
 
 /// A node of the transform tree being written.
@@ -516,6 +565,7 @@ pub fn split_transform_flag_present(
 /// 4x4 luma block's chroma belongs to its 8x8 parent: no flags of its own
 /// (they are the parent's), and the residual follows the fourth block
 /// (§7.3.8.8, §7.3.8.10), which is where the backend records it.
+#[allow(clippy::too_many_arguments)]
 fn write_transform_node(
     w: &mut CabacWriter,
     ctx: &mut Contexts,
@@ -524,6 +574,7 @@ fn write_transform_node(
     tus: &[TransformUnit],
     tree: TreeKind,
     min_log2: u8,
+    qp: &mut Option<CuQp<'_>>,
 ) {
     let TransformNode {
         block,
@@ -575,7 +626,7 @@ fn write_transform_node(
                 depth: depth + 1,
                 parent_chroma: (cb, cr),
             };
-            write_transform_node(w, ctx, tables, child, leaves, tree, min_log2);
+            write_transform_node(w, ctx, tables, child, leaves, tree, min_log2, qp);
             remaining = rest;
         }
         debug_assert!(remaining.is_empty());
@@ -586,6 +637,15 @@ fn write_transform_node(
             w.encode_bin(&mut ctx.cbf_luma[usize::from(depth == 0)], tu.luma.coded);
         } else {
             debug_assert!(tu.luma.coded);
+        }
+        // transform_unit() (§7.3.8.10): the group's delta comes with its
+        // first unit that has a coded block (cbfChroma of a 4x4 luma unit
+        // is its 8x8 parent's).
+        if let Some(CuQp { group, qp }) = qp
+            && group.delta_pending()
+            && (tu.luma.coded || cb || cr)
+        {
+            write_cu_qp_delta(w, ctx, group.code_delta(*qp));
         }
         write_tu_residuals(w, ctx, tables, tu);
     }
@@ -609,6 +669,23 @@ fn write_tu_residuals(
                 SIGN_DATA_HIDING,
             );
         }
+    }
+}
+
+/// `cu_qp_delta_abs` (prefix TR cMax 5, first bin context 0, the others
+/// context 1; EG0 suffix, §9.3.3.10) and `cu_qp_delta_sign_flag` (§7.3.8.14).
+fn write_cu_qp_delta(w: &mut CabacWriter, ctx: &mut Contexts, delta: i32) {
+    let magnitude = delta.unsigned_abs();
+    for bin in 0..magnitude.min(QP_DELTA_PREFIX) {
+        w.encode_bin(&mut ctx.cu_qp_delta_abs[usize::from(bin > 0)], true);
+    }
+    if magnitude < QP_DELTA_PREFIX {
+        w.encode_bin(&mut ctx.cu_qp_delta_abs[usize::from(magnitude > 0)], false);
+    } else {
+        write_exp_golomb(w, magnitude - QP_DELTA_PREFIX, QP_DELTA_EG_ORDER);
+    }
+    if delta != 0 {
+        w.encode_bypass(u32::from(delta < 0), 1);
     }
 }
 

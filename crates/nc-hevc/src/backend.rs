@@ -62,11 +62,13 @@ use crate::syntax::{
 };
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
+mod block_qp;
 mod inter_tree;
 mod intra;
 mod key_cost;
 mod rd;
 mod stress;
+use block_qp::{BlockQp, QuantizationSettings};
 use stress::RandomSyntax;
 
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
@@ -343,6 +345,8 @@ pub struct HevcBackend {
     /// Multiple of HM's λ (`hevc.lambda_scale`).
     lambda_scale: f32,
     frame_quantization: FrameQuantization,
+    /// Per-CU QPs (`cu_qp_delta`), once the engine enables block QP.
+    block_qp: Option<BlockQp>,
     column_zero_scale: f32,
     fast_forward: FastForward,
     pre_transform_zero_scale: f32,
@@ -725,6 +729,9 @@ impl CodecBackend for HevcBackend {
     // λ and the zero-residual bounds follow the planned step (`begin_frame`).
     // CBR 150 f, crowd_mot20_06 at 150 kbps: 315 -> 156 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+    // cu_qp_delta (§7.3.8.14), one per CTB quantization group.
+    const SUPPORTS_BLOCK_QP: bool = true;
+    const BLOCK_QP_LOG2: u8 = LOG2_CTB as u8;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
     /// `begin_frame` derives the picture from its plan; the collocated
@@ -848,6 +855,7 @@ impl CodecBackend for HevcBackend {
             }),
             rounding,
             frame_quantization,
+            block_qp: None,
             column_zero_scale: params.column_zero_scale,
             fast_forward: FastForward::new(&params),
             pre_transform_zero_scale: params.pre_transform_zero_scale,
@@ -912,6 +920,13 @@ impl CodecBackend for HevcBackend {
 
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
         self.enable_random_syntax(rng);
+    }
+
+    /// `cu_qp_delta_enabled_flag` from the next PPS (every key frame
+    /// repeats it; this is called before the first).
+    fn enable_block_qp(&mut self) {
+        self.info.block_qp = true;
+        self.block_qp = Some(BlockQp::new());
     }
 
     /// Slices then carry explicit reference picture sets keeping the
@@ -1115,15 +1130,18 @@ impl CodecBackend for HevcBackend {
         // planned step, and residual is proven zero against it (√ of the λ
         // scale times the coded step), as if quantised there.
         let headroom_step = plan.lambda_scale.sqrt();
-        self.frame_quantization = FrameQuantization::new(
-            self.qp,
-            self.info.chroma_qp_offset,
-            self.rounding,
-            self.lambda_scale * plan.lambda_scale,
-            self.column_zero_scale * headroom_step,
-            self.pre_transform_zero_scale * headroom_step,
+        let settings = QuantizationSettings {
+            chroma_offset: self.info.chroma_qp_offset,
+            rounding: self.rounding,
+            lambda_scale: self.lambda_scale * plan.lambda_scale,
+            column_zero_scale: self.column_zero_scale * headroom_step,
+            pre_transform_zero_scale: self.pre_transform_zero_scale * headroom_step,
             headroom_step,
-        );
+        };
+        self.frame_quantization = settings.at(self.qp);
+        if let Some(block_qp) = self.block_qp.as_mut() {
+            block_qp.begin_frame(self.qp, settings);
+        }
         // Contexts are initialised at the start of every slice (§9.3.2.2).
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.items.clear();
@@ -1149,6 +1167,9 @@ impl CodecBackend for HevcBackend {
     }
 
     fn begin_superblock(&mut self, x: usize, y: usize) {
+        if let Some(block_qp) = self.block_qp.as_mut() {
+            block_qp.begin_group();
+        }
         self.items.push(Item::Ctu { x, y });
     }
 
@@ -1164,6 +1185,7 @@ impl CodecBackend for HevcBackend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        self.begin_block_qp(decision.qp_offset);
         match decision.mode {
             mode if self.random.is_some() => {
                 self.encode_random_cu(block, mode, source, reference, recon);
@@ -1174,6 +1196,7 @@ impl CodecBackend for HevcBackend {
                 self.encode_inter_cu(block, mv, source, reference, recon);
             }
         }
+        self.end_block_qp();
         self.current = None;
         self.cached_luma = None;
         self.early_merge = None;
@@ -1184,7 +1207,6 @@ impl CodecBackend for HevcBackend {
             self.deblocking.offsets_div2(self.info.deblock_offsets_div2)
         {
             let strength = Strength {
-                qp: self.qp,
                 chroma_qp_offset: self.info.chroma_qp_offset,
                 beta_offset_div2,
                 tc_offset_div2,
@@ -1240,6 +1262,7 @@ impl CodecBackend for HevcBackend {
             self.level_store.get_mut(),
             self.slice,
             self.qp,
+            self.info.block_qp,
             &self.grid,
             TransformSyntax {
                 scans: &self.scans,
@@ -1906,6 +1929,7 @@ impl HevcBackend {
 
     /// Store what later CUs and the deblocking filter need about a CU.
     fn record_cu(&mut self, block: &Block, mut cell: Cell, tus: &[TransformUnit]) {
+        cell.qp = self.cu_qp(tus.iter().any(TransformUnit::coded));
         cell.depth = LOG2_CTB as u8 - block.log2_size();
         cell.cu = self.next_cu;
         self.next_cu += 1;
@@ -2177,6 +2201,7 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         signal: config.signal,
         frame_rate: config.frame_rate,
         long_term: LtrParams::from_overrides(&config.params).interval > 0.0,
+        block_qp: false,
     }
 }
 
