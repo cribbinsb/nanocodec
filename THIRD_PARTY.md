@@ -568,3 +568,12 @@ BSD-Clear VVdeC `Contexts`, `CABACReader`, `UnitTools`, `InterPrediction`,
 `crates/nc-dsp/src/mc/precision.rs` and geometric weights in `vvc_geo.rs` follow
 `InterpolationFilter` and `Rom`. Independent coefficient, motion, mask and
 picture fingerprints are captured test evidence; no reference decoder is linked.
+
+The general intra transform tables in `nc-dsp/src/codec_txfm/vvc_primary_tables.rs`
+and `vvc_lfnst_tables.rs` reproduce normative integer matrices from the same
+pinned BSD-Clear VVdeC `RomTr.cpp` and `RomLFNST.cpp`. The copyright, license and
+disclaimer above apply to these tables. General ISP, transform-skip, MTS/LFNST,
+LMCS and nonlinear/chroma ALF implementations use `CABACReader`, `UnitTools`,
+`TrQuant`, `IntraPrediction`, `Reshape`, `Buffer` and `AdaptiveLoopFilter` as
+arithmetic and syntax references. Independent transform fixtures and official
+picture-region fingerprints were captured from that reference decoder.

@@ -13,6 +13,9 @@
 //!
 //! Tables and arithmetic follow `VVenC` `AdaptiveLoopFilter` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`).
+mod clipped;
+pub(crate) use clipped::ClippedFilters;
+
 use crate::alf_aps::{CLASSES, Gram, SignalledFilters, Units};
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{Picture, PlaneIndex, PlaneView, decode::Result};

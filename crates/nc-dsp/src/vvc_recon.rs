@@ -23,21 +23,21 @@ pub fn vvc_joint_chroma(coded: &[i32], mask: u8, negative: bool, cb: &mut [i32],
 impl Dsp {
     /// Add an inverse VVC residual to a packed prediction. Rectangles whose
     /// edges are at least four use the existing dispatched residual adder;
-    /// two-sample chroma edges have a small scalar fallback.
+    /// narrow ISP/chroma edges have a small scalar fallback.
     /// # Panics
-    /// If dimensions are not powers of two in 2..=32 or buffers are short.
+    /// If dimensions are not powers of two in 1..=64 or buffers are short.
     pub fn vvc_add_residual(
         &self,
         (width, height): (usize, usize),
         prediction: &mut [u8],
         residual: &[i32],
     ) {
-        let supported = |n: usize| n.is_power_of_two() && (2..=32).contains(&n);
+        let supported = |n: usize| n.is_power_of_two() && (1..=64).contains(&n);
         assert!(supported(width) && supported(height));
         let length = width * height;
         assert!(prediction.len() >= length && residual.len() >= length);
         if let Some(size) = BlockSize::new(width, height) {
-            let mut scratch = [0i16; 32 * 32];
+            let mut scratch = [0i16; 64 * 64];
             // Values beyond this bound already saturate any byte prediction;
             // clamping also satisfies the SIMD adder's signed-add contract.
             for (dst, &src) in scratch[..length].iter_mut().zip(residual) {

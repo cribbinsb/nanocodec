@@ -35,10 +35,24 @@ pub(crate) fn count(cu: &Block) -> usize {
 /// (§7.3.11.9: halves while wider or taller than `MaxTbSizeY`, the vertical
 /// cut first only when wider than tall; for our CUs that is raster order).
 pub(crate) fn units(cu: &Block) -> impl Iterator<Item = Block> {
-    let unit = unit_of(cu);
-    let columns = cu.width() / unit.width();
     debug_assert!(count(cu) <= MAX_UNITS);
-    (0..count(cu)).map(move |i| {
+    units_with_limit(cu, MAX_TB_LOG2)
+}
+
+/// The same implicit split with the sequence's decoder transform limit.
+/// A region is at most twice the limit in each dimension; larger coding units
+/// visit these regions recursively before enumerating their transform units.
+pub(crate) fn units_with_limit(cu: &Block, limit: u8) -> impl Iterator<Item = Block> {
+    let unit = Block::rect(
+        cu.x,
+        cu.y,
+        cu.log2_width.min(limit),
+        cu.log2_height.min(limit),
+    );
+    let columns = cu.width() / unit.width();
+    let count = cu.area() / unit.area();
+    debug_assert!(count <= MAX_UNITS);
+    (0..count).map(move |i| {
         Block::rect(
             cu.x + i % columns * unit.width(),
             cu.y + i / columns * unit.height(),

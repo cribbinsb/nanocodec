@@ -103,8 +103,44 @@ pub(crate) fn category(edge: i32) -> Option<usize> {
     }
 }
 
+impl crate::Dsp {
+    /// Apply the four signed SAO band offsets, wrapping the five-bit band index.
+    /// Shared 8-bit HEVC/VVC arithmetic; the rectangle uses exclusive end points.
+    /// # Panics
+    /// If the band position or rectangle is out of range.
+    pub fn sao_band_apply(
+        &self,
+        position: u8,
+        offsets: [i8; 4],
+        plane: &mut nc_common::PlaneViewMut<'_>,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+    ) {
+        assert!(
+            position < 32 && x0 <= x1 && x1 <= plane.width() && y0 <= y1 && y1 <= plane.height()
+        );
+        let mut bands = [0i16; 32];
+        for (i, offset) in offsets.into_iter().enumerate() {
+            bands[(usize::from(position) + i) & 31] = i16::from(offset);
+        }
+        for y in y0..y1 {
+            for sample in &mut plane.row_mut(y)[x0..x1] {
+                *sample =
+                    (i16::from(*sample) + bands[usize::from(*sample >> 3)]).clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn band_offset_wraps_and_saturates_within_the_rectangle() {
+        let mut samples = [99, 0, 7, 8, 15, 16, 23, 24, 248, 255, 99];
+        let mut view = nc_common::PlaneViewMut::new(&mut samples, 11, 11, 1).unwrap();
+        crate::Dsp::new().sao_band_apply(31, [7, -7, 3, -3], &mut view, (1, 0, 10, 1));
+        assert_eq!(samples, [99, 0, 0, 11, 18, 13, 20, 24, 255, 255, 99]);
+    }
+
     use crate::{Dsp, Isa};
     use nc_common::PlaneView;
 

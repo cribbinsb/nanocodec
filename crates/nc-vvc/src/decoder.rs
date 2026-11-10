@@ -173,14 +173,20 @@ impl Decoder {
         self.decode_units(annex_b_units(packet)?)
     }
 
+    /// Whether the active 8-bit sequence codes only the luma plane.
+    #[must_use]
+    pub fn is_monochrome(&self) -> bool {
+        self.general_sequence.as_ref().is_some_and(|s| !s.chroma)
+    }
+
     /// The visible samples (the SPS conformance window) of the picture the
     /// last successful [`Self::decode_shown`] decoded.
     #[must_use]
     pub fn shown(&self) -> Option<ShownPicture<'_>> {
         let picture = self.reference.as_ref().filter(|_| self.shown)?;
         if let Some(parameters) = &self.general_picture {
-            // General reconstruction currently accepts only 4:2:0 pictures.
-            let [left, right, top, bottom] = parameters.crop.map(|v| 2 * v as usize);
+            let crop_unit = if self.is_monochrome() { 1 } else { 2 };
+            let [left, right, top, bottom] = parameters.crop.map(|v| crop_unit * v as usize);
             let [width, height] = parameters.dimensions.map(|v| v as usize);
             return ShownPicture::window(
                 picture,
@@ -276,7 +282,16 @@ impl Decoder {
             parameters,
             self.picture_header.as_deref(),
         )?;
-        let mut units = crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
+        let reshape = crate::decoder_blocks::reshape_model(sequence, &header, &self.adaptation[1])?;
+        let filter_counts = crate::decoder_blocks::filter_counts(&self.adaptation[0], &header)?;
+        let parsed = crate::decoder_blocks::parse_filtered(
+            rbsp,
+            sequence,
+            parameters,
+            &header,
+            filter_counts,
+        )?;
+        let mut units = parsed.units;
         let references = self.general_references.get_or_insert_with(Default::default);
         let (poc, pocs) =
             references.prepare(self.reference.take(), sequence, &header, kind, temporal_id)?;
@@ -305,8 +320,23 @@ impl Decoder {
             header.picture.joint_sign,
             [&references[0], &references[1]],
             &self.dsp,
+            reshape.as_ref().map(|m| (m, header.picture.chroma_scale)),
         )?;
+        if let Some(model) = &reshape {
+            self.dsp.vvc_inverse_lmcs(
+                model,
+                &mut picture.plane_mut(nc_common::PlaneIndex::Y).view_mut(),
+            );
+        }
         crate::decoder_blocks::deblock(&mut picture, &units, sequence, &header, &self.dsp);
+        crate::decoder_blocks::apply_filters(
+            &mut picture,
+            &parsed.filters,
+            sequence,
+            &header,
+            &self.adaptation[0],
+            &self.dsp,
+        )?;
         Ok(picture)
     }
 

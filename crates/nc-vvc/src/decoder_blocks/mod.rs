@@ -1,11 +1,23 @@
 //! H.266 intra and predicted coding trees, using the shared CABAC and intra-mode syntax.
 //! General-tree syntax follows BSD-Clear `VVdeC`; see `THIRD_PARTY.md`.
 mod cclm;
+mod chroma_alf;
 mod ciip;
 mod coeff;
 mod deblock;
+mod filter_syntax;
+mod filters;
+pub(crate) use filter_syntax::counts as filter_counts;
+pub(crate) use filters::apply as apply_filters;
+pub(crate) struct Parsed {
+    pub units: Vec<Unit>,
+    pub filters: Vec<filter_syntax::CtuFilters>,
+}
+mod skip_coeff;
 pub(super) use deblock::apply as deblock;
 mod reconstruct;
+mod reshape;
+pub(crate) use reshape::model as reshape_model;
 mod references;
 pub(super) use reconstruct::reconstruct;
 mod affine_motion;
@@ -15,6 +27,7 @@ mod inter_models;
 mod inter_prediction;
 mod inter_syntax;
 mod intra_syntax;
+mod isp;
 mod merge_syntax;
 mod motion;
 mod motion_candidates;
@@ -23,6 +36,7 @@ mod temporal;
 pub(super) use motion::derive as derive_motion;
 pub(crate) use temporal::{Field as MotionField, Temporal};
 mod transform;
+mod transform_syntax;
 mod transform_units;
 use transform_units::Transform;
 mod tree;
@@ -60,6 +74,9 @@ pub(super) struct Unit {
     bdpcm: [u8; 2],
     mip: Option<(u8, bool)>,
     reference_line: u8,
+    isp: Option<crate::isp::Split>,
+    lfnst: u8,
+    mts: u8,
     luma_mode: u8,
     chroma_mode: u8,
     transforms: Vec<Transform>,
@@ -74,54 +91,36 @@ struct Parser<'a> {
     contexts: Contexts,
     trees: tree::Models,
     coefficients: coeff::Models,
+    skip_coefficients: skip_coeff::Models,
     cclm: [Context; 2],
     intra_models: intra_syntax::Models,
     joint: [Context; 3],
     constraint: [Context; 2],
     ref_index: [Context; 2],
     inter_models: inter_models::Models,
+    transform_models: transform_syntax::Models,
 }
 
 /// Decode supported general I/P syntax before reconstruction. Unsupported tools
 /// are rejected before their conditionally present CABAC bins can be misread.
+#[cfg(test)]
 pub(super) fn parse(
     bytes: &[u8],
     s: &Sequence,
     p: &PictureParameters,
     h: &SliceHeader,
 ) -> Result<Vec<Unit>> {
-    if h.kind != 2
-        && (s.tools.sbt
-            || s.tools.weighted.contains(&true)
-            || s.tools.wraparound
-            || !h.picture.motion.bdof_disabled
-            || !h.picture.motion.dmvr_disabled
-            || !h.picture.motion.prof_disabled)
-        || !h.picture.output
-        || h.picture.gdr
-        || !s.tools.ladf.is_empty()
-        || h.picture.boundaries.iter().any(|v| !v.is_empty())
-        || s.ctu_log2 > 7
-        || !s.chroma
-        || !s.dual_tree
-        || s.tools.isp
-        || s.tools.palette
-        || s.tools.ibc
-        || (s.transforms.skip_log2.is_some() && !h.ts_residual_disabled)
-        || s.transforms.mts[0]
-        || s.transforms.lfnst
-        || p.cu_qp_delta
-        || h.cu_chroma_offsets
-        || h.sao.iter().any(|&v| v)
-        || h.alf.enabled.iter().any(|&v| v)
-        || h.lmcs
-        || h.scaling
-        || s.entropy_sync
-        || !h.entry_offsets.is_empty()
-        || p.partitioning.tiles.iter().any(|v| v.len() != 1)
-    {
-        return Err(DecodeError::Unsupported("VVC general coding tools"));
-    }
+    parse_filtered(bytes, s, p, h, filter_syntax::Counts::default()).map(|p| p.units)
+}
+
+pub(super) fn parse_filtered(
+    bytes: &[u8],
+    s: &Sequence,
+    p: &PictureParameters,
+    h: &SliceHeader,
+    filter_counts: filter_syntax::Counts,
+) -> Result<Parsed> {
+    validate_tools(s, p, h)?;
     let dimensions = p.dimensions.map(|v| v as usize);
     let stride = dimensions[0].div_ceil(4);
     let cells = stride * dimensions[1].div_ceil(4);
@@ -143,7 +142,9 @@ pub(super) fn parse(
         inter_models: inter_models::Models::new(qp, init_kind),
         trees: tree::Models::new(qp, init_kind),
         coefficients: coeff::Models::new(qp, init_kind),
+        skip_coefficients: skip_coeff::Models::new(qp, init_kind),
         intra_models: intra_syntax::Models::new(qp, init_kind),
+        transform_models: transform_syntax::Models::new(qp, init_kind),
         constraint: initialization::bank([[25, 20], [25, 12], [35, 35]], [1, 0], qp, init_kind),
         ref_index: initialization::bank([[5, 35], [20, 35], [35, 35]], [0, 4], qp, init_kind),
         cclm: initialization::bank([[26, 27], [34, 27], [59, 27]], [4, 9], qp, init_kind),
@@ -160,10 +161,39 @@ pub(super) fn parse(
             .ok_or(DecodeError::Truncated)?,
     )?;
     let ctu = 1 << s.ctu_log2;
+    let columns = dimensions[0].div_ceil(ctu);
+    let mut filters = Vec::new();
+    let mut filter_models = filter_syntax::Models::new(qp, init_kind);
     for y in (0..dimensions[1]).step_by(ctu) {
         for x in (0..dimensions[0]).step_by(ctu) {
+            let index = filters.len();
+            let neighbours = [
+                if x > 0 {
+                    Some(filters[index - 1])
+                } else {
+                    None
+                },
+                if y > 0 {
+                    Some(filters[index - columns])
+                } else {
+                    None
+                },
+            ];
+            filters.push(filter_models.read(
+                &mut reader,
+                &mut parser.contexts,
+                h,
+                neighbours,
+                filter_counts,
+            )?);
             if inter {
-                parser.tree(&mut reader, Node::root(x, y, ctu), 0, true, Constraint::Any)?;
+                parser.tree(
+                    &mut reader,
+                    Node::root(x, y, ctu),
+                    0,
+                    s.chroma,
+                    Constraint::Any,
+                )?;
             } else {
                 parser.intra_ctu(&mut reader, Node::root(x, y, ctu))?;
             }
@@ -172,12 +202,45 @@ pub(super) fn parse(
     if !reader.terminate()? {
         return Err(DecodeError::Malformed("VVC slice CABAC termination"));
     }
-    Ok(parser.units)
+    Ok(Parsed {
+        units: parser.units,
+        filters,
+    })
 }
+fn validate_tools(s: &Sequence, p: &PictureParameters, h: &SliceHeader) -> Result<()> {
+    if h.kind != 2
+        && (s.tools.sbt
+            || s.tools.weighted.contains(&true)
+            || s.tools.wraparound
+            || !h.picture.motion.bdof_disabled
+            || !h.picture.motion.dmvr_disabled
+            || !h.picture.motion.prof_disabled)
+        || !h.picture.output
+        || h.picture.gdr
+        || !s.tools.ladf.is_empty()
+        || h.picture.boundaries.iter().any(|v| !v.is_empty())
+        || s.ctu_log2 > 7
+        || s.tools.palette
+        || s.tools.ibc
+        || p.cu_qp_delta
+        || h.cu_chroma_offsets
+        || h.scaling
+        || s.entropy_sync
+        || !h.entry_offsets.is_empty()
+        || p.partitioning.tiles.iter().any(|v| v.len() != 1)
+    {
+        return Err(DecodeError::Unsupported("VVC general coding tools"));
+    }
+    Ok(())
+}
+
 impl Parser<'_> {
     fn intra_ctu(&mut self, reader: &mut Reader<'_>, node: Node) -> Result<()> {
         if node.x >= self.dimensions[0] || node.y >= self.dimensions[1] {
             return Ok(());
+        }
+        if !self.sequence.chroma || !self.sequence.dual_tree {
+            return self.tree(reader, node, 0, self.sequence.chroma, Constraint::Intra);
         }
         // Dual-tree chroma follows luma independently within each 64x64 region.
         if node.width > 64 {
@@ -229,7 +292,7 @@ impl Parser<'_> {
             max_tt: 1 << partition.max_tt_log2,
             max_depth: partition.mtt_depth,
             chroma: channel != 0,
-            dual: self.header.kind == 2,
+            dual: self.header.kind == 2 && self.sequence.chroma && self.sequence.dual_tree,
             inter_only: constraint == Constraint::Inter,
         };
         let neighbours = [
@@ -316,3 +379,6 @@ mod extended_tests;
 
 #[cfg(test)]
 mod b_reconstruction_tests;
+
+#[cfg(test)]
+mod general_tools_tests;

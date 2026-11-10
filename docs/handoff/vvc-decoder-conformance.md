@@ -12,7 +12,7 @@ without a material slowdown decoding our streams (the user explicitly allows a v
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by
 other agents and were not changed.
 
-**The objective is NOT complete: current official result is 5/9 (B work not yet landed).**
+**The objective is NOT complete: current official result is 5/9 (B work landed as `64132204`).**
 CodingToolsSets_A_2, CodingToolsSets_B_2, QUANT_C_2/QUANT_D_4 and LOSSLESS_A_3 match official output MD5 (117 pictures total).
 General dual-tree intra reconstruction supports CTU32, rectangular DCT-II,
 dependent quantization, all ordinary intra directions, CCLM, joint chroma and
@@ -513,7 +513,7 @@ The shared DSP adds unclipped 14-bit interpolation and geometric weight blending
 
 LOSSLESS_A_3 passes all 100 pictures after retaining motion metadata for inactive
 RPL entries that become collocated references in later pictures. The four
-8b400/8b420 streams still reject unsupported tools. The B changes are awaiting the complete landing checks. Own-stream instruction
+8b400/8b420 streams still reject unsupported tools. The B changes landed as `64132204` after the complete landing checks. Own-stream instruction
 diagnostics below cover the rebased candidate.
 
 QUANT_C also matches all three per-picture reference hashes and all 33,971 /
@@ -542,3 +542,59 @@ Candidate SHA-256 `6d7a9ac00193287ea1edfb9590d68b1693f9cb2cb5b4b51abad0ee8596912
 frozen executable `nanocodec-after--bidir`, reports `bidir-own-guard.json` /
 `bidir-key-guard.json`, complete log `bidir-validation.log`. These are instruction
 counts, not timing benchmarks. The 5/9 public result is `bidir-conformance.json`.
+
+
+## General intra tools checkpoint (2026-11-10)
+
+The first I picture of each remaining stream now matches pinned VVdeC through
+all reconstruction and filtering stages. This is **not** four more conformance
+passes: their B pictures still need SBT, BDOF/DMVR/PROF and inter LMCS.
+
+Shared DSP now supplies 64-point and narrow DCT-II, DST-VII/DCT-VIII, LFNST,
+rectangular/ISP prediction up to 64, nonlinear and chroma ALF, CCALF, SAO band
+filtering, and 8-bit LMCS mapping/chroma residual scaling. Existing small DCT
+and ordinary intra/linear ALF paths retain their dispatched kernels. Decoder
+control uses the existing coding tree, CABAC, transforms, reconstruction and
+filter framework. The encoder ISP partition helper remains unchanged.
+
+First-picture independent evidence (`general-intra-first-reference.json`):
+
+| Stream | Unfiltered regions | Final 4×4 regions | Reference output MD5 |
+| --- | ---: | ---: | --- |
+| 8b400_A_2 | 4,137 | 24,960 | 93069db43d8c485959b3013fe1785e58 |
+| 8b400_B_2 | 15,552 | 129,600 | 4074815eab22a17506466e38d360a2f0 |
+| 8b420_A_2 | 6,066 | 37,440 | a6727fa1969db5eb70bd829253862028 |
+| 8b420_B_2 | 21,737 | 194,400 | 11cc75fb307c6ae38bf74e96c10e90ad |
+
+`official_general_intra_reconstruction` checks an independent complete-picture
+fingerprint without needing the scratch trace. Set `NC_VVC_GENERAL_STREAM` to
+one of these names and run with `--ignored --nocapture`. Optional
+`NC_VVC_GENERAL_RECO_TRACE` compares each region at reconstruction, deblock and
+final output; `NC_VVC_TRACE_UNITS=1` traces syntax decisions. The first-picture
+prefixes and `mono-{a,b}` / `chroma-{a,b}-first-pred.trace` are under the scratch
+work directory, not the repository. No decoded pixel files are retained.
+
+Notable normative fixes: tall-block LFNST wide angles subtract 67, unlike
+prediction's 65; ISP subpartitions of width/height below four constrain deblock
+lengths; CCLM is forbidden for an unsplit 64×64 luma CU using ISP. LMCS chroma
+scaling uses cached VPDU neighbour averages and signed symmetric rounding.
+
+Release CLI output matches all four reference first-picture MD5s, including
+monochrome byte counts. The full official gate remains 5/9, with the other four
+now reaching their unsupported B tools. Host unit tests and all eight downloaded
+`official_` regressions pass; clippy is clean. Six frozen own-stream outputs stay
+MD5-exact. Whole-process instruction counts against the pre-intra baseline:
+
+| Check | Instructions | Change |
+| --- | ---: | ---: |
+| static_chirla_s000c3_360p-q22 | 186,303,945 | +0.1183% |
+| static_chirla_s000c3_360p-q48 | 57,352,196 | +0.0995% |
+| pan_jaad_0117_360p-q22 | 261,982,970 | +0.0607% |
+| pan_jaad_0117_360p-q48 | 57,518,563 | +0.0794% |
+| key-q22 | 144,315,220 | +0.0376% |
+| key-q48 | 42,250,236 | +0.1062% |
+
+Candidate SHA-256 `91ae0c1991055d548eed905e10fd58686555ac65f1d1254e0db56f43cb4b722b`,
+frozen as `nanocodec-after-general-intra`. Reports: `general-intra-conformance.json`,
+`general-intra-first-cli.json`, `general-intra-own-guard.json`; validation log
+`general-intra-validation.log`. These are instruction counts, not timing runs.

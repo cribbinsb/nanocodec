@@ -60,6 +60,7 @@ fn official_predicted_syntax() {
                     header.picture.joint_sign,
                     [&references[0], &references[1]],
                     &dsp,
+                    None,
                 )
                 .unwrap();
                 compare_blocks(&reconstructed, &units, frames);

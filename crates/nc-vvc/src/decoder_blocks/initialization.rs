@@ -23,6 +23,14 @@ pub(super) fn contexts(qp: u32, kind: u8) -> Contexts {
     if kind != 0 {
         return result;
     }
+    result.sao_merge = bank::<1, 1>([[2], [60], [60]], [0], qp, kind)[0];
+    result.sao_type = bank::<1, 1>([[2], [5], [13]], [4], qp, kind)[0];
+    result.alf_ctb = bank(
+        [[33, 52, 46], [13, 23, 46], [62, 39, 39]],
+        [0, 0, 0],
+        qp,
+        kind,
+    );
     result.skip = bank(
         [[57, 60, 46], [57, 59, 45], [0, 26, 28]],
         [5, 4, 8],
@@ -35,6 +43,9 @@ pub(super) fn contexts(qp: u32, kind: u8) -> Contexts {
     result.root_cbf = bank::<1, 1>([[12], [5], [6]], [4], qp, kind)[0];
     result.mpm = bank::<1, 1>([[44], [36], [45]], [6], qp, kind)[0];
     result.planar = bank([[13, 6], [12, 20], [13, 28]], [1, 5], qp, kind);
+    result.isp_mode = bank::<1, 1>([[33], [33], [33]], [9], qp, kind)[0];
+    result.isp_split = bank::<1, 1>([[43], [36], [43]], [2], qp, kind)[0];
+    result.cbf_y_isp = bank([[5, 14], [20, 7], [5, 7]], [8, 9], qp, kind);
     result.cbf_y = bank::<1, 1>([[15], [23], [15]], [5], qp, kind)[0];
     result.cbf_cb = bank::<1, 1>([[25], [25], [12]], [5], qp, kind)[0];
     result.cbf_cr = bank([[9, 36], [25, 29], [33, 28]], [2, 1], qp, kind);

@@ -24,15 +24,22 @@ impl Availability {
             && self.completed[channel]
                 [((y as usize) << channel >> 2) * self.stride + ((x as usize) << channel >> 2)]
     }
-    pub fn mark(&mut self, unit: &super::Unit, block: nc_encoder::Block) {
-        let n = block;
-        for y in (n.y..n.y + n.height()).step_by(4) {
-            for x in (n.x..n.x + n.width()).step_by(4) {
-                for channel in if unit.combined {
-                    0..2
-                } else {
-                    unit.channel..unit.channel + 1
-                } {
+    pub fn mark_transform(&mut self, unit: &super::Unit, transform: &super::Transform) {
+        for channel in if unit.combined {
+            0..2
+        } else {
+            unit.channel..unit.channel + 1
+        } {
+            let n = if channel == 0 {
+                transform.block
+            } else {
+                let Some(block) = transform.chroma_block else {
+                    continue;
+                };
+                block
+            };
+            for y in (n.y..n.y + n.height()).step_by(4) {
+                for x in (n.x..n.x + n.width()).step_by(4) {
                     self.completed[channel][(y >> 2) * self.stride + (x >> 2)] = true;
                 }
             }

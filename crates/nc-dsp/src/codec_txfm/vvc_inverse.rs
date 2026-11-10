@@ -3,6 +3,28 @@
 use super::{HevcTransform, VvcQuantizer};
 use crate::Dsp;
 
+/// Shared flat inverse scaling, including narrow ISP and 64-point transforms.
+pub(super) fn scaling(
+    (width, height): (usize, usize),
+    qp: u8,
+    dependent: bool,
+) -> super::HevcQuantizer {
+    let log2_area = width.ilog2() + height.ilog2();
+    let odd = log2_area & 1;
+    let mean = log2_area / 2;
+    let adjusted_qp = qp + u8::from(dependent);
+    let mut scaling = VvcQuantizer::new(qp, 2).0;
+    let scales = if odd == 0 {
+        [40, 45, 51, 57, 64, 72]
+    } else {
+        [57, 64, 72, 80, 90, 102]
+    };
+    scaling.level_scale = 16 * scales[usize::from(adjusted_qp % 6)];
+    scaling.per = u32::from(adjusted_qp / 6);
+    scaling.bd_shift = 3 + mean + odd + u32::from(dependent);
+    scaling
+}
+
 pub(crate) fn inverse(
     dsp: &Dsp,
     width: usize,
@@ -14,19 +36,7 @@ pub(crate) fn inverse(
 ) {
     assert!([2, 4, 8, 16, 32].contains(&width) && [2, 4, 8, 16, 32].contains(&height));
     assert!(qp <= 63 && levels.len() >= width * height && out.len() >= width * height);
-    let log2_area = width.ilog2() + height.ilog2();
-    let odd = log2_area & 1;
-    let mean = log2_area / 2;
-    let adjusted_qp = qp + u8::from(dependent);
-    let mut scaling = VvcQuantizer::new(qp, mean.max(2) as u8).0;
-    let scales = if odd == 0 {
-        [40, 45, 51, 57, 64, 72]
-    } else {
-        [57, 64, 72, 80, 90, 102]
-    };
-    scaling.level_scale = 16 * scales[usize::from(adjusted_qp % 6)];
-    scaling.per = u32::from(adjusted_qp / 6);
-    scaling.bd_shift = 3 + mean + odd + u32::from(dependent);
+    let scaling = scaling((width, height), qp, dependent);
     let mut scaled = [0; 1024];
     dsp.hevc_dequantize(
         &levels[..width * height],

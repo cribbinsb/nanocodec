@@ -74,18 +74,20 @@ impl Models {
 }
 
 #[derive(Debug)]
-struct Scan {
-    positions: Vec<usize>,
-    groups: Vec<usize>,
-    group_size: usize,
-    columns: usize,
-    rows: usize,
+pub(super) struct Scan {
+    pub(super) positions: Vec<usize>,
+    pub(super) groups: Vec<usize>,
+    pub(super) group_size: usize,
+    pub(super) columns: usize,
+    pub(super) rows: usize,
 }
 impl Scan {
-    fn new(width: usize, height: usize) -> Self {
+    pub(super) fn new(width: usize, height: usize) -> Self {
         // Narrow chroma transforms use 2x2 or 2x8 groups; the ordinary
         // square path keeps the encoder's precomputed 4x4-group scans.
         let (gw, gh) = match (width, height) {
+            (1, _) => (1, height.min(16)),
+            (_, 1) => (width.min(16), 1),
             (2, 2 | 4) | (4, 2) => (2, 2),
             (2, _) => (2, 8),
             (_, 2) => (8, 2),
@@ -122,6 +124,13 @@ fn diagonal(width: usize, height: usize) -> Vec<usize> {
         }
     }
     order
+}
+/// Last occupied grouped-scan position for CU transform-tool constraints.
+pub(super) fn last_scan(levels: &[i32], width: usize, height: usize) -> Option<usize> {
+    Scan::new(width, height)
+        .positions
+        .iter()
+        .rposition(|&p| levels[p] != 0)
 }
 fn last_prefix(
     r: &mut Reader<'_>,
@@ -229,7 +238,7 @@ fn rice(values: &[i32], pos: usize, width: usize, height: usize, base: u32) -> u
         _ => 3,
     }
 }
-fn remainder(r: &mut Reader<'_>, rice: u32) -> Result<u32> {
+pub(super) fn remainder(r: &mut Reader<'_>, rice: u32) -> Result<u32> {
     const CUTOFF: u32 = 5;
     const MAX_ESCAPE: u32 = 12;
     let mut prefix = 0;
@@ -258,8 +267,8 @@ pub(super) fn read(
     dependent: bool,
     hiding: bool,
 ) -> Result<Vec<i32>> {
-    if ![2, 4, 8, 16, 32, 64].contains(&width)
-        || ![2, 4, 8, 16, 32, 64].contains(&height)
+    if ![1, 2, 4, 8, 16, 32, 64].contains(&width)
+        || ![1, 2, 4, 8, 16, 32, 64].contains(&height)
         || channel > 1
     {
         return Err(DecodeError::Unsupported("VVC residual geometry"));

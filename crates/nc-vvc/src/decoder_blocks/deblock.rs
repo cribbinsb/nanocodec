@@ -8,6 +8,17 @@ struct EdgeBlock<'a> {
     transform: &'a Transform,
 }
 
+fn edge_blocks(units: &[Unit]) -> Vec<EdgeBlock<'_>> {
+    units
+        .iter()
+        .flat_map(|unit| {
+            unit.transforms
+                .iter()
+                .map(move |transform| EdgeBlock { unit, transform })
+        })
+        .collect()
+}
+
 pub(crate) fn apply(
     picture: &mut Picture,
     units: &[Unit],
@@ -19,17 +30,13 @@ pub(crate) fn apply(
         return;
     }
     let stride = picture.width().div_ceil(4);
-    let blocks: Vec<_> = units
-        .iter()
-        .flat_map(|unit| {
-            unit.transforms
-                .iter()
-                .map(move |transform| EdgeBlock { unit, transform })
-        })
-        .collect();
+    let blocks = edge_blocks(units);
     let grid = edge_grid(&blocks, stride, picture.height());
     for horizontal in [false, true] {
         for plane in PlaneIndex::ALL {
+            if !sequence.chroma && plane != PlaneIndex::Y {
+                continue;
+            }
             let channel = usize::from(plane != PlaneIndex::Y);
             for y in (0..picture.height()).step_by(4) {
                 for x in (0..picture.width()).step_by(4) {
@@ -56,11 +63,12 @@ pub(crate) fn apply(
                         continue;
                     }
                     let sizes = [p, q].map(|u| {
-                        if horizontal {
-                            u.transform.block.height()
+                        let n = if channel == 0 {
+                            u.transform.block
                         } else {
-                            u.transform.block.width()
-                        }
+                            u.transform.chroma_block.unwrap()
+                        };
+                        if horizontal { n.height() } else { n.width() }
                     });
                     let strength = strength(p, q, plane as usize, (x, y), horizontal, header);
                     if strength == 0
@@ -216,14 +224,21 @@ fn edge_grid(blocks: &[EdgeBlock<'_>], stride: usize, height: usize) -> [Vec<usi
     ];
     for (index, block) in blocks.iter().enumerate() {
         let unit = block.unit;
-        let n = block.transform.block;
-        for y in (n.y..n.y + n.height()).step_by(4) {
-            for x in (n.x..n.x + n.width()).step_by(4) {
-                for channel in if unit.combined {
-                    0..2
-                } else {
-                    unit.channel..unit.channel + 1
-                } {
+        for channel in if unit.combined {
+            0..2
+        } else {
+            unit.channel..unit.channel + 1
+        } {
+            let n = if channel == 0 {
+                block.transform.block
+            } else {
+                let Some(n) = block.transform.chroma_block else {
+                    continue;
+                };
+                n
+            };
+            for y in (n.y..n.y + n.height()).step_by(4) {
+                for x in (n.x..n.x + n.width()).step_by(4) {
                     grid[channel][(y >> 2) * stride + (x >> 2)] = index;
                 }
             }
@@ -289,7 +304,7 @@ fn luma_lengths(
             3
         }; 2];
     }
-    if size(p) == 4 || size(q) == 4 {
+    if size(p) <= 4 || size(q) <= 4 {
         return [1, 1];
     }
     [p, q].map(|unit| {

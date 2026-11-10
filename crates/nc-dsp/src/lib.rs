@@ -81,7 +81,8 @@ pub use av2_txfm::typed::{Av2Kernel, Av2TxType};
 pub use block::BlockSize;
 pub use cdef::{CDEF_PADDING, CDEF_UNAVAILABLE, CdefBlock, CdefSource};
 pub use codec_txfm::{
-    H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform, VvcQuantizer,
+    H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform, VvcLfnst,
+    VvcQuantizer, VvcTransformKind,
 };
 pub use cpu::Isa;
 pub use deblock::av1::{AV1_EDGE_LINES, AV1_EDGE_REACH, Av1EdgeFilter, Av1FilterLength};
@@ -102,6 +103,9 @@ pub mod intra_prediction;
 
 mod vvc_deblock;
 pub use vvc_deblock::{vvc_deblock_chroma, vvc_deblock_luma};
+
+mod vvc_lmcs;
+pub use vvc_lmcs::VvcLmcs;
 
 mod vvc_recon;
 pub use vvc_recon::vvc_joint_chroma;

@@ -3863,7 +3863,7 @@ impl Dsp {
     /// Each edge contains twice its block dimension, excluding `corner`.
     /// Square blocks retain the existing dispatched predictor.
     /// # Panics
-    /// If dimensions are not powers of two in 2..=32, the direction is invalid,
+    /// If dimensions are not powers of two in 2..=64, the direction is invalid,
     /// buffers are short, or reference samples are outside the byte range.
     pub fn vvc_intra_predict_rect(
         &self,
@@ -3874,7 +3874,7 @@ impl Dsp {
         corner: i32,
         out: &mut [u8],
     ) {
-        let supported = |n: usize| n.is_power_of_two() && (2..=32).contains(&n);
+        let supported = |n: usize| n.is_power_of_two() && (2..=64).contains(&n);
         assert!(supported(width) && supported(height));
         assert!(top.len() >= 2 * width && left.len() >= 2 * height);
         assert!(out.len() >= width * height);
@@ -3888,7 +3888,7 @@ impl Dsp {
                 .chain(std::iter::once(&corner))
                 .all(|&v| (0..=255).contains(&v))
         );
-        if width == height && width >= 4 {
+        if width == height && (4..=32).contains(&width) {
             // SAFETY: dimensions, direction, reference range and all buffer
             // lengths were checked above; the table matches the selected ISA.
             unsafe {

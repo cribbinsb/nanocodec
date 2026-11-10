@@ -38,6 +38,9 @@ mod neon_dotprod;
 #[allow(unsafe_code)]
 mod simd128;
 
+mod clipped;
+mod cross;
+
 use crate::Isa;
 
 /// Coefficients of the 7x7 luma diamond besides the centre; each weights

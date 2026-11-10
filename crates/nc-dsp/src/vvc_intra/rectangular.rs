@@ -2,7 +2,7 @@
 //! Prepared reference contract matches the square kernels. Normative equations
 //! follow BSD-Clear `VVdeC` `IntraPrediction`; see `THIRD_PARTY.md`.
 use super::{VvcIntraMode, angular::CUBIC};
-const MAX_SIDE: usize = 32;
+const MAX_SIDE: usize = 64;
 const ORIGIN: usize = MAX_SIDE;
 const ANGLES: [i32; 32] = [
     0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 29, 32, 35, 39, 45, 51, 57, 64, 73, 86,
@@ -12,17 +12,17 @@ const INVERSE: [i32; 32] = [
     0, 16384, 8192, 5461, 4096, 2731, 2048, 1638, 1365, 1170, 1024, 910, 819, 712, 630, 565, 512,
     468, 420, 364, 321, 287, 256, 224, 191, 161, 128, 96, 64, 48, 32, 16,
 ];
-const FILTER_THRESHOLD: [u8; 6] = [24, 24, 24, 14, 2, 0];
+const FILTER_THRESHOLD: [u8; 7] = [24, 24, 24, 14, 2, 0, 0];
 
 /// Whether a luma rectangle uses three-tap filtered reference samples.
 /// # Panics
-/// If dimensions are not powers of two in 2..=32 or direction exceeds 66.
+/// If dimensions are not powers of two in 2..=64 or direction exceeds 66.
 #[must_use]
 pub fn vvc_intra_filter_references((width, height): (usize, usize), direction: u8) -> bool {
     assert!(
         [width, height]
             .iter()
-            .all(|n| n.is_power_of_two() && (2..=32).contains(n))
+            .all(|n| n.is_power_of_two() && (2..=64).contains(n))
             && direction <= 66
     );
     if direction < 2 {
@@ -148,8 +148,10 @@ impl Projection {
         left: &[i32],
         corner: i32,
         reference_line: u8,
+        prediction_size: Option<(usize, usize)>,
     ) -> Self {
-        let mode = wide_angle(width, height, direction);
+        let (pred_width, pred_height) = prediction_size.unwrap_or((width, height));
+        let mode = wide_angle(pred_width, pred_height, direction);
         let vertical = mode >= 34;
         let angle_mode = if vertical { mode - 50 } else { 18 - mode };
         let magnitude = angle_mode.unsigned_abs() as usize;
@@ -162,6 +164,7 @@ impl Projection {
         };
         let diff = (mode - 18).abs().min((mode - 50).abs());
         let gaussian = luma
+            && prediction_size.is_none()
             && reference_line == 0
             && diff
                 > i32::from(
@@ -210,7 +213,19 @@ fn angular(
         left,
         corner,
         reference_line,
+        None,
     );
+    render((width, height), luma, corner, reference_line, &p, out);
+}
+
+fn render(
+    (width, height): (usize, usize),
+    luma: bool,
+    corner: i32,
+    reference_line: u8,
+    p: &Projection,
+    out: &mut [u8],
+) {
     let (columns, rows) = if p.vertical {
         (width, height)
     } else {
@@ -396,7 +411,7 @@ impl crate::Dsp {
         corner: i32,
         out: &mut [u8],
     ) {
-        let valid = |n: usize| n.is_power_of_two() && (4..=32).contains(&n);
+        let valid = |n: usize| n.is_power_of_two() && (4..=64).contains(&n);
         let line = usize::from(reference_line);
         assert!(
             valid(width)
@@ -435,6 +450,50 @@ impl crate::Dsp {
                 reference_line,
                 out,
             );
+        }
+    }
+}
+
+impl crate::Dsp {
+    /// Predict an ISP region with CU-based wide angles and unfiltered references.
+    /// Vertical one/two-wide transform blocks share a four-wide prediction region.
+    /// # Panics
+    /// If dimensions, direction or reference/output lengths are invalid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vvc_intra_predict_isp(
+        &self,
+        prediction_size: (usize, usize),
+        size: (usize, usize),
+        direction: u8,
+        top: &[i32],
+        left: &[i32],
+        corner: i32,
+        out: &mut [u8],
+    ) {
+        let (width, height) = size;
+        let valid = |n: usize| n.is_power_of_two() && n <= 64;
+        assert!(valid(width) && valid(height) && width >= 4 && width * height >= 16);
+        assert!(valid(prediction_size.0) && valid(prediction_size.1) && direction <= 66);
+        assert!(top.len() > width && left.len() > height && out.len() >= width * height);
+        if direction <= 1 {
+            if height >= 4 {
+                super::isp::smooth(size, direction == 0, top, left, out);
+            } else {
+                smooth(size, direction == 0, top, left, out);
+            }
+        } else {
+            let projection = Projection::new(
+                width,
+                height,
+                direction,
+                true,
+                top,
+                left,
+                corner,
+                0,
+                Some(prediction_size),
+            );
+            render(size, true, corner, 0, &projection, out);
         }
     }
 }

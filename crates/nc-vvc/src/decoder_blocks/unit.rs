@@ -26,6 +26,9 @@ impl Parser<'_> {
             bdpcm: [0; 2],
             mip: None,
             reference_line: 0,
+            isp: None,
+            lfnst: 0,
+            mts: 0,
             luma_mode: intra::PLANAR,
             chroma_mode: intra::PLANAR,
             transforms: super::transform_units::empty_units(
@@ -49,10 +52,38 @@ impl Parser<'_> {
             self.chroma_prediction(r, &mut unit)?;
         }
         self.residuals(r, &mut unit)?;
+        self.transform_selection(r, &mut unit)?;
         self.finish_unit(unit);
         Ok(())
     }
     fn finish_unit(&mut self, unit: Unit) {
+        #[cfg(test)]
+        if std::env::var_os("NC_VVC_TRACE_UNITS").is_some() {
+            eprintln!(
+                "NC_UNIT {} {} {} {} {} {} {} {} {}",
+                unit.node.x,
+                unit.node.y,
+                unit.node.width,
+                unit.node.height,
+                unit.channel,
+                if unit.channel == 0 {
+                    unit.luma_mode
+                } else {
+                    unit.chroma_mode
+                },
+                match unit.isp {
+                    None => 0,
+                    Some(crate::isp::Split::Horizontal) => 1,
+                    Some(crate::isp::Split::Vertical) => 2,
+                },
+                unit.lfnst,
+                if unit.transforms[0].skip[0] {
+                    1
+                } else {
+                    unit.mts
+                }
+            );
+        }
         let node = unit.node;
         let index = self.units.len();
         for y in (node.y..node.y + node.height).step_by(4) {

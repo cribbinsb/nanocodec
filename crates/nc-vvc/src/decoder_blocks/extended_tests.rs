@@ -36,6 +36,7 @@ fn official_extended_intra_syntax() {
                         header.picture.joint_sign,
                         [&[], &[]],
                         &dsp,
+                        None,
                     )
                     .unwrap();
                     if name == "LOSSLESS_A_3" {

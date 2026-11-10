@@ -100,6 +100,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 /// A decoded picture and its visible size (odd sizes crop the even
 /// picture; 4:2:0 chroma covers `(size + 1) / 2`).
 struct Shown {
+    planes: usize,
     picture: Picture,
     width: usize,
     height: usize,
@@ -108,15 +109,16 @@ struct Shown {
 impl Shown {
     fn whole(picture: Picture) -> Self {
         Self {
+            planes: 3,
             width: picture.width(),
             height: picture.height(),
             picture,
         }
     }
 
-    /// Every visible row, planes in order (raw I420).
+    /// Every visible row, planes in order (raw I420 or monochrome luma).
     fn visit_rows<E>(&self, mut visit: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-        for plane in PlaneIndex::ALL {
+        for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
             let ss = usize::from(plane != PlaneIndex::Y);
             let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
             let view = self.picture.plane(plane).view();
@@ -171,6 +173,7 @@ impl Decoder {
             Self::Av1(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Vp9(decoder) => decoder.decode_packet(packet).map(|frame| {
                 frame.map(|f| Shown {
+                    planes: 3,
                     picture: f.picture,
                     width: f.width,
                     height: f.height,
@@ -258,22 +261,25 @@ fn decode_stream<R: BufRead>(
             let Decoder::Vvc(vvc) = &mut decoder else {
                 unreachable!("VVC decoder for VVC input");
             };
-            let mut write = |picture: Picture| {
+            let mut write = |picture: Picture, monochrome: bool| {
                 shown += 1;
-                output(&Shown::whole(picture))
+                output(&Shown {
+                    planes: if monochrome { 1 } else { 3 },
+                    ..Shown::whole(picture)
+                })
             };
             read_nal_units(input, |nal| {
                 if let Some(picture) = vvc.push_nal(nal).map_err(|error| error.to_string())? {
-                    write(picture)?;
+                    write(picture, vvc.is_monochrome())?;
                 }
                 while let Some(picture) = vvc.next_output() {
-                    write(picture)?;
+                    write(picture, vvc.is_monochrome())?;
                 }
                 Ok(())
             })?;
             vvc.flush().map_err(|error| error.to_string())?;
             while let Some(picture) = vvc.next_output() {
-                write(picture)?;
+                write(picture, vvc.is_monochrome())?;
             }
             0
         }

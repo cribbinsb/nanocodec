@@ -16,11 +16,16 @@ pub(crate) fn reconstruct(
     joint_sign: bool,
     references: [&[&Picture]; 2],
     dsp: &Dsp,
+    reshape: Option<(&nc_dsp::VvcLmcs, bool)>,
 ) -> Result<Picture> {
     let mut picture = Picture::new(dimensions[0], dimensions[1], 0)
         .map_err(|_| DecodeError::Malformed("VVC picture dimensions"))?;
     let mut available = Availability::new(dimensions);
+    let mut chroma_scale = reshape.filter(|(_, enabled)| *enabled).map(|(model, _)| {
+        super::reshape::ChromaScale::new(model, units, dimensions, sequence.ctu_log2)
+    });
     for unit in units {
+        let mut isp = super::isp::Prediction::prepare(unit, &picture, &available);
         let ciip = super::ciip::prepare(unit, &picture, &available, dsp);
         for transform in &unit.transforms {
             let mut mixed = [Vec::new(), Vec::new()];
@@ -39,7 +44,14 @@ pub(crate) fn reconstruct(
                 1..3
             } {
                 let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
-                let n = transform.block;
+                let n = if index == 0 {
+                    transform.block
+                } else {
+                    let Some(block) = transform.chroma_block else {
+                        continue;
+                    };
+                    block
+                };
                 let shift = usize::from(index != 0);
                 let (x, y, width, height) = (
                     n.x >> shift,
@@ -47,28 +59,33 @@ pub(crate) fn reconstruct(
                     n.width() >> shift,
                     n.height() >> shift,
                 );
-                let mut prediction = predict(
-                    unit,
-                    transform.block,
-                    index,
-                    &picture,
-                    &available,
-                    sequence,
-                    references,
-                    dsp,
-                );
-                super::ciip::blend(
-                    unit,
-                    transform.block,
-                    index,
-                    &ciip[index],
-                    &mut prediction,
-                    dsp,
-                );
+                let mut prediction = if let Some(isp) = isp.as_mut().filter(|_| index == 0) {
+                    isp.predict(n, unit.luma_mode, &picture, &available, dsp)
+                } else {
+                    predict(
+                        unit, n, index, &picture, &available, sequence, references, dsp,
+                    )
+                };
+                super::ciip::blend(unit, n, index, &ciip[index], &mut prediction, dsp);
                 let residual = if transform.joint != 0 && index != 0 {
                     &mixed[index - 1]
                 } else {
                     &transform.levels[index]
+                };
+                let mut scaled;
+                let residual = if index != 0 && residual.len() > 4 {
+                    if let Some(scale) = &mut chroma_scale {
+                        scaled = residual.clone();
+                        dsp.vvc_scale_chroma_residual(
+                            scale.get((n.x, n.y), &picture, &available),
+                            &mut scaled,
+                        );
+                        &scaled
+                    } else {
+                        residual
+                    }
+                } else {
+                    residual
                 };
                 if !residual.is_empty() {
                     dsp.vvc_add_residual((width, height), &mut prediction, residual);
@@ -79,7 +96,7 @@ pub(crate) fn reconstruct(
                         .copy_from_slice(&prediction[dy * width..(dy + 1) * width]);
                 }
             }
-            available.mark(unit, transform.block);
+            available.mark_transform(unit, transform);
         }
     }
     Ok(picture)

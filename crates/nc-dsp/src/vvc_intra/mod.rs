@@ -114,3 +114,6 @@ mod simd128 {
     use crate::simd::simd128::{I16x4, I16x8, I32x4};
     super::generic::kernels!(#[target_feature(enable = "simd128")]; I32x4, I32x4; I16x4, I16x8, I16x8);
 }
+
+#[cfg(test)]
+mod general_tests;

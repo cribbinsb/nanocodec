@@ -49,6 +49,7 @@ fn official_intra_syntax() {
                     header.picture.joint_sign,
                     [&[], &[]],
                     &nc_dsp::Dsp::new(),
+                    None,
                 )
                 .unwrap();
                 compare_reconstruction(&reconstructed, &units, frames);

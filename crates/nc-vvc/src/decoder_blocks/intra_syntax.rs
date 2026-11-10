@@ -106,6 +106,7 @@ impl Parser<'_> {
                 1
             };
         }
+        self.isp_mode(r, unit)?;
         let left = self
             .neighbour(node.x.wrapping_sub(1), node.y + node.height - 1, 0)
             .map_or(intra::PLANAR, |u| u.luma_mode);
@@ -117,7 +118,13 @@ impl Parser<'_> {
         };
         let candidates = intra::mpm(left, above);
         unit.luma_mode = if unit.reference_line == 0 {
-            intra::mode(r, &mut self.contexts, candidates, intra::PLANAR, false)?
+            intra::mode(
+                r,
+                &mut self.contexts,
+                candidates,
+                intra::PLANAR,
+                unit.isp.is_some(),
+            )?
         } else {
             let mut index = 1;
             while index < 5 && r.bypass()? {
@@ -125,6 +132,23 @@ impl Parser<'_> {
             }
             candidates[index]
         };
+        Ok(())
+    }
+    fn isp_mode(&mut self, r: &mut Reader<'_>, unit: &mut Unit) -> Result<()> {
+        let node = unit.node;
+        if self.sequence.tools.isp
+            && unit.reference_line == 0
+            && node.width * node.height > 16
+            && node.width.max(node.height) <= 1 << self.sequence.max_transform_log2
+            && r.bin(&mut self.contexts.isp_mode)?
+        {
+            unit.isp = Some(if r.bin(&mut self.contexts.isp_split)? {
+                crate::isp::Split::Vertical
+            } else {
+                crate::isp::Split::Horizontal
+            });
+            unit.transforms = super::transform_units::isp_units(node, unit.isp.unwrap());
+        }
         Ok(())
     }
     pub(super) fn chroma_prediction(&mut self, r: &mut Reader<'_>, unit: &mut Unit) -> Result<()> {
@@ -157,7 +181,7 @@ impl Parser<'_> {
         Ok(())
     }
     fn cclm_allowed(&self, unit: &Unit) -> bool {
-        if self.header.kind != 2 || self.sequence.ctu_log2 <= 5 {
+        if self.header.kind != 2 || unit.combined || self.sequence.ctu_log2 <= 5 {
             return true;
         }
         let [first, second] = unit.node.cclm_splits;
@@ -167,7 +191,11 @@ impl Parser<'_> {
         let depth = self.sequence.ctu_log2 - 6;
         let luma = self
             .neighbour(unit.node.x, unit.node.y, 0)
-            .is_some_and(|u| u.node.qt_depth > depth || u.node.mtt_depth == 0);
+            .is_some_and(|u| {
+                // A 64×64 luma node using ISP cannot supply CCLM, even
+                // though its coding tree has no further split (§8.4.4.2).
+                u.node.qt_depth > depth || (u.node.mtt_depth == 0 && u.isp.is_none())
+            });
         chroma && luma
     }
     pub(super) fn coded_flag(
@@ -198,10 +226,15 @@ impl Parser<'_> {
     ) -> Result<()> {
         let channel = usize::from(plane != 0);
         transform.skip[plane] = unit.bdpcm[channel] != 0;
+        let block = if plane == 0 {
+            transform.block
+        } else {
+            transform.chroma_block.unwrap()
+        };
         if !transform.skip[plane]
+            && (unit.isp.is_none() || plane != 0)
             && self.sequence.transforms.skip_log2.is_some_and(|log2| {
-                transform.block.width() >> channel <= 1 << log2
-                    && transform.block.height() >> channel <= 1 << log2
+                block.width() >> channel <= 1 << log2 && block.height() >> channel <= 1 << log2
             })
         {
             transform.skip[plane] = r.bin(&mut self.intra_models.skip[channel])?;

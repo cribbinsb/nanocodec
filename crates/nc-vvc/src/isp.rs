@@ -73,6 +73,28 @@ pub(crate) fn parts(cu: &Block, split: Split) -> [Block; PARTS] {
     })
 }
 
+/// General ISP geometry: each partition contains at least sixteen samples.
+/// Narrow 4x8/8x4 CUs use two partitions; others use four.
+pub(crate) fn general_parts(cu: &Block, split: Split) -> impl Iterator<Item = Block> {
+    let (along, across) = match split {
+        Split::Horizontal => (cu.height(), cu.width()),
+        Split::Vertical => (cu.width(), cu.height()),
+    };
+    let length = (along / PARTS).max(16 / across).max(1);
+    let cu = *cu;
+    (0..along / length).map(move |i| match split {
+        Split::Horizontal => {
+            Block::rect(cu.x, cu.y + i * length, cu.log2_width, length.ilog2() as u8)
+        }
+        Split::Vertical => Block::rect(
+            cu.x + i * length,
+            cu.y,
+            length.ilog2() as u8,
+            cu.log2_height,
+        ),
+    })
+}
+
 /// §7.3.11.5 `intra_subpartitions_mode_flag` and split flag of CU `cu`
 /// (`enabled`: `sps_isp_enabled_flag`); returns the split (the selection
 /// when writing or pricing).
@@ -105,7 +127,19 @@ pub(crate) fn code_luma_flag(
     earlier: &[bool],
     coded: bool,
 ) -> Result<bool> {
-    if index == PARTS - 1 && !earlier.iter().any(|&f| f) {
+    code_luma_flag_count(io, c, index, PARTS, earlier, coded)
+}
+
+/// The same coded-flag inference for the sequence's two/four-part ISP geometry.
+pub(crate) fn code_luma_flag_count(
+    io: &mut impl Bins,
+    c: &mut Contexts,
+    index: usize,
+    count: usize,
+    earlier: &[bool],
+    coded: bool,
+) -> Result<bool> {
+    if index == count - 1 && !earlier.iter().any(|&f| f) {
         return Ok(true);
     }
     let previous = index > 0 && earlier[index - 1];
@@ -124,10 +158,32 @@ fn edges(
     index: usize,
     previous: &[u8],
 ) -> (Vec<i32>, Vec<i32>, i32) {
-    let (top, left, corner) = cu_refs.raw_edges();
     let part = parts(cu, split)[index];
+    let other_available = match split {
+        Split::Horizontal => cu.x != 0,
+        Split::Vertical => cu.y != 0,
+    };
+    edges_for_part(
+        cu_refs.raw_edges(),
+        cu,
+        &part,
+        split,
+        previous,
+        other_available,
+    )
+}
+
+/// Reference continuation shared by subset and general ISP reconstruction.
+pub(crate) fn edges_for_part(
+    (top, left, corner): (&[i32], &[i32], i32),
+    cu: &Block,
+    part: &Block,
+    split: Split,
+    previous: &[u8],
+    other_available: bool,
+) -> (Vec<i32>, Vec<i32>, i32) {
     let (ref_w, ref_h) = (cu.width() + part.width(), cu.height() + part.height());
-    if index == 0 {
+    if part.x == cu.x && part.y == cu.y {
         return (top[..ref_w].to_vec(), left[..ref_h].to_vec(), corner);
     }
     let (line_length, other_length) = match split {
@@ -146,17 +202,17 @@ fn edges(
     // sample before; when that edge lies outside the picture every one of
     // its samples, and the corner, take the line's first (the first
     // available sample of §8.4.5.2.8's chain).
-    let (offset, other, outside) = match split {
-        Split::Horizontal => (part.y - cu.y, left, cu.x == 0),
-        Split::Vertical => (part.x - cu.x, top, cu.y == 0),
+    let (offset, other) = match split {
+        Split::Horizontal => (part.y - cu.y, left),
+        Split::Vertical => (part.x - cu.x, top),
     };
-    let (other, corner) = if outside {
-        (vec![line[0]; other_length], line[0])
-    } else {
+    let (other, corner) = if other_available {
         (
             other[offset..offset + other_length].to_vec(),
             other[offset - 1],
         )
+    } else {
+        (vec![line[0]; other_length], line[0])
     };
     match split {
         Split::Horizontal => (line, other, corner),
