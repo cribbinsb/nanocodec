@@ -95,9 +95,9 @@ pub(crate) fn place(levels: &mut Vec<i32>, count: usize, index: usize, unit: Vec
 pub(crate) struct CodedUnits {
     units: [(Block, [bool; 3]); MAX_UNITS],
     count: usize,
-    /// The luma units are intra sub-partitions (`isp.rs`): the CU's chroma
-    /// is one block, coded with the last.
-    isp: bool,
+    /// The luma units are intra sub-partitions (`isp.rs`) of this split:
+    /// the CU's chroma is one block, coded with the last.
+    isp: Option<crate::isp::Split>,
 }
 
 impl CodedUnits {
@@ -114,7 +114,7 @@ impl CodedUnits {
             .any(|&coded| coded)
     }
 
-    pub(crate) fn isp(&self) -> bool {
+    pub(crate) fn isp(&self) -> Option<crate::isp::Split> {
         self.isp
     }
 }
@@ -149,11 +149,7 @@ pub(crate) fn coded_units(
         }
         count(cu)
     };
-    CodedUnits {
-        units,
-        count,
-        isp: isp.is_some(),
-    }
+    CodedUnits { units, count, isp }
 }
 
 /// Copy transform unit `tu` of a prediction of `cu` (`cu`'s width per row,

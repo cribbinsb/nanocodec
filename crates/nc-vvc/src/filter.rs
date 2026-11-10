@@ -13,6 +13,12 @@ const SEGMENT: usize = 4;
 /// Smallest CU side (the minimum quadtree node).
 const MIN_CU: usize = 8;
 const SHORT_REACH: usize = 3;
+/// §8.8.3.3: beside a transform block at most this many samples across,
+/// both sides take the one-sample weak filter (intra sub-partitions).
+const NARROW_BLOCK: usize = 4;
+const NARROW_REACH: usize = 1;
+/// Lines of one luma decision segment and of an edge visit (two segments).
+const EDGE_LINES: usize = 2 * SEGMENT;
 const TC: [i32; 66] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 4, 4, 4, 5, 5, 5, 5, 7, 7, 8, 9,
     10, 10, 11, 13, 14, 15, 17, 19, 21, 24, 25, 29, 33, 36, 41, 45, 51, 57, 64, 71, 80, 89, 100,
@@ -55,6 +61,9 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
                 for x in segments.step_by(MIN_CU) {
                     edge(dsp, picture, grid, qp, (x, y), horizontal);
                 }
+                if let Some(split) = grid.narrow_sub_partitions(x, y) {
+                    sub_partition_edges(picture, qp[0], (&tu, split), y, horizontal);
+                }
                 x = block_end;
             }
         }
@@ -84,7 +93,9 @@ fn edge(
         let qp = qp[usize::from(plane != PlaneIndex::Y)] as usize;
         let tc = (TC[qp + 2 * (usize::from(bs) - 1)] + 2) >> 2;
         let beta = BETA[qp];
-        if plane == PlaneIndex::Y {
+        if plane == PlaneIndex::Y && sizes[0].iter().any(|&s| s <= NARROW_BLOCK) {
+            narrow_luma_edge(picture, (x, y), horizontal, beta, tc);
+        } else if plane == PlaneIndex::Y {
             let lengths = [
                 if sizes[0][0] >= LARGE_BLOCK && !boundary {
                     LONG_REACH
@@ -116,6 +127,69 @@ fn edge(
                 store(picture, plane, x, y, horizontal, &samples);
             }
         }
+    }
+}
+
+/// The luma edges between the intra sub-partitions `split` of `cu`
+/// narrower than a grid cell (§8.8.3.3: transform block edges on the
+/// 4-sample grid, intra strength 2, luma only), on the 8 lines from row
+/// `y` (vertical edges), or all of them on the CU's first row band
+/// (horizontal edges).
+fn sub_partition_edges(
+    picture: &mut Picture,
+    qp: u32,
+    (cu, split): (&nc_encoder::Block, crate::isp::Split),
+    y: usize,
+    horizontal: bool,
+) {
+    const INTRA_STRENGTH: usize = 2;
+    let qp = qp as usize;
+    let tc = (TC[qp + 2 * (INTRA_STRENGTH - 1)] + 2) >> 2;
+    let beta = BETA[qp];
+    let parts = crate::isp::parts(cu, split);
+    match (split, horizontal) {
+        (crate::isp::Split::Vertical, false) => {
+            for part in &parts[1..] {
+                narrow_luma_edge(picture, (part.x, y), false, beta, tc);
+            }
+        }
+        (crate::isp::Split::Horizontal, true) if y == cu.y => {
+            for part in &parts[1..] {
+                for x in (cu.x..cu.x + cu.width()).step_by(EDGE_LINES) {
+                    narrow_luma_edge(picture, (x, part.y), true, beta, tc);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The one-sample weak luma filter across the 8 lines from `(x, y)`, two
+/// segments deciding separately (`nc_dsp::vvc_deblock_luma` at reach 1).
+fn narrow_luma_edge(
+    picture: &mut Picture,
+    (x, y): (usize, usize),
+    horizontal: bool,
+    beta: i32,
+    tc: i32,
+) {
+    for segment in [0, SEGMENT] {
+        let (sx, sy) = if horizontal {
+            (x + segment, y)
+        } else {
+            (x, y + segment)
+        };
+        let lines = gather::<SEGMENT, 8>(picture, PlaneIndex::Y, sx, sy, horizontal);
+        // p3..q3 in the middle of the kernel's p7..q7 rows; the outer
+        // samples are never read at reach 1.
+        let mut rows = lines.map(|line| {
+            let mut row = [0; 16];
+            row[4..12].copy_from_slice(&line);
+            row
+        });
+        nc_dsp::vvc_deblock_luma(&mut rows, beta, tc, [NARROW_REACH; 2]);
+        let lines = rows.map(|row| std::array::from_fn::<u8, 8, _>(|i| row[4 + i]));
+        store(picture, PlaneIndex::Y, sx, sy, horizontal, &lines);
     }
 }
 

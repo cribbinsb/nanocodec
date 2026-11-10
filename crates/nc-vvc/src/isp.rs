@@ -38,11 +38,10 @@ impl Split {
 /// for 4x8 and 8x4 CUs, which our quadtree never makes).
 pub(crate) const PARTS: usize = 4;
 
-/// log2 of the smallest sub-partition side the encoder makes: the 8x8
-/// neighbour grid (`motion::GRID_SIZE`) records each transform block and
-/// deblocks its edges, so a 32x32 CU is the only one split (a 16x16 CU's
-/// 4-sample strips would need a 4-sample grid and the length-1 luma filter).
-const MIN_PART_LOG2: u8 = 3;
+/// log2 of the smallest sub-partition side we make: 4-sample strips of a
+/// 16x16 CU (an 8x8 CU's 2-sample ones would predict 4 wide and transform
+/// 2 wide, §8.4.5.1, which we do not implement).
+const MIN_PART_LOG2: u8 = 2;
 
 /// Whether CU `cu` signals `intra_subpartitions_mode_flag` (§7.3.11.5:
 /// no side above `MaxTbSizeY`, more than 16 samples).
@@ -302,7 +301,8 @@ mod tests {
         let columns = parts(&cu, Split::Vertical);
         assert_eq!(columns[3], Block::rect(56, 64, 3, 5));
         assert!(supported(&cu));
-        assert!(!supported(&Block::square(0, 0, 4)) && signalled(&Block::square(0, 0, 3)));
+        assert!(supported(&Block::square(0, 0, 4)) && !supported(&Block::square(0, 0, 3)));
+        assert!(signalled(&Block::square(0, 0, 3)));
         assert!(!signalled(&Block::square(0, 0, 2)) && !signalled(&Block::square(0, 0, 6)));
     }
 

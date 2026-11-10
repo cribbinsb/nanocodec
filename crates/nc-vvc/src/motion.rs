@@ -109,12 +109,16 @@ struct Cell {
     skip: bool,
     /// The CU (split contexts; its position is unused).
     cu: Block,
-    /// The transform unit holding this cell (deblocking edges and lengths,
-    /// §8.8.3: `transform_tree`).
+    /// The transform unit holding this cell (the deblocking walk's edges,
+    /// §8.8.3: `transform_tree`); a CU whose intra sub-partitions are
+    /// narrower than a cell is one unit here.
     tu: Block,
-    /// The CU's luma units are intra sub-partitions: its chroma is one
-    /// transform block (`cu`), and the edges between them are luma only.
-    isp: bool,
+    /// The width and height of the luma transform blocks in this cell
+    /// (deblocking filter lengths): `tu`'s, or a sub-partition's.
+    transform: (usize, usize),
+    /// The CU's intra sub-partitions: its chroma is one transform block
+    /// (`cu`), and the edges between them are luma only.
+    isp: Option<crate::isp::Split>,
     intra_mode: u8,
     /// Coded coefficients of this cell's transform unit, by plane.
     nonzero: [bool; 3],
@@ -207,6 +211,15 @@ impl MotionGrid {
     pub(crate) fn transform_unit(&self, x: usize, y: usize) -> Option<Block> {
         self.get(x as isize, y as isize).map(|c| c.tu)
     }
+
+    /// The intra sub-partitions of the CU at luma sample `(x, y)`, if it
+    /// is coded with sub-partitions narrower than a cell (the deblocking
+    /// walk filters the edges between them itself).
+    pub(crate) fn narrow_sub_partitions(&self, x: usize, y: usize) -> Option<crate::isp::Split> {
+        self.get(x as isize, y as isize)
+            .filter(|c| c.tu == c.cu)
+            .and_then(|c| c.isp)
+    }
     pub(crate) fn deblocking_edge(
         &self,
         x: usize,
@@ -227,7 +240,7 @@ impl MotionGrid {
             std::array::from_fn(|ch| {
                 u8::from(p.nonzero[ch] || q.nonzero[ch] || (ch == 0 && motion))
             })
-        } else if q.isp && p.cu == q.cu {
+        } else if q.isp.is_some() && p.cu == q.cu {
             // Between sub-partitions: no chroma edge (§8.8.3.3).
             [2, 0, 0]
         } else {
@@ -235,10 +248,16 @@ impl MotionGrid {
         };
         // The transform blocks across the edge set the filter lengths:
         // luma's, and chroma's (a sub-partitioned CU's chroma is the CU's).
-        let across = |tu: Block| if horizontal { tu.height() } else { tu.width() };
-        let chroma = |c: Cell| across(if c.isp { c.cu } else { c.tu });
+        let across = |(w, h): (usize, usize)| if horizontal { h } else { w };
+        let chroma = |c: Cell| {
+            let block = if c.isp.is_some() { c.cu } else { c.tu };
+            across((block.width(), block.height()))
+        };
         Some((
-            [[across(p.tu), across(q.tu)], [chroma(p), chroma(q)]],
+            [
+                [across(p.transform), across(q.transform)],
+                [chroma(p), chroma(q)],
+            ],
             strengths,
         ))
     }
@@ -364,7 +383,19 @@ impl MotionGrid {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => Some(mv),
         };
-        for &(tu, nonzero) in units.as_slice() {
+        // Sub-partitions narrower than a cell are recorded as their CU.
+        let narrow = units
+            .as_slice()
+            .iter()
+            .any(|(tu, _)| tu.width().min(tu.height()) < GRID_SIZE);
+        let whole = [(
+            *block,
+            [units.as_slice().iter().any(|(_, f)| f[0]), false, false],
+        )];
+        let cells = if narrow { &whole[..] } else { units.as_slice() };
+        let transform = units.as_slice()[0].0;
+        for &(tu, nonzero) in cells {
+            let transform = if narrow { transform } else { tu };
             for y in tu.y / GRID_SIZE..(tu.y + tu.height()) / GRID_SIZE {
                 for x in tu.x / GRID_SIZE..(tu.x + tu.width()) / GRID_SIZE {
                     self.cells[y * self.cols + x] = Some(Cell {
@@ -372,6 +403,7 @@ impl MotionGrid {
                         skip,
                         cu: *block,
                         tu,
+                        transform: (transform.width(), transform.height()),
                         isp: units.isp(),
                         intra_mode,
                         nonzero,

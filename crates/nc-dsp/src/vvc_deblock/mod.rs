@@ -87,7 +87,9 @@ fn short_filter(row: &mut [u8; 16], tc: i32, strong: bool, second: [bool; 2]) {
 }
 
 /// Filter four rows across a luma edge. Each row is p7..p0,q0..q7.
-/// `lengths` contains the maximum P/Q reach (3 or 7 samples).
+/// `lengths` contains the maximum P/Q reach (3 or 7 samples), or 1 on both
+/// sides beside a transform block 4 samples across (§8.8.3.3: only the
+/// weak filter of p0 and q0, which reads p2..q2).
 /// # Panics
 /// If a reach is outside the supported square-block subset.
 pub fn vvc_deblock_luma(edge: &mut [[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) {
@@ -114,7 +116,7 @@ enum LumaFilter {
 }
 
 fn decision(edge: &[[u8; 16]; 4], beta: i32, tc: i32, lengths: [usize; 2]) -> LumaFilter {
-    assert!(lengths.iter().all(|&n| n == 3 || n == 7));
+    assert!(lengths == [1, 1] || lengths.iter().all(|&n| n == 3 || n == 7));
     let terms = [&edge[0], &edge[3]].map(|row| {
         let (p, q) = sides(row);
         LineTerms::new(&p, &q, lengths)
@@ -196,13 +198,15 @@ fn decide(lines: &[LineTerms; 2], beta: i32, tc: i32, lengths: [usize; 2]) -> Lu
     if dp + dq >= beta {
         return LumaFilter::None;
     }
-    let strong = lines
-        .iter()
-        .all(|l| l.smooth(2 * (l.dp + l.dq), false, beta, tc));
+    let reach = lengths[0].min(lengths[1]);
+    let strong = reach > 2
+        && lines
+            .iter()
+            .all(|l| l.smooth(2 * (l.dp + l.dq), false, beta, tc));
     let threshold = (beta + (beta >> 1)) >> 3;
     LumaFilter::Short {
         strong,
-        second: [dp < threshold, dq < threshold],
+        second: [reach > 1 && dp < threshold, reach > 1 && dq < threshold],
     }
 }
 
