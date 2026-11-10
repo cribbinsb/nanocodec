@@ -12,6 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from ..cachefile import write_atomic
 from ..codecs import Codec
 from ..config import Paths
 from .activity import Activity, ToolLimits, compare_activity
@@ -40,8 +41,7 @@ def stream_activity(stream: Path, codec: Codec, paths: Paths, cache: Path) -> di
     else:
         from .avc_tools import avc_activity
         activity = avc_activity(stream, codec, paths)
-    cache.mkdir(parents=True, exist_ok=True)
-    cached.write_text(json.dumps({k: v.to_json() for k, v in activity.items()}))
+    write_atomic(cached, json.dumps({k: v.to_json() for k, v in activity.items()}))
     return activity
 
 

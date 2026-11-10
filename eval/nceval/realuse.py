@@ -48,8 +48,9 @@ from . import jreal
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
-                  clip_targets, write_atomic,
+                  clip_targets,
                   curve_points, overshoot)
+from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import replay_buffer
 from .framepipe import ProcessFailed
 from .framestats import probe_frames
@@ -504,8 +505,7 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
             "weaknesses": jreal.weaknesses(summary, per_clip)}
         print(f"== {label} vs {anchor.name}\n{format_summary(summary)}", flush=True)
     out = board_dir(paths, clipset) / f"{row.encoder}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(record, indent=1))
+    write_atomic(out, json.dumps(record, indent=1))
     return record
 
 
@@ -652,19 +652,15 @@ def buffer_replay(bench: Bench, point: Point) -> dict:
         return {k: result[k] for k in ("kbps", "overruns", "max_fullness")}
     identity = bench.identity(point.family, point.clip, point.label, scored=False)
     cache = bench.point_dir(point.family, point.clip) / f"buffer-{point.label}-{identity}.json"
-    if cache.is_file():
-        return json.loads(cache.read_text())
-    stream = cache.with_suffix(point.family.codec.bitstream_suffix)
-    try:
-        bench.encode(point, stream)
-        sizes = [f.bytes * 8 for f in probe_frames(stream, bench.paths)]
-    finally:
-        stream.unlink(missing_ok=True)
-    replay = replay_buffer(sizes, point.kbps * 1000.0, point.clip.fps, BUFFER_MS)
-    result = {"kbps": bench.rate_kbps_from_sizes(point, sizes), "overruns": replay.overruns,
-              "max_fullness": replay.max_fullness}
-    write_atomic(cache, json.dumps(result))
-    return result
+
+    def replay() -> dict:
+        with sibling_temp(cache, point.family.codec.bitstream_suffix) as stream:
+            bench.encode(point, stream)
+            sizes = [f.bytes * 8 for f in probe_frames(stream, bench.paths)]
+        bucket = replay_buffer(sizes, point.kbps * 1000.0, point.clip.fps, BUFFER_MS)
+        return {"kbps": bench.rate_kbps_from_sizes(point, sizes), "overruns": bucket.overruns,
+                "max_fullness": bucket.max_fullness}
+    return get_or_create(cache, read_json, replay, json.dumps)
 
 
 def compliance_check(args: argparse.Namespace) -> dict:

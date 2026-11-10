@@ -52,6 +52,7 @@ from scipy.stats import kendalltau, spearmanr
 from . import tune
 from .bdrate import bd_rate
 from .budget import check as check_budget, point_cpu_seconds
+from .cachefile import entry_lock, identity_cached, publish, sibling_temp
 from .codecs import Codec
 from .config import find_tool, load_paths
 from .fingerprint import clip_fingerprint, measurement_fingerprint
@@ -116,35 +117,25 @@ def downscaled(clip: tune.ClipRef, height: int, frames: int) -> tune.ClipRef:
     directory = load_paths().data_root / "work" / "search-infra" / f"clips{height}"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{clip.name}_{height}p_{frames}f.yuv"
-    if not path.is_file() or path.stat().st_size != width * height * 3 // 2 * frames:
-        pending = path.with_suffix(".pending")
-        subprocess.run([str(find_tool("ffmpeg", load_paths())), "-nostdin", "-v", "error",
-                        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s",
-                        f"{clip.width}x{clip.height}", "-r", f"{clip.fps:g}", "-i", str(clip.yuv),
-                        "-frames:v", str(frames), "-vf", f"scale={width}:{height}:flags=lanczos",
-                        "-f", "rawvideo", "-pix_fmt", "yuv420p", "-y", str(pending)], check=True)
-        pending.replace(path)
+    complete = lambda: path.is_file() and path.stat().st_size == width * height * 3 // 2 * frames
+    if not complete():
+        with entry_lock(path):
+            if not complete():
+                with sibling_temp(path, ".yuv") as pending:
+                    subprocess.run([str(find_tool("ffmpeg", load_paths())), "-nostdin", "-v",
+                                    "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s",
+                                    f"{clip.width}x{clip.height}", "-r", f"{clip.fps:g}",
+                                    "-i", str(clip.yuv), "-frames:v", str(frames),
+                                    "-vf", f"scale={width}:{height}:flags=lanczos", "-f",
+                                    "rawvideo", "-pix_fmt", "yuv420p", "-y", str(pending)],
+                                   check=True)
+                    publish(pending, path)
     scale = width * height / (clip.width * clip.height)
     return replace(clip, yuv=path, width=width, height=height, frames=frames,
                    source_kbps=clip.source_kbps * scale)
 
 
 # ------------------------------------------------------------------ points
-
-
-def _cached(path: Path, identity: dict, compute):
-    """A JSON value cached at `path` under `identity` (recomputed if it differs)."""
-    identity = json.loads(json.dumps(identity, sort_keys=True))
-    if path.is_file():
-        cached = json.loads(path.read_text())
-        if cached["identity"] == identity:
-            return cached["value"]
-    value = compute()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = path.with_suffix(".pending")
-    pending.write_text(json.dumps({"identity": identity, "value": value}) + "\n")
-    pending.replace(path)
-    return value
 
 
 def _key(identity: dict) -> str:
@@ -176,7 +167,7 @@ def measure_point(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, frames
                     **{k: [r[k] for r in rows] for k in ("psnr_y", "psnr_u", "psnr_v", "vmaf_v1")}}
         finally:
             stream.unlink(missing_ok=True)
-    return _cached(path, identity, compute)
+    return identity_cached(path, identity, compute)
 
 
 def anchor_grid(binary: Path, codec: Codec, clip: tune.ClipRef, frames: int,
@@ -190,8 +181,9 @@ def anchor_grid(binary: Path, codec: Codec, clip: tune.ClipRef, frames: int,
     path = study_root(codec) / "grids" / f"{clip.name}-{_key(identity)}.json"
     if not calibrate:
         return json.loads(path.read_text())["value"] if path.is_file() else None
-    work = study_root(codec) / "tmp" / f"grid-{clip.name}"
-    return _cached(path, identity, lambda: tune.calibrate_quantizers(
+    # Keyed like the entry: two binaries calibrating one clip never share it.
+    work = study_root(codec) / "tmp" / f"grid-{clip.name}-{_key(identity)}"
+    return identity_cached(path, identity, lambda: tune.calibrate_quantizers(
         binary, codec, clip, frames, {}, work, tune.GatePolicy.SAMPLE))
 
 
@@ -236,7 +228,7 @@ def frame_instructions(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, f
             for f in work.iterdir():
                 f.unlink()
             work.rmdir()
-    return _cached(path, identity, compute)
+    return identity_cached(path, identity, compute)
 
 
 # ------------------------------------------------------------------ measure

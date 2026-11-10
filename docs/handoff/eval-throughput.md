@@ -61,6 +61,17 @@ re-baseline.
   recon/reference at encoded geometry, no ffmpeg. `--vmaf-display` keeps the
   1080p protocol (revision 4, old namespace, identical numbers). XPSNR opt-in
   for native runs.
+- Shared-cache concurrency (`cachefile.py`): two agents needing one point at
+  once (a shared anchor) used to share its stream file, giving spurious
+  conformance failures and missing files. Every temporary is now private
+  (`sibling_temp`), every cache write atomic (`write_atomic`), and computing
+  an entry holds `flock` on `<entry>.lock`, so a second requester waits and
+  reuses the result (`get_or_create`, `identity_cached`): cbr/realuse points,
+  rate and buffer probes, screen grids and points, fidelity caches; sweeps
+  and remeasure lock per curve version (`curve_work`), and version cleanup
+  skips a locked one. Rule: take an entry lock before CPU slots, never two
+  in one thread. The results DB was already safe (WAL, busy timeout,
+  transactions); the verified-stream cache already wrote unique temporaries.
 
 ## Next
 

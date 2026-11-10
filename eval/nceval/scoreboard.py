@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import report, tune
+from .cachefile import write_atomic
 from .clips import ClipSet, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool
@@ -164,8 +165,7 @@ def instruction_cost(row: Row, paths: Paths, measure_new: bool = True) -> Cost |
     paths.work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nc-scoreboard-", dir=paths.work) as work:
         cost = tune.instruction_cost(binary, row.codec, overrides, Path(work))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
+    write_atomic(path, json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
     return Cost(cost, True)
 
 
@@ -222,8 +222,7 @@ def save_row_state(row: Row, signature: str, clips: ClipSet, sweep: Sweep, cfg: 
                    paths: Paths) -> None:
     encoder = resolve_encoder(row.encoder)
     path = row_state_path(row.encoder, paths)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"signature": signature, "fingerprints": {
+    write_atomic(path, json.dumps({"signature": signature, "fingerprints": {
         c.name: sweep.fingerprint(encoder, cfg, c) for c in clips.clips}}))
 
 
@@ -384,8 +383,7 @@ def anchor_instruction_cost(name: str, paths: Paths,
         keys.append(totals[0] / 1e6)
         per_frame.append((totals[1] - totals[0]) / tune.COST_P_FRAMES / 1e6)
     cost = tune.InstructionCost(sum(per_frame) / len(per_frame), sum(keys) / len(keys))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
+    write_atomic(path, json.dumps({"identity": identity, "p": cost.p, "key": cost.key}))
     return cost
 
 
@@ -465,7 +463,7 @@ def rewrite_status(status: Path, section: str) -> None:
         text = head + block + rest.split(STATUS_END, 1)[1]
     else:
         text = text.rstrip("\n") + "\n\n" + block + "\n"
-    status.write_text(text)
+    write_atomic(status, text)
 
 
 def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
@@ -499,8 +497,7 @@ def run(paths: Paths, db: ResultsDb, commit: str, status: Path | None,
     page += "\n" + render_context(context_tables(db, clips, fingerprint_of), anchor_costs,
                                   jetson)
     out = paths.data_root / "reports" / f"scoreboard-{when.replace(' ', '-').replace(':', '')}.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page + "\n")
+    write_atomic(out, page + "\n")
     if status is not None:
         rewrite_status(status, page)
     print(page)

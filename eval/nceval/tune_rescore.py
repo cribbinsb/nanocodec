@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import conformance, metrics, tune
+from .cachefile import write_atomic
 from .codecs import Codec
 from .config import Paths, load_paths
 from .diskguard import check_disk
@@ -120,10 +121,7 @@ def rescore(binary: Path, codec: Codec, work: Path, output: Path, paths: Paths |
     planned = {f"{p['clip'].name}:q{p['manifest']['quantizer']}" for p in points}
     _require(set(result['points']) <= planned, 'V1 cache contains unplanned points')
     def save():
-        output.parent.mkdir(parents=True, exist_ok=True)
-        pending = output.with_suffix(output.suffix + '.pending')
-        pending.write_text(json.dumps(result, indent=2) + '\n')
-        pending.replace(output)
+        write_atomic(output, json.dumps(result, indent=2) + '\n')
     save()
     for point in points:
         clip, manifest = point['clip'], point['manifest']

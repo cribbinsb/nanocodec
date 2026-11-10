@@ -79,6 +79,7 @@ from .config import load_paths
 from .fingerprint import measurement_fingerprint
 from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes,
                      point_cpu_seconds)
+from .cachefile import identity_cached
 from .gatepolicy import GatePolicy, file_sha256
 from .jreal import K_CPU
 from .stages import (ALL_FOUR, MARGIN_SIGMAS, METRICS, PART_FILL, STAGES, VAL_STAGES, Stage,
@@ -101,20 +102,10 @@ class Side:
 
 
 def _cached(kind: str, codec: Codec, clip: tune.ClipRef, identity: dict, compute):
-    """A small JSON result cached by its identity (round-tripped for exact comparison)."""
-    identity = json.loads(json.dumps(identity, sort_keys=True))
+    """A small JSON result cached by its identity, computed once however many ask."""
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     path = cache_root() / codec.value / f"{kind}-{clip.name}-{key[:20]}.json"
-    if path.is_file():
-        record = json.loads(path.read_text())
-        if record["identity"] == identity:
-            return record["value"]
-    value = compute()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = path.with_suffix(".pending")
-    pending.write_text(json.dumps({"identity": identity, "value": value}))
-    pending.replace(path)
-    return value
+    return identity_cached(path, identity, compute)
 
 
 def _clip_identity(clip: tune.ClipRef, frames: int) -> dict:

@@ -40,6 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .cachefile import entry_lock, entry_lock_if_free, publish, sibling_temp, write_atomic
 from .clips import Clip
 from .codecs import Codec
 from .conformance import DECODERS, GateResult, gate_stream
@@ -261,8 +262,20 @@ class Sweep:
                                     self.platform, fingerprint,
                                     failures_count_as_current=not cfg.retry_failed):
             return "current"
+        work = curve_work(self.paths, encoder, cfg, clip, fingerprint)
+        # Two agents sweeping one curve (a shared anchor) would clear each
+        # other's rows and share its stream files: the second waits, then
+        # finds the curve current.
+        with entry_lock(work):
+            if self.db.curve_is_current(encoder.name, cfg.structure_tag, clip.name, frames,
+                                        self.platform, fingerprint,
+                                        failures_count_as_current=not cfg.retry_failed):
+                return "current"
+            return self._measure_curve(encoder, clip, cfg, frames, fingerprint, work)
+
+    def _measure_curve(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
+                       frames: int, fingerprint: str, work: Path) -> str:
         check_disk(self.paths.work)
-        work = self.paths.work / encoder.name / cfg.structure_tag / clip.name / fingerprint
         _remove_other_versions(work)
 
         rates = self._estimate_rates(encoder, clip, cfg, frames, work)
@@ -353,26 +366,25 @@ class Sweep:
         bitstream = work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
         recon_missing = encoder.verify_recon() and not _recon_md5_path(bitstream).is_file()
         if not bitstream.is_file() or recon_missing:
-            # Encode to a temporary name and rename on success, so an
+            # Encode to a private temporary name and rename on success, so an
             # interrupted run never leaves a truncated stream in the cache.
-            partial = bitstream.with_name("partial-" + bitstream.name)
-            job = EncodeJob(clip=clip, quantizer=quantizer, structure=cfg.structure_for(clip),
-                            frames=frames, bitstream=partial)
-            encoder.check_job(job)
-            label = f"{encoder.name}/{clip.name}/q{quantizer}"
-            if encoder.verify_recon():
-                recon = Md5Sink()
-                with cpu_slots(1):
-                    encode_streamed(lambda path: encoder.command(replace(job, recon=Path(path)),
-                                                                 self.paths),
-                                    YuvFormat(clip.width, clip.height), [recon])
-                pending = _recon_md5_path(bitstream).with_suffix(".pending")
-                pending.write_text(json.dumps(recon.digests))
-                pending.replace(_recon_md5_path(bitstream))
-            else:
-                with cpu_slots(1):
-                    _run(encoder.command(job, self.paths), label)
-            partial.rename(bitstream)
+            with sibling_temp(bitstream, encoder.codec.bitstream_suffix) as partial:
+                job = EncodeJob(clip=clip, quantizer=quantizer,
+                                structure=cfg.structure_for(clip), frames=frames,
+                                bitstream=partial)
+                encoder.check_job(job)
+                label = f"{encoder.name}/{clip.name}/q{quantizer}"
+                if encoder.verify_recon():
+                    recon = Md5Sink()
+                    with cpu_slots(1):
+                        encode_streamed(lambda path: encoder.command(
+                            replace(job, recon=Path(path)), self.paths),
+                            YuvFormat(clip.width, clip.height), [recon])
+                    write_atomic(_recon_md5_path(bitstream), json.dumps(recon.digests))
+                else:
+                    with cpu_slots(1):
+                        _run(encoder.command(job, self.paths), label)
+                publish(partial, bitstream)
         kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
         return bitstream, kbps
 
@@ -446,12 +458,24 @@ class Sweep:
         return True
 
 
+def curve_work(paths: Paths, encoder: EncoderAdapter, cfg: SweepConfig, clip: Clip,
+               fingerprint: str) -> Path:
+    """One curve version's stream cache; `entry_lock(curve_work(...))` guards it."""
+    return paths.work / encoder.name / cfg.structure_tag / clip.name / fingerprint
+
+
 def _remove_other_versions(work: Path) -> None:
-    """Keep one fingerprint directory per curve: older versions are stale."""
+    """Keep one fingerprint directory per curve: older versions are stale.
+
+    A version another run is measuring right now (its curve lock is held) is
+    left alone; it goes on a later sweep.
+    """
     if work.parent.is_dir():
         for sibling in work.parent.iterdir():
             if sibling != work and sibling.is_dir():
-                shutil.rmtree(sibling, ignore_errors=True)
+                with entry_lock_if_free(sibling) as free:
+                    if free:
+                        shutil.rmtree(sibling, ignore_errors=True)
 
 
 def _recon_md5_path(bitstream: Path) -> Path:

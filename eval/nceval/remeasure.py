@@ -31,6 +31,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from .cachefile import entry_lock
 from .clips import Clip
 from .encoders.base import EncoderAdapter
 from .gatepolicy import combination_key, standard_decoders_needed
@@ -38,7 +39,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
-from .sweep import BUDGET_PART_FILL, Sweep, SweepConfig, payload_bytes
+from .sweep import BUDGET_PART_FILL, Sweep, SweepConfig, curve_work, payload_bytes
 
 
 @dataclass(frozen=True)
@@ -103,13 +104,15 @@ class Remeasure:
         source, points = found
         frames = points[0][1]
         fingerprint = self.sweep.fingerprint(encoder, self.cfg, clip)
-        db = self.sweep.db
-        db.clear_curve(encoder.name, self.cfg.structure_tag, clip.name, frames, self.sweep.platform,
-                       fingerprint)
-        if encoder.verify_recon():
-            passed = self._reencode(encoder, clip, [q for q, _, _ in points], frames, fingerprint)
-        else:
-            passed = self._rescore(encoder, clip, source, points, fingerprint)
+        work = curve_work(self.sweep.paths, encoder, self.cfg, clip, fingerprint)
+        with entry_lock(work):  # the same curve lock a sweep takes
+            self.sweep.db.clear_curve(encoder.name, self.cfg.structure_tag, clip.name, frames,
+                                      self.sweep.platform, fingerprint)
+            if encoder.verify_recon():
+                passed = self._reencode(encoder, clip, [q for q, _, _ in points], frames,
+                                        fingerprint, work)
+            else:
+                passed = self._rescore(encoder, clip, source, points, fingerprint)
         return f"done {encoder.name}/{clip.name}: {len(points)} points" + (
             "" if passed else " (CONFORMANCE FAILURES)")
 
@@ -161,8 +164,7 @@ class Remeasure:
         return passed
 
     def _reencode(self, encoder: EncoderAdapter, clip: Clip, quantizers: list[int], frames: int,
-                  fingerprint: str) -> bool:
-        work = self.sweep.paths.work / encoder.name / self.cfg.structure_tag / clip.name / fingerprint
+                  fingerprint: str, work: Path) -> bool:
         combination = combination_key(fingerprint, {}, clip.name)
         return all([self.sweep._measure_point(
             encoder, clip, self.cfg, q, frames, work, fingerprint,

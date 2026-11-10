@@ -90,6 +90,7 @@ from statistics import geometric_mean
 import optuna
 
 from .bdrate import bd_rate
+from .cachefile import write_atomic
 from .clips import MAX_FRACTION_OF_SOURCE_BITRATE
 from .codecs import Codec
 from .config import find_tool, load_paths
@@ -447,10 +448,8 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             "recon_sha256": recon_sha256,
             **fields,
         }
-        record = kept.with_suffix(kept.suffix + ".json")
-        pending = record.with_suffix(record.suffix + ".pending")
-        pending.write_text(json.dumps(manifest, indent=2) + "\n")
-        pending.replace(record)
+        write_atomic(kept.with_suffix(kept.suffix + ".json"),
+                     json.dumps(manifest, indent=2) + "\n")
 
     if keep_streams:
         gate = GatePolicy.FULL
@@ -794,10 +793,8 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
                           extend_noise_range=extend_noise_range,
                           metric_profile=metric_profile, keep_streams=keep_streams, gate=gate,
                           fixed_grid=fixed_grid)
-    pending = checkpoint.with_suffix(".pending")
-    pending.write_text(json.dumps({"identity": key,
+    write_atomic(checkpoint, json.dumps({"identity": key,
         "curve": curve_record(curve, metric_profile)}, indent=2) + "\n")
-    pending.replace(checkpoint)
     return curve
 
 

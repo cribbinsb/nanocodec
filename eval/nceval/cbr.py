@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .bdrate import bd_rate
+from .cachefile import entry_lock, get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_quality
 from .clips import Clip, load_clipset
 from .codecs import Codec
@@ -321,14 +322,13 @@ class Bench:
         point = Point(family, clip, qp=qp)
         cache = self.point_dir(family, clip) / f"rate-{point.label}-" \
             f"{self.identity(family, clip, point.label, scored=False)}.json"
-        if cache.is_file():
-            return json.loads(cache.read_text())["kbps"]
-        out = cache.with_suffix(family.codec.bitstream_suffix)
-        self.encode(point, out)
-        kbps = self.rate_kbps(point, out)
-        out.unlink()
-        write_atomic(cache, json.dumps({"kbps": kbps}))
-        return kbps
+
+        def encode() -> float:
+            with sibling_temp(cache, family.codec.bitstream_suffix) as out:
+                self.encode(point, out)
+                return self.rate_kbps(point, out)
+        return get_or_create(cache, lambda path: read_json(path, "kbps"), encode,
+                             lambda kbps: json.dumps({"kbps": kbps}))
 
     def result_path(self, point: Point) -> Path:
         return self.point_dir(point.family, point.clip) / \
@@ -348,22 +348,42 @@ class Bench:
         it encodes and hash-checked against both standard decoders and our
         own decoder; anchors, which output no reconstruction, are scored from
         the first standard decoder during the gate. Only the bitstream is
-        written, and it is deleted once its packet sizes are read.
+        written, to a private temporary name, and it is deleted once its
+        packet sizes are read. Concurrent requests for one point (two
+        agents' screens sharing an anchor) encode it once (nceval.cachefile).
         """
-        family, clip = point.family, point.clip
         result_path = self.result_path(point)
-        if result_path.is_file():
-            cached = json.loads(result_path.read_text())
-            # A sample-gated point is re-gated when this run needs the standard decoders.
-            if not point.standard or cached.get("gate_level") != GateLevel.OWN_DECODER:
+        cached = self._reusable(point, result_path)
+        if cached is not None:
+            return cached
+        with entry_lock(result_path):
+            cached = self._reusable(point, result_path)
+            if cached is not None:
                 return cached
+            result = self._measure_uncached(point, result_path)
+            write_atomic(result_path, json.dumps(result, indent=1))
+            return result
+
+    @staticmethod
+    def _reusable(point: Point, result_path: Path) -> dict | None:
+        """The cached result, unless missing or this run needs a stronger gate."""
+        cached = read_json(result_path)
+        # A sample-gated point is re-gated when this run needs the standard decoders.
+        if cached is None or (point.standard
+                              and cached.get("gate_level") == GateLevel.OWN_DECODER):
+            return None
+        return cached
+
+    def _measure_uncached(self, point: Point, result_path: Path) -> dict:
+        family, clip = point.family, point.clip
         check_disk(self.paths.work)
         fmt = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
-        stream = result_path.with_suffix(family.codec.bitstream_suffix)
         # Our CBR encodes log the key loan still outstanding at the end.
-        rate_log = result_path.with_suffix(".rate.csv") if family.own and point.kbps else None
-        try:
+        log_rate = family.own and bool(point.kbps)
+        with sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
+                sibling_temp(result_path, ".rate.csv") as rate_csv:
+            rate_log = rate_csv if log_rate else None
             if family.own:
                 outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log),
                                     stream,
@@ -383,10 +403,6 @@ class Bench:
             frames = probe_frames(stream, self.paths)
             sizes = [f.bytes * 8 for f in frames]
             loan_bits = final_key_loan_bits(rate_log) if rate_log else None
-        finally:
-            stream.unlink(missing_ok=True)
-            if rate_log:
-                rate_log.unlink(missing_ok=True)
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
                            measured.summary["psnr_yuv"], measured.per_frame,
                            measured.summary["vmaf_v1"],
@@ -396,7 +412,6 @@ class Bench:
         if self.metric_set == "real":
             add_real_series(result, measured, [f.frame_type == "I" for f in frames])
         result["gate_level"] = gate.level
-        write_atomic(result_path, json.dumps(result, indent=1))
         return result
 
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
@@ -404,13 +419,6 @@ class Bench:
             raise RuntimeError(f"{point.family.name} {point.clip.name}: ffprobe saw "
                                f"{len(sizes)} packets, expected {self.frames}")
         return sum(sizes) * point.clip.fps / self.frames / 1000.0
-
-
-def write_atomic(path: Path, text: str) -> None:
-    """Write a cache file whole or not at all (runs may be interrupted)."""
-    partial = path.with_suffix(".tmp")
-    partial.write_text(text)
-    partial.rename(path)
 
 
 def final_key_loan_bits(rate_log: Path) -> int:

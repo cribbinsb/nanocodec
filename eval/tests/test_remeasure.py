@@ -43,6 +43,7 @@ def test_anchor_streams_are_rescored_never_reencoded(tmp_path):
     (kept / "q030-30f.ivf").write_bytes(b"x" * 100)  # q40's stream is gone: dropped
     sweep = MagicMock()
     sweep.fingerprint.return_value = "new"
+    sweep.paths.work = tmp_path / "work"  # where the curve lock lives
     sweep._check_and_measure.return_value = True
     encoder = SimpleNamespace(name="svtav1-m12", codec=Codec.AV1, verify_recon=lambda: False)
     clip = Clip("clip", tmp_path / "clip.yuv", 16, 16, 30, 30, 2000, "static", "val")
