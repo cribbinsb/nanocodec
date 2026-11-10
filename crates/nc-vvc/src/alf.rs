@@ -15,8 +15,9 @@
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{Picture, PlaneIndex, PlaneView, decode::Result};
 use nc_dsp::{
-    Dsp, VVC_ALF_BLOCK as BLOCK, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
-    VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS as TAPS,
+    Dsp, VVC_ALF_BLOCK as BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS,
+    VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES,
+    VVC_ALF_TAPS as TAPS,
 };
 
 /// Fixed filter sets a CTB may choose (`alf_luma_fixed_filter_idx`, 4 bypass bits).
@@ -338,12 +339,13 @@ impl Analysis<'_> {
         (rows, if reach == 0 { BOUNDARY_SHIFT } else { SHIFT })
     }
 
-    /// Filter CTB `ctb` with fixed `set` into `output`; `coefficients`
-    /// holds at least a CTB row's blocks.
+    /// Filter CTB `ctb` with the fixed set whose coefficients by class and
+    /// transpose are `set` into `output`; `coefficients` holds at least a
+    /// CTB row's blocks.
     fn filter_ctb(
         &self,
         (x0, y0, w, h): Ctb,
-        set: u8,
+        set: &SetCoefficients,
         coefficients: &mut [[i16; TAPS]],
         output: &mut nc_common::PlaneViewMut<'_>,
     ) {
@@ -352,7 +354,8 @@ impl Analysis<'_> {
             // Blocks keep their classes for four rows.
             if (y - y0).is_multiple_of(BLOCK) {
                 for (block, c) in coefficients.iter_mut().enumerate() {
-                    *c = self::coefficients(set, self.class(x0 + block * BLOCK, y));
+                    let class = self.class(x0 + block * BLOCK, y);
+                    *c = set[usize::from(class.index)][usize::from(class.transpose)];
                 }
             }
             let (rows, shift) = self.tap_rows(y);
@@ -369,10 +372,11 @@ impl Analysis<'_> {
     /// Apply each CTB's decision (raster order) to the luma of `picture`.
     pub(crate) fn apply(&self, picture: &mut Picture, decisions: &[CtbAlf]) {
         let mut output = picture.plane_mut(PlaneIndex::Y).view_mut();
+        let sets: Vec<SetCoefficients> = (0..FIXED_SETS as u8).map(set_coefficients).collect();
         let mut coefficients = vec![[0; TAPS]; self.ctu.div_ceil(BLOCK)];
         for (ctb, decision) in ctbs(self.width, self.height, self.ctu).zip(decisions) {
             if let Some(set) = *decision {
-                self.filter_ctb(ctb, set, &mut coefficients, &mut output);
+                self.filter_ctb(ctb, &sets[usize::from(set)], &mut coefficients, &mut output);
             }
         }
     }
@@ -394,10 +398,11 @@ impl Analysis<'_> {
         let weights = FIXED_FILTERS.map(|filter| filter_weights(&filter));
         let mut decisions: Vec<CtbAlf> = Vec::new();
         let plan = FilterPlan::new();
-        let mut gathered = std::array::from_fn(|_| Vec::new());
+        let mut samples = Vec::new();
+        let mut stats = vec![ClassStatistics::default(); CLASSES];
         for ctb in ctbs(self.width, self.height, self.ctu) {
-            let stats = self.statistics(ctb, &original, &mut gathered);
-            let changes = plan.set_changes(&stats, &weights);
+            self.statistics(ctb, &original, &mut samples, &mut stats);
+            let changes = plan.set_changes(self.dsp, &stats, &weights);
             let index = decisions.len();
             let left = (ctb.0 > 0).then(|| decisions[index - 1]);
             let up = (ctb.1 > 0).then(|| decisions[index - columns]);
@@ -416,35 +421,41 @@ impl Analysis<'_> {
         decisions
     }
 
-    /// Per-class tap-sum statistics of CTB `ctb` against `original`: the
-    /// sampled tap sums and errors are written into per-class columns
+    /// Per-class tap-sum statistics of CTB `ctb` against `original` into
+    /// `stats` (the Gram matrix only of classes with samples): the sampled
+    /// tap sums and errors are written into per-class runs of `samples`
     /// (counted first, so each sample is written once), whose Gram matrices
     /// are the statistics.
     fn statistics(
         &self,
         (x0, y0, w, h): Ctb,
         original: &PlaneView<'_>,
-        columns: &mut [Vec<i16>; VVC_ALF_GRAM_COLUMNS],
-    ) -> Vec<ClassStatistics> {
-        let mut stats = vec![ClassStatistics::default(); CLASSES];
+        samples: &mut Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
+        stats: &mut [ClassStatistics],
+    ) {
+        for stats in stats.iter_mut() {
+            stats.count = 0;
+        }
         let rows = (y0..y0 + h).step_by(STATS_ROW_STEP);
         for y in rows.clone() {
             for x in sampled_columns(x0, w, y).step_by(STATS_COLUMN_STEP) {
                 stats[usize::from(self.class(x, y).index)].count += 1;
             }
         }
-        // Each class a run of columns padded with zeros to whole kernel steps.
+        // Each class a run of samples padded with zeros to whole kernel steps.
         let mut starts = [0; CLASSES + 1];
         for class in 0..CLASSES {
             starts[class + 1] =
                 starts[class] + (stats[class].count as usize).next_multiple_of(VVC_ALF_GRAM_ALIGN);
         }
-        for column in columns.iter_mut() {
-            column.clear();
-            column.resize(starts[CLASSES], 0);
+        // Every sample is written below; only the padding needs clearing.
+        samples.resize(starts[CLASSES], [0; VVC_ALF_SAMPLE_LANES]);
+        for (class, stats) in stats.iter().enumerate() {
+            samples[starts[class] + stats.count as usize..starts[class + 1]]
+                .fill([0; VVC_ALF_SAMPLE_LANES]);
         }
         let mut next = starts;
-        let mut sums = [[0; VVC_ALF_SAMPLES]; TAPS];
+        let mut sums = [[0; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
         for y in rows {
             let (taps, _) = self.tap_rows(y);
             let source = original.row(y);
@@ -456,28 +467,27 @@ impl Analysis<'_> {
                     .min(VVC_ALF_SAMPLES);
                 let windows = taps.map(|row| &row[start + PAD - VVC_ALF_REACH..]);
                 self.dsp.vvc_alf_tap_sums(&windows, count, &mut sums);
-                for i in 0..count {
+                for (i, sums) in sums[..count].iter().enumerate() {
                     let x = start + i * STATS_COLUMN_STEP;
                     let class = self.class(x, y);
                     let at = &mut next[usize::from(class.index)];
                     // Tap sums (at most 510) in the order of the untransposed
                     // coefficients, then the error.
-                    for (sums, &j) in sums.iter().zip(&TRANSPOSES[usize::from(class.transpose)]) {
-                        columns[j][*at] = sums[i];
+                    let sample = &mut samples[*at];
+                    for (&sum, &j) in sums.iter().zip(&TRANSPOSES[usize::from(class.transpose)]) {
+                        sample[j] = sum;
                     }
-                    columns[TAPS][*at] = i16::from(taps[3][x + PAD]) - i16::from(source[x]);
+                    sample[TAPS] = i16::from(taps[3][x + PAD]) - i16::from(source[x]);
                     *at += 1;
                 }
             }
         }
         for (class, stats) in stats.iter_mut().enumerate() {
             if stats.count > 0 {
-                let run = starts[class]..starts[class + 1];
-                let columns = std::array::from_fn(|c| &columns[c][run.clone()]);
-                self.dsp.vvc_alf_gram(&columns, &mut stats.gram);
+                let run = &samples[starts[class]..starts[class + 1]];
+                self.dsp.vvc_alf_gram(run, &mut stats.gram);
             }
         }
-        stats
     }
 }
 
@@ -497,22 +507,42 @@ fn sampled_columns(x0: usize, w: usize, y: usize) -> std::ops::Range<usize> {
 #[derive(Clone, Copy, Default)]
 struct ClassStatistics {
     count: u32,
-    gram: [[i64; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    gram: [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
 }
 
-/// The Gram entries the squared-error change reads: `A`'s upper triangle,
-/// then `b`.
-const CHANGE_TERMS: usize = TAPS * (TAPS + 1) / 2 + TAPS;
+/// The Gram entries `(i, j)` the squared-error change reads: `A`'s upper
+/// triangle, then `b` (the error column); the rest of the
+/// `VVC_ALF_DOT_LANES` terms are zero.
+const CHANGE_TERMS: [(u8, u8); TAPS * (TAPS + 1) / 2 + TAPS] = change_terms();
+
+const fn change_terms() -> [(u8, u8); TAPS * (TAPS + 1) / 2 + TAPS] {
+    let mut terms = [(0, 0); TAPS * (TAPS + 1) / 2 + TAPS];
+    let mut k = 0;
+    let mut i = 0;
+    while i < TAPS {
+        let mut j = i;
+        while j < TAPS {
+            terms[k] = (i as u8, j as u8);
+            k += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < TAPS {
+        terms[k] = (i as u8, TAPS as u8);
+        k += 1;
+        i += 1;
+    }
+    terms
+}
 
 impl ClassStatistics {
-    /// The entries [`filter_weights`] weigh, in its order. Each fits 32
-    /// bits (`nc_dsp::VVC_ALF_GRAM_MAX_SAMPLES` bounds them).
-    fn change_terms(&self) -> [i32; CHANGE_TERMS] {
-        let mut terms = [0; CHANGE_TERMS];
-        let upper = (0..TAPS).flat_map(|i| (i..TAPS).map(move |j| (i, j)));
-        let error = (0..TAPS).map(|i| (i, TAPS));
-        for (term, (i, j)) in terms.iter_mut().zip(upper.chain(error)) {
-            *term = self.gram[i][j] as i32;
+    /// The entries [`filter_weights`] weigh ([`CHANGE_TERMS`]).
+    fn change_terms(&self) -> [i32; VVC_ALF_DOT_LANES] {
+        let mut terms = [0; VVC_ALF_DOT_LANES];
+        for (term, &(i, j)) in terms.iter_mut().zip(&CHANGE_TERMS) {
+            *term = self.gram[usize::from(i)][usize::from(j)];
         }
         terms
     }
@@ -521,15 +551,17 @@ impl ClassStatistics {
 /// The weights of filter `c` on [`ClassStatistics::change_terms`] whose
 /// dot product is the squared-error change scaled by 2^14:
 /// `cᵀ A c + 2^8 c·b`.
-fn filter_weights(c: &[i8; TAPS]) -> [i32; CHANGE_TERMS] {
+fn filter_weights(c: &[i8; TAPS]) -> [i32; VVC_ALF_DOT_LANES] {
     let c = c.map(i32::from);
-    let mut weights = [0; CHANGE_TERMS];
-    let upper = (0..TAPS).flat_map(|i| (i..TAPS).map(move |j| (i, j)));
-    let quadratic = upper.map(|(i, j)| if i == j { c[i] * c[i] } else { 2 * c[i] * c[j] });
-    // 2^14 · 2 c·b / 2^7.
-    let linear = c.iter().map(|&c| c << (SHIFT + 1));
-    for (weight, value) in weights.iter_mut().zip(quadratic.chain(linear)) {
-        *weight = value;
+    let mut weights = [0; VVC_ALF_DOT_LANES];
+    for (weight, &(i, j)) in weights.iter_mut().zip(&CHANGE_TERMS) {
+        let (i, j) = (usize::from(i), usize::from(j));
+        *weight = match (i == j, j == TAPS) {
+            (true, _) => c[i] * c[i],
+            // 2^14 · 2 c·b / 2^7.
+            (_, true) => c[i] << (SHIFT + 1),
+            _ => 2 * c[i] * c[j],
+        };
     }
     weights
 }
@@ -568,8 +600,9 @@ impl FilterPlan {
     /// scaled by 2^14, in exact integers.
     fn set_changes(
         &self,
+        dsp: &Dsp,
         stats: &[ClassStatistics],
-        weights: &[[i32; CHANGE_TERMS]; FIXED_FILTER_COUNT],
+        weights: &[[i32; VVC_ALF_DOT_LANES]; FIXED_FILTER_COUNT],
     ) -> [i64; FIXED_SETS] {
         let mut changes = [0; FIXED_SETS];
         for (class, stats) in stats.iter().enumerate().filter(|(_, s)| s.count > 0) {
@@ -577,11 +610,7 @@ impl FilterPlan {
             let (list, len) = &self.filters[class];
             let mut evaluated = [0; FIXED_SETS];
             for (value, &filter) in evaluated.iter_mut().zip(&list[..*len]) {
-                *value = weights[usize::from(filter)]
-                    .iter()
-                    .zip(&terms)
-                    .map(|(&w, &t)| i64::from(w) * i64::from(t))
-                    .sum::<i64>();
+                *value = dsp.vvc_alf_dot(&weights[usize::from(filter)], &terms);
             }
             for (change, slots) in changes.iter_mut().zip(&self.slots) {
                 *change += evaluated[usize::from(slots[class])];
@@ -594,11 +623,15 @@ impl FilterPlan {
 /// A CTB as a luma rectangle (x, y, width, height).
 type Ctb = (usize, usize, usize, usize);
 
-/// The transposed coefficients of fixed set `set` for `class`.
-fn coefficients(set: u8, class: Class) -> [i16; TAPS] {
-    let filter =
-        &FIXED_FILTERS[usize::from(CLASS_TO_FILTER[usize::from(set)][usize::from(class.index)])];
-    TRANSPOSES[usize::from(class.transpose)].map(|i| i16::from(filter[i]))
+/// A fixed set's coefficients by class and transpose index.
+type SetCoefficients = [[[i16; TAPS]; 4]; CLASSES];
+
+/// The transposed coefficients of fixed set `set` for every class.
+fn set_coefficients(set: u8) -> SetCoefficients {
+    std::array::from_fn(|class| {
+        let filter = &FIXED_FILTERS[usize::from(CLASS_TO_FILTER[usize::from(set)][class])];
+        TRANSPOSES.map(|order| order.map(|i| i16::from(filter[i])))
+    })
 }
 
 /// The CTB grid of a `width` x `height` luma plane with `ctu`-sample CTUs,

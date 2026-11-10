@@ -4,8 +4,9 @@
 //! the filtered value), and statistics at the documented value bounds.
 use crate::{check::CheckReport, rng::Rng};
 use nc_dsp::{
-    Dsp, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_MAX_MAGNITUDE,
-    VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS,
+    Dsp, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_MAX_MAGNITUDE,
+    VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP,
+    VVC_ALF_SAMPLES, VVC_ALF_TAPS,
 };
 
 /// Widths up to two 64-sample CTBs plus every remainder of the vector steps.
@@ -35,6 +36,33 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     laplacians(candidate, reference, rng, report);
     tap_sums(candidate, reference, rng, report);
     gram(candidate, reference, rng, report);
+    dot(candidate, reference, rng, report);
+}
+
+fn dot(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    // Decision-sized values (weights to 2^14, terms to 2^30) and full-range
+    // ones (the sums wrap identically).
+    for (weight_bits, term_bits) in [(14, 30), (31, 31)] {
+        for case in 0..64 {
+            let value = |rng: &mut Rng, bits: u32| {
+                let magnitude = (rng.next_u64() >> (64 - bits)) as i64;
+                (if rng.below(2) == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                }) as i32
+            };
+            let a: [i32; VVC_ALF_DOT_LANES] = std::array::from_fn(|_| value(rng, weight_bits));
+            let b: [i32; VVC_ALF_DOT_LANES] = std::array::from_fn(|_| value(rng, term_bits));
+            report.cases += 1;
+            if candidate.vvc_alf_dot(&a, &b) != reference.vvc_alf_dot(&a, &b) {
+                report.failures.push(format!(
+                    "{} vvc_alf_dot bits={weight_bits}/{term_bits} case={case}",
+                    candidate.isa()
+                ));
+            }
+        }
+    }
 }
 
 fn tap_sums(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
@@ -44,7 +72,8 @@ fn tap_sums(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckR
             let data: Vec<Vec<u8>> = (0..7).map(|_| row(rng, pattern, len)).collect();
             let rows: [&[u8]; 7] = std::array::from_fn(|r| data[r].as_slice());
             let run = |dsp: &Dsp| {
-                let mut out = [[0; VVC_ALF_SAMPLES]; VVC_ALF_TAPS];
+                // Stale values must be overwritten for every computed sample.
+                let mut out = [[7; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
                 dsp.vvc_alf_tap_sums(&rows, count, &mut out);
                 out
             };
@@ -114,30 +143,27 @@ fn gram(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRepor
     for len in [
         0,
         VVC_ALF_GRAM_ALIGN,
-        3 * VVC_ALF_GRAM_ALIGN,
+        6 * VVC_ALF_GRAM_ALIGN,
         512,
         VVC_ALF_GRAM_MAX_SAMPLES,
     ] {
         for extreme in [false, true] {
             let bound = VVC_ALF_GRAM_MAX_MAGNITUDE;
-            let data: Vec<Vec<i16>> = (0..VVC_ALF_GRAM_COLUMNS)
+            let samples: Vec<[i16; VVC_ALF_SAMPLE_LANES]> = (0..len)
                 .map(|_| {
-                    (0..len)
-                        .map(|_| {
-                            // All at the bound: the largest sums.
-                            if extreme {
-                                bound
-                            } else {
-                                rng.below(2 * bound as usize + 1) as i16 - bound
-                            }
-                        })
-                        .collect()
+                    std::array::from_fn(|_| {
+                        // All at the bound: the largest sums.
+                        if extreme {
+                            bound
+                        } else {
+                            rng.below(2 * bound as usize + 1) as i16 - bound
+                        }
+                    })
                 })
                 .collect();
-            let columns: [&[i16]; VVC_ALF_GRAM_COLUMNS] = std::array::from_fn(|c| &data[c][..]);
             let run = |dsp: &Dsp| {
                 let mut out = [[0; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS];
-                dsp.vvc_alf_gram(&columns, &mut out);
+                dsp.vvc_alf_gram(&samples, &mut out);
                 out
             };
             report.cases += 1;

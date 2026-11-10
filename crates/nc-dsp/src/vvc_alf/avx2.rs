@@ -7,19 +7,22 @@
 //! four columns with two horizontal adds.
 
 use super::{
-    VVC_ALF_BLOCK, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH, VVC_ALF_SAMPLES,
-    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, filter_row_from, gram_blocks, laplacians_from,
+    VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
+    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, filter_row_from,
+    laplacians_from,
 };
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_add_epi32, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_setr_epi8, _mm_shuffle_epi8, _mm_storeu_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32,
+    __m128i, __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_setr_epi8,
+    _mm_shuffle_epi8, _mm_storeu_si128, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64,
     _mm256_adds_epi16, _mm256_blend_epi16, _mm256_castsi256_si128, _mm256_cvtepu8_epi16,
-    _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hadd_epi32, _mm256_loadu_si256,
-    _mm256_madd_epi16, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute4x64_epi64,
-    _mm256_set_m128i, _mm256_set1_epi32, _mm256_setr_epi8, _mm256_setzero_si256,
-    _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sra_epi32, _mm256_storeu_si256,
-    _mm256_sub_epi16, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    _mm256_hadd_epi16, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mul_epi32, _mm256_packs_epi32,
+    _mm256_packus_epi16, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
+    _mm256_permutevar8x32_epi32, _mm256_set_m128i, _mm256_set1_epi32, _mm256_setr_epi8,
+    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_shuffle_epi32, _mm256_sra_epi32,
+    _mm256_srli_epi64, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_unpackhi_epi16,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
+    _mm256_unpacklo_epi64,
 };
 
 /// Samples per vector.
@@ -174,13 +177,14 @@ const SAMPLED_WINDOW: usize = 4 * VVC_ALF_SAMPLES + 4;
 #[target_feature(enable = "avx2")]
 fn deinterleave4(row: &[u8; SAMPLED_WINDOW], base: usize) -> [__m128i; 4] {
     let by_phase = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
-    let chunks: [__m128i; 4] = std::array::from_fn(|c| {
+    let load = |c: usize| {
         let bytes: &[u8; 16] = row[base + 16 * c..base + 16 * c + 16]
             .try_into()
             .expect("chunk");
         // SAFETY: AVX2 is enabled; the load reads exactly `bytes`.
         _mm_shuffle_epi8(unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }, by_phase)
-    });
+    };
+    let chunks = [load(0), load(1), load(2), load(3)];
     let low01 = _mm_unpacklo_epi32(chunks[0], chunks[1]);
     let high01 = _mm_unpackhi_epi32(chunks[0], chunks[1]);
     let low23 = _mm_unpacklo_epi32(chunks[2], chunks[3]);
@@ -193,78 +197,206 @@ fn deinterleave4(row: &[u8; SAMPLED_WINDOW], base: usize) -> [__m128i; 4] {
     ]
 }
 
+/// The columns `4i + dx` of one row for `dx` −3..=4 (index `dx + 3`),
+/// widened to 16 bits.
+#[target_feature(enable = "avx2")]
+fn row_phases(row: &[u8]) -> [__m256i; 8] {
+    let row: &[u8; SAMPLED_WINDOW] = row[..SAMPLED_WINDOW].try_into().expect("window");
+    let (a, b) = (deinterleave4(row, 0), deinterleave4(row, 4));
+    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]].map(|v| _mm256_cvtepu8_epi16(v))
+}
+
+/// Tap `K`'s sums from the rows' phases (constant indices, so only the
+/// phases some tap reads are computed).
+#[target_feature(enable = "avx2")]
+fn tap<const K: usize>(phases: &[[__m256i; 8]; 7], twice: __m256i) -> __m256i {
+    let (dx, dy) = VVC_ALF_TAP_OFFSETS[K];
+    let at = |dy: isize, dx: isize| phases[(3 + dy) as usize][(dx + 3) as usize];
+    _mm256_sub_epi16(_mm256_add_epi16(at(dy, dx), at(-dy, -dx)), twice)
+}
+
+/// Per 128-bit half, the 8x8 transpose of the 16-bit lanes of `rows`.
+#[target_feature(enable = "avx2")]
+fn transpose8(rows: [__m256i; 8]) -> [__m256i; 8] {
+    let pairs: [__m256i; 8] = std::array::from_fn(|k| {
+        let (first, second) = (rows[k / 2 * 2], rows[k / 2 * 2 + 1]);
+        if k % 2 == 0 {
+            _mm256_unpacklo_epi16(first, second)
+        } else {
+            _mm256_unpackhi_epi16(first, second)
+        }
+    });
+    // Columns 0..2 then 2..4 of rows 0..4 (b[0], b[1]); 4..6, 6..8 (b[2],
+    // b[3]); the same for rows 4..8.
+    let quads = [
+        _mm256_unpacklo_epi32(pairs[0], pairs[2]),
+        _mm256_unpackhi_epi32(pairs[0], pairs[2]),
+        _mm256_unpacklo_epi32(pairs[1], pairs[3]),
+        _mm256_unpackhi_epi32(pairs[1], pairs[3]),
+        _mm256_unpacklo_epi32(pairs[4], pairs[6]),
+        _mm256_unpackhi_epi32(pairs[4], pairs[6]),
+        _mm256_unpacklo_epi32(pairs[5], pairs[7]),
+        _mm256_unpackhi_epi32(pairs[5], pairs[7]),
+    ];
+    std::array::from_fn(|c| {
+        let (first, second) = (quads[c / 2], quads[4 + c / 2]);
+        if c % 2 == 0 {
+            _mm256_unpacklo_epi64(first, second)
+        } else {
+            _mm256_unpackhi_epi64(first, second)
+        }
+    })
+}
+
 /// AVX2 [`super::TapSumsFn`]: sixteen samples per call, from columns
-/// deinterleaved by four; partial calls take the scalar code.
+/// deinterleaved by four, transposed to one sample per vector; partial
+/// calls take the scalar code.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn tap_sums(
     rows: &[&[u8]; 7],
     count: usize,
-    out: &mut [[i16; VVC_ALF_SAMPLES]; VVC_ALF_TAPS],
+    out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 ) {
     if count < VVC_ALF_SAMPLES {
         super::tap_sums(rows, count, out);
         return;
     }
-    // Per row, the columns 4i + dx for dx −3..=4 (index dx + 3).
-    let phases: [[__m256i; 8]; 7] = std::array::from_fn(|r| {
-        let row: &[u8; SAMPLED_WINDOW] = rows[r][..SAMPLED_WINDOW].try_into().expect("window");
-        let [a, b] = [0, 4].map(|base| deinterleave4(row, base));
-        [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]].map(|v| _mm256_cvtepu8_epi16(v))
-    });
-    let at = |dy: isize, dx: isize| phases[(3 + dy) as usize][(dx + 3) as usize];
-    let twice = _mm256_add_epi16(at(0, 0), at(0, 0));
-    // Built as an array so that every phase index is a constant (unused
-    // phases are never computed).
-    let sums: [__m256i; VVC_ALF_TAPS] = std::array::from_fn(|k| {
-        let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
-        _mm256_sub_epi16(_mm256_add_epi16(at(dy, dx), at(-dy, -dx)), twice)
-    });
-    for (out, sum) in out.iter_mut().zip(sums) {
-        // SAFETY: AVX2 is enabled; the store writes exactly the 32 bytes of `out`.
-        unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), sum) };
+    let phases = [
+        row_phases(rows[0]),
+        row_phases(rows[1]),
+        row_phases(rows[2]),
+        row_phases(rows[3]),
+        row_phases(rows[4]),
+        row_phases(rows[5]),
+        row_phases(rows[6]),
+    ];
+    let centre = phases[3][3];
+    let twice = _mm256_add_epi16(centre, centre);
+    let zero = _mm256_setzero_si256();
+    let first = transpose8([
+        tap::<0>(&phases, twice),
+        tap::<1>(&phases, twice),
+        tap::<2>(&phases, twice),
+        tap::<3>(&phases, twice),
+        tap::<4>(&phases, twice),
+        tap::<5>(&phases, twice),
+        tap::<6>(&phases, twice),
+        tap::<7>(&phases, twice),
+    ]);
+    let second = transpose8([
+        tap::<8>(&phases, twice),
+        tap::<9>(&phases, twice),
+        tap::<10>(&phases, twice),
+        tap::<11>(&phases, twice),
+        zero,
+        zero,
+        zero,
+        zero,
+    ]);
+    // Sample c of each half: taps 0..8 from `first`, 8..16 from `second`.
+    for (c, (first, second)) in first.into_iter().zip(second).enumerate() {
+        let samples = [
+            _mm256_permute2x128_si256::<0x20>(first, second),
+            _mm256_permute2x128_si256::<0x31>(first, second),
+        ];
+        for (half, sample) in samples.into_iter().enumerate() {
+            let out = &mut out[8 * half + c];
+            // SAFETY: AVX2 is enabled; the store writes exactly the 32 bytes of `out`.
+            unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), sample) };
+        }
     }
 }
 
-/// Sixteen 16-bit values.
+/// Row `I`'s pair of values `(a_I, b_I)` broadcast: `low` interleaves the
+/// pair's lanes 0..4 and 8..12, `high` lanes 4..8 and 12..16.
 #[target_feature(enable = "avx2")]
-fn load_i16(values: &[i16; VVC_ALF_GRAM_ALIGN]) -> __m256i {
-    // SAFETY: AVX2 is enabled; the load reads exactly `values`.
-    unsafe { _mm256_loadu_si256(values.as_ptr().cast()) }
+fn row_pair(i: usize, low: __m256i, high: __m256i) -> __m256i {
+    let (source, dword) = match i {
+        0..4 => (low, i),
+        4..8 => (high, i - 4),
+        8..12 => (low, i - 4),
+        _ => (high, i - 8),
+    };
+    _mm256_permutevar8x32_epi32(source, _mm256_set1_epi32(dword as i32))
 }
 
-/// The lane sums of four vectors of 32-bit lanes.
+/// Gram rows `FIRST..FIRST + COUNT` over sample pairs: per pair and row,
+/// two `vpmaddwd` add both samples' products for eight columns each.
 #[target_feature(enable = "avx2")]
-fn sum_lanes4(v: [__m256i; 4]) -> [i32; 4] {
-    let pairs = _mm256_hadd_epi32(_mm256_hadd_epi32(v[0], v[1]), _mm256_hadd_epi32(v[2], v[3]));
-    let sums = _mm_add_epi32(
-        _mm256_castsi256_si128(pairs),
-        _mm256_extracti128_si256::<1>(pairs),
-    );
-    let mut out = [0; 4];
-    // SAFETY: AVX2 is enabled; the store writes exactly the 16 bytes of `out`.
-    unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), sums) };
-    out
+fn gram_rows<const FIRST: usize, const COUNT: usize>(
+    pairs: &[[[i16; VVC_ALF_SAMPLE_LANES]; 2]],
+    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+) {
+    // `low` sums columns 0..4 and 8..12 of each row, `high` 4..8 and
+    // 12..16 (the pairs' unpacks).
+    let mut low = [_mm256_setzero_si256(); COUNT];
+    let mut high = [_mm256_setzero_si256(); COUNT];
+    for [a, b] in pairs {
+        // SAFETY: AVX2 is enabled; each load reads one 32-byte sample.
+        let (a, b) = unsafe {
+            (
+                _mm256_loadu_si256(a.as_ptr().cast()),
+                _mm256_loadu_si256(b.as_ptr().cast()),
+            )
+        };
+        let (pairs_low, pairs_high) = (_mm256_unpacklo_epi16(a, b), _mm256_unpackhi_epi16(a, b));
+        for r in 0..COUNT {
+            let row = row_pair(FIRST + r, pairs_low, pairs_high);
+            low[r] = _mm256_add_epi32(low[r], _mm256_madd_epi16(pairs_low, row));
+            high[r] = _mm256_add_epi32(high[r], _mm256_madd_epi16(pairs_high, row));
+        }
+    }
+    for (r, (low, high)) in low.into_iter().zip(high).enumerate() {
+        let mut values = [[0i32; 8]; 2];
+        // SAFETY: AVX2 is enabled; each store writes exactly 32 bytes of `values`.
+        unsafe {
+            _mm256_storeu_si256(values[0].as_mut_ptr().cast(), low);
+            _mm256_storeu_si256(values[1].as_mut_ptr().cast(), high);
+        }
+        let row = &mut out[FIRST + r];
+        row[..4].copy_from_slice(&values[0][..4]);
+        row[4..8].copy_from_slice(&values[1][..4]);
+        row[8..12].copy_from_slice(&values[0][4..]);
+        row[12] = values[1][4];
+    }
 }
 
-/// AVX2 [`super::GramFn`]: `vpmaddwd` per column pair, four pairs sharing
-/// each load of the row's column; every entry fits 32 bits.
+/// AVX2 [`super::GramFn`]: rows in three groups whose accumulators fit the
+/// registers; each 32-bit lane sums at most 2^12 products of at most 2^18.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn gram(
-    columns: &[&[i16]; VVC_ALF_GRAM_COLUMNS],
-    out: &mut [[i64; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
+    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
 ) {
-    let chunks = columns.map(|column| column.as_chunks::<VVC_ALF_GRAM_ALIGN>().0);
-    for (i, js) in gram_blocks() {
-        let mut sums = [_mm256_setzero_si256(); 4];
-        for (at, a) in chunks[i].iter().enumerate() {
-            let a = load_i16(a);
-            for (sum, &j) in sums.iter_mut().zip(&js) {
-                *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(a, load_i16(&chunks[j][at])));
-            }
-        }
-        for (&j, total) in js.iter().zip(sum_lanes4(sums)) {
-            out[i][j] = i64::from(total);
-            out[j][i] = i64::from(total);
-        }
+    let (pairs, _) = samples.as_chunks::<VVC_ALF_GRAM_ALIGN>();
+    gram_rows::<0, 5>(pairs, out);
+    gram_rows::<5, 5>(pairs, out);
+    gram_rows::<10, 3>(pairs, out);
+}
+
+/// AVX2 [`super::DotFn`]: `vpmuldq` on the even 32-bit lanes and, shifted
+/// down, the odd ones; four 64-bit sums.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dot(a: &[i32; VVC_ALF_DOT_LANES], b: &[i32; VVC_ALF_DOT_LANES]) -> i64 {
+    let (a, _) = a.as_chunks::<8>();
+    let (b, _) = b.as_chunks::<8>();
+    let mut sum = _mm256_setzero_si256();
+    for (a, b) in a.iter().zip(b) {
+        // SAFETY: AVX2 is enabled; each load reads one 32-byte chunk.
+        let (a, b) = unsafe {
+            (
+                _mm256_loadu_si256(a.as_ptr().cast()),
+                _mm256_loadu_si256(b.as_ptr().cast()),
+            )
+        };
+        let even = _mm256_mul_epi32(a, b);
+        let odd = _mm256_mul_epi32(_mm256_srli_epi64::<32>(a), _mm256_srli_epi64::<32>(b));
+        sum = _mm256_add_epi64(sum, _mm256_add_epi64(even, odd));
     }
+    let mut lanes = [0i64; 4];
+    // SAFETY: AVX2 is enabled; the store writes exactly the 32 bytes of `lanes`.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), sum) };
+    lanes
+        .iter()
+        .fold(0, |total: i64, &lane| total.wrapping_add(lane))
 }

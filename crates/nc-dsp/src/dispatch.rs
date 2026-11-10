@@ -3812,8 +3812,9 @@ impl Dsp {
     }
 
     /// The ALF tap sums `a + b − 2c` (unweighted, in tap order) at columns
-    /// `4i`, `i < count`, into `out[tap][i]`, for the encoder's statistics:
-    /// `rows` as for [`Self::vvc_alf_filter_row`].
+    /// `4i`, `i < count`, into lanes `0..12` of `out[i]` (the other lanes
+    /// zero), for the encoder's statistics: `rows` as for
+    /// [`Self::vvc_alf_filter_row`].
     /// # Panics
     /// If `count` exceeds [`VVC_ALF_SAMPLES`](crate::VVC_ALF_SAMPLES) or a
     /// row is shorter than `4 * count + 6`.
@@ -3821,7 +3822,7 @@ impl Dsp {
         &self,
         rows: &[&[u8]; 7],
         count: usize,
-        out: &mut [[i16; crate::VVC_ALF_SAMPLES]; crate::VVC_ALF_TAPS],
+        out: &mut [[i16; crate::VVC_ALF_SAMPLE_LANES]; crate::VVC_ALF_SAMPLES],
     ) {
         use crate::vvc_alf::{VVC_ALF_REACH, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES};
         assert!(count <= VVC_ALF_SAMPLES);
@@ -3833,24 +3834,38 @@ impl Dsp {
         unsafe { (self.vvc_alf.tap_sums)(rows, count, out) }
     }
 
-    /// The Gram matrix `out[i][j] = Σ columns[i][n] · columns[j][n]` of the
-    /// ALF statistics columns (tap sums, then the error). Values must lie
-    /// within ±[`VVC_ALF_GRAM_MAX_MAGNITUDE`](crate::VVC_ALF_GRAM_MAX_MAGNITUDE);
-    /// beyond it SIMD sums may wrap.
+    /// The Gram matrix `out[i][j] = Σ_n samples[n][i] · samples[n][j]` of
+    /// ALF statistics samples (tap sums, then the error) over their first
+    /// [`VVC_ALF_GRAM_COLUMNS`](crate::VVC_ALF_GRAM_COLUMNS) lanes. Values
+    /// must lie within
+    /// ±[`VVC_ALF_GRAM_MAX_MAGNITUDE`](crate::VVC_ALF_GRAM_MAX_MAGNITUDE);
+    /// beyond it the sums may wrap.
     /// # Panics
-    /// If the columns differ in length, or their length is not a multiple
-    /// of [`VVC_ALF_GRAM_ALIGN`](crate::VVC_ALF_GRAM_ALIGN) or exceeds
+    /// If the number of samples is odd (pad with a zero sample) or exceeds
     /// [`VVC_ALF_GRAM_MAX_SAMPLES`](crate::VVC_ALF_GRAM_MAX_SAMPLES).
     pub fn vvc_alf_gram(
         &self,
-        columns: &[&[i16]; crate::VVC_ALF_GRAM_COLUMNS],
-        out: &mut [[i64; crate::VVC_ALF_GRAM_COLUMNS]; crate::VVC_ALF_GRAM_COLUMNS],
+        samples: &[[i16; crate::VVC_ALF_SAMPLE_LANES]],
+        out: &mut [[i32; crate::VVC_ALF_GRAM_COLUMNS]; crate::VVC_ALF_GRAM_COLUMNS],
     ) {
         use crate::vvc_alf::{VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_MAX_SAMPLES};
-        let len = columns[0].len();
-        assert!(columns.iter().all(|column| column.len() == len));
-        assert!(len.is_multiple_of(VVC_ALF_GRAM_ALIGN) && len <= VVC_ALF_GRAM_MAX_SAMPLES);
-        // SAFETY: the table matches this CPU; the lengths are checked above.
-        unsafe { (self.vvc_alf.gram)(columns, out) }
+        assert!(
+            samples.len().is_multiple_of(VVC_ALF_GRAM_ALIGN)
+                && samples.len() <= VVC_ALF_GRAM_MAX_SAMPLES
+        );
+        // SAFETY: the table matches this CPU; the length is checked above.
+        unsafe { (self.vvc_alf.gram)(samples, out) }
+    }
+
+    /// `Σ a[k] · b[k]` in 64 bits (wrapping): the ALF decision's
+    /// squared-error change of one filter on one class's statistics.
+    #[must_use]
+    pub fn vvc_alf_dot(
+        &self,
+        a: &[i32; crate::VVC_ALF_DOT_LANES],
+        b: &[i32; crate::VVC_ALF_DOT_LANES],
+    ) -> i64 {
+        // SAFETY: the table matches this CPU; the arrays have fixed sizes.
+        unsafe { (self.vvc_alf.dot)(a, b) }
     }
 }

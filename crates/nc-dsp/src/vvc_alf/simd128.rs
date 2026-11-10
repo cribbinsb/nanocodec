@@ -7,12 +7,14 @@
 //! even/odd shuffles.
 
 use super::{
-    VVC_ALF_BLOCK, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH, VVC_ALF_SAMPLES,
-    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, filter_row_from, gram_blocks, laplacians_from,
+    VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
+    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, filter_row_from,
+    laplacians_from,
 };
 use core::arch::wasm32::{
     i16x8_abs, i16x8_add, i16x8_add_sat, i16x8_narrow_i32x4, i16x8_shuffle, i16x8_sub, i32x4_add,
-    i32x4_dot_i16x8, i32x4_shr, i32x4_shuffle, i32x4_splat, u8x16_narrow_i16x8, u8x16_shuffle,
+    i32x4_dot_i16x8, i32x4_shr, i32x4_shuffle, i32x4_splat, i64x2_add, i64x2_extmul_high_i32x4,
+    i64x2_extmul_low_i32x4, i64x2_extract_lane, i64x2_splat, u8x16_narrow_i16x8, u8x16_shuffle,
     u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u64x2_shuffle, v128,
     v128_load, v128_store, v128_store64_lane,
 };
@@ -149,96 +151,203 @@ fn deinterleave4(chunks: &[v128; 4]) -> [v128; 4] {
     ]
 }
 
-/// SIMD128 [`super::TapSumsFn`]: sixteen samples per call, as two halves
-/// of eight; partial calls take the scalar code.
+/// The columns `4i + dx` of one row for `dx` −3..=4 (index `dx + 3`).
+#[target_feature(enable = "simd128")]
+fn row_phases(row: &[u8]) -> [v128; 8] {
+    let row: &[u8; SAMPLED_WINDOW] = row[..SAMPLED_WINDOW].try_into().expect("window");
+    let chunks = |base: usize| -> [v128; 4] {
+        std::array::from_fn(|c| {
+            let bytes: &[u8; 16] = row[base + 16 * c..base + 16 * c + 16]
+                .try_into()
+                .expect("chunk");
+            // SAFETY: SIMD128 is enabled; the load reads exactly `bytes`.
+            unsafe { v128_load(bytes.as_ptr().cast()) }
+        })
+    };
+    let (a, b) = (deinterleave4(&chunks(0)), deinterleave4(&chunks(4)));
+    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
+}
+
+/// Tap `K`'s sums from the rows' phases, samples 0..8 and 8..16.
+#[target_feature(enable = "simd128")]
+fn tap<const K: usize>(phases: &[[v128; 8]; 7]) -> [v128; 2] {
+    let (dx, dy) = VVC_ALF_TAP_OFFSETS[K];
+    let at = |dy: isize, dx: isize| phases[(3 + dy) as usize][(dx + 3) as usize];
+    let halves = |v| [u16x8_extend_low_u8x16(v), u16x8_extend_high_u8x16(v)];
+    let (a, b, centre) = (halves(at(dy, dx)), halves(at(-dy, -dx)), halves(at(0, 0)));
+    [0, 1].map(|h| i16x8_sub(i16x8_add(a[h], b[h]), i16x8_add(centre[h], centre[h])))
+}
+
+/// The 8x8 transpose of 16-bit lanes.
+#[target_feature(enable = "simd128")]
+fn transpose8(rows: [v128; 8]) -> [v128; 8] {
+    let pairs: [v128; 8] = std::array::from_fn(|k| {
+        let (first, second) = (rows[k / 2 * 2], rows[k / 2 * 2 + 1]);
+        if k % 2 == 0 {
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(first, second)
+        } else {
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(first, second)
+        }
+    });
+    let low = |first, second| i32x4_shuffle::<0, 4, 1, 5>(first, second);
+    let high = |first, second| i32x4_shuffle::<2, 6, 3, 7>(first, second);
+    // Columns 0..2, 2..4, 4..6, 6..8 of rows 0..4, then of rows 4..8.
+    let quads = [
+        low(pairs[0], pairs[2]),
+        high(pairs[0], pairs[2]),
+        low(pairs[1], pairs[3]),
+        high(pairs[1], pairs[3]),
+        low(pairs[4], pairs[6]),
+        high(pairs[4], pairs[6]),
+        low(pairs[5], pairs[7]),
+        high(pairs[5], pairs[7]),
+    ];
+    std::array::from_fn(|c| {
+        let (first, second) = (quads[c / 2], quads[4 + c / 2]);
+        if c % 2 == 0 {
+            u64x2_shuffle::<0, 2>(first, second)
+        } else {
+            u64x2_shuffle::<1, 3>(first, second)
+        }
+    })
+}
+
+/// SIMD128 [`super::TapSumsFn`]: sixteen samples per call, from columns
+/// deinterleaved by four, transposed to one sample per pair of vectors;
+/// partial calls take the scalar code.
 #[target_feature(enable = "simd128")]
 pub(super) unsafe fn tap_sums(
     rows: &[&[u8]; 7],
     count: usize,
-    out: &mut [[i16; VVC_ALF_SAMPLES]; VVC_ALF_TAPS],
+    out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 ) {
     if count < VVC_ALF_SAMPLES {
         super::tap_sums(rows, count, out);
         return;
     }
-    // Per row, the columns 4i + dx for dx −3..=4 (index dx + 3).
-    let phases: [[v128; 8]; 7] = std::array::from_fn(|r| {
-        let row: &[u8; SAMPLED_WINDOW] = rows[r][..SAMPLED_WINDOW].try_into().expect("window");
-        let [a, b] = [0, 4].map(|base| {
-            let chunks: [v128; 4] = std::array::from_fn(|c| {
-                let bytes: &[u8; 16] = row[base + 16 * c..base + 16 * c + 16]
-                    .try_into()
-                    .expect("chunk");
-                // SAFETY: SIMD128 is enabled; the load reads exactly `bytes`.
-                unsafe { v128_load(bytes.as_ptr().cast()) }
-            });
-            deinterleave4(&chunks)
-        });
-        [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
-    });
-    let at = |dy: isize, dx: isize| phases[(3 + dy) as usize][(dx + 3) as usize];
-    let centre = at(0, 0);
-    let halves = |v| [u16x8_extend_low_u8x16(v), u16x8_extend_high_u8x16(v)];
-    let twice = halves(centre).map(|c| i16x8_add(c, c));
-    // Built as an array so that every phase index is a constant (unused
-    // phases are never computed).
-    let sums: [[v128; 2]; VVC_ALF_TAPS] = std::array::from_fn(|k| {
-        let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
-        let (a, b) = (halves(at(dy, dx)), halves(at(-dy, -dx)));
-        [0, 1].map(|h| i16x8_sub(i16x8_add(a[h], b[h]), twice[h]))
-    });
-    for (out, halves) in out.iter_mut().zip(sums) {
-        for (h, sum) in halves.into_iter().enumerate() {
-            // SAFETY: SIMD128 is enabled; the store writes eight values of `out`.
-            unsafe { v128_store(out[8 * h..].as_mut_ptr().cast(), sum) };
-        }
-    }
-}
-
-/// The lane sums of four vectors of 32-bit lanes.
-#[target_feature(enable = "simd128")]
-fn sum_lanes4(v: [v128; 4]) -> v128 {
-    // [v0 lanes 0+2, v1 lanes 0+2, v0 lanes 1+3, v1 lanes 1+3], then v2, v3.
-    let halves = |a, b| {
-        i32x4_add(
-            i32x4_shuffle::<0, 4, 1, 5>(a, b),
-            i32x4_shuffle::<2, 6, 3, 7>(a, b),
-        )
-    };
-    let (first, second) = (halves(v[0], v[1]), halves(v[2], v[3]));
-    i32x4_add(
-        i32x4_shuffle::<0, 1, 4, 5>(first, second),
-        i32x4_shuffle::<2, 3, 6, 7>(first, second),
-    )
-}
-
-/// SIMD128 [`super::GramFn`]: `i32x4.dot_i16x8_s` per column pair, four
-/// pairs sharing each load of the row's column; every entry fits 32 bits.
-#[target_feature(enable = "simd128")]
-pub(super) unsafe fn gram(
-    columns: &[&[i16]; VVC_ALF_GRAM_COLUMNS],
-    out: &mut [[i64; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
-) {
-    let len = columns[0].len();
-    let load = |column: &[i16], at: usize| {
-        let values: &[i16; 8] = column[at..at + 8].try_into().expect("eight values");
-        // SAFETY: SIMD128 is enabled; the load reads exactly `values`.
-        unsafe { v128_load(values.as_ptr().cast()) }
-    };
-    for (i, js) in gram_blocks() {
-        let mut sums = [i32x4_splat(0); 4];
-        for at in (0..len).step_by(VVC_ALF_GRAM_ALIGN / 2) {
-            let a = load(columns[i], at);
-            for (sum, &j) in sums.iter_mut().zip(&js) {
-                *sum = i32x4_add(*sum, i32x4_dot_i16x8(a, load(columns[j], at)));
+    let phases = [
+        row_phases(rows[0]),
+        row_phases(rows[1]),
+        row_phases(rows[2]),
+        row_phases(rows[3]),
+        row_phases(rows[4]),
+        row_phases(rows[5]),
+        row_phases(rows[6]),
+    ];
+    let taps = [
+        tap::<0>(&phases),
+        tap::<1>(&phases),
+        tap::<2>(&phases),
+        tap::<3>(&phases),
+        tap::<4>(&phases),
+        tap::<5>(&phases),
+        tap::<6>(&phases),
+        tap::<7>(&phases),
+        tap::<8>(&phases),
+        tap::<9>(&phases),
+        tap::<10>(&phases),
+        tap::<11>(&phases),
+    ];
+    let zero = i32x4_splat(0);
+    for half in 0..2 {
+        let first = transpose8(std::array::from_fn(|k| taps[k][half]));
+        let second = transpose8(std::array::from_fn(|k| {
+            taps.get(8 + k).map_or(zero, |t| t[half])
+        }));
+        for (c, (first, second)) in first.into_iter().zip(second).enumerate() {
+            let out = &mut out[8 * half + c];
+            // SAFETY: SIMD128 is enabled; the stores write the 16 values of `out`.
+            unsafe {
+                v128_store(out.as_mut_ptr().cast(), first);
+                v128_store(out[8..].as_mut_ptr().cast(), second);
             }
         }
-        let mut values = [0i32; 4];
-        // SAFETY: SIMD128 is enabled; the store writes exactly `values`.
-        unsafe { v128_store(values.as_mut_ptr().cast(), sum_lanes4(sums)) };
-        for (&j, total) in js.iter().zip(values) {
-            out[i][j] = i64::from(total);
-            out[j][i] = i64::from(total);
+    }
+}
+
+/// Dword `lane` of `v` in every lane.
+#[target_feature(enable = "simd128")]
+fn splat_lane(v: v128, lane: usize) -> v128 {
+    match lane {
+        0 => i32x4_shuffle::<0, 0, 0, 0>(v, v),
+        1 => i32x4_shuffle::<1, 1, 1, 1>(v, v),
+        2 => i32x4_shuffle::<2, 2, 2, 2>(v, v),
+        _ => i32x4_shuffle::<3, 3, 3, 3>(v, v),
+    }
+}
+
+/// Gram rows `FIRST..FIRST + COUNT` over sample pairs, upper triangle by
+/// quads of columns: per pair and row, `i32x4.dot_i16x8_s` adds both
+/// samples' products for each quad from the row's own.
+#[target_feature(enable = "simd128")]
+fn gram_rows<const FIRST: usize, const COUNT: usize>(
+    pairs: &[[[i16; VVC_ALF_SAMPLE_LANES]; 2]],
+    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+) {
+    let mut sums = [[i32x4_splat(0); 4]; COUNT];
+    for [a, b] in pairs {
+        let load = |values: &[i16]| {
+            let values: &[i16; 8] = values.try_into().expect("eight values");
+            // SAFETY: SIMD128 is enabled; the load reads exactly `values`.
+            unsafe { v128_load(values.as_ptr().cast()) }
+        };
+        let (a_low, a_high, b_low, b_high) =
+            (load(&a[..8]), load(&a[8..]), load(&b[..8]), load(&b[8..]));
+        // Quad q interleaves both samples' columns 4q..4q + 4.
+        let quads = [
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a_low, b_low),
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a_low, b_low),
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a_high, b_high),
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a_high, b_high),
+        ];
+        for (r, sums) in sums.iter_mut().enumerate() {
+            let i = FIRST + r;
+            let row = splat_lane(quads[i / 4], i % 4);
+            for q in i / 4..4 {
+                sums[q] = i32x4_add(sums[q], i32x4_dot_i16x8(quads[q], row));
+            }
         }
     }
+    for (r, sums) in sums.iter().enumerate() {
+        let i = FIRST + r;
+        for (q, sum) in sums.iter().enumerate().skip(i / 4) {
+            let mut values = [0i32; 4];
+            // SAFETY: SIMD128 is enabled; the store writes exactly `values`.
+            unsafe { v128_store(values.as_mut_ptr().cast(), *sum) };
+            for (j, value) in (4 * q..)
+                .zip(values)
+                .filter(|&(j, _)| j < VVC_ALF_GRAM_COLUMNS)
+            {
+                out[i][j] = value;
+                out[j][i] = value;
+            }
+        }
+    }
+}
+
+/// SIMD128 [`super::GramFn`]: rows in two groups; each 32-bit lane sums at
+/// most 2^12 products of at most 2^18.
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn gram(
+    samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
+    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+) {
+    let (pairs, _) = samples.as_chunks::<VVC_ALF_GRAM_ALIGN>();
+    gram_rows::<0, 6>(pairs, out);
+    gram_rows::<6, 7>(pairs, out);
+}
+
+/// SIMD128 [`super::DotFn`]: extended multiplies into two 64-bit lanes.
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn dot(a: &[i32; VVC_ALF_DOT_LANES], b: &[i32; VVC_ALF_DOT_LANES]) -> i64 {
+    let (a, _) = a.as_chunks::<4>();
+    let (b, _) = b.as_chunks::<4>();
+    let mut sum = i64x2_splat(0);
+    for (a, b) in a.iter().zip(b) {
+        // SAFETY: SIMD128 is enabled; each load reads one 16-byte chunk.
+        let (a, b) = unsafe { (v128_load(a.as_ptr().cast()), v128_load(b.as_ptr().cast())) };
+        sum = i64x2_add(sum, i64x2_extmul_low_i32x4(a, b));
+        sum = i64x2_add(sum, i64x2_extmul_high_i32x4(a, b));
+    }
+    i64x2_extract_lane::<0>(sum).wrapping_add(i64x2_extract_lane::<1>(sum))
 }

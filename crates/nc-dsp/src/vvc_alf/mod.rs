@@ -73,17 +73,21 @@ pub const VVC_ALF_SAMPLES: usize = 16;
 /// Columns between the encoder's statistics samples on a row.
 pub const VVC_ALF_SAMPLE_STEP: usize = 4;
 
-/// Columns of a statistics sample: the twelve tap sums, then the
-/// reconstruction error.
+/// Lanes of a statistics sample: the twelve tap sums, the reconstruction
+/// error (lane [`VVC_ALF_TAPS`]), then zeros (one 256-bit vector).
+pub const VVC_ALF_SAMPLE_LANES: usize = 16;
+
+/// Values of a statistics sample that the Gram matrix covers: the tap
+/// sums and the error.
 pub const VVC_ALF_GRAM_COLUMNS: usize = VVC_ALF_TAPS + 1;
 
-/// Statistics columns are processed in whole groups of this many samples;
-/// callers pad them with zeros, which add nothing to the sums.
-pub const VVC_ALF_GRAM_ALIGN: usize = 16;
+/// Gram kernels take samples in pairs; callers pad with a zero sample,
+/// which adds nothing to the sums.
+pub const VVC_ALF_GRAM_ALIGN: usize = 2;
 
 /// Most samples one Gram call may take: with every value within
 /// [`VVC_ALF_GRAM_MAX_MAGNITUDE`], every entry (at most 2^12 products of
-/// at most 2^18) fits the kernels' 32-bit sums.
+/// at most 2^18) fits 32 bits.
 pub const VVC_ALF_GRAM_MAX_SAMPLES: usize = 4096;
 
 /// Largest magnitude of a statistics value: an 8-bit tap sum
@@ -106,19 +110,32 @@ pub(crate) type LaplacianFn = unsafe fn(rows: &[&[u8]; 4], out: &mut [[u16; 4]])
 
 /// The filter's tap sums `a + b − 2c` (unweighted, in tap order) at
 /// columns `VVC_ALF_SAMPLE_STEP · i`, `i < count ≤ VVC_ALF_SAMPLES`, into
-/// `out[tap][i]`: `rows` as for [`FilterRowFn`], each at least
+/// lanes `0..VVC_ALF_TAPS` of `out[i]`, the other lanes zero: `rows` as
+/// for [`FilterRowFn`], each at least
 /// `VVC_ALF_SAMPLE_STEP * count + 2 * VVC_ALF_REACH` long.
-pub(crate) type TapSumsFn =
-    unsafe fn(rows: &[&[u8]; 7], count: usize, out: &mut [[i16; VVC_ALF_SAMPLES]; VVC_ALF_TAPS]);
-
-/// Gram matrix of [`VVC_ALF_GRAM_COLUMNS`] equally long columns (a
-/// multiple of [`VVC_ALF_GRAM_ALIGN`], at most
-/// [`VVC_ALF_GRAM_MAX_SAMPLES`], values within
-/// [`VVC_ALF_GRAM_MAX_MAGNITUDE`]).
-pub(crate) type GramFn = unsafe fn(
-    columns: &[&[i16]; VVC_ALF_GRAM_COLUMNS],
-    out: &mut [[i64; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+pub(crate) type TapSumsFn = unsafe fn(
+    rows: &[&[u8]; 7],
+    count: usize,
+    out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 );
+
+/// Gram matrix `out[i][j] = Σ_n samples[n][i] · samples[n][j]` over the
+/// first [`VVC_ALF_GRAM_COLUMNS`] lanes of the samples (a multiple of
+/// [`VVC_ALF_GRAM_ALIGN`], at most [`VVC_ALF_GRAM_MAX_SAMPLES`], values
+/// within [`VVC_ALF_GRAM_MAX_MAGNITUDE`]).
+pub(crate) type GramFn = unsafe fn(
+    samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
+    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+);
+
+/// Length of the encoder decision's dot products: the 78 distinct tap
+/// products and 12 tap-error products of a class's Gram matrix, padded
+/// with zeros to whole vectors.
+pub const VVC_ALF_DOT_LANES: usize = 96;
+
+/// `Σ a[k] · b[k]` in 64 bits (wrapping, which no ALF decision reaches).
+pub(crate) type DotFn =
+    unsafe fn(a: &[i32; VVC_ALF_DOT_LANES], b: &[i32; VVC_ALF_DOT_LANES]) -> i64;
 
 /// The ALF kernels of one ISA.
 #[derive(Debug, Clone, Copy)]
@@ -127,6 +144,7 @@ pub(crate) struct Kernels {
     pub laplacians: LaplacianFn,
     pub tap_sums: TapSumsFn,
     pub gram: GramFn,
+    pub dot: DotFn,
 }
 
 pub(crate) fn kernels(isa: Isa) -> Kernels {
@@ -136,6 +154,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
             laplacians,
             tap_sums,
             gram,
+            dot,
         },
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => Kernels {
@@ -143,6 +162,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
             laplacians: avx2::laplacians,
             tap_sums: avx2::tap_sums,
             gram: avx2::gram,
+            dot: avx2::dot,
         },
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => Kernels {
@@ -150,6 +170,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
             laplacians: neon::laplacians,
             tap_sums: neon::tap_sums,
             gram: neon::gram,
+            dot: neon::dot,
         },
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => Kernels {
@@ -157,6 +178,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
             laplacians: simd128::laplacians,
             tap_sums: simd128::tap_sums,
             gram: simd128::gram,
+            dot: simd128::dot,
         },
         #[allow(unreachable_patterns)]
         _ => unreachable!("unsupported ISA"),
@@ -218,29 +240,40 @@ fn laplacians(rows: &[&[u8]; 4], out: &mut [[u16; 4]]) {
 }
 
 /// Scalar [`TapSumsFn`].
-fn tap_sums(rows: &[&[u8]; 7], count: usize, out: &mut [[i16; VVC_ALF_SAMPLES]; VVC_ALF_TAPS]) {
-    for i in 0..count {
+fn tap_sums(
+    rows: &[&[u8]; 7],
+    count: usize,
+    out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
+) {
+    for (i, out) in out[..count].iter_mut().enumerate() {
         let x = VVC_ALF_SAMPLE_STEP * i + VVC_ALF_REACH;
         let sample =
             |dy: isize, dx: isize| i16::from(rows[(3 + dy) as usize][(x as isize + dx) as usize]);
         let centre = sample(0, 0);
+        *out = [0; VVC_ALF_SAMPLE_LANES];
         for (out, &(dx, dy)) in out.iter_mut().zip(&VVC_ALF_TAP_OFFSETS) {
-            out[i] = sample(dy, dx) + sample(-dy, -dx) - 2 * centre;
+            *out = sample(dy, dx) + sample(-dy, -dx) - 2 * centre;
         }
     }
 }
 
-/// Scalar [`GramFn`]: `out[i][j] = Σ_n columns[i][n] · columns[j][n]`.
+/// Scalar [`DotFn`].
+fn dot(a: &[i32; VVC_ALF_DOT_LANES], b: &[i32; VVC_ALF_DOT_LANES]) -> i64 {
+    a.iter().zip(b).fold(0i64, |sum, (&a, &b)| {
+        sum.wrapping_add(i64::from(a) * i64::from(b))
+    })
+}
+
+/// Scalar [`GramFn`].
 fn gram(
-    columns: &[&[i16]; VVC_ALF_GRAM_COLUMNS],
-    out: &mut [[i64; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
+    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
 ) {
     for i in 0..VVC_ALF_GRAM_COLUMNS {
         for j in i..VVC_ALF_GRAM_COLUMNS {
-            let sum: i64 = columns[i]
+            let sum = samples
                 .iter()
-                .zip(columns[j])
-                .map(|(&a, &b)| i64::from(a) * i64::from(b))
+                .map(|v| i32::from(v[i]) * i32::from(v[j]))
                 .sum();
             out[i][j] = sum;
             out[j][i] = sum;
@@ -289,28 +322,6 @@ fn laplacians_from(rows: &[&[u8]; 4], out: &mut [[u16; 4]], start: usize) {
     if start < out.len() {
         laplacians(&rows.map(|row| &row[4 * start..]), &mut out[start..]);
     }
-}
-
-/// The Gram matrix's upper triangle as rows `i` with four columns `j ≥ i`
-/// each; a row's last block repeats column 12 where fewer than four
-/// remain, so every block is four wide.
-#[cfg_attr(
-    not(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )),
-    allow(dead_code)
-)]
-fn gram_blocks() -> impl Iterator<Item = (usize, [usize; 4])> {
-    (0..VVC_ALF_GRAM_COLUMNS).flat_map(|i| {
-        (i..VVC_ALF_GRAM_COLUMNS).step_by(4).map(move |j| {
-            (
-                i,
-                std::array::from_fn(|k| (j + k).min(VVC_ALF_GRAM_COLUMNS - 1)),
-            )
-        })
-    })
 }
 
 #[cfg(test)]
@@ -383,7 +394,7 @@ mod tests {
             }
             let count = (width / VVC_ALF_SAMPLE_STEP).min(VVC_ALF_SAMPLES);
             let run = |dsp: &Dsp| {
-                let mut out = [[0; VVC_ALF_SAMPLES]; VVC_ALF_TAPS];
+                let mut out = [[0; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
                 dsp.vvc_alf_tap_sums(&rows, count, &mut out);
                 out
             };
@@ -398,22 +409,25 @@ mod tests {
             };
             assert_eq!(run(&best), run(&scalar), "laplacians width {width}");
         }
-        let values = noise(9, 2 * VVC_ALF_GRAM_COLUMNS * 64);
-        for len in [0, 16, 32, 64] {
-            let data: Vec<Vec<i16>> = (0..VVC_ALF_GRAM_COLUMNS)
-                .map(|c| {
-                    (0..len)
-                        .map(|n| (i16::from(values[c * 64 + n]) - 128) * 4)
-                        .collect()
+        let values = noise(9, VVC_ALF_SAMPLE_LANES * 64);
+        for len in [0, 2, 4, 32, 64] {
+            let samples: Vec<[i16; VVC_ALF_SAMPLE_LANES]> = (0..len)
+                .map(|n| {
+                    std::array::from_fn(|c| {
+                        (i16::from(values[n * VVC_ALF_SAMPLE_LANES + c]) - 128) * 4
+                    })
                 })
                 .collect();
-            let columns: [&[i16]; VVC_ALF_GRAM_COLUMNS] = std::array::from_fn(|c| &data[c][..]);
             let run = |dsp: &Dsp| {
                 let mut out = [[0; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS];
-                dsp.vvc_alf_gram(&columns, &mut out);
+                dsp.vvc_alf_gram(&samples, &mut out);
                 out
             };
             assert_eq!(run(&best), run(&scalar), "gram length {len}");
         }
+        let a: [i32; VVC_ALF_DOT_LANES] = std::array::from_fn(|k| (k as i32 * 7919 % 4051) - 2025);
+        let b: [i32; VVC_ALF_DOT_LANES] =
+            std::array::from_fn(|k| (k as i32 * 104_729 % 1_000_003) * 1000 - 500_000_000);
+        assert_eq!(best.vvc_alf_dot(&a, &b), scalar.vvc_alf_dot(&a, &b));
     }
 }

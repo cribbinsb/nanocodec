@@ -291,7 +291,7 @@ fn bench_vvc_alf(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64))
             u32::from(groups[3][1])
         }),
     );
-    let mut sums = [[0; nc_dsp::VVC_ALF_SAMPLES]; nc_dsp::VVC_ALF_TAPS];
+    let mut sums = [[0; nc_dsp::VVC_ALF_SAMPLE_LANES]; nc_dsp::VVC_ALF_SAMPLES];
     push(
         "vvc_alf_tap_sums",
         BlockSize::new(WIDTH, 4).expect("block"),
@@ -303,20 +303,15 @@ fn bench_vvc_alf(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64))
             sums[3][7] as u32
         }),
     );
-    let values: Vec<Vec<i16>> = (0..nc_dsp::VVC_ALF_GRAM_COLUMNS)
-        .map(|c| {
-            (0..SAMPLES)
-                .map(|n| ((n * 31 + c * 7) % 401) as i16 - 200)
-                .collect()
-        })
+    let samples: Vec<[i16; nc_dsp::VVC_ALF_SAMPLE_LANES]> = (0..SAMPLES)
+        .map(|n| std::array::from_fn(|c| ((n * 31 + c * 7) % 401) as i16 - 200))
         .collect();
-    let columns: [&[i16]; nc_dsp::VVC_ALF_GRAM_COLUMNS] = std::array::from_fn(|c| &values[c][..]);
     let mut gram = [[0; nc_dsp::VVC_ALF_GRAM_COLUMNS]; nc_dsp::VVC_ALF_GRAM_COLUMNS];
     push(
         "vvc_alf_gram",
         BlockSize::new(WIDTH, SAMPLES / WIDTH).expect("block"),
         time(|| {
-            dsp.vvc_alf_gram(&columns, &mut gram);
+            dsp.vvc_alf_gram(&samples, &mut gram);
             gram[2][5] as u32
         }),
     );
