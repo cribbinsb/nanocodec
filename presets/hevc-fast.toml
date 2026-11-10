@@ -81,6 +81,9 @@ hevc.sao_skip_unchanged = 1
 # Trellis quantisation is a Default quality arm (J_real quality -2.2% for
 # about +16% host / +23% Jetson CPU); Fast keeps the plain quantiser.
 quant.trellis = 0
-# Default's start-up QP cadence and motion gate are unscreened at Fast: keep the plain cadence.
-rate.cadence_startup_period = 0
-rate.cadence_motion_gate = 0
+# Fast keeps Default's start-up QP cadence and motion gate with a gentler
+# start-up base boost (5 QP; Default 6). Proxy-6 J_real (k 0.6) vs both off:
+# boost 6 J -3.2% but worst-1% Y +2.85% (guard); boost 5 BETTER -1.5% (crowd
+# -3.5%, pan -1.9%, static -1.6%, bodycam +0.3%), worst-1% Y +0.0%, pulse
+# -0.18 dB; boost 4 BETTER -0.7%. CPU-neutral.
+rate.cadence_startup_base_boost = 5

@@ -228,7 +228,9 @@ tree differ from c3's in unrelated VVC changes; the params' A/B is what was scre
 **Current head and Fast** (bins/h1, 6d25e3af): VVC Default with vs without the cadence (TMVP,
 merge 6, staged forward now in Default): proxy-4 ambiguous, proxy-6 BETTER -4.2%, pulse -0.21 dB.
 VVC Fast (k 0.6, proxy-6) BETTER -3.4%, pulse -0.13 dB: **adopted, the Fast pin removed**. HEVC
-Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE, pin kept for now.
+Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE at start-up boost 6;
+boost 5 BETTER -1.5% (worst-1% Y +0.0%, pulse -0.18 dB), boost 4 BETTER -0.7%: **HEVC Fast adopts
+boost 5**, the pin removed.
 
 **AV1 quick check** (proxy-4, 60 f): J_real -1.7% but worst-1% Y +3.8% / NEG +5.9% (crowd
 +8..+15%): WORSE, AV1 keeps its defaults. Its crowd clips lose worst frames where VVC/HEVC gained.
