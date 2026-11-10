@@ -1337,8 +1337,9 @@ off):** aa2013a1 (`av2.parity_hiding`, default 0) costs AV2 Default encode
 ~+1.2 % x86 instructions (callgrind 31 f CBR 600: 5.791G -> 5.860G at
 99ea47f9) and ~+0.9 % on the Jetson; de6f1841 (`planner.intra_flat_stop`,
 default off) ~+0.4 % Jetson instructions. Both cut into the ratio above;
-the quality agent was told (it is changing the same coefficient code for
-TCQ).
+the quality agent was told and fixed the parity-hiding part in 2f9185e7
+(the coefficient walk dispatches once per block; x86 crowd CBR 600 31 f
+5.670G -> 5.658G). de6f1841 is open (VVC agent).
 
 Also tried and dropped (Jetson jperf, 5 rounds): NEON `find_dir` lane
 shifts by `ext` instead of `tbl` (-0.1..-0.5 % instructions but +0.1..+0.2 %
