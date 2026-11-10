@@ -46,7 +46,10 @@ def specs():
         ('dpcm_uv', [], 2, 'default_dpcm_uv_cdf'),
         ('lossless_size', [4, 2], 2, 'default_lossless_tx_size_cdf[a][b]'),
         ('lossless_inter_tx', [], 2, 'default_lossless_inter_tx_type_cdf'),
-        ('block_skip', [3], 2, 'default_skip_txfm_cdfs[a]'),
+        # Contexts 3..5 are skip-mode blocks' (av2_get_skip_txfm_context).
+        ('block_skip', [6], 2, 'default_skip_txfm_cdfs[a]'),
+        ('skip_mode', [3], 2, 'default_skip_mode_cdfs[a]'),
+        ('skip_drl', [3], 2, 'default_skip_drl_cdf[a]'),
         ('is_inter', [4], 2, 'default_intra_inter_cdf[a]'),
         ('inter_mode', [5], 3, 'default_inter_single_mode_cdf[a]'),
         ('drl', [3, 5], 2, 'default_drl_cdf[a][b]'),

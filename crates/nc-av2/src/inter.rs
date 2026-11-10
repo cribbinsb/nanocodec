@@ -718,6 +718,7 @@ fn encode_inter_impl(
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,
         filter: crate::interp_filter::FrameFilter::Fixed(NATIVE_FILTER),
+        skip_mode: false,
     };
     let mut payload = crate::frame_header::write_inter(&sequence, header)?;
     payload.extend(tile);

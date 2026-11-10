@@ -239,6 +239,7 @@ pub const REGULAR_TILE_GROUP: u8 = 7;
 
 /// Single-reference forward inter header for the native basic subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the header's flags")]
 pub struct InterHeader {
     /// Coding/display order hint modulo the sequence order-hint width.
     pub order_hint: u16,
@@ -270,6 +271,9 @@ pub struct InterHeader {
     pub cdef: CdefParams,
     /// The frame's interpolation filter, or per-block switchable filters.
     pub filter: FrameFilter,
+    /// Blocks may code skip mode (`skip_mode_flag`): the same-reference
+    /// compound `NEAR_NEARMV` of the skip-mode list.
+    pub skip_mode: bool,
 }
 
 fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
@@ -382,8 +386,9 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
         bits.put_bit(frame.transform_select);
     }
     bits.put_bit(false); // SINGLE_REFERENCE
-    // Final AV2 allows skip mode even with one distinct reference.
-    bits.put_bit(false); // skip_mode_flag
+    // Final AV2 allows skip mode even with one distinct reference (AVM
+    // `av2_setup_skip_mode_allowed`: both skip references are then slot 0).
+    bits.put_bit(frame.skip_mode);
     bits.put_bits(frame.tx_set.header_value(), tx_type::HEADER_BITS);
     bits.byte_align_zero();
     Ok(bits.into_bytes())
@@ -433,6 +438,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
             filter: FrameFilter::Fixed(InterpFilter::Regular),
+            skip_mode: false,
         },
     )?;
     let mut bits = BitReader::new(payload);
@@ -490,7 +496,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         (DeblockParams::OFF, CdefParams::OFF, false)
     };
     fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
-    fixed(&mut bits, 0, 1, "AV2 skip mode")?;
+    let skip_mode = bits.read_bit()?;
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
         if bits.read_bit()? {
@@ -510,6 +516,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         deblock,
         cdef,
         filter,
+        skip_mode,
     };
     validate_inter(seq, frame)?;
     Ok((frame, bits.position() / 8))
@@ -644,6 +651,7 @@ mod tests {
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
                     filter: FrameFilter::Fixed(InterpFilter::Regular),
+                    skip_mode: false,
                 };
                 let filters = [
                     InterpFilter::Regular,
@@ -696,6 +704,7 @@ mod tests {
                 deblock: DeblockParams::from_qindex(120),
                 cdef: CdefParams::OFF,
                 filter: FrameFilter::Fixed(InterpFilter::Regular),
+                skip_mode: false,
             };
             let bytes = write_inter(&seq, frame).unwrap();
             assert_eq!(parse_inter(&seq, &bytes).unwrap(), (frame, bytes.len()));
@@ -754,6 +763,7 @@ mod tests {
             deblock: DeblockParams::from_qindex(120),
             cdef: CdefParams::OFF,
             filter: FrameFilter::Fixed(InterpFilter::Regular),
+            skip_mode: false,
         };
         (key, inter)
     }
@@ -879,6 +889,7 @@ mod tests {
                     deblock: DeblockParams::OFF,
                     cdef: CdefParams::OFF,
                     filter: FrameFilter::Fixed(InterpFilter::Regular),
+                    skip_mode: false,
                 };
                 let prefix = write_inter(&seq, frame).unwrap();
                 assert_eq!(prefix, INTER_REFERENCE[index]);

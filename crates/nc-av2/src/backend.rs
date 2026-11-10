@@ -87,6 +87,8 @@ nc_encoder::param_group! {
         max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
         cross_frame_cdf: 1.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0; only inter pictures pass theirs on) instead of the defaults; needs av2.cdf_adaptation. Default 1 (vs 0, no CPU): J_real TRAIN proxy-6 -3.4% BETTER (full -3.1% / low -3.7%, every clip better), VAL -2.6% BETTER (full -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y -2.7%, NEG -3.1%; static_otw_homes390 +3.0% alone), no guard, periodic-key pulse -0.14 dB; long GOP (one key, 600 f) YUV +0.07..+0.19 dB per 200 frames, no drift",
         ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
+        skip_mode: 0.0, [0.0, 1.0], "inter frames with one fixed filter enable skip mode (skip_mode_flag): a block may code the same-reference compound NEAR_NEARMV of its skip-mode list (two neighbouring vectors averaged, MULTITAP_SHARP) with one flag and a DRL index, chosen where it predicts more cheaply than the single-reference choice by error plus signalling",
+        skip_mode_candidates: 2.0, [1.0, 6.0], "leading skip-mode list entries each block ranks (av2.skip_mode); rounded",
         drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
@@ -288,6 +290,16 @@ fn layering(config: &EncoderConfig) -> Layering {
 
 impl Av2Backend {
     /// Whether inter frames start from their reference's final CDFs.
+    /// Whether this frame enables skip mode (`av2.skip_mode`): inter frames
+    /// with one fixed filter (the subset does not track skip-mode blocks'
+    /// switchable filter contexts), lossy.
+    fn skip_mode_enabled(&self) -> bool {
+        self.params.skip_mode >= 0.5
+            && !self.key
+            && self.qindex != 0
+            && matches!(self.frame_filter, FrameFilter::Fixed(_))
+    }
+
     /// DRL entries offered as ranked candidates (`av2.drl_ranked_entries`).
     fn ranked_drl_entries(&self) -> usize {
         self.params.drl_ranked_entries.round() as usize
@@ -957,6 +969,9 @@ impl CodecBackend for Av2Backend {
             rounding: self.rounding(),
             quant_deltas: self.quant_deltas,
             filter: self.frame_filter,
+            skip_mode: self
+                .skip_mode_enabled()
+                .then(|| self.params.skip_mode_candidates.round() as usize),
             filter_search: FilterSearch {
                 candidates: self.switchable_candidates().unwrap_or(&SMOOTH_CANDIDATE),
                 max_gain: f64::from(self.params.interp_search_max_gain),
@@ -1100,6 +1115,7 @@ impl CodecBackend for Av2Backend {
                 deblock: self.deblock,
                 cdef: self.cdef,
                 filter: self.frame_filter,
+                skip_mode: self.skip_mode_enabled(),
             };
             packet::inter(
                 &self.sequence,
@@ -1499,6 +1515,35 @@ mod tests {
         ] {
             let (packets, recons, _) = coded_sequence(params, None);
             assert_ne!(packets, fixed, "{params:?}");
+            let mut decoder = crate::Decoder::default();
+            for (packet, recon) in packets.iter().zip(&recons) {
+                assert_eq!(
+                    &bytes(decoder.decode_ref(packet).unwrap()),
+                    recon,
+                    "{params:?}"
+                );
+            }
+        }
+    }
+
+    /// Skip mode (chosen, and random with random skip-mode DRL indices,
+    /// with a deeper list and the bank) decodes to the reconstruction and
+    /// changes the stream.
+    #[test]
+    fn skip_mode_decodes_to_the_reconstruction() {
+        let plain = coded_sequence(&[], None).0;
+        for params in [
+            &[("av2.skip_mode", 1.0)][..],
+            &[
+                ("av2.skip_mode", 1.0),
+                ("av2.max_drl_bits", 5.0),
+                ("av2.ref_mv_bank", 1.0),
+                ("av2.skip_mode_candidates", 6.0),
+            ],
+            &[("av2.skip_mode", 1.0), ("debug.random_decisions", 3.0)],
+        ] {
+            let (packets, recons, _) = coded_sequence(params, None);
+            assert_ne!(packets, plain, "{params:?}");
             let mut decoder = crate::Decoder::default();
             for (packet, recon) in packets.iter().zip(&recons) {
                 assert_eq!(

@@ -303,6 +303,7 @@ impl Decoder {
             Some(tile_decoder::InterReference {
                 picture: reference,
                 filter: header.filter,
+                skip_mode: header.skip_mode,
             }),
             inherited,
             work,

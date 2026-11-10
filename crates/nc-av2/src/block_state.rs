@@ -41,6 +41,8 @@ pub(crate) struct BlockInfo {
     /// An inter block's interpolation filter (AVM `interp_fltr`); `None`
     /// for intra blocks, whose reference never matches.
     pub filter: Option<InterpFilter>,
+    /// Coded in skip mode (AVM `skip_mode`).
+    pub skip_mode: bool,
 }
 
 /// Neighbour state of one tile.
@@ -166,6 +168,16 @@ impl BlockState {
             .iter()
             .flatten()
             .map(|info| usize::from(info.skip))
+            .sum()
+    }
+
+    /// `skip_mode` symbol context, in 0..3: the skip-mode blocks among the
+    /// same neighbours (AVM `av2_get_skip_mode_context`).
+    pub fn skip_mode_context(&self, x: usize, y: usize, size: usize) -> usize {
+        self.line_neighbours(x, y, size)
+            .iter()
+            .flatten()
+            .map(|info| usize::from(info.skip_mode))
             .sum()
     }
 

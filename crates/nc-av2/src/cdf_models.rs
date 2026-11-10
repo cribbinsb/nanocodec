@@ -101,7 +101,11 @@ pub struct TileCdfs {
     /// AVM `default_lossless_inter_tx_type_cdf` (q selected at construction; a/b are array axes).
     pub lossless_inter_tx: Cdf<2>,
     /// AVM `default_skip_txfm_cdfs[a]` (q selected at construction; a/b are array axes).
-    pub block_skip: [Cdf<2>; 3],
+    pub block_skip: [Cdf<2>; 6],
+    /// AVM `default_skip_mode_cdfs[a]` (q selected at construction; a/b are array axes).
+    pub skip_mode: [Cdf<2>; 3],
+    /// AVM `default_skip_drl_cdf[a]` (q selected at construction; a/b are array axes).
+    pub skip_drl: [Cdf<2>; 3],
     /// AVM `default_intra_inter_cdf[a]` (q selected at construction; a/b are array axes).
     pub is_inter: [Cdf<2>; 4],
     /// AVM `default_inter_single_mode_cdf[a]` (q selected at construction; a/b are array axes).
@@ -195,6 +199,8 @@ impl TileCdfs {
             lossless_size: defaults::LOSSLESS_SIZE.map(|value| value.map(Initial::build)),
             lossless_inter_tx: defaults::LOSSLESS_INTER_TX.build(),
             block_skip: defaults::BLOCK_SKIP.map(Initial::build),
+            skip_mode: defaults::SKIP_MODE.map(Initial::build),
+            skip_drl: defaults::SKIP_DRL.map(Initial::build),
             is_inter: defaults::IS_INTER.map(Initial::build),
             inter_mode: defaults::INTER_MODE.map(Initial::build),
             drl: defaults::DRL.map(|value| value.map(Initial::build)),
@@ -354,6 +360,12 @@ impl TileCdfs {
         }
         self.lossless_inter_tx.restart_adaptation();
         for v0 in &mut self.block_skip {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.skip_mode {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.skip_drl {
             v0.restart_adaptation();
         }
         for v0 in &mut self.is_inter {
@@ -550,6 +562,12 @@ mod tests {
             }
             trace(&mut models.lossless_inter_tx, &mut hash);
             for v0 in &mut models.block_skip {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.skip_mode {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.skip_drl {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.is_inter {

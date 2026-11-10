@@ -20,8 +20,18 @@
 //!   sixteen, so the first shift of three loses nothing and the result is
 //!   H.264's Q3×Q3 bilinear interpolation with one final rounding:
 //!   `nc_dsp::Filter::H264Chroma` at eighth positions.
+//!
+//! Compound blocks (skip mode's two vectors on the one reference,
+//! [`predict_compound`]) predict each vector at compound precision
+//! (`ROUND0_BITS` 3, `COMPOUND_ROUND1_BITS` 7) and average the two with
+//! one rounding, AVM's `av2_highbd_dist_wtd_comp_avg` at equal weights
+//! with its offsets cancelled and dav2d's `prep` + `avg`: exactly AV1's
+//! §7.11.3.4 / §7.11.3.15 average, so nc-dsp's AV1 compound kernels apply
+//! (`Dsp::av1_predict_compound`, `Dsp::average_compound`).
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Plane, PlaneView, PlaneViewMut};
+use nc_dsp::av1_mc::convolve::Av1McAxis;
+use nc_dsp::av1_mc::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filter, Av1Filters};
 use nc_dsp::{BlockSize, Dsp, Filter};
 
 /// The interpolation filters of AV2 (AVM `InterpFilter`, without the
@@ -72,6 +82,17 @@ impl InterpFilter {
             Self::SHARP_CODE => Some(Self::Sharp),
             Self::BILINEAR_CODE => Some(Self::Bilinear),
             _ => None,
+        }
+    }
+
+    /// The same family as nc-dsp's AV1 kernels name it (equal taps and
+    /// short-edge rule; module docs).
+    const fn av1(self) -> Av1Filter {
+        match self {
+            Self::Regular => Av1Filter::Regular,
+            Self::Smooth => Av1Filter::Smooth,
+            Self::Sharp => Av1Filter::Sharp,
+            Self::Bilinear => Av1Filter::Bilinear,
         }
     }
 
@@ -180,6 +201,98 @@ pub fn predict(
     let window = PlaneView::new(&scratch[..span * span], span, span, span)
         .expect("reference window fits the scratch");
     dsp.predict(kernel, size, &window, frac_x, frac_y, &mut destination);
+    Ok(())
+}
+
+/// AV1 compound phases per sample (1/16), which every plane position here
+/// reaches exactly: luma eighth-sample vectors double, 4:2:0 chroma ones
+/// are already sixteenths of a chroma sample.
+const COMPOUND_PHASES: i32 = 16;
+
+/// Buffers [`predict_compound`] reuses from call to call: the two
+/// compound-precision predictions and one reference window.
+#[derive(Debug, Default)]
+pub struct CompoundScratch {
+    predictions: [Vec<i16>; 2],
+    window: Vec<u8>,
+}
+
+/// Fill a raster `side`×`side` compound prediction: the rounded average of
+/// the block's predictions at `motions[0]` and `motions[1]` from the same
+/// `reference` plane (module docs). Arguments as for [`predict`].
+/// # Errors
+/// Rejects unsupported block sizes, precision, coordinates or vector ranges.
+#[allow(clippy::too_many_arguments)]
+pub fn predict_compound(
+    dsp: &Dsp,
+    filter: InterpFilter,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    motions: [(i32, i32); 2],
+    subsample: u8,
+    scratch: &mut CompoundScratch,
+    output: &mut [u8],
+) -> Result<()> {
+    let side = output.len().isqrt();
+    if BlockSize::new(side, side).is_none()
+        || side * side != output.len()
+        || subsample > 1
+        || x > reference.width().saturating_sub(side)
+        || y > reference.height().saturating_sub(side)
+        || reference.width() < side
+        || reference.height() < side
+        || motions
+            .iter()
+            .flat_map(|&(row, col)| [row, col])
+            .any(|v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
+    {
+        return Err(DecodeError::Malformed("AV2 compound prediction parameters"));
+    }
+    let filters = Av1Filters::both(filter.av1());
+    let span = side + AV1_FILTER_TAPS - 1;
+    let denominator = VECTOR_UNITS << subsample;
+    let CompoundScratch {
+        predictions,
+        window,
+    } = scratch;
+    for (prediction, &(row, col)) in predictions.iter_mut().zip(&motions) {
+        prediction.resize(side * side, 0);
+        let start_x = x as i32 + col.div_euclid(denominator) - AV1_FILTER_BEFORE as i32;
+        let start_y = y as i32 + row.div_euclid(denominator) - AV1_FILTER_BEFORE as i32;
+        let phase = |v: i32| (v.rem_euclid(denominator) * COMPOUND_PHASES / denominator) as usize;
+        let axes = (
+            Av1McAxis::unscaled(phase(col)),
+            Av1McAxis::unscaled(phase(row)),
+        );
+        let inside = start_x >= 0
+            && start_y >= 0
+            && start_x as usize + span <= reference.width()
+            && start_y as usize + span <= reference.height();
+        if inside {
+            let view = reference
+                .region(start_x as isize, start_y as isize, span, span)
+                .expect("window inside the picture");
+            dsp.av1_predict_compound(filters, &view, (side, side), axes, prediction, side);
+            continue;
+        }
+        // AVM `extend_mc_border`: positions outside the picture repeat its
+        // nearest sample.
+        window.resize(span * span, 0);
+        let source = reference.view();
+        let (last_col, last_row) = (reference.width() as i32 - 1, reference.height() as i32 - 1);
+        for (r, line) in window.chunks_exact_mut(span).enumerate() {
+            let samples = source.row((start_y + r as i32).clamp(0, last_row) as usize);
+            for (c, sample) in line.iter_mut().enumerate() {
+                *sample = samples[(start_x + c as i32).clamp(0, last_col) as usize];
+            }
+        }
+        let view = PlaneView::new(window, span, span, span).expect("compound window");
+        dsp.av1_predict_compound(filters, &view, (side, side), axes, prediction, side);
+    }
+    let [first, second] = &*predictions;
+    let mut destination = PlaneViewMut::new(output, side, side, side).expect("square output block");
+    let size = BlockSize::new(side, side).expect("checked above");
+    dsp.average_compound(size, (first, second), side, &mut destination);
     Ok(())
 }
 

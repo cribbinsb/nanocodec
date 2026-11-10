@@ -9080,7 +9080,7 @@ pub(super) const LOSSLESS_INTER_TX: Initial<2> = Initial {
     inverse: [16384, 0],
     rates: [2, 3, 4],
 };
-pub(super) const BLOCK_SKIP: [Initial<2>; 3] = [
+pub(super) const BLOCK_SKIP: [Initial<2>; 6] = [
     Initial {
         inverse: [6903, 0],
         rates: [1, 3, 4],
@@ -9092,6 +9092,46 @@ pub(super) const BLOCK_SKIP: [Initial<2>; 3] = [
     Initial {
         inverse: [28170, 0],
         rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [7156, 0],
+        rates: [2, 2, 3],
+    },
+    Initial {
+        inverse: [20402, 0],
+        rates: [2, 3, 3],
+    },
+    Initial {
+        inverse: [29448, 0],
+        rates: [3, 4, 4],
+    },
+];
+pub(super) const SKIP_MODE: [Initial<2>; 3] = [
+    Initial {
+        inverse: [1804, 0],
+        rates: [3, 4, 5],
+    },
+    Initial {
+        inverse: [10999, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [20284, 0],
+        rates: [2, 4, 4],
+    },
+];
+pub(super) const SKIP_DRL: [Initial<2>; 3] = [
+    Initial {
+        inverse: [11134, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [15392, 0],
+        rates: [2, 3, 4],
+    },
+    Initial {
+        inverse: [14336, 0],
+        rates: [3, 3, 4],
     },
 ];
 pub(super) const IS_INTER: [Initial<2>; 4] = [
@@ -9384,8 +9424,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    3_433_245_492_598_435_889,
-    15_529_266_853_031_671_593,
-    13_395_800_872_176_984_439,
-    1_313_362_088_340_433_345,
+    15_137_251_436_934_120_660,
+    11_764_545_652_784_992_492,
+    5_372_204_003_476_101_818,
+    4_901_156_935_416_816_836,
 ];

@@ -19,7 +19,7 @@ use crate::entropy::Writer;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Direction, LumaList, Mode, ModeContext};
-use crate::mv_refs::{self, Candidates, InterMode, ListConfig};
+use crate::mv_refs::{self, BlockMotion, Candidates, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::{LumaBlock, PreTxSkip};
 use crate::prediction::InterpFilter;
@@ -37,8 +37,23 @@ use nc_encoder::{DebugRng, IntraModeSet, residual_quantises_to_zero, with_neighb
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
-/// `skip_txfm` CDFs by context (AVM `default_skip_txfm_cdfs`).
-pub(crate) const SKIP: [[u16; 2]; 3] = [[6903, 0], [18452, 0], [28170, 0]];
+/// `skip_txfm` CDFs by context (AVM `default_skip_txfm_cdfs`): the
+/// skipped neighbours, plus [`SKIP_MODE_SKIP_CONTEXTS`] in a skip-mode block.
+pub(crate) const SKIP: [[u16; 2]; 6] = [
+    [6903, 0],
+    [18452, 0],
+    [28170, 0],
+    [7156, 0],
+    [20402, 0],
+    [29448, 0],
+];
+/// `skip_txfm` context offset of a skip-mode block (AVM
+/// `av2_get_skip_txfm_context`: `SKIP_CONTEXTS >> 1`).
+pub(crate) const SKIP_MODE_SKIP_CONTEXTS: usize = 3;
+/// Skip mode predicts with `MULTITAP_SHARP` whatever the frame's filter
+/// (dav2d `decode_b`; AVM `av2_is_interp_needed` is false and
+/// `read_mb_interp_filter` keeps the skip-mode default).
+pub(crate) const SKIP_MODE_FILTER: InterpFilter = InterpFilter::Sharp;
 /// Lossless inter blocks code one `lossless_tx_size` symbol (always 4×4);
 /// AVM's defaults are one half for every size group.
 pub(crate) const LOSSLESS_TX_SIZE: [u16; 2] = [16384, 0];
@@ -66,6 +81,9 @@ const TEXTURE_ZERO_MIN_SIDE: usize = 16;
 const EMPTY_CONTEXT: [u8; 16] = [0; 16];
 /// Chance (of 256) that a random-decision block drops its residual.
 const RANDOM_SKIP_CHANCE: u64 = 64;
+/// Chance (of 256) that a random-decision block codes skip mode, where the
+/// frame allows it.
+const RANDOM_SKIP_MODE_CHANCE: u64 = 80;
 /// Eighth-sample vector components that are whole luma samples.
 const LUMA_WHOLE_SAMPLE: i32 = 8;
 /// Eighth-sample vector components that are whole samples in 4:2:0 chroma
@@ -144,6 +162,10 @@ pub(crate) struct CoderOptions {
     pub quant_deltas: QuantDeltas,
     /// The frame's interpolation filter mode (inter pictures).
     pub filter: FrameFilter,
+    /// Inter-picture blocks may code skip mode (`skip_mode_flag`), each
+    /// ranking this many leading entries of its skip-mode list; `None`
+    /// when the frame does not enable it.
+    pub skip_mode: Option<usize>,
     /// How a switchable frame's blocks choose their filter.
     pub filter_search: FilterSearch,
     /// How intra modes and layouts are searched.
@@ -699,6 +721,14 @@ pub(crate) struct BlockCoder {
     quantizer: Quantizer,
     /// Inter prediction of the current block, per plane.
     prediction: [Vec<u8>; 3],
+    /// A skip-mode candidate's prediction, per plane (swapped into
+    /// `prediction` when it wins).
+    skip_prediction: [Vec<u8>; 3],
+    /// The second vector's prediction of a ranked skip-mode candidate
+    /// ([`Self::predict_skip_mode`]).
+    skip_second: Vec<u8>,
+    /// Exact compound prediction buffers.
+    compound: crate::prediction::CompoundScratch,
     /// The engine's exact luma prediction of the block it is about to code
     /// ([`Self::cache_luma`]), reused instead of predicting it again.
     cached_luma: Option<CachedLuma>,
@@ -790,6 +820,9 @@ impl BlockCoder {
                 options.zero_test_texture_scale.filter(|_| !key),
             ),
             prediction: Default::default(),
+            skip_prediction: Default::default(),
+            skip_second: Vec::new(),
+            compound: crate::prediction::CompoundScratch::default(),
             cached_luma: None,
             cached_luma_samples: vec![0; MAX_PLANE_AREA],
             filter_trial: vec![0; MAX_PLANE_AREA],
@@ -1000,6 +1033,7 @@ impl BlockCoder {
                 skip: false,
                 luma_mode: luma,
                 filter: None,
+                skip_mode: false,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -1634,6 +1668,7 @@ impl BlockCoder {
     ) -> Result<()> {
         let size = 1 << layout.block_log2;
         if !self.key {
+            self.write_skip_mode((x, y), size, false)?;
             let context = self.state.intra_inter_context(x, y, size);
             self.writer
                 .model(0, &IS_INTER[context], |m| &mut m.is_inter[context])?;
@@ -1729,24 +1764,7 @@ impl BlockCoder {
     ) -> Result<()> {
         self.state.check_order(x, y)?;
         self.inter_chroma_q9 = None;
-        let candidates = self.state.motion.candidates(x, y, size)?;
-        let (mode, index) = choose_signalling(candidates, mv);
-        let filter_context = (self.options.filter == FrameFilter::Switchable
-            && interp_filter::is_coded(mode))
-        .then(|| self.state.filter_context(x, y, size));
-        let (filter, plane_sse) =
-            self.predict_inter(reference, source, (x, y), size, mv, filter_context)?;
-        let block = InterBlock {
-            x,
-            y,
-            size,
-            mv,
-            mode,
-            index,
-            candidates,
-            filter,
-            filter_context,
-        };
+        let (block, plane_sse) = self.predict_block((x, y), size, mv, source, reference)?;
         let block_log2 = size.ilog2();
         let skipped = plane_sse[LUMA] + self.weighted_chroma(plane_sse[1] + plane_sse[2]);
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
@@ -1807,7 +1825,8 @@ impl BlockCoder {
                 is_inter: true,
                 skip,
                 luma_mode: Mode::Dc,
-                filter: Some(filter),
+                filter: Some(block.filter),
+                skip_mode: matches!(block.signal, Signal::Skip { .. }),
             },
         );
         match chosen {
@@ -1828,9 +1847,252 @@ impl BlockCoder {
                 }
             }
         }
-        self.state
-            .motion
-            .commit(x, y, size, mv, mode == InterMode::New)
+        self.state.motion.commit_motion(x, y, size, block.motion())
+    }
+
+    /// The signalling of the inter block of side `size` at `(x, y)` that
+    /// the engine gave the vector `mv`, its prediction in `self.prediction`
+    /// and each plane's prediction error: the vector's single-reference
+    /// signalling, or skip mode where that predicts more cheaply
+    /// ([`Self::choose_skip_mode`]).
+    fn predict_block(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
+        source: &Picture,
+        reference: &Picture,
+    ) -> Result<(InterBlock, [u64; 3])> {
+        let candidates = self.state.motion.candidates(x, y, size)?;
+        let (mode, index) = choose_signalling(candidates, mv);
+        let filter_context = (self.options.filter == FrameFilter::Switchable
+            && interp_filter::is_coded(mode))
+        .then(|| self.state.filter_context(x, y, size));
+        let (filter, plane_sse) =
+            self.predict_inter(reference, source, (x, y), size, mv, filter_context)?;
+        let single = InterBlock {
+            x,
+            y,
+            size,
+            filter,
+            signal: Signal::Single {
+                mv,
+                mode,
+                index,
+                candidates,
+                filter_context,
+            },
+        };
+        Ok(
+            match self.choose_skip_mode(&single, plane_sse, source, reference)? {
+                Some(chosen) => {
+                    std::mem::swap(&mut self.prediction, &mut self.skip_prediction);
+                    chosen
+                }
+                None => (single, plane_sse),
+            },
+        )
+    }
+
+    /// Skip mode for the inter block `single` (whose prediction, in
+    /// `self.prediction`, has errors `single_sse`) if one of its skip-mode
+    /// entries predicts more cheaply by error plus signalling (λ · bits,
+    /// neither with a residual): that block and its errors, its prediction
+    /// in `self.skip_prediction`. Random-decision blocks take skip mode by
+    /// chance, with any DRL index.
+    fn choose_skip_mode(
+        &mut self,
+        single: &InterBlock,
+        single_sse: [u64; 3],
+        source: &Picture,
+        reference: &Picture,
+    ) -> Result<Option<(InterBlock, [u64; 3])>> {
+        let Some(ranked) = self.options.skip_mode.filter(|_| !self.lossless()) else {
+            return Ok(None);
+        };
+        let (x, y, size) = (single.x, single.y, single.size);
+        let candidates = self.state.motion.skip_candidates(x, y, size)?;
+        let skip_block = |index: usize| InterBlock {
+            filter: SKIP_MODE_FILTER,
+            signal: Signal::Skip {
+                index,
+                pair: candidates.pair(index),
+                max_drl_bits: candidates.max_drl_bits,
+            },
+            ..*single
+        };
+        if let Some(random) = self.random.as_mut() {
+            if !random.chance(RANDOM_SKIP_MODE_CHANCE) {
+                return Ok(None);
+            }
+            let index = random.below(u64::from(candidates.max_drl_bits) + 1) as usize;
+            let block = skip_block(index);
+            let sse = self.predict_skip_mode(&block, source, reference)?;
+            return Ok(Some((block, sse)));
+        }
+        let Signal::Single { mv, .. } = single.signal else {
+            unreachable!("a single-reference block");
+        };
+        let mut best = (self.prediction_cost(single, single_sse)?, None);
+        let ranked = usize::from(candidates.count).min(ranked);
+        for index in 0..ranked {
+            let block = skip_block(index);
+            // Every plane's error and the bits only add to the luma error:
+            // a luma error already at the best cost cannot win.
+            let Some(sse) =
+                self.rank_skip_mode(&block, (mv, single_sse), source, reference, best.0)?
+            else {
+                continue;
+            };
+            let cost = self.prediction_cost(&block, sse)?;
+            if cost < best.0 {
+                best = (cost, Some(index));
+            }
+        }
+        let Some(index) = best.1 else {
+            return Ok(None);
+        };
+        let block = skip_block(index);
+        let sse = self.predict_skip_mode(&block, source, reference)?;
+        Ok(Some((block, sse)))
+    }
+
+    /// Each plane's error of the skip-mode block `block` for ranking, its
+    /// prediction in `self.skip_prediction`; `None` (chroma not predicted)
+    /// once the luma error reaches `bound`. An approximation of the exact
+    /// prediction ([`Self::predict_skip_mode`]), for ranking only:
+    /// - each plane averages the two vectors' final 8-bit predictions (the
+    ///   shared SIMD kernels) instead of their compound-precision ones
+    ///   (within one sample value);
+    /// - a vector equal to the single-reference choice's (`single_mv`)
+    ///   reuses that prediction (`self.prediction`, the frame filter
+    ///   instead of skip mode's sharp one), and a pair of equal vectors is
+    ///   predicted once. When both vectors are the single choice's, the
+    ///   errors are its errors `single_sse` and nothing is predicted.
+    ///   Skipping these predictions removes about half of the ranking's
+    ///   (`crowd_mot17_09` 720p CBR 600: 22% of first entries are the single
+    ///   vector twice, 36% hold it once, 11% another vector twice).
+    fn rank_skip_mode(
+        &mut self,
+        block: &InterBlock,
+        (single_mv, single_sse): ((i32, i32), [u64; 3]),
+        source: &Picture,
+        reference: &Picture,
+        bound: f64,
+    ) -> Result<Option<[u64; 3]>> {
+        let Signal::Skip { pair, .. } = block.signal else {
+            unreachable!("a skip-mode block");
+        };
+        if pair == (single_mv, single_mv) {
+            return Ok(((single_sse[LUMA] as f64) < bound).then_some(single_sse));
+        }
+        // The vector to predict besides the other one, which is the single
+        // choice's (`Some(true)`), the same vector again (`Some(false)`),
+        // or predicted too (`None`).
+        let (first, second, shared) = if pair.1 == single_mv {
+            (pair.0, pair.1, Some(true))
+        } else if pair.0 == single_mv {
+            (pair.1, pair.0, Some(true))
+        } else if pair.0 == pair.1 {
+            (pair.0, pair.1, Some(false))
+        } else {
+            (pair.0, pair.1, None)
+        };
+        let (x, y, size) = (block.x, block.y, block.size);
+        let dsp = &self.quantizer.dsp;
+        let mut errors = [0; 3];
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let subsample = u8::from(plane != 0);
+            let side = size >> subsample;
+            let (px, py) = plane_origin(plane, (x, y));
+            let samples = &mut self.skip_prediction[plane];
+            samples.resize(side * side, 0);
+            let reference = reference.plane(index);
+            crate::prediction::predict(
+                dsp,
+                SKIP_MODE_FILTER,
+                reference,
+                px,
+                py,
+                first,
+                subsample,
+                samples,
+            )?;
+            let other: &[u8] = match shared {
+                Some(true) => &self.prediction[plane],
+                Some(false) => &[],
+                None => {
+                    let other = &mut self.skip_second;
+                    other.resize(side * side, 0);
+                    crate::prediction::predict(
+                        dsp,
+                        SKIP_MODE_FILTER,
+                        reference,
+                        px,
+                        py,
+                        second,
+                        subsample,
+                        other,
+                    )?;
+                    other
+                }
+            };
+            for (a, &b) in samples.iter_mut().zip(other) {
+                *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
+            }
+            errors[plane] = sse(dsp, source, index, (px, py), side, samples);
+            if plane == LUMA && errors[LUMA] as f64 >= bound {
+                return Ok(None);
+            }
+        }
+        Ok(Some(errors))
+    }
+
+    /// Predict the skip-mode block `block` exactly (compound precision)
+    /// into `self.skip_prediction`, returning each plane's prediction error.
+    fn predict_skip_mode(
+        &mut self,
+        block: &InterBlock,
+        source: &Picture,
+        reference: &Picture,
+    ) -> Result<[u64; 3]> {
+        let Signal::Skip { pair, .. } = block.signal else {
+            unreachable!("a skip-mode block");
+        };
+        let (x, y, size) = (block.x, block.y, block.size);
+        let dsp = &self.quantizer.dsp;
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let side = size >> usize::from(plane != 0);
+            let samples = &mut self.skip_prediction[plane];
+            samples.resize(side * side, 0);
+            crate::prediction::predict_compound(
+                dsp,
+                SKIP_MODE_FILTER,
+                reference.plane(index),
+                plane_origin(plane, (x, y)),
+                [pair.0, pair.1],
+                u8::from(plane != 0),
+                &mut self.compound,
+                samples,
+            )?;
+        }
+        Ok(prediction_distortion(
+            dsp,
+            source,
+            (x, y),
+            size,
+            &self.skip_prediction,
+        ))
+    }
+
+    /// Rate-distortion cost of coding `block` without residual: its
+    /// prediction errors `sse` (chroma weighted) plus λ · its bits.
+    fn prediction_cost(&mut self, block: &InterBlock, sse: [u64; 3]) -> Result<f64> {
+        let distortion = sse[LUMA] + self.weighted_chroma(sse[1] + sse[2]);
+        let bits = self.trial_bits(block.x, block.y, block.size, |coder| {
+            coder.write_inter(block, None)
+        })?;
+        Ok(bits * self.lambda() + distortion as f64)
     }
 
     /// The cheapest residual coding of an inter block over its luma layouts,
@@ -2522,6 +2784,24 @@ impl BlockCoder {
     }
 
     /// Write an inter block's syntax, with its residual or skipped.
+    /// The `skip_mode` flag of an inter-picture block, where the frame
+    /// allows skip mode (AVM `read_skip_mode`, before `is_inter`).
+    fn write_skip_mode(
+        &mut self,
+        (x, y): (usize, usize),
+        size: usize,
+        skip_mode: bool,
+    ) -> Result<()> {
+        if self.options.skip_mode.is_none() {
+            return Ok(());
+        }
+        let context = self.state.skip_mode_context(x, y, size);
+        self.writer
+            .model(usize::from(skip_mode), &SKIP_MODE[context], |m| {
+                &mut m.skip_mode[context]
+            })
+    }
+
     fn write_inter(
         &mut self,
         block: &InterBlock,
@@ -2531,33 +2811,53 @@ impl BlockCoder {
             x,
             y,
             size,
-            mv,
-            mode,
-            index,
-            candidates,
             filter,
-            filter_context,
+            signal,
         } = *block;
-        let context = self.state.intra_inter_context(x, y, size);
-        self.writer
-            .model(1, &IS_INTER[context], |m| &mut m.is_inter[context])?;
-        let skip_context = self.state.skip_context(x, y, size);
+        let skip_mode = matches!(signal, Signal::Skip { .. });
+        self.write_skip_mode((x, y), size, skip_mode)?;
+        if !skip_mode {
+            let context = self.state.intra_inter_context(x, y, size);
+            self.writer
+                .model(1, &IS_INTER[context], |m| &mut m.is_inter[context])?;
+        }
+        let skip_context = self.state.skip_context(x, y, size)
+            + if skip_mode {
+                SKIP_MODE_SKIP_CONTEXTS
+            } else {
+                0
+            };
         self.writer
             .model(usize::from(residual.is_none()), &SKIP[skip_context], |m| {
                 &mut m.block_skip[skip_context]
             })?;
         self.cdef_index((x, y), residual.is_none());
-        mv_refs::write_inter_mode(&mut self.writer, candidates.mode_context, mode)?;
-        if mode.has_drl() {
-            mv_refs::write_drl(&mut self.writer, candidates, index)?;
-        }
-        if mode == InterMode::New {
-            let base = candidates.vectors[index];
-            motion::write_mv(&mut self.writer, mv.0 - base.0, mv.1 - base.1)?;
-        }
-        if let Some(context) = filter_context {
-            self.filter_symbols
-                .write(&mut self.writer, context, filter)?;
+        match signal {
+            Signal::Single {
+                mv,
+                mode,
+                index,
+                candidates,
+                filter_context,
+            } => {
+                mv_refs::write_inter_mode(&mut self.writer, candidates.mode_context, mode)?;
+                if mode.has_drl() {
+                    mv_refs::write_drl(&mut self.writer, candidates, index)?;
+                }
+                if mode == InterMode::New {
+                    let base = candidates.vectors[index];
+                    motion::write_mv(&mut self.writer, mv.0 - base.0, mv.1 - base.1)?;
+                }
+                if let Some(context) = filter_context {
+                    self.filter_symbols
+                        .write(&mut self.writer, context, filter)?;
+                }
+            }
+            Signal::Skip {
+                index,
+                max_drl_bits,
+                ..
+            } => mv_refs::write_skip_drl(&mut self.writer, max_drl_bits, index)?,
         }
         let Some((coded, layout)) = residual else {
             // A skipped block leaves all-zero entropy contexts (AVM
@@ -2909,15 +3209,43 @@ struct InterBlock {
     x: usize,
     y: usize,
     size: usize,
-    mv: (i32, i32),
-    mode: InterMode,
-    index: usize,
-    candidates: Candidates,
     /// The block's interpolation filter.
     filter: InterpFilter,
-    /// The context its filter symbol is coded in; `None` when it codes none
-    /// (a fixed-filter frame, or a mode that codes no filter).
-    filter_context: Option<usize>,
+    signal: Signal,
+}
+
+/// How an inter block's prediction is signalled.
+#[derive(Debug, Clone, Copy)]
+enum Signal {
+    /// A single-reference vector.
+    Single {
+        mv: (i32, i32),
+        mode: InterMode,
+        index: usize,
+        candidates: Candidates,
+        /// The context its filter symbol is coded in; `None` when it codes
+        /// none (a fixed-filter frame, or a mode that codes no filter).
+        filter_context: Option<usize>,
+    },
+    /// Skip mode: entry `index` of the skip-mode list.
+    Skip {
+        index: usize,
+        pair: mv_refs::Pair,
+        max_drl_bits: u8,
+    },
+}
+
+impl InterBlock {
+    /// The motion the block leaves for later reference lists.
+    fn motion(&self) -> BlockMotion {
+        match self.signal {
+            Signal::Single { mv, mode, .. } => BlockMotion::Single {
+                vector: mv,
+                is_new: mode == InterMode::New,
+            },
+            Signal::Skip { pair, .. } => BlockMotion::Compound(pair),
+        }
+    }
 }
 
 /// The transforms a skipped inter block implies: the largest of the block

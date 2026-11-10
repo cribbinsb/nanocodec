@@ -1766,6 +1766,77 @@ quarter sample of one already measured) would make it free-er. Then
 compound (two past references) and skip mode; TCQ / parity hiding with the
 CPU agent.
 
+## Board at head, DRL VAL, skip mode (branch `av2-q3`, 2026-11-10 night)
+
+Scripts: `~/nanocodec-data/work/av2-q3/` (`board.sh`, `screen.sh`,
+`gatelist.sh` + `gatelist-small.sh` three-decoder gate lists, `tools/`
+probes and callgrind `cg2.sh`).
+
+**Board vs our AV1 at 7a4c6b0d** (cross-frame CDFs; VAL natural, full
+gate; `reports/realboard-2026-11-10-0412.md`): **J_real -4.3%** (full -3.6%
+/ low -4.9%; was -1.25% before cross-frame CDFs). Per class J full / low:
+bodycam -7.5 / -6.2, crowd -1.5 / -3.2, lowlight **+2.6** / -0.6, pan -1.0
+/ -3.2, static -10.6 / -11.5. PSNR-YUV -2.0%, NEG -3.7%, MS-SSIM -5.1%,
+worst-1% Y -5.8%, NEG -1.7%. Guards: none. Open weak spots: lowlight
+quality (+2.6% full), pan worst-1% NEG +3.4% (was +8.0%), periodic-key
+pulse static/crowd +0.19/+0.18 dB, buffer overrun frames 107 vs AV1 40.
+
+**DRL 2 + bank on the cross-frame default, VAL** (all 11 natural clips,
+full gate, dCPU = 2:1 Jetson:x86 +6.7%): J_real **-0.2% BETTER** (quality
+full -0.9% / low -0.9%; pan -1.8/-2.1, crowd -1.0/-1.1, static -0.7,
+lowlight -0.5, bodycam -0.3; worst-1% Y -0.7%, NEG -0.9%), no guard,
+periodic-key pulse -0.03 dB. The quality gain holds, but net of CPU it is
+below the bar (+5% CPU wants ~0.5% J): not adopted at full cost.
+
+**Refinement-only DRL seeds** (`nc_encoder` `mv_seeds`,
+`av2.drl_ranked_entries`, landed default 6 = unchanged): the DRL 2 + bank
+cost was mostly exact MC of the extra entries (`av1_w16/w32` +62M of +89M
+per 10 P frames). Entries past `drl_ranked_entries` only compete with the
+cheap vectors by bilinear distortion for refinement. P instructions
+(crowd_mot17_09 720p CBR 600): ranked +6.0% x86 / +7.1% Jetson; seeds from
+entry 2: +3.5% / +4.0%. TRAIN proxy-6 for seeds-from-2: quality -0.35%
+only (J +0.1% with dCPU 3.8: AMBIGUOUS); the ranked entries carry most of
+the gain.
+
+**Skip mode (`av2.skip_mode`, default 0; encoder + our decoder).** Final
+AV2 allows skip mode with one reference (AVM `av2_setup_skip_mode_allowed`:
+both skip references slot 0, the restriction to compound frames is
+commented out), so it needs no second reference: a block codes
+`skip_mode` (before `is_inter`), `skip_txfm` in contexts 3..5, the CDEF
+index, a skip-mode DRL index (`skip_drl_cdf`), then any residual; it
+predicts with the same-reference compound `NEAR_NEARMV` of the skip-mode
+list, `MULTITAP_SHARP` whatever the frame filter (dav2d `decode_b`).
+- List (`mv_refs/compound.rs`): AVM `setup_ref_mv_list` for `{LAST, LAST}`:
+  compound neighbours add their pair; single neighbours derive pairs (each
+  after the first paired with the first single seen; `MAX_DR_STACK_SIZE` 4,
+  `MAX_DR_PR_NUM` 2 comparison budgets); derived pairs, then the compound
+  bank list (its own `rmb_buffer` list, sharing the superblock update
+  count), clamping, the zero pair, row/column combinations for > 32x32.
+- Single lists now see compound neighbours' two vectors (AVM scans
+  `ref_frame[0]` and `[1]`), and compound blocks update the compound bank.
+- Prediction: each vector at compound precision (`ROUND0` 3,
+  `COMPOUND_ROUND1` 7) and `Round2(p0 + p1, 5)`: AV1's equal-weight
+  compound, exactly. New nc-dsp kernels `Dsp::predict_compound` /
+  `Dsp::average_compound` (generic over `I16Lanes`: AVX2, NEON, SIMD128,
+  scalar reference), also behind `Dsp::av1_predict_compound`.
+- Encoder: after the engine's single choice, the first
+  `av2.skip_mode_candidates` (2) entries are ranked by prediction error +
+  λ · bits without residual (approximate predictions: averaged 8-bit
+  predictions, the single prediction reused when a vector repeats it);
+  the winner is predicted exactly and coded through the normal residual
+  path. Frames with switchable filters keep skip mode off (decoder:
+  Unsupported), as do lossless frames.
+- Gate (recon = ours = avmdec = dav2d): 22/22 (the DRL/bank list with
+  skip mode, random decisions seeds 1..9 with skip-mode DRL indices past
+  the list, 642x362, 72x40, 136x128, q0/q1, CBR, keys every 10, three
+  temporal layers, LTR).
+- Fixed-QP probes (60 f 720p): pan_jaad_0101 q150 -1.4% bytes +0.03 dB,
+  q180 -0.7% +0.03; crowd q180 -0.1% +0.05 dB; lowlight_pp22_049 q180
+  +0.2% -0.04 dB. 10-27% of ranked blocks pick it.
+- CPU (P instructions, crowd 720p CBR 600): +12% with one ranked entry,
+  +17% with two, after SIMD compound and ranking reuse (from +370% with the
+  scalar reference compound).
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.

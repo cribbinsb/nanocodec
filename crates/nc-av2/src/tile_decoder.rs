@@ -2,12 +2,15 @@
 //! leaves from 8×8 to 64×64 reached through binary partitions, intra blocks
 //! (DC/V/H/Paeth) in key and inter pictures, and inter blocks coded as
 //! NEARMV, GLOBALMV or NEWMV with the frame's or a per-block switchable
-//! interpolation filter ([`crate::interp_filter`]) and optional residual.
+//! interpolation filter ([`crate::interp_filter`]) or in skip mode (the
+//! same-reference compound `NEAR_NEARMV` of the skip-mode list, in frames
+//! with one fixed filter), and optional residual.
 //! Luma uses one transform per block or the 4-way split
 //! ([`crate::tx_partition`]). Mirrors the encoder's syntax order exactly.
 use crate::block_coder::{
-    IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, add_residual, block_edges,
-    copy_from_block, lossless_size_group, plane_origin, skipped_layout, store,
+    IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, SKIP_MODE_FILTER,
+    SKIP_MODE_SKIP_CONTEXTS, add_residual, block_edges, copy_from_block, lossless_size_group,
+    plane_origin, skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::{self, CdefParams, StrengthIndices};
@@ -17,7 +20,7 @@ use crate::entropy::Reader;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
-use crate::mv_refs::{self, InterMode, ListConfig};
+use crate::mv_refs::{self, BlockMotion, InterMode, ListConfig, SKIP_MODE};
 use crate::partition::{PartitionReader, SUPERBLOCK};
 use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::{self, Layout};
@@ -58,11 +61,13 @@ enum Source {
     Inter,
 }
 
-/// An inter picture's reference and the frame's interpolation filter mode.
+/// An inter picture's reference, the frame's interpolation filter mode and
+/// whether blocks may code skip mode.
 #[derive(Clone, Copy)]
 pub(crate) struct InterReference<'r> {
     pub picture: &'r Picture,
     pub filter: FrameFilter,
+    pub skip_mode: bool,
 }
 
 struct TileDecoder<'r> {
@@ -79,6 +84,8 @@ struct TileDecoder<'r> {
     dsp: Dsp,
     /// Inter prediction of the current block, per plane.
     prediction: [Vec<u8>; 3],
+    /// Compound prediction buffers (skip mode).
+    compound: prediction::CompoundScratch,
     /// Scratch of one transform: levels, residual, prediction, reconstruction.
     levels: Vec<i32>,
     residual: Vec<i32>,
@@ -140,6 +147,12 @@ pub(crate) fn decode(
     inherited: Option<&TileCdfs>,
     work: &mut Workspace,
 ) -> Result<(Picture, Option<Box<TileCdfs>>)> {
+    if reference.is_some_and(|r| r.skip_mode && r.filter == FrameFilter::Switchable) {
+        // Neighbouring skip-mode blocks' filter contexts are outside the subset.
+        return Err(DecodeError::Unsupported(
+            "AV2 skip mode with switchable filters",
+        ));
+    }
     let mut reader = Reader::new(data)?;
     match (params.adaptive_cdf, inherited) {
         (true, Some(models)) => reader.adapt_from(*models),
@@ -164,6 +177,7 @@ pub(crate) fn decode(
             .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
         dsp: work.dsp,
         prediction: Default::default(),
+        compound: prediction::CompoundScratch::default(),
         levels: vec![0; TxSize::Tx64.coded_len()],
         residual: vec![0; MAX_PLANE_AREA],
         tx_prediction: vec![0; MAX_PLANE_AREA],
@@ -221,6 +235,12 @@ impl TileDecoder<'_> {
         size: usize,
     ) -> Result<()> {
         self.state.check_order(x, y)?;
+        if self.reference.is_some_and(|r| r.skip_mode) {
+            let context = self.state.skip_mode_context(x, y, size);
+            if reader.model(&SKIP_MODE[context], |m| &mut m.skip_mode[context])? == 1 {
+                return self.skip_mode_block(reader, (x, y), size);
+            }
+        }
         let is_inter = if self.reference.is_some() {
             let context = self.state.intra_inter_context(x, y, size);
             reader.model(&IS_INTER[context], |m| &mut m.is_inter[context])? == 1
@@ -293,6 +313,7 @@ impl TileDecoder<'_> {
                 skip: false,
                 luma_mode: luma,
                 filter: None,
+                skip_mode: false,
             },
         );
         self.state.motion.commit_intra(x, y, size)
@@ -305,7 +326,6 @@ impl TileDecoder<'_> {
         size: usize,
     ) -> Result<()> {
         let reference = self.reference.expect("inter blocks only in inter pictures");
-        let block_log2 = size.ilog2();
         let skip_context = self.state.skip_context(x, y, size);
         let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
         self.read_cdef_index(reader, (x, y), skip)?;
@@ -319,6 +339,51 @@ impl TileDecoder<'_> {
             FrameFilter::Switchable => interp_filter::UNCODED,
         };
         self.predict(reference.picture, filter, (x, y), size, mv)?;
+        let motion = BlockMotion::Single {
+            vector: mv,
+            is_new: mode == InterMode::New,
+        };
+        self.finish_inter(reader, (x, y), size, (skip, filter), motion)
+    }
+
+    /// A skip-mode block (AVM `read_inter_block_mode_info` with
+    /// `skip_mode`): `skip_txfm` in the skip-mode contexts, the CDEF index,
+    /// the skip-mode DRL index, then any residual; the prediction averages
+    /// the two vectors of the selected pair.
+    fn skip_mode_block(
+        &mut self,
+        reader: &mut Reader<'_>,
+        (x, y): (usize, usize),
+        size: usize,
+    ) -> Result<()> {
+        let reference = self.reference.expect("skip mode only in inter pictures");
+        let skip_context = self.state.skip_context(x, y, size) + SKIP_MODE_SKIP_CONTEXTS;
+        let skip = reader.model(&SKIP[skip_context], |m| &mut m.block_skip[skip_context])? != 0;
+        self.read_cdef_index(reader, (x, y), skip)?;
+        let candidates = self.state.motion.skip_candidates(x, y, size)?;
+        let index = mv_refs::read_skip_drl(reader, candidates.max_drl_bits)?;
+        let pair = candidates.pair(index);
+        self.predict_compound(reference.picture, (x, y), size, pair)?;
+        self.finish_inter(
+            reader,
+            (x, y),
+            size,
+            (skip, SKIP_MODE_FILTER),
+            BlockMotion::Compound(pair),
+        )
+    }
+
+    /// The residual and state updates of an inter block whose prediction is
+    /// in `self.prediction`.
+    fn finish_inter(
+        &mut self,
+        reader: &mut Reader<'_>,
+        (x, y): (usize, usize),
+        size: usize,
+        (skip, filter): (bool, prediction::InterpFilter),
+        motion: BlockMotion,
+    ) -> Result<()> {
+        let block_log2 = size.ilog2();
         if skip {
             for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
                 let side = size >> usize::from(plane != 0);
@@ -364,11 +429,10 @@ impl TileDecoder<'_> {
                 skip,
                 luma_mode: Mode::Dc,
                 filter: Some(filter),
+                skip_mode: matches!(motion, BlockMotion::Compound(_)),
             },
         );
-        self.state
-            .motion
-            .commit(x, y, size, mv, mode == InterMode::New)
+        self.state.motion.commit_motion(x, y, size, motion)
     }
 
     /// Read, reconstruct and store every transform of the block in coding
@@ -478,6 +542,35 @@ impl TileDecoder<'_> {
             }
         };
         Ok((mode, mv))
+    }
+
+    /// Compound prediction of every plane of the block from the vector
+    /// `pair` into `self.prediction`.
+    fn predict_compound(
+        &mut self,
+        reference: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        pair: mv_refs::Pair,
+    ) -> Result<()> {
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let subsample = u8::from(plane != 0);
+            let side = size >> subsample;
+            let (px, py) = plane_origin(plane, (x, y));
+            let samples = &mut self.prediction[plane];
+            samples.resize(side * side, 0);
+            prediction::predict_compound(
+                &self.dsp,
+                SKIP_MODE_FILTER,
+                reference.plane(index),
+                (px, py),
+                [pair.0, pair.1],
+                subsample,
+                &mut self.compound,
+                samples,
+            )?;
+        }
+        Ok(())
     }
 
     /// Prediction of every plane of the block into `self.prediction`.

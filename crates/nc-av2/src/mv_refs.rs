@@ -31,11 +31,17 @@
 //! `has_top_right` and `has_bottom_left` reduce to "already coded" for
 //! 64×64 superblocks, which the grid records directly. See `THIRD_PARTY.md`
 //! for reference terms.
+mod compound;
+
 use crate::entropy::{Reader, Writer};
+pub use compound::{SKIP_MODE, SkipCandidates, read_skip_drl, skip_drl_bits, write_skip_drl};
 use nc_common::decode::{DecodeError, Result};
 use nc_encoder::symbol_cost::symbol_bits;
 
 type Vector = (i32, i32);
+/// The two vectors of a same-reference compound candidate (AVM `this_mv`,
+/// `comp_mv`).
+pub type Pair = (Vector, Vector);
 
 /// Motion grid granularity, in luma samples.
 const CELL: usize = 8;
@@ -63,12 +69,11 @@ const MAX_PRUNE_COMPARISONS: u32 = 16;
 /// exceed 8 4×4 units, 32 samples (AVM `max_ext_stack_size`, on
 /// `xd->width` / `xd->height` in 4×4 units).
 const MIN_EXTENSION_SIDE: usize = 64;
-/// Index of the above neighbour at the block's first column in the
-/// adjacent scan (AVM `row_smvp_state[1]`).
-const ABOVE_FIRST: usize = 3;
 /// The combination candidates in AVM order: (row source, column source)
 /// list indices (`setup_ref_mv_list`, "Add (`0_y`, `1_x`)" and so on).
 const EXTENSION_PAIRS: [(usize, usize); 6] = [(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)];
+/// Spatial positions a list scans ([`ReferenceGrid::scan`]).
+const SCAN_POSITIONS: usize = 9;
 /// AVM `REF_MV_BANK_SIZE`.
 const BANK_SIZE: usize = 4;
 /// AVM `MAX_RMB_SB_HITS`: bank updates per superblock.
@@ -116,30 +121,64 @@ impl ListConfig {
     }
 }
 
-/// A stored inter vector. Components fit `i16`: [`ReferenceGrid::commit`]
+/// A stored vector. Components fit `i16`: [`ReferenceGrid::commit`]
 /// rejects magnitudes above [`MAX_COMPONENT`]. The narrow fields keep a
-/// [`Cell`] at 10 bytes instead of 24 (the grid is read for every
-/// candidate list, and on the Jetson its cache footprint shows).
+/// [`Cell`] small (the grid is read for every candidate list, and on the
+/// Jetson its cache footprint shows).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Entry {
+struct Narrow {
     row: i16,
     col: i16,
-    is_new: bool,
 }
 
-impl Entry {
-    fn new((row, col): Vector, is_new: bool) -> Self {
+impl Narrow {
+    fn new((row, col): Vector) -> Self {
         let narrow = |v: i32| i16::try_from(v).expect("components are checked on commit");
         Self {
             row: narrow(row),
             col: narrow(col),
-            is_new,
         }
     }
 
     fn vector(self) -> Vector {
         (i32::from(self.row), i32::from(self.col))
     }
+}
+
+/// The motion of an inter block: one vector, or (`second`) the two vectors
+/// of a same-reference compound block (AVM `ref_frame` `{LAST, LAST}`,
+/// `mv[0]` and `mv[1]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Entry {
+    first: Narrow,
+    second: Option<Narrow>,
+    /// The (first) vector was coded as NEWMV (counted by mode contexts).
+    is_new: bool,
+}
+
+impl Entry {
+    fn vector(self) -> Vector {
+        self.first.vector()
+    }
+
+    fn pair(self) -> Option<Pair> {
+        self.second
+            .map(|second| (self.first.vector(), second.vector()))
+    }
+}
+
+/// The motion an inter block commits to the grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlockMotion {
+    /// A single-reference vector.
+    Single {
+        /// The block's vector.
+        vector: Vector,
+        /// Coded as NEWMV.
+        is_new: bool,
+    },
+    /// A same-reference compound block (skip mode: `NEAR_NEARMV`).
+    Compound(Pair),
 }
 
 /// Coding state of one 8×8 cell. Intra blocks are coded but never match
@@ -276,42 +315,61 @@ impl Stack {
     }
 }
 
-/// Recent vectors of the superblock row (AVM `REF_MV_BANK`, one list: every
-/// block uses the same reference), oldest first.
+/// Recent motion of one reference type in the superblock row (one AVM
+/// `rmb_buffer` list), oldest first.
 #[derive(Debug, Default, Clone)]
-struct Bank {
-    vectors: [Vector; BANK_SIZE],
+struct BankList<T> {
+    entries: [T; BANK_SIZE],
     count: usize,
-    /// Updates in the current superblock (AVM `rmb_sb_hits`). AVM also
-    /// limits updates per 8×8 unit (`remain_hits`, `rmb_unit_hits`), but
-    /// every block here starts on an 8×8 unit and adds at least one unit's
-    /// allowance before its own update, so only this limit can bind.
-    updates: u32,
 }
 
-impl Bank {
-    /// Make `vector` the newest entry (AVM `update_ref_mv_bank`): a listed
-    /// vector moves to the end, a new one drops the oldest when full.
-    fn update(&mut self, vector: Vector) {
-        if self.updates >= BANK_SUPERBLOCK_UPDATES {
-            return;
-        }
-        self.updates += 1;
-        let listed = &mut self.vectors[..self.count];
-        if let Some(index) = listed.iter().position(|&v| v == vector) {
+impl<T: Copy + PartialEq> BankList<T> {
+    /// Make `entry` the newest (AVM `update_ref_mv_bank`): a listed entry
+    /// moves to the end, a new one drops the oldest when full.
+    fn update(&mut self, entry: T) {
+        let listed = &mut self.entries[..self.count];
+        if let Some(index) = listed.iter().position(|&e| e == entry) {
             listed[index..].rotate_left(1);
         } else if self.count < BANK_SIZE {
-            self.vectors[self.count] = vector;
+            self.entries[self.count] = entry;
             self.count += 1;
         } else {
-            self.vectors.rotate_left(1);
-            self.vectors[BANK_SIZE - 1] = vector;
+            self.entries.rotate_left(1);
+            self.entries[BANK_SIZE - 1] = entry;
         }
     }
 
     /// Newest first.
-    fn newest_first(&self) -> impl Iterator<Item = Vector> + '_ {
-        self.vectors[..self.count].iter().rev().copied()
+    fn newest_first(&self) -> impl Iterator<Item = T> + '_ {
+        self.entries[..self.count].iter().rev().copied()
+    }
+}
+
+/// The reference MV bank (AVM `REF_MV_BANK`): the single-reference list
+/// and the same-reference compound list (`{LAST, LAST}`), the only types
+/// the subset codes.
+#[derive(Debug, Default, Clone)]
+struct Bank {
+    single: BankList<Vector>,
+    compound: BankList<Pair>,
+    /// Updates in the current superblock, over both lists (AVM
+    /// `rmb_sb_hits`). AVM also limits updates per 8×8 unit
+    /// (`remain_hits`, `rmb_unit_hits`), but every block here starts on an
+    /// 8×8 unit and adds at least one unit's allowance before its own
+    /// update, so only this limit can bind.
+    updates: u32,
+}
+
+impl Bank {
+    fn update(&mut self, entry: Entry) {
+        if self.updates >= BANK_SUPERBLOCK_UPDATES {
+            return;
+        }
+        self.updates += 1;
+        match entry.pair() {
+            Some(pair) => self.compound.update(pair),
+            None => self.single.update(entry.vector()),
+        }
     }
 }
 
@@ -332,6 +390,8 @@ pub struct ReferenceGrid {
     bank: Bank,
     /// The most recent block's candidate list, valid until the next commit.
     last: std::cell::Cell<Option<(BlockKey, Candidates)>>,
+    /// The most recent block's skip-mode list, likewise.
+    last_skip: std::cell::Cell<Option<(BlockKey, SkipCandidates)>>,
 }
 
 impl ReferenceGrid {
@@ -356,6 +416,7 @@ impl ReferenceGrid {
             cells: vec![Cell::Uncoded; width / CELL * (height / CELL)],
             bank: Bank::default(),
             last: std::cell::Cell::new(None),
+            last_skip: std::cell::Cell::new(None),
         })
     }
 
@@ -418,6 +479,7 @@ impl ReferenceGrid {
             return Err(DecodeError::Malformed("AV2 superblock position"));
         }
         self.last.set(None);
+        self.last_skip.set(None);
         if !self.config.ref_mv_bank {
             return Ok(());
         }
@@ -428,21 +490,26 @@ impl ReferenceGrid {
         if y == 0 {
             return Ok(());
         }
-        let (above, count) = self.above_row_vectors(x, y);
-        for &vector in &above[..count] {
-            self.bank.update(vector);
+        let (above, count) = self.above_row_entries(x, y);
+        for &entry in &above[..count] {
+            self.bank.update(entry);
         }
         Ok(())
     }
 
-    /// The vectors of the first [`BANK_ABOVE_ROW_UPDATES`] inter blocks on
+    /// The motion of the first [`BANK_ABOVE_ROW_UPDATES`] inter blocks on
     /// the row above the superblock at `(x, y)`, left to right: each block
     /// once, at its first column (AVM steps by the block's width), intra
     /// blocks passed over.
-    fn above_row_vectors(&self, x: usize, y: usize) -> ([Vector; BANK_ABOVE_ROW_UPDATES], usize) {
+    fn above_row_entries(&self, x: usize, y: usize) -> ([Entry; BANK_ABOVE_ROW_UPDATES], usize) {
         let row = y as i32 - 1;
         let end = (x + SUPERBLOCK).min(self.width);
-        let mut vectors = [(0, 0); BANK_ABOVE_ROW_UPDATES];
+        let unused = Entry {
+            first: Narrow::new((0, 0)),
+            second: None,
+            is_new: false,
+        };
+        let mut entries = [unused; BANK_ABOVE_ROW_UPDATES];
         let mut count = 0;
         for column in (x..end).step_by(CELL) {
             if let Cell::Coded {
@@ -451,14 +518,14 @@ impl ReferenceGrid {
             } = self.cell(column as i32, row)
                 && usize::from(start) == column
             {
-                vectors[count] = entry.vector();
+                entries[count] = entry;
                 count += 1;
                 if count == BANK_ABOVE_ROW_UPDATES {
                     break;
                 }
             }
         }
-        (vectors, count)
+        (entries, count)
     }
 
     /// Derive the selectable references before coding the inter block of
@@ -479,60 +546,70 @@ impl ReferenceGrid {
         Ok(candidates)
     }
 
-    fn derive_candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
-        self.check_block(x, y, size)?;
-        let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
-        if x > 0 && self.cell(px - 1, py) == Cell::Uncoded
-            || y > 0 && self.cell(px, py - 1) == Cell::Uncoded
+    /// Reject a block whose left or above neighbour is not yet coded.
+    #[inline]
+    fn check_neighbours_coded(&self, px: i32, py: i32) -> Result<()> {
+        if px > 0 && self.cell(px - 1, py) == Cell::Uncoded
+            || py > 0 && self.cell(px, py - 1) == Cell::Uncoded
         {
             return Err(DecodeError::Malformed("AV2 motion grid coding order"));
         }
-        let left = [self.get(px - 1, py + last), self.get(px - 1, py)];
-        let above = [self.get(px + last, py - 1), self.get(px, py - 1)];
-        let matched = |side: &[Option<Entry>; 2]| u8::from(side.iter().any(Option::is_some));
-        let new = left.iter().chain(&above).flatten().any(|e| e.is_new);
-        let mode_context = matched(&left) + matched(&above) + 2 * u8::from(new);
-        // Adjacent positions in AVM scan order (left at the bottom row, above
-        // at the last column, left, above, bottom-left, top-right, top-left),
-        // then the non-adjacent column at the bottom and top rows.
-        let adjacent = [
-            (px - 1, py + last),
-            (px + last, py - 1),
-            (px - 1, py),
-            (px, py - 1),
-            (px - 1, py + last + 1),
-            (px + last + 1, py - 1),
-            (px - 1, py - 1),
-        ];
+        Ok(())
+    }
+
+    /// The spatial candidates of the block of side `size` at `(x, y)` in
+    /// AVM scan order (`setup_ref_mv_list`): the adjacent positions (left
+    /// at the bottom row, above at the last column, left, above,
+    /// bottom-left, top-right, top-left), then the non-adjacent column at
+    /// the bottom and top rows; `None` for intra, unavailable or unscanned
+    /// positions. (An array, not an iterator chain: the scan runs for every
+    /// list the engine prices, and the chain cost ~0.5% of P frames.)
+    #[inline]
+    fn scan(&self, x: usize, y: usize, size: usize) -> [Option<Entry>; SCAN_POSITIONS] {
+        let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
         // On a superblock's top row an 8-wide block has no second above
         // position (`get_row_smvp_states`, `BLOCK_WIDTH_8`): its first one
         // already stands for the whole 8×8 cell above. Inside the superblock
         // both are scanned, and the second costs a duplicate comparison.
         let above_first_scanned = size > CELL || !y.is_multiple_of(SUPERBLOCK);
-        let scan = adjacent
-            .into_iter()
-            .enumerate()
-            .filter(|&(position, _)| position != ABOVE_FIRST || above_first_scanned)
-            .map(|(_, (nx, ny))| self.get(nx, ny))
-            .chain([py + last, py].map(|row| self.non_adjacent(px, row)));
+        [
+            self.get(px - 1, py + last),
+            self.get(px + last, py - 1),
+            self.get(px - 1, py),
+            above_first_scanned.then(|| self.get(px, py - 1)).flatten(),
+            self.get(px - 1, py + last + 1),
+            self.get(px + last + 1, py - 1),
+            self.get(px - 1, py - 1),
+            self.non_adjacent(px, py + last),
+            self.non_adjacent(px, py),
+        ]
+    }
+
+    fn derive_candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
+        self.check_block(x, y, size)?;
+        let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
+        self.check_neighbours_coded(px, py)?;
+        let left = [self.get(px - 1, py + last), self.get(px - 1, py)];
+        let above = [self.get(px + last, py - 1), self.get(px, py - 1)];
+        let matched = |side: &[Option<Entry>; 2]| u8::from(side.iter().any(Option::is_some));
+        let new = left.iter().chain(&above).flatten().any(|e| e.is_new);
+        let mode_context = matched(&left) + matched(&above) + 2 * u8::from(new);
         let mut stack = Stack::default();
-        for entry in scan.flatten() {
-            stack.add(entry.vector());
+        // Both vectors of a same-reference compound neighbour match the
+        // reference (AVM `add_ref_mv_candidate`: `candidate->ref_frame[ref]
+        // == rf[0]` for `ref` 0 and 1).
+        for entry in self.scan(x, y, size).into_iter().flatten() {
+            stack.add(entry.first.vector());
+            if let Some(second) = entry.second {
+                stack.add(second.vector());
+            }
         }
         if self.config.ref_mv_bank {
             self.add_bank_candidates(&mut stack, (px, py), size as i32);
         }
         // AVM clamps the derived entries before inserting global motion.
-        let border = (size as i32) * EIGHTHS + MV_BORDER;
         for vector in &mut stack.vectors[..stack.count] {
-            vector.0 = vector.0.clamp(
-                -py * EIGHTHS - border,
-                (self.height as i32 - py) * EIGHTHS + MV_BORDER,
-            );
-            vector.1 = vector.1.clamp(
-                -px * EIGHTHS - border,
-                (self.width as i32 - px) * EIGHTHS + MV_BORDER,
-            );
+            *vector = self.clamp_reference((px, py), size, *vector);
         }
         stack.add((0, 0));
         if size >= MIN_EXTENSION_SIDE {
@@ -551,23 +628,45 @@ impl ReferenceGrid {
         ))
     }
 
+    /// `vector` clamped to reach at most [`MV_BORDER`] beyond the picture
+    /// from the block of side `size` at `(px, py)` (AVM `clamp_mv_ref`).
+    #[inline]
+    fn clamp_reference(&self, (px, py): (i32, i32), size: usize, (row, col): Vector) -> Vector {
+        let border = (size as i32) * EIGHTHS + MV_BORDER;
+        (
+            row.clamp(
+                -py * EIGHTHS - border,
+                (self.height as i32 - py) * EIGHTHS + MV_BORDER,
+            ),
+            col.clamp(
+                -px * EIGHTHS - border,
+                (self.width as i32 - px) * EIGHTHS + MV_BORDER,
+            ),
+        )
+    }
+
+    /// Whether a bank vector's reference block lies at least partly inside
+    /// the picture (AVM `check_rmb_cand`; it divides with C truncation, as
+    /// Rust's `/` does).
+    fn reaches_picture(&self, (px, py): (i32, i32), size: i32, (row, col): Vector) -> bool {
+        let (reference_x, reference_y) = (px + col / EIGHTHS, py + row / EIGHTHS);
+        reference_x > -size
+            && reference_y > -size
+            && reference_x < self.width as i32
+            && reference_y < self.height as i32
+    }
+
     /// Fill open selectable entries from the bank, newest first, skipping
     /// vectors listed already (budget permitting) and vectors whose
     /// reference block would lie wholly outside the picture (AVM
     /// `add_ref_mv_bank_candidates`, `check_rmb_cand`).
     fn add_bank_candidates(&self, stack: &mut Stack, (px, py): (i32, i32), size: i32) {
         let limit = self.config.entries();
-        for vector in self.bank.newest_first() {
+        for vector in self.bank.single.newest_first() {
             if stack.count >= limit {
                 break;
             }
-            // AVM divides with C truncation, as Rust's `/` does.
-            let (reference_x, reference_y) = (px + vector.1 / EIGHTHS, py + vector.0 / EIGHTHS);
-            let inside = reference_x > -size
-                && reference_y > -size
-                && reference_x < self.width as i32
-                && reference_y < self.height as i32;
-            if stack.is_new(vector) && inside {
+            if stack.is_new(vector) && self.reaches_picture((px, py), size, vector) {
                 stack.push(vector);
             }
         }
@@ -586,15 +685,39 @@ impl ReferenceGrid {
         vector: Vector,
         is_new: bool,
     ) -> Result<()> {
-        if [vector.0, vector.1]
+        self.commit_motion(x, y, size, BlockMotion::Single { vector, is_new })
+    }
+
+    /// Store the final motion of the inter block of side `size` at `(x, y)`
+    /// after it has been coded.
+    /// # Errors
+    /// Rejects repeated blocks, invalid geometry, or non-quarter-pel vectors.
+    pub fn commit_motion(
+        &mut self,
+        x: usize,
+        y: usize,
+        size: usize,
+        motion: BlockMotion,
+    ) -> Result<()> {
+        let (vectors, is_new) = match motion {
+            BlockMotion::Single { vector, is_new } => ([vector, vector], is_new),
+            BlockMotion::Compound((first, second)) => ([first, second], false),
+        };
+        if vectors
             .iter()
-            .any(|&v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
+            .flat_map(|&(row, col)| [row, col])
+            .any(|v| !(-MAX_COMPONENT..=MAX_COMPONENT).contains(&v) || v & 1 != 0)
         {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
-        self.fill(x, y, size, Some(Entry::new(vector, is_new)))?;
+        let entry = Entry {
+            first: Narrow::new(vectors[0]),
+            second: matches!(motion, BlockMotion::Compound(_)).then(|| Narrow::new(vectors[1])),
+            is_new,
+        };
+        self.fill(x, y, size, Some(entry))?;
         if self.config.ref_mv_bank {
-            self.bank.update(vector);
+            self.bank.update(entry);
         }
         Ok(())
     }
@@ -608,6 +731,7 @@ impl ReferenceGrid {
 
     fn fill(&mut self, x: usize, y: usize, size: usize, motion: Option<Entry>) -> Result<()> {
         self.last.set(None);
+        self.last_skip.set(None);
         self.check_block(x, y, size)?;
         let stride = self.width / CELL;
         let cells = (y / CELL..(y + size) / CELL)
