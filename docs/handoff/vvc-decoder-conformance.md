@@ -355,3 +355,11 @@ Evidence/scripts: `pred-current-own-guard.log`, `pred-current-key-guard.log`,
 `key_guard_current.py` in the existing evidence directory. The baseline's
 isolated worktree/target is `vvc-dec-conformance-cost-base`; its frozen executable
 is `nanocodec-before-intra` and the candidate is `nanocodec-after--intra` there.
+
+Landing completed on integration at `78a73854` (implementation `2c4d8485`,
+cost-guard follow-up `24113a98`), rebased onto `d73674c2`. Required host clippy,
+workspace tests, 1,056,569 AVX2 checkasm cases, layering and VP9/AV2/VVC browser
+smoke tests all pass (`pred-land.log`). CodingToolsSets_B contains one I picture
+and eight **P** pictures (not B pictures), with up to four active L0 references;
+this is the next bounded target before general B-picture support. Local dual-tree
+mode constraints and multi-reference spatial/history candidates are needed.
