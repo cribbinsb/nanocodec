@@ -51,8 +51,8 @@ data: [docs/results/](docs/results/README.md#in-the-browser-webassembly).
 ## Presets
 
 Each codec has a **Default** (quality point) and a **Fast** preset (speed point):
-`--preset h264-fast | hevc-fast | av1-fast | vp9-fast | av2-fast | vvc-fast`. H.264 also has `h264-faster`, a speed
-point close to openh264's speed that still uses about 22% fewer bits ([details](docs/handoff/h264-faster.md)).
+`--preset h264-fast | hevc-fast | av1-fast | vp9-fast | av2-fast | vvc-fast`. H.264 Fast runs close to openh264's
+speed and still uses about 22% fewer bits ([details](docs/handoff/h264-fast.md)).
 
 ## Decoders
 

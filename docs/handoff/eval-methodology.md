@@ -88,6 +88,11 @@ To refresh: rebuild ours (and the Jetson build of the same commit), `scan --poin
 `chart measure --points <ours> --part 1/2` and `2/2` per family, time only our points on the
 Jetson and the PC, merge, `chart render --timing ... --timing-x86 ... --meta ...`.
 Scripts of the last refresh: `~/nanocodec-data/work/chart3/` (`queue*.sh`, `jdrive*.sh`, `hostq.sh`).
+**H.264 presets (2026-11-10):** H.264 has Default and Fast only. The `h264-faster` set became
+`h264-fast`; its cached points were copied to the `nanocodec-h264@h264-fast` family directories
+(identities match: same binary and parameters) and the old Fast row dropped, so `render` with the
+frozen build and a presets copy holding the new `h264-fast.toml` needs no encodes. Its x86 time
+is derived from callgrind (docs/handoff/h264-fast.md, "Default/Fast ratio").
 Labels avoid markers, spread bars, the 0% line and the Pareto front, and a label without a leader must be nearer its own
 marker than any other (`place_labels`); the plot is 900×700 px so the −35…−46% cluster stays legible.
 

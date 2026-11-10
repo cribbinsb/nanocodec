@@ -255,6 +255,9 @@ quant.trellis=0` (crowd09, bodycam_airport; QP 30/38). It is the CLI's
 `--preset h264-fast`, the browser Fast option (replacing
 `candidates/h264-joint-fast`) and a J_real board row (`rows.py`, bar
 openh264). `h264-balanced` stays an alias of the Default.
+**Superseded 2026-11-10:** `h264-fast` now carries the two extra speed
+levers of [h264-fast.md](h264-fast.md) (first landed as `h264-faster`); this
+trellis-only set was dropped.
 
 Jetson (core 3, crowd09 720p, 150 f, 3 rounds, median user+sys,
 `jetson-timed.sh`): QP 30 Default 50.0 fps, Fast 59.4 fps (1.19x); QP 36
@@ -272,8 +275,8 @@ Default/Fast ratio; more H.264 Fast levers need a study (step 4 below).
    the frontier data in docs, update STATUS. Confirm the ratio on the Jetson.
 3. HEVC Default: seed 0 + SAO row 1 (+ the pan agent's refine/probe if it
    passes) is the candidate; judge it under J_real at k ~0.2.
-4. H.264 Fast is only the Default without trellis (1.11-1.19x on the Jetson);
-   run the same Pareto study for a cheaper point once AV1/HEVC are done.
+4. H.264 Default/Fast is far below 1.5x (h264-fast.md, "Default/Fast ratio");
+   widen it from the Default side (quality arms) and with a faster Fast.
 
 Gotchas: `pgrep -f`/`pkill -f` with a pattern that appears in your own command
 line kills your shell (exit 144); select PIDs by `ps -eo comm,args` with

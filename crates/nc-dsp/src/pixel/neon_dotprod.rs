@@ -9,7 +9,7 @@
 //! far below 2^32.
 //!
 //! Jetson (`nc-checkasm --bench`, ns): 33-position scan 225 → 179, grid
-//! update 250 → 224 (every row) and 168 → 157 (even rows); h264-faster
+//! update 250 → 224 (every row) and 168 → 157 (even rows); h264-fast
 //! crowd / bodycam −1.4% / −1.7% cycles (jperf, 5 rounds). The 4x4 quadrant SADs
 //! (`sad_quads_8x8_row`) were slower this way (the macroblock form 60 → 66
 //! ns; stores of whole result vectors feed scalar reads) and keep `uadalp`.

@@ -37,7 +37,7 @@ def test_instruction_counts_are_cached_by_binary_and_params(tmp_path):
     p = paths(tmp_path)
     binary = tmp_path / "nanocodec"
     binary.write_bytes(b"build one")
-    row = scoreboard.ROWS[2]  # HEVC Fast: a preset with overrides
+    row = next(r for r in scoreboard.ROWS if r.encoder == "nanocodec-hevc@hevc-fast")  # overrides
     with patch.object(scoreboard, "find_tool", return_value=binary), \
          patch.object(tune, "instruction_cost", return_value=tune.InstructionCost(12.5, 80.0)) as cost:
         assert scoreboard.instruction_cost(row, p).instructions.p == 12.5

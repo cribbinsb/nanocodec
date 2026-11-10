@@ -1,4 +1,11 @@
-# H.264 Faster: speed point toward openh264 (h264-faster agent, 2026-11-09)
+# H.264 Fast: speed point toward openh264 (h264-faster agent, 2026-11-09)
+
+**Naming (2026-11-10).** H.264 has two presets like every other codec: the
+Default and `h264-fast`. `h264-fast` carries the settings built here (first
+named `h264-faster`); the earlier Fast, the Default with `quant.trellis` 0, was
+dropped (BD within 0.3% of today's Fast on the chart, ~5% slower on the
+Jetson). Below, **old-fast** is that earlier set, the baseline of every screen;
+paths under `h264-faster/` are the original agent's work directories.
 
 Goal (Mark via coordinator): an H.264 preset as close as practical to
 openh264's speed on one Jetson core while still clearly beating openh264 on
@@ -9,6 +16,39 @@ J_real; Mark asked whether CAVLC would help. Worktree
 long-GOP trend, `prof/` Jetson stage profile, `cavlc/` CAVLC cost); Jetson
 `~/nanocodec-data/work/h264-faster/{jt.py,jt*.log,prof.sh}`.
 
+## Default/Fast ratio (h264-presets agent, 2026-11-10)
+
+One build (796367cb), each preset at its chart QP (600 kbps rung, 150 f
+720p: lowlight_city_night 38/39/39, crowd_mot17_09 44, bodycam_bc1 46 for
+Default / old-fast / Fast). Jetson core 3, warm-up + 5 rotated rounds under
+`jetson-timed.sh`, median, geomean of the three clips (spread under 1%):
+
+| | Jetson ms (fps) | Default / x | x86 callgrind instr. | Default / x |
+|---|---|---|---|---|
+| Default | 10.27 (97.3) | 1 | 7.01 G | 1 |
+| old-fast | 9.71 (103.0) | 1.06x | 6.53 G | 1.07x |
+| Fast | 9.22 (108.4) | **1.11x** | 6.11 G | **1.15x** |
+
+Per clip (x86 instructions): lowlight 1.29x, crowd 1.11x, bodycam 1.06x.
+The chart's earlier x86 point for this set (262 fps, 1.56x the Default) was
+a timing outlier: x264 medium paired with it also ran 17% faster than in
+the Default's window. The PC was too loaded to re-time it, so the chart's
+x86 Fast is the Default's time scaled by these instruction ratios (193 fps).
+On the chart BD the two Fast sets were within 0.3% (-12.1% vs -11.8% vs x264
+medium) and TRAIN J_real favoured this one (-1.5 at k 0.6), so it became
+`h264-fast`. Scripts and raw data: `~/nanocodec-data/work/h264-presets/`
+(`pt.py`, `t-jetson.json`, `cg-x86.json`).
+
+The ratio is far below the 1.5x rule. Default quality levers that were
+turned down for CPU rather than quality, now worth a k 0.1 screen:
+- `h264.split_gate_lambda` 0.8 (h264.md, "Not adopted"): crowd PSNR BD vs
+  openh264 -1.3% -> -3.8%, high rate +12.9% -> +2.0%; +14% instructions at
+  QP 37, free at QP 45. Rejected only against the openh264 speed target.
+- Trellis extensions (trellis.md next steps): chroma and Intra_4x4 are not
+  trellised; states/lambda untuned for H.264.
+- `h264.residual_rd_lambda` luma: quality -0.2 / -0.4%, +3.9% CPU, worst-1%
+  NEG +3.4% (weak; last).
+
 ## Rate-matched speed gap
 
 Jetson core 3, 150 f 720p, median of 3 rotated rounds (`jt.py`, under
@@ -18,13 +58,13 @@ vs openh264 QP 38, bodycam_bc1 45 vs 48; sizes within 3%):
 | | crowd09 | bodycam_bc1 |
 |---|---|---|
 | openh264 (medium, CAVLC) | 10.3 ms (97 fps) | 12.1 ms (83 fps) |
-| h264-fast | 12.3 ms (81 fps), 1.19x | 14.6 ms (69 fps), 1.21x |
-| h264-faster | 11.6 ms (86 fps), 1.12x | 14.1 ms (71 fps), 1.17x |
+| old-fast | 12.3 ms (81 fps), 1.19x | 14.6 ms (69 fps), 1.21x |
+| h264-fast | 11.6 ms (86 fps), 1.12x | 14.1 ms (71 fps), 1.17x |
 
 The gap at matched rate is ~1.2x, not the 1.5-1.9x that fixed-QP fps
 comparisons suggest (openh264 at a given QP spends fewer bits).
 
-## Stage profile of h264-fast (Jetson perf, self time)
+## Stage profile of old-fast (Jetson perf, self time)
 
 | stage | crowd QP 39 | bodycam QP 45 |
 |---|---|---|
@@ -39,7 +79,7 @@ comparisons suggest (openh264 at a given QP spends fewer bits).
 | intra | 2.5% | 5.4% |
 | RD rate estimation | ~0.5% (`mode_bits`) | |
 
-RD rate estimation is negligible in h264-fast: trellis and `residual_rd`
+RD rate estimation is negligible in old-fast: trellis and `residual_rd`
 are off, so the CABAC bit-cost tables are unused; ranking uses fixed bit
 guesses and the JM-scale `coefficient_cost`.
 
@@ -54,7 +94,7 @@ guesses and the JM-scale `coefficient_cost`.
 - J at k 0.6 ~ +13 - 0.6 x 6 = **+9**: fails, and would spend most of the
   -21% margin over openh264. Not implemented.
 
-## Lever screens (J_real vs h264-fast, k 0.6, dCPU = Jetson:host 2:1)
+## Lever screens (J_real vs old-fast, k 0.6, dCPU = Jetson:host 2:1)
 
 | lever | host P instr. | Jetson crowd / bodycam | J_real (stage) | verdict |
 |---|---|---|---|---|
@@ -71,14 +111,14 @@ guesses and the JM-scale `coefficient_cost`.
 | zl 1.25 + zc 2 | | -7.7 / -2.6% | -2.9 TRAIN BETTER, no guard | **long-GOP FAIL** |
 | zl 1.5 + zc 2 + qhm | | -11.9 / -5.5% | -3.6 (proxy-6), crowd/pan/static +4..5 | WORSE |
 | zl 1.25 + zc 2 + qhm | | -9.0 / -3.7% | -3.2 TRAIN, static +4.4 | WORSE |
-| **zl 1.25 + qhm (h264-faster)** | ~-4.3% | **-6.1 / -3.4%** | **-1.5 TRAIN BETTER** (quality +1.4 / +0.7, no guard, periodic pulse -0.01 dB) | landed |
+| **zl 1.25 + qhm (h264-fast)** | ~-4.3% | **-6.1 / -3.4%** | **-1.5 TRAIN BETTER** (quality +1.4 / +0.7, no guard, periodic pulse -0.01 dB) | landed |
 
 Under 1% host: split gate 48/64, split refine 1, intra4x4 gate 48, HME
 level-1 gate, static zero vector, exact-rank margin, cheap-vector cap,
 distortion row step 2 (+0.25%), sub-pel skip variance.
 
 **Chroma zero bound fails long GOPs.** Single-key 300-frame CBR 600 kbps
-(`trend/trend.py`, PSNR-YUV 6:1:1 per third, vs h264-fast): zc 2 decays
+(`trend/trend.py`, PSNR-YUV 6:1:1 per third, vs old-fast): zc 2 decays
 pan_jaad_0223 -0.34 / -0.52 / -0.70 dB and static_meva_hospital -0.21 /
 -0.52 / -0.64 dB (zc 1.5: -0.17..-0.34; 1.25: -0.08..-0.16): skipped chroma
 residual accumulates over P chains. The 150-frame screens do not see it.
@@ -87,7 +127,7 @@ The luma bound at 1.25 and the bundle zl 1.25 + qhm stay flat (pan -0.17 /
 
 ## Board row vs openh264 (VAL natural, 150 f, CBR ladder, full gate)
 
-`nanocodec-h264@h264-faster` at 11d9c020 (page
+`nanocodec-h264@h264-fast` (then `@h264-faster`) at 11d9c020 (page
 `reports/realboard-2026-11-09-2141.md`): J_real **-21.6%** (J full -22.2%,
 J low -21.1%; Default row at 58b3314: -21.2%), PSNR-YUV -22.8%, VMAF NEG
 -28.5%, MS-SSIM -15.2%, worst-1% Y / NEG -12.2% / -24.2%, 0/11 clips
@@ -101,7 +141,7 @@ Same weaknesses as the Default (static low rates, flicker), none new.
 
 Registered parameters do not close the gap: everything that saves more than
 ~3% trips a class guard (crowd, pan or static +3..+10%) or a long-GOP
-trend. h264-faster takes the two quality-safe levers (~-5% Jetson); the
+trend. h264-fast takes the two quality-safe levers (~-5% Jetson); the
 rest must come from exact structural speed-ups (no screen needed), ranked by
 stage share:
 
@@ -120,8 +160,8 @@ stage share:
 Byte-identical structural work on the control code (kernels are the SIMD
 agent's). Worktree `~/nanocodec-data/worktrees/h264-exact`, data
 `~/nanocodec-data/work/h264-exact/`: `ident.sh A B` (96 streams: six codecs,
-Default + h264-fast/faster/balanced, hevc-fast, av1-fast, vp9-fast, two QPs,
-CBR 600 and 100 kbps), `cg.sh BIN TAG` (h264-faster callgrind, crowd QP 39 +
+Default + h264-fast/old-fast/balanced, hevc-fast, av1-fast, vp9-fast, two QPs,
+CBR 600 and 100 kbps), `cg.sh BIN TAG` (h264-fast callgrind, crowd QP 39 +
 bodycam_bc1 QP 45, 13 f), `cgx.sh A B` (all-codec callgrind deltas),
 `cgf.py` / `cgl.py` / `cglf.py` / `cgi.py` (per-function, per-line and
 inline-site attribution of callgrind profiles; `cgi.py` needs
@@ -201,7 +241,7 @@ Worktree `~/nanocodec-data/worktrees/h264-exact2`, data
 `~/nanocodec-data/work/h264-exact2/` (same scripts as h264-exact, plus
 `fdiff.py A.out B.out`: per-function self-Ir differences of two callgrind
 profiles); Jetson `work/h264-exact2/{jp.sh,jt.py,jprof.sh}` (`jp.sh BIN...`:
-jperf counts of h264-faster crowd QP 39 / bodycam QP 45, 150 f). All exact
+jperf counts of h264-fast crowd QP 39 / bodycam QP 45, 150 f). All exact
 (96/96 identity, syntax stress 64/64).
 
 | commit | change | Jetson cycles crowd / bodycam |
@@ -255,10 +295,10 @@ its per-frame `Fields` buffers with a memset (~0.3% host);
 
 The NEON kernel batch (`simd-kernels.md`, "H.264 Fast kernels on the Jetson": byte-lane
 deblocking, dot-product SAD scan / grid / variance energy / block sums, SATD pairwise max)
-took h264-faster ~−4.1% (crowd) / −6.2% (bodycam) Jetson cycles, streams identical.
+took h264-fast ~−4.1% (crowd) / −6.2% (bodycam) Jetson cycles, streams identical.
 Jetson time (`work/h264-simd2/jt.py`, 5 interleaved rounds, rate-matched QPs, landed
 e61f8441): crowd 10.00 ms vs openh264 10.33 (**0.969x**, was 1.010x at the start of the
-batch), bodycam 11.76 vs 12.12 (**0.971x**, was 1.037x). h264-faster is now faster than
+batch), bodycam 11.76 vs 12.12 (**0.971x**, was 1.037x). h264-fast is now faster than
 openh264 on both clips.
 
 ## Engine psy fusion (engine-psy agent, 2026-11-10)

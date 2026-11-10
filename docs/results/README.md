@@ -30,8 +30,7 @@ MS-SSIM.
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
 | H.264 | Default | −13.6% | 96 | 168 | −23.0% vs openh264 |
-| H.264 | Fast | −12.1% | 102 | 176 | −17.9% vs x264 `veryfast` |
-| H.264 | Faster | −11.8% | 107 | 262 | −20.6% vs openh264 (111 / 195 fps) |
+| H.264 | Fast | −11.8% | 107 | 193¹ | −20.6% vs openh264 (111 / 195 fps); −17.6% vs x264 `veryfast` |
 | HEVC | Default | −45.7% | 49 | 97 | −8.6% vs x265 `medium`; −9.3% vs SVT-AV1 M12 `--rtc` |
 | HEVC | Fast | −41.7% | 73 | 137 | −2.4% vs x265 `superfast` |
 | AV1 | Default | −49.8% | 40 | 80 | −19.1% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (+1.2%) |
@@ -48,6 +47,9 @@ For reference (Jetson / PC fps): SVT-AV1 M12 `--rtc` −38.9% at 71 / 154, SVT-A
 the comparison for the same quality. Every encoder is scored directly on all 11 clips: on the four clips where some
 curve did not overlap x264's (the three static clips and bodycam_airport), every encoder also ran 40 and 75 kbps
 rungs (see [Caveats](#caveats)). Builds: 21e57063.
+¹ H.264 Fast on x86 (2026-11-10): the Default's x86 time scaled by the host callgrind instruction ratio (Fast takes
+0.87x the Default's instructions at the chart's QPs); the PC was too loaded to time it, and its earlier x86 timing
+(262 fps) was an outlier of a quieter moment (x264 medium, timed beside it, also ran 17% faster).
 
 The full table for every encoder and preset, the head-to-head pairs measured on the same points and the exact
 command lines are in **[bd-vs-speed.md](bd-vs-speed.md)** (data:
@@ -64,7 +66,7 @@ against our native build of the same code on the same core (the range over the t
 | Codec | Decode 720p | Decode 360p | WASM/native | Encode 720p | Encode 360p | WASM/native |
 |---|---:|---:|---:|---:|---:|---:|
 | H.264 Default | 650 | 1774 | 1.35–1.36x | 89 | 283 | 1.90–2.01x |
-| H.264 Fast | | | | 96 | 333 | 2.07–2.33x |
+| H.264 Fast² | | | | 96 | 333 | 2.07–2.33x |
 | HEVC Default | 428 | 1177 | 1.36–1.37x | 47 | 150 | 1.70–1.83x |
 | HEVC Fast | | | | 72 | 260 | 1.95–2.16x |
 | AV1 Default | 276 | 727 | 1.49–1.54x | 26 | 75 | 2.33–2.36x |
@@ -76,6 +78,8 @@ against our native build of the same code on the same core (the range over the t
 
 Decode is a stream's decode alone (fps); the demo's CPU display path adds an I420-to-RGBA hand-off of about 0.7 ms
 per 720p frame and 0.2 ms per 360p frame (WebGL: 0.15–0.3 ms at 720p). The demo has no Fast preset for VP9 and AV2.
+² Measured with the earlier H.264 Fast settings (the Default without trellis); since 2026-11-10 Fast also
+takes the two speed levers of [h264-fast.md](../handoff/h264-fast.md), so it encodes a few percent faster.
 Every module's decoded output is bit-exact with the native decoder on every stream.
 
 - **Module.** The figures are for the relaxed-SIMD module, which the page loads where the browser supports relaxed
@@ -100,7 +104,7 @@ charts (build 21e57063, 11 VAL clips, CBR ladder plus the 40/75 kbps rungs on fo
 | Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | (VMAF v1) |
 |---|---|---:|---:|---:|---:|---:|
 | H.264 | openh264 | **−24.6%** | **−30.5%** | **−17.5%** | −14.7% | −35.7% |
-| H.264 `h264-faster` | openh264 | **−22.2%** | **−27.8%** | **−14.2%** | −11.5% | −34.4% |
+| H.264 Fast | openh264 | **−22.2%** | **−27.8%** | **−14.2%** | −11.5% | −34.4% |
 | H.264 | x264 `veryfast` | **−19.8%** | **−28.0%** | **−10.6%** | −29.5% | −29.1% |
 | HEVC | SVT-AV1 M12 `--rtc` | **−16.8%** | −1.4% | **−16.5%** | −46.3% | −23.0% |
 | HEVC | x265 `superfast` | **−14.7%** | **−4.4%** | **−13.6%** | −22.6% | −18.8% |
@@ -123,15 +127,15 @@ H.264, SVT-AV1 M12 `--rtc` for HEVC and AV1, and our own encoders for VP9 (vs ou
 (vs our HEVC, same preset class). x264 `veryfast` and x265 `superfast` rows are context.
 
 Board of 2026-11-10 07:32: 11 natural VAL clips, 150 frames, CBR ladder, full conformance gate. Builds: 58b3314
-(2026-11-09) for H.264, HEVC, AV1, VP9, AV2; `h264-faster` built 2026-11-09 21:39; VVC 025a6184 and `vvc-fast`
+(2026-11-09) for H.264, HEVC, AV1, VP9, AV2; H.264 Fast (today's `h264-fast` settings, then named `h264-faster`) built 2026-11-09 21:39; VVC 025a6184 and `vvc-fast`
 d0dc83ab (2026-11-10). Class-balanced BD-rate:
 
 | Ours | vs | J_real | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | Δflicker | rate-invalid (ours / theirs) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | H.264 Default | openh264 | **−21.2%** | −23.8% | −27.1% | −15.4% | −14.1% | +0.19 dB | 0 / 15 |
 | H.264 Default | x264 `veryfast` | −12.8% | −18.9% | −20.0% | −6.8% | −24.0% | +0.25 dB | 0 / 0 |
-| H.264 `h264-faster` | openh264 | **−21.6%** | −22.8% | −28.5% | −15.2% | −12.2% | +0.18 dB | 0 / 15 |
-| H.264 `h264-faster` | x264 `veryfast` | −15.6% | −18.7% | −23.2% | −7.8% | −25.8% | +0.23 dB | 0 / 0 |
+| H.264 Fast | openh264 | **−21.6%** | −22.8% | −28.5% | −15.2% | −12.2% | +0.18 dB | 0 / 15 |
+| H.264 Fast | x264 `veryfast` | −15.6% | −18.7% | −23.2% | −7.8% | −25.8% | +0.23 dB | 0 / 0 |
 | HEVC Default | SVT-AV1 M12 | **−11.7%** | −16.7% | −0.3% | −18.4% | −38.5% | +0.01 dB | 0 / 1 |
 | HEVC Default | x265 `superfast` | −9.6% | −12.1% | +0.9% | −13.6% | −12.0% | +0.13 dB | 0 / 0 |
 | HEVC Fast | SVT-AV1 M12 | **−9.1%** | −14.6% | +1.2% | −15.0% | −36.0% | +0.02 dB | 0 / 1 |
@@ -155,7 +159,7 @@ J full / J low (class-balanced BD-rate against the bar anchor above), same board
 | Ours | bodycam | crowd | lowlight | pan | static |
 |---|---|---|---|---|---|
 | H.264 Default | −25.5 / −24.9 | −26.3 / −27.8 | −21.5 / −27.8 | −28.2 / −30.7 | −9.1 / +9.4 |
-| H.264 `h264-faster` | −24.4 / −24.8 | −26.2 / −28.4 | −21.3 / −28.7 | −31.8 / −35.2 | −7.2 / +11.8 |
+| H.264 Fast | −24.4 / −24.8 | −26.2 / −28.4 | −21.3 / −28.7 | −31.8 / −35.2 | −7.2 / +11.8 |
 | HEVC Default | −11.8 / −11.9 | −10.7 / −14.1 | −14.1 / −15.6 | −11.7 / −10.7 | −10.8 / −5.3 |
 | HEVC Fast | −10.0 / −9.8 | −8.0 / −11.0 | −9.6 / −10.1 | −7.7 / −6.0 | −12.0 / −6.2 |
 | AV1 Default | −16.0 / −17.1 | −6.9 / −11.7 | −4.1 / −6.2 | −8.8 / −6.0 | −22.6 / −20.5 |

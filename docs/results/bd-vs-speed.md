@@ -28,13 +28,12 @@ The same on x86 (one Ryzen 9 5950X core):
 | libaom rt 10 | -33.8% | -29.9% | -34.9 … -26.4 | 22.3 | 0.83× | 49.2 | 0.74× | 11/11 | 8 rate-invalid pts |
 | libaom rt 8 | -32.6% | -26.8% | -34.8 … -26.3 | 17.4 | 0.65× | 42.1 | 0.61× | 11/11 | 6 rate-invalid pts |
 | **H.264** | -13.6% | -14.3% | -42.9 … +1.1 | 96.4 | 3.64× | 168.2 | 2.54× | 11/11 | Pareto |
-| **H.264 Fast** | -12.1% | -13.2% | -40.3 … +3.0 | 102.0 | 3.84× | 175.6 | 2.52× | 11/11 | Pareto; Pareto x86 |
-| **H.264 Faster** | -11.8% | -12.7% | -42.8 … +4.0 | 107.5 | 4.04× | 262.4 | 3.21× | 11/11 | Pareto; Pareto x86 |
+| **H.264 Fast** | -11.8% | -12.7% | -42.8 … +4.0 | 107.5 | 4.04× | 193.2 | 2.92× | 11/11 | Pareto; Pareto x86 |
 | libvpx VP9 rt 9 | -11.0% | -1.2% | -14.3 … -6.1 | 47.8 | 1.78× | 113.0 | 1.53× | 11/11 | 16 rate-invalid pts |
 | libvpx VP9 rt 7 | -6.8% | +1.6% | -13.4 … +0.3 | 30.0 | 1.12× | 68.1 | 1.06× | 11/11 | 15 rate-invalid pts |
 | x264 medium | +0.0% | +0.0% | +0.0 … +0.0 | 26.7 | 1.00× | 67.6 | 1.00× | 11/11 | 4 rate-invalid pts |
 | x264 veryfast | +2.0% | +1.8% | -16.4 … +12.2 | 85.4 | 3.18× | 182.3 | 2.70× | 11/11 |  |
-| openh264 | +21.9% | +22.2% | -28.0 … +58.1 | 111.5 | 4.17× | 195.4 | 3.23× | 11/11 | Pareto; 22 rate-invalid pts |
+| openh264 | +21.9% | +22.2% | -28.0 … +58.1 | 111.5 | 4.17× | 195.4 | 3.23× | 11/11 | Pareto; Pareto x86; 22 rate-invalid pts |
 | x264 ultrafast | +33.3% | +53.4% | -2.0 … +56.3 | 190.5 | 7.11× | 525.8 | 7.69× | 11/11 | Pareto; Pareto x86 |
 
 Low rungs (40 / 75 kbps, every encoder) on: static_otw_homes390, static_cam29, static_london_bus, bodycam_airport. Clips left out for every encoder: 0; chained (point, clip) pairs: 0.
@@ -48,10 +47,9 @@ Direct BD-rate of our encoders against the reference encoders and against each o
 | H.264 | openh264 | -23.0% | -23.7% | -32.8 … -14.4 | 11/11 |
 | H.264 | x264 veryfast | -19.3% | -20.4% | -36.7 … -8.1 | 11/11 |
 | H.264 | x264 medium | -13.6% | -14.3% | -42.9 … +1.1 | 11/11 |
-| H.264 Fast | x264 veryfast | -17.9% | -19.3% | -33.7 … -6.7 | 11/11 |
-| H.264 Faster | openh264 | -20.6% | -21.6% | -29.9 … -11.7 | 11/11 |
-| H.264 Fast | H.264 | +2.0% | +1.3% | +0.8 … +2.7 | 11/11 |
-| H.264 Faster | H.264 | +2.6% | +2.3% | +1.1 … +3.6 | 11/11 |
+| H.264 Fast | x264 veryfast | -17.6% | -18.8% | -35.5 … -6.4 | 11/11 |
+| H.264 Fast | openh264 | -20.6% | -21.6% | -29.9 … -11.7 | 11/11 |
+| H.264 Fast | H.264 | +2.6% | +2.3% | +1.1 … +3.6 | 11/11 |
 | HEVC | x265 medium | -8.6% | -10.4% | -19.0 … +0.4 | 11/11 |
 | HEVC Fast | x265 superfast | -2.4% | -5.6% | -12.9 … +4.7 | 11/11 |
 | HEVC | SVT-AV1 M12 | -9.3% | -15.3% | -21.7 … +3.6 | 11/11 |

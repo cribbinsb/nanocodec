@@ -6,6 +6,6 @@ next steps, gotchas, and where its worktree/build dir is.
 
 Latest continuation and experiment state: [overnight.md](overnight.md).
 
-H.264 Faster preset, CAVLC verdict, rate-matched gap to openh264: [h264-faster.md](h264-faster.md).
+H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
 
 Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).

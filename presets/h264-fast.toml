@@ -1,4 +1,11 @@
-# H.264 Fast: today's Default without trellis quantisation (the pre-trellis
-# speed point; coordinator, 2026-11-09). Byte-identical to the Default with
-# --param quant.trellis=0. h264-balanced stays an alias of the Default.
+# H.264 Fast: the Default without trellis quantisation, plus the two speed
+# levers that pass the J_real screen and the long-GOP trend (2026-11-09;
+# docs/handoff/h264-fast.md). Against the Default without trellis, CBR
+# ladder, full TRAIN 150 f: J_real -1.5% at k 0.6 (quality +1.4% full /
+# +0.7% low, no guard); Jetson -6.1% crowd09 / -3.4% bodycam_bc1 at
+# openh264-rate-matched QPs; single-key 300 f trend flat.
+# The wider chroma zero bound (h264.inter_zero_chroma_scale) passed 150 f
+# but decays chroma over long GOPs, so it stays at 1.
 quant.trellis = 0
+h264.inter_zero_luma_scale = 1.25
+decision.subpel_quarter_needs_half_move = 1

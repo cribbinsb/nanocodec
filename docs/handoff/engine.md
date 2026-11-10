@@ -65,7 +65,7 @@ Design (slices 1-2 landed with the capability off: byte-identical):
 
 - **Off-path cost: zero within noise (`d662c852`, engine-rect2 agent).**
   The first try (generic `Measurer<B>`, `#[inline(always)]` helpers) left
-  h264-faster +0.17% x86 instructions, +0.7% Jetson cycles: a generic
+  h264-fast +0.17% x86 instructions, +0.7% Jetson cycles: a generic
   Measurer had every method inlined into its single caller per backend
   (ARM `nm`: no out-of-line `measure`, `new`, `allows`...). Now `Measurer`
   is not generic (only `Measurer::new::<B>` is), the leaf tests read the
@@ -73,9 +73,9 @@ Design (slices 1-2 landed with the capability off: byte-identical):
   leaf_log2_min_side}`), `search_vector::<B>`, and H.264's
   `try_static_skip` has an `#[inline]` hint. Baseline = tip with the rect
   commits reverted (`worktrees/engine-rect2-base`). Jetson jperf
-  (h264-faster QP 39, 60 f, min of 7): cycles +0.08% crowd / +0.09% bodycam
+  (h264-fast QP 39, 60 f, min of 7): cycles +0.08% crowd / +0.09% bodycam
   (identical binaries spread ~0.3%), instructions +0.09% / +0.23%. x86
-  callgrind (crowd 720p 13 f): h264-faster +0.03%, H.264 Default +0.07%,
+  callgrind (crowd 720p 13 f): h264-fast +0.03%, H.264 Default +0.07%,
   HEVC Default +0.16%, hevc-fast +0.11%; HEVC Jetson cycles -0.1/-0.3%
   (instructions +0.35%). Tried and worse: guarding the shape arm of
   `code_node` (no effect), `#[inline(never)]` on `decide_inter_leaf` (x86

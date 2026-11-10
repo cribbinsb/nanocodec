@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 850" width="1000" height="850" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
 <rect width="1000" height="850" fill="#fcfcfb"/>
 <text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs single-threaded encode speed: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano)</text>
-<text x="70" y="35" fill="#52514e">nanocodec 21e57063, VAL natural, 150 frames, CBR 40–1200 kbps</text>
+<text x="70" y="35" fill="#52514e"></text>
 <line x1="70" x2="970" y1="737.2" y2="737.2" stroke="#e4e3df" stroke-width="1"/>
 <text x="62" y="741.2" text-anchor="end" fill="#52514e">-60%</text>
 <line x1="70" x2="970" y1="681.0" y2="681.0" stroke="#e4e3df" stroke-width="1"/>
@@ -40,10 +40,9 @@
 <text x="902.5" y="756" text-anchor="middle" fill="#52514e">200</text>
 <text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">single-thread encode fps, 720p, one Jetson Orin Nano core (log scale; faster →)</text>
 <text transform="translate(18,390.0) rotate(-90)" text-anchor="middle" fill="#0b0b0b">BD-rate vs x264 medium (J composite; lower is better)</text>
-<polyline points="891.2,213.1 765.6,277.2 757.0,466.6 744.8,468.1 731.7,476.7 685.4,609.3 665.6,634.2 625.3,644.0 572.9,656.8 535.0,660.0 522.8,679.8 442.7,687.4" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="891.2,213.1 765.6,277.2 757.0,466.6 731.7,476.7 685.4,609.3 665.6,634.2 625.3,644.0 572.9,656.8 535.0,660.0 522.8,679.8 442.7,687.4" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <line x1="430.6" x2="430.6" y1="400.2" y2="400.2" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="731.7" x2="731.7" y1="641.2" y2="393.8" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="744.8" x2="744.8" y1="626.3" y2="383.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="757.0" x2="757.0" y1="640.8" y2="377.8" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="572.9" x2="572.9" y1="672.6" y2="629.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="665.6" x2="665.6" y1="653.8" y2="606.8" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
@@ -74,11 +73,8 @@
 <g><title>H.264: BD-J -13.6%, BD-PSNR -14.3%, 96.4 fps, 3.64× x264 medium</title><circle cx="731.7" cy="476.7" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
 <line x1="731.7" y1="484.7" x2="715.7" y2="496.7" stroke="#52514e" stroke-width="0.75"/>
 <text x="715.7" y="508.7" text-anchor="end" fill="#0b0b0b" font-weight="600">H.264</text>
-<g><title>H.264 Fast: BD-J -12.1%, BD-PSNR -13.2%, 102.0 fps, 3.84× x264 medium</title><circle cx="744.8" cy="468.1" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="744.8" y1="460.1" x2="768.8" y2="433.1" stroke="#52514e" stroke-width="0.75"/>
-<text x="768.8" y="430.1" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fast</text>
-<g><title>H.264 Faster: BD-J -11.8%, BD-PSNR -12.7%, 107.5 fps, 4.04× x264 medium</title><circle cx="757.0" cy="466.6" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="767.0" y="470.6" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Faster</text>
+<g><title>H.264 Fast: BD-J -11.8%, BD-PSNR -12.7%, 107.5 fps, 4.04× x264 medium</title><circle cx="757.0" cy="466.6" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="767.0" y="470.6" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fast</text>
 <g><title>HEVC: BD-J -45.7%, BD-PSNR -45.8%, 49.0 fps, 1.84× x264 medium</title><circle cx="572.9" cy="656.8" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
 <text x="582.9" y="674.8" text-anchor="start" fill="#0b0b0b" font-weight="600">HEVC</text>
 <g><title>HEVC Fast: BD-J -41.7%, BD-PSNR -41.2%, 72.7 fps, 2.73× x264 medium</title><circle cx="665.6" cy="634.2" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>

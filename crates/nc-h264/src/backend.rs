@@ -1150,7 +1150,7 @@ impl CodecBackend for H264Backend {
 
     // Inline hint: once the engine's leaf walk grew (rectangular leaves),
     // LLVM stopped inlining this into the static-skip test of
-    // `decide_inter_leaf`. Without the hint h264-faster costs 0.1% more
+    // `decide_inter_leaf`. Without the hint h264-fast costs 0.1% more
     // x86 instructions and 0.3-0.7% more Jetson cycles (crowd and bodycam
     // 720p, 60 frames).
     #[inline]
