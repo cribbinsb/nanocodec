@@ -78,6 +78,28 @@ CLIP W H FRAMES ARGS`: encode, then recon / ours / VVdeC / FFmpeg md5;
   §8.4.5.1 `predRegDiffFromTB`; 27% of static_cam22's key area is 8x8),
   implicit MTS for ISP (DST-7 needs `sps_mts_enabled_flag` and its
   transforms), a faster rectangular transform (SIMD) for cheaper P intra.
+- **Dependent quantisation** (`vvc.dep_quant`, default 0; `dep_quant.rs`,
+  7297a54c): the §7.3.11.11 state machine in `coeff::walk` (state sets of
+  `sig_coeff_flag` contexts, `ZeroPos`, no sign hiding), reconstruction at
+  2k / 2k − sgn(k) scaled at QP + 1 (`recon::add_dependent`,
+  `VvcQuantizer::rect_dependent`), `sps_dep_quant_enabled_flag` (the slice
+  header's bit is `sh_dep_quant_used_flag` instead of the sign hiding
+  flag, same value). Encoder: a four-state Viterbi over the reverse scan
+  that also chooses the last position, candidates zero and the two levels
+  around each quantiser's value, rate from the nearest Q0 levels' template
+  (no per-survivor template, no group flags, no bin budget); λ multiples
+  `vvc.dep_quant_lambda_scale` / `_chroma_scale` (0.25) / `_key_scale`
+  (0.5). Our decoder decodes it (for Astra: `decoder.rs` SPS search over
+  the tool flags, `Contexts::with_dependent_quantization`); VVdeC + FFmpeg +
+  ours bit-exact (`dependent_quantization_matches_standard_decoders`, QP
+  12/27/42, CTU 32/64). **Not adopted**: probes (60 f, CBR 300, YUV PSNR
+  at the achieved rate) static_cam22 +0.05 dB at -2% rate with chroma
+  scale 0 (luma +0.07), crowd_mot17_09 -0.24 dB (chroma -0.3, luma -0.2);
+  x86 tune cost +107% (P +111%: a Viterbi per coded block, and at fixed QP
+  36 many more nonzero levels). Next, if picked up: the exact rate model
+  (each survivor's own template, as `VVenC` `DepQuant`'s per-state context
+  tracking), the mode decision's estimates at the dependent quantiser, and
+  a cheap path for blocks the plain quantiser codes with one or two levels.
 - **Board at 025a6184** (VAL natural vs HEVC Default, page
   `reports/realboard-2026-11-10-0732.md`): **J_real about -4.6%** (full
   -4.2, low -5.0; PSNR-YUV -3.5, NEG -6.4, MS-SSIM -2.8, VMAF v1 -6.1;
