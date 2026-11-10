@@ -252,6 +252,9 @@ param_group! {
         /// See `Planner::leaf_bits`.
         leaf_bits: 0.0, [0.0, 64.0],
             "mode and vector bits charged to every planned inter leaf (0 = the backend's estimate): higher splits less, as each extra block pays its signalling",
+        /// See `Planner::distortion`.
+        dc_bits: 4.0, [0.0, 256.0],
+            "bits a leaf's mean residual costs to code, in planner λ: its mean error counts as distortion up to this cost (0 = free, SVT's variance): higher splits less where coarse quantisation leaves block means uncoded",
         bias_base: 1100.0, [800.0, 1400.0],
             "parent cost multiplier (‰) before quantiser slope: higher favours splitting",
         bias_q_slope: 150.0, [0.0, 400.0],

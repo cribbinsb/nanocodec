@@ -6,14 +6,19 @@
 //! 1. **Size cap.** The largest block is 32x32 instead of 64x64 when the
 //!    spread of the superblock's 8x8 motion-search costs is high
 //!    (`get_max_block_size_rtc`: `me_8x8_cost_variance > 50000 · q_weight`).
+//!    Past the codec's largest quantizer (`FramePlan::lambda_scale` > 1) the
+//!    threshold grows with λ, and the parent bias below keeps falling with
+//!    the planned quantizer (see "Rate awareness").
 //! 2. **Depth removal.** Splitting below 32x32 is not even considered when
 //!    the motion-search costs barely improve from 32x32 to 16x16 to 8x8
 //!    (`set_depth_removal_level_controls`, level 7; the relative-improvement
 //!    thresholds 25‰ and 50‰ scaled as SVT scales them).
 //! 3. **Cost per block**: the variance of the whole-sample motion-compensated
 //!    prediction from the *reconstructed* reference (best of the block's
-//!    search vector and zero), capped per sample at λ/8, plus λ · the bits
-//!    of `PARTITION_NONE` (`compute_lpd0_cost_inter`).
+//!    search vector and zero), plus its mean error up to the cost of coding
+//!    the mean (`planner.dc_bits` λ), capped per sample at λ/8, plus λ · the
+//!    bits of `PARTITION_NONE` (`compute_lpd0_cost_inter`, which counts the
+//!    variance alone).
 //! 4. **Split decision**, bottom-up: keep the parent if
 //!    `bias · parent ≤ 1000 · (children + λ · 2 · bits(PARTITION_SPLIT))`,
 //!    `bias = 1100 − 150 · q + {25, 50, 75}` by 8x8 cost spread, clipped to
@@ -22,6 +27,31 @@
 //! Inter blocks are 64, 32 or 16 square; 8x8 only where the frame edge
 //! forces it (SVT disallows 8x8 from M10 up). `planner.inter_min_log2`
 //! moves that floor: 8x8 for a quality-first preset, 32x32 for a fast one.
+//!
+//! ## Rate awareness
+//!
+//! SVT's variance treats each leaf's mean residual as free. Four children
+//! then always "gain" the differences between their means, though at coarse
+//! quantizers those means stay uncoded (skipped blocks) or cost a DC
+//! coefficient each. `FoodMarket` at 100 kbps (AV1, 300 frames): at 720p the
+//! children's variance was 12% below the parent's at the median while their
+//! squared error was equal (same vectors), so 78% of the area went to 32x32
+//! blocks: four times the blocks 360p codes for the same picture area, and
+//! 0.75 dB below 360p upscaled. Charging the mean up to `dc_bits` λ (4: 4 to
+//! 64 measured the same), with the λ-aware limits below, took 64x64 from 22%
+//! to 64% of the area: PSNR-Y 26.24 → 26.76 dB, MS-SSIM 0.740 → 0.766
+//! (360p upscaled: 27.14, 0.788; 360p itself moved ±0.03 dB). At 300 kbps,
+//! where the 720p partition already matched 360p's, it is neutral to
+//! slightly positive; `ParkJoy` and `CrowdRun` at 100 kbps +0.06 and +0.13 dB.
+//! Normal operating range (real-use CBR screen at k 0.1, proxy-6, 150
+//! frames): AV1 `J_real` −1.5%, HEVC −0.6%, no guard tripped.
+//!
+//! SVT's quantizer weighting sees only the coded quantizer, which stops at
+//! the codec's largest. Past it the rate control raises λ instead
+//! (`FramePlan::lambda_scale`, the squared step ratio): the size-cap
+//! threshold is scaled by it, as distortion spreads are compared against
+//! λ, and the bias formula's quantizer continues by
+//! [`QUANTIZER_PER_STEP_OCTAVE`] per octave of planned step.
 //!
 //! SVT's units: its `RDCOST(λ, R, D)` weighs a bit at λ/128 squared-error
 //! units, so its per-sample distortion cap `λ >> 10` is our λ/8.
@@ -94,6 +124,11 @@ const CAPPED_MAX_LOG2: u8 = 5;
 const BIAS_SPREAD_STEPS: [(f32, f32); 3] = [(500.0, 25.0), (1000.0, 50.0), (2000.0, 75.0)];
 /// SVT quantiser scale (0..63) the formulas above are written in.
 const SVT_QP_MAX: f32 = 63.0;
+/// Relative quantizer (0..1 over the codec's range) per octave of step near
+/// the top of the range: H.264/HEVC 6/51 exactly; AV1 about 36/255 near
+/// qindex 255, VVC 6/63. Continues the parent-bias formula past the largest
+/// quantizer.
+const QUANTIZER_PER_STEP_OCTAVE: f32 = 6.0 / 51.0;
 
 /// The chosen partition of a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +172,11 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub params: &'a PlannerParams,
     /// Whether rectangular shapes may be planned (not under intra refresh).
     pub shapes: bool,
+    /// The frame's [`FramePlan::lambda_scale`]: λ's growth past the codec's
+    /// largest quantizer (1 within its range).
+    ///
+    /// [`FramePlan::lambda_scale`]: crate::backend::FramePlan::lambda_scale
+    pub lambda_headroom: f32,
 }
 
 /// Per-superblock limits derived from the motion statistics.
@@ -435,9 +475,16 @@ impl<B: CodecBackend> Planner<'_, B> {
             search,
             zero,
         };
+        // The mean residual is not free: coding it costs about `dc_bits`,
+        // and below that it stays as error (module docs, "Rate awareness").
+        let mean_cost = self.backend.lambda() * self.params.lambda_scale * self.params.dc_bits;
         let distortion = [stats.search, stats.zero]
             .iter()
-            .map(|&s| n_variance::<B>(s, node) as f32)
+            .map(|&s| {
+                let variance = n_variance::<B>(s, node);
+                let mean_energy = u64::from(s.sse) - variance;
+                variance as f32 + (mean_energy as f32).min(mean_cost)
+            })
             .fold(f32::MAX, f32::min)
             .min(cap);
         (distortion, stats)
@@ -456,8 +503,12 @@ impl<B: CodecBackend> Planner<'_, B> {
     }
 
     fn limits(&self, sb: &Block) -> Limits {
-        let q = self.backend.relative_quantizer();
-        let qp = q * SVT_QP_MAX;
+        let coded_q = self.backend.relative_quantizer();
+        let qp = coded_q * SVT_QP_MAX;
+        // Past the largest quantizer: the planned quantizer, continued by
+        // the step octaves λ grew by (λ ∝ step²).
+        let headroom = self.lambda_headroom.max(1.0);
+        let q = coded_q + QUANTIZER_PER_STEP_OCTAVE * 0.5 * headroom.log2();
         let stats = self.motion.and_then(|m| {
             let s = sb.size();
             m.sb.try_get((sb.x / s) as isize, (sb.y / s) as isize)
@@ -465,7 +516,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         });
         let spread = stats.map_or(0.0, |s| s.cost_variance_8x8);
 
-        let max_log2 = if spread > self.params.high_8x8_cost_variance * qp_weight(qp) {
+        let max_log2 = if spread > self.params.high_8x8_cost_variance * qp_weight(qp) * headroom {
             CAPPED_MAX_LOG2
         } else {
             sb.log2_size()
@@ -642,6 +693,7 @@ mod tests {
             height: 32,
             params: &params,
             shapes: true,
+            lambda_headroom: 1.0,
         };
         planner.plan(Block::square(0, 0, 5))
     }

@@ -1137,6 +1137,7 @@ impl<B: CodecBackend> Encoder<B> {
                         height: self.coded_height,
                         params: planner_params,
                         shapes,
+                        lambda_headroom: plan.lambda_scale,
                     };
                     let key_mode =
                         KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
