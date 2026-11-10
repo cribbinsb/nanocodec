@@ -126,7 +126,11 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   `vvc.chroma_inter_rounding` ~170-190; the rounded trial 27 (λ 0.8,
   planner λ 4, chroma inter 170, inter 133, intra 196, SAO luma λ 1.4,
   shave 9, depth removal 0.8) screened at proxy-4: J_real -2.7%, pulse
-  +0.08 dB (TRAIN confirmation below). Pitfall: a tune seed trial equal to
+  +0.08 dB. **Adopted** (VVC `DEFAULT_PARAMS`): TRAIN BETTER, J_real
+  -3.6% (full -3.4 / low -4.0; PSNR-YUV -4.8, NEG -3.9, MS-SSIM -1.4,
+  worst-1% Y -1.8, NEG -3.7), 1/18 worse (crowd_mot17_09 +0.8%), no guard,
+  pulse -0.02 dB, dCPU +0.4%; long GOP pan_bdd +0.07/0.00/+0.08 dB, chirla
+  -0.20/-0.09/-0.04 dB (YUV -0.06): no drift. Pitfall: a tune seed trial equal to
   the defaults races the anchor's identical points in the realuse cache
   (FileNotFoundError on the rate log); seed only non-default points.
 - **ALF** is now the ALF-SIMD agent's (nc-dsp kernels; `alf.rs` is theirs
