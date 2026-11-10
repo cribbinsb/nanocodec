@@ -21,8 +21,8 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
-    ZeroLimits, copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
-    zero_vector_residual_is_zero,
+    RefreshWindow, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
+    residual_quantises_to_zero, zero_vector_residual_is_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -57,8 +57,10 @@ use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
 mod delta_q;
+mod p_intra;
 mod stress;
 use delta_q::DeltaQ;
+use p_intra::InterFrameIntra;
 use stress::RandomSyntax;
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
@@ -275,6 +277,14 @@ pub struct Av1Backend {
     /// The block `try_static_skip` accepted (`av1.still_skip`): the next
     /// `encode_block` codes it with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// The block (x, y, log2 size) whose intra the engine chose only
+    /// through its directional estimate, and the inter vector it beat
+    /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`
+    /// (`p_intra.rs`).
+    intra_fallback: Option<((usize, usize, u8), Mv)>,
+    /// This frame's intra-refresh window (`CodecBackend::set_refresh`):
+    /// the inter-frame intra search keeps DC on its dirty edge.
+    refresh: Option<RefreshWindow>,
     params: Av1Params,
     /// This frame's deblocking levels (`loop_filter_params()`).
     loop_filter: LoopFilterParams,
@@ -437,6 +447,10 @@ nc_encoder::param_group! {
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         intra_rate_scale: 1.0, [0.25, 4.0],
             "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
+        inter_intra_search: 0.0, [0.0, 2.0],
+            "inter-frame intra luma modes (`p_intra.rs`): 0 DC only, 1 a short SATD-ranked, transform-costed search (and the inter fallback) for blocks the engine's directional estimate sent to intra, 2 the search for every inter-frame intra block; rounded",
+        inter_intra_rd_candidates: 2.0, [1.0, 7.0],
+            "SATD-ranked inter-frame intra candidates (DC, V, H, D45, D135, smooth, Paeth) that are also transform-costed; rounded, higher searches more",
         transform_rd_skip: 0.0, [0.0, 2.0],
             "reject near-MV luma before inverse using transform gain: 0 off, 1 current CDF rate, 2 SVT EOB proxy",
         transform_rd_skip_chroma: 0.0, [0.0, 1.0],
@@ -729,6 +743,8 @@ impl CodecBackend for Av1Backend {
             dsp: Dsp::new(),
             scratch: Scratch::new(),
             still_skipped: None,
+            intra_fallback: None,
+            refresh: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
@@ -960,6 +976,14 @@ impl CodecBackend for Av1Backend {
         }
     }
 
+    fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
+        self.refresh = window.cloned();
+    }
+
+    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
+        self.intra_fallback = Some(((block.x, block.y, block.log2_size()), mv));
+    }
+
     fn set_noise_sigma(&mut self, sigma: f32) {
         self.noise_sigma = sigma;
     }
@@ -1132,17 +1156,20 @@ impl CodecBackend for Av1Backend {
             .delta_q
             .block_qindex(self.frame_q_idx, decision.qp_offset);
         self.use_block_qindex(block_q_idx);
-        let inter = match decision.mode {
-            PredictionMode::IntraDc => None,
+        let (inter, intra_mode) = match decision.mode {
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference");
-                Some((to_av1_mv(mv), reference))
+                (Some((to_av1_mv(mv), reference)), LumaIntra::DC)
             }
-        };
-        let intra_mode = if inter.is_some() {
-            LumaIntra::DC
-        } else {
-            self.choose_intra_mode(block, source, recon)
+            PredictionMode::IntraDc if self.kind == FrameKind::Key || self.random.is_some() => {
+                (None, self.choose_intra_mode(block, source, recon))
+            }
+            PredictionMode::IntraDc => {
+                match self.inter_frame_intra(block, source, reference, recon) {
+                    InterFrameIntra::Intra(luma) => (None, luma),
+                    InterFrameIntra::Inter(mv, reference) => (Some((mv, reference)), LumaIntra::DC),
+                }
+            }
         };
         let prediction = match inter {
             None => Prediction::Intra(intra_mode),
@@ -2479,10 +2506,25 @@ impl Av1Backend {
             .map(|&mode| LumaIntra::plain(mode))
             .chain(shortlist)
             .collect();
+        self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
+            .1
+    }
+
+    /// The cheapest of `candidates` for the luma of intra `block` and its
+    /// cost: each prediction costed by [`Self::residual_rd_cost`] plus λ ·
+    /// its `mode_bits`. The winner's levels are cached for `code_plane`.
+    fn rd_best_luma(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        candidates: &[LumaIntra],
+        mode_bits: impl Fn(&Self, &Block, LumaIntra) -> f32,
+    ) -> (f32, LumaIntra) {
         let lambda = self.lambda() * self.params.intra_rate_scale;
-        let key_tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let mut best = (f32::INFINITY, LumaIntra::DC);
-        for luma in candidates {
+        for &luma in candidates {
             self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
             let n = block.size();
             let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
@@ -2498,13 +2540,13 @@ impl Av1Backend {
                 .residual(size, &src, &pred, &mut self.scratch.residual, n);
             let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
             let (coefficient_cost, nonzero) =
-                self.residual_rd_cost(key_tx, PlaneIndex::Y, false, luma.intra_dir(), sse);
-            let cost = coefficient_cost + lambda * self.key_mode_bits(block, luma);
+                self.residual_rd_cost(tx, PlaneIndex::Y, false, luma.intra_dir(), sse);
+            let cost = coefficient_cost + lambda * mode_bits(self, block, luma);
             if cost < best.0 {
                 best = (cost, luma);
                 // `code_plane` reuses the winner's levels instead of
                 // transforming and quantising the same residual again.
-                let coded = key_tx.coded_size();
+                let coded = tx.coded_size();
                 let originals = self.trial_coefficients_reusable();
                 let scratch = &mut self.scratch;
                 scratch.intra_levels[..coded * coded]
@@ -2521,7 +2563,7 @@ impl Av1Backend {
                 });
             }
         }
-        best.1
+        best
     }
 
     /// The fuller key-frame set's extra candidates worth transform costing
@@ -2656,6 +2698,20 @@ impl Av1Backend {
         recon: &mut Picture,
         luma: LumaIntra,
     ) -> f32 {
+        let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
+        self.intra_prediction_satd(block, source, recon, luma)
+            + bit_cost * self.key_mode_bits(block, luma)
+    }
+
+    /// Prediction SATD of `luma` on the block (the prediction is written
+    /// into `recon`, which coding overwrites).
+    fn intra_prediction_satd(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        luma: LumaIntra,
+    ) -> f32 {
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
@@ -2667,18 +2723,23 @@ impl Av1Backend {
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
             .expect("block inside reconstruction");
-        let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
-        self.dsp.satd(size, &src, &pred) as f32 + bit_cost * self.key_mode_bits(block, luma)
+        self.dsp.satd(size, &src, &pred) as f32
     }
 
     /// Key-frame luma mode bits: `y_mode`, its angle delta, `uv_mode` DC
     /// under it and the filter intra syntax.
     fn key_mode_bits(&self, block: &Block, luma: LumaIntra) -> f32 {
         let (above, left) = self.key_mode_context(block);
+        self.cdfs.kf_y_mode[above][left].bits(luma.mode.symbol())
+            + self.luma_mode_tail_bits(block, luma)
+    }
+
+    /// The bits that follow an intra block's `y_mode` in key and inter
+    /// frames alike: `uv_mode` DC under it, the angle delta and the filter
+    /// intra syntax.
+    fn luma_mode_tail_bits(&self, block: &Block, luma: LumaIntra) -> f32 {
         let (cfl, _) = uv_mode_alphabet(block);
-        let symbol = luma.mode.symbol();
-        let mut bits = self.cdfs.kf_y_mode[above][left].bits(symbol)
-            + self.cdfs.uv_mode[cfl][symbol].bits(UV_DC_PRED);
+        let mut bits = self.cdfs.uv_mode[cfl][luma.mode.symbol()].bits(UV_DC_PRED);
         if let Some(ctx) = luma.mode.angle_context() {
             bits += self.cdfs.angle_delta[ctx].bits(luma.angle_delta_symbol());
         }

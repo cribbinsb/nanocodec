@@ -390,6 +390,10 @@ pub struct VvcBackend {
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
     /// CTU starts): the engine prices many modes of one block on one grid.
     current: Option<(Block, crate::motion::Predictors)>,
+    /// The CU (x, y, log2 size) whose intra the engine chose only through
+    /// its directional estimate, and the inter vector it beat
+    /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`.
+    intra_fallback: Option<((usize, usize, u8), Mv)>,
     /// The engine's exact luma prediction of its best candidate
     /// (`cache_exact_luma`), with its block and vector; reused by
     /// `encode_block` when the decision keeps that vector.
@@ -521,6 +525,10 @@ impl VvcParams {
 }
 
 impl CodecBackend for VvcBackend {
+    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
+        self.intra_fallback = Some(((block.x, block.y, block.log2_size()), mv));
+    }
+
     const RECODE: bool = true;
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
     const RECTANGULAR_LEAVES: bool = true;
@@ -761,6 +769,7 @@ impl CodecBackend for VvcBackend {
             alf: crate::alf::Decision::default(),
             alf_search: AlfSearch::new(&params),
             current: None,
+            intra_fallback: None,
             cached_luma: None,
             cached_luma_samples: Vec::new(),
             inter_predictions: Default::default(),
@@ -1013,9 +1022,9 @@ impl CodecBackend for VvcBackend {
         reconstruction: &mut Picture,
     ) {
         self.begin_block_qp(decision.qp_offset);
-        let (intra_mode, chroma_mode, isp) =
-            self.intra_directions(block, decision.mode, source, reconstruction);
-        let motion = self.block_motion(block, decision.mode, source, reference);
+        let (mode, (intra_mode, chroma_mode, isp)) =
+            self.block_mode(block, decision.mode, source, reference, reconstruction);
+        let motion = self.block_motion(block, mode, source, reference);
         // A sub-partitioned luma quantised to nothing is coded whole instead.
         let mut isp_luma = isp.and_then(|split| {
             self.reconstruct_isp(block, split, intra_mode, source, reconstruction)
@@ -1710,18 +1719,44 @@ impl VvcBackend {
         }
     }
 
-    /// Refine directions within an intra leaf selected by the shared
-    /// engine: luma, chroma and the intra sub-partitions, if any.
-    fn intra_directions(
+    /// The prediction of leaf `block` the engine decided as `decided`
+    /// (intra may fall back to inter, [`Self::inter_fallback`]) and its
+    /// luma direction, chroma direction and intra sub-partitions (DC and
+    /// none for inter).
+    fn block_mode(
         &mut self,
         block: &Block,
-        mode: PredictionMode,
+        decided: PredictionMode,
+        source: &Picture,
+        reference: Option<&Picture>,
+        reconstruction: &Picture,
+    ) -> (PredictionMode, (u8, u8, Option<crate::isp::Split>)) {
+        let luma = (decided == PredictionMode::IntraDc)
+            .then(|| self.luma_direction(block, source, reconstruction))
+            .flatten();
+        let mode = match self.inter_fallback(block, luma, source, reference) {
+            Some(mv) => PredictionMode::Inter(mv),
+            None => decided,
+        };
+        let directions = match (mode, luma) {
+            (PredictionMode::IntraDc, Some(luma)) => {
+                self.intra_directions(block, luma, source, reconstruction)
+            }
+            // DC, chroma derived from it: no search.
+            _ => (crate::intra::DC, crate::intra::DC, None),
+        };
+        (mode, directions)
+    }
+
+    /// The best whole-CU luma direction of intra leaf `block`, its cost and
+    /// the runner-up (`intra::choose`), or `None` where the search is DC
+    /// only (DC, chroma derived from it).
+    fn luma_direction(
+        &mut self,
+        block: &Block,
         source: &Picture,
         reconstruction: &Picture,
-    ) -> (u8, u8, Option<crate::isp::Split>) {
-        if mode != PredictionMode::IntraDc {
-            return (crate::intra::DC, crate::intra::DC, None);
-        }
+    ) -> Option<(u8, f32, Option<u8>)> {
         let search = if self.inter {
             self.inter_intra_search.search(
                 block,
@@ -1731,22 +1766,58 @@ impl VvcBackend {
         } else {
             self.key_intra_search
         };
-        if search == crate::intra::DirectionSearch::DcOnly {
-            // Chroma derived from luma, no search either.
-            return (crate::intra::DC, crate::intra::DC, None);
-        }
-        let (intra_mode, cost, runner_up) = crate::intra::choose(
-            &self.dsp,
-            source,
-            reconstruction,
-            Some(&self.motion),
-            block,
-            &self.contexts,
-            &self.quantizers(),
-            self.lambda,
-            search,
-            &mut self.quant_scratch[0],
-        );
+        (search != crate::intra::DirectionSearch::DcOnly).then(|| {
+            crate::intra::choose(
+                &self.dsp,
+                source,
+                reconstruction,
+                Some(&self.motion),
+                block,
+                &self.contexts,
+                &self.quantizers(),
+                self.lambda,
+                search,
+                &mut self.quant_scratch[0],
+            )
+        })
+    }
+
+    /// The inter vector to code intra leaf `block` with after all: the one
+    /// the engine's directional estimate beat (`CodecBackend::intra_fallback`)
+    /// where its luma rate-distortion cost (`inter_leaf_cost`) is below the
+    /// intra direction's (`luma`, priced on the first transform unit and
+    /// scaled to the CU's area). A CU whose search is DC only falls back
+    /// unconditionally: the estimate promised a direction it cannot use.
+    fn inter_fallback(
+        &mut self,
+        block: &Block,
+        luma: Option<(u8, f32, Option<u8>)>,
+        source: &Picture,
+        reference: Option<&Picture>,
+    ) -> Option<Mv> {
+        let (at, mv) = self.intra_fallback.take()?;
+        let reference = reference.filter(|_| at == (block.x, block.y, block.log2_size()))?;
+        let Some((_, intra_cost, _)) = luma else {
+            return Some(mv);
+        };
+        let unit = crate::transform_tree::units(block)
+            .next()
+            .expect("a CU has a transform unit");
+        let intra_cost = intra_cost * (block.area() / unit.area()) as f32;
+        let inter_cost = self.inter_leaf_cost(source, reference, block, mv)?;
+        (inter_cost < intra_cost).then_some(mv)
+    }
+
+    /// Refine the directions of intra leaf `block` from its best whole-CU
+    /// luma direction `luma` ([`Self::luma_direction`]): intra
+    /// sub-partitions and the chroma direction.
+    fn intra_directions(
+        &mut self,
+        block: &Block,
+        (intra_mode, cost, runner_up): (u8, f32, Option<u8>),
+        source: &Picture,
+        reconstruction: &Picture,
+    ) -> (u8, u8, Option<crate::isp::Split>) {
         let (intra_mode, isp) =
             self.choose_isp(block, (intra_mode, cost, runner_up), source, reconstruction);
         let chroma_mode = if self.chroma_search[usize::from(self.inter)] {
