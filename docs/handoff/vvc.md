@@ -288,11 +288,18 @@ dispatch's mode test, about 10 instructions per call), cycles within noise.
   cost -3.7% per frame, Jetson cycles -2.6 / -2.4 / -1.9%. Staged TRAIN, k 0.1, dCPU -2.7%
   (`logs/screen-low32.log`): proxy-4 -0.8% AMBIGUOUS, proxy-6 -0.0% AMBIGUOUS, TRAIN **BETTER,
   J_real -0.1%** (full +0.2%, low +0.1%; largest lowlight_city_night +0.7%, bodycam_bc1
-  +0.6%), no guard. VAL and long GOP: see below.
+  +0.6%), no guard. **VAL WORSE** (`logs/screen-low32-val.log`, val-proxy-5 J_real +1.7%):
+  bodycam_airport +7.6% (PSNR +11%, NEG +12%, first key -0.35 dB), static_otw_homes390
+  +2.3%. Restricted to inter blocks (f920f1e4, `recon::Forward::full` for intra): x86 still
+  -4.4%, but VAL val-proxy-5 still WORSE (+1.7%; bodycam_airport +9.0%,
+  `logs/screen-low32i-val.log`): its P pictures need the 32x32 high frequencies. Not in
+  Default. Long GOP (`logs/longgop-low32.log`, antare 250 f): no drift.
 - `vvc.forward_low16` (16-point, 8 kept): x86 -5.3% alone, -11.6% with low32. Both
   together, staged TRAIN k 0.1 (`logs/screen-low1632.log`): proxy-4 -1.4% AMBIGUOUS (worst-
   frame Y guard +2.2), proxy-6 **WORSE** (static class +3.7%, worst-1% Y +4.6 guards): 16x16
-  blocks keep levels above 8 on static content. Off; a candidate for VVC Fast (k 0.6).
+  blocks keep levels above 8 on static content. Inter-only (x86 -11.2%): proxy-4 -1.8%
+  AMBIGUOUS, no guard (stopped there after the low32 VAL result). Both off; candidates for
+  VVC Fast at k 0.6 (screen TRAIN and VAL; watch bodycam_airport and static).
 
 **Tried and dropped**: ALF exact decision only on the CTBs the estimate put on the bank
 (patch `alf-exact2.diff` in this session's scratch): x86 -0.56%, most CTBs are on the bank.
