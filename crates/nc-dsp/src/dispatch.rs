@@ -20,7 +20,8 @@ use crate::block::BlockSize;
 use crate::cdef::{self, CdefArgs, CdefBlock, CdefFns, CdefSource};
 use crate::codec_txfm::{
     self, CodecTxfmFns, H264Quantizer, HEVC_MAX_LEVEL, HevcForwardMode, HevcQuantizer,
-    HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
+    HevcTransform, LEVEL_SCALE_4X4, LEVEL_SCALE_8X8, MAX_MASK_LEVELS, QUANT_MF_4X4_POS,
+    QUANT_MF_8X8_POS,
 };
 use crate::convert::{self, ConvertFns};
 use crate::cpu::Isa;
@@ -2874,6 +2875,23 @@ impl Dsp {
         };
         // SAFETY: as for `hevc_forward`.
         unsafe { (self.codec_txfm.quantize)(coeffs, &mf[..period], offset, qbits, i32::MAX) }
+    }
+
+    /// Bit `i` set where `levels[i]` is non-zero.
+    ///
+    /// # Panics
+    ///
+    /// If there are more than 64 levels.
+    #[must_use]
+    pub fn nonzero_mask(&self, levels: &[i32]) -> u64 {
+        assert!(
+            levels.len() <= MAX_MASK_LEVELS,
+            "nonzero_mask of {} levels",
+            levels.len()
+        );
+        // SAFETY: at most 64 levels (checked above); the table matches a
+        // supported ISA (checked in `with_isa`).
+        unsafe { (self.codec_txfm.nonzero_mask)(levels) }
     }
 
     /// H.264 quantisation of an 8x8 block in place (`qbits = 16 + qP / 6`).

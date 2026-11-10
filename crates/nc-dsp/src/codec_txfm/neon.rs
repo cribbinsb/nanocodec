@@ -6,12 +6,13 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x8_t, int32x4_t, vaddl_s16, vaddq_s16, vaddq_s32, vdupq_n_s32, vget_high_s16,
-    vget_low_s16, vld1q_s16, vld1q_s32, vmaxq_s32, vminq_s32, vmlal_n_s16, vmlaq_n_s16,
-    vmovl_high_s16, vmovl_s16, vmull_n_s16, vmulq_n_s16, vmulq_s32, vqmovn_s32, vqshlq_s32,
+    int16x8_t, int32x4_t, uint32x4_t, vaddl_s16, vaddq_s16, vaddq_s32, vaddv_u8, vandq_u8,
+    vcombine_u8, vcombine_u16, vdupq_n_s32, vget_high_s16, vget_high_u8, vget_low_s16, vget_low_u8,
+    vld1q_s16, vld1q_s32, vld1q_u8, vmaxq_s32, vminq_s32, vmlal_n_s16, vmlaq_n_s16, vmovl_high_s16,
+    vmovl_s16, vmovn_u16, vmovn_u32, vmull_n_s16, vmulq_n_s16, vmulq_s32, vqmovn_s32, vqshlq_s32,
     vreinterpretq_s16_s32, vreinterpretq_s32_s16, vrshlq_s32, vrshrq_n_s32, vshlq_n_s16,
     vshlq_n_s32, vst1q_s32, vsubl_s16, vsubq_s16, vsubq_s32, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16,
-    vtrn2q_s32,
+    vtrn2q_s32, vtstq_s32,
 };
 
 use super::generic::{H264Forward8x8, HEVC_DEQUANT_LEVEL_LIMIT};
@@ -34,7 +35,44 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.nonzero_mask = nonzero_mask;
     table
+}
+
+/// Lane bits of 16 byte flags (two bytes of mask).
+const BYTE_LANE_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+/// `generic::nonzero_mask`: sixteen levels at a time are compared with
+/// zero, narrowed to byte flags, masked with their lane bits and summed per
+/// half (scalar: about four instructions per level).
+#[target_feature(enable = "neon")]
+unsafe fn nonzero_mask(levels: &[i32]) -> u64 {
+    let (rows, rest) = levels.as_chunks::<16>();
+    // SAFETY: NEON is enabled here; the table holds 16 bytes.
+    let bits = unsafe { vld1q_u8(BYTE_LANE_BITS.as_ptr()) };
+    let mut mask = 0;
+    for (r, row) in rows.iter().enumerate() {
+        // SAFETY: NEON is enabled here; each quarter of `row` holds 4 levels.
+        let flags: [uint32x4_t; 4] = core::array::from_fn(|q| unsafe {
+            let v = vld1q_s32(row[4 * q..].as_ptr());
+            vtstq_s32(v, v)
+        });
+        let halves = [
+            vcombine_u16(vmovn_u32(flags[0]), vmovn_u32(flags[1])),
+            vcombine_u16(vmovn_u32(flags[2]), vmovn_u32(flags[3])),
+        ];
+        let bytes = vandq_u8(
+            vcombine_u8(vmovn_u16(halves[0]), vmovn_u16(halves[1])),
+            bits,
+        );
+        let low = u64::from(vaddv_u8(vget_low_u8(bytes)));
+        let high = u64::from(vaddv_u8(vget_high_u8(bytes)));
+        mask |= (low | high << 8) << (16 * r);
+    }
+    if !rest.is_empty() {
+        mask |= super::generic::nonzero_mask(rest) << (16 * rows.len());
+    }
+    mask
 }
 
 /// H.264 forward 8x8, as `generic::h264_forward_8x8`. With `|r| <= 255`

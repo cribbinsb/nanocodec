@@ -667,6 +667,13 @@ pub(crate) type ScaleQuantizeFn =
 /// H.264 scaling: `d = l · ls[i % ls.len()]`, then shifted left by `shift`
 /// if `shift >= 0`, else rounding-shifted right by `-shift`.
 pub(crate) type H264ScaleFn = unsafe fn(levels: &[i32], ls: &[i32], shift: i32, out: &mut [i32]);
+/// Bit `i` set where `levels[i]` is non-zero; at most [`MAX_MASK_LEVELS`]
+/// levels.
+pub(crate) type NonzeroMaskFn = unsafe fn(levels: &[i32]) -> u64;
+
+/// Most levels [`NonzeroMaskFn`] takes: one bit each in a `u64` (an 8x8
+/// block).
+pub(crate) const MAX_MASK_LEVELS: usize = 64;
 /// HEVC scaling (eq. 8-309) of `levels` into `out`.
 pub(crate) type HevcScaleFn = unsafe fn(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]);
 
@@ -689,6 +696,9 @@ pub(crate) struct CodecTxfmFns {
     pub h264_dequantize: H264ScaleFn,
     /// Shared by the HEVC and H.264 quantisers.
     pub quantize: ScaleQuantizeFn,
+    /// The non-zero levels of a block as a bit mask (the H.264 CABAC
+    /// residual writer finds its significance map from it).
+    pub nonzero_mask: NonzeroMaskFn,
 }
 
 #[cfg(test)]

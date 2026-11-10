@@ -622,7 +622,10 @@ impl H264Backend {
         }
 
         write_coded(
-            self.cabac.as_mut().expect("encode_block outside a frame"),
+            (
+                self.cabac.as_mut().expect("encode_block outside a frame"),
+                &self.dsp,
+            ),
             self.slice,
             &coded,
             &mut self.mbs,
@@ -698,7 +701,15 @@ impl H264Backend {
         let price = |coded: &CodedMb<'_>| {
             let mut counter = cabac.bit_counter(&self.bin_costs);
             let mut qp = self.qp_tracker;
-            write_macroblock(&mut counter, self.slice, coded, &nb, &mut qp, self.mb_qp);
+            write_macroblock(
+                &mut counter,
+                &self.dsp,
+                self.slice,
+                coded,
+                &nb,
+                &mut qp,
+                self.mb_qp,
+            );
             counter
         };
         // Only the considered quadrants are priced: dense quadrants and
@@ -796,7 +807,10 @@ impl H264Backend {
 
     fn write_coded(&mut self, coded: &CodedMb<'_>, pos: (usize, usize)) {
         write_coded(
-            self.cabac.as_mut().expect("encode_block outside a frame"),
+            (
+                self.cabac.as_mut().expect("encode_block outside a frame"),
+                &self.dsp,
+            ),
             self.slice,
             coded,
             &mut self.mbs,
@@ -1331,7 +1345,7 @@ impl CodecBackend for H264Backend {
 /// Writes the syntax of macroblock `(col, row)` as `coded` and records its
 /// state for its neighbours and the loop filter.
 fn write_coded(
-    cabac: &mut CabacEncoder,
+    (cabac, dsp): (&mut CabacEncoder, &Dsp),
     slice: SliceKind,
     coded: &CodedMb<'_>,
     mbs: &mut [Option<MbInfo>],
@@ -1342,7 +1356,7 @@ fn write_coded(
     let index = row * params.mb_cols + col;
     let nb = Neighbours::of(mbs, params.mb_cols, col, row);
     let info = cabac.write(|writer| {
-        let info = write_macroblock(writer, slice, coded, &nb, qp, mb_qp);
+        let info = write_macroblock(writer, dsp, slice, coded, &nb, qp, mb_qp);
         // end_of_slice_flag (§7.3.4): the single slice ends after the last
         // macroblock of the picture.
         writer.encode_terminate(index + 1 == params.mb_count());

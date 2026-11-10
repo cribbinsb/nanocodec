@@ -290,11 +290,13 @@ mod tests {
     use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
     use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
     use nc_common::BitWriter;
+    use nc_dsp::Dsp;
 
     /// Summed rates equal the bit counter's price of the written block.
     #[test]
     fn rates_follow_the_residual_coder() {
         let costs = BinCosts::new();
+        let dsp = Dsp::new();
         let cabac = CabacEncoder::new(BitWriter::new(), SliceKind::P, 0, 30);
         let mut seed = 3_u32;
         let mut next = || {
@@ -335,7 +337,11 @@ mod tests {
                 let mut counter = cabac.bit_counter(&costs);
                 match block {
                     TrellisBlock::Luma8x8 => {
-                        write_luma_8x8_block(&mut counter, levels.as_slice().try_into().unwrap());
+                        write_luma_8x8_block(
+                            &mut counter,
+                            &dsp,
+                            levels.as_slice().try_into().unwrap(),
+                        );
                     }
                     TrellisBlock::Small { cat, cbf_ctx_inc } => {
                         let scan = if cat == BlockCat::ChromaAc {
@@ -343,8 +349,7 @@ mod tests {
                         } else {
                             &SCAN_4X4
                         };
-                        let levels: &[i32; 16] = levels.as_slice().try_into().unwrap();
-                        write_residual_block(&mut counter, cat, levels, scan, cbf_ctx_inc);
+                        write_residual_block(&mut counter, &dsp, cat, &levels, scan, cbf_ctx_inc);
                     }
                 }
                 let expected = counter.bits();

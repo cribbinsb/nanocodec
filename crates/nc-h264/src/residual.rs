@@ -2,14 +2,17 @@
 //! §7.3.5.3.3) with the context index derivations of §9.3.3.1.1.9 and
 //! §9.3.3.1.3.
 
+use nc_dsp::Dsp;
+
 use crate::cabac::{BinRun, BinSink};
 use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8, ZIGZAG_4X4, ZIGZAG_8X8};
 
 /// A coefficient scan (H.264 §8.5.6, §8.5.7) prepared for the residual
 /// writers: they find a block's coded levels from a bit mask of its non-zero
-/// raster positions (computed without the scan) and visit only those, instead
-/// of reading every position in scan order (finding the last level that way
-/// was a third of the residual writer: Jetson instructions -1.9% on crowd).
+/// raster positions (a `Dsp::nonzero_mask` kernel, without the scan) and
+/// visit only those, instead of reading every position in scan order
+/// (finding the last level that way was a third of the residual writer:
+/// Jetson instructions -1.9% on crowd).
 #[derive(Debug)]
 pub struct Scan {
     /// Raster position of each scan index.
@@ -50,18 +53,13 @@ impl Scan {
         self.order[i]
     }
 
-    /// The non-zero levels of `levels` (raster order) as a mask over scan
-    /// indices: bit `i` is set when the level at scan index `i` is non-zero.
-    #[inline]
-    fn significance<const N: usize>(&self, levels: &[i32; N]) -> u64 {
-        // Only the non-zero positions, few at our rates, are mapped to scan
-        // indices.
-        // Many blocks are empty: one vectorised OR settles those.
-        if levels.iter().fold(0, |any, &level| any | level) == 0 {
-            return 0;
-        }
+    /// The non-zero levels of a block as a mask over scan indices: bit `i`
+    /// is set when the level at scan index `i` is non-zero, given `nonzero`,
+    /// the block's non-zero raster positions ([`Dsp::nonzero_mask`]).
+    fn significance(&self, nonzero: u64) -> u64 {
+        // Only the non-zero positions, few at our rates, are mapped.
         let mut significant = 0;
-        let mut rest = nonzero_mask(levels) & self.covered;
+        let mut rest = nonzero & self.covered;
         while rest != 0 {
             let pos = rest.trailing_zeros() as usize % MAX_COEFFS;
             significant |= 1 << self.index[pos];
@@ -70,40 +68,6 @@ impl Scan {
         significant
     }
 }
-
-/// Bit `pos` set where `levels[pos]` is non-zero (at most 64 levels).
-#[inline]
-fn nonzero_mask<const N: usize>(levels: &[i32; N]) -> u64 {
-    // Whole rows of 16 as a sum of distinct lane bits, which vectorises
-    // (compare, mask, horizontal add); a shorter block bit by bit.
-    let (rows, rest) = levels.as_chunks::<ROW>();
-    let mut mask = 0;
-    for (r, row) in rows.iter().enumerate() {
-        let bits: u32 = row
-            .iter()
-            .zip(LANE_BITS)
-            .map(|(&level, bit)| if level != 0 { bit } else { 0 })
-            .sum();
-        mask |= u64::from(bits) << (r * ROW);
-    }
-    for (i, &level) in rest.iter().enumerate() {
-        mask |= u64::from(level != 0) << (rows.len() * ROW + i);
-    }
-    mask
-}
-
-/// Levels per row of [`nonzero_mask`].
-const ROW: usize = 16;
-/// The bit of each level of a row.
-const LANE_BITS: [u32; ROW] = {
-    let mut bits = [0; ROW];
-    let mut i = 0;
-    while i < ROW {
-        bits[i] = 1 << i;
-        i += 1;
-    }
-    bits
-};
 
 /// The 4x4 frame zig-zag scan (all 16 coefficients).
 pub static SCAN_4X4: Scan = Scan::new(&ZIGZAG_4X4);
@@ -185,15 +149,16 @@ const LEVEL_PREFIX_MAX: u32 = 14;
 /// entries (no scan arrays are built: the levels are read in place);
 /// `cbf_ctx_inc` is the `coded_block_flag` context increment from the
 /// neighbouring blocks (§9.3.3.1.1.9). Returns the `coded_block_flag` written.
-pub fn write_residual_block<const N: usize>(
+pub fn write_residual_block(
     cabac: &mut impl BinSink,
+    dsp: &Dsp,
     cat: BlockCat,
-    levels: &[i32; N],
+    levels: &[i32],
     scan: &Scan,
     cbf_ctx_inc: usize,
 ) -> bool {
     debug_assert_eq!(scan.len(), cat.max_num_coeff());
-    let significant = scan.significance(levels);
+    let significant = scan.significance(dsp.nonzero_mask(levels));
     cabac.encode_decision(
         CODED_BLOCK_FLAG_OFFSET + cat.cbf_offset() + cbf_ctx_inc,
         significant != 0,
@@ -229,8 +194,8 @@ const COEFF_ABS_LEVEL_8X8_OFFSET: usize = 426;
 /// Write the significance map and levels of one 8x8 luma block
 /// (`ctxBlockCat` 5). `levels` are its 64 levels in raster order, at least
 /// one of them non-zero; they are coded in zig-zag order.
-pub fn write_luma_8x8_block(cabac: &mut impl BinSink, levels: &[i32; 64]) {
-    let significant = SCAN_8X8.significance(levels);
+pub fn write_luma_8x8_block(cabac: &mut impl BinSink, dsp: &Dsp, levels: &[i32; 64]) {
+    let significant = SCAN_8X8.significance(dsp.nonzero_mask(levels));
     assert_ne!(significant, 0, "a coded 8x8 block has a non-zero level");
     let contexts = LevelContexts {
         significant: SIGNIFICANT_COEFF_8X8_OFFSET,

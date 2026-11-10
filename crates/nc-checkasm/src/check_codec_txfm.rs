@@ -21,6 +21,7 @@ pub(crate) fn check_codec_txfm(
         }
         check_hevc_quant(candidate, reference, rng, report);
         check_h264(candidate, reference, rng, report);
+        check_nonzero_mask(candidate, reference, rng, report);
     }
     for _ in 0..2 * iterations {
         for size in Av2TxSize::ALL {
@@ -28,6 +29,23 @@ pub(crate) fn check_codec_txfm(
             check_av2_inverse_corner(candidate, reference, size, rng, report);
         }
     }
+}
+
+/// Most levels `nonzero_mask` takes (an 8x8 block).
+const MAX_MASK_LEVELS: usize = 64;
+
+/// `nonzero_mask` of every length up to 64 (whole SIMD groups and every
+/// tail), on random, extreme, small and sparse levels.
+fn check_nonzero_mask(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let len = rng.below(MAX_MASK_LEVELS + 1);
+    let levels = coefficients(len, rng.below(4), rng);
+    let (got, want) = (
+        candidate.nonzero_mask(&levels),
+        reference.nonzero_mask(&levels),
+    );
+    record(report, candidate.isa(), got == want, || {
+        format!("nonzero_mask len {len}: got {got:#x}, want {want:#x} ({levels:?})")
+    });
 }
 
 /// A residual of 8-bit sample differences in one of four patterns: random,

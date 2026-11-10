@@ -1374,6 +1374,15 @@ pub(crate) unsafe fn quantize<V: I32Lanes>(
     nonzero
 }
 
+/// Bit `i` set where `levels[i]` is non-zero (at most 64 levels): the
+/// scalar reference of `CodecTxfmFns::nonzero_mask`.
+pub(crate) fn nonzero_mask(levels: &[i32]) -> u64 {
+    levels
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, &level)| mask | (u64::from(level != 0) << i))
+}
+
 /// Defines one ISA's `CodecTxfmFns` constructor, `codec_txfm_fns`, and its
 /// kernels: `$v4` lanes for 4-point transforms, `$v8` for the others,
 /// `$v` for the quantisers, each kernel under the attributes given. The
@@ -1400,7 +1409,13 @@ macro_rules! codec_txfm_kernels {
                 h264_inverse_8x8,
                 h264_dequantize,
                 quantize,
+                nonzero_mask,
             }
+        }
+
+        $(#[$attr])*
+        unsafe fn nonzero_mask(levels: &[i32]) -> u64 {
+            g::nonzero_mask(levels)
         }
 
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
