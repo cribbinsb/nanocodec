@@ -24,6 +24,7 @@ use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
 use std::cell::{Cell, RefCell};
 
 use crate::backend::{CodecBackend, PredictionMode};
+use crate::intra_estimate;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
 use crate::partition::Block;
@@ -183,10 +184,77 @@ fn covers_all<B: CodecBackend, T>(
     })
 }
 
+/// The mode mode decision found for one block on an inter frame: the
+/// codec-facing [`PredictionMode`] and, for intra that won only through the
+/// directional estimate, the inter vector it beat
+/// ([`crate::CodecBackend::intra_fallback`]). Packed as a vector and a kind
+/// (6 bytes, as `PredictionMode`) so the fallback costs the hot decision
+/// path nothing with the estimate off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DecidedMode {
+    /// The inter vector for [`ModeKind::Inter`] and
+    /// [`ModeKind::IntraOverInter`], zero for [`ModeKind::Intra`].
+    mv: Mv,
+    kind: ModeKind,
+}
+
+/// What [`DecidedMode`] holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModeKind {
+    Inter,
+    Intra,
+    /// Intra that beat inter vector `mv` only through the open-loop
+    /// directional estimate.
+    IntraOverInter,
+}
+
+impl DecidedMode {
+    /// Inter prediction at `mv`.
+    pub(crate) const fn inter(mv: Mv) -> Self {
+        Self {
+            mv,
+            kind: ModeKind::Inter,
+        }
+    }
+
+    /// Intra prediction.
+    pub(crate) const INTRA: Self = Self {
+        mv: Mv::ZERO,
+        kind: ModeKind::Intra,
+    };
+
+    /// Intra that won over inter vector `mv` only through the directional
+    /// estimate.
+    const fn intra_over(mv: Mv) -> Self {
+        Self {
+            mv,
+            kind: ModeKind::IntraOverInter,
+        }
+    }
+
+    /// The mode as the backend codes it.
+    pub(crate) const fn prediction(self) -> PredictionMode {
+        match self.kind {
+            ModeKind::Inter => PredictionMode::Inter(self.mv),
+            ModeKind::Intra | ModeKind::IntraOverInter => PredictionMode::IntraDc,
+        }
+    }
+
+    /// Whether the mode is inter.
+    pub(crate) fn is_inter(self) -> bool {
+        self.kind == ModeKind::Inter
+    }
+
+    /// The inter vector an estimate-won intra mode beat, else `None`.
+    pub(crate) fn intra_fallback(self) -> Option<Mv> {
+        (self.kind == ModeKind::IntraOverInter).then_some(self.mv)
+    }
+}
+
 /// The engine's choice for one block on an inter frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Choice {
-    pub mode: PredictionMode,
+    pub mode: DecidedMode,
     /// The cost `mode` won with (distortion + λ · bits; for intra, the
     /// intra cost it beat inter with). `-inf` when a cached planner
     /// measurement was accepted without ranking: nothing need be compared.
@@ -274,7 +342,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             && cached.is_some_and(|stats| backend.prefer_cached_inter(block, mv, stats, lambda))
         {
             return Choice {
-                mode: PredictionMode::Inter(mv),
+                mode: DecidedMode::inter(mv),
                 cost: f32::NEG_INFINITY,
             };
         }
@@ -489,7 +557,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             dc: dc_error::<B>(params, inter_stats, block),
             mv: inter_mv,
         };
-        return intra_or_inter(backend, &measurer, block, lambda, params, inter);
+        return intra_or_inter(backend, (&measurer, source), block, lambda, params, inter);
     }
 
     let cost = |mv: Mv, stats: Variance| -> (f32, f32) {
@@ -543,7 +611,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         dc,
         mv: inter_mv,
     };
-    intra_or_inter(backend, &measurer, block, lambda, params, inter)
+    intra_or_inter(backend, (&measurer, source), block, lambda, params, inter)
 }
 
 /// The best inter mode of `block` predicted from a second reference
@@ -659,7 +727,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         }
     }
     cost.is_finite().then_some(Choice {
-        mode: PredictionMode::Inter(mv),
+        mode: DecidedMode::inter(mv),
         cost,
     })
 }
@@ -1043,7 +1111,7 @@ fn dc_error<B: CodecBackend>(params: &DecisionParams, stats: Variance, block: &B
 /// +0.35dB PSNR-YUV; crowd09 Q47 -1.2% rate at +0.20dB.
 fn intra_or_inter<B: CodecBackend>(
     backend: &B,
-    measurer: &Measurer<'_>,
+    (measurer, source): (&Measurer<'_>, &Picture),
     block: &Block,
     lambda: f32,
     params: &DecisionParams,
@@ -1058,19 +1126,82 @@ fn intra_or_inter<B: CodecBackend>(
         let intra_distortion = measurer.source_energy() as f32;
         // The DC prediction keeps none of the source's AC energy: its whole
         // energy is the psy penalty ([`crate::psy`]).
-        let intra_cost = intra_distortion * (1. + params.psy_strength)
-            + lambda * backend.mode_bits(block, &PredictionMode::IntraDc);
-        if intra_cost < inter.cost + inter.dc {
+        let mode_bits = backend.mode_bits(block, &PredictionMode::IntraDc);
+        let dc_cost = intra_distortion * (1. + params.psy_strength) + lambda * mode_bits;
+        let inter_cost = inter.cost + inter.dc;
+        if dc_cost < inter_cost {
             return Choice {
-                mode: PredictionMode::IntraDc,
-                cost: intra_cost,
+                mode: DecidedMode::INTRA,
+                cost: dc_cost,
+            };
+        }
+        // The directional estimate only matters where DC intra loses.
+        if params.intra_directional >= 0.5
+            && let Some(cost) = directional_intra_cost(
+                backend,
+                source,
+                block,
+                (lambda, mode_bits),
+                params,
+                (dc_cost, inter_cost),
+            )
+            && cost < inter_cost
+        {
+            // The estimate is open loop (source neighbours): the backend's
+            // own intra search may still find inter cheaper.
+            return Choice {
+                mode: DecidedMode::intra_over(inter.mv),
+                cost,
             };
         }
     }
     Choice {
-        mode: PredictionMode::Inter(inter.mv),
+        mode: DecidedMode::inter(inter.mv),
         cost: inter.cost,
     }
+}
+
+/// The directional intra estimate's cost of square leaf `block`
+/// ([`crate::intra_estimate`], from `source`): distortion, psy term and λ times the
+/// intra mode's `mode_bits` plus `decision.intra_direction_bits` per
+/// sub-block direction. `None` where it cannot or rarely would beat
+/// `inter_cost`: where DC intra costs `decision.intra_directional_dc_ratio`
+/// times inter or more, and where the signalling alone (a lower bound on
+/// the cost) reaches inter's cost.
+// Out of line, so `intra_or_inter` keeps its cost with the estimate off.
+#[inline(never)]
+fn directional_intra_cost<B: CodecBackend>(
+    backend: &B,
+    source: &Picture,
+    block: &Block,
+    (lambda, mode_bits): (f32, f32),
+    params: &DecisionParams,
+    (dc_cost, inter_cost): (f32, f32),
+) -> Option<f32> {
+    if dc_cost >= params.intra_directional_dc_ratio * inter_cost {
+        return None;
+    }
+    let log2 = backend.intra_estimate_log2();
+    let sub_blocks = directional_sub_blocks::<B>(block, log2);
+    let signalling = lambda * (mode_bits + params.intra_direction_bits * sub_blocks);
+    if signalling >= inter_cost {
+        return None;
+    }
+    let estimate = intra_estimate::estimate(
+        source.plane(PlaneIndex::Y),
+        (block.x, block.y),
+        block.width(),
+        log2,
+    )?;
+    Some(estimate.distortion as f32 + params.psy_strength * estimate.energy_gap as f32 + signalling)
+}
+
+/// Sub-blocks of `1 << log2` (at most the leaf) in square leaf `block`: the
+/// directions the directional intra estimate signals.
+fn directional_sub_blocks<B: CodecBackend>(block: &Block, log2: u8) -> f32 {
+    let side = leaf_extent::<B>(block).0;
+    let sub = (1usize << log2).min(side);
+    ((side / sub) * (side / sub)) as f32
 }
 
 /// SVT-AV1's fixed-stage sub-sample search (`md_subpel_search_fixed_stage`):
@@ -1962,7 +2093,10 @@ mod tests {
             &params,
             None,
         );
-        assert_eq!(choice.mode, PredictionMode::Inter(Mv { x: -1, y: 0 }));
+        assert_eq!(
+            choice.mode.prediction(),
+            PredictionMode::Inter(Mv { x: -1, y: 0 })
+        );
         let (mv, pixels, stats) = backend.saved.unwrap();
         assert_eq!(mv, Mv { x: -1, y: 0 });
         measurer.with_exact_prediction(mv, Filter::Av1, |expected_stats, expected_pixels, _| {

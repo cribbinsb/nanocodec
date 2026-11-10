@@ -314,6 +314,12 @@ param_group! {
         // Holds over whole single-key clips. See docs/handoff/hevc.md.
         intra_test_dc: 1.0, [0.0, 1.0],
             "1 adds the best inter residual's DC error to the intra gate and the intra-vs-inter cost (brightness changes, flashes, fades): more intra",
+        intra_directional: 0.0, [0.0, 1.0],
+            "1 also prices intra by a cheap directional estimate (best of DC, vertical, horizontal and the two diagonals per sub-block, from source neighbours; `intra_estimate.rs`), not DC alone: textured blocks with a direction reach the codec's intra search (slower where the intra gate opens)",
+        intra_directional_dc_ratio: 4.0, [1.0, 16.0],
+            "the directional intra estimate runs only where DC intra costs less than this multiple of the best inter candidate: higher estimates more blocks (slower)",
+        intra_direction_bits: 3.0, [0.0, 64.0],
+            "bits charged per sub-block direction in the directional intra estimate: higher sends fewer blocks to intra",
         skip_no_refine_lambdas: 0.25, [0.0, 1.0],
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
         // Engine motion defaults (2026-11-09): the measured quality point

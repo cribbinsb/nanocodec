@@ -10,9 +10,9 @@
 
 use core::cell::Cell;
 
-use nc_common::Picture;
 use nc_common::nal::write_nal_unit;
-use nc_dsp::Dsp;
+use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, long_term_slot, reference_slots,
@@ -50,6 +50,8 @@ use stress::RandomSyntax;
 /// Macroblock size.
 const MB_LOG2: u8 = 4;
 const MB_SIZE: usize = 1 << MB_LOG2;
+/// The directional intra estimate's sub-block in P macroblocks (`Intra_8x8`).
+const INTRA_ESTIMATE_LOG2: u8 = 3;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
@@ -308,6 +310,10 @@ pub struct H264Backend {
     /// prediction, consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
     static_pred: Box<Prediction>,
+    /// The macroblock (column, row) whose intra the engine chose only
+    /// through its directional estimate, and the inter vector it beat
+    /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`.
+    intra_fallback: Option<((usize, usize), Mv)>,
     /// The prediction buffer of the macroblock being coded, reused: every
     /// mode writes all of it, and a fresh zeroed one per macroblock was a
     /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
@@ -405,6 +411,14 @@ struct PredictedVectors {
     skip: Option<Mv>,
     /// The 16x16 predicted vector for the selected reference index.
     mvp: Mv,
+}
+
+/// How a macroblock is coded once its intra choice is made: the intra
+/// choice, or inter at a vector (the engine's, or the fallback its intra
+/// choice lost to).
+enum MbPlan {
+    Intra(MbChoice),
+    Inter(Mv),
 }
 
 /// How a macroblock is going to be predicted.
@@ -511,7 +525,7 @@ impl H264Backend {
         recon: &mut Picture,
         (col, row): (usize, usize),
         pred: &mut Prediction,
-    ) -> MbChoice {
+    ) -> (MbChoice, f32) {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
         // Lambda is in the squared-error domain, SATD is not.
@@ -532,7 +546,7 @@ impl H264Backend {
         let try_4x4 = above(self.tuning.intra4x4_gate_satd);
         let try_8x8 = self.intra_8x8_covers(self.slice) && above(self.tuning.intra8x8_gate_satd);
         if refresh_edge || !(try_4x4 || try_8x8) {
-            return MbChoice::Intra16x16(modes);
+            return (MbChoice::Intra16x16(modes), modes.luma_satd as f32);
         }
         let rd = self.intra_rd_covers(self.slice);
         // The best choice so far and its cost: rate-distortion cost with
@@ -577,17 +591,122 @@ impl H264Backend {
                 i4.cost
             };
             if cost < best_cost {
-                return MbChoice::Intra4x4 {
+                let i4 = MbChoice::Intra4x4 {
                     modes,
                     i4: Box::new(i4),
                 };
+                return (i4, cost);
             }
         }
         if let Some(luma) = luma_8x8 {
             // The Intra_4x4 trial overwrote the Intra_8x8 reconstruction.
             restore_luma(recon, (x, y), &luma);
         }
-        best
+        (best, best_cost)
+    }
+
+    /// How macroblock `block` is predicted (into `pred`) for the engine's
+    /// `decision`, and which residual parts may be skipped; pictures and
+    /// `sub_vectors` as in [`Self::code_macroblock`].
+    fn choose_macroblock(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        (source, reference, recon): (&Picture, Option<&Picture>, &mut Picture),
+        sub_vectors: Option<[Mv; 4]>,
+        pred: &mut Prediction,
+    ) -> (MbChoice, ResidualSkip) {
+        if self.random.is_some() {
+            return self.random_choice(
+                block,
+                decision.mode,
+                source,
+                reference,
+                recon,
+                sub_vectors,
+                pred,
+            );
+        }
+        let plan = match decision.mode {
+            PredictionMode::IntraDc => {
+                self.intra_or_fallback(block, (source, reference, recon), pred)
+            }
+            PredictionMode::Inter(mv) => MbPlan::Inter(mv),
+        };
+        match plan {
+            MbPlan::Intra(choice) => (choice, ResidualSkip::NONE),
+            MbPlan::Inter(mv) => {
+                let reference = reference.expect("inter blocks need a reference picture");
+                let predicted = self.predicted_vectors(block); // still cached
+                self.choose_inter(
+                    source,
+                    reference,
+                    (block.x, block.y),
+                    mv,
+                    sub_vectors,
+                    predicted,
+                    pred,
+                )
+            }
+        }
+    }
+
+    /// The intra choice of macroblock `block` (pictures as in
+    /// [`Self::code_macroblock`]), or its inter fallback
+    /// ([`CodecBackend::intra_fallback`]) where that costs less. The
+    /// engine's directional estimate chose intra from source samples; on
+    /// the reconstruction intra may cost more than the inter vector it beat
+    /// (x264 compares both by SATD). Under `intra_rd` the intra cost is not
+    /// in SATD units, so intra stands.
+    fn intra_or_fallback(
+        &mut self,
+        block: &Block,
+        (source, reference, recon): (&Picture, Option<&Picture>, &mut Picture),
+        pred: &mut Prediction,
+    ) -> MbPlan {
+        let position = Self::mb_index(block);
+        let fallback = self
+            .intra_fallback
+            .take()
+            .and_then(|(at, mv)| (at == position).then_some(mv));
+        let (choice, intra_cost) = self.choose_intra(source, recon, position, pred);
+        match fallback.zip(reference) {
+            Some((mv, reference))
+                if !self.intra_rd_covers(self.slice)
+                    && self.inter_satd_cost(block, source, reference, mv) < intra_cost =>
+            {
+                MbPlan::Inter(mv)
+            }
+            _ => MbPlan::Intra(choice),
+        }
+    }
+
+    /// Luma SATD plus λ times mode bits of predicting `block` from
+    /// `reference` at `mv`: the scale of [`Self::choose_intra`]'s costs.
+    // Out of line: it runs only for estimate-won intra macroblocks.
+    #[inline(never)]
+    fn inter_satd_cost(&self, block: &Block, source: &Picture, reference: &Picture, mv: Mv) -> f32 {
+        // Through the macroblock prediction (chroma included, unused): a
+        // second caller of the 16x16 luma kernel moved it out of line in
+        // the inter path (+0.5% instructions on crowd).
+        let mut prediction = Prediction::ZERO;
+        predict_inter(
+            &self.mc,
+            reference,
+            block.x,
+            block.y,
+            &[mv; 4],
+            &mut prediction,
+        );
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, MB_SIZE, MB_SIZE)
+            .expect("macroblock inside the picture");
+        let pred = PlaneView::new(&prediction.luma, MB_SIZE, MB_SIZE, MB_SIZE)
+            .expect("buffer covers the block");
+        let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
+        self.dsp.satd(size, &src, &pred) as f32
+            + self.satd_lambda * self.mode_bits(block, &PredictionMode::Inter(mv))
     }
 
     /// Whether `Intra_8x8` is tried in a `slice` (`h264.intra8x8`: 1 in key
@@ -963,34 +1082,13 @@ impl H264Backend {
             .mb_pred
             .take()
             .unwrap_or_else(|| Box::new(Prediction::ZERO));
-        let (choice, zero) = match decision.mode {
-            mode if self.random.is_some() => self.random_choice(
-                block,
-                mode,
-                source,
-                reference,
-                recon,
-                sub_vectors,
-                &mut pred,
-            ),
-            PredictionMode::IntraDc => {
-                let choice = self.choose_intra(source, recon, (col, row), &mut pred);
-                (choice, ResidualSkip::NONE)
-            }
-            PredictionMode::Inter(mv) => {
-                let reference = reference.expect("inter blocks need a reference picture");
-                let predicted = self.predicted_vectors(block); // still cached
-                self.choose_inter(
-                    source,
-                    reference,
-                    (x, y),
-                    mv,
-                    sub_vectors,
-                    predicted,
-                    &mut pred,
-                )
-            }
-        };
+        let (choice, zero) = self.choose_macroblock(
+            block,
+            &decision,
+            (source, reference, &mut *recon),
+            sub_vectors,
+            &mut pred,
+        );
         self.transform_residual(&choice, zero, source, &pred, (x, y));
         self.trellis_residual(block, source, &pred);
         if let MbChoice::Inter { partition, mvs } = choice {
@@ -1753,6 +1851,7 @@ impl CodecBackend for H264Backend {
             alt_residual: None,
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
+            intra_fallback: None,
             mb_pred: None,
             exact_luma: Cell::new(None),
             cabac_init_idc: 0,
@@ -1828,6 +1927,16 @@ impl CodecBackend for H264Backend {
 
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
         self.selected_ref = ref_idx_of(reference);
+    }
+
+    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
+        self.intra_fallback = Some((Self::mb_index(block), mv));
+    }
+
+    /// `I_NxN` picks a direction per 8x8 (`Intra_8x8`) or 4x4 block; the
+    /// estimate's 8x8 unit stands for both.
+    fn intra_estimate_log2(&self) -> u8 {
+        INTRA_ESTIMATE_LOG2
     }
 
     /// SVT's level-8 exit (`h264.subpel_skip_variance`, default 10): refining

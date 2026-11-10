@@ -25,7 +25,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::BlockSize;
-use nc_encoder::Block;
+use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::rd::SavedSquare;
 use super::{HevcBackend, InterIntraSearch, Predicted, Quantisation, plane_rect};
@@ -123,7 +123,8 @@ impl HevcBackend {
     /// are searched on their first transform block. With a `seed` (the
     /// enclosing CU's mode, for `PART_NxN` units) the angle sweep is
     /// replaced by the seed: a 4x4 unit's best mode is mostly near its CU's,
-    /// and the refinement still moves ±2/±1 from the best.
+    /// and the refinement still moves ±2/±1 from the best. Returns the mode
+    /// and its cost.
     pub(super) fn choose_intra_mode(
         &self,
         (x, y, log2): (usize, usize, u8),
@@ -131,7 +132,7 @@ impl HevcBackend {
         recon: &Picture,
         mpm: [u8; 3],
         seed: Option<u8>,
-    ) -> u8 {
+    ) -> (u8, f32) {
         let log2 = log2.min(self.info.max_transform_log2);
         let n = 1usize << log2;
         let refs = self.intra_refs(recon, PlaneIndex::Y, x, y, n);
@@ -184,7 +185,7 @@ impl HevcBackend {
             {
                 cost(mode, &mut best);
             }
-            return best.1;
+            return (best.1, best.0);
         }
         let sweep = (2..predict::MODES)
             .step_by(4)
@@ -205,7 +206,57 @@ impl HevcBackend {
                 }
             }
         }
-        best.1
+        (best.1, best.0)
+    }
+
+    /// Whether P-frame intra CU `block` keeps the DC prediction without a
+    /// mode search (`hevc.inter_intra_dc_only`).
+    fn inter_intra_dc_only(&self, block: &Block) -> bool {
+        self.slice == SliceKind::Predicted
+            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2 } if block.log2_size() <= max_log2)
+    }
+
+    /// The inter vector, and its `reference`, that intra CU `block` beat
+    /// only through the engine's directional estimate
+    /// (`CodecBackend::intra_fallback`), where it costs less than intra on
+    /// the reconstruction: the best luma mode's SATD + √λ·bits (as the mode
+    /// search measures it, on the CU's first transform block) against the
+    /// vector's on the same samples, as x264 compares them. A CU that would
+    /// keep DC without a search falls back unconditionally: the estimate
+    /// promised a direction it cannot use. `None` codes intra.
+    pub(super) fn inter_fallback<'r>(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: Option<&'r Picture>,
+        recon: &Picture,
+    ) -> Option<(Mv, &'r Picture)> {
+        let (at, mv) = self.intra_fallback.take()?;
+        let reference = reference.filter(|_| at == (block.x, block.y, block.log2_size()))?;
+        if self.inter_intra_dc_only(block) {
+            return Some((mv, reference));
+        }
+        let mpm = self.most_probable_modes(block.x, block.y);
+        let (_, intra_cost) = self.choose_intra_mode(
+            (block.x, block.y, block.log2_size()),
+            source,
+            recon,
+            mpm,
+            None,
+        );
+        self.predict_inter_cu(block, mv, reference);
+        let n = block.size().min(1 << self.info.max_transform_log2);
+        let src = source.plane(PlaneIndex::Y).view();
+        let src = src
+            .sub_view(block.x, block.y, n, n)
+            .expect("block inside the picture");
+        let pred = PlaneView::new(&self.inter_pred[PlaneIndex::Y as usize], n, n, block.size())
+            .expect("CU prediction");
+        let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
+        let inter_cost = self.dsp.satd(size, &src, &pred) as f32
+            + self.frame_quantization.sqrt_lambda
+                * self.mode_bits(block, &PredictionMode::Inter(mv));
+        (inter_cost < intra_cost).then_some((mv, reference))
     }
 
     /// An intra CU: luma (mode, transform tree, partition) is decided and
@@ -346,9 +397,7 @@ impl HevcBackend {
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
-        let dc_only = self.slice == SliceKind::Predicted
-            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2 } if block.log2_size() <= max_log2);
-        let mode = if dirty_edge || dc_only {
+        let mode = if dirty_edge || self.inter_intra_dc_only(block) {
             predict::DC
         } else {
             self.choose_intra_mode(
@@ -358,6 +407,7 @@ impl HevcBackend {
                 mpm,
                 None,
             )
+            .0
         };
         let code = ModeCode::of(mode, mpm);
         let tree = LumaTree {
@@ -428,8 +478,9 @@ impl HevcBackend {
             let (x, y) = (block.x + (index & 1) * unit, block.y + (index >> 1) * unit);
             let (left, above) = self.grid.neighbour_intra_modes(x, y);
             let mpm = predict::most_probable(left, above);
-            let mode =
-                self.choose_intra_mode((x, y, LOG2_MIN_TB as u8), source, recon, mpm, Some(seed));
+            let mode = self
+                .choose_intra_mode((x, y, LOG2_MIN_TB as u8), source, recon, mpm, Some(seed))
+                .0;
             modes[index] = mode;
             codes[index] = ModeCode::of(mode, mpm);
             self.grid.set_intra_cell(block.x, block.y, modes);

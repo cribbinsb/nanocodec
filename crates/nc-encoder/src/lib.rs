@@ -44,6 +44,7 @@ mod encoder;
 mod frame_role;
 mod input;
 mod intra_candidates;
+mod intra_estimate;
 mod key_plan;
 mod key_qp;
 mod layer;

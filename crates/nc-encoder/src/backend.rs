@@ -334,6 +334,15 @@ pub trait CodecBackend {
         false
     }
 
+    /// log2 of the sub-block side at which this codec's intra prediction
+    /// can change direction inside an inter-frame leaf, for the engine's
+    /// directional intra estimate (`decision.intra_directional`,
+    /// `intra_estimate.rs`). The default gives each leaf (up to 64x64) one
+    /// direction.
+    fn intra_estimate_log2(&self) -> u8 {
+        6
+    }
+
     /// Whole-sample residual variance per sample below which the engine
     /// does not refine a vector to sub-sample precision (the refinement then
     /// rarely pays for its search cost). 0 refines every block that is not
@@ -555,6 +564,17 @@ pub trait CodecBackend {
     /// ignores them.
     fn sub_block_motion(&mut self, block: &Block, vectors: &[Mv]) {
         let _ = (block, vectors);
+    }
+
+    /// The inter vector `mv` (on the primary reference) that intra beat in
+    /// `block` only through the engine's directional intra estimate
+    /// (`decision.intra_directional`), which predicts from source samples.
+    /// Called after that intra block's mode decision, before its
+    /// [`CodecBackend::encode_block`], and only for such blocks. A codec whose own intra search, on
+    /// the reconstruction, finds `mv` cheaper may code it instead; the
+    /// default ignores it.
+    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
+        let _ = (block, mv);
     }
 
     /// Estimated bits to signal `mode` for `block` (mode and vector syntax

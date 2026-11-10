@@ -1575,7 +1575,10 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 self.backend.sub_block_motion(node, &vectors[..count]);
             }
-            Some((choice.mode, chosen))
+            if let Some(mv) = choice.mode.intra_fallback() {
+                self.backend.intra_fallback(node, mv);
+            }
+            Some((choice.mode.prediction(), chosen))
         };
         self.window = window;
         mode
@@ -1601,9 +1604,7 @@ impl<B: CodecBackend> Encoder<B> {
         // counted (`decision.intra_test_dc`), which the cheap secondary
         // ranking does not measure: comparing their costs replaced intra
         // on exposure changes (bodycam_bc1 J_real +16%).
-        if !matches!(primary.mode, PredictionMode::Inter(_))
-            || !self.secondary_worth_trying(node, primary.cost)
-        {
+        if !primary.mode.is_inter() || !self.secondary_worth_trying(node, primary.cost) {
             return (primary, ReferenceChoice::Primary);
         }
         let seed = scaled_vector(search_mv, ratio);
@@ -1690,7 +1691,7 @@ impl<B: CodecBackend> Encoder<B> {
             &self.frame_decision_params,
             refresh,
         );
-        matches!(choice.mode, PredictionMode::Inter(_)).then_some(choice)
+        choice.mode.is_inter().then_some(choice)
     }
 
     /// Depth-first partition walk of one node, following `plan` where there
