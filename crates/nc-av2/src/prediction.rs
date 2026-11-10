@@ -188,20 +188,52 @@ pub fn predict(
     }
     // Only windows reaching outside the picture need a copied window;
     // interpolation itself still uses the shared dispatched kernel.
+    predict_extended(
+        dsp,
+        (kernel, size),
+        reference,
+        (window_x, window_y),
+        (frac_x, frac_y),
+        &mut destination,
+    );
+    Ok(())
+}
+
+/// [`predict`]'s prediction from the `size` block's window of `reference`
+/// at (`x`, `y`), which reaches outside the picture: the window is copied
+/// with every sample outside repeating the nearest visible one. Kept out
+/// of [`predict`] so that its scratch (zero-filled on creation) is not set
+/// up for the common windows inside the picture.
+#[inline(never)]
+fn predict_extended(
+    dsp: &Dsp,
+    (kernel, size): (Filter, BlockSize),
+    reference: &Plane,
+    (x, y): (i32, i32),
+    (frac_x, frac_y): (usize, usize),
+    destination: &mut PlaneViewMut<'_>,
+) {
+    let span = size.width() + kernel.taps() - 1;
     let mut scratch = [0_u8; MAX_WINDOW * MAX_WINDOW];
     let source = reference.view();
-    let last_col = reference.width() as i32 - 1;
+    let width = reference.width() as i32;
     let last_row = reference.height() as i32 - 1;
+    // Window columns `inside` lie in the picture; those before and after
+    // repeat a row's first and last samples (the same in every row).
+    let column = |sample: i32| (sample - x).clamp(0, span as i32) as usize;
+    let inside = column(0)..column(width).max(column(0));
+    let first = (x + inside.start as i32).clamp(0, width) as usize;
     for (row, line) in scratch.chunks_exact_mut(span).take(span).enumerate() {
-        let samples = source.row((window_y + row as i32).clamp(0, last_row) as usize);
-        for (col, sample) in line.iter_mut().enumerate() {
-            *sample = samples[(window_x + col as i32).clamp(0, last_col) as usize];
-        }
+        let samples = source.row((y + row as i32).clamp(0, last_row) as usize);
+        let (before, rest) = line.split_at_mut(inside.start);
+        let (middle, after) = rest.split_at_mut(inside.len());
+        before.fill(samples[0]);
+        middle.copy_from_slice(&samples[first..first + middle.len()]);
+        after.fill(samples[samples.len() - 1]);
     }
     let window = PlaneView::new(&scratch[..span * span], span, span, span)
         .expect("reference window fits the scratch");
-    dsp.predict(kernel, size, &window, frac_x, frac_y, &mut destination);
-    Ok(())
+    dsp.predict(kernel, size, &window, frac_x, frac_y, destination);
 }
 
 /// AV1 compound phases per sample (1/16), which every plane position here
