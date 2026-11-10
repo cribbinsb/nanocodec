@@ -40,7 +40,7 @@ minus that tool):
 
 | # | Factor | Value at our point | Ours | CPU class |
 |---|---|---:|---|---|
-| 1 | Frame QP/λ structure: VVenC GOP 8 LD cascade (leaves about +10 QP over the GOP-8 picture) vs our cadence, on `vr` | **-19.8%** (1 ref), -23.8% (4 refs incl. the base pictures) | cadence 4 (-3/+1) on; a deeper cadence probe (`rate.cadence_period` 8, base 6, leaf 3) gives only -4.5% | none (cheaper) |
+| 1 | Frame QP/λ structure (mostly the key QP: see qp-cascade below): VVenC GOP 8 LD cascade (leaves about +10 QP over the GOP-8 picture) vs our cadence, on `vr` | **-19.8%** (1 ref), -23.8% (4 refs incl. the base pictures) | cadence 4 (-3/+1) on; a deeper cadence probe (`rate.cadence_period` 8, base 6, leaf 3) gives only -4.5% | none (cheaper) |
 | 2 | Engine RD at equal tools and frame QPs (partition and mode decision) | **-24%** (bodycam -38%) | — | VVenC `vr` 4.4x ours; this is what exhaustive RD buys |
 | 3 | Block importance (BIM from MCTF motion error, causal here) | -8.3% from vf; MCTF+BIM -10.7% on `vr`; only about -3% on top of the GOP-8 cascade (overlaps #1) | no | medium (motion on past pictures) |
 | 4 | MTT (P), depth 1 / 2 | -4.1% / -6.3% from vf (1.9x / 2.3x VVenC CPU) | `vvc.mtt` exists: depth 1 is **+6.1%** for us (a symptom of #2) | high |
@@ -79,6 +79,60 @@ VVenC fast vs faster: -10.7% for 1.7x CPU.
 
 Not worth it at this operating point: DepQuant, SBT, MMVD, JCCR, CIIP, affine (consistent
 with its closure above), more references with a flat QP, CC-ALF alone.
+
+## qp-cascade (2026-11-10): the "cascade" gap is mostly the key QP
+
+Worktree `~/nanocodec-data/worktrees/qp-cascade`, evidence `~/nanocodec-data/work/qp-cascade/`
+(`tools/gap.py` = the vvc-gap probe with `OURS=`/`CODEC=` env, `results.jsonl`, `logs/`, `s*.txt`
+config lists). Analysis only: no code changes. Fixed QP, 90 f, QP 42/47/52 (HEVC 37/42/47),
+PSNR-YUV mini-BD, bodycam_bc1 / crowd_mot17_09 / static_cam22 (+ pan_jaad_0223 for ours).
+
+**What VVenC's LD-P GOP 8 actually codes** (`EncSlice::getCascadeQP`, `xCalculateLambda`; the
+per-frame log at `--Verbosity 4`, pan_jaad_0223, `-q 42`): I at q-1 = 41 (`IntraQPOffset -1`),
+base POC 8k at q+1 = 43, even POCs q+4+3 = 49, odd q+5+3 = 50 (the `QPOffsetModel` term
+`clip(0, 3, floor(0.259·QP - 6.5 + 0.5))` is +3 everywhere at our QPs, +2 near q 27). λ just
+follows the picture QP (`LambdaFromQpEnable 1`: 0.57·2^((QP-12)/3), no per-layer factor), no
+per-layer chroma offsets, `p8r1` references only the previous picture (`p8` adds the last
+three base pictures). Base pictures take ~10x the bits of leaves (9.2 vs 0.6-1.4 kbit).
+Our roles already express it: `rate.cadence_period` 8, `base_boost` 6, `leaf_penalty` 1
+(base -6, middle 0, leaf +1).
+
+**Why VVenC gains ~20% and we do not** (vs each encoder's flat P):
+
+| | VVenC `vr` | ours VVC | ours HEVC |
+|---|---:|---:|---:|
+| GOP 8 cascade, key as configured | -22.2% (key 8 finer than the P pictures) | -3.9% (`vv8`, key = q) | -4.1% (key 15 finer) |
+| flat P, key 8 QP finer | **-21.4%** (`vr-k8`) | **-19.7%** (`flatk8`) | (Default already 15 finer; key = q: +26%) |
+| GOP 8 cascade, key at the middle level | -8.6% (`vr-gop8r1-k7`) | | |
+| cadence 4 (-3/+1) | -2.6% | -3.4% (static scaling 0) | |
+
+So almost all of the gap row #1 is the **key-to-P QP relation at fixed QP**: VVenC's cascade
+moves every P picture 2-9 QP above `-q` while the I picture stays at q-1, and in 90 frames that
+key is what static and slowly moving content inherits. Our VVC fixed-QP key is at q
+(`key_qp_offset` 0), HEVC's at q-15 (`key_frame_qp_offset`). The cascade proper is worth
+about -4% to us and about -9% to VVenC at fixed QP. Under real-use CBR rate control sizes the
+key itself, so none of the key part reaches J_real.
+
+**CBR (staged J_real proxy-4, VVC, k 0.1, dCPU 0)**: the full-strength deep cascade trips the
+guards. `period 8, base 6, leaf 1, static_scaling 0`: J_real -7.2% but worst-1% Y +9.5, NEG
++13.8, flicker +0.28 dB (WORSE); leaf 3: flicker +0.15 (WORSE); base 8 with static scaling:
+flicker +0.12 (AMBIGUOUS, stopped). With static scaling (the default 1), `period 8, base 6,
+leaf 1` was BETTER at proxy-4: J_real -5.1% (static -12.2%, crowd -1.0%, pan -0.9%),
+flicker +0.04 dB (limit 0.05), pan_jaad_0117 worst-1% NEG +10.5%. Almost all of it is the
+static clip. It is not adopted: it needs proxy-6/TRAIN, VAL and the long GOP, and the flicker
+margin is thin.
+
+Not built: a second reference to the last base picture (VVenC `p8` vs `p8r1`, -3.6% on its
+engine). The engine is single-reference per frame (`structure.rs`), so that needs multi-reference
+inter in every backend. Per-layer λ (`decision.base_lambda_scale`, `nonbase.decision.lambda_scale`)
+and the cadence offsets are already registered params, so nothing in VVenC's structure is missing
+from the engine except that reference.
+
+Next: (1) if fixed-QP VVC streams matter (fixed-QP comparisons vs HEVC certainly do), give VVC
+a key offset like HEVC's (`--key-qp-offset 8`: -19.7% at fixed QP). (2) Screen
+`period 8 / base 6 / leaf 1` (static-scaled) through proxy-6 and VAL for VVC and HEVC. For
+h264-faster's L1T2: under CBR the per-frame quality swing of a QP cascade is what the flicker
+guard punishes, and the static scaling is what kept it inside the limit here.
 
 ## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
 
