@@ -41,7 +41,7 @@
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, CdefSource, Dsp};
+use nc_dsp::{BlockSize, CdefBlock, CdefSource, Dsp};
 
 use crate::block_state::BlockState;
 use crate::cdf_models::TileCdfs;
@@ -611,6 +611,14 @@ fn apply(
 /// `av2_cdef_filter_fb` for one plane: filter every listed unit, with the
 /// strength `strength` gives it, from the padded unfiltered `input` into
 /// `output`.
+///
+/// The units go to the kernels in one [`Dsp::cdef_filter_blocks`] call per
+/// secondary strength (the call shares it between its blocks), not one
+/// call per unit: the per-call checks and strength set-up were twice the
+/// work of AV1's per-plane calls (x86 `cdef_filter_blocks` self cost 142M
+/// against 46M instructions, crowd 720p CBR 600, 31 frames). Every unit
+/// reads only the unfiltered `input` and writes its own block of `output`,
+/// so the order of the calls cannot change the result.
 fn filter_units(
     dsp: &Dsp,
     input: &CdefSource,
@@ -624,27 +632,34 @@ fn filter_units(
     let shift = usize::from(chroma);
     let size = UNIT >> shift;
     let damping = damping - u8::from(chroma);
+    // The blocks of each coded secondary strength.
+    let mut by_secondary: [Vec<CdefBlock>; SECONDARY_STRENGTHS as usize] = Default::default();
     for unit in units {
         let strength = strength(unit);
-        let secondary = strength.secondary_value();
         let primary = if chroma {
             strength.primary
         } else {
             adjust_strength(strength.primary, unit.var)
         };
-        if primary == 0 && secondary == 0 {
+        if primary == 0 && strength.secondary == 0 {
             continue; // the output already holds the unfiltered samples
         }
-        let dir = if strength.primary == 0 { 0 } else { unit.dir };
-        dsp.cdef_filter(
-            size,
-            input,
-            (unit.x >> shift, unit.y >> shift),
-            (primary, secondary),
-            dir,
-            damping,
-            output,
-        );
+        by_secondary[usize::from(strength.secondary)].push(CdefBlock {
+            x: unit.x >> shift,
+            y: unit.y >> shift,
+            pri: primary,
+            dir: if strength.primary == 0 { 0 } else { unit.dir },
+        });
+    }
+    for (secondary, blocks) in (0..SECONDARY_STRENGTHS).zip(&by_secondary) {
+        if !blocks.is_empty() {
+            let secondary = Strength {
+                primary: 0,
+                secondary,
+            }
+            .secondary_value();
+            dsp.cdef_filter_blocks(size, input, blocks, secondary, damping, output);
+        }
     }
 }
 

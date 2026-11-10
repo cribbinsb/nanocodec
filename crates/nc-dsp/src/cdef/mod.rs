@@ -282,6 +282,10 @@ impl CdefSource {
     pub(crate) fn padded_window(&self, x: usize, y: usize, size: usize) -> [i16; MAX_WINDOW] {
         let side = size + 2 * CDEF_PADDING;
         let mut window = [CDEF_UNAVAILABLE; MAX_WINDOW];
+        // Window columns `inside` are plane columns `x + c − CDEF_PADDING`
+        // within the plane; the same for every row.
+        let inside =
+            CDEF_PADDING.saturating_sub(x)..side.min((self.width + CDEF_PADDING).saturating_sub(x));
         for (r, out) in window[..side * side].chunks_exact_mut(side).enumerate() {
             let Some(row) = (y + r)
                 .checked_sub(CDEF_PADDING)
@@ -289,14 +293,13 @@ impl CdefSource {
             else {
                 continue;
             };
-            let line = &self.data[row * self.width..(row + 1) * self.width];
-            for (c, value) in out.iter_mut().enumerate() {
-                if let Some(col) = (x + c)
-                    .checked_sub(CDEF_PADDING)
-                    .filter(|&col| col < self.width)
-                {
-                    *value = i16::from(line[col]);
-                }
+            if inside.is_empty() {
+                continue;
+            }
+            let first = row * self.width + x + inside.start - CDEF_PADDING;
+            let line = &self.data[first..first + inside.len()];
+            for (value, &sample) in out[inside.clone()].iter_mut().zip(line) {
+                *value = i16::from(sample);
             }
         }
         window
