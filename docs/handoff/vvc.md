@@ -232,6 +232,12 @@ Fast J_real -3.2% but worst-1% Y +2.85% (crowd +5.2%, bodycam +2.9%): WORSE at s
 boost 5 BETTER -1.5% (worst-1% Y +0.0%, pulse -0.18 dB), boost 4 BETTER -0.7%: **HEVC Fast adopts
 boost 5**, the pin removed.
 
+**AV1 at start-up boost 4 (adopted in Default; Fast inherits it).** TRAIN (18 clips, staged
+to the full set) BETTER -2.6% (static -5.8%, lowlight -6.1%, crowd -3.1%; worst-1% Y -0.4%, pulse
+-0.12 dB); VAL BETTER -6.5% (static_otw_homes390 -25%, crowd -6.9%, bodycam +1.2%; pulse -0.08
+dB); long GOP chirla 37.46 -> 37.58, pan_bdd 30.96 -> 30.98; AV1 Fast (k 0.6, proxy-6) BETTER
+-1.3%, pulse -0.01 dB.
+
 **AV1 quick check** (proxy-4, 60 f): J_real -1.7% but worst-1% Y +3.8% / NEG +5.9% (crowd
 +8..+15%): WORSE, AV1 keeps its defaults. Its crowd clips lose worst frames where VVC/HEVC gained.
 Next for AV1/HEVC: HEVC's periodic-key pulse (+0.27 dB) and AV1's crowd worst frames; a gentler

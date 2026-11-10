@@ -627,6 +627,18 @@ impl CodecBackend for Av1Backend {
     /// 8.7x → 13.3x airport (the Default's key/P guard is ~15x, Fast's
     /// ~10x). Fast keeps all three off.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Start-up QP cadence (period 8, base frames 4 QP finer, for the
+        // first 100 frames after a key, then the engine's period 4 / -3 / +1)
+        // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
+        // qp-cascade). J_real (k 0.1, dCPU 0): boost 6 proxy-4 WORSE (crowd
+        // worst-1% +8..+15%); boost 4 TRAIN (18 clips) BETTER -2.6% (static
+        // -5.8%, lowlight -6.1%, crowd -3.1%), worst-1% Y -0.4%, pulse -0.12
+        // dB; VAL BETTER -6.5% (static_otw_homes390 -25%, crowd -6.9%,
+        // bodycam +1.2%), pulse -0.08 dB. Long GOP (900 f, one key, CBR
+        // 300): chirla Y 37.46 -> 37.58, pan_bdd 30.96 -> 30.98.
+        ("rate.cadence_startup_period", 8.0),
+        ("rate.cadence_startup_base_boost", 4.0),
+        ("rate.cadence_motion_gate", 1.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         ("quant.trellis", 1.0),
