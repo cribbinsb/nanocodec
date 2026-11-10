@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 850" width="1000" height="850" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
 <rect width="1000" height="850" fill="#fcfcfb"/>
-<text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs encode speed on one x86-64 core (AMD Ryzen 9 5950X), relative to x264 medium</text>
+<text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs single-threaded encode speed: one x86-64 core (AMD Ryzen 9 5950X)</text>
 <text x="70" y="35" fill="#52514e">nanocodec 21e57063, VAL natural, 150 frames, CBR 150–1200 kbps</text>
 <line x1="70" x2="970" y1="699.0" y2="699.0" stroke="#e4e3df" stroke-width="1"/>
 <text x="62" y="703.0" text-anchor="end" fill="#52514e">-50%</text>
@@ -36,7 +36,7 @@
 <text x="652.8" y="756" text-anchor="middle" fill="#52514e">200</text>
 <line x1="875.9" x2="875.9" y1="40" y2="740" stroke="#e4e3df"/>
 <text x="875.9" y="756" text-anchor="middle" fill="#52514e">500</text>
-<text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">encode speed, 720p frames/s on one Ryzen 9 5950X core (log scale; faster →)</text>
+<text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">single-thread encode fps, 720p, one Ryzen 9 5950X core (log scale; faster →)</text>
 <text transform="translate(18,390.0) rotate(-90)" text-anchor="middle" fill="#0b0b0b">BD-rate vs x264 medium (J composite; lower is better)</text>
 <polyline points="888.1,178.8 718.9,471.8 621.2,475.8 614.1,603.2 589.3,615.4 561.4,646.9 499.7,654.1 476.3,672.2 429.5,674.1 380.1,684.4 356.1,684.5 290.6,684.7" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <line x1="388.7" x2="388.7" y1="410.3" y2="410.3" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>

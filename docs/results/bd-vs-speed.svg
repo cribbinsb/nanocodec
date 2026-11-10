@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 850" width="1000" height="850" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
 <rect width="1000" height="850" fill="#fcfcfb"/>
-<text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs encode speed on one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano), relative to x264 medium</text>
+<text x="70" y="20" font-size="15" font-weight="600" fill="#0b0b0b">Bitrate vs single-threaded encode speed: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano)</text>
 <text x="70" y="35" fill="#52514e">nanocodec 21e57063, VAL natural, 150 frames, CBR 150–1200 kbps</text>
 <line x1="70" x2="970" y1="699.0" y2="699.0" stroke="#e4e3df" stroke-width="1"/>
 <text x="62" y="703.0" text-anchor="end" fill="#52514e">-50%</text>
@@ -36,7 +36,7 @@
 <text x="740.2" y="756" text-anchor="middle" fill="#52514e">100</text>
 <line x1="902.5" x2="902.5" y1="40" y2="740" stroke="#e4e3df"/>
 <text x="902.5" y="756" text-anchor="middle" fill="#52514e">200</text>
-<text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">encode speed, 720p frames/s on one Jetson Orin Nano core (log scale; faster →)</text>
+<text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">single-thread encode fps, 720p, one Jetson Orin Nano core (log scale; faster →)</text>
 <text transform="translate(18,390.0) rotate(-90)" text-anchor="middle" fill="#0b0b0b">BD-rate vs x264 medium (J composite; lower is better)</text>
 <polyline points="891.2,178.8 765.6,276.7 757.0,471.8 744.8,475.8 731.7,484.2 685.4,603.2 665.6,646.9 572.9,672.2 522.8,674.1 442.7,684.4 437.1,684.5 284.9,684.7" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <line x1="430.6" x2="430.6" y1="410.3" y2="410.3" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>

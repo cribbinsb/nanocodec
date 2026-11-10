@@ -411,10 +411,10 @@ class SpeedPlatform:
     core: str
 
 
-JETSON = SpeedPlatform("", "fps_jetson", "encode speed, 720p frames/s on one Jetson Orin "
+JETSON = SpeedPlatform("", "fps_jetson", "single-thread encode fps, 720p, one Jetson Orin "
                        "Nano core (log scale; faster →)",
                        "one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano)")
-X86 = SpeedPlatform("-x86", "fps_x86", "encode speed, 720p frames/s on one Ryzen 9 5950X "
+X86 = SpeedPlatform("-x86", "fps_x86", "single-thread encode fps, 720p, one Ryzen 9 5950X "
                     "core (log scale; faster →)", "one x86-64 core (AMD Ryzen 9 5950X)")
 
 
@@ -700,7 +700,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
            f'font-size="12">',
            f'<rect width="{W}" height="{H}" fill="{SURFACE}"/>',
            f'<text x="{frame.left}" y="20" font-size="15" font-weight="600" fill="{INK}">'
-           f'Bitrate vs encode speed on {platform.core}, relative to x264 medium</text>',
+           f'Bitrate vs single-threaded encode speed: {platform.core}</text>',
            f'<text x="{frame.left}" y="35" fill="{MUTED}">{subtitle}</text>']
     for tick in range(math.ceil(frame.bd_lo / 10) * 10, math.floor(frame.bd_hi / 10) * 10 + 1, 10):
         y = frame.y(tick)
