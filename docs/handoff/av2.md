@@ -1,6 +1,6 @@
 # AV2 handoff
 
-Updated 2026-11-08. Owner: AV2 quality agent (worktree `av2-quality`).
+Updated 2026-11-10. Owner: AV2 quality agent (worktree `av2-quality`).
 Objective (STATUS): AV2 no worse than our own AV1 (BD ≤ 0 vs `nanocodec-av1`,
 same preset class), CPU at AV1's bar (≤ SVT M12 `--rtc`).
 Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
@@ -1597,6 +1597,103 @@ J_real TRAIN quality −3.3% / −3.0%, J −1.9 at k 0.1, for +14.9% host /
 +10.8% Jetson P-frame CPU. Details, λ sweep and long-GOP numbers:
 `docs/handoff/trellis.md` "AV2 Default".
 
+## Reference MV lists and cross-frame CDFs (branch `av2-mvp`, 2026-11-10)
+
+Session goal: the structural P-frame gap (pan_jaad_0101 ~9%, lowlight
+~6% more inter bits than AV1 at fixed QP). Worktree `av2-mvp`, scripts in
+`~/nanocodec-data/work/av2-mvp/` (`gatelist.sh` / `gatelist2.sh` three-decoder
+gate lists, `probe2.sh` fixed-QP probes, `screen.sh`, `jbuild.sh` Jetson
+build).
+
+**Full AVM reference lists (`mv_refs.rs`; `av2.max_drl_bits` 1..5,
+`av2.ref_mv_bank`).** The DRL list follows AVM `setup_ref_mv_list` beyond
+its first two entries, in the encoder and our decoder:
+- adjacent and non-adjacent spatial scan with AVM's duplicate-comparison
+  budget (`MAX_PR_NUM` 16: once 16 comparisons are spent, later candidates
+  are appended unpruned, duplicates included);
+- the reference MV bank (`enable_refmvbank`): zeroed per superblock row,
+  loaded at each superblock from up to four inter blocks of the row above,
+  updated after each inter block, at most 64 updates per superblock;
+- clamping, then global (zero), then for blocks larger than 32×32 (AVM
+  tests `xd->width > 8` in 4×4 units) the row/column combinations of the
+  first three entries;
+- DRL symbols use all three `default_drl_cdf` types; indices past the
+  derived entries are legal and name zero vectors.
+- Trap: on a superblock's top row an 8-wide block has no second above
+  position (`get_row_smvp_states`, `BLOCK_WIDTH_8`); scanning it costs a
+  duplicate comparison and shifts the budget (found with random decisions
+  and a debug dav2d build: `work/av2-mvp/dav2d-dbg`, `DEBUG_BLOCK_INFO` +
+  `DEBUG_REFMV`, region set in `src/debug.h`).
+- Oracle: `tools/codegen/check_av2_mv_refs.py` now also traces six entries
+  with the bank (`FULL_LIST_HASHES`); the oracle needs `seq_params.mib_size`,
+  `mi_grid_base` and `plane[0].dst.width` set or the bank silently does
+  nothing.
+- Gate (recon = ours = avmdec = dav2d): 19/19 (max_drl_bits 1..5 with and
+  without the bank; 640×360, 642×362, 72×40, 136×128; q0 (recon == source),
+  q1..q200, CBR 300; random decisions seeds 1..9). Defaults byte-identical.
+- The engine prices every candidate vector of a block (`mode_bits`): mode
+  and DRL-index bits are priced once per list (`Candidates::new`); pricing
+  per call cost ~5M instructions per P frame at six entries.
+- Where the gain comes from: the extra entries as motion-search seeds the
+  engine measures, not cheaper signalling. With `decision.max_cheap_vectors`
+  2 (the first two measured) the deeper list is +0.0..+0.6% bytes (the
+  longer DRL code costs), and ranking NEW predictors by DRL + difference bits
+  instead of the nearest vector changed nothing measurable.
+- Fixed-QP probes (60 f 720p, q150/q180; pan_jaad_0101, lowlight_pp22_049,
+  crowd_mot17_09): max_drl_bits 5 + bank -0.1..-0.7% bytes, +0.00..+0.04 dB;
+  2 + bank about the same.
+- CPU (crowd_mot17_09 720p CBR 600, P = (11 f - 1 f) / 10): x86 callgrind
+  base 143.6M; bank only +1.8%, DRL 2 +1.5%, DRL 2 + bank +5.1%, 3 + bank
+  +8.8%, 5 + bank +11.2%. Jetson instructions (jperf): bank +2.1%, 2 + bank
+  +6.2%, 5 + bank +13.6% (cycles +2.5 / +5.8 / +12.3%).
+- J_real TRAIN, DRL 2 + bank (k 0.1, x86 dCPU 5.1%): **-0.4% BETTER** (full
+  -0.9% / low -0.9%; every class better except texture +0.0/+0.5; worst-1%
+  Y -0.8%, NEG -0.3%), no guard. The periodic-key pass hit the 30-min
+  timeout (not run).
+
+**Cross-frame CDF context (`av2.cross_frame_cdf`).** Our AV2 coded every
+frame from the default CDFs (`PRIMARY_REF_NONE`), while our AV1 loads
+`LAST_FRAME`'s. Inter frames may now start from their reference picture's
+final CDFs (`cross_frame_context` forward, signalled `primary_ref_frame`
+0). Encoder backend and decoder keep one context per reference slot: the
+frame's final models with every symbol count scaled by 3/4 (AVM
+`reset_cdf_symbol_counters`, `(count * 3) >> 2`, not a reset to zero),
+stored into the slots the frame refreshes.
+- Trap (dav2d 237229e): it derives the primary reference only among inter
+  pictures and, when none is found, decodes from the defaults even though
+  `primary_ref_frame` is signalled (AVM inherits). So only inter pictures
+  pass their CDFs on; the first P frame after a key starts from the
+  defaults.
+- Fixed-QP probes as above: bytes -0.8..-4.9% at equal PSNR (lowlight
+  q180 -4.9%, crowd q180 -2.6%, pan q180 -2.0%); no CPU.
+- Gate: 24/24 with the context on (the list set above with it, plus keys
+  every 10 frames, three temporal layers, CBR, random decisions); defaults
+  after the flip also with LTR (`--ltr-interval 4`).
+- J_real TRAIN (k 0.1, no CPU): proxy-4 -2.2%, proxy-6 **-3.4% BETTER**
+  (full -3.1% / low -3.7%; every clip better; bodycam -4.6%, crowd -2.9%,
+  pan -2.5%, static -2.3%; worst-1% Y -2.6%, NEG -2.1%), periodic-key
+  pulse -0.04 dB.
+- VAL (all 11 natural clips, full gate): **J_real -2.6% BETTER** (full
+  -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y
+  -2.7%, NEG -3.1%; lowlight -3.3%, pan -2.5%, bodycam -2.4%, crowd -2.1%,
+  static -1.3% with static_otw_homes390 +3.0% the one worse clip), no
+  guard, periodic-key pulse -0.14 dB.
+- Long GOP (one key, 600 f, YUV per 200 f vs off): long_pan_bdd_00c12bd0
+  600 kbps +0.07/+0.09/+0.09 dB, long_crowd_mot20_02 300 kbps
+  +0.14/+0.14/+0.16, long_bodycam_airport_seg2 300 kbps +0.18/+0.20/+0.19;
+  no drift. **Adopted: default 1.**
+- Next on this axis: AVM would also inherit the key picture's CDFs (lost
+  here for dav2d's sake: the first P frame after each key starts from the
+  defaults); worth re-checking on a newer dav2d.
+
+**Next levers.** DRL 2 + bank needs its VAL (TRAIN -0.4% with +5.8%
+weighted CPU: a quality arm for Default if VAL agrees, rerun on top of the
+cross-frame default); its CPU is the engine measuring every extra cheap
+vector, so a cheaper measurement (bilinear only, or skip vectors within a
+quarter sample of one already measured) would make it free-er. Then
+compound (two past references) and skip mode; TCQ / parity hiding with the
+CPU agent.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.
@@ -1610,6 +1707,8 @@ J_real TRAIN quality −3.3% / −3.0%, J −1.9 at k 0.1, for +14.9% host /
 - The audit (2026-11-08) recommends rejecting engine params that do nothing.
   On the engine path, planner/motion params now take effect.
 - dav2d is pinned to a main-branch commit; the conformance claim rests on avmdec.
+  It ignores a signalled `primary_ref_frame` that points only at key
+  pictures (see cross-frame CDFs): never inherit a key picture's CDFs.
 - Any even picture size: the backend codes the size rounded up to whole 8x8
   blocks (`packet::coded_size`) and signals a right/bottom conformance window
   in the sequence header. avmdec `--rawvideo` crops to it; dav2d 237229e
