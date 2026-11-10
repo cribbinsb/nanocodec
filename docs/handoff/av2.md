@@ -915,7 +915,7 @@ crowd and lowlight (fixed QP pan: +0.12 dB Y at equal rate), but chroma
 TRAIN vs 0.135: +0.0% (WORSE by the rule): NEG −1.1%, MS-SSIM −0.4%,
 worst-1% Y −1.6% / NEG −1.2%, PSNR-YUV +1.8%; −0.8% instructions.
 
-**Adopted: λ 0.10 with chroma offset −20** (was 0.135 / −16): the finer
+**Reverted: λ 0.10 with chroma offset −20** (landed 8b79b49e, reverted after VAL): the finer
 chroma offset gives back what the lower λ costs chroma. Probes 150 f CBR:
 Y and YUV up on pan, crowd, lowlight_bdd and bodycam_airport. J_real TRAIN
 vs c43fb055: **−0.1% BETTER** (−0.2% with the −0.8% instructions at k
@@ -924,7 +924,13 @@ worst-1% Y −0.8% / NEG −0.4%, flicker 0, periodic-key pulse −0.18 dB, no
 guard (proxy-4 −1.1%, proxy-6 −0.6%). Long GOP (one key, 600 f), YUV per
 200 f: long_pan_bdd_00c12bd0 600 kbps +0.03/+0.05/+0.03 dB,
 long_crowd_mot20_02 300 kbps +0.05/+0.05/+0.07, long_static_chirla 150
-kbps +0.15/+0.13/+0.03; no drift.
+kbps +0.15/+0.13/+0.03; no drift. **VAL screen vs c43fb055: WORSE**,
+J_real +2.3% at val-proxy-5: static_otw_homes390 +16.6% (PSNR-YUV +20.5%,
+NEG +14.0%, MS-SSIM +15.2%; static class guard) while the other four
+classes gained (−0.3..−1.5%). The board agreed (static −8.9 → −6.1 vs AV1).
+A lower λ spends on a static low-rate scene's residual what its slow
+refinement needs; a static-aware λ (or λ by quantizer) would be the way to
+keep the moving-content gain. Reverted.
 
 **Chroma rounding offset** (a chroma-only addition to the rounding offset,
 +16 so P chroma rounds at 48/128 like AV1; key chroma at 64): J_real TRAIN
