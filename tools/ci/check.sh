@@ -6,7 +6,7 @@
 #   tools/ci/check.sh            all checks
 #   tools/ci/check.sh --quick    skip the WASM checkasm run, the syntax stress test and
 #                                the H.264 conformance streams
-#                                (the VP9/AV2 browser-module smoke tests always run)
+#                                (the VP9/AV2/VVC browser-module smoke tests always run)
 #
 # Exits non-zero on the first failure.
 set -euo pipefail
@@ -38,10 +38,11 @@ step "crate layering"
 python3 tools/ci/check_layering.py
 
 # Runs in --quick too (land.sh), so browser API changes cannot land unchecked.
-step "browser module (VP9/AV2 WASM smoke tests under node)"
+step "browser module (VP9/AV2/VVC WASM smoke tests under node)"
 BUILD_JOBS=${BUILD_JOBS:-8} tools/web/build.sh
 node --no-warnings web/tests/vp9-wasm-smoke.mjs
 node --no-warnings web/tests/av2-wasm-smoke.mjs
+node --no-warnings web/tests/vvc-wasm-smoke.mjs
 
 if ! $quick; then
     step "syntax stress (random legal decisions vs JM/HM/aomdec/dav1d/ffmpeg)"

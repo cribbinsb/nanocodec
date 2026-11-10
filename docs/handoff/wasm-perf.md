@@ -435,6 +435,50 @@ not done, low value. It already runs at the vector-width ratio to AVX2 (8x8 100-
   build `LaneFilters` once per chunk (not per lane insert), a running row pointer instead
   of per-position offsets, and no zero-initialised `Lines` arrays.
 
+## VVC in the browser (2026-11-10, web-vvc)
+
+VVC joined the browser build (see [browser-demo.md](browser-demo.md#vvc-2026-11-10-web-vvc)).
+Kernel coverage on wasm32: every `Dsp` table nc-vvc uses has a SIMD128 entry (VVC intra
+`vvc_intra`, deblocking `vvc_deblock` luma/edge/chroma, ALF `vvc_alf` all six kernels, the
+shared HEVC quantise/dequantise/forward/inverse transforms that `vvc_inverse_dct` builds on,
+SAO, MC `predict`, SAD/SATD/variance, residual add). Scalar on every ISA (not a WASM gap):
+`vvc_forward_dct` (the encoder's rectangular blocks), `vvc_isp_predict` (ISP, Default key
+pictures), and the rectangular inverse's square embedding. No SIMD128 work was needed: the
+WASM/native time ratios match HEVC's.
+
+`tools/web/bench.py --codecs vvc,hevc --pkg web/pkg/relaxed --repeat 5` (load ~11; native
+includes process start; HEVC same run for scale; `work/web-vvc/bench.{txt,json}`), every
+stream's WASM output equal to native:
+
+| Codec | Res | kbps | WASM fps (decode + display) | WASM ms/f | Native fps |
+|---|---|---:|---:|---:|---:|
+| VVC | 720p | 300 | 220 | 4.55 | 250 |
+| VVC | 720p | 1200 | 134 | 7.44 | 193 |
+| VVC | 360p | 150 | 688 | 1.45 | 990 |
+| VVC | 360p | 300 | 525 | 1.91 | 758 |
+| HEVC | 720p | 300 | 351 | 2.85 | 700 |
+| HEVC | 720p | 1200 | 234 | 4.28 | 419 |
+| HEVC | 360p | 150 | 1222 | 0.82 | 2056 |
+| HEVC | 360p | 300 | 958 | 1.04 | 1583 |
+
+Encode, single-threaded, relaxed module, Default, CBR (peak 2x, 1 s buffer, 30 s keys, 15 fps),
+mean of the three bench clips:
+
+| Codec | Res | kbps | frames | WASM fps | Native fps |
+|---|---|---:|---:|---:|---:|
+| VVC | 360p | 300 (demo settings, bench.py) | 150 | 102 | 180 |
+| VVC | 720p | 300 (`enc720.sh`) | 60 | 25.6 | 46.7 |
+| VVC | 720p | 1200 | 60 | 16.8 | 28.9 |
+| HEVC | 360p | 300 | 150 | 153 | 256 |
+| HEVC | 720p | 300 | 60 | 52.7 | 103.7 |
+| HEVC | 720p | 1200 | 60 | 30.3 | 53.2 |
+
+720p per clip (WASM / native fps at 300 kbps): crowd 34.0 / 59.4, pan 33.3 / 61.5, static_chirla
+9.5 / 19.3; at 1200: 21.8 / 33.7, 23.1 / 42.3, 5.5 / 10.7. The static clip is slow natively
+too (its 60 frames are dominated by the Default key picture: ISP, full RD); that is the
+encoder's cost, not WASM's. The node VVC decode profile (crowd 720p) is still to be taken;
+the native one is in vvc.md "Decode profile of our streams".
+
 ## Next (by value)
 
 - AV2 deblocking decisions: ~14 % of Jetson AV2 decode after de32406b / d7ebb495; the
@@ -442,7 +486,7 @@ not done, low value. It already runs at the vector-width ratio to AVX2 (8x8 100-
   lines once as bytes (one load per row on horizontal edges, a byte transpose on vertical
   ones) and run the cascade on those, instead of per-quad `load_u8_quads` / scalar quad
   copies; measure on the Jetson.
-- VVC decode (native only, not in the browser build): see `vvc.md` "Decode profile of our
+- VVC decode (in the browser build since web-vvc): see `vvc.md` "Decode profile of our
   streams". wasm-perf3 owns the nc-dsp `vvc_deblock` kernels' speed after the VVC CPU
   agent lands its in-place 8-line luma kernel (`vvc_deblock/inplace.rs`); the gather
   kernels (`generic.rs`, i32 lanes, scalar 4x16 gather/scatter) were 982M Ir luma + 203M

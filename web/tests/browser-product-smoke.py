@@ -103,14 +103,57 @@ try:
             assert offset == len(data) and count >= 8
             streams.append({'codec':fourcc.decode(), 'frames':count, 'bytes':len(data)})
             download.delete()
+        # VVC in both views (A Default, B Fast) on the built-in scene, drawn with WebGL2:
+        # stats, hold-original, magnifier and the Annex-B downloads.
+        page.locator('#start').click()  # stop the camera run
+        page.evaluate('window.workerFrames.length = 0')
+        for picker in page.locator('.codec-picker').all():
+            picker.select_option('vvc')
+        page.locator('.preset').nth(1).select_option('fast')
+        page.locator('[data-source="scene"]').click()
+        page.locator('#start').click()
+        page.wait_for_function('window.workerFrames.length >= 12', timeout=60000)
+        assert page.evaluate("window.workerFrames.every(f => f.format === 'i420' && f.width === 384 && f.height === 216)")
+        assert [(c['codec'], c['fast']) for c in page.evaluate('window.workerConfigs')[-2:]] == [('vvc', False), ('vvc', True)]
+        assert all(float(t) > 20 for t in page.locator('[data-metric="psnr"]').all_inner_texts())
+        assert all(t.startswith('Target 300 kbps · QP') for t in page.locator('.rate-status').all_inner_texts())
+        page.locator('#original').focus()
+        page.keyboard.down(' ')
+        page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => b.textContent.startsWith('ORIGINAL SOURCE'))", timeout=10000)
+        page.keyboard.up(' ')
+        page.wait_for_function("[...document.querySelectorAll('.frame-badge')].every(b => b.textContent.startsWith('WASM DECODED'))", timeout=10000)
+        page.locator('.loupe-toggle').click()
+        page.locator('.viewport canvas').nth(0).click(position={'x': 100, 'y': 60})
+        page.wait_for_timeout(300)
+        assert page.evaluate("""[...document.querySelectorAll('.loupe-panes canvas')].every(c =>
+          c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v))""")
+        page.locator('.loupe-toggle').click()
+        page.locator('#pause').click()
+        page.wait_for_timeout(500)
+        for i in range(2):
+            with page.expect_download() as event:
+                page.locator('.download').nth(i).click()
+            download = event.value
+            assert download.suggested_filename.endswith('-vvc.vvc')
+            data = Path(download.path()).read_bytes()
+            # H.266 NAL unit types (§7.4.2.2): the key access unit opens with SPS (15)
+            # and PPS (16); IDR_N_LP (8) and TRAIL (0) pictures follow.
+            types = [data[i + 4] >> 3 for i in range(len(data) - 4) if data[i:i + 3] == b'\0\0\1']
+            assert data[:4] == b'\0\0\0\1' and types[:2] == [15, 16] and 8 in types
+            pictures = sum(t < 12 for t in types)
+            assert pictures >= 8
+            streams.append({'codec':'VVC', 'frames':pictures, 'bytes':len(data)})
+            download.delete()
+        page.locator('#pause').click()
         page.locator('#resolution').select_option('640x360')
         page.wait_for_function('window.workerFrames.some(x=>x.width===640 && x.height===360)', timeout=60000)
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
         summary = {'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
-                   'resolution_recreation':True,'webgl2_display':True}
-        # A GL context that stays lost falls back to the CPU path on a fresh canvas; the magnifier follows it.
+                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True}
+        # A GL context that stays lost falls back to the CPU path on a fresh canvas (VVC in
+        # both views here); the magnifier follows it.
         page.evaluate("document.querySelector('.viewport canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
         page.wait_for_function("document.querySelector('.viewport').dataset.display === 'cpu'")
         before = page.evaluate('window.workerFrames.length')

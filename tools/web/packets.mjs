@@ -29,6 +29,14 @@ function nalStarts(bytes) {
   return starts;
 }
 
+// Whether a NAL header's first two bytes start a coded slice: H.264 types 1-5,
+// HEVC types below 32 (§7.4.2.2), VVC types below 12 (H.266 §7.4.2.2).
+function isVcl(codec, first, second) {
+  if (codec === 'h264') return (first & 0x1f) >= 1 && (first & 0x1f) <= 5;
+  if (codec === 'vvc') return (second >> 3) < 12;
+  return ((first >> 1) & 0x3f) < 32;
+}
+
 // One packet per picture: parameter sets and SEI attach to the following VCL NAL
 // (our streams carry exactly one slice per picture).
 export function annexBFrames(bytes, codec) {
@@ -39,14 +47,12 @@ export function annexBFrames(bytes, codec) {
     const end = n + 1 < starts.length ? starts[n + 1] : bytes.length;
     let header = starts[n];
     while (bytes[header] === 0) header++;
-    const nal = bytes[header + 1];
-    const vcl = codec === 'h264' ? (nal & 0x1f) >= 1 && (nal & 0x1f) <= 5 : ((nal >> 1) & 0x3f) < 32;
-    if (vcl) { frames.push(bytes.subarray(first, end)); first = end; }
+    if (isVcl(codec, bytes[header + 1], bytes[header + 2])) { frames.push(bytes.subarray(first, end)); first = end; }
   }
   return frames;
 }
 
-/** Packets of an IVF (AV1, VP9, AV2) or Annex-B (H.264, HEVC) stream. */
+/** Packets of an IVF (AV1, VP9, AV2) or Annex-B (H.264, HEVC, VVC) stream. */
 export function streamPackets(bytes, codec) {
-  return ['h264', 'hevc'].includes(codec) ? annexBFrames(bytes, codec) : ivfFrames(bytes);
+  return ['h264', 'hevc', 'vvc'].includes(codec) ? annexBFrames(bytes, codec) : ivfFrames(bytes);
 }

@@ -15,7 +15,7 @@ test('IVF carries actual packet lengths, dimensions and capture timestamps', asy
 });
 test('Annex-B packets remain byte-for-byte unchanged', async () => {
   const data = [{ data: new Uint8Array([0, 0, 0, 1, 0x67]) }, { data: new Uint8Array([0, 0, 1, 0x65]) }];
-  for (const codec of ['h264', 'hevc']) assert.deepEqual([...new Uint8Array(await streamBlob(codec, 640, 360, data).arrayBuffer())], [0, 0, 0, 1, 0x67, 0, 0, 1, 0x65]);
+  for (const codec of ['h264', 'hevc', 'vvc']) assert.deepEqual([...new Uint8Array(await streamBlob(codec, 640, 360, data).arrayBuffer())], [0, 0, 0, 1, 0x67, 0, 0, 1, 0x65]);
 });
 
 for (const [codec, fourcc] of [['vp9', 'VP90'], ['av2', 'AV02']]) test(`${codec} recordings identify the native bitstream as ${fourcc}`, async () => {

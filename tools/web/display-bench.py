@@ -39,7 +39,7 @@ import threading
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
-EXTENSIONS = {"h264": "264", "hevc": "hevc", "av1": "ivf", "vp9": "ivf", "av2": "ivf"}
+EXTENSIONS = {"h264": "264", "hevc": "hevc", "av1": "ivf", "vp9": "ivf", "av2": "ivf", "vvc": "vvc"}
 RESOLUTIONS = {"720p": ("", 1200), "360p": ("_360p", 300)}
 GPU_FLAGS = {"swiftshader": [], "vulkan": ["--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist"]}
 PASS_TIMEOUT_MS = 120_000

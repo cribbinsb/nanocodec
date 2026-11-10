@@ -1,5 +1,27 @@
 # Experimental H.266 / VVC handoff
 
+## web-vvc (2026-11-10): VVC in the browser build and demo
+
+Worktree `~/nanocodec-data/worktrees/web-vvc`, evidence `~/nanocodec-data/work/web-vvc/`.
+nc-web now depends on nc-vvc: `BrowserEncoder('vvc', ...)` (Default, or `presets/vvc-fast.toml`
+for Fast; 32x32 leaves as the CLI) and `BrowserDecoder('vvc')`. Details and numbers:
+[browser-demo.md](browser-demo.md#vvc-2026-11-10-web-vvc).
+
+**Touched in nc-vvc (for Astra and the encoder agents): `decoder.rs` only**, API exposure:
+- `Decoder::decode_shown` / `shown` (as the other codecs, a5248940 / 532d6e21): the shown
+  picture is the decoder's own `reference` through the SPS conformance window, valid until the
+  next decode; a failed decode shows nothing (`shown` flag). `decode` and `push_nal` copy it out
+  (`output`), replacing the old `crop`.
+- Picture recycling: a replaced reference goes to a `PictureRecycler` and `decode_slice` takes
+  its next reconstruction from it (`Picture::new` before), so P pictures reuse the picture
+  before last with stale samples. Safe because every coded sample is reconstructed before it
+  is read and borders are extended before use; checked by the new
+  `roundtrip::shown_pictures_equal_decoded_ones` (66x34, key every 6), the 7 ignored
+  conformance tests (VVdeC + FFmpeg) and the 12 parity streams below.
+- The general (non-canonical) path's `decode_general` result is dropped with `.map(drop)`:
+  it still always fails before reconstruction. When it produces a picture, route it into
+  `reference` / `shown` like the canonical path does.
+
 ## vvc-quality3 (2026-11-11 early morning): intra sub-partitions (ISP)
 
 Worktree `~/nanocodec-data/worktrees/vvc-quality3`, target
@@ -179,9 +201,8 @@ With it, **`vvc.coarse_inter_intra` is on by default**:
 
 Registered in the CLI (`--preset vvc-fast`), the J_real board
 (`rows.py`: row VVC Fast vs `nanocodec-hevc@hevc-fast`) and the BD-vs-speed
-chart. The browser encoder rejects VVC altogether (`nc-web` preset(): "VVC
-is available through the native CLI only"), so there is nothing to
-register there until VVC is in the web build.
+chart. The browser build embeds the same file as its VVC Fast (web-vvc,
+2026-11-10).
 
 New Fast levers (landed, default off): `vvc.inter_intra_dc_only` (HEVC
 Fast's DC-only P intra, under the intra-dense gate) and
@@ -951,8 +972,8 @@ conformance tests, and full-gate probes on real clips.
 
 x86 callgrind, our VVC CBR encode of crowd_mot17_09 720p at 1200 kbps (150 frames, the
 browser bench clips and settings, streams in `~/nanocodec-data/work/wasm-perf3/vvc/`):
-12.0G Ir, against 8.3G for AV2 on the same clip. VVC is not in the browser build
-(`nc-web` rejects it), so there is no WASM profile.
+12.0G Ir, against 8.3G for AV2 on the same clip. (Written before VVC joined the browser
+build; WASM speed now in wasm-perf.md.)
 
 - **Zeroed allocations, about 8.6 % of decode** (`calloc` 1.03G Ir, plus memset):
   `decoder_syntax::block` allocates zeroed buffers per block (565k calls, 489M Ir), and so

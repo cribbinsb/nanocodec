@@ -141,6 +141,7 @@ dependencies = [
  "nc-h264",
  "nc-hevc",
  "nc-vp9",
+ "nc-vvc",
  "wasm-bindgen",
 ]
 

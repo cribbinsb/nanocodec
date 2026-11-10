@@ -287,3 +287,29 @@ fn ctu_size_is_validated_and_64_codes_flat_pictures_in_fewer_bytes() {
         assert!(Encoder::<VvcBackend>::new(cfg).is_err());
     }
 }
+
+#[test]
+fn shown_pictures_equal_decoded_ones() {
+    // 66x34 crops through the conformance window; recycled pictures (the
+    // replaced references) carry stale samples into every later picture.
+    let mut c = config(66, 34, 30);
+    c.intra_period = 6;
+    let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+    let (mut owned, mut shown) = (Decoder::new(), Decoder::new());
+    for frame in 2..16 {
+        let packet = encoder.encode(&source(66, 34, frame));
+        let decoded = owned.decode(&packet.data).unwrap();
+        assert_eq!(
+            bytes(&decoded),
+            bytes(encoder.reconstruction()),
+            "frame {frame}"
+        );
+        shown.decode_shown(&packet.data).unwrap();
+        let view = shown.shown().unwrap();
+        let mut copy = Picture::new(view.width(), view.height(), 0).unwrap();
+        view.copy_to(&mut copy);
+        assert_eq!(bytes(&copy), bytes(&decoded), "frame {frame}");
+    }
+    assert!(shown.decode_shown(&[0, 0, 1]).is_err());
+    assert!(shown.shown().is_none(), "a failed decode shows nothing");
+}

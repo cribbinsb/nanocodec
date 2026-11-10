@@ -21,6 +21,28 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## VVC (2026-11-10, web-vvc)
+
+VVC is the sixth codec in nc-web and the page (picker label "VVC · experimental", QP 0-63,
+Default and Fast = `presets/vvc-fast.toml`, 32x32 leaves and CTU 64 as the CLI, Annex-B `.vvc`
+downloads). The decoder shows its own reference picture in place (`decode_shown` / `shown`)
+and recycles replaced references (nc-vvc `decoder.rs`, see [vvc.md](vvc.md)). Codec facts the
+page needs (labels, quantizer scale, Fast availability, container) now live in one table,
+`web/codecs.js`, used by `panel.js` and `streams.js`.
+
+- Node smoke `web/tests/vvc-wasm-smoke.mjs` (in `check.sh`): even sizes incl. 66x64/64x66/
+  136x72 in both presets, odd-size and QP 64 rejection, 8 key/P frames with NAL types, rate
+  control on/off, forced keys equal a fresh decoder, error recovery.
+- Chromium product smoke: a VVC stage (A Default, B Fast, built-in scene, 384x216 WebGL2):
+  stats/rate status, hold-original (Space), magnifier, both downloads (SPS/PPS/IDR/TRAIL
+  Annex-B); the following resolution change and the context-loss CPU fallback (with the
+  magnifier) then run on VVC.
+- WASM vs native (`work/web-vvc/parity.mjs`, `verified.json`): 12 cases (synthetic 136x72 GOP 4,
+  crowd/static 360p 30 f; Default/Fast x CQP/CBR): WASM packets byte-identical to the CLI's,
+  WASM decode = native recon = native decode, both the plain and the relaxed module; FFmpeg
+  and VVdeC equal the recon on all 12 (`gates.py`).
+- Speed: [wasm-perf.md](wasm-perf.md#vvc-in-the-browser-2026-11-10-web-vvc).
+
 ## WebGL display (2026-11-09)
 
 Views draw decoded I420 with WebGL2/WebGL1 on a hardware GPU (`web/renderer.js`,

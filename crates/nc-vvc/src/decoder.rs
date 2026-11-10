@@ -7,7 +7,7 @@ use crate::{
     decoder_syntax, headers, inter, motion::MotionGrid, recon,
 };
 use nc_common::{
-    Picture, PlaneIndex,
+    Picture, PictureRecycler, PlaneIndex, ShownPicture,
     decode::{BitReader, DecodeError, Result, annex_b_units, unescape_rbsp},
 };
 use nc_dsp::Dsp;
@@ -34,8 +34,14 @@ pub struct Decoder {
     chroma_qp: Option<ChromaQpTable>,
     /// The SPS's optional tools.
     tools: headers::Tools,
+    /// The latest decoded picture (coded size): the next P picture's
+    /// reference, and what [`Self::shown`] shows.
     reference: Option<Picture>,
     reference_border_ready: bool,
+    /// Whether the last decode succeeded, so `reference` is its picture.
+    shown: bool,
+    /// Replaced references, reused as later reconstructions and output copies.
+    pictures: PictureRecycler,
     next_poc: Option<u8>,
     dsp: Dsp,
     /// Parameter NALs awaiting the next single-slice picture in the streaming API.
@@ -106,7 +112,8 @@ impl Decoder {
         };
         parameters.clear();
         self.pending = parameters;
-        result.map(Some)
+        result?;
+        self.output().map(Some)
     }
 
     /// Complete a NAL stream. This subset has no reordered output to drain.
@@ -130,7 +137,40 @@ impl Decoder {
     /// # Errors
     /// Rejects truncated/malformed data and syntax outside the emitted subset.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Picture> {
+        self.decode_shown(packet)?;
+        self.output()
+    }
+
+    /// [`Self::decode`] without the output copy: the picture is shown by
+    /// [`Self::shown`] until the next call.
+    /// # Errors
+    /// As [`Self::decode`].
+    pub fn decode_shown(&mut self, packet: &[u8]) -> Result<()> {
+        // A packet that cannot even be split shows nothing either.
+        self.shown = false;
         self.decode_units(annex_b_units(packet)?)
+    }
+
+    /// The visible samples (the SPS conformance window) of the picture the
+    /// last successful [`Self::decode_shown`] decoded.
+    #[must_use]
+    pub fn shown(&self) -> Option<ShownPicture<'_>> {
+        let picture = self.reference.as_ref().filter(|_| self.shown)?;
+        let geometry = self.geometry?;
+        ShownPicture::window(picture, (0, 0), (geometry.width, geometry.height))
+    }
+
+    /// A copy of the shown picture, in a recycled buffer when one fits.
+    fn output(&mut self) -> Result<Picture> {
+        let (width, height) = self
+            .shown()
+            .map(|shown| (shown.width(), shown.height()))
+            .ok_or(DecodeError::Malformed("missing VVC picture"))?;
+        let mut output = self.pictures.take(width, height, 0)?;
+        if let Some(shown) = self.shown() {
+            shown.copy_to(&mut output);
+        }
+        Ok(output)
     }
 
     fn accept_sps(&mut self, rbsp: &[u8]) -> Result<()> {
@@ -193,7 +233,8 @@ impl Decoder {
         Err(DecodeError::Unsupported("VVC general reconstruction"))
     }
 
-    fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<Picture> {
+    fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<()> {
+        self.shown = false;
         let mut picture = None;
         for unit in units {
             if unit.len() < 2 {
@@ -233,7 +274,10 @@ impl Decoder {
                     self.adaptation[kind][id] = Some(Box::new(parameters));
                 }
                 kind @ (0..=3 | 7..=10) if self.general_picture.is_some() => {
-                    return self.decode_general(&rbsp, kind, unit[1] & 7);
+                    // The general path stops before reconstruction, so it
+                    // has no picture to show yet; once it has one, it should
+                    // become `reference` as below.
+                    return self.decode_general(&rbsp, kind, unit[1] & 7).map(drop);
                 }
                 kind @ (headers::IDR_N_LP | headers::TRAIL_NUT)
                     if picture.is_none() && self.pps_ready =>
@@ -263,6 +307,7 @@ impl Decoder {
                         self.reference.as_ref(),
                         self.next_poc,
                         &self.dsp,
+                        &mut self.pictures,
                     )?;
                     picture = Some((decoded, poc));
                 }
@@ -274,16 +319,15 @@ impl Decoder {
             }
         }
         let (coded, poc) = picture.ok_or(DecodeError::Malformed("missing VVC picture"))?;
-        let geometry = self
-            .geometry
-            .ok_or(DecodeError::Malformed("missing VVC SPS"))?;
-        let visible = crop(&coded, geometry.width, geometry.height)?;
         // Extend only when a later inter picture actually uses this reference.
         // All-intra streams and the final output need no border work.
-        self.reference = Some(coded);
+        if let Some(replaced) = self.reference.replace(coded) {
+            self.pictures.give(replaced);
+        }
         self.reference_border_ready = false;
         self.next_poc = Some(poc.wrapping_add(1));
-        Ok(visible)
+        self.shown = true;
+        Ok(())
     }
 }
 
@@ -424,6 +468,7 @@ fn decode_slice(
     reference: Option<&Picture>,
     next_poc: Option<u8>,
     dsp: &Dsp,
+    pictures: &mut PictureRecycler,
 ) -> Result<(Picture, u8)> {
     let mut r = BitReader::new(bytes);
     r.skip_bits(6)?; // embedded PH flags and PPS id
@@ -468,8 +513,11 @@ fn decode_slice(
     let (cw, ch) = (geometry.coded_width, geometry.coded_height);
     let ctu = geometry.ctu_size();
     // Keep all-intra decoding on the original unpadded allocation path.
+    // A recycled picture's stale samples are safe: every coded sample is
+    // reconstructed before it is read, and the border is extended before
+    // this picture serves as a reference.
     let border = if inter_frame { REFERENCE_BORDER } else { 0 };
-    let mut picture = Picture::new(cw, ch, border)?;
+    let mut picture = pictures.take(cw, ch, border)?;
     let mut motion = MotionGrid::new(cw, ch, geometry.ctu_log2);
     let mut sao = Vec::new();
     let mut alf_decisions: Vec<crate::alf::CtbAlf> = Vec::new();
@@ -526,19 +574,6 @@ fn decode_slice(
             .apply(&mut picture, &alf_decisions);
     }
     Ok((picture, poc))
-}
-
-fn crop(picture: &Picture, width: usize, height: usize) -> Result<Picture> {
-    let mut visible = Picture::new(width, height, 0)?;
-    for plane in PlaneIndex::ALL {
-        let src = picture.plane(plane).view();
-        let mut dst = visible.plane_mut(plane).view_mut();
-        for y in 0..dst.height() {
-            let row = dst.row_mut(y);
-            row.copy_from_slice(&src.row(y)[..row.len()]);
-        }
-    }
-    Ok(visible)
 }
 
 struct SliceDecoder<'a, 'b> {

@@ -19,7 +19,7 @@ under the work directory (bitstreams only, keyed by the encoder binary); no
 YUV is written.
 
     python3 tools/web/bench.py --bin $CARGO_TARGET_DIR/release [--pkg web/pkg] \
-        [--codecs h264,hevc,av1,vp9,av2] [--skip-encode] [--json out.json]
+        [--codecs h264,hevc,av1,vp9,av2,vvc] [--skip-encode] [--json out.json]
 """
 
 from __future__ import annotations
@@ -38,7 +38,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 RUNNER = REPO / "tools/web/bench-runner.mjs"
-CODECS = ("h264", "hevc", "av1", "vp9", "av2")
+CODECS = ("h264", "hevc", "av1", "vp9", "av2", "vvc")
+# Annex-B stream extensions; the other codecs are stored as IVF.
+ANNEX_B_EXTENSIONS = {"h264": "264", "hevc": "hevc", "vvc": "vvc"}
 FRAMES = 150
 # (label, clip directory, clip names): one clip per content class.
 RESOLUTIONS = {
@@ -82,7 +84,7 @@ def sha256_file(path: Path) -> str:
 
 
 def stream_path(work: Path, codec: str, clip: Clip, kbps: int) -> Path:
-    ext = "264" if codec == "h264" else "hevc" if codec == "hevc" else "ivf"
+    ext = ANNEX_B_EXTENSIONS.get(codec, "ivf")
     return work / f"{clip.name}.{kbps}k.{codec}.{ext}"
 
 

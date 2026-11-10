@@ -19,6 +19,7 @@ nc-encoder.workspace = true
 nc-h264.workspace = true
 nc-hevc.workspace = true
 nc-av1.workspace = true
+nc-vvc.workspace = true
 wasm-bindgen = "=0.2.105"
 
 [lints]

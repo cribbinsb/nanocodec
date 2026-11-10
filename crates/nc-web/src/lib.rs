@@ -17,6 +17,19 @@ use wasm_bindgen::prelude::*;
 const BLOCK_LOG2: u8 = 4;
 /// The AV2 backend accepts only 8x8 leaves (`docs/handoff/vp9-av2.md`).
 const AV2_BLOCK_LOG2: u8 = 3;
+/// VVC's fixed-partition leaf size, 32x32, as the CLI's default; its
+/// planners choose leaves up to the CTU size (`vvc.ctu_size`).
+const VVC_BLOCK_LOG2: u8 = 5;
+
+/// The leaf block size the CLI uses by default for `codec`, so browser and
+/// native encodes of the same input match.
+fn block_log2(codec: Codec) -> u8 {
+    match codec {
+        Codec::Av2 => AV2_BLOCK_LOG2,
+        Codec::Vvc => VVC_BLOCK_LOG2,
+        Codec::H264 | Codec::Hevc | Codec::Av1 | Codec::Vp9 => BLOCK_LOG2,
+    }
+}
 
 #[derive(Debug)]
 enum EncoderKind {
@@ -25,6 +38,7 @@ enum EncoderKind {
     Av1(Box<Encoder<nc_av1::Av1Backend>>),
     Vp9(Box<Encoder<nc_vp9::Vp9Backend>>),
     Av2(Box<Encoder<nc_av2::Av2Backend>>),
+    Vvc(Box<Encoder<nc_vvc::VvcBackend>>),
 }
 
 impl EncoderKind {
@@ -35,6 +49,7 @@ impl EncoderKind {
             Self::Av1(e) => e.set_rate_control(config),
             Self::Vp9(e) => e.set_rate_control(config),
             Self::Av2(e) => e.set_rate_control(config),
+            Self::Vvc(e) => e.set_rate_control(config),
         }
     }
 
@@ -45,6 +60,7 @@ impl EncoderKind {
             Self::Av1(e) => e.request_keyframe(),
             Self::Vp9(e) => e.request_keyframe(),
             Self::Av2(e) => e.request_keyframe(),
+            Self::Vvc(e) => e.request_keyframe(),
         }
     }
 
@@ -55,6 +71,7 @@ impl EncoderKind {
             Self::Av1(e) => e.disable_rate_control(),
             Self::Vp9(e) => e.disable_rate_control(),
             Self::Av2(e) => e.disable_rate_control(),
+            Self::Vvc(e) => e.disable_rate_control(),
         }
     }
 
@@ -65,6 +82,7 @@ impl EncoderKind {
             Self::Av1(e) => e.rate_control_stats(),
             Self::Vp9(e) => e.rate_control_stats(),
             Self::Av2(e) => e.rate_control_stats(),
+            Self::Vvc(e) => e.rate_control_stats(),
         }
     }
 
@@ -75,6 +93,7 @@ impl EncoderKind {
             Self::Av1(e) => e.wants_look_ahead(),
             Self::Vp9(e) => e.wants_look_ahead(),
             Self::Av2(e) => e.wants_look_ahead(),
+            Self::Vvc(e) => e.wants_look_ahead(),
         }
     }
 
@@ -86,6 +105,7 @@ impl EncoderKind {
             Self::Av1(e) => e.look_ahead(&frame),
             Self::Vp9(e) => e.look_ahead(&frame),
             Self::Av2(e) => e.look_ahead(&frame),
+            Self::Vvc(e) => e.look_ahead(&frame),
         }
     }
 
@@ -96,6 +116,7 @@ impl EncoderKind {
             Self::Av1(e) => e.encode(source),
             Self::Vp9(e) => e.encode(source),
             Self::Av2(e) => e.encode(source),
+            Self::Vvc(e) => e.encode(source),
         }
     }
 }
@@ -127,9 +148,7 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
         Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
         Codec::Vp9 => include_str!("../../../presets/vp9-fast.toml"),
         Codec::Av2 => include_str!("../../../presets/av2-fast.toml"),
-        Codec::Vvc => {
-            return Err("experimental VVC is available through the native CLI only".into());
-        }
+        Codec::Vvc => include_str!("../../../presets/vvc-fast.toml"),
     };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -172,6 +191,7 @@ impl BrowserEncoder {
             "av1" => Codec::Av1,
             "vp9" => Codec::Vp9,
             "av2" => Codec::Av2,
+            "vvc" => Codec::Vvc,
             _ => return Err(js_error("Unknown codec")),
         };
         let config = EncoderConfig {
@@ -181,27 +201,19 @@ impl BrowserEncoder {
             frame_rate: FrameRate { num: fps, den: 1 },
             quantizer: qp,
             intra_period: key_interval,
-            block_log2: if codec == Codec::Av2 {
-                AV2_BLOCK_LOG2
-            } else {
-                BLOCK_LOG2
-            },
+            block_log2: block_log2(codec),
             key_qp_offset: None,
             temporal_layers: 1,
             signal: nc_encoder::StreamSignal::default(),
             params: preset(codec, fast).map_err(js_error)?,
         };
         let inner = match codec {
-            Codec::Vvc => {
-                return Err(js_error(
-                    "experimental VVC is available through the native CLI only",
-                ));
-            }
             Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Hevc => EncoderKind::Hevc(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Av1 => EncoderKind::Av1(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Vp9 => EncoderKind::Vp9(Box::new(Encoder::new(config).map_err(js_error)?)),
             Codec::Av2 => EncoderKind::Av2(Box::new(Encoder::new(config).map_err(js_error)?)),
+            Codec::Vvc => EncoderKind::Vvc(Box::new(Encoder::new(config).map_err(js_error)?)),
         };
         Ok(Self {
             inner,
@@ -317,6 +329,7 @@ enum DecoderKind {
     Av1(Box<nc_av1::Decoder>),
     Vp9(Box<nc_vp9::stream::Decoder>),
     Av2(Box<nc_av2::Decoder>),
+    Vvc(Box<nc_vvc::Decoder>),
 }
 
 /// An independent subset decoder; no encoder instance or reconstruction is needed.
@@ -336,9 +349,10 @@ pub struct BrowserDecoder {
 
 #[wasm_bindgen]
 impl BrowserDecoder {
-    /// Create a decoder for per-frame Annex-B or raw AV1 OBU packets.
+    /// Create a decoder for per-frame Annex-B (H.264, HEVC, VVC), raw OBU
+    /// (AV1, AV2) or VP9 frame packets.
     /// # Errors
-    /// Rejects codec names other than h264, hevc, av1, vp9 and av2.
+    /// Rejects codec names other than h264, hevc, av1, vp9, av2 and vvc.
     #[wasm_bindgen(constructor)]
     pub fn new(codec: &str) -> Result<Self, JsValue> {
         let inner = match codec {
@@ -347,6 +361,7 @@ impl BrowserDecoder {
             "av1" => DecoderKind::Av1(Box::default()),
             "vp9" => DecoderKind::Vp9(Box::default()),
             "av2" => DecoderKind::Av2(Box::default()),
+            "vvc" => DecoderKind::Vvc(Box::default()),
             _ => return Err(js_error("Unknown codec")),
         };
         Ok(Self {
@@ -369,6 +384,7 @@ impl BrowserDecoder {
             DecoderKind::Av1(d) => d.decode_shown(packet),
             DecoderKind::Vp9(d) => d.decode_shown(packet),
             DecoderKind::Av2(d) => d.decode_shown(packet),
+            DecoderKind::Vvc(d) => d.decode_shown(packet),
         }
         .map_err(js_error)
     }
@@ -381,6 +397,7 @@ impl BrowserDecoder {
             DecoderKind::Av1(d) => d.shown(),
             DecoderKind::Vp9(d) => d.shown(),
             DecoderKind::Av2(d) => d.shown(),
+            DecoderKind::Vvc(d) => d.shown(),
         }
     }
 
@@ -481,5 +498,23 @@ mod preset_tests {
             assert_eq!(fast.value(spec), expected);
         }
         assert!(preset(Codec::Av1, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn vvc_fast_is_the_cli_preset() {
+        let fast = preset(Codec::Vvc, true).unwrap();
+        for (name, expected) in [
+            ("vvc.inter_intra_dc_only", 1.0),
+            ("vvc.sao_skip_unchanged", 1.0),
+            ("vvc.isp", 0.0),
+        ] {
+            let spec = nc_vvc::VvcBackend::PARAM_SPECS
+                .iter()
+                .flat_map(|specs| specs.iter())
+                .find(|s| s.name == name)
+                .unwrap();
+            assert_eq!(fast.value(spec), expected);
+        }
+        assert!(preset(Codec::Vvc, false).unwrap().is_empty());
     }
 }
