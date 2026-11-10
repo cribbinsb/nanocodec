@@ -4,7 +4,7 @@
 //
 //   node bench-runner.mjs decode --pkg DIR --codec C --stream FILE [--repeat N] [--hash]
 //   node bench-runner.mjs encode --pkg DIR --codec C --yuv FILE --width W --height H
-//        --frames N --fps F --kbps R --peak-kbps P --buffer-ms B --key-seconds K [--repeat N]
+//        --frames N --fps F --kbps R --peak-kbps P --buffer-ms B --key-seconds K [--fast] [--repeat N]
 //
 // decode: splits IVF (AV1/VP9/AV2) or Annex-B (H.264/HEVC) into the per-frame
 // packets the demo worker passes to BrowserDecoder.decode, and times each frame
@@ -16,7 +16,8 @@
 // --hash adds a separate untimed pass hashing every decoded I420 frame, for the
 // bit-exactness check against the native decoder.
 // encode: converts the I420 clip to RGBA once (untimed), then times
-// BrowserEncoder.encode per frame (RGBA->I420 + encode), as the demo does.
+// BrowserEncoder.encode per frame (RGBA->I420 + encode), as the demo does;
+// --fast selects the Fast preset (the demo's "Encoder preset").
 // Every pass uses fresh codec instances; the best (minimum-total) pass is reported
 // together with the per-pass totals, so noise from a loaded host is visible.
 import { createHash } from 'node:crypto';
@@ -27,10 +28,10 @@ import { streamPackets } from './packets.mjs';
 
 function parseArgs(argv) {
   const [mode, ...rest] = argv;
-  const args = { mode, repeat: 3, hash: false };
+  const args = { mode, repeat: 3, hash: false, fast: false };
   for (let i = 0; i < rest.length; i++) {
     const key = rest[i].replace(/^--/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    if (key === 'hash') args.hash = true;
+    if (key === 'hash' || key === 'fast') args[key] = true;
     else args[key] = rest[++i];
   }
   return args;
@@ -132,7 +133,7 @@ async function encode(args) {
   const passes = [];
   let bytes = 0;
   for (let pass = 0; pass < +args.repeat; pass++) {
-    const encoder = new module.BrowserEncoder(args.codec, width, height, 32, fps, +args.keySeconds * fps, false);
+    const encoder = new module.BrowserEncoder(args.codec, width, height, 32, fps, +args.keySeconds * fps, args.fast);
     encoder.set_rate_control(+args.kbps, +args.peakKbps, +args.bufferMs);
     const times = [];
     bytes = 0;

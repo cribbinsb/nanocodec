@@ -24,10 +24,10 @@ GPU: `--gpu swiftshader` (default headless: software GL on the CPU) or
 
   tools/web/build.sh
   python3 tools/web/display-bench.py --streams DIR [--codecs h264,hevc,av1,vp9]
-      [--res 720p,360p] [--rounds 3] [--gpu vulkan] [--json out.json]
+      [--res 720p,360p] [--kbps 720p=1200,360p=300] [--rounds 3] [--gpu vulkan] [--json out.json]
 
-Streams are bench.py's cache (`<clip>.<kbps>k.<codec>.<ext>`): 720p uses the
-1200 kbps encodes, 360p (`<clip>_360p`) the 300 kbps ones.
+Streams are bench.py's cache (`<clip>.<kbps>k.<codec>.<ext>`): by default 720p
+uses the 1200 kbps encodes, 360p (`<clip>_360p`) the 300 kbps ones (`--kbps`).
 """
 import argparse
 import functools
@@ -40,7 +40,9 @@ from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 EXTENSIONS = {"h264": "264", "hevc": "hevc", "av1": "ivf", "vp9": "ivf", "av2": "ivf", "vvc": "vvc"}
-RESOLUTIONS = {"720p": ("", 1200), "360p": ("_360p", 300)}
+# Clip-name suffix per resolution, and the default stream bitrate.
+RESOLUTIONS = {"720p": "", "360p": "_360p"}
+DEFAULT_KBPS = "720p=1200,360p=300"
 GPU_FLAGS = {"swiftshader": [], "vulkan": ["--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist"]}
 PASS_TIMEOUT_MS = 120_000
 
@@ -50,11 +52,11 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def streams(directory: Path, codecs, resolutions):
+def streams(directory: Path, codecs, resolutions, kbps_by_res):
     """(codec, resolution, path) for every clip in the cache."""
     found = []
     for res in resolutions:
-        suffix, kbps = RESOLUTIONS[res]
+        suffix, kbps = RESOLUTIONS[res], kbps_by_res[res]
         for codec in codecs:
             for path in sorted(directory.glob(f"*{suffix}.{kbps}k.{codec}.{EXTENSIONS[codec]}")):
                 if suffix or "_360p" not in path.name:
@@ -67,6 +69,7 @@ def main():
     parser.add_argument("--streams", type=Path, required=True)
     parser.add_argument("--codecs", default="h264,hevc,av1,vp9")
     parser.add_argument("--res", default="720p,360p")
+    parser.add_argument("--kbps", default=DEFAULT_KBPS, help="stream bitrate per resolution")
     parser.add_argument("--renderers", default="cpu,webgl2")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--gpu", choices=GPU_FLAGS, default="swiftshader")
@@ -74,7 +77,8 @@ def main():
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     kinds = args.renderers.split(",")
-    jobs = streams(args.streams, args.codecs.split(","), args.res.split(","))
+    kbps_by_res = {res: int(kbps) for res, kbps in (item.split("=") for item in args.kbps.split(","))}
+    jobs = streams(args.streams, args.codecs.split(","), args.res.split(","), kbps_by_res)
     if not jobs:
         raise SystemExit(f"no streams in {args.streams}")
     files = {f"/streams/{path.name}": path for _, _, path in jobs}
