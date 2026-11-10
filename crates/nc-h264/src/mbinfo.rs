@@ -177,21 +177,19 @@ impl<'a> Neighbours<'a> {
     /// ~150 instructions per call.
     #[inline]
     pub fn of(mbs: &'a [Option<MbInfo>], cols: usize, col: usize, row: usize) -> Self {
-        // The row above as one slice, indexed by column: one multiply and
-        // one bounds check, not one per neighbour.
-        let above: &[Option<MbInfo>] = match row.checked_sub(1) {
-            Some(above_row) => &mbs[above_row * cols..][..cols],
-            None => &[],
-        };
-        let at = |row: &'a [Option<MbInfo>], c: Option<usize>| {
-            c.and_then(|c| row.get(c)).and_then(Option::as_ref)
-        };
-        let left = col.checked_sub(1);
+        let index = row * cols + col;
+        // Every neighbour precedes the macroblock in raster order, so only
+        // the coded ones are read; `get` folds the picture-edge test of the
+        // row above into its bounds check.
+        let coded = &mbs[..index];
+        let get = |i: Option<usize>| i.and_then(|i| coded.get(i)).and_then(Option::as_ref);
+        let above = index.checked_sub(cols);
+        let (has_left, has_right) = (col > 0, col + 1 < cols);
         Self {
-            left: left.and_then(|c| mbs[row * cols + c].as_ref()),
-            above: at(above, Some(col)),
-            above_right: at(above, Some(col + 1)),
-            above_left: at(above, left),
+            left: get(has_left.then(|| index - 1)),
+            above: get(above),
+            above_right: get(above.filter(|_| has_right).map(|a| a + 1)),
+            above_left: get(above.filter(|_| has_left).map(|a| a - 1)),
         }
     }
 }

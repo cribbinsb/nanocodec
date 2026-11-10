@@ -13,37 +13,54 @@ use nc_encoder::Mv;
 
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 
-/// A neighbouring partition as seen by MV prediction (§8.4.1.3.2): absent
-/// (outside the picture or not yet decoded), intra (`refIdx = -1`, zero
-/// vector), or an inter partition with its vector and reference index.
+/// A neighbouring partition as seen by MV prediction (§8.4.1.3.2), in the
+/// spec's form: `mvL0N` and `refIdxL0N`, both zero / -1 for an intra or
+/// absent (outside the picture, or not yet decoded) partition, plus whether
+/// it is available, which only the rules of §6.4.11.7 and §8.4.1.3.1 read.
+/// Plain fields rather than an enum: prediction runs for most macroblocks,
+/// and comparing enum variants cost more than the median itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Neighbour {
-    Unavailable,
-    Intra,
-    Inter(Mv, u8),
+struct Neighbour {
+    mv: Mv,
+    /// `refIdxL0N`: -1 for intra and absent partitions.
+    ref_idx: i16,
+    available: bool,
 }
 
+/// `refIdxL0N` of an intra or absent partition.
+const NO_REFERENCE: i16 = -1;
+
 impl Neighbour {
-    /// Quadrant `(qx, qy)` of a neighbouring macroblock.
-    fn of(mb: Option<&MbInfo>, qx: usize, qy: usize) -> Self {
-        match mb {
-            None => Self::Unavailable,
-            Some(mb) if mb.is_intra() => Self::Intra,
-            Some(mb) => Self::Inter(mb.mvs[qy * 2 + qx], mb.ref_idx),
+    const UNAVAILABLE: Self = Self {
+        mv: Mv::ZERO,
+        ref_idx: NO_REFERENCE,
+        available: false,
+    };
+
+    /// An inter partition of the current macroblock.
+    fn inter(mv: Mv, ref_idx: u8) -> Self {
+        Self {
+            mv,
+            ref_idx: i16::from(ref_idx),
+            available: true,
         }
     }
 
-    /// `mvL0N`: zero unless an inter partition.
-    fn mv(self) -> Mv {
-        match self {
-            Self::Inter(mv, _) => mv,
-            _ => Mv::ZERO,
+    /// Quadrant `(qx, qy)` of a neighbouring macroblock.
+    fn of(mb: Option<&MbInfo>, qx: usize, qy: usize) -> Self {
+        match mb {
+            None => Self::UNAVAILABLE,
+            Some(mb) if mb.is_intra() => Self {
+                available: true,
+                ..Self::UNAVAILABLE
+            },
+            Some(mb) => Self::inter(mb.mvs[qy * 2 + qx], mb.ref_idx),
         }
     }
 
     /// Whether `refIdxL0N` equals `ref_idx`.
     fn has_ref(self, ref_idx: u8) -> bool {
-        matches!(self, Self::Inter(_, r) if r == ref_idx)
+        self.ref_idx == i16::from(ref_idx)
     }
 }
 
@@ -59,13 +76,13 @@ fn neighbour_at(
 ) -> Neighbour {
     match (qx, qy) {
         (0..=1, 0..=1) => own[(qy * 2 + qx) as usize]
-            .map_or(Neighbour::Unavailable, |mv| Neighbour::Inter(mv, ref_idx)),
+            .map_or(Neighbour::UNAVAILABLE, |mv| Neighbour::inter(mv, ref_idx)),
         (-1, 0..=1) => Neighbour::of(nb.left, 1, qy as usize),
         (0..=1, -1) => Neighbour::of(nb.above, qx as usize, 1),
         (2, -1) => Neighbour::of(nb.above_right, 0, 1),
         (-1, -1) => Neighbour::of(nb.above_left, 1, 1),
         // To the right of the macroblock: not decoded yet.
-        _ => Neighbour::Unavailable,
+        _ => Neighbour::UNAVAILABLE,
     }
 }
 
@@ -91,7 +108,7 @@ pub fn predict_mv(
     let b = at(x8, y8 - 1);
     // C is replaced by D when C is not available (§6.4.11.7).
     let c = match at(x8 + w8, y8 - 1) {
-        Neighbour::Unavailable => at(x8 - 1, y8 - 1),
+        n if !n.available => at(x8 - 1, y8 - 1),
         n => n,
     };
     // Directional prediction of 16x8 and 8x16 partitions (§8.4.1.3).
@@ -102,7 +119,7 @@ pub fn predict_mv(
         _ => None,
     };
     if let Some(n) = directional.filter(|n| n.has_ref(ref_idx)) {
-        return n.mv();
+        return n.mv;
     }
     median_prediction(a, b, c, ref_idx)
 }
@@ -128,17 +145,17 @@ pub fn predict_16x16(nb: &Neighbours<'_>, ref_idx: u8) -> Mv {
 /// exactly one does, otherwise the component-wise median.
 fn median_prediction(a: Neighbour, mut b: Neighbour, mut c: Neighbour, ref_idx: u8) -> Mv {
     // Only A available: B and C take A's values (§8.4.1.3.1).
-    if b == Neighbour::Unavailable && c == Neighbour::Unavailable && a != Neighbour::Unavailable {
+    if !b.available && !c.available && a.available {
         b = a;
         c = a;
     }
     match [a, b, c].map(|n| n.has_ref(ref_idx)) {
-        [true, false, false] => return a.mv(),
-        [false, true, false] => return b.mv(),
-        [false, false, true] => return c.mv(),
+        [true, false, false] => return a.mv,
+        [false, true, false] => return b.mv,
+        [false, false, true] => return c.mv,
         _ => {}
     }
-    let (a, b, c) = (a.mv(), b.mv(), c.mv());
+    let (a, b, c) = (a.mv, b.mv, c.mv);
     Mv {
         x: median(a.x, b.x, c.x),
         y: median(a.y, b.y, c.y),
@@ -160,10 +177,11 @@ pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
 pub fn skip_mv_from(nb: &Neighbours<'_>, mvp16: impl FnOnce() -> Mv) -> Mv {
     let a = Neighbour::of(nb.left, 1, 0);
     let b = Neighbour::of(nb.above, 0, 1);
-    if a == Neighbour::Unavailable || b == Neighbour::Unavailable {
+    if !a.available || !b.available {
         return Mv::ZERO;
     }
-    if a == Neighbour::Inter(Mv::ZERO, 0) || b == Neighbour::Inter(Mv::ZERO, 0) {
+    let still = Neighbour::inter(Mv::ZERO, 0);
+    if a == still || b == still {
         return Mv::ZERO;
     }
     mvp16()
