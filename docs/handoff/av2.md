@@ -2163,11 +2163,17 @@ reads −0.14%, the noise floor):
   families to the end of `TileCdfs`) crowd reads +0.3..+0.5% and bodycam
   +0.3%. Splitting the trellis cost cache into a plain half and a TCQ half
   changed nothing measurable (kept: the plain half stays compact).
-After the follow-up the residual is about +0.3% Jetson cycles vs a80755dd
-on crowd and bodycam (about 2× the noise floor), and pan is level; x86
-callgrind 31 f crowd 5.658G → 5.645G, byte-identical. Removing the rest
-would need the TCQ models out of `TileCdfs` (a separate set only TCQ frames
-allocate), which `Copy` scratch models and slot contexts make invasive.
+The off-path speed agent still read dc9cc899 at +0.8% cycles on crowd and
+bodycam against a parent copy, so the TCQ models now live outside the hot
+set: `TileCdfs` holds `tcq: Option<Box<TcqCdfs>>` (generated), built on
+first use by TCQ frames at the defaults of the category the context started
+from (as AVM's frame contexts carry them; unbuilt sets have nothing for
+`restart_adaptation` to move). `TileCdfs` is `Clone` rather than `Copy`
+(its users clone it where they copied). x86 31 f crowd 5.645G → 5.614G,
+byte-identical; gate 19/19 (the TCQ list plus adaptive estimates and keys
+every 6 with cross-frame contexts). Jetson cycles: see the landing
+commit; single jperf runs of min-of-5..12 rounds move ±0.6% between runs
+for the same binary, so compare averages of several runs.
 
 **Next for TCQ.** It needs about a third of its trial cost to break even
 at k 0.1. Ideas:

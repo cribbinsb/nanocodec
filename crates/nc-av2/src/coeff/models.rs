@@ -198,10 +198,10 @@ pub(super) fn base<C: SymbolCoder>(
     if family.upper {
         return match family.region {
             Region::LumaLow => coder.code_model(symbol, &t::BASE_LF_TCQ[q][tx][ctx], |m| {
-                &mut m.base_lf_tcq[tx][ctx]
+                &mut m.tcq().base_lf[tx][ctx]
             }),
             _ => coder.code_model(symbol, &t::BASE_TCQ[q][tx][ctx], |m| {
-                &mut m.base_tcq[tx][ctx]
+                &mut m.tcq().base[tx][ctx]
             }),
         };
     }
@@ -250,9 +250,12 @@ pub(super) fn base_cost_q9(
 ) -> u32 {
     let tx = tx.index();
     if family.upper {
+        let tcq = models
+            .built_tcq()
+            .expect("a TCQ frame builds its models before coding");
         return match family.region {
-            Region::LumaLow => models.base_lf_tcq[tx][ctx].cost_q9(symbol),
-            _ => models.base_tcq[tx][ctx].cost_q9(symbol),
+            Region::LumaLow => tcq.base_lf[tx][ctx].cost_q9(symbol),
+            _ => tcq.base[tx][ctx].cost_q9(symbol),
         };
     }
     match (family.region, family.last) {

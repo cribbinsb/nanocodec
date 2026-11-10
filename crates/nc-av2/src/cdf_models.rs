@@ -5,6 +5,9 @@
 //! a scratch copy of these models (`entropy::Writer` estimates), so rejected
 //! trials never touch live state. Chroma DC signs in the current subset are bypass:
 //! the separate sign plane defaults are retained for explicit future use.
+//! TCQ's second-quantizer base models are a separate [`TcqCdfs`], built
+//! only by TCQ frames: kept among the hot models they cost the default
+//! encoder about 1% Jetson cycles.
 use crate::entropy::Cdf;
 #[path = "cdf_defaults.rs"]
 mod defaults;
@@ -18,11 +21,22 @@ impl<const N: usize> Initial<N> {
         Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults")
     }
 }
+/// The coefficient CDF quantizer category of a frame base qindex (AVM `get_q_ctx`).
+fn category(qindex: u8) -> usize {
+    if qindex <= 90 {
+        0
+    } else if qindex <= 140 {
+        1
+    } else if qindex <= 190 {
+        2
+    } else {
+        3
+    }
+}
 /// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).
 /// Axes are named in field documentation; there is no pointer/value deduplication.
-/// `Copy`: a rate estimate's scratch copy is then one ~8 KiB block copy
-/// instead of a field-by-field clone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A clone is one ~8 KiB block copy (plus TCQ's models where built).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileCdfs {
     /// AVM `av2_default_txb_skip_cdfs[q][a][b][c]` (q selected at construction; a/b are array axes).
     pub skip: [[[Cdf<2>; 10]; 5]; 2],
@@ -148,24 +162,46 @@ pub struct TileCdfs {
     pub cdef_index7: Cdf<6>,
     /// AVM `default_cdef_cdf[5]` (q selected at construction; a/b are array axes).
     pub cdef_index8: Cdf<7>,
+    /// TCQ's second-quantizer base models, built on first use ([`Self::tcq`]).
+    tcq: Option<Box<TcqCdfs>>,
+    /// The quantizer category these models started from, which TCQ's take too.
+    category: u8,
+}
+/// The luma base models of TCQ's second quantizer (states 2, 3, 6 and 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcqCdfs {
     /// AVM `av2_default_coeff_base_multi_cdfs[q][a][b][1]` (q selected at construction; a/b are array axes).
-    pub base_tcq: [[Cdf<4>; 20]; 5],
+    pub base: [[Cdf<4>; 20]; 5],
     /// AVM `av2_default_coeff_base_lf_multi_cdfs[q][a][b][1]` (q selected at construction; a/b are array axes).
-    pub base_lf_tcq: [[Cdf<6>; 33]; 5],
+    pub base_lf: [[Cdf<6>; 33]; 5],
+}
+impl TcqCdfs {
+    /// Fresh normative defaults of quantizer category `q`.
+    fn new(q: usize) -> Self {
+        Self {
+            base: defaults::BASE_TCQ[q].map(|value| value.map(Initial::build)),
+            base_lf: defaults::BASE_LF_TCQ[q].map(|value| value.map(Initial::build)),
+        }
+    }
+    /// [`TileCdfs::restart_adaptation`] of these models.
+    fn restart_adaptation(&mut self) {
+        for v0 in &mut self.base {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.base_lf {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+    }
 }
 impl TileCdfs {
     /// Fresh normative defaults for one tile at the frame base quantizer.
     #[must_use]
     pub fn new(qindex: u8) -> Self {
-        let q = if qindex <= 90 {
-            0
-        } else if qindex <= 140 {
-            1
-        } else if qindex <= 190 {
-            2
-        } else {
-            3
-        };
+        let q = category(qindex);
         Self {
             skip: defaults::SKIP[q].map(|value| value.map(|value| value.map(Initial::build))),
             v_skip: defaults::V_SKIP[q].map(Initial::build),
@@ -230,13 +266,25 @@ impl TileCdfs {
             cdef_index6: defaults::CDEF_INDEX6.build(),
             cdef_index7: defaults::CDEF_INDEX7.build(),
             cdef_index8: defaults::CDEF_INDEX8.build(),
-            base_tcq: defaults::BASE_TCQ[q].map(|value| value.map(Initial::build)),
-            base_lf_tcq: defaults::BASE_LF_TCQ[q].map(|value| value.map(Initial::build)),
+            tcq: None,
+            category: q as u8,
         }
+    }
+    /// TCQ's models, at their defaults (of the category these models started
+    /// from, as AVM's frame contexts carry them) until a TCQ frame adapts them.
+    pub fn tcq(&mut self) -> &mut TcqCdfs {
+        let q = usize::from(self.category);
+        self.tcq.get_or_insert_with(|| Box::new(TcqCdfs::new(q)))
+    }
+    /// TCQ's models where a TCQ frame built them ([`Self::tcq`]).
+    #[must_use]
+    pub fn built_tcq(&self) -> Option<&TcqCdfs> {
+        self.tcq.as_deref()
     }
     /// Move every model back along its adaptation-rate schedule, keeping
     /// its probabilities: AVM `av2_reset_cdf_symbol_counters` on a
-    /// frame's final models before later frames inherit them.
+    /// frame's final models before later frames inherit them. TCQ's
+    /// unbuilt defaults have nothing to move.
     #[allow(clippy::too_many_lines)]
     pub fn restart_adaptation(&mut self) {
         for v0 in &mut self.skip {
@@ -425,15 +473,8 @@ impl TileCdfs {
         self.cdef_index6.restart_adaptation();
         self.cdef_index7.restart_adaptation();
         self.cdef_index8.restart_adaptation();
-        for v0 in &mut self.base_tcq {
-            for v1 in v0 {
-                v1.restart_adaptation();
-            }
-        }
-        for v0 in &mut self.base_lf_tcq {
-            for v1 in v0 {
-                v1.restart_adaptation();
-            }
+        if let Some(tcq) = &mut self.tcq {
+            tcq.restart_adaptation();
         }
     }
 }
@@ -455,7 +496,7 @@ mod tests {
     fn original_c_update_traces_and_reset() {
         for (q, expected) in [0, 91, 141, 191].into_iter().zip(defaults::TRACE_HASHES) {
             let mut models = TileCdfs::new(q);
-            let snapshot = models;
+            let snapshot = models.clone();
             let mut hash = 14_695_981_039_346_656_037;
             for v0 in &mut models.skip {
                 for v1 in v0 {
@@ -643,12 +684,13 @@ mod tests {
             trace(&mut models.cdef_index6, &mut hash);
             trace(&mut models.cdef_index7, &mut hash);
             trace(&mut models.cdef_index8, &mut hash);
-            for v0 in &mut models.base_tcq {
+            let tcq = models.tcq();
+            for v0 in &mut tcq.base {
                 for v1 in v0 {
                     trace(v1, &mut hash);
                 }
             }
-            for v0 in &mut models.base_lf_tcq {
+            for v0 in &mut tcq.base_lf {
                 for v1 in v0 {
                     trace(v1, &mut hash);
                 }
@@ -656,11 +698,11 @@ mod tests {
             assert_eq!(hash, expected);
             assert_ne!(models, snapshot);
             assert_eq!(TileCdfs::new(q), snapshot);
-            let mut restarted = models;
+            let mut restarted = models.clone();
             restarted.restart_adaptation();
             assert_ne!(restarted, models);
             assert_eq!(restarted.drl[0][0].inverse(), models.drl[0][0].inverse());
-            models = snapshot;
+            models = snapshot.clone();
             assert_eq!(models, snapshot);
         }
     }
@@ -674,6 +716,16 @@ mod tests {
         assert_eq!(models.dpcm_uv, uv);
         assert_eq!(models.sign[1], sign_uv);
         assert_ne!(models.dpcm_y.inverse(), models.dpcm_uv.inverse());
+    }
+    #[test]
+    fn tcq_models_start_at_their_categorys_defaults() {
+        for q in [0, 91, 141, 191] {
+            let mut models = TileCdfs::new(q);
+            assert!(models.built_tcq().is_none());
+            let built = *models.tcq();
+            assert_eq!(built, TcqCdfs::new(category(q)));
+            assert_eq!(models.built_tcq(), Some(&built));
+        }
     }
     #[test]
     fn quantizer_category_boundaries() {

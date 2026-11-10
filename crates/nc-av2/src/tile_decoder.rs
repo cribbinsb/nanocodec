@@ -159,7 +159,7 @@ pub(crate) fn decode(
     }
     let mut reader = Reader::new(data)?;
     match (params.adaptive_cdf, inherited) {
-        (true, Some(models)) => reader.adapt_from(*models),
+        (true, Some(models)) => reader.adapt_from(models.clone()),
         (true, None) => reader.enable_adaptation(params.qindex),
         (false, Some(_)) => {
             return Err(DecodeError::Unsupported(

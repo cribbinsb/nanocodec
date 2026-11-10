@@ -251,7 +251,7 @@ impl Writer {
             .expect("estimate numbers do not wrap");
         if let (None, Some(models)) = (&self.scratch, self.models.as_deref()) {
             // Live models carry estimate 0, so every copied model is stale.
-            self.scratch = Some(Box::new(*models));
+            self.scratch = Some(Box::new(models.clone()));
         }
     }
 
@@ -790,7 +790,7 @@ mod tests {
             trial
                 .model(symbol, &fixed, |m| &mut m.inter_mode[0])
                 .unwrap();
-            let models = trial.models.as_deref().copied();
+            let models = trial.models.as_deref().cloned();
             trial.start_estimate();
             for step in 0..40 {
                 trial
@@ -799,7 +799,7 @@ mod tests {
                 trial.literal(step as u32, 6).unwrap();
             }
             assert!(trial.finish_estimate() > 40.0 * 6.0);
-            assert_eq!(trial.models.as_deref().copied(), models);
+            assert_eq!(trial.models.as_deref().cloned(), models);
         }
         assert_eq!(trial.models, baseline.models);
         assert_eq!(trial.finish(), baseline.finish());

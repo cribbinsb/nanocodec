@@ -70,9 +70,8 @@ def specs():
     # strength sets, an alphabet of k + 2 symbols.
     additions += [(f'cdef_index{k + 3}', [], k + 2, f'default_cdef_cdf[{k}]') for k in range(6)]
     result.extend((*s, False) for s in additions)
-    # TCQ's second-quantizer base sets go last: only TCQ frames read them,
-    # and among the hot models they spread the default encoder's working
-    # set (Jetson cycles +0.7% on crowd 720p).
+    # TCQ's second-quantizer base sets go last: they live in their own
+    # TcqCdfs, which only TCQ frames build (see `main`).
     return sorted(result, key=lambda group: group[0].endswith('_tcq'))
 
 
@@ -144,73 +143,110 @@ def main():
         lines.append(f'pub(super) const {name.upper()}: {rust_type(f"Initial<{n}>", shape)} = {array(shape)};')
     lines.append('#[cfg(test)] pub(super) const TRACE_HASHES: [u64; 4] = [' + ', '.join(f'{h:_}' for h in hashes) + '];')
     generated = '\n'.join(lines)+'\n'
+    main_groups = [g for g in groups if not g[0].endswith('_tcq')]
+    tcq_groups = [g for g in groups if g[0].endswith('_tcq')]
+    tcq_field = lambda name: name[:-len('_tcq')]
+    def mapped(expr, depth):
+        if depth == 0: return expr+'.build()'
+        if depth == 1: return expr+'.map(Initial::build)'
+        return expr+'.map(|value| '+mapped('value',depth-1)+')'
+    def visit(root, members, action):
+        out = []
+        for field, dims in members:
+            expr = f'{root}.{field}'
+            if not dims:
+                # `restart_adaptation` takes the field by method call; `trace`
+                # wants a mutable reference.
+                out.append(action(expr if root == 'self' else '&mut ' + expr)); continue
+            expr = '&mut ' + expr
+            for depth in range(len(dims)):
+                out.append(f'for v{depth} in {expr} {{'); expr = f'v{depth}'
+            out.append(action(expr))
+            out.extend('}' for _ in dims)
+        return out
     model = ['//! Mutable per-tile AV2 models for optional within-tile adaptation.',
              '//!', '//! Models preserve AVM identities even for equal defaults. Reset for each',
              '//! tile/frame while cross-frame context is disabled. RD trials price and adapt',
              '//! a scratch copy of these models (`entropy::Writer` estimates), so rejected',
              '//! trials never touch live state. Chroma DC signs in the current subset are bypass:',
              '//! the separate sign plane defaults are retained for explicit future use.',
+             '//! TCQ\'s second-quantizer base models are a separate [`TcqCdfs`], built',
+             '//! only by TCQ frames: kept among the hot models they cost the default',
+             '//! encoder about 1% Jetson cycles.',
              'use crate::entropy::Cdf;', '#[path = "cdf_defaults.rs"] mod defaults;',
              '#[derive(Clone, Copy)] struct Initial<const N: usize> { inverse: [u16; N], rates: [u8; 3] }',
              'impl<const N: usize> Initial<N> { fn build(self) -> Cdf<N> {',
              'Cdf::new(self.inverse, self.rates).expect("independently verified AVM defaults") } }',
+             '/// The coefficient CDF quantizer category of a frame base qindex (AVM `get_q_ctx`).',
+             'fn category(qindex: u8) -> usize { if qindex <= 90 { 0 } else if qindex <= 140 { 1 } else if qindex <= 190 { 2 } else { 3 } }',
              '/// Probability models for the coded AV2 subset (coefficients TX4..TX64, modes, motion).',
              '/// Axes are named in field documentation; there is no pointer/value deduplication.',
-             '/// `Copy`: a rate estimate\'s scratch copy is then one ~8 KiB block copy',
-             '/// instead of a field-by-field clone.',
-             '#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct TileCdfs {']
-    for name, dims, n, expr, _ in groups:
+             '/// A clone is one ~8 KiB block copy (plus TCQ\'s models where built).',
+             '#[derive(Debug, Clone, PartialEq, Eq)] pub struct TileCdfs {']
+    for name, dims, n, expr, _ in main_groups:
         model += [f'/// AVM `{expr}` (q selected at construction; a/b are array axes).',
                   f'pub {name}: {rust_type(f"Cdf<{n}>", dims)},']
-    model += ['}', 'impl TileCdfs {', '/// Fresh normative defaults for one tile at the frame base quantizer.',
+    model += ['/// TCQ\'s second-quantizer base models, built on first use ([`Self::tcq`]).',
+              'tcq: Option<Box<TcqCdfs>>,',
+              '/// The quantizer category these models started from, which TCQ\'s take too.',
+              'category: u8,', '}']
+    model += ['/// The luma base models of TCQ\'s second quantizer (states 2, 3, 6 and 7).',
+              '#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct TcqCdfs {']
+    for name, dims, n, expr, _ in tcq_groups:
+        model += [f'/// AVM `{expr}` (q selected at construction; a/b are array axes).',
+                  f'pub {tcq_field(name)}: {rust_type(f"Cdf<{n}>", dims)},']
+    model += ['}', 'impl TcqCdfs {', '/// Fresh normative defaults of quantizer category `q`.',
+              'fn new(q: usize) -> Self { Self {']
+    for name, dims, _, _, quantized in tcq_groups:
+        model.append(f'{tcq_field(name)}: {mapped(f"defaults::{name.upper()}[q]", len(dims))},')
+    model += ['} }', '/// [`TileCdfs::restart_adaptation`] of these models.',
+              'fn restart_adaptation(&mut self) {']
+    model += visit('self', [(tcq_field(n), d) for n, d, *_ in tcq_groups], lambda e: f'{e}.restart_adaptation();')
+    model += ['} }']
+    model += ['impl TileCdfs {', '/// Fresh normative defaults for one tile at the frame base quantizer.',
               '#[must_use] pub fn new(qindex: u8) -> Self {',
-              'let q = if qindex <= 90 { 0 } else if qindex <= 140 { 1 } else if qindex <= 190 { 2 } else { 3 };', 'Self {']
-    for name, dims, _, _, quantized in groups:
+              'let q = category(qindex);', 'Self {']
+    for name, dims, _, _, quantized in main_groups:
         expression = f'defaults::{name.upper()}' + ('[q]' if quantized else '')
-        def mapped(expr, depth):
-            if depth == 0: return expr+'.build()'
-            if depth == 1: return expr+'.map(Initial::build)'
-            return expr+'.map(|value| '+mapped('value',depth-1)+')'
         model.append(f'{name}: {mapped(expression,len(dims))},')
-    model += ['} }',
+    model += ['tcq: None, category: q as u8,', '} }',
+              '/// TCQ\'s models, at their defaults (of the category these models started',
+              '/// from, as AVM\'s frame contexts carry them) until a TCQ frame adapts them.',
+              'pub fn tcq(&mut self) -> &mut TcqCdfs {',
+              'let q = usize::from(self.category);',
+              'self.tcq.get_or_insert_with(|| Box::new(TcqCdfs::new(q))) }',
+              '/// TCQ\'s models where a TCQ frame built them ([`Self::tcq`]).',
+              '#[must_use] pub fn built_tcq(&self) -> Option<&TcqCdfs> { self.tcq.as_deref() }',
               '/// Move every model back along its adaptation-rate schedule, keeping',
               '/// its probabilities: AVM `av2_reset_cdf_symbol_counters` on a',
-              '/// frame\'s final models before later frames inherit them.',
+              '/// frame\'s final models before later frames inherit them. TCQ\'s',
+              '/// unbuilt defaults have nothing to move.',
               '#[allow(clippy::too_many_lines)] pub fn restart_adaptation(&mut self) {']
-    for name, dims, _, _, _ in groups:
-        expr = f'&mut self.{name}'
-        if not dims:
-            model.append(f'self.{name}.restart_adaptation();')
-            continue
-        for depth in range(len(dims)):
-            model.append(f'for v{depth} in {expr} {{')
-            expr = f'v{depth}'
-        model.append(f'{expr}.restart_adaptation();')
-        model.extend('}' for _ in dims)
-    model += ['} }', '#[cfg(test)] mod tests { use super::*; use crate::entropy::Writer;',
+    model += visit('self', [(n, d) for n, d, *_ in main_groups], lambda e: f'{e}.restart_adaptation();')
+    model += ['if let Some(tcq) = &mut self.tcq { tcq.restart_adaptation(); }', '} }',
+              '#[cfg(test)] mod tests { use super::*; use crate::entropy::Writer;',
               'fn trace<const N:usize>(cdf:&mut Cdf<N>, hash:&mut u64) { let mut writer=Writer::new();',
               'for step in 0..65 { writer.symbol((step*7+step/3)%N,cdf).unwrap();',
               'for &value in cdf.inverse() { *hash=(*hash ^ u64::from(value)).wrapping_mul(1_099_511_628_211); } } }',
               '#[test] #[allow(clippy::too_many_lines)] fn original_c_update_traces_and_reset() {',
               'for (q, expected) in [0,91,141,191].into_iter().zip(defaults::TRACE_HASHES) {',
-              'let mut models=TileCdfs::new(q); let snapshot=models; let mut hash=14_695_981_039_346_656_037;']
-    for name, dims, _, _, _ in groups:
-        expr = f'&mut models.{name}'
-        for depth in range(len(dims)):
-            model.append(f'for v{depth} in {expr} {{')
-            expr = f'v{depth}'
-        model.append(f'trace({expr}, &mut hash);')
-        model.extend('}' for _ in dims)
+              'let mut models=TileCdfs::new(q); let snapshot=models.clone(); let mut hash=14_695_981_039_346_656_037;']
+    model += visit('models', [(n, d) for n, d, *_ in main_groups], lambda e: f'trace({e}, &mut hash);')
+    model += ['let tcq = models.tcq();']
+    model += [l.replace('&mut tcq.', '&mut tcq.') for l in visit('tcq', [(tcq_field(n), d) for n, d, *_ in tcq_groups], lambda e: f'trace({e}, &mut hash);')]
     model += ['assert_eq!(hash,expected); assert_ne!(models,snapshot); assert_eq!(TileCdfs::new(q),snapshot);',
-              'let mut restarted=models; restarted.restart_adaptation(); assert_ne!(restarted,models);',
+              'let mut restarted=models.clone(); restarted.restart_adaptation(); assert_ne!(restarted,models);',
               'assert_eq!(restarted.drl[0][0].inverse(),models.drl[0][0].inverse());',
-              'models=snapshot; assert_eq!(models,snapshot); } }',
+              'models=snapshot.clone(); assert_eq!(models,snapshot); } }',
               '#[test] fn equal_defaults_have_independent_state() { let mut models=TileCdfs::new(100);',
               'let uv=models.dpcm_uv; let sign_uv=models.sign[1];',
               'Writer::new().symbol(0,&mut models.dpcm_y).unwrap();',
               'Writer::new().symbol(1,&mut models.sign[0][0]).unwrap();',
               'assert_eq!(models.dpcm_uv,uv); assert_eq!(models.sign[1],sign_uv);',
               'assert_ne!(models.dpcm_y.inverse(),models.dpcm_uv.inverse()); }',
+              '#[test] fn tcq_models_start_at_their_categorys_defaults() {',
+              'for q in [0,91,141,191] { let mut models=TileCdfs::new(q); assert!(models.built_tcq().is_none());',
+              'let built=*models.tcq(); assert_eq!(built, TcqCdfs::new(category(q))); assert_eq!(models.built_tcq(), Some(&built)); } }',
               '#[test] fn quantizer_category_boundaries() {',
               'for (a,b) in [(0,90),(91,140),(141,190),(191,255)] { assert_eq!(TileCdfs::new(a),TileCdfs::new(b)); }',
               'for (a,b) in [(90,91),(140,141),(190,191)] { assert_ne!(TileCdfs::new(a),TileCdfs::new(b)); } }', '}']

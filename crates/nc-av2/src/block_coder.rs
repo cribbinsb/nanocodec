@@ -888,8 +888,15 @@ impl BlockCoder {
         let mut writer = Writer::new();
         if options.adaptive_cdf {
             match inherited {
-                Some(models) => writer.adapt_from(*models),
+                Some(models) => writer.adapt_from(models.clone()),
                 None => writer.enable_adaptation(qindex),
+            }
+            // Rate estimates price TCQ's models from a shared view, so a TCQ
+            // frame builds them before its first block.
+            if options.levels == LevelCoding::Tcq
+                && let Some(models) = writer.live_models()
+            {
+                models.tcq();
             }
             if options.estimates == EstimateModels::Frozen {
                 writer.freeze_estimates();
