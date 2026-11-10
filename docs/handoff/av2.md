@@ -858,7 +858,9 @@ VAL static_otw_homes390 +16.6%; homes390 at 600 kbps: Y −0.21 dB at −0.8%
 rate). Board vs our AV1: −0.0% (2a44c10e) → −1.6% (c43fb055) → −1.25% at
 86e78ee7, where the CPU agent's `av2.trial_distortion` 1 (d95e83ee) costs
 bodycam_airport (NEG +15.9% vs AV1) and lowlight_pp22_049 (+10.8%); that
-agent is fixing or reverting it (`reports/realboard-2026-11-10-0158.md`).
+agent reverted it to 0 (ca37473c; a fixed variant still lost ~5% on
+airport at val-proxy), so the board is back to c43fb055's −1.6%
+(`reports/realboard-2026-11-10-0158.md` shows the regression).
 Diagnosis for what is left:
 
 - Intra is level or better than AV1 (pan_jaad_0101 all-key at fixed QP:
