@@ -24,10 +24,49 @@ outputs, and PROF correction/saturation cases. Existing captured VVdeC BDOF,
 DMVR and PROF fixtures now run on every supported ISA instead of only the
 best detected ISA.
 
-This draft has not yet been built or validated. The coordinator owns the
-shared heavy-job slot. No performance claim is made. Validation must include
-native AVX2, executed SIMD128, native or cross-checked NEON, the captured
-fixtures and the parent’s full nine-stream VVC conformance gate.
+Host validation passed (2026-11-10): scoped nc-dsp/nc-checkasm all-target
+clippy with `-D warnings`; all three captured VVdeC fixture groups on scalar
+and AVX2; gate-profile checkasm with 1,083,948 AVX2 comparisons, including
+12,196 new refinement cases. Six frozen own streams and both official
+three-picture prefixes below remain hash-exact. The coordinator will run
+SIMD128/NEON checks and the full nine-stream conformance gate once on the
+combined refinement, decoder-scratch, transform and deblocking candidate.
+Those combined checks are still pending for this handoff.
+
+## Host instruction evidence
+
+Whole-process Callgrind counts against exact baseline `876d2bd7`, with output
+streamed through MD5 checks. The candidate here includes only these shared
+refinement kernels, not the separately developed decoder scratch, transform
+basis hoist or deblocking-controller changes.
+
+| Three-picture official prefix | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| 8b420_A_2 | 2,218,261,707 | 2,211,012,505 | -0.32680% |
+| 8b400_B_2 | 10,382,133,658 | 10,307,926,772 | -0.71476% |
+
+The small whole-decode changes reflect these prefixes' cost distribution.
+Inclusive counts for the same public Dsp entrypoints isolate the refinement
+operations (including their validation, dispatch and called functions):
+
+| Entrypoint | A3 baseline → candidate | B3 baseline → candidate |
+| --- | ---: | ---: |
+| vvc_bdof | 8,185,346 → 4,585,445 (-43.98%) | 30,471,081 → 17,340,523 (-43.09%) |
+| vvc_dmvr | 6,381,426 → 3,811,057 (-40.28%) | 43,673,708 → 26,471,089 (-39.39%) |
+| vvc_prof_refine | 815,616 → 271,872 (-66.67%) | 53,808,000 → 17,936,000 (-66.67%) |
+
+The baseline bilinear path was inlined, so no isolated bilinear reduction is
+claimed. These are instruction counts, not timing or broader stream claims.
+A3 MD5 is `08473f0cd2770585be70f16b5894d3aa`; B3 MD5 is
+`3fa81b1903fabb4ee13cf3dcd076cc66`.
+
+Records: `/home/mark/nanocodec-data/work/vvc-refinement-simd/host-check.log`,
+`compare.json`, `compare.log`, and baseline/candidate `.callgrind` plus
+`.annotated.txt` profiles. The baseline executable is
+`work/vvc-dec-conformance/nanocodec-scratch-baseline`, SHA256
+`baf174494662254c99dca57bc3b4cc8b1d61863141756d44b310184fdabbb573`.
+The candidate executable is `targets/vvc-refinement-simd/release/nanocodec`,
+SHA256 `10a3ee29f3475e0934fdc08ef5e229aa03defd2d4054d46931f8c7774482a391`.
 
 Separate follow-up: high-precision HEVC/VVC MC in mc/precision.rs remains
 scalar and allocates a horizontal buffer. mc/generic.rs already has a rolling

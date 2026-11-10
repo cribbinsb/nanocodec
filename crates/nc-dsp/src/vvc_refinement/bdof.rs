@@ -36,8 +36,8 @@ pub(super) unsafe fn bdof<V: I32Lanes>(size: (usize, usize), inputs: [&[i16]; 2]
                 }
             }
         }
-        for axis in 0..2 {
-            extend(&mut gradients[list][axis], width, height);
+        for axis in &mut gradients[list] {
+            extend(axis, width, height);
         }
         extend(&mut samples[list], width, height);
     }

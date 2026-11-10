@@ -8,7 +8,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     dmvr(candidate, reference, rng, report);
     optical(candidate, reference, rng, report);
 }
-fn compare<T: PartialEq>(actual: T, expected: T, kind: &str, report: &mut CheckReport) {
+fn compare<T: PartialEq>(actual: &T, expected: &T, kind: &str, report: &mut CheckReport) {
     report.cases += 1;
     if actual != expected {
         report
@@ -59,7 +59,7 @@ fn bilinear(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckR
                         &mut expected[1..=w * h],
                     );
                     candidate.vvc_dmvr_bilinear((w, h), &source, (fx, fy), &mut actual[1..=w * h]);
-                    compare(actual, expected, "bilinear phases/tail/guard", report);
+                    compare(&actual, &expected, "bilinear phases/tail/guard", report);
                 }
             }
         }
@@ -91,8 +91,8 @@ fn dmvr(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRepor
                 })
                 .collect();
             compare(
-                candidate.vvc_dmvr(size, [&first[1..], &second[1..]]),
-                reference.vvc_dmvr(size, [&first[1..], &second[1..]]),
+                &candidate.vvc_dmvr(size, [&first[1..], &second[1..]]),
+                &reference.vvc_dmvr(size, [&first[1..], &second[1..]]),
                 "search thresholds/full-range",
                 report,
             );
@@ -112,8 +112,8 @@ fn dmvr(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRepor
                     })
                     .collect();
                 compare(
-                    candidate.vvc_dmvr(size, [&first, &second]),
-                    reference.vvc_dmvr(size, [&first, &second]),
+                    &candidate.vvc_dmvr(size, [&first, &second]),
+                    &reference.vvc_dmvr(size, [&first, &second]),
                     "integer displacement/tie order",
                     report,
                 );
@@ -131,7 +131,7 @@ fn optical(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRe
                     1 => i16::MAX,
                     2 => i16::MIN,
                     3 => {
-                        if index % 2 == 0 {
+                        if index.is_multiple_of(2) {
                             i16::MIN
                         } else {
                             i16::MAX
@@ -159,8 +159,8 @@ fn optical(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRe
                 );
                 candidate.vvc_bdof((w, h), [&first[1..], &second[1..]], &mut actual[1..=w * h]);
                 compare(
-                    actual,
-                    expected,
+                    &actual,
+                    &expected,
                     "BDOF gradients/flow/clipping/guard",
                     report,
                 );
@@ -190,8 +190,8 @@ fn optical(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRe
         reference.vvc_prof_refine(&samples, &corrections, &mut expected);
         candidate.vvc_prof_refine(&samples, &corrections, &mut actual);
         compare(
-            actual,
-            expected,
+            &actual,
+            &expected,
             "PROF gradient/correction saturation",
             report,
         );
