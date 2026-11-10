@@ -455,7 +455,7 @@ fn quantize_into(
         let Some(last) = previous_nonzero(levels, size, coded, samples) else {
             return false;
         };
-        if !search.quantize(
+        let Some(chosen) = search.quantize(
             block,
             coefficients,
             &quantizer,
@@ -463,10 +463,10 @@ fn quantize_into(
             levels,
             size,
             last,
-        ) {
+        ) else {
             return false;
-        }
-        coded = CodedGroups::of(levels, size);
+        };
+        coded = chosen;
     }
     hide_signs(coefficients, levels, size, coded, &quantizer);
     true
@@ -654,6 +654,12 @@ impl CodedGroups {
             .fold(0, |mask, (index, &group)| {
                 mask | (raster >> group & 1) << index
             });
+        Self(mask)
+    }
+
+    /// The groups whose bits are set in `mask`, one per group in coding
+    /// (scan) order.
+    pub(crate) fn from_scan_mask(mask: u64) -> Self {
         Self(mask)
     }
 

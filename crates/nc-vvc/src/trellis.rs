@@ -34,6 +34,7 @@ use crate::coeff::{
     remainder_bits, rice_parameter, template_contexts,
 };
 use crate::coeff_contexts::CoeffContexts;
+use crate::recon::CodedGroups;
 use crate::scan::GROUP_SIZE;
 
 /// Side of the largest transform block.
@@ -519,7 +520,9 @@ impl TrellisQuantizer {
     /// On entry `levels` holds the plain quantiser's levels, whose last
     /// nonzero one is at scan index `last`; the search spans up to it and
     /// each coefficient's candidates sit below its level rounded to the
-    /// nearest (`block.round_up`) or its plain level. Returns whether any
+    /// nearest (`block.round_up`) or its plain level. Returns the coefficient
+    /// groups holding the chosen levels, read off as they are written (the
+    /// caller would otherwise rescan the block for them), or `None` when no
     /// level remains. One survivor (see the module comment).
     pub(crate) fn quantize(
         &mut self,
@@ -530,7 +533,7 @@ impl TrellisQuantizer {
         levels: &mut [i32],
         size: (usize, usize),
         last: usize,
-    ) -> bool {
+    ) -> Option<CodedGroups> {
         let positions = crate::scan::rect_positions(size.0, size.1);
         let step_sse = 2f32.powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
         self.candidates.clear();
@@ -557,11 +560,14 @@ impl TrellisQuantizer {
             &mut self.chosen,
         );
         self.decided.clear(places(size));
+        // Levels past `last` were zero on entry and stay so.
+        let mut groups = 0u64;
         for (i, &p) in positions[..=last].iter().enumerate() {
             let level = if i < coded { self.chosen[i] as i32 } else { 0 };
+            groups |= u64::from(level != 0) << (i / GROUP_SIZE);
             levels[p] = if coefficients[p] < 0 { -level } else { level };
         }
-        coded > 0
+        (coded > 0).then_some(CodedGroups::from_scan_mask(groups))
     }
 }
 
@@ -770,7 +776,7 @@ mod tests {
                 (8, 8),
                 last,
             );
-            assert_eq!(coded, !expect_empty);
+            assert_eq!(coded.is_some(), !expect_empty);
             if !expect_empty {
                 assert_eq!(levels, nearest);
             }
