@@ -119,8 +119,50 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
   flicker -0.02 dB, periodic-key pulse -0.36 dB balanced (3/5 worse,
   crowd +0.36). So VVC Fast beats HEVC Fast in every class, at ~1.8x its
   CPU.
-- Next Fast step: screen `decision.refine_cheap_vector` 0 alone on top of
-  the preset (Jetson -2.8%, x86 -5.1%; the biases look like the pan loser).
+- **Second Fast round** (coordinator: refinement off, SAO class reuse,
+  deblocking; the key-frame search went to the engine-partition agent).
+  Both on top of vvc-fast, staged TRAIN at k 0.6 (`logs/screen-rcv0.log`,
+  `logs/screen-sao4.log`):
+  - `decision.refine_cheap_vector` 0: proxy-6 **BETTER**, J_real -1.5% at
+    dCPU -3.5% (quality +0.6% / +0.6%; pan +1.7%, pan_jaad_0223 +2.7%),
+    pulse -0.01 dB; Jetson jperf 40 f cycles -4.3% / -5.0%. So the
+    biases, not the refinement, lost pan in FC.
+  - **`vvc.sao_search_interval`** (new, 32a4c639; default 1, exact): HEVC's
+    class reuse. Between search pictures (key and every Nth P by POC) each
+    CTU gathers statistics only for its reused luma/chroma class (3 of 12
+    statistics calls) and re-derives offsets; merges only within those
+    classes; classes committed in `commit_frame`; all-skip CTUs keep their
+    last classes. Interval 4 on vvc-fast: proxy-6 **BETTER**, J_real -2.0%
+    (quality +0.2% / -0.1%), pulse -0.00 dB; x86 -3.5%, Jetson cycles
+    -3.0% / -4.2%.
+  - Both together (F2) vs vvc-fast: Jetson user time 150 f CBR 300 crowd
+    2.92 -> 2.69 s, bodycam 3.60 -> 3.26 s (vvc-fast itself is slower on
+    this head than at d0dc83ab: 2.81 / 3.46 s); **1.71x / 1.51x HEVC Fast**
+    (1.57 / 2.16 s); x86 150 f callgrind 11.89 / 14.76 G vs vvc-fast
+    13.06 / 16.81 G, **1.87x / 1.68x HEVC Fast** (6.37 / 8.81 G). Weighted
+    2:1 about **1.66x** (was 1.79x). VAL (`logs/screen-F2-val.log`, all
+    natural clips): **BETTER, J_real -4.3%** (quality full +1.0% / low
+    +0.5%, worst class bodycam +1.8%), no guard, pulse +0.02 dB. Long GOP
+    (`logs/longgop-F2.log`, full gate, Y by thirds, F2 vs vvc-fast):
+    pan_bdd 32.87/28.01/31.24 vs 32.95/28.05/31.34, chirla
+    36.42/38.13/37.68 vs 36.37/38.29/37.74, antare 34.47/33.73/31.64 vs
+    34.49/33.75/31.66: no drift. **Both are in vvc-fast now.**
+- **Deblocking, where the 9.7M goes** (x86 vvc-fast crowd 300 kbps, one P
+  frame, `cg/fast`): `filter::apply` self 3.5M (the TU walk,
+  `deblocking_edge` lookups and the chroma gather/store), 4068 luma calls
+  of `vvc_deblock_luma_edge` at ~1400 instructions per 8-line edge (5.7M,
+  with `decide` 0.4M: the loads/transposes of p7..q7 when either side is
+  long, six lane terms stored to arrays, and blends), 5508 chroma calls
+  (1.8M). Ideas, none landed: chroma in place like luma (the
+  gather/store is most of the 3.5M self), decide from lines 0 and 3 before
+  loading the other six lines (most edges at Fast QPs filter nothing: the
+  kernel already returns early, but after the full load/transposes), and
+  the per-index `checked_add_signed` bounds checks in `inplace::index`
+  (one up-front range check would do). Each is an nc-dsp kernel change
+  with checkasm and Jetson confirmation.
+- MTT (engine-partition agent, edf8f325) is parked: its scalar rectangular
+  forward DCT (`codec_txfm/vvc_forward.rs`, plus a 4 KB zero fill per
+  call) is most of `vvc.mtt` 1's +16-26%.
 
 CPU, rate-matched (CBR 300 kbps, 150 f, crowd_mot17_09 / bodycam_bc1):
 
