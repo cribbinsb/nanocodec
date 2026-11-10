@@ -5,6 +5,12 @@ use crate::motion::Mv16;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::Dsp;
 
+const REGION_SIDE: usize = 16;
+const SEARCH_BORDER: usize = 2;
+const SEARCH_SIDE: usize = REGION_SIDE + 2 * SEARCH_BORDER;
+const BILINEAR_SIDE: usize = SEARCH_SIDE + 1;
+const OPTICAL_SIDE: usize = REGION_SIDE + 2;
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Region {
     pub delta: Mv16,
@@ -41,6 +47,10 @@ pub(crate) fn derive(
     if header.picture.motion.bdof_disabled && header.picture.motion.dmvr_disabled {
         return;
     }
+    // All search windows are at most 20×20. Reuse bounded workspaces across
+    // regions; each interpolation overwrites its complete active rectangle.
+    let mut inputs = [[0i16; SEARCH_SIDE * SEARCH_SIDE]; 2];
+    let mut pixels = [0u8; BILINEAR_SIDE * BILINEAR_SIDE];
     for unit in units {
         let n = unit.node;
         if n.width < 8
@@ -69,11 +79,10 @@ pub(crate) fn derive(
         if header.picture.motion.dmvr_disabled || !matches!(unit.inter, Some(Inter::Merge(_))) {
             continue;
         }
-        let (width, height) = (n.width.min(16), n.height.min(16));
+        let (width, height) = (n.width.min(REGION_SIDE), n.height.min(REGION_SIDE));
+        unit.dmvr.reserve((n.width / width) * (n.height / height));
         for y in (n.y..n.y + n.height).step_by(height) {
             for x in (n.x..n.x + n.width).step_by(width) {
-                let mut inputs: [Vec<i16>; 2] =
-                    std::array::from_fn(|_| vec![0; (width + 4) * (height + 4)]);
                 for (list, vector) in [first, second].into_iter().enumerate() {
                     bilinear(
                         dsp,
@@ -81,6 +90,7 @@ pub(crate) fn derive(
                         (x, y),
                         (width + 4, height + 4),
                         vector.vector,
+                        &mut pixels,
                         &mut inputs[list],
                     );
                 }
@@ -103,6 +113,7 @@ fn bilinear(
     position: (usize, usize),
     size: (usize, usize),
     vector: Mv16,
+    scratch: &mut [u8; BILINEAR_SIDE * BILINEAR_SIDE],
     out: &mut [i16],
 ) {
     let origin = (
@@ -110,7 +121,12 @@ fn bilinear(
         position.1 as i32 + (vector.y >> 4) - 2,
     );
     let (w, h) = (size.0 + 1, size.1 + 1);
-    let mut pixels = vec![0; w * h];
+    let phases = ((vector.x & 15) as usize, (vector.y & 15) as usize);
+    if let Some(window) = reference.region(origin.0 as isize, origin.1 as isize, w, h) {
+        dsp.vvc_dmvr_bilinear(size, &window, phases, out);
+        return;
+    }
+    let pixels = &mut scratch[..w * h];
     let view = reference.view();
     for (y, row) in pixels.chunks_exact_mut(w).enumerate() {
         for (x, pixel) in row.iter_mut().enumerate() {
@@ -119,12 +135,7 @@ fn bilinear(
             *pixel = view.row(sy)[sx];
         }
     }
-    dsp.vvc_dmvr_bilinear(
-        size,
-        &PlaneView::new(&pixels, w, w, h).unwrap(),
-        ((vector.x & 15) as usize, (vector.y & 15) as usize),
-        out,
-    );
+    dsp.vvc_dmvr_bilinear(size, &PlaneView::new(pixels, w, w, h).unwrap(), phases, out);
 }
 
 fn refined(mut motion: Motion, delta: Mv16) -> Motion {
@@ -163,6 +174,11 @@ pub(super) fn predict(
     let size = (block.width() >> chroma, block.height() >> chroma);
     let step = 16 >> chroma;
     let base = unit.motion.unwrap();
+    // The active rectangles vary at region boundaries, but never exceed 16².
+    // Keep both predictions, their optical-flow borders and output reusable.
+    let mut samples = [[0i16; REGION_SIDE * REGION_SIDE]; 2];
+    let mut padded = [[0i16; OPTICAL_SIDE * OPTICAL_SIDE]; 2];
+    let mut pixels = [0u8; REGION_SIDE * REGION_SIDE];
     for y in (0..size.1).step_by(step) {
         for x in (0..size.0).step_by(step) {
             let (width, height) = (step.min(size.0 - x), step.min(size.1 - y));
@@ -171,8 +187,6 @@ pub(super) fn predict(
             let region = unit.dmvr.get(index).copied();
             let motion = region.map_or(base, |r| refined(base, r.delta));
             let bdof = chroma == 0 && region.map_or(unit.bdof, |r| r.bdof);
-            let mut samples = [vec![0i16; width * height], vec![0i16; width * height]];
-            let mut padded = [Vec::new(), Vec::new()];
             for list in 0..2 {
                 let vector = motion.lists[list].unwrap();
                 let original = base.lists[list].unwrap().vector;
@@ -210,7 +224,6 @@ pub(super) fn predict(
                     &mut samples[list],
                 );
                 if bdof {
-                    padded[list].resize((width + 2) * (height + 2), 0);
                     padding(
                         reference,
                         at,
@@ -218,11 +231,10 @@ pub(super) fn predict(
                         vector.vector,
                         bounds,
                         &samples[list],
-                        &mut padded[list],
+                        &mut padded[list][..(width + 2) * (height + 2)],
                     );
                 }
             }
-            let mut pixels = vec![0; width * height];
             if bdof {
                 dsp.vvc_bdof((width, height), [&padded[0], &padded[1]], &mut pixels);
             } else {
