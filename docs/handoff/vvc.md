@@ -178,6 +178,87 @@ For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP casca
 flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
 static scaling is what kept it inside the limit here.
 
+## vvc-cpu4 (2026-11-10, worktree `vvc-cpu3`): ALF NEON, Jetson stage profile, speed levers
+
+Worktree `~/nanocodec-data/worktrees/vvc-cpu3`, target `targets/vvc-cpu3`; logs, frozen
+binaries and tools in `~/nanocodec-data/work/vvc/cpu4/` (`tools/pf.py` mean per-frame callgrind
+profile by function, `tools/stages.py` stage shares of gdb stack samples, `tools/costbatch.py`
+tune instruction cost of many configurations, `tools/screen.sh` / `chain.sh` staged k 0.1
+screens on `bins/s1`). Jetson: `~/nanocodec-data/work/vvc-cpu3/` (`mkw.sh NAME BIN CODEC
+[args]` jperf wrappers in `w/`, `cyc.sh FRAMES KBPS ROUNDS WRAPPER...` jperf on crowd /
+bodycam / static at CBR, `ident.sh A B [FRAMES] [CODEC]` stream identity, `pmp.sh BIN CODEC
+OUT` gdb stack samples with 48 frames (`pmp.py`); always under `jetson-build.sh` /
+`jetson-timed.sh`).
+
+**Landed** (bd2d48c6, f6e52ad0, 14f7e479; streams identical on x86 and NEON, VVdeC + FFmpeg 8
++ ours on all 10 conformance tests, checkasm AVX2 / NEON on the Jetson / SIMD128 under node):
+- The luma ALF kernel filters a 4-row block row per call (`Dsp::vvc_alf_filter_block_row`),
+  so coefficient vectors are built once for the four rows (AVX2 and SIMD128 hoist their
+  coefficient pairs). NEON with the dot-product extension (`vvc_alf/neon_dotprod.rs`, runtime
+  detection): samples offset to signed bytes, the 24 neighbours as six `sdot` groups gathered
+  by `tbl`, the centre weight `−2Σc` by one `smull`; `smlal` issues on one A78 vector pipe,
+  `sdot`/`tbl` on both. Jetson 64x4: 1120 -> 700 ns. Tried: two accumulators per half (same),
+  seven groups without the three-register `tbl` (732 ns).
+- The exact decision's AC-energy term takes 8x8 moments a CTB row of blocks per call.
+- Transposed NEON Gram: eight samples to one vector per value, 91 entries x 2 `smlal` per
+  eight samples (the broadcast form spent 148 lane products per sample, plus scalar stores
+  per row). Jetson 512 samples 11.2 -> 8.1 us.
+- **Jetson cycles** (jperf, CBR 600, 150 f, 3 rounds; HEVC Default from the same binary):
+  VVC -2.9% crowd / -4.2% bodycam / -2.3% static; **VVC/HEVC 2.14x / 2.12x / 1.81x ->
+  2.08x / 2.04x / 1.76x** (about 2.02x -> 1.95x). x86 tune cost -0.34%. (At CBR 600 the
+  ratio is higher than the earlier CBR 300 user-time figures.)
+
+Second landing (exact, streams identical on x86 and the Jetson):
+- `MotionGrid::get` borrows cells instead of copying them: x86 tune cost -0.19%, Jetson
+  instructions -0.25%, cycles within noise.
+- Motion grid cells store compact blocks (u16 positions, log2 sides: 84 instead of about 140
+  bytes; every CU writes one per 8x8 and every picture clears them): Jetson cycles -1.3% /
+  -1.0% / -1.5% (instructions +0.05%: a memory effect).
+- `vvc.coarse_rd_candidates` (default 0, off, identical streams): see the levers below.
+
+**Where VVC spends more than HEVC** (Jetson gdb samples, Default, CBR 600, 150 f, three
+clips; 921 VVC vs 486 HEVC samples = 1.90x; in units of HEVC's total = 100):
+
+| Stage | VVC | HEVC | extra | inside |
+|---|---|---|---|---|
+| ALF | 24.5 | 0 | +24.5 | exact decision filtering 33%, APS bank derivation (Wiener solves) 18%, statistics (Gram 14%, samples 6%), classification 9% |
+| intra search (P intra + key directions, chroma, ISP) | 23.5 | 6.8 | +16.7 | |
+| residual RD (forward/inverse, quantise, trellis, coefficient pricing) | 54.3 | 37.9 | +16.5 | 16-point forward (`fast_forward` 0) |
+| other | 18.9 | 9.3 | +9.7 | `MotionGrid::record` (1.7% of VVC: 140-byte cells per 8x8), malloc/free |
+| SAO | 11.9 | 2.5 | +9.5 | `byte_stats`; Default searches every picture (HEVC every 4th) |
+| deblocking | 7.8 | 2.5 | +5.3 | the TU walk and grid lookups as much as the kernels |
+| partition planning | 6.2 | 2.5 | +3.7 | |
+| inter search | 25.3 | 22.2 | +3.1 | |
+| key planner | 3.1 | 0.6 | +2.5 | |
+
+Key pictures alone (1-frame encodes): VVC 0.78 / 0.66 / 1.02 G cycles vs HEVC 0.21 / 0.19 /
+0.32 G (3.7x / 3.5x / 3.2x), 7.5% / 5.1% / 10.4% of a 150-frame VVC encode and about 11% of
+the VVC-HEVC gap. x86 callgrind (crowd, CBR 600, 13 frames): P 181.5 vs 93.6 M, key 2791 vs
+637 M.
+
+**Speed levers on Default** (registered params, all in VVC Fast; Jetson jperf cycles, CBR 600,
+150 f, 2 rounds, crowd / bodycam / static):
+
+| Lever | Jetson | x86 tune cost (P / key) | screen (staged TRAIN, k 0.1) |
+|---|---|---|---|
+| `vvc.fast_forward` 1 | -5.4 / -4.8 / -3.9% | -2.2% (-2.3 / -1.1) | running |
+| `vvc.sao_search_interval` 4 | -3.7 / -3.0 / -3.7% | -2.9% (-3.1 / 0) | queued |
+| `vvc.coarse_rd_candidates` 2 (new) | -3.4 / -3.2 / -1.3% (1: -3.9 / -4.0 / -1.4%) | | queued |
+| `vvc.chroma_search` 0 | -3.5 / -2.5 / -3.8% | -1.2% (-0.9 / -6.3) | queued |
+| `vvc.pre_transform_zero_scale` 2 | -2.5 / -2.1 / -1.9% | -1.2% (-1.2 / 0) | queued |
+| `vvc.sao_skip_unchanged` 1 | -2.6 / -0.5 / -2.6% | -1.4% (-1.5 / 0) | queued |
+| `vvc.rd_candidates` 4 (key) | | (Fast data: key -12%) | queued |
+| `vvc.alf_skip_unchanged` 2 | -1.2 / -3.0 / -0.6% | -1.2% (-1.2 / 0) | queued |
+| `vvc.alf_stats_row_step` 8 | -1.3 / -1.5 / -0.7% | -1.3% (-1.3 / 0) | queued |
+| `decision.codec_subpel_seed_lambdas` 0.05 | -1.2 / -0.6 / -0.4% | -0.6% (-0.6 / 0) | queued |
+
+The screens run on `bins/s2` (ffwd on `bins/s1`, identical streams), one at a time
+(`tools/chain.sh`), logs `logs/screen-NAME.{log,json}`; each winner then needs its VAL
+confirmation (`screen.sh NAME-val DCPU val PARAM`) and, for SAO/ALF, a long-GOP check.
+
+Together about -19% if additive: VVC/HEVC ~1.95x -> ~1.6x. The 1.3x bar needs more than
+these: P intra, residual RD and the ALF decision are the next structural targets.
+
 ## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
 
 Worktree `~/nanocodec-data/worktrees/vvc-depquant-alf`, frozen binaries and logs in
