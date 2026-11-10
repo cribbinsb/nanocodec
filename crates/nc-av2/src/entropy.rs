@@ -291,8 +291,9 @@ impl Writer {
     }
 
     /// Record every committed operation so that [`Self::replay`] can code
-    /// the tile again with deferred symbols filled in. Call before coding
-    /// any symbols.
+    /// the tile again with deferred symbols filled in; the recording writer
+    /// itself only adapts its models and logs. Call before coding any
+    /// symbols.
     pub(crate) fn record(&mut self) {
         self.log = Some(Vec::new());
     }
@@ -423,8 +424,10 @@ impl Writer {
             return Ok(());
         }
         let upper = if symbol == 0 { 0 } else { cdf[symbol - 1] };
-        self.code_interval(symbol, cdf.len(), upper, cdf[symbol]);
         if self.log.is_some() {
+            // A recording writer's own interval is never output: the replay
+            // codes the tile again from the log (coding it live as well was
+            // ~1.2% of the encoder's Jetson cycles).
             // Alphabets have at most 16 symbols (`validate_cdf`).
             self.log_operation(Operation::Symbol {
                 symbol: symbol as u8,
@@ -432,6 +435,8 @@ impl Writer {
                 upper,
                 lower: cdf[symbol],
             });
+        } else {
+            self.code_interval(symbol, cdf.len(), upper, cdf[symbol]);
         }
         Ok(())
     }
@@ -489,10 +494,12 @@ impl Writer {
             return Ok(());
         }
         if self.log.is_some() {
+            // Coded by the replay only (as symbols).
             self.log_operation(Operation::Literal {
                 value,
                 bits: bits as u8,
             });
+            return Ok(());
         }
         // Range is constant across bypass bits. Compose up to 16 updates before
         // normalizing; the u64 accumulator and two-byte carry flush bound this.
@@ -578,6 +585,10 @@ impl Writer {
     /// Finish the tile with AV2's minimal interval termination and carry handling.
     #[must_use]
     pub fn finish(mut self) -> Vec<u8> {
+        debug_assert!(
+            self.log.is_none(),
+            "a recording writer codes nothing live: finish it by replay"
+        );
         let mut remaining = self.pending + 10;
         let mut shift = self.pending + 16;
         let mut end = ((self.low + 0x3fff) & !0x3fff_u64) | 0x4000;
