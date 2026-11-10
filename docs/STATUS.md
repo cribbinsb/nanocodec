@@ -1,5 +1,12 @@
 # Status (updated 2026-11-08)
 
+**Periodic-key collapse fixed (2026-11-10):** static regions no longer drop
+for good after a periodic key (browser demo, waterfall 360p15 300 kbps: left
+strip AV1 26.0 -> 29.6 dB, H.264 26.5 -> 32.6, VP9 26.5 -> 31.9 after an
+off-seam key). One key path for every key plus a reuse term that refines
+still blocks a coding degraded; costs J_real +0.2..+0.4% on single-key TRAIN
+(VP9 +0.9%); see [rate-control handoff](handoff/rate-control.md).
+
 **VVC temporal layers (2026-11-10):** two- and three-layer hierarchical P
 use the shared engine, including adaptive structures and per-slot TMVP. CLI
 extraction and the temporal-layer conformance runner support VVC. All 30

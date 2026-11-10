@@ -168,7 +168,7 @@ Cause, two parts:
   residual sits under their quantizer's dead zone), so skip copied the poor
   key forever. `persist.still_boost` (at most 8 QP) was far too weak.
 
-Fix (branch `periodic-key`, rebased on d06055f7, NOT yet landed):
+Fix (branch `periodic-key`, landed 2026-11-10 on 7c2c1627):
 - One key path (`RateController::key_step`): every key after the first
   takes the finer of its budget and the inter level (times a frame reuse
   offset for codecs without block QP), within the physical buffer, the
@@ -207,37 +207,63 @@ AV1 6022 -> 19. Scheduling a key's *actual* size as its loan cost a further
 +0.8% AV1 / +0.3% H.264 (an undershooting first key no longer hands its
 unspent budget on) and was reverted.
 
-TRAIN proxy-4 J_real (k 0.1): AV1 +0.3%, H.264 -0.2%, no guard. CPU
-(callgrind, `pan_jaad_0117` 720p 31 f): H.264 +6.8%, AV1 +1.8%, mostly the
-per-cell error measurement; reusing the distortion the encoder already
-computes is the next step.
+VP9 codes block offsets through segmentation (`block-aq.md`), and the reuse
+term turned block QP on for every frame: segment ids on every block of every
+frame cost TRAIN proxy-4 J_real +2.9% (guards tripped). Now segmentation is
+on only on frames whose blocks may carry offsets (`FramePlan::block_qp`),
+and ids are coded with the frame's own tree probabilities (+1.7% with the
+last segmented frame's). With `persist.reuse=0` VP9 is byte-identical to
+before, and so is its demo case: VP9's recovery comes from the reuse term
+alone.
 
-State at handoff (2026-11-10 evening, session restart). Candidate =
-branch HEAD built into `~/nanocodec-data/targets/periodic-key-cand/nanocodec`,
-anchor = `variance-integration` d06055f7 in
-`~/nanocodec-data/targets/periodic-key-anchor/nanocodec`.
-- Done: TRAIN proxy-4 J_real (k 0.1) AV1 +0.3%, H.264 +0.3%, AV2 -0.0%,
-  no guard; conformance of CBR streams (waterfall seam and off-seam keys,
-  static_cam22, crowd_pp22_027; all six codecs) through both standard
-  decoders and ours: 24/24 pass; long single key (long_static_chirla 1800 f,
-  600 kbps, PSNR-Y per third): H.264 40.30/40.09/39.72 -> 40.28/40.06/39.75,
-  AV1 39.76/39.52/39.10 -> 39.42 mean (anchor 39.46): no drift; unit tests,
-  `static_recovery` test, clippy on nc-encoder.
-- BLOCKER: VP9 proxy-4 WORSE, J_real +2.9% on every class (static +3.4%,
-  guards). VP9 codes block offsets through segmentation
-  (`nc-vp9/src/block_qp.rs`): enabling it for frames with a few refined
-  cells costs segment-id syntax on the whole frame. Next: measure VP9 with
-  `persist.reuse=0` vs on and the segment cost per frame; likely fix is to
-  enable segmentation only on frames whose offsets are non-zero (the engine
-  already skips such frames, `BlockAq::active`), else exclude VP9 per its
-  syntax cost with the numbers.
-- Pending: HEVC and VVC proxy-4 (killed at the restart), deeper stages
-  (proxy-6, TRAIN 18 clips) and the periodic-key pulse pass for AV1/H.264,
-  then `tools/dev/land.sh` (in a memory scope).
-- Demo test inputs: `fps=15,scale=640:360` of
-  `clips/svt/excerpts/waterfall.mkv` (10 s), looped 6x (900 f); keys every
-  450 (seam) and 375 (off seam), CBR 300 kbps, 1 s buffer; left strip x
-  0-63.
+Waterfall demo, left strip PSNR-Y at landing (rebased build vs
+`variance-integration` 7c2c1627; 30 frames before the key / at the key /
+next frame / frames +30..+120):
+
+| Codec | key 375 base | key 375 new | key 450 base | key 450 new |
+|---|---|---|---|---|
+| AV1 | 30.4 / 26.2 / 26.1 / 26.0 | 30.5 / 28.2 / 29.7 / 29.6 | 30.2 / 26.2 / 26.2 / 26.0 | 30.3 / 27.0 / 29.1 / 28.6 |
+| H.264 | 30.9 / 26.8 / 26.6 / 26.5 | 30.9 / 35.0 / 33.5 / 32.6 | 30.3 / 26.8 / 26.8 / 26.5 | 30.3 / 28.8 / 29.4 / 29.2 |
+| VP9 | 29.8 / 26.9 / 26.7 / 26.5 | 29.8 / 35.5 / 33.2 / 31.9 | 29.6 / 26.9 / 26.8 / 26.5 | 29.7 / 29.5 / 29.3 / 28.7 |
+
+Screens (J_real, k 0.6 default, real-use CBR ladder, 150 f single key: they
+cannot see the fix, only its cost). AV1, H.264, HEVC against d06055f7;
+VP9, VVC rebased against 7c2c1627:
+
+| Codec | proxy-4 | proxy-6 | TRAIN 18 | guards |
+|---|---:|---:|---:|---|
+| AV1 | +0.3% | +0.2% | +0.3% | none |
+| H.264 | +0.3% | +0.6% | +0.4% | none |
+| HEVC | -0.1% | +0.2% | +0.2% | none |
+| VP9 | +0.4% | +0.9% | +0.9% | none (proxy-6: worst-1% NEG +2.6, one bodycam clip) |
+| VVC | +0.1% | +0.2% | +0.2% | none |
+| AV2 | -0.0% | | | none (earlier session) |
+
+Periodic-key pulse pass (2 s keys, one TRAIN clip per class, key PSNR-Y
+minus the median of the 8 P frames before; candidate minus anchor,
+class-balanced): AV1 -0.40 dB, H.264 -0.24 dB, VP9 -0.16 dB (static and
+crowd -0.5..-1.1 dB: the keys stand out less). Conformance: 24/24 CBR streams
+of the earlier session; VP9 after the segment change, demo key 450 (900 f),
+`static_cam22` and `crowd_pp22_027` (150 f, keys every 60): recon = vpxdec =
+ffmpeg = ours per frame; `syntax_stress --quick --codecs vp9` 64/64.
+
+CPU (callgrind, `pan_jaad_0117` 720p 31 f): H.264 +6.8%, AV1 +1.8%, mostly
+the per-cell error measurement; reusing the distortion the encoder already
+computes is the next step. VP9 still pays more than AV1 for the same
+refinements (proxy-6 +0.9% against +0.2%; at equal bytes on `pan_jaad_0117`
+400 kbps PSNR-Y -0.025 dB against -0.004): each active frame sends ~12 bytes
+of segmentation header, which explains part of it; not yet understood.
+
+For whoever lands next: `rate.periodic_key_boost_scale`,
+`rate.key_level_offset` and `rate.key_level_static_scaling` no longer exist,
+and an unknown parameter is an error. The `h264-faster3` branch's candidate
+preset (`presets/h264-faster.toml`) sets `rate.periodic_key_boost_scale =
+0.75`: drop that line and re-measure its periodic-key pulse (every key now
+takes the finer of its budget and the inter level).
+
+Demo test inputs: `fps=15,scale=640:360` of
+`clips/svt/excerpts/waterfall.mkv` (10 s), looped 6x (900 f); keys every 450
+(seam) and 375 (off seam), CBR 300 kbps, 1 s buffer; left strip x 0-63.
 
 ### Start-up lookahead sizes the first key (2026-11-09, landed)
 
