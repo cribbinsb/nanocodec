@@ -311,11 +311,14 @@ the trellis (+26% P instructions for ~1-1.5%; key frames only: no gain).
 - **ALF, fixed filter sets** (`alf.rs`, `vvc.alf`, off by default; VVdeC +
   FFmpeg bit-exact): luma classification, 7x7 diamond, virtual boundary,
   per-CTB fixed set chosen from tap-sum statistics. Probes (CBR 300, 60 f):
-  Y +0.04..+0.12 dB. Scalar it costs +121% host P instructions at QP 36
-  (filtering ~125M per 720p frame, statistics and classification the rest):
-  it needs nc-dsp SIMD kernels (filter rows, Laplacian grid, statistics)
-  before it can pay; signalled (APS) filters would add the rest of VVenC's
-  -5.7%.
+  Y +0.04..+0.12 dB. Scalar it cost +134% host P instructions; with the
+  nc-dsp ALF kernels (b0966b15; `docs/handoff/simd-kernels.md` "VVC ALF
+  kernels", streams unchanged) +23.6% host P (COST_CLIPS), +2.6% key;
+  Jetson encode cycles +22% crowd, +51% bodycam_airport (statistics ~20%
+  of bodycam cycles, filtering ~12%); our decoder +37% / +67% Jetson
+  cycles on ALF streams (it classifies only enabled CTBs: `decoder.rs`
+  passes its decisions to `alf::Analysis::new`). Signalled (APS) filters
+  would add the rest of VVenC's -5.7%.
 - **Chroma QP offset 0** (adopted; was +3): staged TRAIN BETTER, J_real
   -0.9% (PSNR-YUV -5.6%, NEG +1.6%, MS-SSIM +1.5%, **worst-1% Y +1.3%**,
   worst-1% NEG +1.5%, guard 2), no guard, pulse -0.05 dB; long GOP no drift.

@@ -215,3 +215,67 @@ instructions and cycles, h264-fast QP 39, crowd + bodycam_bc1, 60 f):
   `h264_deblock_mb_luma` / `_intra` stay in the checkasm bench for the next try.
 What is left in kernels is small (each candidate under ~0.5%); the large
 H.264 shares are decision and control code (h264-exact agent).
+
+## VVC ALF kernels (vvc-alf-simd, 2026-11-10)
+
+Worktree `~/nanocodec-data/worktrees/vvc-alf-simd`, target
+`~/nanocodec-data/targets/vvc-alf-simd`, evidence `~/nanocodec-data/work/vvc-alf-simd`:
+`identity.sh BASE CAND` (4 quick clips x QP 30/42 x {alf 0, alf 1, alf 1 + CTU 32},
+30 frames: stream hashes and our decoder's output hash), `cost.py BIN:ALF ...`
+(`tune.instruction_cost`), `hot.py CG FN` (per-instruction self cost of one
+function from a `--dump-instr=yes` callgrind file). Jetson copies under the same
+path (`bins/`, `jperf13-*.txt`, `jdec.txt`, `bodycam13.perf`).
+
+`nc-dsp/src/vvc_alf/` (scalar reference in `mod.rs`; `avx2.rs`, `neon.rs`,
+`simd128.rs`; checkasm `check_vvc_alf.rs`; benches in `bench_filters.rs`):
+
+| Kernel (`Dsp::`) | What | SIMD scheme |
+|---|---|---|
+| `vvc_alf_filter_row` | one row of the 7x7 diamond, coefficients per 4x4 block, shift 7 or 10 | AVX2: tap pairs interleaved for `vpmaddwd`, a block's coefficient pair broadcast per 128-bit half; NEON: `smlal` by lane per block, `vaddl` for a + b; SIMD128: `dot_i16x8` |
+| `vvc_alf_laplacians` | §8.8.5.3 subsampled Laplacians of a grid row, as 4-column group sums | rows picked per lane (checkerboard), abs, horizontal adds; NEON `st4` |
+| `vvc_alf_classify` | class + transpose index of a row of 4x4 blocks from group sums | 32-bit lanes, tables by byte shuffle; NEON `ld4` |
+| `vvc_alf_samples` | 16 statistics samples (every 4th column): tap sums in coefficient order + error | `ld4` / shuffle deinterleave, 8x8 transposes, per-sample byte shuffle by transpose index |
+| `vvc_alf_gram` | packed upper triangle of a class's 13x13 Gram matrix | AVX2 `vpmaddwd` on sample pairs; NEON `smlal` by constant lane; SIMD128 `dot_i16x8` on pairs |
+| `vvc_alf_dot` | 96-term i32 x i32 -> i64 (the decision) | `vpmuldq`, `smlal` s32, `extmul` |
+
+Clipping: the fixed sets use clipping index 0, the identity for 8 bit, so the
+filter takes unclipped sums. Signalled (APS) filters with clipping need a
+clipped variant of `filter_row` (and chroma 5x5 when chroma ALF exists).
+
+nc-vvc `alf.rs`: the set decision is exact integers (the old f64 code only ever
+summed integers below 2^53, so streams are byte-identical); each class
+evaluates its distinct filters once (`FilterPlan`); statistics samples are
+counted per class, then written once into per-class runs; per-set
+coefficient tables; our decoder classifies only runs of enabled CTBs
+(`Analysis::new(.., Some(decisions))`).
+
+Results (streams byte-identical with `vvc.alf` 0 and 1, CTU 64 and 32, x86 and
+Jetson; our decoder's output identical):
+
+| | old scalar ALF | now |
+|---|---|---|
+| host P instructions, COST_CLIPS (alf=0: 166.1M / 165.1M at HEAD) | 388.3M (+133.8%) | 204.0M (+23.6%) |
+| host key instructions | +14.0% | +2.6% |
+| Jetson cycles, 30 f encode, crowd 720p QP 36 (vs alf=0) | +62% | +22.2% |
+| Jetson cycles, 30 f encode, bodycam_airport | +144% | +50.7% |
+| Jetson decode cycles, ALF stream vs alf=0 stream, crowd / bodycam | +125% / +264% | +36.6% / +67% |
+| host decode instructions, crowd 10 f | 2413M | 1006M (alf=0 stream 895M) |
+
+Where the rest goes (Jetson bodycam, cycles): Gram 11.2% (37 `smlal` per
+sample: the quad-granular upper triangle), filter row 8.4%, ALF scalar code in
+`code_picture` ~5%, samples 3.9%, Laplacians 1.9%, classify 1.1%, dot 1.1%,
+apply 0.9%, plus the padded picture copy. Host crowd per frame: filter 8.3M +
+3.4M row overhead, Analysis::new 6.0M, Gram 5.8M, samples 5.3M, dot 4.1M,
+decide scalar ~10M.
+
+Next (by value):
+- Not exact, for the VVC quality agent: statistics sampling (`STATS_ROW_STEP`
+  2 -> 4 halves Gram + samples + decide, ~half the encoder ALF cost on the
+  Jetson); a gate skipping statistics and filtering on all-skip CTBs (static
+  scenes alternate ALF on/off per frame because the reference is already
+  filtered: static_chirla 170/204 CTBs on, then 78, 183, 75, ...).
+- NEON Gram column-major (8 samples per vector, exact upper triangle: ~23
+  `smlal` per sample instead of 37) after an in-kernel 16x8 transpose.
+- A 4-row filter kernel (block row): coefficient vectors and the per-call
+  checks once per 4 rows (~1-2M per 720p frame on the host).
+- Decoder: filter only, so the padded copy could cover only enabled CTB rows.
