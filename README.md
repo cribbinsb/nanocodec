@@ -16,7 +16,7 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 ## Why it exists
 
 - **Encode on the edge.** Real time on one core of an embedded ARM CPU (NVIDIA Jetson class) as well as x86.
-  Forward prediction only, no lookahead, CBR within a strict 1 s buffer, and resilience for lossy links
+  Forward prediction only, no lookahead, CBR within a 1 s buffer (the first key frame may borrow up to about 1.4 buffers and repays it over the next seconds; `rate.key_repay_seconds` and `rate.recode_overflow` make it stricter), and resilience for lossy links
   (temporal layers, long-term references, intra refresh, keyframe on request).
 - **Decode anywhere, especially the browser.** Our decoders compile to WebAssembly with SIMD, so a page can play our
   streams with no plugin and no dependence on the browser's own codecs. WASM decode is fast: on average only 1.4x
