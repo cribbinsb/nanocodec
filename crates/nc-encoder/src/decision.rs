@@ -287,7 +287,11 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             one: &distortion_of,
             four: &distortion_of_four,
         };
-        let start = distortion_of(search_mv);
+        // Kept for the ranking, which measures the search vector (a NEW
+        // candidate) again otherwise: without planner statistics (H.264)
+        // that was a second variance pass per block.
+        let search_stats = stats_of(search_mv);
+        let start = distortion(search_stats);
         let area = block.area() as f32;
         let integer = integer_probe_worth_trying(start.0, lambda, area, params)
             .then(|| best_integer_neighbor(search_mv, start.0, block, stats_of))
@@ -348,6 +352,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // The optional probe already measured this integer predictor exactly.
         let stats_of = |mv| match integer {
             Some((key, stats)) if mv == key => stats,
+            _ if mv == search_mv => search_stats,
             _ => stats_of(mv),
         };
         let new_rate_scale = params.new_rate_scale;
