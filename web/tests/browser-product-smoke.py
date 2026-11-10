@@ -59,12 +59,17 @@ try:
         # Clips come in 360p and 720p files (clips.js): the default 640x360 reads the 360p
         # one, picking a clip restarts on it, and 1280x720 switches to the 720p file.
         clip_src = "document.querySelector('#input-video').currentSrc"
-        assert page.evaluate(clip_src).endswith('/clips/tos-canal-360p.mp4')
+        assert page.evaluate(clip_src).endswith('/clips/xiph-johnny-360p.mp4')
+        # Only the default clip loads on page open: no other clip file was requested.
+        fetched = page.evaluate("performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('/clips/') && n.endsWith('.mp4'))")
+        assert all(n.endswith('/clips/xiph-johnny-360p.mp4') for n in fetched), fetched
         missing = page.evaluate("""import('./clips.js').then(({ CLIPS, clipUrl }) => Promise.all(CLIPS.flatMap(c =>
           [360, 720].map(h => fetch(clipUrl(c, h), { method: 'HEAD' }).then(r => r.ok ? null : clipUrl(c, h)))))
           ).then(urls => urls.filter(Boolean))""")
         assert not missing, missing
-        for clip_id, resolution, variant in (('svt-waterfall', '640x360', '360p'), ('svt-smoke-sauna', '1280x720', '720p')):
+        # The picker groups its clips (clips.js CLIP_GROUPS).
+        assert page.evaluate("[...document.querySelectorAll('#clip optgroup')].map(g => g.label)") == ['People', 'Motion', 'Hard texture', 'Animation']
+        for clip_id, resolution, variant in (('svt-waterfall', '640x360', '360p'), ('netflix-tango', '640x360', '360p'), ('svt-smoke-sauna', '1280x720', '720p')):
             page.locator('#resolution').select_option(resolution)
             page.locator('#clip').select_option(clip_id)
             page.wait_for_function(f"{clip_src}.endsWith('/clips/{clip_id}-{variant}.mp4')", timeout=10000)

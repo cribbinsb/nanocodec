@@ -21,6 +21,65 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## More everyday clips (2026-11-10, demo-clips3)
+
+The picker now has 26 clips in `<optgroup>`s (`CLIP_GROUPS` in `web/clips.js`: People /
+Motion / Hard texture / Animation) and opens on **Johnny** (talking head, 0.24 MB at
+360p): the demo is about live camera streaming. Only the selected clip's file is fetched;
+the product smoke test checks that page open requests only `xiph-johnny-360p.mp4` and that
+the groups are present. New sources, all from the Xiph derf page
+(<https://media.xiph.org/video/derf/>), lossless excerpts kept in
+`~/nanocodec-data/clips/xiph/excerpts/` (no full y4m was ever stored: curl was piped into
+ffmpeg, and for the 4K Netflix files only the y4m header and the needed frames were fetched
+by HTTP range):
+
+- **Public domain** (labelled so on the derf page; no per-file notes): JCT-VC/Vidyo
+  conferencing Johnny, KristenAndSara, FourPeople, vidyo1, vidyo3 (whiteboard presenter
+  walking), vidyo4 (webcam, hands). 720p60 sources, 6 s, decimated to 30 fps, CRF 22/24.
+- **SVT HD Multi Format (2006)**, own terms (use only for developing, testing and
+  presenting technology standards, no fee, documentation must travel with it): OldTownCross,
+  IntoTree (Motion), CrowdRun, ParkJoy, DucksTakeOff (Hard texture). Mark judged our use to
+  fit the terms. `SVT_MultiFormat_v10.pdf` ships in `web/clips/`; the terms are quoted
+  verbatim in ATTRIBUTION.md; the UI credit states the restriction and its tooltip
+  (`notice` in clips.js) holds §2 verbatim. 5 s, 50 → 25 fps, CRF 22/24 (easy) or 25/28.
+- **Netflix El Fuente / Chimera, CC BY-NC-ND 4.0** (Mark: the demo is non-commercial):
+  Narrator, DinnerScene, BarScene (People); Crosswalk, FoodMarket, Tango, BoxingPractice,
+  Dancers, ToddlerFountain (Motion). Because of ND each file is only a format conversion of
+  an unmodified 180-frame (3 s) excerpt: every frame kept at 59.94 fps, no crop (1280×676 and
+  640×338, letterboxed by the demo), 10 → 8 bit, H.264. Each sequence's copyright file is
+  quoted verbatim in ATTRIBUTION.md; the UI credit keeps the copyright line.
+
+`web/clips/` is now 65 MB in total. The earlier statement that no clip is in an evaluation
+set no longer holds: Johnny and FourPeople are also in `adv12` (public domain, so fine).
+
+Quick separation check (native CLI, 360p15, 300 kbps target, 600 peak, 1 s buffer, one
+keyframe, Y-PSNR dB; 90 frames for Xiph, 75 SVT, 45 Netflix, so the keyframe makes the short
+Netflix runs overshoot to 310–400 kbps for both codecs): AV1 beats H.264 on every clip by
++0.7 to +1.5 dB:
+
+| Clip | H.264 | AV1 | Δ |
+|---|---|---|---|
+| Johnny | 42.44 | 43.11 | +0.67 |
+| KristenAndSara | 40.05 | 41.14 | +1.09 |
+| FourPeople | 37.35 | 38.01 | +0.66 |
+| vidyo1 | 39.20 | 40.21 | +1.01 |
+| vidyo3 | 38.44 | 39.32 | +0.88 |
+| vidyo4 | 39.34 | 40.26 | +0.92 |
+| Narrator | 36.55 | 37.91 | +1.36 |
+| DinnerScene | 47.21 | 48.68 | +1.47 |
+| BarScene | 45.67 | 46.50 | +0.83 |
+| Crosswalk | 30.73 | 32.21 | +1.48 |
+| FoodMarket | 32.09 | 33.24 | +1.15 |
+| Tango | 29.33 | 30.22 | +0.89 |
+| BoxingPractice | 31.30 | 32.28 | +0.98 |
+| Dancers | 47.66 | 48.89 | +1.23 |
+| ToddlerFountain | 24.20 | 25.17 | +0.97 |
+| OldTownCross | 33.12 | 33.87 | +0.75 |
+| IntoTree | 32.18 | 32.92 | +0.74 |
+| CrowdRun | 22.60 | 23.95 | +1.35 |
+| ParkJoy | 22.49 | 23.17 | +0.68 |
+| DucksTakeOff | 22.42 | 23.51 | +1.09 |
+
 ## Sample clips (2026-11-10, demo-clips)
 
 `web/clips/` holds six looping H.264 sample clips, each as `<id>-360p.mp4` (read at
