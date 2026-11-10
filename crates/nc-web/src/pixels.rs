@@ -43,8 +43,9 @@ pub(crate) fn pack_i420(picture: ShownPicture<'_>, bytes: &mut Vec<u8>) {
     }
 }
 
-/// Match the harness's average of per-plane PSNR, weighted 6:1:1, capped at100dB.
-pub(crate) fn psnr(reference: &Picture, decoded: ShownPicture<'_>) -> f64 {
+/// Match the harness's average of per-plane PSNR, weighted 6:1:1, capped at
+/// 100 dB. The squared errors come from this instance's SIMD kernel.
+pub(crate) fn psnr(dsp: &Dsp, reference: &Picture, decoded: ShownPicture<'_>) -> f64 {
     let mut score = 0.0;
     for (index, weight) in [
         (PlaneIndex::Y, 6.0),
@@ -52,21 +53,22 @@ pub(crate) fn psnr(reference: &Picture, decoded: ShownPicture<'_>) -> f64 {
         (PlaneIndex::V, 1.0),
     ] {
         let a = reference.plane(index).view();
-        let b = decoded.plane(index);
-        let sum: u64 = (0..a.height())
-            .flat_map(|y| a.row(y).iter().zip(b.row(y)))
-            .map(|(&x, &y)| i64::from(i32::from(x) - i32::from(y)).pow(2) as u64)
-            .sum();
+        let sum = dsp.sse(&a, &decoded.plane(index));
         let mse = sum as f64 / (a.width() * a.height()) as f64;
         let value = if sum == 0 {
-            100.0
+            MAX_PSNR_DB
         } else {
-            (10.0 * (65025.0 / mse).log10()).min(100.0)
+            (10.0 * (PEAK_SQUARED / mse).log10()).min(MAX_PSNR_DB)
         };
         score += weight * value;
     }
     score / 8.0
 }
+
+/// PSNR of identical planes, and the cap of every plane's PSNR.
+const MAX_PSNR_DB: f64 = 100.0;
+/// The squared 8-bit peak, 255^2.
+const PEAK_SQUARED: f64 = 65025.0;
 
 #[cfg(test)]
 mod tests {
@@ -84,7 +86,29 @@ mod tests {
         assert_eq!(p.plane(PlaneIndex::Y).view().row(0), [235; 4]);
         to_rgba(&Dsp::new(), ShownPicture::whole(&p), &mut rgba);
         assert!(rgba.as_chunks::<4>().0.iter().all(|c| *c == [255; 4]));
-        assert_eq!(psnr(&p, ShownPicture::whole(&p)), 100.0);
+        assert_eq!(psnr(&Dsp::new(), &p, ShownPicture::whole(&p)), 100.0);
+    }
+
+    #[test]
+    fn psnr_weights_planes_six_one_one() {
+        let mut reference = Picture::new(4, 4, 0).unwrap();
+        from_rgba(&Dsp::new(), &[0; 64], &mut reference);
+        let mut decoded = reference.clone();
+        // Every luma sample off by one: luma MSE 1, chroma exact.
+        for y in 0..4 {
+            decoded
+                .plane_mut(PlaneIndex::Y)
+                .view_mut()
+                .row_mut(y)
+                .fill(17);
+        }
+        let luma = 10.0 * PEAK_SQUARED.log10();
+        let expected = (6.0 * luma + 2.0 * MAX_PSNR_DB) / 8.0;
+        let measured = psnr(&Dsp::new(), &reference, ShownPicture::whole(&decoded));
+        assert!(
+            (measured - expected).abs() < 1e-9,
+            "{measured} vs {expected}"
+        );
     }
 
     #[test]

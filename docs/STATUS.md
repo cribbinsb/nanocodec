@@ -306,7 +306,9 @@ profile pass MD5-exact (`tools/ci/h264_conformance.sh`; details in
 The static browser demo supports webcam, local video and a built-in scene, with
 two independently configured codec/QP/preset/keyframe pipelines. It displays
 actual decoded pixels, bitrate, encode/decode wall time and PSNR, and downloads
-Annex-B or IVF streams. Native `nanocodec decode` reads those saved streams.
+Annex-B or IVF streams. Each view encodes and decodes in its own pair of workers on
+pipelined frames (up to three in flight), so delivered fps follows the slowest
+worker, which the page names (2026-11-10, demo-pipeline). Native `nanocodec decode` reads those saved streams.
 Build and usage: `web/README.md`, `crates/nc-cli/README.md`. Validation and
 continuation details: `docs/handoff/browser-demo.md`. This completes the initial
 subset-decoder/browser integration milestone, not the encoder performance goals.

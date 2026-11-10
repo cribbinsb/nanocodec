@@ -22,13 +22,23 @@ try:
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.add_init_script('''window.workerFrames=[];window.workerConfigs=[];
+        # Each view has an encode and a decode worker (pipeline.js), created in that
+        # order. The hook records the decoded frames, the encoder configs, which
+        # worker posts what to the page, and the most frames one view has had in flight.
+        page.add_init_script('''window.workerFrames=[];window.workerConfigs=[];window.workerScripts=[];
+          window.pagePosts=new Set();window.maxInFlight=0;const views=[];
           const Original=Worker;window.Worker=class extends Original {
-            constructor(...args){super(...args);this.addEventListener('message', e=>{
-              const d=e.data;if(d.held)window.heldFrames=(window.heldFrames||0)+1;
-              if(d.pixels)window.workerFrames.push({key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous});
+            constructor(url,...args){super(url,...args);const script=String(url).split('/').pop();
+              window.workerScripts.push(script);
+              if(script==='encode-worker.js')views.push(this.view={sent:0,received:0});else this.view=views.at(-1);
+              this.addEventListener('message', e=>{
+              const d=e.data;window.pagePosts.add(script+':'+d.type);if(d.held)window.heldFrames=(window.heldFrames||0)+1;
+              if(d.type==='frame')this.view.received++;
+              if(d.pixels)window.workerFrames.push({key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous,psnr:d.psnr});
             });}
-            postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);super.postMessage(d,...rest);}
+            postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);
+              if(d.type==='frame'){this.view.sent++;window.maxInFlight=Math.max(window.maxInFlight,this.view.sent-this.view.received);}
+              super.postMessage(d,...rest);}
           };''')
         # Headless Chromium has only software GL (SwiftShader), which the automatic
         # choice refuses: ask for WebGL2 explicitly to exercise the GL display.
@@ -41,6 +51,14 @@ try:
         # then deliver it with frame 1.
         assert page.evaluate('window.heldFrames') == 2
         assert page.evaluate('window.workerFrames.filter(f => f.previous).length') == 2
+        # Two workers per view; packets pass from encoder to decoder over a
+        # MessageChannel, so the encode workers post nothing but 'ready' to the page.
+        assert sorted(page.evaluate('window.workerScripts')) == ['decode-worker.js', 'decode-worker.js', 'encode-worker.js', 'encode-worker.js']
+        assert page.evaluate("[...window.pagePosts].filter(p => p.startsWith('encode-worker.js:'))") == ['encode-worker.js:ready']
+        # PSNR comes from the decode worker for every frame.
+        assert page.evaluate('window.workerFrames.every(f => f.psnr > 20)')
+        # The session line names the busiest worker.
+        page.wait_for_function(r"/fps delivered · (keeping up, slowest|limited by) (encode|decode) [AB] \(\d+ ms\)/.test(document.querySelector('#session-stats').textContent)", timeout=10000)
         autostart_configs = page.evaluate('window.workerConfigs')
         assert all(c['targetKbps'] == 300 and c['keyInterval'] == 30 * c['fps'] for c in autostart_configs)
         # Headless Chromium on SwiftShader loses new GL contexts once and restores them ~1 s later.
@@ -76,6 +94,11 @@ try:
             width = int(resolution.split('x')[0])
             before = page.evaluate('window.workerFrames.length')
             page.wait_for_function(f'window.workerFrames.slice({before}).filter(f => f.width === {width}).length >= 4', timeout=60000)
+            # Both views show the same frame: they are released together, by frame id.
+            for _ in range(3):
+                badges = page.locator('.frame-badge').all_inner_texts()
+                assert badges[0].split('#')[-1] == badges[1].split('#')[-1], badges
+                page.wait_for_timeout(100)
         # Advanced (collapsed by default) offers what each codec supports: A is H.264, B AV1.
         assert page.evaluate("[...document.querySelectorAll('details.advanced')].every(d => !d.open)")
         for i in range(2):
@@ -125,7 +148,7 @@ try:
         assert not errors, errors
         assert page.locator('.rate-status').nth(0).inner_text().startswith('Target 300 kbps')
         page.locator('#pause').click()
-        page.wait_for_timeout(500)  # allow the one in-flight pair to complete
+        page.wait_for_timeout(500)  # allow the frames in flight to complete
         frozen = page.locator('.frame-count').all_inner_texts()
         page.wait_for_timeout(600)
         assert page.locator('.frame-count').all_inner_texts() == frozen
@@ -203,7 +226,10 @@ try:
         page.locator('#resolution').select_option('640x360')
         page.wait_for_function('window.workerFrames.some(x=>x.width===640 && x.height===360)', timeout=60000)
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
-        summary = {'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
+        # The queue stays bounded (pipeline.js MAX_FRAMES_IN_FLIGHT).
+        max_in_flight = page.evaluate('window.maxInFlight')
+        assert 1 <= max_in_flight <= 3, max_in_flight
+        summary = {'status':'pass','max_frames_in_flight':max_in_flight,'browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
                    'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'advanced_overrides':True,'clip_variants':True}

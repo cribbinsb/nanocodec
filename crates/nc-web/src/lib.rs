@@ -373,6 +373,9 @@ pub struct BrowserDecoder {
     /// for last), reused across frames so the display path allocates nothing
     /// per frame.
     display: Vec<u8>,
+    /// The source frame `psnr` converts and compares against, reused
+    /// across frames (no border: it is never predicted from).
+    reference: Option<Picture>,
 }
 
 #[wasm_bindgen]
@@ -396,6 +399,7 @@ impl BrowserDecoder {
             inner,
             dsp: nc_dsp::Dsp::new(),
             display: Vec::new(),
+            reference: None,
         })
     }
 
@@ -462,6 +466,34 @@ impl BrowserDecoder {
         Ok(self.display.as_ptr() as usize)
     }
 
+    /// PSNR-YUV of the latest decoded frame against the RGBA source frame it
+    /// was coded from, which is converted here exactly as the encoder
+    /// converts its input (6:1:1 weighting, `BrowserEncoder::quality`). The
+    /// demo computes it in the decode worker, off the encoder's path.
+    /// # Errors
+    /// Rejects calls made before a frame has been decoded, and a source
+    /// whose byte count differs from the decoded frame's.
+    pub fn psnr(&mut self, rgba: &[u8]) -> Result<f64, JsValue> {
+        let (width, height) = (self.width(), self.height());
+        if width == 0 {
+            return Err(js_error("No decoded frame"));
+        }
+        if rgba.len() != width * height * 4 {
+            return Err(js_error(
+                "Source frame dimensions differ from the decoded frame",
+            ));
+        }
+        let mut reference = match self.reference.take() {
+            Some(p) if (p.width(), p.height()) == (width, height) => p,
+            _ => Picture::new(width, height, 0).map_err(js_error)?,
+        };
+        pixels::from_rgba(&self.dsp, rgba, &mut reference);
+        let decoded = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
+        let score = pixels::psnr(&self.dsp, &reference, decoded);
+        self.reference = Some(reference);
+        Ok(score)
+    }
+
     /// Visible width of the latest decoded frame, or zero before the first frame.
     #[must_use]
     #[wasm_bindgen(getter)]
@@ -499,7 +531,7 @@ impl BrowserEncoder {
         if (self.source.width(), self.source.height()) != (decoded.width(), decoded.height()) {
             return Err(js_error("Decoded frame dimensions differ from the source"));
         }
-        Ok(pixels::psnr(&self.source, decoded))
+        Ok(pixels::psnr(&self.dsp, &self.source, decoded))
     }
 }
 

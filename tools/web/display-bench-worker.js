@@ -1,5 +1,5 @@
 // Decoder side of the browser display benchmark (display-bench.py): decodes one
-// packet per request and hands the frame over as the demo worker does (web/worker.js):
+// packet per request and hands the frame over as the demo worker does (web/decode-worker.js):
 // packed I420 for a WebGL view or RGBA converted in WASM for the CPU path, copied
 // out of WASM memory into a reused buffer and transferred to the page.
 import init, { BrowserDecoder } from '../../web/pkg/relaxed/nc_web.js';

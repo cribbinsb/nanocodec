@@ -3661,6 +3661,40 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// Sum of squared differences between two equally sized planes (the
+    /// browser demo's PSNR).
+    ///
+    /// # Panics
+    ///
+    /// If the planes differ in size.
+    #[must_use]
+    pub fn sse(&self, a: &PlaneView<'_>, b: &PlaneView<'_>) -> u64 {
+        assert!(
+            (a.width(), a.height()) == (b.width(), b.height()),
+            "sse: {}x{} and {}x{} planes",
+            a.width(),
+            a.height(),
+            b.width(),
+            b.height()
+        );
+        let mut sum = 0;
+        for y in 0..a.height() {
+            for (a, b) in a
+                .row(y)
+                .chunks(convert::MAX_SSE_ROW)
+                .zip(b.row(y).chunks(convert::MAX_SSE_ROW))
+            {
+                // SAFETY: the chunks are equally long and at most
+                // MAX_SSE_ROW samples (kernel contract); the table matches a
+                // supported ISA.
+                sum += u64::from(unsafe { (self.convert.sse_row)(a, b) });
+            }
+        }
+        sum
+    }
+}
+
+impl Dsp {
     /// VP9 quantization of `coefficients` into `levels`: index 0 at `dc`,
     /// the rest at `ac` (`vp9_quant` module docs). Returns whether any level
     /// is nonzero. Coefficients must satisfy `|c| < 2^16`; larger values give

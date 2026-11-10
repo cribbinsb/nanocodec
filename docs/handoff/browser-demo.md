@@ -21,6 +21,54 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Pipelined workers (2026-11-10, demo-pipeline)
+
+Delivered fps used to be 1 / (slowest view's encode + decode + PSNR + transfer): one
+worker per view did all three serially and the page waited for both views before
+capturing the next frame. Now (`web/pipeline.js`, `encode-worker.js`, `decode-worker.js`):
+
+- **Two workers per view.** The encode worker posts each packet, with its RGBA source
+  buffer, straight to the view's decode worker over a `MessageChannel`. The decode worker
+  decodes, scores PSNR and posts the display pixels and all timings to the page; the
+  source buffer returns to the page with the result. The start-up lookahead (frame 0 held
+  for frame 1) is unchanged; the held marker also goes through the decode worker, so
+  results reach the page in order.
+- **Pipelining.** Up to `MAX_FRAMES_IN_FLIGHT` = 3 frames are in flight. Results are
+  matched by frame id and released in capture order only when both views have decoded a
+  frame, so both views always show the same source frame (the smoke test checks the
+  badges' frame numbers). While the queue is full the page captures nothing; the next
+  completion re-arms capture, so a slow pipeline lowers fps rather than adding latency.
+- **PSNR** moved off the encoder: `BrowserDecoder.psnr(rgba)` converts the source exactly
+  as the encoder does and sums squared errors with a new nc-dsp kernel
+  (`Dsp::sse`, `convert::sse_row`: scalar + SIMD128, AVX2/NEON tables use scalar; checkasm
+  `check_display`). 720p: SSE 1.8 ms scalar -> 0.13 ms; the whole call is ~2 ms, mostly
+  the 3.7 MB RGBA copy into WASM and the conversion, in the (non-limiting) decode worker.
+  `BrowserEncoder.quality` stays (node smoke tests) and uses the same kernel; the VVC node
+  smoke checks both agree.
+- **Reporting.** The session line adds "limited by encode B (38 ms)" (busiest of the four
+  workers: encode, or decode + PSNR + display hand-off) when delivery is more than 5 %
+  below target, else "keeping up, slowest ...".
+
+Before/after (headless Chromium 148, CPU display path, A H.264 / B AV1 Default, 300 kbps
+CBR, Johnny clip; delivered fps over 8 s after 3 s warm-up; two interleaved rounds; load
+26-34 on the 5950X, so noisy; the 60 fps target was injected into the picker to show
+capacity):
+
+| Size | Target | before (r0 / r1) | after (r0 / r1) |
+|---|---:|---:|---:|
+| 640x360 | 30 | 29.8 / 28.6 | 29.6 / 30.0 |
+| 640x360 | 60 | 35.1 / 25.1 | 45.8 / 56.2 |
+| 1280x720 | 30 | 8.1 / 12.6 | 14.7 / 22.1 |
+| 1280x720 | 60 | 8.6 / 16.3 | 16.9 / 21.0 |
+
+AV1 encode (B) is the limiter everywhere (720p: 31-47 ms). At 720p the delivered rate is
+still ~20-25 % below 1000 / encode-B ms: the page's own work (720p `getImageData`, two
+3.7 MB source copies, `putImageData` on the CPU path) is now a visible share; moving
+capture to `VideoFrame.copyTo` / transferring one buffer, or a GPU display, is the next
+step. The "limited by" verdict uses the cumulative delivered rate (as the fps figure does),
+so start-up can make it say "limited" briefly while the rate is at target. Script:
+`measure.py` (Playwright) was a scratch tool, not kept.
+
 ## Longer clips: 10 s minimum (2026-11-10, demo-clips4)
 
 **Rule (Mark): every sample clip is at least 10 s where its source allows;** a shorter

@@ -126,7 +126,7 @@ tests, and `syntax_stress.py --quick` (256/256 streams match every decoder).
 ## Relaxed SIMD (second module)
 
 `tools/web/build.sh` builds `web/pkg/` (SIMD128) and `web/pkg/relaxed/`
-(`+simd128,+relaxed-simd`); `web/worker.js` loads the relaxed one when
+(`+simd128,+relaxed-simd`); each demo worker (`web/encode-worker.js`, `web/decode-worker.js`) loads the relaxed one when
 `WebAssembly.validate` accepts a one-instruction relaxed-swizzle probe (Chromium
 148 and node 22 do). Only `crates/nc-dsp/src/simd/simd128.rs` differs between the
 builds (module `relaxed`): lane selects use `relaxed_laneselect` (exact: every mask is

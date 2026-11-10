@@ -1,6 +1,6 @@
-//! The browser demo's pixel conversions against the scalar kernels: I420 to
-//! RGBA (canvas path) and RGBA to I420 (encoder input), with odd sizes,
-//! strides and extreme samples.
+//! The browser demo's pixel kernels against the scalar ones: I420 to RGBA
+//! (canvas path), RGBA to I420 (encoder input) and plane SSE (PSNR), with
+//! odd sizes, strides and extreme samples.
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
 use crate::rng::Rng;
 use nc_common::{PlaneView, PlaneViewMut};
@@ -16,6 +16,7 @@ pub(crate) fn check(
     for _ in 0..iterations {
         check_i420_to_rgba(candidate, reference, rng, report);
         check_rgba_to_i420(candidate, reference, rng, report);
+        check_sse(candidate, reference, rng, report);
     }
 }
 
@@ -96,6 +97,31 @@ fn check_rgba_to_i420(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
     if run(candidate) != run(reference) {
         report.failures.push(format!(
             "{} rgba_to_i420 {w}x{h} stride={stride} chroma_stride={chroma_stride}: outputs differ",
+            candidate.isa()
+        ));
+    }
+}
+
+/// Largest SSE plane width tried: several 16-sample iterations and every tail.
+const MAX_SSE_WIDTH: usize = 80;
+/// Largest SSE plane height tried.
+const MAX_SSE_HEIGHT: usize = 4;
+
+fn check_sse(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let (w, h) = (1 + rng.below(MAX_SSE_WIDTH), 1 + rng.below(MAX_SSE_HEIGHT));
+    let stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+    let mut plane = || {
+        (0..(h - 1) * stride + w)
+            .map(|_| extreme_byte(rng))
+            .collect::<Vec<u8>>()
+    };
+    let (a, b) = (plane(), plane());
+    let view = |data| PlaneView::new(data, stride, w, h).expect("buffer fits");
+    let (a, b) = (view(&a), view(&b));
+    report.cases += 1;
+    if candidate.sse(&a, &b) != reference.sse(&a, &b) {
+        report.failures.push(format!(
+            "{} sse {w}x{h} stride={stride}: sums differ",
             candidate.isa()
         ));
     }

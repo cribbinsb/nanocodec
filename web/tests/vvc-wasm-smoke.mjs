@@ -43,6 +43,8 @@ function roundTrip(encoder, decoder, width, height, frames) {
     assert.equal(decoder.width, width);
     assert.equal(decoder.height, height);
     assert.equal(decoder.decoded_i420().length, width * height * 3 / 2);
+    // The demo's decode worker scores against the RGBA source itself (decode-worker.js).
+    assert.equal(decoder.psnr(rgba), encoder.quality(decoder), `${width}x${height} decoder-side PSNR`);
     psnr.push(encoder.quality(decoder));
   }
   return psnr;
@@ -65,6 +67,11 @@ for (const [width, height] of [[65, 64], [64, 65]]) {
   assert.throws(() => new BrowserEncoder('vvc', width, height, 22, 30, 900, 'default'), /multiples of 2/);
 }
 assert.throws(() => new BrowserEncoder('vvc', 64, 64, MAX_QP + 1, 30, 900, 'default'), /quantizer|quantiser/i);
+{
+  const fresh = new BrowserDecoder('vvc');
+  assert.throws(() => fresh.psnr(new Uint8Array(4 * 64 * 64)), /No decoded frame/);
+  fresh.free();
+}
 
 const encoder = new BrowserEncoder('vvc', 128, 96, 27, 30, 900, 'default');
 const decoder = new BrowserDecoder('vvc');
