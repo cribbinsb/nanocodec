@@ -186,6 +186,14 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
   or margin 200 + `vvc.angular_candidates` 2 (+0.35% / -14.6%). Keys are
   ~8% of a 150-frame Fast encode, so expect ~-1% CPU; screen on top of
   vvc-fast at k 0.6 (TRAIN staged, then VAL, long GOP). Not screened yet.
+  Measured on vvc-fast (engine-partition agent, x86, QP 36, 720p): Fast
+  already has `rd_candidates` 4, so margin 200 + flat-stop 4 cuts a key by
+  only 6.6% (crowd) / 3.7% (pan): about -0.3% of a 150-frame encode, at
+  key-only BD-YUV +0.15% (30 TRAIN clips, Fast as anchor). The stronger
+  flat-stop 6 + margin 100 + `angular_candidates` 2: key -18.5% / -12.2%,
+  about -0.9% of the encode, at key BD-YUV +0.59%. At k 0.6 both come out
+  about neutral (Default's VAL turned key BD +0.23% into J_real +0.2%), so
+  they were not screened; better to spend the time on the P frames.
 - MTT (engine-partition agent, edf8f325) is parked: its scalar rectangular
   forward DCT (`codec_txfm/vvc_forward.rs`, plus a 4 KB zero fill per
   call) is most of `vvc.mtt` 1's +16-26%.
