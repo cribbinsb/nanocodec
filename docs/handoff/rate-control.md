@@ -211,6 +211,57 @@ on it and HEVC's bootstrap undershoots it, so VP9's key is not oversized.
 Shrinking crowd keys lost before (blanket cap +2..+11%, VP9 bootstrap 0.04
 +4%); the VP9-vs-HEVC crowd gap is more likely in the inter frames.
 
+### Short-clip overspend is the first key's loan (2026-11-10, rc-startup, no RC change)
+
+Observation: 5 s at 360p15 300 kbps (target 187.5 KB) codes 206-212 KB with
+all six codecs; SVT-AV1 rtc (`--buf-sz 1000 --buf-initial-sz 600`) 188-191 KB.
+Per-second bytes (waterfall, 75 f, H.264; AV1/VVC alike):
+77 / 31 / 33 / 33 / 33 KB against 37.5. The first key is 49.8 KB (398 kbit,
+1.33 buffers: the plan was the 320 kbit physical room, the overshoot is the
+first frame's model guess, accepted under `rate.recode_overflow` 1.4), and
+the first-GOP boost (8 x 2.5) is a loan repaid over `rate.key_repay_seconds`
+(10 s): 34 kbit/s of repayment, so after 5 s about 168 kbit (21 KB) is
+still owed. That residue is the whole overspend. Steady state has no bias
+(seconds 2-5 sit exactly at uniform minus the repayment) and the start QP
+is not the cause. 720p30 600 kbps 150 f: crowd_mot17_09 +3.4% (H.264) /
++5.5% (AV1), static_meva_hospital +5.0/+5.3%, pan_jaad_0117 +1.3/+2.2%
+(the motion lookahead already caps its key).
+
+Remedies, AV1 real-use staged screen at k 0.1 (anchor = current default):
+
+| candidate | 5 s spend (waterfall, 6 codecs) | screen |
+|---|---|---|
+| receiver preload 0.6 (SVT's 600/1000): buckets start 0.4 full, first key <= 0.6 buffers | +4.6..+5.4% | proxy-4 J_real +4.9%, static +10.9%: WORSE |
+| `rate.key_repay_seconds` 3 | -0.7..+0.4% | proxy-6 J_real +2.2%, static +5.8%, worst-1% +4.6%: WORSE |
+| `rate.key_repay_seconds` 5 | -1.0..0% | proxy-6 J_real +1.2%, 6/6 clips worse: stopped |
+| preload 0.6 + repay 3 | -0.7..+0.4% | not screened (both parts lose) |
+| keys re-code at 1.0 buffer (`recode_overflow` 1.0, inter 1.4) | unchanged +10..+13% | stopped: the key shrinks to 262 kbit but the P frames refill the strict bucket to the same 1.33 peak |
+
+Every way of spending less in the first seconds costs achieved-rate BD,
+monotonically in how fast the loan is repaid: the first key's bits keep
+paying for the whole window (the 2.5x first-key boost was adopted for
+that). The preload code is kept as
+`work/ratecontrol/rc-startup/initial-buffer-preload-wip.patch`. Long GOP
+(static chirla, 1800 f, H.264 600 kbps, single key): repay 3 s gives the
+same rate (+0.0 vs +0.3%), PSNR-Y -0.34 dB over the first 10 s, -0.03 dB
+after.
+
+Not fixed and open: the strict (target-drained) 1 s bucket peaks at 1.33
+buffers in the first second at 360p15 300 kbps (`nceval` overrun frames:
+anchor 9 on proxy-4/6, 0 with repay 3, 2 with repay 5). The physical
+constraint the controller enforces is the peak-drained bucket (2x target)
+plus the 1.4 re-code tolerance, not the strict 1 s buffer. Holding that
+strictly means budgeting inter frames against the strict bucket after a
+key, which is the same trade as faster repayment. The decision needed is
+whether short-window spend (the browser demo) outranks achieved-rate BD;
+with this data the default stays.
+
+The CLI and C API default buffer was 500 ms (no recorded reason) while the
+browser, README and harness use 1000 ms; now 1000 ms. AV2 at 600 kbps on
+`crowd_mot20_02` (150 f): 17 inter re-codes at 500 ms, 0 at 1000 ms;
+repay 3 s also removes all 17 at 500 ms (the post-key P frames plan
+smaller), but it is the rejected trade above.
+
 ### Quality ceiling: targets are ceilings (2026-11-08)
 
 Policy (Mark): the CBR target is a ceiling; bits that stop buying quality are
