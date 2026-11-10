@@ -745,11 +745,43 @@ Our streams (MD5s identical): Jetson instructions vs f2f7ed68 crowd
 Note: `tools/dev/land_guard.py` refuses any edit inside the
 `ChromaSmooth`/`TxContexts` block of `block_info.rs` until ~2026-11-30
 (41db64cf added it as one hunk whose context also ends the file), so the
-per-tile transform-context reset re-creates `TxContexts` instead.
+per-tile transform-context reset re-creates `TxContexts` instead. The
+same happens for edits inside `predict_compound`/`predict_one_of_two`
+(`tile/inter_pred.rs`, 1dbf0fc3): put new tests in the functions they
+call (here `global_warp`) until ~2026-11-30.
 
-Remaining 4: svc-L2T1-2 and L2T2-2 need scaled references (a 640x360
-base layer predicts the 1280x720 one; the nc-dsp MC kernel already takes
-`Av1McAxis` steps, so the decoder needs §7.11.3.3 `xScale`/`startX`/
-`xStep`, reference-sized clamping in `PlaneReference`/`gather`, no warp
-for scaled references, and motion-field projection skipping references
-of another size); palette (monochrome) and palette + intrabc.
+Slice 2b (174/176): scaled references. A reference of another size
+than the frame (`InterTools::scales`: the `Av1ScaleSizes` of each
+reference whose `xScale`/`yScale` is not one, from
+`tile/reference.rs::scale_sizes`; within 2x down / 16x up, else
+malformed) is read at
+§7.11.3.3 positions and steps (nc-dsp `av1_scale_position`, through
+`PlaneReference::window`; the MC kernels already took `Av1McAxis`
+steps, scalar for scaled), clamped at its own size, and is never warped
+(local or global; `read_motion_mode` drops `WARPED_CAUSAL` for it, as
+the spec's `is_scaled` test). The translation fast path sends scaled
+references to the general per-plane path (`predict_scaled`), so the
+common case keeps its unscaled window set-up. svc-L2T1-2 and L2T2-2
+pass (a 640x360 base layer predicts the 1280x720 one); aomenc streams
+with `--resize-mode=1` (inter frames at 1/2 and 4/5 of the key frame,
+and larger than it), `--superres-mode=1` (denominators 10, 16) and
+OBMC/warp enabled match aomdec. Odd frame sizes are still rejected
+(`subset.rs`, "AV1 odd frame size"; random resize hits them).
+Our streams (MD5s identical): Jetson instructions vs f2f7ed68 crowd
+-0.30%, pan -0.72%, static -0.94% (+0.13-0.15% over 2a: the `is_scaled`
+tests); cycles (min of 3, ~0.5% noise) crowd +0.0%, pan -0.5%, static
++0.4 to +0.8% (static cycles have read +0.1 to +0.8% since slice 1
+while its instructions are ~1% below: worth a closer look with more
+rounds). Callgrind overstates 2b on x86 (+0.1-0.2%): about half is a
+16 KiB per-frame `memcpy` (the larger `InterTools` moved with the frame
+state; callgrind counts `rep movsb` bytes).
+
+Next: palette (av1-1-b8-24-monochrome) and palette + intrabc
+(av1-1-b8-16-intra_only-intrabc-extreme-dv): `allow_screen_content_tools`
+is rejected in `subset.rs`. Needs: palette syntax (§5.11.46
+`palette_mode_info` with the above/left colour cache, §5.11.49
+`palette_tokens` in wavefront order with the colour contexts of
+§7.11.4), palette prediction; intrabc (§5.11.24: `use_intrabc`, DV
+prediction from the MV stack with `INTRA_FRAME`, DV coding, prediction
+from the current frame's pre-filter samples with the §7.11.2.? delay
+constraints; loop filters, CDEF and LR are off in intrabc frames).

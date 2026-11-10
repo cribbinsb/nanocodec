@@ -9,7 +9,9 @@
 //! Reference samples outside the frame repeat its edge (the spec's `Clip3`
 //! of reference coordinates): reconstructions are edge-replicated beyond
 //! the frame and carry extended borders; windows that reach past those
-//! are gathered with clamped coordinates.
+//! are gathered with clamped coordinates. References of another size than
+//! the frame are read at scaled positions and steps (§7.11.3.3) and are
+//! never warped (libaom `av1_allow_warp`).
 //!
 //! Block geometry follows libaom `reconinter_template.inc` and the decoder's
 //! OBMC set-up (`dec_build_prediction_by_above_pred`; BSD-2-Clause, see
@@ -19,6 +21,7 @@ use super::super::motion::MotionCell;
 use super::inter::{
     CompoundType, InterIntra, InterModes, MAX_NEIGHBOR_OBMC, MotionMode, WarpModel, wedge_used,
 };
+use super::reference::scaled_window;
 use super::{BlockPos, FrameDecoder, MI_SIZE};
 use crate::backend::Av1Mv;
 use nc_common::decode::DecodeError;
@@ -33,6 +36,7 @@ use nc_dsp::av1_mc::filter::{AV1_FILTER_BEFORE, AV1_FILTER_TAPS, Av1Filters};
 use nc_dsp::av1_mc::mask::{
     Av1InterIntraMode, Av1WedgeMasks, av1_difference_weight_mask, av1_interintra_smooth_mask,
 };
+use nc_dsp::av1_mc::scale::Av1ScaleSizes;
 use nc_dsp::av1_mc::warp::{Av1Shear, av1_setup_shear, av1_warp, av1_warp_compound};
 use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, IntraKind};
 
@@ -64,11 +68,39 @@ pub(in super::super) struct PredictionScratch {
     wedges: Option<Box<Av1WedgeMasks>>,
 }
 
-/// One plane's reference: its samples and the frame's size in it.
+/// One plane's reference: its samples, its size in them, and the sizes
+/// positions scale between when it is scaled.
 #[derive(Clone, Copy)]
 pub(super) struct PlaneReference<'p> {
     pub plane: &'p Plane,
     pub size: (usize, usize),
+    pub scale: Option<Av1ScaleSizes>,
+}
+
+impl PlaneReference<'_> {
+    /// The filter window of a `w`x`h` block at plane sample (`x`, `y`) of
+    /// a plane subsampled by `sub`, displaced by luma vector `mv`: its
+    /// top-left, its size, and each direction's phase and step.
+    #[expect(
+        clippy::inline_always,
+        reason = "part of `translate`, which is always inlined"
+    )]
+    #[inline(always)]
+    fn window(
+        self,
+        (x, y): (usize, usize),
+        (w, h): (usize, usize),
+        mv: Av1Mv,
+        sub: (bool, bool),
+    ) -> ((isize, isize), (usize, usize), (Av1McAxis, Av1McAxis)) {
+        if let Some(sizes) = self.scale {
+            let (origin, axes) = scaled_window(sizes, (x, y), mv, sub);
+            return (origin, (axes.0.span(w), axes.1.span(h)), axes);
+        }
+        let (origin, axes) = window_position((x, y), mv, sub);
+        let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+        (origin, span, axes)
+    }
 }
 
 /// Where the block at plane sample (`x`, `y`) of a plane subsampled by
@@ -113,8 +145,7 @@ fn translate(
     filters: Av1Filters,
     dst: &mut PlaneViewMut<'_>,
 ) {
-    let ((x0, y0), axes) = window_position((x, y), mv, sub);
-    let (span_w, span_h) = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+    let ((x0, y0), (span_w, span_h), axes) = reference.window((x, y), (w, h), mv, sub);
     if let Some(view) = reference.plane.region(x0, y0, span_w, span_h) {
         dsp.av1_predict(filters, &view, (w, h), axes, dst);
         return;
@@ -137,8 +168,7 @@ fn translate_compound(
     filters: Av1Filters,
     dst: &mut [i16],
 ) {
-    let ((x0, y0), axes) = window_position((x, y), mv, sub);
-    let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+    let ((x0, y0), span, axes) = reference.window((x, y), (w, h), mv, sub);
     let view = match reference.plane.region(x0, y0, span.0, span.1) {
         Some(view) => view,
         None => gather(reference, window, (x0, y0), span),
@@ -186,12 +216,23 @@ impl<'a> FrameDecoder<'a> {
     ) -> Result<PlaneReference<'a>, DecodeError> {
         let picture = self.references[name as usize]
             .ok_or(DecodeError::Malformed("AV1 missing reference"))?;
+        let scale = self.inter_tools.scales[name as usize];
+        // A scaled reference has its own size (`RefUpscaledWidth`,
+        // `RefFrameHeight`), any other the frame's.
+        let (w, h) = scale.map_or((self.header.size.width, self.header.size.height), |s| {
+            (s.reference.0 as usize, s.reference.1 as usize)
+        });
         let ss = usize::from(plane != PlaneIndex::Y);
-        let (w, h) = (self.header.size.width, self.header.size.height);
         Ok(PlaneReference {
             plane: picture.plane(plane),
             size: ((w + ss) >> ss, (h + ss) >> ss),
+            scale,
         })
+    }
+
+    /// `is_scaled` of reference name `name`.
+    pub(super) fn scaled(&self, name: i8) -> bool {
+        self.inter_tools.scales[name as usize].is_some()
     }
 
     /// The warp a block of `modes` with local model `local` uses for a
@@ -203,7 +244,11 @@ impl<'a> FrameDecoder<'a> {
         local: Option<WarpModel>,
         (w, h): (usize, usize),
     ) -> Option<Warp> {
-        if w < WARP_MIN_SIDE || h < WARP_MIN_SIDE || self.header.force_integer_mv {
+        if w < WARP_MIN_SIDE
+            || h < WARP_MIN_SIDE
+            || self.header.force_integer_mv
+            || self.scaled(modes.refs[0])
+        {
             return None;
         }
         if let MotionMode::Warped = modes.motion {
@@ -218,8 +263,12 @@ impl<'a> FrameDecoder<'a> {
         self.global_warp(modes.refs[0])
     }
 
-    /// The global warp of reference `name`, if its model is valid.
+    /// The global warp of reference `name`, if its model is valid and the
+    /// reference unscaled.
     fn global_warp(&self, name: i8) -> Option<Warp> {
+        if self.scaled(name) {
+            return None;
+        }
         let gm = &self.header.global_motion[name as usize];
         debug_assert!(gm.kind > WarpType::Translation);
         av1_setup_shear(&gm.params).map(|shear| Warp {
@@ -265,12 +314,16 @@ impl<'a> FrameDecoder<'a> {
     }
 
     /// The common case: every plane of the block translated from its one
-    /// reference, with none of the warp, inter-intra or 4xN chroma checks.
+    /// reference, with none of the warp, inter-intra or 4xN chroma checks,
+    /// and the reference unscaled (a scaled one takes the general path).
     fn predict_translation(
         &mut self,
         block: BlockPos,
         modes: &InterModes,
     ) -> Result<(), DecodeError> {
+        if self.scaled(modes.refs[0]) {
+            return self.predict_scaled(block, modes);
+        }
         let picture = self.references[modes.refs[0] as usize]
             .ok_or(DecodeError::Malformed("AV1 missing reference"))?;
         let (width, height) = (self.header.size.width, self.header.size.height);
@@ -282,15 +335,16 @@ impl<'a> FrameDecoder<'a> {
         for &plane in planes {
             let ss = usize::from(plane != PlaneIndex::Y);
             let (origin, size) = Self::plane_block(block, plane);
-            let reference = PlaneReference {
-                plane: picture.plane(plane),
-                size: ((width + ss) >> ss, (height + ss) >> ss),
-            };
             let mut dst = self
                 .recon
                 .plane_mut(plane)
                 .region_mut(origin.0 as isize, origin.1 as isize, size.0, size.1)
                 .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
+            let reference = PlaneReference {
+                plane: picture.plane(plane),
+                size: ((width + ss) >> ss, (height + ss) >> ss),
+                scale: None,
+            };
             translate(
                 self.dsp,
                 reference,
@@ -302,6 +356,20 @@ impl<'a> FrameDecoder<'a> {
                 modes.filters,
                 &mut dst,
             );
+        }
+        Ok(())
+    }
+
+    /// [`Self::predict_translation`] from a scaled reference, through the
+    /// general per-plane path.
+    #[cold]
+    #[inline(never)]
+    fn predict_scaled(&mut self, block: BlockPos, modes: &InterModes) -> Result<(), DecodeError> {
+        self.predict_plane(block, modes, None, PlaneIndex::Y)?;
+        if block.has_chroma() {
+            for plane in [PlaneIndex::U, PlaneIndex::V] {
+                self.predict_plane(block, modes, None, plane)?;
+            }
         }
         Ok(())
     }

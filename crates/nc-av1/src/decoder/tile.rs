@@ -28,11 +28,13 @@ mod inter_pred;
 mod inter_residual;
 mod intra;
 mod lr_units;
+mod reference;
 mod residual;
 
 pub(super) use inter::InterTools;
 
 pub(super) use lr_units::LrUnitReader;
+pub(super) use reference::scale_sizes;
 
 /// The decoder's per-frame block state, reused by every frame.
 #[derive(Debug)]

@@ -22,6 +22,7 @@ use crate::mvcoding::MvPrecision;
 use nc_common::decode::DecodeError;
 use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
 use nc_dsp::av1_mc::mask::{AV1_WEDGE_SIZES, AV1_WEDGE_TYPES, Av1InterIntraMode};
+use nc_dsp::av1_mc::scale::Av1ScaleSizes;
 use nc_dsp::av1_mc::warp::{Av1Shear, Av1WarpSample, av1_setup_shear, av1_warp_estimation};
 
 /// Reference names (§6.10.24).
@@ -178,6 +179,9 @@ pub(in super::super) struct InterTools {
     /// The references whose vectors the frame keeps for later frames
     /// (§7.19), when the sequence uses temporal vectors.
     pub saved_sides: Option<[bool; TOTAL_REFS]>,
+    /// The sizes each reference of another size than the frame scales
+    /// between (`is_scaled`).
+    pub scales: [Option<Av1ScaleSizes>; TOTAL_REFS],
 }
 
 /// Whether `size` may use wedge masks (`av1_is_wedge_used`).
@@ -622,7 +626,8 @@ impl FrameDecoder<'_> {
         }
         let index = block.size.index();
         let samples = self.warp_samples(block, modes.refs[0]);
-        let warp_allowed = samples.len >= 1 && self.inter_tools.allow_warped_motion;
+        let warp_allowed =
+            samples.len >= 1 && self.inter_tools.allow_warped_motion && !self.scaled(modes.refs[0]);
         if !warp_allowed || self.header.force_integer_mv {
             let obmc = r.boolean(&mut self.cdfs.obmc[index])?;
             return Ok(if obmc {

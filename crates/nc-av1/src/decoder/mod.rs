@@ -302,12 +302,26 @@ impl Decoder {
 
     /// The inter tools of the frame of `header`, after projecting its
     /// motion field (§7.9) when it uses temporal vectors.
+    ///
+    /// # Errors
+    /// A reference more than twice the frame's size or under a sixteenth
+    /// (§7.11.3.3).
     fn inter_tools(
         &mut self,
         header: &FrameHeader,
         seq: &Sequence,
         references: &[Option<Rc<SavedFrame>>; frame_header::TOTAL_REFS],
-    ) -> tile::InterTools {
+    ) -> Result<tile::InterTools, DecodeError> {
+        let mut scales = [None; frame_header::TOTAL_REFS];
+        for (scale, saved) in scales.iter_mut().zip(references) {
+            if let Some(saved) = saved {
+                let size = &saved.header.size;
+                *scale = tile::scale_sizes(
+                    (size.upscaled_width, size.height),
+                    (header.size.width, header.size.height),
+                )?;
+            }
+        }
         if header.use_ref_frame_mvs {
             let sources = std::array::from_fn(|name| {
                 references[name].as_ref().map(|saved| ProjectionSource {
@@ -318,7 +332,7 @@ impl Decoder {
             let mi = (header.size.mi_cols(), header.size.mi_rows());
             self.field.estimate(seq, mi, header.order_hint, &sources);
         }
-        tile::InterTools {
+        Ok(tile::InterTools {
             interpolation_filter: header.interpolation_filter,
             switchable_motion_mode: header.is_motion_mode_switchable,
             allow_warped_motion: header.allow_warped_motion,
@@ -333,16 +347,15 @@ impl Decoder {
             saved_sides: seq.enable_ref_frame_mvs.then(|| {
                 motion_field::reference_sides(seq, header.order_hint, &header.order_hints)
             }),
-        }
+            scales,
+        })
     }
 
     /// The reference frames of an inter frame by reference name (index 0,
     /// `INTRA_FRAME`, empty); none for intra frames.
     ///
     /// # Errors
-    /// An empty slot, or a reference whose size would need scaled
-    /// prediction: vectors scale from the reference's upscaled size to
-    /// this frame's coded size (§7.11.3.3).
+    /// An empty slot.
     fn references(
         &self,
         header: &FrameHeader,
@@ -352,12 +365,7 @@ impl Decoder {
             return Ok(references);
         }
         for (name, &index) in header.ref_frame_idx.iter().enumerate() {
-            let saved = Rc::clone(self.slot(index)?);
-            let size = &saved.header.size;
-            if (size.upscaled_width, size.height) != (header.size.width, header.size.height) {
-                return Err(DecodeError::Unsupported("AV1 scaled references"));
-            }
-            references[name + 1] = Some(saved);
+            references[name + 1] = Some(Rc::clone(self.slot(index)?));
         }
         Ok(references)
     }
@@ -398,7 +406,7 @@ impl Decoder {
             BlockSize::BLOCK_64X64
         };
         let references = self.references(header)?;
-        let inter_tools = self.inter_tools(header, &seq, &references);
+        let inter_tools = self.inter_tools(header, &seq, &references)?;
         let cdfs = Box::new(if header.primary_ref_frame == PRIMARY_REF_NONE {
             Cdfs::new(coeff_cdf_q_ctx(params.base_q_idx))
         } else {
