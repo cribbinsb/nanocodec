@@ -1835,7 +1835,27 @@ list, `MULTITAP_SHARP` whatever the frame filter (dav2d `decode_b`).
   +0.2% -0.04 dB. 10-27% of ranked blocks pick it.
 - CPU (P instructions, crowd 720p CBR 600): +12% with one ranked entry,
   +17% with two, after SIMD compound and ranking reuse (from +370% with the
-  scalar reference compound).
+  scalar reference compound). Costs left: ranking predictions (~30%), the
+  exact compound of winners (~20%), the skip-mode list (~15%), trial bits.
+- J_real TRAIN (k 0.1, quality only, dCPU 0): proxy-4 -0.1% (full -0.5% /
+  low +0.2%; pan worst-1% NEG +6.4%), proxy-6 **-0.3%** (full -0.6% / low
+  +0.0%), AMBIGUOUS; screen stopped there. CBR 300 probes: pan_jaad_0101
+  +0.05 dB YUV at -0.4% rate, lowlight_pp22_049 +0.01 dB.
+- **Not adopted**: about 0.3-0.5% quality against at least +12% CPU. In
+  low delay with one reference it only averages two neighbouring vectors
+  and saves a few mode bits; the low-rate end gains nothing. It stays
+  (default 0) because our decoder now decodes skip-mode streams, which is
+  part of decoder compliance. Real compound (LAST + LAST2, or NEW_NEWMV on
+  one reference) needs a second reference in the engine and a joint
+  search. SVT M12 `--rtc`, our bar, codes no compound either, so it is not
+  a priority.
+
+**Next on quality.** Parity hiding (AVM `decodetxb.c` `enable_parity_hiding`,
+`coeff_base_ph_cdf`, `ph_allowed_tx_types`, eob > `PHTHRESH`): the AV2 CPU
+agent agrees the quality agent takes it, since it has nothing in flight in
+`block_coder.rs`. TCQ is the larger follow-up (a state-dependent
+dequantiser and a 4/8-state trellis). The lowlight class (+2.6% J full)
+and pan worst-1% NEG (+3.4%) are the board's open spots.
 
 ## Gotchas
 
