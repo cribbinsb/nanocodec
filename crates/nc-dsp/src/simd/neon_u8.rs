@@ -1,7 +1,8 @@
 //! `AArch64` sixteen-byte vectors for the 8-bit CDEF kernel
 //! ([`U8FilterLanes`]). See the `simd` module docs for the safety argument:
 //! the methods only run inside `#[target_feature(enable = "neon")]`
-//! kernels, and slices are indexed before every load and store.
+//! kernels; stores index their slices, loads take pointers the caller
+//! checked (one window check per block).
 
 #![allow(clippy::inline_always)]
 
@@ -10,7 +11,8 @@ use core::arch::aarch64::{
     vdup_n_s8, vdupq_n_s8, vdupq_n_s16, vdupq_n_u8, veorq_u8, vget_high_u8, vget_low_s8,
     vget_low_u8, vgetq_lane_u32, vld1_u8, vmaxq_u8, vminq_u8, vmlal_high_s8, vmlal_s8,
     vmovl_high_u8, vmovl_u8, vqmovun_high_s16, vqmovun_s16, vqsubq_u8, vreinterpretq_s8_u8,
-    vreinterpretq_s16_u16, vreinterpretq_u32_u8, vshlq_u8, vshrq_n_s16, vst1_u8, vsubq_u8,
+    vreinterpretq_s16_u16, vreinterpretq_u8_s8, vreinterpretq_u32_u8, vshlq_u8, vshrq_n_s16,
+    vst1_u8, vsubq_u8,
 };
 
 use super::U8FilterLanes;
@@ -23,28 +25,38 @@ pub(crate) struct U8x16(uint8x16_t);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sums(int16x8_t, int16x8_t);
 
-/// Four bytes from the start of `bytes`, as a little-endian word.
+/// The four bytes at `bytes`, as a little-endian word.
+///
+/// # Safety
+///
+/// `bytes` points to four readable bytes.
 #[inline(always)]
-fn word(bytes: &[u8]) -> u64 {
-    u64::from(u32::from_le_bytes(bytes[..4].try_into().expect("4 bytes")))
+unsafe fn word(bytes: *const u8) -> u64 {
+    // SAFETY: the caller provides four readable bytes.
+    u64::from(u32::from_le(unsafe {
+        bytes.cast::<u32>().read_unaligned()
+    }))
 }
 
 impl U8FilterLanes for U8x16 {
     type Acc = Sums;
 
     #[inline(always)]
-    fn load_8x2(top: &[u8], bottom: &[u8]) -> Self {
-        let (top, bottom) = (&top[..8], &bottom[..8]);
-        // SAFETY: NEON kernels only; both slices hold 8 bytes.
-        unsafe { Self(vcombine_u8(vld1_u8(top.as_ptr()), vld1_u8(bottom.as_ptr()))) }
+    unsafe fn load_8x2(top: *const u8, bottom: *const u8) -> Self {
+        // SAFETY: the caller provides eight readable bytes at each pointer
+        // and NEON.
+        unsafe { Self(vcombine_u8(vld1_u8(top), vld1_u8(bottom))) }
     }
 
     #[inline(always)]
-    fn load_4x4(rows: [&[u8]; 4]) -> Self {
-        let low = word(rows[0]) | word(rows[1]) << 32;
-        let high = word(rows[2]) | word(rows[3]) << 32;
-        // SAFETY: NEON kernels only (module docs).
-        unsafe { Self(vcombine_u8(vcreate_u8(low), vcreate_u8(high))) }
+    unsafe fn load_4x4(rows: [*const u8; 4]) -> Self {
+        // SAFETY: the caller provides four readable bytes at each pointer
+        // and NEON.
+        unsafe {
+            let low = word(rows[0]) | word(rows[1]) << 32;
+            let high = word(rows[2]) | word(rows[3]) << 32;
+            Self(vcombine_u8(vcreate_u8(low), vcreate_u8(high)))
+        }
     }
 
     #[inline(always)]
@@ -93,10 +105,16 @@ impl U8FilterLanes for U8x16 {
     }
 
     #[inline(always)]
-    fn shr(self, shift: u32) -> Self {
+    fn shift_count(shift: u32) -> Self {
         // SAFETY: NEON kernels only (module docs). A negative left shift is a
         // logical right shift.
-        unsafe { Self(vshlq_u8(self.0, vdupq_n_s8(-(shift as i8)))) }
+        unsafe { Self(vreinterpretq_u8_s8(vdupq_n_s8(-(shift as i8)))) }
+    }
+
+    #[inline(always)]
+    fn shr(self, count: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vshlq_u8(self.0, vreinterpretq_s8_u8(count.0))) }
     }
 
     #[inline(always)]

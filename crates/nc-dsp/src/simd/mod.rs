@@ -365,14 +365,26 @@ pub(crate) trait I16x8Shuffles: I16Lanes {
 /// 8-sample rows or four 4-sample rows of a block per vector.
 // Implemented by ISAs with an 8-bit CDEF kernel (NEON so far).
 #[cfg(target_arch = "aarch64")]
+#[allow(
+    unsafe_code,
+    reason = "the loads take pointers the kernel checked once per block"
+)]
 pub(crate) trait U8FilterLanes: Copy {
     /// Sixteen 16-bit sums, one per byte lane.
     type Acc: Copy;
 
-    /// Bytes `0..8` from the start of `top`, bytes `8..16` from `bottom`.
-    fn load_8x2(top: &[u8], bottom: &[u8]) -> Self;
-    /// Bytes `4r..4r + 4` from the start of `rows[r]`.
-    fn load_4x4(rows: [&[u8]; 4]) -> Self;
+    /// Bytes `0..8` from `top`, bytes `8..16` from `bottom`.
+    ///
+    /// # Safety
+    ///
+    /// Both point to eight readable bytes; the ISA is enabled.
+    unsafe fn load_8x2(top: *const u8, bottom: *const u8) -> Self;
+    /// Bytes `4r..4r + 4` from `rows[r]`.
+    ///
+    /// # Safety
+    ///
+    /// Each points to four readable bytes; the ISA is enabled.
+    unsafe fn load_4x4(rows: [*const u8; 4]) -> Self;
     /// Inverse of [`Self::load_8x2`].
     fn store_8x2(self, top: &mut [u8], bottom: &mut [u8]);
     /// Inverse of [`Self::load_4x4`], into rows `stride` apart in `dst`.
@@ -383,8 +395,11 @@ pub(crate) trait U8FilterLanes: Copy {
     fn abs_diff(self, other: Self) -> Self;
     /// All bits set in the lanes where `self > other`, else 0.
     fn gt(self, other: Self) -> Self;
-    /// Logical shift right by `shift` (below 8).
-    fn shr(self, shift: u32) -> Self;
+    /// The count [`U8FilterLanes::shr`] takes for a right shift by `shift`
+    /// (below 8), made once per block.
+    fn shift_count(shift: u32) -> Self;
+    /// Logical shift right by the shift `count` stands for.
+    fn shr(self, count: Self) -> Self;
     /// `max(self - other, 0)`.
     fn sub_sat(self, other: Self) -> Self;
     /// Lane-wise minimum.

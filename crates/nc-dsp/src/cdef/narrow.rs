@@ -18,27 +18,58 @@ use crate::simd::U8FilterLanes;
 const SEC_WEIGHTS: [i8; 2] = [2, 1];
 
 /// A block's source window: `S` rows of `S` samples, the block plus
-/// [`CDEF_PADDING`] on every side.
-type Window<'a, const S: usize> = [&'a [u8; S]; S];
+/// [`CDEF_PADDING`] on every side, checked once against the plane so the
+/// taps load without further checks.
+#[derive(Clone, Copy)]
+struct Window<const S: usize> {
+    /// The window's top-left sample.
+    top_left: *const u8,
+    stride: usize,
+}
 
-/// The vector of block rows starting at window row `row`, from window
-/// column `col`: two rows of 8 (`N` = 8) or four rows of 4 (`N` = 4).
-#[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
-#[inline(always)]
-fn load<V: U8FilterLanes, const N: usize, const S: usize>(
-    window: &Window<'_, S>,
-    row: usize,
-    col: usize,
-) -> V {
-    if N == 8 {
-        V::load_8x2(&window[row][col..], &window[row + 1][col..])
-    } else {
-        V::load_4x4([
-            &window[row][col..],
-            &window[row + 1][col..],
-            &window[row + 2][col..],
-            &window[row + 3][col..],
-        ])
+impl<const S: usize> Window<S> {
+    /// The window of the block at `origin` in `src`.
+    ///
+    /// # Panics
+    ///
+    /// If the window leaves `src`.
+    #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
+    #[inline(always)]
+    fn new(src: &[u8], stride: usize, origin: usize) -> Self {
+        let top = origin
+            .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
+            .expect("CDEF window inside the plane");
+        assert!(
+            top + (S - 1) * stride + S <= src.len(),
+            "CDEF window inside the plane"
+        );
+        Self {
+            // SAFETY: `top` is inside `src` (asserted).
+            top_left: unsafe { src.as_ptr().add(top) },
+            stride,
+        }
+    }
+
+    /// The vector of block rows starting at window row `row`, from window
+    /// column `col`: two rows of 8 (`N` = 8) or four rows of 4 (`N` = 4).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn load<V: U8FilterLanes, const N: usize>(self, row: usize, col: usize) -> V {
+        debug_assert!(row + 16 / N <= S && col + N <= S);
+        let at = |r: usize| {
+            // SAFETY: rows `row..row + 16 / N` and columns `col..col + N`
+            // lie inside the window, which lies inside the plane (`new`).
+            unsafe { self.top_left.add((row + r) * self.stride + col) }
+        };
+        // SAFETY: each pointer starts N readable samples (above); the
+        // kernel's ISA is enabled.
+        unsafe {
+            if N == 8 {
+                V::load_8x2(at(0), at(1))
+            } else {
+                V::load_4x4([at(0), at(1), at(2), at(3)])
+            }
+        }
     }
 }
 
@@ -46,7 +77,7 @@ fn load<V: U8FilterLanes, const N: usize, const S: usize>(
 /// lanes.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn constrain<V: U8FilterLanes>(p: V, x: V, strength: V, shift: u32) -> V {
+fn constrain<V: U8FilterLanes>(p: V, x: V, strength: V, shift: V) -> V {
     let magnitude = p.abs_diff(x);
     magnitude
         .min(strength.sub_sat(magnitude.shr(shift)))
@@ -63,12 +94,12 @@ fn constrain<V: U8FilterLanes>(p: V, x: V, strength: V, shift: u32) -> V {
 )]
 #[inline(always)]
 fn tap_pair<V: U8FilterLanes, const N: usize, const S: usize>(
-    window: &Window<'_, S>,
+    window: Window<S>,
     row: usize,
     (dr, dc): (isize, isize),
     x: V,
     strength: V,
-    shift: u32,
+    shift: V,
     weight: i8,
     acc: V::Acc,
     range: Option<&mut (V, V)>,
@@ -81,8 +112,8 @@ fn tap_pair<V: U8FilterLanes, const N: usize, const S: usize>(
     };
     let (r0, c0) = at(dr, dc);
     let (r1, c1) = at(-dr, -dc);
-    let p0 = load::<V, N, S>(window, r0, c0);
-    let p1 = load::<V, N, S>(window, r1, c1);
+    let p0 = window.load::<V, N>(r0, c0);
+    let p1 = window.load::<V, N>(r1, c1);
     if let Some((lo, hi)) = range {
         *lo = lo.min(p0).min(p1);
         *hi = hi.max(p0).max(p1);
@@ -111,34 +142,31 @@ pub(crate) unsafe fn filter<
     dst_stride: usize,
 ) {
     let rows_per_vector = 16 / N;
-    let top = origin
-        .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
-        .expect("CDEF window inside the plane");
-    let window: Window<'_, S> = core::array::from_fn(|r| {
-        src[top + r * stride..][..S]
-            .try_into()
-            .expect("an S-sample slice")
-    });
+    let window = Window::<S>::new(src, stride, origin);
     let clip = USE_PRI && USE_SEC;
     let pri = V::splat(args.pri as u8);
     let sec = V::splat(args.sec as u8);
+    let (pri_shift, sec_shift) = (
+        V::shift_count(args.pri_shift),
+        V::shift_count(args.sec_shift),
+    );
     let pri_weights = [args.pri_taps[0] as i8, args.pri_taps[1] as i8];
     let pri_dir = DIRECTIONS[DIR];
     let sec_dirs = [DIRECTIONS[(DIR + 2) & 7], DIRECTIONS[(DIR + 6) & 7]];
     for r in (0..N).step_by(rows_per_vector) {
         let row = r + CDEF_PADDING;
-        let x = load::<V, N, S>(&window, row, CDEF_PADDING);
+        let x = window.load::<V, N>(row, CDEF_PADDING);
         let mut range = (x, x);
         let mut acc = V::acc_zero();
         if USE_PRI {
             for k in 0..2 {
                 acc = tap_pair::<V, N, S>(
-                    &window,
+                    window,
                     row,
                     pri_dir[k],
                     x,
                     pri,
-                    args.pri_shift,
+                    pri_shift,
                     pri_weights[k],
                     acc,
                     clip.then_some(&mut range),
@@ -149,12 +177,12 @@ pub(crate) unsafe fn filter<
             for (k, &weight) in SEC_WEIGHTS.iter().enumerate() {
                 for dirs in &sec_dirs {
                     acc = tap_pair::<V, N, S>(
-                        &window,
+                        window,
                         row,
                         dirs[k],
                         x,
                         sec,
-                        args.sec_shift,
+                        sec_shift,
                         weight,
                         acc,
                         clip.then_some(&mut range),
