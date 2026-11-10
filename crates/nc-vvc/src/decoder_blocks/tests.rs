@@ -38,49 +38,10 @@ fn official_intra_syntax() {
                             ],
                         );
                     }
-                    for (plane, values) in unit
-                        .levels
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| !v.is_empty())
-                    {
-                        let shift = usize::from(plane != 0);
-                        fingerprint(
-                            &mut coefficients,
-                            [
-                                plane as i32,
-                                (unit.node.x >> shift) as i32,
-                                (unit.node.y >> shift) as i32,
-                                (unit.node.width >> shift) as i32,
-                                (unit.node.height >> shift) as i32,
-                            ],
-                        );
-                        fingerprint(&mut coefficients, values.iter().copied());
-                        blocks += 1;
-                    }
                 }
+                blocks += fingerprint_levels(&mut coefficients, &units);
                 inverse_residuals(&mut units, s, &header, &nc_dsp::Dsp::new());
-                for unit in &units {
-                    for (plane, values) in unit
-                        .levels
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| !v.is_empty())
-                    {
-                        let shift = usize::from(plane != 0);
-                        fingerprint(
-                            &mut residuals,
-                            [
-                                plane as i32,
-                                (unit.node.x >> shift) as i32,
-                                (unit.node.y >> shift) as i32,
-                                (unit.node.width >> shift) as i32,
-                                (unit.node.height >> shift) as i32,
-                            ],
-                        );
-                        fingerprint(&mut residuals, values.iter().copied());
-                    }
-                }
+                fingerprint_levels(&mut residuals, &units);
                 let reconstructed = reconstruct(
                     &units,
                     s,
@@ -156,14 +117,18 @@ fn compare_reconstruction(picture: &nc_common::Picture, units: &[Unit], frame: u
     }
     let mut records = Vec::new();
     let mut count = 0;
-    for unit in units {
+    for (unit, transform) in units.iter().flat_map(|unit| {
+        unit.transforms
+            .iter()
+            .map(move |transform| (unit, transform))
+    }) {
         for plane in if unit.channel == 0 { 0..1 } else { 1..3 } {
-            let n = &unit.node;
+            let n = transform.block;
             let (x, y, width, height) = (
                 n.x >> unit.channel,
                 n.y >> unit.channel,
-                n.width >> unit.channel,
-                n.height >> unit.channel,
+                n.width() >> unit.channel,
+                n.height() >> unit.channel,
             );
             let view = picture
                 .plane(
@@ -192,7 +157,7 @@ fn compare_reconstruction(picture: &nc_common::Picture, units: &[Unit], frame: u
                     } else {
                         unit.chroma_mode
                     },
-                    unit.joint
+                    transform.joint
                 );
             }
             count += 1;
@@ -213,4 +178,32 @@ fn compare_reconstruction(picture: &nc_common::Picture, units: &[Unit], frame: u
     // Independent VVdeC hashes of all blocks before in-loop filtering.
     assert_eq!(hash, [0x707b_247b_3172_0035, 0x4464_1c04_5aaa_fa8b][frame]);
     eprintln!("{count} reconstructed blocks match VVdeC");
+}
+
+fn fingerprint_levels(hash: &mut u64, units: &[Unit]) -> usize {
+    let mut count = 0;
+    for transform in units.iter().flat_map(|unit| &unit.transforms) {
+        for (plane, values) in transform
+            .levels
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.is_empty())
+        {
+            let shift = usize::from(plane != 0);
+            let block = transform.block;
+            fingerprint(
+                hash,
+                [
+                    plane as i32,
+                    (block.x >> shift) as i32,
+                    (block.y >> shift) as i32,
+                    (block.width() >> shift) as i32,
+                    (block.height() >> shift) as i32,
+                ],
+            );
+            fingerprint(hash, values.iter().copied());
+            count += 1;
+        }
+    }
+    count
 }

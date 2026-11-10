@@ -1,7 +1,12 @@
 //! H.266 general dual-tree intra edge control; all filtering uses shared DSP.
-use super::{Sequence, SliceHeader, Unit, transform};
+use super::{Sequence, SliceHeader, Transform, Unit, transform};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
+
+struct EdgeBlock<'a> {
+    unit: &'a Unit,
+    transform: &'a Transform,
+}
 
 pub(crate) fn apply(
     picture: &mut Picture,
@@ -14,24 +19,15 @@ pub(crate) fn apply(
         return;
     }
     let stride = picture.width().div_ceil(4);
-    let mut grid = [
-        vec![0; stride * picture.height().div_ceil(4)],
-        vec![0; stride * picture.height().div_ceil(4)],
-    ];
-    for (index, unit) in units.iter().enumerate() {
-        let n = &unit.node;
-        for y in (n.y..n.y + n.height).step_by(4) {
-            for x in (n.x..n.x + n.width).step_by(4) {
-                for channel in if unit.combined {
-                    0..2
-                } else {
-                    unit.channel..unit.channel + 1
-                } {
-                    grid[channel][(y >> 2) * stride + (x >> 2)] = index;
-                }
-            }
-        }
-    }
+    let blocks: Vec<_> = units
+        .iter()
+        .flat_map(|unit| {
+            unit.transforms
+                .iter()
+                .map(move |transform| EdgeBlock { unit, transform })
+        })
+        .collect();
+    let grid = edge_grid(&blocks, stride, picture.height());
     for horizontal in [false, true] {
         for plane in PlaneIndex::ALL {
             let channel = usize::from(plane != PlaneIndex::Y);
@@ -42,16 +38,16 @@ pub(crate) fn apply(
                         continue;
                     }
                     let at = (y >> 2) * stride + (x >> 2);
-                    let p = &units[grid[channel][at - if horizontal { stride } else { 1 }]];
-                    let q = &units[grid[channel][at]];
+                    let p = &blocks[grid[channel][at - if horizontal { stride } else { 1 }]];
+                    let q = &blocks[grid[channel][at]];
                     if std::ptr::eq(p, q) {
                         continue;
                     }
                     let sizes = [p, q].map(|u| {
                         if horizontal {
-                            u.node.height
+                            u.transform.block.height()
                         } else {
-                            u.node.width
+                            u.transform.block.width()
                         }
                     });
                     let strength = strength(p, q, plane as usize);
@@ -61,9 +57,17 @@ pub(crate) fn apply(
                         continue;
                     }
                     let boundary = horizontal && y.is_multiple_of(1 << sequence.ctu_log2);
-                    let qp = (i32::from(transform::qp(p.joint, plane as usize, sequence, header))
-                        + i32::from(transform::qp(q.joint, plane as usize, sequence, header))
-                        + 1)
+                    let qp = (i32::from(transform::qp(
+                        p.transform.joint,
+                        plane as usize,
+                        sequence,
+                        header,
+                    )) + i32::from(transform::qp(
+                        q.transform.joint,
+                        plane as usize,
+                        sequence,
+                        header,
+                    )) + 1)
                         >> 1;
                     let [beta_offset, tc_offset] =
                         header.deblock.offsets[plane as usize].map(i32::from);
@@ -156,23 +160,22 @@ fn store<const L: usize, const W: usize>(
 }
 
 // H.266 §8.8.3: intra edges, coded residuals, then reference/motion changes.
-fn strength(p: &Unit, q: &Unit, plane: usize) -> i32 {
-    if p.inter.is_none() || q.inter.is_none() {
+fn strength(p: &EdgeBlock<'_>, q: &EdgeBlock<'_>, plane: usize) -> i32 {
+    if p.unit.inter.is_none() || q.unit.inter.is_none() {
         let channel = usize::from(plane != 0);
-        return if p.bdpcm[channel] != 0 && q.bdpcm[channel] != 0 {
+        return if p.unit.bdpcm[channel] != 0 && q.unit.bdpcm[channel] != 0 {
             0
         } else {
             2
         };
     }
-    if [p, q]
-        .iter()
-        .any(|unit| !unit.levels[plane].is_empty() || (plane != 0 && unit.joint != 0))
-    {
+    if [p, q].iter().any(|unit| {
+        !unit.transform.levels[plane].is_empty() || (plane != 0 && unit.transform.joint != 0)
+    }) {
         return 1;
     }
     if plane == 0
-        && let (Some(p), Some(q)) = (p.motion, q.motion)
+        && let (Some(p), Some(q)) = (p.unit.motion, q.unit.motion)
     {
         return i32::from(
             p.reference != q.reference
@@ -181,4 +184,27 @@ fn strength(p: &Unit, q: &Unit, plane: usize) -> i32 {
         );
     }
     0
+}
+
+fn edge_grid(blocks: &[EdgeBlock<'_>], stride: usize, height: usize) -> [Vec<usize>; 2] {
+    let mut grid = [
+        vec![0; stride * height.div_ceil(4)],
+        vec![0; stride * height.div_ceil(4)],
+    ];
+    for (index, block) in blocks.iter().enumerate() {
+        let unit = block.unit;
+        let n = block.transform.block;
+        for y in (n.y..n.y + n.height()).step_by(4) {
+            for x in (n.x..n.x + n.width()).step_by(4) {
+                for channel in if unit.combined {
+                    0..2
+                } else {
+                    unit.channel..unit.channel + 1
+                } {
+                    grid[channel][(y >> 2) * stride + (x >> 2)] = index;
+                }
+            }
+        }
+    }
+    grid
 }

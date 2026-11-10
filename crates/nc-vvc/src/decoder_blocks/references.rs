@@ -24,10 +24,10 @@ impl Availability {
             && self.completed[channel]
                 [((y as usize) << channel >> 2) * self.stride + ((x as usize) << channel >> 2)]
     }
-    pub fn mark(&mut self, unit: &super::Unit) {
-        let n = &unit.node;
-        for y in (n.y..n.y + n.height).step_by(4) {
-            for x in (n.x..n.x + n.width).step_by(4) {
+    pub fn mark(&mut self, unit: &super::Unit, block: nc_encoder::Block) {
+        let n = block;
+        for y in (n.y..n.y + n.height()).step_by(4) {
+            for x in (n.x..n.x + n.width()).step_by(4) {
                 for channel in if unit.combined {
                     0..2
                 } else {

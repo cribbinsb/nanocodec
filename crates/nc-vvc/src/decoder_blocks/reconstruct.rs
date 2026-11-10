@@ -21,47 +21,57 @@ pub(crate) fn reconstruct(
         .map_err(|_| DecodeError::Malformed("VVC picture dimensions"))?;
     let mut available = Availability::new(dimensions);
     for unit in units {
-        let mut mixed = [Vec::new(), Vec::new()];
-        if unit.joint != 0 {
-            let coded = &unit.levels[if unit.joint == 1 { 2 } else { 1 }];
-            let mut cb = vec![0; coded.len()];
-            let mut cr = cb.clone();
-            nc_dsp::vvc_joint_chroma(coded, unit.joint, joint_sign, &mut cb, &mut cr);
-            mixed = [cb, cr];
-        }
-        for index in if unit.combined {
-            0..3
-        } else if unit.channel == 0 {
-            0..1
-        } else {
-            1..3
-        } {
-            let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
-            let n = &unit.node;
-            let shift = usize::from(index != 0);
-            let (x, y, width, height) = (
-                n.x >> shift,
-                n.y >> shift,
-                n.width >> shift,
-                n.height >> shift,
-            );
-            let mut prediction =
-                predict(unit, index, &picture, &available, sequence, references, dsp);
-            let residual = if unit.joint != 0 && index != 0 {
-                &mixed[index - 1]
+        for transform in &unit.transforms {
+            let mut mixed = [Vec::new(), Vec::new()];
+            if transform.joint != 0 {
+                let coded = &transform.levels[if transform.joint == 1 { 2 } else { 1 }];
+                let mut cb = vec![0; coded.len()];
+                let mut cr = cb.clone();
+                nc_dsp::vvc_joint_chroma(coded, transform.joint, joint_sign, &mut cb, &mut cr);
+                mixed = [cb, cr];
+            }
+            for index in if unit.combined {
+                0..3
+            } else if unit.channel == 0 {
+                0..1
             } else {
-                &unit.levels[index]
-            };
-            if !residual.is_empty() {
-                dsp.vvc_add_residual((width, height), &mut prediction, residual);
+                1..3
+            } {
+                let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
+                let n = transform.block;
+                let shift = usize::from(index != 0);
+                let (x, y, width, height) = (
+                    n.x >> shift,
+                    n.y >> shift,
+                    n.width() >> shift,
+                    n.height() >> shift,
+                );
+                let mut prediction = predict(
+                    unit,
+                    transform.block,
+                    index,
+                    &picture,
+                    &available,
+                    sequence,
+                    references,
+                    dsp,
+                );
+                let residual = if transform.joint != 0 && index != 0 {
+                    &mixed[index - 1]
+                } else {
+                    &transform.levels[index]
+                };
+                if !residual.is_empty() {
+                    dsp.vvc_add_residual((width, height), &mut prediction, residual);
+                }
+                let mut view = picture.plane_mut(plane).view_mut();
+                for dy in 0..height {
+                    view.row_mut(y + dy)[x..x + width]
+                        .copy_from_slice(&prediction[dy * width..(dy + 1) * width]);
+                }
             }
-            let mut view = picture.plane_mut(plane).view_mut();
-            for dy in 0..height {
-                view.row_mut(y + dy)[x..x + width]
-                    .copy_from_slice(&prediction[dy * width..(dy + 1) * width]);
-            }
+            available.mark(unit, transform.block);
         }
-        available.mark(unit);
     }
     Ok(picture)
 }
@@ -99,6 +109,7 @@ fn inter_prediction(
 
 fn predict(
     unit: &Unit,
+    block: nc_encoder::Block,
     index: usize,
     picture: &Picture,
     available: &Availability,
@@ -108,12 +119,12 @@ fn predict(
 ) -> Vec<u8> {
     let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
     let shift = usize::from(index != 0);
-    let node = unit.node;
+    let node = block;
     let (x, y, width, height) = (
         node.x >> shift,
         node.y >> shift,
-        node.width >> shift,
-        node.height >> shift,
+        node.width() >> shift,
+        node.height() >> shift,
     );
     let direction = if index == 0 {
         unit.luma_mode
@@ -169,7 +180,15 @@ fn predict(
             );
         }
     } else if direction >= 67 {
-        cclm::predict(picture, available, sequence, unit, plane, &mut prediction);
+        cclm::predict(
+            picture,
+            available,
+            sequence,
+            unit,
+            block,
+            plane,
+            &mut prediction,
+        );
     } else {
         let smooth = index == 0 && nc_dsp::vvc_intra_filter_references((width, height), direction);
         let refs = References::gather(picture, available, plane, (x, y, width, height), smooth);

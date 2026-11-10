@@ -1,5 +1,5 @@
 //! General CU modes and residual syntax using the existing CABAC helpers.
-use super::{Constraint, DecodeError, Inter, Node, Parser, Reader, Result, Unit, coeff, intra};
+use super::{Constraint, DecodeError, Inter, Node, Parser, Reader, Result, Unit, intra};
 impl Parser<'_> {
     pub(super) fn unit(
         &mut self,
@@ -12,13 +12,6 @@ impl Parser<'_> {
         if node.outside(self.dimensions) {
             return Err(DecodeError::Malformed("VVC coding unit outside picture"));
         }
-        let max_transform = 1 << self.sequence.max_transform_log2;
-        if node.width > max_transform || node.height > max_transform {
-            return Err(DecodeError::Unsupported("VVC transform tree split"));
-        }
-        if node.width >> channel > 32 || node.height >> channel > 32 {
-            return Err(DecodeError::Unsupported("VVC general 64-point transform"));
-        }
         let mut unit = Unit {
             node,
             channel,
@@ -29,11 +22,13 @@ impl Parser<'_> {
             bdpcm: [0; 2],
             mip: None,
             reference_line: 0,
-            skip_transform: [false; 3],
             luma_mode: intra::PLANAR,
             chroma_mode: intra::PLANAR,
-            joint: 0,
-            levels: std::array::from_fn(|_| Vec::new()),
+            transforms: super::transform_units::empty_units(
+                node,
+                channel,
+                self.sequence.max_transform_log2,
+            )?,
         };
         let intra = self.prediction(r, &mut unit, constraint)?;
         if unit.skip
@@ -49,36 +44,7 @@ impl Parser<'_> {
         if intra && (channel != 0 || combined) {
             self.chroma_prediction(r, &mut unit)?;
         }
-        let mut cbf = [false; 3];
-        if channel != 0 || combined {
-            cbf[1] = self.coded_flag(r, &unit, 1, false)?;
-            cbf[2] = self.coded_flag(r, &unit, 2, cbf[1])?;
-        }
-        if channel == 0 {
-            cbf[0] = (!intra && !cbf[1] && !cbf[2]) || self.coded_flag(r, &unit, 0, false)?;
-        }
-        let mask = 2 * u8::from(cbf[1]) + u8::from(cbf[2]);
-        if self.sequence.transforms.joint_cbcr
-            && ((intra && mask != 0) || mask == 3)
-            && r.bin(&mut self.joint[usize::from(mask - 1)])?
-        {
-            unit.joint = mask;
-        }
-        for (plane, present) in cbf.into_iter().enumerate() {
-            if present && !(plane == 2 && unit.joint == 3) {
-                self.transform_skip(r, &mut unit, plane)?;
-                let channel = usize::from(plane != 0);
-                unit.levels[plane] = coeff::read(
-                    r,
-                    &mut self.coefficients,
-                    node.width >> channel,
-                    node.height >> channel,
-                    channel,
-                    self.header.dependent_quant,
-                    self.header.sign_hiding,
-                )?;
-            }
-        }
+        self.residuals(r, &mut unit)?;
         self.finish_unit(unit);
         Ok(())
     }

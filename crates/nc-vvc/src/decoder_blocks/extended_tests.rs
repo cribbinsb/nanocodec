@@ -5,7 +5,7 @@ use super::*;
 fn official_extended_intra_syntax() {
     let root = std::env::var("NC_VVC_CORPUS")
         .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
-    for name in ["LOSSLESS_A_3", "QUANT_D_4"] {
+    for name in ["LOSSLESS_A_3", "QUANT_D_4", "QUANT_C_2"] {
         let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
         let (mut sequence, mut picture) = (None, None);
         for nal in nc_common::decode::annex_b_units(&bytes).unwrap() {
@@ -56,8 +56,10 @@ fn official_extended_intra_syntax() {
                         hash,
                         if name == "LOSSLESS_A_3" {
                             0x31cd_1f8d_0212_0dd5
-                        } else {
+                        } else if name == "QUANT_D_4" {
                             0xcd1a_5f19_fca7_4cdf
+                        } else {
+                            0xf3ec_06cf_f4d8_ca64
                         }
                     );
                     break;

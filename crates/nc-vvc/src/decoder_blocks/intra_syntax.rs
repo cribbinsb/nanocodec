@@ -1,6 +1,6 @@
 //! General intra tools and transform-skip flags (§7.3.11), sharing ordinary MPM syntax.
 //! Contexts and conditional syntax checked against BSD-Clear `VVdeC`.
-use super::{Context, DecodeError, Parser, Reader, Result, Split, Unit, intra};
+use super::{Context, DecodeError, Parser, Reader, Result, Split, Transform, Unit, intra};
 
 pub(super) struct Models {
     bdpcm: [Context; 4],
@@ -189,17 +189,19 @@ impl Parser<'_> {
     pub(super) fn transform_skip(
         &mut self,
         r: &mut Reader<'_>,
-        unit: &mut Unit,
+        unit: &Unit,
+        transform: &mut Transform,
         plane: usize,
     ) -> Result<()> {
         let channel = usize::from(plane != 0);
-        unit.skip_transform[plane] = unit.bdpcm[channel] != 0;
-        if !unit.skip_transform[plane]
+        transform.skip[plane] = unit.bdpcm[channel] != 0;
+        if !transform.skip[plane]
             && self.sequence.transforms.skip_log2.is_some_and(|log2| {
-                unit.node.width >> channel <= 1 << log2 && unit.node.height >> channel <= 1 << log2
+                transform.block.width() >> channel <= 1 << log2
+                    && transform.block.height() >> channel <= 1 << log2
             })
         {
-            unit.skip_transform[plane] = r.bin(&mut self.intra_models.skip[channel])?;
+            transform.skip[plane] = r.bin(&mut self.intra_models.skip[channel])?;
         }
         Ok(())
     }

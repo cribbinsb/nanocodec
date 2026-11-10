@@ -12,6 +12,8 @@ mod intra_syntax;
 mod motion;
 pub(super) use motion::derive as derive_motion;
 mod transform;
+mod transform_units;
+use transform_units::Transform;
 mod tree;
 mod unit;
 use inter_syntax::Inter;
@@ -43,11 +45,9 @@ pub(super) struct Unit {
     bdpcm: [u8; 2],
     mip: Option<(u8, bool)>,
     reference_line: u8,
-    skip_transform: [bool; 3],
     luma_mode: u8,
     chroma_mode: u8,
-    joint: u8,
-    levels: [Vec<i32>; 3],
+    transforms: Vec<Transform>,
 }
 struct Parser<'a> {
     sequence: &'a Sequence,

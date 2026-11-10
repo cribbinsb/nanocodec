@@ -408,7 +408,7 @@ The P checkpoint landed as `633b9cf9`, with scoped host clippy/tests, layering
 and VP9/AV2/VVC WASM smoke tests passing (`inter-land.log`). Work continued
 immediately on the lossless/quantization streams.
 
-## Extended intra reconstruction checkpoint (in progress)
+## Extended intra reconstruction checkpoint (`e7241654`)
 
 General CTU128 dual-tree traversal now switches luma/chroma within each 64x64
 region. Added BDPCM, matrix intra prediction (MIP), reference lines 1/2, and
@@ -427,10 +427,10 @@ scaling test and scalar/SIMD checkasm coverage over every QP, 2..32 rectangles
 and all differential directions. This is not a full LOSSLESS stream pass:
 its subsequent B pictures remain unsupported; the suite target remains 2/9.
 
-QUANT_C's first picture additionally needs implicit transform-tree splits.
-Reuse the existing `transform_tree` geometry and shared `nc_encoder::Block`
-where possible, retaining CU geometry for prediction/context decisions while
-storing per-TU residual/skip/joint state. General 64-point inverse transforms
+QUANT_C's first picture additionally needs implicit transform-tree splits,
+implemented in the following checkpoint using the existing `transform_tree`
+geometry and shared `nc_encoder::Block`. CU geometry remains available for
+prediction/context decisions, with separate per-TU residual/skip/joint state. General 64-point inverse transforms
 remain explicitly rejected. Current scratch oracle evidence:
 `lossless-intra-syntax.trace`, `lossless-intra-pred.trace`,
 `quant-d-intra-syntax.trace`, `extended-corpus.log`, `extended-unit.log`.
@@ -459,3 +459,38 @@ Candidate SHA-256 `197129cdf844f9938f35d690b98edf4cae538249ae5b363374a339840d10f
 frozen executable `nanocodec-after--extin`. Scripts `own_guard_extended.py` /
 `key_guard_extended.py`, reports `extended-own-guard.json` /
 `extended-key-guard.json` preserve the measurements.
+
+## General transform-unit checkpoint (in progress)
+
+General CUs now retain separately ordered transform units, reusing the existing
+32-point transform partitioner. Prediction reference availability and deblocking
+boundary strengths advance per TU; mode selection/context metadata remains per CU.
+CTU128 transform order visits each 64x64 quadrant before its neighbour.
+QUANT_C_2 now reconstructs its entire first picture exactly: 1,382,400 bytes,
+MD5 `69294cfeb255b8494f11b2f90c40d9a9`, FNV `f3ec06cff4d8ca64`. Its 61 split
+chroma CUs are covered by the downloaded extended-intra regression, alongside
+LOSSLESS_A_3 and QUANT_D_4. General 64-point inverse transforms remain unsupported.
+
+The next blocker is B-picture decoding. QUANT_C/D decode in POC order 0,2,1.
+POC2 uses B CABAC initialization, one reference in each list (both POC0); POC1
+uses swapped P initialization, with two active references in each list. Temporal
+MVP is enabled; BDOF, DMVR and PROF are disabled in these pictures. Full stream
+passes require both-list motion derivation and output reordering, not merely
+accepting B slice headers.
+
+Host clippy and all 57 ordinary VVC tests pass. Downloaded intra/P and extended
+intra regressions pass. Release suite remains 2/9 (`tunit-conformance.json`),
+with all three extended first pictures emitted before rejecting B syntax.
+All six own-stream hashes match the frozen baseline; instruction diagnostics:
+
+| Check | Transform-unit candidate | Change |
+| --- | ---: | ---: |
+| static_chirla_s000c3_360p / 22 | 186,318,611 | +0.1262% |
+| static_chirla_s000c3_360p / 48 | 57,352,231 | +0.0996% |
+| pan_jaad_0117_360p / 22 | 261,968,710 | +0.0553% |
+| pan_jaad_0117_360p / 48 | 57,509,025 | +0.0628% |
+| key / 22 | 144,296,691 | +0.0248% |
+| key / 48 | 42,241,196 | +0.0848% |
+
+Candidate SHA-256 `3a254cfcaea126461861ec15c6902af312eab139eda92725f366dfb593bb7a73`; frozen executable
+`nanocodec-after--tunit`, reports `tunit-own-guard.json` / `tunit-key-guard.json`.

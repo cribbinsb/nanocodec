@@ -8,11 +8,12 @@ pub(super) fn predict(
     available: &Availability,
     sequence: &Sequence,
     unit: &Unit,
+    block: nc_encoder::Block,
     plane: PlaneIndex,
     out: &mut [u8],
 ) {
-    let n = &unit.node;
-    let (x, y, width, height) = (n.x / 2, n.y / 2, n.width / 2, n.height / 2);
+    let n = block;
+    let (x, y, width, height) = (n.x / 2, n.y / 2, n.width() / 2, n.height() / 2);
     let left = available.has(1, x as isize - 1, y as isize);
     let above = available.has(1, x as isize, y as isize - 1);
     let luma = picture.plane(PlaneIndex::Y).view();

@@ -135,7 +135,11 @@ pub(super) fn compare_blocks(picture: &nc_common::Picture, units: &[Unit], frame
             expected.insert(values[1..6].to_vec(), values[6]);
         }
     }
-    for unit in units {
+    for (unit, transform) in units.iter().flat_map(|unit| {
+        unit.transforms
+            .iter()
+            .map(move |transform| (unit, transform))
+    }) {
         for plane in if unit.combined {
             0..3
         } else if unit.channel == 0 {
@@ -144,12 +148,12 @@ pub(super) fn compare_blocks(picture: &nc_common::Picture, units: &[Unit], frame
             1..3
         } {
             let shift = usize::from(plane != 0);
-            let node = unit.node;
+            let node = transform.block;
             let (x, y, w, h) = (
                 node.x >> shift,
                 node.y >> shift,
-                node.width >> shift,
-                node.height >> shift,
+                node.width() >> shift,
+                node.height() >> shift,
             );
             let view = picture.plane(nc_common::PlaneIndex::ALL[plane]).view();
             let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -219,8 +223,8 @@ fn record_units(trace: &mut String, units: &[Unit], frames: usize) {
             .unwrap();
         }
     }
-    for unit in units {
-        for (plane, levels) in unit
+    for transform in units.iter().flat_map(|unit| &unit.transforms) {
+        for (plane, levels) in transform
             .levels
             .iter()
             .enumerate()
@@ -231,10 +235,10 @@ fn record_units(trace: &mut String, units: &[Unit], frames: usize) {
             write!(
                 trace,
                 "NC_LEVELS {plane} {} {} {} {}",
-                unit.node.x >> shift,
-                unit.node.y >> shift,
-                unit.node.width >> shift,
-                unit.node.height >> shift
+                transform.block.x >> shift,
+                transform.block.y >> shift,
+                transform.block.width() >> shift,
+                transform.block.height() >> shift
             )
             .unwrap();
             for level in levels {
