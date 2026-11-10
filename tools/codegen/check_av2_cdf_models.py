@@ -166,7 +166,22 @@ def main():
             if depth == 1: return expr+'.map(Initial::build)'
             return expr+'.map(|value| '+mapped('value',depth-1)+')'
         model.append(f'{name}: {mapped(expression,len(dims))},')
-    model += ['} } }', '#[cfg(test)] mod tests { use super::*; use crate::entropy::Writer;',
+    model += ['} }',
+              '/// Move every model back along its adaptation-rate schedule, keeping',
+              '/// its probabilities: AVM `av2_reset_cdf_symbol_counters` on a',
+              '/// frame\'s final models before later frames inherit them.',
+              '#[allow(clippy::too_many_lines)] pub fn restart_adaptation(&mut self) {']
+    for name, dims, _, _, _ in groups:
+        expr = f'&mut self.{name}'
+        if not dims:
+            model.append(f'self.{name}.restart_adaptation();')
+            continue
+        for depth in range(len(dims)):
+            model.append(f'for v{depth} in {expr} {{')
+            expr = f'v{depth}'
+        model.append(f'{expr}.restart_adaptation();')
+        model.extend('}' for _ in dims)
+    model += ['} }', '#[cfg(test)] mod tests { use super::*; use crate::entropy::Writer;',
               'fn trace<const N:usize>(cdf:&mut Cdf<N>, hash:&mut u64) { let mut writer=Writer::new();',
               'for step in 0..65 { writer.symbol((step*7+step/3)%N,cdf).unwrap();',
               'for &value in cdf.inverse() { *hash=(*hash ^ u64::from(value)).wrapping_mul(1_099_511_628_211); } } }',
@@ -181,6 +196,8 @@ def main():
         model.append(f'trace({expr}, &mut hash);')
         model.extend('}' for _ in dims)
     model += ['assert_eq!(hash,expected); assert_ne!(models,snapshot); assert_eq!(TileCdfs::new(q),snapshot);',
+              'let mut restarted=models; restarted.restart_adaptation(); assert_ne!(restarted,models);',
+              'assert_eq!(restarted.drl[0][0].inverse(),models.drl[0][0].inverse());',
               'models=snapshot; assert_eq!(models,snapshot); } }',
               '#[test] fn equal_defaults_have_independent_state() { let mut models=TileCdfs::new(100);',
               'let uv=models.dpcm_uv; let sign_uv=models.sign[1];',

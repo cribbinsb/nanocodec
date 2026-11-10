@@ -1,6 +1,7 @@
 //! Stateful forward AV2 pictures with transactional reference replacement.
 use std::rc::Rc;
 
+use crate::cdf_models::TileCdfs;
 use crate::frame_header::{REFERENCE_SLOTS, REFRESH_ALL};
 use crate::tile_decoder::{self, TileParams};
 use crate::{frame_header, inter, intra, obu, sequence::SequenceHeader};
@@ -89,12 +90,20 @@ impl Encoder {
     }
 }
 
+/// A reference slot's entropy context (shared by the slots one picture
+/// refreshes).
+type SlotContext = Option<Rc<TileCdfs>>;
+
 /// Decoder retaining sequence syntax and the eight reference slots.
 #[derive(Debug, Default)]
 pub struct Decoder {
     sequence: Option<SequenceHeader>,
     /// Reference slots (`ref_frame_map`); one picture may fill several.
     slots: [Option<Rc<Picture>>; REFERENCE_SLOTS as usize],
+    /// Each slot's picture's final CDFs, adaptation restarted (AVM
+    /// `frame_context`), for frames that inherit them; `None` where the
+    /// picture did not adapt.
+    contexts: [SlotContext; REFERENCE_SLOTS as usize],
     /// The last decoded picture, shown by [`Decoder::shown`].
     current: Option<Rc<Picture>>,
     /// [`Decoder::decode_ref`]'s copy of the last picture's conformance
@@ -134,6 +143,7 @@ impl Decoder {
         let mut remaining = packet;
         let mut picture = None;
         let mut refresh = 0;
+        let mut context = None;
         while !remaining.is_empty() {
             let (unit, rest) = obu::parse(remaining)?;
             remaining = rest;
@@ -159,21 +169,25 @@ impl Decoder {
                     }
                     let sequence =
                         next_sequence.ok_or(DecodeError::Malformed("AV2 frame before sequence"))?;
-                    let (decoded, refreshed) = if unit.header.obu_type
-                        == frame_header::CLOSED_LOOP_KEY
-                    {
-                        let key = Self::decode_key(&sequence, unit.payload, &mut self.workspace)?;
-                        (key, REFRESH_ALL)
-                    } else {
-                        Self::decode_inter(
-                            &self.slots,
-                            &sequence,
-                            unit.payload,
-                            &mut self.workspace,
-                        )?
-                    };
+                    let (decoded, models, refreshed) =
+                        if unit.header.obu_type == frame_header::CLOSED_LOOP_KEY {
+                            let (key, models) =
+                                Self::decode_key(&sequence, unit.payload, &mut self.workspace)?;
+                            (key, models, REFRESH_ALL)
+                        } else {
+                            Self::decode_inter(
+                                (&self.slots, &self.contexts),
+                                &sequence,
+                                unit.payload,
+                                &mut self.workspace,
+                            )?
+                        };
                     picture = Some(decoded);
                     refresh = refreshed;
+                    context = models.map(|mut models| {
+                        models.restart_adaptation();
+                        Rc::from(models)
+                    });
                 }
                 _ => return Err(DecodeError::Unsupported("AV2 OBU outside forward subset")),
             }
@@ -181,10 +195,12 @@ impl Decoder {
         let picture = picture.ok_or(DecodeError::Malformed("AV2 packet has no picture"))?;
         self.sequence = next_sequence;
         let picture = Rc::new(picture);
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if refresh & (1 << i) != 0
-                && let Some(replaced) = slot.replace(Rc::clone(&picture))
-            {
+        for (i, (slot, slot_context)) in self.slots.iter_mut().zip(&mut self.contexts).enumerate() {
+            if refresh & (1 << i) == 0 {
+                continue;
+            }
+            slot_context.clone_from(&context);
+            if let Some(replaced) = slot.replace(Rc::clone(&picture)) {
                 self.workspace.release(replaced);
             }
         }
@@ -203,12 +219,13 @@ impl Decoder {
         ShownPicture::window(picture, (0, 0), size)
     }
 
-    /// Decode the closed-loop key picture of `payload`.
+    /// Decode the closed-loop key picture of `payload`, returning it with
+    /// its final CDFs when it adapts.
     fn decode_key(
         sequence: &SequenceHeader,
         payload: &[u8],
         work: &mut tile_decoder::Workspace,
-    ) -> Result<Picture> {
+    ) -> Result<(Picture, Option<Box<TileCdfs>>)> {
         let (header, offset) = frame_header::parse_keyframe(sequence, payload)?;
         if header.transform_select != (header.quantizer != 0) {
             return Err(DecodeError::Unsupported("AV2 key transform configuration"));
@@ -223,17 +240,25 @@ impl Decoder {
             reference_lists: sequence.reference_lists,
         };
         let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
-        tile_decoder::decode(&payload[offset..], width, height, params, None, work)
+        tile_decoder::decode(
+            &payload[offset..],
+            (width, height),
+            params,
+            None,
+            None,
+            work,
+        )
     }
 
-    /// Decode the inter picture of `payload` from its reference slot,
-    /// returning it with the slots it refreshes.
+    /// Decode the inter picture of `payload` from its reference slot (and,
+    /// with cross-frame context, that slot's CDFs), returning it with its
+    /// final CDFs and the slots it refreshes.
     fn decode_inter(
-        slots: &[Option<Rc<Picture>>],
+        (slots, contexts): (&[Option<Rc<Picture>>], &[SlotContext]),
         sequence: &SequenceHeader,
         payload: &[u8],
         work: &mut tile_decoder::Workspace,
-    ) -> Result<(Picture, u8)> {
+    ) -> Result<(Picture, Option<Box<TileCdfs>>, u8)> {
         let (header, offset) = frame_header::parse_inter(sequence, payload)?;
         // Implicit references refresh every slot: any slot holds the reference.
         let slot = header.reference.unwrap_or(0);
@@ -260,18 +285,29 @@ impl Decoder {
             tx_set: header.tx_set,
             reference_lists: sequence.reference_lists,
         };
-        let picture = tile_decoder::decode(
+        let inherited = if header.cross_frame_context {
+            Some(
+                contexts[usize::from(slot)]
+                    .as_deref()
+                    .ok_or(DecodeError::Malformed(
+                        "AV2 inherited context did not adapt",
+                    ))?,
+            )
+        } else {
+            None
+        };
+        let (picture, models) = tile_decoder::decode(
             &payload[offset..],
-            width,
-            height,
+            (width, height),
             params,
             Some(tile_decoder::InterReference {
                 picture: reference,
                 filter: header.filter,
             }),
+            inherited,
             work,
         )?;
-        Ok((picture, header.refresh_flags))
+        Ok((picture, models, header.refresh_flags))
     }
 
     /// Decode a packet and return an owned copy; use `decode_ref` to avoid the copy.

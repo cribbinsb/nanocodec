@@ -734,21 +734,25 @@ pub(crate) struct BlockCoder {
 }
 
 impl BlockCoder {
-    /// Start a tile of `width` x `height` at `qindex`.
+    /// Start a tile of `width` x `height` at `qindex`. An adapting tile
+    /// starts from `inherited` models (cross-frame context) or the defaults.
     /// # Errors
     /// Rejects unsupported dimensions.
     pub fn new(
-        width: usize,
-        height: usize,
+        (width, height): (usize, usize),
         qindex: u8,
         key: bool,
         options: &CoderOptions,
+        inherited: Option<&TileCdfs>,
         random: Option<DebugRng>,
     ) -> Result<Self> {
         let options = *options;
         let mut writer = Writer::new();
         if options.adaptive_cdf {
-            writer.enable_adaptation(qindex);
+            match inherited {
+                Some(models) => writer.adapt_from(*models),
+                None => writer.enable_adaptation(qindex),
+            }
             if options.estimates == EstimateModels::Frozen {
                 writer.freeze_estimates();
             }
@@ -2858,16 +2862,15 @@ impl BlockCoder {
     }
 
     /// Finish the tile's entropy coding, with the CDEF strength indices
-    /// coded where they were deferred, returning the bytes and the random
-    /// source for the next frame.
-    pub fn finish(self) -> (Vec<u8>, Option<DebugRng>) {
+    /// coded where they were deferred.
+    pub fn finish(self) -> FinishedTile {
         let params = self.cdef_params;
         let mut defaults = params
             .codes_indices()
             .then(|| Box::new(TileCdfs::new(self.qindex)));
         let mut positions = self.cdef_indices.coded_positions().into_iter();
         let indices = &self.cdef_indices;
-        let bytes = self
+        let (bytes, models) = self
             .writer
             .replay(|writer| {
                 let position = positions
@@ -2881,8 +2884,23 @@ impl BlockCoder {
                 }
             })
             .expect("chosen CDEF indices are codable");
-        (bytes, self.random)
+        FinishedTile {
+            bytes,
+            models,
+            random: self.random,
+        }
     }
+}
+
+/// A coded tile.
+pub struct FinishedTile {
+    /// The tile's entropy-coded bytes.
+    pub bytes: Vec<u8>,
+    /// Its final CDFs, when it adapts (for later frames' cross-frame
+    /// context).
+    pub models: Option<Box<TileCdfs>>,
+    /// The random decision source, lent back for the next frame.
+    pub random: Option<DebugRng>,
 }
 
 /// An inter block's signalling, fixed before residual trials.

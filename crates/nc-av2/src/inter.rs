@@ -714,6 +714,7 @@ fn encode_inter_impl(
         refresh_flags: 255,
         reference: None,
         adaptive_cdf,
+        cross_frame_context: false,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,
         filter: crate::interp_filter::FrameFilter::Fixed(NATIVE_FILTER),

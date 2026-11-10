@@ -82,6 +82,11 @@ pub(crate) fn fixed_cost_q9(cdf: &[u16], symbol: usize) -> u32 {
     coded_cost_q9(cdf, symbol)
 }
 
+/// An inherited model keeps 3/4 of its symbol count
+/// (`reset_cdf_symbol_counter`: `(count * 3) >> 2`).
+const INHERITED_COUNT_NUMERATOR: u8 = 3;
+const INHERITED_COUNT_SHIFT: u8 = 2;
+
 /// An inverse CDF and its three trained adaptation-rate offsets, plus the
 /// rate estimate a scratch copy of it belongs to. Equality ignores the
 /// estimate.
@@ -125,6 +130,14 @@ impl<const N: usize> Cdf<N> {
     #[inline]
     pub(crate) fn cost_q9(&self, symbol: usize) -> u32 {
         coded_cost_q9(&self.inverse, symbol)
+    }
+
+    /// Move the model back along its adaptation-rate schedule, keeping its
+    /// probabilities: AVM `reset_cdf_symbol_counter` scales the symbol
+    /// count by 3/4, applied to a frame's final models before later frames
+    /// inherit them.
+    pub fn restart_adaptation(&mut self) {
+        self.count = (self.count * INHERITED_COUNT_NUMERATOR) >> INHERITED_COUNT_SHIFT;
     }
 
     /// Current inverse probabilities, including the final zero boundary.
@@ -302,6 +315,12 @@ impl Writer {
     /// Call before coding any symbols, once for each tile.
     pub fn enable_adaptation(&mut self, qindex: u8) {
         self.models = Some(Box::new(TileCdfs::new(qindex)));
+    }
+
+    /// Adapt within the tile starting from `models` (a reference frame's
+    /// final models: cross-frame context) instead of the defaults.
+    pub fn adapt_from(&mut self, models: TileCdfs) {
+        self.models = Some(Box::new(models));
     }
 
     /// Code a syntax model, retaining fixed probabilities when adaptation is off.
@@ -517,16 +536,17 @@ impl Writer {
     /// Finish a recording writer's tile: code its operations again into a
     /// fresh writer, calling `fill` at each deferred symbol (in coding
     /// order) to code it there. `fill` sees this writer's final models, in
-    /// which the deferred symbols' models are still at their defaults. A
-    /// writer that did not record just finishes.
+    /// which the deferred symbols' models are still at their initial
+    /// values. A writer that did not record just finishes. Returns the
+    /// tile's bytes and its final models (`None` when it did not adapt).
     /// # Errors
     /// Propagates errors from `fill`.
     pub(crate) fn replay(
         mut self,
         mut fill: impl FnMut(&mut Self) -> Result<()>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, Option<Box<TileCdfs>>)> {
         let Some(log) = self.log.take() else {
-            return Ok(self.finish());
+            return Ok(self.finish_with_models());
         };
         let mut replay = Self {
             models: self.models.take(),
@@ -544,7 +564,15 @@ impl Writer {
                 Operation::Deferred => fill(&mut replay)?,
             }
         }
-        Ok(replay.finish())
+        Ok(replay.finish_with_models())
+    }
+
+    /// [`Self::finish`], also returning the tile's final models (`None`
+    /// when it did not adapt).
+    #[must_use]
+    pub fn finish_with_models(mut self) -> (Vec<u8>, Option<Box<TileCdfs>>) {
+        let models = self.models.take();
+        (self.finish(), models)
     }
 
     /// Finish the tile with AV2's minimal interval termination and carry handling.
@@ -604,6 +632,18 @@ impl<'a> Reader<'a> {
     /// Enable normative within-tile adaptation before reading syntax symbols.
     pub fn enable_adaptation(&mut self, qindex: u8) {
         self.models = Some(Box::new(TileCdfs::new(qindex)));
+    }
+
+    /// Adapt within the tile starting from `models` (cross-frame context).
+    pub fn adapt_from(&mut self, models: TileCdfs) {
+        self.models = Some(Box::new(models));
+    }
+
+    /// The tile's models after its last symbol; `None` when it did not
+    /// adapt.
+    #[must_use]
+    pub fn into_models(self) -> Option<Box<TileCdfs>> {
+        self.models
     }
 
     /// Decode a syntax model with the tile's signalled adaptation policy.
@@ -844,7 +884,7 @@ mod tests {
             recorded.literal(index as u32 & 0xff, 8).unwrap();
         }
         let mut filled = 0;
-        let packet = recorded
+        let (packet, _) = recorded
             .replay(|writer| {
                 let symbol = filled % 2;
                 filled += 1;

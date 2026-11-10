@@ -3,13 +3,15 @@
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
     self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, EstimateModels, FilterSearch,
-    InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy, TrellisOptions, TrialDistortion,
+    FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy, TrellisOptions,
+    TrialDistortion,
 };
 use crate::cdef::{self, CdefParams};
+use crate::cdf_models::TileCdfs;
 use crate::chroma_weight::{self, ChromaWeight};
 use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
-use crate::frame_header::{InterHeader, KeyframeHeader, REFRESH_ALL};
+use crate::frame_header::{InterHeader, KeyframeHeader, REFERENCE_SLOTS, REFRESH_ALL};
 use crate::interp_filter::FrameFilter;
 use crate::mv_refs::{self, InterMode, ListConfig};
 use crate::pre_tx_skip::PreTxSkip;
@@ -24,6 +26,7 @@ use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
     FrameReferences, FrameType, IntraModeSet, LtrParams, Mv, PredictionMode, QuantParams,
 };
+use std::rc::Rc;
 
 nc_encoder::param_group! {
     struct ToolParams ("av2") {
@@ -82,6 +85,7 @@ nc_encoder::param_group! {
         zero_test_texture_scale: 4.0, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (default): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
         trial_distortion: 0.0, [0.0, 2.0], "inter RD trials measure each coded plane's squared error on its reconstruction (0) or estimate it from the transform coefficients (Parseval over the levels' quantization error plus the kernels' measured rounding) and reconstruct only the coding that is kept, skipping the trials' inverse transforms and error passes: 1 for planes with transforms up to 32x32, 2 for every size; rounded. Jetson instructions (crowd/bodycam CBR 600) 1: -2.9%/-4.1%, 2: -2.8%/-4.2%. Off by default: 2 (without the rounding term) passed TRAIN (J -0.2) and VAL (J -0.1, no guard) but lost on bodycam_airport (~50 dB: J +5.6/+6.4, NEG +12.8%), where the estimate's bias is a large share of the coding error; 1 with the rounding term moved airport to over-estimation (val-proxy +5.5/+3.8). Needs a quantizer gate (estimate only where the step dwarfs the kernels' rounding)",
         max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
+        cross_frame_cdf: 0.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0) instead of the defaults; needs av2.cdf_adaptation",
         ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
@@ -257,6 +261,13 @@ pub struct Av2Backend {
     dsp: nc_dsp::Dsp,
     /// Test-only random syntax source, lent to each frame's coder.
     random: Option<nc_encoder::DebugRng>,
+    /// Each reference slot's picture's final CDFs, adaptation restarted,
+    /// as a decoder keeps them (`av2.cross_frame_cdf`).
+    slot_contexts: [Option<Rc<TileCdfs>>; REFERENCE_SLOTS as usize],
+    /// The current frame starts from its reference's CDFs.
+    inherits_context: bool,
+    /// The coded frame's final CDFs, stored into its slots on commit.
+    frame_context: Option<Rc<TileCdfs>>,
     /// The sequence header every key picture repeats.
     sequence: SequenceHeader,
     /// The current frame's temporal layer, reference slot and refreshes.
@@ -271,6 +282,56 @@ fn layering(config: &EncoderConfig) -> Layering {
     Layering {
         temporal_layers: config.temporal_layers,
         explicit_references: config.temporal_layers > 1 || long_term,
+    }
+}
+
+impl Av2Backend {
+    /// Whether inter frames start from their reference's final CDFs.
+    fn cross_frame_cdf(&self) -> bool {
+        self.params.cross_frame_cdf >= 0.5 && self.params.cdf_adaptation >= 0.5
+    }
+
+    /// Start the frame's block coder with `options`, from the inherited
+    /// CDFs where the frame has them.
+    fn start_coder(&mut self, options: &CoderOptions) {
+        let random = self.random.take();
+        let inherited = self.inherited_context();
+        let inherits = inherited.is_some();
+        let coder = BlockCoder::new(
+            (self.coded_width, self.coded_height),
+            self.qindex,
+            self.key,
+            options,
+            inherited,
+            random,
+        );
+        self.inherits_context = inherits;
+        self.coder = Some(coder.expect("validated AV2 dimensions"));
+    }
+
+    /// The CDFs the current frame starts from: its reference slot's, for an
+    /// inter frame with `av2.cross_frame_cdf`; `None` for the defaults.
+    fn inherited_context(&self) -> Option<&TileCdfs> {
+        if self.key || !self.cross_frame_cdf() {
+            return None;
+        }
+        let (reference, _) = self.slot_signalling();
+        self.slot_contexts[usize::from(reference.unwrap_or(0))].as_deref()
+    }
+
+    /// The current inter frame's signalled reference slot (`None`:
+    /// implicit, every slot holds the previous picture, as slot 0) and the
+    /// slots it refreshes. A flat sequence keeps one picture in every
+    /// slot; explicit references follow the engine's slots.
+    fn slot_signalling(&self) -> (Option<u8>, u8) {
+        if self.sequence.layering.explicit_references {
+            (
+                Some(self.references.reference.slot as u8),
+                self.references.refresh.0,
+            )
+        } else {
+            (None, REFRESH_ALL)
+        }
     }
 }
 
@@ -646,6 +707,9 @@ impl CodecBackend for Av2Backend {
             frame_chroma_error_ratio: None,
             dsp: nc_dsp::Dsp::new(),
             random: None,
+            slot_contexts: Default::default(),
+            inherits_context: false,
+            frame_context: None,
             sequence: packet::sequence_header(
                 config.width,
                 config.height,
@@ -896,17 +960,7 @@ impl CodecBackend for Av2Backend {
             },
             reference_lists: self.sequence.reference_lists,
         };
-        self.coder = Some(
-            BlockCoder::new(
-                self.coded_width,
-                self.coded_height,
-                self.qindex,
-                self.key,
-                &options,
-                self.random.take(),
-            )
-            .expect("validated AV2 dimensions"),
-        );
+        self.start_coder(&options);
     }
 
     fn begin_superblock(&mut self, x: usize, y: usize) {
@@ -966,8 +1020,22 @@ impl CodecBackend for Av2Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
-        let (tile, random) = self.coder.take().expect("frame in progress").finish();
+        let FinishedTile {
+            bytes: tile,
+            models,
+            random,
+        } = self.coder.take().expect("frame in progress").finish();
         self.random = random;
+        // Only inter pictures pass their CDFs on. AVM would also inherit a
+        // key picture's, but dav2d (237229e) derives no primary reference
+        // from a list holding only key pictures and decodes such a frame
+        // from the defaults; inheriting from inter pictures alone keeps the
+        // decoders in agreement.
+        let passes_context = self.cross_frame_cdf() && !self.key;
+        self.frame_context = models.filter(|_| passes_context).map(|mut models| {
+            models.restart_adaptation();
+            Rc::from(models)
+        });
         let adaptive_cdf = self.params.cdf_adaptation >= 0.5;
         let packet = if self.key {
             packet::key(
@@ -985,15 +1053,7 @@ impl CodecBackend for Av2Backend {
                 &tile,
             )
         } else {
-            // A flat sequence keeps one picture in every slot; explicit
-            // references follow the engine's slots.
-            let explicit = self.sequence.layering.explicit_references;
-            let refresh_flags = if explicit {
-                self.references.refresh.0
-            } else {
-                REFRESH_ALL
-            };
-            let reference = explicit.then_some(self.references.reference.slot as u8);
+            let (reference, refresh_flags) = self.slot_signalling();
             let header = InterHeader {
                 order_hint: self.order_hint,
                 quantizer: self.qindex,
@@ -1003,6 +1063,7 @@ impl CodecBackend for Av2Backend {
                 refresh_flags,
                 reference,
                 adaptive_cdf,
+                cross_frame_context: self.inherits_context,
                 deblock: self.deblock,
                 cdef: self.cdef,
                 filter: self.frame_filter,
@@ -1020,6 +1081,17 @@ impl CodecBackend for Av2Backend {
     fn commit_frame(&mut self) {
         if let Some(ratio) = self.frame_chroma_error_ratio.take() {
             self.chroma_error_ratio = Some(ratio);
+        }
+        let refresh = if self.key {
+            REFRESH_ALL
+        } else {
+            self.slot_signalling().1
+        };
+        let context = self.frame_context.take();
+        for (slot, slot_context) in self.slot_contexts.iter_mut().enumerate() {
+            if refresh & (1 << slot) != 0 {
+                slot_context.clone_from(&context);
+            }
         }
         // A key frame has order hint 0, so the next inter frame's is 1.
         self.order_hint = if self.key {

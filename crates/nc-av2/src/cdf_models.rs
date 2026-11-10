@@ -216,6 +216,186 @@ impl TileCdfs {
             cdef_index8: defaults::CDEF_INDEX8.build(),
         }
     }
+    /// Move every model back along its adaptation-rate schedule, keeping
+    /// its probabilities: AVM `av2_reset_cdf_symbol_counters` on a
+    /// frame's final models before later frames inherit them.
+    #[allow(clippy::too_many_lines)]
+    pub fn restart_adaptation(&mut self) {
+        for v0 in &mut self.skip {
+            for v1 in v0 {
+                for v2 in v1 {
+                    v2.restart_adaptation();
+                }
+            }
+        }
+        for v0 in &mut self.v_skip {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.eob16 {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.eob64 {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.eob256 {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.eob1024 {
+            v0.restart_adaptation();
+        }
+        self.extra.restart_adaptation();
+        for v0 in &mut self.sign {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.base_eob {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.base_lf_eob {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.uv_base_eob {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.uv_base_lf_eob {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.base {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.base_lf {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.uv_base {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.uv_base_lf {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.br {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.br_lf {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.uv_br {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.inter_tx {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.inter_tx_set {
+            for v1 in v0 {
+                for v2 in v1 {
+                    v2.restart_adaptation();
+                }
+            }
+        }
+        for v0 in &mut self.inter_tx_idx {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.inter_tx_offset1 {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.inter_tx_offset2 {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.intra_tx {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.intra_tx_full {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.tx_split {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.tx_partition {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        for v0 in &mut self.split {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.rect {
+            v0.restart_adaptation();
+        }
+        self.mode_set.restart_adaptation();
+        for v0 in &mut self.y_mode {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.y_mode_offset {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.uv_mode {
+            v0.restart_adaptation();
+        }
+        self.dpcm_y.restart_adaptation();
+        self.dpcm_uv.restart_adaptation();
+        for v0 in &mut self.lossless_size {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        self.lossless_inter_tx.restart_adaptation();
+        for v0 in &mut self.block_skip {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.is_inter {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.inter_mode {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.drl {
+            for v1 in v0 {
+                v1.restart_adaptation();
+            }
+        }
+        self.mv_set.restart_adaptation();
+        self.mv_class_low.restart_adaptation();
+        self.mv_class_high.restart_adaptation();
+        for v0 in &mut self.mv_low_offset {
+            v0.restart_adaptation();
+        }
+        self.mv_class2_offset.restart_adaptation();
+        for v0 in &mut self.mv_offset {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.mv_col_greater {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.mv_col_index {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.cdef_index0 {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.switchable_interp {
+            v0.restart_adaptation();
+        }
+        self.cdef_index3.restart_adaptation();
+        self.cdef_index4.restart_adaptation();
+        self.cdef_index5.restart_adaptation();
+        self.cdef_index6.restart_adaptation();
+        self.cdef_index7.restart_adaptation();
+        self.cdef_index8.restart_adaptation();
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -414,6 +594,10 @@ mod tests {
             assert_eq!(hash, expected);
             assert_ne!(models, snapshot);
             assert_eq!(TileCdfs::new(q), snapshot);
+            let mut restarted = models;
+            restarted.restart_adaptation();
+            assert_ne!(restarted, models);
+            assert_eq!(restarted.drl[0][0].inverse(), models.drl[0][0].inverse());
             models = snapshot;
             assert_eq!(models, snapshot);
         }

@@ -127,20 +127,29 @@ impl Workspace {
 }
 
 /// Decode one tile of a key (`reference` is `None`) or inter picture and
-/// apply its in-loop filters (deblocking, then CDEF).
+/// apply its in-loop filters (deblocking, then CDEF). An adapting tile
+/// starts from `inherited` models (cross-frame context) or the defaults,
+/// and its final models are returned with the picture.
 /// # Errors
 /// Rejects syntax outside the subset and malformed or truncated data.
 pub(crate) fn decode(
     data: &[u8],
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     params: TileParams,
     reference: Option<InterReference<'_>>,
+    inherited: Option<&TileCdfs>,
     work: &mut Workspace,
-) -> Result<Picture> {
+) -> Result<(Picture, Option<Box<TileCdfs>>)> {
     let mut reader = Reader::new(data)?;
-    if params.adaptive_cdf {
-        reader.enable_adaptation(params.qindex);
+    match (params.adaptive_cdf, inherited) {
+        (true, Some(models)) => reader.adapt_from(*models),
+        (true, None) => reader.enable_adaptation(params.qindex),
+        (false, Some(_)) => {
+            return Err(DecodeError::Unsupported(
+                "AV2 cross-frame context without CDF updates",
+            ));
+        }
+        (false, None) => {}
     }
     let mut decoder = TileDecoder {
         qindex: params.qindex,
@@ -197,7 +206,7 @@ pub(crate) fn decode(
         &decoder.dsp,
         &mut work.cdef_source,
     );
-    Ok(decoder.recon)
+    Ok((decoder.recon, reader.into_models()))
 }
 
 impl TileDecoder<'_> {
