@@ -762,3 +762,41 @@ Evidence under the existing scratch directory: `scratch-check.log`,
 `scratch-conformance.json`, `scratch-compare.json` and their reproducible scripts.
 The official-prefix baseline counts are reused from the SIMD agent's report
 only after checking the same frozen binary hash and output MD5.
+
+
+## Combined decoder performance validation (2026-11-10)
+
+Production source `8707a169` combines bounded refinement workspaces, primary
+transform basis reuse, [refinement SIMD](vvc-refinement-simd.md), and
+[in-place chroma deblocking](vvc-deblocking.md). It is rebased on integration
+`283d0f45`; the isolated component reports above use `876d2bd7` directly.
+
+Host all-target clippy is clean. The 127 DSP unit, 72 VVC unit and 13 VVC
+integration tests pass. All **9/9 official streams / 313 pictures** and all six
+frozen own-stream output hashes remain exact. Combined checkasm passes
+**1,159,912 comparisons on each of AVX2, native NEON and Node SIMD128**. The
+captured VVdeC BDOF/DMVR/PROF fixtures and independent primary-transform
+fixtures also pass on the Jetson and under Node WASI. Aarch64 and WASM
+all-target clippy is clean.
+
+Whole-process host Callgrind counts against the frozen `876d2bd7` baseline:
+
+| Decode case | Baseline instructions | Combined instructions | Change |
+| --- | ---: | ---: | ---: |
+| static_chirla_s000c3_360p-q48 | 56,706,586 | 54,060,582 | -4.6661% |
+| pan_jaad_0117_360p-q22 | 260,418,737 | 255,337,381 | -1.9512% |
+| 8b420_A_2-three | 2,218,261,707 | 1,412,583,806 | -36.3202% |
+| 8b400_B_2-three | 10,382,133,658 | 7,293,824,413 | -29.7464% |
+
+The two official cases are three-picture prefixes. These are instruction
+reductions, not elapsed-time speedups or performance claims for every stream.
+The isolated chroma report additionally measures all six own streams; this
+combined check remeasures two and hash-checks all six.
+
+Frozen combined host binary `nanocodec-performance-candidate`, SHA-256
+`18a47c0847c26507f44a66d44f043e32abef30df72caae50ad2e97beddad42c2`.
+Host evidence: `performance-check.log`, `performance-conformance.json`,
+`performance-compare.json` and `performance-check.sh` / `performance-compare.py`
+in the existing scratch directory. Cross evidence:
+`~/nanocodec-data/work/vvc-refinement-cross/cross-check.log` and
+`native-check.log`, with the matching scripts and exported source revision.

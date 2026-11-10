@@ -28,10 +28,13 @@ Host validation passed (2026-11-10): scoped nc-dsp/nc-checkasm all-target
 clippy with `-D warnings`; all three captured VVdeC fixture groups on scalar
 and AVX2; gate-profile checkasm with 1,083,948 AVX2 comparisons, including
 12,196 new refinement cases. Six frozen own streams and both official
-three-picture prefixes below remain hash-exact. The coordinator will run
-SIMD128/NEON checks and the full nine-stream conformance gate once on the
-combined refinement, decoder-scratch, transform and deblocking candidate.
-Those combined checks are still pending for this handoff.
+three-picture prefixes below remain hash-exact. Combined production source `8707a169` additionally passes all nine official
+streams (313 pictures) and 1,159,912 checkasm cases on each of AVX2, native
+NEON and Node SIMD128. Captured reference and primary-transform fixtures pass
+on all three; aarch64/WASM all-target clippy is clean. The larger combined
+case total also includes the in-place chroma and intervening H.264 tests.
+See [combined evidence](vvc-decoder-conformance.md#combined-decoder-performance-validation-2026-11-10)
+for the host counts and cross logs.
 
 ## Host instruction evidence
 
@@ -73,3 +76,31 @@ scalar and allocates a horizontal buffer. mc/generic.rs already has a rolling
 separable filter with a configurable output stage, but reusing it requires
 preserving unrounded shift-six signed output semantics and arbitrary-width
 tails rather than taking AV1's rounded/saturating compound output unchanged.
+
+## Combined cross-platform gate (2026-11-10)
+
+Frozen combined code `8707a169` includes these kernels, bounded decoder
+scratch, the inverse-primary basis lookup hoist, and the deblocking changes,
+on integration `283d0f45`. All-target clippy with `-D warnings` passed for
+nc-dsp, nc-vvc and nc-checkasm on aarch64 and wasm32-wasip1; native aarch64
+clippy passed as well. Node WASI (+simd128) and native Jetson NEON each passed:
+
+- All three captured BDOF/DMVR/PROF fixture groups (scalar and supported ISA).
+- Independent primary-transform bases/scaling/clipping/zero-out fixtures.
+- 1,159,912 full checkasm comparisons, matching the coordinator's combined
+  AVX2 run. This newer total includes other integrated checkasm additions;
+  the earlier 1,083,948 total belongs to the isolated refinement candidate.
+
+No changes were needed during the combined cross checks. Local records are
+`/home/mark/nanocodec-data/work/vvc-refinement-cross/cross-check.log` and
+`native-check.log`. Native source is isolated at
+`~/nanocodec-data/work/vvc-refinement-cross-8707a169/source`, with target
+`~/nanocodec-data/targets/vvc-refinement-cross-8707a169`. The release CLI is
+built once with ordinary release flags for the separate native decoded-hash
+and instruction comparison; that comparison is recorded by the coordinator
+and deblocking agent, not inferred from these kernel checks.
+
+Combined native CLI: `~/nanocodec-data/targets/vvc-refinement-cross-8707a169/release/nanocodec`,
+SHA256 `570e796fd7b43cce4a25b8a59b984d6cf89b3f09f2466fa5d5f3d311e1e538e9`.
+The native build completed successfully with ordinary release flags and was
+handed to the deblocking agent for the coordinated measurement phase.

@@ -143,7 +143,11 @@ re-encoding was needed. Reproduction/evidence in the same scratch directory:
 and the twelve `*-chroma.callgrind` files. The final validation reruns clippy
 and all 1,147,034 AVX2 checkasm cases after the fixed-copy change.
 
-Native NEON and SIMD128 runtime verification is scheduled on the final combined
-source with the other decoder optimizations, to avoid duplicate cross builds.
+Combined production source `8707a169` passes 1,159,912 checkasm cases on each
+of AVX2, native NEON and Node SIMD128, including the shared HEVC access tests.
+Captured reference and primary-transform fixtures pass on all three, and
+cross-target clippy is clean. See the
+[combined evidence](vvc-decoder-conformance.md#combined-decoder-performance-validation-2026-11-10)
+for current host counts and cross logs.
 The Jetson figures in the earlier section apply only to the earlier controller
 checkpoint, not to this in-place chroma follow-up.
