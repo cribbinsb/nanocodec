@@ -3283,7 +3283,7 @@ impl BlockCoder {
                     &self.cdef_indices,
                     params,
                     dsp,
-                    &mut scratch.source,
+                    scratch.unsearched_source(),
                 );
                 params
             }

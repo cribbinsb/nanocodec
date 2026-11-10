@@ -591,21 +591,47 @@ fn apply(
     storage: &mut CdefSource,
 ) {
     for plane in PlaneIndex::ALL {
-        if !params.filters_plane(plane) {
-            continue;
+        if params.filters_plane(plane) {
+            storage.fill_from(&picture.plane(plane).view());
+            filter_plane(picture, plane, storage, units, params, dsp);
         }
-        let mut view = picture.plane_mut(plane).view_mut();
-        storage.fill_from(&view.as_view());
-        filter_units(
-            dsp,
-            storage,
-            &mut view,
-            units,
-            params.damping,
-            plane,
-            |unit| params.sets[usize::from(unit.set)].plane(plane),
-        );
     }
+}
+
+/// [`apply`] after a search, from the unfiltered planes it copied.
+fn apply_searched(
+    picture: &mut Picture,
+    units: &[Unit],
+    params: CdefParams,
+    dsp: &Dsp,
+    unfiltered: &mut UnfilteredPlanes,
+) {
+    for plane in PlaneIndex::ALL {
+        if params.filters_plane(plane) {
+            let input = unfiltered.plane(picture, plane);
+            filter_plane(picture, plane, input, units, params, dsp);
+        }
+    }
+}
+
+/// Filter `plane` of `picture` in place from its unfiltered copy `input`.
+fn filter_plane(
+    picture: &mut Picture,
+    plane: PlaneIndex,
+    input: &CdefSource,
+    units: &[Unit],
+    params: CdefParams,
+    dsp: &Dsp,
+) {
+    filter_units(
+        dsp,
+        input,
+        &mut picture.plane_mut(plane).view_mut(),
+        units,
+        params.damping,
+        plane,
+        |unit| params.sets[usize::from(unit.set)].plane(plane),
+    );
 }
 
 /// `av2_cdef_filter_fb` for one plane: filter every listed unit, with the
@@ -740,6 +766,7 @@ pub(crate) fn choose_and_filter(
     scratch: &mut CdefScratch,
 ) -> CdefParams {
     let (model, damping) = model_strengths(step, intra);
+    scratch.unfiltered.start();
     if model.is_off() {
         return CdefParams::OFF;
     }
@@ -783,7 +810,7 @@ pub(crate) fn choose_and_filter(
         return CdefParams::OFF;
     }
     let params = CdefParams::with_sets(damping, &[set]).expect("strengths within syntax range");
-    apply(picture, &units, params, dsp, &mut scratch.source);
+    apply_searched(picture, &units, params, dsp, &mut scratch.unfiltered);
     params
 }
 
@@ -840,15 +867,53 @@ pub(crate) struct SearchOptions {
     pub row_period: usize,
 }
 
+/// The unfiltered planes of the picture being searched, each copied once
+/// on first use: the search's trials and the final filtering read the same
+/// deblocked samples (the search filters only into its trial buffer), so
+/// the filtering need not copy them again (a 720p frame's planes are
+/// ~1.4 MB; the second copy was ~0.3% of the encoder's Jetson cycles).
+#[derive(Debug, Default)]
+struct UnfilteredPlanes {
+    planes: [CdefSource; PlaneIndex::ALL.len()],
+    copied: [bool; PlaneIndex::ALL.len()],
+}
+
+impl UnfilteredPlanes {
+    /// Forget the copies: a new picture is searched.
+    fn start(&mut self) {
+        self.copied = [false; PlaneIndex::ALL.len()];
+    }
+
+    /// The unfiltered `plane` of `picture`, which must not have been
+    /// filtered since [`Self::start`].
+    fn plane(&mut self, picture: &Picture, plane: PlaneIndex) -> &CdefSource {
+        let index = plane as usize;
+        if !self.copied[index] {
+            self.planes[index].fill_from(&picture.plane(plane).view());
+            self.copied[index] = true;
+        }
+        &self.planes[index]
+    }
+}
+
 /// The CDEF search's reusable buffers, kept by the backend across frames.
 #[derive(Debug, Default)]
 pub(crate) struct CdefScratch {
-    /// The unfiltered plane the filter reads.
-    pub source: CdefSource,
+    /// The unfiltered planes the trials and the filter read.
+    unfiltered: UnfilteredPlanes,
     /// One candidate's trial filtering of a plane ([`unit_errors`]). Kept,
     /// and only grown, so a frame does not zero-fill a new plane-sized
     /// buffer per plane (~0.6% of x86 instructions in `memset`).
     trial: Vec<u8>,
+}
+
+impl CdefScratch {
+    /// Storage for [`filter_picture`] without a search; the search's
+    /// copies are forgotten.
+    pub(crate) fn unsearched_source(&mut self) -> &mut CdefSource {
+        self.unfiltered.start();
+        &mut self.unfiltered.planes[0]
+    }
 }
 
 /// The encoder's strength search: measure every luma and chroma candidate
@@ -874,6 +939,7 @@ pub(crate) fn search_and_filter(
     scratch: &mut CdefScratch,
 ) -> CdefParams {
     let (model, damping) = model_strengths(step, intra);
+    scratch.unfiltered.start();
     let luma = candidates(model.luma, &LUMA_PRIMARIES, &LUMA_SECONDARIES);
     let chroma = candidates(model.chroma, &CHROMA_PRIMARIES, &CHROMA_SECONDARIES);
     let mut units = filtered_units(
@@ -949,7 +1015,7 @@ pub(crate) fn search_and_filter(
             .expect("filtered units have an index");
     }
     let params = CdefParams::with_sets(damping, &sets).expect("strengths within syntax range");
-    apply(picture, &units, params, dsp, &mut scratch.source);
+    apply_searched(picture, &units, params, dsp, &mut scratch.unfiltered);
     params
 }
 
@@ -969,14 +1035,14 @@ fn unit_errors(
 ) -> Vec<u64> {
     let mut errors = vec![0; rows * candidates.len()];
     let CdefScratch {
-        source: storage,
+        unfiltered: unfiltered_planes,
         trial,
     } = scratch;
     for &plane in planes {
         let unfiltered = picture.plane(plane).view();
         let original = source.plane(plane).view();
         let (width, height) = (unfiltered.width(), unfiltered.height());
-        storage.fill_from(&unfiltered);
+        let storage = unfiltered_planes.plane(picture, plane);
         let side = UNIT >> usize::from(plane != PlaneIndex::Y);
         // Only refreshed rows are read, so earlier contents may stay.
         if trial.len() < width * height {
