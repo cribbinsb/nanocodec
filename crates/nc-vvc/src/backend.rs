@@ -371,6 +371,11 @@ pub struct VvcBackend {
     cached_luma: Option<(Block, Mv)>,
     /// Samples of `cached_luma`, block-width rows (kept allocated).
     cached_luma_samples: Vec<u8>,
+    /// Each plane's inter prediction of the CU being coded (kept allocated).
+    inter_predictions: [Vec<u8>; 3],
+    /// The luma prediction of [`Self::luma_rd`]'s candidates, which the
+    /// motion search prices through a shared reference (kept allocated).
+    rd_prediction: std::cell::RefCell<Vec<u8>>,
     contexts: Contexts,
     chroma_search: bool,
     sao_search: SaoSearch,
@@ -618,6 +623,8 @@ impl CodecBackend for VvcBackend {
             current: None,
             cached_luma: None,
             cached_luma_samples: Vec::new(),
+            inter_predictions: Default::default(),
+            rd_prediction: std::cell::RefCell::default(),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             poc: 0,
@@ -862,13 +869,16 @@ impl CodecBackend for VvcBackend {
                 continue;
             }
             let shift = usize::from(plane != PlaneIndex::Y);
+            let mut buffer = std::mem::take(&mut self.inter_predictions[plane as usize]);
             let inter_prediction = motion.map(|motion| {
                 self.inter_prediction(
                     block,
                     &motion,
                     plane,
                     reference.expect("inter frame reference"),
-                )
+                    &mut buffer,
+                );
+                &buffer
             });
             let quant = quantizers.plane(plane, motion.is_none());
             for (index, tu) in transform_tree::units(block).enumerate() {
@@ -910,6 +920,7 @@ impl CodecBackend for VvcBackend {
                 );
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
+            self.inter_predictions[plane as usize] = buffer;
         }
         self.push_leaf(block, motion, levels, (intra_mode, chroma_mode, isp));
         self.current = None;
@@ -1243,18 +1254,19 @@ impl VvcBackend {
         motion: &Motion,
         plane: PlaneIndex,
         reference: &Picture,
-    ) -> Vec<u8> {
+        prediction: &mut Vec<u8>,
+    ) {
         if plane == PlaneIndex::Y
             && let Motion::Vector(mv) = motion
             && let Some(mv) = mv.quarter()
         {
-            let mut prediction = vec![0; block.area()];
-            if self.take_cached_luma(block, mv, &mut prediction) {
+            prediction.resize(block.area(), 0);
+            if self.take_cached_luma(block, mv, prediction) {
                 // The engine's exact ranking already interpolated it.
-                return prediction;
+                return;
             }
         }
-        inter::predict_cu(&self.dsp, reference, plane, block, motion)
+        inter::predict_cu_into(&self.dsp, reference, plane, block, motion, prediction);
     }
 
     /// `block`'s predictors, kept for the engine's following `mode_bits`.

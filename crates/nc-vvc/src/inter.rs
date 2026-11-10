@@ -28,24 +28,40 @@ pub(crate) fn predict_cu(
     cu: &Block,
     motion: &Motion,
 ) -> Vec<u8> {
+    let mut prediction = Vec::new();
+    predict_cu_into(dsp, reference, plane, cu, motion, &mut prediction);
+    prediction
+}
+
+/// [`predict_cu`] into `prediction`, resized to the CU's samples: the
+/// encoder predicts several times per CU and keeps the buffer, so no
+/// allocation or zeroing is repeated.
+pub(crate) fn predict_cu_into(
+    dsp: &Dsp,
+    reference: &Picture,
+    plane: PlaneIndex,
+    cu: &Block,
+    motion: &Motion,
+    prediction: &mut Vec<u8>,
+) {
     let shift = usize::from(plane != PlaneIndex::Y);
     let (x, y) = (cu.x >> shift, cu.y >> shift);
     let (w, h) = (cu.width() >> shift, cu.height() >> shift);
-    let mut prediction = vec![0; w * h];
+    // Every sample is written below; only a longer buffer's tail is zeroed.
+    prediction.resize(w * h, 0);
     let reference = reference.plane(plane);
     match motion {
         Motion::Vector(mv) if plane == PlaneIndex::Y => {
-            predict_luma(dsp, reference, (x, y), (w, h), *mv, &mut prediction);
+            predict_luma(dsp, reference, (x, y), (w, h), *mv, prediction);
         }
         Motion::Vector(mv) => {
-            predict_chroma(dsp, reference, (x, y), (w, h), *mv, &mut prediction);
+            predict_chroma(dsp, reference, (x, y), (w, h), *mv, prediction);
         }
         Motion::Affine(model) => {
             let field = model.field(cu.width(), cu.height());
-            crate::affine::predict(dsp, reference, plane, cu, &field, &mut prediction);
+            crate::affine::predict(dsp, reference, plane, cu, &field, prediction);
         }
     }
-    prediction
 }
 
 /// Predict the `w`x`h` luma block at `(x, y)` from `reference` displaced by

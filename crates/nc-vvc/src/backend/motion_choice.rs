@@ -199,7 +199,15 @@ impl VvcBackend {
     /// bits.
     fn luma_rd(&self, s: &Search<'_>, motion: &Motion) -> f32 {
         let cu = &s.frame.cu;
-        let prediction = inter::predict_cu(&self.dsp, s.frame.reference, PlaneIndex::Y, cu, motion);
+        let mut prediction = self.rd_prediction.borrow_mut();
+        inter::predict_cu_into(
+            &self.dsp,
+            s.frame.reference,
+            PlaneIndex::Y,
+            cu,
+            motion,
+            &mut prediction,
+        );
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let mut contexts = self.contexts.coeff.clone();
         let (sse, coefficient_bits) = crate::inter_cost::residual_cost(
