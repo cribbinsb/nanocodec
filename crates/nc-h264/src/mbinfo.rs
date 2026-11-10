@@ -12,6 +12,8 @@ pub enum MbKind {
     Intra16x16,
     /// `I_NxN` with 4x4 transforms (`Intra_4x4` prediction).
     Intra4x4,
+    /// `I_NxN` with 8x8 transforms (`Intra_8x8` prediction).
+    Intra8x8,
     /// `P_L0_16x16`, `P_L0_L0_16x8`, `P_L0_L0_8x16` or `P_8x8` (all
     /// `P_L0_8x8` sub-macroblocks), every partition with the reference
     /// index [`MbInfo::ref_idx`].
@@ -80,9 +82,9 @@ pub struct MbInfo {
     pub transform_8x8: bool,
     /// `intra_chroma_pred_mode` (DC for inter and skipped macroblocks).
     pub chroma_pred_mode: ChromaMode,
-    /// `Intra4x4PredMode` per 4x4 block, raster (`by * 4 + bx`); only
-    /// meaningful for `Intra4x4`.
-    pub intra_4x4_modes: [u8; 16],
+    /// `Intra4x4PredMode` per 4x4 block, raster (`by * 4 + bx`), or each
+    /// 4x4 block's `Intra8x8PredMode`; only meaningful for `I_NxN`.
+    pub intra_modes: [u8; 16],
     /// `QP_Y` (§7.4.5): the predicted QP when no `mb_qp_delta` was coded.
     /// Deblocking averages it across each edge (§8.7.2.2).
     pub qp: u8,
@@ -95,7 +97,15 @@ pub struct MbInfo {
 impl MbInfo {
     /// True for intra macroblocks.
     pub fn is_intra(&self) -> bool {
-        matches!(self.kind, MbKind::Intra16x16 | MbKind::Intra4x4)
+        matches!(
+            self.kind,
+            MbKind::Intra16x16 | MbKind::Intra4x4 | MbKind::Intra8x8
+        )
+    }
+
+    /// True for `I_NxN` (`Intra_4x4` or `Intra_8x8` prediction).
+    pub fn is_intra_nxn(&self) -> bool {
+        matches!(self.kind, MbKind::Intra4x4 | MbKind::Intra8x8)
     }
 
     /// True for `P_Skip`.
@@ -127,14 +137,17 @@ impl Neighbours<'_> {
     /// `predIntra4x4PredMode` of block `(bx, by)` of the current macroblock,
     /// whose blocks decoded so far have the modes in `own` (raster), per
     /// §8.3.1.1: DC if a neighbouring block is unavailable, the neighbour's
-    /// mode if it is an `Intra_4x4` block, DC (2) for any other macroblock,
-    /// and the smaller of the two.
+    /// mode if it is an `I_NxN` block, DC (2) for any other macroblock,
+    /// and the smaller of the two. It is also `predIntra8x8PredMode` of the
+    /// 8x8 block whose top-left 4x4 block is `(bx, by)` (§8.3.2.1 reads the
+    /// same neighbouring blocks: of an `Intra_4x4` neighbour the 4x4 block
+    /// next to that corner, of an `Intra_8x8` one its 8x8 block).
     pub fn predicted_intra_4x4_mode(&self, bx: usize, by: usize, own: &[u8; 16]) -> u8 {
         const DC: u8 = 2;
         let of = |mb: Option<&MbInfo>, nbx: usize, nby: usize| {
             mb.map(|m| {
-                if m.kind == MbKind::Intra4x4 {
-                    m.intra_4x4_modes[nby * 4 + nbx]
+                if m.is_intra_nxn() {
+                    m.intra_modes[nby * 4 + nbx]
                 } else {
                     DC
                 }

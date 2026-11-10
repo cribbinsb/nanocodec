@@ -309,12 +309,27 @@ pub enum ResidualKind {
     /// `I_NxN` with 4x4 transforms: 16 luma 4x4 blocks, each predicted and
     /// reconstructed in turn (`intra4x4`).
     Intra4x4,
+    /// `I_NxN` with 8x8 transforms: four luma 8x8 blocks, each predicted
+    /// and reconstructed in turn (`intra8x8`).
+    Intra8x8,
 }
 
 impl ResidualKind {
     /// True for the inter kinds (inter rounding, coefficient elimination).
     pub fn is_inter(self) -> bool {
         matches!(self, Self::Inter | Self::Inter8x8)
+    }
+
+    /// True for the kinds whose luma is in 8x8 blocks
+    /// (`transform_size_8x8_flag`).
+    pub fn uses_8x8_transform(self) -> bool {
+        matches!(self, Self::Inter8x8 | Self::Intra8x8)
+    }
+
+    /// True for `I_NxN`, whose luma is quantised and reconstructed block by
+    /// block while it is predicted, not with the macroblock.
+    pub fn is_intra_nxn(self) -> bool {
+        matches!(self, Self::Intra4x4 | Self::Intra8x8)
     }
 }
 
@@ -328,8 +343,8 @@ pub struct Residual {
     /// Luma levels per 4x4 block (index `by * 4 + bx`); position 0 unused
     /// for `Intra16x16`, all zero for `Inter8x8`.
     pub luma: [[i32; 16]; 16],
-    /// `Inter8x8`: luma levels per 8x8 block (raster quadrants), raster
-    /// within the block; all zero otherwise.
+    /// `Inter8x8` and `Intra8x8`: luma levels per 8x8 block (raster
+    /// quadrants), raster within the block; all zero otherwise.
     pub luma_8x8: [[i32; 64]; 4],
     /// Chroma DC levels per component, raster over its 2x2 blocks.
     pub chroma_dc: [[i32; 4]; 2],
@@ -512,7 +527,7 @@ pub fn transform_macroblock(
     zero: ResidualSkip,
     out: &mut Residual,
 ) {
-    debug_assert_ne!(kind, ResidualKind::Intra4x4, "see intra_4x4_residual");
+    debug_assert!(!kind.is_intra_nxn(), "see intra_nxn_residual");
     out.reset(kind);
     let (luma_q, chroma_q) = quantizers.for_kind(kind);
     let min_level = quantizers.planned_min_level(kind);
@@ -588,7 +603,9 @@ pub fn transform_macroblock(
         ResidualKind::Inter8x8 => {
             eliminate_sparse_luma_8x8(&mut out.luma_8x8, nonzero_8x8, &quantizers.elimination)
         }
-        ResidualKind::Intra4x4 => unreachable!("Intra4x4 luma is coded block by block"),
+        ResidualKind::Intra4x4 | ResidualKind::Intra8x8 => {
+            unreachable!("I_NxN luma is coded block by block")
+        }
     };
 }
 
@@ -652,7 +669,7 @@ pub fn trellis_luma(
     trellis: &LumaTrellis<'_>,
     search: &mut TrellisQuantizer,
 ) {
-    debug_assert_ne!(out.kind, ResidualKind::Intra4x4, "see intra4x4");
+    debug_assert!(!out.kind.is_intra_nxn(), "see intra4x4 / intra8x8");
     let (luma_q, _) = quantizers.for_kind(out.kind);
     let TrellisSettings {
         bins,
@@ -831,41 +848,63 @@ fn chroma_pattern(out: &Residual) -> u8 {
     }
 }
 
+/// The luma levels of an `I_NxN` macroblock, coded block by block while it
+/// was predicted (`intra4x4`, `intra8x8`).
+#[derive(Debug, Clone, Copy)]
+pub enum IntraNxnLevels<'a> {
+    /// Per 4x4 block, raster.
+    Blocks4x4(&'a [[i32; 16]; 16]),
+    /// Per 8x8 block, raster.
+    Blocks8x8(&'a [[i32; 64]; 4]),
+}
+
 /// The residual of an `I_NxN` macroblock whose luma was already coded block
-/// by block (`levels`, from [`crate::intra4x4::code_intra_4x4`]), into
-/// `out`; its chroma is transformed here like any other intra macroblock's.
+/// by block (`levels`), into `out`; its chroma is transformed here like any
+/// other intra macroblock's.
 #[allow(clippy::too_many_arguments)]
-pub fn intra_4x4_residual(
+pub fn intra_nxn_residual(
     dsp: &Dsp,
     source: &Picture,
     pred: &Prediction,
     x: usize,
     y: usize,
     quantizers: &MbQuantizers,
-    levels: &[[i32; 16]; 16],
+    levels: IntraNxnLevels<'_>,
     out: &mut Residual,
 ) {
-    out.reset(ResidualKind::Intra4x4);
-    let (_, chroma_q) = quantizers.for_kind(ResidualKind::Intra4x4);
+    let kind = match levels {
+        IntraNxnLevels::Blocks4x4(_) => ResidualKind::Intra4x4,
+        IntraNxnLevels::Blocks8x8(_) => ResidualKind::Intra8x8,
+    };
+    out.reset(kind);
+    let (_, chroma_q) = quantizers.for_kind(kind);
     out.cbp_chroma = transform_chroma(
         dsp,
         source,
         pred,
         (x, y),
-        ResidualKind::Intra4x4,
+        kind,
         (
             chroma_q,
             &quantizers.elimination,
-            quantizers.planned_min_level(ResidualKind::Intra4x4),
+            quantizers.planned_min_level(kind),
         ),
         [false; 2],
         out,
     );
     out.cbp_luma = (0..4).fold(0u8, |cbp, b8| {
-        let nonzero = blocks_of_8x8(b8).iter().any(|&blk| !all_zero(&levels[blk]));
+        let nonzero = match levels {
+            IntraNxnLevels::Blocks4x4(levels) => {
+                blocks_of_8x8(b8).iter().any(|&blk| !all_zero(&levels[blk]))
+            }
+            IntraNxnLevels::Blocks8x8(levels) => !all_zero(&levels[b8]),
+        };
         cbp | (u8::from(nonzero) << b8)
     });
-    out.luma = *levels;
+    match levels {
+        IntraNxnLevels::Blocks4x4(levels) => out.luma = *levels,
+        IntraNxnLevels::Blocks8x8(levels) => out.luma_8x8 = *levels,
+    }
 }
 
 /// Chroma DC and AC levels per component of the macroblock at luma `(x, y)`
@@ -932,7 +971,7 @@ pub fn reconstruct_macroblock(
     quantizers: &MbQuantizers,
 ) {
     let (luma_q, chroma_q) = quantizers.for_kind(res.kind);
-    if res.kind == ResidualKind::Intra4x4 {
+    if res.kind.is_intra_nxn() {
         // Already reconstructed block by block while it was coded.
     } else if res.kind.is_inter() && res.cbp_luma == 0 {
         // No luma levels: the reconstruction is the prediction.

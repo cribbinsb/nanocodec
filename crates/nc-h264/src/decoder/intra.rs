@@ -464,6 +464,64 @@ mod tests {
         assert_eq!(plane.view().row(7)[7], 128);
     }
 
+    /// The encoder predicts `Intra_8x8` with `nc_dsp`'s kernels, this
+    /// decoder with its own transcription of §8.3.2.2: both must agree for
+    /// every mode and availability.
+    #[test]
+    fn intra_8x8_matches_the_dsp_kernels() {
+        use nc_dsp::{Dsp, H264Intra8x8Edges};
+        let dsp = Dsp::new();
+        let mut seed = 0x9E37_79B9_u32;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 24) as u8
+        };
+        for flags in 0..16u8 {
+            let avail = Avail {
+                top: flags & 1 != 0,
+                top_right: flags & 2 != 0,
+                left: flags & 4 != 0,
+                top_left: flags & 8 != 0,
+            };
+            for _ in 0..8 {
+                let mut source = Plane::new(32, 32, 0).unwrap();
+                for y in 0..32 {
+                    for v in source.view_mut().row_mut(y) {
+                        *v = noise();
+                    }
+                }
+                let (x0, y0) = (8, 8);
+                let view = source.view();
+                let edges = H264Intra8x8Edges {
+                    top: core::array::from_fn(|i| view.row(y0 - 1)[x0 + i]),
+                    left: core::array::from_fn(|j| view.row(y0 + j)[x0 - 1]),
+                    corner: view.row(y0 - 1)[x0 - 1],
+                    has_top: avail.top,
+                    has_top_right: avail.top_right,
+                    has_left: avail.left,
+                    has_corner: avail.top_left,
+                };
+                let refs = edges.filtered();
+                for mode in (0..9).filter(|&m| directional_allowed(m, avail)) {
+                    let mut decoded = source.clone();
+                    predict_nxn(&mut decoded, x0, y0, 8, mode, avail).unwrap();
+                    let mut kernel = [0u8; 64];
+                    dsp.h264_intra_8x8(&refs, mode, &mut kernel);
+                    let decoded = decoded.view();
+                    for (i, &k) in kernel.iter().enumerate() {
+                        assert_eq!(
+                            decoded.row(y0 + i / 8)[x0 + i % 8],
+                            k,
+                            "mode {mode} flags {flags:#06b} sample {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn vertical_copies_the_filtered_row_for_8x8() {
         let mut plane = ramp_plane();

@@ -167,12 +167,18 @@ def load_clips(split: str) -> list[ClipRef]:
     """Clips of one split of main.json. Refuses the sealed TEST split."""
     if split == "test":
         raise SystemExit("the TEST split is sealed: never tune or select on it")
+    return [c for c in clipset_refs("main") if c.split == split]
+
+
+def clipset_refs(name: str) -> list[ClipRef]:
+    """Every clip of clip set `name` ($NC_DATA_ROOT/clips/<name>.json),
+    TEST included: callers choose the splits they may use."""
     data_root = load_paths().data_root
-    raw = json.loads((data_root / "clips" / "main.json").read_text())
+    raw = json.loads((data_root / "clips" / f"{name}.json").read_text())
     return [ClipRef(c["name"], data_root / c["yuv"], c["width"], c["height"], float(c["fps"]),
                     c["frames"], c["content_class"], c["source_kbps"], c["split"],
                     data_root / c["clean_reference"] if c.get("clean_reference") else None)
-            for c in raw["clips"] if c["split"] == split]
+            for c in raw["clips"]]
 
 
 def proxy_clips(include_noise: bool = False) -> list[ClipRef]:

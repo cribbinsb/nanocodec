@@ -194,6 +194,12 @@ def select_clips(spec: str) -> list[tune.ClipRef]:
         return [c for c in tune.load_clips("val") if not c.clean_reference]
     available = {c.name: c for split in ("train", "val") for c in tune.load_clips(split)}
     names = spec.split(",")
+    if any(n not in available for n in names):
+        # As in real mode: the natural, non-TEST clips of the extra sets.
+        from . import realuse  # realuse builds on this module's stages
+        for clipset in realuse.EXTRA_SCREEN_CLIPSETS:
+            available.update({c.name: c for c in tune.clipset_refs(clipset)
+                              if c.split != "test" and c.clean_reference is None})
     missing = [n for n in names if n not in available]
     if missing:
         raise SystemExit(f"unknown TRAIN/VAL clips: {', '.join(missing)}")

@@ -67,6 +67,7 @@ pub struct Dsp {
     vp9_quantize: crate::vp9_quant::QuantizeFn,
     vp9_largest_magnitude: crate::vp9_quant::MagnitudeFn,
     vp9_intra: crate::vp9_intra::PredictFn,
+    h264_intra_8x8: crate::h264_intra::PredictFn,
     hevc_intra: crate::hevc_intra::HevcIntraFns,
     hevc_weight: crate::hevc_weight::WeightFn,
     vvc_intra: crate::vvc_intra::PredictFn,
@@ -186,6 +187,7 @@ impl Dsp {
             vp9_quantize: crate::vp9_quant::kernel(isa),
             vp9_largest_magnitude: crate::vp9_quant::magnitude_kernel(isa),
             vp9_intra: crate::vp9_intra::kernel(isa),
+            h264_intra_8x8: crate::h264_intra::kernel(isa),
             hevc_intra: crate::hevc_intra::kernels(isa),
             hevc_weight: crate::hevc_weight::kernel(isa),
             vvc_intra: crate::vvc_intra::kernel(isa),
@@ -3715,6 +3717,22 @@ impl Dsp {
         // SAFETY: the table matches the checked CPU ISA; kernels index only
         // within `out` and the fixed-size edge arrays.
         unsafe { (self.vp9_intra)(mode, side, edges, out) }
+    }
+
+    /// H.264 `Intra_8x8` prediction (§8.3.2.2) in `Intra8x8PredMode` `mode`
+    /// from the filtered references `refs` into `out` (raster, stride 8).
+    ///
+    /// # Panics
+    ///
+    /// If `refs` lacks samples `mode` reads ([`crate::H264Intra8x8Refs::allows`]).
+    pub fn h264_intra_8x8(&self, refs: &crate::H264Intra8x8Refs, mode: u8, out: &mut [u8; 64]) {
+        assert!(
+            refs.allows(mode),
+            "Intra_8x8 mode {mode} without its samples"
+        );
+        // SAFETY: the table matches the checked CPU ISA; kernels index only
+        // within the fixed-size border and output.
+        unsafe { (self.h264_intra_8x8)(refs, mode, out) }
     }
 
     /// HEVC angular intra lines (§8.4.4.2.6) of an `n`x`n` block: `refs[n +

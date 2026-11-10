@@ -126,6 +126,15 @@ H264_MATRIX=(
   "642 362 30 4 3"
   "1884 720 34 3 30"
   "1916 1076 30 2 30"
+  # Optional coding tools (H264_TOOL_ARGS): Intra_8x8 next to Intra_4x4 and
+  # Intra_16x16, in key and P pictures (every mode, every edge case of the
+  # neighbours, the 8x8 transform's CABAC contexts).
+  "352 288 26 8 4 i8x8"
+  "200 120 34 6 3 i8x8"
+  "1280 720 20 3 30 i8x8"
+)
+declare -A H264_TOOL_ARGS=(
+  [i8x8]="--param h264.intra8x8=1 --param h264.intra8x8_all_modes=1 --param h264.intra4x4_gate_satd=0"
 )
 
 md5() { md5sum <"$1" | cut -d' ' -f1; }
@@ -244,13 +253,17 @@ for entry in "${HEVC_INTER_MATRIX[@]}"; do
 done
 
 for entry in "${H264_MATRIX[@]}"; do
-  read -r w h q frames period <<<"$entry"
+  read -r w h q frames period tools <<<"$entry"
   src=$WORK/src.yuv stream=$WORK/out.264 recon=$WORK/recon.yuv
+  tool_args=()
+  # shellcheck disable=SC2206 # the tool arguments are space-separated words
+  [[ -n ${tools:-} ]] && tool_args+=(${H264_TOOL_ARGS[$tools]})
   ffmpeg -v error -y -f lavfi \
     -i "testsrc2=s=${w}x${h}:r=30,scroll=horizontal=0.013:vertical=0.007,noise=alls=12:allf=t" \
     -frames:v "$frames" -pix_fmt yuv420p -f rawvideo "$src"
   "$NANOCODEC" encode --codec h264 --input "$src" --width "$w" --height "$h" --fps 30 \
-    --qp "$q" --frames "$frames" --intra-period "$period" --output "$stream" --recon "$recon"
+    --qp "$q" --frames "$frames" --intra-period "$period" "${tool_args[@]}" \
+    --output "$stream" --recon "$recon"
   # JM writes its log files into the working directory.
   (cd "$WORK" && "$ANCHORS/ldecod" -i "$stream" -o "$WORK/jm.yuv" >/dev/null)
   ffmpeg -v error -y -xerror -err_detect explode -f h264 -i "$stream" -f rawvideo \
@@ -262,7 +275,7 @@ for entry in "${H264_MATRIX[@]}"; do
     [[ $(md5 "$WORK/$dec.yuv") == "$want" ]] || status="FAIL($dec)"
   done
   [[ $status == PASS ]] || failures=$((failures + 1))
-  printf 'h264 %-10s qp%-3s ip%-3s %7d bytes  %s\n' "${w}x${h}" "$q" "$period" "$(stat -c%s "$stream")" "$status"
+  printf 'h264 %-10s qp%-3s ip%-3s %-5s %7d bytes  %s\n' "${w}x${h}" "$q" "$period" "${tools:-}" "$(stat -c%s "$stream")" "$status"
 done
 
 if ((failures)); then

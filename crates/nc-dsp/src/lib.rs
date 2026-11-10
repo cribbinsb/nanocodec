@@ -30,6 +30,7 @@ mod cpu;
 mod deblock;
 mod diff;
 mod dispatch;
+mod h264_intra;
 mod hevc_intra;
 mod hevc_weight;
 #[cfg(any(
@@ -60,6 +61,9 @@ mod vp9_mc_simd;
 #[allow(unsafe_code)]
 mod vp9_quant;
 mod vp9_txfm;
+pub use h264_intra::{
+    H264_INTRA_8X8_SIDE, H264Intra8x8Edges, H264Intra8x8Refs, h264_intra_8x8_mode,
+};
 pub use hevc_intra::PlanarEdges as HevcPlanarEdges;
 pub use hevc_weight::HevcWeights;
 pub use vp9_deblock::{Vp9FilterLimits, Vp9FilterWidth, vp9_filter_edge};

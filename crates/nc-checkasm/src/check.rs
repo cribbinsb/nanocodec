@@ -104,6 +104,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     crate::check_vvc_angular::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_av1_deblock::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_vp9_intra::check(&candidate, &reference, &mut rng, &mut report);
+    crate::check_h264_intra::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_hevc_intra::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_av1_grain::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_hevc_weight::check(&candidate, &reference, &mut rng, &mut report);

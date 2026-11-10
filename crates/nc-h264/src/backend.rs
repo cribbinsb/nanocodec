@@ -22,10 +22,11 @@ use nc_encoder::{
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
+use crate::intra8x8::{Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
-    CBP_CHROMA_AC, CBP_CHROMA_NONE, ChromaTrellis, Elimination, IntraModes, LumaTrellis,
-    MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip, TrellisSettings,
-    inter_residual_skip, intra_4x4_residual, predict_inter, predict_inter_chroma, predict_intra,
+    CBP_CHROMA_AC, CBP_CHROMA_NONE, ChromaTrellis, Elimination, IntraModes, IntraNxnLevels,
+    LumaTrellis, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip, TrellisSettings,
+    inter_residual_skip, intra_nxn_residual, predict_inter, predict_inter_chroma, predict_intra,
     reconstruct_macroblock, residual_skip_views, residual_skip_within, transform_macroblock,
     trellis_chroma_ac, trellis_luma, write_prediction, write_prediction_views,
 };
@@ -37,6 +38,7 @@ use crate::params::{
     StreamParams, idr_slice_header, p_slice_header, picture_parameter_set, sequence_parameter_set,
 };
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
+use crate::predict::ChromaMode;
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::residual::trellis::TrellisQuantizer;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
@@ -178,10 +180,18 @@ nc_encoder::param_group! {
             "rate-distortion intra decisions (rounded): 0 off (SATD), 1 in key frames, 2 in every frame; higher is slower, better intra",
         intra_rd_candidates: 9.0, [1.0, 9.0],
             "with intra_rd, the Intra_4x4 modes per block (lowest SATD cost first, rounded) coded and priced: lower is faster",
-        /// The shortlist (module comment of `intra4x4`) evaluates 5-7 of
+        /// The shortlist (module comment of `intra_nxn`) evaluates 5-7 of
         /// the nine `Intra4x4PredMode`s per block.
         intra4x4_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_4x4 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
+        /// `I_NxN` with `Intra_8x8` prediction and the 8x8 transform
+        /// (`transform_size_8x8_flag`, High profile), tried where
+        /// `Intra_4x4` is (`intra4x4_gate_satd`) and before it; `Intra_4x4`
+        /// then stops as soon as it costs more than the best so far.
+        intra8x8: 0.0, [0.0, 1.0],
+            "1 also tries Intra_8x8 macroblocks (8x8 transform) where Intra_4x4 is tried: slower, better intra",
+        intra8x8_all_modes: 0.0, [0.0, 1.0],
+            "1 evaluates all nine Intra_8x8 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
         /// A speed lever (h264-faster): `disable_deblocking_filter_idc` 1 in P
         /// slices skips the boundary-strength pass and every edge filter of
         /// the frame. Key frames stay filtered: every later frame predicts
@@ -356,7 +366,7 @@ impl H264Trellis {
         let kind_covered = match kind {
             ResidualKind::Inter | ResidualKind::Inter8x8 => true,
             ResidualKind::Intra16x16 => self.intra[0],
-            ResidualKind::Intra4x4 => self.intra[1],
+            ResidualKind::Intra4x4 | ResidualKind::Intra8x8 => self.intra[1],
         };
         kind_covered && (slice != SliceKind::I || self.key_frames)
     }
@@ -407,10 +417,71 @@ enum MbChoice {
         /// `MbChoice` (inter ones included) that size, copied on each return.
         i4: Box<Intra4x4Result>,
     },
+    Intra8x8 {
+        modes: IntraModes,
+        /// Boxed as `Intra4x4`'s.
+        i8: Box<Intra8x8Result>,
+    },
     Inter {
         partition: MbPartition,
         mvs: [Mv; 4],
     },
+}
+
+/// The luma of an `I_NxN` macroblock as its trial coded it.
+#[derive(Clone, Copy)]
+enum NxnLuma<'a> {
+    Blocks4x4(&'a Intra4x4Result),
+    Blocks8x8(&'a Intra8x8Result),
+}
+
+impl<'a> NxnLuma<'a> {
+    fn levels(self) -> IntraNxnLevels<'a> {
+        match self {
+            Self::Blocks4x4(i4) => IntraNxnLevels::Blocks4x4(&i4.levels),
+            Self::Blocks8x8(i8) => IntraNxnLevels::Blocks8x8(&i8.levels),
+        }
+    }
+
+    /// The macroblock to write, with chroma mode `chroma` and `residual`.
+    fn coded(self, chroma: ChromaMode, residual: &Residual) -> CodedMb<'_> {
+        match self {
+            Self::Blocks4x4(i4) => CodedMb::Intra4x4 {
+                luma_modes: i4.modes,
+                chroma,
+                residual,
+            },
+            Self::Blocks8x8(i8) => CodedMb::Intra8x8 {
+                luma_modes: i8.modes,
+                chroma,
+                residual,
+            },
+        }
+    }
+}
+
+/// The luma samples of the macroblock at `(x, y)` of `picture`.
+fn copy_luma(picture: &Picture, (x, y): (usize, usize)) -> [u8; MB_SIZE * MB_SIZE] {
+    let region = picture
+        .plane(nc_common::PlaneIndex::Y)
+        .region(x as isize, y as isize, MB_SIZE, MB_SIZE)
+        .expect("macroblock inside the picture");
+    let mut out = [0; MB_SIZE * MB_SIZE];
+    for (r, row) in out.as_chunks_mut::<MB_SIZE>().0.iter_mut().enumerate() {
+        row.copy_from_slice(region.row(r));
+    }
+    out
+}
+
+/// Write `luma` (from [`copy_luma`]) back over the macroblock at `(x, y)`.
+fn restore_luma(picture: &mut Picture, (x, y): (usize, usize), luma: &[u8; MB_SIZE * MB_SIZE]) {
+    let mut region = picture
+        .plane_mut(nc_common::PlaneIndex::Y)
+        .region_mut(x as isize, y as isize, MB_SIZE, MB_SIZE)
+        .expect("macroblock inside the picture");
+    for (r, row) in luma.as_chunks::<MB_SIZE>().0.iter().enumerate() {
+        region.row_mut(r).copy_from_slice(row);
+    }
 }
 
 /// The predicted vector of a 16x16 partition predicting from `ref_idx`.
@@ -433,9 +504,10 @@ impl H264Backend {
     }
 
     /// The intra prediction of macroblock `(col, row)`: the best
-    /// `Intra_16x16` and chroma modes, and `Intra_4x4` if it beats them. Trying
-    /// `Intra_4x4` reconstructs its luma into `recon` as it goes; if
-    /// `Intra_16x16` wins, its reconstruction overwrites that.
+    /// `Intra_16x16` and chroma modes, and `Intra_8x8` or `Intra_4x4` if
+    /// they beat them. Trying `I_NxN` reconstructs its luma into `recon` as
+    /// it goes; the winner's reconstruction is left there (`Intra_16x16`'s
+    /// overwrites it when the macroblock is coded).
     fn choose_intra(
         &mut self,
         source: &Picture,
@@ -446,12 +518,13 @@ impl H264Backend {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
         // Lambda is in the squared-error domain, SATD is not.
-        // Intra_4x4 is only searched where Intra_16x16 predicts poorly: a
-        // smooth macroblock gains nothing from per-4x4 directions. Quick
+        // I_NxN is only searched where Intra_16x16 predicts poorly: a
+        // smooth macroblock gains nothing from per-block directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
-        // Intra_4x4 may read the macroblock above-right (§8.3.1.2), which
-        // is dirty on intra refresh's dirty edge; Intra_16x16 never does.
+        // I_NxN may read the macroblock above-right (§8.3.1.2, §8.3.2.2),
+        // which is dirty on intra refresh's dirty edge; Intra_16x16 never
+        // does.
         let block = Block::square(x, y, MB_LOG2);
         let refresh_edge = self
             .refresh
@@ -461,22 +534,57 @@ impl H264Backend {
             return MbChoice::Intra16x16(modes);
         }
         let rd = self.intra_rd_covers(self.slice);
-        let i16_cost = rd.then(|| self.intra_16x16_rd_cost(&block, source, recon, modes, pred));
-        let i4 = self.code_intra_4x4_mb(source, recon, (col, row), rd);
-        let i4_wins = match i16_cost {
-            Some(i16_cost) => {
-                self.intra_4x4_rd_cost(&block, source, recon, modes, &i4, pred) < i16_cost
-            }
-            None => i4.cost < modes.luma_satd as f32,
-        };
-        if i4_wins {
-            MbChoice::Intra4x4 {
-                modes,
-                i4: Box::new(i4),
-            }
+        // The best choice so far and its cost: rate-distortion cost with
+        // `rd`, SATD plus λ times mode bits otherwise. By SATD an I_NxN trial
+        // stops once its cost reaches the best (it can only grow), which
+        // changes no decision.
+        let mut best_cost = if rd {
+            self.intra_16x16_rd_cost(&block, source, recon, modes, pred)
         } else {
-            MbChoice::Intra16x16(modes)
+            modes.luma_satd as f32
+        };
+        let abort_above = |best: f32| if rd { f32::INFINITY } else { best };
+        let mut best = MbChoice::Intra16x16(modes);
+        let mut luma_8x8 = None;
+        if self.tuning.intra8x8 >= 0.5
+            && let Some(i8) =
+                self.code_intra_8x8_mb(source, recon, (col, row), abort_above(best_cost))
+        {
+            let cost = if rd {
+                let luma = NxnLuma::Blocks8x8(&i8);
+                self.intra_nxn_rd_cost(&block, source, recon, modes, luma, pred)
+            } else {
+                i8.cost
+            };
+            if cost < best_cost {
+                best_cost = cost;
+                luma_8x8 = Some(copy_luma(recon, (x, y)));
+                best = MbChoice::Intra8x8 {
+                    modes,
+                    i8: Box::new(i8),
+                };
+            }
         }
+        let i4 = self.code_intra_4x4_mb(source, recon, (col, row), rd, abort_above(best_cost));
+        if let Some(i4) = i4 {
+            let cost = if rd {
+                let luma = NxnLuma::Blocks4x4(&i4);
+                self.intra_nxn_rd_cost(&block, source, recon, modes, luma, pred)
+            } else {
+                i4.cost
+            };
+            if cost < best_cost {
+                return MbChoice::Intra4x4 {
+                    modes,
+                    i4: Box::new(i4),
+                };
+            }
+        }
+        if let Some(luma) = luma_8x8 {
+            // The Intra_4x4 trial overwrote the Intra_8x8 reconstruction.
+            restore_luma(recon, (x, y), &luma);
+        }
+        best
     }
 
     /// Whether intra macroblocks of a `slice` are decided by rate-distortion
@@ -498,7 +606,8 @@ impl H264Backend {
         recon: &mut Picture,
         (col, row): (usize, usize),
         rd: bool,
-    ) -> Intra4x4Result {
+        abort_above: f32,
+    ) -> Option<Intra4x4Result> {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
@@ -552,6 +661,30 @@ impl H264Backend {
             (self.satd_lambda, self.tuning.intra4x4_all_modes >= 0.5),
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
             rdo,
+            abort_above,
+        )
+    }
+
+    /// Code the luma of macroblock `(col, row)` as `Intra_8x8` into `recon`
+    /// (`None` once its cost reaches `abort_above`, see [`code_intra_8x8`]).
+    fn code_intra_8x8_mb(
+        &self,
+        source: &Picture,
+        recon: &mut Picture,
+        (col, row): (usize, usize),
+        abort_above: f32,
+    ) -> Option<Intra8x8Result> {
+        let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        code_intra_8x8(
+            &self.dsp,
+            source,
+            recon,
+            (col * MB_SIZE, row * MB_SIZE),
+            row > 0 && col + 1 < self.params.mb_cols,
+            self.quantizers.luma_intra(),
+            (self.satd_lambda, self.tuning.intra8x8_all_modes >= 0.5),
+            |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
+            abort_above,
         )
     }
 
@@ -589,35 +722,30 @@ impl H264Backend {
         distortion + self.rd_lambda * self.mb_bits(block, &CodedMb::Intra16x16 { modes, residual })
     }
 
-    /// [`Self::intra_16x16_rd_cost`] of the macroblock coded as `Intra_4x4`
-    /// with luma `i4` (already reconstructed into `recon`) and chroma in
+    /// [`Self::intra_16x16_rd_cost`] of the macroblock coded as `I_NxN` with
+    /// luma `luma` (already reconstructed into `recon`) and chroma in
     /// `modes`.
-    fn intra_4x4_rd_cost(
+    fn intra_nxn_rd_cost(
         &mut self,
         block: &Block,
         source: &Picture,
         recon: &Picture,
         modes: IntraModes,
-        i4: &Intra4x4Result,
+        luma: NxnLuma<'_>,
         pred: &Prediction,
     ) -> f32 {
-        intra_4x4_residual(
+        intra_nxn_residual(
             &self.dsp,
             source,
             pred,
             block.x,
             block.y,
             &self.quantizers,
-            &i4.levels,
+            luma.levels(),
             &mut self.residual,
         );
         self.trellis_residual(block, source, pred);
-        let residual = &*self.residual;
-        let coded = CodedMb::Intra4x4 {
-            luma_modes: i4.modes,
-            chroma: modes.chroma,
-            residual,
-        };
+        let coded = luma.coded(modes.chroma, &self.residual);
         luma_sse(&self.dsp, source, recon, (block.x, block.y))
             + self.rd_lambda * self.mb_bits(block, &coded)
     }
@@ -736,14 +864,24 @@ impl H264Backend {
     ) {
         let residual = &mut *self.residual;
         match choice {
-            MbChoice::Intra4x4 { i4, .. } => intra_4x4_residual(
+            MbChoice::Intra4x4 { i4, .. } => intra_nxn_residual(
                 &self.dsp,
                 source,
                 pred,
                 x,
                 y,
                 &self.quantizers,
-                &i4.levels,
+                IntraNxnLevels::Blocks4x4(&i4.levels),
+                residual,
+            ),
+            MbChoice::Intra8x8 { i8, .. } => intra_nxn_residual(
+                &self.dsp,
+                source,
+                pred,
+                x,
+                y,
+                &self.quantizers,
+                IntraNxnLevels::Blocks8x8(&i8.levels),
                 residual,
             ),
             MbChoice::Intra16x16(_) => transform_macroblock(
@@ -849,11 +987,12 @@ impl H264Backend {
         };
         let residual = &*self.residual;
         let coded = match choice {
-            MbChoice::Intra4x4 { modes, i4 } => CodedMb::Intra4x4 {
-                luma_modes: i4.modes,
-                chroma: modes.chroma,
-                residual,
-            },
+            MbChoice::Intra4x4 { modes, ref i4 } => {
+                NxnLuma::Blocks4x4(i4).coded(modes.chroma, residual)
+            }
+            MbChoice::Intra8x8 { modes, ref i8 } => {
+                NxnLuma::Blocks8x8(i8).coded(modes.chroma, residual)
+            }
             MbChoice::Intra16x16(modes) => CodedMb::Intra16x16 { modes, residual },
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             MbChoice::Inter { partition, mvs }
@@ -871,9 +1010,9 @@ impl H264Backend {
                 residual,
             },
         };
-        // Nothing coded: the prediction is the reconstruction. (Intra_4x4
-        // luma was reconstructed block by block and `pred` holds the
-        // Intra_16x16 prediction, so this only applies to inter.)
+        // Nothing coded: the prediction is the reconstruction. (I_NxN luma
+        // was reconstructed block by block and `pred` holds the Intra_16x16
+        // prediction, so this only applies to inter.)
         if reconstructed {
             // Pruning left the reconstruction of what is coded.
         } else if residual.kind.is_inter() && residual.is_empty() {
@@ -911,7 +1050,7 @@ impl H264Backend {
         };
         let residual = &*self.residual;
         let kind = residual.kind;
-        let luma = residual.cbp_luma != 0 && kind != ResidualKind::Intra4x4;
+        let luma = residual.cbp_luma != 0 && !kind.is_intra_nxn();
         let chroma = trellis.chroma_scale.is_some() && residual.cbp_chroma == CBP_CHROMA_AC;
         if (luma || chroma)
             && trellis.covers(kind, self.slice)

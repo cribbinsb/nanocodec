@@ -33,6 +33,8 @@ mod cabac;
 mod deblock;
 mod decoder;
 mod intra4x4;
+mod intra8x8;
+mod intra_nxn;
 mod macroblock;
 mod mbinfo;
 mod mbqp;

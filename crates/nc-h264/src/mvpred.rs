@@ -167,7 +167,7 @@ mod tests {
             abs_mvd: [[0; 2]; 4],
             transform_8x8: false,
             chroma_pred_mode: crate::predict::ChromaMode::Dc,
-            intra_4x4_modes: [2; 16],
+            intra_modes: [2; 16],
             qp: 0,
             ref_idx: 0,
         }

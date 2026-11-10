@@ -7,8 +7,9 @@
 //!
 //! - per slice: `cabac_init_idc` and the deblocking control
 //!   (`disable_deblocking_filter_idc`, alpha/beta offsets);
-//! - intra macroblocks: `I_16x16` or `I_NxN`, every `Intra16x16PredMode`,
-//!   `Intra4x4PredMode` and `intra_chroma_pred_mode` the neighbours allow;
+//! - intra macroblocks: `I_16x16` or `I_NxN` (`Intra_4x4` or `Intra_8x8`),
+//!   every `Intra16x16PredMode`, `Intra4x4PredMode`, `Intra8x8PredMode` and
+//!   `intra_chroma_pred_mode` the neighbours allow;
 //! - inter macroblocks: the macroblock partition and each partition's
 //!   vector, the transform size, dropped residual (per 8x8 luma block, per
 //!   chroma component, or all of it, which makes `P_Skip` likely) and coding
@@ -26,7 +27,9 @@ use crate::deblock::{
     DEBLOCK_IDC_NO_SLICE_EDGES, DEBLOCK_IDC_OFF, DEBLOCK_IDC_ON, DEBLOCK_OFFSET_DIV2_MAX,
     DeblockControl,
 };
-use crate::intra4x4::{MODE_COUNT, code_intra_4x4_with};
+use crate::intra_nxn::MODE_COUNT;
+use crate::intra4x4::code_intra_4x4_with;
+use crate::intra8x8::code_intra_8x8_with;
 use crate::macroblock::{
     ALL_QUADRANTS, IntraModes, Prediction, ResidualKind, ResidualSkip, predict_inter,
 };
@@ -39,8 +42,11 @@ const SLICE_OPTION_CHANCE: u64 = 160;
 /// Chance (in 1/256) that an intra macroblock is `I_NxN` rather than
 /// `I_16x16`.
 const INTRA_4X4_CHANCE: u64 = 128;
-/// Chance (in 1/256) that an `Intra_4x4` block takes its predicted mode
-/// (one flag) rather than a random one (`rem_intra4x4_pred_mode`).
+/// Chance (in 1/256) that an `I_NxN` macroblock uses 8x8 rather than 4x4
+/// transforms (`Intra_8x8` prediction).
+const INTRA_8X8_CHANCE: u64 = 128;
+/// Chance (in 1/256) that an `I_NxN` block takes its predicted mode (one
+/// flag) rather than a random one (`rem_intra*_pred_mode`).
 const PREDICTED_MODE_CHANCE: u64 = 80;
 /// Chance (in 1/256) that an inter macroblock keeps the engine's 16x16
 /// partition and vector.
@@ -194,27 +200,57 @@ impl H264Backend {
             return MbChoice::Intra16x16(modes);
         }
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let intra_8x8 = random.rng.chance(INTRA_8X8_CHANCE);
         let rng = &mut random.rng;
+        let top_right_mb = row > 0 && col + 1 < self.params.mb_cols;
+        // The predicted mode, or a random one the neighbours allow.
+        let mut pick_mode = |allows: &dyn Fn(u8) -> bool, predicted: u8| {
+            if allows(predicted) && rng.chance(PREDICTED_MODE_CHANCE) {
+                predicted
+            } else {
+                let allowed: Vec<u8> = (0..MODE_COUNT).filter(|&m| allows(m)).collect();
+                allowed[rng.below(allowed.len() as u64) as usize]
+            }
+        };
+        if intra_8x8 {
+            let i8 = code_intra_8x8_with(
+                &self.dsp,
+                source,
+                recon,
+                (x, y),
+                top_right_mb,
+                self.quantizers.luma_intra(),
+                |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
+                |_, refs, predicted| {
+                    let mode = pick_mode(&|m| refs.allows(m), predicted);
+                    let mut pred = [0; 64];
+                    self.dsp.h264_intra_8x8(refs, mode, &mut pred);
+                    (mode, pred, 0.0)
+                },
+                f32::INFINITY,
+            )
+            .expect("never aborted");
+            return MbChoice::Intra8x8 {
+                modes,
+                i8: Box::new(i8),
+            };
+        }
         let i4 = code_intra_4x4_with(
             &self.dsp,
             source,
             recon,
             (x, y),
-            row > 0 && col + 1 < self.params.mb_cols,
+            top_right_mb,
             self.quantizers.luma_intra(),
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
             |_, neighbours, predicted| {
-                let mode = if neighbours.allows(predicted) && rng.chance(PREDICTED_MODE_CHANCE) {
-                    predicted
-                } else {
-                    let allowed: Vec<u8> =
-                        (0..MODE_COUNT).filter(|&m| neighbours.allows(m)).collect();
-                    allowed[rng.below(allowed.len() as u64) as usize]
-                };
+                let mode = pick_mode(&|m| neighbours.allows(m), predicted);
                 (mode, neighbours.predict(mode), 0.0)
             },
             None,
-        );
+            f32::INFINITY,
+        )
+        .expect("never aborted");
         MbChoice::Intra4x4 {
             modes,
             i4: Box::new(i4),

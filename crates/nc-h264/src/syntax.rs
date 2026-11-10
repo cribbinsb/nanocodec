@@ -1,6 +1,6 @@
 //! Macroblock-layer syntax with CABAC (H.264 §7.3.4, §7.3.5) for the
 //! macroblock types coded so far: `I_16x16` with any prediction mode and
-//! `I_NxN` with `Intra_4x4` prediction (in I and P slices), `P_L0_16x16`,
+//! `I_NxN` with `Intra_4x4` or `Intra_8x8` prediction (in I and P slices), `P_L0_16x16`,
 //! `P_L0_L0_16x8`, `P_L0_L0_8x16` and `P_8x8` with `P_L0_8x8`
 //! sub-macroblocks (4x4 or 8x8 transform), and `P_Skip`; binarizations
 //! §9.3.2, context indices §9.3.3.1.
@@ -13,6 +13,7 @@ use nc_encoder::Mv;
 
 use crate::cabac::{BinSink, MbPart, SliceKind};
 use crate::intra4x4::block_position;
+use crate::intra8x8::modes_per_4x4;
 use crate::macroblock::{
     CBP_CHROMA_AC, CBP_CHROMA_NONE, IntraModes, Residual, ResidualKind, blocks_of_8x8,
 };
@@ -64,6 +65,15 @@ pub enum CodedMb<'a> {
         /// The chroma prediction mode.
         chroma: ChromaMode,
         /// The residual (`Intra4x4` kind).
+        residual: &'a Residual,
+    },
+    /// `I_NxN` with `Intra_8x8` prediction (`transform_size_8x8_flag`).
+    Intra8x8 {
+        /// `Intra8x8PredMode` per 8x8 block, raster.
+        luma_modes: [u8; 4],
+        /// The chroma prediction mode.
+        chroma: ChromaMode,
+        /// The residual (`Intra8x8` kind).
         residual: &'a Residual,
     },
     /// An inter macroblock: its partitioning, the vector of each 8x8
@@ -159,7 +169,7 @@ fn write_macroblock_layer(
             abs_mvd: [[0; 2]; 4],
             transform_8x8: false,
             chroma_pred_mode: ChromaMode::Dc,
-            intra_4x4_modes: [2; 16],
+            intra_modes: [2; 16],
             qp: 0,
             ref_idx: 0,
         },
@@ -168,24 +178,27 @@ fn write_macroblock_layer(
             chroma,
             residual: res,
         } => {
-            write_mb_type_intra_nxn(cabac, slice, nb);
-            // transform_size_8x8_flag = 0: Intra_4x4, not Intra_8x8 (§7.3.5).
-            let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.transform_8x8));
-            cabac.encode_decision(
-                TRANSFORM_SIZE_8X8_FLAG_CTX + cond(nb.left) + cond(nb.above),
-                false,
-            );
-            write_intra_4x4_modes(cabac, &luma_modes, nb);
-            write_intra_chroma_pred_mode(cabac, chroma, nb);
-            let mut info = new_info(MbKind::Intra4x4, [Mv::ZERO; 4], [[0; 2]; 4], res);
-            info.chroma_pred_mode = chroma;
-            info.intra_4x4_modes = luma_modes;
-            write_coded_block_pattern(cabac, res, nb);
-            if res.cbp_luma != 0 || res.cbp_chroma != CBP_CHROMA_NONE {
-                info.qp = write_mb_qp_delta(cabac, qp, mb_qp);
-                write_residual(cabac, dsp, res, nb, &mut info);
-            }
-            info
+            let header = IntraNxnHeader {
+                transform_8x8: false,
+                chroma,
+            };
+            write_intra_nxn(cabac, dsp, slice, nb, (qp, mb_qp), header, res, |cabac| {
+                write_intra_4x4_modes(cabac, &luma_modes, nb);
+                luma_modes
+            })
+        }
+        CodedMb::Intra8x8 {
+            luma_modes,
+            chroma,
+            residual: res,
+        } => {
+            let header = IntraNxnHeader {
+                transform_8x8: true,
+                chroma,
+            };
+            write_intra_nxn(cabac, dsp, slice, nb, (qp, mb_qp), header, res, |cabac| {
+                write_intra_8x8_modes(cabac, luma_modes, nb)
+            })
         }
         CodedMb::Intra16x16 {
             modes,
@@ -235,6 +248,57 @@ fn write_macroblock_layer(
     }
 }
 
+/// What the `macroblock_layer()` of an `I_NxN` macroblock codes besides its
+/// luma modes and residual.
+#[derive(Debug, Clone, Copy)]
+struct IntraNxnHeader {
+    /// `transform_size_8x8_flag`: `Intra_8x8` rather than `Intra_4x4`.
+    transform_8x8: bool,
+    chroma: ChromaMode,
+}
+
+/// An `I_NxN` macroblock (§7.3.5): `mb_type`, `transform_size_8x8_flag`,
+/// the luma modes (`write_modes`, which returns the mode of every 4x4
+/// block), `intra_chroma_pred_mode`, `coded_block_pattern`, and with coded
+/// residual `mb_qp_delta` and the residual.
+#[allow(clippy::too_many_arguments)]
+fn write_intra_nxn<S: BinSink>(
+    cabac: &mut S,
+    dsp: &Dsp,
+    slice: SliceKind,
+    nb: &Neighbours<'_>,
+    (qp, mb_qp): (&mut QpTracker, u8),
+    header: IntraNxnHeader,
+    res: &Residual,
+    write_modes: impl FnOnce(&mut S) -> [u8; 16],
+) -> MbInfo {
+    write_mb_type_intra_nxn(cabac, slice, nb);
+    // transform_size_8x8_flag: ctxIdxInc counts neighbours using the 8x8
+    // transform (§9.3.3.1.1.10).
+    let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.transform_8x8));
+    cabac.encode_decision(
+        TRANSFORM_SIZE_8X8_FLAG_CTX + cond(nb.left) + cond(nb.above),
+        header.transform_8x8,
+    );
+    let intra_modes = write_modes(cabac);
+    write_intra_chroma_pred_mode(cabac, header.chroma, nb);
+    let kind = if header.transform_8x8 {
+        MbKind::Intra8x8
+    } else {
+        MbKind::Intra4x4
+    };
+    let mut info = new_info(kind, [Mv::ZERO; 4], [[0; 2]; 4], res);
+    info.chroma_pred_mode = header.chroma;
+    info.intra_modes = intra_modes;
+    info.transform_8x8 = header.transform_8x8;
+    write_coded_block_pattern(cabac, res, nb);
+    if res.cbp_luma != 0 || res.cbp_chroma != CBP_CHROMA_NONE {
+        info.qp = write_mb_qp_delta(cabac, qp, mb_qp);
+        write_residual(cabac, dsp, res, nb, &mut info);
+    }
+    info
+}
+
 fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) -> MbInfo {
     MbInfo {
         kind,
@@ -248,7 +312,7 @@ fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) 
         abs_mvd,
         transform_8x8: false,
         chroma_pred_mode: ChromaMode::Dc,
-        intra_4x4_modes: [2; 16],
+        intra_modes: [2; 16],
         qp: 0,
         ref_idx: 0,
     }
@@ -271,7 +335,7 @@ fn write_mb_type_intra_nxn(cabac: &mut impl BinSink, slice: SliceKind, nb: &Neig
 /// ctxIdxInc of bin 0 of an I-slice `mb_type`: available neighbours that
 /// are not `I_NxN` (§9.3.3.1.1.3).
 fn i_slice_mb_type_inc(nb: &Neighbours<'_>) -> usize {
-    let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| m.kind != MbKind::Intra4x4));
+    let cond = |n: Option<&MbInfo>| usize::from(n.is_some_and(|m| !m.is_intra_nxn()));
     cond(nb.left) + cond(nb.above)
 }
 
@@ -287,6 +351,24 @@ fn write_intra_4x4_modes(cabac: &mut impl BinSink, modes: &[u8; 16], nb: &Neighb
         write_intra_4x4_mode(cabac, mode, predicted);
         decoded[by * 4 + bx] = mode;
     }
+}
+
+/// `prev_intra8x8_pred_mode_flag` / `rem_intra8x8_pred_mode` of the four
+/// 8x8 blocks (raster = decoding order; §7.3.5.1, the same binarization and
+/// contexts as `Intra_4x4`); returns the mode of every 4x4 block.
+fn write_intra_8x8_modes(
+    cabac: &mut impl BinSink,
+    modes: [u8; 4],
+    nb: &Neighbours<'_>,
+) -> [u8; 16] {
+    let mut decoded = [2u8; 4];
+    for (b8, &mode) in modes.iter().enumerate() {
+        let own = modes_per_4x4(decoded);
+        let predicted = nb.predicted_intra_4x4_mode(2 * (b8 % 2), 2 * (b8 / 2), &own);
+        write_intra_4x4_mode(cabac, mode, predicted);
+        decoded[b8] = mode;
+    }
+    modes_per_4x4(modes)
 }
 
 /// `prev_intra4x4_pred_mode_flag` and `rem_intra4x4_pred_mode` of one block
@@ -590,7 +672,7 @@ fn write_residual(
     info: &mut MbInfo,
 ) {
     let intra16 = res.kind == ResidualKind::Intra16x16;
-    let intra = intra16 || res.kind == ResidualKind::Intra4x4;
+    let intra = !res.kind.is_inter();
     if intra16 {
         let coded_dc = |m: &MbInfo| m.is_intra() && m.luma_dc_coded;
         let a = cond_term(nb.left, true, coded_dc);
@@ -609,7 +691,7 @@ fn write_residual(
             continue;
         }
         cabac.begin_part(MbPart::Luma8x8(b8 as u8));
-        if res.kind == ResidualKind::Inter8x8 {
+        if res.kind.uses_8x8_transform() {
             let block = &res.luma_8x8[b8];
             write_luma_8x8_block(cabac, dsp, block);
             for blk in blocks_of_8x8(b8) {

@@ -7,9 +7,7 @@
 //! before it, so every block is predicted, transformed, quantised and
 //! reconstructed before the next one is looked at. The mode of each block
 //! is the one with the lowest SATD plus `lambda` times its signalling bits,
-//! among a shortlist: DC, vertical, horizontal and the predicted mode, then
-//! the two diagonal modes next to whichever of the first three won (5–7
-//! modes instead of 9).
+//! among the shortlist of [`crate::intra_nxn`] (or every mode).
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
@@ -20,24 +18,11 @@ use crate::residual::{BlockCat, SCAN_4X4, write_residual_block};
 use crate::syntax::write_intra_4x4_mode;
 use crate::tables::ZIGZAG_4X4;
 
-/// `Intra4x4PredMode` values (H.264 Table 8-2).
-pub const VERTICAL: u8 = 0;
-pub const HORIZONTAL: u8 = 1;
-pub const DC: u8 = 2;
-pub const DIAGONAL_DOWN_LEFT: u8 = 3;
-pub const DIAGONAL_DOWN_RIGHT: u8 = 4;
-pub const VERTICAL_RIGHT: u8 = 5;
-pub const HORIZONTAL_DOWN: u8 = 6;
-pub const VERTICAL_LEFT: u8 = 7;
-pub const HORIZONTAL_UP: u8 = 8;
-/// Number of `Intra4x4PredMode` values.
-pub const MODE_COUNT: u8 = 9;
-
-/// Signalling bits of a mode: `prev_intra4x4_pred_mode_flag` alone when it
-/// equals the predicted mode, plus the 3-bit `rem_intra4x4_pred_mode`
-/// otherwise (CABAC makes both cheaper, but their ratio is what matters).
-const PREDICTED_MODE_BITS: f32 = 1.0;
-const OTHER_MODE_BITS: f32 = 4.0;
+use crate::intra_nxn::{Choice, best_of_all_modes, best_of_shortlist, mode_bits};
+pub use crate::intra_nxn::{
+    DC, DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT, HORIZONTAL, HORIZONTAL_DOWN, HORIZONTAL_UP,
+    MODE_COUNT, VERTICAL, VERTICAL_LEFT, VERTICAL_RIGHT,
+};
 
 /// `(x, y)` in 4x4 units within the macroblock of block `luma4x4BlkIdx`.
 pub const fn block_position(blk_idx: usize) -> (usize, usize) {
@@ -258,7 +243,7 @@ pub struct Intra4x4Result {
 }
 
 /// A block's chosen mode, its prediction and its cost.
-pub(crate) type ModeChoice = (u8, [u8; 16], f32);
+pub(crate) type ModeChoice = Choice<[u8; 16]>;
 
 /// Rate-distortion coding of each block (`h264.intra_rd`) and its trellis
 /// quantisation (`quant.trellis` with `h264.trellis_i4x4`): the CABAC
@@ -422,6 +407,10 @@ fn code_block(
 /// `all_modes` evaluates every mode instead of the shortlist. With `rdo`,
 /// each block's levels may be trellis-quantised and its mode chosen by
 /// rate-distortion cost (the result's `cost` is then that cost).
+///
+/// Returns `None`, with the reconstruction partly written, as soon as the
+/// cost reaches `abort_above`: a caller that keeps the cheapest choice
+/// loses nothing by stopping there, since the cost only grows.
 #[allow(clippy::too_many_arguments)]
 pub fn code_intra_4x4(
     dsp: &Dsp,
@@ -433,7 +422,8 @@ pub fn code_intra_4x4(
     (lambda, all_modes): (f32, bool),
     predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
     rdo: Option<Intra4x4Rdo<'_, '_>>,
-) -> Intra4x4Result {
+    abort_above: f32,
+) -> Option<Intra4x4Result> {
     code_intra_4x4_with(
         dsp,
         source,
@@ -443,13 +433,10 @@ pub fn code_intra_4x4(
         quantizer,
         predicted_mode,
         |src, neighbours, predicted| {
-            if all_modes {
-                best_of_all_modes(dsp, src, neighbours, predicted, lambda)
-            } else {
-                best_mode(dsp, src, neighbours, predicted, lambda)
-            }
+            best_mode(dsp, src, neighbours, (predicted, lambda), all_modes)
         },
         rdo,
+        abort_above,
     )
 }
 
@@ -467,7 +454,8 @@ pub(crate) fn code_intra_4x4_with(
     predicted_mode: impl Fn(usize, usize, &[u8; 16]) -> u8,
     mut choose_mode: impl FnMut(&PlaneView<'_>, &Neighbours, u8) -> ModeChoice,
     mut rdo: Option<Intra4x4Rdo<'_, '_>>,
-) -> Intra4x4Result {
+    abort_above: f32,
+) -> Option<Intra4x4Result> {
     let mut modes = [DC; 16];
     let mut levels = [[0i32; 16]; 16];
     let mut cost = 0.0;
@@ -497,6 +485,9 @@ pub(crate) fn code_intra_4x4_with(
         };
         modes[by * 4 + bx] = mode;
         cost += mode_cost;
+        if cost >= abort_above {
+            return None;
+        }
 
         // Transform, quantise and reconstruct this block before the next one
         // predicts from it.
@@ -518,11 +509,11 @@ pub(crate) fn code_intra_4x4_with(
                 .copy_from_slice(&block_recon[r * 4..r * 4 + 4]);
         }
     }
-    Intra4x4Result {
+    Some(Intra4x4Result {
         modes,
         levels,
         cost,
-    }
+    })
 }
 
 /// The prediction of one block in mode `m`, and its SATD plus `lambda`
@@ -537,64 +528,30 @@ fn evaluate_mode(
     let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
     let pred = neighbours.predict(m);
     let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
-    let bits = if m == predicted {
-        PREDICTED_MODE_BITS
-    } else {
-        OTHER_MODE_BITS
-    };
-    (m, pred, dsp.satd(block4, src, &view) as f32 + lambda * bits)
-}
-
-/// The cheaper of two mode choices (the first on a tie).
-fn better(a: ModeChoice, b: ModeChoice) -> ModeChoice {
-    if b.2 < a.2 { b } else { a }
+    (
+        m,
+        pred,
+        dsp.satd(block4, src, &view) as f32 + lambda * mode_bits(m, predicted),
+    )
 }
 
 /// The mode of one block with the lowest SATD plus `lambda` times its bits,
-/// among every mode the neighbours allow (`h264.intra4x4_all_modes`).
-fn best_of_all_modes(
-    dsp: &Dsp,
-    src: &PlaneView<'_>,
-    neighbours: &Neighbours,
-    predicted: u8,
-    lambda: f32,
-) -> ModeChoice {
-    let evaluate = |m| evaluate_mode(dsp, src, neighbours, (predicted, lambda), m);
-    (0..MODE_COUNT)
-        .filter(|&m| m != DC && neighbours.allows(m))
-        .fold(evaluate(DC), |best, m| better(best, evaluate(m)))
-}
-
-/// The mode of one block with the lowest SATD plus `lambda` times its bits,
-/// from the shortlist in the module comment.
+/// among every mode the neighbours allow (`h264.intra4x4_all_modes`) or the
+/// shortlist.
 fn best_mode(
     dsp: &Dsp,
     src: &PlaneView<'_>,
     neighbours: &Neighbours,
-    predicted: u8,
-    lambda: f32,
+    (predicted, lambda): (u8, f32),
+    all_modes: bool,
 ) -> ModeChoice {
     let evaluate = |m| evaluate_mode(dsp, src, neighbours, (predicted, lambda), m);
-    // Shortlist: the three basic modes and the predicted one, then only
-    // the diagonal modes next to the best basic direction.
-    let mut best = evaluate(DC);
-    for m in [VERTICAL, HORIZONTAL, predicted] {
-        if m != DC && neighbours.allows(m) {
-            best = better(best, evaluate(m));
-        }
+    let allows = |m| neighbours.allows(m);
+    if all_modes {
+        best_of_all_modes(allows, evaluate)
+    } else {
+        best_of_shortlist(predicted, allows, evaluate)
     }
-    let refinements: &[u8] = match best.0 {
-        VERTICAL => &[VERTICAL_LEFT, VERTICAL_RIGHT],
-        HORIZONTAL => &[HORIZONTAL_UP, HORIZONTAL_DOWN],
-        DC => &[DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT],
-        _ => &[],
-    };
-    for &m in refinements {
-        if m != predicted && neighbours.allows(m) {
-            best = better(best, evaluate(m));
-        }
-    }
-    best
 }
 
 #[cfg(test)]
