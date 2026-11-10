@@ -444,7 +444,7 @@ impl Analysis<'_> {
             contexts,
             ctbs: &scratch.ctbs,
         };
-        let (ctbs, cost) = chooser.choose(None, options.fixed);
+        let (ctbs, cost) = chooser.choose(None, options.fixed, None);
         let mut best = (
             cost,
             Decision {
@@ -460,7 +460,7 @@ impl Analysis<'_> {
             let Some(bank) = alf_aps_bank(&scratch.ctbs, &chosen, chooser.units) else {
                 break;
             };
-            let (ctbs, cost) = chooser.choose(Some(&bank), options.fixed);
+            let (ctbs, cost) = chooser.choose(Some(&bank), options.fixed, None);
             let cost = cost + chooser.units.lambda * f64::from(bank.bits());
             chosen = ctbs
                 .iter()
@@ -476,7 +476,102 @@ impl Analysis<'_> {
                 );
             }
         }
-        best.1
+        if !options.exact {
+            return best.1;
+        }
+        let Some(bank) = best.1.signalled.take() else {
+            return best.1;
+        };
+        // The estimate chose a bank: decide its CTBs again on their exact
+        // squared-error change, filtering every candidate CTB into
+        // `scratch.filtered` (which `apply_decided` then copies). Sampled
+        // statistics alone turned filtering on where it hurt (crowd, pan:
+        // −0.03..−0.08 dB luma at 4-row sampling).
+        let changes = self.exact_changes(&original, &bank, &scratch.ctbs, &mut scratch.filtered);
+        let (ctbs, cost) = chooser.choose(Some(&bank), options.fixed, Some(&changes));
+        let cost = cost + chooser.units.lambda * f64::from(bank.bits());
+        let (fallback, fallback_cost) = chooser.choose(None, options.fixed, None);
+        if cost < fallback_cost {
+            Decision {
+                ctbs,
+                signalled: Some(bank),
+            }
+        } else {
+            Decision {
+                ctbs: fallback,
+                signalled: None,
+            }
+        }
+    }
+
+    /// Each CTB's exact luma squared-error change (against `original`) when
+    /// filtered with `bank`, for the candidate CTBs (others 0); the filtered
+    /// samples are left in `filtered` (a picture-sized luma plane).
+    fn exact_changes(
+        &self,
+        original: &PlaneView<'_>,
+        bank: &SignalledFilters,
+        statistics: &[CtbStatistics],
+        filtered: &mut Vec<u8>,
+    ) -> Vec<f64> {
+        filtered.resize(self.width * self.height, 0);
+        let mut output =
+            nc_common::PlaneViewMut::new(filtered, self.width, self.width, self.height)
+                .expect("a picture-sized plane");
+        let set = class_coefficients(|class| bank.filter(class));
+        let mut coefficients = vec![[0; TAPS]; self.ctu.div_ceil(BLOCK)];
+        let unfiltered = PlaneView::new(
+            &self.samples[PAD * self.stride + PAD..],
+            self.stride,
+            self.width,
+            self.height,
+        )
+        .expect("the padded picture");
+        ctbs(self.width, self.height, self.ctu)
+            .zip(statistics)
+            .map(|(ctb, statistics)| {
+                if !statistics.candidate {
+                    return 0.;
+                }
+                self.filter_ctb(ctb, &set, &mut coefficients, &mut output);
+                let output = output.as_view();
+                let after = region_sse(self.dsp, original, &output, ctb);
+                let before = region_sse(self.dsp, original, &unfiltered, ctb);
+                after as f64 - before as f64
+            })
+            .collect()
+    }
+
+    /// Apply an encoder decision: CTBs on the bank take the samples
+    /// [`Self::decide`] filtered into `scratch`; fixed sets are filtered here.
+    pub(crate) fn apply_decided(
+        &self,
+        picture: &mut Picture,
+        decision: &Decision,
+        options: DecideOptions,
+        scratch: &DecideScratch,
+    ) {
+        if !options.exact || decision.signalled.is_none() {
+            self.apply(picture, &decision.ctbs, decision.signalled.as_ref());
+            return;
+        }
+        let fixed: Vec<CtbAlf> = decision
+            .ctbs
+            .iter()
+            .map(|d| d.filter(|f| matches!(f, CtbFilter::Fixed(_))))
+            .collect();
+        self.apply(picture, &fixed, None);
+        let mut output = picture.plane_mut(PlaneIndex::Y).view_mut();
+        for ((x0, y0, w, h), decision) in
+            ctbs(self.width, self.height, self.ctu).zip(&decision.ctbs)
+        {
+            if *decision == Some(CtbFilter::Signalled) {
+                for y in y0..y0 + h {
+                    output.row_mut(y)[x0..x0 + w]
+                        .copy_from_slice(&scratch.filtered[y * self.width + x0..][..w]);
+                }
+            }
+        }
     }
 
     /// Per-class tap-sum statistics of CTB `ctb` against `original` into
@@ -729,6 +824,9 @@ pub(crate) struct DecideOptions {
     pub(crate) signalled: bool,
     /// Whether CTBs may choose the fixed sets (`vvc.alf_fixed_sets`).
     pub(crate) fixed: bool,
+    /// Whether the CTBs of a chosen bank are decided on their exact error
+    /// change (`vvc.alf_exact_decision`).
+    pub(crate) exact: bool,
 }
 
 /// A picture's ALF decision: each CTB's filters (raster order) and the APS
@@ -763,6 +861,8 @@ impl Default for CtbStatistics {
 pub(crate) struct DecideScratch {
     ctbs: Vec<CtbStatistics>,
     samples: Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
+    /// The luma plane filtered with the bank (`Analysis::exact_changes`).
+    filtered: Vec<u8>,
     /// Each fixed filter's weights on a Gram matrix (`filter_weights`).
     weights: [[i32; VVC_ALF_DOT_LANES]; FIXED_FILTER_COUNT],
 }
@@ -772,6 +872,7 @@ impl Default for DecideScratch {
         Self {
             ctbs: Vec::new(),
             samples: Vec::new(),
+            filtered: Vec::new(),
             weights: FIXED_FILTERS.map(|filter| filter_weights(&filter)),
         }
     }
@@ -790,7 +891,14 @@ impl Chooser<'_> {
     /// Each CTB's cheapest filters (raster order, so that the flag contexts
     /// follow the left and upper choices) with the slice's APS bank
     /// `signalled`, and their summed cost (the bank's own bits aside).
-    fn choose(&self, signalled: Option<&SignalledFilters>, fixed: bool) -> (Vec<CtbAlf>, f64) {
+    /// `exact`, when given, is each CTB's squared-error change with the bank
+    /// (in place of the statistics' estimate).
+    fn choose(
+        &self,
+        signalled: Option<&SignalledFilters>,
+        fixed: bool,
+        exact: Option<&[f64]>,
+    ) -> (Vec<CtbAlf>, f64) {
         let lambda = self.units.lambda;
         let bits = |c: crate::contexts::Context, value: bool| f64::from(c.bits(value));
         let use_aps = |value: bool| {
@@ -822,14 +930,20 @@ impl Chooser<'_> {
                     }
                 }
                 if let Some(weights) = &weights {
-                    let change: i64 = statistics
-                        .classes
-                        .iter()
-                        .zip(weights)
-                        .filter(|(s, _)| s.count > 0)
-                        .map(|(s, w)| self.dsp.vvc_alf_dot(w, &s.gram))
-                        .sum();
-                    let cost = change as f64 * self.units.error_scale + on + lambda * use_aps(true);
+                    let change = exact.map_or_else(
+                        || {
+                            let change: i64 = statistics
+                                .classes
+                                .iter()
+                                .zip(weights)
+                                .filter(|(s, _)| s.count > 0)
+                                .map(|(s, w)| self.dsp.vvc_alf_dot(w, &s.gram))
+                                .sum();
+                            change as f64 * self.units.error_scale
+                        },
+                        |exact| exact[index],
+                    );
+                    let cost = change + on + lambda * use_aps(true);
                     if cost < best.1 {
                         best = (Some(CtbFilter::Signalled), cost);
                     }
@@ -858,3 +972,41 @@ fn alf_aps_bank(ctbs: &[CtbStatistics], chosen: &[bool], units: Units) -> Option
     }
     crate::alf_aps::derive(&grams, units)
 }
+
+/// Squared error between `first` and `second` over the rectangle
+/// `(x0, y0, width, height)` (sides multiples of 4), in the largest
+/// power-of-two blocks the SSE kernels take.
+fn region_sse(
+    dsp: &Dsp,
+    first: &PlaneView<'_>,
+    second: &PlaneView<'_>,
+    (x0, y0, width, height): Ctb,
+) -> u64 {
+    let tiles = |length: usize| {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            (at < length).then(|| {
+                let side = 1 << (length - at).min(MAX_SSE_BLOCK).ilog2();
+                at += side;
+                (at - side, side)
+            })
+        })
+    };
+    let mut sse = 0;
+    for (dy, rows) in tiles(height) {
+        for (dx, columns) in tiles(width) {
+            let size = nc_dsp::BlockSize::new(columns, rows).expect("a power-of-two block");
+            let first = first
+                .sub_view(x0 + dx, y0 + dy, columns, rows)
+                .expect("inside the picture");
+            let second = second
+                .sub_view(x0 + dx, y0 + dy, columns, rows)
+                .expect("inside the picture");
+            sse += u64::from(dsp.variance(size, &first, &second).sse);
+        }
+    }
+    sse
+}
+
+/// The largest block side of the SSE kernels.
+const MAX_SSE_BLOCK: usize = 64;

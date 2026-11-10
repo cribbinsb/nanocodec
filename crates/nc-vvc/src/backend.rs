@@ -90,6 +90,8 @@ nc_encoder::param_group! {
             "1 enables the luma adaptive loop filter: per CTB off, one of the 16 fixed filter sets or (vvc.alf_aps) the picture's signalled filters, chosen by squared error and rate: sharper, more filter work",
         alf_aps: 1.0, [0.0, 1.0],
             "with vvc.alf, 1 lets a picture signal its own luma filters in an APS (Wiener filters of its statistics, classes merged by rate and distortion) when their bits pay: sharper, a little more search",
+        alf_exact_decision: 1.0, [0.0, 1.0],
+            "with vvc.alf_aps, 1 decides the CTBs of a chosen bank on their exact squared-error change (filtering every candidate CTB) rather than the sampled statistics' estimate: never filters where it hurts, more filtering work",
         alf_fixed_sets: 1.0, [0.0, 1.0],
             "with vvc.alf, 0 never evaluates the 16 fixed filter sets (CTBs choose between off and the APS filters): faster decision, fewer filter choices",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
@@ -278,6 +280,7 @@ impl AlfSearch {
                 row_step: params.alf_stats_row_step.round() as usize,
                 signalled: params.alf_aps >= 0.5,
                 fixed: params.alf_fixed_sets >= 0.5,
+                exact: params.alf_exact_decision >= 0.5,
             },
             scratch: Box::default(),
         }
@@ -866,7 +869,12 @@ impl CodecBackend for VvcBackend {
                 self.alf_search.options,
                 &mut self.alf_search.scratch,
             );
-            analysis.apply(recon, &self.alf.ctbs, self.alf.signalled.as_ref());
+            analysis.apply_decided(
+                recon,
+                &self.alf,
+                self.alf_search.options,
+                &self.alf_search.scratch,
+            );
         }
     }
     fn commit_frame(&mut self) {

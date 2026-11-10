@@ -541,13 +541,14 @@ fn adaptive_loop_filter_matches_standard_decoders() {
     // both CTU sizes (virtual boundaries), a picture edge inside a CTU.
     let mut signalled_pictures = 0;
     for ctu in CTU_SIZES {
-        for (aps, fixed) in [(1., 1.), (1., 0.), (0., 1.)] {
+        for (aps, fixed, exact) in [(1., 1., 1.), (1., 0., 1.), (1., 1., 0.), (0., 1., 1.)] {
             for qp in [27, 37, 45] {
                 let (width, height) = (200, 136);
                 let mut c = config_ctu(width, height, qp, ctu);
                 c.params.set("vvc.alf", 1.);
                 c.params.set("vvc.alf_aps", aps);
                 c.params.set("vvc.alf_fixed_sets", fixed);
+                c.params.set("vvc.alf_exact_decision", exact);
                 let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
                 let mut decoder = nc_vvc::Decoder::new();
                 let mut stream = Vec::new();
@@ -577,7 +578,10 @@ fn adaptive_loop_filter_matches_standard_decoders() {
                     let mut b = Vec::new();
                     yuv::write_frame(&mut a, &own).unwrap();
                     yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
-                    assert!(a == b, "ctu{ctu} aps{aps} fixed{fixed} qp{qp} frame{frame}");
+                    assert!(
+                        a == b,
+                        "ctu{ctu} aps{aps} fixed{fixed} exact{exact} qp{qp} frame{frame}"
+                    );
                     stream.extend(packet);
                     expected.extend(b);
                 }
