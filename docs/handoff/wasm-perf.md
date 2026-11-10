@@ -14,6 +14,11 @@ python3 tools/web/bench.py --bin <native release dir> --stream-bin <frozen encod
 node tools/web/bench-runner.mjs decode --pkg DIR --codec C --stream FILE [--repeat N] [--hash]
 ```
 
+Published table (2026-11-10, [docs/results/wasm-speed.md](../results/wasm-speed.md)): `bench.py
+--modules simd128,relaxed --targets 720p=600,360p=300 --presets default,fast --encode-res 720p|360p --rounds 3
+--cpu 15 --csv` (interleaved rounds, both modules hash-checked, every timed process pinned to one core). Re-run it
+the same way to refresh the README's browser table.
+
 - Streams: our CBR encodes (peak 2x, 1 s buffer, default key interval) of crowd_mot17_09,
   pan_jaad_0117, static_chirla_s000c3; 720p at 300/1200 kbps, 360p at 150/300 kbps (360p
   stays within 50 % of its sources' bitrate), 150 frames. Cached under

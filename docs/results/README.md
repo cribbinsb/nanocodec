@@ -5,6 +5,7 @@ results on content we never tuned on, and the known weaknesses. Negative BD-rate
 comparison encoder for the same quality.
 
 - [Bitrate vs speed](#bitrate-vs-speed)
+- [In the browser (WebAssembly)](#in-the-browser-webassembly)
 - [Per metric](#per-metric)
 - [Real-use scoreboard (J_real)](#real-use-scoreboard-j_real)
 - [Per content class](#per-content-class)
@@ -51,6 +52,45 @@ rungs (see [Caveats](#caveats)). Builds: 21e57063.
 The full table for every encoder and preset, the head-to-head pairs measured on the same points and the exact
 command lines are in **[bd-vs-speed.md](bd-vs-speed.md)** (data:
 [bd-vs-speed.csv](bd-vs-speed.csv)); see also [Caveats](#caveats).
+
+## In the browser (WebAssembly)
+
+The browser build (`tools/web/build.sh`, what the [demo](../../web/README.md) runs) on one core of the PC (AMD Ryzen 9
+5950X), single-threaded: the WebAssembly module has no threads. Decode: our own CBR streams at 600 kbps (720p) and
+300 kbps (360p). Encode: the demo's settings (15 fps, CBR 300 kbps at 360p, 600 kbps at 720p, 2x peak, 1 s buffer).
+fps are frame-weighted over three clips (crowd, pan, static; 150 frames each). WASM/native is the time ratio
+against our native build of the same code on the same core (the range over the two resolutions).
+
+| Codec | Decode 720p | Decode 360p | WASM/native | Encode 720p | Encode 360p | WASM/native |
+|---|---:|---:|---:|---:|---:|---:|
+| H.264 Default | 650 | 1774 | 1.35–1.36x | 89 | 283 | 1.90–2.01x |
+| H.264 Fast | | | | 96 | 333 | 2.07–2.33x |
+| HEVC Default | 428 | 1177 | 1.36–1.37x | 47 | 150 | 1.70–1.83x |
+| HEVC Fast | | | | 72 | 260 | 1.95–2.16x |
+| AV1 Default | 276 | 727 | 1.49–1.54x | 26 | 75 | 2.33–2.36x |
+| AV1 Fast | | | | 46 | 160 | 2.71–2.96x |
+| VP9 Default | 336 | 942 | 1.43x | 24 | 70 | 2.46–2.59x |
+| AV2 Default | 224 | 677 | 1.64–1.78x | 18 | 56 | 2.47–2.74x |
+| VVC Default (experimental) | 214 | 585 | 1.17–1.32x | 35 | 112 | 1.71–1.91x |
+| VVC Fast (experimental) | | | | 50 | 170 | 1.76–2.09x |
+
+Decode is a stream's decode alone (fps); the demo's CPU display path adds an I420-to-RGBA hand-off of about 0.7 ms
+per 720p frame and 0.2 ms per 360p frame (WebGL: 0.15–0.3 ms at 720p). The demo has no Fast preset for VP9 and AV2.
+Every module's decoded output is bit-exact with the native decoder on every stream.
+
+- **Module.** The figures are for the relaxed-SIMD module, which the page loads where the browser supports relaxed
+  SIMD (Chromium, node 22). The plain SIMD128 module is mostly within ±4 % of it; the largest gaps are AV1 720p
+  decode (10 % slower), H.264 720p Default and AV1 360p Fast encode (7 % slower) and AV2 720p decode (5 % faster).
+  Both modules are in [wasm-speed.md](wasm-speed.md).
+- **Engine.** Timed under node 22 (V8, the engine in Chrome). A headless Chromium 148 cross-check, with the demo's
+  module worker, matches node's decode within −5 to +9 % at 360p and runs 20–29 % slower at 720p, where the pinned
+  core also carries the page's frame transfer and software-GL drawing.
+- **Method.** Every timed process (node and native) pinned to one core, three interleaved rounds (every stream once
+  per module and once natively per round), best round counts; native is process wall time. The PC was shared (load
+  8.7–17.9; VVC was measured later at 4.0–11.0 and at a later build, bcbc5601 vs f2f7a221 for the rest), so absolute
+  fps carry about ±10 %; an HEVC control in the VVC run repeated decode within 2 % and encode 7–11 % faster.
+- **Raw data:** [wasm-speed.md](wasm-speed.md) (both modules, demo-path fps, per clip, Chromium cross-check,
+  commands) and [wasm-speed.csv](wasm-speed.csv).
 
 ## Per metric
 

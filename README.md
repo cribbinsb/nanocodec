@@ -29,6 +29,24 @@ webcam or a built-in scene. Encoding and decoding both run locally in your brows
 
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
+### In the browser (WebAssembly)
+
+Frames per second of the browser build on one PC core (AMD Ryzen 9 5950X), single-threaded (the WebAssembly module
+has no threads), under V8 (node 22, cross-checked in headless Chromium). Decode: our CBR streams at 600 kbps (720p) and
+300 kbps (360p). Encode: the demo's settings, Default / Fast preset (VP9 and AV2 have no Fast in the demo).
+
+| Codec | Decode 720p | Decode 360p | Encode 720p | Encode 360p |
+|---|---:|---:|---:|---:|
+| H.264 | 650 | 1774 | 89 / 96 | 283 / 333 |
+| HEVC | 428 | 1177 | 47 / 72 | 150 / 260 |
+| AV1 | 276 | 727 | 26 / 46 | 75 / 160 |
+| VP9 | 336 | 942 | 24 | 70 |
+| AV2 | 224 | 677 | 18 | 56 |
+| VVC (experimental) | 214 | 585 | 35 / 50 | 112 / 170 |
+
+WebAssembly takes 1.2–1.8x the native time to decode and 1.7–3.0x to encode. Method, both SIMD modules and raw
+data: [docs/results/](docs/results/README.md#in-the-browser-webassembly).
+
 ## Presets
 
 Each codec has a **Default** (quality point) and a **Fast** preset (speed point):
