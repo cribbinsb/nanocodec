@@ -1,4 +1,6 @@
-//! H.266 §8.5.2 spatial merge/AMVP derivation for one-reference quadtree CUs.
+//! H.266 §8.5.2 spatial merge/AMVP derivation for one-reference CUs, and
+//! the per-8x8 record of coded CUs that neighbour derivations, split
+//! contexts and deblocking read.
 //!
 //! Derived from `VVenC` `UnitTools` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! No temporal MVP, affine, subblock prediction or multiple reference indices.
@@ -105,11 +107,11 @@ impl Candidates {
 struct Cell {
     mv: Option<Mv>,
     skip: bool,
-    /// The CU's side (split contexts).
-    side: usize,
-    /// The side of the transform unit holding this cell (deblocking edges
-    /// and lengths, §8.8.3: `transform_tree`).
-    tu_side: usize,
+    /// The CU (split contexts; its position is unused).
+    cu: Block,
+    /// The transform unit holding this cell (deblocking edges and lengths,
+    /// §8.8.3: `transform_tree`).
+    tu: Block,
     intra_mode: u8,
     /// Coded coefficients of this cell's transform unit, by plane.
     nonzero: [bool; 3],
@@ -164,24 +166,25 @@ impl MotionGrid {
         self.get(x, y).is_some()
     }
     pub(crate) fn intra_mpm(&self, block: &Block) -> [u8; 6] {
-        let (x, y, n) = (block.x as isize, block.y as isize, block.size() as isize);
+        let (x, y) = (block.x as isize, block.y as isize);
+        let (w, h) = (block.width() as isize, block.height() as isize);
         let mode = |c: Option<Cell>| {
             c.filter(|c| c.mv.is_none())
                 .map_or(crate::intra::PLANAR, |c| c.intra_mode)
         };
-        let left = mode(self.get(x - 1, y + n - 1));
+        let left = mode(self.get(x - 1, y + h - 1));
         // §8.4.2: the above candidate is not taken from the CTU row above.
         let above = if block.y.is_multiple_of(self.ctu_size()) {
             crate::intra::PLANAR
         } else {
-            mode(self.get(x + n - 1, y - 1))
+            mode(self.get(x + w - 1, y - 1))
         };
         crate::intra::mpm(left, above)
     }
-    /// Side of the transform unit covering luma sample `(x, y)`, if coded
+    /// The transform unit covering luma sample `(x, y)`, if coded
     /// (deblocking edges are TU edges, §8.8.3).
-    pub(crate) fn block_side(&self, x: usize, y: usize) -> Option<usize> {
-        self.get(x as isize, y as isize).map(|c| c.tu_side)
+    pub(crate) fn transform_unit(&self, x: usize, y: usize) -> Option<Block> {
+        self.get(x as isize, y as isize).map(|c| c.tu)
     }
     pub(crate) fn deblocking_edge(
         &self,
@@ -190,7 +193,7 @@ impl MotionGrid {
         horizontal: bool,
     ) -> Option<([usize; 2], [u8; 3])> {
         let q = self.get(x as isize, y as isize)?;
-        if !(if horizontal { y } else { x }).is_multiple_of(q.tu_side) {
+        if if horizontal { y != q.tu.y } else { x != q.tu.x } {
             return None;
         }
         let p = self.get(
@@ -206,19 +209,45 @@ impl MotionGrid {
         } else {
             [2; 3]
         };
-        Some(([p.tu_side, q.tu_side], strengths))
+        // The sides across the edge set the filter lengths.
+        let across = |tu: Block| if horizontal { tu.height() } else { tu.width() };
+        Some(([across(p.tu), across(q.tu)], strengths))
     }
-    pub(crate) fn split_ctx(&self, block: &Block) -> usize {
-        let (x, y) = (block.x as isize, block.y as isize);
-        usize::from(self.get(x - 1, y).is_some_and(|c| c.side < block.size()))
-            + usize::from(self.get(x, y - 1).is_some_and(|c| c.side < block.size()))
+    /// The neighbour-dependent contexts of coding-tree `node`'s split bins
+    /// (§9.3.4.2.2): its left (x − 1, y) and above (x, y − 1) CUs.
+    pub(crate) fn split_contexts(
+        &self,
+        node: &crate::coding_tree::Node,
+        allowed: crate::coding_tree::Allowed,
+    ) -> crate::coding_tree::SplitContexts {
+        let (x, y) = (node.block.x as isize, node.block.y as isize);
+        let neighbour = |cell: Option<Cell>| {
+            cell.map(|c| crate::coding_tree::NeighbourCu {
+                width: c.cu.width(),
+                height: c.cu.height(),
+                qt_depth: self.qt_depth(&c.cu),
+            })
+        };
+        crate::coding_tree::SplitContexts::new(
+            node,
+            self.qt_depth(&node.block),
+            allowed,
+            [neighbour(self.get(x - 1, y)), neighbour(self.get(x, y - 1))],
+        )
+    }
+    /// `CqtDepth` of a CU or node: quadtree nodes are square, and a
+    /// multi-type tree leaf's longer side is its quadtree parent's.
+    fn qt_depth(&self, block: &Block) -> u8 {
+        self.ctu_log2 - block.log2_width.max(block.log2_height)
     }
     pub(crate) fn predictors(&self, block: &Block) -> Predictors {
-        let (x, y, n) = (block.x as isize, block.y as isize, block.size() as isize);
-        let left = self.get(x - 1, y + n - 1);
-        let above = self.get(x + n - 1, y - 1);
-        let right = self.get(x + n, y - 1);
-        let below = self.get(x - 1, y + n);
+        let (x, y) = (block.x as isize, block.y as isize);
+        let (w, h) = (block.width() as isize, block.height() as isize);
+        // §8.5.2.3: A1 (left), B1 (above), B0 (above right), A0 (below left).
+        let left = self.get(x - 1, y + h - 1);
+        let above = self.get(x + w - 1, y - 1);
+        let right = self.get(x + w, y - 1);
+        let below = self.get(x - 1, y + h);
         let corner = self.get(x - 1, y - 1);
         let mv = |cell: Option<Cell>| cell.and_then(|c| c.mv);
         let merge = self.merge_list([mv(above), mv(left), mv(right), mv(below), mv(corner)]);
@@ -308,13 +337,13 @@ impl MotionGrid {
             PredictionMode::Inter(mv) => Some(mv),
         };
         for (tu, &nonzero) in crate::transform_tree::units(block).zip(tu_nonzero) {
-            for y in tu.y / GRID_SIZE..(tu.y + tu.size()) / GRID_SIZE {
-                for x in tu.x / GRID_SIZE..(tu.x + tu.size()) / GRID_SIZE {
+            for y in tu.y / GRID_SIZE..(tu.y + tu.height()) / GRID_SIZE {
+                for x in tu.x / GRID_SIZE..(tu.x + tu.width()) / GRID_SIZE {
                     self.cells[y * self.cols + x] = Some(Cell {
                         mv,
                         skip,
-                        side: block.size(),
-                        tu_side: tu.size(),
+                        cu: *block,
+                        tu,
                         intra_mode,
                         nonzero,
                     });

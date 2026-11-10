@@ -3,6 +3,7 @@
 //! The field order was checked against `VVenC`'s `VLCWriter` (BSD-3-Clause-Clear;
 //! see `THIRD_PARTY.md`). Optional coding tools are disabled explicitly.
 use crate::chroma_qp::ChromaQpTable;
+pub(crate) use crate::coding_tree::Partitioning;
 use nc_common::{BitWriter, nal};
 
 /// §7.4.3.4: `CtbLog2SizeY` is `sps_log2_ctu_size_minus5` + 5; a larger
@@ -31,7 +32,8 @@ const POC_BITS: u32 = 8;
 
 /// The picture geometry a stream codes: the visible size, the coded size
 /// (whole minimum coding units; CTUs crossing the right or bottom edge are
-/// split implicitly, §7.3.11.4) and the CTU size.
+/// split implicitly, §7.3.11.4), the CTU size and the inter slices'
+/// coding-tree constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Geometry {
     pub width: usize,
@@ -39,6 +41,7 @@ pub(crate) struct Geometry {
     pub coded_width: usize,
     pub coded_height: usize,
     pub ctu_log2: u8,
+    pub partitioning: Partitioning,
 }
 
 impl Geometry {
@@ -51,6 +54,15 @@ impl Geometry {
             coded_width: width.next_multiple_of(CODED_SIZE_MULTIPLE),
             coded_height: height.next_multiple_of(CODED_SIZE_MULTIPLE),
             ctu_log2,
+            partitioning: Partitioning::QUADTREE,
+        }
+    }
+
+    /// This geometry with inter slices partitioned by `partitioning`.
+    pub(crate) fn with_partitioning(self, partitioning: Partitioning) -> Self {
+        Self {
+            partitioning,
+            ..self
         }
     }
 
@@ -92,6 +104,7 @@ pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
         coded_width: coded_w,
         coded_height: coded_h,
         ctu_log2,
+        partitioning,
     } = geometry;
     let mut w = BitWriter::new();
     w.put_bits(0, 4); // sps_seq_parameter_set_id
@@ -136,7 +149,13 @@ pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
     w.put_ue(0); // intra MTT depth
     w.put_bit(false); // dual tree
     w.put_ue(u32::from(MIN_QT_LOG2 - MIN_CB_LOG2)); // inter min QT 8x8
-    w.put_ue(0); // inter MTT depth
+    write_inter_partitioning(&mut w, partitioning);
+    write_after_partitioning(&mut w, ctu_log2);
+    w
+}
+
+/// [`sps_head`] after the inter partitioning fields.
+fn write_after_partitioning(w: &mut BitWriter, ctu_log2: u8) {
     if ctu_log2 > MIN_CTU_LOG2 {
         // sps_max_luma_transform_size_64_flag (MaxTbLog2SizeY is 5 plus
         // it): 0, 32x32 transforms; 64x64 CUs split implicitly
@@ -148,7 +167,29 @@ pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
     w.put_bit(false); // LFNST
     w.put_bit(false); // joint CbCr
     w.put_bit(true); // same chroma QP table
-    w
+}
+
+/// The inter slices' multi-type tree fields of the SPS (§7.3.2.4):
+/// `sps_max_mtt_hierarchy_depth_inter_slice`, then (when nonzero) the
+/// largest binary and ternary split sizes over `MinQtSizeY`.
+fn write_inter_partitioning(w: &mut BitWriter, partitioning: Partitioning) {
+    w.put_ue(u32::from(partitioning.mtt_depth));
+    if partitioning.mtt_depth > 0 {
+        w.put_ue(u32::from(partitioning.bt_diff));
+        w.put_ue(u32::from(partitioning.tt_diff));
+    }
+}
+
+/// Bits of [`sps_head`] before the inter slices' partitioning fields, for
+/// a geometry of `geometry`'s visible, coded and CTU sizes.
+pub(crate) fn sps_bits_before_partitioning(geometry: &Geometry) -> usize {
+    let quadtree = geometry.with_partitioning(Partitioning::QUADTREE);
+    let mut fields = BitWriter::new();
+    write_inter_partitioning(&mut fields, Partitioning::QUADTREE);
+    // Everything after the fields is the same for every partitioning.
+    let mut after = BitWriter::new();
+    write_after_partitioning(&mut after, quadtree.ctu_log2);
+    sps_head(&quadtree).bit_len() - fields.bit_len() - after.bit_len()
 }
 
 /// The SPS's fixed tool flags after the chroma QP table, up to the VUI flag.

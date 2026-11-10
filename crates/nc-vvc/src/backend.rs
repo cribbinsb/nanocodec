@@ -1,4 +1,5 @@
 //! VVC backend callbacks for the ordinary shared-engine partition walk.
+use crate::coding_tree::{Allowed, TreeSplit};
 use crate::{
     cabac::CabacWriter, chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter,
     motion::MotionGrid, recon, syntax, transform_tree,
@@ -7,7 +8,7 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv, PredictionMode, TimingSignal,
+    Mv, PartitionShape, PredictionMode, ShapeSet, TimingSignal,
 };
 
 nc_encoder::param_group! {
@@ -64,6 +65,9 @@ nc_encoder::param_group! {
             "with quant.trellis, 1 lets a level rise to the nearest above the dead-zone quantiser's (HEVC's trellis); 0 only lowers levels: cheaper, keeps the dead zones",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
+        // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
+        mtt: 0.0, [0.0, 2.0],
+            "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
             "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
     }
@@ -231,7 +235,10 @@ impl CodecBackend for VvcBackend {
         if !ctu_size.is_power_of_two() || !headers::CTU_LOG2_RANGE.contains(&ctu_log2) {
             return Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"));
         }
-        let geometry = headers::Geometry::new(config.width, config.height, ctu_log2);
+        let partitioning =
+            crate::coding_tree::Partitioning::of_mode(params.mtt.round() as u8, ctu_log2);
+        let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
+            .with_partitioning(partitioning);
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
@@ -423,22 +430,43 @@ impl CodecBackend for VvcBackend {
         self.current = None;
     }
     fn write_partition(&mut self, node: &Block, split: bool) {
-        if self.signals_split(node) {
-            self.items.push(syntax::Item::Split {
-                context: self.motion.split_ctx(node),
-                split,
-            });
+        let split = if split {
+            TreeSplit::Quad
         } else {
-            // Inferred: split across the picture edge, never at 8x8.
-            assert_eq!(split, node.log2_size() > headers::MIN_QT_LOG2);
-        }
+            TreeSplit::None
+        };
+        self.push_split(node, split);
     }
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
-        if self.signals_split(node) {
-            self.contexts.split[self.motion.split_ctx(node)].bits(split)
+        let split = if split {
+            TreeSplit::Quad
         } else {
-            0.
+            TreeSplit::None
+        };
+        let (allowed, contexts) = self.split_choices(node);
+        crate::coding_tree::bits(&self.contexts.tree, allowed, contexts, split)
+    }
+    fn partition_shapes(&self, node: &Block) -> ShapeSet {
+        if !self.inter || !node.is_inside(self.geometry.coded_width, self.geometry.coded_height) {
+            return ShapeSet::EMPTY;
         }
+        let (allowed, _) = self.split_choices(node);
+        PartitionShape::ALL
+            .into_iter()
+            .filter(|&shape| allowed.permits(TreeSplit::Shape(shape)))
+            .fold(ShapeSet::EMPTY, ShapeSet::with)
+    }
+    fn shape_bits(&self, node: &Block, shape: PartitionShape) -> f32 {
+        let (allowed, contexts) = self.split_choices(node);
+        crate::coding_tree::bits(
+            &self.contexts.tree,
+            allowed,
+            contexts,
+            TreeSplit::Shape(shape),
+        )
+    }
+    fn write_shape(&mut self, node: &Block, shape: PartitionShape) {
+        self.push_split(node, TreeSplit::Shape(shape));
     }
     fn encode_block(
         &mut self,
@@ -596,8 +624,19 @@ impl CodecBackend for VvcBackend {
                         .expect("valid ALF");
                     }
                 }
-                syntax::Item::Split { context, split } => {
-                    cabac.encode_bin(&mut contexts.split[*context], *split);
+                &syntax::Item::Split {
+                    allowed,
+                    contexts: split_contexts,
+                    split,
+                } => {
+                    crate::coding_tree::code(
+                        &mut cabac,
+                        &mut contexts.tree,
+                        allowed,
+                        split_contexts,
+                        split,
+                    )
+                    .expect("an allowed split");
                 }
                 syntax::Item::Leaf { predictors, coding } => {
                     syntax::block(&mut cabac, &mut contexts, self.inter, predictors, coding);
@@ -686,12 +725,35 @@ impl VvcBackend {
         level.to_vec()
     }
 
-    /// Whether `node` codes a `split_cu_flag` (§7.3.11.4): not at the
-    /// minimum quadtree size, nor across the picture's right or bottom edge
-    /// (split implicitly).
-    fn signals_split(&self, node: &Block) -> bool {
-        node.log2_size() > headers::MIN_QT_LOG2
-            && node.is_inside(self.geometry.coded_width, self.geometry.coded_height)
+    /// The allowed splits of quadtree node `node` in this slice and their
+    /// contexts (§6.4, §9.3.4.2.2).
+    fn split_choices(&self, node: &Block) -> (Allowed, crate::coding_tree::SplitContexts) {
+        let node = crate::coding_tree::Node {
+            block: *node,
+            mtt_depth: 0,
+        };
+        let limits = if self.inter {
+            self.geometry.partitioning
+        } else {
+            crate::coding_tree::Partitioning::QUADTREE
+        };
+        let picture = (self.geometry.coded_width, self.geometry.coded_height);
+        let allowed = Allowed::of(&node, limits, picture);
+        (allowed, self.motion.split_contexts(&node, allowed))
+    }
+
+    /// Record quadtree node `node`'s `split` for the slice data. The leaves
+    /// of a shape code no split (one multi-type tree level at most).
+    fn push_split(&mut self, node: &Block, split: TreeSplit) {
+        let (allowed, contexts) = self.split_choices(node);
+        assert!(allowed.permits(split), "{split:?} at {node:?}");
+        if allowed.signals() {
+            self.items.push(syntax::Item::Split {
+                allowed,
+                contexts,
+                split,
+            });
+        }
     }
 
     /// Copy the engine's cached luma prediction of `block` at `mv` into

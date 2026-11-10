@@ -108,7 +108,8 @@ pub(crate) struct Contexts {
     pub sao_type: Context,
     /// Luma `alf_ctb_flag` by the number of enabled left/upper CTBs.
     pub alf_ctb: [Context; 3],
-    pub split: [Context; 3],
+    /// Coding-tree split bins (`coding_tree`).
+    pub tree: crate::coding_tree::TreeContexts,
     pub skip: [Context; 3],
     pub intra: [Context; 2],
     pub merge: Context,
@@ -136,7 +137,7 @@ impl Contexts {
             sao_merge: select(60, 60, 0),
             sao_type: select(13, 5, 4),
             alf_ctb: [select(62, 13, 0), select(39, 23, 0), select(39, 46, 0)],
-            split: [select(19, 11, 12), select(28, 35, 13), select(38, 53, 8)],
+            tree: crate::coding_tree::TreeContexts::new(qp, inter),
             skip: [c(57, 5), c(59, 4), c(45, 8)],
             intra: [c(40, 5), c(35, 1)],
             merge: c(21, 4),

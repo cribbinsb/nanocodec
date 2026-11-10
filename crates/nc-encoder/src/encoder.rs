@@ -1595,7 +1595,13 @@ fn random_inter_leaf<B: CodecBackend>(
     candidates.clear();
     candidates.push(Mv::ZERO);
     backend.mv_candidates(node, candidates);
-    let mode = random.inter_mode(candidates, |mv| refresh.is_none_or(|w| w.allows(node, mv)));
+    let mode = match random.inter_mode(candidates, |mv| refresh.is_none_or(|w| w.allows(node, mv)))
+    {
+        // Rectangular leaves are inter only (`CodecBackend::partition_shapes`);
+        // shapes are never planned under refresh, so zero is allowed.
+        PredictionMode::IntraDc if !node.is_square() => PredictionMode::Inter(Mv::ZERO),
+        mode => mode,
+    };
     if node.is_square() && node.log2_size() > SUB_BLOCK_LOG2 {
         let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
         let count = (node.size() >> SUB_BLOCK_LOG2).pow(2);

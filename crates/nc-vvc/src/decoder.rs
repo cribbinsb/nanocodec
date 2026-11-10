@@ -3,8 +3,8 @@
 //! Canonical parameter sets retain the own-stream fast path. General 8-bit Main
 //! headers use bounded syntax parsing; unsupported reconstruction fails explicitly.
 use crate::{
-    chroma_qp::ChromaQpTable, contexts::Contexts, decoder_cabac::Reader, decoder_syntax, headers,
-    inter, motion::MotionGrid, recon,
+    chroma_qp::ChromaQpTable, coding_tree, contexts::Contexts, decoder_cabac::Reader,
+    decoder_syntax, headers, inter, motion::MotionGrid, recon,
 };
 use nc_common::{
     Picture, PlaneIndex,
@@ -287,6 +287,31 @@ impl Decoder {
     }
 }
 
+/// The inter slices' coding-tree constraints of an SPS whose fields before
+/// them are those of `geometry` (§7.3.2.4); only our configurations
+/// (`Partitioning::of_mode`) are accepted.
+fn parse_partitioning(bytes: &[u8], geometry: &headers::Geometry) -> Result<headers::Partitioning> {
+    let mut r = BitReader::new(bytes);
+    r.skip_bits(headers::sps_bits_before_partitioning(geometry))?;
+    let mtt_depth = r.read_ue()?;
+    let (bt_diff, tt_diff) = if mtt_depth > 0 {
+        (r.read_ue()?, r.read_ue()?)
+    } else {
+        (0, 0)
+    };
+    let field = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
+    let partitioning = headers::Partitioning {
+        mtt_depth: field(mtt_depth),
+        bt_diff: field(bt_diff),
+        tt_diff: field(tt_diff),
+    };
+    if partitioning.is_supported(geometry.ctu_log2) {
+        Ok(partitioning)
+    } else {
+        Err(DecodeError::Unsupported("VVC SPS partition constraints"))
+    }
+}
+
 fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let mut r = BitReader::new(bytes);
     // The subset has a fixed 48-bit prefix (IDs, PTL without GCI/subprofiles),
@@ -328,7 +353,9 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         coded_width: cw,
         coded_height: ch,
         ctu_log2,
+        partitioning: headers::Partitioning::QUADTREE,
     };
+    let geometry = geometry.with_partitioning(parse_partitioning(bytes, &geometry)?);
     let mut r = BitReader::new(bytes);
     r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
@@ -436,6 +463,7 @@ fn decode_slice(
         reference,
         dsp,
         qp: [qp, chroma_qp.map(qp)],
+        partitioning: geometry.partitioning,
     };
     let columns = cw.div_ceil(ctu);
     for y in (0..ch).step_by(ctu) {
@@ -462,7 +490,10 @@ fn decode_slice(
                 )?);
             }
             slice.motion.begin_ctu(x);
-            slice.block(nc_encoder::Block::square(x, y, geometry.ctu_log2))?;
+            slice.node(coding_tree::Node {
+                block: nc_encoder::Block::square(x, y, geometry.ctu_log2),
+                mtt_depth: 0,
+            })?;
         }
     }
     if !reader.terminate()? {
@@ -499,30 +530,67 @@ struct SliceDecoder<'a, 'b> {
     dsp: &'a Dsp,
     /// Luma and chroma QP.
     qp: [u32; 2],
+    /// The inter slices' coding-tree constraints.
+    partitioning: coding_tree::Partitioning,
 }
 impl SliceDecoder<'_, '_> {
-    /// §7.3.11.4 `coding_tree` of `block`: nodes crossing the picture's
-    /// right or bottom edge split without a `split_cu_flag`, nodes wholly
-    /// outside it are absent.
-    fn block(&mut self, block: nc_encoder::Block) -> Result<()> {
+    /// §7.3.11.4 `coding_tree` of `node`: nodes crossing the picture's
+    /// right or bottom edge split (by quadtree in our streams), nodes wholly
+    /// outside it are absent; a shape's leaves are coding units.
+    fn node(&mut self, node: coding_tree::Node) -> Result<()> {
+        let block = node.block;
         let (width, height) = (self.picture.width(), self.picture.height());
         if block.x >= width || block.y >= height {
             return Ok(());
         }
-        let split = if block.is_inside(width, height) {
-            block.log2_size() > headers::MIN_QT_LOG2
-                && self
-                    .reader
-                    .bin(&mut self.contexts.split[self.motion.split_ctx(&block)])?
+        let limits = if self.inter_frame {
+            self.partitioning
         } else {
-            true
+            coding_tree::Partitioning::QUADTREE
         };
-        if split {
-            for child in block.quadrants() {
-                self.block(child)?;
+        let allowed = coding_tree::Allowed::of(&node, limits, (width, height));
+        let contexts = self.motion.split_contexts(&node, allowed);
+        let split = coding_tree::code(
+            self.reader,
+            &mut self.contexts.tree,
+            allowed,
+            contexts,
+            coding_tree::TreeSplit::None,
+        )?;
+        match split {
+            coding_tree::TreeSplit::None => self.coding_unit(block),
+            coding_tree::TreeSplit::Quad => {
+                for child in block.quadrants() {
+                    self.node(coding_tree::Node {
+                        block: child,
+                        mtt_depth: 0,
+                    })?;
+                }
+                Ok(())
             }
-            return Ok(());
+            coding_tree::TreeSplit::Shape(shape) => {
+                // Our streams split across the picture edge by quadtree,
+                // and never into leaves below 8 a side (which would bring
+                // §7.3.11.4's mode constraints).
+                if !block.is_inside(width, height)
+                    || shape.log2_min_side(block.log2_size()) < headers::MIN_QT_LOG2
+                {
+                    return Err(DecodeError::Unsupported("VVC multi-type split"));
+                }
+                let parts = shape.parts(&block);
+                for part in parts.into_iter().take(shape.part_count()) {
+                    self.node(coding_tree::Node {
+                        block: part,
+                        mtt_depth: node.mtt_depth + 1,
+                    })?;
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// Decode and reconstruct coding unit `block`.
+    fn coding_unit(&mut self, block: nc_encoder::Block) -> Result<()> {
         let p = self.motion.predictors(&block);
         let coding =
             decoder_syntax::block(self.reader, self.contexts, self.inter_frame, &p, block)?;

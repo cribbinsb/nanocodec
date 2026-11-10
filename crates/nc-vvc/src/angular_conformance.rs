@@ -19,6 +19,7 @@ const GEOMETRY: headers::Geometry = headers::Geometry {
     coded_width: 64,
     coded_height: 64,
     ctu_log2: 5,
+    partitioning: headers::Partitioning::QUADTREE,
 };
 
 struct ForcedFrame {
@@ -58,11 +59,35 @@ impl ForcedFrame {
             chroma_index: None,
         }
     }
+    /// Write quadtree node `block`'s `split_cu_flag` (intra slice).
+    fn code_split(&mut self, block: Block, split: bool) {
+        let node = crate::coding_tree::Node {
+            block,
+            mtt_depth: 0,
+        };
+        let allowed = crate::coding_tree::Allowed::of(
+            &node,
+            headers::Partitioning::QUADTREE,
+            (GEOMETRY.coded_width, GEOMETRY.coded_height),
+        );
+        let tree_split = if split {
+            crate::coding_tree::TreeSplit::Quad
+        } else {
+            crate::coding_tree::TreeSplit::None
+        };
+        crate::coding_tree::code(
+            &mut self.writer,
+            &mut self.contexts.tree,
+            allowed,
+            self.grid.split_contexts(&node, allowed),
+            tree_split,
+        )
+        .unwrap();
+    }
     fn block(&mut self, block: Block) {
         if block.log2_size() > 3 {
             let split = block.log2_size() > self.leaf_log2;
-            self.writer
-                .encode_bin(&mut self.contexts.split[self.grid.split_ctx(&block)], split);
+            self.code_split(block, split);
             if split {
                 for child in block.quadrants() {
                     self.block(child);

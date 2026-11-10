@@ -40,9 +40,11 @@ pub(crate) enum Item {
         x: usize,
         y: usize,
     },
+    /// A quadtree node's split (only nodes that code split bins).
     Split {
-        context: usize,
-        split: bool,
+        allowed: crate::coding_tree::Allowed,
+        contexts: crate::coding_tree::SplitContexts,
+        split: crate::coding_tree::TreeSplit,
     },
     Leaf {
         predictors: crate::motion::Predictors,

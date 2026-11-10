@@ -331,3 +331,58 @@ fn colour_and_key_offset_match_standard_decoders() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn multi_type_tree_matches_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Binary, then binary and ternary leaves; planned (seed 0) and random
+    // shapes, modes and vectors (`debug.random_decisions`).
+    for ((mtt, ctu), seed) in [1, 2]
+        .into_iter()
+        .flat_map(|mtt| CTU_SIZES.map(|ctu| (mtt, ctu)))
+        .flat_map(|case| [0, 7, 11].map(|seed| (case, seed)))
+    {
+        for (width, height) in [(66, 34), (200, 136)] {
+            for qp in [22, 37] {
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.params.set("vvc.mtt", mtt as f32);
+                if seed > 0 {
+                    c.params.set("debug.random_decisions", seed as f32);
+                }
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..5 {
+                    let mut source = Picture::new(width, height, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            // Top and bottom halves of every 32 rows move
+                            // apart, so binary splits pay.
+                            let shift = if y % 32 < 16 { frame * 3 } else { 0 };
+                            for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                                let u = x + shift;
+                                *p = ((u * 23 + y * 17 + plane as usize * 47) ^ (u * y / 7)) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(
+                        a == b,
+                        "{width}x{height} mtt{mtt} ctu{ctu} seed{seed} qp{qp} frame{frame}"
+                    );
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}

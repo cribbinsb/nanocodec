@@ -29,7 +29,7 @@ const BETA: [i32; 64] = [
 /// QP, which therefore indexes the chroma thresholds).
 pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid, qp: [u32; 2]) {
     for horizontal in [false, true] {
-        // Edges lie on TU boundaries, and TUs are at least 8x8, so
+        // Edges lie on TU boundaries, and TUs are at least 8 a side, so
         // only every second 4-sample column (vertical edges) or row
         // (horizontal edges) can hold one. Along each line of positions the
         // walk jumps from one transform unit to the next: a vertical edge is
@@ -40,14 +40,14 @@ pub(crate) fn apply(dsp: &nc_dsp::Dsp, picture: &mut Picture, grid: &MotionGrid,
         for y in (0..picture.height()).step_by(MIN_CU) {
             let mut x = 0;
             while x < picture.width() {
-                let Some(side) = grid.block_side(x, y) else {
+                let Some(tu) = grid.transform_unit(x, y) else {
                     x += MIN_CU;
                     continue;
                 };
-                let block_end = x - x % side + side;
+                let block_end = tu.x + tu.width();
                 let segments = if !horizontal {
                     x..x + 1
-                } else if y.is_multiple_of(side) {
+                } else if y == tu.y {
                     x..block_end.min(picture.width())
                 } else {
                     x..x

@@ -8,6 +8,7 @@ mod backend;
 mod cabac;
 mod chroma;
 mod chroma_qp;
+mod coding_tree;
 mod contexts;
 mod headers;
 mod recon;
