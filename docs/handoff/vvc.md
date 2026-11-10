@@ -276,8 +276,14 @@ the VVC-HEVC gap. x86 callgrind (crowd, CBR 600, 13 frames): P 181.5 vs 93.6 M, 
 | `decision.codec_subpel_seed_lambdas` 0.05 | -1.2 / -0.6 / -0.4% | -0.6% (-0.6 / 0) | queued |
 
 The screens run on `bins/s2` (ffwd on `bins/s1`, identical streams), one at a time
-(`tools/chain.sh`), logs `logs/screen-NAME.{log,json}`; each winner then needs its VAL
-confirmation (`screen.sh NAME-val DCPU val PARAM`) and, for SAO/ALF, a long-GOP check.
+(`tools/chain.sh`, PID 2962651 when this was written; it runs sao4 vs the old Default, then the
+rest with `BASE=vvc.fast_forward=1`, i.e. vs the new Default), logs
+`logs/screen-NAME.{log,json}`. **To continue**: each TRAIN-BETTER lever needs its VAL
+confirmation (`BASE=vvc.fast_forward=1 tools/screen.sh NAME-val DCPU val PARAM`) and a
+long-GOP check (`tools/longgop.sh OUT BIN BIN --param ...`, on the pinned-FFmpeg eval of this
+worktree; `A_ARGS` for the anchor arm), then a `DEFAULT_PARAMS` entry with the evidence. The
+dCPU values passed are Jetson:x86 2:1 from the table; recompute J from the JSON terms if a
+lever's measured CPU changes. Mind the Default >= 1.5x Fast separation (above).
 
 With `vvc.fast_forward` in Default (Jetson, same binary, CBR 600, 150 f): **VVC/HEVC 1.91x /
 1.87x / 1.64x** (about 1.80x); VVC Default / VVC Fast 1.65x / 1.70x / 1.66x (Fast pins it
