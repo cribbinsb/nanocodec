@@ -808,10 +808,12 @@ impl RateController {
     /// its budget (the first-key boost) alone sizes it. Requested,
     /// periodic and resolution-change keys all take this one path.
     ///
-    /// Measured (waterfall 360p15 looped to 600 f, 300 kbps, 1 s buffer,
-    /// key every 100 f, whole-frame PSNR-Y): the level alone (budget
-    /// ignored) 23.46 dB AV1 / 23.05 H.264, this rule 23.60 / 23.08, the
-    /// former `rate.key_level_offset` 6 floor 23.56 / 22.94.
+    /// Ignoring the budget (the level alone) lost 0.14 dB AV1 / 0.03 dB
+    /// H.264 whole-frame PSNR-Y on the looped waterfall (360p15, 300 kbps,
+    /// key every 100 f) against this rule: a budget-sized key's finer
+    /// moving content pays off in the frames that predict from it. This
+    /// rule replaces the former `rate.key_level_offset` floor (inter level
+    /// minus 6 QP times the static share) and per-codec periodic boosts.
     fn key_step(&self, budget_step: f64, reuse_offset: f64, hint: f64) -> f64 {
         let Some(level) = self.last_inter_quantizer else {
             return budget_step;
