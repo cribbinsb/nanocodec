@@ -16,6 +16,7 @@ use nc_common::decode::{BitReader, DecodeError, Result};
 /// chroma DCT only, and equal AC/DC quantization. Optional enhancement tools
 /// are disabled. Frame/tile syntax must still implement the normative baseline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the header's flags")]
 pub struct SequenceHeader {
     /// Sequence header identifier, 0..15.
     pub id: u8,
@@ -46,6 +47,9 @@ pub struct SequenceHeader {
     /// Single pictures have no inter frames and keep
     /// [`ListConfig::BASIC`].
     pub reference_lists: ListConfig,
+    /// Frames may hide luma DC parities (`enable_parity_hiding`; each frame
+    /// signals `allow_parity_hiding`).
+    pub parity_hiding: bool,
 }
 
 /// The sequence's temporal layers and how frames name their reference.
@@ -176,6 +180,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             layering: Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            parity_hiding: false,
             reference_lists: ListConfig::BASIC,
         },
     )?;
@@ -317,7 +322,8 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         s.off("AV2 adaptive screen-content tools")?;
         s.off("AV2 screen-content tools")?;
     }
-    let (chroma_delta_q, dc_delta_q) = transform(s, single, (h.chroma_delta_q, h.dc_delta_q))?;
+    let (chroma_delta_q, dc_delta_q, parity_hiding) =
+        transform(s, single, (h.chroma_delta_q, h.dc_delta_q, h.parity_hiding))?;
     filters(s, single)?;
     s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
     s.off("AV2 film grain")?;
@@ -337,6 +343,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         chroma_delta_q,
         dc_delta_q,
         reference_lists,
+        parity_hiding,
     })
 }
 
@@ -468,12 +475,13 @@ const DRL_BITS_CHOICES: u32 = 5;
 const BASE_DELTA_ZERO: u32 = 23;
 
 /// The transform and quantizer tools; returns whether frames code the
-/// chroma AC delta (`uv_ac_delta_q_enabled`) and the DC deltas.
+/// chroma AC delta (`uv_ac_delta_q_enabled`) and the DC deltas, and may
+/// hide DC parities (`enable_parity_hiding`).
 fn transform(
     s: &mut Syntax<'_>,
     single: bool,
-    (chroma_delta_q, dc_delta_q): (bool, bool),
-) -> Result<(bool, bool)> {
+    (chroma_delta_q, dc_delta_q, parity_hiding): (bool, bool, bool),
+) -> Result<(bool, bool, bool)> {
     for name in [
         "AV2 forward skip coding",
         "AV2 intra identity transform",
@@ -489,7 +497,8 @@ fn transform(
     s.fixed(1, 1, "AV2 full transform partition set")?;
     s.off("AV2 cross-component transform")?;
     s.off("AV2 trellis coded quantization")?;
-    s.off("AV2 parity hiding")?;
+    // With TCQ off, enable_parity_hiding follows.
+    let parity_hiding = s.field(u32::from(parity_hiding), 1)? != 0;
     if !single {
         s.off("AV2 average CDF")?;
     }
@@ -503,7 +512,8 @@ fn transform(
         s.fixed(1, 1, "AV2 frames without a UV DC delta")?;
     }
     s.fixed(BASE_DELTA_ZERO, 5, "AV2 base UV AC quantizer delta")?;
-    Ok((s.field(u32::from(chroma_delta_q), 1)? != 0, dc_delta_q))
+    let chroma_delta_q = s.field(u32::from(chroma_delta_q), 1)? != 0;
+    Ok((chroma_delta_q, dc_delta_q, parity_hiding))
 }
 
 fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
@@ -544,6 +554,7 @@ mod tests {
                     layering: Layering::FLAT,
                     chroma_delta_q: false,
                     dc_delta_q: false,
+                    parity_hiding: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let payload = write(&h).unwrap();
@@ -580,6 +591,7 @@ mod tests {
             },
             chroma_delta_q: true,
             dc_delta_q: true,
+            parity_hiding: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -620,6 +632,7 @@ mod tests {
                     },
                     chroma_delta_q: explicit_references,
                     dc_delta_q: explicit_references,
+                    parity_hiding: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -644,6 +657,7 @@ mod tests {
                     layering: Layering::FLAT,
                     chroma_delta_q: false,
                     dc_delta_q: false,
+                    parity_hiding: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let hex = vectors.next().unwrap();
@@ -671,6 +685,7 @@ mod tests {
             layering: Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            parity_hiding: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for bad in [

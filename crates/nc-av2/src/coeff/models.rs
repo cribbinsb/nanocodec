@@ -259,8 +259,32 @@ pub(super) fn low_range<C: SymbolCoder>(
     }
 }
 
-/// Luma DC sign (luma plane type, no hidden parity).
-pub(super) fn dc_sign<C: SymbolCoder>(coder: &mut C, symbol: usize, block: Block) -> Result<usize> {
+/// Luma DC sign (luma plane type), in the hidden-parity group when the
+/// block hides its DC parity (AVM `dc_sign_cdf[0][is_hidden][ctx]`).
+pub(super) fn dc_sign<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    block: Block,
+    hidden: bool,
+) -> Result<usize> {
     let ctx = usize::from(block.ctx.dc_sign);
-    coder.code_model(symbol, &t::SIGN[block.q][ctx], |m| &mut m.sign[0][ctx])
+    if hidden {
+        coder.code_model(symbol, &t::SIGN_HIDDEN[block.q][ctx], |m| {
+            &mut m.sign_hidden[ctx]
+        })
+    } else {
+        coder.code_model(symbol, &t::SIGN[block.q][ctx], |m| &mut m.sign[0][ctx])
+    }
+}
+
+/// The hidden-parity DC level index, 0..=3 (AVM `coeff_base_ph_cdf`).
+pub(super) fn hidden_level<C: SymbolCoder>(
+    coder: &mut C,
+    symbol: usize,
+    block: Block,
+    context: usize,
+) -> Result<usize> {
+    coder.code_model(symbol, &t::BASE_PH[block.q][context], |m| {
+        &mut m.base_ph[context]
+    })
 }

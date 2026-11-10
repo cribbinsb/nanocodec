@@ -141,6 +141,10 @@ pub(crate) enum EstimateModels {
 
 /// Frame-level choices of the block coder.
 #[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent frame-level switches"
+)]
 pub(crate) struct CoderOptions {
     /// Update CDFs within the tile.
     pub adaptive_cdf: bool,
@@ -187,6 +191,9 @@ pub(crate) struct CoderOptions {
     pub cdef: CdefMode,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
+    /// The frame hides luma DC parities (`allow_parity_hiding`,
+    /// [`coeff::parity`]).
+    pub parity_hiding: bool,
     /// The inter luma transform-type search.
     pub inter_tx: InterTxSearch,
     /// Trailing-level trimming ([`Trim`]), or `None` for none. Transforms
@@ -483,6 +490,9 @@ struct Quantizer {
     /// 720p q180 P −5.1% instructions; on key frames the extra SSE pass
     /// costs more than it saves (+0.4%).
     zero_test: bool,
+    /// The frame hides luma DC parities: luma levels are made to conform
+    /// ([`coeff::parity::conform`]) at this λ (sample SSE per bit).
+    parity_hiding: Option<f64>,
     /// The texture-aware zero test ([`nc_encoder::residual_quantises_to_zero`]
     /// at this AC energy allowance) on `DCT_DCT` transforms of at least
     /// [`TEXTURE_ZERO_MIN_SIDE`] that the exact test could not settle, or
@@ -502,7 +512,7 @@ impl Quantizer {
         qindex: PlaneQindex,
         rounding: [transform::Rounding; TxSize::ALL.len()],
         (trim, trellis): (Option<Trim>, Option<TrellisLambdas>),
-        zero_test: bool,
+        (zero_test, parity_hiding): (bool, Option<f64>),
         texture_zero_scale: Option<f32>,
     ) -> Self {
         Self {
@@ -513,6 +523,7 @@ impl Quantizer {
             trellis: trellis.filter(|_| qindex.luma.ac != 0),
             search: TrellisQuantizer::default(),
             zero_test,
+            parity_hiding,
             texture_zero_scale,
             residual: vec![0; MAX_PLANE_AREA],
             coefficients: vec![0; TxSize::Tx64.coded_len()],
@@ -528,6 +539,10 @@ impl Quantizer {
     /// plane; otherwise the plain quantiser does, followed by trimming
     /// where it is on. A `forward` slot keeps the forward transform, or
     /// supplies it when it already holds this type's.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one transform's quantization pipeline, in order"
+    )]
     fn code(
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
@@ -607,6 +622,7 @@ impl Quantizer {
                 kind: coeff::Kind {
                     set: rate.set,
                     tx_type,
+                    parity_hiding: self.parity_hiding.is_some(),
                 },
             };
             self.search.quantize(
@@ -622,6 +638,13 @@ impl Quantizer {
         } else {
             plain_eob
         };
+        let eob = conform_parity(
+            self.parity_hiding,
+            (plane, qindex),
+            (tx, tx_type),
+            (levels, coefficients),
+            eob,
+        );
         let stats = LevelStats::quantized(levels, tx, eob);
         match output {
             Output::Reconstruct(reconstructed) => {
@@ -816,7 +839,7 @@ impl BlockCoder {
                         .trellis
                         .map(|trellis| trellis_lambdas(trellis, lambda, chroma_weight)),
                 ),
-                !key,
+                (!key, options.parity_hiding.then_some(lambda)),
                 options.zero_test_texture_scale.filter(|_| !key),
             ),
             prediction: Default::default(),
@@ -880,6 +903,15 @@ impl BlockCoder {
     }
 
     /// Squared-error cost of one bit.
+    /// How this frame codes a transform of type `tx_type`.
+    fn coding_kind(&self, tx_type: TxType) -> coeff::Kind {
+        coeff::Kind {
+            set: self.options.tx_set,
+            tx_type,
+            parity_hiding: self.options.parity_hiding,
+        }
+    }
+
     pub fn lambda(&self) -> f64 {
         let step = pixel_step(self.qindex);
         self.options.lambda_per_step_squared * step * step
@@ -1097,6 +1129,7 @@ impl BlockCoder {
                     position.1 > 0,
                     position.0 > 0,
                 );
+                let kind = self.coding_kind(TxType::DctDct);
                 let predicted = &mut self.tx_prediction[..area];
                 predicted.fill(dc);
                 let levels = &mut coded.levels[plane][i * tx.coded_len()..(i + 1) * tx.coded_len()];
@@ -1122,10 +1155,6 @@ impl BlockCoder {
                             &EMPTY_CONTEXT,
                             false,
                         )?;
-                        let kind = coeff::Kind {
-                            set: self.options.tx_set,
-                            tx_type: TxType::DctDct,
-                        };
                         coeff::write_typed_with_stats(
                             &mut self.writer,
                             levels,
@@ -1362,10 +1391,7 @@ impl BlockCoder {
             side,
             reconstructed,
         );
-        let kind = coeff::Kind {
-            set: self.options.tx_set,
-            tx_type: TxType::DctDct,
-        };
+        let kind = self.coding_kind(TxType::DctDct);
         self.writer.start_estimate();
         let written = coeff::write_typed_with_stats(
             &mut self.writer,
@@ -1720,6 +1746,7 @@ impl BlockCoder {
                 )?;
                 let kind = coeff::Kind {
                     set: self.options.tx_set,
+                    parity_hiding: self.options.parity_hiding,
                     tx_type: if plane == LUMA {
                         coded.luma_types[i]
                     } else {
@@ -2516,10 +2543,7 @@ impl BlockCoder {
         tx_type: TxType,
         distortion: u64,
     ) -> Result<f64> {
-        let kind = coeff::Kind {
-            set: self.options.tx_set,
-            tx_type,
-        };
+        let kind = self.coding_kind(tx_type);
         self.writer.start_estimate();
         let written = coeff::write_typed(&mut self.writer, levels, tx, context, self.qindex, kind);
         let bits = self.writer.finish_estimate();
@@ -3327,6 +3351,29 @@ fn trellis_lambdas(options: TrellisOptions, lambda: f64, chroma_weight: f64) -> 
             .chroma_scale
             .map(|scale| luma * scale / chroma_weight as f32),
         max_states: options.max_states,
+    }
+}
+
+/// The end of block of `plane`'s quantized `levels` of a `(tx, tx_type)`
+/// transform at `qindex` after making them decodable under the frame's
+/// parity hiding at λ `hiding` ([`coeff::parity::conform`]; luma of lossy
+/// frames only, unchanged otherwise).
+fn conform_parity(
+    hiding: Option<f64>,
+    (plane, qindex): (PlaneIndex, transform::Qindices),
+    (tx, tx_type): (TxSize, TxType),
+    (levels, coefficients): (&mut [i32], &[i32]),
+    eob: usize,
+) -> usize {
+    match hiding {
+        Some(lambda) if plane == PlaneIndex::Y && qindex.ac != 0 => coeff::parity::conform(
+            (levels, coefficients),
+            tx,
+            (tx_type, eob),
+            lambda,
+            (qindex.dc, qindex.ac),
+        ),
+        _ => eob,
     }
 }
 

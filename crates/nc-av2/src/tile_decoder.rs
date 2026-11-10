@@ -50,6 +50,8 @@ pub(crate) struct TileParams {
     pub tx_set: TxSetMode,
     /// The sequence's motion-vector reference lists.
     pub reference_lists: ListConfig,
+    /// Luma DC parities are hidden (`allow_parity_hiding`).
+    pub parity_hiding: bool,
 }
 
 /// Where a block's predictions come from.
@@ -76,6 +78,7 @@ struct TileDecoder<'r> {
     /// Each plane's qindex (dequantization and deblocking).
     plane_qindex: PlaneQindex,
     tx_set: TxSetMode,
+    parity_hiding: bool,
     reference: Option<InterReference<'r>>,
     /// Fixed probabilities of the per-block filter symbol.
     filter_symbols: FilterSymbols,
@@ -168,6 +171,7 @@ pub(crate) fn decode(
         qindex: params.qindex,
         plane_qindex: PlaneQindex::new(params.qindex, params.quant_deltas),
         tx_set: params.tx_set,
+        parity_hiding: params.parity_hiding,
         reference,
         filter_symbols: FilterSymbols::new(),
         state: BlockState::new(width, height, params.reference_lists)?,
@@ -489,8 +493,14 @@ impl TileDecoder<'_> {
                     is_inter,
                     u_coded,
                 )?;
-                let tx_type =
-                    coeff::read_typed(reader, levels, tx, context, self.qindex, self.tx_set)?;
+                let tx_type = coeff::read_typed(
+                    reader,
+                    levels,
+                    tx,
+                    context,
+                    self.qindex,
+                    (self.tx_set, self.parity_hiding),
+                )?;
                 let coded = levels.iter().any(|&c| c != 0);
                 if coded {
                     let residual = &mut self.residual[..area];

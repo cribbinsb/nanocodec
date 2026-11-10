@@ -300,6 +300,7 @@ fn typed_luma_blocks_round_trip_in_every_set() {
                 let kind = Kind {
                     set,
                     tx_type: *tx_type,
+                    parity_hiding: false,
                 };
                 write_typed(&mut writer, block, *tx, *ctx, 100, kind).unwrap();
             }
@@ -310,7 +311,8 @@ fn typed_luma_blocks_round_trip_in_every_set() {
             }
             for (tx, ctx, block, tx_type) in &cases {
                 let mut decoded = vec![0; tx.coded_len()];
-                let read_type = read_typed(&mut reader, &mut decoded, *tx, *ctx, 100, set).unwrap();
+                let read_type =
+                    read_typed(&mut reader, &mut decoded, *tx, *ctx, 100, (set, false)).unwrap();
                 assert_eq!(
                     (&decoded, read_type),
                     (block, *tx_type),
@@ -330,6 +332,7 @@ fn full_set_rejects_types_outside_the_subset() {
     let full = |tx_type| Kind {
         set: TxSetMode::Full,
         tx_type,
+        parity_hiding: false,
     };
     let inter = Context {
         is_inter: true,

@@ -15,6 +15,7 @@ fn main() {
                 layering: nc_av2::sequence::Layering::FLAT,
                 chroma_delta_q: false,
                 dc_delta_q: false,
+                parity_hiding: false,
                 reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
             };
             let payload = write(&header).expect("valid fixture");

@@ -87,6 +87,7 @@ nc_encoder::param_group! {
         max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
         cross_frame_cdf: 1.0, [0.0, 1.0], "inter frames start entropy coding from their reference picture's final CDFs (cross_frame_context, primary_ref_frame 0; only inter pictures pass theirs on) instead of the defaults; needs av2.cdf_adaptation. Default 1 (vs 0, no CPU): J_real TRAIN proxy-6 -3.4% BETTER (full -3.1% / low -3.7%, every clip better), VAL -2.6% BETTER (full -2.3% / low -3.0%; PSNR-YUV -2.6%, NEG -1.8%, MS-SSIM -2.4%; worst-1% Y -2.7%, NEG -3.1%; static_otw_homes390 +3.0% alone), no guard, periodic-key pulse -0.14 dB; long GOP (one key, 600 f) YUV +0.07..+0.19 dB per 200 frames, no drift",
         ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
+        parity_hiding: 0.0, [0.0, 1.0], "the sequence enables parity hiding and lossy frames use it (allow_parity_hiding): luma transforms other than IDTX with more than four positions and at least four nonzero levels after DC leave the DC level's parity to the sum of those levels; the encoder moves a disagreeing DC level to the other level bracketing its quotient",
         skip_mode: 0.0, [0.0, 1.0], "inter frames with one fixed filter enable skip mode (skip_mode_flag): a block may code the same-reference compound NEAR_NEARMV of its skip-mode list (two neighbouring vectors averaged, MULTITAP_SHARP) with one flag and a DRL index, chosen where it predicts more cheaply than the single-reference choice by error plus signalling",
         skip_mode_candidates: 2.0, [1.0, 6.0], "leading skip-mode list entries each block ranks (av2.skip_mode); rounded",
         drl_ranked_entries: 6.0, [1.0, 6.0], "leading DRL entries mode decision ranks with the exact filter as candidate vectors; later entries only seed sub-sample refinement (bilinear-measured, nc_encoder mv_seeds) and are coded when refinement keeps them; 6: all ranked; rounded",
@@ -290,6 +291,12 @@ fn layering(config: &EncoderConfig) -> Layering {
 
 impl Av2Backend {
     /// Whether inter frames start from their reference's final CDFs.
+    /// Whether this frame hides luma DC parities (`av2.parity_hiding`;
+    /// lossy frames of a sequence that enables it).
+    fn parity_hiding_enabled(&self) -> bool {
+        self.sequence.parity_hiding && self.params.parity_hiding >= 0.5 && self.qindex != 0
+    }
+
     /// Whether this frame enables skip mode (`av2.skip_mode`): inter frames
     /// with one fixed filter (the subset does not track skip-mode blocks'
     /// switchable filter contexts), lossy.
@@ -738,6 +745,7 @@ impl CodecBackend for Av2Backend {
                 config.height,
                 layering(config),
                 reference_lists(&ToolParams::from_overrides(&config.params)),
+                ToolParams::from_overrides(&config.params).parity_hiding >= 0.5,
             ),
             references: FrameReferences::FLAT,
         })
@@ -982,6 +990,7 @@ impl CodecBackend for Av2Backend {
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
             tx_set: self.tx_set,
+            parity_hiding: self.parity_hiding_enabled(),
             inter_tx: InterTxSearch {
                 candidates: inter_tx.candidates(),
                 min_nonzero: self.params.inter_tx_min_nonzero.round() as usize,
@@ -1094,6 +1103,7 @@ impl CodecBackend for Av2Backend {
                     quant_deltas: self.quant_deltas,
                     transform_select: self.qindex != 0,
                     tx_set: self.tx_set,
+                    parity_hiding: self.parity_hiding_enabled(),
                     adaptive_cdf,
                     deblock: self.deblock,
                     cdef: self.cdef,
@@ -1108,6 +1118,7 @@ impl CodecBackend for Av2Backend {
                 quant_deltas: self.quant_deltas,
                 transform_select: self.qindex != 0,
                 tx_set: self.tx_set,
+                parity_hiding: self.parity_hiding_enabled(),
                 refresh_flags,
                 reference,
                 adaptive_cdf,

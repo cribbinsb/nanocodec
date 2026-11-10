@@ -405,6 +405,7 @@ fn keyframe_packet(
         layering: crate::sequence::Layering::FLAT,
         chroma_delta_q: false,
         dc_delta_q: false,
+        parity_hiding: false,
         reference_lists: crate::mv_refs::ListConfig::BASIC,
     };
     let frame = frame_header::KeyframeHeader {
@@ -413,6 +414,7 @@ fn keyframe_packet(
         quant_deltas: QuantDeltas::NONE,
         transform_select: qindex != 0,
         tx_set: crate::tx_type::TxSetMode::IntraDct,
+        parity_hiding: false,
         adaptive_cdf,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,

@@ -40,6 +40,10 @@ pub struct TileCdfs {
     pub extra: Cdf<2>,
     /// AVM `av2_default_dc_sign_cdfs[q][a][0][b]` (q selected at construction; a/b are array axes).
     pub sign: [[Cdf<2>; 3]; 2],
+    /// AVM `av2_default_dc_sign_cdfs[q][0][1][a]` (q selected at construction; a/b are array axes).
+    pub sign_hidden: [Cdf<2>; 3],
+    /// AVM `av2_default_coeff_base_ph_cdfs[q][a]` (q selected at construction; a/b are array axes).
+    pub base_ph: [Cdf<4>; 5],
     /// AVM `av2_default_coeff_base_eob_multi_cdfs[q][a][b]` (q selected at construction; a/b are array axes).
     pub base_eob: [[Cdf<3>; 4]; 5],
     /// AVM `av2_default_coeff_base_lf_eob_multi_cdfs[q][a][b]` (q selected at construction; a/b are array axes).
@@ -167,6 +171,8 @@ impl TileCdfs {
             eob1024: defaults::EOB1024[q].map(Initial::build),
             extra: defaults::EXTRA[q].build(),
             sign: defaults::SIGN[q].map(|value| value.map(Initial::build)),
+            sign_hidden: defaults::SIGN_HIDDEN[q].map(Initial::build),
+            base_ph: defaults::BASE_PH[q].map(Initial::build),
             base_eob: defaults::BASE_EOB[q].map(|value| value.map(Initial::build)),
             base_lf_eob: defaults::BASE_LF_EOB[q].map(|value| value.map(Initial::build)),
             uv_base_eob: defaults::UV_BASE_EOB[q].map(Initial::build),
@@ -254,6 +260,12 @@ impl TileCdfs {
             for v1 in v0 {
                 v1.restart_adaptation();
             }
+        }
+        for v0 in &mut self.sign_hidden {
+            v0.restart_adaptation();
+        }
+        for v0 in &mut self.base_ph {
+            v0.restart_adaptation();
         }
         for v0 in &mut self.base_eob {
             for v1 in v0 {
@@ -456,6 +468,12 @@ mod tests {
                 for v1 in v0 {
                     trace(v1, &mut hash);
                 }
+            }
+            for v0 in &mut models.sign_hidden {
+                trace(v0, &mut hash);
+            }
+            for v0 in &mut models.base_ph {
+                trace(v0, &mut hash);
             }
             for v0 in &mut models.base_eob {
                 for v1 in v0 {

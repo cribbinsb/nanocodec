@@ -2282,6 +2282,154 @@ pub(super) const SIGN: [[[Initial<2>; 3]; 2]; 4] = [
         ],
     ],
 ];
+pub(super) const SIGN_HIDDEN: [[Initial<2>; 3]; 4] = [
+    [
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+    [
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+    [
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+    [
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+];
+pub(super) const BASE_PH: [[Initial<4>; 5]; 4] = [
+    [
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+    ],
+    [
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+    ],
+    [
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+    ],
+    [
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [24576, 16384, 8192, 0],
+            rates: [3, 4, 5],
+        },
+    ],
+];
 pub(super) const BASE_EOB: [[[Initial<3>; 4]; 5]; 4] = [
     [
         [
@@ -9424,8 +9572,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    15_137_251_436_934_120_660,
-    11_764_545_652_784_992_492,
-    5_372_204_003_476_101_818,
-    4_901_156_935_416_816_836,
+    13_062_416_227_455_334_373,
+    280_942_729_345_615_893,
+    10_733_361_469_411_578_875,
+    9_546_796_054_531_169_925,
 ];

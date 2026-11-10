@@ -51,6 +51,9 @@ const LF_FAR_OFFSET: usize = 16;
 const DEFAULT_MAX: usize = 4;
 const DEFAULT_BANDS: [(usize, usize); 2] = [(6, 0), (8, 5)];
 const DEFAULT_LAST_BAND_OFFSET: usize = 10;
+/// Hidden-parity DC contexts: magnitude 0..=4 (AVM
+/// `COEFF_BASE_PH_CONTEXTS - 1`).
+const HIDDEN_DC_MAX: usize = 4;
 /// Chroma base contexts: magnitude 0..=3, V offset by four.
 const CHROMA_MAX: usize = 3;
 const CHROMA_V_OFFSET: usize = 4;
@@ -418,6 +421,13 @@ fn magnitude(neighbours: Neighbours, template: usize, clip: u32) -> usize {
         .map(|&level| u32::from(level).min(clip))
         .sum();
     sum.div_ceil(2) as usize
+}
+
+/// Context of a hidden-parity DC level (AVM `get_base_ctx_ph`): half the
+/// sum of its five template neighbours clipped at three, rounded up, at
+/// most four.
+pub(super) fn hidden_dc_context(neighbours: Neighbours) -> usize {
+    magnitude(neighbours, LUMA_TEMPLATE, DEFAULT_CLIP).min(HIDDEN_DC_MAX)
 }
 
 /// Base-symbol context of a coefficient other than the last one at `at`, in

@@ -237,6 +237,7 @@ impl Decoder {
             deblock: header.deblock,
             cdef: header.cdef,
             tx_set: header.tx_set,
+            parity_hiding: header.parity_hiding,
             reference_lists: sequence.reference_lists,
         };
         let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
@@ -283,6 +284,7 @@ impl Decoder {
             deblock: header.deblock,
             cdef: header.cdef,
             tx_set: header.tx_set,
+            parity_hiding: header.parity_hiding,
             reference_lists: sequence.reference_lists,
         };
         let inherited = if header.cross_frame_context {

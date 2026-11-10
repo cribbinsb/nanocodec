@@ -240,9 +240,16 @@ impl<'a> RateModel<'a> {
             .checked_add(1)
             .expect("a tile prices far fewer than 2^32 blocks");
         let mut pricer = Pricer::new(writer);
-        let coded = Block::new(block.tx, block.context, block.qindex, block.kind.set);
+        let coded = Block::new(
+            block.tx,
+            block.context,
+            block.qindex,
+            (block.kind.set, block.kind.parity_hiding),
+        );
+        // The trellis prices DC signs in the plain group: whether the
+        // block will hide its parity depends on the levels it chooses.
         let dc_sign_q9 = if block.context.plane == PLANE_Y {
-            models::dc_sign(&mut pricer, usize::from(dc_negative), coded)
+            models::dc_sign(&mut pricer, usize::from(dc_negative), coded, false)
                 .expect("pricing codes nothing and cannot fail");
             pricer.take_q9()
         } else {
@@ -514,6 +521,7 @@ mod tests {
                             let kind = Kind {
                                 set: TxSetMode::IntraDct,
                                 tx_type: TxType::DctDct,
+                                parity_hiding: false,
                             };
                             let levels = random_levels(&mut rng, tx, plane);
                             let expected =
@@ -567,6 +575,7 @@ mod tests {
         let kind = Kind {
             set: TxSetMode::IntraDctAdst,
             tx_type: TxType::AdstAdst,
+            parity_hiding: false,
         };
         let mut cache = CostCache::default();
         let block = CodedBlock {
@@ -607,6 +616,7 @@ mod tests {
         let kind = Kind {
             set: TxSetMode::IntraDct,
             tx_type: TxType::DctDct,
+            parity_hiding: false,
         };
         let mut search = TrellisQuantizer::default();
         let mut writer = Writer::new();

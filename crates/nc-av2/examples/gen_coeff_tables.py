@@ -25,6 +25,8 @@ specs = [
  ('EOB1024', [4,3,8], 'av2_default_eob_multi1024_cdfs[a][b]'),
  ('EXTRA', [4,2], 'av2_default_eob_extra_cdfs[a]'),
  ('SIGN', [4,3,2], 'av2_default_dc_sign_cdfs[a][0][0][b]'),
+ ('SIGN_HIDDEN', [4,3,2], 'av2_default_dc_sign_cdfs[a][0][1][b]'),
+ ('BASE_PH', [4,5,4], 'av2_default_coeff_base_ph_cdfs[a][b]'),
  ('BASE_EOB', [4,5,4,3], 'av2_default_coeff_base_eob_multi_cdfs[a][b][c]'),
  ('BASE_LF_EOB', [4,5,4,5], 'av2_default_coeff_base_lf_eob_multi_cdfs[a][b][c]'),
  ('UV_BASE_EOB', [4,4,3], 'av2_default_coeff_base_eob_multi_uv_cdfs[a][b]'),

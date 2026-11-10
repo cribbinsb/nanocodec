@@ -49,10 +49,18 @@ pub struct KeyframeHeader {
     /// CDEF parameters; must be off for lossless frames, which have no CDEF
     /// syntax.
     pub cdef: CdefParams,
+    /// Luma DC parities are hidden (`allow_parity_hiding`); only in lossy
+    /// frames of sequences that enable it.
+    pub parity_hiding: bool,
 }
 
 fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
     seq.validate()?;
+    if frame.parity_hiding && (frame.quantizer == 0 || !seq.parity_hiding) {
+        return Err(DecodeError::Malformed(
+            "AV2 parity hiding needs a lossy frame of a sequence enabling it",
+        ));
+    }
     if frame.quantizer == 0 && frame.transform_select {
         return Err(DecodeError::Malformed(
             "AV2 lossless transform mode is inferred",
@@ -133,6 +141,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
     bits.put_bit(false); // using_qmatrix
     if frame.quantizer != 0 {
         bits.put_bit(false); // delta_q_present
+        write_parity_hiding(&mut bits, seq, frame.parity_hiding);
         frame.deblock.write(&mut bits);
         frame.cdef.write(&mut bits, seq.single_picture);
         bits.put_bit(frame.transform_select); // lossless infers ONLY_4X4
@@ -157,6 +166,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             quant_deltas: QuantDeltas::NONE,
             transform_select: false,
             tx_set: TxSetMode::IntraDct,
+            parity_hiding: false,
             adaptive_cdf: false,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
@@ -191,13 +201,14 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     let quant_deltas = read_quant_deltas(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
-    let (deblock, cdef, transform_select) = if quantizer != 0 {
+    let (deblock, cdef, transform_select, parity_hiding) = if quantizer != 0 {
         fixed(&mut bits, 0, 1, "AV2 delta quantizers")?;
+        let parity_hiding = read_parity_hiding(&mut bits, seq)?;
         let deblock = DeblockParams::read(&mut bits)?;
         let cdef = CdefParams::read(&mut bits, seq.single_picture)?;
-        (deblock, cdef, bits.read_bit()?)
+        (deblock, cdef, bits.read_bit()?, parity_hiding)
     } else {
-        (DeblockParams::OFF, CdefParams::OFF, false)
+        (DeblockParams::OFF, CdefParams::OFF, false, false)
     };
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
@@ -215,6 +226,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             adaptive_cdf,
             deblock,
             cdef,
+            parity_hiding,
         },
         bits.position() / 8,
     ))
@@ -274,6 +286,8 @@ pub struct InterHeader {
     /// Blocks may code skip mode (`skip_mode_flag`): the same-reference
     /// compound `NEAR_NEARMV` of the skip-mode list.
     pub skip_mode: bool,
+    /// Luma DC parities are hidden, as [`KeyframeHeader::parity_hiding`].
+    pub parity_hiding: bool,
 }
 
 fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
@@ -285,6 +299,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             quant_deltas: frame.quant_deltas,
             transform_select: frame.transform_select,
             tx_set: frame.tx_set,
+            parity_hiding: frame.parity_hiding,
             adaptive_cdf: frame.adaptive_cdf,
             deblock: frame.deblock,
             cdef: frame.cdef,
@@ -381,6 +396,7 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bit(false); // quantization matrix
     if frame.quantizer != 0 {
         bits.put_bit(false); // delta-Q
+        write_parity_hiding(&mut bits, seq, frame.parity_hiding);
         frame.deblock.write(&mut bits);
         frame.cdef.write(&mut bits, false);
         bits.put_bit(frame.transform_select);
@@ -392,6 +408,23 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     bits.put_bits(frame.tx_set.header_value(), tx_type::HEADER_BITS);
     bits.byte_align_zero();
     Ok(bits.into_bytes())
+}
+
+/// `allow_parity_hiding` of a lossy frame, coded after `delta_q_present`
+/// in sequences enabling parity hiding (AVM `read_uncompressed_header`:
+/// with TCQ off nothing comes between).
+fn write_parity_hiding(bits: &mut BitWriter, seq: &SequenceHeader, hiding: bool) {
+    if seq.parity_hiding {
+        bits.put_bit(hiding);
+    }
+}
+
+fn read_parity_hiding(bits: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<bool> {
+    if seq.parity_hiding {
+        bits.read_bit()
+    } else {
+        Ok(false)
+    }
 }
 
 /// The frame's interpolation filter mode (AVM `read_frame_interp_filter`):
@@ -431,6 +464,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             quant_deltas: QuantDeltas::NONE,
             transform_select: false,
             tx_set: TxSetMode::IntraDct,
+            parity_hiding: false,
             adaptive_cdf: false,
             cross_frame_context: false,
             refresh_flags: REFRESH_ALL,
@@ -487,13 +521,14 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     let quant_deltas = read_quant_deltas(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
     fixed(&mut bits, 0, 1, "AV2 quantizer matrices")?;
-    let (deblock, cdef, transform_select) = if quantizer != 0 {
+    let (deblock, cdef, transform_select, parity_hiding) = if quantizer != 0 {
         fixed(&mut bits, 0, 1, "AV2 delta quantizers")?;
+        let parity_hiding = read_parity_hiding(&mut bits, seq)?;
         let deblock = DeblockParams::read(&mut bits)?;
         let cdef = CdefParams::read(&mut bits, false)?;
-        (deblock, cdef, bits.read_bit()?)
+        (deblock, cdef, bits.read_bit()?, parity_hiding)
     } else {
-        (DeblockParams::OFF, CdefParams::OFF, false)
+        (DeblockParams::OFF, CdefParams::OFF, false, false)
     };
     fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
     let skip_mode = bits.read_bit()?;
@@ -517,6 +552,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         cdef,
         filter,
         skip_mode,
+        parity_hiding,
     };
     validate_inter(seq, frame)?;
     Ok((frame, bits.position() / 8))
@@ -619,6 +655,7 @@ mod tests {
             layering: crate::sequence::Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            parity_hiding: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for quantizer in [0, 90, 191, 255] {
@@ -629,6 +666,7 @@ mod tests {
                     quant_deltas: QuantDeltas::NONE,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
+                    parity_hiding: false,
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
@@ -644,6 +682,7 @@ mod tests {
                     quant_deltas: QuantDeltas::NONE,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
+                    parity_hiding: false,
                     refresh_flags: 255,
                     reference: None,
                     adaptive_cdf,
@@ -688,6 +727,7 @@ mod tests {
             },
             chroma_delta_q: false,
             dc_delta_q: false,
+            parity_hiding: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for (refresh_flags, slot) in [(0, 0), (1, 0), (0b0110, 7), (REFRESH_ALL, 3)] {
@@ -697,6 +737,7 @@ mod tests {
                 quant_deltas: QuantDeltas::NONE,
                 transform_select: true,
                 tx_set: TxSetMode::IntraDct,
+                parity_hiding: false,
                 adaptive_cdf: true,
                 cross_frame_context: false,
                 refresh_flags,
@@ -729,6 +770,7 @@ mod tests {
             layering: crate::sequence::Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            parity_hiding: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         let sequence = SequenceHeader {
@@ -746,6 +788,7 @@ mod tests {
             quant_deltas: QuantDeltas::NONE,
             transform_select: true,
             tx_set: TxSetMode::IntraDct,
+            parity_hiding: false,
             adaptive_cdf: true,
             deblock: DeblockParams::from_qindex(120),
             cdef: CdefParams::OFF,
@@ -756,6 +799,7 @@ mod tests {
             quant_deltas: QuantDeltas::NONE,
             transform_select: true,
             tx_set: TxSetMode::IntraDct,
+            parity_hiding: false,
             refresh_flags: REFRESH_ALL,
             reference: None,
             adaptive_cdf: true,
@@ -773,6 +817,7 @@ mod tests {
         let (plain, sequence) = delta_sequences();
         let with_dc = SequenceHeader {
             dc_delta_q: true,
+            parity_hiding: false,
             ..sequence
         };
         let (key, inter) = delta_test_headers();
@@ -833,6 +878,7 @@ mod tests {
         let (_, sequence) = delta_sequences();
         let with_dc = SequenceHeader {
             dc_delta_q: true,
+            parity_hiding: false,
             ..sequence
         };
         let (key, _) = delta_test_headers();
@@ -873,6 +919,7 @@ mod tests {
                 layering: crate::sequence::Layering::FLAT,
                 chroma_delta_q: false,
                 dc_delta_q: false,
+                parity_hiding: false,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
             for quantizer in [0, 1, 100, 255] {
@@ -882,6 +929,7 @@ mod tests {
                     quant_deltas: QuantDeltas::NONE,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
+                    parity_hiding: false,
                     adaptive_cdf: false,
                     cross_frame_context: false,
                     refresh_flags: 255,
@@ -938,6 +986,7 @@ mod tests {
                     layering: crate::sequence::Layering::FLAT,
                     chroma_delta_q: false,
                     dc_delta_q: false,
+                    parity_hiding: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 for quantizer in [0, 1, 100, 255] {
@@ -947,6 +996,7 @@ mod tests {
                         quant_deltas: QuantDeltas::NONE,
                         transform_select: false,
                         tx_set: TxSetMode::IntraDct,
+                        parity_hiding: false,
                         adaptive_cdf: false,
                         deblock: DeblockParams::OFF,
                         cdef: CdefParams::OFF,
