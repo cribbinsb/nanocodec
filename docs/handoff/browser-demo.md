@@ -21,6 +21,41 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Longer clips: 10 s minimum (2026-11-10, demo-clips4)
+
+**Rule (Mark): every sample clip is at least 10 s where its source allows;** a shorter
+source is used whole and listed as under 10 s. Longer is fine where the source allows and
+it adds variety. Apply this to any future clip.
+
+The demo-clips3 excerpts (3–6 s) were remade at the same encoding settings (x264 veryslow,
+same CRFs, `aq-mode=3`, keyframe every 2 s, 360p and 720p files):
+
+- Xiph conferencing (Johnny, KristenAndSara, FourPeople, vidyo1/3/4): the whole sequence,
+  10 s, 300 frames at 30 fps. The y4m files hold 601 frames, not the 600 the derf page
+  lists; the excerpt stops at 300 decimated frames.
+- SVT Multi Format (OldTownCross, IntoTree, CrowdRun, ParkJoy, DucksTakeOff): the whole
+  500-frame sequence, 10 s at 25 fps.
+- SVT 2022 (waterfall, midnight_sun, smoke_sauna): 0:10–0:20 of the 60 s masters.
+- Netflix: FoodMarket whole (600 frames, 10 s); DinnerScene, BarScene, Dancers and
+  ToddlerFountain frames 60–659 (10 s of their 1199). **Under 10 s, whole source:** Narrator
+  and Crosswalk (300 frames, 5.0 s), Tango (294, 4.9 s), BoxingPractice (254, 4.2 s). The
+  y4m headers say `F60:1`, so the files play at 60 fps.
+- Blender excerpts (12–14 s) were already long enough and are unchanged.
+
+Fetching is unchanged: curl piped into ffmpeg; for the 4K Netflix files only the y4m header
+and the needed frames are fetched by HTTP range, one sequence at a time; the SVT 2022 masters
+are read from FTP with an input seek. Lossless FFV1 excerpts replace the old ones in
+`~/nanocodec-data/clips/{xiph,svt}/excerpts/`. Every excerpt's frame count is checked
+before encoding.
+
+Sizes: `web/clips/` is 121 MB (was 65 MB): 36 MB of 360p files, 85 MB of 720p files.
+Page open still fetches only the default `xiph-johnny-360p.mp4`, now 0.41 MB (was 0.24).
+The largest files are ToddlerFountain (4.5 / 10.0 MB), DucksTakeOff (3.4 / 8.6 MB) and
+waterfall (3.5 / 8.6 MB). The SVT 2022 excerpts take about 15 min each to fetch on a busy
+machine, since ffmpeg's JPEG 2000 decoder is the bottleneck; a Netflix 600-frame excerpt
+takes 7–10 min. The Chromium product smoke test passes. Its VVC-stage check now reads the
+worker config's `preset` (`fast` was dropped by `eaff04b8`, which had left the test red).
+
 ## More everyday clips (2026-11-10, demo-clips3)
 
 The picker now has 26 clips in `<optgroup>`s (`CLIP_GROUPS` in `web/clips.js`: People /
