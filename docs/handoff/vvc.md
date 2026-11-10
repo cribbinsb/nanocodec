@@ -302,6 +302,9 @@ so `quantize_into` no longer rescans the block with `CodedGroups::of` after it. 
   as at Default. Both levers have now failed at both presets; they are candidates for removal
   (with the nc-dsp `hevc_forward_low` kernels) unless a gate that keeps the 32x32 high
   frequencies where they matter is found.
+- **Removed** 2026-11-10 (commit "remove `vvc.forward_low16` / `vvc.forward_low32`": params,
+  `HevcForwardMode::low_half`, the `hevc_forward_low` kernels, tests); restore from c82ee057,
+  cf203782 and fb7354c5. Streams identical (every codec, Default and Fast).
 
 **VVC Default final quantisation: no further exact saving of size.** x86 callgrind (crowd P
 frame, 157 M): `quantize_rect` from `encode_block` 23.6 M inclusive = forward 9.9 M (32-point
