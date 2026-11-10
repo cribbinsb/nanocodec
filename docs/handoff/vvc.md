@@ -344,9 +344,16 @@ by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
 - **Rectangular TBs** (05a83477): the trellis prices them too (MTT leaves);
   Default streams unchanged.
 - **ALF** (coordinator, after the ALF-SIMD agent): +23.6% host P / +22..51%
-  Jetson cycles for ~-2.9% quality: stays off in Default. A cheaper ALF
-  (subsampled statistics, skipping CTBs with tiny pre-ALF error, luma-only
-  fixed sets) is open.
+  Jetson cycles for ~-2.9% quality: stays off in Default. Cheaper search
+  knobs (a6fa4dd1, default off / unchanged): `vvc.alf_skip_unchanged`
+  (all-skip P CTBs off, no classification or statistics) and
+  `vvc.alf_stats_row_step`. On the trellis Default: `vvc.alf` 1 host +18.9%,
+  Jetson user time CBR 300 +29% crowd / +22% bodycam; with skip host +15.1%,
+  Jetson +14.6% / +16.3%; with skip and row step 4 host +12.1%. Staged
+  J_real (k 0.1): skip, dCPU 15.1: proxy-4 quality -2.95%, proxy-6 -1.8%
+  (J_real -0.3%); skip + row 4, dCPU 12.5: proxy-4 -2.45%, proxy-6 -1.25%
+  (J_real 0.0%). At 150-frame real-use rates the fixed sets buy too little:
+  not adopted. Signalled (APS) filters are what VVenC's -5.7% rests on.
 
 Next steps: chroma on the VAL losers (U/V 0.3-0.8 dB under HEVC at equal
 rate; the chroma QP offset -2 trade looks better now that the trellis frees
