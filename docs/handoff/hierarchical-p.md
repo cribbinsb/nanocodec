@@ -380,6 +380,71 @@ The 0.5 default was landed briefly and then reverted. Short 60-frame
 screens favour a milder ladder; trust full-length runs for ladder
 decisions.
 
+## Conference content (layers-conf probe, 2026-11-10)
+
+Question: on pristine conference content, do adaptive layers beat flat CBR?
+Real-use CBR (1 s buffer, LADDER_KBPS scaled, single key, 150 f; the adv12
+clips have 130), Default, `--gate sample` (a probe: not reportable as an
+adoption result). Clips: adv_johnny_720p, adv_fourpeople_270p,
+adv_meridiantalk_1080p (held-out adv12; KristenAndSara is not on disk), plus
+static_cam22 and static_meva_hospital. Arms: `L3` = `--temporal-layers 3`
+(adaptive, `cbr_base_step_ratio` 0.35); `casc8s0` = flat with
+`rate.cadence_period` 8, `cadence_base_boost` 6, `cadence_leaf_penalty` 1,
+`cadence_static_scaling` 0. Runner and curves:
+`work/realuse` cache; script and JSON in the agent's scratchpad (not kept).
+
+BD vs flat CBR (PSNR-YUV / VMAF NEG, %), worst-1% PSNR-Y BD, flicker delta:
+
+| Codec | Arm | johnny | fourpeople | meridian | cam22 | meva | conf worst-1% Y | conf flicker |
+|---|---|---|---|---|---|---|---:|---:|
+| HEVC | L3 | -12.2 / -8.4 | -6.0 / -7.4 | -11.8 / -13.4 | +1.8 / +0.4 | -22.6 / -22.7 | +12.5 | +0.35 dB |
+| HEVC | casc8s0 | -18.9 / -15.9 | -19.9 / -16.8 | -15.4 / -12.7 | -11.0 / -13.0 | -16.4 / -20.0 | -0.7 | +0.26 dB |
+| H.264 | L3 | -18.3 / -12.6 | -8.3 / -8.1 | -12.7 / -11.3 | +4.6 / +5.2 | -23.0 / -25.3 | +16.1 | +0.46 dB |
+| H.264 | casc8s0 | -10.4 / -8.5 | -16.1 / -15.4 | -12.1 / -9.4 | -6.9 / -8.1 | -3.7 / -5.4 | +1.6 | +0.30 dB |
+| AV1 | L3 | -19.5 / -7.2 | -3.5 / +0.5 | -7.4 / -5.8 | +1.2 / +0.5 | -25.1 / -22.9 | +22.5 | +0.45 dB |
+| AV1 | casc8s0 | -18.7 / -15.2 | -12.0 / -8.8 | -11.4 / -12.0 | -7.0 / -7.4 | -13.6 / -12.5 | +2.7 | +0.30 dB |
+
+HEVC extras: L2 -11.8 / -3.9 / -7.0 (johnny / fourpeople / meridian PSNR),
+cam22 +7.6; ladder 0.5/0.8 -7.3 / -1.5 / -7.5 (flicker +0.26 / +0.10 /
++0.24); ladder 0.7/0.85 +5.3 / +9.7 / +3.3: milder ladders lose the gain
+faster than they remove flicker. `casc8` with the default static scaling:
+fourpeople -18.2, johnny -0.9, meridian +0.8.
+
+CPU (callgrind, johnny, 60 f, 600 kbps, instructions vs flat): L3 H.264
+-14.1%, HEVC -18.8%, AV1 -29.1%; casc8s0 -14.6%, -25.1%, -33.4% (bytes
+within ±5%). The saving is the coarse leaves, not the structure.
+
+**Findings.**
+- The gain on conference content is real (about -10..-19% PSNR-YUV), but it
+  is the frame QP pattern, not the reference structure: a flat 8-period
+  cascade with static scaling off matches or beats L3 on the conference
+  clips in HEVC and AV1 (H.264 is mixed: L3 wins johnny by 8%, the cascade
+  wins fourpeople by 9%), with far better worst-1% (about +1..+3% against
+  +12..+22%) and less flicker. Real layers add clearly only on meva (L3 a
+  further -8..-20% over casc8s0).
+- **Why the earlier static screens missed it:** the adaptive gate is not the
+  cause (it layered 31 of 32 mini-GOPs on all five clips; `extract --list`).
+  The cause is `rate.cadence_static_scaling`. On these pristine talking-head
+  clips the still-block share is low, so flat CBR codes them almost at flat
+  QP (johnny HEVC planned QPs 32/33/33/33; fourpeople 38/41/40/41 gets the
+  full cadence). Layers bypass that scaling with their own ladder, so they
+  show a big gain over flat there. On the noisy TRAIN static clips the
+  scaled cadence already runs, so layers had little to add (cam22 +1..+5%),
+  while casc8s0 still gains 7-11% on cam22.
+- Every winning arm raises PSNR-Y flicker by +0.25..+0.5 dB, far over the
+  J_real guard (0.05 dB), while VMAF NEG improves. It is a 2-4 frame QP
+  sawtooth at 60 fps. Whether the guard should apply at that period is open.
+
+**Proposal (not landed):** do not switch layering on automatically for
+compression; keep `--temporal-layers` for scalability and loss resilience,
+with the current 0.35 ladder. The lever is the flat cascade's static
+scaling: drive it from the layer gate's motion signals (camera motion and
+compensable share), not only the still-block share, so that low-motion
+pristine scenes get the deep cascade while camera motion keeps it off. This
+is shared-engine rate-control code, so it belongs to the qp-cascade agent.
+It must pass the flicker and worst-1% guards on TRAIN or VAL, with a
+long-GOP check.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
