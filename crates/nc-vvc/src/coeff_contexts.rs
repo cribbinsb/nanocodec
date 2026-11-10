@@ -10,6 +10,13 @@ pub(crate) struct CoeffContexts {
     pub gt2: [[Context; LEVEL_CONTEXTS]; 2],
     pub last_x: [[Context; LAST_CONTEXTS]; 2],
     pub last_y: [[Context; LAST_CONTEXTS]; 2],
+    /// `sig_coeff_flag` contexts of quantiser states 2 and 3 under
+    /// dependent quantisation (§9.3.4.2.8: ctxIdx offset by
+    /// `Max(0, QState − 1)` sets); states 0 and 1 use `sig`.
+    pub dependent_sig: [[[Context; SIG_CONTEXTS]; 2]; 2],
+    /// `sh_dep_quant_used_flag`: levels are coded through the quantiser
+    /// state machine (`coeff::walk`, `dep_quant.rs`).
+    pub dependent: bool,
 }
 
 // Per-channel context counts: luma's, the larger. Chroma's sets are shorter
@@ -134,6 +141,41 @@ impl CoeffContexts {
                 ),
                 init([12, 4, 3], [12, 4, 18], [5, 4, 4], qp, inter),
             ],
+            dependent_sig: [
+                [
+                    init(
+                        [11, 38, 46, 54, 27, 39, 39, 39, 44, 39, 39, 39],
+                        [19, 38, 38, 46, 34, 54, 54, 39, 6, 39, 39, 39],
+                        [9, 13, 8, 8, 8, 8, 8, 5, 8, 0, 0, 0],
+                        qp,
+                        inter,
+                    ),
+                    init(
+                        [19, 46, 38, 39, 52, 39, 39, 39],
+                        [35, 45, 53, 54, 44, 39, 39, 39],
+                        [8, 12, 12, 8, 4, 0, 0, 0],
+                        qp,
+                        inter,
+                    ),
+                ],
+                [
+                    init(
+                        [18, 39, 39, 39, 27, 39, 39, 39, 0, 39, 39, 39],
+                        [19, 39, 54, 39, 19, 39, 39, 39, 56, 39, 39, 39],
+                        [8, 8, 8, 8, 8, 0, 4, 4, 0, 0, 0, 0],
+                        qp,
+                        inter,
+                    ),
+                    init(
+                        [11, 39, 39, 39, 19, 39, 39, 39],
+                        [34, 38, 62, 39, 26, 39, 39, 39],
+                        [8, 8, 8, 8, 4, 0, 0, 0],
+                        qp,
+                        inter,
+                    ),
+                ],
+            ],
+            dependent: false,
             last_y: [
                 init(
                     [
@@ -151,6 +193,25 @@ impl CoeffContexts {
         }
     }
 }
+impl CoeffContexts {
+    /// The `sig_coeff_flag` context `index` of channel `ch` in quantiser
+    /// state `state` (always 0 without dependent quantisation).
+    pub(crate) fn significance(&mut self, ch: usize, state: u8, index: usize) -> &mut Context {
+        match state {
+            0 | 1 => &mut self.sig[ch][index],
+            _ => &mut self.dependent_sig[usize::from(state) - 2][ch][index],
+        }
+    }
+
+    /// [`Self::significance`] as it stands, for pricing.
+    pub(crate) fn sig_context(&self, ch: usize, state: u8, index: usize) -> Context {
+        match state {
+            0 | 1 => self.sig[ch][index],
+            _ => self.dependent_sig[usize::from(state) - 2][ch][index],
+        }
+    }
+}
+
 fn init<const N: usize, const M: usize>(
     intra: [u8; N],
     predicted: [u8; N],

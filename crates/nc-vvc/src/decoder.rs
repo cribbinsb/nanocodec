@@ -367,10 +367,12 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     r.skip_bits(headers::sps_head(&geometry).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     // `sps_sao_enabled_flag` then `sps_alf_enabled_flag` open the tools.
-    // `sps_isp_enabled_flag` is found below, by comparing the whole SPS.
+    // `sps_isp_enabled_flag` and `sps_dep_quant_enabled_flag` are found
+    // below, by comparing the whole SPS.
     let mut tools = headers::Tools {
         alf: r.read_bits(2)? & 1 != 0,
         isp: false,
+        dep_quant: false,
     };
     let mut written = nc_common::BitWriter::new();
     headers::sps_tools(&mut written, tools);
@@ -386,17 +388,16 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
         colour.description = Some(nc_common::colour::read_code_points(&mut r)?);
         colour.full_range = r.read_bit()?;
     }
-    tools.isp = [false, true]
+    tools = [false, true]
         .into_iter()
-        .find(|&isp| {
-            bytes
-                == headers::sps(
-                    &geometry,
-                    colour,
-                    &chroma_qp,
-                    headers::Tools { isp, ..tools },
-                )
+        .flat_map(|isp| {
+            [false, true].map(|dep_quant| headers::Tools {
+                isp,
+                dep_quant,
+                ..tools
+            })
         })
+        .find(|&candidate| bytes == headers::sps(&geometry, colour, &chroma_qp, candidate))
         .ok_or(DecodeError::Unsupported("VVC SPS tools"))?;
     Ok(SequenceInfo {
         geometry,
@@ -463,7 +464,7 @@ fn decode_slice(
         return Err(DecodeError::Unsupported("VVC slice header"));
     }
     let mut reader = Reader::new(r.remaining_bytes()?)?;
-    let mut contexts = Contexts::new(qp, inter_frame);
+    let mut contexts = Contexts::new(qp, inter_frame).with_dependent_quantization(tools.dep_quant);
     let (cw, ch) = (geometry.coded_width, geometry.coded_height);
     let ctu = geometry.ctu_size();
     // Keep all-intra decoding on the original unpadded allocation path.
@@ -656,7 +657,10 @@ impl SliceDecoder<'_, '_> {
                 (part.x, part.y, part.width()),
                 &pred,
                 crate::transform_tree::unit_levels(&coding.levels[0], index, part.area()),
-                self.qp[0],
+                recon::Scaling {
+                    qp: self.qp[0],
+                    dependent: self.tools.dep_quant,
+                },
             );
         }
     }
@@ -721,7 +725,10 @@ impl SliceDecoder<'_, '_> {
                 (tu.x >> shift, tu.y >> shift, tu.width() >> shift),
                 pred,
                 crate::transform_tree::unit_levels(&coding.levels[plane as usize], index, samples),
-                qp,
+                recon::Scaling {
+                    qp,
+                    dependent: self.tools.dep_quant,
+                },
             );
         }
         Ok(())

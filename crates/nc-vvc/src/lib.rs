@@ -28,6 +28,7 @@ mod motion;
 
 mod coeff;
 mod coeff_contexts;
+mod dep_quant;
 
 mod inter_intra;
 mod intra;

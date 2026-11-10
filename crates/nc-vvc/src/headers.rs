@@ -81,6 +81,9 @@ pub(crate) struct Tools {
     pub alf: bool,
     /// `sps_isp_enabled_flag` (intra sub-partitions: `isp.rs`).
     pub isp: bool,
+    /// `sps_dep_quant_enabled_flag`; every slice then uses dependent
+    /// quantisation (`dep_quant.rs`) instead of sign data hiding.
+    pub dep_quant: bool,
 }
 
 /// The SPS up to the VUI flag, around the chroma QP table: [`sps_head`],
@@ -233,7 +236,7 @@ pub(crate) fn sps_tools(w: &mut BitWriter, tools: Tools) {
     w.put_bit(false); // IBC
     w.put_bit(false); // LADF
     w.put_bit(false); // scaling lists
-    w.put_bit(false); // dependent quantization
+    w.put_bit(tools.dep_quant); // sps_dep_quant_enabled_flag
     w.put_bit(true); // sign hiding (sps_sign_data_hiding_enabled_flag)
     w.put_bit(false); // virtual boundaries
     w.put_bit(false); // HRD
@@ -350,7 +353,10 @@ pub(crate) fn slice(qp: u32, inter: bool, poc: u8, alf: Option<bool>) -> Vec<u8>
     w.put_se(qp as i32 - 26);
     w.put_bit(true); // luma SAO enabled
     w.put_bit(true); // chroma SAO enabled
-    w.put_bit(true); // sh_sign_data_hiding_used_flag (no dependent quantization)
+    // sh_dep_quant_used_flag 1 when the SPS enables dependent quantisation
+    // (then no sign hiding flag follows), else sh_sign_data_hiding_used_flag
+    // 1: one set bit either way.
+    w.put_bit(true);
     w.trailing_bits(); // byte_alignment before CABAC
     w.into_bytes()
 }

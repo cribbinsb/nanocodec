@@ -145,7 +145,10 @@ impl ForcedFrame {
                 (block.x >> shift, block.y >> shift, block.size() >> shift),
                 &pred,
                 &coeff,
-                self.qp,
+                recon::Scaling {
+                    qp: self.qp,
+                    dependent: false,
+                },
             );
             levels[plane as usize] = coeff;
         }

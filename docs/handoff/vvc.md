@@ -78,6 +78,13 @@ CLIP W H FRAMES ARGS`: encode, then recon / ours / VVdeC / FFmpeg md5;
   §8.4.5.1 `predRegDiffFromTB`; 27% of static_cam22's key area is 8x8),
   implicit MTS for ISP (DST-7 needs `sps_mts_enabled_flag` and its
   transforms), a faster rectangular transform (SIMD) for cheaper P intra.
+- **Board at 025a6184** (VAL natural vs HEVC Default, page
+  `reports/realboard-2026-11-10-0732.md`): **J_real about -4.6%** (full
+  -4.2, low -5.0; PSNR-YUV -3.5, NEG -6.4, MS-SSIM -2.8, VMAF v1 -6.1;
+  worst-1% Y -9.3, NEG -8.1); pan -10.8/-11.2, crowd -6.0/-7.1, static
+  -2.8/-4.2 (was -1.8/-2.4), bodycam -2.1/-2.0, lowlight +0.6/-0.7
+  (lowlight MS-SSIM +4.8%, PSNR-YUV +1.4% still the weakest terms). Was
+  -4.3% at 87ae906c.
 - **Tried**: the rectangular inverse DCT as a separable scalar product
   instead of the zero-padded square (exact, fewer multiplies) cost more x86
   instructions than the AVX2 square kernels: dropped. A SIMD rectangular

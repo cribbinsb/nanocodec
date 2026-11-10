@@ -429,3 +429,45 @@ fn intra_sub_partitions_match_standard_decoders() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires FFmpeg with VVC and NC_VVDEC pointing to vvdecapp"]
+fn dependent_quantization_matches_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Every state and both quantisers: dense texture at fine and coarse
+    // QPs, moving so P pictures code inter residuals too.
+    for ctu in CTU_SIZES {
+        for (width, height) in [(66, 34), (200, 136)] {
+            for qp in [12, 27, 42] {
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.params.set("vvc.dep_quant", 1.);
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..3 {
+                    let mut source = Picture::new(width, height, 0).unwrap();
+                    for plane in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(plane).view_mut();
+                        for y in 0..v.height() {
+                            for (x, p) in v.row_mut(y).iter_mut().enumerate() {
+                                let u = x + frame * 3;
+                                *p = ((u * 29 + y * 13 + plane as usize * 31) ^ (u * y / 5)) as u8;
+                            }
+                        }
+                    }
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(a == b, "{width}x{height} ctu{ctu} qp{qp} frame{frame}");
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}

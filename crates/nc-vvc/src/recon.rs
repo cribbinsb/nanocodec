@@ -174,8 +174,9 @@ impl std::fmt::Debug for QuantScratch {
 /// DCT-II uses the existing shared DSP implementation (same integer matrix and
 /// pass scaling as HEVC for 8-bit square transforms). VVC QP extends to 63.
 ///
-/// `trellis`, for the coded (winning) block only, re-chooses the plain
-/// quantiser's levels by rate and distortion before sign hiding.
+/// `search`, for the coded (winning) block only, re-chooses the levels by
+/// rate and distortion: the trellis (before sign hiding), or dependent
+/// quantisation's state search (instead of the plain quantiser).
 ///
 /// Returns the levels in raster order (borrowed from `scratch`), or an empty
 /// slice when every level is zero (most inter blocks at our rates).
@@ -191,7 +192,7 @@ pub(crate) fn quantize<'a>(
     y: usize,
     pred: &[u8],
     quant: Quant,
-    trellis: Option<Trellis<'_>>,
+    search: Option<LevelSearch<'_>>,
     scratch: &'a mut QuantScratch,
 ) -> &'a [i32] {
     let side = pred.len().isqrt();
@@ -202,13 +203,13 @@ pub(crate) fn quantize<'a>(
         (x, y, side),
         pred,
         quant,
-        trellis,
+        search,
         scratch,
     )
 }
 
 /// [`quantize`] of a block `width` samples wide (`pred.len() / width`
-/// high) at `(x, y)`, trellis quantised when `trellis` is given.
+/// high) at `(x, y)`, its levels chosen by `search` when given.
 #[allow(
     clippy::too_many_arguments,
     reason = "one block's complete quantiser inputs"
@@ -220,7 +221,7 @@ pub(crate) fn quantize_rect<'a>(
     (x, y, width): (usize, usize, usize),
     pred: &[u8],
     quant: Quant,
-    trellis: Option<Trellis<'_>>,
+    search: Option<LevelSearch<'_>>,
     scratch: &'a mut QuantScratch,
 ) -> &'a [i32] {
     let height = pred.len() / width;
@@ -229,7 +230,7 @@ pub(crate) fn quantize_rect<'a>(
         .region(x as isize, y as isize, width, height)
         .unwrap();
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
-    if quantize_into(dsp, &source, &prediction, quant, trellis, scratch) {
+    if quantize_into(dsp, &source, &prediction, quant, search, scratch) {
         &scratch.levels[..pred.len()]
     } else {
         &[]
@@ -242,13 +243,23 @@ pub(crate) struct Trellis<'a> {
     pub(crate) block: crate::trellis::BlockTrellis<'a>,
 }
 
+/// How the coded (winning) block's levels are chosen beyond the plain
+/// dead-zone quantiser.
+pub(crate) enum LevelSearch<'a> {
+    /// The trellis, then sign hiding.
+    Trellis(Trellis<'a>),
+    /// Dependent quantisation's four-state search (`dep_quant.rs`): no
+    /// sign hiding, no shaving.
+    Dependent(crate::dep_quant::DepQuant<'a>),
+}
+
 /// [`quantize_rect`] into `scratch.levels`; false when every level is zero.
 fn quantize_into(
     dsp: &nc_dsp::Dsp,
     source: &PlaneView<'_>,
     prediction: &PlaneView<'_>,
     quant: Quant,
-    trellis: Option<Trellis<'_>>,
+    search: Option<LevelSearch<'_>>,
     scratch: &mut QuantScratch,
 ) -> bool {
     let (width, height) = (prediction.width(), prediction.height());
@@ -290,6 +301,17 @@ fn quantize_into(
         return false;
     }
     let levels = &mut scratch.levels[..samples];
+    if let Some(LevelSearch::Dependent(search)) = &search {
+        let nearest = VvcQuantizer::rect(quant.qp as u8, width.ilog2() as u8, height.ilog2() as u8);
+        return crate::dep_quant::quantize(
+            search,
+            coefficients,
+            &nearest,
+            quant.qp,
+            levels,
+            (width, height),
+        );
+    }
     if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
         return false;
     }
@@ -298,7 +320,7 @@ fn quantize_into(
     if quant.shave_gap > 0 && !shave_isolated_ones(levels, size, coded, quant.shave_gap) {
         return false;
     }
-    if let Some(Trellis { search, block }) = trellis {
+    if let Some(LevelSearch::Trellis(Trellis { search, block })) = search {
         let Some(last) = previous_nonzero(levels, size, coded, samples) else {
             return false;
         };
@@ -497,6 +519,15 @@ fn previous_nonzero(
     None
 }
 
+/// The inverse quantiser of a picture's coded levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Scaling {
+    pub qp: u32,
+    /// `sh_dep_quant_used_flag`: levels pass through the quantiser state
+    /// machine (§8.7.3), see [`add_dependent`].
+    pub dependent: bool,
+}
+
 /// Store the reconstruction of the block `width` samples wide
 /// (`pred.len() / width` high) at `(x, y)`: `pred` plus the inverse
 /// transform of `levels`.
@@ -507,7 +538,7 @@ pub(crate) fn store(
     (x, y, width): (usize, usize, usize),
     pred: &[u8],
     levels: &[i32],
-    qp: u32,
+    scaling: Scaling,
 ) {
     let height = pred.len() / width;
     let mut view = picture
@@ -517,7 +548,62 @@ pub(crate) fn store(
     for (row, samples) in pred.chunks_exact(width).enumerate() {
         view.row_mut(row).copy_from_slice(samples);
     }
-    add(dsp, &mut view, levels, qp);
+    if scaling.dependent {
+        add_dependent(dsp, &mut view, levels, scaling.qp);
+    } else {
+        add(dsp, &mut view, levels, scaling.qp);
+    }
+}
+
+/// [`add`] of dependently quantised `levels` (§8.7.3): each level `k`
+/// reconstructs at index 2k in quantiser states 0 and 1 and 2k − sgn(k)
+/// in states 2 and 3 (states from 0 at the last level, along the reverse
+/// scan, `coeff::next_state`), scaled at QP + 1 with one more shift.
+pub(crate) fn add_dependent(
+    dsp: &nc_dsp::Dsp,
+    prediction: &mut PlaneViewMut<'_>,
+    levels: &[i32],
+    qp: u32,
+) {
+    if levels.iter().all(|&level| level == 0) {
+        return;
+    }
+    let (width, height) = (prediction.width(), prediction.height());
+    let indices = dependent_indices(levels, (width, height));
+    let indices = &indices[..levels.len()];
+    if width != height {
+        add_rect_scaled(dsp, prediction, indices, qp, true);
+        return;
+    }
+    let log2 = width.ilog2() as u8;
+    let quantizer = VvcQuantizer::rect_dependent(qp as u8, log2, log2);
+    match levels.len() {
+        16 => add_sized::<16>(dsp, prediction, indices, &quantizer),
+        64 => add_sized::<64>(dsp, prediction, indices, &quantizer),
+        256 => add_sized::<256>(dsp, prediction, indices, &quantizer),
+        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, indices, &quantizer),
+        other => unreachable!("{other} levels: not a VVC transform block"),
+    }
+}
+
+/// The reconstruction indices of dependently quantised `levels` of a
+/// `width` x `height` block (raster order), as [`add_dependent`] scales.
+pub(crate) fn dependent_indices(
+    levels: &[i32],
+    (width, height): (usize, usize),
+) -> [i32; MAX_SAMPLES] {
+    let scan = crate::scan::rect_positions(width, height);
+    let mut indices = [0; MAX_SAMPLES];
+    let Some(last) = scan.iter().rposition(|&p| levels[p] != 0) else {
+        return indices;
+    };
+    let mut state = 0;
+    for &p in scan[..=last].iter().rev() {
+        let k = levels[p];
+        indices[p] = 2 * k - k.signum() * i32::from(state > 1);
+        state = crate::coeff::next_state(state, k.unsigned_abs());
+    }
+    indices
 }
 
 /// Reconstruct a predicted block through the existing shared residual-add kernel.
@@ -531,27 +617,28 @@ pub(crate) fn add(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: 
     }
     // Scratch sized to the block: zeroing a 32x32 buffer for every 8x8
     // block cost more than the inverse transform itself.
+    let side = prediction.width().ilog2() as u8;
+    let quantizer = VvcQuantizer::new(qp as u8, side);
     match levels.len() {
-        16 => add_sized::<16>(dsp, prediction, levels, qp),
-        64 => add_sized::<64>(dsp, prediction, levels, qp),
-        256 => add_sized::<256>(dsp, prediction, levels, qp),
-        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, levels, qp),
+        16 => add_sized::<16>(dsp, prediction, levels, &quantizer),
+        64 => add_sized::<64>(dsp, prediction, levels, &quantizer),
+        256 => add_sized::<256>(dsp, prediction, levels, &quantizer),
+        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, levels, &quantizer),
         other => unreachable!("{other} levels: not a VVC transform block"),
     }
 }
 
-/// [`add`] for blocks of `N` samples: inverse scaling and transform, then
-/// the residual added to the prediction.
+/// [`add`] for blocks of `N` samples: inverse scaling by `quantizer` and
+/// transform, then the residual added to the prediction.
 fn add_sized<const N: usize>(
     dsp: &nc_dsp::Dsp,
     prediction: &mut PlaneViewMut<'_>,
     levels: &[i32],
-    qp: u32,
+    quantizer: &VvcQuantizer,
 ) {
     let side = N.isqrt();
-    let quantizer = VvcQuantizer::new(qp as u8, side.ilog2() as u8);
     let mut scaled = [0; N];
-    dsp.vvc_dequantize(levels, &quantizer, &mut scaled);
+    dsp.vvc_dequantize(levels, quantizer, &mut scaled);
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     let mut wide = [0; N];
     dsp.hevc_inverse(tx, &scaled, &mut wide);
@@ -570,10 +657,28 @@ fn add_sized<const N: usize>(
 /// [`add`] for a rectangular block: the normative rectangular inverse
 /// scaling and DCT (§8.7.3, §8.7.4), then the residual added.
 fn add_rect(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
+    add_rect_scaled(dsp, prediction, levels, qp, false);
+}
+
+/// [`add_rect`] of plain levels or of dependent reconstruction indices.
+fn add_rect_scaled(
+    dsp: &nc_dsp::Dsp,
+    prediction: &mut PlaneViewMut<'_>,
+    levels: &[i32],
+    qp: u32,
+    dependent: bool,
+) {
     let (width, height) = (prediction.width(), prediction.height());
     let samples = width * height;
     let mut wide = [0; MAX_SAMPLES];
-    dsp.vvc_inverse_dct(width, height, levels, qp as u8, false, &mut wide[..samples]);
+    dsp.vvc_inverse_dct(
+        width,
+        height,
+        levels,
+        qp as u8,
+        dependent,
+        &mut wide[..samples],
+    );
     // Within ±23040 as for squares (`add_sized`).
     let mut residual = [0i16; MAX_SAMPLES];
     for (out, &value) in residual.iter_mut().zip(&wide[..samples]) {

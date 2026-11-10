@@ -136,6 +136,12 @@ pub(crate) struct Contexts {
     pub coeff: crate::coeff_contexts::CoeffContexts,
 }
 impl Contexts {
+    /// These contexts with `sh_dep_quant_used_flag` = `dependent`.
+    pub(crate) fn with_dependent_quantization(mut self, dependent: bool) -> Self {
+        self.coeff.dependent = dependent;
+        self
+    }
+
     pub(crate) fn new(qp: u32, inter: bool) -> Self {
         let c = |init, window| Context::new(init, window, qp);
         let select = |intra, predicted, window| c(if inter { predicted } else { intra }, window);

@@ -45,6 +45,15 @@ nc_encoder::param_group! {
         // HEVC Default's 4: there, +0.5% / +0.75% PSNR-YUV / VMAF BD vs 2
         // for -2.7% instructions; SAO statistics are 18% of a VVC P frame
         // at every row (pan_jaad_0101 300 kbps, callgrind).
+        // Default off until screened (docs/handoff/vvc.md "vvc-quality3").
+        dep_quant: 0.0, [0.0, 1.0],
+            "1 codes every slice with dependent quantisation (sps_dep_quant_enabled_flag): two interleaved quantisers chosen by a four-state search, instead of the trellis and sign hiding: finer reconstruction for the bits, more search",
+        dep_quant_lambda_scale: 1.0, [0.25, 2.0],
+            "with vvc.dep_quant, multiple of the mode-decision λ its search trades bits at: higher drops more levels",
+        dep_quant_chroma_scale: 0.25, [0.0, 2.0],
+            "with vvc.dep_quant, a further multiple of that λ for chroma (the plain chroma quantiser keeps a fine dead zone): lower keeps more colour",
+        dep_quant_key_scale: 0.5, [0.0, 2.0],
+            "with vvc.dep_quant, a further multiple of that λ on key pictures (as vvc.trellis_key_lambda_scale)",
         // Default off until screened (docs/handoff/vvc.md "ISP").
         isp: 0.0, [0.0, 1.0],
             "1 enables intra sub-partitions (sps_isp_enabled_flag): 32x32 intra CUs may code their luma as four strips or columns, each predicted from the one before (every intra CU from 8x8 then codes the mode flag): sharper intra, a second RD pass per such CU",
@@ -271,6 +280,8 @@ pub struct VvcBackend {
     inter_intra_search: InterIntraSearch,
     /// How intra sub-partitions are searched (`vvc.isp_*`).
     isp_search: IspSearch,
+    /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
+    dep_quant_lambda: [f32; 3],
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
@@ -281,6 +292,14 @@ pub struct VvcBackend {
     planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
 }
 impl VvcParams {
+    /// How intra sub-partitions are searched.
+    fn isp_search(&self) -> IspSearch {
+        IspSearch {
+            modes: self.isp_modes.round() as usize,
+            inter: self.isp_inter >= 0.5,
+        }
+    }
+
     /// The direction search of key-frame intra leaves.
     fn key_intra_search(&self) -> crate::intra::DirectionSearch {
         crate::intra::DirectionSearch::Ranked {
@@ -391,7 +410,7 @@ impl CodecBackend for VvcBackend {
             qp: config.quantizer,
             inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
             shave_gap: params.shave_gap.round() as usize,
-            forward: forward_mode(&params, trellis.is_some()),
+            forward: forward_mode(&params, trellis.is_some() || params.dep_quant >= 0.5),
             rounding: Rounding {
                 intra: params.intra_rounding.round() as i32,
                 inter: [
@@ -423,10 +442,12 @@ impl CodecBackend for VvcBackend {
                 params.coarse_intra_dense_share,
             ),
             trellis,
-            isp_search: IspSearch {
-                modes: params.isp_modes.round() as usize,
-                inter: params.isp_inter >= 0.5,
-            },
+            dep_quant_lambda: [
+                params.dep_quant_lambda_scale,
+                params.dep_quant_chroma_scale,
+                params.dep_quant_key_scale,
+            ],
+            isp_search: params.isp_search(),
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
@@ -434,6 +455,7 @@ impl CodecBackend for VvcBackend {
             tools: headers::Tools {
                 alf: params.alf >= 0.5,
                 isp: params.isp >= 0.5,
+                dep_quant: params.dep_quant >= 0.5,
             },
             alf: Vec::new(),
             alf_search: AlfSearch::new(&params),
@@ -595,7 +617,8 @@ impl CodecBackend for VvcBackend {
         self.inter_intra_search.begin_picture();
         self.poc = if self.inter { self.next_poc } else { 0 };
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
-        self.contexts = Contexts::new(self.qp, self.inter);
+        self.contexts =
+            Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         self.motion.reset();
         self.current = None;
         self.cached_luma = None;
@@ -768,7 +791,8 @@ impl CodecBackend for VvcBackend {
         // A picture whose CTBs all leave ALF off disables it in its slice.
         let alf_enabled = self.alf.iter().any(Option::is_some);
         let mut cabac = CabacWriter::new();
-        let mut contexts = Contexts::new(self.qp, self.inter);
+        let mut contexts =
+            Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         for item in &self.items {
             match item {
                 syntax::Item::Ctu { x, y } => {
@@ -916,13 +940,27 @@ impl VvcBackend {
         prediction: &[u8],
         (quant, lambdas): (recon::Quant, [f32; 2]),
     ) -> Vec<i32> {
-        let trellis = self
-            .trellis
-            .as_mut()
-            .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas));
+        let search = if self.tools.dep_quant {
+            let ch = usize::from(plane != PlaneIndex::Y);
+            let [scale, chroma, key] = self.dep_quant_lambda;
+            let lambda = lambdas[ch]
+                * scale
+                * if ch == 0 { 1. } else { chroma }
+                * if self.inter { 1. } else { key };
+            Some(recon::LevelSearch::Dependent(crate::dep_quant::DepQuant {
+                contexts: &self.contexts.coeff,
+                ch,
+                lambda,
+            }))
+        } else {
+            self.trellis
+                .as_mut()
+                .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas))
+                .map(recon::LevelSearch::Trellis)
+        };
         let scratch = &mut self.quant_scratch[0];
         let level = recon::quantize_rect(
-            &self.dsp, source, plane, unit, prediction, quant, trellis, scratch,
+            &self.dsp, source, plane, unit, prediction, quant, search, scratch,
         );
         recon::store(
             &self.dsp,
@@ -931,7 +969,10 @@ impl VvcBackend {
             unit,
             prediction,
             level,
-            quant.qp,
+            recon::Scaling {
+                qp: quant.qp,
+                dependent: self.tools.dep_quant,
+            },
         );
         level.to_vec()
     }

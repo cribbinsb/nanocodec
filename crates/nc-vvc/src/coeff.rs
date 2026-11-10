@@ -1,5 +1,6 @@
-//! H.266 §9.3 grouped diagonal AC/DC coefficient coding without dependent
-//! quantization, with sign data hiding (§7.3.11.11).
+//! H.266 §9.3 grouped diagonal AC/DC coefficient coding (§7.3.11.11):
+//! sign data hiding, or the dependent quantisation state machine when the
+//! slice uses it (`CoeffContexts::dependent`).
 //!
 //! Context derivation and binarization follow `VVenC` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Encoder and bounded decoder share the syntax walk.
@@ -336,6 +337,35 @@ fn last_position(
     Ok(crate::scan::rect_indices(width, height)[y * width + x])
 }
 
+/// §7.3.11.11 `dec_abs_level` of a bypass-coded position: magnitude `a`
+/// (the encoder's) coded around §9.3.3.11 `ZeroPos`, 1 (2 in quantiser
+/// states 2 and 3) shifted by the Rice parameter `rice`.
+fn bypass_level(io: &mut impl Bins, a: u32, rice: u32, state: u8) -> Result<u32> {
+    let zero = (if state < 2 { 1 } else { 2 }) << rice;
+    let value = if a == 0 {
+        zero
+    } else if a <= zero {
+        a - 1
+    } else {
+        a
+    };
+    let value = remainder(io, value, rice)?;
+    Ok(match value.cmp(&zero) {
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Less => value + 1,
+        std::cmp::Ordering::Greater => value,
+    })
+}
+
+/// §7.3.11.11 `QStateTransTable`: the next quantiser state after a level
+/// of this parity.
+const STATE_TRANSITIONS: [[u8; 2]; 4] = [[0, 2], [2, 0], [1, 3], [3, 1]];
+
+/// The quantiser state after coding magnitude `level` in state `state`.
+pub(crate) fn next_state(state: u8, level: u32) -> u8 {
+    STATE_TRANSITIONS[usize::from(state)][(level & 1) as usize]
+}
+
 /// The group's sign bins, in reverse scan order (`nonzero`: scan indices,
 /// from the group's last significant one). The group's first significant
 /// position hides its sign in the parity of the group's level sum when the
@@ -346,11 +376,12 @@ fn signs<const AREA: usize>(
     values: &mut Levels<AREA>,
     scan: &[usize],
     nonzero: &[usize],
+    hiding: bool,
 ) -> Result<()> {
     let (Some(&last_sig), Some(&first_sig)) = (nonzero.first(), nonzero.last()) else {
         return Ok(());
     };
-    let sign_hidden = last_sig - first_sig > SIGN_HIDING_THRESHOLD;
+    let sign_hidden = hiding && last_sig - first_sig > SIGN_HIDING_THRESHOLD;
     let mut sum = 0u32;
     for (i, &sp) in nonzero.iter().enumerate() {
         let p = scan[sp];
@@ -460,6 +491,16 @@ fn walk<const AREA: usize>(
     let (columns, rows) = (width / 4, height / 4);
     let mut significant = [false; MAX_GROUPS];
     let mut budget = context_bin_budget(width * height);
+    // §7.3.11.11 `QState`, from 0 at the last position; a group skipped by
+    // its `sb_coded_flag` leaves it unchanged (sixteen zeros map every
+    // state to itself).
+    let mut state = 0u8;
+    let dependent = c.dependent;
+    let step = |state: &mut u8, level: u32| {
+        if dependent {
+            *state = next_state(*state, level);
+        }
+    };
     for g in (0..=last / GROUP_SIZE).rev() {
         let first = g * GROUP_SIZE;
         let end = (first + GROUP_SIZE - 1).min(last);
@@ -488,9 +529,10 @@ fn walk<const AREA: usize>(
                 true
             } else {
                 budget -= 1;
-                io.bin(&mut c.sig[ch][sig_ctx], source[p] != 0)?
+                io.bin(c.significance(ch, state, sig_ctx), source[p] != 0)?
             };
             if !sig {
+                step(&mut state, 0);
                 continue;
             }
             if sp == last {
@@ -506,6 +548,7 @@ fn walk<const AREA: usize>(
                 level = 2 + u32::from(parity) + 2 * u32::from(gt2);
             }
             values.set(p, level as i32);
+            step(&mut state, level);
             regular.push(p);
             nonzero.push(sp);
         }
@@ -522,28 +565,21 @@ fn walk<const AREA: usize>(
         }
         for &sp in bypass.as_slice() {
             let p = scan[sp];
-            let rice_parameter = rice(&values, p, 0);
-            let zero = 1 << rice_parameter; // dependent quantization is disabled, state is zero.
-            let a = source[p].unsigned_abs();
-            let rem = if a == 0 {
-                zero
-            } else if a <= zero {
-                a - 1
-            } else {
-                a
-            };
-            let rem = remainder(io, rem, rice_parameter)?;
-            let level = match rem.cmp(&zero) {
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Less => (rem + 1) as i32,
-                std::cmp::Ordering::Greater => rem as i32,
-            };
-            values.set(p, level);
+            let level = bypass_level(io, source[p].unsigned_abs(), rice(&values, p, 0), state)?;
+            values.set(p, level as i32);
+            step(&mut state, level);
             if level != 0 {
                 nonzero.push(sp);
             }
         }
-        signs(io, source, &mut values, scan, nonzero.as_slice())?;
+        signs(
+            io,
+            source,
+            &mut values,
+            scan,
+            nonzero.as_slice(),
+            !dependent,
+        )?;
     }
     Ok(values)
 }

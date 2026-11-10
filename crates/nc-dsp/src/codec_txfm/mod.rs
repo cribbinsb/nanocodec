@@ -246,6 +246,32 @@ impl VvcQuantizer {
         })
     }
 
+    /// The inverse scaling of a `2^log2_width` x `2^log2_height` block
+    /// under dependent quantisation (§8.7.3 with `sh_dep_quant_used_flag`):
+    /// the level scale and shift of QP + 1 and one more bit of `bdShift`,
+    /// applied to levels already mapped to their reconstruction index
+    /// (2|k| minus one in quantiser states 2 and 3). Inverse only: the
+    /// forward fields stay QP's.
+    ///
+    /// # Panics
+    ///
+    /// If a parameter is outside its range.
+    #[must_use]
+    pub fn rect_dependent(qp: u8, log2_width: u8, log2_height: u8) -> Self {
+        let mut quantizer = Self::rect(qp, log2_width, log2_height);
+        let adjusted = usize::from(qp) + 1;
+        let odd = (log2_width + log2_height) & 1 != 0;
+        let level_scale = if odd {
+            VVC_RECT_LEVEL_SCALE
+        } else {
+            HEVC_LEVEL_SCALE
+        }[adjusted % 6];
+        quantizer.0.level_scale = 16 * level_scale;
+        quantizer.0.per = (adjusted / 6) as u32;
+        quantizer.0.bd_shift += 1;
+        quantizer
+    }
+
     /// Like [`new`](Self::new), with the encoder's forward rounding offset
     /// in 1/512 of a step (256 is nearest; smaller is a wider dead zone).
     /// Inverse scaling is unchanged: rounding is an encoder choice.
