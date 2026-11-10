@@ -295,6 +295,11 @@ def clipset_clips(spec: str, paths: Paths) -> list[Clip]:
             if c.split != "test" and c.clean_reference is None]
 
 
+#: Clip sets whose clips a screen may also name in --clips (the pristine
+#: robustness set: conference clips such as adv_johnny_720p).
+EXTRA_SCREEN_CLIPSETS = ("adv12",)
+
+
 def screen_clips(spec: str, paths: Paths) -> list[Clip]:
     by_name = main_clips(paths)
     if spec == "train":
@@ -302,6 +307,9 @@ def screen_clips(spec: str, paths: Paths) -> list[Clip]:
     if spec == "val":
         return natural_val(paths)
     names = spec.split(",")
+    for clipset in EXTRA_SCREEN_CLIPSETS:
+        if any(n not in by_name for n in names) and clipset_path(clipset, paths).exists():
+            by_name.update({c.name: c for c in clipset_clips(clipset, paths)})
     unknown = [n for n in names if n not in by_name or by_name[n].split == "test"]
     if unknown:
         raise SystemExit(f"unknown or sealed clips: {', '.join(unknown)}")
@@ -403,11 +411,12 @@ def format_stage(stage: dict) -> str:
     lines = [f"== stage {stage['stage']} (sigma {stage['sigma']:.1f}%, {stage['frames']} frames;"
              " real-use CBR ladder)",
              f"{'clip':26s} {'class':9s} " + " ".join(f"{h:>7s}" for _, h in CLIP_COLUMNS)
-             + f" {'dFlk':>6s} {'dKey1':>6s} {'dKeyN':>6s}"]
+             + f" {'dFlk':>6s} {'dFlk1':>6s} {'dKey1':>6s} {'dKeyN':>6s}"]
     for name, row in sorted(stage["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
         lines.append(f"{name:26s} {row['class'][:9]:9s} "
                      + " ".join(f"{pct(row[t]):>7s}" for t, _ in CLIP_COLUMNS)
                      + f" {pct(row['d_flicker_psnr_y'], 'dB'):>6s}"
+                     f" {pct(row.get('d_flicker_frame_psnr_y'), 'dB'):>6s}"
                      f" {pct(row['d_first_pulse_psnr_y'], 'dB'):>6s}"
                      f" {pct(row.get('d_periodic_pulse_psnr_y'), 'dB'):>6s}")
     lines.append(format_summary(stage["summary"]))
@@ -429,6 +438,7 @@ def format_stage(stage: dict) -> str:
 def format_summary(summary: dict) -> str:
     rows = []
     for term, label in CLIP_COLUMNS + (("d_flicker_psnr_y", "dFlicker"),
+                                       ("d_flicker_frame_psnr_y", "dFlick1"),
                                        ("d_first_pulse_psnr_y", "dKey1"),
                                        ("d_periodic_pulse_psnr_y", "dKeyN")):
         agg = summary[term]

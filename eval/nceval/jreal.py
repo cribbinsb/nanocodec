@@ -8,7 +8,16 @@ Per point (one CBR encode), from per-frame quality and the key-frame flags:
 
   worst_psnr_y, worst_vmaf_neg  mean of the lowest WORST_FRACTION of frames,
                                 key frames excluded (149 P frames: the worst one)
-  flicker_psnr_y                mean |PSNR-Y(i) - PSNR-Y(i-1)| over consecutive
+  flicker_psnr_y                pumping: mean |difference| of the mean PSNR-Y of
+                                consecutive FLICKER_WINDOW-frame windows (the
+                                guarded flicker; coordinator, 2026-11-10). The
+                                windows start after each key and end at a
+                                period-8 cadence base frame, so the designed
+                                2-8 frame QP sawtooth of a pseudo-layer cadence
+                                (SVT rtc, libvpx use the same) averages out and
+                                only slower quality swings count
+  flicker_frame_psnr_y          the previous definition, reported alongside:
+                                mean |PSNR-Y(i) - PSNR-Y(i-1)| over consecutive
                                 frame pairs that contain no key frame
   first_key_pulse_psnr_y        the first key frame's PSNR-Y minus the median
                                 P-frame PSNR-Y. Report only: with a 10 s key
@@ -30,7 +39,8 @@ dropped from that metric's curve):
                        lower-rate half (bdrate.bd_rate low_half), for PSNR-YUV,
                        VMAF NEG, MS-SSIM (as -10 log10(1 - x)) and VMAF v1
   bd_worst_psnr_y, bd_worst_vmaf_neg   BD-rate on the worst-1% curves
-  d_flicker_psnr_y     test minus anchor flicker (dB), and
+  d_flicker_psnr_y     test minus anchor flicker (dB; d_flicker_frame_psnr_y
+                       the frame-to-frame form, report only), and
   d_first_pulse_psnr_y, d_periodic_pulse_psnr_y   test minus anchor |first-key|
                        and |periodic-key| pulse (dB); all three deltas are
                        interpolated in log rate and averaged over the overlap
@@ -95,6 +105,9 @@ K_CPU = 0.6
 CLASS_GUARD_PCT = 3.0
 WORST_GUARD_PCT = 2.0
 FLICKER_GUARD_DB = 0.05
+#: Frames per flicker window: the deepest flat cadence period (8), so a
+#: window holds whole cadence cycles (two of period 4).
+FLICKER_WINDOW = 8
 PULSE_GUARD_DB = 0.25
 #: Rate-controlled curves have 4 ladder points; a staged proxy keeps 3.
 BD_MIN_POINTS = 3
@@ -138,11 +151,26 @@ def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
     return {
         "worst_psnr_y": worst_mean([psnr_y[i] for i in steady]),
         "worst_vmaf_neg": worst_mean([vmaf_neg[i] for i in steady]),
-        "flicker_psnr_y": (sum(abs(psnr_y[i] - psnr_y[i - 1]) for i in pairs) / len(pairs)
-                           if pairs else 0.0),
+        "flicker_psnr_y": window_flicker(psnr_y, keys),
+        "flicker_frame_psnr_y": (sum(abs(psnr_y[i] - psnr_y[i - 1]) for i in pairs) / len(pairs)
+                                 if pairs else 0.0),
         "first_key_pulse_psnr_y": psnr_y[key_frames[0]] - steady_psnr if key_frames else 0.0,
         "periodic_key_pulse_psnr_y": periodic_pulse(psnr_y, keys, key_frames[1:]),
     }
+
+
+def window_flicker(psnr_y: Sequence[float], keys: Sequence[bool]) -> float:
+    """Mean |change| of the mean PSNR-Y between consecutive whole
+    FLICKER_WINDOW-frame windows, counted from each key (key frames and a
+    trailing partial window left out); 0 when no two windows exist."""
+    starts = ([] if keys[0] else [-1]) + [i for i, key in enumerate(keys) if key]
+    steps = []
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(keys)
+        means = [statistics.fmean(psnr_y[i:i + FLICKER_WINDOW])
+                 for i in range(start + 1, end - FLICKER_WINDOW + 1, FLICKER_WINDOW)]
+        steps += [abs(b - a) for a, b in zip(means, means[1:])]
+    return sum(steps) / len(steps) if steps else 0.0
 
 
 def periodic_pulse(psnr_y: Sequence[float], keys: Sequence[bool],
@@ -219,6 +247,9 @@ def compare_clip(anchor: list[dict], test: list[dict],
     for metric in WORST_METRICS:
         terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
     terms["d_flicker_psnr_y"] = matched_delta(anchor, test, lambda p: p["flicker_psnr_y"])
+    terms["d_flicker_frame_psnr_y"] = (
+        matched_delta(anchor, test, lambda p: p["flicker_frame_psnr_y"])
+        if all("flicker_frame_psnr_y" in p for p in anchor + test) else None)
     terms["d_first_pulse_psnr_y"] = matched_delta(anchor, test,
                                                   lambda p: abs(p["first_key_pulse_psnr_y"]))
     periodic = [p for p in anchor + test if p.get("periodic_key_pulse_psnr_y") is not None]
@@ -273,8 +304,8 @@ def compliance(per_clip: dict[str, dict]) -> dict:
 
 TERMS = ("quality", "quality_low",
          *(f"bd_{m}" for m in REPORTED_METRICS), *(f"low_{m}" for m in REPORTED_METRICS),
-         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_first_pulse_psnr_y",
-         "d_periodic_pulse_psnr_y")
+         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_flicker_frame_psnr_y",
+         "d_first_pulse_psnr_y", "d_periodic_pulse_psnr_y")
 
 
 def aggregate(per_clip: dict[str, dict], term: str) -> dict:

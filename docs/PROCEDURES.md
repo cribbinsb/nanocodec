@@ -228,7 +228,10 @@ together).
   either arm is invalid is dropped from both and counted as a compliance win
   or loss. Against external anchors invalid points stay on the curve.
 - **Point terms:** worst-1 % (mean of the lowest 1 % of P-frame PSNR-Y and
-  VMAF NEG); flicker (mean |ΔPSNR-Y| between consecutive non-key frames);
+  VMAF NEG); flicker (mean |Δ| of the mean PSNR-Y
+  of consecutive 8-frame windows counted from each key, so the designed 2-8 frame
+  cadence sawtooth averages out: coordinator, 2026-11-10; the old frame-to-frame
+  |ΔPSNR-Y| is reported alongside as `dFlk1`, not guarded);
   periodic-key pulse (key PSNR-Y minus the median of the 8 P frames before
   it, from a 2 s key-period pass on one clip per class); first-key pulse
   (report only).

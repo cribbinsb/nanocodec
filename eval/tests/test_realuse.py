@@ -41,7 +41,9 @@ class FakeMeasure:
         kbps = point.kbps * self.factors.get(point.family.name, 1.0)
         q = 30 + 3 * math.log2(point.kbps / 100)
         step = self.flicker.get(point.family.name, 0.3)
-        psnr_y = [q + 5] + [q + (step if i % 2 else 0) for i in range(bench.frames - 1)]
+        # slow pumping: alternate flicker windows `step` dB apart
+        psnr_y = [q + 5] + [q + (step if (i // jreal.FLICKER_WINDOW) % 2 else 0)
+                            for i in range(bench.frames - 1)]
         return {"kbps": kbps, "target_kbps": point.kbps, "rate_error": 0.0, "overruns": 0, "max_fullness": 0.8, "psnr_yuv": q, "vmaf_v1": 2 * q,
                 "vmaf_neg": 2 * q - 5, "ms_ssim": 1 - 10 ** (-q / 20),
                 "frame_psnr_y": psnr_y, "frame_vmaf_neg": [2 * q - 5] * bench.frames,

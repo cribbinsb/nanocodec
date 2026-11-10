@@ -34,7 +34,21 @@ def test_temporal_stats_exclude_the_key_frame():
     assert stats["periodic_key_pulse_psnr_y"] is None  # one key: no periodic data
     # the pair (0, 1) touches the key frame and is skipped; the cadence steps
     # are 1, 2, 3, 2 dB
-    assert stats["flicker_psnr_y"] == pytest.approx(2.0)
+    assert stats["flicker_frame_psnr_y"] == pytest.approx(2.0)
+    # every 8-frame window holds two whole cadence cycles: no pumping
+    assert stats["flicker_psnr_y"] == pytest.approx(0.0)
+
+
+def test_window_flicker_sees_slow_pumping_and_restarts_at_keys():
+    window = jreal.FLICKER_WINDOW
+    # 40 dB and 38 dB windows alternate: 2 dB between every pair of windows
+    pumping = ([40.0] * window + [38.0] * window) * 3
+    assert jreal.window_flicker(pumping, [False] * len(pumping)) == pytest.approx(2.0)
+    # a key starts new windows; the step across it is not counted, nor a
+    # trailing partial window
+    psnr = [45.0] + [40.0] * window + [30.0] * window + [45.0] + [36.0] * (2 * window) + [1.0]
+    keys = [True] + [False] * (2 * window) + [True] + [False] * (2 * window + 1)
+    assert jreal.window_flicker(psnr, keys) == pytest.approx(10.0 / 2)
 
 
 def test_compare_clip_reports_every_term():
