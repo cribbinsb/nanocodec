@@ -68,7 +68,7 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   -p MemoryMax=8G` scope). It rebases onto the current `variance-integration`, prints
   the candidate's file list against it, refuses a candidate that undoes recent upstream
   changes (`tools/dev/land_guard.py`: a stale tree, e.g. squashed with `git reset --soft`,
-  as in 2fae95f; a deliberate revert names the commit as `Reverts: <sha>`), runs
+  as in 2fae95f), runs
   `tools/ci/check.sh --quick` and the eval pytest suite on exactly that rebased commit
   (building into your own `CARGO_TARGET_DIR`, default `~/nanocodec-data/targets/<branch>`),
   and only then fast-forwards `~/nanocodec-data/worktrees/variance-integration`; if the
@@ -77,6 +77,19 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   --workspace`; any overlap re-runs the full checks. Never `merge --ff-only` by hand,
   `update-ref`, `branch -f` or push: a commit rebased after it was checked has broken the
   integration branch twice (a red test in c5d38a4, a non-compiling fce47a0).
+- **The revert guard's rule** (`tools/dev/land_guard.py`, run on the rebased candidate
+  against `variance-integration`): for each upstream commit C of the last 21 days that
+  touched a file the candidate changes, a hunk of C is *undone* when the candidate deletes
+  all of its lines still on the integration head (by `git blame`) and puts back only old
+  text (C's replaced lines, nothing, or the file's text before a recent commit), or
+  re-inserts lines C deleted where they were. The candidate is refused only if it undoes
+  at least half of C's surviving hunks across all of C's files: a stale tree lacks all of
+  C. So editing, rewriting, extending or moving lines C added, appending next to C's
+  append, dropping one piece of C in a rewrite, or deleting a whole older file all pass
+  without annotation; do not move code or add `Reverts:` lines to get past the guard. A
+  deliberate whole revert names the commit in a commit message (`Reverts: <sha>`, 7+
+  characters). If the guard refuses own work, report the case (with the candidate sha)
+  so it becomes a test in `eval/tests/test_land_guard.py`.
 - **Processes:** stop only your own processes, by PID. Never `pkill -f <pattern>`: it kills other agents' runs (and your own shell).
 - **Timing:** only on a quiet machine. Check `uptime` and others' encoder processes first; otherwise use callgrind instruction counts.
 - **Disk:**
