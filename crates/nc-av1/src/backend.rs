@@ -820,6 +820,32 @@ impl CodecBackend for Av1Backend {
         self.base_q_idx as f32 / QINDEX_MAX as f32
     }
 
+    /// The cheapest inter leaf at the current probabilities: skipped,
+    /// inter, `LAST_FRAME`, `NEARESTMV`, each symbol at its cheapest
+    /// context (VP9's estimate averages over contexts; for AV1 that charged
+    /// rarely used, dear contexts and over-merged crowd: `J_real` +1.8%).
+    /// Without it a split paid only its partition symbols, so whole-sample
+    /// variance gains worth well under one bit split 64x64 blocks at low
+    /// rates (`FoodMarket` 720p, 100 kbps: a median gain of 0.2–0.6 λ for 3
+    /// extra leaves).
+    fn planner_leaf_bits(&self) -> f32 {
+        fn cheapest(costs: impl Iterator<Item = f32>) -> f32 {
+            costs.fold(f32::INFINITY, f32::min)
+        }
+        let cdfs = &self.cdfs;
+        cheapest(cdfs.skip.iter().map(|c| c.bits(1)))
+            + cheapest(cdfs.intra_inter.iter().map(|c| c.bits(1)))
+            + cheapest(cdfs.single_ref.iter().map(|ctx| {
+                SINGLE_REF_SYMBOLS_FOR_LAST
+                    .iter()
+                    .map(|&p| ctx[p].bits(0))
+                    .sum::<f32>()
+            }))
+            + cheapest(cdfs.new_mv.iter().map(|c| c.bits(1)))
+            + cheapest(cdfs.zero_mv.iter().map(|c| c.bits(1)))
+            + cheapest(cdfs.ref_mv.iter().map(|c| c.bits(0)))
+    }
+
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         let partition = if split {
             Partition::Split

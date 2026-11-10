@@ -92,6 +92,16 @@ large-block codec. MS-SSIM is within 0.01.
   ceiling. Real-use screen at k 0.1, proxy-6: AV1 J_real −1.5%, HEVC −0.6%,
   no guards tripped. H.264 is byte-identical: it has nothing to plan.
 
+- AV1 `planner_leaf_bits` (the cheapest inter leaf at its cheapest contexts;
+  AV1 returned 0, so a split paid only partition symbols). After the planner
+  fix, 720p still split for whole-sample variance gains worth 0.2–0.6 λ
+  (median) against 3 extra leaves. 720p AV1 PSNR-Y / MS-SSIM: FoodMarket
+  100k 26.76/.766 → 26.83/.769, 300k 29.92/.876 → 30.01/.879, ParkJoy 300k
+  .727 → .731, CrowdRun 100k unchanged. Screen at k 0.1: proxy-6 `J_real`
+  −0.8%, no guards. Averaging over contexts (VP9's estimate) merged more but
+  tripped the crowd guard (+4.5%, `J_real` +1.8%). A fixed 3 bits: +0.5%. A
+  fixed 1 bit: −0.9%, a little more merging than this estimate.
+
 ## Next
 
 - Patchwork: OBMC in the AV1/AV2 encoders (the decoders support it), or a
