@@ -1,4 +1,4 @@
-# VVC decoder deblocking controller optimization
+# VVC decoder deblocking optimization
 
 The Jetson profile reported in [the VVC handoff](vvc.md) attributes 18–23% of
 own-stream decoder time to deblocking. This work targets its controller and
@@ -84,3 +84,66 @@ retains all five complete passes (117 pictures); the remaining four still stop
 at the baseline's unsupported BDOF/DMVR reconstruction. Independent first-two-
 picture checks for those four additionally pass as recorded above.
 `validate.sh`, `validate.log` and `conformance.json` retain the checks.
+
+## In-place chroma follow-up
+
+Implementation commits `98390f0b` and `d714cf2b` are based on conformance
+integration `876d2bd7`.
+The canonical VVC filter now dispatches four chroma lines directly in the plane.
+Every original two-line segment retains its independent strong/weak decision;
+the shared threshold and CTU-boundary inputs are unchanged. General decoder
+chroma keeps its existing gathered path and scalar/SIMD fallback.
+
+The new shared DSP method accepts 2, 4, 6 or 8 lines. Its scalar reference calls
+the original two-line arithmetic separately for each segment. The AVX2, NEON
+and SIMD128 implementations instantiate one generic i16-lane kernel, including
+pairwise decision masks, weak corrections and normal/CTU-boundary strong blends.
+The maximum weighted sum is 8*255, so no wider arithmetic is needed.
+
+Plane access is factored from HEVC's existing eight-tap row/transpose routines;
+HEVC filter arithmetic and thresholds are unchanged. A fixed four-line copy case
+avoids the runtime memcpy calls found in the initial partial-batch assembly.
+The ordinary VVC luma
+path still uses the same transpose through its original re-export.
+
+Checkasm compares both the new scalar adapter and each SIMD implementation
+against independently gathered original two-line segments. Tests include
+mixed decisions, all supported line counts, strict threshold boundaries,
+strong/weak eligibility, CTU boundaries, odd strides and visible frame edges;
+entire plane buffers are compared, including padding. HEVC border tests cover
+the shared access, and the existing VVC luma-edge test's PlaneViewMut stride /
+width / height argument order is corrected so it actually exercises its declared
+stride.
+
+Host validation: scoped clippy clean; 127 DSP and 72 VVC unit tests, 13 VVC
+integration tests; AVX2 checkasm 1,147,034 cases. Initial new-fixture argument
+ordering was fixed before the successful checkasm run. Evidence:
+chroma-check.log (unit/clippy) and chroma-checkasm.log (final checkasm).
+
+The isolated release candidate retains all **9/9 official streams (313 pictures)**
+and all six frozen own-stream decoded hashes. Whole-process Callgrind instruction
+counts against the same-integration baseline are below; these are not timing
+measurements.
+
+| Own-stream case | Baseline instructions | Candidate instructions | Change |
+| --- | ---: | ---: | ---: |
+| static_chirla_s000c3_360p-q22 | 185,163,889 | 180,137,699 | -2.71% |
+| static_chirla_s000c3_360p-q48 | 56,678,763 | 54,025,962 | -4.68% |
+| pan_jaad_0117_360p-q22 | 260,805,801 | 255,725,379 | -1.95% |
+| pan_jaad_0117_360p-q48 | 56,892,555 | 54,453,312 | -4.29% |
+| key-q22 | 143,944,969 | 141,042,230 | -2.02% |
+| key-q48 | 41,904,720 | 39,415,329 | -5.94% |
+
+Baseline SHA-256 `baf174494662254c99dca57bc3b4cc8b1d61863141756d44b310184fdabbb573`;
+candidate `2232fe070facfcfcf6fc09608a44bec69bba263dbc8101b454b228a907a4f623`.
+The baseline was frozen by the conformance owner at exactly `876d2bd7`; no
+re-encoding was needed. Reproduction/evidence in the same scratch directory:
+`chroma-next-slot.sh`, `chroma_compare.py`, `chroma-compare.json`,
+`chroma-conformance.json`, `chroma-validation.log`, `chroma-base`, `chroma-cand`
+and the twelve `*-chroma.callgrind` files. The final validation reruns clippy
+and all 1,147,034 AVX2 checkasm cases after the fixed-copy change.
+
+Native NEON and SIMD128 runtime verification is scheduled on the final combined
+source with the other decoder optimizations, to avoid duplicate cross builds.
+The Jetson figures in the earlier section apply only to the earlier controller
+checkpoint, not to this in-place chroma follow-up.
