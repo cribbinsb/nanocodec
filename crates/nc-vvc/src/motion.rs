@@ -195,6 +195,36 @@ impl Candidates {
     }
 }
 
+/// A block as a cell stores it: every coded CU writes a cell per 8x8, so
+/// cells are kept small (u16 positions: pictures are narrower than 2^16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CellBlock {
+    x: u16,
+    y: u16,
+    log2_width: u8,
+    log2_height: u8,
+}
+
+impl CellBlock {
+    fn of(block: &Block) -> Self {
+        Self {
+            x: block.x as u16,
+            y: block.y as u16,
+            log2_width: block.log2_width,
+            log2_height: block.log2_height,
+        }
+    }
+
+    fn block(self) -> Block {
+        Block {
+            x: usize::from(self.x),
+            y: usize::from(self.y),
+            log2_width: self.log2_width,
+            log2_height: self.log2_height,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     /// The vectors of the cell's four 4x4 sub-blocks in raster order;
@@ -204,14 +234,14 @@ struct Cell {
     affine: Option<crate::affine::Model>,
     skip: bool,
     /// The CU (split contexts; its position is unused).
-    cu: Block,
+    cu: CellBlock,
     /// The transform unit holding this cell (the deblocking walk's edges,
     /// §8.8.3: `transform_tree`); a CU whose intra sub-partitions are
     /// narrower than a cell is one unit here.
-    tu: Block,
-    /// The width and height of the luma transform blocks in this cell
-    /// (deblocking filter lengths): `tu`'s, or a sub-partition's.
-    transform: (usize, usize),
+    tu: CellBlock,
+    /// log2 of the width and height of the luma transform blocks in this
+    /// cell (deblocking filter lengths): `tu`'s, or a sub-partition's.
+    transform_log2: [u8; 2],
     /// The CU's intra sub-partitions: its chroma is one transform block
     /// (`cu`), and the edges between them are luma only.
     isp: Option<crate::isp::Split>,
@@ -283,7 +313,7 @@ impl MotionGrid {
     /// it is an affine CU (inherited affine candidates, §8.5.5.5).
     pub(crate) fn affine_at(&self, x: isize, y: isize) -> Option<(Block, crate::affine::Model)> {
         let cell = self.get(x, y)?;
-        cell.affine.map(|model| (cell.cu, model))
+        cell.affine.map(|model| (cell.cu.block(), model))
     }
 
     /// Whether the CU covering luma sample `(x, y)` is a coded affine CU.
@@ -339,7 +369,7 @@ impl MotionGrid {
     /// The transform unit covering luma sample `(x, y)`, if coded
     /// (deblocking edges are TU edges, §8.8.3).
     pub(crate) fn transform_unit(&self, x: usize, y: usize) -> Option<Block> {
-        self.get(x as isize, y as isize).map(|c| c.tu)
+        self.get(x as isize, y as isize).map(|c| c.tu.block())
     }
 
     /// The intra sub-partitions of the CU at luma sample `(x, y)`, if it
@@ -354,7 +384,11 @@ impl MotionGrid {
     /// unit starts there: the transform sizes across it and its strengths.
     pub(crate) fn deblocking_edge(&self, x: usize, y: usize, horizontal: bool) -> Option<Edge> {
         let q = self.get(x as isize, y as isize)?;
-        if if horizontal { y != q.tu.y } else { x != q.tu.x } {
+        if if horizontal {
+            y != usize::from(q.tu.y)
+        } else {
+            x != usize::from(q.tu.x)
+        } {
             return None;
         }
         let before = |at: usize| at as isize - 1;
@@ -381,12 +415,12 @@ impl MotionGrid {
         // luma's, and chroma's (a sub-partitioned CU's chroma is the CU's).
         let across = |(w, h): (usize, usize)| if horizontal { h } else { w };
         let chroma_size = |c: &Cell| {
-            let block = if c.isp.is_some() { c.cu } else { c.tu };
+            let block = if c.isp.is_some() { c.cu } else { c.tu }.block();
             across((block.width(), block.height()))
         };
         Some(Edge {
             sizes: [
-                [across(p.transform), across(q.transform)],
+                [p, q].map(|c| across(c.transform_log2.map(|l| 1usize << l).into())),
                 [chroma_size(p), chroma_size(q)],
             ],
             luma,
@@ -419,7 +453,7 @@ impl MotionGrid {
     pub(crate) fn affine_cu(&self, x: usize, y: usize) -> Option<Block> {
         self.get(x as isize, y as isize)
             .filter(|c| c.affine.is_some())
-            .map(|c| c.cu)
+            .map(|c| c.cu.block())
     }
     /// The neighbour-dependent contexts of coding-tree `node`'s split bins
     /// (§9.3.4.2.2): its left (x − 1, y) and above (x, y − 1) CUs.
@@ -430,10 +464,13 @@ impl MotionGrid {
     ) -> crate::coding_tree::SplitContexts {
         let (x, y) = (node.block.x as isize, node.block.y as isize);
         let neighbour = |cell: Option<&Cell>| {
-            cell.map(|c| crate::coding_tree::NeighbourCu {
-                width: c.cu.width(),
-                height: c.cu.height(),
-                qt_depth: self.qt_depth(&c.cu),
+            cell.map(|c| {
+                let cu = c.cu.block();
+                crate::coding_tree::NeighbourCu {
+                    width: cu.width(),
+                    height: cu.height(),
+                    qt_depth: self.qt_depth(&cu),
+                }
             })
         };
         crate::coding_tree::SplitContexts::new(
@@ -577,9 +614,9 @@ impl MotionGrid {
                         mv: cell_mvs(x - block.x / GRID_SIZE, y - block.y / GRID_SIZE),
                         affine,
                         skip,
-                        cu: *block,
-                        tu,
-                        transform: (transform.width(), transform.height()),
+                        cu: CellBlock::of(block),
+                        tu: CellBlock::of(&tu),
+                        transform_log2: [transform.log2_width, transform.log2_height],
                         isp: units.isp(),
                         intra_mode,
                         nonzero,
@@ -615,6 +652,13 @@ pub(crate) struct Edge {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn cells_stay_small() {
+        // Every coded CU writes one per 8x8 (14400 per 720p picture); about
+        // 140 bytes with full `Block`s.
+        assert!(std::mem::size_of::<Option<super::Cell>>() <= 84);
+    }
     use super::*;
 
     #[test]
