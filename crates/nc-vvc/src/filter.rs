@@ -213,16 +213,17 @@ fn edge(
         if !perp.is_multiple_of(16) || (bs == 1 && !large) {
             continue;
         }
-        for segment in [0, SEGMENT] {
-            let (x, y) = if horizontal {
-                (x / 2 + segment / 2, y / 2)
-            } else {
-                (x / 2, y / 2 + segment / 2)
-            };
-            let mut samples = gather::<2, 8>(picture, plane, x, y, horizontal);
-            dsp.vvc_deblock_chroma(&mut samples, beta, tc, large, boundary);
-            store(picture, plane, x, y, horizontal, &samples);
+        if tc == 0 {
+            continue;
         }
+        // Both chroma segments share the edge geometry. Gather each row
+        // once, but retain separate two-line decisions (§8.8.3.6.5).
+        let position = (x / 2, y / 2);
+        let mut samples = gather::<4, 8>(picture, plane, position.0, position.1, horizontal);
+        for segment in samples.as_chunks_mut::<2>().0 {
+            dsp.vvc_deblock_chroma(segment, beta, tc, large, boundary);
+        }
+        store(picture, plane, position.0, position.1, horizontal, &samples);
     }
 }
 
@@ -339,7 +340,7 @@ fn narrow_luma_edge(
 
 /// The `L` lines of `W` samples across the edge at `(x, y)`, line by line.
 /// Each picture row is fetched once (a horizontal edge's lines are columns).
-fn gather<const L: usize, const W: usize>(
+pub(crate) fn gather<const L: usize, const W: usize>(
     picture: &Picture,
     plane: PlaneIndex,
     x: usize,
@@ -364,7 +365,7 @@ fn gather<const L: usize, const W: usize>(
 }
 
 /// Write back what [`gather`] read.
-fn store<const L: usize, const W: usize>(
+pub(crate) fn store<const L: usize, const W: usize>(
     picture: &mut Picture,
     plane: PlaneIndex,
     x: usize,

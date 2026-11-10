@@ -457,10 +457,15 @@ impl MotionGrid {
         };
         let p = self.get(px, py)?;
         let (luma, chroma) = if p.mv.is_some() && q.mv.is_some() {
-            let motion = self.segment_motion((x, y), horizontal);
-            let coded = p.nonzero[0] || q.nonzero[0];
+            // A coded luma residual already sets both strengths to one.
+            // As in HEVC, only derive motion when it can change the answer.
+            let luma = if p.nonzero[0] || q.nonzero[0] {
+                [1; 2]
+            } else {
+                self.segment_motion((x, y), horizontal).map(u8::from)
+            };
             (
-                motion.map(|m| u8::from(coded || m)),
+                luma,
                 [1, 2].map(|ch| u8::from(p.nonzero[ch] || q.nonzero[ch])),
             )
         } else if q.isp.is_some() && p.cu == q.cu {
@@ -780,6 +785,59 @@ mod tests {
         assert_eq!(pairwise_average(mv(16, -24), mv(8, 8)), mv(12, -8));
         assert_eq!(pairwise_average(mv(4, -4), mv(0, 0)), mv(2, -2));
         assert_eq!(pairwise_average(mv(3, -3), mv(0, 0)), mv(1, -1));
+    }
+
+    #[test]
+    fn coded_residual_determines_both_deblocking_segments() {
+        for horizontal in [false, true] {
+            for coded_side in [None, Some(0), Some(1)] {
+                for difference in [0, 7, 8, 32] {
+                    let mut grid = MotionGrid::new(16, 16, 4, 2);
+                    for y in 0..2 {
+                        for x in 0..2 {
+                            let side = if horizontal { y } else { x };
+                            let block = CellBlock {
+                                x: (x * 8) as u16,
+                                y: (y * 8) as u16,
+                                log2_width: 3,
+                                log2_height: 3,
+                            };
+                            let mut vectors = [Mv16::ZERO; 4];
+                            // Only the latter segment moves across the edge.
+                            if side == 1 {
+                                for (sub, vector) in vectors.iter_mut().enumerate() {
+                                    if (if horizontal { sub % 2 } else { sub / 2 }) == 1 {
+                                        vector.x = difference;
+                                    }
+                                }
+                            }
+                            grid.cells[y * 2 + x] = Some(Cell {
+                                mv: Some(vectors),
+                                affine: None,
+                                skip: false,
+                                cu: block,
+                                tu: block,
+                                transform_log2: [3; 2],
+                                isp: None,
+                                intra_mode: 0,
+                                nonzero: [coded_side == Some(side), false, true],
+                            });
+                        }
+                    }
+                    let (x, y) = if horizontal { (0, 8) } else { (8, 0) };
+                    let edge = grid.deblocking_edge(x, y, horizontal).unwrap();
+                    assert_eq!(
+                        edge.luma,
+                        if coded_side.is_some() {
+                            [1; 2]
+                        } else {
+                            [0, u8::from(difference >= 8)]
+                        }
+                    );
+                    assert_eq!(edge.chroma, [0, 1]);
+                }
+            }
+        }
     }
 
     #[test]

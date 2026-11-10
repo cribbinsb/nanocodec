@@ -156,8 +156,17 @@ fn gather<const L: usize, const W: usize>(
     horizontal: bool,
 ) -> [[u8; W]; L] {
     let view = picture.plane(plane).view();
-    // Narrow edges never read the padded far taps, but keeping the common
-    // kernel buffer shape lets the decoder reuse the same checked DSP APIs.
+    let (x, y) = origin;
+    let inside = if horizontal {
+        y >= W / 2 && y + W / 2 <= view.height() && x + L <= view.width()
+    } else {
+        x >= W / 2 && x + W / 2 <= view.width() && y + L <= view.height()
+    };
+    if inside {
+        return crate::filter::gather(picture, plane, x, y, horizontal);
+    }
+    // Narrow ISP edges can approach the picture border more closely than
+    // the common DSP buffer's far taps, which their kernel never reads.
     std::array::from_fn(|line| {
         std::array::from_fn(|tap| {
             let (x, y) = position(origin, horizontal, line, tap, W);
@@ -174,6 +183,16 @@ fn store<const L: usize, const W: usize>(
     edge: &[[u8; W]; L],
 ) {
     let mut view = picture.plane_mut(plane).view_mut();
+    let (x, y) = origin;
+    let inside = if horizontal {
+        y >= W / 2 && y + W / 2 <= view.height() && x + L <= view.width()
+    } else {
+        x >= W / 2 && x + W / 2 <= view.width() && y + L <= view.height()
+    };
+    if inside {
+        crate::filter::store(picture, plane, x, y, horizontal, edge);
+        return;
+    }
     for (line, values) in edge.iter().enumerate() {
         for (tap, &value) in values.iter().enumerate() {
             let (x, y) = position(origin, horizontal, line, tap, W);
@@ -324,4 +343,73 @@ fn luma_lengths(
             7
         }
     })
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::*;
+
+    // Check both the row-copy path and the clamped narrow-ISP fallback
+    // against direct coordinate access, including partial final segments.
+    #[test]
+    fn edge_buffers_preserve_border_and_orientation_semantics() {
+        check_samples::<4, 16>(PlaneIndex::Y);
+        check_samples::<2, 8>(PlaneIndex::U);
+    }
+
+    fn check_samples<const L: usize, const W: usize>(plane: PlaneIndex) {
+        let mut picture = Picture::new(40, 36, 0).unwrap();
+        let mut view = picture.plane_mut(plane).view_mut();
+        let (width, height) = (view.width(), view.height());
+        for y in 0..height {
+            for (x, value) in view.row_mut(y).iter_mut().enumerate() {
+                *value = (x * 17 + y * 31) as u8;
+            }
+        }
+        for horizontal in [false, true] {
+            for y in (0..height).step_by(2) {
+                for x in (0..width).step_by(2) {
+                    let actual = gather::<L, W>(&picture, plane, (x, y), horizontal);
+                    let view = picture.plane(plane).view();
+                    let expected: [[u8; W]; L] = std::array::from_fn(|line| {
+                        std::array::from_fn(|tap| {
+                            let (px, py) = position((x, y), horizontal, line, tap, W);
+                            view.row(py.clamp(0, height as isize - 1) as usize)
+                                [px.clamp(0, width as isize - 1) as usize]
+                        })
+                    });
+                    assert_eq!(actual, expected);
+                    let mut copied = picture.clone();
+                    let changed = actual.map(|line| line.map(|value| value.wrapping_add(53)));
+                    store(&mut copied, plane, (x, y), horizontal, &changed);
+                    let view = copied.plane(plane).view();
+                    for py in 0..height {
+                        for px in 0..width {
+                            let across = if horizontal {
+                                py as isize - y as isize
+                            } else {
+                                px as isize - x as isize
+                            };
+                            let along = if horizontal {
+                                px as isize - x as isize
+                            } else {
+                                py as isize - y as isize
+                            };
+                            let inside = (-(W as isize / 2)..W as isize / 2).contains(&across)
+                                && (0..L as isize).contains(&along);
+                            let original = picture.plane(plane).view().row(py)[px];
+                            assert_eq!(
+                                view.row(py)[px],
+                                if inside {
+                                    original.wrapping_add(53)
+                                } else {
+                                    original
+                                }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
