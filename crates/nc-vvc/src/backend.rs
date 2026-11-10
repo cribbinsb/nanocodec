@@ -1003,13 +1003,7 @@ impl CodecBackend for VvcBackend {
             self.qp,
             self.inter,
             self.poc,
-            self.tools.alf.then_some(if alf_enabled {
-                headers::SliceAlf::On {
-                    aps: signalled.then_some(ALF_APS_ID),
-                }
-            } else {
-                headers::SliceAlf::Off
-            }),
+            self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
         );
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();

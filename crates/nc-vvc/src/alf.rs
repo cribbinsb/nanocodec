@@ -891,6 +891,20 @@ pub(crate) struct Decision {
     pub(crate) signalled: Option<SignalledFilters>,
 }
 
+impl Decision {
+    /// The slice header's ALF syntax for this decision, its bank (if any)
+    /// signalled as APS `aps`.
+    pub(crate) fn slice_syntax(&self, aps: u8) -> crate::headers::SliceAlf {
+        if self.ctbs.iter().any(Option::is_some) {
+            crate::headers::SliceAlf::On {
+                aps: self.signalled.is_some().then_some(aps),
+            }
+        } else {
+            crate::headers::SliceAlf::Off
+        }
+    }
+}
+
 /// One CTB's statistics: per class, and every fixed set's squared-error
 /// change (scaled by 2^14, per sampled position); none unless `candidate`.
 #[derive(Debug, Clone, Copy)]

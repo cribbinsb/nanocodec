@@ -233,6 +233,18 @@ impl Decoder {
         Ok(())
     }
 
+    /// Store one of our own streams' luma ALF APS banks (`alf_aps.rs`).
+    fn accept_alf_aps(&mut self, rbsp: &[u8]) -> Result<()> {
+        let aps = crate::decoder_headers::Adaptation::parse(rbsp)?;
+        let bank = crate::alf_aps::SignalledFilters::from_adaptation(&aps)
+            .ok_or(DecodeError::Unsupported("VVC APS outside the subset"))?;
+        *self
+            .alf_banks
+            .get_mut(usize::from(aps.id))
+            .ok_or(DecodeError::Malformed("VVC ALF APS id"))? = Some(Box::new(bank));
+        Ok(())
+    }
+
     fn decode_general(&mut self, rbsp: &[u8], kind: u8, temporal_id: u8) -> Result<Picture> {
         let sequence = self.general_sequence.as_ref().unwrap();
         let parameters = self.general_picture.as_ref().unwrap();
@@ -311,13 +323,7 @@ impl Decoder {
                     self.picture_header = Some(Box::new(header));
                 }
                 headers::PREFIX_APS_NUT if picture.is_none() && self.general_sequence.is_none() => {
-                    let aps = crate::decoder_headers::Adaptation::parse(&rbsp)?;
-                    let bank = crate::alf_aps::SignalledFilters::from_adaptation(&aps)
-                        .ok_or(DecodeError::Unsupported("VVC APS outside the subset"))?;
-                    *self
-                        .alf_banks
-                        .get_mut(usize::from(aps.id))
-                        .ok_or(DecodeError::Malformed("VVC ALF APS id"))? = Some(Box::new(bank));
+                    self.accept_alf_aps(&rbsp)?;
                 }
                 17 | 18 if self.general_sequence.is_some() => {
                     let parameters = crate::decoder_headers::Adaptation::parse(&rbsp)?;
