@@ -216,14 +216,17 @@ fn edge(
         if tc == 0 {
             continue;
         }
-        // Both chroma segments share the edge geometry. Gather each row
-        // once, but retain separate two-line decisions (§8.8.3.6.5).
-        let position = (x / 2, y / 2);
-        let mut samples = gather::<4, 8>(picture, plane, position.0, position.1, horizontal);
-        for segment in samples.as_chunks_mut::<2>().0 {
-            dsp.vvc_deblock_chroma(segment, beta, tc, large, boundary);
-        }
-        store(picture, plane, position.0, position.1, horizontal, &samples);
+        let mut view = picture.plane_mut(plane).view_mut();
+        dsp.vvc_deblock_chroma_edge(
+            &mut view,
+            (x / 2, y / 2),
+            !horizontal,
+            EDGE_LINES / 2,
+            beta,
+            tc,
+            large,
+            boundary,
+        );
     }
 }
 

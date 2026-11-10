@@ -1,5 +1,5 @@
 //! Scalar H.266 deblocking kernels for 8-bit square DCT-II blocks, and the
-//! in-place luma edge (8 lines) in `inplace`.
+//! in-place luma/chroma edges in `inplace` and `chroma_edge`.
 //! Equations checked against `VVenC` `LoopFilter` (BSD-3-Clause-Clear;
 //! `THIRD_PARTY.md`). Codec control derives strengths and gathers edge samples.
 
@@ -304,7 +304,9 @@ mod tests {
     }
 }
 
+mod chroma_edge;
 mod generic;
+pub(crate) use chroma_edge::ChromaEdge;
 mod inplace;
 
 /// Eight luma lines across one edge, in the plane (two 4-line segments
@@ -347,12 +349,14 @@ fn luma_edge(plane: &mut [u8], e: &VvcLumaEdge) {
 
 pub(crate) type LumaEdgeFn = unsafe fn(&mut [u8], &VvcLumaEdge);
 pub(crate) type LumaFn = unsafe fn(&mut [[u8; 16]; 4], i32, i32, [usize; 2]);
+pub(crate) type ChromaEdgeFn = unsafe fn(&mut [u8], &ChromaEdge);
 pub(crate) type ChromaFn = unsafe fn(&mut [[u8; 8]; 2], i32, i32, bool, bool);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Kernels {
     pub luma: LumaFn,
     pub luma_edge: LumaEdgeFn,
     pub chroma: ChromaFn,
+    pub chroma_edge: ChromaEdgeFn,
 }
 pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
     match isa {
@@ -360,6 +364,7 @@ pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
             luma: vvc_deblock_luma,
             luma_edge,
             chroma: vvc_deblock_chroma,
+            chroma_edge: chroma_edge::scalar,
         },
         #[cfg(target_arch = "x86_64")]
         crate::Isa::Avx2 => avx2::kernels(),

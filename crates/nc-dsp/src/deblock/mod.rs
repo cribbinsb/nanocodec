@@ -48,6 +48,7 @@ pub(crate) mod h264_bytes;
 pub(crate) mod h264_mb;
 #[allow(unsafe_code)]
 pub(crate) mod hevc;
+pub(crate) mod samples;
 pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]

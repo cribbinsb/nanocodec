@@ -4096,6 +4096,58 @@ impl Dsp {
         // lies inside `dst` (checked above), and the kernels index slices.
         unsafe { (self.vvc_deblock.luma_edge)(dst.data_mut(), &edge) }
     }
+    /// VVC chroma deblocking in place across 2, 4, 6 or 8 lines.
+    /// Each two-line segment decides its own strong/weak filter; the edge
+    /// shares `beta`, `tc`, block-size eligibility and CTU-boundary status.
+    /// `at` is q0 of the first line; vertical edges cross a picture row.
+    /// # Panics
+    /// If p3..q3 of any declared line lies outside the plane, the line count
+    /// is unsupported, or beta/tc are outside their 8-bit ranges.
+    pub fn vvc_deblock_chroma_edge(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        lines: usize,
+        beta: i32,
+        tc: i32,
+        large: bool,
+        boundary: bool,
+    ) {
+        use crate::deblock::samples::{Edge, LANES, REACH};
+        assert!(lines > 0 && lines <= LANES && lines.is_multiple_of(2));
+        assert!((0..=88).contains(&beta) && (0..=100).contains(&tc));
+        let (width, height) = (dst.width(), dst.height());
+        let inside = if vertical {
+            x >= REACH && x + REACH <= width && y + lines <= height
+        } else {
+            y >= REACH && y + REACH <= height && x + lines <= width
+        };
+        assert!(inside, "chroma deblocking edge reads outside the plane");
+        // Every correction clips to +/-tc, so zero cannot change a sample.
+        if tc == 0 {
+            return;
+        }
+        let stride = dst.stride();
+        let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+        let edge = crate::vvc_deblock::ChromaEdge {
+            samples: Edge {
+                base: y * stride + x,
+                across,
+                along,
+                lines,
+            },
+            beta,
+            tc,
+            large,
+            boundary,
+        };
+        // SAFETY: the table matches this CPU, and every line's p3..q3
+        // samples are inside dst as checked above; kernels index slices.
+        unsafe {
+            (self.vvc_deblock.chroma_edge)(dst.data_mut(), &edge);
+        }
+    }
     /// VVC chroma deblocking across two lines, each p3..p0,q0..q3.
     /// # Panics
     /// If beta/tc are outside 8-bit ranges.

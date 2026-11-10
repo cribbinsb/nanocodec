@@ -10,6 +10,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     intra(candidate, reference, rng, report);
     deblock(candidate, reference, rng, report);
     crate::check_vvc_deblock_edge::check(candidate, reference, rng, report);
+    crate::check_vvc_chroma_edge::check(candidate, reference, rng, report);
     crate::check_vvc_alf::check(candidate, reference, rng, report);
     crate::check_sub_blocks::check(candidate, reference, rng, report);
 }

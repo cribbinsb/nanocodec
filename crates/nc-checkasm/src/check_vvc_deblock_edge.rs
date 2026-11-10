@@ -51,7 +51,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                     for lengths in [[3, 3], [3, 7], [7, 3], [7, 7]] {
                         let run = |dsp: &Dsp| {
                             let mut out = plane.clone();
-                            let mut view = PlaneViewMut::new(&mut out, WIDTH, HEIGHT, STRIDE)
+                            let mut view = PlaneViewMut::new(&mut out, STRIDE, WIDTH, HEIGHT)
                                 .expect("check plane");
                             dsp.vvc_deblock_luma_edge(&mut view, at, vertical, beta, tc, lengths);
                             out

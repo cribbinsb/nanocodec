@@ -243,7 +243,7 @@ pub(super) unsafe fn chroma<V: I32Lanes>(
 }
 macro_rules! kernels {
     ($(#[$attr:meta])*; $lanes:ty, $edge_lanes:ty) => {
-        pub(super) fn kernels() -> super::Kernels { super::Kernels { luma, luma_edge, chroma } }
+        pub(super) fn kernels() -> super::Kernels { super::Kernels { luma, luma_edge, chroma, chroma_edge } }
         $(#[$attr])*
         unsafe fn luma_edge(plane: &mut [u8], edge: &super::VvcLumaEdge) {
             // SAFETY: target feature enabled; the kernel bounds-checks every index.
@@ -253,6 +253,11 @@ macro_rules! kernels {
         unsafe fn luma(edge: &mut [[u8;16];4], beta: i32, tc: i32, lengths: [usize;2]) {
             // SAFETY: target feature enabled and the chosen lane type has four lanes.
             unsafe { super::generic::luma::<$lanes>(edge,beta,tc,lengths); }
+        }
+        $(#[$attr])*
+        unsafe fn chroma_edge(plane: &mut [u8], edge: &super::ChromaEdge) {
+            // SAFETY: target feature enabled; the API validated all samples.
+            unsafe { super::chroma_edge::simd::<$edge_lanes>(plane, edge); }
         }
         $(#[$attr])*
         unsafe fn chroma(edge: &mut [[u8;8];2], beta: i32, tc: i32, large: bool, boundary: bool) {
