@@ -209,6 +209,50 @@ For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP casca
 flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
 static scaling is what kept it inside the limit here.
 
+## vvc-cpu5 (2026-11-10, worktree `vvc-cpu5`): the vvc-cpu4 levers as one bundle
+
+Worktree `~/nanocodec-data/worktrees/vvc-cpu5`, target `targets/vvc-cpu5`; binaries, logs and
+tools in `~/nanocodec-data/work/vvc/cpu5/` (`tools/screen.sh NAME DCPU CLIPS K PARAM...`,
+`EXTRA`/`WORKERS`/`BASE` env; `tools/costbatch.py`), long GOP with
+`work/vvc/cpu4/tools/longgop.sh` (pinned FFmpeg 8). Jetson: `~/nanocodec-data/work/vvc-cpu5/`
+(`mkw.sh`, `cyc.sh` as in vvc-cpu4; `jperf-*.txt`).
+
+**Method:** the nine vvc-cpu4 levers screened together, then bisected (halves, then quarters on
+the failing clips at 150 f), instead of one staged screen per lever.
+- All nine (`logs/screen-bundle.log`; Jetson -15.5 / -14.7 / -12.1% cycles): proxy-4 WORSE,
+  quality +2.6% / +3.3%, static_cam22 +5.4% / +7.2% (guard), worst-1% NEG +3.1 (guard).
+- Halves at proxy-4 (SAO+ALF levers / the rest): both +1.4% / +1.9%, each static_cam22 +3%.
+- Quarters (static_cam22 + crowd_pp22_027, 150 f, not staged): SAO pair J_real -0.7% (quality
+  -0.2 / -0.4); **ALF pair (`alf_skip_unchanged` 2, `alf_stats_row_step` 8) +0.6%** (quality
+  +1.1 / +1.0, both clips): the culprit, dropped; P-intra + key levers -0.2% (+0.3 / +0.1);
+  zero bound 2 + seed gate -0.9% (-0.4 / -0.6).
+- **static_cam22 at 60 f (proxy-4) swings by about +-3% under any perturbation** (old-Default
+  sao4 alone -3.0%, every bundle here +3..+5%; the same clip at 150 f +0.8%): proxy-4's static
+  guard trips on it. The seven-lever bundle was therefore judged on the proxy-6 clips at 150 f.
+
+**Adopted in Default** (seven levers, `DEFAULT_PARAMS`): `vvc.sao_search_interval` 4,
+`vvc.sao_skip_unchanged` 1, `vvc.coarse_rd_candidates` 2, `vvc.rd_candidates` 4,
+`vvc.chroma_search` 0, `vvc.pre_transform_zero_scale` 2, `decision.codec_subpel_seed_lambdas`
+0.05. VVC Fast pins all of them already except `coarse_rd_candidates` (inert under its DC-only
+P intra): Fast streams identical.
+- proxy-6 clips, 150 f (`logs/screen-r7-p6.log`): BETTER, J_real -0.9% (full +0.3%, low +0.1%;
+  PSNR-YUV +1.5%, NEG -0.5%, worst-1% NEG -1.0%), no guard, periodic-key pulse +0.03 dB.
+- VAL, 11 clips (`logs/screen-r7-val.log`): BETTER, J_real -0.2% (full +0.8%, low +1.0%; PSNR-YUV
+  +1.8%, NEG -0.3%, worst-1% Y +1.8%), no guard; largest static_london_bus +4.6% / +5.5%,
+  handheld_mot17_10 +1.0%. A CPU trade at k 0.1, not free.
+- Long GOP (`logs/longgop-r7.log`, one key, full gate, Y by thirds): pan_bdd 33.31/28.36/31.56
+  -> 33.30/28.35/31.55, chirla 37.05/38.69/37.98 -> 37.13/38.60/38.00, antare 34.84/34.37/32.10
+  -> 34.85/34.38/32.08: no drift.
+- CPU: Jetson cycles (CBR 600, 150 f) -13.4 / -10.5 / -10.1% (crowd / bodycam / static); x86
+  tune cost -9.5% (P 201.4 -> 183.4 M, key 3857 -> 3190 M). **Jetson VVC/HEVC Default 1.90x /
+  1.85x / 1.63x -> 1.64x / 1.65x / 1.46x (about 1.79x -> 1.59x).** VVC Default / Fast 1.65x /
+  1.71x / 1.66x -> 1.43x / 1.53x / 1.49x: Fast must get faster (below).
+
+**Tried and dropped**
+- `vvc.fast_forward` 2 (staged 16/32 columns as well, HEVC's `fast_forward32_columns`): Jetson
+  cycles +1.5% / +1.3% / -1.2% on Default (the staged column pass loses the proven-zero column
+  skip, which is worth more): no quality screen needed.
+
 ## vvc-cpu4 (2026-11-10, worktree `vvc-cpu3`): ALF NEON, Jetson stage profile, speed levers
 
 Worktree `~/nanocodec-data/worktrees/vvc-cpu3`, target `targets/vvc-cpu3`; logs, frozen

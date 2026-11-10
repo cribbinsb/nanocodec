@@ -127,7 +127,7 @@ nc_encoder::param_group! {
         // occlusions and brightness changes, where the proxy's order
         // rarely loses the RD winner by much (HEVC Default keeps one).
         // Jetson cycles (CBR 600, 150 f, crowd / bodycam / static): 1
-        // -3.9 / -4.0 / -1.4%, 2 -3.4 / -3.2 / -1.3%. BD: not screened yet.
+        // -3.9 / -4.0 / -1.4%, 2 -3.4 / -3.2 / -1.3%. Default 2 (`DEFAULT_PARAMS`).
         coarse_rd_candidates: 0.0, [0.0, 10.0],
             "with vvc.coarse_inter_intra, full RD only for this many of the core modes and MPMs, the cheapest by the SATD proxy (HEVC Default codes its single cheapest; 0: all of them): lower is faster, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
@@ -588,6 +588,33 @@ impl CodecBackend for VvcBackend {
         // docs/handoff/vvc.md "vvc-tmvp".
         ("vvc.temporal_mvp", 1.0),
         ("vvc.merge_candidates", 6.0),
+        // Seven VVC Fast speed levers, screened as one bundle: SAO classes
+        // searched every 4th P picture and none in all-skip P CTUs; full RD
+        // for the 2 cheapest P-intra core/MPM modes by the SATD proxy (HEVC
+        // Default codes 1); key pictures RD only the 4 cheapest directions
+        // and derive chroma from luma; the inter SAD zero bound at 2 (HEVC
+        // Default's); HEVC's sub-pel seed gate. Staged J_real (k 0.1, dCPU
+        // -11%: Jetson cycles -13.4 / -10.5 / -10.1% crowd / bodycam /
+        // static at CBR 600, x86 tune cost -9.5%, weighted 2:1): proxy-4
+        // WORSE on static_cam22 at 60 f alone (+3.7%; the same clip at
+        // 150 f: +0.8%), the proxy-6 clips at 150 f BETTER, J_real -0.9%
+        // (full +0.3%, low +0.1%; NEG -0.5%, PSNR-YUV +1.5%, worst-1% NEG
+        // -1.0%), no guard, periodic-key pulse +0.03 dB. VAL (11 clips):
+        // BETTER, J_real -0.2% (full +0.8%, low +1.0%; static_london_bus
+        // +4.6% / +5.5%, class static +1.6% / +2.4%), no guard. A CPU
+        // trade, not a quality one: docs/handoff/vvc.md "vvc-cpu5". Long
+        // GOP (one key, full gate, Y by thirds): pan_bdd -0.01 / -0.01 /
+        // -0.01, chirla +0.08 / -0.09 / +0.02, antare +0.01 / +0.01 / -0.02
+        // dB: no drift. Dropped from the bundle: `vvc.alf_skip_unchanged` 2
+        // with `vvc.alf_stats_row_step` 8 (quality +1.0%, J_real +0.6% on
+        // static_cam22 / crowd_pp22_027). Screened before TMVP (above).
+        ("vvc.sao_search_interval", 4.0),
+        ("vvc.sao_skip_unchanged", 1.0),
+        ("vvc.coarse_rd_candidates", 2.0),
+        ("vvc.rd_candidates", 4.0),
+        ("vvc.chroma_search", 0.0),
+        ("vvc.pre_transform_zero_scale", 2.0),
+        ("decision.codec_subpel_seed_lambdas", 0.05),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     const SUPPORTS_BLOCK_QP: bool = true;
