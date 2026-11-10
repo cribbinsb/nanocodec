@@ -227,8 +227,15 @@ together).
   buffer/window. In A/B of our own builds the rungs are paired: a rung where
   either arm is invalid is dropped from both and counted as a compliance win
   or loss. Against external anchors invalid points stay on the curve.
-- **Point terms:** worst-1 % (mean of the lowest 1 % of P-frame PSNR-Y and
-  VMAF NEG); flicker (mean |Δ| of the mean PSNR-Y
+- **Point terms:** worst-1 % (the lowest 1 % of 4-frame window means of
+  PSNR-Y and VMAF NEG, windows counted from each key: the designed coarse
+  frames of an L1T2/L1T3 layer period or a 2-4 frame cadence are not visible
+  bad frames at 30 fps, a run of them is; coordinator, 2026-11-10. The old
+  per-frame form is reported alongside as `w1%Y1`, not guarded. Calibrated
+  (`tools/dev/worst_calibrate.py`, natural VAL anchors): windows raise each encoder's worst-1 % by
+  +0.23 dB (openh264), +0.27 (x264 veryfast), +0.59 (x265 superfast), +0.62
+  (SVT M12 rtc), the cadenced encoders most, and keep the sign of every
+  anchor-pair worst-1 % BD but one within ±3 %); flicker (mean |Δ| of the mean PSNR-Y
   of consecutive 8-frame windows counted from each key, so the designed 2-8 frame
   cadence sawtooth averages out: coordinator, 2026-11-10; the old frame-to-frame
   |ΔPSNR-Y| is reported alongside as `dFlk1`, not guarded);

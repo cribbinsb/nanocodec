@@ -406,7 +406,8 @@ def pct(value: float | None, unit: str = "%") -> str:
 
 CLIP_COLUMNS = (("quality", "J-full"), ("quality_low", "J-low"), ("bd_psnr_yuv", "PSNR"),
                 ("bd_vmaf_neg", "NEG"), ("bd_ms_ssim", "MSSSIM"), ("bd_vmaf_v1", "VMAFv1"),
-                ("bd_worst_psnr_y", "w1%Y"), ("bd_worst_vmaf_neg", "w1%NEG"))
+                ("bd_worst_psnr_y", "w1%Y"), ("bd_worst_vmaf_neg", "w1%NEG"),
+                ("bd_worst_frame_psnr_y", "w1%Y1"))
 
 
 def format_stage(stage: dict) -> str:
@@ -417,7 +418,7 @@ def format_stage(stage: dict) -> str:
              + f" {'dFlk':>6s} {'dFlk1':>6s} {'dKey1':>6s} {'dKeyN':>6s}"]
     for name, row in sorted(stage["per_clip"].items(), key=lambda kv: (kv[1]["class"], kv[0])):
         lines.append(f"{name:26s} {row['class'][:9]:9s} "
-                     + " ".join(f"{pct(row[t]):>7s}" for t, _ in CLIP_COLUMNS)
+                     + " ".join(f"{pct(row.get(t)):>7s}" for t, _ in CLIP_COLUMNS)
                      + f" {pct(row['d_flicker_psnr_y'], 'dB'):>6s}"
                      f" {pct(row.get('d_flicker_frame_psnr_y'), 'dB'):>6s}"
                      f" {pct(row['d_first_pulse_psnr_y'], 'dB'):>6s}"

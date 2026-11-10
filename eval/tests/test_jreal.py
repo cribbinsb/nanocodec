@@ -28,8 +28,12 @@ def test_temporal_stats_exclude_the_key_frame():
     vmaf = [99.0] + [80.0] * 99 + [10.0]
     keys = [True] + [False] * 100
     stats = jreal.temporal_stats(psnr, vmaf, keys)
-    assert stats["worst_psnr_y"] == 38.0  # 1% of 100 P frames: the single worst
-    assert stats["worst_vmaf_neg"] == 10.0
+    # the 4-frame cadence averages out in every window; the last window
+    # holds the one bad VMAF frame
+    assert stats["worst_psnr_y"] == pytest.approx(39.5)
+    assert stats["worst_vmaf_neg"] == pytest.approx((3 * 80.0 + 10.0) / 4)
+    assert stats["worst_frame_psnr_y"] == 38.0  # 1% of 100 P frames: the single worst
+    assert stats["worst_frame_vmaf_neg"] == 10.0
     assert stats["first_key_pulse_psnr_y"] == pytest.approx(45.0 - 39.5)
     assert stats["periodic_key_pulse_psnr_y"] is None  # one key: no periodic data
     # the pair (0, 1) touches the key frame and is skipped; the cadence steps
@@ -49,6 +53,19 @@ def test_window_flicker_sees_slow_pumping_and_restarts_at_keys():
     psnr = [45.0] + [40.0] * window + [30.0] * window + [45.0] + [36.0] * (2 * window) + [1.0]
     keys = [True] + [False] * (2 * window) + [True] + [False] * (2 * window + 1)
     assert jreal.window_flicker(psnr, keys) == pytest.approx(10.0 / 2)
+
+
+def test_worst_windows_see_a_run_of_bad_frames_not_a_layer_sawtooth():
+    window = jreal.WORST_WINDOW
+    keys = [True] + [False] * 100
+    # L1T2: every other frame 2 dB coarser, by design
+    sawtooth = [45.0] + [40.0, 38.0] * 50
+    # the same mean, but one run of a whole window 4 dB down
+    run = [45.0] + [39.0] * 60 + [35.0] * window + [39.0] * (40 - window)
+    vmaf = [90.0] * 101
+    assert jreal.temporal_stats(sawtooth, vmaf, keys)["worst_psnr_y"] == pytest.approx(39.0)
+    assert jreal.temporal_stats(sawtooth, vmaf, keys)["worst_frame_psnr_y"] == 38.0
+    assert jreal.temporal_stats(run, vmaf, keys)["worst_psnr_y"] == pytest.approx(35.0)
 
 
 def test_compare_clip_reports_every_term():

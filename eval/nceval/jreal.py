@@ -6,8 +6,17 @@ The definitions and thresholds are the ones in docs/PROCEDURES.md
 
 Per point (one CBR encode), from per-frame quality and the key-frame flags:
 
-  worst_psnr_y, worst_vmaf_neg  mean of the lowest WORST_FRACTION of frames,
-                                key frames excluded (149 P frames: the worst one)
+  worst_psnr_y, worst_vmaf_neg  the lowest WORST_FRACTION of WORST_WINDOW-frame
+                                window means, windows counted from each key as
+                                for flicker (the guarded form; coordinator,
+                                2026-11-10): the designed coarse frames of a
+                                2- or 4-frame layer period (L1T2, L1T3) or
+                                cadence are not visible bad frames at 30 fps,
+                                a run of bad frames is (149 P frames: the
+                                worst of 37 windows)
+  worst_frame_psnr_y, worst_frame_vmaf_neg   the previous per-frame form,
+                                reported alongside: mean of the lowest
+                                WORST_FRACTION of P frames (the worst one)
   flicker_psnr_y                pumping: mean |difference| of the mean PSNR-Y of
                                 consecutive FLICKER_WINDOW-frame windows (the
                                 guarded flicker; coordinator, 2026-11-10). The
@@ -39,6 +48,7 @@ dropped from that metric's curve):
                        lower-rate half (bdrate.bd_rate low_half), for PSNR-YUV,
                        VMAF NEG, MS-SSIM (as -10 log10(1 - x)) and VMAF v1
   bd_worst_psnr_y, bd_worst_vmaf_neg   BD-rate on the worst-1% curves
+                       (bd_worst_frame_* on the per-frame form, report only)
   d_flicker_psnr_y     test minus anchor flicker (dB; d_flicker_frame_psnr_y
                        the frame-to-frame form, report only); the guard judges
                        d_flicker_guard_psnr_y, the same minus the clip's
@@ -102,6 +112,8 @@ from .bdrate import BdResult, bd_rate
 HEADLINE_METRICS = ("psnr_yuv", "vmaf_neg", "ms_ssim")
 REPORTED_METRICS = HEADLINE_METRICS + ("vmaf_v1",)
 WORST_METRICS = ("worst_psnr_y", "worst_vmaf_neg")
+#: The per-frame worst-1% metrics, reported only.
+WORST_FRAME_METRICS = ("worst_frame_psnr_y", "worst_frame_vmaf_neg")
 WORST_FRACTION = 0.01
 #: Quality per 1% CPU, as in the fixed-QP rule (Mark, 2026-11-08).
 K_CPU = 0.6
@@ -111,6 +123,10 @@ FLICKER_GUARD_DB = 0.05
 #: Frames per flicker window: the deepest flat cadence period (8), so a
 #: window holds whole cadence cycles (two of period 4).
 FLICKER_WINDOW = 8
+#: Frames per worst-1% window: the deepest temporal-layer period (L1T3, 4),
+#: which holds whole L1T2 periods and period-4 cadence cycles too. One
+#: window for every encoder, so A/B and anchor comparisons stay like for like.
+WORST_WINDOW = 4
 PULSE_GUARD_DB = 0.25
 #: Rate-controlled curves have 4 ladder points; a staged proxy keeps 3.
 BD_MIN_POINTS = 3
@@ -152,8 +168,12 @@ def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
     pairs = [i for i in range(1, len(keys)) if not keys[i] and not keys[i - 1]]
     steady_psnr = statistics.median(psnr_y[i] for i in steady)
     return {
-        "worst_psnr_y": worst_mean([psnr_y[i] for i in steady]),
-        "worst_vmaf_neg": worst_mean([vmaf_neg[i] for i in steady]),
+        "worst_psnr_y": worst_mean(window_means(psnr_y, keys, WORST_WINDOW)
+                                   or [psnr_y[i] for i in steady]),
+        "worst_vmaf_neg": worst_mean(window_means(vmaf_neg, keys, WORST_WINDOW)
+                                     or [vmaf_neg[i] for i in steady]),
+        "worst_frame_psnr_y": worst_mean([psnr_y[i] for i in steady]),
+        "worst_frame_vmaf_neg": worst_mean([vmaf_neg[i] for i in steady]),
         "flicker_psnr_y": window_flicker(psnr_y, keys),
         "flicker_frame_psnr_y": (sum(abs(psnr_y[i] - psnr_y[i - 1]) for i in pairs) / len(pairs)
                                  if pairs else 0.0),
@@ -173,17 +193,30 @@ def flicker_over_headroom(delta: float | None, anchor: list[dict],
     return delta - max(0.0, reference - anchor_level)
 
 
-def window_flicker(psnr_y: Sequence[float], keys: Sequence[bool]) -> float:
-    """Mean |change| of the mean PSNR-Y between consecutive whole
-    FLICKER_WINDOW-frame windows, counted from each key (key frames and a
-    trailing partial window left out); 0 when no two windows exist."""
+def key_runs(values: Sequence[float], keys: Sequence[bool], size: int) -> list[list[float]]:
+    """Per run of P frames between keys, the means of its whole `size`-frame
+    windows counted from the key (key frames and a trailing partial window
+    left out)."""
     starts = ([] if keys[0] else [-1]) + [i for i, key in enumerate(keys) if key]
-    steps = []
+    runs = []
     for n, start in enumerate(starts):
         end = starts[n + 1] if n + 1 < len(starts) else len(keys)
-        means = [statistics.fmean(psnr_y[i:i + FLICKER_WINDOW])
-                 for i in range(start + 1, end - FLICKER_WINDOW + 1, FLICKER_WINDOW)]
-        steps += [abs(b - a) for a, b in zip(means, means[1:])]
+        runs.append([statistics.fmean(values[i:i + size])
+                     for i in range(start + 1, end - size + 1, size)])
+    return runs
+
+
+def window_means(values: Sequence[float], keys: Sequence[bool], size: int) -> list[float]:
+    """Every whole `size`-frame window mean of [`key_runs`]."""
+    return [mean for run in key_runs(values, keys, size) for mean in run]
+
+
+def window_flicker(psnr_y: Sequence[float], keys: Sequence[bool]) -> float:
+    """Mean |change| of the mean PSNR-Y between consecutive whole
+    FLICKER_WINDOW-frame windows, counted from each key; 0 when no two
+    windows exist."""
+    steps = [abs(b - a) for means in key_runs(psnr_y, keys, FLICKER_WINDOW)
+             for a, b in zip(means, means[1:])]
     return sum(steps) / len(steps) if steps else 0.0
 
 
@@ -264,6 +297,9 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
         terms[f"low_{metric}"] = curve_bd(anchor, test, metric, True, min_points)
     for metric in WORST_METRICS:
         terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
+    for metric in WORST_FRAME_METRICS:
+        terms[f"bd_{metric}"] = (curve_bd(anchor, test, metric, min_points=min_points)
+                                 if all(metric in p for p in anchor + test) else None)
     terms["d_flicker_psnr_y"] = matched_delta(anchor, test, lambda p: p["flicker_psnr_y"])
     terms["d_flicker_guard_psnr_y"] = flicker_over_headroom(
         terms["d_flicker_psnr_y"], anchor, reference_flicker)
@@ -324,8 +360,8 @@ def compliance(per_clip: dict[str, dict]) -> dict:
 
 TERMS = ("quality", "quality_low",
          *(f"bd_{m}" for m in REPORTED_METRICS), *(f"low_{m}" for m in REPORTED_METRICS),
-         *(f"bd_{m}" for m in WORST_METRICS), "d_flicker_psnr_y", "d_flicker_guard_psnr_y",
-         "d_flicker_frame_psnr_y",
+         *(f"bd_{m}" for m in WORST_METRICS + WORST_FRAME_METRICS),
+         "d_flicker_psnr_y", "d_flicker_guard_psnr_y", "d_flicker_frame_psnr_y",
          "d_first_pulse_psnr_y", "d_periodic_pulse_psnr_y")
 
 
