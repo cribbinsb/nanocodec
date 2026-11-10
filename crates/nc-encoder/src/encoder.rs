@@ -54,7 +54,7 @@ use crate::refinement_gain::luma_mse;
 use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
-use crate::reuse::{ReuseFrame, ReuseTerm};
+use crate::reuse::{CodedFrame, ReuseFrame, ReuseTerm};
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::second_reference::{SecondReference, second_reference_enabled};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
@@ -247,7 +247,7 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence = configured_cadence(&config, &backend);
         let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
         let reuse = (PersistParams::from_overrides(&config.params).reuse >= 0.5)
-            .then(|| ReuseTerm::new(B::BLOCK_QP_LOG2));
+            .then(|| ReuseTerm::new(B::SUPPORTS_BLOCK_QP.then_some(B::BLOCK_QP_LOG2)));
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
@@ -1057,8 +1057,14 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.backend.commit_frame();
         if let Some(term) = self.reuse.as_mut() {
-            let (width, height) = (self.config.width, self.config.height);
-            term.observe(&self.dsp, coded_source, recon, width, height);
+            let coded = CodedFrame {
+                key,
+                sample_step: self.quantizer_steps
+                    [(plan.quantizer as usize).min(self.quantizer_steps.len() - 1)]
+                    * self.backend.rate_model().sample_step_scale,
+            };
+            let size = (self.config.width, self.config.height);
+            term.observe(&self.dsp, (coded_source, recon), size, coded);
         }
         if let Some(controller) = self.rate_control.as_mut() {
             if self.aq.is_some() {

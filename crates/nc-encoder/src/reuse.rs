@@ -12,10 +12,11 @@
 //!
 //! - **Target.** A cell's long-run quality is the better of what it has
 //!   achieved since its content last changed (`best`: the lowest error since
-//!   the source moved by more than that error) and what coding at the inter
-//!   level would deliver ([`expected_distortion`], `Δ²/12`). The first
-//!   restores content a later frame degraded; the second lifts content that
-//!   never was coded well (a starved first key).
+//!   the source moved by more than that error) and what coding it at the
+//!   inter level would deliver: the error of its last coding scaled by the
+//!   squared ratio of the steps (distortion grows with the squared step).
+//!   The first restores content a later frame degraded; the second lifts
+//!   content that never was coded well (a starved first key).
 //! - **Gate.** An inter frame refines a quantizer square while its still
 //!   cells together are worse than their targets, beyond their source's own
 //!   frame-to-frame change (sensor noise: a copy holds an earlier frame's).
@@ -43,7 +44,7 @@ use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 
-use crate::qp_cadence::QP_UNITS_PER_OCTAVE;
+use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
 /// QP units finer per octave of `1 + R` (reuse count): the step scales with
 /// `(1 + R)^(-1/2)` because λ is proportional to the squared step.
@@ -54,7 +55,8 @@ const CELL_LOG2: u8 = 3;
 const CELL: usize = 1 << CELL_LOG2;
 /// Samples per cell.
 const CELL_SAMPLES: f64 = (CELL * CELL) as f64;
-/// Mean squared error of a uniform quantiser per squared step (`Δ²/12`).
+/// Mean squared error of a uniform quantiser per squared step (`Δ²/12`):
+/// how fine a step stays above a cell's noise.
 const UNIFORM_NOISE_PER_SQUARED_STEP: f64 = 1. / 12.;
 /// Mean squared value per squared mean absolute value of a zero-mean
 /// Gaussian (`π/2`): turns a cell's frame-to-frame SAD into the mean
@@ -99,17 +101,31 @@ impl ReuseFrame<'_> {
     }
 }
 
+/// The coding of the frame just coded, for [`ReuseTerm::observe`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CodedFrame {
+    /// Whether every block was coded again (a key frame).
+    pub key: bool,
+    /// The frame quantizer's step in sample units.
+    pub sample_step: f64,
+}
+
 /// Per-cell reconstruction history of one stream.
 #[derive(Debug)]
 pub(crate) struct ReuseTerm {
-    /// log2 of the side, in cells, of a square sharing one quantizer.
-    square_log2: u8,
+    /// log2 of the side, in cells, of a square sharing one quantizer;
+    /// `None` for codecs with one quantizer per frame.
+    square_log2: Option<u8>,
     cols: usize,
     /// Mean squared luma error of every cell's reconstruction against its
     /// source after the last coded frame; empty before the first.
     error: Vec<f64>,
     /// The lowest such error since the cell's source last changed by more.
     best: Vec<f64>,
+    /// Error and sample step of every cell's last coding (key frames and
+    /// refinements; other inter frames copy still cells).
+    coded_error: Vec<f64>,
+    coded_step: Vec<f64>,
     /// Mean squared frame-to-frame change of every cell's source in the
     /// frame being coded.
     change: Vec<f64>,
@@ -119,13 +135,16 @@ pub(crate) struct ReuseTerm {
 
 impl ReuseTerm {
     /// A term for a codec coding one quantizer per aligned square of
-    /// `1 << block_qp_log2` luma samples (`CodecBackend::BLOCK_QP_LOG2`).
-    pub fn new(block_qp_log2: u8) -> Self {
+    /// `1 << block_qp_log2` luma samples (`CodecBackend::BLOCK_QP_LOG2`),
+    /// or (`None`) one per frame.
+    pub fn new(block_qp_log2: Option<u8>) -> Self {
         Self {
-            square_log2: block_qp_log2.saturating_sub(CELL_LOG2),
+            square_log2: block_qp_log2.map(|log2| log2.saturating_sub(CELL_LOG2)),
             cols: 0,
             error: Vec::new(),
             best: Vec::new(),
+            coded_error: Vec::new(),
+            coded_step: Vec::new(),
             change: Vec::new(),
             offsets: Vec::new(),
         }
@@ -165,11 +184,14 @@ impl ReuseTerm {
         if !measured || self.change.len() != runs.len() || cols == 0 {
             return;
         }
-        let level_distortion = expected_distortion(frame.sample_step);
-        let target = |cell: usize| self.best[cell].min(level_distortion);
-        // The best error is the minimum of noisy measurements: a copy is
-        // worse than it only beyond their spread.
-        let degraded_from = |cell: usize| (self.best[cell] * BEST_TOLERANCE).min(level_distortion);
+        // What coding the cell at the inter level would deliver.
+        let at_level = |cell: usize| {
+            self.coded_error[cell] * (frame.sample_step / self.coded_step[cell]).powi(2)
+        };
+        let target = |cell: usize| self.best[cell].min(at_level(cell));
+        // Both are noisy measurements (the best is a minimum of them): a
+        // copy is worse than its target only beyond their spread.
+        let degraded_from = |cell: usize| target(cell) * BEST_TOLERANCE;
         // A still cell's price: its reuse-weighted offset, never finer than
         // the step whose quantisation noise is its source's own noise.
         let price = |cell: usize| {
@@ -179,7 +201,7 @@ impl ReuseTerm {
             (reuse > 0 && offset < 0.).then_some(offset)
         };
         let rows = runs.len() / cols;
-        let side = 1usize << self.square_log2;
+        let side = 1usize << self.square_log2.unwrap_or(0);
         for row0 in (0..rows).step_by(side) {
             for col0 in (0..cols).step_by(side) {
                 let cells: Vec<(usize, f64)> = (row0..(row0 + side).min(rows))
@@ -189,9 +211,12 @@ impl ReuseTerm {
                     .filter_map(|cell| price(cell).map(|p| (cell, p)))
                     .collect();
                 if frame.key {
-                    // Keep each cell's target, at no more than its price.
+                    // Keep each cell's target, at no more than its price: the
+                    // step of its last coding scaled to the target error.
                     for (cell, price) in cells {
-                        let keep = offset_to(step_for_distortion(target(cell)), frame.sample_step);
+                        let keep_step = self.coded_step[cell]
+                            * (target(cell) / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
+                        let keep = offset_to(keep_step, frame.sample_step);
                         self.offsets[cell] = price.max(keep.min(0.));
                     }
                     continue;
@@ -210,17 +235,16 @@ impl ReuseTerm {
     }
 
     /// Measure every cell's reconstruction error after coding the planned
-    /// frame: the cells of the pre-analysis grid over `width` x `height`
-    /// visible luma samples. `source` and `recon` are the coded pictures,
-    /// which cover whole cells (the coded size is a multiple of the
-    /// smallest block), so an edge cell is measured over its padding too.
+    /// frame (`coded`): the cells of the pre-analysis grid over `width` x
+    /// `height` visible luma samples. `source` and `recon` are the coded
+    /// pictures, which cover whole cells (the coded size is a multiple of
+    /// the smallest block), so an edge cell is measured over its padding.
     pub fn observe(
         &mut self,
         dsp: &Dsp,
-        source: &Picture,
-        recon: &Picture,
-        width: usize,
-        height: usize,
+        (source, recon): (&Picture, &Picture),
+        (width, height): (usize, usize),
+        coded: CodedFrame,
     ) {
         let size = BlockSize::new(CELL, CELL).expect("8x8 is a block size");
         let (source, recon) = (
@@ -242,7 +266,18 @@ impl ReuseTerm {
         }
         if fresh {
             self.best.clone_from(&self.error);
+            self.coded_error.clone_from(&self.error);
+            self.coded_step.clear();
+            self.coded_step.resize(self.error.len(), coded.sample_step);
             return;
+        }
+        let per_block = self.square_log2.is_some() && self.offsets.len() == self.error.len();
+        for cell in 0..self.error.len() {
+            let offset = if per_block { self.offsets[cell] } else { 0. };
+            if coded.key || offset < 0. {
+                self.coded_error[cell] = self.error[cell];
+                self.coded_step[cell] = coded.sample_step * step_ratio(offset);
+            }
         }
         for (cell, (best, &error)) in self.best.iter_mut().zip(&self.error).enumerate() {
             // A source that moved by more than the best error makes that
@@ -274,11 +309,6 @@ fn offset_to(to: f64, from: f64) -> f64 {
 fn source_change(sad_prev: Option<u32>) -> f64 {
     let mean_abs = f64::from(sad_prev.unwrap_or(0)) / CELL_SAMPLES;
     GAUSSIAN_SQUARE_PER_SQUARED_ABS * mean_abs * mean_abs
-}
-
-/// Mean squared error of a block coded at `sample_step`.
-fn expected_distortion(sample_step: f64) -> f64 {
-    UNIFORM_NOISE_PER_SQUARED_STEP * sample_step * sample_step
 }
 
 /// The step whose expected distortion is `distortion`.
@@ -317,15 +347,21 @@ mod tests {
         }
     }
 
-    /// A term over `error.len()` cells that has seen `best` and now
-    /// measures `error`.
+    /// What coding at step 16 delivers in these tests (`Δ²/12`).
+    const LEVEL: f64 = 256. / 12.;
+
+    /// A term over `error.len()` cells that has seen `best`, last coded
+    /// every cell at step 16 with error [`LEVEL`], and now measures `error`.
     fn term(best: Vec<f64>, error: Vec<f64>) -> ReuseTerm {
+        let cells = error.len();
         ReuseTerm {
-            cols: error.len(),
-            change: vec![0.; error.len()],
+            cols: cells,
+            change: vec![0.; cells],
+            coded_error: vec![LEVEL; cells],
+            coded_step: vec![16.; cells],
             error,
             best,
-            ..ReuseTerm::new(0)
+            ..ReuseTerm::new(Some(0))
         }
     }
 
@@ -337,7 +373,7 @@ mod tests {
 
     #[test]
     fn inter_frames_refine_still_cells_worse_than_their_target() {
-        // Step 16: the level delivers 256/12 = 21.3.
+        // At step 16 the level delivers 21.3 (32.6 with the tolerance).
         let map = still(vec![3, 3, 3, 0]);
         let unchanged = pre(&[0; 4]);
         let frame = ReuseFrame {
@@ -380,8 +416,7 @@ mod tests {
         };
         // Best 21.3/4 needs half the step (-6, the price at reuse 3); best
         // 21.3/64 would need an eighth, more than the price allows.
-        let level = expected_distortion(16.);
-        let mut t = term(vec![level / 4., level / 64., 1.], vec![1.; 3]);
+        let mut t = term(vec![LEVEL / 4., LEVEL / 64., 1.], vec![1.; 3]);
         t.plan(&frame);
         let offsets = t.offsets();
         assert!((offsets[0] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
@@ -394,11 +429,15 @@ mod tests {
         let dsp = Dsp::new();
         let source = Picture::new(8, 8, 0).unwrap();
         let mut recon = Picture::new(8, 8, 0).unwrap();
-        let mut t = ReuseTerm::new(0);
+        let mut t = ReuseTerm::new(Some(0));
         let mut code = |t: &mut ReuseTerm, value: u8, change: f64| {
             recon.plane_mut(PlaneIndex::Y).view_mut().fill(value);
             t.change = vec![change];
-            t.observe(&dsp, &source, &recon, 8, 8);
+            let coded = CodedFrame {
+                key: false,
+                sample_step: 16.,
+            };
+            t.observe(&dsp, (&source, &recon), (8, 8), coded);
         };
         // Error 4, then a better 1: the best follows the minimum...
         code(&mut t, 2, 0.);

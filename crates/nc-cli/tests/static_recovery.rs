@@ -5,10 +5,11 @@
 //! rate dip), the copies stay poor unless the encoder notices and refines
 //! them. The reuse term of block AQ (`nc-encoder` `reuse.rs`) measures each
 //! block's reconstruction error every frame and refines still blocks that
-//! are worse than their reuse warrants. This test starves the first key on
-//! a half-static, half-moving picture under CBR, then gives the stream its
-//! normal rate, and checks that the static half returns to the quality of
-//! a stream that never was starved (and that without the term it does not).
+//! are worse than their long-run quality. This test codes a half-static,
+//! half-moving picture under CBR, starves one requested key in the middle
+//! (as a periodic key on a waterfall did in the browser demo), and checks
+//! that the static half returns to the quality of an undisturbed stream
+//! (and that without the term it does not).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -20,24 +21,23 @@ const HEIGHT: usize = 64;
 /// Columns of the static half (the moving half starts after it).
 const STATIC_WIDTH: usize = 56;
 const FRAMES: usize = 40;
-/// The normal target, and the starved one of the first (key) frame.
+/// The normal target, and the starved one of the requested key.
 const TARGET_BPS: u64 = 30_000;
 const STARVED_BPS: u64 = 4_000;
-/// First frame by which the static half must have recovered: a block
-/// counts as still after 8 static frames (`still.min_run`), and the first
-/// frame after that refines it. Measured (H.264 / AV1, static half PSNR-Y
-/// over frames 8-15): steady 42.0 / 41.9 dB, starved 41.8 / 42.0 dB,
-/// without the reuse term 31.8 / 37.8 dB.
-const RECOVERY_FRAME: usize = 8;
-/// Frames over which the static half's PSNR is compared.
-const WINDOW: usize = 8;
-/// Largest shortfall of the starved stream's static half from the recovery
-/// frame on, against the stream that never was starved.
+/// The requested key coded at the starved target.
+const STARVED_KEY: usize = 16;
+/// Frames after the starved key by which the static half must have
+/// recovered: its blocks were still before the key, so the first frame
+/// after it already refines them. Measured (H.264 / AV1, static half
+/// PSNR-Y): undisturbed 38.9 / 41.9 dB throughout; starved key 20.3 / 32.1
+/// dB, the frames after it 41.6-42.2 / 43.1 dB; without the reuse term
+/// 31.9-32.8 / 35.3 dB.
+const RECOVERY_FRAMES: usize = 1;
+/// Largest shortfall of the recovered static half against the undisturbed
+/// stream.
 const RECOVERED_DB: f64 = 0.5;
-/// Largest shortfall over the last frames: both streams keep refining as
-/// the blocks' measured reuse grows, the starved one a step behind (last 8
-/// frames: 44.5 vs 45.0 dB H.264, 45.9 vs 46.4 dB AV1).
-const TRAILING_DB: f64 = 0.75;
+/// Least shortfall that counts as degraded.
+const DEGRADED_DB: f64 = 3.;
 
 /// Frame `index`: a fixed texture on the left, a texture moving 3 samples
 /// per frame on the right (it takes the bits, as a waterfall does).
@@ -85,9 +85,9 @@ fn static_psnr(source: &Picture, recon: &Picture) -> f64 {
     10. * (255. * 255. / mse.max(1e-9)).log10()
 }
 
-/// Static-half PSNR of every frame, with the first frame coded at
-/// `first_bps` and the rest at the normal target.
-fn encode<B: CodecBackend>(codec: Codec, first_bps: u64, reuse: bool) -> Vec<f64> {
+/// Static-half PSNR of every frame; with `starve`, the frame `STARVED_KEY`
+/// is a requested key coded at the starved target, the rest at the normal.
+fn encode<B: CodecBackend>(codec: Codec, starve: bool, reuse: bool) -> Vec<f64> {
     // The rate controller's seed quantizer (the CLI's default).
     let quantizer = if codec == Codec::Av1 { 180 } else { 32 };
     let mut params = ParamOverrides::default();
@@ -106,15 +106,15 @@ fn encode<B: CodecBackend>(codec: Codec, first_bps: u64, reuse: bool) -> Vec<f64
         params,
     })
     .unwrap();
-    encoder
-        .set_rate_control(RateControlConfig::new(first_bps))
-        .unwrap();
+    let rate = |target| RateControlConfig::new(target);
+    encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
     (0..FRAMES)
         .map(|index| {
-            if index == 1 {
-                encoder
-                    .set_rate_control(RateControlConfig::new(TARGET_BPS))
-                    .unwrap();
+            if starve && index == STARVED_KEY {
+                encoder.set_rate_control(rate(STARVED_BPS)).unwrap();
+                encoder.request_keyframe();
+            } else if starve && index == STARVED_KEY + 1 {
+                encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
             }
             let source = frame(index);
             encoder.encode(&source);
@@ -123,44 +123,36 @@ fn encode<B: CodecBackend>(codec: Codec, first_bps: u64, reuse: bool) -> Vec<f64
         .collect()
 }
 
-/// Mean of `psnr` over the `WINDOW` frames from `first`.
-fn mean_from(psnr: &[f64], first: usize) -> f64 {
-    psnr[first..first + WINDOW].iter().sum::<f64>() / WINDOW as f64
-}
-
 fn check<B: CodecBackend>(codec: Codec) {
-    let steady = encode::<B>(codec, TARGET_BPS, true);
-    let starved = encode::<B>(codec, STARVED_BPS, true);
-    let stuck = encode::<B>(codec, STARVED_BPS, false);
+    let steady = encode::<B>(codec, false, true);
+    let starved = encode::<B>(codec, true, true);
+    let stuck = encode::<B>(codec, true, false);
     // The starved key really is degraded...
     assert!(
-        starved[0] < steady[0] - 5.,
+        starved[STARVED_KEY] < steady[STARVED_KEY] - DEGRADED_DB,
         "{codec:?}: key {:.2} vs {:.2} dB",
-        starved[0],
-        steady[0]
+        starved[STARVED_KEY],
+        steady[STARVED_KEY]
     );
     // ...without the reuse term the copies stay degraded...
-    let at = |psnr: &[f64]| mean_from(psnr, RECOVERY_FRAME);
-    assert!(
-        at(&stuck) < at(&steady) - 2.,
-        "{codec:?}: off {:.2} vs {:.2} dB",
-        at(&stuck),
-        at(&steady)
-    );
+    let after = STARVED_KEY + RECOVERY_FRAMES;
+    for index in after..FRAMES {
+        assert!(
+            stuck[index] < steady[index] - DEGRADED_DB,
+            "{codec:?} off, frame {index}: {:.2} vs {:.2} dB",
+            stuck[index],
+            steady[index]
+        );
+    }
     // ...and with it the static half recovers, and stays recovered.
-    assert!(
-        at(&starved) > at(&steady) - RECOVERED_DB,
-        "{codec:?}: {:.2} vs {:.2} dB",
-        at(&starved),
-        at(&steady)
-    );
-    let tail = |psnr: &[f64]| mean_from(psnr, FRAMES - WINDOW);
-    assert!(
-        tail(&starved) > tail(&steady) - TRAILING_DB,
-        "{codec:?}: last frames {:.2} vs {:.2} dB",
-        tail(&starved),
-        tail(&steady)
-    );
+    for index in after..FRAMES {
+        assert!(
+            starved[index] > steady[index] - RECOVERED_DB,
+            "{codec:?}, frame {index}: {:.2} vs {:.2} dB",
+            starved[index],
+            steady[index]
+        );
+    }
 }
 
 #[test]
