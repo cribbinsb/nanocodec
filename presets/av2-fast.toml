@@ -2,7 +2,12 @@
 # Fast's k 0.6 against our AV1 Fast (J_real board row). Levers ranked one by
 # one against the AV2 Default (proxy-4, 60 f; quality % for Jetson CPU %,
 # crowd/bodycam 720p CBR 600) and combined against AV1 Fast (proxy-6,
-# 150 f); evidence in docs/handoff/av2.md "AV2 Fast".
+# 150 f); evidence in docs/handoff/av2.md "AV2 Fast". J_real vs AV1 Fast:
+# TRAIN (18 clips) quality -5.7% full / -6.5% low, VAL (11 clips, full gate)
+# -6.1% / -8.3%, no guard either (periodic-key pulse -0.09 / -0.11 dB).
+# CPU vs AV1 Fast (crowd / bodycam 720p CBR 600, 150 f): Jetson
+# instructions 1.55x / 1.36x (cycles 1.44x / 1.31x); x86 1.51x / 1.50x
+# (static 1.60x). Default / Fast 1.45x / 1.58x (Jetson).
 #
 # AV1 Fast's search breadth where the quality cost is small: no cheap-
 # vector refinement (+0.5% for -6.0%) and AV1 Default's exact-rank margin

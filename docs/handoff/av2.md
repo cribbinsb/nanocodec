@@ -1391,6 +1391,12 @@ bundle. x86 callgrind (61 f, crowd / bodycam / static) F12 vs AV1 Fast
 the open guard (pan_jaad_0117 +27%, bodycam_antare; the Default already
 has +11% on pan_jaad_0117 against AV1 Fast).
 
+**av2-fast confirmed against AV1 Fast:** TRAIN (18 clips, 150 f) quality
+−5.7% full / −6.5% low, worst-1% Y −5.2% / NEG +1.6%, no guard, periodic
+pulse −0.09 dB; VAL (11 natural clips, full gate) −6.1% / −8.3%, worst-1%
+Y −8.7% / NEG −3.1%, no guard, pulse −0.11 dB (bodycam_airport has no
+paired curve; pan_jaad_0101 +2.2% the one worse clip).
+
 **The 1.2x target is not reachable with parameters at quality parity:**
 AV2 Default costs 2.1-2.25x AV1 Fast, and every bundle that reaches
 1.2-1.3x loses 6-10% J_real to AV1 Fast. Getting below ~1.4x needs
