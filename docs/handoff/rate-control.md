@@ -150,6 +150,59 @@ measurement fingerprint. Variance AQ (strength 1) loses on both metrics
 - Intra refresh under CBR: the refresh column costs about 17% of each
   frame's bits. That is a structural gap, not a budgeting bug.
 
+### Periodic-key collapse of static regions (2026-11-10, periodic-key agent, NOT landed)
+
+Bug (browser demo): after a periodic key, static regions drop and never
+recover. Repro: waterfall 360p15, 75-frame excerpt looped to 600 f, CBR
+300 kbps, 1 s buffer, key every 150. Left strip (x 0-63) AV1 30.8 dB before
+frame 150, 25.3 dB after, for good (H.264 the same).
+
+Cause, two parts:
+- Key sizing. The first key gets the 2.5x first-key boost (q120, 48.8 KB).
+  A periodic key resets the boost to 1x and is floored only at the inter
+  level minus `rate.key_level_offset` x static share; at q215 P frames that
+  is q166 (19.4 KB, 0.38 buffer). A *requested* key keeps whatever boost is
+  in force (the first key's 2.5x until the first periodic key) and gets no
+  amortized loan: that is why "Request keyframe" did not collapse in the
+  demo before frame 450.
+- No recovery. P frames at q215 cannot see the static strip's error: its
+  residual sits under the frame quantizer's dead zone, so skip copies the
+  bad key forever. `persist.still_boost` (max 8 QP) is far too weak (the
+  strip needs about -18 QP units).
+
+Branch `periodic-key` (worktree `~/nanocodec-data/worktrees/periodic-key`):
+- `reuse.rs` (`persist.reuse`, default on): per 8x8 cell, measured
+  reconstruction MSE after every frame; a still square is refined at the
+  reuse-weighted step (`-3·log2(1+R)`, R = still run capped at the next
+  scheduled key, never below the cell's noise step) when a coding made it
+  markedly worse (jump beyond the 3-sigma spread of a 64-sample MSE plus the
+  source's own frame-to-frame change) until restored; keys keep still cells
+  no worse than they are. The static skip is not taken on refined blocks.
+  `StillMap::runs` added. `persist.still_boost` removed.
+- One key path: every key after the first is sized by
+  `min(budget, inter level x frame reuse)` within the buffer/re-code/repayable
+  allowance; `rate.key_level_offset`, `rate.key_level_static_scaling`,
+  `rate.periodic_key_boost_scale` (and VVC's 0.7, AV2's 3) and `GopKey` /
+  `schedule_key` removed; every key's loan is amortized (realised size).
+- Test `crates/nc-cli/tests/static_recovery.rs`: a starved requested key
+  mid-stream on half-static content recovers within 0.5 dB on the next frame
+  (H.264 20.3 -> 41.6 dB vs 38.9 undisturbed; AV1 32.1 -> 43.1 vs 41.9;
+  without the term 31.9 / 35.3 dB).
+
+Results: looped waterfall fixed (AV1 strip 26.0 dB at the key, 32.7 dB the
+next frame, 32.3-32.6 per later GOP; H.264 29.2 -> 31.9; whole-frame
++0.1/+0.25 dB). But the TRAIN proxy-4 J_real screen (60 f, k 0.1) is WORSE:
+AV1 +4.6%, H.264 +2.9% (crowd/pan/static all worse; worst-1% +4..+10%),
+and +10% instructions (H.264 and AV1, static_cam22). The RC part alone
+(reuse off) is +0.8% AV1 / +0.3% H.264 with the realised loan and
+byte-identical with the nominal loan, so the reuse term is the cost. Earlier
+variants: an absolute reuse-weighted target (pure mb-tree) refined in a
+staircase as R grew (static_cam22 bursts, long static chirla -1.0 dB at equal
+rate); a best-error target re-refined a fifth of crowd_pp22_027's still cells
+every frame. Open: why restoring "jumps" still costs on pan/crowd (AV1
+64x64 pooling, block-QP syntax, ping-pong on cells a P decision keeps
+degrading); a realised-reuse bound on R broke the waterfall recovery.
+
 ### Start-up lookahead sizes the first key (2026-11-09, landed)
 
 The first key's 2.5x boost pays where the picture persists (crowd, static)
