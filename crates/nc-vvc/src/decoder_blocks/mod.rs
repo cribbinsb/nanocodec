@@ -27,7 +27,8 @@ mod initialization;
 mod inter_models;
 mod inter_prediction;
 mod prof;
-pub(crate) use prof::validate_refinement;
+mod refinement;
+pub(crate) use refinement::derive as derive_refinement;
 mod inter_syntax;
 mod intra_syntax;
 mod isp;
@@ -80,6 +81,9 @@ pub(super) struct Unit {
     isp: Option<crate::isp::Split>,
     sbt: Option<sbt::Sbt>,
     prof: bool,
+    smvd: bool,
+    bdof: bool,
+    dmvr: Vec<refinement::Region>,
     lfnst: u8,
     mts: u8,
     luma_mode: u8,

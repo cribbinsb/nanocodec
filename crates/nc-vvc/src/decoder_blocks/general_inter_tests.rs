@@ -58,6 +58,29 @@ fn official_general_inter_syntax() {
 #[test]
 #[ignore = "requires official corpus"]
 fn official_general_first_b_picture() {
+    decode_prefix(2, None);
+}
+
+#[test]
+#[ignore = "requires official corpus"]
+fn official_general_refined_b_pictures() {
+    let frames = std::env::var("NC_VVC_GENERAL_FRAMES").map_or(3, |v| v.parse().unwrap());
+    let expected = std::env::var("NC_VVC_PREFIX_HASH").map_or_else(
+        |_| {
+            assert_eq!(frames, 3);
+            assert_eq!(
+                std::env::var("NC_VVC_GENERAL_STREAM").unwrap_or_else(|_| "8b400_B_2".into()),
+                "8b400_B_2"
+            );
+            // Independent VVdeC output in display order: POC 0, 8, 16.
+            0x17e3_855e_53b1_6608
+        },
+        |value| u64::from_str_radix(&value, 16).unwrap(),
+    );
+    decode_prefix(frames, Some(expected));
+}
+
+fn decode_prefix(limit: usize, reference_hash: Option<u64>) {
     let name = std::env::var("NC_VVC_GENERAL_STREAM").unwrap_or_else(|_| "8b400_B_2".into());
     let root = std::env::var("NC_VVC_CORPUS")
         .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
@@ -75,7 +98,7 @@ fn official_general_first_b_picture() {
         if matches!(nal[1] >> 3, 0..=3 | 7..=10) {
             count += 1;
         }
-        if count == 2 {
+        if count == limit {
             break;
         }
     }
@@ -83,7 +106,7 @@ fn official_general_first_b_picture() {
     while let Some(picture) = decoder.next_output() {
         pictures.push(picture);
     }
-    assert_eq!(pictures.len(), 2);
+    assert_eq!(pictures.len(), limit);
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for picture in pictures {
         for plane in nc_common::PlaneIndex::ALL
@@ -99,12 +122,12 @@ fn official_general_first_b_picture() {
         }
     }
     // Independent streamed VVdeC output, POC 0 then POC 16.
-    let expected = match name.as_str() {
+    let expected = reference_hash.unwrap_or_else(|| match name.as_str() {
         "8b400_A_2" => 0xce5d_eec6_1029_afda,
         "8b400_B_2" => 0xa0a2_c709_227e_fffe,
         "8b420_A_2" => 0x28ff_398c_a163_7695,
         "8b420_B_2" => 0x6d7e_6ce8_20ef_0151,
         _ => panic!("unknown reference {name}"),
-    };
-    assert_eq!(hash, expected, "{name} first two pictures");
+    });
+    assert_eq!(hash, expected, "{name} first {limit} pictures");
 }

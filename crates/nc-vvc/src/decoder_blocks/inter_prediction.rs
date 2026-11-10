@@ -135,6 +135,28 @@ pub(super) fn precision(
     (luma, half, affine): (bool, bool, bool),
     out: &mut [i16],
 ) {
+    precision_window(
+        dsp,
+        reference,
+        ((x, y), size),
+        vector,
+        (luma, half, affine),
+        None,
+        out,
+    );
+}
+
+/// A DMVR window replicates the original merge prediction's filter support.
+/// Ordinary inter prediction borrows the plane directly whenever possible.
+pub(super) fn precision_window(
+    dsp: &Dsp,
+    reference: &nc_common::Plane,
+    ((x, y), size): ((usize, usize), (usize, usize)),
+    vector: Mv16,
+    (luma, half, affine): (bool, bool, bool),
+    bounds: Option<super::refinement::Bounds>,
+    out: &mut [i16],
+) {
     let filter = if luma && affine {
         Filter::VvcAffineLuma
     } else if luma {
@@ -152,17 +174,23 @@ pub(super) fn precision(
         y as i32 + (vector.y >> bits) - filter.before() as i32,
     );
     let (w, h) = (size.0 + filter.taps() - 1, size.1 + filter.taps() - 1);
-    if let Some(window) = reference.region(origin.0 as isize, origin.1 as isize, w, h) {
+    if let Some(window) = bounds
+        .is_none()
+        .then(|| reference.region(origin.0 as isize, origin.1 as isize, w, h))
+        .flatten()
+    {
         dsp.predict_high_precision(filter, size, &window, phases, luma && half, out);
     } else {
         let view = reference.view();
         let mut samples = vec![0; w * h];
         for (y, row) in samples.chunks_exact_mut(w).enumerate() {
-            let source =
-                view.row((origin.1 + y as i32).clamp(0, reference.height() as i32 - 1) as usize);
             for (x, pixel) in row.iter_mut().enumerate() {
-                *pixel =
-                    source[(origin.0 + x as i32).clamp(0, reference.width() as i32 - 1) as usize];
+                let (sx, sy) = super::refinement::clamp_position(
+                    (origin.0 + x as i32, origin.1 + y as i32),
+                    bounds,
+                    reference,
+                );
+                *pixel = view.row(sy)[sx];
             }
         }
         let window = PlaneView::new(&samples, w, w, h).unwrap();
@@ -217,6 +245,10 @@ pub(super) fn predict_unit(
                 }
             }
         }
+        return;
+    }
+    if !unit.dmvr.is_empty() || (unit.bdof && chroma == 0) {
+        super::refinement::predict(dsp, references, unit, plane, block, out);
         return;
     }
     if unit.affine_models.iter().all(Option::is_none) {

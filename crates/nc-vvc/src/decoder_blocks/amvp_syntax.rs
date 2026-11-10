@@ -3,7 +3,7 @@
 use super::{DecodeError, Inter, Parser, Reader, Result, Unit, inter_syntax::Prediction};
 use crate::decoder_headers::{ReferenceEntry, SliceHeader};
 impl Parser<'_> {
-    pub(super) fn amvp_syntax(&mut self, r: &mut Reader<'_>, unit: &Unit) -> Result<Inter> {
+    pub(super) fn amvp_syntax(&mut self, r: &mut Reader<'_>, unit: &mut Unit) -> Result<Inter> {
         let n = unit.node;
         let direction = if self.header.kind == 1 {
             1
@@ -46,6 +46,7 @@ impl Parser<'_> {
         } else {
             None
         };
+        unit.smvd = symmetric.is_some();
         let mut lists: [Option<Prediction>; 2] = [None; 2];
         for list in 0..2 {
             if direction & (1 << list) == 0 {

@@ -319,6 +319,17 @@ impl Decoder {
                 .temporal(poc, [&pocs[0], &pocs[1]], &header, sequence.ctu_log2)
                 .as_ref(),
         )?;
+        {
+            let pictures = pocs.each_ref().map(|list| references.pictures(list));
+            crate::decoder_blocks::derive_refinement(
+                &mut units,
+                &header,
+                poc,
+                [&pocs[0], &pocs[1]],
+                [&pictures[0], &pictures[1]],
+                &self.dsp,
+            );
+        }
         references.record_motion(crate::decoder_blocks::MotionField::new(
             &units,
             parameters.dimensions.map(|v| v as usize),
@@ -326,7 +337,6 @@ impl Decoder {
             pocs.clone(),
         ));
         let references = pocs.each_ref().map(|list| references.pictures(list));
-        crate::decoder_blocks::validate_refinement(&units, &header, poc, [&pocs[0], &pocs[1]])?;
         crate::decoder_blocks::inverse_residuals(&mut units, sequence, &header, &self.dsp);
         let mut picture = crate::decoder_blocks::reconstruct(
             &units,

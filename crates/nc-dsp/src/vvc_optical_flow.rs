@@ -1,5 +1,12 @@
 //! VVC prediction refinement arithmetic shared by decoder motion controllers.
 //! PROF follows BSD-Clear `VVdeC` `InterPrediction`; see `THIRD_PARTY.md`.
+pub(super) fn gradient(samples: &[i16], stride: usize, at: usize) -> [i32; 2] {
+    [
+        i32::from(samples[at + 1] >> 6) - i32::from(samples[at - 1] >> 6),
+        i32::from(samples[at + stride] >> 6) - i32::from(samples[at - stride] >> 6),
+    ]
+}
+
 impl crate::Dsp {
     /// Refine a 4×4 affine luma prediction from its padded 6×6 high-precision samples.
     /// Samples retain six fractional bits; integer reference samples supply the border.
@@ -19,8 +26,7 @@ impl crate::Dsp {
         );
         for (index, value) in out.iter_mut().enumerate() {
             let at = (index / 4 + 1) * 6 + index % 4 + 1;
-            let gx = i32::from(samples[at + 1] >> 6) - i32::from(samples[at - 1] >> 6);
-            let gy = i32::from(samples[at + 6] >> 6) - i32::from(samples[at - 6] >> 6);
+            let [gx, gy] = gradient(samples, 6, at);
             let correction =
                 (gx * corrections[index][0] + gy * corrections[index][1]).clamp(-8192, 8191);
             *value = (i32::from(samples[at]) + correction).clamp(-32768, 32767) as i16;

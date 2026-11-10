@@ -26,7 +26,7 @@ impl Field {
             let n = unit.node;
             for y in (n.y.div_ceil(8) * 8..n.y + n.height).step_by(8) {
                 for x in (n.x.div_ceil(8) * 8..n.x + n.width).step_by(8) {
-                    cells[y / 8 * stride + x / 8] = super::motion::at(unit, x, y);
+                    cells[y / 8 * stride + x / 8] = super::refinement::temporal(unit, x, y);
                 }
             }
         }

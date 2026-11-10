@@ -590,3 +590,9 @@ BSD-Clear VVdeC `CABACReader`, `UnitTools`, `TrQuant` and `InterPrediction`
 references. `nc-vvc/src/affine.rs` shares the model derivatives and normative
 bidirectional reference-area limit. Independent first-B-picture fingerprints
 are captured from VVdeC, with decoded output streamed into hashes.
+
+Decoder BDOF and DMVR in `nc-dsp/src/vvc_bdof.rs`, `vvc_dmvr.rs` and
+`nc-vvc/src/decoder_blocks/refinement.rs` use the same BSD-Clear VVdeC
+`InterPrediction`, `InterpolationFilter`, `RdCost` and `UnitTools` arithmetic
+references. The accompanying prepared prediction/search fixtures were captured
+from that pinned reference decoder; picture outputs are streamed into hashes.

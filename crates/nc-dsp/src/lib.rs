@@ -104,6 +104,8 @@ pub mod intra_prediction;
 mod vvc_deblock;
 pub use vvc_deblock::{vvc_deblock_chroma, vvc_deblock_luma};
 
+mod vvc_bdof;
+mod vvc_dmvr;
 mod vvc_lmcs;
 mod vvc_optical_flow;
 pub use vvc_lmcs::VvcLmcs;
