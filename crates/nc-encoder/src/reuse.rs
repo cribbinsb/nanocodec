@@ -7,8 +7,9 @@
 //! source or a rate dip all leave still content worse than the stream can
 //! afford, and nothing in ordinary mode decision notices (the residual of a
 //! copy sits under the frame quantizer's dead zone). This term measures
-//! every 8x8 cell's reconstruction error after every frame and makes the
-//! long-run quality a fixed point the encoder returns to:
+//! the reconstruction error of the 8x8 cells after every frame (on inter
+//! frames only in rows holding a still cell) and makes the long-run quality
+//! a fixed point the encoder returns to:
 //!
 //! - **Target.** A cell's long-run quality is the better of what it had
 //!   before a coding made it markedly worse (`restore`: the error before a
@@ -20,12 +21,13 @@
 //!   well (a starved first key). Slow drift is not a jump and is left
 //!   alone: refining it on `crowd_pp22_027` re-refined a fifth of the still
 //!   cells every frame (H.264 600 kbps: -0.55 dB at equal rate).
-//! - **Gate.** An inter frame refines a still cell once when it is worse
-//!   than its target beyond the measurement spread and its source's own
+//! - **Gate.** An inter frame refines a still cell when it is worse than
+//!   its target beyond the measurement spread and its source's own
 //!   frame-to-frame change (sensor noise: a copy holds an earlier frame's),
-//!   and its price step can still lower its error. What that one
-//!   refinement buys is what the cell is owed, so the cells are then
-//!   copied for free: the term costs nothing where nothing degraded.
+//!   when its price step can still lower its error, and at most once per
+//!   doubling of its reuse. Only the degraded cells get an offset (block AQ
+//!   averages them over the codec's quantizer square), so the term costs
+//!   nothing where nothing degraded.
 //! - **Price.** A block reused by `R` later frames carries its distortion
 //!   into each of them while its bits are paid once: minimising
 //!   `D·(1 + R) + λ·bits` is the frame's problem at `λ / (1 + R)`, and since

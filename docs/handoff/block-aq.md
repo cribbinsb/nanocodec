@@ -16,24 +16,27 @@ terms are off by default; the reuse term (`persist.reuse`, below) is on.
 - `nc-encoder/src/persistence.rs`: per cell, a moving average
   (`persist.memory`) of the motion-search error per sample; offset
   `persist.strength * (log2 error - frame mean)`. Past frames only; key
-  frames keep the history. (`persist.still_boost`, a hand-set offset for
-  still cells, is gone: the reuse term replaces it with a measured one.)
-- `nc-encoder/src/reuse.rs`: the reuse term. A still block reused by `R`
-  later frames minimises `D·(1+R) + λ·bits` at `λ/(1+R)`: step
-  `/ sqrt(1+R)`, `-3·log2(1+R)` QP units. `R` = the block's still run
-  (`StillMap::runs`: a block still for `r` frames is expected to stay still
-  `r` more), capped at the frames to the next scheduled key. The encoder
-  measures each 8x8 cell's reconstruction MSE after every frame; an inter
-  frame applies the offset to a quantizer square only while its still cells
-  are worse than `Δ²/12` at their reuse-weighted step plus their source's
-  own frame-to-frame change (`π/2·(SAD/64)²`, the noise no copy removes).
-  Keys apply it ungated; codecs without block QP (VVC) give a key the
-  offset of the mean weight `-3·log2(mean(1+R))` instead. The static skip
-  (`try_static_skip`) is not taken on a block coded finer than the frame:
-  it proves a zero residual only at the frame quantizer.
-  Regression test: `crates/nc-cli/tests/static_recovery.rs` (a starved key
-  on half-static content recovers within 0.5 dB in 8 frames, H.264 and
-  AV1).
+  frames keep the history.
+- `nc-encoder/src/reuse.rs`: the reuse term (on). Each frame the encoder
+  measures the reconstruction MSE of the 8x8 cells in rows holding a still
+  cell (every cell on keys). A still cell is *degraded* when a coding made
+  its error jump beyond the 3-sigma spread of a 64-sample MSE plus its
+  source's own frame-to-frame change (`π/2·(SAD/64)²`, the noise no copy
+  removes); it is then owed its earlier error until restored or its source
+  moves by more than that error. A degraded cell (or one worse than its
+  last coding would be at the inter level: a starved key) is refined at its
+  price, `-3·log2(1+R)` QP units (λ/(1+R); R = its still run, capped at the
+  next scheduled key; never below its noise step), once per doubling of R
+  and only where that step can lower its error. Only degraded cells get an
+  offset; block AQ averages offsets over the codec's quantizer square. Keys
+  give every still cell the step that keeps its current error, within its
+  price; codecs without block QP (VVC) give a key the cells' mean offset.
+  Frames with no offset skip block AQ entirely (`BlockAq::active`). The
+  static skip is not taken on a block coded finer than the frame (it proves
+  a zero residual only at the frame quantizer). `persist.still_boost` (a
+  hand-set still offset) is gone. Regression test:
+  `crates/nc-cli/tests/static_recovery.rs`. History and numbers:
+  `rate-control.md`, "Periodic-key collapse of static regions".
 - AV1 (`nc-av1/src/backend/delta_q.rs`): `delta_q_present`, `delta_q_res` 0,
   no `delta_lf` (AV1 §5.9.17/18), `delta_qindex` at the first block of each
   superblock (§5.11.12). Enabled only when AQ or the stress test is on, so
