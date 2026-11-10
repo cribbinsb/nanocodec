@@ -41,3 +41,6 @@ quant.trellis = 0
 # Intra sub-partitions are a Default quality arm (key pictures +26.6% x86
 # instructions); not screened for Fast.
 vvc.isp = 0
+# The adaptive loop filter is a Default quality arm (APS filters, +16.5%
+# weighted CPU); not screened for Fast.
+vvc.alf = 0

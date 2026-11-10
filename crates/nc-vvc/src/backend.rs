@@ -481,6 +481,23 @@ impl CodecBackend for VvcBackend {
         // drift (chirla -0.17 / -0.04 / -0.04 dB by thirds, pan_bdd -0.01).
         // docs/handoff/vvc.md "vvc-quality3".
         ("vvc.isp", 1.0),
+        // Luma ALF with each picture's own APS filters (`alf_aps.rs`): the
+        // bank's CTBs decided on their exact error change plus a quarter of
+        // the detail (AC energy) filtering removes; no fixed sets, none in
+        // all-skip P CTUs, statistics every 4th row. Staged J_real (k 0.1,
+        // dCPU +16.5%: x86 +12.1% P instructions, Jetson +15% / +22% cycles
+        // crowd / bodycam, weighted 2:1): proxy-6 BETTER, J_real -2.9%
+        // (full -4.7%, low -4.4%; PSNR-YUV -4.2%, NEG -3.5%, MS-SSIM -6.4%,
+        // worst-1% NEG +0.1%), 0/6 clips worse, pulse -0.11 dB. VAL proxy-5:
+        // BETTER, J_real -4.3% (full -6.2%, low -5.6%), no guard. Long GOP
+        // (one key, full gate): every third better (pan_bdd +0.2..+0.3 dB,
+        // chirla +0.1..+0.3). Without the detail term the worst-1% NEG
+        // guard tripped (+3.3%). docs/handoff/vvc.md "vvc-depquant-alf".
+        ("vvc.alf", 1.0),
+        ("vvc.alf_fixed_sets", 0.0),
+        ("vvc.alf_skip_unchanged", 1.0),
+        ("vvc.alf_stats_row_step", 4.0),
+        ("vvc.alf_detail_weight", 0.25),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

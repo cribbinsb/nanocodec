@@ -1,5 +1,79 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
+
+Worktree `~/nanocodec-data/worktrees/vvc-depquant-alf`, frozen binaries and logs in
+`~/nanocodec-data/work/vvc-depquant-alf/` (`bins/`, `logs/`; `tools/probe.py BIN CLIP KBPS
+FRAMES ARGS` PSNR at a CBR target, `tools/rt.sh` recon / ours / VVdeC / FFmpeg md5,
+`tools/cost.py BIN 'a=1,b=2' ...` tune instruction cost, `tools/perframe.py` per-frame Y / NEG /
+bits of two configurations, `tools/longgop.sh`). Jetson: `work/vvc-depquant-alf/w/*` jperf
+wrappers, source `~/nanocodec-tools/src/vvc-depquant-alf`.
+
+**What** (`alf_aps.rs`, `alf.rs`): each picture may signal its own luma filter bank in a prefix
+APS (`aps_adaptation_parameter_set_id` 0, luma only, no clipping, one APS per slice; every
+picture carries the bank it uses, so a lost picture never breaks a later one). Encoder:
+per-class Wiener filters of the per-CTB tap-sum statistics (Cholesky, small ridge), classes
+merged greedily among grid neighbours (direction x activity) by squared error + λ x
+coefficient bits, best bank size kept, coefficients rounded and refined +-1; a second round
+re-derives from the CTBs that chose the bank. Once the estimate picks a bank, every candidate
+CTB is filtered and decided on its **exact** error change (`vvc.alf_exact_decision`) plus
+`vvc.alf_detail_weight` x the AC energy (8x8 n·variance) the filter removes; chosen CTBs are
+copied from that pass. Syntax: `sh_num_alf_aps_ids_luma` / `sh_alf_aps_id_luma`,
+`alf_use_aps_flag` (context init 46). **Our decoder (for Astra)**: `decoder.rs` accepts prefix
+APS NALs on the canonical path (parsed by `decoder_headers::Adaptation`, re-exported
+`AdaptationData`; anything beyond our subset is Unsupported), stores banks by id
+(`alf_banks`), `slice_alf` parses the slice's ALF syntax. VVdeC + FFmpeg + ours bit-exact
+(`adaptive_loop_filter_matches_standard_decoders`: CTU 32/64, QP 27/37/45, APS +-fixed sets
++-exact; full-gate probes and the long-GOP runs).
+
+**Default** (`DEFAULT_PARAMS`): `vvc.alf` 1, `alf_fixed_sets` 0, `alf_skip_unchanged` 1,
+`alf_stats_row_step` 4, `alf_detail_weight` 0.25. VVC Fast pins `vvc.alf = 0`.
+- Staged TRAIN J_real (k 0.1, dCPU +16.5%; `logs/screen-c7d25.log`): proxy-4 AMBIGUOUS (J -1.3%,
+  quality -3.0%), proxy-6 **BETTER, J_real -2.9%** (full -4.7%, low -4.4%; PSNR-YUV -4.2%, NEG
+  -3.5%, MS-SSIM -6.4%, worst-1% Y -1.6%, NEG +0.1%), 0/6 clips worse, pulse -0.11 dB.
+- VAL (`logs/screen-c7d25-val.log`): val-proxy-5 **BETTER, J_real -4.3%** (full -6.2%, low
+  -5.6%; bodycam_airport -18%, static -5.3%, lowlight -3.8%, crowd -2.2%, pan -1.6%; pan_bdd
+  worst-1% NEG +11.7%), no guard, pulse +0.01 dB. (The screen stops at val-proxy-5; the
+  all-natural-clips stage was not run.)
+- Long GOP (`logs/longgop-c7.log`, one key, full gate, Y by thirds, off vs on): pan_bdd 900 f
+  33.02/28.12/31.35 vs 33.33/28.37/31.56, chirla 900 f 36.81/38.46/37.93 vs 37.12/38.69/38.02,
+  antare 250 f at 105 kbps 34.64/33.94/31.81 vs 34.89/34.44/32.12: no drift.
+- CPU of the adopted form: x86 tune cost P 202.9 -> 227.4 M (+12.1%), key +1.6%; Jetson jperf 40 f
+  CBR 300 cycles +15.2% crowd / +22.1% bodycam. Our decoder: x86 +6%, Jetson cycles +10.8% /
+  +9.3% (30 f, CBR 300).
+
+| Variant (x86 P M, COST_CLIPS; base 202.9) | x86 | Jetson crowd / bodycam | Notes |
+|---|---|---|---|
+| fixed sets only (old `vvc.alf` 1) | 249.1 (+22.8%) | | stats every 2nd row, all CTBs |
+| APS + fixed, row 2 | 258.7 (+27.5%) | +30.8% / +32.1% | full search |
+| APS, fixed 0, skip 1, row 4, estimate only | 229.8 (+13.3%) | +11.7% / +16.3% | proxy-4 WORSE: J +2.0% (crowd/pan worse, w1% NEG +5.2) |
+| + exact decision (adopted, + detail 0.25) | 227.4 (+12.1%) | +15.2% / +22.1% | see above |
+| + row 8 | 226.6 (+11.7%) | +13.9% / +20.1% | -0.04..-0.06 dB luma vs row 4 |
+| + `alf_skip_unchanged` 2 (no-luma-residual CTUs too) | 226.7 | | -0.01..-0.04 dB |
+
+Findings:
+- Fixed sets alone gain 1-2% of the error; per-class Wiener filters 5-50x more on P pictures
+  (an in-encoder oracle on the same statistics). Merging only neighbours in class order lost
+  0.02-0.04 dB; grid neighbours equal any-pair merging at a quarter of the solves.
+- Sampled statistics turn ALF on where it hurts (decisions at 4-row sampling: crowd_mot20_02
+  -0.08 dB luma vs off); the exact decision fixes it, and an estimate gate on which CTBs to
+  filter exactly keeps only ~88% of the gain at 70% of the filtering: not worth it.
+- Wiener filtering trades NEG for PSNR by smoothing (antare 105 kbps: Y +0.3..0.8 dB, NEG
+  -2..-6 per frame at equal bits); the detail term at 0.25 keeps NEG (and improved J), at 1 it
+  removes most of the PSNR gain.
+- Where the CPU goes (x86 crowd P frame, +26 M): filtering every candidate CTB 10.8 M
+  (`filter_row` 7.5, `filter_ctb` glue 3.3), decision glue 5.8, Laplacians 2.5, copies 2.7, Gram
+  1.5, Wiener 1.3. Jetson kernels (`nc-checkasm --bench`, 64x4): NEON `filter_row` 1120 ns vs
+  AVX2 148 (smlal by lane: 48 per 16 samples vs 12 `vpmaddwd`), NEON Gram 2.3x scalar only.
+- Next (ALF): a 4-row NEON filter kernel (coefficient vectors built once per block row), a
+  transposed NEON Gram, chroma ALF / CC-ALF (VVenC's oracle -5.7% includes them), reusing the
+  previous picture's bank (fewer APS bits at low rates), clipping (non-linear ALF keeps detail).
+- **DepQuant not pursued**: it already runs only on the coded block (as the trellis), yet costs
+  +107% x86 (a Viterbi with per-block allocation and f32 template work) and its quality is
+  mixed (crowd -0.24 dB); AV2's TCQ found the final-only form loses its gain (trials need the
+  dependent levels). The VVenC oracle puts it at -2.1% on top of RDOQ: ALF had the larger payoff.
+
+
 ## vvc-affine2 (2026-11-10): affine planning, batched sub-block MC, gates (affine stays off)
 
 Worktree `~/nanocodec-data/worktrees/vvc-affine2`, target `targets/vvc-affine2`,

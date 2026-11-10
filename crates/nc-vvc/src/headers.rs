@@ -79,7 +79,7 @@ pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
 /// The optional coding tools a stream's SPS enables.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tools {
-    /// `sps_alf_enabled_flag` (luma, fixed filter sets: `alf.rs`).
+    /// `sps_alf_enabled_flag` (luma: fixed sets or APS filters, `alf.rs`).
     pub alf: bool,
     /// `sps_isp_enabled_flag` (intra sub-partitions: `isp.rs`).
     pub isp: bool,
