@@ -958,10 +958,11 @@ impl SliceDecoder<'_, '_> {
     ) {
         let references =
             crate::intra::References::new(self.picture, Some(self.motion), PlaneIndex::Y, cu, cu);
+        let mut predictor = crate::isp::Predictor::new(&references, cu, split, coding.intra_mode);
         for (index, part) in crate::isp::parts(cu, split).into_iter().enumerate() {
-            let previous = crate::isp::previous_in(self.picture, cu, split, index);
-            let pred =
-                crate::isp::prediction(&references, cu, split, index, coding.intra_mode, &previous);
+            let pred = predictor.predict(self.dsp, index, |region| {
+                crate::isp::previous_in(self.picture, cu, split, region)
+            });
             recon::store(
                 self.dsp,
                 self.picture,

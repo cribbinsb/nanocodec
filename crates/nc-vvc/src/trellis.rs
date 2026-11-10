@@ -153,8 +153,7 @@ impl<'a> RateModel<'a> {
 
     /// The block's coefficient-group grid: columns and rows.
     fn group_grid(&self) -> (usize, usize) {
-        let group_side = GROUP_SIZE.isqrt();
-        (self.size.0 / group_side, self.size.1 / group_side)
+        crate::scan::group_grid(self.size.0, self.size.1)
     }
 
     fn group_is_coded(&self, state: &ContextState, gx: usize, gy: usize) -> bool {
@@ -430,6 +429,16 @@ macro_rules! place_tables {
 }
 
 place_tables!(
+    (1, 16, P1X16),
+    (1, 32, P1X32),
+    (2, 8, P2X8),
+    (2, 16, P2X16),
+    (2, 32, P2X32),
+    (8, 2, P8X2),
+    (16, 1, P16X1),
+    (16, 2, P16X2),
+    (32, 1, P32X1),
+    (32, 2, P32X2),
     (4, 4, P4X4),
     (4, 8, P4X8),
     (4, 16, P4X16),

@@ -429,6 +429,8 @@ fn intra_sub_partitions_match_standard_decoders() {
             for qp in [22, 37] {
                 let mut c = config_ctu(width, height, qp, ctu);
                 c.params.set("vvc.isp", 1.);
+                // P-picture intra CUs too (8x8 to 32x32 sub-partitions).
+                c.params.set("vvc.isp_inter", 1.);
                 let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
                 let mut decoder = nc_vvc::Decoder::new();
                 let mut stream = Vec::new();

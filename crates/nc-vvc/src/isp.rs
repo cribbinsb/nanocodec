@@ -38,10 +38,14 @@ impl Split {
 /// for 4x8 and 8x4 CUs, which our quadtree never makes).
 pub(crate) const PARTS: usize = 4;
 
-/// log2 of the smallest sub-partition side we make: 4-sample strips of a
-/// 16x16 CU (an 8x8 CU's 2-sample ones would predict 4 wide and transform
-/// 2 wide, §8.4.5.1, which we do not implement).
-const MIN_PART_LOG2: u8 = 2;
+/// The narrowest prediction region (§8.4.5.1 `predRegDiffFromTB`): columns
+/// narrower than this (an 8x8 CU's 2-wide ones) are predicted in pairs, as
+/// one region this wide, from the reconstruction before the pair.
+const MIN_REGION_WIDTH: usize = 4;
+
+/// The luma deblocking grid (§8.8.3.3): edges between sub-partitions off it
+/// (inside an 8x8 CU's 2-sample strips or columns) are not filtered.
+pub(crate) const DEBLOCK_GRID: usize = 4;
 
 /// Whether CU `cu` signals `intra_subpartitions_mode_flag` (§7.3.11.5:
 /// no side above `MaxTbSizeY`, more than 16 samples).
@@ -49,14 +53,20 @@ pub(crate) fn signalled(cu: &Block) -> bool {
     cu.log2_width.max(cu.log2_height) <= MAX_TB_LOG2 && cu.log2_width + cu.log2_height > 4
 }
 
-/// Whether our encoder and decoder split CU `cu` (see [`MIN_PART_LOG2`]).
-pub(crate) fn supported(cu: &Block) -> bool {
-    signalled(cu) && cu.is_square() && cu.log2_size() >= MIN_PART_LOG2 + 2
+/// Whether our encoder and decoder split CU `cu`: every square CU that
+/// signals the flag, except that with MTS enabled (`mts`) an 8x8 CU's
+/// 2-sample sub-partitions are not made (their implicit DST-VII side has no
+/// forward kernel here; MTS is off in every preset).
+pub(crate) fn supported(cu: &Block, mts: bool) -> bool {
+    signalled(cu) && cu.is_square() && (!mts || cu.log2_size() >= MIN_MTS_LOG2)
 }
+
+/// The smallest CU whose sub-partitions are at least 4 a side.
+const MIN_MTS_LOG2: u8 = 4;
 
 /// The sub-partitions of `cu` in decoding order.
 pub(crate) fn parts(cu: &Block, split: Split) -> [Block; PARTS] {
-    debug_assert!(supported(cu));
+    debug_assert!(supported(cu, false));
     std::array::from_fn(|i| match split {
         Split::Horizontal => Block::rect(
             cu.x,
@@ -146,33 +156,6 @@ pub(crate) fn code_luma_flag_count(
     io.bin(&mut c.cbf_y_isp[usize::from(previous)], coded)
 }
 
-/// The edges of sub-partition `index` of `cu`: `cu_refs` are the CU's own
-/// references (from the reconstruction before the CU), `previous` the
-/// previous sub-partition's reconstructed last row (strips) or column
-/// (columns). The edges are `refW` = nCbW + nTbW and `refH` = nCbH + nTbH
-/// long (§8.4.5.2).
-fn edges(
-    cu_refs: &References,
-    cu: &Block,
-    split: Split,
-    index: usize,
-    previous: &[u8],
-) -> (Vec<i32>, Vec<i32>, i32) {
-    let part = parts(cu, split)[index];
-    let other_available = match split {
-        Split::Horizontal => cu.x != 0,
-        Split::Vertical => cu.y != 0,
-    };
-    edges_for_part(
-        cu_refs.raw_edges(),
-        cu,
-        &part,
-        split,
-        previous,
-        other_available,
-    )
-}
-
 /// Reference continuation shared by subset and general ISP reconstruction.
 pub(crate) fn edges_for_part(
     (top, left, corner): (&[i32], &[i32], i32),
@@ -220,59 +203,131 @@ pub(crate) fn edges_for_part(
     }
 }
 
-/// The luma prediction of sub-partition `index` of `cu` in direction `mode`.
-pub(crate) fn prediction(
-    cu_refs: &References,
-    cu: &Block,
-    split: Split,
-    index: usize,
-    mode: u8,
-    previous: &[u8],
-) -> Vec<u8> {
-    let part = parts(cu, split)[index];
-    let (top, left, corner) = edges(cu_refs, cu, split, index, previous);
-    let mut out = vec![0; part.area()];
-    nc_dsp::vvc_isp_predict(
-        (part.width(), part.height()),
-        mode,
-        &top,
-        &left,
-        corner,
-        &mut out,
-    );
-    out
+/// The prediction region of sub-partition `part` (§8.4.5.1
+/// `predRegDiffFromTB`): the part itself, or the [`MIN_REGION_WIDTH`]-wide
+/// column holding it.
+fn region(part: &Block) -> Block {
+    if part.width() >= MIN_REGION_WIDTH {
+        return *part;
+    }
+    let log2 = MIN_REGION_WIDTH.ilog2() as u8;
+    Block::rect(
+        part.x & !(MIN_REGION_WIDTH - 1),
+        part.y,
+        log2,
+        part.log2_height,
+    )
 }
 
-/// The previous sub-partition's line that sub-partition `index` reads:
-/// row `part.y - 1` (strips) or column `part.x - 1` (columns) of `cu`'s
-/// reconstruction `samples` (`width` per row).
-fn previous_line(samples: &[u8], width: usize, cu: &Block, split: Split, index: usize) -> Vec<u8> {
-    if index == 0 {
-        return Vec::new();
+/// The luma predictions of one ISP CU's sub-partitions, in decoding order:
+/// each region is predicted from the CU's own references and the
+/// reconstructed line before it (§8.4.5.2.8), once, however many
+/// sub-partitions share it.
+pub(crate) struct Predictor<'a> {
+    references: &'a References,
+    cu: Block,
+    split: Split,
+    mode: u8,
+    /// The last region predicted and its samples.
+    region: Option<(Block, Vec<u8>)>,
+}
+
+impl<'a> Predictor<'a> {
+    /// The predictor of `cu`'s sub-partitions `split` in direction `mode`;
+    /// `references` are the CU's (from the reconstruction before it).
+    pub(crate) fn new(references: &'a References, cu: &Block, split: Split, mode: u8) -> Self {
+        Self {
+            references,
+            cu: *cu,
+            split,
+            mode,
+            region: None,
+        }
     }
-    let part = parts(cu, split)[index];
+
+    /// The prediction of sub-partition `index`. `previous` gives the
+    /// reconstructed line a region reads (see [`previous_line`]); it is
+    /// called only when a new region starts after the first.
+    pub(crate) fn predict(
+        &mut self,
+        dsp: &Dsp,
+        index: usize,
+        previous: impl FnOnce(&Block) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let (cu, split) = (self.cu, self.split);
+        let part = parts(&cu, split)[index];
+        let region = region(&part);
+        if self.region.as_ref().is_none_or(|(r, _)| *r != region) {
+            let first = region.x == cu.x && region.y == cu.y;
+            let line = if first { Vec::new() } else { previous(&region) };
+            let other_available = match split {
+                Split::Horizontal => cu.x != 0,
+                Split::Vertical => cu.y != 0,
+            };
+            let (top, left, corner) = edges_for_part(
+                self.references.raw_edges(),
+                &cu,
+                &region,
+                split,
+                &line,
+                other_available,
+            );
+            let mut samples = vec![0; region.area()];
+            dsp.vvc_intra_predict_isp(
+                (cu.width(), cu.height()),
+                (region.width(), region.height()),
+                self.mode,
+                &top,
+                &left,
+                corner,
+                &mut samples,
+            );
+            self.region = Some((region, samples));
+        }
+        let (region, samples) = self.region.as_ref().expect("predicted above");
+        if *region == part {
+            return samples.clone();
+        }
+        let offset = part.x - region.x;
+        samples
+            .chunks_exact(region.width())
+            .flat_map(|row| &row[offset..offset + part.width()])
+            .copied()
+            .collect()
+    }
+}
+
+/// The reconstructed line before prediction region `region` of `cu`: row
+/// `region.y - 1` (strips) or column `region.x - 1` (columns) of `cu`'s
+/// reconstruction `samples` (`width` per row).
+fn previous_line(
+    samples: &[u8],
+    width: usize,
+    cu: &Block,
+    split: Split,
+    region: &Block,
+) -> Vec<u8> {
     match split {
         Split::Horizontal => {
-            let row = part.y - cu.y - 1;
+            let row = region.y - cu.y - 1;
             samples[row * width..(row + 1) * width].to_vec()
         }
         Split::Vertical => {
-            let column = part.x - cu.x - 1;
+            let column = region.x - cu.x - 1;
             samples.chunks_exact(width).map(|row| row[column]).collect()
         }
     }
 }
 
 /// [`previous_line`] read from the picture being reconstructed.
-pub(crate) fn previous_in(picture: &Picture, cu: &Block, split: Split, index: usize) -> Vec<u8> {
-    let view = picture
-        .plane(PlaneIndex::Y)
-        .region(cu.x as isize, cu.y as isize, cu.width(), cu.height())
-        .unwrap();
-    let samples: Vec<u8> = (0..cu.height())
-        .flat_map(|y| view.row(y).to_vec())
-        .collect();
-    previous_line(&samples, cu.width(), cu, split, index)
+pub(crate) fn previous_in(picture: &Picture, cu: &Block, split: Split, region: &Block) -> Vec<u8> {
+    let view = picture.plane(PlaneIndex::Y).view();
+    match split {
+        Split::Horizontal => view.row(region.y - 1)[cu.x..cu.x + cu.width()].to_vec(),
+        Split::Vertical => (cu.y..cu.y + cu.height())
+            .map(|y| view.row(y)[region.x - 1])
+            .collect(),
+    }
 }
 
 /// The RD cost of coding `cu`'s luma with sub-partitions `split` in
@@ -298,9 +353,11 @@ pub(crate) fn cost(
     let mut samples = vec![0u8; cu.area()];
     let mut coded = [false; PARTS];
     let mut distortion = 0u64;
+    let mut predictor = Predictor::new(cu_refs, cu, split, mode);
     for (index, part) in parts(cu, split).into_iter().enumerate() {
-        let previous = previous_line(&samples, width, cu, split, index);
-        let mut pred = prediction(cu_refs, cu, split, index, mode, &previous);
+        let mut pred = predictor.predict(dsp, index, |region| {
+            previous_line(&samples, width, cu, split, region)
+        });
         let levels = recon::quantize_rect(
             dsp,
             source,
@@ -356,10 +413,16 @@ mod tests {
         assert_eq!(strips[1], Block::rect(32, 72, 5, 3));
         let columns = parts(&cu, Split::Vertical);
         assert_eq!(columns[3], Block::rect(56, 64, 3, 5));
-        assert!(supported(&cu));
-        assert!(supported(&Block::square(0, 0, 4)) && !supported(&Block::square(0, 0, 3)));
+        assert!(supported(&cu, false));
+        assert!(supported(&Block::square(0, 0, 3), false));
+        assert!(
+            supported(&Block::square(0, 0, 4), true) && !supported(&Block::square(0, 0, 3), true)
+        );
         assert!(signalled(&Block::square(0, 0, 3)));
         assert!(!signalled(&Block::square(0, 0, 2)) && !signalled(&Block::square(0, 0, 6)));
+        let columns = parts(&Block::square(8, 0, 3), Split::Vertical);
+        assert_eq!(columns[3], Block::rect(14, 0, 1, 3));
+        assert_eq!(region(&columns[3]), Block::rect(12, 0, 2, 3));
     }
 
     #[test]

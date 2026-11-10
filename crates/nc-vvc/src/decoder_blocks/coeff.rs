@@ -478,6 +478,16 @@ mod tests {
     use crate::cabac::CabacWriter;
 
     #[test]
+    fn luma_scans_match_the_encoder_tables() {
+        let narrow = [(1, 16), (1, 32), (2, 8), (2, 16), (2, 32)];
+        for (width, height) in narrow.into_iter().chain(narrow.map(|(w, h)| (h, w))) {
+            let scan = Scan::new(width, height);
+            assert_eq!(scan.positions, crate::scan::rect_positions(width, height));
+            assert_eq!(scan.groups, crate::scan::rect_groups(width, height));
+        }
+    }
+
+    #[test]
     fn rectangular_scans_cover_the_effective_transform() {
         for width in [2, 4, 8, 16, 32, 64] {
             for height in [2, 4, 8, 16, 32, 64] {

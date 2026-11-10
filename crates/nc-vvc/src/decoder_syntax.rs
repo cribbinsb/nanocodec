@@ -55,7 +55,7 @@ pub(crate) fn block(
     }
     if intra {
         coding.isp = crate::isp::code_split(r, c, tools.isp, &cu, None)?;
-        if coding.isp.is_some() && !crate::isp::supported(&cu) {
+        if coding.isp.is_some() && !crate::isp::supported(&cu, tools.mts.is_some()) {
             return Err(DecodeError::Unsupported(
                 "VVC intra sub-partitions of this size",
             ));

@@ -6,8 +6,11 @@
 //! `log2(height) + 6` after the columns at 8-bit, so a square block gives
 //! exactly HEVC's forward transform. The DCT-II bases nest: row `k` of the
 //! `N`-point basis is row `k * 32 / N` of the 32-point one, restricted to
-//! its first `N` samples. A plain matrix product (no butterflies): only
-//! rectangular blocks use it; squares keep the shared HEVC kernels.
+//! its first `N` samples (the 2-point basis included). A one-sample side
+//! has no transform (§8.7.4.1), so a 1-wide block is one column pass at
+//! `log2(height) - 1`, which the row pass's gain of 128 reproduces. A
+//! plain matrix product (no butterflies): only rectangular blocks use it;
+//! squares keep the shared HEVC kernels.
 use super::DCT32;
 
 /// Largest transform side.
@@ -18,25 +21,30 @@ const MAX_SIDE: usize = 32;
 ///
 /// # Panics
 ///
-/// If a side is not 4, 8, 16 or 32, or a slice is shorter than the block.
+/// If a side is not a power of two up to 32, the block has fewer than 16
+/// samples, or a slice is shorter than the block.
 pub(crate) fn forward(width: usize, height: usize, residual: &[i16], out: &mut [i32]) {
-    assert!([4, 8, 16, 32].contains(&width) && [4, 8, 16, 32].contains(&height));
+    let side = |n: usize| n.is_power_of_two() && n <= MAX_SIDE;
+    assert!(side(width) && side(height) && width * height >= MIN_SAMPLES);
     let area = width * height;
     assert!(residual.len() >= area && out.len() >= area);
-    let row_shift = width.ilog2() - 1;
-    let column_shift = height.ilog2() + 6;
     let mut rows = [0i32; MAX_SIDE * MAX_SIDE];
     for (y, samples) in residual[..area].chunks_exact(width).enumerate() {
         for k in 0..width {
-            let basis = &DCT32[k * MAX_SIDE / width][..width];
-            let sum: i32 = basis
-                .iter()
-                .zip(samples)
-                .map(|(&b, &r)| i32::from(b) * i32::from(r))
-                .sum();
-            rows[k * height + y] = round_shift(sum, row_shift);
+            rows[k * height + y] = if width == 1 {
+                i32::from(samples[0]) * UNTRANSFORMED_GAIN
+            } else {
+                let basis = &DCT32[k * MAX_SIDE / width][..width];
+                let sum: i32 = basis
+                    .iter()
+                    .zip(samples)
+                    .map(|(&b, &r)| i32::from(b) * i32::from(r))
+                    .sum();
+                round_shift(sum, width.ilog2() - 1)
+            };
         }
     }
+    let column_shift = height.ilog2() + 6;
     for k in 0..height {
         let basis = &DCT32[k * MAX_SIDE / height][..height];
         for x in 0..width {
@@ -51,7 +59,16 @@ pub(crate) fn forward(width: usize, height: usize, residual: &[i16], out: &mut [
     }
 }
 
+/// The smallest block (a 4x4, or an intra sub-partition's 1x16 or 2x8).
+const MIN_SAMPLES: usize = 16;
+/// The row pass's gain on a one-sample row (no transform there): twice the
+/// basis' 64, standing in for the missing `log2(width) - 1` = -1 shift.
+const UNTRANSFORMED_GAIN: i32 = 128;
+
 fn round_shift(value: i32, shift: u32) -> i32 {
+    if shift == 0 {
+        return value;
+    }
     (value + (1 << (shift - 1))) >> shift
 }
 
@@ -86,7 +103,19 @@ mod tests {
         // residual back to within the rounding a square block of the same
         // span shows (32x32: 4, 8x8: 1).
         let dsp = Dsp::new();
-        for (width, height) in [(32, 16), (16, 32), (32, 8), (8, 32), (16, 4), (4, 16)] {
+        for (width, height) in [
+            (32, 16),
+            (16, 32),
+            (32, 8),
+            (8, 32),
+            (16, 4),
+            (4, 16),
+            (8, 2),
+            (2, 8),
+            (32, 2),
+            (1, 16),
+            (32, 1),
+        ] {
             let input = residual(width, height);
             let mut coefficients = vec![0; width * height];
             forward(width, height, &input, &mut coefficients);
@@ -94,7 +123,8 @@ mod tests {
             let mut levels = vec![0; width * height];
             dsp.vvc_quantize_from(&coefficients, &quantizer, &mut levels);
             let mut back = vec![0; width * height];
-            dsp.vvc_inverse_dct(width, height, &levels, 4, false, &mut back);
+            let kinds = [crate::VvcTransformKind::Dct2; 2];
+            dsp.vvc_inverse_primary((width, height), kinds, &levels, 4, false, &mut back);
             for (a, b) in input.iter().zip(&back) {
                 assert!(
                     (i32::from(*a) - b).abs() <= 3,

@@ -333,7 +333,9 @@ fn quantize_into(
         height.ilog2() as u8,
         quant.rounding_512ths,
     );
-    let size = BlockSize::new(width, height).unwrap();
+    let Some(size) = BlockSize::new(width, height) else {
+        return quantize_narrow(dsp, source, prediction, quant, search, scratch);
+    };
     // Most inter blocks are proven zero from the residual's SAD alone, before
     // any residual or transform work (HEVC's `pre_transform_zero_limit`).
     let zero_limit = u64::from(quantizer.largest_zero_coefficient());
@@ -371,6 +373,23 @@ fn quantize_into(
     if !coded {
         return false;
     }
+    finish_levels(dsp, (width, height), quant, &quantizer, search, scratch)
+}
+
+/// The levels of the forward coefficients in `scratch` (a `width` x
+/// `height` block): dependent quantisation's search, or the plain
+/// quantiser, shaving, the trellis and sign hiding; false when every level
+/// is zero.
+fn finish_levels(
+    dsp: &nc_dsp::Dsp,
+    (width, height): (usize, usize),
+    quant: Quant,
+    quantizer: &VvcQuantizer,
+    search: Option<LevelSearch<'_>>,
+    scratch: &mut QuantScratch,
+) -> bool {
+    let samples = width * height;
+    let coefficients = &scratch.coefficients[..samples];
     let levels = &mut scratch.levels[..samples];
     if let Some(LevelSearch::Dependent(search)) = &search {
         let nearest = VvcQuantizer::rect(quant.qp as u8, width.ilog2() as u8, height.ilog2() as u8);
@@ -383,7 +402,7 @@ fn quantize_into(
             (width, height),
         );
     }
-    if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
+    if dsp.vvc_quantize_from(coefficients, quantizer, levels) == 0 {
         return false;
     }
     let size = (width, height);
@@ -395,21 +414,53 @@ fn quantize_into(
         let Some(last) = previous_nonzero(levels, size, coded, samples) else {
             return false;
         };
-        let Some(chosen) = search.quantize(
-            block,
-            coefficients,
-            &quantizer,
-            quant.qp,
-            levels,
-            size,
-            last,
-        ) else {
+        let Some(chosen) =
+            search.quantize(block, coefficients, quantizer, quant.qp, levels, size, last)
+        else {
             return false;
         };
         coded = chosen;
     }
-    hide_signs(coefficients, levels, size, coded, &quantizer);
+    hide_signs(coefficients, levels, size, coded, quantizer);
     true
+}
+
+/// [`quantize_into`] of the one- or two-sample-wide luma blocks of intra
+/// sub-partitions, which the dispatched residual kernels do not take: the
+/// residual in scalar (a few such blocks per CU), then the forward
+/// transform and the levels as any rectangle's.
+#[inline(never)]
+fn quantize_narrow(
+    dsp: &nc_dsp::Dsp,
+    source: &PlaneView<'_>,
+    prediction: &PlaneView<'_>,
+    quant: Quant,
+    search: Option<LevelSearch<'_>>,
+    scratch: &mut QuantScratch,
+) -> bool {
+    let (width, height) = (prediction.width(), prediction.height());
+    let samples = width * height;
+    for y in 0..height {
+        let row = source.row(y).iter().zip(prediction.row(y));
+        for (out, (&s, &p)) in scratch.residual[y * width..][..width].iter_mut().zip(row) {
+            *out = i16::from(s) - i16::from(p);
+        }
+    }
+    let coefficients = &mut scratch.coefficients[..samples];
+    forward_selected(
+        dsp,
+        quant.transform,
+        (width, height),
+        &scratch.residual[..samples],
+        coefficients,
+    );
+    let quantizer = VvcQuantizer::rect_with_rounding(
+        quant.qp as u8,
+        width.ilog2() as u8,
+        height.ilog2() as u8,
+        quant.rounding_512ths,
+    );
+    finish_levels(dsp, (width, height), quant, &quantizer, search, scratch)
 }
 
 /// The forward transform of a block by `selection` (one resolving to a
@@ -428,6 +479,10 @@ fn forward_selected(
     if kinds == [VvcTransformKind::Dct2; 2] && size.0 == size.1 {
         let tx = nc_dsp::HevcTransform::dct(size.0.ilog2() as u8).unwrap();
         dsp.hevc_forward(tx, residual, size.0, coefficients);
+    } else if size.0.min(size.1) < MIN_KERNEL_SIDE {
+        // Intra sub-partitions 1 or 2 wide: DCT-II only (`isp::supported`).
+        debug_assert_eq!(kinds, [VvcTransformKind::Dct2; 2]);
+        dsp.vvc_forward_dct(size.0, size.1, residual, coefficients);
     } else {
         dsp.vvc_forward_primary(size, kinds, residual, coefficients);
     }
@@ -555,18 +610,22 @@ pub(crate) fn shave_isolated_ones(
 }
 
 /// The coefficient groups (by scan order index, one bit each) that may hold
-/// a nonzero level. Built once per block from each group's four contiguous
+/// a nonzero level. Built once per block from each group's contiguous
 /// raster rows, which is much cheaper than walking scan positions; a set bit
 /// may go stale when a level is zeroed (walks then simply find nothing).
 #[derive(Clone, Copy)]
 pub(crate) struct CodedGroups(u64);
 
-/// The side of a coefficient group, and the widest coded block.
+/// The side of a coefficient group of a block at least 4 a side, and the
+/// widest coded block.
 const GROUP_SIDE: usize = 4;
 const MAX_SIDE: usize = 32;
 
 impl CodedGroups {
     pub(crate) fn of(levels: &[i32], (width, height): (usize, usize)) -> Self {
+        if width < GROUP_SIDE || height < GROUP_SIDE {
+            return Self::of_narrow(levels, (width, height));
+        }
         let columns = width / GROUP_SIDE;
         // Each band of four rows ORs its rows together (contiguous, so it
         // vectorises, with no early exit to defeat that), then each group of
@@ -593,6 +652,21 @@ impl CodedGroups {
             .enumerate()
             .fold(0, |mask, (index, &group)| {
                 mask | (raster >> group & 1) << index
+            });
+        Self(mask)
+    }
+
+    /// [`Self::of`] for the one- or two-sample-wide blocks of intra
+    /// sub-partitions, from the scan (few and small).
+    fn of_narrow(levels: &[i32], (width, height): (usize, usize)) -> Self {
+        let positions = crate::scan::rect_positions(width, height);
+        let mask = positions
+            .as_chunks::<{ crate::scan::GROUP_SIZE }>()
+            .0
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, group)| {
+                mask | u64::from(group.iter().any(|&p| levels[p] != 0)) << index
             });
         Self(mask)
     }
@@ -886,6 +960,9 @@ const SMALL_SAMPLES: usize = 64;
 const MEDIUM_SAMPLES: usize = 256;
 
 /// [`add_rect_scaled`] with buffers of `N` samples, at least the block's.
+/// The narrowest side the dispatched transform and residual kernels take.
+const MIN_KERNEL_SIDE: usize = 4;
+
 fn add_rect_sized<const N: usize>(
     dsp: &nc_dsp::Dsp,
     prediction: &mut PlaneViewMut<'_>,
@@ -903,17 +980,21 @@ fn add_rect_sized<const N: usize>(
         dependent,
         &mut wide[..samples],
     );
+    let Some(size) = BlockSize::new(width, height) else {
+        // Intra sub-partitions 1 or 2 wide: a few samples, in scalar.
+        for (y, residual) in wide[..samples].chunks_exact(width).enumerate() {
+            for (sample, &r) in prediction.row_mut(y).iter_mut().zip(residual) {
+                *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
+            }
+        }
+        return;
+    };
     // Within ±23040 as for squares (`add_sized`).
     let mut residual = [0i16; N];
     for (out, &value) in residual.iter_mut().zip(&wide[..samples]) {
         *out = value as i16;
     }
-    dsp.add_residual(
-        BlockSize::new(width, height).unwrap(),
-        prediction,
-        &residual[..samples],
-        width,
-    );
+    dsp.add_residual(size, prediction, &residual[..samples], width);
 }
 
 #[cfg(test)]
@@ -922,8 +1003,19 @@ mod tests {
 
     #[test]
     fn coded_groups_mark_exactly_the_groups_with_levels() {
-        for &(width, height) in &[(4, 4), (8, 4), (4, 32), (16, 8), (32, 32)] {
+        let sizes = [
+            (4, 4),
+            (8, 4),
+            (4, 32),
+            (16, 8),
+            (32, 32),
+            (2, 8),
+            (16, 2),
+            (1, 32),
+        ];
+        for &(width, height) in &sizes {
             let groups = crate::scan::rect_groups(width, height);
+            let (gw, gh) = crate::scan::group_shape(width, height);
             for seed in 0..40u32 {
                 let mut state = seed.wrapping_mul(2_654_435_761) | 1;
                 let levels: Vec<i32> = (0..width * height)
@@ -940,9 +1032,9 @@ mod tests {
                     .collect();
                 let coded = CodedGroups::of(&levels, (width, height));
                 for (index, &group) in groups.iter().enumerate() {
-                    let (x, y) = (group % (width / 4) * 4, group / (width / 4) * 4);
-                    let nonzero = (y..y + 4)
-                        .any(|row| levels[row * width + x..][..4].iter().any(|&v| v != 0));
+                    let (x, y) = (group % (width / gw) * gw, group / (width / gw) * gh);
+                    let nonzero = (y..y + gh)
+                        .any(|row| levels[row * width + x..][..gw].iter().any(|&v| v != 0));
                     assert_eq!(coded.contains(index), nonzero, "{width}x{height} {seed}");
                 }
             }

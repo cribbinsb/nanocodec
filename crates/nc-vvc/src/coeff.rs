@@ -32,8 +32,8 @@ impl Bins for Reader<'_> {
     }
 }
 
-/// Coefficients of one 4x4 coefficient group (§7.3.11.11).
-const GROUP_SIZE: usize = 16;
+/// Coefficients of one luma coefficient group (§7.3.11.11).
+use crate::scan::GROUP_SIZE;
 /// Coefficient groups of the largest (32x32) transform block.
 const MAX_GROUPS: usize = 64;
 
@@ -299,13 +299,14 @@ fn remainder(io: &mut impl Bins, value: u32, rice: u32) -> Result<u32> {
 /// cheaper than walking a sparse block's scan backwards), then its last
 /// nonzero position.
 fn last_significant(source: &[i32], (width, height): (usize, usize), scan: &[usize]) -> usize {
-    let columns = width / 4;
+    let (gw, gh) = crate::scan::group_shape(width, height);
+    let columns = width / gw;
     let groups = crate::scan::rect_groups(width, height);
     // Branch-free per group: the OR of its sixteen levels.
     let coded = |group: usize| {
-        let (x, y) = (group % columns * 4, group / columns * 4);
-        (y..y + 4)
-            .flat_map(|row| &source[row * width + x..][..4])
+        let (x, y) = (group % columns * gw, group / columns * gh);
+        (y..y + gh)
+            .flat_map(|row| &source[row * width + x..][..gw])
             .fold(0, |any, &v| any | v)
             != 0
     };
@@ -414,7 +415,8 @@ pub(crate) fn code(
     code_rect(io, c, source, (side, side), ch)
 }
 
-/// [`code`] of a `width` x `height` block (each side 4 to 32).
+/// [`code`] of a `width` x `height` block (each side 4 to 32, or a luma
+/// intra sub-partition 1 or 2 wide or high).
 pub(crate) fn code_rect(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -466,9 +468,12 @@ pub(crate) fn emit_rect(
     coded.expect("an encoder's levels are valid");
 }
 
-/// Whether a `width` x `height` transform block is one we code.
+/// Whether a `width` x `height` transform block is one we code: sides 4
+/// to 32, or the narrow luma blocks of intra sub-partitions (at least
+/// sixteen samples).
 fn is_coded_size(width: usize, height: usize) -> bool {
-    [4, 8, 16, MAX_SIDE].contains(&width) && [4, 8, 16, MAX_SIDE].contains(&height)
+    let side = |n: usize| n.is_power_of_two() && n <= MAX_SIDE;
+    side(width) && side(height) && width * height >= GROUP_SIZE
 }
 
 /// [`Levels`]' area for a `side`-square block.
@@ -488,7 +493,7 @@ fn walk<const AREA: usize>(
     let last = last_position(io, c, source, (width, height), ch, scan)?;
     let mut values = Levels::<AREA>::new(width, height);
     let groups = crate::scan::rect_groups(width, height);
-    let (columns, rows) = (width / 4, height / 4);
+    let (columns, rows) = crate::scan::group_grid(width, height);
     let mut significant = [false; MAX_GROUPS];
     let mut budget = context_bin_budget(width * height);
     // §7.3.11.11 `QState`, from 0 at the last position; a group skipped by

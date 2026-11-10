@@ -11,7 +11,6 @@ mod generic;
 mod isp;
 mod mip;
 pub(crate) mod rectangular;
-pub use isp::vvc_isp_predict;
 
 /// Supported VVC intra pixel predictors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

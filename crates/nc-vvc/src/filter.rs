@@ -281,7 +281,7 @@ fn luma_edge(
 
 /// The luma edges between the intra sub-partitions `split` of `cu`
 /// narrower than a grid cell (§8.8.3.3: transform block edges on the
-/// 4-sample grid, intra strength 2, luma only), on the 8 lines from row
+/// 4-sample grid, intra strength 2, luma only, one sample each side), on the 8 lines from row
 /// `y` (vertical edges), or all of them on the CU's first row band
 /// (horizontal edges).
 fn sub_partition_edges(
@@ -294,15 +294,22 @@ fn sub_partition_edges(
     const INTRA_STRENGTH: u8 = 2;
     let tc = tc(qp, INTRA_STRENGTH);
     let beta = BETA[qp as usize];
+    // An 8x8 CU's 2-sample sub-partitions meet off the grid between grid
+    // edges: only the grid ones are filtered.
+    let on_grid = |part: &&nc_encoder::Block| {
+        (part.x - cu.x).is_multiple_of(crate::isp::DEBLOCK_GRID)
+            && (part.y - cu.y).is_multiple_of(crate::isp::DEBLOCK_GRID)
+    };
     let parts = crate::isp::parts(cu, split);
+    let inner = parts[1..].iter().filter(on_grid);
     match (split, horizontal) {
         (crate::isp::Split::Vertical, false) => {
-            for part in &parts[1..] {
+            for part in inner {
                 narrow_luma_edge(picture, (part.x, y), false, beta, tc);
             }
         }
         (crate::isp::Split::Horizontal, true) if y == cu.y => {
-            for part in &parts[1..] {
+            for part in inner {
                 for x in (cu.x..cu.x + cu.width()).step_by(EDGE_LINES) {
                     narrow_luma_edge(picture, (x, part.y), true, beta, tc);
                 }

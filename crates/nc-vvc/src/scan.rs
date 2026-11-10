@@ -1,15 +1,32 @@
 //! H.266 §9.3 grouped diagonal coefficient scans, prepared at compile time.
 //!
 //! Like HEVC's cached scans, these tables keep syntax traversal out of the
-//! per-candidate allocation path. Every emitted transform block (4 to 32
-//! samples a side, square or rectangular) uses 4x4 groups (§7.3.11.11:
-//! `log2SbW` = `log2SbH` = 2 when both sides are at least 4).
+//! per-candidate allocation path. Transform blocks with both sides at least
+//! 4 (up to 32, square or rectangular) use 4x4 groups (§7.3.11.11:
+//! `log2SbW` = `log2SbH` = 2); the one- and two-sample-wide luma blocks of
+//! intra sub-partitions use 1x16 / 2x8 groups (or their transposes), so a
+//! luma group always holds sixteen coefficients.
 
-/// Coefficients of one 4x4 coefficient group: [`positions`] visits the
-/// groups in [`groups`] order, this many positions each.
+/// Coefficients of one coefficient group: [`rect_positions`] visits the
+/// groups in [`rect_groups`] order, this many positions each.
 pub(crate) const GROUP_SIZE: usize = 16;
-/// Side of a coefficient group.
-const GROUP_SIDE: usize = 4;
+
+/// The width and height of a `width` x `height` luma block's coefficient
+/// groups (§7.3.11.11 `log2SbW`, `log2SbH`: 4x4 unless a side is below 4,
+/// then that side's width and sixteen samples in all).
+pub(crate) const fn group_shape(width: usize, height: usize) -> (usize, usize) {
+    match (width, height) {
+        (1 | 2, _) => (width, GROUP_SIZE / width),
+        (_, 1 | 2) => (GROUP_SIZE / height, height),
+        _ => (4, 4),
+    }
+}
+
+/// The coefficient-group grid of a `width` x `height` block: columns, rows.
+pub(crate) const fn group_grid(width: usize, height: usize) -> (usize, usize) {
+    let (gw, gh) = group_shape(width, height);
+    (width / gw, height / gh)
+}
 
 /// The up-right diagonal scan of a `width` x `height` array (§6.5.3):
 /// anti-diagonals from the top-left, each from bottom-left to top-right.
@@ -30,20 +47,20 @@ const fn diagonal<const N: usize>(width: usize, height: usize) -> [usize; N] {
 }
 
 /// The positions of a `width` x `height` block, group by group in
-/// `groups` order (the diagonal scan of the `width / 4` x `height / 4`
-/// group grid), each group in its own 4x4 diagonal order.
+/// `groups` order (the diagonal scan of its [`group_grid`]), each group in
+/// its own diagonal order.
 const fn grouped<const N: usize>(width: usize, height: usize, groups: &[usize]) -> [usize; N] {
     assert!(N == width * height);
-    let local: [usize; GROUP_SIZE] = diagonal(GROUP_SIDE, GROUP_SIDE);
-    let columns = width / GROUP_SIDE;
+    let (gw, gh) = group_shape(width, height);
+    let local: [usize; GROUP_SIZE] = diagonal(gw, gh);
+    let columns = width / gw;
     let mut order = [0; N];
     let mut index = 0;
     while index < N {
         let group = groups[index / GROUP_SIZE];
         let within = local[index % GROUP_SIZE];
-        order[index] = (group / columns * GROUP_SIDE + within / GROUP_SIDE) * width
-            + group % columns * GROUP_SIDE
-            + within % GROUP_SIDE;
+        order[index] =
+            (group / columns * gh + within / gw) * width + group % columns * gw + within % gw;
         index += 1;
     }
     order
@@ -65,14 +82,14 @@ const fn inverse<const N: usize>(scan: &[usize; N]) -> [usize; N] {
 macro_rules! scans {
     ($(($w:literal, $h:literal, $groups:ident, $positions:ident, $indices:ident)),* $(,)?) => {
         $(
-            const $groups: [usize; ($w / GROUP_SIDE) * ($h / GROUP_SIDE)] =
-                diagonal($w / GROUP_SIDE, $h / GROUP_SIDE);
+            const $groups: [usize; $w * $h / GROUP_SIZE] =
+                diagonal(group_grid($w, $h).0, group_grid($w, $h).1);
             const $positions: [usize; $w * $h] = grouped($w, $h, &$groups);
             const $indices: [usize; $w * $h] = inverse(&$positions);
         )*
 
         /// The coefficient groups of a `width` x `height` block in coding
-        /// order, as raster indices of its `width / 4`-wide group grid.
+        /// order, as raster indices of its [`group_grid`].
         pub(crate) const fn rect_groups(width: usize, height: usize) -> &'static [usize] {
             match (width, height) {
                 $(($w, $h) => &$groups,)*
@@ -101,6 +118,16 @@ macro_rules! scans {
 }
 
 scans!(
+    (1, 16, G1X16, S1X16, I1X16),
+    (1, 32, G1X32, S1X32, I1X32),
+    (2, 8, G2X8, S2X8, I2X8),
+    (2, 16, G2X16, S2X16, I2X16),
+    (2, 32, G2X32, S2X32, I2X32),
+    (8, 2, G8X2, S8X2, I8X2),
+    (16, 1, G16X1, S16X1, I16X1),
+    (16, 2, G16X2, S16X2, I16X2),
+    (32, 1, G32X1, S32X1, I32X1),
+    (32, 2, G32X2, S32X2, I32X2),
     (4, 4, G4X4, S4X4, I4X4),
     (4, 8, G4X8, S4X8, I4X8),
     (4, 16, G4X16, S4X16, I4X16),
@@ -135,20 +162,25 @@ mod tests {
             positions(4),
             [0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15]
         );
-        for width in [4, 8, 16, 32] {
-            for height in [4, 8, 16, 32] {
-                let scan = rect_positions(width, height);
-                for (index, &position) in scan.iter().enumerate() {
-                    assert_eq!(rect_indices(width, height)[position], index);
-                }
-                let mut sorted = scan.to_vec();
-                sorted.sort_unstable();
-                assert_eq!(sorted, (0..width * height).collect::<Vec<_>>());
-                for group in scan.as_chunks::<GROUP_SIZE>().0 {
-                    let origin = group[0];
-                    assert!(group.iter().all(|&p| p / width / 4 == origin / width / 4
-                        && p % width / 4 == origin % width / 4));
-                }
+        let narrow = [(1, 16), (1, 32), (2, 8), (2, 16), (2, 32)];
+        let sizes = [4, 8, 16, 32]
+            .into_iter()
+            .flat_map(|w| [4, 8, 16, 32].map(|h| (w, h)))
+            .chain(narrow)
+            .chain(narrow.map(|(w, h)| (h, w)));
+        for (width, height) in sizes {
+            let (gw, gh) = group_shape(width, height);
+            let scan = rect_positions(width, height);
+            for (index, &position) in scan.iter().enumerate() {
+                assert_eq!(rect_indices(width, height)[position], index);
+            }
+            let mut sorted = scan.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..width * height).collect::<Vec<_>>());
+            for group in scan.as_chunks::<GROUP_SIZE>().0 {
+                let origin = group[0];
+                assert!(group.iter().all(|&p| p / width / gh == origin / width / gh
+                    && p % width / gw == origin % width / gw));
             }
         }
     }

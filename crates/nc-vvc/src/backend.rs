@@ -64,7 +64,7 @@ nc_encoder::param_group! {
             "with vvc.dep_quant, a further multiple of that λ on key pictures (as vvc.trellis_key_lambda_scale)",
         // Default off until screened (docs/handoff/vvc.md "ISP").
         isp: 0.0, [0.0, 1.0],
-            "1 enables intra sub-partitions (sps_isp_enabled_flag): 32x32 intra CUs may code their luma as four strips or columns, each predicted from the one before (every intra CU from 8x8 then codes the mode flag): sharper intra, a second RD pass per such CU",
+            "1 enables intra sub-partitions (sps_isp_enabled_flag): intra CUs from 8x8 may code their luma as four strips or columns, each predicted from the one before: sharper intra, a second RD pass per such CU",
         isp_inter: 0.0, [0.0, 1.0],
             "with vvc.isp, 1 also tries sub-partitions on intra CUs of P pictures (they still code the flag): more search",
         isp_modes: 1.0, [1.0, 2.0],
@@ -1759,7 +1759,7 @@ impl VvcBackend {
         reconstruction: &Picture,
     ) -> (u8, Option<crate::isp::Split>) {
         if !self.tools.isp
-            || !crate::isp::supported(block)
+            || !crate::isp::supported(block, self.tools.mts.is_some())
             || (self.inter && !self.isp_search.inter)
         {
             return (best, None);
@@ -1858,10 +1858,11 @@ impl VvcBackend {
         let quant = self.isp_quant(&quantizers);
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
         let mut levels = Vec::new();
+        let mut predictor = crate::isp::Predictor::new(&references, block, split, mode);
         for (index, part) in crate::isp::parts(block, split).into_iter().enumerate() {
-            let previous = crate::isp::previous_in(reconstruction, block, split, index);
-            let prediction =
-                crate::isp::prediction(&references, block, split, index, mode, &previous);
+            let prediction = predictor.predict(&self.dsp, index, |region| {
+                crate::isp::previous_in(reconstruction, block, split, region)
+            });
             let level = self.reconstruct_unit(
                 source,
                 reconstruction,
