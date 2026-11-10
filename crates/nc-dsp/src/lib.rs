@@ -136,4 +136,5 @@ pub use vvc_alf::{
 
 mod vvc_geo;
 mod vvc_mts;
+mod vvc_tx64;
 pub use vvc_geo::VvcGeometric;

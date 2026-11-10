@@ -76,6 +76,7 @@ pub struct Dsp {
     vvc_refinement: crate::vvc_refinement::Kernels,
     av1_grain: crate::av1_film_grain::kernels::Kernels,
     pub(crate) vvc_mts: crate::vvc_mts::Kernels,
+    pub(crate) vvc_tx64: crate::vvc_tx64::HalveFn,
 }
 
 impl Default for Dsp {
@@ -147,18 +148,8 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        let sao = match isa {
-            Isa::Scalar => sao::scalar::sao_fns(),
-            #[cfg(target_arch = "x86_64")]
-            // SAFETY: AVX2 support was checked above.
-            Isa::Avx2 => unsafe { sao::avx2::sao_fns() },
-            #[cfg(target_arch = "aarch64")]
-            Isa::Neon => sao::neon::sao_fns(),
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => sao::simd128::sao_fns(),
-            #[allow(unreachable_patterns)]
-            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
-        };
+        // SAFETY: support for `isa` was checked above.
+        let sao = unsafe { sao_fns(isa) };
         // SAFETY: support for `isa` was checked above.
         let deblock = unsafe { deblock::kernels(isa) };
         let codec_txfm = codec_txfm_fns(isa);
@@ -198,6 +189,7 @@ impl Dsp {
             vvc_refinement: crate::vvc_refinement::kernels(isa),
             av1_grain: crate::av1_film_grain::kernels::kernels(isa),
             vvc_mts: crate::vvc_mts::kernels(isa),
+            vvc_tx64: crate::vvc_tx64::kernel(isa),
         })
     }
 
@@ -3654,6 +3646,26 @@ fn av2_txfm_fns(isa: Isa) -> Av2TxfmFns {
         Isa::Neon => av2_txfm::neon::av2_txfm_fns(),
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => av2_txfm::simd128::av2_txfm_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}
+
+/// The SAO kernels of `isa`.
+///
+/// # Safety
+///
+/// `isa` must be supported by this CPU ([`Isa::is_supported`]).
+unsafe fn sao_fns(isa: Isa) -> SaoFns {
+    match isa {
+        Isa::Scalar => sao::scalar::sao_fns(),
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: guaranteed by the caller.
+        Isa::Avx2 => unsafe { sao::avx2::sao_fns() },
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => sao::neon::sao_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => sao::simd128::sao_fns(),
         #[allow(unreachable_patterns)]
         _ => unreachable!("is_supported() is false for ISAs not compiled in"),
     }

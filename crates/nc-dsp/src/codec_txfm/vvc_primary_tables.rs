@@ -1,6 +1,6 @@
 //! Normative VVC primary bases from pinned BSD-Clear `VVdeC` `RomTr.cpp`.
 //! Shared DCT32/DST4 tables serve smaller transforms; DCT8 reflects DST7.
-pub(super) const DCT64: [[i16; 64]; 32] = [
+pub(crate) const DCT64: [[i16; 64]; 32] = [
     [
         64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
         64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,

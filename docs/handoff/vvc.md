@@ -5,6 +5,94 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## vvc-tx64 (2026-11-10): 64-point transform units (`vvc.tx64`, landed off)
+
+Worktree `~/nanocodec-data/worktrees/vvc-tx64`, evidence `~/nanocodec-data/work/vvc-tx64/`
+(`tools/mini.py` streamed fixed-QP/CBR points incl. FoodMarket from a memfd, `tools/bd.py`,
+`results.jsonl`, `screen1.log` / `screen3.log`, `cpu*.txt`).
+
+**What it does.** `vvc.tx64` 1 (with `vvc.ctu_size` 64 and `vvc.mtt` 0; ignored otherwise)
+sets `sps_max_luma_transform_size_64_flag` (`headers::Tools::large_transforms`): a 64x64 CU
+is one transform unit, a 64-point DCT-II luma TB coding its 32x32 lowest frequencies
+(§7.3.11.11 zero-out) and 32x32 chroma TBs. A TB's levels are stored compactly as its
+coded region (`transform_tree::coded_samples`), so quantisation, trellis, dependent
+quantisation, sign hiding and coefficient coding work on 32x32 unchanged; only the
+last-position contexts follow the 64-point side (§9.3.4.2.4 `offsetY[5]` 15, `cMax` of
+the zero-out side) and the inverse scaling the 64x64 area. MTS and ISP never apply at 64
+(ISP's flag is coded 0: with MaxTbSizeY 64 a 64x64 intra CU signals it). Intra 64x64 CUs
+predict as one block (`Dsp::vvc_intra_predict_rect`, scalar); their direction is priced
+on the 32x32 top-left quadrant (pricing every candidate at 64 cost +7% instructions).
+Our decoder's own-stream path reads the flag; the general decoder already handled 64-point
+TBs. Conformance: `large_transforms_match_standard_decoders` (ours = recon = VVdeC =
+FFmpeg 8, plain / trellis / dep-quant / ISP+MTS / random decisions, QP 4-51, edge CTUs);
+all 14 ignored conformance tests pass; a real 720p bodycam stream decodes identically in
+all three decoders.
+
+**Kernels (nc-dsp `vvc_tx64`).** Forward (encoder, approximate, Mark's design): 2x2-mean
+residual (new SIMD kernel, generic over `I16Pairs` + `narrow_pairs`, AVX2/NEON/SIMD128,
+checkasm), the existing 32-point forward, then a `cos(πk/128)` repair per dimension. Error
+vs the exact low half (tests): smooth content 1.9% below diagonal 16, ~68% above (aliasing,
+tan(πk/128)); the repair helps 5-7% above diagonal 16. Fixed-QP mini-BD with an exact
+forward instead: -2.2% vs -2.0% (noise): the approximation costs nothing measurable.
+Inverse (normative): `Dsp::vvc_inverse_dct64`, exact (bit-identical to the general
+`vvc_primary::inverse`, tests and checkasm), scalar sums bounded to the nonzero rows and
+columns, i16 out.
+
+**Results.**
+- Fixed QP 42/47/52, 90 f, vs tx64 0: PSNR-YUV -1.6% (bodycam -2.5, crowd -0.6, FoodMarket
+  -2.9, pan_jaad_0117 -1.6, static_cam22 -0.2), VMAF NEG +0.0%. Much of the PSNR-YUV gain
+  is chroma (one 32x32 chroma TB instead of four 16x16).
+- CBR 150 f (PSNR-YUV / NEG at equal rate): bodycam 100k +0.31 dB / +0.36, 300k +0.07 /
+  +0.12; FoodMarket 100k +0.15 / +0.11, 300k +0.04 / +0.22; crowd 100k -0.00 / -1.06,
+  300k -0.02 / -0.13.
+- Staged J_real (first build, 64-point direction search): TRAIN 18 clips BETTER on quality
+  alone, J_real -0.4% (full -0.2, low -0.6; bodycam -1.9/-2.6, static +1.9/+1.6), no
+  guards, periodic pulse +0.19 dB. That build cost +8.4 / +12.2 / +2.4% instructions
+  (crowd / bodycam / static, x86 callgrind, CBR 300, 30 f).
+- Final build (quadrant direction pricing, sparse inverse): +2.4 / +4.6 / -0.2%
+  instructions (geomean about +2.3%). Staged screen with `--dcpu 2.3` at k 0.1: proxy-4
+  +0.5% and proxy-6 -0.0% (both with the static class over its +3% guard), TRAIN 18 clips
+  J_real -0.1% (full -0.2%, low -0.5%), no guards, "BETTER" by the tool but within noise
+  of zero. Not adopted into Default or Fast: it needs the planner change below (or cheaper
+  64-point kernels) to pay.
+- Why the gain is far below VVenC's 9.5% (Fable's `vr-tb32` ablation): our partition
+  planner decides 64 vs 32 by prediction variance, blind to the transform, so 64x64 CUs
+  keep the same share of the area (bodycam QP 52: 46-47%, 10% with residual) instead of
+  growing. An opt-in planner RD confirmation of 64x64 splits (coded cost of the leaf vs
+  the four children; probed, not landed) gave PSNR-YUV -2.1% but NEG +1.5% with tx64 and
+  +0.9% / +0.9% without.
+
+**Off path** (`tx64` 0, streams identical to the parent, 31 f crowd CBR 600, x86
+callgrind): +0.56% instructions (first version +3.8%, Jetson +0.9%, from zeroing 64x64
+search buffers, now 32x32 again). The rest is the intra edge arrays sized for 64x64 blocks
+(`intra::MAX_EDGE`, copied per `References`) and the trellis' last-position pricing: size
+the edges per block to remove it.
+
+**Next.** Make the planner transform-aware at 64 (res-indep's area); SIMD or a partial-
+butterfly inverse and a vector 64x64 intra predictor to remove the remaining CPU; Jetson
+cycles. Other codecs (checked, no change needed): AV1 codes TX_64X64 (32x32 zero-out) for
+64x64 blocks and the block-size transform otherwise; Default RD-tries the 4-way inter split
+(`av1.inter_tx_split`, energy-gated), Fast never splits; intra is always whole. AV2 likewise
+(`av2.tx_split` / `p_tx_split` 1: whole Tx64 or an RD 4-way split; P-frame intra whole).
+VP9 starts from the largest (32x32; a 64x64 block must use four) and RD-tries smaller
+(`vp9.inter_tx_depth` / `intra_tx_depth` 2).
+
+### Note from res-indep (2026-11-11): 64-point level amplitude at the ceiling
+
+A transform's quantisation is orthonormal-consistent, so one level of an
+N-point basis adds about step/N sample values of amplitude: the 64-point
+transform is twice as fine per level as the 32-point one at the same QP.
+AV1 hit this: at qindex 255 its TX_64X64 level is 228/64 = 3.6 sample values,
+too fine for 720p at starved rates (CrowdRun 100 kbps wants about 6.3), so
+720p skipped into stale patches. AV1 now codes 64x64 inter blocks with four
+TX_32X32 past twice the qindex-255 λ (`av1.ceiling_tx_split`, deebb63a:
+CrowdRun 100k 20.00/.584 → 20.21/.605 PSNR-Y/MS-SSIM). For VVC the ceiling
+is far away: at QP 63 a 64-point level is 912/64 = 14 sample values (QP 51,
+our 720p FoodMarket 100k, about 3.6). Nothing is needed now. If VVC ever
+plans past QP 63 (λ headroom, which VVC does not support yet), fall back to
+four 32-point TUs the same way, from about QP 57 equivalent.
+
+
 ## vvc-intra (2026-11-10 night): intra replay, ISP on 8x8 CUs
 
 Worktree `~/nanocodec-data/worktrees/vvc-intra`, target `targets/vvc-intra`; binaries, logs and

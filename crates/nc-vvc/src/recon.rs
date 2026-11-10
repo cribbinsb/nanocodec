@@ -5,8 +5,10 @@
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer, VvcTransformKind};
 
-/// Samples of the largest transform block (32x32).
-const MAX_SAMPLES: usize = 32 * 32;
+/// Samples of the largest coded region (a 32x32 block's, a 64x64 one's).
+const MAX_SAMPLES: usize = crate::transform_tree::MAX_TB_SAMPLES;
+/// The side of a 64-point transform block (`nc_dsp::Dsp::vvc_forward64`).
+const LARGE_SIDE: usize = 64;
 
 /// HM's intra rounding offset, in 1/512 of a step (the default of
 /// `vvc.intra_rounding`, as HEVC's `hevc.intra_rounding`).
@@ -252,7 +254,7 @@ pub(crate) fn quantize_rect<'a>(
         .unwrap();
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
     if quantize_into(dsp, &source, &prediction, quant, search, scratch) {
-        &scratch.levels[..pred.len()]
+        &scratch.levels[..crate::transform_tree::coded_samples(width, height)]
     } else {
         &[]
     }
@@ -325,19 +327,19 @@ fn quantize_into(
     scratch: &mut QuantScratch,
 ) -> bool {
     let (width, height) = (prediction.width(), prediction.height());
-    let square = width == height;
-    let samples = width * height;
     let quantizer = VvcQuantizer::rect_with_rounding(
         quant.qp as u8,
         width.ilog2() as u8,
         height.ilog2() as u8,
         quant.rounding_512ths,
     );
-    let residual = &mut scratch.residual[..samples];
+    // Most inter blocks are proven zero from the residual's SAD alone, before
+    // any residual or transform work (HEVC's `pre_transform_zero_limit`);
+    // narrow intra sub-partitions have no SAD kernel. A 64x64 block's
+    // (approximate, `forward_large`) coefficients are bounded likewise: its
+    // 2x2 means sum to a quarter of the SAD, give or take their rounding,
+    // and its 32-point forward shifts two bits less.
     if let Some(size) = BlockSize::new(width, height) {
-        // Most inter blocks are proven zero from the residual's SAD alone,
-        // before any residual or transform work (HEVC's
-        // `pre_transform_zero_limit`).
         let zero_limit = u64::from(quantizer.largest_zero_coefficient());
         let sad = u64::from(dsp.sad(size, source, prediction));
         if forward_bound(width.ilog2() + height.ilog2(), sad) * 100
@@ -345,6 +347,56 @@ fn quantize_into(
         {
             return false;
         }
+    }
+    let coded = if width == LARGE_SIDE {
+        forward_large(dsp, (source, prediction), quant, &quantizer, scratch)
+    } else {
+        forward(dsp, (source, prediction), quant, &quantizer, scratch)
+    };
+    coded && choose_levels(dsp, quant, &quantizer, search, (width, height), scratch)
+}
+
+/// The encoder's forward 64-point DCT-II (`nc_dsp::Dsp::vvc_forward64`, an
+/// approximation: it steers the levels, the reconstruction is exact) of the
+/// 64x64 block into `scratch.coefficients` (its 32x32 coded region); false
+/// when every coefficient provably quantises to zero. Only the DCT-II has
+/// 64 points (§8.7.4.2: implicit MTS keeps it from 32; `mts_idx` needs
+/// sides up to 32).
+fn forward_large(
+    dsp: &nc_dsp::Dsp,
+    (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+    quant: Quant,
+    quantizer: &VvcQuantizer,
+    scratch: &mut QuantScratch,
+) -> bool {
+    debug_assert_eq!(
+        quant.transform.kinds((LARGE_SIDE, LARGE_SIDE)),
+        [VvcTransformKind::Dct2; 2]
+    );
+    dsp.vvc_forward64(
+        source,
+        prediction,
+        quantizer.largest_zero_coefficient(),
+        quant.forward,
+        &mut scratch.coefficients,
+    )
+}
+
+/// The forward transform of a block of up to 32x32 (or a narrow intra
+/// sub-partition) into `scratch.coefficients`; false when every
+/// coefficient provably quantises to zero.
+fn forward(
+    dsp: &nc_dsp::Dsp,
+    (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+    quant: Quant,
+    quantizer: &VvcQuantizer,
+    scratch: &mut QuantScratch,
+) -> bool {
+    let (width, height) = (prediction.width(), prediction.height());
+    let square = width == height;
+    let samples = width * height;
+    let residual = &mut scratch.residual[..samples];
+    if let Some(size) = BlockSize::new(width, height) {
         dsp.residual(size, source, prediction, residual, width);
     } else {
         narrow_residual(source, prediction, residual);
@@ -356,7 +408,7 @@ fn quantize_into(
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
     let limit = quantizer.largest_zero_coefficient();
-    let coded = if quant.transform != crate::mts::Selection::Dct2 {
+    if quant.transform != crate::mts::Selection::Dct2 {
         forward_selected(
             dsp,
             quant.transform,
@@ -379,26 +431,36 @@ fn quantize_into(
         )
     } else {
         dsp.hevc_forward_unless_zero(tx(), residual, side, limit, coefficients)
-    };
-    if !coded {
-        return false;
     }
+}
+
+/// The levels of the coefficients in `scratch` of a transform block of
+/// `sides` (their coded region, `transform_tree::coded_samples`) into
+/// `scratch.levels`, chosen by `search` when given; false when every level
+/// is zero.
+fn choose_levels(
+    dsp: &nc_dsp::Dsp,
+    quant: Quant,
+    quantizer: &VvcQuantizer,
+    search: Option<LevelSearch<'_>>,
+    sides: (usize, usize),
+    scratch: &mut QuantScratch,
+) -> bool {
+    let size = (
+        sides.0.min(crate::transform_tree::MAX_CODED_SIDE),
+        sides.1.min(crate::transform_tree::MAX_CODED_SIDE),
+    );
+    let samples = size.0 * size.1;
+    let coefficients = &scratch.coefficients[..samples];
     let levels = &mut scratch.levels[..samples];
     if let Some(LevelSearch::Dependent(search)) = &search {
-        let nearest = VvcQuantizer::rect(quant.qp as u8, width.ilog2() as u8, height.ilog2() as u8);
-        return crate::dep_quant::quantize(
-            search,
-            coefficients,
-            &nearest,
-            quant.qp,
-            levels,
-            (width, height),
-        );
+        let nearest =
+            VvcQuantizer::rect(quant.qp as u8, sides.0.ilog2() as u8, sides.1.ilog2() as u8);
+        return crate::dep_quant::quantize(search, coefficients, &nearest, quant.qp, levels, sides);
     }
-    if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
+    if dsp.vvc_quantize_from(coefficients, quantizer, levels) == 0 {
         return false;
     }
-    let size = (width, height);
     let mut coded = CodedGroups::of(levels, size);
     if quant.shave_gap > 0 && !shave_isolated_ones(levels, size, coded, quant.shave_gap) {
         return false;
@@ -410,17 +472,17 @@ fn quantize_into(
         let Some(chosen) = search.quantize(
             block,
             coefficients,
-            &quantizer,
+            quantizer,
             quant.qp,
             levels,
-            size,
+            sides,
             last,
         ) else {
             return false;
         };
         coded = chosen;
     }
-    hide_signs(coefficients, levels, size, coded, &quantizer);
+    hide_signs(coefficients, levels, size, coded, quantizer);
     true
 }
 
@@ -838,7 +900,9 @@ pub(crate) fn add(
     levels: &[i32],
     scaling: Scaling,
 ) {
-    if scaling.transform != crate::mts::Selection::Dct2 {
+    if prediction.width() == LARGE_SIDE {
+        add_large(dsp, prediction, levels, scaling);
+    } else if scaling.transform != crate::mts::Selection::Dct2 {
         let kinds = scaling
             .transform
             .kinds((prediction.width(), prediction.height()));
@@ -848,6 +912,37 @@ pub(crate) fn add(
     } else {
         add_plain(dsp, prediction, levels, scaling.qp);
     }
+}
+
+/// [`add`] of a 64x64 block (a DCT-II: [`forward_large`]) from the levels
+/// of its 32x32 coded region. Out of line, as [`forward_selected`].
+#[inline(never)]
+fn add_large(
+    dsp: &nc_dsp::Dsp,
+    prediction: &mut PlaneViewMut<'_>,
+    levels: &[i32],
+    scaling: Scaling,
+) {
+    const AREA: usize = LARGE_SIDE * LARGE_SIDE;
+    if levels.iter().all(|&level| level == 0) {
+        return;
+    }
+    let coded = crate::transform_tree::MAX_CODED_SIDE;
+    let indices;
+    let levels = if scaling.dependent {
+        indices = dependent_indices(levels, (coded, coded));
+        &indices[..]
+    } else {
+        levels
+    };
+    let mut residual = [0; AREA];
+    dsp.vvc_inverse_dct64(levels, scaling.qp as u8, scaling.dependent, &mut residual);
+    dsp.add_residual(
+        BlockSize::new(LARGE_SIDE, LARGE_SIDE).unwrap(),
+        prediction,
+        &residual,
+        LARGE_SIDE,
+    );
 }
 
 /// [`add`] of the DCT-II blocks' plain levels through the shared

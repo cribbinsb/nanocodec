@@ -385,6 +385,9 @@ pub(crate) trait I16Pairs: I16Lanes {
     /// `k` (the sum of two 16-bit products cannot overflow unless both are
     /// `-32768 * -32768`).
     fn pair_dot(self, other: Self) -> Self::Pairs;
+    /// The lanes of `low` then those of `high`, each saturated to 16 bits:
+    /// the inverse of taking a vector as pairs.
+    fn narrow_pairs(low: Self::Pairs, high: Self::Pairs) -> Self;
 }
 
 /// The two 16-bit halves of a 32-bit lane holding `first` in its low half.

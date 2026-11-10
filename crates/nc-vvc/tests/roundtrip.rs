@@ -291,6 +291,53 @@ fn ctu_size_is_validated_and_64_codes_flat_pictures_in_fewer_bytes() {
 }
 
 #[test]
+fn large_transforms_roundtrip_and_code_smooth_pictures_in_fewer_bytes() {
+    // A smooth gradient of whole 64x64 CTUs moving by a sample a frame:
+    // with `vvc.tx64` its 64x64 CUs code one 64-point transform of 32x32
+    // low frequencies (and 32x32 chroma) instead of four 32x32 ones.
+    let gradient = |frame: usize| {
+        let mut p = Picture::new(128, 128, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = p.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                for (x, s) in view.row_mut(y).iter_mut().enumerate() {
+                    *s = (40 + usize::midpoint(x, frame) + y / 3 + 20 * plane as usize) as u8;
+                }
+            }
+        }
+        p
+    };
+    let stream_bytes = |tx64: f32, ctu: f32, qp: u32| {
+        let mut cfg = config(128, 128, qp);
+        cfg.intra_period = 30;
+        cfg.params.set("vvc.ctu_size", ctu);
+        cfg.params.set("vvc.tx64", tx64);
+        cfg.block_log2 = (ctu as usize).ilog2() as u8;
+        let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        let mut total = 0;
+        for frame in 0..3 {
+            let packet = encoder.encode(&gradient(frame));
+            assert_eq!(
+                bytes(&decoder.decode(&packet.data).unwrap()),
+                bytes(encoder.reconstruction()),
+                "tx64 {tx64} ctu {ctu} qp {qp} frame {frame}"
+            );
+            total += packet.data.len();
+        }
+        total
+    };
+    for qp in [4, 22, 37, 51] {
+        assert!(
+            stream_bytes(1., 64., qp) < stream_bytes(0., 64., qp),
+            "qp {qp}"
+        );
+    }
+    // 32x32 CTUs have no 64-point transforms: the parameter changes nothing.
+    assert_eq!(stream_bytes(1., 32., 37), stream_bytes(0., 32., 37));
+}
+
+#[test]
 fn shown_pictures_equal_decoded_ones() {
     // 66x34 crops through the conformance window; recycled pictures (the
     // replaced references) carry stale samples into every later picture.

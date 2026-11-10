@@ -104,15 +104,25 @@ pub(crate) fn mode_bits(c: &Contexts, candidates: [u8; 6], selected: u8) -> f32 
     }
 }
 
-/// The longest emitted luma reference edge is twice a 32-sample block.
-const MAX_EDGE: usize = 64;
-/// Samples of the largest (32x32) intra block.
-const MAX_BLOCK_SAMPLES: usize = 1024;
+/// The largest intra block side: a 64x64 CU of 64-point transforms
+/// (`transform_tree`) predicts as one block.
+const MAX_SIDE: usize = 64;
+/// The longest reference edge is twice the largest block.
+const MAX_EDGE: usize = 2 * MAX_SIDE;
+/// The side from which the dispatched square predictor gives way to the
+/// general one (`Dsp::vvc_intra_predict_rect`); directions are searched on
+/// blocks up to this side ([`choose`]).
+const SQUARE_KERNEL_MAX_SIDE: usize = 32;
+/// Samples of the largest searched block: the direction search's buffers
+/// (zeroing 64x64 ones for every candidate cost 3.4% of a crowd encode's
+/// instructions, x86 callgrind).
+const SEARCH_SAMPLES: usize = SQUARE_KERNEL_MAX_SIDE * SQUARE_KERNEL_MAX_SIDE;
 /// The value of every reference sample when none is available (8-bit).
 const SUBSTITUTE: i32 = 128;
 /// Availability runs of one reference chain: a cell's worth of samples on
-/// each edge (at most twice 2n / unit = 8 per edge) and the corner.
-const MAX_RUNS: usize = 17;
+/// each edge (at most 2n / unit = 16 per edge, a chroma cell being half a
+/// luma one) and the corner.
+const MAX_RUNS: usize = 2 * (MAX_EDGE / crate::motion::GRID_SIZE) + 1;
 
 /// Samples `start..start + len` of a reference chain, all available or not.
 #[derive(Clone, Copy, Default)]
@@ -266,13 +276,22 @@ impl References {
 
     pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
         let (mode, edges) = self.mode(selected);
-        dsp.vvc_intra_predict(self.side, mode, &edges.top, &edges.left, edges.corner, out);
+        if self.side > SQUARE_KERNEL_MAX_SIDE {
+            let size = (self.side, self.side);
+            dsp.vvc_intra_predict_rect(size, mode, &edges.top, &edges.left, edges.corner, out);
+        } else {
+            dsp.vvc_intra_predict(self.side, mode, &edges.top, &edges.left, edges.corner, out);
+        }
     }
 
     /// [`Self::predict`] in the kernel's natural orientation: true when
     /// `out` holds the block transposed (horizontal directions), for
     /// transpose-invariant costs such as SATD.
     fn predict_oriented(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) -> bool {
+        if self.side > SQUARE_KERNEL_MAX_SIDE {
+            self.predict(dsp, selected, out);
+            return false;
+        }
         let (mode, edges) = self.mode(selected);
         dsp.vvc_intra_predict_oriented(self.side, mode, &edges.top, &edges.left, edges.corner, out)
     }
@@ -441,7 +460,7 @@ fn coarse_to_fine(
 pub(crate) fn leaf_cost(
     dsp: &Dsp,
     source: &Picture,
-    block: &Block,
+    (block, max_tb_log2): (&Block, u8),
     contexts: &Contexts,
     quant: recon::Quant,
     lambda: f32,
@@ -450,7 +469,7 @@ pub(crate) fn leaf_cost(
     let mut snapshot = contexts.clone();
     let mut bits = BitCost::default();
     mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC, false).expect("valid intra mode");
-    let distortion: u64 = transform_tree::units(block)
+    let distortion: u64 = transform_tree::units(block, max_tb_log2)
         .map(|tu| {
             let references = References::new(source, None, PlaneIndex::Y, &tu, block);
             luma_cost(
@@ -484,8 +503,16 @@ fn luma_cost(
     scratch: &mut recon::QuantScratch,
 ) -> u64 {
     let (x, y, n) = (block.x, block.y, block.size());
-    let mut buffer = [0u8; MAX_BLOCK_SAMPLES];
-    let pred = &mut buffer[..n * n];
+    // A 64x64 block (the key-frame planner's leaf cost with `vvc.tx64`)
+    // takes a heap buffer; searched blocks a stack one.
+    let mut buffer = [0u8; SEARCH_SAMPLES];
+    let mut large = Vec::new();
+    let pred = if n * n <= SEARCH_SAMPLES {
+        &mut buffer[..n * n]
+    } else {
+        large.resize(n * n, 0);
+        &mut large[..]
+    };
     references.predict(dsp, selected, pred);
     let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant, None, scratch);
     let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
@@ -516,8 +543,8 @@ struct DirectionProxy<'a> {
     /// The source transposed: SATD is transpose invariant, so horizontal
     /// directions are ranked in the kernel's transposed layout without
     /// transposing each prediction.
-    transposed: [u8; MAX_BLOCK_SAMPLES],
-    prediction: [u8; MAX_BLOCK_SAMPLES],
+    transposed: [u8; SEARCH_SAMPLES],
+    prediction: [u8; SEARCH_SAMPLES],
     sqrt_lambda: f32,
 }
 
@@ -529,7 +556,7 @@ impl<'a> DirectionProxy<'a> {
         lambda: f32,
     ) -> Self {
         let n = source.width();
-        let mut transposed = [0u8; MAX_BLOCK_SAMPLES];
+        let mut transposed = [0u8; SEARCH_SAMPLES];
         for (row, out) in transposed[..n * n].chunks_exact_mut(n).enumerate() {
             for (column, sample) in out.iter_mut().enumerate() {
                 *sample = source.row(column)[row];
@@ -540,7 +567,7 @@ impl<'a> DirectionProxy<'a> {
             references,
             source,
             transposed,
-            prediction: [0; MAX_BLOCK_SAMPLES],
+            prediction: [0; SEARCH_SAMPLES],
             sqrt_lambda: lambda.sqrt(),
         }
     }
@@ -567,10 +594,15 @@ impl<'a> DirectionProxy<'a> {
 /// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
 /// bit estimates. Chroma follows separately (`chroma::choose`).
 ///
-/// A CU of several transform units (64x64) is priced on its first, whose
-/// references all lie outside the CU: pricing the others would need each
-/// candidate's earlier units reconstructed first. (Not measured separately;
-/// screened with the 64x64 CTUs, docs/handoff/vvc.md.)
+/// A 64x64 CU is priced on its top-left 32x32 quadrant, whose references
+/// all lie outside the CU. Without 64-point transforms that is its first
+/// transform unit: pricing the others would need each candidate's earlier
+/// units reconstructed first. (Not measured separately; screened with the
+/// 64x64 CTUs, docs/handoff/vvc.md.) With them (`vvc.tx64`) the quadrant
+/// stands in for the whole: a 64x64 prediction takes the general scalar
+/// predictor (`Dsp::vvc_intra_predict_rect`), and pricing every candidate
+/// direction with it cost +7% of a bodycam encode's instructions (CBR 300,
+/// 30 frames, x86 callgrind).
 /// The shared engine decides intra versus inter; this selects the codec's intra
 /// direction, like the codec-local intra choices in the other backends.
 /// Returns the best direction and its cost, and the runner-up direction
@@ -589,7 +621,7 @@ pub(crate) fn choose(
 ) -> (u8, f32, Option<u8>) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
     let cu = block;
-    let block = &transform_tree::units(cu)
+    let block = &transform_tree::units(cu, transform_tree::MAX_TB_LOG2)
         .next()
         .expect("a CU has a transform unit");
     let references = References::new(recon, grid, PlaneIndex::Y, block, cu);

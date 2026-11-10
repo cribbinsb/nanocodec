@@ -79,16 +79,27 @@ pub(crate) const MIN_REGULAR_BUDGET: usize = 4;
 /// scan positions are more than this apart (§7.3.11.11 `signHidden`).
 pub(crate) const SIGN_HIDING_THRESHOLD: usize = 3;
 /// The context (index into `last_x` / `last_y`) of bin `bin` of a
-/// last-position prefix (§9.3.4.2.4).
+/// last-position prefix of a transform block `side` samples along that
+/// coordinate (§9.3.4.2.4: luma `offsetY[log2 − 1]`, 64-point sides too).
 fn last_prefix_context(bin: usize, side: usize, ch: usize) -> usize {
     let log2 = side.ilog2() as usize;
     let (offset, shift) = if ch == 0 {
-        ([0, 0, 0, 3, 6, 10][log2], (log2 + 1) >> 2)
+        ([0, 0, 0, 3, 6, 10, 15][log2], (log2 + 1) >> 2)
     } else {
         (0, (side >> 3).min(2))
     };
     offset + (bin >> shift)
 }
+
+/// The coded side (§7.3.11.11 `log2ZoTbWidth`: a DCT-II keeps its 32
+/// lowest frequencies) of a transform block side.
+fn coded_side(side: usize) -> usize {
+    side.min(MAX_SIDE)
+}
+
+/// The last-position prefix of `value` along a transform block side of
+/// `side` samples: as many bins as its coded side needs (`cMax`), with
+/// contexts by the whole side.
 fn last_prefix(
     io: &mut impl Bins,
     c: &mut [Context],
@@ -97,25 +108,25 @@ fn last_prefix(
     ch: usize,
 ) -> Result<usize> {
     let target = position_group(value);
+    let largest = position_group(coded_side(side) - 1);
     let mut group = 0;
-    while group < position_group(side - 1)
-        && io.bin(&mut c[last_prefix_context(group, side, ch)], target > group)?
-    {
+    while group < largest && io.bin(&mut c[last_prefix_context(group, side, ch)], target > group)? {
         group += 1;
     }
     Ok(group)
 }
 
 /// Bits of coding `value` as one coordinate (`x` with `c.last_x`, `y`
-/// with `c.last_y`) of a block's last significant position, from the
-/// context states as they stand (no adaptation between the bins).
+/// with `c.last_y`) of a block's last significant position along a
+/// transform block side of `side` samples, from the context states as they
+/// stand (no adaptation between the bins).
 pub(crate) fn last_coordinate_bits(
     contexts: &[Context],
     value: usize,
     side: usize,
     ch: usize,
 ) -> f32 {
-    let largest = position_group(side - 1);
+    let largest = position_group(coded_side(side) - 1);
     let target = position_group(value);
     let prefix: f32 = (0..target.min(largest))
         .map(|bin| contexts[last_prefix_context(bin, side, ch)].bits(true))
@@ -144,8 +155,10 @@ fn last_suffix(io: &mut impl Bins, group: usize, value: usize) -> Result<usize> 
 /// scan order and so coded before it.
 pub(crate) const TEMPLATE: [(usize, usize); 5] = [(1, 0), (2, 0), (1, 1), (0, 1), (0, 2)];
 
-/// Largest transform side.
-const MAX_SIDE: usize = 32;
+/// Largest coded side of a transform block, and the side of the largest
+/// one (a 64-point DCT-II codes 32 frequencies).
+const MAX_SIDE: usize = crate::transform_tree::MAX_CODED_SIDE;
+const LARGEST_SIDE: usize = 2 * MAX_SIDE;
 /// Zero columns right of, and rows below, a block in [`Levels`]: the reach
 /// of [`TEMPLATE`].
 const PAD: usize = 2;
@@ -330,19 +343,21 @@ fn last_significant(source: &[i32], (width, height): (usize, usize), scan: &[usi
         .expect("a coded group holds a nonzero level")
 }
 
+/// The last position of `source`, a coded region `width` x `height` of a
+/// transform block of `sides` (§9.3.4.2.4: each coordinate's prefix
+/// contexts follow its own side of the whole block).
 fn last_position(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
     source: &[i32],
     (width, height): (usize, usize),
-    ch: usize,
+    (ch, sides): (usize, (usize, usize)),
     scan: &[usize],
 ) -> Result<usize> {
     let last = last_significant(source, (width, height), scan);
     let (x, y) = (scan[last] % width, scan[last] / width);
-    // §9.3.4.2.4: each coordinate's prefix contexts follow its own side.
-    let gx = last_prefix(io, &mut c.last_x[ch], x, width, ch)?;
-    let gy = last_prefix(io, &mut c.last_y[ch], y, height, ch)?;
+    let gx = last_prefix(io, &mut c.last_x[ch], x, sides.0, ch)?;
+    let gy = last_prefix(io, &mut c.last_y[ch], y, sides.1, ch)?;
     let x = last_suffix(io, gx, x)?;
     let y = last_suffix(io, gy, y)?;
     Ok(crate::scan::rect_indices(width, height)[y * width + x])
@@ -425,8 +440,9 @@ pub(crate) fn code(
     code_rect(io, c, source, (side, side), ch)
 }
 
-/// [`code`] of a `width` x `height` block (each side 4 to 32, or a luma
-/// intra sub-partition 1 or 2 wide or high).
+/// [`code`] of a `width` x `height` transform block (each side 4 to 64,
+/// or a luma intra sub-partition 1 or 2 wide or high): `source` and the
+/// result hold its coded region's levels (`transform_tree::coded_samples`).
 pub(crate) fn code_rect(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
@@ -434,13 +450,15 @@ pub(crate) fn code_rect(
     size: (usize, usize),
     ch: usize,
 ) -> Result<Vec<i32>> {
+    let coded = (coded_side(size.0), coded_side(size.1));
     // Squares walk on a grid of their own size; rectangles on the largest.
-    match size {
-        (4, 4) => walk::<{ padded_area(4) }>(io, c, source, size, ch).map(|v| v.to_vec()),
-        (8, 8) => walk::<{ padded_area(8) }>(io, c, source, size, ch).map(|v| v.to_vec()),
-        (16, 16) => walk::<{ padded_area(16) }>(io, c, source, size, ch).map(|v| v.to_vec()),
-        (w, h) if is_coded_size(w, h) => {
-            walk::<{ padded_area(MAX_SIDE) }>(io, c, source, size, ch).map(|v| v.to_vec())
+    let block = (ch, size);
+    match coded {
+        (4, 4) => walk::<{ padded_area(4) }>(io, c, source, coded, block).map(|v| v.to_vec()),
+        (8, 8) => walk::<{ padded_area(8) }>(io, c, source, coded, block).map(|v| v.to_vec()),
+        (16, 16) => walk::<{ padded_area(16) }>(io, c, source, coded, block).map(|v| v.to_vec()),
+        (w, h) if is_coded_size(w, h) && is_coded_size(size.0, size.1) => {
+            walk::<{ padded_area(MAX_SIDE) }>(io, c, source, coded, block).map(|v| v.to_vec())
         }
         _ => Err(DecodeError::Unsupported("VVC transform size")),
     }
@@ -466,23 +484,25 @@ pub(crate) fn emit_rect(
     size: (usize, usize),
     ch: usize,
 ) {
-    let coded = match size {
-        (4, 4) => walk::<{ padded_area(4) }>(io, c, levels, size, ch).map(drop),
-        (8, 8) => walk::<{ padded_area(8) }>(io, c, levels, size, ch).map(drop),
-        (16, 16) => walk::<{ padded_area(16) }>(io, c, levels, size, ch).map(drop),
-        (w, h) if is_coded_size(w, h) => {
-            walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, size, ch).map(drop)
+    let coded = (coded_side(size.0), coded_side(size.1));
+    let block = (ch, size);
+    let walked = match coded {
+        (4, 4) => walk::<{ padded_area(4) }>(io, c, levels, coded, block).map(drop),
+        (8, 8) => walk::<{ padded_area(8) }>(io, c, levels, coded, block).map(drop),
+        (16, 16) => walk::<{ padded_area(16) }>(io, c, levels, coded, block).map(drop),
+        (w, h) if is_coded_size(w, h) && is_coded_size(size.0, size.1) => {
+            walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, coded, block).map(drop)
         }
         _ => Err(DecodeError::Unsupported("VVC transform size")),
     };
-    coded.expect("an encoder's levels are valid");
+    walked.expect("an encoder's levels are valid");
 }
 
 /// Whether a `width` x `height` transform block is one we code: sides 4
-/// to 32, or the narrow luma blocks of intra sub-partitions (at least
+/// to 64, or the narrow luma blocks of intra sub-partitions (at least
 /// sixteen samples).
 fn is_coded_size(width: usize, height: usize) -> bool {
-    let side = |n: usize| n.is_power_of_two() && n <= MAX_SIDE;
+    let side = |n: usize| n.is_power_of_two() && n <= LARGEST_SIDE;
     side(width) && side(height) && width * height >= GROUP_SIZE
 }
 
@@ -491,16 +511,18 @@ const fn padded_area(side: usize) -> usize {
     (side + PAD) * (side + PAD)
 }
 
-/// The syntax walk of [`code`] on a padded grid of `AREA` samples.
+/// The syntax walk of [`code`] on a padded grid of `AREA` samples: the
+/// coded region `width` x `height` of channel `ch`'s transform block of
+/// `sides`.
 fn walk<const AREA: usize>(
     io: &mut impl Bins,
     c: &mut CoeffContexts,
     source: &[i32],
     (width, height): (usize, usize),
-    ch: usize,
+    (ch, sides): (usize, (usize, usize)),
 ) -> Result<Levels<AREA>> {
     let scan = crate::scan::rect_positions(width, height);
-    let last = last_position(io, c, source, (width, height), ch, scan)?;
+    let last = last_position(io, c, source, (width, height), (ch, sides), scan)?;
     let mut values = Levels::<AREA>::new(width, height);
     let groups = crate::scan::rect_groups(width, height);
     let (columns, rows) = crate::scan::group_grid(width, height);

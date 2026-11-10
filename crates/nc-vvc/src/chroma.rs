@@ -47,9 +47,9 @@ pub(crate) fn choose(
     luma: u8,
     scratch: &mut [recon::QuantScratch; 2],
 ) -> (u8, f32) {
-    // As `intra::choose`: a CU of several transform units is priced on its first.
+    // As `intra::choose`: a 64x64 CU is priced on its top-left quadrant.
     let cu = block;
-    let block = &crate::transform_tree::units(cu)
+    let block = &crate::transform_tree::units(cu, crate::transform_tree::MAX_TB_LOG2)
         .next()
         .expect("a CU has a transform unit");
     let planes = [PlaneIndex::U, PlaneIndex::V];

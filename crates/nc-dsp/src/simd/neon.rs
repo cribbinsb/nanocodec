@@ -723,6 +723,12 @@ impl I16Pairs for I16x8 {
             ))
         }
     }
+
+    #[inline(always)]
+    fn narrow_pairs(low: I32x4, high: I32x4) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vcombine_s16(vqmovn_s32(low.0), vqmovn_s32(high.0))) }
+    }
 }
 
 impl I16x8Shuffles for I16x8 {

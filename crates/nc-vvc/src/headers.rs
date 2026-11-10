@@ -105,6 +105,16 @@ pub(crate) struct Tools {
     /// `sps_mts_enabled_flag` and which prediction types signal `mts_idx`
     /// (`mts.rs`); `None`: every transform is a DCT-II.
     pub mts: Option<crate::mts::Mts>,
+    /// `sps_max_luma_transform_size_64_flag` (64x64 CTUs only): a 64x64 CU
+    /// codes one 64-point transform unit (`transform_tree`).
+    pub large_transforms: bool,
+}
+
+impl Tools {
+    /// log2 of `MaxTbSizeY` (§7.4.3.4).
+    pub(crate) fn max_tb_log2(&self) -> u8 {
+        crate::transform_tree::MAX_TB_LOG2 + u8::from(self.large_transforms)
+    }
 }
 
 /// Two merge candidates, as HEVC's backend: the second costs one context bin.
@@ -120,6 +130,7 @@ impl Default for Tools {
             temporal_mvp: false,
             merge_candidates: DEFAULT_MERGE_CANDIDATES,
             mts: None,
+            large_transforms: false,
         }
     }
 }
@@ -155,19 +166,19 @@ pub(crate) fn sps_prefix(
     chroma_qp: &ChromaQpTable,
     tools: Tools,
 ) -> BitWriter {
-    let mut w = sps_head(geometry, tools.mts);
+    let mut w = sps_head(geometry, tools);
     chroma_qp.write(&mut w);
     sps_tools(&mut w, tools);
     w
 }
 
 /// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4), with the
-/// MTS flags of `mts`.
-pub(crate) fn sps_head(geometry: &Geometry, mts: Option<crate::mts::Mts>) -> BitWriter {
-    sps_layered_head(geometry, mts, 1)
+/// transform flags of `tools` (the largest transform, MTS).
+pub(crate) fn sps_head(geometry: &Geometry, tools: Tools) -> BitWriter {
+    sps_layered_head(geometry, tools, 1)
 }
 
-fn sps_layered_head(geometry: &Geometry, mts: Option<crate::mts::Mts>, layers: u8) -> BitWriter {
+fn sps_layered_head(geometry: &Geometry, tools: Tools, layers: u8) -> BitWriter {
     let &Geometry {
         width,
         height,
@@ -228,21 +239,35 @@ fn sps_layered_head(geometry: &Geometry, mts: Option<crate::mts::Mts>, layers: u
     w.put_bit(false); // dual tree
     w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // inter min QT 8x8
     write_inter_partitioning(&mut w, partitioning);
-    write_transform_sizes(&mut w, ctu_log2);
-    write_mts(&mut w, mts);
+    write_transform_sizes(&mut w, ctu_log2, tools.large_transforms);
+    write_mts(&mut w, tools.mts);
     write_after_mts(&mut w);
     w
 }
 
 /// [`sps_head`] after the inter partitioning fields, before MTS.
-fn write_transform_sizes(w: &mut BitWriter, ctu_log2: u8) {
+fn write_transform_sizes(w: &mut BitWriter, ctu_log2: u8, large_transforms: bool) {
+    debug_assert!(!large_transforms || ctu_log2 > MIN_CTU_LOG2);
     if ctu_log2 > MIN_CTU_LOG2 {
         // sps_max_luma_transform_size_64_flag (MaxTbLog2SizeY is 5 plus
-        // it): 0, 32x32 transforms; 64x64 CUs split implicitly
+        // it): without it 64x64 CUs split into 32x32 transform units
         // (`transform_tree`).
-        w.put_bit(crate::transform_tree::MAX_TB_LOG2 > MIN_CTU_LOG2);
+        w.put_bit(large_transforms);
     }
     w.put_bit(false); // transform skip
+}
+
+/// `sps_max_luma_transform_size_64_flag` of an SPS whose fields before it
+/// are those of `geometry` (absent, so 0, with 32x32 CTUs).
+pub(crate) fn read_large_transforms(bytes: &[u8], geometry: &Geometry) -> Result<bool> {
+    // The flag and the transform skip flag end the fields before MTS.
+    const FLAG_FROM_MTS: usize = 2;
+    if geometry.ctu_log2 == MIN_CTU_LOG2 {
+        return Ok(false);
+    }
+    let mut r = BitReader::new(bytes);
+    r.skip_bits(sps_bits_before_mts(geometry) - FLAG_FROM_MTS)?;
+    r.read_bit()
 }
 
 /// `sps_mts_enabled_flag` and, when set, the explicit intra and inter flags.
@@ -295,14 +320,14 @@ pub(crate) fn sps_bits_before_mts(geometry: &Geometry) -> usize {
     let mut after = BitWriter::new();
     write_mts(&mut after, None);
     write_after_mts(&mut after);
-    sps_head(geometry, None).bit_len() - after.bit_len()
+    sps_head(geometry, Tools::default()).bit_len() - after.bit_len()
 }
 
 /// Bits of the inter partitioning fields and the transform sizes after them.
 fn partitioning_bits(geometry: &Geometry) -> usize {
     let mut fields = BitWriter::new();
     write_inter_partitioning(&mut fields, geometry.partitioning);
-    write_transform_sizes(&mut fields, geometry.ctu_log2);
+    write_transform_sizes(&mut fields, geometry.ctu_log2, false);
     fields.bit_len()
 }
 
@@ -430,7 +455,7 @@ pub(crate) fn sps_layered(
     let mut w = if layers == 1 {
         sps_prefix(geometry, chroma_qp, tools)
     } else {
-        let mut w = sps_layered_head(geometry, tools.mts, layers);
+        let mut w = sps_layered_head(geometry, tools, layers);
         chroma_qp.write(&mut w);
         sps_tools(&mut w, tools);
         w

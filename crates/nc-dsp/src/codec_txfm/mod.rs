@@ -211,7 +211,8 @@ impl HevcQuantizer {
 pub struct VvcQuantizer(pub(crate) HevcQuantizer);
 
 impl VvcQuantizer {
-    /// Parameters for QP 0–63 and transform log2 2–5.
+    /// Parameters for QP 0–63 and transform log2 2–6 (a 64-point side
+    /// codes its 32 lowest frequencies, `crate::vvc_tx64`).
     /// # Panics
     /// If either parameter is outside its range.
     #[must_use]
@@ -220,8 +221,9 @@ impl VvcQuantizer {
     }
 
     /// Parameters for QP 0–63 and a `2^log2_width` x `2^log2_height`
-    /// block, each side 4–32, or 1–32 with at least 16 samples (the narrow
-    /// luma blocks of intra sub-partitions). Where the area is not a power of four the
+    /// block, each side 4–64, or 1–64 with at least 16 samples (the narrow
+    /// luma blocks of intra sub-partitions; a 64-point side codes 32
+    /// frequencies, `crate::vvc_tx64`). Where the area is not a power of four the
     /// transform's gain is off by √2, which H.266 §8.7.3 compensates with
     /// its second `levelScale` row and one more shift (`rectNonTsFlag`);
     /// the forward side uses the matching scale row (`VVenC`
@@ -230,7 +232,7 @@ impl VvcQuantizer {
     /// If a parameter is outside its range.
     #[must_use]
     pub fn rect(qp: u8, log2_width: u8, log2_height: u8) -> Self {
-        assert!(qp <= 63 && log2_width <= 5 && log2_height <= 5 && log2_width + log2_height >= 4);
+        assert!(qp <= 63 && log2_width <= 6 && log2_height <= 6 && log2_width + log2_height >= 4);
         let (per, rem) = (u32::from(qp / 6), usize::from(qp % 6));
         let log2_area = u32::from(log2_width + log2_height);
         let odd = log2_area & 1;

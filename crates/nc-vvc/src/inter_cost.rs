@@ -23,7 +23,7 @@ pub(crate) fn luma_cost(
     reference: &Picture,
     (cu, mv): (&Block, Mv),
     contexts: &mut CoeffContexts,
-    quant: recon::Quant,
+    (quant, max_tb_log2): (recon::Quant, u8),
     scratch: &mut recon::QuantScratch,
 ) -> (u64, f32) {
     let (w, h) = (cu.width(), cu.height());
@@ -33,24 +33,33 @@ pub(crate) fn luma_cost(
     let luma = reference.plane(PlaneIndex::Y);
     let mv = crate::motion::Mv16::from_quarter(mv);
     inter::predict_luma(dsp, luma, (cu.x, cu.y), (w, h), mv, &mut prediction);
-    residual_cost(dsp, source, cu, &prediction, contexts, quant, scratch)
+    residual_cost(
+        dsp,
+        source,
+        cu,
+        &prediction,
+        contexts,
+        (quant, max_tb_log2),
+        scratch,
+    )
 }
 
 /// Luma reconstruction squared error and coefficient bits of CU `cu` at
-/// luma `prediction` (the CU's samples, row-major), as [`luma_cost`].
+/// luma `prediction` (the CU's samples, row-major), as [`luma_cost`], with
+/// `MaxTbSizeY` `1 << max_tb_log2`.
 pub(crate) fn residual_cost(
     dsp: &Dsp,
     source: &Picture,
     cu: &Block,
     prediction: &[u8],
     contexts: &mut CoeffContexts,
-    quant: recon::Quant,
+    (quant, max_tb_log2): (recon::Quant, u8),
     scratch: &mut recon::QuantScratch,
 ) -> (u64, f32) {
     let mut bits = BitCost::default();
     let mut unit = Vec::new();
     let mut sse = 0;
-    for tu in transform_tree::units(cu) {
+    for tu in transform_tree::units(cu, max_tb_log2) {
         transform_tree::extract(prediction, cu, &tu, 0, &mut unit);
         let (tw, th) = (tu.width(), tu.height());
         let levels = recon::quantize_rect(

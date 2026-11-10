@@ -184,7 +184,12 @@ impl ForcedFrame {
             );
             levels[plane as usize] = coeff;
         }
-        let units = crate::transform_tree::coded_units(&block, None, &levels);
+        let units = crate::transform_tree::coded_units(
+            &block,
+            None,
+            &levels,
+            crate::transform_tree::MAX_TB_LOG2,
+        );
         syntax::block(
             &mut self.writer,
             &mut self.contexts,

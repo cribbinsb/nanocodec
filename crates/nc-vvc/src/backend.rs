@@ -185,7 +185,9 @@ nc_encoder::param_group! {
         mts_candidates: 4.0, [1.0, 4.0],
             "with vvc.mts_intra or vvc.mts_inter, the mts_idx values tried: 1 DST-VII both ways only, up to 4 every DST-VII / DCT-VIII pair: more search",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
-            "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
+            "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units, or one 64-point unit with vvc.tx64): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
+        tx64: 0.0, [0.0, 1.0],
+            "with vvc.ctu_size 64 and vvc.mtt 0, 1 codes 64x64 CUs with one 64-point DCT-II transform unit of their 32x32 lowest frequencies (sps_max_luma_transform_size_64_flag) instead of four 32x32 ones: cheaper residual for large smooth blocks, an approximate forward transform",
     }
 }
 
@@ -455,7 +457,17 @@ impl VvcParams {
                 intra: self.mts_intra >= 0.5,
                 inter: self.mts_inter >= 0.5,
             }),
+            large_transforms: self.large_transforms(),
         }
+    }
+
+    /// `vvc.tx64` where it applies: 64x64 CTUs without multi-type trees
+    /// (whose 64x32 and 64x16 CUs would need rectangular 64-point
+    /// transforms, which we do not implement).
+    fn large_transforms(&self) -> bool {
+        self.tx64 >= 0.5
+            && self.ctu_size.round() as usize > 1 << headers::MIN_CTU_LOG2
+            && self.mtt.round() == 0.
     }
 
     /// How explicit MTS is searched.
@@ -843,7 +855,7 @@ impl CodecBackend for VvcBackend {
         Some(crate::intra::leaf_cost(
             &self.dsp,
             source,
-            block,
+            (block, self.tools.max_tb_log2()),
             &self.contexts,
             quant,
             self.lambda,
@@ -866,7 +878,7 @@ impl CodecBackend for VvcBackend {
             reference,
             (block, mv),
             &mut contexts,
-            quant,
+            (quant, self.tools.max_tb_log2()),
             &mut self.planning_scratch.borrow_mut(),
         );
         let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
@@ -911,11 +923,12 @@ impl CodecBackend for VvcBackend {
                 // Price the shared engine's DC candidate with the actual MPM list.
                 // Direction refinement happens after the engine selects intra.
                 let direction = crate::intra::mode_bits(c, p.mpm, crate::intra::DC);
-                let isp = if self.tools.isp && crate::isp::signalled(block) {
-                    c.isp_mode.bits(false)
-                } else {
-                    0.
-                };
+                let isp =
+                    if self.tools.isp && crate::isp::signalled(block, self.tools.max_tb_log2()) {
+                        c.isp_mode.bits(false)
+                    } else {
+                        0.
+                    };
                 c.skip[p.skip_ctx].bits(false)
                     + c.intra[p.intra_ctx].bits(true)
                     + direction
@@ -1032,7 +1045,8 @@ impl CodecBackend for VvcBackend {
         });
         let isp = isp_luma.as_ref().map(|&(split, _)| split);
         let mut levels: [Vec<i32>; 3] = Default::default();
-        let count = transform_tree::count(block);
+        let max_tb_log2 = self.tools.max_tb_log2();
+        let count = transform_tree::count(block, max_tb_log2);
         let quantizers = self.quantizers();
         let mut unit_prediction = Vec::new();
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
@@ -1066,7 +1080,7 @@ impl CodecBackend for VvcBackend {
             } else {
                 chroma_mode
             };
-            for (index, tu) in transform_tree::units(block).enumerate() {
+            for (index, tu) in transform_tree::units(block, max_tb_log2).enumerate() {
                 let prediction = match &inter_prediction {
                     Some(prediction) if tu == *block => prediction,
                     Some(prediction) => {
@@ -1103,7 +1117,8 @@ impl CodecBackend for VvcBackend {
             }
             self.inter_predictions[plane as usize] = buffer;
         }
-        let residual = transform_tree::coded_units(block, isp, &levels).any();
+        let residual =
+            transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2()).any();
         let qp_delta = self.end_block_qp(block, residual);
         self.push_leaf(
             block,
@@ -1326,7 +1341,7 @@ impl VvcBackend {
             motion,
             syntax: self.inter_syntax(block, &p, motion),
         });
-        let coded = transform_tree::coded_units(block, isp, &levels);
+        let coded = transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2());
         let merged = inter.is_some_and(|i| {
             matches!(
                 i.syntax,
@@ -1800,7 +1815,9 @@ impl VvcBackend {
         let Some((_, intra_cost, _)) = luma else {
             return Some(mv);
         };
-        let unit = crate::transform_tree::units(block)
+        // `intra::choose` prices a 64x64 CU on its 32x32 quadrant, with
+        // or without 64-point transforms.
+        let unit = transform_tree::units(block, transform_tree::MAX_TB_LOG2)
             .next()
             .expect("a CU has a transform unit");
         let intra_cost = intra_cost * (block.area() / unit.area()) as f32;

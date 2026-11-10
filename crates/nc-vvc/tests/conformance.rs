@@ -718,6 +718,49 @@ fn intra_refresh_switches_temporal_candidates_off() {
 
 #[test]
 #[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
+fn large_transforms_match_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // 64-point transform units (`vvc.tx64`) of intra and inter 64x64 CUs,
+    // with smaller CUs beside them, across picture edges (CTUs split
+    // implicitly there): plain, trellis and dependent quantisation, intra
+    // sub-partitions and MTS on the smaller CUs, and random decisions.
+    let variants: [&[(&str, f32)]; 5] = [
+        &[],
+        &[("quant.trellis", 1.)],
+        &[("vvc.dep_quant", 1.)],
+        &[("vvc.isp", 1.), ("vvc.mts", 1.)],
+        &[("debug.random_decisions", 5.)],
+    ];
+    for (width, height) in [(64, 64), (136, 72), (200, 136)] {
+        for (variant, qp) in variants.iter().zip([4, 22, 32, 41, 51]) {
+            let mut c = config_ctu(width, height, qp, 64);
+            c.params.set("vvc.tx64", 1.);
+            for &(name, value) in *variant {
+                c.params.set(name, value);
+            }
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoder = nc_vvc::Decoder::new();
+            let mut stream = Vec::new();
+            let mut expected = Vec::new();
+            for frame in 0..4 {
+                let source = turning_texture(width, height, frame);
+                let packet = encoder.encode(&source).data;
+                let own = decoder.decode(&packet).unwrap();
+                let mut a = Vec::new();
+                let mut b = Vec::new();
+                yuv::write_frame(&mut a, &own).unwrap();
+                yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                assert!(a == b, "{width}x{height} {variant:?} qp{qp} frame{frame}");
+                stream.extend(packet);
+                expected.extend(b);
+            }
+            check_external(&vvdec, &stream, &expected, width, height, qp);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
 fn multiple_transform_selection_matches_standard_decoders() {
     let vvdec = std::env::var("NC_VVDEC").unwrap();
     // Oblique texture moving across CTU and picture edges: explicit MTS on

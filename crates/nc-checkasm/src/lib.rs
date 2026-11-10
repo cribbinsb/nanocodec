@@ -50,6 +50,7 @@ mod check_vvc_deblock_edge;
 mod check_vvc_inverse;
 mod check_vvc_mts;
 mod check_vvc_refinement;
+mod check_vvc_tx64;
 pub mod rng;
 
 pub use bench::{BenchResult, bench};

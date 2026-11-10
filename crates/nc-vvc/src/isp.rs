@@ -48,17 +48,18 @@ const MIN_REGION_WIDTH: usize = 4;
 pub(crate) const DEBLOCK_GRID: usize = 4;
 
 /// Whether CU `cu` signals `intra_subpartitions_mode_flag` (§7.3.11.5:
-/// no side above `MaxTbSizeY`, more than 16 samples).
-pub(crate) fn signalled(cu: &Block) -> bool {
-    cu.log2_width.max(cu.log2_height) <= MAX_TB_LOG2 && cu.log2_width + cu.log2_height > 4
+/// no side above `MaxTbSizeY` = `1 << max_tb_log2`, more than 16 samples).
+pub(crate) fn signalled(cu: &Block, max_tb_log2: u8) -> bool {
+    cu.log2_width.max(cu.log2_height) <= max_tb_log2 && cu.log2_width + cu.log2_height > 4
 }
 
-/// Whether our encoder and decoder split CU `cu`: every square CU that
-/// signals the flag, except that with MTS enabled (`mts`) an 8x8 CU's
-/// 2-sample sub-partitions are not made (their implicit DST-VII side has no
-/// forward kernel here; MTS is off in every preset).
+/// Whether our encoder and decoder split CU `cu`: every square CU up to
+/// 32x32 (no 64-point sub-partitions) that signals the flag, except that
+/// with MTS enabled (`mts`) an 8x8 CU's 2-sample sub-partitions are not
+/// made (their implicit DST-VII side has no forward kernel here; MTS is off
+/// in every preset).
 pub(crate) fn supported(cu: &Block, mts: bool) -> bool {
-    signalled(cu) && cu.is_square() && (!mts || cu.log2_size() >= MIN_MTS_LOG2)
+    signalled(cu, MAX_TB_LOG2) && cu.is_square() && (!mts || cu.log2_size() >= MIN_MTS_LOG2)
 }
 
 /// The smallest CU whose sub-partitions are at least 4 a side.
@@ -106,16 +107,19 @@ pub(crate) fn general_parts(cu: &Block, split: Split) -> impl Iterator<Item = Bl
 }
 
 /// §7.3.11.5 `intra_subpartitions_mode_flag` and split flag of CU `cu`
-/// (`enabled`: `sps_isp_enabled_flag`); returns the split (the selection
-/// when writing or pricing).
+/// (with the SPS's `tools`: `sps_isp_enabled_flag`, `MaxTbSizeY`); returns
+/// the split (the selection when writing or pricing).
 pub(crate) fn code_split(
     io: &mut impl Bins,
     c: &mut Contexts,
-    enabled: bool,
+    tools: crate::headers::Tools,
     cu: &Block,
     split: Option<Split>,
 ) -> Result<Option<Split>> {
-    if !enabled || !signalled(cu) || !io.bin(&mut c.isp_mode, split.is_some())? {
+    if !tools.isp
+        || !signalled(cu, tools.max_tb_log2())
+        || !io.bin(&mut c.isp_mode, split.is_some())?
+    {
         return Ok(None);
     }
     Ok(Some(
@@ -350,7 +354,11 @@ pub(crate) fn cost(
 ) -> f32 {
     let mut c = contexts.clone();
     let mut bits = BitCost::default();
-    code_split(&mut bits, &mut c, true, cu, Some(split)).expect("valid ISP flags");
+    let tools = crate::headers::Tools {
+        isp: true,
+        ..crate::headers::Tools::default()
+    };
+    code_split(&mut bits, &mut c, tools, cu, Some(split)).expect("valid ISP flags");
     crate::intra::mode(&mut bits, &mut c, mpm, mode, true).expect("valid intra mode");
     let width = cu.width();
     let mut samples = vec![0u8; cu.area()];
@@ -424,8 +432,13 @@ mod tests {
         assert!(
             supported(&Block::square(0, 0, 4), true) && !supported(&Block::square(0, 0, 3), true)
         );
-        assert!(signalled(&Block::square(0, 0, 3)));
-        assert!(!signalled(&Block::square(0, 0, 2)) && !signalled(&Block::square(0, 0, 6)));
+        assert!(signalled(&Block::square(0, 0, 3), MAX_TB_LOG2));
+        assert!(!signalled(&Block::square(0, 0, 2), MAX_TB_LOG2));
+        assert!(!signalled(&Block::square(0, 0, 6), MAX_TB_LOG2));
+        // With 64-point transforms a 64x64 CU signals the flag, which we
+        // never set.
+        assert!(signalled(&Block::square(0, 0, 6), MAX_TB_LOG2 + 1));
+        assert!(!supported(&Block::square(0, 0, 6), false));
         let columns = parts(&Block::square(8, 0, 3), Split::Vertical);
         assert_eq!(columns[3], Block::rect(14, 0, 1, 3));
         assert_eq!(region(&columns[3]), Block::rect(12, 0, 2, 3));

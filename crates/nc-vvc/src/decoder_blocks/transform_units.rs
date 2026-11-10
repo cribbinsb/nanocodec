@@ -79,9 +79,7 @@ pub(super) fn empty_units(node: Node, _channel: usize, max_log2: u8) -> Result<V
                 block.log2_width.min(region_log2),
                 block.log2_height.min(region_log2),
             );
-            units.extend(
-                crate::transform_tree::units_with_limit(&region, max_log2).map(Transform::empty),
-            );
+            units.extend(crate::transform_tree::units(&region, max_log2).map(Transform::empty));
         }
     }
     Ok(units)

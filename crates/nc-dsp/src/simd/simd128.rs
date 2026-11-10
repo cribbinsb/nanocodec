@@ -663,6 +663,11 @@ impl I16Pairs for I16x8 {
     fn pair_dot(self, other: Self) -> I32x4 {
         I32x4(i32x4_dot_i16x8(self.0, other.0))
     }
+
+    #[inline(always)]
+    fn narrow_pairs(low: I32x4, high: I32x4) -> Self {
+        Self(i16x8_narrow_i32x4(low.0, high.0))
+    }
 }
 
 impl I16x8Shuffles for I16x8 {

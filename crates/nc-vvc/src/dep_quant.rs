@@ -73,9 +73,10 @@ fn candidates(state: u8, magnitude: f32) -> [u32; 3] {
     [0, below.max(1), below.max(1) + 1]
 }
 
-/// Levels of `coefficients` (raster order, `width` x `height`) chosen by
-/// the four-state search into `levels`; `quantizer` is the block's at
-/// `qp`. Returns whether any level is nonzero.
+/// Levels of `coefficients` (raster order: the coded region of a transform
+/// block of `sides`, `transform_tree::coded_samples`) chosen by the
+/// four-state search into `levels`; `quantizer` is the block's at `qp`.
+/// Returns whether any level is nonzero.
 #[allow(clippy::too_many_arguments, reason = "one block's complete inputs")]
 pub(crate) fn quantize(
     search: &DepQuant<'_>,
@@ -83,8 +84,10 @@ pub(crate) fn quantize(
     quantizer: &VvcQuantizer,
     qp: u32,
     levels: &mut [i32],
-    (width, height): (usize, usize),
+    sides: (usize, usize),
 ) -> bool {
+    let coded = crate::transform_tree::MAX_CODED_SIDE;
+    let (width, height) = (sides.0.min(coded), sides.1.min(coded));
     let samples = width * height;
     let scan = crate::scan::rect_positions(width, height);
     // Magnitudes in steps of QP + 1, 2^(1/6) larger than QP's.
@@ -135,8 +138,8 @@ pub(crate) fn quantize(
         // Start here: the last position (its significance inferred, the
         // level contexts' first set), from state 0.
         let (x, y) = (pos % width, pos / width);
-        let last_bits = last_coordinate_bits(&contexts.last_x[ch], x, width, ch)
-            + last_coordinate_bits(&contexts.last_y[ch], y, height, ch);
+        let last_bits = last_coordinate_bits(&contexts.last_x[ch], x, sides.0, ch)
+            + last_coordinate_bits(&contexts.last_y[ch], y, sides.1, ch);
         for k in candidates(0, m).into_iter().filter(|&k| k > 0) {
             let error = m - reconstruction(0, k);
             let total =

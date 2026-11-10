@@ -248,7 +248,7 @@ impl VvcBackend {
             cu,
             &prediction,
             &mut contexts,
-            quant,
+            (quant, self.tools.max_tb_log2()),
             &mut self.planning_scratch.borrow_mut(),
         );
         let motion_bits = match motion {

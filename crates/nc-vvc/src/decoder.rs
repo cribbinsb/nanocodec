@@ -571,12 +571,17 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     let geometry = geometry.with_partitioning(parse_partitioning(bytes, &geometry)?);
     let mut r = BitReader::new(bytes);
     r.skip_bits(headers::sps_bits_before_mts(&geometry))?;
-    let mts = headers::read_mts(&mut r)?;
+    let transforms = headers::Tools {
+        mts: headers::read_mts(&mut r)?,
+        large_transforms: headers::read_large_transforms(bytes, &geometry)?,
+        ..headers::Tools::default()
+    };
     let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_head(&geometry, mts).bit_len())?;
+    r.skip_bits(headers::sps_head(&geometry, transforms).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
     let tools = headers::Tools {
-        mts,
+        mts: transforms.mts,
+        large_transforms: transforms.large_transforms,
         ..headers::read_sps_tools(&mut r)?
     };
     let colour = read_colour(&mut r)?;
@@ -936,7 +941,12 @@ impl SliceDecoder<'_, '_> {
                 _ => self.reconstruct(&block, &coding, plane)?,
             }
         }
-        let units = crate::transform_tree::coded_units(&block, coding.isp, &coding.levels);
+        let units = crate::transform_tree::coded_units(
+            &block,
+            coding.isp,
+            &coding.levels,
+            self.tools.max_tb_log2(),
+        );
         let motion = coding.inter.map(|inter| inter.motion);
         self.motion.record(
             &block,
@@ -1010,8 +1020,8 @@ impl SliceDecoder<'_, '_> {
             }
         };
         let mut unit_prediction = Vec::new();
-        let samples = (cu.area() >> (2 * shift)) / crate::transform_tree::count(cu);
-        for (index, tu) in crate::transform_tree::units(cu).enumerate() {
+        for (index, tu) in crate::transform_tree::units(cu, self.tools.max_tb_log2()).enumerate() {
+            let samples = crate::transform_tree::plane_samples(&tu, plane as usize);
             let pred = match &inter {
                 Some(pred) if tu == *cu => pred,
                 Some(pred) => {

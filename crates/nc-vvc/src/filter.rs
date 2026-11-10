@@ -145,7 +145,10 @@ fn sub_block_edge(
     (x, y): (usize, usize),
     horizontal: bool,
 ) {
-    let tu = crate::transform_tree::unit_of(cu);
+    // Every transform unit of a CU has the same size.
+    let tu = grid
+        .transform_unit(cu.x, cu.y)
+        .expect("a coded CU has transform units");
     let (offset, size, transform) = if horizontal {
         (y - cu.y, cu.height(), tu.height())
     } else {

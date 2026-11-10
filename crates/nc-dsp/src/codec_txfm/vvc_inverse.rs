@@ -4,7 +4,7 @@ use super::{HevcTransform, VvcQuantizer};
 use crate::Dsp;
 
 /// Shared flat inverse scaling, including narrow ISP and 64-point transforms.
-pub(super) fn scaling(
+pub(crate) fn scaling(
     (width, height): (usize, usize),
     qp: u8,
     dependent: bool,

@@ -153,7 +153,7 @@ pub(crate) fn block(
             }
         }
     } else {
-        crate::isp::code_split(w, c, tools.isp, &cu, isp).expect("valid ISP flags");
+        crate::isp::code_split(w, c, tools, &cu, isp).expect("valid ISP flags");
         crate::intra::mode(w, c, p.mpm, intra_mode, isp.is_some()).expect("valid intra mode");
         crate::chroma::code(w, c, intra_mode, chroma_mode).expect("valid chroma mode");
     }
@@ -161,12 +161,13 @@ pub(crate) fn block(
         isp_units(w, c, &cu, split, levels, qp_delta);
         return;
     }
-    let count = transform_tree::count(&cu);
-    let tu = transform_tree::unit_of(&cu);
-    let luma_flag = intra || transform_tree::splits(&cu);
+    let max_tb_log2 = tools.max_tb_log2();
+    let count = transform_tree::count(&cu, max_tb_log2);
+    let tu = transform_tree::unit_of(&cu, max_tb_log2);
+    let luma_flag = intra || transform_tree::splits(&cu, max_tb_log2);
     for index in 0..count {
         let unit = std::array::from_fn(|plane| {
-            let samples = tu.area() >> (2 * usize::from(plane != 0));
+            let samples = transform_tree::plane_samples(&tu, plane);
             transform_tree::unit_levels(&levels[plane], index, samples)
         });
         transform_unit(

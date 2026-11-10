@@ -101,8 +101,11 @@ struct Entered {
 /// Prices one transform block's levels.
 pub(crate) struct RateModel<'a> {
     contexts: &'a CoeffContexts,
-    /// Block width and height.
+    /// The coded region's width and height.
     size: (usize, usize),
+    /// The transform block's width and height (the last position's
+    /// contexts, §9.3.4.2.4).
+    sides: (usize, usize),
     /// Channel type: 0 luma, 1 chroma.
     ch: usize,
     /// Each scan position's [`Decided`] cell and diagonal.
@@ -118,13 +121,15 @@ pub(crate) struct RateModel<'a> {
 impl<'a> RateModel<'a> {
     fn new(
         contexts: &'a CoeffContexts,
-        size: (usize, usize),
+        sides: (usize, usize),
         ch: usize,
         decided: &'a Decided,
     ) -> Self {
+        let size = coded_size(sides);
         Self {
             contexts,
             size,
+            sides,
             ch,
             places: places(size),
             groups: crate::scan::rect_groups(size.0, size.1),
@@ -321,9 +326,9 @@ impl CoeffRateModel for RateModel<'_> {
         let mut bits = 0.;
         for (axis, value) in coordinates.into_iter().enumerate() {
             let (contexts, side) = if axis == 0 {
-                (&self.contexts.last_x[self.ch], self.size.0)
+                (&self.contexts.last_x[self.ch], self.sides.0)
             } else {
-                (&self.contexts.last_y[self.ch], self.size.1)
+                (&self.contexts.last_y[self.ch], self.sides.1)
             };
             let ch = self.ch;
             bits += *self.last_bits[axis][value]
@@ -386,6 +391,11 @@ pub(crate) struct TrellisQuantizer {
 /// (two columns right, two rows below), whose cells stay zero, so template
 /// reads need no bounds checks.
 const DECIDED_STRIDE: usize = MAX_SIDE + 2;
+
+/// The coded region of a transform block of `sides` (§7.3.11.11 zero-out).
+fn coded_size((width, height): (usize, usize)) -> (usize, usize) {
+    (width.min(MAX_SIDE), height.min(MAX_SIDE))
+}
 const DECIDED_CELLS: usize = DECIDED_STRIDE * DECIDED_STRIDE;
 
 /// A scan position of a transform block: its [`Decided`] cell and its
@@ -524,8 +534,9 @@ pub(crate) struct BlockTrellis<'a> {
 }
 
 impl TrellisQuantizer {
-    /// Choose the levels of a `size` (width, height) block from its transform coefficients
-    /// `coefficients` (raster order), by distortion plus λ times the rate.
+    /// Choose the levels of a transform block of `sides` (width, height)
+    /// from the transform coefficients `coefficients` of its coded region
+    /// (raster order), by distortion plus λ times the rate.
     /// On entry `levels` holds the plain quantiser's levels, whose last
     /// nonzero one is at scan index `last`; the search spans up to it and
     /// each coefficient's candidates sit below its level rounded to the
@@ -540,9 +551,10 @@ impl TrellisQuantizer {
         quantizer: &VvcQuantizer,
         qp: u32,
         levels: &mut [i32],
-        size: (usize, usize),
+        sides: (usize, usize),
         last: usize,
     ) -> Option<CodedGroups> {
+        let size = coded_size(sides);
         let positions = crate::scan::rect_positions(size.0, size.1);
         let step_sse = 2f32.powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
         self.candidates.clear();
@@ -560,7 +572,7 @@ impl TrellisQuantizer {
             })
         }));
         self.chosen.resize(last + 1, 0);
-        let mut model = RateModel::new(block.contexts, size, block.ch, &self.decided);
+        let mut model = RateModel::new(block.contexts, sides, block.ch, &self.decided);
         let coded = self.search.quantize(
             &mut model,
             &self.candidates,

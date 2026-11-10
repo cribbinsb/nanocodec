@@ -54,7 +54,7 @@ pub(crate) fn block(
         return Err(DecodeError::Unsupported("VVC rectangular intra CU"));
     }
     if intra {
-        coding.isp = crate::isp::code_split(r, c, tools.isp, &cu, None)?;
+        coding.isp = crate::isp::code_split(r, c, tools, &cu, None)?;
         if coding.isp.is_some() && !crate::isp::supported(&cu, tools.mts.is_some()) {
             return Err(DecodeError::Unsupported(
                 "VVC intra sub-partitions of this size",
@@ -81,9 +81,10 @@ pub(crate) fn block(
             return Ok(coding);
         }
     }
-    let luma_flag = intra || transform_tree::splits(&cu);
-    let tu = transform_tree::unit_of(&cu);
-    let count = transform_tree::count(&cu);
+    let max_tb_log2 = tools.max_tb_log2();
+    let luma_flag = intra || transform_tree::splits(&cu, max_tb_log2);
+    let tu = transform_tree::unit_of(&cu, max_tb_log2);
+    let count = transform_tree::count(&cu, max_tb_log2);
     for index in 0..count {
         let unit = transform_unit(r, c, (tu.width(), tu.height()), luma_flag, &mut delta)?;
         for (levels, unit) in coding.levels.iter_mut().zip(unit) {
@@ -218,7 +219,7 @@ fn transform_unit(
             levels[plane] = crate::coeff::code_rect(
                 r,
                 &mut c.coeff,
-                &ZERO_LEVELS[..size.0 * size.1],
+                &ZERO_LEVELS[..transform_tree::coded_samples(size.0, size.1)],
                 size,
                 shift,
             )?;
