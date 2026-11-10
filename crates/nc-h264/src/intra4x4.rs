@@ -392,14 +392,9 @@ fn code_block(
     let transformed = coeffs[0];
     dsp.h264_quantize_4x4(&mut coeffs, quantizer);
     requantize(&transformed, &mut coeffs[0]);
-    let mut scaled = [[0i32; 16]; 1];
-    dsp.h264_dequantize_4x4(&coeffs, quantizer, &mut scaled);
-    let mut block = [[0i32; 16]; 1];
-    dsp.h264_inverse_4x4(&scaled, &mut block);
-    let residual: [i16; 16] = block[0].map(|v| v as i16);
     let mut recon = *pred;
     let mut dst = PlaneViewMut::new(&mut recon, 4, 4, 4).expect("4x4 buffer");
-    dsp.add_residual(block4, &mut dst, &residual, 4);
+    dsp.h264_add_inverse_4x4(&coeffs, None, quantizer, 1, &mut dst);
     (coeffs[0], recon)
 }
 

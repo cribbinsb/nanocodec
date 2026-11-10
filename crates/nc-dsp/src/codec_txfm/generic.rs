@@ -1196,6 +1196,134 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
     }
 }
 
+/// Add `value` to every sample of the `n` x `n` block of `dst` (rows
+/// `stride` apart), clamped to 8 bits: the inverse of a block whose only
+/// non-zero coefficient is its DC, which every H.264 inverse transform
+/// spreads evenly (`(d + 32) >> 6` at every position, §8.5.12.2 and
+/// §8.5.13.2 with all other inputs zero).
+#[inline(always)]
+fn add_constant<V: I32Lanes>(value: i32, n: usize, dst: &mut [u8], stride: usize) {
+    let lanes = V::splat(value);
+    for r in 0..n {
+        for c in (0..n).step_by(V::LANES) {
+            lanes.add_to_u8(&mut dst[r * stride + c..]);
+        }
+    }
+}
+
+/// Add the `n` x `n` residual `block` (raster) to the block of `dst`,
+/// clamped to 8 bits.
+#[inline(always)]
+fn add_block<V: I32Lanes>(block: &[i32], n: usize, dst: &mut [u8], stride: usize) {
+    for r in 0..n {
+        for c in (0..n).step_by(V::LANES) {
+            V::load(&block[r * n + c..]).add_to_u8(&mut dst[r * stride + c..]);
+        }
+    }
+}
+
+/// H.264 residual reconstruction of 4x4 blocks in place: each block of
+/// `levels` (raster order, `blocks_wide` per row of blocks) is scaled
+/// (§8.5.12.1 as [`h264_dequantize`] with `ls` and `shift`), its position 0
+/// replaced by `dc[b]` (the separately scaled DC of §8.5.10 / §8.5.11)
+/// when `dc` is not empty, inverse transformed (§8.5.12.2) and added to its
+/// 4x4 block of `dst`, which holds the prediction. A block with no
+/// non-zero input leaves its samples as they are; one with only a DC adds
+/// the DC's constant inverse, without a transform.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs); `V::LANES <= 4`.
+#[inline(always)]
+pub(crate) unsafe fn h264_add_inverse_4x4<V: I32Lanes>(
+    levels: &[[i32; 16]],
+    dc: &[i32],
+    (ls, shift): (&[i32; 16], i32),
+    blocks_wide: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    for (b, block) in levels.iter().enumerate() {
+        let origin = (b / blocks_wide) * 4 * stride + (b % blocks_wide) * 4;
+        let dst = &mut dst[origin..];
+        let ac = block[1..].iter().fold(0, |any, &l| any | l);
+        let dc_level = dc.get(b).copied();
+        if ac == 0 {
+            let d = dc_level.unwrap_or_else(|| scale_level(block[0], ls[0], shift));
+            if d != 0 {
+                add_constant::<V>(I32Lanes::round_shift(d, ROUND_6.shift), 4, dst, stride);
+            }
+            continue;
+        }
+        let mut scaled = [0i32; 16];
+        let mut residual = [0i32; 16];
+        // SAFETY: forwarded contract.
+        unsafe {
+            h264_dequantize::<V>(block, ls, shift, &mut scaled);
+            if let Some(d) = dc_level {
+                scaled[0] = d;
+            }
+            rows_then_columns::<V, i32, H264Idct4, H264Idct4, 4>(
+                &scaled,
+                4,
+                NO_ROUNDING,
+                ROUND_6,
+                &mut residual,
+            );
+        }
+        add_block::<V>(&residual, 4, dst, stride);
+    }
+}
+
+/// H.264 residual reconstruction of an 8x8 block in place: `levels` scaled
+/// (§8.5.13.1 as [`h264_dequantize`] with `ls` and `shift`), inverse
+/// transformed (§8.5.13.2) and added to the 8x8 block of `dst`, which holds
+/// the prediction. Zero and DC-only blocks as in [`h264_add_inverse_4x4`].
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs); `V::LANES <= 8`.
+#[inline(always)]
+pub(crate) unsafe fn h264_add_inverse_8x8<V: I32Lanes>(
+    levels: &[i32; 64],
+    (ls, shift): (&[i32; 64], i32),
+    dst: &mut [u8],
+    stride: usize,
+) {
+    if levels[1..].iter().fold(0, |any, &l| any | l) == 0 {
+        let d = scale_level(levels[0], ls[0], shift);
+        if d != 0 {
+            add_constant::<V>(I32Lanes::round_shift(d, ROUND_6.shift), 8, dst, stride);
+        }
+        return;
+    }
+    let mut scaled = [0i32; 64];
+    let mut residual = [0i32; 64];
+    // SAFETY: forwarded contract.
+    unsafe {
+        h264_dequantize::<V>(levels, ls, shift, &mut scaled);
+        rows_then_columns::<V, i32, H264Idct8, H264Idct8, 8>(
+            &scaled,
+            8,
+            NO_ROUNDING,
+            ROUND_6,
+            &mut residual,
+        );
+    }
+    add_block::<V>(&residual, 8, dst, stride);
+}
+
+/// One level of [`h264_dequantize`].
+#[inline(always)]
+fn scale_level(level: i32, ls: i32, shift: i32) -> i32 {
+    let d = level.wrapping_mul(ls);
+    if shift >= 0 {
+        d << shift
+    } else {
+        I32Lanes::round_shift(d, shift.unsigned_abs())
+    }
+}
+
 /// An ISA's H.264 8x8 forward transform, as a type so that drivers inline
 /// it ([`h264_forward_quantize_mb`]).
 pub(crate) trait H264Forward8x8 {
@@ -1408,6 +1536,8 @@ macro_rules! codec_txfm_kernels {
                 h264_forward_quantize_mb,
                 h264_inverse_8x8,
                 h264_dequantize,
+                h264_add_inverse_4x4,
+                h264_add_inverse_8x8,
                 quantize,
                 nonzero_mask,
             }
@@ -1489,6 +1619,30 @@ macro_rules! codec_txfm_kernels {
         unsafe fn h264_inverse_8x8(coeffs: &[i32; 64], out: &mut [i32; 64]) {
             // SAFETY: see the module docs.
             unsafe { g::h264_inverse_8x8::<$v8>(coeffs, out) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_add_inverse_4x4(
+            levels: &[[i32; 16]],
+            dc: &[i32],
+            scale: (&[i32; 16], i32),
+            blocks_wide: usize,
+            dst: &mut [u8],
+            stride: usize,
+        ) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_add_inverse_4x4::<$v4>(levels, dc, scale, blocks_wide, dst, stride) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_add_inverse_8x8(
+            levels: &[i32; 64],
+            scale: (&[i32; 64], i32),
+            dst: &mut [u8],
+            stride: usize,
+        ) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_add_inverse_8x8::<$v8>(levels, scale, dst, stride) }
         }
 
         $(#[$attr])*

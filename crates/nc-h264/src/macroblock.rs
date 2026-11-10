@@ -9,7 +9,7 @@
 //! 2x2 DC transform (§8.5.11). Reconstruction uses the normative scaling and
 //! inverse transforms, so it is exactly what a decoder sees.
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
 use nc_encoder::Mv;
 
@@ -960,7 +960,9 @@ fn transform_chroma(
 }
 
 /// Write `pred + residual` (normative scaling and inverse transforms,
-/// §8.5.10–8.5.12) into `recon` for the macroblock at `(x, y)`.
+/// §8.5.10–8.5.13) into `recon` for the macroblock at `(x, y)`: the
+/// prediction is copied in, then each plane's coded residual is added in
+/// place, block by block, skipping blocks without levels.
 pub fn reconstruct_macroblock(
     dsp: &Dsp,
     recon: &mut Picture,
@@ -971,72 +973,72 @@ pub fn reconstruct_macroblock(
     quantizers: &MbQuantizers,
 ) {
     let (luma_q, chroma_q) = quantizers.for_kind(res.kind);
-    if res.kind.is_intra_nxn() {
-        // Already reconstructed block by block while it was coded.
-    } else if res.kind.is_inter() && res.cbp_luma == 0 {
-        // No luma levels: the reconstruction is the prediction.
-        copy_prediction::<MB>(recon.plane_mut(PlaneIndex::Y), (x, y), &pred.luma);
-    } else if res.kind == ResidualKind::Inter8x8 {
-        let mut residual = [0i16; MB * MB];
-        for (b8, levels) in res.luma_8x8.iter().enumerate() {
-            if res.cbp_luma & (1 << b8) == 0 {
-                continue; // no levels: a zero residual quadrant
-            }
-            let mut scaled = [0i32; 64];
-            let mut block = [0i32; 64];
-            dsp.h264_dequantize_8x8(levels, luma_q, &mut scaled);
-            dsp.h264_inverse_8x8(&scaled, &mut block);
-            place_block::<8>(&mut residual, MB, b8 % 2, b8 / 2, &block);
-        }
-        add_residual::<MB>(
-            dsp,
-            recon.plane_mut(PlaneIndex::Y),
-            (x, y),
-            &pred.luma,
-            &residual,
-        );
-    } else {
-        let mut scaled = [[0i32; 16]; 16];
-        dsp.h264_dequantize_4x4(&res.luma, luma_q, &mut scaled);
-        if res.kind == ResidualKind::Intra16x16 {
-            let dc = dsp.h264_dequantize_luma_dc(&res.luma_dc, luma_q);
-            for (block, &d) in scaled.iter_mut().zip(&dc) {
-                block[0] = d;
-            }
-        }
-        inverse_and_add::<MB, 16, { MB * MB }>(
-            dsp,
-            recon.plane_mut(PlaneIndex::Y),
-            (x, y),
-            &pred.luma,
-            &scaled,
-        );
+    // I_NxN luma was already reconstructed block by block while it was coded.
+    if !res.kind.is_intra_nxn() {
+        let plane = recon.plane_mut(PlaneIndex::Y);
+        copy_prediction::<MB>(plane, (x, y), &pred.luma);
+        add_luma_residual(dsp, plane, (x, y), res, luma_q);
     }
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        // No levels at all (none coded, or only the other component's): the
-        // reconstruction is the prediction. AC levels are only meaningful
-        // when the pattern says AC is coded.
-        let ac_coded =
-            res.cbp_chroma == CBP_CHROMA_AC && !all_zero(res.chroma_ac[c].as_flattened());
-        if res.cbp_chroma == CBP_CHROMA_NONE || (!ac_coded && all_zero(&res.chroma_dc[c])) {
-            // No chroma levels: the reconstruction is the prediction.
-            copy_prediction::<MB_CHROMA>(recon.plane_mut(plane), (x / 2, y / 2), &pred.chroma[c]);
+        let plane = recon.plane_mut(plane);
+        let pos = (x / 2, y / 2);
+        copy_prediction::<MB_CHROMA>(plane, pos, &pred.chroma[c]);
+        if res.cbp_chroma == CBP_CHROMA_NONE {
             continue;
         }
-        let mut scaled = [[0i32; 16]; 4];
-        dsp.h264_dequantize_4x4(&res.chroma_ac[c], chroma_q, &mut scaled);
+        // AC levels are only meaningful when the pattern says AC is coded.
+        let ac = if res.cbp_chroma == CBP_CHROMA_AC {
+            &res.chroma_ac[c]
+        } else {
+            &NO_CHROMA_AC
+        };
         let dc = dsp.h264_dequantize_chroma_dc(&res.chroma_dc[c], chroma_q);
-        for (block, &d) in scaled.iter_mut().zip(&dc) {
-            block[0] = d;
-        }
-        inverse_and_add::<MB_CHROMA, 4, { MB_CHROMA * MB_CHROMA }>(
-            dsp,
-            recon.plane_mut(plane),
-            (x / 2, y / 2),
-            &pred.chroma[c],
-            &scaled,
-        );
+        let mut dst = block_mut(plane, pos, MB_CHROMA);
+        dsp.h264_add_inverse_4x4(ac, Some(&dc), chroma_q, MB_CHROMA / 4, &mut dst);
     }
+}
+
+/// The AC levels of a chroma component whose AC is not coded.
+const NO_CHROMA_AC: [[i32; 16]; 4] = [[0; 16]; 4];
+
+/// Add the coded luma residual of `res` (not `I_NxN`) to the prediction in
+/// the macroblock of `plane` at `(x, y)`.
+fn add_luma_residual(
+    dsp: &Dsp,
+    plane: &mut Plane,
+    (x, y): (usize, usize),
+    res: &Residual,
+    q: &H264Quantizer,
+) {
+    if res.cbp_luma == 0 && res.kind != ResidualKind::Intra16x16 {
+        return; // no luma levels
+    }
+    match res.kind {
+        ResidualKind::Inter8x8 => {
+            for (b8, levels) in res.luma_8x8.iter().enumerate() {
+                if res.cbp_luma & (1 << b8) != 0 {
+                    let pos = (x + 8 * (b8 % 2), y + 8 * (b8 / 2));
+                    dsp.h264_add_inverse_8x8(levels, q, &mut block_mut(plane, pos, 8));
+                }
+            }
+        }
+        ResidualKind::Intra16x16 => {
+            let dc = dsp.h264_dequantize_luma_dc(&res.luma_dc, q);
+            let mut dst = block_mut(plane, (x, y), MB);
+            dsp.h264_add_inverse_4x4(&res.luma, Some(&dc), q, MB / 4, &mut dst);
+        }
+        _ => {
+            let mut dst = block_mut(plane, (x, y), MB);
+            dsp.h264_add_inverse_4x4(&res.luma, None, q, MB / 4, &mut dst);
+        }
+    }
+}
+
+/// The `n` x `n` block of `plane` at `pos`, writable.
+fn block_mut(plane: &mut Plane, pos: (usize, usize), n: usize) -> PlaneViewMut<'_> {
+    plane
+        .region_mut(pos.0 as isize, pos.1 as isize, n, n)
+        .expect("block inside the picture")
 }
 
 /// Residual `source - pred` of the `size` x `size` block at `pos` into the
@@ -1055,68 +1057,6 @@ fn residual_into(
         .expect("block inside the picture");
     let pred = PlaneView::new(pred, size, size, size).expect("prediction covers the block");
     dsp.residual(block, &src, &pred, out, size);
-}
-
-/// Inverse transform the scaled 4x4 blocks (raster order over the block) and
-/// write `pred + residual` into the `N` x `N` block of `plane` at `pos`.
-/// `BLOCKS` = `(N / 4)^2` and `AREA` = `N · N` size the scratch to the
-/// block: chroma (two calls per macroblock) zero-initialises a quarter of
-/// the luma buffers.
-fn inverse_and_add<const N: usize, const BLOCKS: usize, const AREA: usize>(
-    dsp: &Dsp,
-    plane: &mut Plane,
-    pos: (usize, usize),
-    pred: &[u8],
-    scaled: &[[i32; 16]; BLOCKS],
-) {
-    const { assert!(BLOCKS * 16 == AREA && AREA == N * N) };
-    let mut blocks = [[0i32; 16]; BLOCKS];
-    dsp.h264_inverse_4x4(scaled, &mut blocks);
-    // Lay the 4x4 residual blocks out as one N x N raster.
-    let mut residual = [0i16; AREA];
-    let per_row = N / 4;
-    for (blk, block) in blocks.iter().enumerate() {
-        place_block::<4>(&mut residual, N, blk % per_row, blk / per_row, block);
-    }
-    add_residual::<N>(dsp, plane, pos, pred, &residual);
-}
-
-/// Copy the `S` x `S` block `block` (raster) into `residual` (stride
-/// `stride`) as block (`bx`, `by`) of the grid of `S` x `S` blocks. Whole
-/// rows at a time, so the narrowing to `i16` vectorises.
-fn place_block<const S: usize>(
-    residual: &mut [i16],
-    stride: usize,
-    bx: usize,
-    by: usize,
-    block: &[i32],
-) {
-    for (r, src) in block.as_chunks::<S>().0.iter().enumerate() {
-        let start = (by * S + r) * stride + bx * S;
-        let dst: &mut [i16; S] = (&mut residual[start..start + S])
-            .try_into()
-            .expect("row of S samples");
-        for (d, &v) in dst.iter_mut().zip(src) {
-            *d = v as i16;
-        }
-    }
-}
-
-/// Write `pred + residual` (both raster, stride `N`) into the `N` x `N`
-/// block of `plane` at `pos`.
-fn add_residual<const N: usize>(
-    dsp: &Dsp,
-    plane: &mut Plane,
-    pos: (usize, usize),
-    pred: &[u8],
-    residual: &[i16],
-) {
-    copy_prediction::<N>(plane, pos, pred);
-    let mut dst = plane
-        .region_mut(pos.0 as isize, pos.1 as isize, N, N)
-        .expect("block inside the picture");
-    let block = BlockSize::new(N, N).expect("macroblock sizes are kernel sizes");
-    dsp.add_residual(block, &mut dst, &residual[..N * N], N);
 }
 
 /// Copy the `N` x `N` prediction (raster, stride `N`) into the block of

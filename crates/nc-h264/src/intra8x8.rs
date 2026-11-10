@@ -107,13 +107,8 @@ fn code_block(
     if dsp.h264_quantize_8x8(&mut levels, quantizer) == 0 {
         return (levels, recon);
     }
-    let mut scaled = [0i32; AREA];
-    dsp.h264_dequantize_8x8(&levels, quantizer, &mut scaled);
-    let mut block = [0i32; AREA];
-    dsp.h264_inverse_8x8(&scaled, &mut block);
-    let residual: [i16; AREA] = block.map(|v| v as i16);
     let mut dst = PlaneViewMut::new(&mut recon, SIDE, SIDE, SIDE).expect("8x8 buffer");
-    dsp.add_residual(size, &mut dst, &residual, SIDE);
+    dsp.h264_add_inverse_8x8(&levels, quantizer, &mut dst);
     (levels, recon)
 }
 

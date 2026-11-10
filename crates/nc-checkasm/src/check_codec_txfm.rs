@@ -6,6 +6,8 @@ use nc_dsp::{
     HevcTransform,
 };
 
+use nc_common::PlaneViewMut;
+
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
 use crate::check_codec::record;
 use crate::rng::Rng;
@@ -407,6 +409,63 @@ fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
     };
     let same = dequantize(candidate) == dequantize(reference);
     record(report, isa, same, || format!("h264_dequantize qp={qp}"));
+    check_h264_add_inverse(candidate, reference, (&q, qp), rng, report);
+}
+
+/// The fused scaling, inverse and add of H.264 reconstruction, on a
+/// region of random prediction samples at a random stride, with blocks
+/// made empty or DC-only at random (the kernels' shortcuts).
+fn check_h264_add_inverse(
+    candidate: &Dsp,
+    reference: &Dsp,
+    (q, qp): (&H264Quantizer, u8),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    // Levels whose scaled values fit 16 bits, as in a conformant stream
+    // (§8.5.12.1): the largest flat scale (8x8: 16 · 32) at `qP / 6`.
+    const MAX_SCALED: i32 = 1 << 15;
+    const MAX_SCALE: i32 = 16 * 32;
+    let max_level = (MAX_SCALED * 16 / (MAX_SCALE << (qp / 6))).max(1);
+    let isa = candidate.isa();
+    let (bw, bh) = (1 + rng.below(4), 1 + rng.below(4));
+    let stride = 4 * bw.max(2) + rng.below(MAX_EXTRA_STRIDE + 1);
+    let rows = 4 * bh.max(2);
+    let pred: Vec<u8> = (0..stride * rows).map(|_| rng.below(256) as u8).collect();
+    let sparse = |block: &mut [i32], rng: &mut Rng| {
+        for level in block.iter_mut() {
+            *level = (*level).clamp(-max_level, max_level);
+        }
+        match rng.below(3) {
+            0 => block.fill(0),
+            1 => block[1..].fill(0),
+            _ => {}
+        }
+    };
+    let mut levels = blocks::<16>(bw * bh, 2, rng);
+    for block in &mut levels {
+        sparse(block, rng);
+    }
+    let dc: Vec<i32> = coefficients(bw * bh, 2, rng)
+        .into_iter()
+        .map(|d| d.clamp(-MAX_SCALED, MAX_SCALED - 1))
+        .collect();
+    let with_dc = rng.below(2) == 0;
+    let mut levels8 = blocks::<64>(1, 2, rng)[0];
+    sparse(&mut levels8, rng);
+    let add = |dsp: &Dsp| {
+        let mut four = pred.clone();
+        let mut view = PlaneViewMut::new(&mut four, stride, 4 * bw, 4 * bh).expect("region");
+        dsp.h264_add_inverse_4x4(&levels, with_dc.then_some(&dc[..]), q, bw, &mut view);
+        let mut eight = pred.clone();
+        let mut view = PlaneViewMut::new(&mut eight, stride, 8, 8).expect("region");
+        dsp.h264_add_inverse_8x8(&levels8, q, &mut view);
+        (four, eight)
+    };
+    let same = add(candidate) == add(reference);
+    record(report, isa, same, || {
+        format!("h264_add_inverse {bw}x{bh} blocks dc={with_dc} stride={stride}")
+    });
 }
 
 /// The AV2 inverse DCT of coefficients confined to a random top-left corner

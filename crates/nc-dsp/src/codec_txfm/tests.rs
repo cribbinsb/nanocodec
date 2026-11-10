@@ -397,6 +397,87 @@ fn h264_quantisers_match_the_backend() {
     }
 }
 
+/// `levels` with each block made, at random, empty, DC-only or left full:
+/// the shortcuts of the fused reconstruction.
+fn sparse_blocks<const N: usize>(rng: &mut Rng, count: usize, amplitude: i32) -> Vec<[i32; N]> {
+    (0..count)
+        .map(|_| {
+            let mut block: [i32; N] = core::array::from_fn(|_| rng.next(amplitude));
+            match rng.next(1) {
+                -1 => block = [0; N],
+                0 => block[1..].fill(0),
+                _ => {}
+            }
+            block
+        })
+        .collect()
+}
+
+/// A 16x16 prediction of random samples, edge values included.
+fn prediction(rng: &mut Rng) -> Vec<u8> {
+    (0..16 * 16)
+        .map(|_| match rng.next(3) {
+            -3 => 0,
+            3 => 255,
+            _ => (rng.next(127) + 128) as u8,
+        })
+        .collect()
+}
+
+#[test]
+fn h264_add_inverse_matches_dequantise_inverse_and_add() {
+    use nc_common::PlaneViewMut;
+    let mut rng = Rng(0x5eed_0000_0000_0264);
+    for dsp in dsps() {
+        for qp in [0u8, 7, 20, 26, 36, 45, 51] {
+            let q = H264Quantizer::new(qp, false);
+            for with_dc in [false, true] {
+                let levels = sparse_blocks::<16>(&mut rng, 16, 60);
+                let dc: Vec<i32> = (0..16).map(|_| rng.next(1) * rng.next(3000)).collect();
+                let pred = prediction(&mut rng);
+                let mut fused = pred.clone();
+                let mut view = PlaneViewMut::new(&mut fused, 16, 16, 16).unwrap();
+                dsp.h264_add_inverse_4x4(&levels, with_dc.then_some(&dc[..]), &q, 4, &mut view);
+                let mut scaled = vec![[0; 16]; 16];
+                dsp.h264_dequantize_4x4(&levels, &q, &mut scaled);
+                if with_dc {
+                    for (block, &d) in scaled.iter_mut().zip(&dc) {
+                        block[0] = d;
+                    }
+                }
+                let mut residual = vec![[0; 16]; 16];
+                dsp.h264_inverse_4x4(&scaled, &mut residual);
+                for (b, block) in residual.iter().enumerate() {
+                    for (i, &r) in block.iter().enumerate() {
+                        let at = (b / 4 * 4 + i / 4) * 16 + b % 4 * 4 + i % 4;
+                        let want = (i32::from(pred[at]) + r).clamp(0, 255);
+                        assert_eq!(
+                            i32::from(fused[at]),
+                            want,
+                            "4x4 qp {qp} dc {with_dc} block {b}"
+                        );
+                    }
+                }
+            }
+            for levels in sparse_blocks::<64>(&mut rng, 6, 60) {
+                let pred = prediction(&mut rng);
+                let mut fused = pred.clone();
+                let mut view = PlaneViewMut::new(&mut fused, 16, 8, 8).unwrap();
+                dsp.h264_add_inverse_8x8(&levels, &q, &mut view);
+                let (mut scaled, mut residual) = ([0; 64], [0; 64]);
+                dsp.h264_dequantize_8x8(&levels, &q, &mut scaled);
+                dsp.h264_inverse_8x8(&scaled, &mut residual);
+                for (i, &r) in residual.iter().enumerate() {
+                    let at = i / 8 * 16 + i % 8;
+                    let want = (i32::from(pred[at]) + r).clamp(0, 255);
+                    assert_eq!(i32::from(fused[at]), want, "8x8 qp {qp}");
+                }
+                assert_eq!(fused[8..16], pred[8..16], "8x8 writes only its block");
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------ H.264 8x8
 
 /// Rows of `F`: 8 times the basis of the inverse 8x8 transform.

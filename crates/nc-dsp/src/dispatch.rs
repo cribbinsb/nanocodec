@@ -3161,6 +3161,89 @@ impl Dsp {
         f.map(|v| ((v * scale) << q.per) >> 5)
     }
 
+    /// H.264 reconstruction of the 4x4 blocks of a region in place: each
+    /// block of `levels` (raster order, `blocks_wide` per row of blocks) is
+    /// scaled (§8.5.12.1, flat weights), its position 0 replaced by `dc[b]`
+    /// (Intra16x16 and chroma DCs, scaled by
+    /// [`Self::h264_dequantize_luma_dc`] / [`Self::h264_dequantize_chroma_dc`])
+    /// when `dc` is given, inverse transformed (§8.5.12.2) and added to
+    /// `dst`, which holds the prediction, clamped to 8 bits. Blocks without
+    /// levels are left as they are, DC-only blocks get their constant
+    /// inverse without a transform: the result is that of
+    /// [`Self::h264_dequantize_4x4`], [`Self::h264_inverse_4x4`] and
+    /// [`Self::add_residual`].
+    ///
+    /// # Panics
+    ///
+    /// If `blocks_wide` is 0 or does not divide `levels.len()`, `dc` is
+    /// shorter than `levels`, or `dst` does not cover the region.
+    pub fn h264_add_inverse_4x4(
+        &self,
+        levels: &[[i32; 16]],
+        dc: Option<&[i32]>,
+        q: &H264Quantizer,
+        blocks_wide: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(
+            blocks_wide > 0 && levels.len().is_multiple_of(blocks_wide),
+            "{} blocks are not rows of {blocks_wide}",
+            levels.len()
+        );
+        let dc = dc.unwrap_or(&[]);
+        assert!(
+            dc.is_empty() || dc.len() >= levels.len(),
+            "fewer DCs than blocks"
+        );
+        let (w, h) = (4 * blocks_wide, 4 * (levels.len() / blocks_wide));
+        assert!(
+            dst.width() >= w && dst.height() >= h,
+            "destination smaller than {w}x{h}"
+        );
+        let stride = dst.stride();
+        let scale = (&LEVEL_SCALE_4X4[q.rem], q.per as i32 - 4);
+        // SAFETY: `dst` covers the region (checked above); the table matches
+        // a supported ISA.
+        unsafe {
+            (self.codec_txfm.h264_add_inverse_4x4)(
+                levels,
+                dc,
+                scale,
+                blocks_wide,
+                dst.data_mut(),
+                stride,
+            );
+        }
+    }
+
+    /// H.264 reconstruction of an 8x8 block in place: `levels` scaled
+    /// (§8.5.13.1, flat weights), inverse transformed (§8.5.13.2) and added
+    /// to `dst`, which holds the prediction, clamped to 8 bits. As
+    /// [`Self::h264_dequantize_8x8`], [`Self::h264_inverse_8x8`] and
+    /// [`Self::add_residual`]; zero and DC-only blocks as in
+    /// [`Self::h264_add_inverse_4x4`].
+    ///
+    /// # Panics
+    ///
+    /// If `dst` is smaller than 8x8.
+    pub fn h264_add_inverse_8x8(
+        &self,
+        levels: &[i32; 64],
+        q: &H264Quantizer,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(
+            dst.width() >= 8 && dst.height() >= 8,
+            "destination smaller than 8x8"
+        );
+        let stride = dst.stride();
+        let scale = (&LEVEL_SCALE_8X8[q.rem], q.per as i32 - 6);
+        // SAFETY: as for `h264_add_inverse_4x4`.
+        unsafe {
+            (self.codec_txfm.h264_add_inverse_8x8)(levels, scale, dst.data_mut(), stride);
+        }
+    }
+
     /// H.264 scaling of an 8x8 block (§8.5.13.1, flat weights).
     pub fn h264_dequantize_8x8(&self, levels: &[i32; 64], q: &H264Quantizer, out: &mut [i32; 64]) {
         // SAFETY: as for `hevc_forward`.

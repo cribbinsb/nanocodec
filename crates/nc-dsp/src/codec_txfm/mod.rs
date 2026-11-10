@@ -689,6 +689,21 @@ pub(crate) type H264ForwardQuantizeMbFn = unsafe fn(
 ) -> [u32; 4];
 /// Inverse H.264 8x8 transform.
 pub(crate) type H264Inverse8Fn = unsafe fn(coeffs: &[i32; 64], out: &mut [i32; 64]);
+/// H.264 reconstruction of 4x4 blocks in place: scaling (`ls`, `shift`),
+/// optional pre-scaled DCs, inverse transform and the add to the prediction
+/// in `dst` (`generic::h264_add_inverse_4x4`).
+pub(crate) type H264AddInverse4Fn = unsafe fn(
+    levels: &[[i32; 16]],
+    dc: &[i32],
+    scale: (&[i32; 16], i32),
+    blocks_wide: usize,
+    dst: &mut [u8],
+    stride: usize,
+);
+/// H.264 reconstruction of an 8x8 block in place
+/// (`generic::h264_add_inverse_8x8`).
+pub(crate) type H264AddInverse8Fn =
+    unsafe fn(levels: &[i32; 64], scale: (&[i32; 64], i32), dst: &mut [u8], stride: usize);
 /// Dead-zone quantisation in place: `level = (|c| · mf[i % mf.len()] +
 /// offset) >> qbits`, capped at `max_level`, signed like `c`. Returns the
 /// number of non-zero levels. `coeffs.len()` is a multiple of `mf.len()`.
@@ -724,6 +739,8 @@ pub(crate) struct CodecTxfmFns {
     pub h264_forward_quantize_mb: H264ForwardQuantizeMbFn,
     pub h264_inverse_8x8: H264Inverse8Fn,
     pub h264_dequantize: H264ScaleFn,
+    pub h264_add_inverse_4x4: H264AddInverse4Fn,
+    pub h264_add_inverse_8x8: H264AddInverse8Fn,
     /// Shared by the HEVC and H.264 quantisers.
     pub quantize: ScaleQuantizeFn,
     /// The non-zero levels of a block as a bit mask (the H.264 CABAC
