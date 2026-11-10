@@ -194,6 +194,15 @@ fn forward_mode(params: &VvcParams, trellis: bool) -> nc_dsp::HevcForwardMode {
     }
 }
 
+/// How intra sub-partitions are searched (`vvc.isp_*`).
+#[derive(Debug, Clone, Copy)]
+struct IspSearch {
+    /// `vvc.isp_modes`: whole-CU directions tried as sub-partitions.
+    modes: usize,
+    /// `vvc.isp_inter`: P-picture intra CUs are searched too.
+    inter: bool,
+}
+
 /// How ALF parameters are searched (`vvc.alf_*`).
 #[derive(Debug, Clone, Copy)]
 struct AlfSearch {
@@ -260,10 +269,8 @@ pub struct VvcBackend {
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
-    /// `vvc.isp_modes`.
-    isp_modes: usize,
-    /// `vvc.isp_inter`: sub-partitions searched in P pictures too.
-    isp_inter: bool,
+    /// How intra sub-partitions are searched (`vvc.isp_*`).
+    isp_search: IspSearch,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
@@ -416,8 +423,10 @@ impl CodecBackend for VvcBackend {
                 params.coarse_intra_dense_share,
             ),
             trellis,
-            isp_modes: params.isp_modes.round() as usize,
-            isp_inter: params.isp_inter >= 0.5,
+            isp_search: IspSearch {
+                modes: params.isp_modes.round() as usize,
+                inter: params.isp_inter >= 0.5,
+            },
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
@@ -1128,7 +1137,10 @@ impl VvcBackend {
         source: &Picture,
         reconstruction: &Picture,
     ) -> (u8, Option<crate::isp::Split>) {
-        if !self.tools.isp || !crate::isp::supported(block) || (self.inter && !self.isp_inter) {
+        if !self.tools.isp
+            || !crate::isp::supported(block)
+            || (self.inter && !self.isp_search.inter)
+        {
             return (best, None);
         }
         let whole = cost + self.lambda * self.contexts.isp_mode.bits(false);
@@ -1141,7 +1153,7 @@ impl VvcBackend {
         );
         let quant = self.quantizers().plane(PlaneIndex::Y, true);
         let mpm = self.motion.intra_mpm(block);
-        let modes = std::iter::once(best).chain(second.filter(|_| self.isp_modes > 1));
+        let modes = std::iter::once(best).chain(second.filter(|_| self.isp_search.modes > 1));
         let mut choice = (best, None, whole);
         for mode in modes {
             for split in crate::isp::Split::ALL {
