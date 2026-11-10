@@ -484,6 +484,15 @@ curves: patches in `work/ratecontrol/vp9av2/`). The actual size decides now.
   refinement. Decision (coordinator): the paired-rung criterion moves to a
   buffer-aware form (methodology agent); no RC change.
 
+- **Inter-only ceiling `rate.recode_overflow_inter` (2026-11-10, AV2
+  quality agent):** 0 = the `rate.recode_overflow` ceiling; set, inter
+  frames re-code past it while keys keep the main ceiling, and an inter
+  frame may always take its drain (so a key above the inter ceiling does
+  not starve the frames after it). AV2 default 1.1: VAL overrun frames
+  66 -> 12 at J_real +0.4% (`static_london_bus`); details in
+  `docs/handoff/av2.md` "Buffer overruns". Other codecs unchanged; AV1 at
+  1.1 is the obvious next screen if its 40 board overrun frames matter.
+
 ### State for the next agent (rc-vp9av2, 2026-11-09)
 
 - VP9 and AV2 meet H.264/HEVC/AV1 rate accuracy; their calibration lives

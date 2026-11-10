@@ -656,6 +656,20 @@ impl CodecBackend for Av2Backend {
     /// overrun frames 49 vs 13, no non-compliant point. 3.5 was −2.7% but
     /// bodycam +1.1% and 138 overrun frames. Long GOP (600 f, one key):
     /// within ±0.05 dB, no drift.
+    ///
+    /// Inter re-code ceiling `rate.recode_overflow_inter` 1.1 buffers (keys
+    /// keep the engine's 1.4): AV2's static refinement bursts (15-17x a
+    /// frame's budget, 0.5-0.6 buffers) overran a strict 1 s CBR buffer on
+    /// 107 board frames against our AV1's 40, nearly all on
+    /// `static_london_bus`, peaking at 1.34-1.37 buffers, under the 1.4
+    /// re-code. `J_real` VAL (11 clips, full gate) vs 1.4: overrun frames 66
+    /// -> 12, `J_real` +0.4% (`static_london_bus` +5.1%, `homes390` +0.2%,
+    /// every other clip byte-identical), no guard; TRAIN identical (no TRAIN
+    /// clip bursts past 1.1). The refinement given up is the price of
+    /// compliance, as for the 1.4 ceiling itself. Long GOP (one key):
+    /// `long_static_chirla_s024c2` 150 kbps YUV per 200 f -0.39/-0.35/-0.15
+    /// dB at equal rate (overrun frames 43 -> 2), 300 kbps -0.04..-0.08 dB;
+    /// `static_london_bus` 300 f the first 100 f -0.2..-0.4 dB, then level.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.exact_rank_margin", 0.0),
         ("quant.trellis", 1.0),
@@ -664,6 +678,7 @@ impl CodecBackend for Av2Backend {
         ("quant.trellis_lambda_scale", 1.0),
         ("rate.key_level_offset", 3.0),
         ("rate.first_key_boost_scale", 3.0),
+        ("rate.recode_overflow_inter", 1.1),
     ];
 
     // AV1's motion-decision quality point is the engine default (see

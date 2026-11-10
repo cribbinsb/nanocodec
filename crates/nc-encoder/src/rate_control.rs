@@ -435,6 +435,9 @@ pub(crate) struct RateController {
     /// `rate.recode_overflow`: the buffer fullness re-codes keep frames
     /// under, as a multiple of the capacity; 0 is off.
     recode_ceiling: f64,
+    /// `rate.recode_overflow_inter`: the same ceiling for inter frames
+    /// (`recode_ceiling` when 0).
+    recode_ceiling_inter: f64,
     /// Re-codes of the current frame so far, and the (step, bits) of its
     /// previous coding (`recode_quantizer`).
     recodes_this_frame: u32,
@@ -523,6 +526,7 @@ impl RateController {
             first_key_lookahead: first_key_lookahead(params, &calibration),
             first_key_cap_buffer: 0.,
             recode_ceiling: f64::from(params.recode_overflow),
+            recode_ceiling_inter: f64::from(params.recode_overflow_inter),
             recodes_this_frame: 0,
             recode_trial: None,
             ladder,
@@ -692,19 +696,41 @@ impl RateController {
         let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
         (scheduled * correction)
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
-            .min(self.strict_room())
+            .min(self.strict_room(key))
             .max(1.)
     }
     /// Bits the next frame may take, with `rate.recode_overflow`, before the
     /// buffer drained at the target rate (what a strict-CBR receiver holds)
-    /// would pass `recode_ceiling` times its capacity; unbounded otherwise.
-    /// The frame budget stays within it too, so a planned frame never aims
-    /// past the room that a re-code would enforce.
-    fn strict_room(&self) -> f64 {
-        if self.recode_ceiling > 0. {
-            self.recode_ceiling * self.settings.capacity - self.strict_occupancy
+    /// would pass the frame's ceiling (`recode_ceiling`) times its capacity;
+    /// unbounded otherwise. The frame budget stays within it too, so a
+    /// planned frame never aims past the room that a re-code would enforce.
+    ///
+    /// An inter frame may always take the drain of its interval: one that
+    /// small does not raise the bucket, so a buffer a planned key left above
+    /// the inter ceiling drains at the key's repayment pace instead of
+    /// starving the frames after it (AV2 `static_cam22` at 300 kbps, key at
+    /// 1.18 buffers, inter ceiling 1.1: worst-1% PSNR-Y BD +22%).
+    fn strict_room(&self, key: bool) -> f64 {
+        let ceiling = self.recode_ceiling(key);
+        if ceiling <= 0. {
+            return f64::INFINITY;
+        }
+        let room = ceiling * self.settings.capacity - self.strict_occupancy;
+        if key {
+            room
         } else {
-            f64::INFINITY
+            room.max(self.uniform_budget())
+        }
+    }
+    /// The re-code ceiling of a key or inter frame (0 = off). Keys are
+    /// planned loans whose size the budget already bounds; inter frames
+    /// overflow through unplanned static refinement bursts, which a backend
+    /// may hold to a tighter ceiling (`rate.recode_overflow_inter`).
+    fn recode_ceiling(&self, key: bool) -> f64 {
+        if key || self.recode_ceiling_inter <= 0. {
+            self.recode_ceiling
+        } else {
+            self.recode_ceiling_inter
         }
     }
     /// Model slot of a frame: one for keys; one per temporal-layer role in
@@ -1018,9 +1044,9 @@ impl RateController {
     /// such bursts (`RECODE_FIRST_EXPONENT`), a second one (rare) the slope
     /// measured between the two codings. At most `MAX_RECODES` per frame.
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
-        let room = self.strict_room();
+        let room = self.strict_room(self.last_key);
         let size = bits as f64;
-        if self.recode_ceiling <= 0.
+        if self.recode_ceiling(self.last_key) <= 0.
             || size <= room
             || self.current >= self.settings.max
             || self.recodes_this_frame >= MAX_RECODES
@@ -1724,6 +1750,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_inter_ceiling_recodes_bursts_but_not_the_key() {
+        let mut r = controller_with(
+            300_000,
+            &[
+                ("rate.recode_overflow", 1.4),
+                ("rate.recode_overflow_inter", 1.1),
+            ],
+        );
+        let capacity = r.settings.capacity;
+        // A key at 1.2 buffers stays (only the 1.4 ceiling applies to keys).
+        r.select(true, 0, HINT, LayerPosition::FLAT);
+        assert_eq!(r.recode_quantizer((1.2 * capacity) as u64), None);
+        r.feedback((1.2 * capacity) as u64);
+        // The next inter frame may still take its drain, above the ceiling.
+        r.select(false, 1, HINT, LayerPosition::FLAT);
+        assert!(r.strict_room(false) >= r.uniform_budget());
+        assert_eq!(r.recode_quantizer(r.uniform_budget() as u64), None);
+        // A burst past 1.1 buffers is re-coded coarser.
+        let q = r.current;
+        let recoded = r.recode_quantizer((0.5 * capacity) as u64);
+        assert!(recoded.is_some_and(|coarser| coarser > q));
+    }
     #[test]
     fn exhausted_refinement_stops_the_level_getting_finer() {
         let mut r = controller_with(

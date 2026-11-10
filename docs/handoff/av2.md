@@ -1,6 +1,6 @@
 # AV2 handoff
 
-Updated 2026-11-10. Owner: AV2 quality agent (worktree `av2-quality`).
+Updated 2026-11-10. Owner: AV2 quality agent (worktree `av2-q4`).
 Objective (STATUS): AV2 no worse than our own AV1 (BD ≤ 0 vs `nanocodec-av1`,
 same preset class), CPU at AV1's bar (≤ SVT M12 `--rtc`).
 Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
@@ -1898,6 +1898,58 @@ and a 4- or 8-state trellis in the encoder. It is AVM's largest
 coefficient tool, and parity hiding is off whenever TCQ is on, so it
 replaces parity hiding rather than adding to it. The board's open spots
 are the lowlight class (+2.6% J full) and pan worst-1% NEG (+3.4%).
+
+## Buffer overruns: inter re-code ceiling (branch `av2-q4`, 2026-11-10)
+
+Scripts: `~/nanocodec-data/work/av2-q4/tools/` (`probe.py`: CBR encode
+with `--rate-log`, recon through a FIFO, per-plane PSNR, strict-bucket
+overruns/peak, `TRACE=1` per-frame q/bits/occupancy; `batch.py`: a clip x
+rate set, 4 at a time, overrun totals; `overruns.py`/`traj.py`: overrun
+runs and bucket trajectories of cached board points).
+
+**Where the 107 board overrun frames come from** (7a4c6b0d board, VAL):
+`static_london_bus` 98 (AV1 39) and `static_otw_homes390` 9 (AV1 1); no
+other clip overruns, no point is non-compliant (peak <= 1.37 buffers).
+All are P frames: static refinement bursts (a base frame finer than every
+reference, 15-17x its budget, 0.5-0.6 buffers) landing on a bucket that
+the key loan keeps 0.6-0.9 full (the controller aims at the remaining
+planned key debt, repaid over 10 s). AV1 bursts the same way but its
+bursts happened to land on an emptier bucket (peak 1.12). On TRAIN the
+static overruns are mostly `static_cam22`'s first key (1.18 buffers at
+300 kbps; AV1's 1.11) draining.
+
+Static set (6 static clips x 150/300/600/1200, 150 f) overrun frames:
+AV2 149, AV1 65. Levers measured (`batch.py`):
+
+| Lever | overrun frames | notes |
+|---|---:|---|
+| `rate.level_step_scale` 0.3 (AV1's per-frame octaves) | 166 | not the cause |
+| `rate.first_key_boost_scale` 2.5 | london_bus 300/600: 32/58 | chaotic, not the cause |
+| `rate.key_repay_seconds` 5 | 62 | TRAIN proxy-6 J_real +0.5% (stopped) |
+| hold static refinement until the bucket has 0.5-1.0 buffers of room (prototype, removed) | 88-107 | the held refinement comes back as larger bursts (22x) |
+| `rate.recode_overflow` 1.1 (keys too) | 37 | proxy-4 WORSE: cam22's key re-coded, +7.1% |
+| inter-only ceiling 1.1, inter room floored at the drain | 42 | adopted |
+
+**Adopted: `rate.recode_overflow_inter` (engine param, 0 = the
+`rate.recode_overflow` ceiling), AV2 default 1.1.** Inter frames re-code
+past 1.1 buffers, keys keep 1.4 (a planned loan the budget already
+bounds). An inter frame may always take its drain (`strict_room`):
+without the floor, the frames after a key that left the bucket above
+1.1 were starved (cam22 worst-1% Y +22% at proxy-4). Other codecs are
+byte-identical (default 0).
+- TRAIN (k 0.1): identical on all 18 clips (NEUTRAL; no TRAIN clip
+  bursts past 1.1), periodic-key pulse +0.00 dB.
+- VAL (11 clips, full gate): overrun frames **66 -> 12**, J_real **+0.4%**
+  (WORSE by the rule; `static_london_bus` +5.1%, homes390 +0.2%, the other
+  9 clips byte-identical), no guard. Adopted as the price of compliance,
+  like the 1.4 ceiling (+0.2..+0.4% VAL in every codec); revert = drop the
+  one `DEFAULT_PARAMS` line. On the board AV2's static lead over AV1 on
+  london_bus shrinks from -7.2% to about -2%.
+- Long GOP (one key): `long_static_chirla_s024c2` 600 f 150 kbps YUV per
+  200 f -0.39/-0.35/-0.15 dB at equal rate (overruns 43 -> 2), 300 kbps
+  -0.04/-0.04/-0.08 (21 -> 4); `static_london_bus` 300 f 300 kbps per
+  100 f -0.39/0.00/+0.02 dB (40 -> 11), 600 kbps -0.22/+0.01/-0.06 (41 ->
+  1). The cost is early refinement; no drift.
 
 ## Gotchas
 
