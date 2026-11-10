@@ -31,6 +31,7 @@ MS-SSIM.
 |---|---|---:|---:|---:|---|
 | H.264 | Default | −13.6% | 96 | 168 | −23.0% vs openh264 |
 | H.264 | Fast | −11.8% | 107 | 193¹ | −20.6% vs openh264 (111 / 195 fps); −17.6% vs x264 `veryfast` |
+| H.264 | Faster³ | +2.2% | 129 | 230³ | same run vs x264 `medium`: openh264 +23.1%, x264 `ultrafast` +40.1% (191 / 526 fps) |
 | HEVC | Default | −45.7% | 49 | 97 | −8.6% vs x265 `medium`; −9.3% vs SVT-AV1 M12 `--rtc` |
 | HEVC | Fast | −41.7% | 73 | 137 | −2.4% vs x265 `superfast` |
 | AV1 | Default | −49.8% | 40 | 80 | −19.1% vs SVT-AV1 M12 `--rtc`; level with SVT-AV1 M8 (+1.2%) |
@@ -47,6 +48,11 @@ For reference (Jetson / PC fps): SVT-AV1 M12 `--rtc` −38.9% at 71 / 154, SVT-A
 the comparison for the same quality. Every encoder is scored directly on all 11 clips: on the four clips where some
 curve did not overlap x264's (the three static clips and bodycam_airport), every encoder also ran 40 and 75 kbps
 rungs (see [Caveats](#caveats)). Builds: 21e57063.
+³ H.264 Faster (2026-11-10, `docs/handoff/h264-faster.md`): measured beside the chart, not in its render: the same 11
+VAL clips, real-use ladder, x264 `medium` anchor and full gate, but without the 40/75 kbps low rungs (on the same
+footing x264 `ultrafast` is +40.1% and openh264 +23.1%; no direct pairs were run). Jetson fps
+from the chart's timing tool at the same rate-matched QPs, beside h264-fast at 106 fps in the same session (1.21x);
+PC fps is Fast's scaled by the host callgrind instruction ratio (0.84x).
 ¹ H.264 Fast on x86 (2026-11-10): the Default's x86 time scaled by the host callgrind instruction ratio (Fast takes
 0.87x the Default's instructions at the chart's QPs); the PC was too loaded to time it, and its earlier x86 timing
 (262 fps) was an outlier of a quieter moment (x264 medium, timed beside it, also ran 17% faster).
