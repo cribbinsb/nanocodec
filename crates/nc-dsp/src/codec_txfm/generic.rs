@@ -41,6 +41,14 @@ const MAX_SIDE: usize = 32;
 /// line, `y[k]` receives output `k`.
 pub(crate) trait Line {
     fn apply<V: I32Lanes>(x: &[V], y: &mut [V]);
+
+    /// `y[k]` as [`Line::apply`] for the lower half of the outputs, `k <
+    /// N / 2` ([`HevcForwardMode::low_half`]); the upper half is left
+    /// unspecified. By default the whole transform.
+    #[inline(always)]
+    fn apply_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+        Self::apply(x, y);
+    }
 }
 
 /// Rounding (and clamping) after one pass.
@@ -130,7 +138,7 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
 {
     // SAFETY: forwarded driver contract; no coefficient bound requested.
     unsafe {
-        rows_then_columns_bounded::<V, E, R, C, N>(
+        rows_then_columns_bounded::<V, E, R, C, N, false>(
             input,
             stride,
             first,
@@ -159,19 +167,22 @@ fn column_limit(second: Pass, limit: u32) -> u64 {
 /// Whether every coefficient of the exact column pass over the row-pass
 /// output `m` provably has magnitude <= `limit` (the column dot products'
 /// bound, directly or around each column's mean). Staged columns take the
-/// same decision: they approximate those coefficients. `sums` receives
-/// each column's absolute sum (the direct bound's input).
+/// same decision: they approximate those coefficients. Under `LOW` only
+/// the low half of the columns counts (the others are dropped,
+/// [`HevcForwardMode::low_half`]). `sums` receives each counted column's
+/// absolute sum (the direct bound's input).
 #[inline(always)]
-pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
+pub(crate) fn proven_zero<V: I32Lanes, const N: usize, const LOW: bool>(
     m: &[i32],
     second: Pass,
     limit: u32,
     sums: &mut [i32; N],
 ) -> bool {
+    let active = kept_frequencies::<N, LOW>();
     let lanes = V::LANES;
     let column_limit = column_limit(second, limit);
     let mut centers = [0i32; N];
-    for c0 in (0..N).step_by(lanes) {
+    for c0 in (0..active).step_by(lanes) {
         let mut sum = V::splat(0);
         let mut signed = V::splat(0);
         for r in 0..N {
@@ -182,7 +193,7 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
         sum.store(&mut sums[c0..]);
         signed.round_shift(N.ilog2()).store(&mut centers[c0..]);
     }
-    if sums.iter().all(|&sum| sum as u64 <= column_limit) {
+    if sums[..active].iter().all(|&sum| sum as u64 <= column_limit) {
         return true;
     }
     // Centering raises bodycam/crowd zero hits from34.0%/46.7% to
@@ -190,9 +201,12 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
     // The DC row is64 throughout: its rounded column result is the
     // rounded mean above. Other rows sum to zero, so subtracting any
     // integer center leaves their exact dot products unchanged.
-    if centers.iter().all(|&dc| dc.unsigned_abs() <= limit) {
+    if centers[..active]
+        .iter()
+        .all(|&dc| dc.unsigned_abs() <= limit)
+    {
         let mut centered = [0i32; N];
-        for c0 in (0..N).step_by(lanes) {
+        for c0 in (0..active).step_by(lanes) {
             let center = V::load(&centers[c0..]);
             let mut sum = V::splat(0);
             for r in 0..N {
@@ -200,17 +214,29 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
             }
             sum.store(&mut centered[c0..]);
         }
-        if centered.iter().all(|&sum| sum as u64 <= column_limit) {
+        if centered[..active]
+            .iter()
+            .all(|&sum| sum as u64 <= column_limit)
+        {
             return true;
         }
     }
     false
 }
 
-/// As `rows_then_columns`, optionally proving all coefficients quantize to
-/// zero after the first pass. False leaves out untouched.
+/// The frequencies kept per dimension of an `N`-point forward: all, or
+/// under `LOW` ([`HevcForwardMode::low_half`]) the lower half. A constant
+/// per kernel, so the passes' loops keep constant bounds.
 #[inline(always)]
-unsafe fn rows_then_columns_bounded<V, E, R, C, const N: usize>(
+const fn kept_frequencies<const N: usize, const LOW: bool>() -> usize {
+    if LOW { N / 2 } else { N }
+}
+
+/// As `rows_then_columns`, optionally proving all coefficients quantize to
+/// zero after the first pass (`LOW` is `mode.low_half`, as a constant).
+/// False leaves out untouched.
+#[inline(always)]
+unsafe fn rows_then_columns_bounded<V, E, R, C, const N: usize, const LOW: bool>(
     input: &[E],
     stride: usize,
     first: Pass,
@@ -246,7 +272,13 @@ where
             *lane = V::load(&t[j * N + r0..]);
         }
         if mode.staging == HevcForwardStaging::Exact {
-            R::apply(&x, &mut y);
+            // Under `LOW` the upper columns of `m` hold unspecified
+            // (initialised) values the column pass never reads.
+            if LOW {
+                R::apply_low(&x, &mut y);
+            } else {
+                R::apply(&x, &mut y);
+            }
             first.apply(&mut y);
         } else {
             staged_hevc_pass(&x, &mut y, first, ROW_INPUT_SHIFT);
@@ -259,7 +291,7 @@ where
     let staged_columns = mode.staging == HevcForwardStaging::RowsAndColumns;
     // SAFETY: every row of m was initialized above; ISA contract forwarded.
     unsafe {
-        columns_bounded::<V, C, N>(
+        columns_bounded::<V, C, N, LOW>(
             m,
             second,
             out,
@@ -275,7 +307,7 @@ where
 const ZERO_COLUMN_GROUP: usize = 8;
 
 #[inline(always)]
-unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
+unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize, const LOW: bool>(
     m: &[i32],
     second: Pass,
     out: &mut [i32],
@@ -283,6 +315,8 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
     staged: bool,
     zero_columns: bool,
 ) -> bool {
+    // Columns (horizontal frequencies) and outputs (vertical ones) kept.
+    let kept = kept_frequencies::<N, LOW>();
     let input_scale = if staged {
         column_input_scale(&m[..N * N])
     } else {
@@ -292,7 +326,7 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
     let mut sums = [0; N];
-    if zero_limit.is_some_and(|limit| proven_zero::<V, N>(m, second, limit, &mut sums)) {
+    if zero_limit.is_some_and(|limit| proven_zero::<V, N, LOW>(m, second, limit, &mut sums)) {
         return false;
     }
     // Groups proven zero by the direct bound (`HevcForwardMode::
@@ -309,9 +343,9 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
     {
         *group = skip_limit > 0 && sums.iter().all(|&sum| sum as u64 <= skip_limit);
     }
-    for c0 in (0..N).step_by(lanes) {
+    for c0 in (0..kept).step_by(lanes) {
         if zero_group[c0 / ZERO_COLUMN_GROUP] {
-            for v in 0..N {
+            for v in 0..kept {
                 out[v * N + c0..v * N + c0 + lanes].fill(0);
             }
             continue;
@@ -321,15 +355,33 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
         }
         if staged {
             staged_hevc_pass(&x, &mut y, second, input_scale);
+        } else if LOW {
+            C::apply_low(&x, &mut y);
+            second.apply(&mut y[..kept]);
         } else {
             C::apply(&x, &mut y);
             second.apply(&mut y);
         }
-        for (v, lane) in y.iter().enumerate() {
+        for (v, lane) in y[..kept].iter().enumerate() {
             lane.store(&mut out[v * N + c0..]);
         }
     }
+    zero_dropped_frequencies::<N, LOW>(out);
     true
+}
+
+/// Under `LOW`, zero every coefficient of the row-major `N`-square `out`
+/// outside its low corner ([`HevcForwardMode::low_half`]).
+#[inline(always)]
+fn zero_dropped_frequencies<const N: usize, const LOW: bool>(out: &mut [i32]) {
+    if !LOW {
+        return;
+    }
+    let kept = kept_frequencies::<N, LOW>();
+    for row in out[..kept * N].as_chunks_mut::<N>().0 {
+        row[kept..].fill(0);
+    }
+    out[kept * N..N * N].fill(0);
 }
 
 /// Input scale of a staged row pass: residuals (`|r| <= 255`) times 4,
@@ -472,16 +524,17 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 
 // ------------------------------------------------------------------ HEVC
 
-/// The odd outputs of an `N = 2H`-point HEVC forward DCT from the
-/// differences `o[i] = x[i] − x[N−1−i]`: `y[k] = Σ basis(k, i) · o[i]` for
-/// odd `k`. Plain constant-bound loops over arrays, which the compiler
-/// unrolls completely (iterator adaptors here were left as loops and cost
-/// a third of the 32-point transform).
+/// The first `outputs` odd outputs of an `N = 2H`-point HEVC forward DCT
+/// from the differences `o[i] = x[i] − x[N−1−i]`: `y[k] = Σ basis(k, i) ·
+/// o[i]` for odd `k < 2 · outputs`. Plain constant-bound loops over arrays,
+/// which the compiler unrolls completely (iterator adaptors here were left
+/// as loops and cost a third of the 32-point transform); callers pass a
+/// constant `outputs`.
 #[inline(always)]
-fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V]) {
+fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V], outputs: usize) {
     // Row `k` of the N-point matrix is row `k · 32 / N` of DCT32.
     let row_step = DCT32.len() / (2 * H);
-    for j in 0..H {
+    for j in 0..outputs {
         let k = 2 * j + 1;
         let basis = &DCT32[k * row_step];
         let mut acc = o[0].mul_scalar(basis[0].into());
@@ -521,9 +574,12 @@ fn hevc_idct4<V: I32Lanes>(c: &[V], y: &mut [V]) {
 /// the odd outputs a matrix product with the differences; inversely, the
 /// even coefficients give `E` through the half-size inverse, the odd ones
 /// `O`, and `y[i] = E[i] + O[i]`, `y[N−1−i] = E[i] − O[i]`. Exact integer
-/// arithmetic, so the result is the matrix product.
+/// arithmetic, so the result is the matrix product. `$fdct_low` computes
+/// only the outputs `k < N / 2` (the even ones from `$half_low`, the
+/// half-size transform's own lower half), for [`Line::apply_low`].
 macro_rules! hevc_dct_level {
-    ($fdct:ident, $idct:ident, $n:literal, $log2:literal, $half_f:ident, $half_i:ident) => {
+    ($fdct:ident, $fdct_low:ident, $idct:ident, $n:literal, $log2:literal,
+     $half_f:ident, $half_low:ident, $half_i:ident) => {
         #[inline(always)]
         fn $fdct<V: I32Lanes>(x: &[V], y: &mut [V]) {
             const H: usize = $n / 2;
@@ -538,7 +594,24 @@ macro_rules! hevc_dct_level {
             for (j, &e) in even_out.iter().enumerate() {
                 y[2 * j] = e;
             }
-            hevc_odd_forward(&odd, y);
+            hevc_odd_forward(&odd, y, H);
+        }
+
+        #[inline(always)]
+        fn $fdct_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+            const H: usize = $n / 2;
+            let mut even = [V::splat(0); H];
+            let mut odd = [V::splat(0); H];
+            for i in 0..H {
+                even[i] = x[i].add(x[$n - 1 - i]);
+                odd[i] = x[i].sub(x[$n - 1 - i]);
+            }
+            let mut even_out = [V::splat(0); H];
+            $half_low(&even, &mut even_out);
+            for (j, &e) in even_out.iter().enumerate().take(H / 2) {
+                y[2 * j] = e;
+            }
+            hevc_odd_forward(&odd, y, H / 2);
         }
 
         #[inline(always)]
@@ -563,18 +636,50 @@ macro_rules! hevc_dct_level {
     };
 }
 
-hevc_dct_level!(hevc_fdct8, hevc_idct8, 8, 3, hevc_fdct4, hevc_idct4);
-hevc_dct_level!(hevc_fdct16, hevc_idct16, 16, 4, hevc_fdct8, hevc_idct8);
-hevc_dct_level!(hevc_fdct32, hevc_idct32, 32, 5, hevc_fdct16, hevc_idct16);
+hevc_dct_level!(
+    hevc_fdct8,
+    hevc_fdct8_low,
+    hevc_idct8,
+    8,
+    3,
+    hevc_fdct4,
+    hevc_fdct4,
+    hevc_idct4
+);
+hevc_dct_level!(
+    hevc_fdct16,
+    hevc_fdct16_low,
+    hevc_idct16,
+    16,
+    4,
+    hevc_fdct8,
+    hevc_fdct8_low,
+    hevc_idct8
+);
+hevc_dct_level!(
+    hevc_fdct32,
+    hevc_fdct32_low,
+    hevc_idct32,
+    32,
+    5,
+    hevc_fdct16,
+    hevc_fdct16_low,
+    hevc_idct16
+);
 
-/// A forward and an inverse HEVC 1-D transform.
+/// A forward and an inverse HEVC 1-D transform; `$low` is the forward's
+/// [`Line::apply_low`] (the whole forward where no cheaper half exists).
 macro_rules! hevc_lines {
-    ($($forward:ident, $inverse:ident, $f:ident, $i:ident);*) => {$(
+    ($($forward:ident, $inverse:ident, $f:ident, $low:ident, $i:ident);*) => {$(
         pub(crate) struct $forward;
         impl Line for $forward {
             #[inline(always)]
             fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
                 $f(x, y);
+            }
+            #[inline(always)]
+            fn apply_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+                $low(x, y);
             }
         }
         pub(crate) struct $inverse;
@@ -587,11 +692,11 @@ macro_rules! hevc_lines {
     )*};
 }
 
-hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_idct4;
-            HevcFdct8, HevcIdct8, hevc_fdct8, hevc_idct8;
-            HevcFdct16, HevcIdct16, hevc_fdct16, hevc_idct16;
-            HevcFdct32, HevcIdct32, hevc_fdct32, hevc_idct32;
-            HevcFdst4, HevcIdst4, hevc_fdst4, hevc_idst4);
+hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_fdct4, hevc_idct4;
+            HevcFdct8, HevcIdct8, hevc_fdct8, hevc_fdct8_low, hevc_idct8;
+            HevcFdct16, HevcIdct16, hevc_fdct16, hevc_fdct16_low, hevc_idct16;
+            HevcFdct32, HevcIdct32, hevc_fdct32, hevc_fdct32_low, hevc_idct32;
+            HevcFdst4, HevcIdst4, hevc_fdst4, hevc_fdst4, hevc_idst4);
 
 /// An inverse line transform that may skip trailing zero coefficients
 /// (the generic bounded inverses below serve AVX2 and NEON; SIMD128 has its
@@ -678,12 +783,20 @@ fn hevc_idst4<V: I32Lanes>(c: &[V], y: &mut [V]) {
     }
 }
 
-/// Forward DCT with an exact all-zero coefficient bound between passes.
+/// Forward DCT with an exact all-zero coefficient bound between passes;
+/// `LOW` is [`HevcForwardMode::low_half`] (its own kernel table entry, so
+/// the usual forward keeps its code).
 ///
 /// # Safety
 /// As `rows_then_columns`; V's lane count divides N.
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, const LOG2: u32>(
+pub(crate) unsafe fn hevc_forward_bounded<
+    V: I32Lanes,
+    T: Line,
+    const N: usize,
+    const LOG2: u32,
+    const LOW: bool,
+>(
     residual: &[i16],
     stride: usize,
     zero_limit: u32,
@@ -693,7 +806,7 @@ pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, 
     let (first, second) = hevc_forward_passes(LOG2);
     // SAFETY: forwarded contract, using the HEVC DCT matrices and shifts.
     unsafe {
-        rows_then_columns_bounded::<V, i16, T, T, N>(
+        rows_then_columns_bounded::<V, i16, T, T, N, LOW>(
             residual,
             stride,
             first,
@@ -706,12 +819,18 @@ pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, 
 }
 
 /// Packed staged rows, followed by the 4-lane column pass (exact, or staged
-/// for [`HevcForwardStaging::RowsAndColumns`]).
+/// for [`HevcForwardStaging::RowsAndColumns`]); `LOW` as for
+/// [`hevc_forward_bounded`].
 /// # Safety
 /// NEON must be available; residual and output slices cover the N-square block.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2: u32>(
+pub(crate) unsafe fn hevc_forward_neon_rows<
+    T: Line,
+    const N: usize,
+    const LOG2: u32,
+    const LOW: bool,
+>(
     residual: &[i16],
     stride: usize,
     zero_limit: u32,
@@ -731,7 +850,7 @@ pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2:
     if !staged_columns {
         // SAFETY: initialized block, supported ISA and checked output.
         return unsafe {
-            columns_bounded::<crate::simd::neon::I32x4, T, N>(
+            columns_bounded::<crate::simd::neon::I32x4, T, N, LOW>(
                 m,
                 second,
                 out,
@@ -741,11 +860,12 @@ pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2:
             )
         };
     }
-    if proven_zero::<crate::simd::neon::I32x4, N>(m, second, zero_limit, &mut [0; N]) {
+    if proven_zero::<crate::simd::neon::I32x4, N, LOW>(m, second, zero_limit, &mut [0; N]) {
         return false;
     }
     // SAFETY: checked output; this function shares the NEON contract.
     unsafe { crate::txfm::neon_forward::hevc_columns::<N>(m, second.shift, out) };
+    zero_dropped_frequencies::<N, LOW>(out);
     true
 }
 
@@ -1401,6 +1521,7 @@ macro_rules! codec_txfm_kernels {
                 hevc_dequantize,
                 hevc_quantize_from,
                 hevc_forward_bounded: [hevc_forward4_bounded, hevc_forward8_bounded, hevc_forward16_bounded, hevc_forward32_bounded],
+                hevc_forward_low: [hevc_forward16_low, hevc_forward32_low],
                 h264_forward_4x4,
                 h264_inverse_4x4,
                 h264_hadamard_4x4,
@@ -1433,6 +1554,8 @@ macro_rules! codec_txfm_kernels {
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward8_bounded, $v8, HevcFdct8, 8, 3);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward16_bounded, $v8, HevcFdct16, 16, 4);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward32_bounded, $v8, HevcFdct32, 32, 5);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@low [$(#[$attr])*] hevc_forward16_low, $v8, HevcFdct16, 16, 4);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@low [$(#[$attr])*] hevc_forward32_low, $v8, HevcFdct32, 32, 5);
 
         $(#[$attr])*
         unsafe fn hevc_dequantize(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {
@@ -1519,7 +1642,14 @@ macro_rules! codec_txfm_kernels {
         $(#[$attr])*
         unsafe fn $name(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32], mode: $crate::codec_txfm::HevcForwardMode) -> bool {
             // SAFETY: see module docs.
-            unsafe { g::hevc_forward_bounded::<$lanes, $transform, $n, $log2>(residual, stride, zero_limit, out, mode) }
+            unsafe { g::hevc_forward_bounded::<$lanes, $transform, $n, $log2, false>(residual, stride, zero_limit, out, mode) }
+        }
+    };
+    (@low [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $log2:literal) => {
+        $(#[$attr])*
+        unsafe fn $name(residual: &[i16], stride: usize, zero_limit: u32, out: &mut [i32], mode: $crate::codec_txfm::HevcForwardMode) -> bool {
+            // SAFETY: see module docs.
+            unsafe { g::hevc_forward_bounded::<$lanes, $transform, $n, $log2, true>(residual, stride, zero_limit, out, mode) }
         }
     };
     (@hevc [$(#[$attr:meta])*]

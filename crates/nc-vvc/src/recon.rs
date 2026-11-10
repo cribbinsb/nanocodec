@@ -29,10 +29,39 @@ pub(crate) struct Quant {
     pub(crate) zero_bound_percent: u32,
     /// [`shave_isolated_ones`]' minimum scan gap (0: never shave).
     pub(crate) shave_gap: usize,
-    /// The 16- and 32-point forward DCT ([`EXACT_FORWARD`] or, with the
-    /// trellis, [`HevcForwardMode::EXACT`]; or HEVC's staged rows:
-    /// `vvc.fast_forward`).
-    pub(crate) forward: HevcForwardMode,
+    /// The 16- and 32-point forward DCTs.
+    pub(crate) forward: Forward,
+}
+
+/// The encoder's 16- and 32-point forward DCTs ([`EXACT_FORWARD`] or, with
+/// the trellis, [`HevcForwardMode::EXACT`]; or HEVC's staged rows:
+/// `vvc.fast_forward`), the 32-point one keeping only its 16 lowest
+/// frequencies per dimension under `vvc.forward_low32`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Forward {
+    pub(crate) n16: HevcForwardMode,
+    pub(crate) n32: HevcForwardMode,
+}
+
+#[cfg(test)]
+impl Forward {
+    /// Both sizes exact.
+    pub(crate) const EXACT: Self = Self::uniform(HevcForwardMode::EXACT);
+
+    /// `mode` at both sizes.
+    pub(crate) const fn uniform(mode: HevcForwardMode) -> Self {
+        Self {
+            n16: mode,
+            n32: mode,
+        }
+    }
+}
+
+impl Forward {
+    /// The mode of a `side`-point square forward (16 or 32).
+    fn of(self, side: usize) -> HevcForwardMode {
+        if side == 32 { self.n32 } else { self.n16 }
+    }
 }
 
 /// The default forward without the trellis: HEVC's exact passes, the
@@ -47,6 +76,7 @@ pub(crate) struct Quant {
 pub(crate) const EXACT_FORWARD: HevcForwardMode = HevcForwardMode {
     staging: HevcForwardStaging::Exact,
     zero_columns: true,
+    low_half: false,
 };
 
 /// The staged forward of `vvc.fast_forward` 1: HEVC Default's
@@ -55,6 +85,7 @@ pub(crate) const EXACT_FORWARD: HevcForwardMode = HevcForwardMode {
 pub(crate) const FAST_FORWARD: HevcForwardMode = HevcForwardMode {
     staging: HevcForwardStaging::Rows,
     zero_columns: true,
+    low_half: false,
 };
 
 /// [`Quant::zero_bound_percent`] of an exact bound.
@@ -78,7 +109,7 @@ pub(crate) struct Quantizers {
     /// [`Quant::shave_gap`] of every block.
     pub(crate) shave_gap: usize,
     /// [`Quant::forward`] of every block.
-    pub(crate) forward: HevcForwardMode,
+    pub(crate) forward: Forward,
 }
 
 impl Quantizers {
@@ -123,7 +154,7 @@ impl Quantizers {
             inter_rounding: [INTER_ROUNDING_512THS as i32; 2],
             inter_zero_bound_percent: EXACT_ZERO_BOUND_PERCENT,
             shave_gap: 0,
-            forward: EXACT_FORWARD,
+            forward: Forward::uniform(EXACT_FORWARD),
         }
     }
 }
@@ -288,11 +319,13 @@ fn quantize_into(
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
     let limit = quantizer.largest_zero_coefficient();
+    let staged = square && side >= STAGED_MIN_SIDE;
+    let mode = quant.forward.of(side);
     let coded = if !square {
         dsp.vvc_forward_dct(width, height, residual, coefficients);
         true
-    } else if side >= STAGED_MIN_SIDE && quant.forward != HevcForwardMode::EXACT {
-        dsp.hevc_forward_staged_unless_zero(tx, residual, side, limit, quant.forward, coefficients)
+    } else if staged && mode != HevcForwardMode::EXACT {
+        dsp.hevc_forward_staged_unless_zero(tx, residual, side, limit, mode, coefficients)
     } else {
         dsp.hevc_forward_unless_zero(tx, residual, side, limit, coefficients)
     };
@@ -311,7 +344,15 @@ fn quantize_into(
             (width, height),
         );
     }
-    if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
+    // Under `low_half` the lower half of the coefficient rows is zero.
+    let quantized = if staged && mode.low_half {
+        samples / 2
+    } else {
+        samples
+    };
+    let (kept, dropped) = levels.split_at_mut(quantized);
+    dropped.fill(0);
+    if dsp.vvc_quantize_from(&coefficients[..quantized], &quantizer, kept) == 0 {
         return false;
     }
     let size = (width, height);

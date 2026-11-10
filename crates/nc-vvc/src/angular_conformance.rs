@@ -162,7 +162,7 @@ impl ForcedFrame {
                     rounding_512ths: NEAREST_ROUNDING_512THS,
                     zero_bound_percent: recon::EXACT_ZERO_BOUND_PERCENT,
                     shave_gap: 0,
-                    forward: nc_dsp::HevcForwardMode::EXACT,
+                    forward: recon::Forward::EXACT,
                 },
                 None,
                 &mut scratch,

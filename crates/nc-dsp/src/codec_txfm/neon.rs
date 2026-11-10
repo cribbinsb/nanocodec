@@ -31,6 +31,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     wide::install_bounded_inverse(&mut table);
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
+    table.hevc_forward_low = [staged16_low, staged32_low];
     table.hevc_dequantize = hevc_dequantize;
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
@@ -373,47 +374,39 @@ impl HevcScaler {
     }
 }
 
-#[target_feature(enable = "neon")]
-unsafe fn staged16_bounded(
-    residual: &[i16],
-    stride: usize,
-    limit: u32,
-    out: &mut [i32],
-    mode: HevcForwardMode,
-) -> bool {
-    use super::generic::{self as g, HevcFdct16};
-    // SAFETY: checked caller slices and this entry enables NEON.
-    unsafe {
-        if mode.staging == HevcForwardStaging::Exact {
-            g::hevc_forward_bounded::<crate::simd::neon::I32x4, HevcFdct16, 16, 4>(
-                residual, stride, limit, out, mode,
-            )
-        } else {
-            g::hevc_forward_neon_rows::<HevcFdct16, 16, 4>(residual, stride, limit, out, mode)
+/// The 16- and 32-point bounded forwards: the generic exact passes, or the
+/// packed staged rows; `LOW` is `HevcForwardMode::low_half`.
+macro_rules! staged_bounded {
+    ($name:ident, $transform:ident, $n:literal, $log2:literal, $low:literal) => {
+        #[target_feature(enable = "neon")]
+        unsafe fn $name(
+            residual: &[i16],
+            stride: usize,
+            limit: u32,
+            out: &mut [i32],
+            mode: HevcForwardMode,
+        ) -> bool {
+            use super::generic::{self as g, $transform};
+            // SAFETY: checked caller slices and this entry enables NEON.
+            unsafe {
+                if mode.staging == HevcForwardStaging::Exact {
+                    g::hevc_forward_bounded::<crate::simd::neon::I32x4, $transform, $n, $log2, $low>(
+                        residual, stride, limit, out, mode,
+                    )
+                } else {
+                    g::hevc_forward_neon_rows::<$transform, $n, $log2, $low>(
+                        residual, stride, limit, out, mode,
+                    )
+                }
+            }
         }
-    }
+    };
 }
 
-#[target_feature(enable = "neon")]
-unsafe fn staged32_bounded(
-    residual: &[i16],
-    stride: usize,
-    limit: u32,
-    out: &mut [i32],
-    mode: HevcForwardMode,
-) -> bool {
-    use super::generic::{self as g, HevcFdct32};
-    // SAFETY: checked caller slices and this entry enables NEON.
-    unsafe {
-        if mode.staging == HevcForwardStaging::Exact {
-            g::hevc_forward_bounded::<crate::simd::neon::I32x4, HevcFdct32, 32, 5>(
-                residual, stride, limit, out, mode,
-            )
-        } else {
-            g::hevc_forward_neon_rows::<HevcFdct32, 32, 5>(residual, stride, limit, out, mode)
-        }
-    }
-}
+staged_bounded!(staged16_bounded, HevcFdct16, 16, 4, false);
+staged_bounded!(staged32_bounded, HevcFdct32, 32, 5, false);
+staged_bounded!(staged16_low, HevcFdct16, 16, 4, true);
+staged_bounded!(staged32_low, HevcFdct32, 32, 5, true);
 
 #[cfg(test)]
 mod tests {

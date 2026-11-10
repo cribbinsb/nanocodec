@@ -1,7 +1,10 @@
 //! Bit-exactness checks of the HEVC, H.264 and AV2 transforms and quantisers
 //! against scalar, on random, extreme and sparse inputs.
 
-use nc_dsp::{Av2TxSize, Dsp, H264Quantizer, HevcQuantizer, HevcTransform};
+use nc_dsp::{
+    Av2TxSize, Dsp, H264Quantizer, HevcForwardMode, HevcForwardStaging, HevcQuantizer,
+    HevcTransform,
+};
 
 use crate::check::{CheckReport, MAX_EXTRA_STRIDE};
 use crate::check_codec::record;
@@ -118,6 +121,9 @@ fn check_hevc_transform(
     record(report, isa, same, || {
         format!("hevc_forward {transform:?} mode={mode} stride={stride}")
     });
+    if matches!(n, 16 | 32) {
+        check_hevc_forward_modes(candidate, reference, transform, &input, stride, rng, report);
+    }
     let coeffs = coefficients(n * n, mode, rng);
     let inverse = |dsp: &Dsp| {
         let mut out = vec![0i32; n * n];
@@ -145,6 +151,54 @@ fn check_hevc_transform(
     let same = inverse(candidate) == inverse(reference);
     record(report, isa, same, || {
         format!("hevc_inverse {transform:?} mode={mode} corner {rows}x{columns}")
+    });
+}
+
+/// The encoder-side 16/32-point forwards (`hevc_forward_staged_unless_zero`)
+/// in a random [`HevcForwardMode`] and proven-zero limit: the same
+/// decision and coefficients as scalar.
+fn check_hevc_forward_modes(
+    candidate: &Dsp,
+    reference: &Dsp,
+    transform: HevcTransform,
+    input: &[i16],
+    stride: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const STAGINGS: [HevcForwardStaging; 3] = [
+        HevcForwardStaging::Exact,
+        HevcForwardStaging::Rows,
+        HevcForwardStaging::RowsAndColumns,
+    ];
+    const LIMITS: [u32; 5] = [0, 7, 31, 127, 511];
+    let n = transform.side();
+    let forward_mode = HevcForwardMode {
+        staging: STAGINGS[rng.below(STAGINGS.len())],
+        zero_columns: rng.below(2) == 0,
+        low_half: rng.below(2) == 0,
+    };
+    if forward_mode == HevcForwardMode::EXACT {
+        return;
+    }
+    let limit = LIMITS[rng.below(LIMITS.len())];
+    let forward = |dsp: &Dsp| {
+        let mut out = vec![i32::MIN; n * n];
+        let coded = dsp.hevc_forward_staged_unless_zero(
+            transform,
+            input,
+            stride,
+            limit,
+            forward_mode,
+            &mut out,
+        );
+        (coded, out)
+    };
+    let same = forward(candidate) == forward(reference);
+    record(report, candidate.isa(), same, || {
+        format!(
+            "hevc_forward_staged_unless_zero {transform:?} {forward_mode:?} limit={limit} stride={stride}"
+        )
     });
 }
 

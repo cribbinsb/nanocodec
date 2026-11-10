@@ -140,6 +140,8 @@ nc_encoder::param_group! {
             "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         fast_forward: 0.0, [0.0, 1.0],
             "1 computes 16- and 32-point forward DCT rows with staged butterflies and skips proven-zero column groups (HEVC Default's hevc.fast_forward16/32): faster, approximate coefficients",
+        forward_low32: 0.0, [0.0, 1.0],
+            "1 computes only the 16 lowest frequencies per dimension of the 32x32 forward DCT and codes no level above them (as AV1's low-frequency forward): faster, drops 32x32 detail",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff, HEVC's hevc.shave_gap; 0 off): lower drops more",
         trellis_round_up: 1.0, [0.0, 1.0],
@@ -253,16 +255,24 @@ impl SaoSearch {
     }
 }
 
-/// The 16- and 32-point forward DCT: `vvc.fast_forward`'s staged rows, or
+/// The 16- and 32-point forward DCTs: `vvc.fast_forward`'s staged rows, or
 /// exact (fully so under the trellis, which may raise a level the
-/// zero-column skip would have left zero).
-fn forward_mode(params: &VvcParams, trellis: bool) -> nc_dsp::HevcForwardMode {
-    if params.fast_forward >= 0.5 {
+/// zero-column skip would have left zero); the 32-point one keeps only its
+/// low frequencies under `vvc.forward_low32`.
+fn forward_mode(params: &VvcParams, trellis: bool) -> recon::Forward {
+    let mode = if params.fast_forward >= 0.5 {
         recon::FAST_FORWARD
     } else if trellis {
         nc_dsp::HevcForwardMode::EXACT
     } else {
         recon::EXACT_FORWARD
+    };
+    recon::Forward {
+        n16: mode,
+        n32: nc_dsp::HevcForwardMode {
+            low_half: params.forward_low32 >= 0.5,
+            ..mode
+        },
     }
 }
 
@@ -353,7 +363,7 @@ pub struct VvcBackend {
     /// `vvc.pre_transform_zero_scale` in percent (`recon::Quant`).
     inter_zero_bound_percent: u32,
     shave_gap: usize,
-    forward: nc_dsp::HevcForwardMode,
+    forward: recon::Forward,
     /// The SPS's luma-to-chroma QP map.
     chroma_qp: ChromaQpTable,
     colour: nc_common::ColourInfo,

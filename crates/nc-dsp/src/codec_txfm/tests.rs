@@ -928,3 +928,91 @@ fn hevc_exact_zero_columns_match_the_exact_forward() {
         }
     }
 }
+
+/// `low_half` keeps exactly the low `N / 2`-square corner of the same mode
+/// without it, zeros the rest, stops a block only when every kept
+/// coefficient is within the limit, and agrees across ISAs.
+#[test]
+fn hevc_low_half_keeps_the_low_corner_of_every_mode() {
+    let [scalar, best] = dsps();
+    let mut rng = Rng(0x10f4_a1f0_2026_1110);
+    let modes = [
+        HevcForwardMode::EXACT,
+        HevcForwardMode {
+            zero_columns: true,
+            ..HevcForwardMode::EXACT
+        },
+        STAGINGS[0],
+        HevcForwardMode {
+            zero_columns: true,
+            ..STAGINGS[0]
+        },
+        STAGINGS[1],
+    ];
+    for log2 in [4, 5] {
+        let n = 1usize << log2;
+        let kept = n / 2;
+        let transform = HevcTransform::dct(log2).unwrap();
+        for amplitude in [2, 8, 40, 255] {
+            for pattern in 0..3 {
+                // Noise, noise with a smooth right half, a fine checkerboard
+                // (all energy in the dropped frequencies).
+                let input: Vec<i16> = (0..n * n)
+                    .map(|i| match pattern {
+                        1 if i % n >= n / 2 => rng.next(2),
+                        0 | 1 => rng.next(amplitude),
+                        _ => {
+                            amplitude
+                                * if (i % n + i / n).is_multiple_of(2) {
+                                    1
+                                } else {
+                                    -1
+                                }
+                        }
+                    } as i16)
+                    .collect();
+                for limit in [0, 7, 31, 127] {
+                    for mode in modes {
+                        let low = HevcForwardMode {
+                            low_half: true,
+                            ..mode
+                        };
+                        let mut full = vec![0; n * n];
+                        let full_survives = if mode == HevcForwardMode::EXACT {
+                            scalar.hevc_forward_unless_zero(transform, &input, n, limit, &mut full)
+                        } else {
+                            scalar.hevc_forward_staged_unless_zero(
+                                transform, &input, n, limit, mode, &mut full,
+                            )
+                        };
+                        let mut outputs = Vec::new();
+                        for dsp in [&scalar, &best] {
+                            let mut got = vec![i32::MIN; n * n];
+                            let survives = dsp.hevc_forward_staged_unless_zero(
+                                transform, &input, n, limit, low, &mut got,
+                            );
+                            if survives {
+                                assert!(full_survives, "{mode:?}");
+                                for (i, (&g, &f)) in got.iter().zip(&full).enumerate() {
+                                    let want = if i / n < kept && i % n < kept { f } else { 0 };
+                                    assert_eq!(g, want, "{mode:?} n={n} at {i}");
+                                }
+                            } else {
+                                assert!(got.iter().all(|&v| v == i32::MIN));
+                                if full_survives {
+                                    for (i, &f) in full.iter().enumerate() {
+                                        if i / n < kept && i % n < kept {
+                                            assert!(f.unsigned_abs() <= limit, "{mode:?} at {i}");
+                                        }
+                                    }
+                                }
+                            }
+                            outputs.push((survives, got));
+                        }
+                        assert_eq!(outputs[0], outputs[1], "{mode:?} n={n}");
+                    }
+                }
+            }
+        }
+    }
+}
