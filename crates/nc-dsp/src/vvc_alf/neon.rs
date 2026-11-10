@@ -8,23 +8,25 @@
 
 use super::{
     ACTIVITY_CLASS, ACTIVITY_CLASSES, ACTIVITY_SCALE, ACTIVITY_SHIFT, BOUNDARY_ACTIVITY_SCALE,
-    MAX_ACTIVITY, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
-    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from,
-    filter_row_from, laplacians_from,
+    MAX_ACTIVITY, SAMPLE_BYTE_SOURCES, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES,
+    VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_TERMS, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES,
+    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from, filter_row_from, laplacians_from,
+    vvc_alf_gram_index,
 };
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, int32x4_t, uint8x16_t, uint16x4_t, uint16x4x4_t, uint16x8_t, uint32x4_t,
-    vabdq_u16, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u16, vaddq_u32, vaddvq_s64, vandq_u32,
-    vbslq_u8, vbslq_u32, vcgtq_u32, vcombine_s16, vcombine_u8, vcombine_u16, vdupq_n_s32,
-    vdupq_n_s64, vdupq_n_u16, vdupq_n_u32, vget_high_s16, vget_high_u16, vget_low_s16,
+    int16x4_t, int16x8_t, int32x4_t, uint8x16_t, uint8x16x2_t, uint16x4_t, uint16x4x4_t,
+    uint16x8_t, uint32x4_t, vabdq_u16, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u16, vaddq_u32,
+    vaddvq_s64, vandq_u32, vbslq_u8, vbslq_u32, vcgtq_u32, vcombine_s16, vcombine_u8, vcombine_u16,
+    vdupq_n_s32, vdupq_n_s64, vdupq_n_u16, vdupq_n_u32, vget_high_s16, vget_high_u16, vget_low_s16,
     vget_low_s32, vget_low_u8, vget_low_u16, vld1_s16, vld1q_s16, vld1q_s32, vld1q_u8, vld4q_u8,
     vld4q_u16, vmaxq_u32, vminq_u32, vmlal_high_s32, vmlal_lane_s16, vmlal_laneq_s16, vmlal_s32,
     vmovl_high_u8, vmovl_high_u16, vmovl_u8, vmovl_u16, vmovn_u32, vmulq_n_u32, vmulq_u32,
-    vorrq_u32, vpaddq_u16, vqaddq_s16, vqmovn_s32, vqmovun_s16, vqtbl1q_u8, vreinterpretq_s16_u16,
-    vreinterpretq_u8_u32, vreinterpretq_u16_u64, vreinterpretq_u32_u8, vreinterpretq_u32_u16,
-    vreinterpretq_u64_u32, vrshlq_s32, vshll_high_n_u8, vshll_n_u8, vshlq_n_u32, vshrq_n_u32,
-    vst1q_s16, vst1q_s32, vst1q_u8, vst1q_u16, vst4_u16, vsubq_s16, vsubq_u16, vsubq_u32,
-    vtrn1q_u16, vtrn1q_u32, vtrn1q_u64, vtrn2q_u16, vtrn2q_u32, vtrn2q_u64,
+    vorrq_u32, vpaddq_u16, vqaddq_s16, vqmovn_s32, vqmovun_s16, vqtbl1q_u8, vqtbl2q_u8,
+    vreinterpretq_s16_u16, vreinterpretq_u8_u16, vreinterpretq_u8_u32, vreinterpretq_u16_u64,
+    vreinterpretq_u32_u8, vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrshlq_s32,
+    vshll_high_n_u8, vshll_n_u8, vshlq_n_u32, vshrq_n_u32, vst1q_s32, vst1q_u8, vst1q_u16,
+    vst4_u16, vsubl_high_u8, vsubl_u8, vsubq_s16, vsubq_u16, vsubq_u32, vtrn1q_u16, vtrn1q_u32,
+    vtrn1q_u64, vtrn2q_u16, vtrn2q_u32, vtrn2q_u64,
 };
 
 /// Samples per step.
@@ -238,17 +240,20 @@ fn transpose8(rows: [uint16x8_t; 8]) -> [uint16x8_t; 8] {
     })
 }
 
-/// NEON [`super::TapSumsFn`]: sixteen samples per call, each row's columns
-/// deinterleaved by four with two `ld4`, transposed to one sample per
-/// pair of vectors; partial calls take the scalar code.
+/// NEON [`super::SamplesFn`]: sixteen samples per call, each row's
+/// columns deinterleaved by four with two `ld4`, transposed to one sample
+/// per pair of vectors and put in coefficient order by two-register table
+/// lookups; partial calls take the scalar code.
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn tap_sums(
+pub(super) unsafe fn samples(
     rows: &[&[u8]; 7],
+    source: &[u8],
+    transposes: &[u8; VVC_ALF_SAMPLES],
     count: usize,
     out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 ) {
-    if count < VVC_ALF_SAMPLES {
-        super::tap_sums(rows, count, out);
+    if count < VVC_ALF_SAMPLES || source.len() < 4 * VVC_ALF_SAMPLES {
+        super::samples(rows, source, transposes, count, out);
         return;
     }
     let phases = [
@@ -259,6 +264,17 @@ pub(super) unsafe fn tap_sums(
         row_phases(rows[4]),
         row_phases(rows[5]),
         row_phases(rows[6]),
+    ];
+    let source: &[u8; 4 * VVC_ALF_SAMPLES] = source[..4 * VVC_ALF_SAMPLES]
+        .try_into()
+        .expect("64 source bytes");
+    // SAFETY: NEON is enabled; the `ld4` reads exactly `source`.
+    let original = unsafe { vld4q_u8(source.as_ptr()) }.0;
+    let centre = phases[3][3];
+    // c − source, wrapping in u16: the i16 bit pattern of the error.
+    let error = [
+        vsubl_u8(vget_low_u8(centre), vget_low_u8(original)),
+        vsubl_high_u8(centre, original),
     ];
     let taps = [
         tap::<0>(&phases),
@@ -274,18 +290,25 @@ pub(super) unsafe fn tap_sums(
         tap::<10>(&phases),
         tap::<11>(&phases),
     ];
+    // SAFETY: NEON is enabled; each load reads 16 bytes of a 32-byte table.
+    let tables: [[uint8x16_t; 2]; 4] = SAMPLE_BYTE_SOURCES
+        .map(|sources| unsafe { [vld1q_u8(sources.as_ptr()), vld1q_u8(sources[16..].as_ptr())] });
     let zero = vdupq_n_u16(0);
     for half in 0..2 {
         let first = transpose8(std::array::from_fn(|k| taps[k][half]));
-        let second = transpose8(std::array::from_fn(|k| {
-            taps.get(8 + k).map_or(zero, |t| t[half])
+        let second = transpose8(std::array::from_fn(|k| match k {
+            0..4 => taps[8 + k][half],
+            4 => error[half],
+            _ => zero,
         }));
         for (c, (first, second)) in first.into_iter().zip(second).enumerate() {
-            let out = &mut out[8 * half + c];
-            // SAFETY: NEON is enabled; the stores write the 16 values of `out`.
+            let i = 8 * half + c;
+            let sample = uint8x16x2_t(vreinterpretq_u8_u16(first), vreinterpretq_u8_u16(second));
+            let [low, high] = tables[usize::from(transposes[i] & 3)];
+            // SAFETY: NEON is enabled; the stores write the 16 values of `out[i]`.
             unsafe {
-                vst1q_s16(out.as_mut_ptr(), vreinterpretq_s16_u16(first));
-                vst1q_s16(out[8..].as_mut_ptr(), vreinterpretq_s16_u16(second));
+                vst1q_u8(out[i].as_mut_ptr().cast(), vqtbl2q_u8(sample, low));
+                vst1q_u8(out[i][8..].as_mut_ptr().cast(), vqtbl2q_u8(sample, high));
             }
         }
     }
@@ -312,7 +335,7 @@ fn mla_lane(acc: int32x4_t, a: int16x4_t, v: int16x8_t, lane: usize) -> int32x4_
 #[target_feature(enable = "neon")]
 fn gram_rows<const FIRST: usize, const COUNT: usize>(
     samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
-    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
     let mut sums = [[vdupq_n_s32(0); 4]; COUNT];
     for sample in samples {
@@ -340,10 +363,9 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
             unsafe { vst1q_s32(values.as_mut_ptr(), *sum) };
             for (j, value) in (4 * q..)
                 .zip(values)
-                .filter(|&(j, _)| j < VVC_ALF_GRAM_COLUMNS)
+                .filter(|&(j, _)| (i..VVC_ALF_GRAM_COLUMNS).contains(&j))
             {
-                out[i][j] = value;
-                out[j][i] = value;
+                out[vvc_alf_gram_index(i, j)] = value;
             }
         }
     }
@@ -354,8 +376,9 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn gram(
     samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
-    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
+    out[VVC_ALF_GRAM_TERMS..].fill(0);
     gram_rows::<0, 6>(samples, out);
     gram_rows::<6, 7>(samples, out);
 }

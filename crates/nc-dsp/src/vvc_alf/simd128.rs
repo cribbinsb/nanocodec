@@ -8,9 +8,10 @@
 
 use super::{
     ACTIVITY_CLASS, ACTIVITY_CLASSES, ACTIVITY_SCALE, ACTIVITY_SHIFT, BOUNDARY_ACTIVITY_SCALE,
-    MAX_ACTIVITY, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN,
-    VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES,
-    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from, filter_row_from, laplacians_from,
+    MAX_ACTIVITY, SAMPLE_BYTE_SOURCES, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES,
+    VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_TERMS, VVC_ALF_REACH,
+    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from,
+    filter_row_from, laplacians_from, vvc_alf_gram_index,
 };
 use core::arch::wasm32::{
     i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_add_sat, i16x8_narrow_i32x4, i16x8_shuffle,
@@ -215,17 +216,20 @@ fn transpose8(rows: [v128; 8]) -> [v128; 8] {
     })
 }
 
-/// SIMD128 [`super::TapSumsFn`]: sixteen samples per call, from columns
-/// deinterleaved by four, transposed to one sample per pair of vectors;
-/// partial calls take the scalar code.
+/// SIMD128 [`super::SamplesFn`]: sixteen samples per call, from columns
+/// deinterleaved by four, transposed to one sample per pair of vectors and
+/// put in coefficient order by swizzles; partial calls take the scalar
+/// code.
 #[target_feature(enable = "simd128")]
-pub(super) unsafe fn tap_sums(
+pub(super) unsafe fn samples(
     rows: &[&[u8]; 7],
+    source: &[u8],
+    transposes: &[u8; VVC_ALF_SAMPLES],
     count: usize,
     out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 ) {
-    if count < VVC_ALF_SAMPLES {
-        super::tap_sums(rows, count, out);
+    if count < VVC_ALF_SAMPLES || source.len() < 4 * VVC_ALF_SAMPLES {
+        super::samples(rows, source, transposes, count, out);
         return;
     }
     let phases = [
@@ -236,6 +240,23 @@ pub(super) unsafe fn tap_sums(
         row_phases(rows[4]),
         row_phases(rows[5]),
         row_phases(rows[6]),
+    ];
+    let original: [v128; 4] = std::array::from_fn(|c| {
+        let bytes: &[u8; 16] = source[16 * c..16 * c + 16].try_into().expect("chunk");
+        // SAFETY: SIMD128 is enabled; the load reads exactly `bytes`.
+        unsafe { v128_load(bytes.as_ptr().cast()) }
+    });
+    let original = deinterleave4(&original)[0];
+    let centre = phases[3][3];
+    let error = [
+        i16x8_sub(
+            u16x8_extend_low_u8x16(centre),
+            u16x8_extend_low_u8x16(original),
+        ),
+        i16x8_sub(
+            u16x8_extend_high_u8x16(centre),
+            u16x8_extend_high_u8x16(original),
+        ),
     ];
     let taps = [
         tap::<0>(&phases),
@@ -251,18 +272,41 @@ pub(super) unsafe fn tap_sums(
         tap::<10>(&phases),
         tap::<11>(&phases),
     ];
+    // Per transpose: for each output half, swizzles from the sample's low
+    // and high halves (indexes past 15 give zero).
+    let tables: [[[v128; 2]; 2]; 4] = SAMPLE_BYTE_SOURCES.map(|sources| {
+        let split = |half: usize, from_high: bool| {
+            let bytes: [u8; 16] = std::array::from_fn(|b| match sources[16 * half + b] {
+                s if s < 16 && !from_high => s,
+                s if (16..32).contains(&s) && from_high => s - 16,
+                _ => 255,
+            });
+            // SAFETY: SIMD128 is enabled; the load reads exactly `bytes`.
+            unsafe { v128_load(bytes.as_ptr().cast()) }
+        };
+        [
+            [split(0, false), split(0, true)],
+            [split(1, false), split(1, true)],
+        ]
+    });
     let zero = i32x4_splat(0);
     for half in 0..2 {
         let first = transpose8(std::array::from_fn(|k| taps[k][half]));
-        let second = transpose8(std::array::from_fn(|k| {
-            taps.get(8 + k).map_or(zero, |t| t[half])
+        let second = transpose8(std::array::from_fn(|k| match k {
+            0..4 => taps[8 + k][half],
+            4 => error[half],
+            _ => zero,
         }));
         for (c, (first, second)) in first.into_iter().zip(second).enumerate() {
-            let out = &mut out[8 * half + c];
-            // SAFETY: SIMD128 is enabled; the stores write the 16 values of `out`.
-            unsafe {
-                v128_store(out.as_mut_ptr().cast(), first);
-                v128_store(out[8..].as_mut_ptr().cast(), second);
+            let i = 8 * half + c;
+            let table = &tables[usize::from(transposes[i] & 3)];
+            for (h, [from_low, from_high]) in table.iter().enumerate() {
+                let bytes = v128_or(
+                    i8x16_swizzle(first, *from_low),
+                    i8x16_swizzle(second, *from_high),
+                );
+                // SAFETY: SIMD128 is enabled; the store writes eight values of `out[i]`.
+                unsafe { v128_store(out[i][8 * h..].as_mut_ptr().cast(), bytes) };
             }
         }
     }
@@ -285,7 +329,7 @@ fn splat_lane(v: v128, lane: usize) -> v128 {
 #[target_feature(enable = "simd128")]
 fn gram_rows<const FIRST: usize, const COUNT: usize>(
     pairs: &[[[i16; VVC_ALF_SAMPLE_LANES]; 2]],
-    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
     let mut sums = [[i32x4_splat(0); 4]; COUNT];
     for [a, b] in pairs {
@@ -319,10 +363,9 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
             unsafe { v128_store(values.as_mut_ptr().cast(), *sum) };
             for (j, value) in (4 * q..)
                 .zip(values)
-                .filter(|&(j, _)| j < VVC_ALF_GRAM_COLUMNS)
+                .filter(|&(j, _)| (i..VVC_ALF_GRAM_COLUMNS).contains(&j))
             {
-                out[i][j] = value;
-                out[j][i] = value;
+                out[vvc_alf_gram_index(i, j)] = value;
             }
         }
     }
@@ -333,9 +376,10 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
 #[target_feature(enable = "simd128")]
 pub(super) unsafe fn gram(
     samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
-    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
     let (pairs, _) = samples.as_chunks::<VVC_ALF_GRAM_ALIGN>();
+    out[VVC_ALF_GRAM_TERMS..].fill(0);
     gram_rows::<0, 6>(pairs, out);
     gram_rows::<6, 7>(pairs, out);
 }

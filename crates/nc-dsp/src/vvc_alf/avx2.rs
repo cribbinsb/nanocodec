@@ -8,9 +8,10 @@
 
 use super::{
     ACTIVITY_CLASS, ACTIVITY_CLASSES, ACTIVITY_SCALE, ACTIVITY_SHIFT, BOUNDARY_ACTIVITY_SCALE,
-    MAX_ACTIVITY, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN,
-    VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES,
-    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from, filter_row_from, laplacians_from,
+    MAX_ACTIVITY, SAMPLE_BYTE_SOURCES, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES,
+    VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_TERMS, VVC_ALF_REACH,
+    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from,
+    filter_row_from, laplacians_from, vvc_alf_gram_index,
 };
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_setr_epi8,
@@ -175,16 +176,16 @@ pub(super) unsafe fn laplacians(rows: &[&[u8]; 4], out: &mut [[u16; 4]]) {
 /// deinterleaving loads, 4 bytes apart.
 const SAMPLED_WINDOW: usize = 4 * VVC_ALF_SAMPLES + 4;
 
-/// The sixteen bytes at every fourth column from `row[base]`, for each
-/// phase 0..4: per 16-byte chunk, a shuffle groups its bytes by phase, then
-/// a 4x4 transpose of 32-bit groups gathers each phase across the chunks.
+/// The sixteen bytes at every fourth column of `bytes`, for each phase
+/// 0..4: per 16-byte chunk, a shuffle groups its bytes by phase, then a 4x4
+/// transpose of 32-bit groups gathers each phase across the chunks.
 #[target_feature(enable = "avx2")]
-fn deinterleave4(row: &[u8; SAMPLED_WINDOW], base: usize) -> [__m128i; 4] {
+fn deinterleave4(bytes: &[u8]) -> [__m128i; 4] {
+    let bytes: &[u8; 4 * VVC_ALF_SAMPLES] =
+        bytes[..4 * VVC_ALF_SAMPLES].try_into().expect("64 bytes");
     let by_phase = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
     let load = |c: usize| {
-        let bytes: &[u8; 16] = row[base + 16 * c..base + 16 * c + 16]
-            .try_into()
-            .expect("chunk");
+        let bytes: &[u8; 16] = bytes[16 * c..16 * c + 16].try_into().expect("chunk");
         // SAFETY: AVX2 is enabled; the load reads exactly `bytes`.
         _mm_shuffle_epi8(unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }, by_phase)
     };
@@ -206,7 +207,7 @@ fn deinterleave4(row: &[u8; SAMPLED_WINDOW], base: usize) -> [__m128i; 4] {
 #[target_feature(enable = "avx2")]
 fn row_phases(row: &[u8]) -> [__m256i; 8] {
     let row: &[u8; SAMPLED_WINDOW] = row[..SAMPLED_WINDOW].try_into().expect("window");
-    let (a, b) = (deinterleave4(row, 0), deinterleave4(row, 4));
+    let (a, b) = (deinterleave4(row), deinterleave4(&row[4..]));
     [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]].map(|v| _mm256_cvtepu8_epi16(v))
 }
 
@@ -252,17 +253,44 @@ fn transpose8(rows: [__m256i; 8]) -> [__m256i; 8] {
     })
 }
 
-/// AVX2 [`super::TapSumsFn`]: sixteen samples per call, from columns
-/// deinterleaved by four, transposed to one sample per vector; partial
-/// calls take the scalar code.
+/// Per transpose index, the byte shuffles taking a natural-order sample
+/// to coefficient order: from the sample's low half (both 128-bit halves
+/// hold it) and from its high half, zeroing the bytes the other supplies.
+const SAMPLE_SHUFFLES: [[[u8; 32]; 2]; 4] = sample_shuffles();
+
+const fn sample_shuffles() -> [[[u8; 32]; 2]; 4] {
+    let mut shuffles = [[[0x80; 32]; 2]; 4];
+    let mut t = 0;
+    while t < 4 {
+        let mut byte = 0;
+        while byte < 32 {
+            let source = SAMPLE_BYTE_SOURCES[t][byte];
+            if source < 16 {
+                shuffles[t][0][byte] = source;
+            } else if source < 32 {
+                shuffles[t][1][byte] = source - 16;
+            }
+            byte += 1;
+        }
+        t += 1;
+    }
+    shuffles
+}
+
+/// AVX2 [`super::SamplesFn`]: sixteen samples per call, from columns
+/// deinterleaved by four, transposed to one sample per vector and put in
+/// coefficient order by two byte shuffles; partial calls take the scalar
+/// code.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn tap_sums(
+pub(super) unsafe fn samples(
     rows: &[&[u8]; 7],
+    source: &[u8],
+    transposes: &[u8; VVC_ALF_SAMPLES],
     count: usize,
     out: &mut [[i16; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES],
 ) {
-    if count < VVC_ALF_SAMPLES {
-        super::tap_sums(rows, count, out);
+    if count < VVC_ALF_SAMPLES || source.len() < 4 * VVC_ALF_SAMPLES {
+        super::samples(rows, source, transposes, count, out);
         return;
     }
     let phases = [
@@ -276,6 +304,7 @@ pub(super) unsafe fn tap_sums(
     ];
     let centre = phases[3][3];
     let twice = _mm256_add_epi16(centre, centre);
+    let error = _mm256_sub_epi16(centre, _mm256_cvtepu8_epi16(deinterleave4(source)[0]));
     let zero = _mm256_setzero_si256();
     let first = transpose8([
         tap::<0>(&phases, twice),
@@ -292,21 +321,37 @@ pub(super) unsafe fn tap_sums(
         tap::<9>(&phases, twice),
         tap::<10>(&phases, twice),
         tap::<11>(&phases, twice),
-        zero,
+        error,
         zero,
         zero,
         zero,
     ]);
-    // Sample c of each half: taps 0..8 from `first`, 8..16 from `second`.
+    // SAFETY: AVX2 is enabled; each load reads one 32-byte shuffle.
+    let shuffles: [[__m256i; 2]; 4] = SAMPLE_SHUFFLES
+        .map(|pair| pair.map(|shuffle| unsafe { _mm256_loadu_si256(shuffle.as_ptr().cast()) }));
+    // Sample c of each half: taps 0..8 from `first`, 8..16 from `second`;
+    // `_mm256_permute2x128_si256` copies one 128-bit half into both.
     for (c, (first, second)) in first.into_iter().zip(second).enumerate() {
-        let samples = [
-            _mm256_permute2x128_si256::<0x20>(first, second),
-            _mm256_permute2x128_si256::<0x31>(first, second),
-        ];
-        for (half, sample) in samples.into_iter().enumerate() {
-            let out = &mut out[8 * half + c];
-            // SAFETY: AVX2 is enabled; the store writes exactly the 32 bytes of `out`.
-            unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), sample) };
+        for half in 0..2 {
+            let i = 8 * half + c;
+            let [low, high] = if half == 0 {
+                [
+                    _mm256_permute2x128_si256::<0x00>(first, first),
+                    _mm256_permute2x128_si256::<0x00>(second, second),
+                ]
+            } else {
+                [
+                    _mm256_permute2x128_si256::<0x11>(first, first),
+                    _mm256_permute2x128_si256::<0x11>(second, second),
+                ]
+            };
+            let [from_low, from_high] = shuffles[usize::from(transposes[i] & 3)];
+            let sample = _mm256_or_si256(
+                _mm256_shuffle_epi8(low, from_low),
+                _mm256_shuffle_epi8(high, from_high),
+            );
+            // SAFETY: AVX2 is enabled; the store writes exactly the 32 bytes of `out[i]`.
+            unsafe { _mm256_storeu_si256(out[i].as_mut_ptr().cast(), sample) };
         }
     }
 }
@@ -329,7 +374,7 @@ fn row_pair(i: usize, low: __m256i, high: __m256i) -> __m256i {
 #[target_feature(enable = "avx2")]
 fn gram_rows<const FIRST: usize, const COUNT: usize>(
     pairs: &[[[i16; VVC_ALF_SAMPLE_LANES]; 2]],
-    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
     // `low` sums columns 0..4 and 8..12 of each row, `high` 4..8 and
     // 12..16 (the pairs' unpacks).
@@ -357,11 +402,14 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
             _mm256_storeu_si256(values[0].as_mut_ptr().cast(), low);
             _mm256_storeu_si256(values[1].as_mut_ptr().cast(), high);
         }
-        let row = &mut out[FIRST + r];
+        let mut row = [0; VVC_ALF_GRAM_COLUMNS];
         row[..4].copy_from_slice(&values[0][..4]);
         row[4..8].copy_from_slice(&values[1][..4]);
         row[8..12].copy_from_slice(&values[0][4..]);
         row[12] = values[1][4];
+        let i = FIRST + r;
+        let start = vvc_alf_gram_index(i, i);
+        out[start..start + VVC_ALF_GRAM_COLUMNS - i].copy_from_slice(&row[i..]);
     }
 }
 
@@ -370,8 +418,9 @@ fn gram_rows<const FIRST: usize, const COUNT: usize>(
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn gram(
     samples: &[[i16; VVC_ALF_SAMPLE_LANES]],
-    out: &mut [[i32; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS],
+    out: &mut [i32; VVC_ALF_DOT_LANES],
 ) {
+    out[VVC_ALF_GRAM_TERMS..].fill(0);
     let (pairs, _) = samples.as_chunks::<VVC_ALF_GRAM_ALIGN>();
     gram_rows::<0, 5>(pairs, out);
     gram_rows::<5, 5>(pairs, out);

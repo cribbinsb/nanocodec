@@ -3829,16 +3829,20 @@ impl Dsp {
         unsafe { (self.vvc_alf.laplacians)(rows, out) }
     }
 
-    /// The ALF tap sums `a + b − 2c` (unweighted, in tap order) at columns
-    /// `4i`, `i < count`, into lanes `0..12` of `out[i]` (the other lanes
-    /// zero), for the encoder's statistics: `rows` as for
-    /// [`Self::vvc_alf_filter_row`].
+    /// The ALF encoder's statistics samples at columns `4i`, `i < count`:
+    /// sample `i` holds, at lane `VVC_ALF_TRANSPOSES[transposes[i]][k]`,
+    /// the tap sum `a + b − 2c` of tap `k`, at lane 12 the error `c −
+    /// source[4i]`, zeros after. `rows` as for [`Self::vvc_alf_filter_row`];
+    /// `source` the original row from column 0.
     /// # Panics
-    /// If `count` exceeds [`VVC_ALF_SAMPLES`](crate::VVC_ALF_SAMPLES) or a
-    /// row is shorter than `4 * count + 6`.
-    pub fn vvc_alf_tap_sums(
+    /// If `count` exceeds [`VVC_ALF_SAMPLES`](crate::VVC_ALF_SAMPLES), a
+    /// row is shorter than `4 * count + 6`, `source` does not reach column
+    /// `4 * (count − 1)`, or a transpose index exceeds 3.
+    pub fn vvc_alf_samples(
         &self,
         rows: &[&[u8]; 7],
+        source: &[u8],
+        transposes: &[u8; crate::VVC_ALF_SAMPLES],
         count: usize,
         out: &mut [[i16; crate::VVC_ALF_SAMPLE_LANES]; crate::VVC_ALF_SAMPLES],
     ) {
@@ -3848,12 +3852,16 @@ impl Dsp {
             rows.iter()
                 .all(|row| row.len() >= VVC_ALF_SAMPLE_STEP * count + 2 * VVC_ALF_REACH)
         );
+        assert!(count == 0 || source.len() > VVC_ALF_SAMPLE_STEP * (count - 1));
+        assert!(transposes.iter().all(|&t| t < 4));
         // SAFETY: the table matches this CPU; the lengths are checked above.
-        unsafe { (self.vvc_alf.tap_sums)(rows, count, out) }
+        unsafe { (self.vvc_alf.samples)(rows, source, transposes, count, out) }
     }
 
-    /// The Gram matrix `out[i][j] = Σ_n samples[n][i] · samples[n][j]` of
-    /// ALF statistics samples (tap sums, then the error) over their first
+    /// The packed upper triangle (`out[vvc_alf_gram_index(i, j)]`, `i ≤
+    /// j`; the rest of `out` zero) of the Gram matrix `Σ_n samples[n][i] ·
+    /// samples[n][j]` of ALF statistics samples (tap sums, then the error)
+    /// over their first
     /// [`VVC_ALF_GRAM_COLUMNS`](crate::VVC_ALF_GRAM_COLUMNS) lanes. Values
     /// must lie within
     /// ±[`VVC_ALF_GRAM_MAX_MAGNITUDE`](crate::VVC_ALF_GRAM_MAX_MAGNITUDE);
@@ -3864,7 +3872,7 @@ impl Dsp {
     pub fn vvc_alf_gram(
         &self,
         samples: &[[i16; crate::VVC_ALF_SAMPLE_LANES]],
-        out: &mut [[i32; crate::VVC_ALF_GRAM_COLUMNS]; crate::VVC_ALF_GRAM_COLUMNS],
+        out: &mut [i32; crate::VVC_ALF_DOT_LANES],
     ) {
         use crate::vvc_alf::{VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_MAX_SAMPLES};
         assert!(

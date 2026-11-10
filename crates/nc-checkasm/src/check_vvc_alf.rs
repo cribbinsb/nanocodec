@@ -4,7 +4,7 @@
 //! the filtered value), and statistics at the documented value bounds.
 use crate::{check::CheckReport, rng::Rng};
 use nc_dsp::{
-    Dsp, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_MAX_MAGNITUDE,
+    Dsp, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_MAX_MAGNITUDE,
     VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_MAX_GROUP_SUM, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES,
     VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS,
 };
@@ -35,7 +35,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     filter(candidate, reference, rng, report);
     laplacians(candidate, reference, rng, report);
     classify(candidate, reference, rng, report);
-    tap_sums(candidate, reference, rng, report);
+    samples(candidate, reference, rng, report);
     gram(candidate, reference, rng, report);
     dot(candidate, reference, rng, report);
 }
@@ -101,22 +101,24 @@ fn classify(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckR
     }
 }
 
-fn tap_sums(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+fn samples(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     for count in 0..=VVC_ALF_SAMPLES {
         for pattern in 0..8 {
             let len = VVC_ALF_SAMPLE_STEP * count + 2 * VVC_ALF_REACH;
             let data: Vec<Vec<u8>> = (0..7).map(|_| row(rng, pattern, len)).collect();
             let rows: [&[u8]; 7] = std::array::from_fn(|r| data[r].as_slice());
+            let source = row(rng, 7 - pattern, VVC_ALF_SAMPLE_STEP * count);
+            let transposes = std::array::from_fn(|_| rng.below(4) as u8);
             let run = |dsp: &Dsp| {
                 // Stale values must be overwritten for every computed sample.
                 let mut out = [[7; VVC_ALF_SAMPLE_LANES]; VVC_ALF_SAMPLES];
-                dsp.vvc_alf_tap_sums(&rows, count, &mut out);
+                dsp.vvc_alf_samples(&rows, &source, &transposes, count, &mut out);
                 out
             };
             report.cases += 1;
             if run(candidate) != run(reference) {
                 report.failures.push(format!(
-                    "{} vvc_alf_tap_sums count={count} pattern={pattern}",
+                    "{} vvc_alf_samples count={count} pattern={pattern}",
                     candidate.isa()
                 ));
             }
@@ -198,7 +200,7 @@ fn gram(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRepor
                 })
                 .collect();
             let run = |dsp: &Dsp| {
-                let mut out = [[0; VVC_ALF_GRAM_COLUMNS]; VVC_ALF_GRAM_COLUMNS];
+                let mut out = [7; VVC_ALF_DOT_LANES];
                 dsp.vvc_alf_gram(&samples, &mut out);
                 out
             };
