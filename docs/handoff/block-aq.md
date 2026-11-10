@@ -1,8 +1,8 @@
 # Block AQ: per-block QP and the persistence term
 
-State (2026-11-10): AV1 and H.264 code block quantizer offsets; HEVC, VVC,
-VP9 and AV2 still code one QP per frame (`SUPPORTS_BLOCK_QP` false). Both AQ
-terms are off by default.
+State (2026-11-10): H.264, AV1, HEVC, VVC and VP9 code block quantizer
+offsets; AV2 still codes one QP per frame (`SUPPORTS_BLOCK_QP` false). Both
+AQ terms are off by default.
 
 ## Pieces
 
@@ -69,6 +69,26 @@ as a parameter.
 
 Verdict: keep the persistence term off; the block-QP plumbing stays.
 
+## VP9: segment quantizers
+
+`nc-vp9/src/block_qp.rs`: no per-block delta exists, so offsets ride on
+segmentation (`SEG_LVL_ALT_Q`). Segment 0 is the frame quantizer; the others
+go in coding order to the first distinct offsets of the frame, then an offset
+takes the nearest in use. The engine asks the backend which offset it codes
+(`CodecBackend::block_qp_offset`, identity elsewhere) before deciding each
+block, so λ, coding and rate control see the coded value. One offset per
+64x64 superblock; tree probabilities from the last segmented frame's ids;
+explicit ids (no temporal prediction). With block QP on, segmentation
+replaces `vp9.skip_filter_off`. Verified ours = vpxdec = ffmpeg per frame
+(AQ 1-3, qindex 8-250, CBR, forced layers, random seeds); AQ off
+byte-identical. Waterfall 360p15 300 kbps (whole PSNR / VMAF 0.6.1, left
+strip PSNR / VMAF): frame QP 23.74 / 51.66, 29.26 / 73.37; variance AQ 1
+23.53 / 49.23, 29.17 / 72.88; persist 2 + still 3 23.59 / 49.22, 29.19 /
+73.67 (the same pattern as AV1 and HEVC on the 1000 ms buffer base).
+
+Possible refinements, unmeasured: temporal segment-id prediction for static
+content; a finer `BLOCK_QP_LOG2` (VP9 codes ids per block anyway).
+
 ## Next
 
-Block QP for HEVC (cu_qp_delta), VVC, VP9 (segmentation), AV2.
+Block QP for AV2.
