@@ -54,7 +54,7 @@ use crate::refinement_gain::luma_mse;
 use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
-use crate::reuse::ReuseFrame;
+use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::second_reference::{SecondReference, second_reference_enabled};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
@@ -158,8 +158,9 @@ pub struct Encoder<B: CodecBackend> {
     lookahead: Option<Picture>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
     aq: Option<BlockAq>,
-    /// Where the reuse term (`persist.reuse`, `reuse.rs`) goes.
-    reuse_scope: ReuseScope,
+    /// The reuse term (`persist.reuse`, `reuse.rs`): per block through
+    /// block AQ, or one offset per key frame for codecs without block QP.
+    reuse: Option<ReuseTerm>,
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
@@ -245,7 +246,8 @@ impl<B: CodecBackend> Encoder<B> {
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config, &backend);
         let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
-        let reuse_scope = ReuseScope::new(aq.is_some(), &config.params);
+        let reuse = (PersistParams::from_overrides(&config.params).reuse >= 0.5)
+            .then(|| ReuseTerm::new(B::BLOCK_QP_LOG2));
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
@@ -290,7 +292,7 @@ impl<B: CodecBackend> Encoder<B> {
             rate_control: None,
             lookahead: None,
             aq,
-            reuse_scope,
+            reuse,
             block_offsets: Vec::new(),
             frame_quantizer: 0,
             force_keyframe: false,
@@ -952,18 +954,26 @@ impl<B: CodecBackend> Encoder<B> {
 
         let mut key_reuse_offset = 0.;
         if let Some(analysis) = analysis {
-            let reuse = ReuseFrame {
+            let frame = ReuseFrame {
                 still: &analysis.still,
                 pre: &analysis.pre,
                 key,
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
             };
-            if let Some(aq) = self.aq.as_mut() {
-                aq.plan(&analysis.pre, motion, Some(&reuse));
-            } else if key && self.reuse_scope == ReuseScope::KeyFrames {
-                key_reuse_offset = reuse.frame_offset();
+            let mut reuse = self.reuse.take();
+            if let Some(term) = reuse.as_mut() {
+                term.plan(&frame);
             }
+            let offsets = reuse.as_ref().map(ReuseTerm::offsets);
+            if let Some(aq) = self.aq.as_mut() {
+                aq.plan(&analysis.pre, motion, offsets);
+            } else if key {
+                // Without block quantizers a key carries the reuse term as
+                // one frame offset.
+                key_reuse_offset = reuse.as_ref().map_or(0., ReuseTerm::frame_offset);
+            }
+            self.reuse = reuse;
         }
         self.block_offsets.clear();
         let mut plan = self.frame_plan(
@@ -1046,9 +1056,9 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
-        if let Some(aq) = self.aq.as_mut().filter(|aq| aq.measures_recon()) {
+        if let Some(term) = self.reuse.as_mut() {
             let (width, height) = (self.config.width, self.config.height);
-            aq.observe_recon(&self.dsp, coded_source, recon, width, height);
+            term.observe(&self.dsp, coded_source, recon, width, height);
         }
         if let Some(controller) = self.rate_control.as_mut() {
             if self.aq.is_some() {
@@ -2359,29 +2369,6 @@ fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
             break extended;
         }
         extended.push(next);
-    }
-}
-
-/// Where the reuse term of block AQ (`reuse.rs`) applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReuseScope {
-    /// `persist.reuse` 0.
-    Off,
-    /// Per block, through block AQ, on every frame.
-    Blocks,
-    /// A codec without block quantizers: one offset per key frame.
-    KeyFrames,
-}
-
-impl ReuseScope {
-    /// The scope of `persist.reuse` for an encoder with (`block_aq`) or
-    /// without block AQ.
-    fn new(block_aq: bool, params: &ParamOverrides) -> Self {
-        match (PersistParams::from_overrides(params).reuse >= 0.5, block_aq) {
-            (false, _) => Self::Off,
-            (true, true) => Self::Blocks,
-            (true, false) => Self::KeyFrames,
-        }
     }
 }
 

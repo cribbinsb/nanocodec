@@ -9,10 +9,10 @@
 //!   where flatter than average.
 //! - **Persistence** (`persist.strength`, `persistence.rs`): blocks whose
 //!   content later frames predict well get finer, unpredictable ones coarser.
-//! - **Reuse** (`persist.reuse`, `reuse.rs`): still blocks get the step their
-//!   measured reuse warrants whenever their reconstruction is worse than
-//!   it. Its offsets follow from λ and are not clamped by
-//!   `rate.aq_max_offset`, which bounds the two heuristic terms.
+//! - **Reuse** (`persist.reuse`, `reuse.rs`): still blocks whose measured
+//!   reconstruction fell below their long-run quality are refined, at the
+//!   step their reuse warrants. Its offsets follow from λ and are not
+//!   clamped by `rate.aq_max_offset`, which bounds the two heuristic terms.
 //!
 //! The analysis already has every 8x8 block's sum of squared deviations
 //! and motion error, so no pixel pass is added. Cell offsets are pooled per
@@ -31,9 +31,6 @@ use crate::params::{ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::persistence::PersistenceTracker;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
-use crate::reuse::{ReuseFrame, ReuseTerm};
-use nc_common::Picture;
-use nc_dsp::Dsp;
 
 /// Side of a pre-analysis cell (8x8 luma).
 const CELL_LOG2: u8 = 3;
@@ -53,7 +50,6 @@ pub(crate) struct BlockAq {
     /// (`CodecBackend::BLOCK_QP_LOG2`).
     unit_log2: u8,
     persistence: Option<PersistenceTracker>,
-    reuse: Option<ReuseTerm>,
     cols: usize,
     /// Offset of every cell of the current frame in QP units, pooled per
     /// quantizer square (the heuristic terms clamped).
@@ -73,13 +69,12 @@ impl BlockAq {
         let params = RateParams::from_overrides(overrides);
         let persist = PersistParams::from_overrides(overrides);
         let persistence = PersistenceTracker::new(&persist);
-        let reuse = (persist.reuse >= 0.5).then(ReuseTerm::default);
-        (params.aq_strength > 0. || persistence.is_some() || reuse.is_some()).then(|| Self {
+        let reuse = persist.reuse >= 0.5;
+        (params.aq_strength > 0. || persistence.is_some() || reuse).then(|| Self {
             strength: f64::from(params.aq_strength),
             max_offset: f64::from(params.aq_max_offset),
             unit_log2,
             persistence,
-            reuse,
             cols: 0,
             offset: Vec::new(),
             reuse_offset: Vec::new(),
@@ -89,12 +84,12 @@ impl BlockAq {
 
     /// Measure the frame from its analysis: `motion` is `None` on frames
     /// without a motion search (key frames, the first frame); `reuse` is
-    /// the reuse term's view of the frame.
+    /// the reuse term's offset of every cell (`reuse.rs`), if it is on.
     pub fn plan(
         &mut self,
         pre: &PreAnalysis,
         motion: Option<&MotionAnalysis>,
-        reuse: Option<&ReuseFrame<'_>>,
+        reuse: Option<&[f64]>,
     ) {
         self.cols = pre.blocks.cols();
         self.offset.clear();
@@ -120,10 +115,9 @@ impl BlockAq {
                 .map(|b| 1. + f64::from(b.sad_prev.unwrap_or(b.sum_sq_dev)).sqrt()),
         );
         self.reuse_offset.clear();
-        self.reuse_offset.resize(self.offset.len(), 0.);
-        if let (Some(term), Some(frame)) = (self.reuse.as_ref(), reuse) {
-            let square_log2 = self.unit_log2.saturating_sub(CELL_LOG2);
-            term.add_offsets(frame, self.cols, square_log2, &mut self.reuse_offset);
+        match reuse.filter(|r| r.len() == self.offset.len()) {
+            Some(reuse) => self.reuse_offset.extend_from_slice(reuse),
+            None => self.reuse_offset.resize(self.offset.len(), 0.),
         }
         if self.unit_log2 > CELL_LOG2 {
             pool_units(&mut self.offset, self.cols, self.unit_log2);
@@ -133,26 +127,6 @@ impl BlockAq {
         for (offset, reuse) in self.offset.iter_mut().zip(&self.reuse_offset) {
             *offset = offset.clamp(-max, max) + reuse;
         }
-    }
-
-    /// Measure the reconstruction of the frame just coded (`width` x
-    /// `height` visible luma samples) for the reuse term's error gate.
-    pub fn observe_recon(
-        &mut self,
-        dsp: &Dsp,
-        source: &Picture,
-        recon: &Picture,
-        width: usize,
-        height: usize,
-    ) {
-        if let Some(term) = self.reuse.as_mut() {
-            term.observe(dsp, source, recon, width, height);
-        }
-    }
-
-    /// Whether the reuse term is on (it needs `observe_recon` every frame).
-    pub fn measures_recon(&self) -> bool {
-        self.reuse.is_some()
     }
 
     /// `(expected bits weight, offset in QP units)` of every cell: the

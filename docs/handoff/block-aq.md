@@ -1,22 +1,39 @@
 # Block AQ: per-block QP and the persistence term
 
-State (2026-11-10): H.264, AV1, HEVC, VVC and VP9 code block quantizer
-offsets; AV2 still codes one QP per frame (`SUPPORTS_BLOCK_QP` false). Both
-AQ terms are off by default.
+State (2026-11-10, periodic-key): H.264, AV1, HEVC, VP9 and AV2 code block
+quantizer offsets; VVC codes one QP per frame. The variance and persistence
+terms are off by default; the reuse term (`persist.reuse`, below) is on.
 
 ## Pieces
 
 - `nc-encoder/src/aq.rs` (`BlockAq`): a per-8x8-cell offset field, the sum of
-  the variance term (`rate.aq_strength`) and the persistence term
-  (`persist.*`), pooled per square of the codec's quantizer granularity
-  (`CodecBackend::BLOCK_QP_LOG2`: H.264 macroblock, AV1 64x64 superblock),
-  clamped to `rate.aq_max_offset`. Rate control budgets the offsets as before
-  (`effective_block_offset`).
+  the variance term (`rate.aq_strength`), the persistence term
+  (`persist.strength`) and the reuse term (`persist.reuse`), pooled per
+  square of the codec's quantizer granularity (`CodecBackend::BLOCK_QP_LOG2`:
+  H.264 macroblock, AV1 64x64 superblock). The two heuristic terms are
+  clamped to `rate.aq_max_offset`; the reuse term follows from λ and is not.
+  Rate control budgets the offsets as before (`effective_block_offset`).
 - `nc-encoder/src/persistence.rs`: per cell, a moving average
   (`persist.memory`) of the motion-search error per sample; offset
-  `persist.strength * (log2 error - frame mean)`, minus `persist.still_boost`
-  where the stillness detector marks the cell still. Past frames only; key
-  frames keep the history.
+  `persist.strength * (log2 error - frame mean)`. Past frames only; key
+  frames keep the history. (`persist.still_boost`, a hand-set offset for
+  still cells, is gone: the reuse term replaces it with a measured one.)
+- `nc-encoder/src/reuse.rs`: the reuse term. A still block reused by `R`
+  later frames minimises `D·(1+R) + λ·bits` at `λ/(1+R)`: step
+  `/ sqrt(1+R)`, `-3·log2(1+R)` QP units. `R` = the block's still run
+  (`StillMap::runs`: a block still for `r` frames is expected to stay still
+  `r` more), capped at the frames to the next scheduled key. The encoder
+  measures each 8x8 cell's reconstruction MSE after every frame; an inter
+  frame applies the offset to a quantizer square only while its still cells
+  are worse than `Δ²/12` at their reuse-weighted step plus their source's
+  own frame-to-frame change (`π/2·(SAD/64)²`, the noise no copy removes).
+  Keys apply it ungated; codecs without block QP (VVC) give a key the
+  offset of the mean weight `-3·log2(mean(1+R))` instead. The static skip
+  (`try_static_skip`) is not taken on a block coded finer than the frame:
+  it proves a zero residual only at the frame quantizer.
+  Regression test: `crates/nc-cli/tests/static_recovery.rs` (a starved key
+  on half-static content recovers within 0.5 dB in 8 frames, H.264 and
+  AV1).
 - AV1 (`nc-av1/src/backend/delta_q.rs`): `delta_q_present`, `delta_q_res` 0,
   no `delta_lf` (AV1 §5.9.17/18), `delta_qindex` at the first block of each
   superblock (§5.11.12). Enabled only when AQ or the stress test is on, so

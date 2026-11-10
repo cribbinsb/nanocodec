@@ -81,8 +81,9 @@ are needed: each worker has its own ordinary WASM memory.
     rises (roughly doubling on textured clips; the tooltip says so), and PSNR,
     measured on the grained output, drops by construction. See
     [AV1 film grain](../docs/handoff/av1-grain.md).
-  - **Persistence AQ** (codecs with block QP): `persist.strength=2`,
-    `persist.still_boost=3` ([block AQ](../docs/handoff/block-aq.md)).
+  - **Persistence AQ** (codecs with block QP): `persist.strength=2`
+    ([block AQ](../docs/handoff/block-aq.md)); the reuse term
+    (`persist.reuse`) is on by default.
   - **Temporal layers** 1–3 (`layers.count`) and **Second reference**
     (`refs.second=1`, H.264; not with layers).
   - **Parameter overrides:** free-form `name=value` lines (the CLI's parameter-file
