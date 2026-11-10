@@ -34,7 +34,8 @@ use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::RefParams;
 use crate::params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamOverrides,
-    PlannerParams, RateParams, RefreshParams, SceneParams, StillParams, engine_specs,
+    PersistParams, PlannerParams, RateParams, RefreshParams, SceneParams, StillParams,
+    engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
@@ -53,6 +54,7 @@ use crate::refinement_gain::luma_mse;
 use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
+use crate::reuse::ReuseFrame;
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::second_reference::{SecondReference, second_reference_enabled};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
@@ -156,6 +158,8 @@ pub struct Encoder<B: CodecBackend> {
     lookahead: Option<Picture>,
     /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
     aq: Option<BlockAq>,
+    /// Where the reuse term (`persist.reuse`, `reuse.rs`) goes.
+    reuse_scope: ReuseScope,
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
@@ -241,6 +245,7 @@ impl<B: CodecBackend> Encoder<B> {
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config, &backend);
         let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
+        let reuse_scope = ReuseScope::new(aq.is_some(), &config.params);
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
@@ -285,6 +290,7 @@ impl<B: CodecBackend> Encoder<B> {
             rate_control: None,
             lookahead: None,
             aq,
+            reuse_scope,
             block_offsets: Vec::new(),
             frame_quantizer: 0,
             force_keyframe: false,
@@ -393,6 +399,7 @@ impl<B: CodecBackend> Encoder<B> {
         references: FrameReferences,
         pre: Option<&PreAnalysis>,
         motion: Option<&MotionAnalysis>,
+        key_reuse_offset: f64,
     ) -> FramePlan {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.config.width));
@@ -401,6 +408,7 @@ impl<B: CodecBackend> Encoder<B> {
             let mut hint = Complexity::from_preanalysis(pre);
             hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
             hint.motion = cadence_motion;
+            hint.key_reuse_offset = key_reuse_offset;
             if let Some(aq) = self.aq.as_ref() {
                 hint.block_qp_offset = controller.effective_block_offset(aq.cells());
             }
@@ -475,6 +483,26 @@ impl<B: CodecBackend> Encoder<B> {
         index.is_multiple_of(self.key_period())
     }
 
+    /// Frames from `index` to the next scheduled key frame (`None` when no
+    /// later key is scheduled).
+    fn frames_to_next_key(&self, index: u64) -> Option<u64> {
+        let period = self.key_period();
+        (period != u64::MAX && period > 0).then(|| period - index % period)
+    }
+
+    /// The sample-unit quantiser step the reuse term's error gate compares
+    /// against: the inter level of rate control, or the configured fixed
+    /// quantizer (the frame's own is chosen after the block offsets).
+    fn reuse_sample_step(&self) -> f64 {
+        let level = self
+            .rate_control
+            .as_ref()
+            .and_then(RateController::inter_level)
+            .unwrap_or(self.config.quantizer);
+        let quantizer = (level as usize).min(self.quantizer_steps.len() - 1);
+        self.quantizer_steps[quantizer] * self.backend.rate_model().sample_step_scale
+    }
+
     /// Frames between scheduled key frames (effectively never with intra
     /// refresh, whose sweeps replace them).
     fn key_period(&self) -> u64 {
@@ -538,7 +566,6 @@ impl<B: CodecBackend> Encoder<B> {
         next.backend.continue_from(&self.backend);
         if let Some(mut controller) = self.rate_control.take() {
             controller.set_picture_size(width * height);
-            controller.schedule_key();
             next.backend.set_rate_control_enabled(true);
             next.rate_control = Some(controller);
         }
@@ -923,8 +950,20 @@ impl<B: CodecBackend> Encoder<B> {
         let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
         let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
 
-        if let (Some(aq), Some(analysis)) = (self.aq.as_mut(), analysis) {
-            aq.plan(&analysis.pre, motion, still);
+        let mut key_reuse_offset = 0.;
+        if let Some(analysis) = analysis {
+            let reuse = ReuseFrame {
+                still: &analysis.still,
+                pre: &analysis.pre,
+                key,
+                horizon: self.frames_to_next_key(index),
+                sample_step: self.reuse_sample_step(),
+            };
+            if let Some(aq) = self.aq.as_mut() {
+                aq.plan(&analysis.pre, motion, Some(&reuse));
+            } else if key && self.reuse_scope == ReuseScope::KeyFrames {
+                key_reuse_offset = reuse.frame_offset();
+            }
         }
         self.block_offsets.clear();
         let mut plan = self.frame_plan(
@@ -933,6 +972,7 @@ impl<B: CodecBackend> Encoder<B> {
             references,
             analysis.map(|a| &a.pre),
             motion,
+            key_reuse_offset,
         );
         self.frame_quantizer = plan.quantizer;
 
@@ -1006,6 +1046,10 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
+        if let Some(aq) = self.aq.as_mut().filter(|aq| aq.measures_recon()) {
+            let (width, height) = (self.config.width, self.config.height);
+            aq.observe_recon(&self.dsp, coded_source, recon, width, height);
+        }
         if let Some(controller) = self.rate_control.as_mut() {
             if self.aq.is_some() {
                 let realised =
@@ -1403,6 +1447,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         pictures: FramePictures<'_>,
         clean: bool,
+        refined: bool,
     ) -> Option<(PredictionMode, ReferenceChoice)> {
         let FramePictures {
             source,
@@ -1423,11 +1468,14 @@ impl<B: CodecBackend> Encoder<B> {
             self.window = window;
             return Some((mode, ReferenceChoice::Primary));
         }
-        let skip_allowed = refresh.is_none_or(|w| {
-            self.backend
-                .static_skip_vector(node)
-                .is_some_and(|mv| w.allows(node, mv))
-        });
+        // The static skip proves a zero residual at the frame quantizer; a
+        // block coded finer than the frame (`refined`) may well code one.
+        let skip_allowed = !refined
+            && refresh.is_none_or(|w| {
+                self.backend
+                    .static_skip_vector(node)
+                    .is_some_and(|mv| w.allows(node, mv))
+            });
         let mode = if skip_allowed
             && frame.pre.is_some_and(|pre| is_static::<B>(pre, node))
             && self.backend.try_static_skip(
@@ -1757,7 +1805,8 @@ impl<B: CodecBackend> Encoder<B> {
                 if qp_offset != 0 {
                     self.frame_decision_params.lambda_scale *= self.block_lambda_ratio(qp_offset);
                 }
-                let decided = self.decide_inter_leaf(&node, planned, frame, pictures, clean);
+                let decided =
+                    self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
                 self.frame_decision_params.lambda_scale = frame_lambda_scale;
                 let Some((mode, chosen)) = decided else {
                     // A static skip: coded at the frame quantizer.
@@ -2310,6 +2359,29 @@ fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
             break extended;
         }
         extended.push(next);
+    }
+}
+
+/// Where the reuse term of block AQ (`reuse.rs`) applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReuseScope {
+    /// `persist.reuse` 0.
+    Off,
+    /// Per block, through block AQ, on every frame.
+    Blocks,
+    /// A codec without block quantizers: one offset per key frame.
+    KeyFrames,
+}
+
+impl ReuseScope {
+    /// The scope of `persist.reuse` for an encoder with (`block_aq`) or
+    /// without block AQ.
+    fn new(block_aq: bool, params: &ParamOverrides) -> Self {
+        match (PersistParams::from_overrides(params).reuse >= 0.5, block_aq) {
+            (false, _) => Self::Off,
+            (true, true) => Self::Blocks,
+            (true, false) => Self::KeyFrames,
+        }
     }
 }
 

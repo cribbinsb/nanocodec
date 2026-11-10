@@ -8,7 +8,7 @@ use crate::layer::LayerPosition;
 use crate::params::RateParams;
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
-    static_strength, step_ratio,
+    step_ratio,
 };
 use crate::quality_cap::max_quality_step;
 use crate::refinement_gain::RefinementGain;
@@ -105,12 +105,10 @@ pub struct RateModel {
     /// Default `rate.first_key_lookahead`: the buffers of bits the first key
     /// may take when the start-up lookahead sees camera motion (0 = off).
     pub first_key_lookahead: f64,
-    /// Default `rate.periodic_key_boost_scale`: multiple of
-    /// [`RateControlConfig::keyframe_boost`] for keys after the first.
-    /// Codecs whose intra coding is efficient relative to their inter
-    /// coding turn the same budget into keys standing further above the P
-    /// frames before them (the periodic-key pulse), and need less.
-    pub periodic_key_boost_scale: f64,
+    /// Quantiser step in sample units (the step of an orthonormal transform
+    /// coefficient) per unit of `CodecBackend::rate_control_quantizer_step`:
+    /// what the reuse term's distortion model (`reuse.rs`) needs.
+    pub sample_step_scale: f64,
 }
 impl RateModel {
     /// H.264/HEVC QP scale (step doubles every 6 QP).
@@ -121,7 +119,7 @@ impl RateModel {
         bootstrap_bits_per_pixel: 0.08,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
-        periodic_key_boost_scale: 1.,
+        sample_step_scale: H26X_SAMPLE_STEP_AT_QP0,
     };
     /// AV1 and VP9 qindex: both use the same 8-bit AC step table.
     pub const AC_LOOKUP_QINDEX: Self = Self {
@@ -131,9 +129,16 @@ impl RateModel {
         bootstrap_bits_per_pixel: 0.03,
         cadence_scale: 1.,
         first_key_lookahead: 0.,
-        periodic_key_boost_scale: 1.,
+        sample_step_scale: 1. / AC_LOOKUP_PER_SAMPLE_STEP,
     };
 }
+/// H.264/HEVC/VVC quantiser step at QP 0 in sample units (`Qstep(QP) =
+/// 0.625 · 2^(QP/6)`, H.264 §8.5.12 scaling: `Qstep(4) = 1`), against the
+/// unit-step `2^(QP/6)` of the default rate-control step.
+const H26X_SAMPLE_STEP_AT_QP0: f64 = 0.625;
+/// AV1 and VP9 AC quantiser values are in eighths of a sample step (their
+/// transforms scale coefficients by 8 relative to orthonormal).
+const AC_LOOKUP_PER_SAMPLE_STEP: f64 = 8.;
 /// The first-key cap of the start-up lookahead in force (0 = off):
 /// `rate.first_key_lookahead` when set, else the backend's
 /// (`RateModel::first_key_lookahead`); `rate.first_key_lookahead_off`
@@ -146,16 +151,6 @@ pub(crate) fn first_key_lookahead(params: &RateParams, model: &RateModel) -> f64
         explicit
     } else {
         model.first_key_lookahead
-    }
-}
-/// The periodic-key boost scale in force: `rate.periodic_key_boost_scale`
-/// when set, else the backend's (`RateModel::periodic_key_boost_scale`).
-pub(crate) fn periodic_key_boost_scale(params: &RateParams, model: &RateModel) -> f64 {
-    let explicit = f64::from(params.periodic_key_boost_scale);
-    if explicit > 0. {
-        explicit
-    } else {
-        model.periodic_key_boost_scale
     }
 }
 /// The cadence scale in force: `rate.cadence_scale` when set, else the
@@ -284,6 +279,9 @@ pub(crate) struct Complexity {
     /// offset in QP units (`RateController::effective_block_offset`); 0 when
     /// every block is coded at the frame quantizer.
     pub block_qp_offset: f64,
+    /// A key frame's whole-frame reuse offset in QP units (`reuse.rs`), for
+    /// codecs that cannot give each block its own; 0 otherwise.
+    pub key_reuse_offset: f64,
     /// The frame's temporal residual noise (`quality_cap::residual_sigma`),
     /// or `None` without motion analysis (first frame).
     pub residual_sigma: Option<f64>,
@@ -299,6 +297,7 @@ impl Complexity {
                 temporal: 1.,
                 static_fraction: 0.,
                 block_qp_offset: 0.,
+                key_reuse_offset: 0.,
                 residual_sigma: None,
                 motion: None,
             },
@@ -309,6 +308,7 @@ impl Complexity {
                         temporal: 0.,
                         static_fraction: f64::from(pre.static_fraction),
                         block_qp_offset: 0.,
+                        key_reuse_offset: 0.,
                         residual_sigma: None,
                         motion: None,
                     },
@@ -341,6 +341,10 @@ const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
 /// VAL clips, still cameras (static, crowd) read at most 0.5 samples and
 /// panning, driving or handheld cameras 1.3-12; a stopped car reads 0.
 const STARTUP_CAMERA_MOTION: f64 = 1.0;
+/// Range of the debt correction of a frame budget (`budget`): a buffer of
+/// debt quarters it, a buffer of credit doubles it at most.
+const MIN_BUDGET_CORRECTION: f64 = 0.25;
+const MAX_BUDGET_CORRECTION: f64 = 2.;
 /// Re-codes `rate.recode_overflow` may spend on one frame.
 const MAX_RECODES: u32 = 2;
 /// Bits-versus-step slope the first re-code of a frame assumes. Static
@@ -358,19 +362,6 @@ const RECODE_FILL: f64 = 0.9;
 const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
 const MODEL_CLASSES: usize = INTER_MODEL + CadenceRole::COUNT;
-
-/// Whether a key frame starts a scheduled GOP (periodic, or after
-/// [`RateController::schedule_key`]), whose loan the following frames repay
-/// on schedule, or is an extra key (`request_keyframe`) without one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GopKey {
-    /// No scheduled GOP key pending or in flight.
-    None,
-    /// The next key frame starts a scheduled GOP.
-    Next,
-    /// The key frame awaiting feedback starts a scheduled GOP.
-    Current,
-}
 
 #[derive(Debug)]
 pub(crate) struct RateController {
@@ -417,19 +408,15 @@ pub(crate) struct RateController {
     cadence: QpCadence,
     /// Per-layer quantizer offsets of a layered structure.
     ladder: LayerLadder,
-    /// Key budget relative to an inter frame for the current GOP: the first
-    /// GOP may get a larger key (`rate.first_key_boost_scale`), later GOPs
-    /// use the configured boost. Inter budgets amortize the same value.
-    gop_key_boost: f64,
-    /// [`periodic_key_boost_scale`] in force.
-    periodic_key_boost_scale: f64,
-    /// `rate.key_level_offset` in QP units; 0 leaves keys to their budget.
-    key_level_offset: f64,
-    /// `rate.key_level_static_scaling`: how much the offset follows the static share.
-    key_level_static_scaling: f64,
-    /// Static-block share of the most recent inter frame.
-    last_static_fraction: f64,
-    /// Frames coded since the last periodic key (the loan repayment phase).
+    /// Budget of the first key relative to an inter frame
+    /// (`rate.first_key_boost_scale` times the configured boost), before any
+    /// inter level exists to size it by quality ([`RateController::key_step`]).
+    first_key_boost: f64,
+    /// Boost of the key whose loan is being repaid: planned until the key's
+    /// feedback, then the one its actual size implies (`realised_boost`),
+    /// so the repayment follows the bits the key really borrowed.
+    loan_boost: f64,
+    /// Frames coded since the last key (the loan repayment phase).
     frames_since_key: u32,
     /// Effective step ratio of the frame's block-level offsets (planned at
     /// `select`, replaced by the realised one before `feedback`); 1 without.
@@ -458,9 +445,6 @@ pub(crate) struct RateController {
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
     fullness: f64,
-    /// Whether the next (or the current) key frame starts a scheduled GOP,
-    /// whose loan is amortized ([`RateController::schedule_key`]).
-    gop_key: GopKey,
     /// Outstanding nominal periodic-key allocation, amortized by subsequent Ps.
     /// Subtracting it from actual target debt prevents expected key bursts from
     /// causing a second, unintended quality penalty on the following frames.
@@ -525,11 +509,8 @@ impl RateController {
             model_hint: [1.; MODEL_CLASSES],
             scene_hint_ratio: f64::from(params.scene_hint_ratio),
             cadence: QpCadence::from_params(params).scaled(cadence_scale(params, &calibration)),
-            gop_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
-            periodic_key_boost_scale: periodic_key_boost_scale(params, &calibration),
-            key_level_offset: f64::from(params.key_level_offset),
-            key_level_static_scaling: f64::from(params.key_level_static_scaling),
-            last_static_fraction: 0.,
+            first_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
+            loan_boost: config.keyframe_boost,
             frames_since_key: 0,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
@@ -545,7 +526,6 @@ impl RateController {
             last_key_index: 0,
             current_slot: KEY_MODEL,
             fullness: s.capacity / 2.,
-            gop_key: GopKey::None,
             scheduled_key_debt: 0.,
             last_index: 0,
             occupancy: 0.,
@@ -612,8 +592,9 @@ impl RateController {
         if config.rate_exponent.to_bits() != self.settings.config.rate_exponent.to_bits() {
             self.model = [None; MODEL_CLASSES];
         }
-        // Keep the first-GOP key scale while applying a changed boost.
-        self.gop_key_boost *= config.keyframe_boost / self.settings.config.keyframe_boost;
+        // Keep the first key's scale while applying a changed boost.
+        let boost_change = config.keyframe_boost / self.settings.config.keyframe_boost;
+        self.first_key_boost *= boost_change;
         self.settings = s;
         // Preserve real accumulated target debt. Only the part of the old
         // key reservation repayable by the remaining Ps is still scheduled;
@@ -648,12 +629,32 @@ impl RateController {
         let horizon = (self.key_repay_seconds * self.frame_fps).ceil().max(1.);
         self.period.max(1).min(horizon as u32)
     }
-    /// Inter-frame budget of the key's repayment phase: one key at
-    /// `key_boost` times this plus `repay_frames - 1` inter frames at it
-    /// spend exactly the uniform budget over the phase.
-    fn loan_inter_budget(&self) -> f64 {
+    /// Inter-frame budget of the repayment phase of a key at `boost` times
+    /// it: the key plus `repay_frames - 1` inter frames at it spend exactly
+    /// the uniform budget over the phase.
+    fn phase_inter_budget(&self, boost: f64) -> f64 {
         let frames = f64::from(self.repay_frames());
-        self.uniform_budget() * frames / (frames - 1. + self.key_boost())
+        self.uniform_budget() * frames / (frames - 1. + boost)
+    }
+    /// Inter-frame budget of the current key's repayment phase.
+    fn loan_inter_budget(&self) -> f64 {
+        self.phase_inter_budget(self.loan_boost)
+    }
+    /// The boost a key of `bits` borrowed: `b` with `b·U·F/(F-1+b) = bits`,
+    /// i.e. `b = bits·(F-1)/(U·F - bits)`. At least 1 (a key no larger than
+    /// an inter frame borrows nothing); at most the boost that leaves the
+    /// repayment frames the debt correction's floor of the uniform budget
+    /// ([`MIN_BUDGET_CORRECTION`]), since a key larger than that is debt no
+    /// schedule can repay within its phase, and the debt correction takes
+    /// the rest.
+    fn realised_boost(&self, bits: f64) -> f64 {
+        let frames = f64::from(self.repay_frames());
+        let phase = frames * self.uniform_budget();
+        let most = frames / MIN_BUDGET_CORRECTION - frames + 1.;
+        if bits >= phase {
+            return most;
+        }
+        (bits * (frames - 1.) / (phase - bits)).clamp(1., most.max(1.))
     }
     /// Most bits a key may take (`rate.key_cap_buffer`: a share of the
     /// buffer; `rate.key_cap_gop`: a share of its repayment phase's bits);
@@ -672,7 +673,7 @@ impl RateController {
         .fold(f64::INFINITY, f64::min)
     }
     /// The key budget's multiple of a repayment-phase inter frame: the
-    /// GOP's boost, lowered so the key's budget stays within
+    /// first key's boost or the configured one, lowered so it stays within
     /// `key_bits_cap`. The loan and the repayment then follow the capped
     /// key, not bits it never gets. With F repayment frames and uniform
     /// budget U, a boost b gives the key b·U·F/(F-1+b), which meets a cap C
@@ -681,12 +682,15 @@ impl RateController {
         let cap = self.key_bits_cap();
         let phase_frames = f64::from(self.repay_frames());
         let phase = phase_frames * self.uniform_budget();
+        let boost = if self.stats.frames == 0 {
+            self.first_key_boost
+        } else {
+            self.settings.config.keyframe_boost
+        };
         if cap >= phase {
-            return self.gop_key_boost;
+            return boost;
         }
-        self.gop_key_boost
-            .min(cap * (phase_frames - 1.) / (phase - cap))
-            .max(1.)
+        boost.min(cap * (phase_frames - 1.) / (phase - cap)).max(1.)
     }
     /// Budget of the next inter frame: the repayment-phase budget, then the
     /// uniform budget once the phase is over.
@@ -700,12 +704,14 @@ impl RateController {
     fn budget(&self, key: bool) -> f64 {
         let s = self.settings;
         let scheduled = if key {
-            self.loan_inter_budget() * self.key_boost()
+            let boost = self.key_boost();
+            self.phase_inter_budget(boost) * boost
         } else {
             self.inter_budget()
         };
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
-        let correction = (1. - excess / s.capacity).clamp(0.25, 2.);
+        let correction =
+            (1. - excess / s.capacity).clamp(MIN_BUDGET_CORRECTION, MAX_BUDGET_CORRECTION);
         (scheduled * correction)
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
             .min(self.strict_room(key))
@@ -807,31 +813,49 @@ impl RateController {
         Some((weighted * hint / (frames * budget)).powf(1. / exponent))
     }
 
-    /// Keep a key no coarser than the current inter level minus
-    /// `key_level_offset`: in a static scene every later frame inherits the
-    /// key, and its budget alone can leave it coarser than the P frames
-    /// (measured: AV1 lowlight key qindex 224 before P frames at ~195). The
-    /// finer key may not exceed the physical peak/buffer allowance nor
-    /// `key_bits_cap`: with only the physical bound, a static scene's
-    /// periodic key took a whole 1 s GOP's bits (VP9
-    /// `static_chirla_s000c3_360p` 150 kbps, key every 30 frames: keys of
-    /// 141-150 kbit against a budget of 32 kbit, every GOP 13-23% over).
-    fn key_step_floor(&self, budget_step: f64, hint: f64) -> f64 {
-        let Some(level) = self
-            .last_inter_quantizer
-            .filter(|_| self.key_level_offset > 0.)
-        else {
+    /// The step of a key frame: the finer of what its budget affords (the
+    /// configured key boost, repaid on schedule) and what the quality
+    /// around it requires, coarsened only where its bits would not fit
+    /// `key_allowance`. The quality requirement is the inter level's step,
+    /// the λ of the frames that will predict from the key, made finer
+    /// where later frames reuse it by the reuse term (`reuse.rs`: per block
+    /// where the codec codes block quantizers, else `reuse_offset` for the
+    /// whole frame), so a key never re-codes persistent content coarser
+    /// than the frames before it held it. The first key has no level, so
+    /// its budget (the first-key boost) alone sizes it. Requested,
+    /// periodic and resolution-change keys all take this one path.
+    ///
+    /// Measured (waterfall 360p15 looped to 600 f, 300 kbps, 1 s buffer,
+    /// key every 100 f, whole-frame PSNR-Y): the level alone (budget
+    /// ignored) 23.46 dB AV1 / 23.05 H.264, this rule 23.60 / 23.08, the
+    /// former `rate.key_level_offset` 6 floor 23.56 / 22.94.
+    fn key_step(&self, budget_step: f64, reuse_offset: f64, hint: f64) -> f64 {
+        let Some(level) = self.last_inter_quantizer else {
             return budget_step;
         };
-        let strength = static_strength(self.key_level_static_scaling, self.last_static_fraction);
-        let level_step = self.steps[level as usize] * step_ratio(-self.key_level_offset * strength);
-        let allowance = (self.settings.peak / self.frame_fps
-            + (self.settings.capacity - self.occupancy))
-            .min(self.key_bits_cap());
+        let level_step = self.steps[level as usize] * step_ratio(reuse_offset);
         let allowance_step = self.model[KEY_MODEL].map_or(0., |m| {
-            (m * hint / allowance).powf(1. / self.settings.config.rate_exponent)
+            (m * hint / self.key_allowance()).powf(1. / self.settings.config.rate_exponent)
+                / self.block_ratio
         });
-        budget_step.min(level_step).max(allowance_step)
+        level_step.min(budget_step).max(allowance_step)
+    }
+
+    /// Most bits a key may take: what the peak channel and the physical
+    /// buffer can hold, the re-code ceiling's room, `key_bits_cap`, and the
+    /// largest loan its repayment phase can repay (`realised_boost`'s
+    /// bound): without the last, a static scene's key at the fine inter
+    /// level took a whole 1 s GOP's bits (VP9 `static_chirla_s000c3_360p`
+    /// 150 kbps, key every 30 frames: keys of 141-150 kbit against a budget
+    /// of 32 kbit, every GOP 13-23% over).
+    fn key_allowance(&self) -> f64 {
+        let frames = f64::from(self.repay_frames());
+        let repayable = self.uniform_budget() * (frames - (frames - 1.) * MIN_BUDGET_CORRECTION);
+        (self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy))
+            .min(self.strict_room(true))
+            .min(self.key_bits_cap())
+            .min(repayable)
+            .max(1.)
     }
 
     /// While finer inter frames no longer buy quality
@@ -856,6 +880,12 @@ impl RateController {
         let climb = u32::from(self.cap_frames.is_multiple_of(CAP_STEP_FRAMES));
         let held = (previous + climb).min(self.settings.max);
         (level.max(held), held > level)
+    }
+
+    /// The inter level quantizer of the latest inter frame (`None` before
+    /// the first): the quantizer the frames around a key are coded at.
+    pub fn inter_level(&self) -> Option<u32> {
+        self.last_inter_quantizer
     }
 
     /// Whether the encoder should report each inter frame's luma distortion
@@ -934,15 +964,6 @@ impl RateController {
         self.relearn = [true; MODEL_CLASSES];
     }
 
-    /// The next key frame starts a new GOP like a periodic key (a
-    /// resolution change's key): it gets the configured key boost and its
-    /// loan is amortized over the following frames, instead of being
-    /// repaid at once by the debt correction (which starved the next 10
-    /// frames to about 40% of their settled size).
-    pub fn schedule_key(&mut self) {
-        self.gop_key = GopKey::Next;
-    }
-
     /// Largest change of the inter level from one frame to the next: the
     /// codec's step limit times `rate.level_step_scale`. The level re-solves
     /// every frame from noisy complexity hints, and on steady content that
@@ -960,15 +981,7 @@ impl RateController {
     /// the level quantizer, like the flat pseudo-layer cadence).
     pub fn select(&mut self, key: bool, index: u64, hint: Complexity, layer: LayerPosition) -> u32 {
         if key {
-            let periodic = index.is_multiple_of(u64::from(self.period.max(1)));
-            self.gop_key = if periodic || self.gop_key == GopKey::Next {
-                GopKey::Current
-            } else {
-                GopKey::None
-            };
-            if self.stats.frames > 0 && self.gop_key == GopKey::Current {
-                self.gop_key_boost =
-                    self.settings.config.keyframe_boost * self.periodic_key_boost_scale;
+            if self.stats.frames > 0 {
                 self.first_key_cap_buffer = 0.;
             }
             self.last_key_index = index;
@@ -990,7 +1003,7 @@ impl RateController {
         self.block_ratio = step_ratio(hint.block_qp_offset);
         let level_step = level_step / self.block_ratio;
         let goal = self.quantizer_for(if key {
-            self.key_step_floor(level_step, h)
+            self.key_step(level_step, hint.key_reuse_offset, h)
         } else {
             level_step
         });
@@ -1025,9 +1038,10 @@ impl RateController {
         };
         self.quality_capped = q < floor || goal < floor || held;
         let q = q.max(floor);
-        if !key {
+        if key {
+            self.loan_boost = self.key_boost();
+        } else {
             self.last_inter_quantizer = Some(level);
-            self.last_static_fraction = hint.static_fraction;
             self.last_inter_hint = Some(h);
         }
         self.current = q;
@@ -1221,14 +1235,15 @@ impl RateController {
         let uniform = self.uniform_budget();
         let p = self.inter_budget();
         self.fullness += bits as f64 - uniform;
-        // Encoder::encode schedules periodic keys on the absolute input index;
-        // request_keyframe() adds an extra key without resetting that cadence.
-        // Such extra keys therefore receive no additional scheduled loan;
-        // a key starting a new sequence (schedule_key) does.
-        if self.last_key && self.gop_key == GopKey::Current {
+        // Every key, periodic or requested, borrows what it actually took
+        // and the frames after it repay that on schedule; a new key's loan
+        // replaces what is left of the previous one, which the debt
+        // correction then repays as ordinary debt.
+        if self.last_key {
             self.frames_since_key = 0;
+            self.loan_boost = self.realised_boost(bits as f64);
             self.scheduled_key_debt =
-                (self.loan_inter_budget() * self.key_boost() - uniform).max(0.);
+                (self.loan_inter_budget() * self.loan_boost - uniform).max(0.);
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
         }
@@ -1310,6 +1325,7 @@ mod tests {
         temporal: 460_800.,
         static_fraction: 0.,
         block_qp_offset: 0.,
+        key_reuse_offset: 0.,
         residual_sigma: None,
         motion: None,
     };
@@ -1364,28 +1380,30 @@ mod tests {
     }
 
     #[test]
-    fn actual_overspend_and_unscheduled_keys_still_create_debt() {
+    fn every_key_borrows_what_it_took_and_a_new_key_leaves_the_rest_as_debt() {
         let mut r = controller(500_000);
         let p = r.inter_budget();
-        let key = p * 8.;
+        let key = p * 8. + 10_000.;
         r.select(true, 0, HINT, LayerPosition::FLAT);
-        let overspend = 10_000.;
-        r.feedback((key + overspend).round() as u64);
-        let corrected = 1. - overspend / r.settings.capacity;
-        assert!((r.budget(false) / p - corrected).abs() < 0.001);
-        r.select(false, 1, HINT, LayerPosition::FLAT);
-        r.feedback(p.round() as u64);
-        let loan = r.scheduled_key_debt;
-        let error = r.fullness - r.settings.capacity / 2. - loan;
-        r.select(true, 2, HINT, LayerPosition::FLAT); // Explicit refresh, not the periodic key.
         r.feedback(key.round() as u64);
-        assert!((r.scheduled_key_debt - (loan - (r.uniform_budget() - p))).abs() < 0.001);
-        let after = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
-        assert!((after - error - (key - p)).abs() < 1.);
-        // The unscheduled key's bits are corrected as debt at once.
-        let corrected = 1. - after / r.settings.capacity;
-        assert!((r.budget(false) / p - corrected).abs() < 0.001);
-        assert!(corrected < 0.8);
+        // The whole key is the loan: the next frames get the repayment
+        // budget, with no debt correction on top.
+        assert!((r.scheduled_key_debt - (key - r.uniform_budget())).abs() < 1.);
+        let repayment = r.loan_inter_budget();
+        assert!(repayment < p);
+        assert!((r.budget(false) / repayment - 1.).abs() < 0.001);
+        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.feedback(repayment.round() as u64);
+        let unpaid = r.scheduled_key_debt;
+        // A requested key replaces the loan; what was left of the old one
+        // is corrected as ordinary debt.
+        r.select(true, 2, HINT, LayerPosition::FLAT);
+        r.feedback(key.round() as u64);
+        assert!((r.scheduled_key_debt - (key - r.uniform_budget())).abs() < 1.);
+        let excess = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
+        assert!((excess - unpaid).abs() < 1.);
+        let corrected = 1. - excess / r.settings.capacity;
+        assert!((r.budget(false) / r.loan_inter_budget() - corrected).abs() < 0.001);
     }
 
     #[test]
@@ -1534,41 +1552,34 @@ mod tests {
     }
 
     #[test]
-    fn key_level_offset_keeps_keys_finer_than_the_inter_level() {
-        let mut params = crate::ParamOverrides::default();
-        params.set("rate.key_level_offset", 6.);
-        params.set("rate.key_level_static_scaling", 0.);
+    fn keys_are_never_coarser_than_the_inter_level_and_its_reuse() {
         // A deep buffer, so the physical allowance does not bind.
         let mut config = RateControlConfig::new(500_000);
         config.buffer_ms = 10_000;
-        let mut r = RateController::new(
-            config,
-            Codec::Hevc,
-            RateModel::QP,
-            FrameRate { num: 30, den: 1 },
-            30,
-            32,
-            (0..=51).map(|q| 2f64.powf(f64::from(q) / 6.)).collect(),
-            640 * 360,
-            &RateParams::from_overrides(&params),
-            crate::LayerParams::default().rate_control_ladder(1),
-        )
-        .unwrap();
-        r.last_inter_quantizer = Some(30);
-        // A key model that, on budget alone, would code the key at QP 40.
-        r.model[KEY_MODEL] =
-            Some(r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
-        assert_eq!(r.select(true, 30, HINT, LayerPosition::FLAT), 24);
-        // Without the offset the budget decides.
-        let mut plain = controller(500_000);
-        plain.key_level_offset = 0.;
-        plain.reconfigure(config).unwrap();
-        plain.last_inter_quantizer = Some(30);
-        plain.model[KEY_MODEL] = Some(
-            plain.steps[40].powf(plain.settings.config.rate_exponent) * plain.budget(true)
-                / HINT.spatial,
-        );
-        assert!(plain.select(true, 30, HINT, LayerPosition::FLAT) >= 40);
+        let mut r = controller(500_000);
+        r.reconfigure(config).unwrap();
+        // A long repayment phase, so the repayable loan does not bind either.
+        r.period = 300;
+        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.feedback(100_000);
+        r.last_inter_quantizer = Some(34);
+        // A key model that, on budget alone, would code the key at `q`.
+        let budget_at = |r: &mut RateController, q: usize| {
+            r.model[KEY_MODEL] = Some(
+                r.steps[q].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial,
+            );
+        };
+        budget_at(&mut r, 40);
+        assert_eq!(r.select(true, 30, HINT, LayerPosition::FLAT), 34);
+        let reused = Complexity {
+            key_reuse_offset: -6.,
+            ..HINT
+        };
+        assert_eq!(r.select(true, 60, reused, LayerPosition::FLAT), 28);
+        // A budget finer than the level is spent (QP 20, give or take the
+        // rounding of the model's step).
+        budget_at(&mut r, 20);
+        assert!(r.select(true, 90, HINT, LayerPosition::FLAT) <= 21);
     }
 
     #[test]
@@ -1633,7 +1644,7 @@ mod tests {
             crate::LayerParams::default().rate_control_ladder(1),
         )
         .unwrap();
-        assert!((r.gop_key_boost / r.settings.config.keyframe_boost - 2.5).abs() < 1e-9);
+        assert!((r.first_key_boost / r.settings.config.keyframe_boost - 2.5).abs() < 1e-9);
     }
 
     #[test]
@@ -1779,6 +1790,9 @@ mod tests {
                 ("rate.recode_overflow_inter", 1.1),
             ],
         );
+        // A long repayment phase, so the key's loan leaves the inter frames
+        // most of their budget.
+        r.period = 300;
         let capacity = r.settings.capacity;
         // A key at 1.2 buffers stays (only the 1.4 ceiling applies to keys).
         r.select(true, 0, HINT, LayerPosition::FLAT);

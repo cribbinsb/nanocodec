@@ -7,3 +7,4 @@
 mod decode_cli;
 mod film_grain_cli;
 mod rate_control_cli;
+mod static_recovery;

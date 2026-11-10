@@ -63,6 +63,7 @@ mod rate_control;
 mod references;
 mod refinement_gain;
 mod refresh;
+mod reuse;
 mod scene;
 mod second_reference;
 mod shape;

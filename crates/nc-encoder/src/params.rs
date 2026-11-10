@@ -481,8 +481,8 @@ param_group! {
     pub struct PersistParams ("persist") {
         strength: 0.0, [0.0, 3.0],
             "QP units per octave of a block's average motion-search error away from the frame's mean (0 = off): higher moves more bits from unpredictable to predictable blocks",
-        still_boost: 0.0, [0.0, 8.0],
-            "QP units finer for blocks the stillness detector (`still.*`) marks still (0 = off): higher refines persistent background more",
+        reuse: 1.0, [0.0, 1.0],
+            "1 quantizes still blocks at the step their measured reuse warrants (lambda / (1 + reuse)) whenever their reconstruction is worse than that step delivers (`reuse.rs`): 0 is off",
         memory: 0.75, [0.0, 0.95],
             "weight of the history in each block's moving-average motion error, per frame: higher reacts slower and flickers less",
     }
@@ -627,10 +627,6 @@ param_group! {
             "rate control: when the caller hands over the second frame before the first (`Encoder::look_ahead`) and it shows camera motion, the first key takes at most this many buffers of bits (0 = the backend's value): lower starts moving scenes coarser and spends the bits on the frames that follow",
         first_key_lookahead_off: 0.0, [0.0, 1.0],
             "1 turns the start-up lookahead's first-key cap off whatever the backend's value",
-        key_level_offset: 6.0, [0.0, 12.0],
-            "rate control: later keys are never coarser than the inter level minus this many QP units (0 = off): higher protects static scenes from a poor key",
-        key_level_static_scaling: 1.0, [0.0, 1.0],
-            "1 scales the key level offset by the recent static-block share: higher keeps keys on budget under camera motion",
         // Off: H.264 J_real proxy-4 at 0.3 -2.9% but crowd +5.6% (guard),
         // at 0.2 -2.2%, crowd +9.2% (pan -12..-14%).
         key_cap_buffer: 0.0, [0.0, 4.0],
@@ -692,8 +688,6 @@ param_group! {
             "rate control: the per-frame limit on inter-level changes is the codec's step limit times this: lower smooths frame-to-frame quality, higher reacts faster",
         cadence_scale: 0.0, [0.0, 2.0],
             "QP cadence offsets multiplied by this (0 = the backend's own scale): lower gives a gentler cadence",
-        periodic_key_boost_scale: 0.0, [0.0, 2.0],
-            "rate control: multiple of the key budget boost for keys after the first (0 = the backend's value): lower keeps periodic keys from standing far above the P frames before them",
         cadence_static_scaling: 1.0, [0.0, 1.0],
             "1 scales cadence offsets by the frame's static-block share: higher removes the cadence under camera motion",
         // Fixed-QP TRAIN, staged proxy-6 (150 f) vs 0, PSNR-YUV / VMAF v1 BD:

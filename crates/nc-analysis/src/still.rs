@@ -53,6 +53,10 @@ pub const DEFAULT_GUARD: u8 = 1;
 pub struct StillMap {
     /// Per-block stillness.
     pub blocks: Grid<bool>,
+    /// Consecutive static frames of every still block, saturating at 255;
+    /// 0 where the block is not still. How long a block has been reused is
+    /// the encoder's estimate of how long it will be (`reuse.rs`).
+    pub runs: Grid<u8>,
     /// Fraction of blocks that are still.
     pub fraction: f32,
 }
@@ -113,9 +117,17 @@ impl StillTracker {
             .map(|(&run, &moving)| moving == 0 && run >= config.min_run)
             .collect();
         let count = still.iter().filter(|&&s| s).count();
+        let runs = self
+            .runs
+            .iter()
+            .zip(&still)
+            .map(|(&run, &s)| if s { run } else { 0 })
+            .collect();
+        let rows = still.len() / self.cols.max(1);
         StillMap {
             fraction: count as f32 / still.len().max(1) as f32,
-            blocks: Grid::from_cells(self.cols, still.len() / self.cols.max(1), still),
+            blocks: Grid::from_cells(self.cols, rows, still),
+            runs: Grid::from_cells(self.cols, rows, runs),
         }
     }
 }

@@ -7,8 +7,12 @@
 //!   libvpx's variance AQ; the idea, not their code). The term is
 //!   `strength * (log2(variance) - mean log2 variance of the frame)`, finer
 //!   where flatter than average.
-//! - **Persistence** (`persist.*`, `persistence.rs`): blocks whose content
-//!   later frames will reuse get finer, unpredictable ones coarser.
+//! - **Persistence** (`persist.strength`, `persistence.rs`): blocks whose
+//!   content later frames predict well get finer, unpredictable ones coarser.
+//! - **Reuse** (`persist.reuse`, `reuse.rs`): still blocks get the step their
+//!   measured reuse warrants whenever their reconstruction is worse than
+//!   it. Its offsets follow from λ and are not clamped by
+//!   `rate.aq_max_offset`, which bounds the two heuristic terms.
 //!
 //! The analysis already has every 8x8 block's sum of squared deviations
 //! and motion error, so no pixel pass is added. Cell offsets are pooled per
@@ -22,12 +26,14 @@
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
-use nc_analysis::still::StillMap;
 
 use crate::params::{ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
 use crate::persistence::PersistenceTracker;
 use crate::qp_cadence::{nearest_quantizer, step_ratio};
+use crate::reuse::{ReuseFrame, ReuseTerm};
+use nc_common::Picture;
+use nc_dsp::Dsp;
 
 /// Side of a pre-analysis cell (8x8 luma).
 const CELL_LOG2: u8 = 3;
@@ -47,10 +53,13 @@ pub(crate) struct BlockAq {
     /// (`CodecBackend::BLOCK_QP_LOG2`).
     unit_log2: u8,
     persistence: Option<PersistenceTracker>,
+    reuse: Option<ReuseTerm>,
     cols: usize,
     /// Offset of every cell of the current frame in QP units, pooled per
-    /// quantizer square and clamped.
+    /// quantizer square (the heuristic terms clamped).
     offset: Vec<f64>,
+    /// The reuse term's share of `offset`, before pooling (scratch).
+    reuse_offset: Vec<f64>,
     /// Expected share of the frame's bits of every cell (rate control's
     /// block-offset weight): its residual activity, temporal where the
     /// pre-analysis has a previous frame, spatial otherwise.
@@ -62,25 +71,30 @@ impl BlockAq {
     /// `1 << unit_log2` square (cells of 8x8 at 3 or below).
     pub fn new(overrides: &ParamOverrides, unit_log2: u8) -> Option<Self> {
         let params = RateParams::from_overrides(overrides);
-        let persistence = PersistenceTracker::new(&PersistParams::from_overrides(overrides));
-        (params.aq_strength > 0. || persistence.is_some()).then(|| Self {
+        let persist = PersistParams::from_overrides(overrides);
+        let persistence = PersistenceTracker::new(&persist);
+        let reuse = (persist.reuse >= 0.5).then(ReuseTerm::default);
+        (params.aq_strength > 0. || persistence.is_some() || reuse.is_some()).then(|| Self {
             strength: f64::from(params.aq_strength),
             max_offset: f64::from(params.aq_max_offset),
             unit_log2,
             persistence,
+            reuse,
             cols: 0,
             offset: Vec::new(),
+            reuse_offset: Vec::new(),
             bit_weight: Vec::new(),
         })
     }
 
-    /// Measure the frame from its analysis: `motion` and `still` are `None`
-    /// on frames without a motion search (key frames, the first frame).
+    /// Measure the frame from its analysis: `motion` is `None` on frames
+    /// without a motion search (key frames, the first frame); `reuse` is
+    /// the reuse term's view of the frame.
     pub fn plan(
         &mut self,
         pre: &PreAnalysis,
         motion: Option<&MotionAnalysis>,
-        still: Option<&StillMap>,
+        reuse: Option<&ReuseFrame<'_>>,
     ) {
         self.cols = pre.blocks.cols();
         self.offset.clear();
@@ -95,7 +109,7 @@ impl BlockAq {
             *offset = self.strength * (*offset - mean);
         }
         if let Some(persistence) = self.persistence.as_mut() {
-            persistence.observe(motion, still);
+            persistence.observe(motion);
             persistence.add_offsets(self.cols, &mut self.offset);
         }
         self.bit_weight.clear();
@@ -105,35 +119,40 @@ impl BlockAq {
                 .iter()
                 .map(|b| 1. + f64::from(b.sad_prev.unwrap_or(b.sum_sq_dev)).sqrt()),
         );
+        self.reuse_offset.clear();
+        self.reuse_offset.resize(self.offset.len(), 0.);
+        if let (Some(term), Some(frame)) = (self.reuse.as_ref(), reuse) {
+            let square_log2 = self.unit_log2.saturating_sub(CELL_LOG2);
+            term.add_offsets(frame, self.cols, square_log2, &mut self.reuse_offset);
+        }
         if self.unit_log2 > CELL_LOG2 {
-            self.pool_units();
+            pool_units(&mut self.offset, self.cols, self.unit_log2);
+            pool_units(&mut self.reuse_offset, self.cols, self.unit_log2);
         }
         let max = self.max_offset;
-        for offset in &mut self.offset {
-            *offset = offset.clamp(-max, max);
+        for (offset, reuse) in self.offset.iter_mut().zip(&self.reuse_offset) {
+            *offset = offset.clamp(-max, max) + reuse;
         }
     }
 
-    /// Give every cell the mean offset of its quantizer square (the cells
-    /// of it inside the picture), so each leaf and each cell of rate
-    /// control's estimate carries the offset the codec can code there.
-    fn pool_units(&mut self) {
-        let rows = self.offset.len() / self.cols;
-        let side = 1usize << (self.unit_log2 - CELL_LOG2);
-        for row0 in (0..rows).step_by(side) {
-            for col0 in (0..self.cols).step_by(side) {
-                let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(self.cols));
-                let index = |row: usize, col: usize| row * self.cols + col;
-                let sum: f64 = (row0..row1)
-                    .flat_map(|row| (col0..col1).map(move |col| (row, col)))
-                    .map(|(row, col)| self.offset[index(row, col)])
-                    .sum();
-                let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
-                for row in row0..row1 {
-                    self.offset[index(row, col0)..index(row, col1)].fill(mean);
-                }
-            }
+    /// Measure the reconstruction of the frame just coded (`width` x
+    /// `height` visible luma samples) for the reuse term's error gate.
+    pub fn observe_recon(
+        &mut self,
+        dsp: &Dsp,
+        source: &Picture,
+        recon: &Picture,
+        width: usize,
+        height: usize,
+    ) {
+        if let Some(term) = self.reuse.as_mut() {
+            term.observe(dsp, source, recon, width, height);
         }
+    }
+
+    /// Whether the reuse term is on (it needs `observe_recon` every frame).
+    pub fn measures_recon(&self) -> bool {
+        self.reuse.is_some()
     }
 
     /// `(expected bits weight, offset in QP units)` of every cell: the
@@ -184,6 +203,29 @@ impl BlockAq {
     }
 }
 
+/// Give every cell of the `cols`-wide grid `values` the mean of its aligned
+/// `1 << unit_log2` quantizer square (the cells of it inside the picture),
+/// so each leaf and each cell of rate control's estimate carries the offset
+/// the codec can code there.
+fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
+    let rows = values.len() / cols;
+    let side = 1usize << (unit_log2 - CELL_LOG2);
+    for row0 in (0..rows).step_by(side) {
+        for col0 in (0..cols).step_by(side) {
+            let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(cols));
+            let index = |row: usize, col: usize| row * cols + col;
+            let sum: f64 = (row0..row1)
+                .flat_map(|row| (col0..col1).map(move |col| (row, col)))
+                .map(|(row, col)| values[index(row, col)])
+                .sum();
+            let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
+            for row in row0..row1 {
+                values[index(row, col0)..index(row, col1)].fill(mean);
+            }
+        }
+    }
+}
+
 /// `(width, height)` of `block` in cells (at least one each).
 fn cell_extent(block: &Block) -> (usize, usize) {
     let cells = |log2: u8| (1usize << log2 >> CELL_LOG2).max(1);
@@ -210,6 +252,7 @@ mod tests {
     fn flat_blocks_get_finer_and_busy_blocks_coarser() {
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 1.);
+        o.set("persist.reuse", 0.);
         let mut aq = BlockAq::new(&o, 0).unwrap();
         // Left half flat (variance 4), right half busy (variance 256).
         let cells = (0..4)
@@ -233,13 +276,16 @@ mod tests {
         let steps: Vec<f64> = (0..52).map(|q| step_ratio(f64::from(q))).collect();
         assert_eq!(native_offset(&steps, (0, 51), 30, -3.), -3);
         assert_eq!(native_offset(&steps, (0, 51), 50, 3.), 1);
-        assert!(BlockAq::new(&ParamOverrides::default(), 0).is_none());
+        let mut off = ParamOverrides::default();
+        off.set("persist.reuse", 0.);
+        assert!(BlockAq::new(&off, 0).is_none());
     }
 
     #[test]
     fn leaves_share_the_offset_of_their_quantizer_square() {
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 1.);
+        o.set("persist.reuse", 0.);
         let mut aq = BlockAq::new(&o, 4).unwrap();
         // One 16x16 square: a flat and a busy column; a busy square beside it.
         let cells = (0..8)
