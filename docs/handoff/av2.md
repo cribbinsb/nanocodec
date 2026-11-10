@@ -1132,6 +1132,55 @@ leave the reconstruction aliased to the prediction; the trellis search
 Use `tools/dev/jperf.py` (deterministic Jetson instruction counts) for
 small changes; wall-time A/B moves ~1%.
 
+**Exact CPU cuts, branch `av2-cpu5` (2026-11-09/10 night).** Ratio at
+c6f7cdf8 before them, rate-matched vs AV1 Default: Jetson (150 f, 3
+rounds, core 3, `~/nanocodec-scratch/jratio2.sh`) 1.355 / 1.409 / 1.422
+at CBR 300 / 600 / 1200; x86 callgrind (60 f) 1.388 / 1.417 / 1.418:
+**~1.40x weighted**. Landed, each byte-identical on the 8-setting
+identity set (`~/nanocodec-data/work/av2-cpu5/ident.sh`), x86 callgrind
+CBR 600 60 f, Jetson `jperf` instructions (60 f CBR 600):
+
+- AVX2 paired inverse skips the zero rows past the corner (x86 −0.6%);
+  quantizer steps from a compile-time table (the step curve's `/ 24`
+  and `% 24` per trellis distortion: x86 −0.55%); inter trial planes
+  without levels take the prediction's known SSE (−0.6%); one
+  end-of-block pass per quantized transform: the trellis and trimming
+  start from the plain one and `LevelStats::quantized` drops the 20-bit
+  OR pass (−0.75%). Jetson together −1.5%.
+- Inverse DCT passes skip the products of zero inputs: both 1-D passes
+  see zeros from the corner side on, so each butterfly level multiplies
+  only the odd inputs below a bound compiled in three variants
+  (quarter / half / full side; generic and AVX2 paired). Jetson −2.1%,
+  x86 −0.4%. checkasm `av2_inverse_corner` on avx2 and neon.
+- Small ones: `add_residual` in saturating 16-bit lanes (x86 −0.1%);
+  trials copy only the chroma levels, the kept coding gets the samples
+  and forward transforms (−0.15%); `store` by strided chunks (−0.05%);
+  the trellis reuses its rounding distortions as candidates (−0.12%).
+  Jetson for these four −0.75%.
+- The coding pool keeps codings per layout (`take_coded` no longer
+  repurposes and zero-fills another layout's coding; x86 −1.1%, mostly
+  callgrind-counted memset; peak RSS +0.6 MB).
+- `Dsp::variance_8x8_row`: the zero-residual test (AV2 texture zero
+  test, AV1, still-skip) takes a row of 8x8 variances under one check
+  (x86 −0.44%; AV1 gets it too).
+
+Tried and dropped: chunked zero test in `end_of_block` (+0.17% x86),
+`copy_row` in `PlaneViewMut::copy_from` (+0.1%), `add_residual` with
+the residual truncated to i16 (+0.1%: per-row calls of 4..32 samples
+do not reach the vector loop).
+
+Where it stands (x86 31 f CBR 600 stage diff, AV2 − AV1 per frame,
+`cat.py`): memset/memcpy +12 (before the pool fix), quantizer +11.5,
+coefficient walk +10, deblock +7 (wasm-perf3), CDEF +5, variance +5,
+intra +4. Jetson top (perf, 60 f): `Quantizer::code` 5.2%, CDEF
+`block8_interior` 4.4%, memcpy 4.4% (CDEF `fill_rows_to` 1.2%, inter
+prediction `copy_from` 0.5%), `write_typed_with_stats` 3.4%,
+`forward32` 3.2%, `av2_decide` 3.1%, MC 5.5%, `inverse32` 3.0% (before
+the input-bound cut). Next: `levels.fill(0)` of zero transforms in
+`Quantizer::code` (x86 memset 41M / 31 f; its readers would have to
+use the stats instead), the skipped-block prediction store (43M / 31 f),
+`level_rates` 2.2% Jetson.
+
 **Rate cadence 0.5 rejected (pan worst-1% NEG):** `rate.cadence_scale`
 0.5 J_real TRAIN proxy-6 +1.5% WORSE (every clip worse, MS-SSIM +2.7%);
 pan worst-1% NEG did not improve (+0.2%). The pan worst-1% guard stays
