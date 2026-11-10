@@ -44,6 +44,20 @@ Tried and dropped:
   `vvc.fast_forward` 1 -1.4%, `vvc.pre_transform_zero_scale` 2 -1.5%. At
   k 0.1 each buys at most ~0.4% J; none screened (Fast-preset material).
 
+**P-frame intra at HEVC Default's breadth** (coordinator, 2026-11-10;
+`vvc.coarse_inter_intra` 1: core modes + MPMs, no proxy sweep): dCPU x86
+tune cost -3.7% (P -3.9%), Jetson jperf 40 f -8.6% / -6.5% cycles (crowd /
+bodycam). Staged TRAIN screen at k 0.1 on 10483fac (`cpu3/screen-coarse.log`):
+proxy-4 J_real -0.5% AMBIGUOUS; proxy-6 J_real -0.0% (full +0.3, low +0.4),
+**WORSE: guard bd_worst_vmaf_neg +3.61 > +2.00**, all from
+bodycam_antare_0815 (worst-1% NEG +14.7%, worst-1% Y +7.4%; J +1.3%),
+the same clip that tripped it at CTU 32. Long GOP (900 f single key, 300
+kbps, full gate, Y by thirds): pan_bdd 32.86/27.86/31.17 vs 32.88/27.87/31.19,
+chirla 36.62/38.20/37.80 vs 36.60/38.11/37.63: no drift. Not adopted; a
+Fast-preset lever. A Default variant would have to keep the sweep where
+bodycam_antare's worst frames need it (its intra CUs in fast-motion P
+frames), e.g. by CU size or by how strongly the engine preferred intra.
+
 Where VVC still differs from HEVC per crowd P frame (x86, before the last
 commit): P-frame intra search ~29M (proxy sweep ~12M, full RD ~14M, chroma
 ~4M; HEVC Default uses core+MPM only), SAO statistics 9M vs ~5M (HEVC reuses
