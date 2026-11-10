@@ -2591,7 +2591,9 @@ impl Dsp {
 
     /// [`Self::av2_inverse`] of coefficients that are zero in every row and
     /// column from `nonzero` on (a low-rate block's end of block bounds
-    /// them), which the kernels may skip.
+    /// them), which the kernels may skip. Only the top-left square of side
+    /// [`Av2TxSize::inverse_read_side`] is read: the rest of `coeffs` may
+    /// hold anything.
     ///
     /// # Panics
     ///
@@ -2609,11 +2611,12 @@ impl Dsp {
             nonzero <= size.coded_side(),
             "nonzero corner beyond the coded side"
         );
+        let read = size.inverse_read_side(nonzero);
         debug_assert!(
-            coeffs[..size.coded_side() * size.coded_side()]
+            coeffs[..size.coded_side() * read]
                 .chunks_exact(size.coded_side())
                 .enumerate()
-                .all(|(r, row)| row
+                .all(|(r, row)| row[..read]
                     .iter()
                     .enumerate()
                     .all(|(k, &c)| c == 0 || (r < nonzero && k < nonzero))),

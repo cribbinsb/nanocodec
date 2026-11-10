@@ -668,19 +668,69 @@ pub fn dequantize(
             continue;
         }
         for (coefficient, &value) in coefficients.iter_mut().zip(levels) {
-            // Only the low 24 bits of the product survive the mask, so a
-            // wrapping 32-bit product is exact (and vectorizes, unlike 64 bits).
-            let product = value.unsigned_abs().wrapping_mul(step) & DEQUANT_MASK;
-            let magnitude = (((product + 4) >> QUANT_BITS) >> shift) as i32;
-            *coefficient = (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX);
+            *coefficient = dequantize_level(value, step, shift);
         }
     }
-    // DC has its own step (`dequant[pos != 0]` in AVM `av2_read_coeffs_txb`).
     if qindex.dc != qindex.ac {
-        let level = levels[0];
-        let magnitude = dequantized_magnitude(size, qindex.dc, level.unsigned_abs());
-        out[0] = (magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX);
+        out[0] = dequantize_dc(size, levels[0], qindex);
     }
+    Ok(())
+}
+
+/// One AC level dequantized with the step `step` (Q3) and `shift`: only
+/// the low 24 bits of the product survive the mask, so a wrapping 32-bit
+/// product is exact (and vectorizes, unlike 64 bits).
+#[inline]
+fn dequantize_level(value: i32, step: u32, shift: u32) -> i32 {
+    let product = value.unsigned_abs().wrapping_mul(step) & DEQUANT_MASK;
+    let magnitude = (((product + 4) >> QUANT_BITS) >> shift) as i32;
+    (magnitude * value.signum()).clamp(COEFF_MIN, COEFF_MAX)
+}
+
+/// The DC coefficient of `level`: DC has its own step (`dequant[pos != 0]`
+/// in AVM `av2_read_coeffs_txb`).
+fn dequantize_dc(size: TxSize, level: i32, qindex: Qindices) -> i32 {
+    if qindex.dc == qindex.ac {
+        dequantize_level(
+            level,
+            quantizer_step_q3(qindex.ac).unsigned_abs(),
+            dequant_shift(size),
+        )
+    } else {
+        let magnitude = dequantized_magnitude(size, qindex.dc, level.unsigned_abs());
+        (magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX)
+    }
+}
+
+/// [`dequantize`] of the top-left `side` x `side` square of the coded
+/// levels only, the rest of `out` left as it is: levels that end within
+/// the square's corner (the end of block bounds them) need nothing else,
+/// and a small corner of a large transform is a fraction of its area.
+fn dequantize_square(
+    size: TxSize,
+    levels: &[i32],
+    qindex: Qindices,
+    out: &mut [i32],
+    side: usize,
+) -> Result<()> {
+    let coded = size.coded_width();
+    if side == coded {
+        return dequantize(size, levels, qindex, out);
+    }
+    let step = quantizer_step_q3(qindex.ac).unsigned_abs();
+    let shift = dequant_shift(size);
+    for (out, levels) in out
+        .chunks_exact_mut(coded)
+        .zip(levels.chunks_exact(coded))
+        .take(side)
+    {
+        let levels = &levels[..side];
+        check_level_range(levels)?;
+        for (coefficient, &value) in out[..side].iter_mut().zip(levels) {
+            *coefficient = dequantize_level(value, step, shift);
+        }
+    }
+    out[0] = dequantize_dc(size, levels[0], qindex);
     Ok(())
 }
 
@@ -786,10 +836,16 @@ pub fn reconstruct_into(
     let qindex = qindex.into();
     let lossless = is_lossless(size, tx_type, qindex.ac)?;
     let coefficients = &mut coefficients[..size.coded_len()];
+    let corner = nonzero_corner(size, eob);
     match dequantizer {
         Dequantizer::Tcq if !lossless => {
             check_level_range(&levels[..size.coded_len()])?;
             crate::coeff::tcq::dequantize(size, (levels, eob), qindex, coefficients);
+        }
+        // The DCT kernels read only the corner's square of lane tiles.
+        _ if tx_type == TxType::DctDct && !lossless => {
+            let read = kernel_size(size).inverse_read_side(corner);
+            dequantize_square(size, levels, qindex, coefficients, read)?;
         }
         _ => dequantize(size, levels, qindex, coefficients)?,
     }
@@ -800,7 +856,7 @@ pub fn reconstruct_into(
             kernel_size(size),
             tx_type.kernels(),
             coefficients,
-            nonzero_corner(size, eob),
+            corner,
             residual,
         );
     }
@@ -830,17 +886,7 @@ pub fn dc_only_residual(
     if !applies {
         return None;
     }
-    let magnitude = if qindex.dc == qindex.ac {
-        let product = level
-            .unsigned_abs()
-            .wrapping_mul(quantizer_step_q3(qindex.ac).unsigned_abs())
-            & DEQUANT_MASK;
-        (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32
-    } else {
-        dequantized_magnitude(size, qindex.dc, level.unsigned_abs())
-    };
-    let dc = (magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX);
-    Some(kernel_size(size).inverse_dc_residual(dc))
+    Some(kernel_size(size).inverse_dc_residual(dequantize_dc(size, level, qindex)))
 }
 
 /// The side of the top-left corner holding every nonzero coefficient of a

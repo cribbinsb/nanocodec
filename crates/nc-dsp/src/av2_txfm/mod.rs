@@ -175,7 +175,25 @@ const fn round_shift(value: i64, bits: u32) -> i64 {
     (value + (1 << (bits - 1))) >> bits
 }
 
+/// Lane tiles of the inverse kernels: they read the coefficients by
+/// tiles of at most this side (AVX2 `I32x8`).
+const INVERSE_TILE: usize = 8;
+
 impl Av2TxSize {
+    /// Side of the top-left square of coefficients an inverse DCT with a
+    /// `nonzero` corner reads: the corner rounded up to whole lane tiles,
+    /// at most the coded side. Coefficients outside it are ignored, so a
+    /// caller need only write that square.
+    #[must_use]
+    pub const fn inverse_read_side(self, nonzero: usize) -> usize {
+        let side = nonzero.next_multiple_of(INVERSE_TILE);
+        if side < self.coded_side() {
+            side
+        } else {
+            self.coded_side()
+        }
+    }
+
     /// The residual of an inverse DCT whose only nonzero coefficient is the
     /// DC `dc`: one value for every sample. The DC basis vector is the
     /// constant [`DC_WEIGHT`] at every size, so the row pass turns row 0
@@ -267,7 +285,8 @@ pub(crate) const DCT_BASIS: [[i8; MAX_POINTS / 2]; MAX_POINTS] = {
 pub(crate) type Av2ForwardFn = unsafe fn(residual: &[i16], stride: usize, out: &mut [i32]);
 /// Inverse AV2 DCT: coded row-major coefficients to the row-major residual.
 /// Coefficient rows and columns from `nonzero` (at most the coded side) on
-/// are zero; kernels may skip them.
+/// are zero; kernels may skip them, and read nothing outside the top-left
+/// square of side [`Av2TxSize::inverse_read_side`].
 pub(crate) type Av2InverseFn = unsafe fn(coeffs: &[i32], nonzero: usize, out: &mut [i32]);
 
 /// One ISA's AV2 transform kernels, indexed by [`Av2TxSize`].

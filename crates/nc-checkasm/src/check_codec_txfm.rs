@@ -358,7 +358,9 @@ fn check_h264(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
 
 /// The AV2 inverse DCT of coefficients confined to a random top-left corner
 /// (as an end of block bounds them), told the corner: the kernel may skip
-/// the zero rows, and must still equal the reference's full inverse.
+/// the zero rows, and must still equal the reference's full inverse. Values
+/// outside the square it may read (`Av2TxSize::inverse_read_side`) are
+/// garbage, which it must ignore.
 fn check_av2_inverse_corner(
     candidate: &Dsp,
     reference: &Dsp,
@@ -383,8 +385,21 @@ fn check_av2_inverse_corner(
             }
         })
         .collect();
+    let read = size.inverse_read_side(corner);
+    let unread: Vec<i32> = cornered
+        .iter()
+        .zip(&coeffs)
+        .enumerate()
+        .map(|(i, (&c, &garbage))| {
+            if i / side < read && i % side < read {
+                c
+            } else {
+                garbage | 1
+            }
+        })
+        .collect();
     let mut partial = vec![0i32; n * n];
-    candidate.av2_inverse_corner(size, &cornered, corner, &mut partial);
+    candidate.av2_inverse_corner(size, &unread, corner, &mut partial);
     let mut full = vec![0i32; n * n];
     reference.av2_inverse(size, &cornered, &mut full);
     record(report, isa, partial == full, || {
