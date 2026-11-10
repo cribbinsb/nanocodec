@@ -232,8 +232,8 @@ mod tests {
 
     #[test]
     fn rounding_ties_go_towards_zero() {
-        assert_eq!(round_shift(64, 7), 1);
-        assert_eq!(round_shift(63, 7), 0);
+        assert_eq!(round_shift(64, 7), 0);
+        assert_eq!(round_shift(65, 7), 1);
         assert_eq!(round_shift(-64, 7), 0);
         assert_eq!(round_shift(-65, 7), -1);
         assert_eq!(round_shift(3, 1), 1);
