@@ -51,22 +51,22 @@ function roundTrip(encoder, decoder, width, height, frames) {
 // Any even size is coded (padded to 8, cropped by the conformance window),
 // in both presets, across several CTUs.
 for (const [width, height] of [[320, 180], [66, 64], [64, 66], [136, 72]]) {
-  for (const fast of [false, true]) {
-    const encoder = new BrowserEncoder('vvc', width, height, 22, 30, 900, fast);
+  for (const preset of ['default', 'fast']) {
+    const encoder = new BrowserEncoder('vvc', width, height, 22, 30, 900, preset);
     const decoder = new BrowserDecoder('vvc');
     try {
       for (const psnr of roundTrip(encoder, decoder, width, height, 3)) {
-        assert.ok(psnr > MIN_PSNR_DB, `${width}x${height} ${fast ? 'fast' : 'default'} PSNR ${psnr}`);
+        assert.ok(psnr > MIN_PSNR_DB, `${width}x${height} ${preset} PSNR ${psnr}`);
       }
     } finally { encoder.free(); decoder.free(); }
   }
 }
 for (const [width, height] of [[65, 64], [64, 65]]) {
-  assert.throws(() => new BrowserEncoder('vvc', width, height, 22, 30, 900, false), /multiples of 2/);
+  assert.throws(() => new BrowserEncoder('vvc', width, height, 22, 30, 900, 'default'), /multiples of 2/);
 }
-assert.throws(() => new BrowserEncoder('vvc', 64, 64, MAX_QP + 1, 30, 900, false), /quantizer|quantiser/i);
+assert.throws(() => new BrowserEncoder('vvc', 64, 64, MAX_QP + 1, 30, 900, 'default'), /quantizer|quantiser/i);
 
-const encoder = new BrowserEncoder('vvc', 128, 96, 27, 30, 900, false);
+const encoder = new BrowserEncoder('vvc', 128, 96, 27, 30, 900, 'default');
 const decoder = new BrowserDecoder('vvc');
 try {
   assert.throws(() => encoder.encode(new Uint8Array(3)), /RGBA frame length/);

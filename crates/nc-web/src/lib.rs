@@ -137,18 +137,21 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
-fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
+/// The demo's encoder presets: "default" (no overrides), "fast" (each
+/// codec's Fast file, where one exists) and "faster" (H.264 only), the same
+/// files as the CLI's `--preset`.
+fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
     let mut params = ParamOverrides::default();
-    if !fast {
-        return Ok(params);
-    }
-    let text = match codec {
-        Codec::H264 => include_str!("../../../presets/h264-fast.toml"),
-        Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
-        Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
-        Codec::Vp9 => include_str!("../../../presets/vp9-fast.toml"),
-        Codec::Av2 => include_str!("../../../presets/av2-fast.toml"),
-        Codec::Vvc => include_str!("../../../presets/vvc-fast.toml"),
+    let text = match (name, codec) {
+        ("default", _) => return Ok(params),
+        ("fast", Codec::H264) => include_str!("../../../presets/h264-fast.toml"),
+        ("faster", Codec::H264) => include_str!("../../../presets/h264-faster.toml"),
+        ("fast", Codec::Hevc) => include_str!("../../../presets/hevc-fast.toml"),
+        ("fast", Codec::Av1) => include_str!("../../../presets/av1-fast.toml"),
+        ("fast", Codec::Vp9) => include_str!("../../../presets/vp9-fast.toml"),
+        ("fast", Codec::Av2) => include_str!("../../../presets/av2-fast.toml"),
+        ("fast", Codec::Vvc) => include_str!("../../../presets/vvc-fast.toml"),
+        _ => return Err(format!("No {name} preset for this codec")),
     };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -167,8 +170,9 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
 #[wasm_bindgen]
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
+    /// `preset_name` is "default", "fast" or (H.264 only) "faster".
     /// # Errors
-    /// Rejects invalid codecs, configurations, or dimensions above1080p.
+    /// Rejects invalid codecs, presets, configurations, or dimensions above1080p.
     #[wasm_bindgen(constructor)]
     pub fn new(
         codec: &str,
@@ -177,7 +181,7 @@ impl BrowserEncoder {
         qp: u32,
         fps: u32,
         key_interval: u32,
-        fast: bool,
+        preset_name: &str,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
             return Err(js_error("Use dimensions between64x64 and1920x1080"));
@@ -205,7 +209,7 @@ impl BrowserEncoder {
             key_qp_offset: None,
             temporal_layers: 1,
             signal: nc_encoder::StreamSignal::default(),
-            params: preset(codec, fast).map_err(js_error)?,
+            params: preset(codec, preset_name).map_err(js_error)?,
         };
         let inner = match codec {
             Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
@@ -483,7 +487,7 @@ mod preset_tests {
 
     #[test]
     fn av1_fast_uses_adaptive_chroma_and_residual_rejection() {
-        let fast = preset(Codec::Av1, true).unwrap();
+        let fast = preset(Codec::Av1, "fast").unwrap();
         for (name, expected) in [
             ("av1.chroma_delta_q", -24.0),
             ("av1.chroma_noise_scale", 2.0),
@@ -497,12 +501,19 @@ mod preset_tests {
                 .unwrap();
             assert_eq!(fast.value(spec), expected);
         }
-        assert!(preset(Codec::Av1, false).unwrap().is_empty());
+        assert!(preset(Codec::Av1, "default").unwrap().is_empty());
+    }
+
+    #[test]
+    fn h264_has_fast_and_faster_presets() {
+        assert!(!preset(Codec::H264, "fast").unwrap().is_empty());
+        assert!(!preset(Codec::H264, "faster").unwrap().is_empty());
+        assert!(preset(Codec::Hevc, "faster").is_err());
     }
 
     #[test]
     fn vvc_fast_is_the_cli_preset() {
-        let fast = preset(Codec::Vvc, true).unwrap();
+        let fast = preset(Codec::Vvc, "fast").unwrap();
         for (name, expected) in [
             ("vvc.inter_intra_dc_only", 1.0),
             ("vvc.sao_skip_unchanged", 1.0),
@@ -515,6 +526,7 @@ mod preset_tests {
                 .unwrap();
             assert_eq!(fast.value(spec), expected);
         }
-        assert!(preset(Codec::Vvc, false).unwrap().is_empty());
+        assert!(preset(Codec::Vvc, "default").unwrap().is_empty());
+        assert!(preset(Codec::Vvc, "faster").is_err());
     }
 }

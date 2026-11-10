@@ -1,0 +1,26 @@
+# H.264 Faster: the speed point below Fast (h264-faster2 agent, 2026-11-10;
+# docs/handoff/h264-faster.md). h264-fast plus the levers with the best
+# measured CPU per bit on the Jetson, stopped at the knee of the frontier:
+# beyond it each further 1% of speed costs about 3% bits or more.
+# Jetson, CBR 600 kbps rung, chart clips: see the handoff for fps and BD.
+quant.trellis = 0
+decision.subpel_quarter_needs_half_move = 1
+# Residual and partition work skipped on near-zero residual and flat MBs.
+h264.inter_zero_luma_scale = 2
+h264.split_gate_satd = 96
+h264.split_refine_steps = 1
+h264.intra4x4_gate_satd = 64
+# A lighter source search: narrower HME, no level 1, HME skipped below
+# 8 SAD/pixel at zero, a 4x1 full-pel window.
+analysis.hme_range_x = 8
+analysis.hme_level1 = 0
+analysis.skip_hme_sad_per_pixel = 8
+analysis.window_half_width = 2
+analysis.window_half_height = 0
+decision.static_zero_vector = 1
+# Bilinear candidate ranking (the coded prediction stays 6-tap).
+h264.exact_ranking = 0
+# Deblocking stays on: off in P slices (h264.deblock_inter 0) was another
+# -3.5% Jetson time, but blocking then accumulates in long GOPs (single key,
+# 300 f, 600 kbps: static_meva_hospital -0.83 / -1.15 / -1.25 dB per third
+# against -0.64 / -0.69 / -0.70 with it on).

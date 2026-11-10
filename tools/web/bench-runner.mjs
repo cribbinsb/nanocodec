@@ -133,7 +133,7 @@ async function encode(args) {
   const passes = [];
   let bytes = 0;
   for (let pass = 0; pass < +args.repeat; pass++) {
-    const encoder = new module.BrowserEncoder(args.codec, width, height, 32, fps, +args.keySeconds * fps, args.fast);
+    const encoder = new module.BrowserEncoder(args.codec, width, height, 32, fps, +args.keySeconds * fps, args.fast ? 'fast' : 'default');
     encoder.set_rate_control(+args.kbps, +args.peakKbps, +args.bufferMs);
     const times = [];
     bytes = 0;

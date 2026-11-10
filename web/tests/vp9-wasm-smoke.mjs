@@ -5,9 +5,9 @@ import init, { BrowserEncoder, BrowserDecoder } from '../pkg/nc_web.js';
 
 const wasm = await init({ module_or_path: await readFile(new URL('../pkg/nc_web_bg.wasm', import.meta.url)) });
 // Any even size codes (180 is not a multiple of 8); odd sizes do not.
-new BrowserEncoder('vp9', 322, 180, 0, 30, 900, false).free();
-assert.throws(() => new BrowserEncoder('vp9', 321, 180, 0, 30, 900, false), /multiples of/);
-const encoder = new BrowserEncoder('vp9', 64, 64, 0, 30, 900, false);
+new BrowserEncoder('vp9', 322, 180, 0, 30, 900, 'default').free();
+assert.throws(() => new BrowserEncoder('vp9', 321, 180, 0, 30, 900, 'default'), /multiples of/);
+const encoder = new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default');
 const decoder = new BrowserDecoder('vp9');
 try {
   for (let frame = 0; frame < 4; frame++) {
@@ -36,7 +36,7 @@ try {
 } finally { encoder.free(); decoder.free(); }
 
 // Lossless P frames above use TX4; separately exercise mixed-size lossy TX8.
-const lossy = new BrowserEncoder('vp9', 64, 64, 160, 30, 900, false);
+const lossy = new BrowserEncoder('vp9', 64, 64, 160, 30, 900, 'default');
 const lossyDecoder = new BrowserDecoder('vp9');
 try {
   for (let frame = 0; frame < 6; frame++) {
