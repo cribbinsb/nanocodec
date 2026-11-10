@@ -303,3 +303,17 @@ both presets about equally (it was asked for every preset), so the ratio
 stays ~1.19; the remaining per-MB difference to x264 ultrafast is coding
 tools (sub-pel, CABAC, deblocking), which the h264-faster2 frontier
 already priced.
+
+Pre-analysis fork (landed after the table above): 3a7ac006 (one-pass
+pre-analysis strips, AVX2 four-block moments, bucketed noise selection,
+half-pyramid border only when HME level 1 runs) and cebf2cac
+(`quality_cap::residual_sigma` only with `--rate-log`): x86 -3.1 / -2.6 /
+-1.8% (faster / fast / Default), Jetson +1% (pre-analysis there is bound by
+previous-frame cache misses; prefetch did nothing). Deblock driver without
+divisions was +0.65% x86 (dropped); deblock kernels untouched.
+
+**Round total** (cebf2cac vs upstream 04dd2358, all exact): x86 Default
+-5.9%, h264-fast -8.0%, h264-faster -8.8%; Jetson (jfps, 5 rounds, one
+session) h264-fast 95.5 → 98.6 fps (+3.2%), h264-faster 113.1 → 117.2 fps
+(+3.6%), ratio 1.19. The original base (50fda4b0, before the reuse term)
+measured 104.3 / 125.4 fps in the same session.
