@@ -15,7 +15,7 @@ use crate::coeff::{self, TxSize};
 use crate::deblock::EdgeGrid;
 use crate::interp_filter;
 use crate::intra_modes::Mode;
-use crate::mv_refs::ReferenceGrid;
+use crate::mv_refs::{ListConfig, ReferenceGrid};
 use crate::prediction::InterpFilter;
 use nc_common::decode::{DecodeError, Result};
 
@@ -62,10 +62,11 @@ struct CoeffPlane {
 }
 
 impl BlockState {
-    /// State for a `width` x `height` tile (multiples of eight).
+    /// State for a `width` x `height` tile (multiples of eight) whose inter
+    /// blocks use `lists`.
     /// # Errors
     /// Rejects unsupported dimensions.
-    pub fn new(width: usize, height: usize) -> Result<Self> {
+    pub fn new(width: usize, height: usize, lists: ListConfig) -> Result<Self> {
         let coefficients = std::array::from_fn(|plane| {
             let (w, h) = if plane == 0 {
                 (width, height)
@@ -81,7 +82,7 @@ impl BlockState {
             width,
             height,
             info: vec![None; width / INFO_UNIT * (height / INFO_UNIT)],
-            motion: ReferenceGrid::new(width, height)?,
+            motion: ReferenceGrid::new(width, height, lists)?,
             edges: EdgeGrid::new(width, height),
             coefficients,
         })

@@ -1,5 +1,6 @@
 //! OBU packaging of one coded AV2 picture: temporal delimiter, sequence header
 //! (key pictures) and the frame OBU carrying header plus entropy-coded tile.
+use crate::mv_refs::ListConfig;
 use crate::{frame_header, obu, sequence};
 use nc_common::decode::Result;
 
@@ -29,13 +30,14 @@ pub fn coded_size(width: usize, height: usize) -> (usize, usize) {
 }
 
 /// The video sequence header for visible `width` x `height` pictures with
-/// `layering`. Frames may code a chroma quantizer delta (one bit per frame
-/// when zero).
+/// `layering` and motion-vector reference lists `reference_lists`. Frames
+/// may code a chroma quantizer delta (one bit per frame when zero).
 #[must_use]
 pub fn sequence_header(
     width: usize,
     height: usize,
     layering: sequence::Layering,
+    reference_lists: ListConfig,
 ) -> sequence::SequenceHeader {
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
@@ -52,6 +54,7 @@ pub fn sequence_header(
         layering,
         chroma_delta_q: true,
         dc_delta_q: true,
+        reference_lists,
     }
 }
 

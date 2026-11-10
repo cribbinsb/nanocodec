@@ -11,14 +11,14 @@ use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
 use crate::frame_header::{InterHeader, KeyframeHeader, REFRESH_ALL};
 use crate::interp_filter::FrameFilter;
-use crate::mv_refs::{self, InterMode};
-use crate::packet;
+use crate::mv_refs::{self, InterMode, ListConfig};
 use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader};
 use crate::transform::{self, PlaneQindex, QuantDeltas};
 use crate::tx_size::TxSize;
 use crate::tx_type::{TxSetMode, TxType};
+use crate::{motion, packet};
 use nc_common::Picture;
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
@@ -81,6 +81,8 @@ nc_encoder::param_group! {
         chroma_weight_adapt: 0.67, [0.0, 4.0], "chroma error weight from the previous frame's MSE_Y / MSE_C times this gain (clamped 0.25..16) in place of the step-derived one (0 off); 0.67 is PSNR-YUV's marginal chroma value. Default 0.67 vs 0: J_real TRAIN -0.4% BETTER (full -0.4% / low -0.5%; PSNR-YUV -2.2%, NEG +0.7%, MS-SSIM +0.4%), no guard, periodic-key pulse -0.07 dB; callgrind +0.2%",
         zero_test_texture_scale: 4.0, [0.0, 8.0], "P-frame zero test of DCT_DCT transforms of 16x16 and larger that the exact SSE test cannot settle: nc_encoder::residual_quantises_to_zero (8x8 sub-block texture and the sub-block means) with this AC energy allowance in squared zero limits skips the forward transform when it predicts all-zero levels; 0 off. At 1 a near-proof (no coded transform skipped on crowd_mot17_09 / bodycam_airport q181): Jetson -1.2%, J_real proxy-6 -0.7% vs 0. At 4 (default): Jetson -4.8% and PC P instructions -2.7% vs 1; J_real proxy-6 vs 1 -2.2% with the Jetson dCPU (-1.0% with the PC one), quality full +0.7% / low +0.5%, no guards, periodic-key pulse 0.00 dB",
         trial_distortion: 0.0, [0.0, 2.0], "inter RD trials measure each coded plane's squared error on its reconstruction (0) or estimate it from the transform coefficients (Parseval over the levels' quantization error plus the kernels' measured rounding) and reconstruct only the coding that is kept, skipping the trials' inverse transforms and error passes: 1 for planes with transforms up to 32x32, 2 for every size; rounded. Jetson instructions (crowd/bodycam CBR 600) 1: -2.9%/-4.1%, 2: -2.8%/-4.2%. Off by default: 2 (without the rounding term) passed TRAIN (J -0.2) and VAL (J -0.1, no guard) but lost on bodycam_airport (~50 dB: J +5.6/+6.4, NEG +12.8%), where the estimate's bias is a large share of the coding error; 1 with the rounding term moved airport to over-estimation (val-proxy +5.5/+3.8). Needs a quantizer gate (estimate only where the step dwarfs the kernels' rounding)",
+        max_drl_bits: 1.0, [1.0, 5.0], "DRL size: P-frame blocks may select among max_drl_bits + 1 predicted vectors (def_max_drl_bits; spatial neighbours, the reference MV bank, global motion and row/column combinations, AVM setup_ref_mv_list); rounded",
+        ref_mv_bank: 0.0, [0.0, 1.0], "reference MV bank (enable_refmvbank): open DRL entries take the superblock row's recent vectors",
         max_leaf_log2: 6.0, [3.0, 6.0], "largest coding block the engine may choose (log2 of its side); 720p proxy-4: 32x32 vs 16x16 -11.78% PSNR / -9.51% VMAF BD, then 64x64 vs 32x32 -4.60% / -1.32% (every clip better)",
     }
 }
@@ -105,9 +107,6 @@ const MIN_BLOCK_LOG2: u8 = 3;
 const EIGHTHS_PER_QUARTER: i32 = 2;
 /// Order hints wrap at the sequence's eight order-hint bits.
 const ORDER_HINT_MASK: u16 = 255;
-/// Approximate bits of a vector difference component of magnitude `m`
-/// (quarter samples): class prefix plus offset bits.
-const MV_COMPONENT_BASE_BITS: f32 = 2.0;
 
 /// The filters a switchable search tries besides regular
 /// (`av2.interp_switchable` 1, 2 and 3).
@@ -272,6 +271,15 @@ fn layering(config: &EncoderConfig) -> Layering {
     Layering {
         temporal_layers: config.temporal_layers,
         explicit_references: config.temporal_layers > 1 || long_term,
+    }
+}
+
+/// The sequence's motion-vector reference lists from `av2.max_drl_bits`
+/// and `av2.ref_mv_bank`.
+fn reference_lists(params: &ToolParams) -> ListConfig {
+    ListConfig {
+        max_drl_bits: params.max_drl_bits.round() as u8,
+        ref_mv_bank: params.ref_mv_bank >= 0.5,
     }
 }
 
@@ -638,7 +646,12 @@ impl CodecBackend for Av2Backend {
             frame_chroma_error_ratio: None,
             dsp: nc_dsp::Dsp::new(),
             random: None,
-            sequence: packet::sequence_header(config.width, config.height, layering(config)),
+            sequence: packet::sequence_header(
+                config.width,
+                config.height,
+                layering(config),
+                reference_lists(&ToolParams::from_overrides(&config.params)),
+            ),
             references: FrameReferences::FLAT,
         })
     }
@@ -726,8 +739,7 @@ impl CodecBackend for Av2Backend {
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         if let Ok(candidates) = self.coder().candidates(block.x, block.y, block.size()) {
-            let count = usize::from(candidates.count);
-            out.extend(candidates.vectors[..count].iter().map(|&v| to_engine(v)));
+            out.extend(candidates.derived().iter().map(|&v| to_engine(v)));
         }
     }
 
@@ -751,11 +763,7 @@ impl CodecBackend for Av2Backend {
         let (signal, index) = block_coder::choose_signalling(candidates, target);
         let mut bits = type_bits + mv_refs::mode_bits(candidates, signal, index);
         if signal == InterMode::New {
-            let base = candidates.vectors[index];
-            for delta in [target.0 - base.0, target.1 - base.1] {
-                bits +=
-                    MV_COMPONENT_BASE_BITS + 2.0 * ((delta.unsigned_abs() / 2) as f32 + 1.0).log2();
-            }
+            bits += motion::difference_bits(target, candidates.vectors[index]);
         }
         bits
     }
@@ -886,6 +894,7 @@ impl CodecBackend for Av2Backend {
                 1 => TrialDistortion::EstimatedBelow64,
                 _ => TrialDistortion::Estimated,
             },
+            reference_lists: self.sequence.reference_lists,
         };
         self.coder = Some(
             BlockCoder::new(
@@ -900,8 +909,10 @@ impl CodecBackend for Av2Backend {
         );
     }
 
-    fn begin_superblock(&mut self, x: usize, _y: usize) {
-        self.coder().begin_superblock(x);
+    fn begin_superblock(&mut self, x: usize, y: usize) {
+        self.coder()
+            .begin_superblock(x, y)
+            .expect("the engine walks the superblock grid");
     }
 
     fn write_partition(&mut self, node: &Block, split: bool) {

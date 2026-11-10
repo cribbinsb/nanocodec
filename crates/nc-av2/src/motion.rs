@@ -19,6 +19,25 @@ const LOW_OFFSET: [u16; 2] = [18181, 11802];
 const COL_GREATER: [u16; 2] = [27105, 27912];
 const COL_INDEX: [u16; 4] = [19323, 19227, 18723, 19880];
 
+/// Approximate bits of a vector difference component: class prefix plus
+/// offset bits.
+const COMPONENT_BASE_BITS: f32 = 2.0;
+/// Eighth-sample difference units per quarter sample.
+const EIGHTHS_PER_QUARTER: u32 = 2;
+
+/// Approximate bits of coding `vector` (eighth-pel row, column) as a
+/// difference from `predictor`, for ranking predictors and modes.
+#[must_use]
+pub fn difference_bits(vector: (i32, i32), predictor: (i32, i32)) -> f32 {
+    [vector.0 - predictor.0, vector.1 - predictor.1]
+        .iter()
+        .map(|delta| {
+            COMPONENT_BASE_BITS
+                + 2.0 * ((delta.unsigned_abs() / EIGHTHS_PER_QUARTER) as f32 + 1.0).log2()
+        })
+        .sum()
+}
+
 fn write_uniform(writer: &mut Writer, count: u32, value: u32) -> Result<()> {
     if count <= 1 {
         return Ok(());

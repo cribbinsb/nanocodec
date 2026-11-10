@@ -5,6 +5,7 @@
 //! Reference license: BSD-3-Clause-Clear plus separate AOM patent terms (see
 //! `docs/licenses/avm`). This module codes sequence configuration, not pictures.
 
+use crate::mv_refs::ListConfig;
 use nc_common::BitWriter;
 use nc_common::decode::{BitReader, DecodeError, Result};
 
@@ -40,6 +41,11 @@ pub struct SequenceHeader {
     /// 0`, zero base DC deltas, `y_dc_delta_q_enabled` and
     /// `uv_dc_delta_q_enabled`).
     pub dc_delta_q: bool,
+    /// Motion-vector reference lists: DRL size (`def_max_drl_bits`, no
+    /// per-frame override) and the reference MV bank (`enable_refmvbank`).
+    /// Single pictures have no inter frames and keep
+    /// [`ListConfig::BASIC`].
+    pub reference_lists: ListConfig,
 }
 
 /// The sequence's temporal layers and how frames name their reference.
@@ -125,7 +131,7 @@ impl SequenceHeader {
             || !(1..=65536).contains(&self.max_height)
             || !(self.level <= 21 || self.level == 31)
             || if self.single_picture {
-                self.order_hint_bits != 0
+                self.order_hint_bits != 0 || self.reference_lists != ListConfig::BASIC
             } else {
                 !(1..=16).contains(&self.order_hint_bits)
             }
@@ -170,6 +176,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             layering: Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            reference_lists: ListConfig::BASIC,
         },
     )?;
     let Syntax::Read(mut reader) = syntax else {
@@ -203,6 +210,32 @@ impl Syntax<'_> {
                 Ok(value)
             }
             Self::Read(reader) => reader.read_bits(bits),
+        }
+    }
+
+    /// AVM `avm_wb_write_primitive_quniform` / `avm_rb_read_primitive_quniform`:
+    /// `value` in 0..`count`, the low values one bit shorter.
+    fn quniform(&mut self, value: u32, count: u32) -> Result<u32> {
+        let bits = count.ilog2() + 1;
+        let short = (1 << bits) - count;
+        match self {
+            Self::Write(writer) => {
+                if value < short {
+                    writer.put_bits(value, bits - 1);
+                } else {
+                    writer.put_bits(short + ((value - short) >> 1), bits - 1);
+                    writer.put_bits((value - short) & 1, 1);
+                }
+                Ok(value)
+            }
+            Self::Read(reader) => {
+                let prefix = reader.read_bits(bits - 1)?;
+                Ok(if prefix < short {
+                    prefix
+                } else {
+                    (prefix << 1) - short + reader.read_bits(1)?
+                })
+            }
         }
     }
 
@@ -273,8 +306,13 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
     s.off("AV2 extended segmentation")?;
     s.off("AV2 sequence segmentation data")?;
     intra(s)?;
-    let (order_hint_bits, explicit_references) =
-        inter(s, single, h.order_hint_bits, h.layering.explicit_references)?;
+    let (order_hint_bits, explicit_references, reference_lists) = inter(
+        s,
+        single,
+        h.order_hint_bits,
+        h.layering.explicit_references,
+        h.reference_lists,
+    )?;
     if !single {
         s.off("AV2 adaptive screen-content tools")?;
         s.off("AV2 screen-content tools")?;
@@ -298,6 +336,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         },
         chroma_delta_q,
         dc_delta_q,
+        reference_lists,
     })
 }
 
@@ -344,14 +383,15 @@ fn intra(s: &mut Syntax<'_>) -> Result<()> {
     s.off("AV2 intra bi-prediction")
 }
 
-/// The inter tool group; returns the order-hint width and
-/// `enable_explicit_ref_frame_map`.
+/// The inter tool group; returns the order-hint width,
+/// `enable_explicit_ref_frame_map` and the reference-list configuration.
 fn inter(
     s: &mut Syntax<'_>,
     single: bool,
     order_hint_bits: u8,
     explicit_references: bool,
-) -> Result<(u8, bool)> {
+    lists: ListConfig,
+) -> Result<(u8, bool, ListConfig)> {
     let order_hint_bits = if single {
         0
     } else {
@@ -367,14 +407,19 @@ fn inter(
         }
         (s.field(u32::from(order_hint_bits.saturating_sub(1)), 4)? + 1) as u8
     };
-    s.off("AV2 reference MV bank")?;
+    let ref_mv_bank = s.field(u32::from(lists.ref_mv_bank), 1)? != 0;
     s.fixed(1, 1, "AV2 DRL reordering")?;
     let mut explicit = false;
+    let mut max_drl_bits = ListConfig::BASIC.max_drl_bits;
     if !single {
         explicit = s.field(u32::from(explicit_references), 1)? != 0;
         s.off("AV2 non-default reference buffer size")?; // default eight slots
         s.fixed(0, 3, "AV2 long-term frame IDs")?;
-        s.fixed(0, 2, "AV2 DRL count above one")?; // quniform(5, 0) = 00
+        max_drl_bits = s.quniform(
+            u32::from(lists.max_drl_bits - MIN_DRL_BITS),
+            DRL_BITS_CHOICES,
+        )? as u8
+            + MIN_DRL_BITS;
         s.off("AV2 per-frame DRL count")?;
     }
     s.fixed(0, 1, "AV2 IBC DRL count above one")?; // quniform(3, 0) = 0
@@ -406,8 +451,17 @@ fn inter(
             s.off(name)?;
         }
     }
-    Ok((order_hint_bits, explicit))
+    let lists = ListConfig {
+        max_drl_bits,
+        ref_mv_bank,
+    };
+    Ok((order_hint_bits, explicit, lists.validate()?))
 }
+
+/// AVM `MIN_MAX_DRL_BITS`, and the number of `def_max_drl_bits` values
+/// (`MAX_MAX_DRL_BITS - MIN_MAX_DRL_BITS + 1`).
+const MIN_DRL_BITS: u8 = 1;
+const DRL_BITS_CHOICES: u32 = 5;
 
 /// A zero base quantizer delta: the 5-bit literal offset by
 /// `DELTA_DCQUANT_MIN` (−23).
@@ -490,6 +544,7 @@ mod tests {
                     layering: Layering::FLAT,
                     chroma_delta_q: false,
                     dc_delta_q: false,
+                    reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let payload = write(&h).unwrap();
                 assert_eq!(parse(&payload).unwrap(), h);
@@ -525,6 +580,7 @@ mod tests {
             },
             chroma_delta_q: true,
             dc_delta_q: true,
+            reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
         assert_eq!(h.visible_size(), (1884, 714));
@@ -564,6 +620,7 @@ mod tests {
                     },
                     chroma_delta_q: explicit_references,
                     dc_delta_q: explicit_references,
+                    reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
             }
@@ -587,6 +644,7 @@ mod tests {
                     layering: Layering::FLAT,
                     chroma_delta_q: false,
                     dc_delta_q: false,
+                    reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let hex = vectors.next().unwrap();
                 let oracle: Vec<u8> = (0..hex.len())
@@ -613,6 +671,7 @@ mod tests {
             layering: Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for bad in [
             SequenceHeader { id: 16, ..h },

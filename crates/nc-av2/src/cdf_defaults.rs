@@ -9134,27 +9134,73 @@ pub(super) const INTER_MODE: [Initial<3>; 5] = [
         rates: [2, 3, 4],
     },
 ];
-pub(super) const DRL: [Initial<2>; 5] = [
-    Initial {
-        inverse: [17047, 0],
-        rates: [3, 4, 4],
-    },
-    Initial {
-        inverse: [11653, 0],
-        rates: [2, 3, 4],
-    },
-    Initial {
-        inverse: [13201, 0],
-        rates: [2, 3, 3],
-    },
-    Initial {
-        inverse: [15166, 0],
-        rates: [3, 4, 5],
-    },
-    Initial {
-        inverse: [19449, 0],
-        rates: [3, 4, 5],
-    },
+pub(super) const DRL: [[Initial<2>; 5]; 3] = [
+    [
+        Initial {
+            inverse: [17047, 0],
+            rates: [3, 4, 4],
+        },
+        Initial {
+            inverse: [11653, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [13201, 0],
+            rates: [2, 3, 3],
+        },
+        Initial {
+            inverse: [15166, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [19449, 0],
+            rates: [3, 4, 5],
+        },
+    ],
+    [
+        Initial {
+            inverse: [14076, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [13425, 0],
+            rates: [3, 4, 4],
+        },
+        Initial {
+            inverse: [14561, 0],
+            rates: [3, 4, 4],
+        },
+        Initial {
+            inverse: [14860, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [14464, 0],
+            rates: [3, 4, 5],
+        },
+    ],
+    [
+        Initial {
+            inverse: [10611, 0],
+            rates: [3, 4, 4],
+        },
+        Initial {
+            inverse: [9535, 0],
+            rates: [3, 4, 4],
+        },
+        Initial {
+            inverse: [9986, 0],
+            rates: [3, 4, 4],
+        },
+        Initial {
+            inverse: [10415, 0],
+            rates: [3, 4, 5],
+        },
+        Initial {
+            inverse: [10311, 0],
+            rates: [3, 4, 5],
+        },
+    ],
 ];
 pub(super) const MV_SET: Initial<2> = Initial {
     inverse: [1189, 0],
@@ -9338,8 +9384,8 @@ pub(super) const CDEF_INDEX8: Initial<7> = Initial {
 };
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    5_997_903_177_607_597_199,
-    2_808_355_223_833_381_415,
-    16_798_338_760_162_908_473,
-    2_288_427_523_403_999_583,
+    3_433_245_492_598_435_889,
+    15_529_266_853_031_671_593,
+    13_395_800_872_176_984_439,
+    1_313_362_088_340_433_345,
 ];

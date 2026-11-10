@@ -188,6 +188,7 @@ fn hostile_framing_layers_dimensions_and_post_picture_errors_are_transactional()
             layering: nc_av2::sequence::Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
         };
         obu::write(
             obu::Header {

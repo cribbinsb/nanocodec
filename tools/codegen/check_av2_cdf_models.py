@@ -49,7 +49,7 @@ def specs():
         ('block_skip', [3], 2, 'default_skip_txfm_cdfs[a]'),
         ('is_inter', [4], 2, 'default_intra_inter_cdf[a]'),
         ('inter_mode', [5], 3, 'default_inter_single_mode_cdf[a]'),
-        ('drl', [5], 2, 'default_drl_cdf[0][a]'),
+        ('drl', [3, 5], 2, 'default_drl_cdf[a][b]'),
         ('mv_set', [], 2, 'default_nmv_context.joint_shell_set_cdf'),
         ('mv_class_low', [], 8, 'default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_QTR_PEL]'),
         ('mv_class_high', [], 8, 'default_nmv_context.joint_shell_class_cdf_1[MV_PRECISION_QTR_PEL]'),

@@ -188,7 +188,8 @@ fn main() {
                     subpel_steps: subpel,
                     ..Default::default()
                 });
-                let mut grid = mv_refs::ReferenceGrid::new(64, 64).unwrap();
+                let mut grid =
+                    mv_refs::ReferenceGrid::new(64, 64, mv_refs::ListConfig::BASIC).unwrap();
                 let mut sum = Stats::default();
                 let mut writer = entropy::Writer::new();
                 partition::write_8x8(&mut writer, 64, 64, |_, x, y| {
@@ -196,7 +197,7 @@ fn main() {
                     let vector = if path == "zero" {
                         (0, 0)
                     } else {
-                        search.find(&source, &reference, x, y, candidates.vectors)[1]
+                        search.find(&source, &reference, x, y, &candidates.vectors[..2])[1]
                     };
                     let result = measure(
                         &source,

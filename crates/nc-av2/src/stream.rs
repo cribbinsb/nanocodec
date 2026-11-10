@@ -220,6 +220,7 @@ impl Decoder {
             deblock: header.deblock,
             cdef: header.cdef,
             tx_set: header.tx_set,
+            reference_lists: sequence.reference_lists,
         };
         let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
         tile_decoder::decode(&payload[offset..], width, height, params, None, work)
@@ -257,6 +258,7 @@ impl Decoder {
             deblock: header.deblock,
             cdef: header.cdef,
             tx_set: header.tx_set,
+            reference_lists: sequence.reference_lists,
         };
         let picture = tile_decoder::decode(
             &payload[offset..],

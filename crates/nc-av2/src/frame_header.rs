@@ -571,6 +571,7 @@ mod tests {
             layering: crate::sequence::Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for quantizer in [0, 90, 191, 255] {
             for adaptive_cdf in [false, true] {
@@ -637,6 +638,7 @@ mod tests {
             },
             chroma_delta_q: false,
             dc_delta_q: false,
+            reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for (refresh_flags, slot) in [(0, 0), (1, 0), (0b0110, 7), (REFRESH_ALL, 3)] {
             let frame = InterHeader {
@@ -675,6 +677,7 @@ mod tests {
             layering: crate::sequence::Layering::FLAT,
             chroma_delta_q: false,
             dc_delta_q: false,
+            reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         let sequence = SequenceHeader {
             chroma_delta_q: true,
@@ -816,6 +819,7 @@ mod tests {
                 layering: crate::sequence::Layering::FLAT,
                 chroma_delta_q: false,
                 dc_delta_q: false,
+                reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
             for quantizer in [0, 1, 100, 255] {
                 let frame = InterHeader {
@@ -877,6 +881,7 @@ mod tests {
                     layering: crate::sequence::Layering::FLAT,
                     chroma_delta_q: false,
                     dc_delta_q: false,
+                    reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 for quantizer in [0, 1, 100, 255] {
                     let frame = KeyframeHeader {

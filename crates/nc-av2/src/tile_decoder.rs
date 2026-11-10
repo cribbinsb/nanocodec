@@ -17,7 +17,7 @@ use crate::entropy::Reader;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Mode, ModeContext};
-use crate::mv_refs::{self, InterMode};
+use crate::mv_refs::{self, InterMode, ListConfig};
 use crate::partition::{PartitionReader, SUPERBLOCK};
 use crate::transform::{PlaneQindex, QuantDeltas};
 use crate::tx_partition::{self, Layout};
@@ -45,6 +45,8 @@ pub(crate) struct TileParams {
     pub cdef: CdefParams,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
+    /// The sequence's motion-vector reference lists.
+    pub reference_lists: ListConfig,
 }
 
 /// Where a block's predictions come from.
@@ -146,7 +148,7 @@ pub(crate) fn decode(
         tx_set: params.tx_set,
         reference,
         filter_symbols: FilterSymbols::new(),
-        state: BlockState::new(width, height)?,
+        state: BlockState::new(width, height, params.reference_lists)?,
         recon: work
             .pictures
             .take(width, height, 0)
@@ -168,6 +170,7 @@ pub(crate) fn decode(
     let mut partitions = PartitionReader::new(width, height)?;
     for y in (0..height).step_by(SUPERBLOCK) {
         for x in (0..width).step_by(SUPERBLOCK) {
+            decoder.state.motion.begin_superblock(x, y)?;
             partitions.read_superblock(&mut reader, x, y, &mut |reader, x, y, size| {
                 if x + size > width || y + size > height {
                     return Err(DecodeError::Unsupported(
@@ -458,10 +461,10 @@ impl TileDecoder<'_> {
         };
         let mv = match mode {
             InterMode::Global => (0, 0),
-            InterMode::Near => candidates.vectors[index],
+            InterMode::Near => candidates.vector(index)?,
             InterMode::New => {
                 let delta = motion::read_mv(reader)?;
-                let base = candidates.vectors[index];
+                let base = candidates.vector(index)?;
                 (base.0 + delta.0, base.1 + delta.1)
             }
         };

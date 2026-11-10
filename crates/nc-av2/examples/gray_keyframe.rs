@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         layering: nc_av2::sequence::Layering::FLAT,
         chroma_delta_q: false,
         dc_delta_q: false,
+        reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
     };
     let mut packet = Vec::new();
     obu::write(

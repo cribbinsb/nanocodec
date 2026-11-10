@@ -95,7 +95,7 @@ impl Search {
         reference: &Picture,
         x: usize,
         y: usize,
-        predictors: [(i32, i32); 2],
+        predictors: &[(i32, i32)],
     ) -> [(i32, i32); 2] {
         let source = source
             .plane(PlaneIndex::Y)
@@ -129,7 +129,9 @@ impl Search {
         if best_sse <= self.early_sse {
             return [best; 2];
         }
-        for candidate in predictors.map(|(row, col)| (row.div_euclid(2) * 2, col.div_euclid(2) * 2))
+        for candidate in predictors
+            .iter()
+            .map(|&(row, col)| (row.div_euclid(2) * 2, col.div_euclid(2) * 2))
         {
             if candidate == best {
                 continue;

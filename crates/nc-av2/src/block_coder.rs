@@ -19,7 +19,7 @@ use crate::entropy::Writer;
 use crate::interp_filter::{self, FilterSymbols, FrameFilter};
 use crate::intra_edges::{self, IntraTarget};
 use crate::intra_modes::{self, Direction, LumaList, Mode, ModeContext};
-use crate::mv_refs::{self, Candidates, InterMode};
+use crate::mv_refs::{self, Candidates, InterMode, ListConfig};
 use crate::partition::PartitionWriter;
 use crate::pre_tx_skip::{LumaBlock, PreTxSkip};
 use crate::prediction::InterpFilter;
@@ -180,6 +180,8 @@ pub(crate) struct CoderOptions {
     pub zero_test_texture_scale: Option<f32>,
     /// How inter RD trials measure each coded plane's squared error.
     pub trial_distortion: TrialDistortion,
+    /// The sequence's motion-vector reference lists.
+    pub reference_lists: ListConfig,
 }
 
 /// How inter RD trials measure a coded plane's squared error
@@ -766,7 +768,7 @@ impl BlockCoder {
             writer,
             inter_chroma_q9: None,
             partitions: PartitionWriter::new(width, height)?,
-            state: BlockState::new(width, height)?,
+            state: BlockState::new(width, height, options.reference_lists)?,
             quantizer: Quantizer::new(
                 plane_qindex,
                 options.rounding,
@@ -825,9 +827,12 @@ impl BlockCoder {
         self.partitions.bits(x, y, size, split)
     }
 
-    /// Start the superblock at column `x`.
-    pub fn begin_superblock(&mut self, x: usize) {
+    /// Start the superblock whose top-left sample is `(x, y)`.
+    /// # Errors
+    /// Rejects a position off the superblock grid.
+    pub fn begin_superblock(&mut self, x: usize, y: usize) -> Result<()> {
         self.partitions.begin_superblock(x);
+        self.state.motion.begin_superblock(x, y)
     }
 
     /// Code the engine's partition decision for a square node.
@@ -2930,13 +2935,12 @@ pub(crate) fn block_edges(
 /// The cheapest way to signal `mv`: NEARMV when it is a DRL candidate,
 /// GLOBALMV for zero, otherwise NEWMV from the nearest candidate.
 pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (InterMode, usize) {
-    let count = usize::from(candidates.count);
     let mut best = if mv == (0, 0) {
         Some((InterMode::Global, 0))
     } else {
         None
     };
-    for (index, &vector) in candidates.vectors[..count].iter().enumerate() {
+    for (index, &vector) in candidates.derived().iter().enumerate() {
         if vector == mv {
             let near = (InterMode::Near, index);
             best = Some(match best {
@@ -2951,7 +2955,7 @@ pub(crate) fn choose_signalling(candidates: Candidates, mv: (i32, i32)) -> (Inte
         }
     }
     best.unwrap_or_else(|| {
-        let index = (0..count)
+        let index = (0..candidates.derived().len())
             .min_by_key(|&i| {
                 let v = candidates.vectors[i];
                 (mv.0 - v.0).abs() + (mv.1 - v.1).abs()

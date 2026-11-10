@@ -1,19 +1,33 @@
-//! Spatial motion references for single-reference AV2 blocks of any square
-//! size from 8×8 to 64×64.
+//! Motion-vector reference lists (DRL) for single-reference AV2 blocks of
+//! any square size from 8×8 to 64×64.
 //!
-//! AVM v1.0.0 `setup_ref_mv_list`, `get_row_smvp_states`, `has_top_right`,
-//! `has_bottom_left`, `is_valid_candidate`, `clamp_mv_ref` and
-//! `av2_find_mode_ctx` (`av2/common/mvref_common.c`) define the candidate
-//! order and contexts. Our sequence disables DRL reordering, temporal,
-//! reference-bank and warp candidates, and every block uses the same single
-//! reference, so derived candidates never appear: only the first two distinct
-//! spatial vectors and the identity-global fallback can reach the two
-//! selectable DRL entries, and weights never matter.
+//! AVM v1.0.0 `setup_ref_mv_list`, `scan_blk_mbmi`, `add_ref_mv_candidate`,
+//! `get_row_smvp_states`, `has_top_right`, `has_bottom_left`,
+//! `is_valid_candidate`, `add_ref_mv_bank_candidates`, `check_rmb_cand`,
+//! `insert_mvp_candidate`, `clamp_mv_ref`, `update_ref_mv_bank`,
+//! `av2_reset_refmv_bank` and `av2_find_mode_ctx`
+//! (`av2/common/mvref_common.c`, `av2_common_int.h`) define the list, in
+//! this order:
+//!
+//! 1. the adjacent spatial neighbours and the non-adjacent left column;
+//! 2. the reference MV bank (recent vectors of the superblock row), when
+//!    the sequence enables it, up to `max_drl_bits + 1` entries;
+//! 3. clamping, then the global vector (zero: identity global motion);
+//! 4. for blocks larger than 32×32 on both sides, row/column combinations
+//!    of the first three entries.
+//!
+//! Duplicates are pruned only while the list's comparison budget lasts
+//! (AVM `MAX_PR_NUM`). The sequence disables DRL reordering, temporal
+//! (TMVP) candidates and warp, and every block uses the one reference, so
+//! derived (other-reference) candidates never appear and the weights AVM
+//! keeps never matter.
 //!
 //! Motion is stored per 8×8 cell. AVM reads 4×4 units, but every coded block
 //! here covers whole cells, and the superblock-boundary rule of
-//! `get_row_smvp_states` (8×8-aligned above positions) only moves a position
-//! within its cell, so the cell grid sees exactly AVM's candidates.
+//! `get_row_smvp_states` (8×8-aligned above positions) moves a position
+//! only within its cell, except that it drops an 8-wide block's second
+//! above position; so the cell grid sees exactly AVM's candidates and
+//! duplicate comparisons.
 //! `has_top_right` and `has_bottom_left` reduce to "already coded" for
 //! 64×64 superblocks, which the grid records directly. See `THIRD_PARTY.md`
 //! for reference terms.
@@ -27,6 +41,8 @@ type Vector = (i32, i32);
 const CELL: usize = 8;
 /// Largest block side the scan supports (64×64 superblocks).
 const MAX_BLOCK: usize = 64;
+/// Superblock side, in luma samples.
+const SUPERBLOCK: usize = 64;
 /// Largest picture side of the subset.
 const MAX_DIMENSION: usize = 4096;
 /// Column of the non-adjacent left candidates, in luma samples left of the
@@ -38,6 +54,67 @@ const MV_BORDER: i32 = 128;
 const EIGHTHS: i32 = 8;
 /// Largest stored vector component magnitude.
 const MAX_COMPONENT: i32 = 32766;
+/// AVM `MAX_REF_MV_STACK_SIZE`: entries of a reference list.
+pub const MAX_STACK: usize = 6;
+/// AVM `MAX_PR_NUM`: duplicate comparisons a list may spend; later
+/// candidates are appended unpruned.
+const MAX_PRUNE_COMPARISONS: u32 = 16;
+/// Blocks get row/column combination candidates only when both sides
+/// exceed 8 4×4 units, 32 samples (AVM `max_ext_stack_size`, on
+/// `xd->width` / `xd->height` in 4×4 units).
+const MIN_EXTENSION_SIDE: usize = 64;
+/// Index of the above neighbour at the block's first column in the
+/// adjacent scan (AVM `row_smvp_state[1]`).
+const ABOVE_FIRST: usize = 3;
+/// The combination candidates in AVM order: (row source, column source)
+/// list indices (`setup_ref_mv_list`, "Add (`0_y`, `1_x`)" and so on).
+const EXTENSION_PAIRS: [(usize, usize); 6] = [(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)];
+/// AVM `REF_MV_BANK_SIZE`.
+const BANK_SIZE: usize = 4;
+/// AVM `MAX_RMB_SB_HITS`: bank updates per superblock.
+const BANK_SUPERBLOCK_UPDATES: u32 = 64;
+/// AVM `BANK_SB_ABOVE_ROW_MAX_HITS`: blocks of the row above loaded into
+/// the bank at a superblock's start.
+const BANK_ABOVE_ROW_UPDATES: usize = 4;
+/// DRL symbols beyond the third share the third's models
+/// (AVM `av2_get_drl_cdf`: `drl_cdf[AVMMIN(idx, 2)]`).
+const DRL_MODEL_TYPES: usize = 3;
+/// AVM `MIN_MAX_DRL_BITS` and `MAX_MAX_DRL_BITS` (`MAX_REF_MV_STACK_SIZE - 1`).
+const DRL_BITS: std::ops::RangeInclusive<u8> = 1..=(MAX_STACK as u8 - 1);
+
+/// The sequence's reference-list configuration (AVM `def_max_drl_bits`,
+/// `enable_refmvbank`; frames never override the DRL size).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListConfig {
+    /// DRL symbols at most: `max_drl_bits + 1` selectable entries, 1..=5.
+    pub max_drl_bits: u8,
+    /// The reference MV bank adds recent vectors of the superblock row.
+    pub ref_mv_bank: bool,
+}
+
+impl ListConfig {
+    /// Two entries, no bank: the smallest list.
+    pub const BASIC: Self = Self {
+        max_drl_bits: 1,
+        ref_mv_bank: false,
+    };
+
+    /// Reject a DRL size outside AVM's range.
+    /// # Errors
+    /// Rejects `max_drl_bits` outside 1..=5.
+    pub fn validate(self) -> Result<Self> {
+        if DRL_BITS.contains(&self.max_drl_bits) {
+            Ok(self)
+        } else {
+            Err(DecodeError::Malformed("AV2 max_drl_bits"))
+        }
+    }
+
+    /// Selectable list entries.
+    fn entries(self) -> usize {
+        usize::from(self.max_drl_bits) + 1
+    }
+}
 
 /// A stored inter vector. Components fit `i16`: [`ReferenceGrid::commit`]
 /// rejects magnitudes above [`MAX_COMPONENT`]. The narrow fields keep a
@@ -104,28 +181,155 @@ impl InterMode {
     }
 }
 
-/// First two selectable DRL references and their common mode context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A block's selectable DRL references and their common mode context.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Candidates {
-    /// Eighth-pel row/column predictors, clamped to the current block's border.
-    pub vectors: [Vector; 2],
-    /// Number of selectable entries (one or two).
+    /// Eighth-pel row/column predictors. Entries from `count` on are zero:
+    /// AVM initialises the list to zero vectors, and a DRL index may name
+    /// any of the `max_drl_bits + 1` entries.
+    pub vectors: [Vector; MAX_STACK],
+    /// Derived selectable entries, 1..=`max_drl_bits + 1`.
     pub count: u8,
+    /// The sequence's DRL size.
+    pub max_drl_bits: u8,
     /// AV2 single-inter-mode and DRL context, in 0..=4.
     pub mode_context: u8,
+    /// Approximate bits of each inter mode symbol and of each DRL index in
+    /// this context, priced once per list: the engine asks for every
+    /// candidate vector of a block ([`mode_bits`]).
+    mode_symbol_bits: [f32; InterMode::ALL.len()],
+    drl_index_bits: [f32; MAX_STACK],
+}
+
+impl Candidates {
+    fn new(vectors: [Vector; MAX_STACK], count: usize, max_drl_bits: u8, mode_context: u8) -> Self {
+        let context = usize::from(mode_context);
+        let drl_index_bits = std::array::from_fn(|index| {
+            drl_symbols(max_drl_bits, index)
+                .map(|(kind, symbol)| symbol_bits(&[DRL[kind][context], 0], symbol))
+                .sum()
+        });
+        Self {
+            vectors,
+            count: count as u8,
+            max_drl_bits,
+            mode_context,
+            mode_symbol_bits: InterMode::ALL.map(|mode| symbol_bits(&MODE[context], mode.symbol())),
+            drl_index_bits,
+        }
+    }
+
+    /// The predictor DRL index `index` names.
+    /// # Errors
+    /// Rejects an index beyond the DRL size.
+    pub fn vector(&self, index: usize) -> Result<Vector> {
+        if index > usize::from(self.max_drl_bits) {
+            return Err(DecodeError::Malformed("AV2 DRL index"));
+        }
+        Ok(self.vectors[index])
+    }
+
+    /// The derived (selectable) predictors.
+    #[must_use]
+    pub fn derived(&self) -> &[Vector] {
+        &self.vectors[..usize::from(self.count)]
+    }
+}
+
+/// A reference list under construction (AVM `ref_mv_stack`, `refmv_count`,
+/// `drl_pr_count`).
+#[derive(Debug, Default)]
+struct Stack {
+    vectors: [Vector; MAX_STACK],
+    count: usize,
+    comparisons: u32,
+}
+
+impl Stack {
+    /// Whether `vector` is not yet listed. While the comparison budget
+    /// lasts, every comparison made counts against it; after that nothing
+    /// is pruned.
+    fn is_new(&mut self, vector: Vector) -> bool {
+        if self.comparisons >= MAX_PRUNE_COMPARISONS {
+            return true;
+        }
+        for &listed in &self.vectors[..self.count] {
+            self.comparisons += 1;
+            if listed == vector {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Append `vector` unless the list is full or (budget permitting) it is
+    /// listed already.
+    fn add(&mut self, vector: Vector) {
+        if self.count < MAX_STACK && self.is_new(vector) {
+            self.push(vector);
+        }
+    }
+
+    fn push(&mut self, vector: Vector) {
+        self.vectors[self.count] = vector;
+        self.count += 1;
+    }
+}
+
+/// Recent vectors of the superblock row (AVM `REF_MV_BANK`, one list: every
+/// block uses the same reference), oldest first.
+#[derive(Debug, Default, Clone)]
+struct Bank {
+    vectors: [Vector; BANK_SIZE],
+    count: usize,
+    /// Updates in the current superblock (AVM `rmb_sb_hits`). AVM also
+    /// limits updates per 8×8 unit (`remain_hits`, `rmb_unit_hits`), but
+    /// every block here starts on an 8×8 unit and adds at least one unit's
+    /// allowance before its own update, so only this limit can bind.
+    updates: u32,
+}
+
+impl Bank {
+    /// Make `vector` the newest entry (AVM `update_ref_mv_bank`): a listed
+    /// vector moves to the end, a new one drops the oldest when full.
+    fn update(&mut self, vector: Vector) {
+        if self.updates >= BANK_SUPERBLOCK_UPDATES {
+            return;
+        }
+        self.updates += 1;
+        let listed = &mut self.vectors[..self.count];
+        if let Some(index) = listed.iter().position(|&v| v == vector) {
+            listed[index..].rotate_left(1);
+        } else if self.count < BANK_SIZE {
+            self.vectors[self.count] = vector;
+            self.count += 1;
+        } else {
+            self.vectors.rotate_left(1);
+            self.vectors[BANK_SIZE - 1] = vector;
+        }
+    }
+
+    /// Newest first.
+    fn newest_first(&self) -> impl Iterator<Item = Vector> + '_ {
+        self.vectors[..self.count].iter().rev().copied()
+    }
 }
 
 /// A block's position and side, `(x, y, size)` in luma samples.
 type BlockKey = (usize, usize, usize);
 
 /// Coding-order motion state for one independently decoded tile.
-/// Commit each block immediately after coding it: the availability of
-/// diagonal neighbours depends on the actual partition traversal.
+/// Call [`Self::begin_superblock`] before each superblock and commit each
+/// block immediately after coding it: the availability of diagonal
+/// neighbours depends on the actual partition traversal, and the bank on
+/// the coding order.
 #[derive(Debug)]
 pub struct ReferenceGrid {
     width: usize,
     height: usize,
+    config: ListConfig,
     cells: Vec<Cell>,
+    bank: Bank,
     /// The most recent block's candidate list, valid until the next commit.
     last: std::cell::Cell<Option<(BlockKey, Candidates)>>,
 }
@@ -133,8 +337,9 @@ pub struct ReferenceGrid {
 impl ReferenceGrid {
     /// Allocate one cell per 8×8 block in a positive multiple-of-eight picture.
     /// # Errors
-    /// Rejects unsupported dimensions and excessive allocation.
-    pub fn new(width: usize, height: usize) -> Result<Self> {
+    /// Rejects unsupported dimensions, an invalid configuration and
+    /// excessive allocation.
+    pub fn new(width: usize, height: usize, config: ListConfig) -> Result<Self> {
         if width == 0
             || height == 0
             || !width.is_multiple_of(CELL)
@@ -147,7 +352,9 @@ impl ReferenceGrid {
         Ok(Self {
             width,
             height,
+            config: config.validate()?,
             cells: vec![Cell::Uncoded; width / CELL * (height / CELL)],
+            bank: Bank::default(),
             last: std::cell::Cell::new(None),
         })
     }
@@ -196,8 +403,66 @@ impl ReferenceGrid {
         }
     }
 
-    /// Derive the two usable references before coding the inter block of side
-    /// `size` at `(x, y)`.
+    /// Start the superblock whose top-left sample is `(x, y)`: the bank
+    /// empties at each superblock row and then takes up to
+    /// [`BANK_ABOVE_ROW_UPDATES`] inter blocks of the row above, left to
+    /// right (AVM `decode_tile`, `av2_reset_refmv_bank`).
+    /// # Errors
+    /// Rejects a position off the superblock grid or outside the picture.
+    pub fn begin_superblock(&mut self, x: usize, y: usize) -> Result<()> {
+        if !x.is_multiple_of(SUPERBLOCK)
+            || !y.is_multiple_of(SUPERBLOCK)
+            || x >= self.width
+            || y >= self.height
+        {
+            return Err(DecodeError::Malformed("AV2 superblock position"));
+        }
+        self.last.set(None);
+        if !self.config.ref_mv_bank {
+            return Ok(());
+        }
+        if x == 0 {
+            self.bank = Bank::default();
+        }
+        self.bank.updates = 0;
+        if y == 0 {
+            return Ok(());
+        }
+        let (above, count) = self.above_row_vectors(x, y);
+        for &vector in &above[..count] {
+            self.bank.update(vector);
+        }
+        Ok(())
+    }
+
+    /// The vectors of the first [`BANK_ABOVE_ROW_UPDATES`] inter blocks on
+    /// the row above the superblock at `(x, y)`, left to right: each block
+    /// once, at its first column (AVM steps by the block's width), intra
+    /// blocks passed over.
+    fn above_row_vectors(&self, x: usize, y: usize) -> ([Vector; BANK_ABOVE_ROW_UPDATES], usize) {
+        let row = y as i32 - 1;
+        let end = (x + SUPERBLOCK).min(self.width);
+        let mut vectors = [(0, 0); BANK_ABOVE_ROW_UPDATES];
+        let mut count = 0;
+        for column in (x..end).step_by(CELL) {
+            if let Cell::Coded {
+                column: start,
+                motion: Some(entry),
+            } = self.cell(column as i32, row)
+                && usize::from(start) == column
+            {
+                vectors[count] = entry.vector();
+                count += 1;
+                if count == BANK_ABOVE_ROW_UPDATES {
+                    break;
+                }
+            }
+        }
+        (vectors, count)
+    }
+
+    /// Derive the selectable references before coding the inter block of
+    /// side `size` at `(x, y)`.
     /// # Errors
     /// Rejects invalid geometry or missing mandatory above/left neighbours.
     pub fn candidates(&self, x: usize, y: usize, size: usize) -> Result<Candidates> {
@@ -239,24 +504,27 @@ impl ReferenceGrid {
             (px + last + 1, py - 1),
             (px - 1, py - 1),
         ];
+        // On a superblock's top row an 8-wide block has no second above
+        // position (`get_row_smvp_states`, `BLOCK_WIDTH_8`): its first one
+        // already stands for the whole 8×8 cell above. Inside the superblock
+        // both are scanned, and the second costs a duplicate comparison.
+        let above_first_scanned = size > CELL || !y.is_multiple_of(SUPERBLOCK);
         let scan = adjacent
             .into_iter()
-            .map(|(nx, ny)| self.get(nx, ny))
+            .enumerate()
+            .filter(|&(position, _)| position != ABOVE_FIRST || above_first_scanned)
+            .map(|(_, (nx, ny))| self.get(nx, ny))
             .chain([py + last, py].map(|row| self.non_adjacent(px, row)));
-        let mut vectors = [(0, 0); 2];
-        let mut count = 0;
+        let mut stack = Stack::default();
         for entry in scan.flatten() {
-            if count == 0 || vectors[0] != entry.vector() {
-                vectors[count] = entry.vector();
-                count += 1;
-                if count == vectors.len() {
-                    break;
-                }
-            }
+            stack.add(entry.vector());
         }
-        // AVM clamps after spatial duplicate removal, before inserting global.
+        if self.config.ref_mv_bank {
+            self.add_bank_candidates(&mut stack, (px, py), size as i32);
+        }
+        // AVM clamps the derived entries before inserting global motion.
         let border = (size as i32) * EIGHTHS + MV_BORDER;
-        for vector in &mut vectors[..count] {
+        for vector in &mut stack.vectors[..stack.count] {
             vector.0 = vector.0.clamp(
                 -py * EIGHTHS - border,
                 (self.height as i32 - py) * EIGHTHS + MV_BORDER,
@@ -266,15 +534,43 @@ impl ReferenceGrid {
                 (self.width as i32 - px) * EIGHTHS + MV_BORDER,
             );
         }
-        if count == 0 || count == 1 && vectors[0] != (0, 0) {
-            vectors[count] = (0, 0);
-            count += 1;
+        stack.add((0, 0));
+        if size >= MIN_EXTENSION_SIDE {
+            let derived = stack.count;
+            for (row, col) in EXTENSION_PAIRS {
+                if row.max(col) < derived {
+                    stack.add((stack.vectors[row].0, stack.vectors[col].1));
+                }
+            }
         }
-        Ok(Candidates {
-            vectors,
-            count: count as u8,
+        Ok(Candidates::new(
+            stack.vectors,
+            stack.count.min(self.config.entries()),
+            self.config.max_drl_bits,
             mode_context,
-        })
+        ))
+    }
+
+    /// Fill open selectable entries from the bank, newest first, skipping
+    /// vectors listed already (budget permitting) and vectors whose
+    /// reference block would lie wholly outside the picture (AVM
+    /// `add_ref_mv_bank_candidates`, `check_rmb_cand`).
+    fn add_bank_candidates(&self, stack: &mut Stack, (px, py): (i32, i32), size: i32) {
+        let limit = self.config.entries();
+        for vector in self.bank.newest_first() {
+            if stack.count >= limit {
+                break;
+            }
+            // AVM divides with C truncation, as Rust's `/` does.
+            let (reference_x, reference_y) = (px + vector.1 / EIGHTHS, py + vector.0 / EIGHTHS);
+            let inside = reference_x > -size
+                && reference_y > -size
+                && reference_x < self.width as i32
+                && reference_y < self.height as i32;
+            if stack.is_new(vector) && inside {
+                stack.push(vector);
+            }
+        }
     }
 
     /// Store the final absolute vector of the inter block of side `size` at
@@ -296,7 +592,11 @@ impl ReferenceGrid {
         {
             return Err(DecodeError::Malformed("AV2 MV grid entry"));
         }
-        self.fill(x, y, size, Some(Entry::new(vector, is_new)))
+        self.fill(x, y, size, Some(Entry::new(vector, is_new)))?;
+        if self.config.ref_mv_bank {
+            self.bank.update(vector);
+        }
+        Ok(())
     }
 
     /// Record a coded intra block, which provides no motion candidates.
@@ -333,7 +633,21 @@ const MODE: [[u16; 3]; 5] = [
     [18651, 18427, 0],
     [14480, 14191, 0],
 ];
-const DRL: [u16; 5] = [17047, 11653, 13201, 15166, 19449];
+/// AVM `default_drl_cdf[type][context]` (inverse), for ranking and for
+/// fixed-probability coding.
+const DRL: [[u16; 5]; DRL_MODEL_TYPES] = [
+    [17047, 11653, 13201, 15166, 19449],
+    [14076, 13425, 14561, 14860, 14464],
+    [10611, 9535, 9986, 10415, 10311],
+];
+
+/// The DRL symbols of `index`: (model type, symbol) for each coded
+/// decision, ending with a 0 unless the index is the last entry
+/// (AVM `read_drl_idx`).
+fn drl_symbols(max_drl_bits: u8, index: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..usize::from(max_drl_bits).min(index + 1))
+        .map(move |step| (step.min(DRL_MODEL_TYPES - 1), usize::from(index > step)))
+}
 
 /// Code the single-reference inter mode with its neighbor-derived context.
 /// # Errors
@@ -387,45 +701,50 @@ pub fn read_mode(reader: &mut Reader<'_>, context: u8) -> Result<bool> {
 /// Approximate bits of the inter mode and DRL syntax, for mode ranking.
 #[must_use]
 pub fn mode_bits(candidates: Candidates, mode: InterMode, index: usize) -> f32 {
-    let context = usize::from(candidates.mode_context).min(MODE.len() - 1);
-    let mut bits = symbol_bits(&MODE[context], mode.symbol());
-    if mode.has_drl() {
-        bits += symbol_bits(&[DRL[context], 0], index.min(1));
-    }
-    bits
+    let drl = if mode.has_drl() {
+        candidates.drl_index_bits[index]
+    } else {
+        0.0
+    };
+    candidates.mode_symbol_bits[mode.symbol()] + drl
 }
 
-/// Write the single DRL decision for `max_drl_bits=1`, even with only one entry.
+/// Write DRL index `index` (`max_drl_bits` decisions at most).
 /// # Errors
-/// Rejects invalid index/context and propagates entropy errors.
+/// Rejects an underived index or invalid context and propagates entropy
+/// errors.
 pub fn write_drl(writer: &mut Writer, candidates: Candidates, index: usize) -> Result<()> {
-    if index >= usize::from(candidates.count) || index > 1 {
+    let context = usize::from(candidates.mode_context);
+    if index >= usize::from(candidates.count) || context >= MODE.len() {
         return Err(DecodeError::Malformed("AV2 DRL index"));
     }
-    let probability = *DRL
-        .get(usize::from(candidates.mode_context))
-        .ok_or(DecodeError::Malformed("AV2 DRL context"))?;
-    writer.model(index, &[probability, 0], |m| {
-        &mut m.drl[usize::from(candidates.mode_context)]
-    })
+    for (kind, symbol) in drl_symbols(candidates.max_drl_bits, index) {
+        writer.model(symbol, &[DRL[kind][context], 0], |m| {
+            &mut m.drl[kind][context]
+        })?;
+    }
+    Ok(())
 }
 
-/// Read the single DRL decision for `max_drl_bits=1`.
+/// Read a DRL index (AVM `read_drl_idx`). Indices past the derived entries
+/// are legal and name zero vectors.
 /// # Errors
-/// Rejects invalid context, unavailable references and entropy errors.
+/// Rejects an invalid context and entropy errors.
 pub fn read_drl(reader: &mut Reader<'_>, candidates: Candidates) -> Result<usize> {
-    let probability = *DRL
-        .get(usize::from(candidates.mode_context))
-        .ok_or(DecodeError::Malformed("AV2 DRL context"))?;
-    let index = reader.model(&[probability, 0], |m| {
-        &mut m.drl[usize::from(candidates.mode_context)]
-    })?;
-    if index >= usize::from(candidates.count) {
-        return Err(DecodeError::Malformed("AV2 DRL index"));
+    let context = usize::from(candidates.mode_context);
+    if context >= MODE.len() {
+        return Err(DecodeError::Malformed("AV2 DRL context"));
+    }
+    let mut index = 0;
+    while index < usize::from(candidates.max_drl_bits) {
+        let kind = index.min(DRL_MODEL_TYPES - 1);
+        if reader.model(&[DRL[kind][context], 0], |m| &mut m.drl[kind][context])? == 0 {
+            break;
+        }
+        index += 1;
     }
     Ok(index)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,7 +776,7 @@ mod tests {
         let mut reference = 0;
         for (width, height) in [(8, 8), (24, 16), (64, 64), (72, 40), (128, 136)] {
             for pattern in 0..4 {
-                let mut grid = ReferenceGrid::new(width, height).unwrap();
+                let mut grid = ReferenceGrid::new(width, height, ListConfig::BASIC).unwrap();
                 let mut hash = 14_695_981_039_346_656_037_u64;
                 let mut step = 0_i32;
                 crate::partition::write_8x8(&mut Writer::new(), width, height, |_, x, y| {
@@ -514,11 +833,12 @@ mod tests {
         let mut writer = Writer::new();
         for mode_context in 0..5 {
             for is_new in [false, true] {
-                let c = Candidates {
+                let c = Candidates::new(
+                    [(0, 0), (16, -16), (0, 0), (0, 0), (0, 0), (0, 0)],
+                    2,
+                    1,
                     mode_context,
-                    count: 2,
-                    vectors: [(0, 0), (16, -16)],
-                };
+                );
                 write_mode(&mut writer, mode_context, is_new).unwrap();
                 for index in 0..2 {
                     write_drl(&mut writer, c, index).unwrap();
@@ -529,18 +849,19 @@ mod tests {
         let mut reader = Reader::new(&packet).unwrap();
         for mode_context in 0..5 {
             for is_new in [false, true] {
-                let c = Candidates {
+                let c = Candidates::new(
+                    [(0, 0), (16, -16), (0, 0), (0, 0), (0, 0), (0, 0)],
+                    2,
+                    1,
                     mode_context,
-                    count: 2,
-                    vectors: [(0, 0), (16, -16)],
-                };
+                );
                 assert_eq!(read_mode(&mut reader, mode_context).unwrap(), is_new);
                 for index in 0..2 {
                     assert_eq!(read_drl(&mut reader, c).unwrap(), index);
                 }
             }
         }
-        let mut grid = ReferenceGrid::new(16, 16).unwrap();
+        let mut grid = ReferenceGrid::new(16, 16, ListConfig::BASIC).unwrap();
         assert!(grid.candidates(8, 8, 8).is_err());
         assert!(grid.candidates(0, 0, 32).is_err());
         assert!(grid.commit(0, 0, 8, (1, 0), false).is_err());

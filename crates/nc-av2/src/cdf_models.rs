@@ -106,8 +106,8 @@ pub struct TileCdfs {
     pub is_inter: [Cdf<2>; 4],
     /// AVM `default_inter_single_mode_cdf[a]` (q selected at construction; a/b are array axes).
     pub inter_mode: [Cdf<3>; 5],
-    /// AVM `default_drl_cdf[0][a]` (q selected at construction; a/b are array axes).
-    pub drl: [Cdf<2>; 5],
+    /// AVM `default_drl_cdf[a][b]` (q selected at construction; a/b are array axes).
+    pub drl: [[Cdf<2>; 5]; 3],
     /// AVM `default_nmv_context.joint_shell_set_cdf` (q selected at construction; a/b are array axes).
     pub mv_set: Cdf<2>,
     /// AVM `default_nmv_context.joint_shell_class_cdf_0[MV_PRECISION_QTR_PEL]` (q selected at construction; a/b are array axes).
@@ -197,7 +197,7 @@ impl TileCdfs {
             block_skip: defaults::BLOCK_SKIP.map(Initial::build),
             is_inter: defaults::IS_INTER.map(Initial::build),
             inter_mode: defaults::INTER_MODE.map(Initial::build),
-            drl: defaults::DRL.map(Initial::build),
+            drl: defaults::DRL.map(|value| value.map(Initial::build)),
             mv_set: defaults::MV_SET.build(),
             mv_class_low: defaults::MV_CLASS_LOW.build(),
             mv_class_high: defaults::MV_CLASS_HIGH.build(),
@@ -379,7 +379,9 @@ mod tests {
                 trace(v0, &mut hash);
             }
             for v0 in &mut models.drl {
-                trace(v0, &mut hash);
+                for v1 in v0 {
+                    trace(v1, &mut hash);
+                }
             }
             trace(&mut models.mv_set, &mut hash);
             trace(&mut models.mv_class_low, &mut hash);

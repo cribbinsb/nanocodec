@@ -405,6 +405,7 @@ fn keyframe_packet(
         layering: crate::sequence::Layering::FLAT,
         chroma_delta_q: false,
         dc_delta_q: false,
+        reference_lists: crate::mv_refs::ListConfig::BASIC,
     };
     let frame = frame_header::KeyframeHeader {
         order_hint: 0,

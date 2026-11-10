@@ -431,7 +431,7 @@ fn encode_tile_impl(
     if adaptive_cdf {
         writer.enable_adaptation(qindex);
     }
-    let mut references = mv_refs::ReferenceGrid::new(width, height)?;
+    let mut references = mv_refs::ReferenceGrid::new(width, height, mv_refs::ListConfig::BASIC)?;
     let search = params.filter(|_| motion).map(|params| {
         let mut search = Search::new(qindex);
         search.set_params(params);
@@ -456,7 +456,7 @@ fn encode_tile_impl(
                 [(0, 0); 2]
             } else {
                 search.as_ref().map_or([(0, 0); 2], |search| {
-                    search.find(source, reference, x, y, candidates.vectors)
+                    search.find(source, reference, x, y, &candidates.vectors[..2])
                 })
             };
             if finalists != [(0, 0); 2] || (force_skip && !best.skip) {
@@ -547,7 +547,7 @@ pub(crate) fn decode_tile_with_adaptation(
     if adaptive_cdf {
         reader.enable_adaptation(qindex);
     }
-    let mut references = mv_refs::ReferenceGrid::new(width, height)?;
+    let mut references = mv_refs::ReferenceGrid::new(width, height, mv_refs::ListConfig::BASIC)?;
     let mut above = vec![false; width / 8];
     let mut left = vec![false; height / 8];
     partition::read_8x8(&mut reader, width, height, |reader, x, y| {
@@ -703,6 +703,7 @@ fn encode_inter_impl(
         layering: crate::sequence::Layering::FLAT,
         chroma_delta_q: false,
         dc_delta_q: false,
+        reference_lists: crate::mv_refs::ListConfig::BASIC,
     };
     let header = crate::frame_header::InterHeader {
         order_hint,
