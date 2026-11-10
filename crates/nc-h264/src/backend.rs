@@ -173,6 +173,20 @@ nc_encoder::param_group! {
         /// the nine `Intra4x4PredMode`s per block.
         intra4x4_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_4x4 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
+        /// A speed lever (h264-faster): `disable_deblocking_filter_idc` 1 in P
+        /// slices skips the boundary-strength pass and every edge filter of
+        /// the frame. Key frames stay filtered: every later frame predicts
+        /// from them. Legal (§7.4.3), but blockier references at low rates.
+        /// Measured vs h264-fast: J_real (proxy-4, 60 f, CBR ladder) +3.4%
+        /// (crowd +8.9); Jetson instructions at fixed QP +0.2 / -2.4%
+        /// (crowd 39 / bodycam 45: the blockier references code more
+        /// residual), CPU time at the 600 kbps rung -3.5% (on top of the
+        /// h264-faster search levers). Not in h264-faster: blocking then
+        /// accumulates over long GOPs (single key, 300 f, 600 kbps,
+        /// static_meva_hospital -0.83 / -1.15 / -1.25 dB per third, against
+        /// -0.64 / -0.69 / -0.70 with the filter on).
+        deblock_inter: 1.0, [0.0, 1.0],
+            "0 switches the deblocking filter off in P slices (key frames stay filtered): faster, blockier at low rates",
     }
 }
 
@@ -1284,6 +1298,14 @@ impl H264Params {
     fn chroma_qp_offset(&self) -> i8 {
         self.chroma_qp_offset.round() as i8
     }
+
+    /// The slice deblocking control of a `frame_type` frame.
+    fn deblock_control(&self, frame_type: FrameType) -> DeblockControl {
+        match frame_type {
+            FrameType::Inter if self.deblock_inter < 0.5 => DeblockControl::OFF,
+            _ => DeblockControl::DEFAULT,
+        }
+    }
 }
 
 impl CodecBackend for H264Backend {
@@ -1643,6 +1665,7 @@ impl CodecBackend for H264Backend {
         let refs = next_references.next(plan);
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
+        self.deblock = self.tuning.deblock_control(plan.frame_type);
         if let Some(random) = self.random.as_mut() {
             self.cabac_init_idc = random.cabac_init_idc();
             self.deblock = random.deblock_control();

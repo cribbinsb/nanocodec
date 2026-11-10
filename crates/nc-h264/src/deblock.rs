@@ -56,6 +56,12 @@ impl DeblockControl {
         beta_offset_div2: 0,
     };
 
+    /// Filter off (`disable_deblocking_filter_idc` 1, no offsets coded).
+    pub const OFF: Self = Self {
+        disable_idc: DEBLOCK_IDC_OFF,
+        ..Self::DEFAULT
+    };
+
     /// Whether the slice is filtered at all. With one slice per picture,
     /// idc 2 filters exactly the edges idc 0 does.
     pub fn filters(self) -> bool {
