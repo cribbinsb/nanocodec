@@ -280,8 +280,9 @@ everywhere, so it stays off by default. Mark should look at the crops.
    grain is measured against it, an nc-dsp kernel with checkasm) is only
    worth building once a genuinely noisy real-time clip shows a saving,
    e.g. full-resolution low-light sensor footage. Measure that first, with
-   the same prototype (`denoise.py` in the scratchpad of the grain-fix
-   session: a flat-block 3x3 blur on luma).
+   the same prototype (`~/nanocodec-data/results/av1-grain/denoise.py`, a
+   flat-block 3x3 blur on luma; `run.sh` there is the encode / decode /
+   exactness / grain-RMS probe behind the redesign table).
 
 ## Carry-over
 
