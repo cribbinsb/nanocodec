@@ -545,6 +545,8 @@ pub(crate) struct TrellisQuant {
     chroma_scale: Option<f32>,
     /// Whether key (IDR) pictures are trellised too.
     key_frames: bool,
+    /// Further multiple of λ on key pictures.
+    key_scale: f32,
     /// [`BlockTrellis::round_up`].
     round_up: bool,
     search: TrellisQuantizer,
@@ -554,12 +556,14 @@ impl TrellisQuant {
     /// The trellis `quant` enables, if any, rounding levels up past the
     /// dead zone where `round_up`. `quant.trellis_states` does not apply:
     /// the model is exact for one survivor only.
-    pub(crate) fn from_params(quant: &QuantParams, round_up: bool) -> Option<Self> {
+    /// `key_scale` further scales λ on key pictures.
+    pub(crate) fn from_params(quant: &QuantParams, round_up: bool, key_scale: f32) -> Option<Self> {
         (quant.trellis >= 0.5).then(|| Self {
             round_up,
             lambda_scale: quant.trellis_lambda_scale,
             chroma_scale: (quant.trellis_chroma > 0.).then_some(quant.trellis_chroma),
             key_frames: quant.trellis_key >= 0.5,
+            key_scale,
             search: TrellisQuantizer::default(),
         })
     }
@@ -579,10 +583,11 @@ impl TrellisQuant {
         if !inter && !self.key_frames {
             return None;
         }
+        let picture_scale = if inter { 1. } else { self.key_scale };
         let scale = if ch == 0 {
-            self.lambda_scale
+            self.lambda_scale * picture_scale
         } else {
-            self.lambda_scale * self.chroma_scale?
+            self.lambda_scale * picture_scale * self.chroma_scale?
         };
         Some(crate::recon::Trellis {
             search: &mut self.search,

@@ -709,6 +709,11 @@ historical results; the overnight log records the current continuation.
   MS-SSIM +0.2%; worst-1% Y -8.5%, NEG -5.2%; periodic pulse -0.28 dB); pan
   -7.8%, crowd -4.9%, bodycam +2.0%, lowlight +3.0%, static +4.2%. First
   objective (<= 0) met. Page `~/nanocodec-data/reports/realboard-2026-11-10-0117.md`.
+- 2026-11-10 (vvc-quality2): the trellis is in VVC Default (P pictures, key
+  pictures at half λ, luma only; exact speed-ups first): VAL screen vs the
+  previous Default J_real -2.4% (quality -3.65%, NEG -5.0%, static -6.4%,
+  lowlight -3.0%, bodycam -3.7%; dCPU host +23%, Jetson +7%). ALF stays off
+  (coordinator: break-even at k 0.1). Board re-run pending.
 - Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
   `eval/nceval/rows.py`). Experimental subset: one layer, no
   temporal layers, no HRD timing, not in the C ABI. Review and landing:

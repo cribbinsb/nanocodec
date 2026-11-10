@@ -75,6 +75,8 @@ nc_encoder::param_group! {
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff, HEVC's hevc.shave_gap; 0 off): lower drops more",
         trellis_round_up: 1.0, [0.0, 1.0],
             "with quant.trellis, 1 lets a level rise to the nearest above the dead-zone quantiser's (HEVC's trellis); 0 only lowers levels: cheaper, keeps the dead zones",
+        trellis_key_lambda_scale: 1.0, [0.0, 2.0],
+            "with quant.trellis and quant.trellis_key, a further multiple of the trellis λ on key pictures: lower keeps more of the key's levels (the copies after a key inherit its quality)",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
@@ -241,6 +243,21 @@ impl CodecBackend for VvcBackend {
         ("vvc.chroma_inter_rounding", 170.0),
         ("vvc.sao_luma_lambda_scale", 1.4),
         ("vvc.shave_gap", 9.0),
+        // Trellis quantisation of the coded luma blocks (`trellis.rs`; HEVC
+        // Default's arm), at half its λ on key pictures: the full λ saved
+        // 5-15% of a key's bits at 0.2-0.4 dB less luma that rate control
+        // left unspent, so the copies after each key were the clip's worst
+        // frames (VAL worst-1% Y +2.6, a guard); no key trellis lost static
+        // (static_cam22 +6% J low at proxy-4). Staged J_real (k 0.1, dCPU
+        // +12.5%: host tune cost +23.0%, Jetson user time +7.2% at CBR 300,
+        // weighted 1:2): proxy-6 BETTER, J_real -3.0% (full -4.3%, low
+        // -4.3%; NEG -5.2%, worst-1% Y -0.9%), 0/6 clips worse.
+        // VAL (11 clips): BETTER, J_real -2.4% (full -3.7%, low -3.6%; NEG
+        // -5.0%, static -6.4%, worst-1% Y -1.1%), no guard. Long GOP: no
+        // drift (chirla +0.3..+0.55 dB). docs/handoff/vvc.md.
+        ("quant.trellis", 1.0),
+        ("quant.trellis_chroma", 0.0),
+        ("vvc.trellis_key_lambda_scale", 0.5),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -277,6 +294,7 @@ impl CodecBackend for VvcBackend {
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
+            params.trellis_key_lambda_scale,
         );
         Ok(Self {
             geometry,

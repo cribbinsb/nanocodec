@@ -217,6 +217,67 @@ per TU, no row copies in `recon::store`; backend.rs); the key planner's
 `intra_leaf_cost` (16k calls) reuses source references across its DC leaf
 costs; chroma deblocking in place. The 1.3x target needs Fast-type levers
 or structural changes (P-frame intra search shape), not exact cuts.
+## vvc-quality2 (2026-11-10 night): trellis in Default
+
+Worktree `~/nanocodec-data/worktrees/vvc-quality2`, target
+`targets/vvc-quality2`, frozen binaries `targets/vvc-q2-*`, logs and tools
+in `work/vvc-quality2/` (`tools/probe.py` now takes `NEG=1` for VMAF NEG /
+MS-SSIM / VMAF v1 and prints frames 1-3 with `SPLIT=1`;
+`tools/pdiff_self.py A.cg B.cg FIRST LAST` diffs per-frame callgrind dumps
+by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
+
+- **Diagnosis of the losing classes** (board a717f2a1: static, lowlight,
+  bodycam). The VAL losers were static_london_bus (+12%), bodycam_airport
+  (+8%), static_otw_homes390 (+5%, NEG +13%), lowlight_pp22_049 / bdd_00ce95b0
+  (+4/+3%, MS-SSIM +5/+10%). Key frames are only 6-10% of the bits. Intra
+  alone is at parity with HEVC Default (luma equal, YUV -0.1..-0.2 dB at
+  matched rate): VVC's intra tools give no advantage yet (no intra MTT, ISP,
+  MTS). The P-frame gap at equal luma PSNR was VMAF NEG / detail, and it
+  was HEVC Default's trellis: on homes390 at 300 kbps NEG 71.9 vs HEVC 73.7,
+  VVC with `quant.trellis=1` 73.9 (SAO off +0.7, CTU 32 +0.8, λ / shave /
+  rounding no help). With the trellis the VAL losers are at HEVC parity
+  except chroma (U/V 0.3-0.8 dB lower) and london_bus luma.
+- **Trellis speed-ups** (27f631a9, exact: VVC trellis on/off, HEVC and AV1
+  streams byte-identical): per-size `Place` tables (Decided cell, diagonal)
+  instead of dividing by the side per position, a fused forced-zero step
+  (`CoeffRateModel::zero_step`, shared trait default unchanged for the other
+  codecs), last position from the coded groups. Crowd QP 36 P frame: trellis
+  34.2M -> 24.7M; tune cost of the trellis +30.9% -> +23.0%. The rest is
+  spread over enter/code_level/record (~100 instructions per position);
+  2x more would need a different search.
+- **CPU of the trellis**: host tune cost (QP 36) +23.0% (P +23.6%); static
+  P frames +51% there (noisy QP 36), but at real-use rates far less: Jetson
+  user time CBR 300 150 f crowd +6.4%, bodycam +8.0%. dCPU for J_real
+  weighted 2:1 Jetson:host = +12.5%.
+- **Adopted: `quant.trellis` 1, chroma 0, `vvc.trellis_key_lambda_scale`
+  0.5** (new param: further λ multiple on key pictures). Staged TRAIN k 0.1,
+  dCPU +12.5: proxy-6 BETTER, J_real -3.0% (full -4.3 / low -4.3; NEG -5.2,
+  worst-1% Y -0.9, NEG -1.5), 0/6 clips worse, periodic pulse +0.12 dB.
+  VAL (11 clips): BETTER, J_real -2.4% (full -3.7 / low -3.6; PSNR-YUV -3.4,
+  NEG -5.0, MS-SSIM -2.8, worst-1% Y -1.1, NEG -3.6; static -6.4/-6.1,
+  bodycam -3.7/-3.7, lowlight -3.0/-2.9), 0/11 worse on J full, no guard,
+  periodic pulse -0.04 dB. Long GOP (900 f, one key, 300 kbps, Y by thirds): pan_bdd
+  +0.04/+0.04/-0.01 dB, chirla +0.55/+0.29/+0.36 dB: no drift.
+  Variants: key λ 1 (the HEVC setting): TRAIN quality -2.35% (J_real +0.7%
+  at the old +30.9% host cost), VAL proxy-5 worst-1% Y +2.6 (guard): a
+  trellised key saves 5-15% of its bits at 0.2-0.4 dB less luma, rate
+  control leaves that unspent, and frames 1-3 (copies of the key) become the
+  worst frames. No key trellis: static_cam22 +6.2% J low at proxy-4 (the
+  key's noise then costs every P frame). `vvc.trellis_min_levels` (trellis
+  only blocks with >= 6 dead-zone levels; not landed): Jetson +4.3% but
+  quality -0.8% only at proxy-4: cost is in the dense blocks.
+- **ALF** (coordinator, after the ALF-SIMD agent): +23.6% host P / +22..51%
+  Jetson cycles for ~-2.9% quality: stays off in Default. A cheaper ALF
+  (subsampled statistics, skipping CTBs with tiny pre-ALF error, luma-only
+  fixed sets) is open.
+
+Next steps: chroma on the VAL losers (U/V 0.3-0.8 dB under HEVC at equal
+rate; the chroma QP offset -2 trade looks better now that the trellis frees
+luma bits; a key-only slice chroma QP offset is another form), intra tools
+for static (ISP oracle -8.4% static, MTS -2.4%; intra-slice MTT is the
+engine-rect agent's), a cheaper ALF, DepQuant (-2.1% oracle; on top of the
+trellis it replaces SDH), affine for bodycam (-8.5% oracle).
+
 ## Multi-type tree (engine-rect agent, 2026-11-10): `vvc.mtt`
 
 Worktree `~/nanocodec-data/worktrees/engine-rect`, logs/scripts in
