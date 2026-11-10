@@ -155,6 +155,10 @@ pub struct StreamInfo {
     pub intra_transform_depth: u8,
     /// `pps_cb_qp_offset` and `pps_cr_qp_offset`.
     pub chroma_qp_offset: i32,
+    /// The engine chroma policy (`nc_encoder::chroma_policy`), if on:
+    /// `pps_slice_chroma_qp_offsets_present_flag`, and each slice carries
+    /// its picture's offset ([`SliceQp::chroma_offset`]).
+    pub chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
     /// `pps_beta_offset_div2` and `pps_tc_offset_div2`.
     pub deblock_offsets_div2: (i32, i32),
     /// `deblocking_filter_override_enabled_flag`: slices may override the
@@ -369,7 +373,7 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     }
     w.put_se(info.chroma_qp_offset); // pps_cb_qp_offset
     w.put_se(info.chroma_qp_offset); // pps_cr_qp_offset
-    w.put_bit(false); // pps_slice_chroma_qp_offsets_present_flag
+    w.put_bit(info.chroma_policy.is_some()); // pps_slice_chroma_qp_offsets_present_flag
     w.put_bit(false); // weighted_pred_flag
     w.put_bit(false); // weighted_bipred_flag
     w.put_bit(false); // transquant_bypass_enabled_flag
@@ -390,12 +394,31 @@ pub fn pps(info: &StreamInfo) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// A slice's quantiser syntax (HEVC §7.3.6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceQp {
+    /// `slice_qp_delta`: the slice QP minus the PPS initial QP.
+    pub delta: i32,
+    /// `slice_cb_qp_offset` = `slice_cr_qp_offset`, present when the PPS
+    /// sets `pps_slice_chroma_qp_offsets_present_flag`.
+    pub chroma_offset: Option<i32>,
+}
+
+impl SliceQp {
+    fn write(self, w: &mut BitWriter) {
+        w.put_se(self.delta); // slice_qp_delta
+        if let Some(offset) = self.chroma_offset {
+            w.put_se(offset); // slice_cb_qp_offset
+            w.put_se(offset); // slice_cr_qp_offset
+        }
+    }
+}
+
 /// `slice_segment_header()` (HEVC §7.3.6.1) of the single I slice of an
-/// IDR picture, ending in `byte_alignment()`. `qp_delta` is the slice QP
-/// minus the PPS initial QP.
+/// IDR picture, ending in `byte_alignment()`.
 pub fn idr_slice_header(
     w: &mut BitWriter,
-    qp_delta: i32,
+    qp: SliceQp,
     sao: (bool, bool),
     deblocking: SliceDeblocking,
 ) {
@@ -405,7 +428,7 @@ pub fn idr_slice_header(
     w.put_ue(SLICE_TYPE_I); // slice_type
     w.put_bit(sao.0); // slice_sao_luma_flag
     w.put_bit(sao.1); // slice_sao_chroma_flag
-    w.put_se(qp_delta); // slice_qp_delta
+    qp.write(w);
     deblocking.write(w);
     w.trailing_bits(); // byte_alignment(): a one bit, then zero bits
 }
@@ -494,7 +517,7 @@ pub fn p_slice_header(
     w: &mut BitWriter,
     poc_lsb: u32,
     references: SliceReferenceSet<'_>,
-    qp_delta: i32,
+    qp: SliceQp,
     sao: (bool, bool),
     temporal_mvp: bool,
     deblocking: SliceDeblocking,
@@ -522,7 +545,7 @@ pub fn p_slice_header(
     w.put_bit(sao.1); // slice_sao_chroma_flag
     w.put_bit(false); // num_ref_idx_active_override_flag (one reference)
     w.put_ue(5 - MAX_NUM_MERGE_CAND); // five_minus_max_num_merge_cand
-    w.put_se(qp_delta); // slice_qp_delta
+    qp.write(w);
     deblocking.write(w);
     w.trailing_bits(); // byte_alignment()
 }

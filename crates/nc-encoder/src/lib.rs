@@ -38,6 +38,7 @@ mod backend;
 mod cdef_model;
 mod cdef_search;
 mod chroma_offset;
+pub mod chroma_policy;
 mod config;
 mod decision;
 mod encoder;
@@ -97,7 +98,7 @@ pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
-    AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
+    AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
     ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams, RefParams,
     RefreshParams, SceneParams, StillParams, engine_specs,
 };

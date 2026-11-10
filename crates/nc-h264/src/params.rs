@@ -225,10 +225,14 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
 /// `pic_parameter_set_rbsp()` (§7.3.2.2): CABAC, no 8x8 transform yet, no
 /// scaling matrices, deblocking control in the slice header. Both chroma
 /// components use `chroma_qp_offset` (§7.4.2.2).
-pub fn picture_parameter_set(parameter_set_id: u32, chroma_qp_offset: i8) -> Vec<u8> {
+pub fn picture_parameter_set(
+    pic_parameter_set_id: u32,
+    seq_parameter_set_id: u32,
+    chroma_qp_offset: i8,
+) -> Vec<u8> {
     let mut w = BitWriter::new();
-    w.put_ue(parameter_set_id); // pic_parameter_set_id
-    w.put_ue(parameter_set_id); // seq_parameter_set_id
+    w.put_ue(pic_parameter_set_id); // pic_parameter_set_id
+    w.put_ue(seq_parameter_set_id); // seq_parameter_set_id
     w.put_bit(true); // entropy_coding_mode_flag: CABAC
     w.put_bit(false); // bottom_field_pic_order_in_frame_present_flag
     w.put_ue(0); // num_slice_groups_minus1

@@ -235,7 +235,38 @@ real cost check only where it matters.
   levels differ.
 - `aq`: spatial AQ from luma variance with a noise floor; `chroma_offset`:
   a noise-adaptive chroma quantizer offset (a finer chroma step pays on clean
-  content but would spend bits on noise).
+  content but would spend bits on noise), used by AV1/AV2 without the policy
+  below.
+- **Chroma allocation is one engine policy** (`chroma_policy`; design
+  decision, Mark 2026-11-10). How finely chroma is quantised relative to
+  luma, and how chroma error is weighed against bits, is decided once for
+  every codec, in a codec-independent unit (the H.26x QP of a sample-domain
+  step, 6 per doubling), and each backend maps it to its own syntax:
+  - *Step:* chroma uses luma's step up to QP-eq 36, then gets finer by half
+    a QP per luma QP, to 3 QP finer from QP-eq 42 on: the JVET SDR CTC chroma
+    map (VVenC's and VTM's default) without its 1-QP coarser bump below 36.
+    That is the middle of the reference encoders at their real-time
+    defaults: SVT-AV1, libaom, libvpx and AVM code chroma at the luma qindex,
+    VVenC (QPA) 0-2 finer, x265 and x264 (their codecs' fixed tables, offset
+    0) 3-8 finer at QP 37-45. `chroma.offset` shifts the whole curve.
+  - *RD weight:* chroma squared error counts (step_Y / step_C)² times
+    luma's, as HM/VTM/VVenC weigh it (2^((QP_Y − QP_C)/3)) and as AV1-family
+    encoders do at their equal steps (1).
+  - *Mapping:* H.264 sends one PPS per `chroma_qp_index_offset` the policy
+    uses with every key and names the picture's in each slice (Table 8-15 is
+    fixed and the offset is PPS-only); HEVC sets `pps_cb/cr_qp_offset` 0 and
+    sends each picture's offset as `slice_cb/cr_qp_offset` (deblocking reads
+    the PPS offset alone, §8.7.2.5.5); VVC signals the policy curve as its
+    SPS chroma QP table; AV1, AV2 and VP9 pick each frame's `delta_q_u/v`
+    (VP9 `delta_q_uv`) whose step is nearest the target.
+  - *Status:* `chroma.policy` (default 0) switches it on. Every codec
+    already codes chroma finer than its reference encoder (0.2-3 dB more
+    chroma PSNR over luma at 720p CBR 600), because J_real's PSNR-YUV term
+    (6:1:1) rewards cheap chroma. The policy trades that for luma (VMAF NEG
+    and MS-SSIM about 2 % better, PSNR-YUV 5-8 % worse); under J_real it is
+    neutral to slightly worse and trips the pan class guard, so no codec has
+    adopted it yet (evidence: `docs/handoff/chroma-policy.md`). Adopting it
+    is a decision about J_real's chroma weight, not about the codecs.
 - `symbol_cost`: table-driven bit estimates, so ranking never trial-encodes.
 
 ### 6.5 Loop-filter decisions

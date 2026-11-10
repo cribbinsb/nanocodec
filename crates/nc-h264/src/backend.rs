@@ -13,6 +13,7 @@ use core::cell::Cell;
 use nc_common::nal::write_nal_unit;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
+use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
     PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, long_term_slot, reference_slots,
@@ -20,6 +21,7 @@ use nc_encoder::{
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
+use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
 use crate::intra8x8::{Intra8x8Result, code_intra_8x8};
@@ -266,8 +268,14 @@ pub struct H264Backend {
     /// frame QP between macroblocks, a macroblock's own QP while it is coded
     /// (`BlockDecision::qp_offset`).
     mb_qp: u8,
-    /// Quantisers of every QP used so far (the tuning never changes).
+    /// Quantisers of every QP used so far at `chroma_offset` (the tuning
+    /// never changes).
     quantizer_cache: Vec<Option<MbQuantizers>>,
+    /// The engine chroma policy's offsets, one PPS each (`chroma.policy`
+    /// 1); `None` keeps the single PPS of `h264.chroma_qp_offset`.
+    chroma_offsets: Option<ChromaOffsets>,
+    /// The current picture's `chroma_qp_index_offset`.
+    chroma_offset: i8,
     /// `QP_Y` prediction of the current slice (`mbqp.rs`).
     qp_tracker: QpTracker,
     /// State of every coded macroblock of the current picture.
@@ -1484,7 +1492,7 @@ impl H264Backend {
 
     /// The quantisers of `qp`, cached.
     fn quantizers_at(&mut self, qp: u8) -> MbQuantizers {
-        let tuning = &self.tuning;
+        let (tuning, chroma_offset) = (&self.tuning, self.chroma_offset);
         let new = |zero_scale: f32| {
             MbQuantizers::new(
                 qp,
@@ -1492,7 +1500,7 @@ impl H264Backend {
                 tuning.inter_rounding_divisor.round() as u8,
                 tuning.inter_zero_luma_scale * zero_scale,
                 tuning.inter_zero_chroma_scale * zero_scale,
-                tuning.chroma_qp_offset(),
+                chroma_offset,
             )
         };
         if self.lambda_scale > 1.0 {
@@ -1808,6 +1816,7 @@ impl CodecBackend for H264Backend {
             params = params.with_long_term_reference();
         }
         let dsp = Dsp::new();
+        let chroma_offset = tuning.chroma_qp_offset();
         Ok(Self {
             tuning,
             refresh: None,
@@ -1822,6 +1831,8 @@ impl CodecBackend for H264Backend {
             satd_lambda,
             lambda_scale: 1.0,
             mb_qp: qp,
+            chroma_offsets: ChromaPolicy::from_params(&config.params).map(ChromaOffsets::new),
+            chroma_offset,
             quantizer_cache: vec![None; QP_MAX as usize + 1],
             qp_tracker: QpTracker::new(qp),
             quantizers: MbQuantizers::new(
@@ -2087,6 +2098,15 @@ impl CodecBackend for H264Backend {
         };
         self.mb_qp = self.qp;
         self.lambda_scale = plan.lambda_scale;
+        let (pps_index, chroma_offset) = match &self.chroma_offsets {
+            Some(offsets) => offsets.at(self.qp),
+            None => (0, self.tuning.chroma_qp_offset()),
+        };
+        if chroma_offset != self.chroma_offset {
+            self.quantizer_cache.fill(None);
+        }
+        self.chroma_offset = chroma_offset;
+        let pps = pps_id(self.params.parameter_set_id, pps_index);
         (self.rd_lambda, self.satd_lambda) = self.weights_at(self.qp);
         self.quantizers = self.quantizers_at(self.qp);
         self.qp_tracker = QpTracker::new(self.qp);
@@ -2108,32 +2128,28 @@ impl CodecBackend for H264Backend {
                     &sequence_parameter_set(&self.params),
                     &mut self.access_unit,
                 );
-                write_nal_unit(
-                    &[NAL_PPS],
-                    &picture_parameter_set(
-                        self.params.parameter_set_id,
-                        self.tuning.chroma_qp_offset(),
-                    ),
-                    &mut self.access_unit,
-                );
-                let header = idr_slice_header(
-                    self.params.parameter_set_id,
-                    self.idr_pic_id,
-                    &refs.marking,
-                    self.qp,
-                    self.deblock,
-                );
+                let offsets = match &self.chroma_offsets {
+                    Some(offsets) => offsets.offsets().to_vec(),
+                    None => vec![self.chroma_offset],
+                };
+                for (index, offset) in offsets.into_iter().enumerate() {
+                    write_nal_unit(
+                        &[NAL_PPS],
+                        &picture_parameter_set(
+                            pps_id(self.params.parameter_set_id, index),
+                            self.params.parameter_set_id,
+                            offset,
+                        ),
+                        &mut self.access_unit,
+                    );
+                }
+                let header =
+                    idr_slice_header(pps, self.idr_pic_id, &refs.marking, self.qp, self.deblock);
                 self.slice = SliceKind::I;
                 header
             }
             FrameType::Inter => {
-                let header = p_slice_header(
-                    self.params.parameter_set_id,
-                    &refs,
-                    self.qp,
-                    self.cabac_init_idc,
-                    self.deblock,
-                );
+                let header = p_slice_header(pps, &refs, self.qp, self.cabac_init_idc, self.deblock);
                 self.slice = SliceKind::P;
                 header
             }
@@ -2177,7 +2193,7 @@ impl CodecBackend for H264Backend {
             recon,
             &self.mbs,
             self.params.mb_cols,
-            self.tuning.chroma_qp_offset(),
+            self.chroma_offset,
             self.deblock,
         );
     }

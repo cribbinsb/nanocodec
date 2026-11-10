@@ -763,7 +763,10 @@ impl CodecBackend for VvcBackend {
                     params.chroma_inter_rounding.round() as i32,
                 ],
             },
-            chroma_qp: ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
+            chroma_qp: match nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params) {
+                Some(policy) => ChromaQpTable::policy(policy),
+                None => ChromaQpTable::hevc(params.chroma_qp_offset.round() as i32),
+            },
             colour: config.signal.colour,
             key_qp_offset: config.key_qp_offset.unwrap_or_else(|| {
                 nc_encoder::fixed_qp_key_offset(config.intra_period, KEY_QP_OFFSET_AT_REFERENCE)

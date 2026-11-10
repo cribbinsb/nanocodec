@@ -260,6 +260,9 @@ pub struct Av1Backend {
     cdef_per_sb_active: bool,
     cdef_search_this_frame: bool,
     noise_sigma: f32,
+    /// The engine chroma policy (`chroma.policy` 1): replaces
+    /// `av1.chroma_delta_q` and its noise and key-frame adaptations.
+    chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
     /// CDEF choices the current frame reuses from earlier frames and updates.
     cdef_memory: CdefMemory,
     /// `cdef_memory` as the last committed frame left it (the recode
@@ -742,6 +745,7 @@ impl CodecBackend for Av1Backend {
 
             cdef_search_this_frame: true,
             noise_sigma: 0.0,
+            chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             cdef_memory: CdefMemory::default(),
             committed_cdef_memory: CdefMemory::default(),
             committed_kind: FrameKind::Key,
@@ -1075,7 +1079,9 @@ impl CodecBackend for Av1Backend {
             self.noise_sigma,
             self.params.chroma_noise_scale,
         );
-        if self.kind == FrameKind::Key && self.params.keyframe_chroma_scaled >= 0.5 {
+        if let Some(policy) = self.chroma_policy {
+            self.frame_chroma_delta_q = policy_chroma_delta(policy, self.frame_q_idx);
+        } else if self.kind == FrameKind::Key && self.params.keyframe_chroma_scaled >= 0.5 {
             // Under rate control the controller picks the key qindex itself;
             // its inter equivalent undoes the key-frame step factor.
             let inter_q_idx = if fixed_key {
@@ -3873,6 +3879,24 @@ fn key_chroma_delta(inter_q_idx: u32, key_q_idx: u32, inter_delta: i32, key_scal
     let key_chroma = scaled_qindex(inter_chroma as u32, key_scale);
     (key_chroma as i32 - key_q_idx as i32).clamp(DELTA_Q_MIN, DELTA_Q_MAX)
 }
+
+/// The `delta_q` that puts the chroma AC step of frame qindex `q_idx`
+/// nearest the engine chroma policy's step (`nc_encoder::chroma_policy`;
+/// AV1 8-bit steps are 8x the H.264-style sample step).
+fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, q_idx: u32) -> i32 {
+    let ac = |q: i32| f64::from(QuantSteps::for_qindex(q.clamp(0, QINDEX_MAX as i32) as u32).ac);
+    let luma = ac(q_idx as i32);
+    let target = policy.chroma_step(luma / AV1_STEP_SCALE) * AV1_STEP_SCALE;
+    nc_encoder::chroma_policy::closest_index(
+        DELTA_Q_MIN..=DELTA_Q_MAX,
+        |d| ac(q_idx as i32 + d),
+        target,
+    )
+}
+
+/// AV1 8-bit quantiser steps over the H.264-normalised sample step
+/// (`nc_encoder::chroma_policy::q_of_step`): qindex 255 maps to about QP 51.
+const AV1_STEP_SCALE: f64 = 8.0;
 
 /// Retain the chroma allocation on clean input, without spending it on noise.
 /// Scale 2 puts five TRAIN noise families above the cutoff; natural lowlight

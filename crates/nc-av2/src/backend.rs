@@ -244,6 +244,10 @@ pub struct Av2Backend {
     quant_deltas: QuantDeltas,
     /// The analyzer's latest sensor-noise estimate.
     noise_sigma: f32,
+    /// The engine chroma policy (`chroma.policy` 1): replaces
+    /// `av2.chroma_delta_q`, its noise and gap adaptations, and the
+    /// adaptive chroma error weight.
+    chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
     key: bool,
     /// Whether rate control chooses frame quantizers (no fixed-QP key boost).
     rate_control: bool,
@@ -568,15 +572,12 @@ impl Av2Backend {
                 chroma_dc: draw(),
             };
         }
-        let chroma_ac = nc_encoder::noise_attenuated_chroma_offset(
-            self.params.chroma_delta_q,
-            self.noise_sigma,
-            self.params.chroma_noise_scale,
-        ) + chroma_weight::adaptive_offset(
-            self.chroma_error_ratio,
-            self.params.chroma_delta_gap_slope,
-            self.params.chroma_delta_gap_pivot,
-        );
+        let chroma_ac = match self.chroma_policy {
+            Some(policy) => {
+                policy_chroma_delta(policy, u32::from(self.qindex), range.clone()) as f32
+            }
+            None => self.legacy_chroma_delta(),
+        };
         let dc = if self.key {
             self.params.key_dc_delta_q
         } else {
@@ -589,12 +590,29 @@ impl Av2Backend {
         }
     }
 
+    /// The chroma AC offset without the engine policy: the noise-attenuated
+    /// `av2.chroma_delta_q` moved by the previous frame's error gap.
+    fn legacy_chroma_delta(&self) -> f32 {
+        nc_encoder::noise_attenuated_chroma_offset(
+            self.params.chroma_delta_q,
+            self.noise_sigma,
+            self.params.chroma_noise_scale,
+        ) + chroma_weight::adaptive_offset(
+            self.chroma_error_ratio,
+            self.params.chroma_delta_gap_slope,
+            self.params.chroma_delta_gap_pivot,
+        )
+    }
+
     /// The frame's chroma error weight ([`chroma_weight`]).
     fn chroma_weight(&self) -> f64 {
-        let weight = ChromaWeight {
-            scale: self.params.chroma_distortion_weight,
-            by_step: self.params.chroma_rd_by_step >= 0.5,
-            adapt_gain: self.params.chroma_weight_adapt,
+        let weight = match self.chroma_policy {
+            Some(_) => ChromaWeight::BY_STEP,
+            None => ChromaWeight {
+                scale: self.params.chroma_distortion_weight,
+                by_step: self.params.chroma_rd_by_step >= 0.5,
+                adapt_gain: self.params.chroma_weight_adapt,
+            },
         };
         weight.of(
             PlaneQindex::new(self.qindex, self.quant_deltas),
@@ -781,6 +799,7 @@ impl CodecBackend for Av2Backend {
             qindex: 0,
             quant_deltas: QuantDeltas::NONE,
             noise_sigma: 0.0,
+            chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             key: true,
             rate_control: false,
             coder: None,
@@ -1152,8 +1171,8 @@ impl CodecBackend for Av2Backend {
         } else {
             CdefParams::OFF
         };
-        let measures_ratio =
-            self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0;
+        let measures_ratio = self.chroma_policy.is_none()
+            && (self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0);
         if measures_ratio && self.qindex != 0 {
             self.frame_chroma_error_ratio = chroma_weight::error_ratio(&self.dsp, source, recon);
         }
@@ -1245,6 +1264,21 @@ impl CodecBackend for Av2Backend {
             (self.order_hint + 1) & ORDER_HINT_MASK
         };
     }
+}
+
+/// The chroma AC `delta_q` (within `range`) that puts chroma's step at frame
+/// qindex `qindex` nearest the engine chroma policy's step
+/// (`nc_encoder::chroma_policy`; [`pixel_step`] is in its sample units).
+fn policy_chroma_delta(
+    policy: nc_encoder::chroma_policy::ChromaPolicy,
+    qindex: u32,
+    range: std::ops::RangeInclusive<i32>,
+) -> i32 {
+    let step = |delta: i32| {
+        crate::block_coder::pixel_step((qindex as i32 + delta).clamp(0, MAX_QINDEX as i32) as u8)
+    };
+    let target = policy.chroma_step(step(0));
+    nc_encoder::chroma_policy::closest_index(range, step, target)
 }
 
 #[cfg(test)]

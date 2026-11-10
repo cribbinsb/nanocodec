@@ -27,6 +27,7 @@ use std::cell::RefCell;
 
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform};
+use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
@@ -41,8 +42,8 @@ use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
     LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceDeblocking,
-    SliceReferenceSet, StreamInfo, idr_slice_header, level_idc, nal_header, p_slice_header, pps,
-    sps, vps,
+    SliceQp, SliceReferenceSet, StreamInfo, idr_slice_header, level_idc, nal_header,
+    p_slice_header, pps, sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, candidate_lists};
@@ -1169,7 +1170,7 @@ impl CodecBackend for HevcBackend {
         // scale times the coded step), as if quantised there.
         let headroom_step = plan.lambda_scale.sqrt();
         let settings = QuantizationSettings {
-            chroma_offset: self.info.chroma_qp_offset,
+            chroma_offset: self.chroma_offset(),
             rounding: self.rounding,
             lambda_scale: self.lambda_scale * plan.lambda_scale,
             column_zero_scale: self.column_zero_scale * headroom_step,
@@ -1314,11 +1315,14 @@ impl CodecBackend for HevcBackend {
             self.sao.as_ref().map(|sao| (sao, self.sao_components)),
         );
 
-        let qp_delta = self.qp - self.info.init_qp;
+        let qp = SliceQp {
+            delta: self.qp - self.info.init_qp,
+            chroma_offset: self.info.chroma_policy.map(|_| self.chroma_offset()),
+        };
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
             SliceKind::Intra => {
-                idr_slice_header(&mut header, qp_delta, self.info.sao, self.deblocking);
+                idr_slice_header(&mut header, qp, self.info.sao, self.deblocking);
                 NalType::IdrWRadl
             }
             SliceKind::Predicted => {
@@ -1344,7 +1348,7 @@ impl CodecBackend for HevcBackend {
                     &mut header,
                     lsb,
                     references,
-                    qp_delta,
+                    qp,
                     self.info.sao,
                     self.temporal_mvp(),
                     self.deblocking,
@@ -1917,6 +1921,16 @@ impl HevcBackend {
         }
     }
 
+    /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
+    /// offset, or the engine chroma policy's for the picture QP (PPS 0
+    /// plus the slice offset).
+    fn chroma_offset(&self) -> i32 {
+        match self.info.chroma_policy {
+            Some(policy) => policy_chroma_offset(policy, self.qp),
+            None => self.info.chroma_qp_offset,
+        }
+    }
+
     /// The trellis settings for a transform block of `plane` in this
     /// slice, with that plane's λ multiple, or `None` while it is off.
     fn trellis_for(&self, plane: PlaneIndex) -> Option<(&TrellisQuant, f32)> {
@@ -1926,6 +1940,17 @@ impl HevcBackend {
             .filter(|t| t.key_frames || self.slice != SliceKind::Intra)?;
         let scale = if plane == PlaneIndex::Y {
             trellis.lambda_scale
+        } else if self.info.chroma_policy.is_some() {
+            // The policy weighs chroma error by the squared step ratio,
+            // 2^((QPy - QPc)/3) (as HM): chroma λ is luma's over it.
+            let [luma, chroma] = self
+                .frame_quantization
+                .planes
+                .each_ref()
+                .map(|plane| plane.qp);
+            trellis.lambda_scale
+                * trellis.chroma_scale?
+                * 2f32.powf((chroma - luma) as f32 / QP_PER_LAMBDA_DOUBLING)
         } else {
             trellis.lambda_scale * trellis.chroma_scale?
         };
@@ -2209,7 +2234,26 @@ fn predict_cu(
 }
 
 /// The parameter-set contents of a stream for `config` with `params`.
+/// QP steps over which λ (a squared step) doubles.
+const QP_PER_LAMBDA_DOUBLING: f32 = 3.0;
+/// HEVC's chroma QP offset range (`pps_cb_qp_offset` + `slice_cb_qp_offset`, §7.4.7.1).
+const CHROMA_OFFSET_LIMIT: i32 = 12;
+
+/// The chroma QP offset (`qPiCb` − `QpY`) whose Table 8-10 chroma QP at
+/// luma QP `qp` is nearest the engine chroma policy's
+/// (`nc_encoder::chroma_policy`; HEVC QPs are its unit).
+fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
+    let target = policy.chroma_q(f64::from(qp));
+    let step = |offset: i32| 2f64.powf(f64::from(chroma_qp(qp + offset)) / 6.0);
+    nc_encoder::chroma_policy::closest_index(
+        -CHROMA_OFFSET_LIMIT..=CHROMA_OFFSET_LIMIT,
+        step,
+        2f64.powf(target / 6.0),
+    )
+}
+
 fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamInfo {
+    let policy = ChromaPolicy::from_params(&config.params);
     // Pictures are coded in whole minimum CUs; a conformance window
     // crops the visible size back out (§7.4.3.2.1).
     let (width, height) = coded_picture_size(config.width, config.height);
@@ -2228,7 +2272,15 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         } else {
             0
         },
-        chroma_qp_offset: params.chroma_qp_offset.round() as i32,
+        // With the engine chroma policy the PPS offset is 0 and each slice
+        // carries its picture's offset; deblocking reads the PPS offset
+        // alone (§8.7.2.5.5), as the policy's map intends.
+        chroma_qp_offset: if policy.is_some() {
+            0
+        } else {
+            params.chroma_qp_offset.round() as i32
+        },
+        chroma_policy: policy,
         deblock_offsets_div2: (
             params.deblock_beta_offset.round() as i32,
             params.deblock_tc_offset.round() as i32,

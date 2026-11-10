@@ -61,6 +61,18 @@ impl ChromaQpTable {
         }))
     }
 
+    /// The engine chroma policy's map (`nc_encoder::chroma_policy`): chroma
+    /// at luma's QP up to QP 36, then up to 3 QP finer (the JVET CTC map),
+    /// rounded to whole QPs and, like [`Self::hevc`], never above `qp`
+    /// (a positive `chroma.offset` above the curve would need
+    /// `pps_cb_qp_offset`; the policy's default 0 does not).
+    pub(crate) fn policy(policy: nc_encoder::chroma_policy::ChromaPolicy) -> Self {
+        Self(std::array::from_fn(|qp| {
+            let mapped = policy.chroma_q(qp as f64).round() as i32;
+            mapped.clamp(0, qp as i32) as u8
+        }))
+    }
+
     /// The chroma QP of luma QP `qp`.
     pub(crate) fn map(&self, qp: u32) -> u32 {
         u32::from(self.0[qp.min(MAX_QP) as usize])
@@ -160,6 +172,15 @@ mod tests {
         w.trailing_bits();
         let bytes = w.into_bytes();
         ChromaQpTable::parse(&mut BitReader::new(&bytes)).expect("valid table")
+    }
+
+    #[test]
+    fn policy_map_follows_luma_then_gets_three_finer() {
+        let table = ChromaQpTable::policy(nc_encoder::chroma_policy::ChromaPolicy { offset: 0.0 });
+        for (qpi, qpc) in [(0, 0), (36, 36), (38, 37), (42, 39), (51, 48), (63, 60)] {
+            assert_eq!(table.map(qpi), qpc, "qPi {qpi}");
+        }
+        assert_eq!(round_trip(table), table);
     }
 
     #[test]

@@ -296,6 +296,9 @@ pub struct Vp9Backend {
     /// The segment features in force before the current frame's header.
     segment_state: SegmentFeatures,
     lossless: bool,
+    /// The engine chroma policy (`chroma.policy` 1): replaces
+    /// `vp9.chroma_delta_q` and `vp9.chroma_sse_weight`.
+    chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
     grid: ModeInfoGrid,
     /// The previous frame's mode info, for its co-located vectors.
     previous: Option<ModeInfoGrid>,
@@ -531,6 +534,7 @@ impl CodecBackend for Vp9Backend {
                 chroma_delta_q: 0,
             },
             lossless: qindex == 0,
+            chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             grid: ModeInfoGrid::new(mi_cols, mi_rows),
             previous: None,
             last_key: true,
@@ -883,10 +887,10 @@ impl CodecBackend for Vp9Backend {
             base_q_idx: qindex,
             segmentation: Segmentation::disabled(segment_state),
             // Lossless frames need every delta zero.
-            chroma_delta_q: if self.lossless {
-                0
-            } else {
-                self.params.chroma_delta_q.round() as i8
+            chroma_delta_q: match (self.lossless, self.chroma_policy) {
+                (true, _) => 0,
+                (false, Some(policy)) => policy_chroma_delta(policy, qindex),
+                (false, None) => self.params.chroma_delta_q.round() as i8,
             },
         };
         self.contexts.reset_frame();
@@ -1603,7 +1607,8 @@ impl Vp9Backend {
 
     /// SSE of the block's reconstruction and of its saved prediction
     /// against the source, all planes (shared DSP kernels).
-    /// Chroma is weighted by `vp9.chroma_sse_weight`.
+    /// Chroma is weighted by `vp9.chroma_sse_weight`, or by the chroma
+    /// policy's squared step ratio.
     fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (f32, f32) {
         let (mut coded_total, mut predicted_total) = (0f32, 0f32);
         let mut offset = 0;
@@ -1621,10 +1626,19 @@ impl Vp9Backend {
             let packed = &self.scratch.prediction[offset..offset + n * n];
             let predicted = PlaneView::new(packed, n, n, n).expect("packed prediction");
             offset += n * n;
-            let weight = if plane == PlaneIndex::Y {
-                1.0
-            } else {
-                self.params.chroma_sse_weight
+            let weight = match (plane, self.chroma_policy) {
+                (PlaneIndex::Y, _) => 1.0,
+                (_, Some(_)) => {
+                    let (luma, chroma) = (
+                        self.header.steps_at(self.header.base_q_idx, PlaneIndex::Y),
+                        self.header.steps_at(self.header.base_q_idx, plane),
+                    );
+                    nc_encoder::chroma_policy::distortion_weight(
+                        f64::from(luma.ac),
+                        f64::from(chroma.ac),
+                    ) as f32
+                }
+                (_, None) => self.params.chroma_sse_weight,
             };
             coded_total += weight * self.dsp.variance(size, &src, &rec).sse as f32;
             predicted_total += weight * self.dsp.variance(size, &src, &predicted).sse as f32;
@@ -2133,6 +2147,20 @@ fn trim_levels(
 
 /// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
 /// `scale` (`vp9.filter_level_scale`) multiplies the guess for tuning.
+/// VP9's delta range (`delta_q` is 4 bits and a sign, §6.2.9).
+const CHROMA_DELTA_LIMIT: i32 = 15;
+/// VP9 8-bit steps over the H.264-normalised sample step (as AV1's).
+const VP9_STEP_SCALE: f64 = 8.0;
+
+/// The `delta_q_uv` (DC and AC) that puts chroma's AC step at frame qindex
+/// `qindex` nearest the engine chroma policy's (`nc_encoder::chroma_policy`).
+fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, qindex: u8) -> i8 {
+    let ac = |d: i32| f64::from(transform::Steps::new(qindex, 0, d as i8).ac);
+    let target = policy.chroma_step(ac(0) / VP9_STEP_SCALE) * VP9_STEP_SCALE;
+    nc_encoder::chroma_policy::closest_index(-CHROMA_DELTA_LIMIT..=CHROMA_DELTA_LIMIT, ac, target)
+        as i8
+}
+
 fn filter_level(qindex: u8, key: bool, scale: f32) -> u8 {
     let q = AC_QUANT[usize::from(qindex)];
     let guess = (q * FILTER_FROM_Q_SLOPE + FILTER_FROM_Q_OFFSET + (1 << (FILTER_FROM_Q_SHIFT - 1)))

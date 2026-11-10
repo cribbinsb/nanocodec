@@ -46,6 +46,14 @@ pub(crate) struct ChromaWeight {
 }
 
 impl ChromaWeight {
+    /// The engine chroma policy's weight (`nc_encoder::chroma_policy`):
+    /// the squared luma/chroma step ratio alone.
+    pub(crate) const BY_STEP: Self = Self {
+        scale: 1.0,
+        by_step: true,
+        adapt_gain: 0.0,
+    };
+
     /// The weight in a frame quantized at `qindex` whose last measured
     /// luma/chroma error ratio is `error_ratio`.
     pub(crate) fn of(self, qindex: PlaneQindex, error_ratio: Option<f64>) -> f64 {

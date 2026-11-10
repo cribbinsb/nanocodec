@@ -804,6 +804,17 @@ param_group! {
 }
 
 param_group! {
+    /// The engine's chroma policy (`chroma_policy.rs`): one luma/chroma
+    /// balance for every codec, mapped by each backend to its own syntax.
+    pub struct ChromaParams ("chroma") {
+        policy: 0.0, [0.0, 1.0],
+            "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map) and weighs chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
+        offset: 0.0, [-6.0, 6.0],
+            "QP-equivalent shift of the policy's chroma step (6 doubles it): higher codes chroma more coarsely",
+    }
+}
+
+param_group! {
     /// Test-only modes (`random_decisions.rs`); never set in real encodes.
     pub struct DebugParams ("debug") {
         random_decisions: 0.0, [0.0, 16_777_215.0],
@@ -829,6 +840,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         LtrParams::SPECS,
         RefParams::SPECS,
         QuantParams::SPECS,
+        ChromaParams::SPECS,
         DebugParams::SPECS,
     ]
 }
