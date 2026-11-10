@@ -72,12 +72,31 @@ per TU, no row copies in `recon::store`; backend.rs); the key planner's
 costs; chroma deblocking in place. The 1.3x target needs Fast-type levers
 or structural changes (P-frame intra search shape), not exact cuts.
 
-## vvc-quality (2026-11-09 night): SAO merges, trellis, periodic-key boost
+## vvc-quality (2026-11-09 night): SAO merges, chroma, AMVR, tuned Default, oracle
 
 Worktree `~/nanocodec-data/worktrees/vvc-quality`, target
 `targets/vvc-quality`, frozen binaries `targets/vvc-q-*`, logs and tools in
 `work/vvc-quality/` (`tools/probe.py` adds `PULSE=1`: periodic-key pulse
-per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
+per key, `SPLIT=1`: key / P means; `tools/longgop.sh`, `tools/screen.sh`,
+`tools/queue.sh` + `queue.txt` (screens one at a time), `tools/cgq.sh`,
+`tools/tune.sh` / `tune4.sh` (real-use TPE slices), `oracle/` (VVenC tool
+oracle: `oracle.sh NAME [vvencFFapp args]`, `bd.py`)).
+
+Adopted tonight, in order (each staged J_real, k 0.1, all guards, long GOP):
+SAO merges (-1.4%), chroma QP offset 0 (-0.9%), periodic keys at 0.7 boost
+(pulse -0.81 dB), AMVR (-2.5%, proxy-6), tuned Default point (-3.6%,
+TRAIN). At 150 kbps VVC now beats HEVC Default on PSNR-YUV on static_cam22
+(+0.18 dB), crowd_mot17_09 (+0.18), bodycam_bc1 (+0.14) and ties on
+lowlight_bdd (-0.04): luma +0.2..+0.44 dB, chroma still 0.3-1.2 dB lower.
+
+Next steps (largest first): rectangular partitions (engine-partition
+agent; oracle -9..-13%), ALF (ALF-SIMD agent; fixed sets -2.9% quality at
+proxy-4 once cheap; APS filters would add more), a second TPE round around
+the new Default (`vvc-quality-rt4`, started), then affine (oracle -3.9%,
+needs 1/16-sample MC), ISP (-3.7%, needs rectangular TBs), DepQuant (-2.1%,
+needs a 4-state trellis), SBT/MTS (need DST-7/DCT-8). Not worth it here:
+CCLM, joint CbCr, six merge candidates, MMVD, TMVP (all within ±0.3%),
+the trellis (+26% P instructions for ~1-1.5%; key frames only: no gain).
 
 - **Board at 2a44c10e** (VAL natural, vs HEVC Default, page
   `reports/realboard-2026-11-09-2116.md`): **J_real +16.0%** (full +16.8,
