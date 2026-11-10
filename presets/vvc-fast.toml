@@ -38,3 +38,6 @@ vvc.sao_search_interval = 4
 # Trellis quantisation is a Default quality arm (87ae906c); Fast keeps the
 # plain quantiser, as HEVC and VP9 Fast (and as screened above).
 quant.trellis = 0
+# Intra sub-partitions are a Default quality arm (key pictures +26.6% x86
+# instructions); not screened for Fast.
+vvc.isp = 0

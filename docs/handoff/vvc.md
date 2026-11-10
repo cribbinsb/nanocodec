@@ -1,5 +1,79 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-quality3 (2026-11-11 early morning): intra sub-partitions (ISP)
+
+Worktree `~/nanocodec-data/worktrees/vvc-quality3`, target
+`targets/vvc-quality3`, frozen binaries and logs in
+`~/nanocodec-data/work/vvc-quality3/` (`bins/`, `*.log`; `tools/rt.sh BIN
+CLIP W H FRAMES ARGS`: encode, then recon / ours / VVdeC / FFmpeg md5;
+`tools/cost.py`, `tools/screen.sh`; Jetson `work/vvc-quality3/timing.sh`).
+
+- **What** (`vvc.isp`, default 0; `isp.rs`, nc-dsp `vvc_isp_predict`):
+  `sps_isp_enabled_flag` 1; 16x16 and 32x32 intra CUs may code luma as four
+  strips (`intra_subpartitions_split_flag` 0) or columns, each predicted in
+  the CU's direction from the one before (§8.4.5.1). References: the CU's
+  own unfiltered ones for the first; later ones read the previous
+  sub-partition's last row/column, repeated past the CU, and the CU's other
+  edge from their offset (VVdeC `initIntraPatternChTypeISP`). The new scalar
+  predictor does rectangular planar/DC/PDPC, the cubic filter for every
+  fractional direction and no reference smoothing; ISP CUs are square, so
+  no wide-angle remapping. Syntax: ISP flags before the MPM flag, the
+  planar flag's context 0, `tu_y_coded_flag` contexts 2 + previous flag,
+  the last flag inferred when no earlier one is set (so a CU whose
+  sub-partitions all quantise to zero, e.g. after the trellis, falls back
+  to the whole CU), chroma flags and residuals with the last TU. 8x8 CUs
+  signal the flag but never split (2-wide transforms; MIN_PART_LOG2).
+- **Deblocking**: the grid records a 16x16 ISP CU whole with its
+  sub-partition transform size; `filter.rs` filters the edges between
+  4-sample sub-partitions itself (luma only, intra strength), and any edge
+  beside a transform block 4 across takes the one-sample weak filter
+  (`nc_dsp::vvc_deblock_luma` at reach [1, 1], §8.8.3.3: no strong, no p1/q1);
+  edges between sub-partitions carry no chroma edge.
+- **Our decoder (for Astra)**: `decoder.rs` accepts `sps_isp_enabled_flag`
+  (SPS compared both ways), `decoder_syntax::isp_units`,
+  `SliceDecoder::reconstruct_isp`; rejects ISP on CUs other than 16x16 /
+  32x32. The general decoder (`decoder_blocks/`) still rejects ISP streams;
+  `intra::mode` gained an `isp` argument (false there).
+- **Gates**: `cargo test -p nc-vvc --test conformance -- --ignored` (new
+  `intra_sub_partitions_match_standard_decoders`), a temporary forced-ISP
+  build over all 67 directions at CTU 32/64, QP 22/37/45, and CBR round
+  trips (static/bodycam/crowd/lowlight 105/300 kbps): VVdeC + FFmpeg + ours
+  match the reconstruction. Default streams byte-identical.
+- **Search** (`backend::choose_isp`): after `intra::choose`, ISP in the best
+  direction (`vvc.isp_modes` 2: also the runner-up), both splits, full RD
+  (sub-partitions quantised and reconstructed in turn, no trellis, as
+  `choose`), kept when cheaper than the whole CU plus its ISP flag.
+  `vvc.isp_inter` (default 0) also searches P-picture intra CUs.
+- **CPU**: x86 tune cost (COST_CLIPS, intra period 300), key only: +0.64%
+  (key +26.6%, P -0.2%); with `vvc.isp_inter` 1: +11.0% (P +10.6%: the
+  rectangular transforms are scalar or square-embedded, see below). Jetson
+  user time (CBR 300, 150 f, crowd / bodycam): key only +0.3% / +0.2%
+  (noise level), `isp_inter` +9.4% / +10.2%. 32x32 only (first version):
+  key +10%, quality about half.
+- **Quality** (staged J_real TRAIN, k 0.1): 32x32 only: proxy-4 -0.5%,
+  proxy-6 -0.2% (static -0.5%). 16 and 32, key only (`bins/isp5`):
+  proxy-4 -0.7%, proxy-6 -0.4% (static_cam22 -1.1/-1.3%, crowd -0.3/-0.6,
+  bodycam worst-1% Y -6.7%), TRAIN **BETTER, J_real -0.5%** (full -0.4%,
+  low -0.7%; PSNR-YUV -0.3, NEG -0.5, MS-SSIM -0.4, worst-1% Y -0.5;
+  static -1.7% / -2.6%, static_otw_homes432 -2.9% / -4.3%, lowlight
+  -0.5%, texture +0.1%), 7/18 clips worse on J full (all within +0.3%),
+  no guard, periodic-key pulse within noise. VAL (`isp5-val.log`, 11
+  natural clips, full gate): **BETTER, J_real -0.3%** (full -0.3%, low
+  -0.4%; static -1.5% / -1.7%, crowd -0.4%, lowlight -0.3%, bodycam -0.2%,
+  pan +0.9% / +0.8%; worst-1% NEG -1.1%), no guard, periodic-key pulse
+  +0.03 dB. Long GOP (`longgop-isp5.log`, 900 f, one key, CBR 300, Y by
+  thirds): pan_bdd 33.02/28.12/31.35 vs 33.04/28.13/31.36, chirla
+  36.81/38.46/37.93 vs 36.98/38.50/37.97 (its key is cheaper and a
+  little softer; the gap closes, no drift). **Adopted in Default**
+  (`DEFAULT_PARAMS` `vvc.isp` 1; VVC Fast keeps 0, not screened at k 0.6).
+- Where ISP wins (diagnostic, one key at CBR 300): 15-20% of the tried
+  16/32 CUs (static_cam22 302 of 1497, horizontal and vertical alike;
+  homes432 mostly horizontal), saving 2-4% of those CUs' RD cost.
+- **Tried**: the rectangular inverse DCT as a separable scalar product
+  instead of the zero-padded square (exact, fewer multiplies) cost more x86
+  instructions than the AVX2 square kernels: dropped. A SIMD rectangular
+  inverse/forward DCT is what would make `vvc.isp_inter` (and MTT) cheap.
+
 ## vvc-fast (2026-11-10 night): P-frame intra outside intra-dense pictures, VVC Fast
 
 Worktree `~/nanocodec-data/worktrees/vvc-fast`, frozen binaries and logs in

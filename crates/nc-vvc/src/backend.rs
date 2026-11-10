@@ -331,6 +331,16 @@ impl CodecBackend for VvcBackend {
         ("quant.trellis", 1.0),
         ("quant.trellis_chroma", 0.0),
         ("vvc.trellis_key_lambda_scale", 0.5),
+        // Intra sub-partitions of 16x16 and 32x32 intra CUs, searched on key
+        // pictures (`isp.rs`). Staged J_real (k 0.1, dCPU +0.5%: x86 tune
+        // cost +0.64%, key +26.6%; Jetson user time +0.3%): TRAIN BETTER,
+        // J_real -0.5% (full -0.4%, low -0.7%; static -1.7% / -2.6%,
+        // static_otw_homes432 -2.9%), no guard. VAL (11 clips): BETTER,
+        // J_real -0.3% (full -0.3%, low -0.4%; static -1.5%, pan +0.9%), no
+        // guard, periodic-key pulse +0.03 dB. Long GOP (900 f, one key): no
+        // drift (chirla -0.17 / -0.04 / -0.04 dB by thirds, pan_bdd -0.01).
+        // docs/handoff/vvc.md "vvc-quality3".
+        ("vvc.isp", 1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
