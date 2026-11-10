@@ -409,6 +409,8 @@ pub(crate) trait U8FilterLanes: Copy {
     /// Two's-complement negation of the lanes (as `i8`) where `mask` is all
     /// ones; the others unchanged.
     fn negate_where(self, mask: Self) -> Self;
+    /// Lane-wise wrapping sum.
+    fn add_wrapping(self, other: Self) -> Self;
     /// All sums zero.
     fn acc_zero() -> Self::Acc;
     /// `acc + weight * self`, the lanes read as `i8`.

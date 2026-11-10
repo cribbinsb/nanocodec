@@ -7,9 +7,9 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::aarch64::{
-    int16x8_t, uint8x16_t, vabdq_u8, vaddq_s16, vcgtq_u8, vcltzq_s16, vcombine_u8, vcreate_u8,
-    vdup_n_s8, vdupq_n_s8, vdupq_n_s16, vdupq_n_u8, veorq_u8, vget_high_u8, vget_low_s8,
-    vget_low_u8, vgetq_lane_u32, vld1_u8, vmaxq_u8, vminq_u8, vmlal_high_s8, vmlal_s8,
+    int16x8_t, uint8x16_t, vabdq_u8, vaddq_s16, vaddq_u8, vcgtq_u8, vcltzq_s16, vcombine_u8,
+    vcreate_u8, vdup_n_s8, vdupq_n_s8, vdupq_n_s16, vdupq_n_u8, veorq_u8, vget_high_u8,
+    vget_low_s8, vget_low_u8, vgetq_lane_u32, vld1_u8, vmaxq_u8, vminq_u8, vmlal_high_s8, vmlal_s8,
     vmovl_high_u8, vmovl_u8, vqmovun_high_s16, vqmovun_s16, vqsubq_u8, vreinterpretq_s8_u8,
     vreinterpretq_s16_u16, vreinterpretq_u8_s8, vreinterpretq_u32_u8, vshlq_u8, vshrq_n_s16,
     vst1_u8, vsubq_u8,
@@ -139,6 +139,12 @@ impl U8FilterLanes for U8x16 {
     fn negate_where(self, mask: Self) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vsubq_u8(veorq_u8(self.0, mask.0), mask.0)) }
+    }
+
+    #[inline(always)]
+    fn add_wrapping(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vaddq_u8(self.0, other.0)) }
     }
 
     #[inline(always)]

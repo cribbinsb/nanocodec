@@ -84,8 +84,8 @@ fn constrain<V: U8FilterLanes>(p: V, x: V, strength: V, shift: V) -> V {
         .negate_where(x.gt(p))
 }
 
-/// The two taps at `±(dr, dc)` from the rows at window row `row`: their
-/// weighted constrained differences added to `acc`, and the clipping range
+/// The two taps at `±(dr, dc)` from the rows at window row `row`: the sum
+/// of their constrained differences (as `i8`), and the clipping range
 /// widened.
 #[allow(
     clippy::inline_always,
@@ -100,10 +100,8 @@ fn tap_pair<V: U8FilterLanes, const N: usize, const S: usize>(
     x: V,
     strength: V,
     shift: V,
-    weight: i8,
-    acc: V::Acc,
     range: Option<&mut (V, V)>,
-) -> V::Acc {
+) -> V {
     let at = |r: isize, c: isize| {
         (
             row.wrapping_add_signed(r),
@@ -118,8 +116,7 @@ fn tap_pair<V: U8FilterLanes, const N: usize, const S: usize>(
         *lo = lo.min(p0).min(p1);
         *hi = hi.max(p0).max(p1);
     }
-    let acc = V::acc_mla(acc, constrain(p0, x, strength, shift), weight);
-    V::acc_mla(acc, constrain(p1, x, strength, shift), weight)
+    constrain(p0, x, strength, shift).add_wrapping(constrain(p1, x, strength, shift))
 }
 
 /// Filter one `N`-square interior block in direction `DIR`. `origin`
@@ -158,36 +155,46 @@ pub(crate) unsafe fn filter<
         let x = window.load::<V, N>(row, CDEF_PADDING);
         let mut range = (x, x);
         let mut acc = V::acc_zero();
+        // Taps of one weight are summed as bytes before their one multiply:
+        // a constrained difference is at most its strength (15 primary, 4
+        // secondary), so the two primary taps of a weight sum to at most 30
+        // and the four secondary ones to 16, within `i8`.
         if USE_PRI {
             for k in 0..2 {
-                acc = tap_pair::<V, N, S>(
+                let taps = tap_pair::<V, N, S>(
                     window,
                     row,
                     pri_dir[k],
                     x,
                     pri,
                     pri_shift,
-                    pri_weights[k],
-                    acc,
                     clip.then_some(&mut range),
                 );
+                acc = V::acc_mla(acc, taps, pri_weights[k]);
             }
         }
         if USE_SEC {
             for (k, &weight) in SEC_WEIGHTS.iter().enumerate() {
-                for dirs in &sec_dirs {
-                    acc = tap_pair::<V, N, S>(
-                        window,
-                        row,
-                        dirs[k],
-                        x,
-                        sec,
-                        sec_shift,
-                        weight,
-                        acc,
-                        clip.then_some(&mut range),
-                    );
-                }
+                let [first, second] = sec_dirs.map(|dirs| dirs[k]);
+                let taps = tap_pair::<V, N, S>(
+                    window,
+                    row,
+                    first,
+                    x,
+                    sec,
+                    sec_shift,
+                    clip.then_some(&mut range),
+                )
+                .add_wrapping(tap_pair::<V, N, S>(
+                    window,
+                    row,
+                    second,
+                    x,
+                    sec,
+                    sec_shift,
+                    clip.then_some(&mut range),
+                ));
+                acc = V::acc_mla(acc, taps, weight);
             }
         }
         let mut y = x.add_rounded(acc);
