@@ -2274,6 +2274,93 @@ Jetson (all eight states, no INF tests). Even all of these together are
 unlikely to reach the ~+10% the CPU target asks for; TCQ looks like a
 Default-quality tool only if Mark accepts ~+25-30% P CPU.
 
+## Exact CPU cuts, branch `av2-cpu2` (2026-11-10)
+
+Scripts: `~/nanocodec-data/work/av2-cpu2/tools/` (`jbuild.sh NAME` Jetson
+build of the worktree to `nc-NAME`/`ca-NAME`; `jab.sh ROUNDS CODEC BIN...`
+jperf Default encode crowd / bodycam_bc1 / static_cam22 720p 60 f CBR 600
+1000 ms; `jdec.sh` jperf decode; `jratio.sh BIN ROUNDS FRAMES KBPS...`
+(`BUF=` buffer ms) rate-matched AV2/AV1 plus an AV2 + TCQ prune 5 arm;
+`cgab.sh`, `cgratio.sh` x86 callgrind; `ident6.sh` six-codec identity;
+`gatelist.sh` 15-point three-decoder gate; `jcat.py` per-stage perf diff).
+Landed 316f5cb7, every commit byte-identical (ident6, gate recon = ours =
+avmdec = dav2d 15/15, checkasm AVX2 and NEON):
+
+| Commit | Change | x86 callgrind 31 f (crowd / bodycam / static) | Jetson cycles |
+|---|---|---|---|
+| 9f5abfe8 | `I32Lanes::mul_add4`: AV2 DCT dot products four constants at a time (NEON `mla` by element of one loaded constant vector instead of a broadcast load per product) | NEON only | instructions -2.3/-2.9/-3.8 %, cycles ~-0.5 % |
+| b7ccccf6 | DC-only `DCT_DCT` transforms (a quarter of the reconstructions) add one constant residual (`Av2TxSize::inverse_dc_residual`), encoder and decoder | -0.88 / -1.17 / -0.61 % | with the above -1.3 / -2.2 / -1.8 % |
+| b80d876f | CDEF filtering after the search reads the search's unfiltered plane copies (one copy per frame, not two) | ~0 | (below) |
+| 796209be | `transform::quantize` via `quantize_from` (no copy), no end-of-block pass when nothing is nonzero | -0.30 / -0.29 / -0.45 % | (below) |
+| d1119925 | a recording entropy writer (CDEF search, the Default) codes nothing live: `replay` codes the tile from the log | -1.30 / -1.08 / -1.53 % | the three together -1.7 / -1.8 / -1.9 % |
+| 316f5cb7 | dequantize only the square the inverse DCT reads (`Av2TxSize::inverse_read_side`: the nonzero corner in whole 8-wide tiles; checkasm fills the rest with garbage) | -0.18 / -0.30 / -0.07 % | -0.6 / -0.95 / -0.5 % |
+
+All together, Jetson jperf (60 f CBR 600 incl. the key): encode cycles
+**-3.6 / -4.9 / -4.1 %** (instructions -4.9 / -5.9 / -6.3 %); decode of
+our CBR 600 / 1200 streams -1.2 / -1.9 % (the DC path and the square
+dequantization serve the decoder too).
+
+**The NEON transforms are bound by the vector multiplier.** Microbenchmark
+on the Orin (8 independent chains): `mla.4s`, `smlal` (16x16->32) and
+`mla.8h` by element each issue one per cycle, `sdot` and `add` two. So
+16-bit operands buy nothing for AV2's 32-bit products (`smlal` is no
+faster than `mla.4s`); only fewer multiplies or `sdot` (i8 x i8, 16 MACs)
+would. The integer DCT matrices are i8, but the residuals (9 bits) and the
+second pass (17+ bits) are not: `sdot` would need two or three byte
+planes per input and a full matrix product instead of the butterflies,
+for at most ~25 % of the transform's time. Not attempted.
+
+**Real-use regression found: the inter re-code ceiling at the CLI's
+default buffer.** `rate.recode_overflow_inter` 1.1 (c4c787c4, AV2 only)
+re-codes inter frames past 1.1 buffers. With the 1000 ms buffer of the
+eval harness and `jab.sh` it never fires on crowd or bodycam (callgrind
+identical to `=0`), but at the CLI default `--buffer-ms 500` it re-codes
+26 of 150 crowd frames at CBR 600: x86 callgrind 31 f **+22 %**
+(6.84G vs 5.62G with `=0`), Jetson 150 f crowd +22 % cycles against a
+build without it. Ratios measured without `--buffer-ms` (`jratio.sh` of
+`av2-cpu6`, the brief's ~1.38-1.41) are not comparable before and after
+c4c787c4: at 500 ms the Jetson ratio is now ~1.70 at the base and 1.66
+after these cuts. Owner of the rate-control decision: the coordinator /
+AV2 quality agent (a cheaper re-code, a larger default buffer, or keeping
+it as the price of compliance).
+
+Tried and dropped: the CDEF search measuring units the candidate leaves
+alone from one unfiltered error each, instead of refreshing the measured
+rows of the trial plane per candidate (x86 +0.1 %, Jetson +0.0..+0.3 %:
+the row copies are cheap next to the per-unit branch); a forward-transform
+memo (the same residual is transformed again in 24 % of 4x4, 7 % of 8x8,
+5 % of 16x16, 3 % of 32x32 and 1 % of 64x64 trials: too few large ones).
+
+**Ratio after these cuts** (rate-matched vs AV1 Default, crowd_mot17_09
+720p, `--intra-period 300 --buffer-ms 1000`; same binary for both codecs):
+
+| Build | Jetson 150 f, 3 rounds, core 3: 300 / 600 / 1200 | x86 callgrind 60 f | AV2 + TCQ prune 5 vs AV2, Jetson |
+|---|---|---|---|
+| 0aab43bf (session start) | 1.367 / 1.422 / 1.414 | 1.284 / 1.320 / 1.324 | +28.6 / +51.8 / +87.2 % |
+| 316f5cb7 | 1.318 / 1.375 / 1.367 | 1.250 / 1.284 / 1.290 | +30.0 / +54.7 / +91.5 % |
+
+Weighted 2:1 **~1.33x** (from ~1.37x). TCQ's own cost did not shrink
+(+17.9 -> +18.2 ms per frame at CBR 600: none of these cuts touch the TCQ
+luma path), so against the cheaper base its share grew by ~3 %: the
+prune-5 TRAIN J of +0.6 at `--dcpu 35` becomes ~+0.7 at the same quality.
+Rate-matched over 150 frames TCQ costs far more on the Jetson than the
+60-frame CBR 600 jperf figure (+31 / +40 %, key included) the TRAIN screen
+was costed with: +30 % at 300, +55 % at 600, +92 % at 1200 kbps (it grows
+with the coded coefficients). Costed that way (Jetson mean ~+59 %, x86
+~+35 %, 2:1 weighted ~+51 %) prune 5 is J ~+2 at k 0.1: TCQ needs its
+trial cost cut by well over half before a re-screen.
+
+Where it stands (Jetson perf, bodycam_bc1 60 f CBR 600, AV2 at 316f5cb7
+minus AV1, in % of AV1's samples): forward transforms +8.2 (forward32
+alone 5.9 % of AV2: multiplier-bound, see above), coefficient walks +8.1,
+quantizer and trellis +6.6, inverse transforms +5.1, MC +5.0 and memcpy
++4.9 (64x64 leaves and more trials), variance +3.8, CDEF +3.3, MV
+candidates +3.2; mode decision -4.7. The remaining gap is the trial count
+(more and larger transforms per block than AV1), not missing kernels:
+exact levers above ~0.5 % are gone. Next: near-exact screens of fewer
+trials (e.g. `av2.trial_distortion` behind a quantizer gate), and the
+re-code ceiling decision above.
+
 ## Gotchas
 
 - Engine vectors are quarter-sample (x, y); AV2 vectors are eighth-sample (row, col): multiply by two.
