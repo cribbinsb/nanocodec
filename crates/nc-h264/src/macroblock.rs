@@ -974,14 +974,13 @@ pub fn reconstruct_macroblock(
     let (luma_q, chroma_q) = quantizers.for_kind(res.kind);
     // I_NxN luma was already reconstructed block by block while it was coded.
     if !res.kind.is_intra_nxn() {
-        let plane = recon.plane_mut(PlaneIndex::Y);
-        copy_prediction::<MB>(plane, (x, y), &pred.luma);
-        add_luma_residual(dsp, plane, (x, y), res, luma_q);
+        let mut dst = block_mut(recon.plane_mut(PlaneIndex::Y), (x, y), MB);
+        copy_square::<MB>(&mut dst, &pred.luma, MB);
+        add_luma_residual(dsp, &mut dst, res, luma_q);
     }
     for (c, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        let plane = recon.plane_mut(plane);
-        let pos = (x / 2, y / 2);
-        copy_prediction::<MB_CHROMA>(plane, pos, &pred.chroma[c]);
+        let mut dst = block_mut(recon.plane_mut(plane), (x / 2, y / 2), MB_CHROMA);
+        copy_square::<MB_CHROMA>(&mut dst, &pred.chroma[c], MB_CHROMA);
         if res.cbp_chroma == CBP_CHROMA_NONE {
             continue;
         }
@@ -992,7 +991,6 @@ pub fn reconstruct_macroblock(
             &NO_CHROMA_AC
         };
         let dc = dsp.h264_dequantize_chroma_dc(&res.chroma_dc[c], chroma_q);
-        let mut dst = block_mut(plane, pos, MB_CHROMA);
         dsp.h264_add_inverse_4x4(ac, Some(&dc), chroma_q, MB_CHROMA / 4, &mut dst);
     }
 }
@@ -1001,14 +999,8 @@ pub fn reconstruct_macroblock(
 const NO_CHROMA_AC: [[i32; 16]; 4] = [[0; 16]; 4];
 
 /// Add the coded luma residual of `res` (not `I_NxN`) to the prediction in
-/// the macroblock of `plane` at `(x, y)`.
-fn add_luma_residual(
-    dsp: &Dsp,
-    plane: &mut Plane,
-    (x, y): (usize, usize),
-    res: &Residual,
-    q: &H264Quantizer,
-) {
+/// the macroblock `dst`.
+fn add_luma_residual(dsp: &Dsp, dst: &mut PlaneViewMut<'_>, res: &Residual, q: &H264Quantizer) {
     if res.cbp_luma == 0 && res.kind != ResidualKind::Intra16x16 {
         return; // no luma levels
     }
@@ -1016,24 +1008,23 @@ fn add_luma_residual(
         ResidualKind::Inter8x8 => {
             for (b8, levels) in res.luma_8x8.iter().enumerate() {
                 if res.cbp_luma & (1 << b8) != 0 {
-                    let pos = (x + 8 * (b8 % 2), y + 8 * (b8 / 2));
-                    dsp.h264_add_inverse_8x8(levels, q, &mut block_mut(plane, pos, 8));
+                    let mut quadrant = dst
+                        .sub_view_mut(8 * (b8 % 2), 8 * (b8 / 2), 8, 8)
+                        .expect("quadrant inside the macroblock");
+                    dsp.h264_add_inverse_8x8(levels, q, &mut quadrant);
                 }
             }
         }
         ResidualKind::Intra16x16 => {
             let dc = dsp.h264_dequantize_luma_dc(&res.luma_dc, q);
-            let mut dst = block_mut(plane, (x, y), MB);
-            dsp.h264_add_inverse_4x4(&res.luma, Some(&dc), q, MB / 4, &mut dst);
+            dsp.h264_add_inverse_4x4(&res.luma, Some(&dc), q, MB / 4, dst);
         }
-        _ => {
-            let mut dst = block_mut(plane, (x, y), MB);
-            dsp.h264_add_inverse_4x4(&res.luma, None, q, MB / 4, &mut dst);
-        }
+        _ => dsp.h264_add_inverse_4x4(&res.luma, None, q, MB / 4, dst),
     }
 }
 
 /// The `n` x `n` block of `plane` at `pos`, writable.
+#[inline]
 fn block_mut(plane: &mut Plane, pos: (usize, usize), n: usize) -> PlaneViewMut<'_> {
     plane
         .region_mut(pos.0 as isize, pos.1 as isize, n, n)

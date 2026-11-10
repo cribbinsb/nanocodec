@@ -218,6 +218,23 @@ impl<'a> PlaneViewMut<'a> {
         }
     }
 
+    /// The `width` x `height` window at (`x`, `y`) inside this view,
+    /// writable, or `None` if it does not fit.
+    #[must_use]
+    pub fn sub_view_mut(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+    ) -> Option<PlaneViewMut<'_>> {
+        if x + width > self.width || y + height > self.height {
+            return None;
+        }
+        let start = y * self.stride + x;
+        PlaneViewMut::new(self.data.get_mut(start..)?, self.stride, width, height)
+    }
+
     /// Copy `src` into this window. Both must have the same size.
     pub fn copy_from(&mut self, src: &PlaneView<'_>) {
         assert_eq!(
