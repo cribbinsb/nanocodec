@@ -17,7 +17,7 @@ use crate::alf_aps::{CLASSES, Gram, SignalledFilters, Units};
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{Picture, PlaneIndex, PlaneView, decode::Result};
 use nc_dsp::{
-    Dsp, VVC_ALF_BLOCK as BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_REACH,
+    Dsp, Moments, VVC_ALF_BLOCK as BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_REACH,
     VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS as TAPS,
     VVC_ALF_TRANSPOSES, vvc_alf_gram_index,
 };
@@ -572,6 +572,7 @@ impl Analysis<'_> {
             self.height,
         )
         .expect("the padded picture");
+        let mut moments = Vec::new();
         ctbs(self.width, self.height, self.ctu)
             .zip(statistics)
             .map(|(ctb, statistics)| {
@@ -585,8 +586,8 @@ impl Analysis<'_> {
                 // PSNR by smoothing (bodycam_antare_0815 at 105 kbps: Y
                 // +0.3..0.8 dB, NEG −2..−6 per frame at equal bits).
                 let detail = if detail_weight > 0. {
-                    let lost = ac_energy(self.dsp, &unfiltered, ctb)
-                        .saturating_sub(ac_energy(self.dsp, &output, ctb));
+                    let lost = ac_energy(self.dsp, &unfiltered, ctb, &mut moments)
+                        .saturating_sub(ac_energy(self.dsp, &output, ctb, &mut moments));
                     detail_weight * lost as f64
                 } else {
                     0.
@@ -1080,21 +1081,32 @@ fn region_sse(
 }
 
 /// The AC energy (`n · variance` of each 8x8 block, summed) of `view` over
-/// the rectangle `(x0, y0, width, height)` (sides multiples of 8).
-fn ac_energy(dsp: &Dsp, view: &PlaneView<'_>, (x0, y0, width, height): Ctb) -> u64 {
-    let size = nc_dsp::BlockSize::new(ENERGY_BLOCK, ENERGY_BLOCK).expect("8x8");
+/// the rectangle `(x0, y0, width, height)` (sides multiples of 8), from the
+/// blocks' moments one row of blocks per kernel call.
+fn ac_energy(
+    dsp: &Dsp,
+    view: &PlaneView<'_>,
+    (x0, y0, width, height): Ctb,
+    moments: &mut Vec<Moments>,
+) -> u64 {
+    moments.resize(width / ENERGY_BLOCK, Moments::default());
     let mut energy = 0;
     for y in (y0..y0 + height).step_by(ENERGY_BLOCK) {
-        for x in (x0..x0 + width).step_by(ENERGY_BLOCK) {
-            let block = view
-                .sub_view(x, y, ENERGY_BLOCK, ENERGY_BLOCK)
-                .expect("inside the picture");
-            let area = (ENERGY_BLOCK * ENERGY_BLOCK) as u32;
-            energy += u64::from(dsp.block_sums(size, &block).n_variance(area));
-        }
+        let row = view
+            .sub_view(x0, y, width, ENERGY_BLOCK)
+            .expect("inside the picture");
+        dsp.moments_8x8_row(&row, moments);
+        // `sum_sq − ⌊sum² / 64⌋`, as `Variance::n_variance` of the block.
+        energy += moments
+            .iter()
+            .map(|m| u64::from(m.sum_sq) - u64::from(m.sum) * u64::from(m.sum) / ENERGY_AREA)
+            .sum::<u64>();
     }
     energy
 }
+
+/// Samples of an [`ac_energy`] block.
+const ENERGY_AREA: u64 = (ENERGY_BLOCK * ENERGY_BLOCK) as u64;
 
 /// The block side of [`ac_energy`].
 const ENERGY_BLOCK: usize = 8;
