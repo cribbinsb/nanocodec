@@ -33,7 +33,7 @@ use crate::macroblock::{
 use crate::mbinfo::{MbInfo, MbPartition, Neighbours};
 use crate::mbqp::QpTracker;
 use crate::mc::{McKernels, whole_sample_macroblock};
-use crate::mvpred::{predict_mv, skip_mv_from};
+use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::params::{
     StreamParams, idr_slice_header, p_slice_header, picture_parameter_set, sequence_parameter_set,
 };
@@ -484,11 +484,6 @@ fn restore_luma(picture: &mut Picture, (x, y): (usize, usize), luma: &[u8; MB_SI
     for (r, row) in luma.as_chunks::<MB_SIZE>().0.iter().enumerate() {
         region.row_mut(r).copy_from_slice(row);
     }
-}
-
-/// The predicted vector of a 16x16 partition predicting from `ref_idx`.
-fn predict_16x16(nb: &Neighbours<'_>, ref_idx: u8) -> Mv {
-    predict_mv(nb, &[None; 4], MbPartition::P16x16, 0, ref_idx)
 }
 
 /// `ref_idx_l0` of the engine's reference choice (`references.rs`: the

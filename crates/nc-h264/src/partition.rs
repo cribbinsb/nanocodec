@@ -47,19 +47,21 @@ pub struct SplitSearch {
     /// so skipping saves the search where the quadrant agrees with it.
     pub refine_mv16: bool,
 }
-/// Estimated bits of one `mvd` component (UEG3 binarization with sign).
+/// Estimated bits of one `mvd` component (UEG3 binarization with sign):
+/// `|d| + 1` prefix bins below `uCoff` 9, else 9 prefix bins and a 3rd-order
+/// Exp-Golomb suffix of `2 · log2((|d| - 9) / 8 + 1) + 4` bins; plus the
+/// sign. Small whole numbers, so counted in integers.
 pub fn mvd_bits(d: i32) -> f32 {
+    const PREFIX_MAX: u32 = 9;
     let a = d.unsigned_abs();
-    if a == 0 {
-        return 1.0;
-    }
-    let prefix = a.min(9) as f32 + if a < 9 { 1.0 } else { 0.0 };
-    let suffix = if a >= 9 {
-        2.0 * ((a - 9) / 8 + 1).ilog2() as f32 + 4.0
+    let bins = if a == 0 {
+        1
+    } else if a < PREFIX_MAX {
+        a + 2
     } else {
-        0.0
+        PREFIX_MAX + 2 * ((a - PREFIX_MAX) / 8 + 1).ilog2() + 4 + 1
     };
-    prefix + suffix + 1.0 // sign
+    bins as f32
 }
 
 /// Bits of vector `mv` predicted by `pred`.

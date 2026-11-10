@@ -88,9 +88,9 @@ pub fn predict_mv(
     let (x8, y8, w8) = (x8 as isize, y8 as isize, w8 as isize);
     let at = |qx, qy| neighbour_at(nb, own, ref_idx, qx, qy);
     let a = at(x8 - 1, y8);
-    let mut b = at(x8, y8 - 1);
+    let b = at(x8, y8 - 1);
     // C is replaced by D when C is not available (§6.4.11.7).
-    let mut c = match at(x8 + w8, y8 - 1) {
+    let c = match at(x8 + w8, y8 - 1) {
         Neighbour::Unavailable => at(x8 - 1, y8 - 1),
         n => n,
     };
@@ -104,18 +104,39 @@ pub fn predict_mv(
     if let Some(n) = directional.filter(|n| n.has_ref(ref_idx)) {
         return n.mv();
     }
+    median_prediction(a, b, c, ref_idx)
+}
+
+/// The predicted vector of a `P_L0_16x16` partition predicting from
+/// `ref_idx`: [`predict_mv`] for that shape, with its neighbours A (left),
+/// B (above) and C (above right, else D above left) read straight from the
+/// neighbouring macroblocks. Mode decision asks for it for most
+/// macroblocks; the general form spent most of its time locating the
+/// neighbours.
+pub fn predict_16x16(nb: &Neighbours<'_>, ref_idx: u8) -> Mv {
+    let a = Neighbour::of(nb.left, 1, 0);
+    let b = Neighbour::of(nb.above, 0, 1);
+    let c = match nb.above_right {
+        Some(_) => Neighbour::of(nb.above_right, 0, 1),
+        None => Neighbour::of(nb.above_left, 1, 1),
+    };
+    median_prediction(a, b, c, ref_idx)
+}
+
+/// The prediction from neighbours A, B and C once no directional rule
+/// applies (§8.4.1.3, §8.4.1.3.1): the one neighbour using `ref_idx` if
+/// exactly one does, otherwise the component-wise median.
+fn median_prediction(a: Neighbour, mut b: Neighbour, mut c: Neighbour, ref_idx: u8) -> Mv {
     // Only A available: B and C take A's values (§8.4.1.3.1).
     if b == Neighbour::Unavailable && c == Neighbour::Unavailable && a != Neighbour::Unavailable {
         b = a;
         c = a;
     }
-    let with_ref = [a, b, c].iter().filter(|n| n.has_ref(ref_idx)).count();
-    if with_ref == 1 {
-        return [a, b, c]
-            .into_iter()
-            .find(|n| n.has_ref(ref_idx))
-            .expect("counted one")
-            .mv();
+    match [a, b, c].map(|n| n.has_ref(ref_idx)) {
+        [true, false, false] => return a.mv(),
+        [false, true, false] => return b.mv(),
+        [false, false, true] => return c.mv(),
+        _ => {}
     }
     let (a, b, c) = (a.mv(), b.mv(), c.mv());
     Mv {
@@ -130,16 +151,15 @@ pub fn predict_mv(
 /// 16x16 predicted vector.
 #[cfg(test)]
 pub fn skip_mv(nb: &Neighbours<'_>) -> Mv {
-    skip_mv_from(nb, || predict_mv(nb, &[None; 4], MbPartition::P16x16, 0, 0))
+    skip_mv_from(nb, || predict_16x16(nb, 0))
 }
 
 /// [`skip_mv`] with the 16x16 predicted vector supplied by `mvp16`, called
 /// only when the skip vector is that prediction (not zero), so an encoder
 /// can compute and keep it lazily.
 pub fn skip_mv_from(nb: &Neighbours<'_>, mvp16: impl FnOnce() -> Mv) -> Mv {
-    let none = [None; 4];
-    let a = neighbour_at(nb, &none, 0, -1, 0);
-    let b = neighbour_at(nb, &none, 0, 0, -1);
+    let a = Neighbour::of(nb.left, 1, 0);
+    let b = Neighbour::of(nb.above, 0, 1);
     if a == Neighbour::Unavailable || b == Neighbour::Unavailable {
         return Mv::ZERO;
     }
@@ -174,7 +194,9 @@ mod tests {
     }
 
     fn predict_16x16(nb: &Neighbours<'_>) -> Mv {
-        predict_mv(nb, &[None; 4], MbPartition::P16x16, 0, 0)
+        let mv = super::predict_16x16(nb, 0);
+        assert_eq!(mv, predict_mv(nb, &[None; 4], MbPartition::P16x16, 0, 0));
+        mv
     }
 
     #[test]
@@ -262,5 +284,47 @@ mod tests {
         );
         // Index 0: two neighbours use it, so the median of all three.
         assert_eq!(predict_16x16(&nb), Mv { x: 8, y: 4 });
+    }
+
+    #[test]
+    fn the_16x16_form_matches_the_general_one() {
+        // Every mix of absent, intra and inter neighbours (index 0 or 1)
+        // with distinct vectors, for both reference indices.
+        let kinds = |k: usize, mv: Mv| -> Option<MbInfo> {
+            let mut m = inter(mv);
+            match k {
+                0 => return None,
+                1 => m.kind = MbKind::Intra16x16,
+                2 => {}
+                _ => m.ref_idx = 1,
+            }
+            Some(m)
+        };
+        for code in 0..4usize.pow(4) {
+            let digit = |n: usize| (code / 4usize.pow(n as u32)) % 4;
+            let mbs: [Option<MbInfo>; 4] = core::array::from_fn(|n| {
+                let v = n as i16;
+                kinds(
+                    digit(n),
+                    Mv {
+                        x: 4 * v - 6,
+                        y: 7 - 3 * v,
+                    },
+                )
+            });
+            let nb = Neighbours {
+                left: mbs[0].as_ref(),
+                above: mbs[1].as_ref(),
+                above_right: mbs[2].as_ref(),
+                above_left: mbs[3].as_ref(),
+            };
+            for ref_idx in 0..2 {
+                assert_eq!(
+                    super::predict_16x16(&nb, ref_idx),
+                    predict_mv(&nb, &[None; 4], MbPartition::P16x16, 0, ref_idx),
+                    "neighbour kinds {code:o}, ref_idx {ref_idx}"
+                );
+            }
+        }
     }
 }
