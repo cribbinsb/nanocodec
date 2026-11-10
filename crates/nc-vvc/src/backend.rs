@@ -53,6 +53,10 @@ nc_encoder::param_group! {
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
         sao_search_interval: 1.0, [1.0, 8.0],
             "SAO classes are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's search interval 4; with vvc.sao_skip_unchanged, all-skip CTUs keep their last classes): higher gathers a quarter of the statistics more often, coarser SAO",
+        alf_stats_row_step: crate::alf::STATS_ROW_STEP as f32, [1.0, 8.0],
+            "with vvc.alf, the encoder's filter statistics sample every Nth row: higher is faster, a coarser set choice",
+        alf_skip_unchanged: 0.0, [0.0, 1.0],
+            "with vvc.alf, 1 leaves ALF off without classification or statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples): faster encode and decode",
         sao_skip_unchanged: 0.0, [0.0, 1.0],
             "1 switches SAO off without statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples; HEVC's hevc.sao_skip_unchanged): faster",
         // On everywhere it tripped the worst-1% NEG guard (proxy-6 +3.6,
@@ -170,6 +174,36 @@ impl SaoSearch {
     }
 }
 
+/// The 16- and 32-point forward DCT: `vvc.fast_forward`'s staged rows, or
+/// exact (fully so under the trellis, which may raise a level the
+/// zero-column skip would have left zero).
+fn forward_mode(params: &VvcParams, trellis: bool) -> nc_dsp::HevcForwardMode {
+    if params.fast_forward >= 0.5 {
+        recon::FAST_FORWARD
+    } else if trellis {
+        nc_dsp::HevcForwardMode::EXACT
+    } else {
+        recon::EXACT_FORWARD
+    }
+}
+
+/// How ALF parameters are searched (`vvc.alf_*`).
+#[derive(Debug, Clone, Copy)]
+struct AlfSearch {
+    /// `vvc.alf_skip_unchanged`: all-skip P-frame CTBs keep ALF off.
+    skip_unchanged: bool,
+    /// `vvc.alf_stats_row_step`.
+    row_step: usize,
+}
+impl AlfSearch {
+    fn new(params: &VvcParams) -> Self {
+        Self {
+            skip_unchanged: params.alf_skip_unchanged >= 0.5,
+            row_step: params.alf_stats_row_step.round() as usize,
+        }
+    }
+}
+
 /// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 or
 /// 64x64 CTUs (`vvc.ctu_size`).
 ///
@@ -202,6 +236,7 @@ pub struct VvcBackend {
     tools: headers::Tools,
     /// Each CTB's luma ALF decision this picture.
     alf: Vec<crate::alf::CtbAlf>,
+    alf_search: AlfSearch,
     /// The predictors of the block the engine is deciding (set by
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
     /// CTU starts): the engine prices many modes of one block on one grid.
@@ -328,13 +363,7 @@ impl CodecBackend for VvcBackend {
             qp: config.quantizer,
             inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
             shave_gap: params.shave_gap.round() as usize,
-            forward: if params.fast_forward >= 0.5 {
-                recon::FAST_FORWARD
-            } else if trellis.is_some() {
-                nc_dsp::HevcForwardMode::EXACT
-            } else {
-                recon::EXACT_FORWARD
-            },
+            forward: forward_mode(&params, trellis.is_some()),
             rounding: Rounding {
                 intra: params.intra_rounding.round() as i32,
                 inter: [
@@ -374,6 +403,7 @@ impl CodecBackend for VvcBackend {
                 alf: params.alf >= 0.5,
             },
             alf: Vec::new(),
+            alf_search: AlfSearch::new(&params),
             current: None,
             cached_luma: None,
             cached_luma_samples: Vec::new(),
@@ -683,8 +713,19 @@ impl CodecBackend for VvcBackend {
         self.alf.clear();
         if self.tools.alf {
             let ctu = self.geometry.ctu_size();
-            let analysis = crate::alf::Analysis::new(&self.dsp, recon, ctu, None);
-            self.alf = analysis.decide(source, self.lambda, &self.contexts);
+            // All-skip P-frame CTBs copy samples their reference already
+            // filtered (`vvc.alf_skip_unchanged`).
+            let skipped =
+                (self.alf_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus());
+            let is_skipped = |ctb: usize| skipped.as_ref().is_some_and(|s| s[ctb]);
+            let analysis = crate::alf::Analysis::new(&self.dsp, recon, ctu, |ctb| !is_skipped(ctb));
+            self.alf = analysis.decide(
+                source,
+                self.lambda,
+                &self.contexts,
+                is_skipped,
+                self.alf_search.row_step,
+            );
             analysis.apply(recon, &self.alf);
         }
     }

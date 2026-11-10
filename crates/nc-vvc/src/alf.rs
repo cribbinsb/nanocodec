@@ -136,8 +136,9 @@ struct Class {
 const PAD: usize = 8;
 /// Columns left of column 0 that the Laplacian kernel's rows start at.
 const LAPLACIAN_LEAD: usize = 3;
-/// Sampling steps (rows, columns) of the encoder's filter statistics.
-const STATS_ROW_STEP: usize = 2;
+/// Sampling steps (rows, columns) of the encoder's filter statistics: the
+/// row step is `vvc.alf_stats_row_step`, by default this.
+pub(crate) const STATS_ROW_STEP: usize = 2;
 /// (The tap-sum kernel samples every `VVC_ALF_SAMPLE_STEP`th column.)
 const STATS_COLUMN_STEP: usize = VVC_ALF_SAMPLE_STEP;
 
@@ -158,13 +159,13 @@ pub(crate) struct Analysis<'a> {
 
 impl<'a> Analysis<'a> {
     /// Analyse the luma of `picture` (`ctu`-sample CTUs): classify the
-    /// blocks of every CTB (`decisions` `None`, for choosing them) or only
-    /// of the CTBs `decisions` enables (for filtering).
+    /// blocks of the CTBs (raster index) `wanted` names: those that may be
+    /// filtered (encoder) or are (decoder).
     pub(crate) fn new(
         dsp: &'a Dsp,
         picture: &Picture,
         ctu: usize,
-        decisions: Option<&[CtbAlf]>,
+        wanted: impl Fn(usize) -> bool,
     ) -> Self {
         let view = picture.plane(PlaneIndex::Y).view();
         let (width, height) = (view.width(), view.height());
@@ -188,7 +189,7 @@ impl<'a> Analysis<'a> {
             block_columns,
             classes: Vec::new(),
         };
-        analysis.classes = analysis.classify(|ctb| decisions.is_none_or(|d| d[ctb].is_some()));
+        analysis.classes = analysis.classify(wanted);
         analysis
     }
 
@@ -363,11 +364,21 @@ impl Analysis<'_> {
     /// Choose each CTB's fixed set (or none) by luma squared error against
     /// `source` plus `lambda` times the signalling bits. The error change
     /// of every set is estimated from per-class statistics of the tap sums
-    /// (sampled every [`STATS_ROW_STEP`] rows and [`STATS_COLUMN_STEP`] columns), as a quadratic in
+    /// (sampled every `row_step`th row and [`STATS_COLUMN_STEP`]th column), as a quadratic in
     /// the coefficients: filtering is linear in them, so one pass serves
     /// all 16 sets. The scaled changes are integers far below 2^53, so
     /// their conversion to `f64` is exact.
-    pub(crate) fn decide(&self, source: &Picture, lambda: f32, contexts: &Contexts) -> Vec<CtbAlf> {
+    ///
+    /// CTBs `skipped` names (raster index; their blocks need not be
+    /// classified) stay off without statistics.
+    pub(crate) fn decide(
+        &self,
+        source: &Picture,
+        lambda: f32,
+        contexts: &Contexts,
+        skipped: impl Fn(usize) -> bool,
+        row_step: usize,
+    ) -> Vec<CtbAlf> {
         let original = source.plane(PlaneIndex::Y).view();
         let columns = self.width.div_ceil(self.ctu);
         let on_bits = contexts
@@ -380,7 +391,11 @@ impl Analysis<'_> {
         let mut samples = Vec::new();
         let mut stats = vec![ClassStatistics::default(); CLASSES];
         for ctb in ctbs(self.width, self.height, self.ctu) {
-            self.statistics(ctb, &original, &mut samples, &mut stats);
+            if skipped(decisions.len()) {
+                decisions.push(None);
+                continue;
+            }
+            self.statistics(ctb, &original, row_step, &mut samples, &mut stats);
             let changes = plan.set_changes(self.dsp, &stats, &weights);
             let index = decisions.len();
             let left = (ctb.0 > 0).then(|| decisions[index - 1]);
@@ -389,7 +404,7 @@ impl Analysis<'_> {
             let mut best = (None, lambda * off_bits[context]);
             for (set, &change) in (0..).zip(&changes) {
                 let change = change as f64 / f64::from(1 << (2 * SHIFT));
-                let cost = change as f32 * (STATS_ROW_STEP * STATS_COLUMN_STEP) as f32
+                let cost = change as f32 * (row_step * STATS_COLUMN_STEP) as f32
                     + lambda * on_bits[context];
                 if cost < best.1 {
                     best = (Some(set), cost);
@@ -409,15 +424,16 @@ impl Analysis<'_> {
         &self,
         (x0, y0, w, h): Ctb,
         original: &PlaneView<'_>,
+        row_step: usize,
         samples: &mut Vec<[i16; VVC_ALF_SAMPLE_LANES]>,
         stats: &mut [ClassStatistics],
     ) {
         for stats in stats.iter_mut() {
             stats.count = 0;
         }
-        let rows = (y0..y0 + h).step_by(STATS_ROW_STEP);
+        let rows = (y0..y0 + h).step_by(row_step);
         for y in rows.clone() {
-            for x in sampled_columns(x0, w, y).step_by(STATS_COLUMN_STEP) {
+            for x in sampled_columns(x0, w, y, row_step).step_by(STATS_COLUMN_STEP) {
                 stats[usize::from(self.class(x, y).index)].count += 1;
             }
         }
@@ -439,7 +455,7 @@ impl Analysis<'_> {
             let (taps, _) = self.tap_rows(y);
             let source = original.row(y);
             // Runs of up to `VVC_ALF_SAMPLES` sampled columns per kernel call.
-            let sampled = sampled_columns(x0, w, y);
+            let sampled = sampled_columns(x0, w, y, row_step);
             for start in sampled.clone().step_by(STATS_COLUMN_STEP * VVC_ALF_SAMPLES) {
                 let count = (sampled.end - start)
                     .div_ceil(STATS_COLUMN_STEP)
@@ -475,10 +491,12 @@ impl Analysis<'_> {
 }
 
 /// The span of CTB columns `x0..x0 + w` from which statistics sample
-/// every [`STATS_COLUMN_STEP`]th column on row `y`: staggered by row pair
-/// so that every block column is sampled.
-fn sampled_columns(x0: usize, w: usize, y: usize) -> std::ops::Range<usize> {
-    let stagger = y / STATS_ROW_STEP % 2 * STATS_ROW_STEP + y / (2 * STATS_ROW_STEP) % 2;
+/// every [`STATS_COLUMN_STEP`]th column on row `y` (of those every
+/// `row_step`th row samples): staggered over sampled rows so that every
+/// column phase is sampled.
+fn sampled_columns(x0: usize, w: usize, y: usize, row_step: usize) -> std::ops::Range<usize> {
+    let row = y / row_step;
+    let stagger = row % 2 * 2 + row / 2 % 2;
     x0 + stagger..x0 + w
 }
 

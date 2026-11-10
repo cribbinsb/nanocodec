@@ -509,7 +509,7 @@ fn decode_slice(
     crate::filter::apply(dsp, &mut picture, &motion, [qp, chroma_qp.map(qp)]);
     crate::sao::apply(dsp, &mut picture, &sao, ctu);
     if alf_decisions.iter().any(Option::is_some) {
-        crate::alf::Analysis::new(dsp, &picture, ctu, Some(&alf_decisions))
+        crate::alf::Analysis::new(dsp, &picture, ctu, |ctb| alf_decisions[ctb].is_some())
             .apply(&mut picture, &alf_decisions);
     }
     Ok((picture, poc))
