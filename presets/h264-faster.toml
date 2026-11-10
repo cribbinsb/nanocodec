@@ -37,8 +37,9 @@ h264.exact_ranking = 0
 # Intra_8x8 (the Default's since 2026-11-10) costs +2.7% P-frame instructions
 # for -0.5% quality: J +1.1 at k 0.6.
 h264.intra8x8 = 0
-# Default's start-up QP cadence and motion gate (qp-cascade) are not yet
-# screened on this preset; its owner screens them (H.264 Default VAL -5.0%,
-# Fast -0.4%), so it keeps the plain cadence until then.
-rate.cadence_startup_period = 0
-rate.cadence_motion_gate = 0
+# Faster keeps Default's start-up QP cadence (base boost 4) and cadence
+# motion gate: J_real (k 0.6, dCPU 0) vs both off: TRAIN proxy-4 BETTER -2.8%
+# (pulse -0.10 dB), VAL BETTER -4.4% (static -20.2%, bodycam +2.6%; pulse
+# +0.07 dB), no guard; long GOP (900 f, one key, CBR 300) chirla Y thirds
+# +0.07 / +0.02 / +0.02 dB, pan_bdd +0.03 / +0.01 / +0.00; x86 instructions
+# -1.7 / -0.1 / +0.2% (static_cam22 / crowd / bodycam).

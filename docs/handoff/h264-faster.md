@@ -198,3 +198,17 @@ settle after the first third.
   -0.02..-0.14 dB more. A preset cannot set the layer count (it is
   `--temporal-layers`, not a parameter), so h264-faster stays flat.
 ## Off-path check (tools/dev/offpath_ab.sh 41378c6e): +0.000% instructions, streams identical, every codec's Default and Fast.
+
+### Start-up QP cadence + motion gate on h264-faster (adopted, 2026-11-10)
+
+The Default's start-up cadence (period 8, base boost 4) and cadence motion
+gate, pinned off here by 8f7f36e0, now apply to h264-faster (pins removed).
+J_real vs both off (k 0.6, dCPU 0, same binary, `work/h264-faster3/screens/su-{train,val}.log`):
+TRAIN proxy-4 BETTER -2.8% (static_cam22 -7.8%, crowd_mot20_02 -2.8%,
+crowd_pp22_027 +0.9%, pan_jaad_0117 +0.8%), pulse -0.10 dB; VAL
+val-proxy-5 BETTER -4.4% (static_otw_homes390 -20.2%, crowd -3.8%,
+lowlight -3.1%, pan +1.1%, bodycam_airport +2.6%), window flicker +0.05 dB,
+no guard, pulse +0.07 dB. Long GOP (900 f, one key, CBR 300, PSNR-YUV per
+third): chirla 38.72 / 40.58 / 39.93 -> 38.79 / 40.59 / 39.95, pan_bdd
+31.31 / 28.08 / 30.15 -> 31.34 / 28.09 / 30.16. x86 instructions (60 f,
+CBR 600): static_cam22 -1.7%, crowd_mot17_09 -0.1%, bodycam_bc1 +0.2%.

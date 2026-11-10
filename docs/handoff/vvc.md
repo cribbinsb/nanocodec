@@ -239,7 +239,7 @@ boost 5**, the pin removed.
 
 **State at the 2026-11-10 session stop (all codecs).** Start-up cadence + motion gate are Default
 in VVC (boost 6), HEVC (6), AV1 (4), H.264 (4) and VP9 (4); in Fast for VVC, HEVC (boost 5), AV1,
-H.264 (h264-fast) and VP9. h264-faster and h264-balanced pin it off until their owner screens it.
+H.264 (h264-fast, h264-faster) and VP9. h264-balanced pins it off until its owner screens it.
 **AV2 not done**: boost 4 staged TRAIN proxy-4 AMBIGUOUS (J -1.7%), proxy-6 AMBIGUOUS (J -1.7%,
 no guard); stopped during the full-TRAIN stage (`logs/av2-su-b4.log`). AV2 boost 6 was never
 screened (chain stopped before it). Next for AV2: rerun `tools/screen.sh av2 su-b4` (staged; the
@@ -257,8 +257,11 @@ BETTER -6.5% (static -22.0%, crowd -7.8%; pulse +0.19 dB); long GOP chirla 37.14
 **H.264 at start-up boost 4 (adopted in Default and Fast).** Boost 6: TRAIN WORSE (worst-1% Y
 +2.4%, lowlight +15.8%). Boost 4: TRAIN BETTER -1.8% (lowlight -5.4%, static -2.6%; pulse -0.06
 dB); VAL BETTER -5.0% (static -22.5%, crowd -4.5%, bodycam +2.2%; pulse +0.05 dB); long GOP chirla
-38.14 -> 38.18, pan_bdd 27.04 -> 27.06; h264-fast (k 0.6, proxy-6) BETTER -0.4%. h264-faster and
-h264-balanced pin it off until their owner screens them.
+38.14 -> 38.18, pan_bdd 27.04 -> 27.06; h264-fast (k 0.6, proxy-6) BETTER -0.4%. h264-faster
+(k 0.6, dCPU 0; h264-faster3 agent): TRAIN proxy-4 BETTER -2.8% (pulse -0.10 dB), VAL BETTER -4.4%
+(static -20.2%, bodycam +2.6%; pulse +0.07 dB), long GOP chirla / pan_bdd no loss (thirds within
++0.00..+0.07 dB), x86 instructions -1.7..+0.2%: adopted (pin removed). h264-balanced pins it off
+until its owner screens it.
 
 **AV1 at start-up boost 4 (adopted in Default; Fast inherits it).** TRAIN (18 clips, staged
 to the full set) BETTER -2.6% (static -5.8%, lowlight -6.1%, crowd -3.1%; worst-1% Y -0.4%, pulse
