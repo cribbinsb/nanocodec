@@ -253,6 +253,54 @@ For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP casca
 flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
 static scaling is what kept it inside the limit here.
 
+## vvc-cpu6 (2026-11-10, worktree `vvc-cpu6`): exact glue, low-frequency forwards
+
+Worktree `~/nanocodec-data/worktrees/vvc-cpu6`, target `targets/vvc-cpu6`; binaries, logs, tools
+in `~/nanocodec-data/work/vvc/cpu6/` (`tools/prof.sh` per-frame callgrind, `tools/toplines.py`
+hottest source lines, `tools/ident.sh A B [F] [CODEC]` identity at Default and Fast,
+`tools/screen.sh`, `tools/costbatch.py`). Jetson: `~/nanocodec-data/work/vvc-cpu6/` (`jbuild.sh
+NAME`, `mkw.sh`, `cyc.sh`, `ident.sh`; `pmp_pc.sh` gdb samples that keep inlined frames when run
+on a `--profile profiling` build: `bins/h0-prof`, samples `pmppc-h0-vvc.txt`).
+
+**Jetson profile at the session start** (6dd4ceec + Astra's deblocking, gdb samples with
+inlined frames, CBR 600, 150 f, three clips; VVC/HEVC 1.77x / 1.76x / 1.53x cycles, about
+1.69x): `encode_block` is 35% of a VVC encode: its quantisation 17% (trellis 4.8%, 32-point
+forward 5.8% = rows 2.7 + columns 3.0, `hevc_quantize_from` 1.9%, `CodedGroups` / sign hiding
+1.4%), P-picture intra directions 5.7%, `recon::store` 4% (of which per-row `memcpy` 1.3%),
+the pairwise merge search 2.9% (its eighth-sample predictions 1.3%), `MotionGrid::record`
+1%. Elsewhere: the engine's prediction variance 8.7% (VVC +4 units over HEVC), ALF exact
+decision filtering 3.4%, ALF statistics 3.2%.
+
+**Landed, exact** (678d1fa1; streams identical x86 and Jetson, Default and Fast): fixed-width
+prediction copies in `recon::store`, row fills of non-affine motion-grid cells, motion choice
+without buffer clones/allocations. x86 tune cost -0.76%; Jetson instructions -1.3 / -1.0 /
+-1.3%, cycles -0.6 / -0.1 / +0.1% (identical HEVC code moved +0.6..0.8%: layout noise).
+VVC/HEVC after it about 1.68x.
+
+**`HevcForwardMode::low_half`** (nc-dsp; separate kernel table entries `hevc_forward_low`, so
+the usual forwards keep their code): the 16/32-point HEVC forward keeps the N/2 lowest
+frequencies per dimension (columns pass only on the low columns, `Line::apply_low` computes
+only the low outputs; proven-zero test over the kept columns only). Tests against every mode
+and across ISAs; checkasm checks `hevc_forward_staged_unless_zero` in random modes (AVX2,
+NEON). Off path: x86 HEVC -0.05%, Jetson instructions +0.13% HEVC / +0.2% VVC (the
+dispatch's mode test, about 10 instructions per call), cycles within noise.
+- `vvc.forward_low32` (32-point; the quantiser then quantises only the upper rows): x86 tune
+  cost -3.7% per frame, Jetson cycles -2.6 / -2.4 / -1.9%. Staged TRAIN, k 0.1, dCPU -2.7%
+  (`logs/screen-low32.log`): proxy-4 -0.8% AMBIGUOUS, proxy-6 -0.0% AMBIGUOUS, TRAIN **BETTER,
+  J_real -0.1%** (full +0.2%, low +0.1%; largest lowlight_city_night +0.7%, bodycam_bc1
+  +0.6%), no guard. VAL and long GOP: see below.
+- `vvc.forward_low16` (16-point, 8 kept): x86 -5.3% alone, -11.6% with low32. Both
+  together, staged TRAIN k 0.1 (`logs/screen-low1632.log`): proxy-4 -1.4% AMBIGUOUS (worst-
+  frame Y guard +2.2), proxy-6 **WORSE** (static class +3.7%, worst-1% Y +4.6 guards): 16x16
+  blocks keep levels above 8 on static content. Off; a candidate for VVC Fast (k 0.6).
+
+**Tried and dropped**: ALF exact decision only on the CTBs the estimate put on the bank
+(patch `alf-exact2.diff` in this session's scratch): x86 -0.56%, most CTBs are on the bank.
+
+**Next**: the trellis on the coded block (4.8%), the pairwise merge ranking (2.9%: predict
+only where the vector's SATD leaves room, or rank by bits first), P intra directions (5.7%),
+ALF statistics; `vvc.forward_low16` for Fast.
+
 ## vvc-cpu5 (2026-11-10, worktree `vvc-cpu5`): the vvc-cpu4 levers as one bundle
 
 Worktree `~/nanocodec-data/worktrees/vvc-cpu5`, target `targets/vvc-cpu5`; binaries, logs and
