@@ -722,10 +722,7 @@ impl CodecBackend for Av1Backend {
             txfm: TxfmContexts::new(2 * config.width.div_ceil(8)),
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
-            grain: GrainState::new(
-                GrainParams::from_overrides(&config.params),
-                config.signal.colour.full_range,
-            ),
+            grain: GrainState::new(GrainParams::from_overrides(&config.params)),
         })
     }
 

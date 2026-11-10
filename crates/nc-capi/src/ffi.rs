@@ -113,7 +113,7 @@ pub struct NcEncoderConfig {
     /// Non-zero: AV1 film grain synthesis; other codecs reject it
     /// (`NC_ERROR_CONFIG`).
     pub film_grain: u8,
-    /// Film grain strength relative to the measured lost texture; 0 = the
+    /// Film grain strength relative to the measured source noise; 0 = the
     /// default.
     pub film_grain_strength: f32,
 }

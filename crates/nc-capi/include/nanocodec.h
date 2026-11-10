@@ -59,7 +59,7 @@ typedef struct nc_encoder_config {
     uint8_t full_range;         /* full-range samples */
     uint8_t timing;             /* header timing: 0 nominal, 1 constant, 2 variable rate */
     uint8_t film_grain;         /* AV1 film grain synthesis; other codecs: NC_ERROR_CONFIG */
-    float film_grain_strength;  /* relative to the measured lost texture; 0 = the default */
+    float film_grain_strength;  /* relative to the measured source noise; 0 = the default */
 } nc_encoder_config;
 
 typedef struct nc_param {

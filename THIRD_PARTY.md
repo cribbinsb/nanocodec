@@ -33,10 +33,11 @@ Used in `crates/nc-av1`:
   `aom_noise_model_get_grain_parameters` (`aom_dsp/noise_model.c`).
 
 Used in `crates/nc-analysis`:
-- `src/grain.rs`: the noise model design of `aom_dsp/noise_model.c` (AR fit
-  of the noise on flat blocks, an extra chroma term on co-located luma
-  noise, noise strength per intensity bin), reimplemented with Yule-Walker
-  equations on the reconstruction's residual.
+- `src/grain.rs`: the noise model design of `aom_dsp/noise_model.c` (source
+  noise against a denoised source on flat blocks found after a plane fit, AR
+  fit of that noise, an extra chroma term on co-located luma noise, noise
+  strength per intensity bin), reimplemented with a 3x3 blur as the
+  denoiser and Yule-Walker equations for the AR fit.
 
 Used in `crates/nc-dsp`:
 - `src/txfm/dct.rs`: the 1-D DCT butterflies (`av1_fdct4..64`,

@@ -1,8 +1,8 @@
 //! Film grain synthesis signalling (AV1 §5.9.30, §7.18.3): the encoder
-//! measures the texture coding removed (`nc_analysis::grain`, source
-//! against the final reconstruction), turns the model into
-//! `film_grain_params()` and codes them, so decoders lay matching grain
-//! over the shown picture. References stay grain-free.
+//! measures the source's noise on flat blocks (`nc_analysis::grain`),
+//! caps it at the noise the final reconstruction lost there, turns the
+//! model into `film_grain_params()` and codes them, so decoders lay
+//! matching grain over the shown picture. References stay grain-free.
 //!
 //! Low delay: every shown frame takes a new `grain_seed` (libaom's
 //! sequence: +3381, skipping 0; `av1/encoder/encoder_utils.c`,
@@ -25,20 +25,24 @@ nc_encoder::param_group! {
         /// PSNR, MS-SSIM and VMAF NEG by construction).
         enable: 0.0, [0.0, 1.0],
             "film grain synthesis: 1 measures the texture coding removed and signals AV1 film grain so decoders re-synthesize it",
-        strength: 0.7, [0.0, 4.0],
-            "synthesized noise level relative to the measured lost texture: lower adds subtler grain",
+        strength: 1.0, [0.0, 4.0],
+            "synthesized noise level relative to the measured source noise: lower adds subtler grain",
         lag: 3.0, [0.0, 3.0],
             "auto-regressive lag of the grain filter (rounded): higher reproduces coarser, more structured texture",
-        flat_activity: 6.0, [0.5, 64.0],
-            "only blocks whose reconstruction steps by less than this many levels per sample are measured: higher also reads blurred detail near edges as grain",
+        flat_structure: 2.0, [0.25, 16.0],
+            "noise is measured only on blocks whose blurred source, less its shading plane, deviates by at most this many levels: higher also reads fine texture as noise",
+        max_kurtosis: 5.0, [3.0, 20.0],
+            "blocks whose fine detail is more heavy-tailed than this (3 is Gaussian noise) are lines or specks, not noise, and are not measured",
+        loss_cap: 1.0, [0.0, 4.0],
+            "grain never exceeds this multiple of the noise coding removed on the measured blocks: at high rates the coded picture keeps the noise itself",
         period: 16.0, [1.0, 64.0],
             "frames between noise measurements (rounded); changed parameters are re-signalled only then",
         smoothing: 0.5, [0.05, 1.0],
             "weight of a new measurement in the running noise statistics: higher follows changes faster",
         chroma: 0.0, [0.0, 1.0],
             "1 also synthesizes chroma grain (with its luma-correlated part); 0 keeps grain luma-only",
-        min_strength: 4.0, [0.0, 32.0],
-            "measured lost-texture standard deviation (8-bit luma levels, peak over intensities) below which no grain is synthesized: the clean-content gate",
+        min_strength: 1.0, [0.0, 32.0],
+            "grain standard deviation to synthesize (source noise capped by the coding loss, 8-bit luma levels, peak over intensities) below which no grain is synthesized: the clean-content gate",
     }
 }
 
@@ -208,7 +212,6 @@ pub struct GrainState {
     params: GrainParams,
     lag: usize,
     period: u64,
-    restricted_range: bool,
     /// Running noise statistics (committed).
     stats: Option<NoiseStats>,
     /// Parameters of the latest measurement (seed 0), `None` when the gate
@@ -238,12 +241,11 @@ struct Planned {
 impl GrainState {
     /// The state for `params`, or `None` when grain synthesis is off.
     #[must_use]
-    pub fn new(params: GrainParams, full_range: bool) -> Option<Self> {
+    pub fn new(params: GrainParams) -> Option<Self> {
         (params.enable >= 0.5).then(|| Self {
             params,
             lag: params.lag.round() as usize,
             period: (params.period.round() as u64).max(1),
-            restricted_range: !full_range,
             stats: None,
             current: None,
             slots: [None; SLOTS],
@@ -269,7 +271,8 @@ impl GrainState {
         let (stats, current) = if measure {
             let settings = MeasureSettings {
                 lag: self.lag,
-                max_activity: self.params.flat_activity,
+                flat_structure: f64::from(self.params.flat_structure),
+                max_kurtosis: f64::from(self.params.max_kurtosis),
                 chroma: self.params.chroma >= 0.5,
             };
             let frame = NoiseStats::measure(source, recon, size, &settings);
@@ -283,7 +286,7 @@ impl GrainState {
             };
             let current = stats
                 .model()
-                .and_then(|m| synthesis_params(&m, &self.params, self.restricted_range));
+                .and_then(|m| synthesis_params(&m, &self.params));
             (Some(stats), current)
         } else {
             (self.stats.clone(), self.current)
@@ -412,22 +415,18 @@ fn mean(strength: &[Option<f64>; INTENSITY_BINS]) -> f64 {
 
 /// `film_grain_params()` for `model` (seed 0), or `None` when its luma
 /// noise is below the gate.
-fn synthesis_params(
-    model: &NoiseModel,
-    params: &GrainParams,
-    restricted_range: bool,
-) -> Option<Av1FilmGrainParams> {
-    // The gate reads the measured loss, so `strength` does not move it.
+fn synthesis_params(model: &NoiseModel, params: &GrainParams) -> Option<Av1FilmGrainParams> {
+    // The gate reads the measured noise (capped by the loss), so
+    // `strength` does not move it.
+    let measured = model.grain_strength(f64::from(params.loss_cap));
     let gate = f64::from(params.min_strength);
-    if peak(&model.strength[0]) < gate.max(f64::MIN_POSITIVE) {
+    if peak(&measured[0]) < gate.max(f64::MIN_POSITIVE) {
         return None;
     }
-    let chroma_on = [1, 2]
-        .map(|c| params.chroma >= 0.5 && peak(&model.strength[c]) >= CHROMA_GATE_FRACTION * gate);
+    let chroma_on =
+        [1, 2].map(|c| params.chroma >= 0.5 && peak(&measured[c]) >= CHROMA_GATE_FRACTION * gate);
     let gain = f64::from(params.strength);
-    let strength = model
-        .strength
-        .map(|plane| plane.map(|s| s.map(|s| s * gain)));
+    let strength = measured.map(|plane| plane.map(|s| s.map(|s| s * gain)));
     let luma_peak = peak(&strength[0]);
 
     // Every coefficient, the chroma luma terms included, shares one shift.
@@ -449,7 +448,10 @@ fn synthesis_params(
         cb_mult: CHROMA_AS_LUMA,
         cr_mult: CHROMA_AS_LUMA,
         overlap: true,
-        clip_to_restricted_range: restricted_range,
+        // Clipping to the restricted range would also clip every source
+        // highlight above 235 on the frames that carry grain, and only on
+        // those: visible flicker on limited-range content that overshoots.
+        clip_to_restricted_range: false,
         ..Av1FilmGrainParams::default()
     };
     // Placeholder points so every template is generated for its gain.
@@ -534,7 +536,9 @@ mod tests {
             lag: 3,
             luma_ar: vec![0.03; 24],
             chroma_ar: [vec![0.02; 25], vec![0.0; 25]],
-            strength,
+            noise: strength,
+            // Coding removed more than the noise: the cap does not bind.
+            loss: strength.map(|plane| plane.map(|s| s.map(|s| 2.0 * s))),
         }
     }
 
@@ -568,13 +572,29 @@ mod tests {
     #[test]
     fn quiet_content_has_no_grain() {
         let mut m = model();
-        m.strength[0] = [Some(0.2); INTENSITY_BINS];
-        assert_eq!(synthesis_params(&m, &params(), true), None);
+        m.noise[0] = [Some(0.2); INTENSITY_BINS];
+        assert_eq!(synthesis_params(&m, &params()), None);
+    }
+
+    #[test]
+    fn grain_is_capped_at_the_noise_coding_removed() {
+        let mut m = model();
+        // A high rate kept most of the noise: only 2 levels were lost at the
+        // bin whose source noise is 4.
+        m.loss[0][5] = Some(2.0);
+        let p = synthesis_params(&m, &params()).expect("grain");
+        let rms = av1_grain_template_rms(&Av1FilmGrainParams { grain_seed: 1, ..p })[0];
+        let shift = u32::from(p.grain_scaling_minus_8) + 8;
+        let level = f64::from(p.y_points.scaling[1]) * rms / f64::from(1u32 << shift);
+        assert!((level - 2.0).abs() < 0.2, "noise level {level}");
+        // Nothing lost anywhere: no grain.
+        m.loss[0] = [Some(0.0); INTENSITY_BINS];
+        assert_eq!(synthesis_params(&m, &params()), None);
     }
 
     #[test]
     fn synthesized_luma_noise_matches_the_target() {
-        let p = synthesis_params(&model(), &params(), true).expect("grain");
+        let p = synthesis_params(&model(), &params()).expect("grain");
         assert_eq!(p.y_points.count, 2);
         assert_eq!(p.cb_points.count, 1);
         assert_eq!(p.cr_points.count, 0);
@@ -587,7 +607,7 @@ mod tests {
 
     #[test]
     fn parameters_round_trip_through_the_syntax_length() {
-        let p = synthesis_params(&model(), &params(), true).expect("grain");
+        let p = synthesis_params(&model(), &params()).expect("grain");
         let mut w = BitWriter::new();
         FrameGrain::New(p).write(&mut w, true);
         w.byte_align_zero();

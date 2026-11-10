@@ -19,19 +19,86 @@ decoder-side complement and touches none of that code. Its
 vegetation but leaves the waterfall as mush. The waterfall is exactly where
 grain helps most, so the two may combine. Not yet measured together.
 
+## Redesign 2026-11-10 (grain-fix): source noise, not coding loss
+
+Mark found the grain far too strong. The coordinator measured midnight_sun
+360p15, frame 30: the added grain was 4.68 RMS at 300 kbps and 2.74 at
+1500 kbps, against ~1.4 RMS of source noise (source − hqdn3d). The first
+design measured the **coding loss** (source − reconstruction) and replaced
+all of it with noise. At low rates that loss is mostly lost structure, so
+the grain grew as the rate fell. The model now follows libaom and measures
+the **source's own noise**, so the bitrate no longer drives it:
+
+- Denoiser: a 3x3 binomial blur of the source. The noise is what the blur
+  removes, measured on flat blocks only.
+- Flat blocks: the blurred 16x16 block, less a fitted shading plane, deviates
+  by at most `grain.flat_structure` (2 levels) plus 0.5 × the block's noise,
+  so that loud noise still counts as flat. The blur residual must also be
+  near Gaussian: kurtosis ≤ `grain.max_kurtosis` (5). Thin twigs against the
+  sky pass the blur as "noise" but are heavy-tailed, and this test rejects
+  them. A gradient-anisotropy test (libaom's) was tried and did not
+  separate them.
+- Per bin: the **median** block variance. With the mean, one textured block
+  that passed the tests (pan, frame 16) decided its bin and the gate.
+- Cap: per bin, grain ≤ `grain.loss_cap` (1) × the noise that coding
+  removed on the same blocks (the source's blur residual less the
+  reconstruction's). At high rates the coded picture keeps the noise, so no
+  grain is added on top of it.
+- Gate: the capped value must reach `grain.min_strength` (now 1 level).
+  `grain.strength` now scales the source noise (default 1, was 0.7).
+- `clip_to_restricted_range` is now 0. With 1, every frame that carried
+  grain also clipped source highlights above 235 (pan's sky is at about 250),
+  and only those frames did, so the highlights flickered.
+
+Model output per clip: per-bin source noise, the hqdn3d estimate for
+comparison, and the grain added at 300 kbps and at the higher rate (dav1d
+with grain vs `--filmgrain 0`, luma RMS over the frame at frame 30 and over
+all 90 frames). Crowd and pan stop at ≤ 50 % of their source bitrate (749 and
+1189 kbps), so their higher rate is 370 / 590 kbps, not 1500.
+
+| clip | source noise, peak bin (ours) | hqdn3d est. | old grain 300 / high | new grain 300 | new grain high |
+|---|---|---|---|---|---|
+| midnight_sun | 1.17 (bins 0.4–1.2) | 1.38 | 4.68 / 2.74 | 0.74 (all 0.76) | 0 (capped/gated) |
+| waterfall | none measurable (no flat area), 2.2–2.7 in the dark bin on some frames | 1.20 | 7.52 / 5.37 | 0 (gated) | 0 |
+| crowd_mot17_09 360p30 | 2.0 (floor; others 0.35–1.6) | 1.36 | 2.85 / 2.65 | 1.22 | 1.20 |
+| pan_jaad_0117 360p30 | 0.57 (sky 0.00) | 1.29 | 3.03 / 2.64 | 0 (gated) | 0 |
+| smoke_sauna | 0.39 | 1.26 | 0 / 0 | 0 | 0 |
+
+- The hqdn3d estimate also counts small-amplitude texture, so it is higher
+  than ours wherever the clip has fine detail.
+- Waterfall now gets no grain: its spray and rocks are texture, not noise.
+  Synthesizing texture where coding smoothed it away needs a different
+  (texture) model, and this design deliberately does not do that.
+- Exactness: every grain stream decodes identically with dav1d, aomdec and
+  ours, and dav1d `--filmgrain 0` matches our `--recon`. Off streams are
+  byte-identical to the previous build.
+- Encoder cost (x86 callgrind, midnight_sun, 30 frames, 300 kbps): grain
+  on is +2.8 % instructions over off (3.379 G vs 3.286 G). The first model
+  cost +0.9 %. The extra cost is the blur split and flatness tests on every
+  16x16 block of each measured frame (key frames, every `grain.period`, and
+  their recodes). Not yet measured on the Jetson.
+
+Crops (2x nearest, frame 30, 300 kbps; source / off / new grain / old
+grain / H.264) are in `~/nanocodec-data/results/av1-grain/crops-fix/`:
+`waterfall_spray_2x.png`, `midnight_sun_foliage_2x.png`, `pan_jaad_2x.png`,
+`crowd_2x.png`. On midnight_sun and crowd the new grain is subtle fine
+noise; the old grain was coarse speckle. On waterfall and pan the new
+output is identical to off.
+
 ## What it does
 
-- `nc_analysis::grain`: a codec-neutral noise model of what coding removed.
-  The noise is `source − reconstruction` (final, after the loop filters) on the
-  16x16 blocks the reconstruction left smooth (mean |gradient| <
-  `grain.flat_activity`), with each block's mean removed. The model has an AR
-  filter (Yule-Walker equations on the noise's autocorrelation, lag ≤ 3), a
-  chroma filter with a luma term, and a noise std per luma intensity bin (8
-  bins). It follows libaom's `noise_model.c` design, reimplemented and
-  attributed. Statistics blend across frames (`grain.smoothing`).
+- `nc_analysis::grain`: a codec-neutral model of the source's noise (see
+  above): the 3x3-blur residual on flat 16x16 blocks, block mean removed.
+  The model has an AR filter (Yule-Walker equations on the noise's
+  autocorrelation, lag ≤ 3), a chroma filter with a luma term, and per luma
+  intensity bin (8 bins) the median noise std and the median std of the
+  noise coding removed. It follows libaom's `noise_model.c` design,
+  reimplemented and attributed. Statistics blend across frames
+  (`grain.smoothing`).
 - `nc_av1::grain`: model → `film_grain_params()` (AV1 §5.9.30):
   - AR coefficients quantised with libaom's shift rule;
-  - scaling points from the target std ÷ the template's measured gain
+  - scaling points from the target std (source noise capped by the loss,
+    times `grain.strength`) ÷ the template's measured gain
     (`nc_dsp::av1_grain_template_rms`, averaged over 2 seeds);
   - chroma scaled as a function of luma (libaom's 128/192/256).
 - Low delay:
@@ -43,13 +110,11 @@ grain helps most, so the two may combine. Not yet measured together.
     temporal layers and LTR stay correct.
 - RECODE: `plan` (in `filter_frame`) derives from committed state, and
   `commit` advances it.
-- Content gate: no grain (`apply_grain = 0`, 1 bit) unless the measured peak
-  luma loss std reaches `grain.min_strength` (4 levels). Measured peaks:
-  - midnight_sun 11.6, waterfall 14.7: grain;
-  - smoke_sauna 1.6, lowlight_pp22 2.7, static_chirla, bodycam_airport: none;
-  - crowd_mot17_09 and pan_jaad_0117 (360p30 at 300 kbps): grain.
-- Defaults when enabled: strength 0.7, lag 3, luma only (`grain.chroma = 0`).
-  Chroma grain at full strength read as colour speckle on waterfall.
+- Content gate: no grain (`apply_grain = 0`, 1 bit) unless the capped
+  luma noise std reaches `grain.min_strength` at some intensity (table above).
+- Defaults when enabled: strength 1, lag 3, luma only (`grain.chroma = 0`).
+  Chroma grain at full strength read as colour speckle on waterfall (old
+  model).
 
 ## Exactness and identity
 
@@ -66,7 +131,9 @@ grain helps most, so the two may combine. Not yet measured together.
   CLI). Separately, cross-check the grain-applied outputs of dav1d, aomdec
   and ours.
 
-## Measurements (360p15 lanczos from the SVT excerpts, 300 kbps CBR, 90 f)
+## Measurements of the first (coding-loss) model, superseded
+
+360p15 lanczos from the SVT excerpts, 300 kbps CBR, 90 f.
 
 VMAF v0.6.1 and PSNR-Y at native size, decoded with grain (dav1d).
 
@@ -158,7 +225,7 @@ SHA-256 `59a0fc8806c010bfb24d3f82d96f81729bc2b443fcacd9efe3ff2e3cf34d06b3`;
 candidate `1920c8bad59070cb515521685495814aaec38c1b9716c060ff051e720a030718`,
 controller/kernel commit `92f2328d`. No timing benchmarks were run.
 
-## Visual verdict (crops in `~/nanocodec-data/results/av1-grain/crops/`)
+## Visual verdict of the first model (crops in `~/nanocodec-data/results/av1-grain/crops/`)
 
 All crops are 2x nearest. Panels: source, off, grain 0.7, (grain 1.0), H.264.
 
@@ -181,10 +248,11 @@ everywhere, so it stays off by default. Mark should look at the crops.
 
 ## Next steps (if Mark wants it)
 
-1. Gate and strength refinement. Measure how stochastic the loss is (its
-   spectral flatness, or the source's local texture at that intensity), not
-   just its size, and lower a bin's strength where most of its blocks are
-   clean (sky).
+1. Done by the redesign above (source noise on flat blocks, median per bin,
+   loss cap). Open: noisy sources (real sensor noise, low light at full
+   resolution) are where the model should earn its keep. The 360p test
+   clips are downscaled and nearly noise-free, so no clip here has
+   exercised it with real grain.
 2. Harness support (above). Then a long-GOP single-key run with grain on,
    for parameter churn and seed behaviour over 900+ frames.
 3. SIMD kernels in nc-dsp, each with a scalar reference and checkasm:

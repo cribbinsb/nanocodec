@@ -345,7 +345,7 @@ fn parse_film_grain(args: &[String]) -> Result<Option<FilmGrainFlag>, String> {
                 strength: Some(strength),
             })),
             _ => Err(format!(
-                "bad --film-grain strength {text} (a positive number; 1 matches the measured lost texture)"
+                "bad --film-grain strength {text} (a positive number; 1 matches the measured source noise)"
             )),
         },
     }

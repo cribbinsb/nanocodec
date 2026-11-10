@@ -1,27 +1,34 @@
-//! Film grain noise model: the stochastic texture a coded picture lost,
-//! described as an auto-regressive (AR) filter and a strength per
+//! Film grain noise model: the source's own noise (sensor noise, film
+//! grain), described as an auto-regressive (AR) filter and a strength per
 //! intensity, for codecs whose decoders re-synthesize grain (AV1 §7.18.3,
 //! AV2, the VVC film grain characteristics SEI).
 //!
-//! The noise is the difference between the source and a grain-free version
-//! of it. Here that version is the encoder's own reconstruction: what the
-//! decoder shows before grain is added, so the model describes exactly the
-//! texture that coding smoothed away (foliage, water spray, sensor noise)
-//! and nothing the coded picture still has. Only blocks the reconstruction
-//! left smooth are measured: there the difference is texture the quantiser
-//! removed, while across edges it is mostly structured coding error
-//! (ringing, displaced edges) that grain cannot stand in for. Each block's
-//! mean difference is removed too: a DC error is not grain.
+//! The noise is measured in the source alone, so its strength does not
+//! depend on the bitrate: it is what a 3x3 binomial blur (the cheapest
+//! real-time denoiser) removes from the source. It is read only on flat
+//! blocks, where the blur removes noise and nothing else: blocks whose
+//! blurred content, once a plane is fitted to remove its shading, is quiet.
+//! Edges, foliage and spray keep structure through the blur, so they are
+//! never counted as noise: grain stands in for noise the coder removed,
+//! not for lost detail. Being a high-pass, the measure keeps the fine
+//! grain that reads as noise and leaves slow, blotchy variation out of the
+//! model.
+//!
+//! On the same blocks the model also measures how much of that noise coding
+//! removed (the source's noise less the coded picture's), so a codec can
+//! cap the grain at it: at high rates the coded picture keeps most of the
+//! noise, and full-strength grain on top would double it.
 //!
 //! The model follows the design of libaom's noise model
-//! (`aom_dsp/noise_model.c`, BSD-2-Clause, see `THIRD_PARTY.md`): an AR fit
-//! of the noise on flat blocks, chroma with one more term on the co-located
-//! luma noise, and a noise strength per intensity bin (chroma strength as a
-//! function of luma, as libaom's). It departs where real time needs it: the
-//! AR filter solves Yule-Walker equations built from the noise's
-//! autocorrelation (one dot product per offset, no per-sample matrix
-//! update), and the grain-free picture is the reconstruction rather than a
-//! Wiener-denoised source.
+//! (`aom_dsp/noise_model.c`, BSD-2-Clause, see `THIRD_PARTY.md`): source
+//! noise against a denoised source on flat blocks (found after a plane fit
+//! removes their shading), an AR fit of that noise, chroma with one more
+//! term on the co-located luma noise, and a noise strength per intensity
+//! bin (chroma strength as a function of luma, as libaom's). It departs
+//! where real time needs it: the denoiser is a fixed 3x3 blur on the
+//! measured blocks (not a Wiener filter over the frame), and the AR filter
+//! solves Yule-Walker equations built from the noise's autocorrelation (one
+//! dot product per offset, no per-sample matrix update).
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 
@@ -49,6 +56,16 @@ const MIN_SAMPLES: f64 = 1024.0;
 /// the solve stable on nearly white or nearly degenerate noise.
 const RIDGE: f64 = 1e-4;
 
+/// Fraction bits of the stored noise samples: the plane-fit residual is not
+/// an integer, and whole levels would add rounding noise (1/12 level²)
+/// comparable to the quiet noise being measured.
+const NOISE_FRACTION_BITS: u32 = 2;
+
+/// Stored noise samples are clamped to ± this (128 levels): a row's
+/// products then fit `i32` for widths up to 8192 (512² · 8192 = 2³¹),
+/// and measured blocks are far quieter than the clamp.
+const NOISE_CLAMP: f64 = 512.0;
+
 /// The AR neighbourhood of lag `lag`: every (row, column) offset above and
 /// left of a sample, rows top to bottom and columns left to right (the
 /// coefficient order of AV1 `ar_coeffs_*`, §7.18.3.3).
@@ -69,19 +86,41 @@ pub struct NoiseModel {
     /// Cb and Cr AR coefficients in [`ar_offsets`] order, then the
     /// coefficient of the co-located luma noise (mean of its 2x2 samples).
     pub chroma_ar: [Vec<f64>; 2],
-    /// Noise standard deviation (8-bit levels) of Y, Cb and Cr per luma
-    /// intensity bin; `None` where too few blocks were measured.
-    pub strength: [[Option<f64>; INTENSITY_BINS]; 3],
+    /// Source noise standard deviation (8-bit levels) of Y, Cb and Cr per
+    /// luma intensity bin; `None` where too few blocks were measured.
+    pub noise: [[Option<f64>; INTENSITY_BINS]; 3],
+    /// Standard deviation of the noise coding removed (the source's noise
+    /// less the coded picture's) on the same blocks, as `noise`.
+    pub loss: [[Option<f64>; INTENSITY_BINS]; 3],
 }
 
-/// What [`NoiseStats::measure`] measures.
+impl NoiseModel {
+    /// The grain to synthesize per plane and bin: the source noise, capped
+    /// at `loss_cap` times the noise coding removed, so that grain never
+    /// adds more than coding took away.
+    #[must_use]
+    pub fn grain_strength(&self, loss_cap: f64) -> [[Option<f64>; INTENSITY_BINS]; 3] {
+        std::array::from_fn(|plane| {
+            std::array::from_fn(|bin| {
+                let (noise, loss) = (self.noise[plane][bin]?, self.loss[plane][bin]?);
+                Some(noise.min(loss_cap * loss))
+            })
+        })
+    }
+}
+
+/// What [`NoiseStats::measure`] measures, and which blocks count as flat.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeasureSettings {
     /// AR lag (at most [`MAX_LAG`]).
     pub lag: usize,
-    /// Only luma blocks whose reconstruction steps by less than this many
-    /// levels per sample on average are measured.
-    pub max_activity: f32,
+    /// A block is flat when its blurred content, less its shading plane,
+    /// deviates by at most this many 8-bit levels (plus the share loud
+    /// noise leaves after the blur): texture and edges do more.
+    pub flat_structure: f64,
+    /// Largest kurtosis of what the blur removed (3 for Gaussian noise):
+    /// sparse lines and specks are heavier-tailed.
+    pub max_kurtosis: f64,
     /// Whether chroma noise is measured too (its correlations cost more
     /// than luma's); without it the chroma model is empty.
     pub chroma: bool,
@@ -99,8 +138,72 @@ fn correlation_offsets(lag: usize) -> Vec<(usize, isize)> {
         .collect()
 }
 
+/// One frame's measured blocks of one plane in one luma intensity bin:
+/// each block's variance of the source noise and of the noise coding
+/// removed.
+#[derive(Debug, Clone, Default)]
+struct BinSamples {
+    noise: Vec<f64>,
+    loss: Vec<f64>,
+}
+
+impl BinSamples {
+    fn add(&mut self, noise: f64, loss: f64) {
+        self.noise.push(noise);
+        self.loss.push(loss);
+    }
+
+    /// The bin's statistics: median variances, so that a few blocks of
+    /// texture that passed the flatness tests do not decide the bin.
+    fn stats(mut self) -> BinStats {
+        BinStats {
+            noise: median(&mut self.noise),
+            loss: median(&mut self.loss),
+            blocks: self.noise.len() as f64,
+        }
+    }
+}
+
+/// The median of `values` (0 when empty); reorders them.
+fn median(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let (count, middle) = (values.len(), values.len() / 2);
+    let (below, &mut upper, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
+    if count.is_multiple_of(2) {
+        let lower = below.iter().copied().fold(f64::MIN, f64::max);
+        f64::midpoint(lower, upper)
+    } else {
+        upper
+    }
+}
+
+/// One plane's measured blocks in one luma intensity bin: typical (median)
+/// variances per block of the source noise and of the noise coding
+/// removed, and the block count.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct BinStats {
+    noise: f64,
+    loss: f64,
+    blocks: f64,
+}
+
+impl BinStats {
+    /// Standard deviations of noise and loss, when enough blocks were
+    /// measured.
+    fn deviations(&self) -> (Option<f64>, Option<f64>) {
+        if self.blocks >= MIN_BIN_BLOCKS {
+            (Some(self.noise.sqrt()), Some(self.loss.sqrt()))
+        } else {
+            (None, None)
+        }
+    }
+}
+
 /// Second-order statistics of the noise, as means per measured sample, so
-/// that frames combine by weighted averaging.
+/// that frames combine by weighted averaging. Correlations are in stored
+/// noise units (see [`NOISE_FRACTION_BITS`]): only their ratios are used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoiseStats {
     lag: usize,
@@ -116,14 +219,12 @@ pub struct NoiseStats {
     cross: [Vec<f64>; 2],
     /// `E[l(p)²]` at chroma positions.
     luma_at_chroma: f64,
-    /// Per plane and luma intensity bin: mean block noise variance and
-    /// block count.
-    bins: [[(f64, f64); INTENSITY_BINS]; 3],
+    /// Per plane and luma intensity bin: noise and loss of its blocks.
+    bins: [[BinStats; INTENSITY_BINS]; 3],
 }
 
-/// The masked, block-mean-free noise of one plane. Differences of 8-bit
-/// samples less their block mean fit `i16`, and a row's products fit `i32`
-/// (510² · 4096 < 2³¹), so rows correlate in vectorisable 16-bit lanes.
+/// The masked noise of one plane. Stored samples fit `i16` (see
+/// [`NOISE_CLAMP`]), so rows correlate in vectorisable 16-bit lanes.
 struct NoisePlane {
     width: usize,
     height: usize,
@@ -163,7 +264,7 @@ impl NoisePlane {
 const DOT_LANES: usize = 16;
 
 /// `Σ a[i] b[i]` of two equal-length rows (the sum fits `i32`, see
-/// [`NoisePlane`]).
+/// [`NOISE_CLAMP`]).
 fn dot(a: &[i16], b: &[i16]) -> i32 {
     let mut lanes = [0i32; DOT_LANES];
     let ((a_chunks, a_tail), (b_chunks, b_tail)) =
@@ -186,26 +287,137 @@ fn plane(p: &Picture, index: PlaneIndex) -> PlaneView<'_> {
     p.plane(index).view()
 }
 
-/// Mean absolute horizontal plus vertical step of `block`: how far from
-/// smooth it is.
-fn gradient_activity(block: &PlaneView<'_>) -> f32 {
-    let (w, h) = (block.width(), block.height());
-    let mut total = 0u32;
-    for y in 0..h {
-        let row = block.row(y);
-        total += row
-            .windows(2)
-            .map(|p| u32::from(p[0].abs_diff(p[1])))
-            .sum::<u32>();
-        if y + 1 < h {
-            total += row
-                .iter()
-                .zip(block.row(y + 1))
-                .map(|(&a, &b)| u32::from(a.abs_diff(b)))
-                .sum::<u32>();
+/// Weights of the binomial blur `[1 2 1] / 4` along each axis; the 3x3
+/// kernel (their outer product) sums to [`BLUR_SUM`].
+const BLUR_TAPS: [i32; 3] = [1, 2, 1];
+const BLUR_SUM: i32 = 16;
+
+/// The blurred part and the noise (what the blur removed) of a square block,
+/// row-major, in levels.
+struct BlockSplit {
+    side: usize,
+    blurred: Vec<f64>,
+    noise: Vec<f64>,
+}
+
+impl BlockSplit {
+    /// The split of `plane`'s `side` x `side` block at `(x0, y0)`; the blur
+    /// reads one neighbour beyond the block, clamped to the plane.
+    fn new(plane: &PlaneView<'_>, (x0, y0): (usize, usize), side: usize) -> Self {
+        let (width, height) = (plane.width(), plane.height());
+        let span = side + 2;
+        let mut window = Vec::with_capacity(span * span);
+        let interior = x0 >= 1 && x0 + side < width;
+        for dy in 0..span {
+            let row = plane.row((y0 + dy).saturating_sub(1).min(height - 1));
+            if interior {
+                window.extend(row[x0 - 1..=x0 + side].iter().map(|&v| i32::from(v)));
+            } else {
+                let clamped = |dx: usize| row[(x0 + dx).saturating_sub(1).min(width - 1)];
+                window.extend((0..span).map(|dx| i32::from(clamped(dx))));
+            }
+        }
+        // Separable integer passes: rows, then columns.
+        let tap = |t: &[i32]| BLUR_TAPS[0] * t[0] + BLUR_TAPS[1] * t[1] + BLUR_TAPS[2] * t[2];
+        let across: Vec<i32> = window
+            .chunks_exact(span)
+            .flat_map(|row| row.windows(3).map(tap))
+            .collect();
+        let unit = f64::from(BLUR_SUM);
+        let mut blurred = Vec::with_capacity(side * side);
+        let mut noise = Vec::with_capacity(side * side);
+        for (y, rows) in across.windows(3 * side).step_by(side).enumerate() {
+            let (above, rest) = rows.split_at(side);
+            let (middle, below) = rest.split_at(side);
+            let centre = &window[(y + 1) * span + 1..][..side];
+            for (((&sample, &a), &m), &b) in centre.iter().zip(above).zip(middle).zip(below) {
+                let sum = tap(&[a, m, b]);
+                blurred.push(f64::from(sum) / unit);
+                noise.push(f64::from(BLUR_SUM * sample - sum) / unit);
+            }
+        }
+        Self {
+            side,
+            blurred,
+            noise,
         }
     }
-    total as f32 / (w * h) as f32
+
+    /// Whether the block is flat under `settings`: its blurred part, less
+    /// its shading plane, is quiet, and what the blur removed is not
+    /// heavy-tailed. Thin lines (twigs, wires against the sky) pass the
+    /// blur as "noise", but as a few large values among many small ones;
+    /// noise is near Gaussian.
+    fn is_flat(&self, settings: &MeasureSettings) -> bool {
+        let structure = shading_free_variance(&self.blurred, self.side).sqrt();
+        structure <= settings.flat_structure + BLURRED_NOISE_RATIO * rms(&self.noise)
+            && kurtosis(&self.noise) <= settings.max_kurtosis
+    }
+}
+
+/// Below this variance (levels²) a block has no tails to measure: it is
+/// noiseless or clipped.
+const NOISELESS_VARIANCE: f64 = 1e-3;
+
+/// `E[(v − mean)⁴] / variance²` of `values`: 3 for Gaussian noise, larger
+/// when a few samples carry most of the energy.
+fn kurtosis(values: &[f64]) -> f64 {
+    let count = values.len().max(1) as f64;
+    let mean = values.iter().sum::<f64>() / count;
+    let (mut second, mut fourth) = (0.0, 0.0);
+    for v in values {
+        let d2 = (v - mean).powi(2);
+        second += d2;
+        fourth += d2 * d2;
+    }
+    let variance = second / count;
+    if variance < NOISELESS_VARIANCE {
+        return 0.0;
+    }
+    fourth / count / (variance * variance)
+}
+
+/// How much structure pure noise leaves after the blur, relative to the
+/// noise the blur removes: white noise keeps 0.375 of its deviation through
+/// the 3x3 binomial blur and loses 0.8 to it (ratio 0.47), correlated
+/// noise somewhat more. The flatness test allows this much so that loud
+/// noise is still measured.
+const BLURRED_NOISE_RATIO: f64 = 0.5;
+
+/// Root mean square of `values` about their mean.
+fn rms(values: &[f64]) -> f64 {
+    variance(values).sqrt()
+}
+
+/// Variance of `values` about their mean.
+fn variance(values: &[f64]) -> f64 {
+    let count = values.len().max(1) as f64;
+    let mean = values.iter().sum::<f64>() / count;
+    values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count
+}
+
+/// The variance of the `side` x `side` block `values` (row-major) about its
+/// least-squares plane `a + b x + c y`: what is left once the block's
+/// shading is removed. Centred coordinates are orthogonal, so the plane's
+/// two slopes take `(Σ x v)² / Σ x²` and `(Σ y v)² / Σ y²` out of the
+/// variance in closed form (`Σ (x − centre)²` over the block is
+/// `n² (n² − 1) / 12`).
+fn shading_free_variance(values: &[f64], side: usize) -> f64 {
+    let centre = (side as f64 - 1.0) / 2.0;
+    let (mut sum, mut squares, mut sum_x, mut sum_y) = (0.0, 0.0, 0.0, 0.0);
+    for (y, row) in values.chunks_exact(side).enumerate() {
+        let dy = y as f64 - centre;
+        for (x, &v) in row.iter().enumerate() {
+            sum += v;
+            squares += v * v;
+            sum_x += (x as f64 - centre) * v;
+            sum_y += dy * v;
+        }
+    }
+    let area = (side * side) as f64;
+    let spread = area * (area - 1.0) / 12.0;
+    let centred = squares - sum * sum / area;
+    ((centred - (sum_x * sum_x + sum_y * sum_y) / spread) / area).max(0.0)
 }
 
 /// Which luma blocks are measured, and each block's mean luma intensity bin.
@@ -217,13 +429,18 @@ struct BlockMask {
 }
 
 impl BlockMask {
-    fn new(coded: &PlaneView<'_>, (width, height): (usize, usize), max_activity: f32) -> Self {
+    /// The flat blocks of `source` (its luma plane).
+    fn new(
+        source: &PlaneView<'_>,
+        (width, height): (usize, usize),
+        settings: &MeasureSettings,
+    ) -> Self {
         let (columns, rows) = (width / BLOCK, height / BLOCK);
         let selected = (0..rows * columns)
             .map(|i| {
-                let (bx, by) = (i % columns, i / columns);
-                let block = coded.sub_view(bx * BLOCK, by * BLOCK, BLOCK, BLOCK)?;
-                if gradient_activity(&block) >= max_activity {
+                let origin = ((i % columns) * BLOCK, (i / columns) * BLOCK);
+                let block = source.sub_view(origin.0, origin.1, BLOCK, BLOCK)?;
+                if !BlockSplit::new(source, origin, BLOCK).is_flat(settings) {
                     return None;
                 }
                 let sum: u32 = block.rows().flatten().map(|&v| u32::from(v)).sum();
@@ -239,53 +456,37 @@ impl BlockMask {
     }
 }
 
-/// The noise `source − coded` of `plane` on the masked blocks (`block` the
-/// plane's block side), block mean removed and zero elsewhere; the masked
-/// blocks' variances go into `bins`.
+/// The noise of `plane` on the masked blocks (`block` the plane's block
+/// side): what the blur removes from the source, block mean removed, zero
+/// elsewhere. Each masked block's noise variance, and the variance of the
+/// noise coding removed (the source's noise less the coded picture's), go
+/// into `bins`.
 fn noise_plane(
     source: &PlaneView<'_>,
     coded: &PlaneView<'_>,
     mask: &BlockMask,
     block: usize,
-    bins: &mut [(f64, f64); INTENSITY_BINS],
+    bins: &mut [BinSamples; INTENSITY_BINS],
 ) -> NoisePlane {
     let (width, height) = (mask.columns * block, mask.rows * block);
     let mut values = vec![0i16; width * height];
     let mut active = vec![false; height];
+    let unit = f64::from(1u32 << NOISE_FRACTION_BITS);
     for (i, bin) in mask.selected.iter().enumerate() {
         let Some(bin) = *bin else { continue };
-        let (x0, y0) = ((i % mask.columns) * block, (i / mask.columns) * block);
-        active[y0..y0 + block].fill(true);
-        let mut sum = 0i32;
-        for y in y0..y0 + block {
-            let (s, c) = (
-                &source.row(y)[x0..x0 + block],
-                &coded.row(y)[x0..x0 + block],
-            );
-            sum += s
-                .iter()
-                .zip(c)
-                .map(|(&s, &c)| i32::from(s) - i32::from(c))
-                .sum::<i32>();
-        }
-        let area = (block * block) as i32;
-        let mean = (sum + area / 2).div_euclid(area);
-        let mut energy = 0i64;
-        for y in y0..y0 + block {
-            let (s, c) = (
-                &source.row(y)[x0..x0 + block],
-                &coded.row(y)[x0..x0 + block],
-            );
-            let out = &mut values[y * width + x0..y * width + x0 + block];
-            for ((o, &s), &c) in out.iter_mut().zip(s).zip(c) {
-                let e = i32::from(s) - i32::from(c) - mean;
-                energy += i64::from(e * e);
-                *o = e as i16;
+        let origin = ((i % mask.columns) * block, (i / mask.columns) * block);
+        active[origin.1..origin.1 + block].fill(true);
+        let noise = BlockSplit::new(source, origin, block).noise;
+        let mean = noise.iter().sum::<f64>() / noise.len() as f64;
+        for (y, rows) in noise.chunks_exact(block).enumerate() {
+            let out = &mut values[(origin.1 + y) * width + origin.0..][..block];
+            for (o, &n) in out.iter_mut().zip(rows) {
+                *o = ((n - mean) * unit).round().clamp(-NOISE_CLAMP, NOISE_CLAMP) as i16;
             }
         }
-        let (variance, count) = &mut bins[bin];
-        *variance += energy as f64 / f64::from(area);
-        *count += 1.0;
+        let kept = BlockSplit::new(coded, origin, block).noise;
+        let removed: Vec<f64> = noise.iter().zip(&kept).map(|(n, k)| n - k).collect();
+        bins[bin].add(variance(&noise), variance(&removed));
     }
     NoisePlane {
         width,
@@ -319,8 +520,9 @@ fn downsampled(luma: &NoisePlane) -> NoisePlane {
 }
 
 impl NoiseStats {
-    /// Measure the noise of `source` against `coded`, its reconstruction,
-    /// over the visible `width` x `height` (4:2:0).
+    /// Measure the noise of `source`, and how much of it `coded` (its
+    /// reconstruction) lost, on the same blocks, over the visible `width` x
+    /// `height` (4:2:0).
     #[must_use]
     pub fn measure(
         source: &Picture,
@@ -329,14 +531,14 @@ impl NoiseStats {
         settings: &MeasureSettings,
     ) -> Self {
         let lag = settings.lag.min(MAX_LAG);
-        let mask = BlockMask::new(&plane(coded, PlaneIndex::Y), size, settings.max_activity);
-        let mut bins = [[(0.0, 0.0); INTENSITY_BINS]; 3];
+        let mask = BlockMask::new(&plane(source, PlaneIndex::Y), size, settings);
+        let mut samples: [[BinSamples; INTENSITY_BINS]; 3] = Default::default();
         let luma = noise_plane(
             &plane(source, PlaneIndex::Y),
             &plane(coded, PlaneIndex::Y),
             &mask,
             BLOCK,
-            &mut bins[0],
+            &mut samples[0],
         );
         let luma_samples = mask.selected.iter().flatten().count() as f64 * (BLOCK * BLOCK) as f64;
         let offsets = correlation_offsets(lag);
@@ -359,7 +561,7 @@ impl NoiseStats {
                     &plane(coded, index),
                     &mask,
                     BLOCK / 2,
-                    &mut bins[c + 1],
+                    &mut samples[c + 1],
                 );
                 chroma[c] = autocorrelation(&noise, chroma_samples);
                 // `l(p) c(p + a)` with `a` above or left: correlate `c` at
@@ -374,13 +576,7 @@ impl NoiseStats {
             }
             luma_at_chroma = luma_half.correlate(&luma_half, 0, 0) / chroma_samples.max(1.0);
         }
-        for plane_bins in &mut bins {
-            for (variance, count) in plane_bins.iter_mut() {
-                if *count > 0.0 {
-                    *variance /= *count;
-                }
-            }
-        }
+        let bins = samples.map(|plane| plane.map(BinSamples::stats));
         Self {
             lag,
             luma_samples,
@@ -414,11 +610,12 @@ impl NoiseStats {
             for (o, n) in old.iter_mut().zip(new) {
                 // Bins blend by block count, so a bin this frame did not
                 // measure keeps its strength.
-                let total = o.1 + weight * n.1;
+                let total = o.blocks + weight * n.blocks;
                 if total > 0.0 {
-                    o.0 = (o.0 * o.1 + weight * n.0 * n.1) / total;
+                    o.noise = (o.noise * o.blocks + weight * n.noise * n.blocks) / total;
+                    o.loss = (o.loss * o.blocks + weight * n.loss * n.blocks) / total;
                 }
-                o.1 = (1.0 - weight) * o.1 + weight * n.1;
+                o.blocks = (1.0 - weight) * o.blocks + weight * n.blocks;
             }
         }
         self.luma_samples = self.luma_samples.max(newer.luma_samples);
@@ -482,14 +679,13 @@ impl NoiseStats {
                 vec![0.0; m]
             }
         });
-        let strength = self.bins.map(|plane| {
-            plane.map(|(variance, count)| (count >= MIN_BIN_BLOCKS).then(|| variance.sqrt()))
-        });
+        let deviations = self.bins.map(|plane| plane.map(|bin| bin.deviations()));
         Some(NoiseModel {
             lag: self.lag,
             luma_ar,
             chroma_ar,
-            strength,
+            noise: deviations.map(|plane| plane.map(|d| d.0)),
+            loss: deviations.map(|plane| plane.map(|d| d.1)),
         })
     }
 }
@@ -558,6 +754,107 @@ mod tests {
         values
     }
 
+    const SETTINGS: MeasureSettings = MeasureSettings {
+        lag: 2,
+        flat_structure: 2.0,
+        max_kurtosis: 5.0,
+        chroma: false,
+    };
+
+    /// A picture whose luma is `luma(x, y)` and chroma mid-grey.
+    fn picture(width: usize, height: usize, luma: impl Fn(usize, usize) -> u8) -> Picture {
+        let mut p = Picture::new(width, height, 16).expect("picture");
+        for plane in PlaneIndex::ALL {
+            let mut v = p.plane_mut(plane).view_mut();
+            for y in 0..v.height() {
+                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                    *s = if plane == PlaneIndex::Y {
+                        luma(x, y)
+                    } else {
+                        128
+                    };
+                }
+            }
+        }
+        p
+    }
+
+    /// Mid-grey (bin 3) plus near-Gaussian noise of deviation 2.83 levels
+    /// (a sum of four uniforms over -2..=2, variance 2 each).
+    fn noisy_grey(width: usize, height: usize) -> Picture {
+        let mut noise = vec![0u8; width * height];
+        let mut state = 99u32;
+        for n in &mut noise {
+            let mut sum = 0i32;
+            for _ in 0..4 {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                sum += ((state >> 16) % 5) as i32 - 2;
+            }
+            *n = (100 + sum) as u8;
+        }
+        picture(width, height, |x, y| noise[y * width + x])
+    }
+
+    #[test]
+    fn source_noise_does_not_depend_on_the_coded_picture() {
+        let (width, height) = (128, 64);
+        let source = noisy_grey(width, height);
+        let smooth = picture(width, height, |_, _| 100);
+        let bin = 100 / BIN_WIDTH;
+        let measure = |coded: &Picture| {
+            NoiseStats::measure(&source, coded, (width, height), &SETTINGS)
+                .model()
+                .expect("flat noisy blocks are measured")
+        };
+        let (lossy, lossless) = (measure(&smooth), measure(&source));
+        let noise = lossy.noise[0][bin].expect("bin measured");
+        assert_eq!(lossless.noise[0][bin], Some(noise));
+        // The blur removes 0.8 of white noise's deviation (2.26 here).
+        assert!((2.0..3.0).contains(&noise), "noise {noise}");
+        // Coding that smoothed everything removed all of it; coding that
+        // kept the source removed none.
+        assert!((lossy.loss[0][bin].expect("loss") - noise).abs() < 1e-9);
+        assert_eq!(lossless.loss[0][bin], Some(0.0));
+        assert_eq!(lossless.grain_strength(1.0)[0][bin], Some(0.0));
+    }
+
+    #[test]
+    fn shading_planes_carry_no_variance() {
+        let side = 8;
+        let ramp: Vec<f64> = (0..side * side)
+            .map(|i| 3.0 + 0.5 * (i % side) as f64 - 1.5 * (i / side) as f64)
+            .collect();
+        assert!(shading_free_variance(&ramp, side) < 1e-9);
+        // A ±1 checkerboard is orthogonal to every plane: its variance stays.
+        let checker: Vec<f64> = ramp
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                v + if (i % side + i / side) % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect();
+        assert!((shading_free_variance(&checker, side) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn edges_and_thin_lines_are_not_noise() {
+        let (width, height) = (128, 64);
+        let ramp_edges = picture(width, height, |x, _| if x % 16 < 8 { 60 } else { 140 });
+        let twigs = picture(
+            width,
+            height,
+            |x, y| if (x + y) % 16 == 0 { 40 } else { 200 },
+        );
+        for source in [ramp_edges, twigs] {
+            let stats = NoiseStats::measure(&source, &source, (width, height), &SETTINGS);
+            assert!(!stats.is_measured());
+        }
+    }
+
     #[test]
     fn correlation_offset_index_matches_lookup() {
         for lag in 0..=MAX_LAG {
@@ -570,7 +867,7 @@ mod tests {
                 chroma: [Vec::new(), Vec::new()],
                 cross: [Vec::new(), Vec::new()],
                 luma_at_chroma: 0.0,
-                bins: [[(0.0, 0.0); INTENSITY_BINS]; 3],
+                bins: [[BinStats::default(); INTENSITY_BINS]; 3],
             };
             for (i, &(dr, dc)) in correlation_offsets(lag).iter().enumerate() {
                 assert_eq!(stats.at(&stats.luma, (dr as isize, dc)), i as f64);
@@ -601,7 +898,7 @@ mod tests {
             chroma: [0, 1].map(|_| vec![0.0; correlation_offsets(lag).len()]),
             cross: [vec![0.0; 5], vec![0.0; 5]],
             luma_at_chroma: 0.0,
-            bins: [[(0.0, 0.0); INTENSITY_BINS]; 3],
+            bins: [[BinStats::default(); INTENSITY_BINS]; 3],
         };
         let model = stats.model().expect("measured");
         // Offsets (-1,-1), (-1,0), (-1,1), (0,-1): only the left one is 0.5.
