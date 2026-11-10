@@ -111,6 +111,14 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
   Fast vs Default): pan_bdd 32.95/28.05/31.34 vs 33.00/28.09/31.37, chirla
   36.37/38.29/37.74 vs 36.43/38.21/37.55, antare 34.49/33.75/31.66 vs
   34.52/33.84/31.73: no drift.
+- **Board row** (d0dc83ab, VAL natural 150 f, full gate, page
+  `reports/realboard-2026-11-10-0407.md`): VVC Fast vs HEVC Fast **J_real
+  about -9.0%** (quality full -8.8% / low -9.1%; PSNR-YUV -8.4, NEG -11.2,
+  MS-SSIM -7.0, worst-1% Y -15.3, NEG -13.9; bodycam -4.3 / crowd -9.9 /
+  lowlight -10.1 / pan -13.8 / static -6.0), 1/11 clips worse on J-full,
+  flicker -0.02 dB, periodic-key pulse -0.36 dB balanced (3/5 worse,
+  crowd +0.36). So VVC Fast beats HEVC Fast in every class, at ~1.8x its
+  CPU.
 - Next Fast step: screen `decision.refine_cheap_vector` 0 alone on top of
   the preset (Jetson -2.8%, x86 -5.1%; the biases look like the pan loser).
 
