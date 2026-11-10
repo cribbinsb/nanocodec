@@ -122,8 +122,8 @@ terms, and the Fast presets). Each of our encoders is compared with its bar: ope
 H.264, SVT-AV1 M12 `--rtc` for HEVC and AV1, and our own encoders for VP9 (vs our HEVC), AV2 (vs our AV1) and VVC
 (vs our HEVC, same preset class). x264 `veryfast` and x265 `superfast` rows are context.
 
-Board of 2026-11-10 04:46: 11 natural VAL clips, 150 frames, CBR ladder, full conformance gate. Builds: 58b3314
-(2026-11-09) for H.264, HEVC, AV1, VP9, AV2; `h264-faster` built 2026-11-09 21:39; VVC 87ae906c and `vvc-fast`
+Board of 2026-11-10 07:32: 11 natural VAL clips, 150 frames, CBR ladder, full conformance gate. Builds: 58b3314
+(2026-11-09) for H.264, HEVC, AV1, VP9, AV2; `h264-faster` built 2026-11-09 21:39; VVC 025a6184 and `vvc-fast`
 d0dc83ab (2026-11-10). Class-balanced BD-rate:
 
 | Ours | vs | J_real | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | Δflicker | rate-invalid (ours / theirs) |
@@ -140,7 +140,7 @@ d0dc83ab (2026-11-10). Class-balanced BD-rate:
 | AV1 Fast | SVT-AV1 M12 | **−9.9%** | −13.5% | −6.4% | −9.0% | −33.0% | +0.03 dB | 2 / 1 |
 | VP9 Default | our HEVC | +1.6% | −3.0% | −2.8% | +7.5% | +0.4% | −0.02 dB | 0 / 0 |
 | AV2 Default | our AV1 | **−7.9%** | −1.3% | −6.9% | −17.1% | −11.0% | +0.08 dB | 0 / 0 |
-| VVC Default | our HEVC | **−4.3%** | −3.3% | −5.9% | −2.4% | −8.8% | −0.01 dB | 0 / 0 |
+| VVC Default | our HEVC | **−4.6%** | −3.5% | −6.4% | −2.8% | −9.3% | −0.01 dB | 0 / 0 |
 | VVC Fast | our HEVC Fast | **−9.0%** | −8.4% | −11.2% | −7.0% | −15.3% | −0.02 dB | 0 / 0 |
 
 J_real is the mean of the full-range and low-rate-half BD of (PSNR-YUV + VMAF NEG + MS-SSIM) / 3; see
@@ -162,7 +162,7 @@ J full / J low (class-balanced BD-rate against the bar anchor above), same board
 | AV1 Fast | −11.8 / −12.9 | −4.2 / −9.1 | +0.4 / −1.3 | −7.8 / −5.2 | −24.9 / −22.7 |
 | VP9 Default | −1.2 / +0.5 | +6.8 / +8.2 | +4.9 / +6.2 | +10.3 / +15.6 | −18.0 / −17.5 |
 | AV2 Default | −12.4 / −10.5 | −2.9 / −1.5 | −11.9 / −10.7 | −0.2 / −1.3 | −14.8 / −12.2 |
-| VVC Default | −1.9 / −1.8 | −5.7 / −6.7 | +0.7 / −0.4 | −10.7 / −11.9 | −1.8 / −2.4 |
+| VVC Default | −2.1 / −2.0 | −6.0 / −7.1 | +0.6 / −0.7 | −10.8 / −11.2 | −2.8 / −4.2 |
 | VVC Fast | −4.3 / −4.6 | −9.9 / −10.4 | −10.1 / −8.9 | −13.8 / −15.0 | −6.0 / −6.7 |
 
 H.264's static-class low-rate loss is against an openh264 that breaks the 1 s buffer on all three static clips
@@ -200,7 +200,7 @@ after this review.
   (AV1 and HEVC, Default and Fast; 2026-11-09), while the class average wins.
 - **VP9** still trails our HEVC on crowd and pan (fast motion at low rates).
 - **VVC** is young: rate control and quality work are ongoing, and its decoder is a subset decoder for our own
-  streams (Main-profile conformance in progress); it is not in the browser demo yet.
+  streams (Main-profile conformance in progress).
 
 Current status and work in progress: [STATUS.md](../STATUS.md).
 
@@ -208,11 +208,12 @@ Current status and work in progress: [STATUS.md](../STATUS.md).
 
 **Real-use rate control.** Every encoder runs its own real-time rate control at the same targets: 150, 300, 600 and
 1200 kbps at 720p30, scaled by pixel rate for other sizes and capped at half the source bitrate (many clips are
-already compressed); 1 s buffer; intra period 300, 150 frames (one key frame per clip). Ours in CBR; openh264
-realtime (medium complexity, CAVLC, frame skip off); SVT-AV1 `--rtc --rc 2` with a 1 s buffer; x264 / x265
+already compressed); the charts add 40 and 75 kbps rungs for every encoder on four clips (see [Caveats](#caveats));
+1 s buffer; intra period 300, 150 frames (one key frame per clip). Ours in CBR; openh264 realtime (medium
+complexity, CAVLC, frame skip off); SVT-AV1 `--rtc --rc 2` with a 1 s buffer; x264 / x265
 `--tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut` ABR with a 1 s VBV, one thread; libvpx VP9 and
-libaom AV1 in realtime CBR (`--rt --end-usage=cbr --lag-in-frames=0 --threads=1`). Anchor versions: x264 0.165,
-x265 4.2, SVT-AV1 v4.3.0, libvpx v1.16.0, libaom v3.15.3; command lines in
+libaom AV1 in realtime CBR (`--rt --end-usage=cbr --lag-in-frames=0 --threads=1`). Anchor versions: openh264
+v2.7.0, x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libvpx v1.16.0, libaom v3.15.3; command lines in
 [tools/anchors/README.md](../../tools/anchors/README.md).
 
 **Metrics.** Per frame PSNR (per plane), VMAF v0.6.1 NEG and MS-SSIM (every 4th frame). We use VMAF **NEG** ("no
