@@ -252,7 +252,10 @@ impl MotionGrid {
             self.history.clear();
         }
     }
-    fn get(&self, x: isize, y: isize) -> Option<Cell> {
+    /// The coded cell covering luma sample `(x, y)`, if any. A reference:
+    /// a cell is about 140 bytes, and every neighbour lookup (predictors,
+    /// contexts, the deblocking walk) reads only a field or two of it.
+    fn get(&self, x: isize, y: isize) -> Option<&Cell> {
         if x < 0 || y < 0 {
             return None;
         }
@@ -262,8 +265,7 @@ impl MotionGrid {
         }
         self.cells
             .get(row as usize * self.cols + col as usize)
-            .copied()
-            .flatten()
+            .and_then(Option::as_ref)
     }
     pub(crate) fn available(&self, x: isize, y: isize) -> bool {
         self.get(x, y).is_some()
@@ -321,7 +323,7 @@ impl MotionGrid {
     pub(crate) fn intra_mpm(&self, block: &Block) -> [u8; 6] {
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);
-        let mode = |c: Option<Cell>| {
+        let mode = |c: Option<&Cell>| {
             c.filter(|c| c.mv.is_none())
                 .map_or(crate::intra::PLANAR, |c| c.intra_mode)
         };
@@ -378,7 +380,7 @@ impl MotionGrid {
         // The transform blocks across the edge set the filter lengths:
         // luma's, and chroma's (a sub-partitioned CU's chroma is the CU's).
         let across = |(w, h): (usize, usize)| if horizontal { h } else { w };
-        let chroma_size = |c: Cell| {
+        let chroma_size = |c: &Cell| {
             let block = if c.isp.is_some() { c.cu } else { c.tu };
             across((block.width(), block.height()))
         };
@@ -427,7 +429,7 @@ impl MotionGrid {
         allowed: crate::coding_tree::Allowed,
     ) -> crate::coding_tree::SplitContexts {
         let (x, y) = (node.block.x as isize, node.block.y as isize);
-        let neighbour = |cell: Option<Cell>| {
+        let neighbour = |cell: Option<&Cell>| {
             cell.map(|c| crate::coding_tree::NeighbourCu {
                 width: c.cu.width(),
                 height: c.cu.height(),
