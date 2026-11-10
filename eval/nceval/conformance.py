@@ -11,6 +11,13 @@ For each codec two independent decoders are run (CLAUDE.md "Testing"):
 The reference decoders are strict and catch syntax errors that ffmpeg would
 silently conceal; ffmpeg is run with error concealment disabled as well.
 
+AV1 is decoded without film grain (aomdec --skip-film-grain, ffmpeg's
+libdav1d exporting the grain as side data instead of applying it, our
+decoder with --film-grain 0), as AOM's common test conditions and Netflix
+score it: synthesized grain is noise by design, so it is judged by eye,
+and the gate and metrics see the grain-free picture, which must match the
+encoder's reconstruction like any other stream.
+
 "ffmpeg" here is always the pinned decode-only build in the anchors prefix
 (bin/ffmpeg-decode, tools/anchors/versions.env), never one on $PATH: a conda
 FFmpeg 7.1.1 first on PATH once mis-decoded VVC ALF streams (ticket 11325),
@@ -98,7 +105,8 @@ class _Ffmpeg(_Decoder):
 
     def command(self, bitstream, out_yuv, codec, paths):
         demuxer = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.VVC: "vvc", Codec.AV1: "ivf", Codec.VP9: "ivf"}[codec]
-        decoder = ({Codec.AV1: ["-c:v", "libdav1d"],
+        # libdav1d applies film grain unless it is exported as side data.
+        decoder = ({Codec.AV1: ["-export_side_data", "film_grain", "-c:v", "libdav1d"],
                     Codec.VVC: ["-c:v", "vvc"],
                     Codec.VP9: ["-c:v", "vp9"]}.get(codec, []))
         return [str(self.binary(paths)), "-nostdin", "-v", "error", "-xerror",
@@ -145,7 +153,7 @@ class _Aomdec(_Decoder):
     tool = "aomdec"
 
     def command(self, bitstream, out_yuv, codec, paths):
-        return [str(self.binary(paths)), "--rawvideo", "--i420",
+        return [str(self.binary(paths)), "--rawvideo", "--i420", "--skip-film-grain",
                 "-o", str(out_yuv), str(bitstream)]
 
 
@@ -284,10 +292,20 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     return GateResult(True, frame_md5s=first, level=level.value)
 
 
+# Hashes cached before AV1 was decoded grain-free may be of grain-applied
+# output (a stream gated without its reconstruction): this mark keeps them
+# apart from grain-free hashes.
+AV1_GRAIN_FREE_MARK = "grain=off"
+
+
 def _decoder_identity(codec: Codec, paths: Paths) -> str:
-    """The standard decoder binaries' hashes: a new build invalidates the cache."""
-    return ",".join(f"{decoder.name}={file_sha256(decoder.binary(paths))}"
-                    for decoder in DECODERS[codec])
+    """The standard decoder binaries' hashes (a new build invalidates the
+    cache), and for AV1 that they decode grain-free."""
+    identity = [f"{decoder.name}={file_sha256(decoder.binary(paths))}"
+                for decoder in DECODERS[codec]]
+    if codec is Codec.AV1:
+        identity.append(AV1_GRAIN_FREE_MARK)
+    return ",".join(identity)
 
 
 def _run_decoders(bitstream: Path, codec: Codec, fmt: YuvFormat, paths: Paths,
@@ -308,8 +326,7 @@ def _run_decoders(bitstream: Path, codec: Codec, fmt: YuvFormat, paths: Paths,
             out_path = Path(output.path)
             cmd = (decoder.command(bitstream, out_path, codec, paths)
                    if isinstance(decoder, _Decoder) else
-                   [str(decoder), "decode", "--codec", codec.value,
-                    "--input", str(bitstream), "--output", str(out_path)])
+                   own_decode_command(decoder, bitstream, out_path, codec))
             try:
                 process = processes.spawn(cmd, name, pass_fds=output.pass_fds,
                                           log_stdout=True, cwd=Path(cwd))
@@ -331,6 +348,14 @@ def _run_decoders(bitstream: Path, codec: Codec, fmt: YuvFormat, paths: Paths,
                 tail = processes.stderr_text(process).strip().splitlines()[-3:]
                 errors[name] = f"exit code {process.returncode}: {' | '.join(tail)}"
     return errors
+
+
+def own_decode_command(binary: Path, bitstream: Path, out_yuv: Path, codec: Codec) -> list[str]:
+    """Our decoder's command line; AV1 shows frames grain-free, as the
+    standard decoders here do."""
+    grain_free = ["--film-grain", "0"] if codec is Codec.AV1 else []
+    return [str(binary), "decode", "--codec", codec.value,
+            "--input", str(bitstream), "--output", str(out_yuv), *grain_free]
 
 
 def decode_to_file(decoder: _Decoder, bitstream: Path, out_yuv: Path, codec: Codec,

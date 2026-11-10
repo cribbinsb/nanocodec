@@ -43,7 +43,9 @@ It is shorthand for
 parameters, such as `grain.chroma=1` for chroma grain, still apply. Grain
 lowers PSNR and VMAF by construction, and it restores noise, not lost texture
 (foliage and spray are not noise); decoded output then differs from `--recon`, which stays
-grain-free. Details: [AV1 film grain](../../docs/handoff/av1-grain.md).
+grain-free. `decode --film-grain 0` shows AV1 frames grain-free too (as
+`aomdec --skip-film-grain`); the evaluation harness scores grain streams that
+way. Details: [AV1 film grain](../../docs/handoff/av1-grain.md).
 
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;

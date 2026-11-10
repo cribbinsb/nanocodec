@@ -173,6 +173,23 @@ def test_gate_includes_our_own_decoder(tmp_path):
     assert not result.passed and "dec-a and nanocodec differ at frame 0" in result.reason
 
 
+def test_av1_decodes_are_grain_free():
+    """Film grain streams are gated and scored without their grain."""
+    ffmpeg, aomdec = conformance.DECODERS[Codec.AV1]
+    stream, out = Path("s.ivf"), Path("/dev/fd/3")
+    with (patch.object(conformance._Ffmpeg, "binary", return_value=Path("ffmpeg")),
+          patch.object(conformance._Decoder, "binary", return_value=Path("aomdec"))):
+        ffmpeg_cmd = ffmpeg.command(stream, out, Codec.AV1, None)
+        aomdec_cmd = aomdec.command(stream, out, Codec.AV1, None)
+    assert ffmpeg_cmd[ffmpeg_cmd.index("-export_side_data") + 1] == "film_grain"
+    assert ffmpeg_cmd.index("-export_side_data") < ffmpeg_cmd.index("-i")
+    assert "--skip-film-grain" in aomdec_cmd
+    own = conformance.own_decode_command(Path("nanocodec"), stream, out, Codec.AV1)
+    assert own[-2:] == ["--film-grain", "0"]
+    vp9 = conformance.own_decode_command(Path("nanocodec"), stream, out, Codec.VP9)
+    assert "--film-grain" not in vp9
+
+
 def test_run_point_scores_the_reconstruction_and_writes_only_the_bitstream(tmp_path):
     reference = tmp_path / "clip.yuv"
     reference.write_bytes(frames(1, 2, 9))

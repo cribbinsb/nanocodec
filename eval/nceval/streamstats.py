@@ -219,12 +219,13 @@ def _bit_categories(frame: dict, frame_bytes: int) -> dict[str, float]:
 
 def per_frame_psnr(stream: Path, source: Path, width: int, height: int,
                    frames: int) -> list[tuple[float, float, float]]:
-    """Decode with ffmpeg/dav1d and return per-frame (Y, U, V) PSNR."""
+    """Decode with ffmpeg/dav1d and return per-frame (Y, U, V) PSNR, film
+    grain not applied (as the gate scores it, nceval.conformance)."""
     paths = load_paths()
     with tempfile.TemporaryDirectory(dir=paths.work) as tmp:
         decoded = Path(tmp) / "decoded.yuv"
         subprocess.run([str(find_tool("ffmpeg", paths)), "-v", "error", "-nostdin",
-                        "-c:v", "libdav1d", "-i", str(stream), "-f", "rawvideo",
+                        "-export_side_data", "film_grain", "-c:v", "libdav1d", "-i", str(stream), "-f", "rawvideo",
                         "-pix_fmt", "yuv420p", "-y", str(decoded)], check=True)
         luma, chroma = width * height, (width // 2) * (height // 2)
         frame_len = luma + 2 * chroma

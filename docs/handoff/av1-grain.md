@@ -123,13 +123,16 @@ output is identical to off.
 - References stay grain-free.
 - Default (off) streams are byte-identical to the parent build (midnight_sun
   300 kbps).
-- **Harness gap:** `nceval`'s gate compares decoder output with our recon.
-  With grain on, ffmpeg-libdav1d and aomdec apply grain, so a grain stream
-  fails that gate. Before any nceval run with `grain.enable=1`, decode
-  grain-free for the recon check (aomdec `--skip-film-grain`, dav1d
-  `--filmgrain 0`, ffmpeg `-export_side_data film_grain`, a skip flag in our
-  CLI). Separately, cross-check the grain-applied outputs of dav1d, aomdec
-  and ours.
+- **Harness: grain streams are scored grain-free** (2026-11-10), as in AOM's
+  common test conditions and at Netflix. The nceval gate and its metrics
+  decode AV1 with aomdec `--skip-film-grain`, ffmpeg-libdav1d
+  `-export_side_data film_grain` (it then exports the grain and does not
+  apply it) and our decoder `--film-grain 0`, so a grain stream passes the
+  normal gate against `--recon`, and VMAF/PSNR measure the coded picture.
+  The grain is judged by eye (crops). The verified-stream cache key carries
+  `grain=off` for AV1, so hashes cached before the switch are not reused.
+  The grain-applied output is still normative. Cross-check it separately
+  (dav1d, aomdec and ours with grain), as the probes above do.
 
 ## Measurements of the first (coding-loss) model, superseded
 
@@ -253,8 +256,9 @@ everywhere, so it stays off by default. Mark should look at the crops.
    resolution) are where the model should earn its keep. The 360p test
    clips are downscaled and nearly noise-free, so no clip here has
    exercised it with real grain.
-2. Harness support (above). Then a long-GOP single-key run with grain on,
-   for parameter churn and seed behaviour over 900+ frames.
+2. Harness support: done (grain-free scoring, above). Next, a long-GOP
+   single-key run with grain on, for parameter churn and seed behaviour over
+   900+ frames.
 3. SIMD kernels in nc-dsp, each with a scalar reference and checkasm:
    - decoder synthesis (the big one);
    - the encoder's i16 row dot (`nc_analysis::grain::dot`, written to

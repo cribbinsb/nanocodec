@@ -21,6 +21,17 @@ struct DecodeArgs {
     input: PathBuf,
     output: Option<PathBuf>,
     frame_md5: Option<PathBuf>,
+    film_grain: FilmGrain,
+}
+
+/// Whether AV1 frames are shown with the film grain they signal
+/// (`--film-grain 1`, the default) or grain-free (`--film-grain 0`, as
+/// `aomdec --skip-film-grain` and `dav1d --filmgrain 0`): the harness
+/// scores and gates grain streams grain-free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilmGrain {
+    Apply,
+    Skip,
 }
 
 fn parse(args: &[String]) -> Result<DecodeArgs, String> {
@@ -28,6 +39,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     let mut input = None;
     let mut output = None;
     let mut frame_md5 = None;
+    let mut film_grain = None;
     let (pairs, remainder) = args.as_chunks::<2>();
     for pair in pairs {
         let value = pair[1].clone();
@@ -46,14 +58,25 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
             "--input" if input.is_none() => input = Some(PathBuf::from(value)),
             "--output" if output.is_none() => output = Some(PathBuf::from(value)),
             "--frame-md5" if frame_md5.is_none() => frame_md5 = Some(PathBuf::from(value)),
+            "--film-grain" if film_grain.is_none() => {
+                film_grain = Some(match value.as_str() {
+                    "1" => FilmGrain::Apply,
+                    "0" => FilmGrain::Skip,
+                    _ => return Err(format!("--film-grain takes 0 or 1, not '{value}'")),
+                });
+            }
             flag => return Err(format!("unknown or repeated decode option '{flag}'")),
         }
     }
     if !remainder.is_empty() {
         return Err("decode options require a value".into());
     }
+    let codec = codec.ok_or("missing --codec")?;
+    if film_grain.is_some() && codec != Codec::Av1 {
+        return Err("--film-grain applies to AV1 only".into());
+    }
     Ok(DecodeArgs {
-        codec: codec.ok_or("missing --codec")?,
+        codec,
         input: input.ok_or("missing --input")?,
         output: if output.is_none() && frame_md5.is_none() {
             return Err("missing --output or --frame-md5".into());
@@ -61,6 +84,7 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
             output
         },
         frame_md5,
+        film_grain: film_grain.unwrap_or(FilmGrain::Apply),
     })
 }
 
@@ -80,17 +104,22 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut yuv_output = args.output.as_ref().map(create).transpose()?;
     let mut md5_output = args.frame_md5.as_ref().map(create).transpose()?;
     let mut input = BufReader::new(input);
-    decode_stream(args.codec, &mut input, &mut |frame: &Shown| {
-        if let Some(output) = yuv_output.as_mut() {
-            frame
-                .visit_rows(|row| output.write_all(row))
-                .map_err(|error| error.to_string())?;
-        }
-        if let Some(output) = md5_output.as_mut() {
-            writeln!(output, "{}", frame.md5()).map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    })?;
+    decode_stream(
+        args.codec,
+        args.film_grain,
+        &mut input,
+        &mut |frame: &Shown| {
+            if let Some(output) = yuv_output.as_mut() {
+                frame
+                    .visit_rows(|row| output.write_all(row))
+                    .map_err(|error| error.to_string())?;
+            }
+            if let Some(output) = md5_output.as_mut() {
+                writeln!(output, "{}", frame.md5()).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        },
+    )?;
     for output in yuv_output.iter_mut().chain(md5_output.iter_mut()) {
         output.flush().map_err(|error| error.to_string())?;
     }
@@ -190,10 +219,14 @@ impl Decoder {
 
 fn decode_stream<R: BufRead>(
     codec: Codec,
+    film_grain: FilmGrain,
     input: &mut R,
     output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
+    if let (Decoder::Av1(av1), FilmGrain::Skip) = (&mut decoder, film_grain) {
+        av1.set_film_grain(false);
+    }
     let mut shown = 0;
     match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => read_ivf(input, |header, frame| {
@@ -312,12 +345,22 @@ mod tests {
     fn decode_flags_are_explicit_and_validated() {
         let args = strings(&["--codec", "av1", "--input", "in.ivf", "--output", "out.yuv"]);
         assert_eq!(parse(&args).unwrap().codec, Codec::Av1);
+        assert_eq!(parse(&args).unwrap().film_grain, FilmGrain::Apply);
+        let skip = [&args[..], &strings(&["--film-grain", "0"])].concat();
+        assert_eq!(parse(&skip).unwrap().film_grain, FilmGrain::Skip);
         for bad in [
             vec![],
             strings(&["--codec", "vp9"]),
             strings(&["--input"]),
             strings(&["--input", "a", "--input", "b"]),
             strings(&["--unknown", "a"]),
+            [&args[..], &strings(&["--film-grain", "2"])].concat(),
+            [
+                &strings(&["--codec", "vp9"]),
+                &args[2..],
+                &strings(&["--film-grain", "0"]),
+            ]
+            .concat(),
         ] {
             assert!(parse(&bad).is_err());
         }
@@ -335,6 +378,7 @@ mod tests {
             assert!(
                 decode_stream(
                     Codec::Av1,
+                    FilmGrain::Apply,
                     &mut Cursor::new(&header[..n]),
                     &mut yuv_sink(&mut Vec::new())
                 )
@@ -347,6 +391,7 @@ mod tests {
         assert!(
             decode_stream(
                 Codec::Av1,
+                FilmGrain::Apply,
                 &mut Cursor::new(oversized),
                 &mut yuv_sink(&mut Vec::new())
             )
@@ -358,6 +403,7 @@ mod tests {
         assert!(
             decode_stream(
                 Codec::Av1,
+                FilmGrain::Apply,
                 &mut Cursor::new(partial),
                 &mut yuv_sink(&mut Vec::new())
             )
@@ -371,6 +417,7 @@ mod tests {
         assert!(
             decode_stream(
                 Codec::Av1,
+                FilmGrain::Apply,
                 &mut Cursor::new(payload),
                 &mut yuv_sink(&mut Vec::new())
             )
@@ -387,6 +434,7 @@ mod tests {
                 assert!(
                     decode_stream(
                         codec,
+                        FilmGrain::Apply,
                         &mut Cursor::new(input),
                         &mut yuv_sink(&mut Vec::new())
                     )
@@ -425,6 +473,7 @@ mod tests {
         assert_eq!(
             decode_stream(
                 Codec::Vp9,
+                FilmGrain::Apply,
                 &mut Cursor::new(&stream),
                 &mut yuv_sink(&mut output)
             )
@@ -435,6 +484,7 @@ mod tests {
         assert!(
             decode_stream(
                 Codec::Av1,
+                FilmGrain::Apply,
                 &mut Cursor::new(&stream),
                 &mut yuv_sink(&mut Vec::new())
             )
@@ -469,6 +519,7 @@ mod tests {
         assert_eq!(
             decode_stream(
                 Codec::Vvc,
+                FilmGrain::Apply,
                 &mut Cursor::new(stream),
                 &mut yuv_sink(&mut decoded)
             )

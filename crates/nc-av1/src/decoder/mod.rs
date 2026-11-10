@@ -96,6 +96,11 @@ pub struct Decoder {
     /// That frame with film grain (§7.18.3), when its parameters apply
     /// grain: what is shown in its place (references stay grain-free).
     grain: Option<Picture>,
+    /// Whether shown frames get the film grain their parameters signal.
+    /// Off shows the grain-free picture, as `aomdec --skip-film-grain` and
+    /// `dav1d --filmgrain 0` do: what quality is scored on, since the grain
+    /// is noise by design.
+    apply_film_grain: bool,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -141,7 +146,13 @@ impl Decoder {
             field: MotionField::default(),
             shown: None,
             grain: None,
+            apply_film_grain: true,
         }
+    }
+    /// Show frames with (`true`, the default) or without the film grain
+    /// their parameters signal; references are grain-free either way.
+    pub fn set_film_grain(&mut self, apply: bool) {
+        self.apply_film_grain = apply;
     }
     /// Return a picture [`Decoder::decode`] produced once the caller is done
     /// with it, so a later frame reuses its buffer instead of allocating.
@@ -201,10 +212,10 @@ impl Decoder {
     }
 
     /// `saved` with film grain added (§7.18.3), or `None` when its
-    /// parameters apply none.
+    /// parameters apply none or grain is switched off.
     fn add_grain(&mut self, saved: &SavedFrame) -> Result<Option<Picture>, DecodeError> {
         let params = &saved.header.film_grain;
-        if !params.apply_grain {
+        if !self.apply_film_grain || !params.apply_grain {
             return Ok(None);
         }
         let size = (saved.header.size.upscaled_width, saved.header.size.height);
