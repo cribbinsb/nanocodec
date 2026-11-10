@@ -126,7 +126,7 @@ fn preset(codec: Codec, fast: bool) -> Result<ParamOverrides, String> {
         Codec::Hevc => include_str!("../../../presets/hevc-fast.toml"),
         Codec::Av1 => include_str!("../../../presets/av1-fast.toml"),
         Codec::Vp9 => include_str!("../../../presets/vp9-fast.toml"),
-        Codec::Av2 => "",
+        Codec::Av2 => include_str!("../../../presets/av2-fast.toml"),
         Codec::Vvc => {
             return Err("experimental VVC is available through the native CLI only".into());
         }

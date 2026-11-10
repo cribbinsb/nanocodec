@@ -1334,6 +1334,69 @@ default is back to 0 (streams identical to before d95e83ee). Next: gate
 the estimate by quantizer (only where the step dwarfs the rounding), and
 VAL-screen before any default change (coordinator rule).
 
+**Other Default levers (k 0.1).** Ranking screens (proxy-4, 60 f, vs the
+Default; quality %, Jetson instructions % at CBR 600 crowd/bodycam):
+`decision.exact_rank_margin` 1.1 (AV1 Default's value) +0.1 / −2.5;
+`av2.cdef_max_sets` 1..3 −0.5..−0.7% CPU (not screened);
+`decision.intra_test_dc` 0 no CPU. rank 1.1 went on to the staged TRAIN
+screen: proxy-6 quality +0.3% / +0.3% (5/6 clips worse) for weighted
+dCPU −2.1% (x86 −1.3%): J ≈ +0.1, stopped before TRAIN. No Default lever
+beyond `trial_distortion` reaches J < 0 at k 0.1; the rest of the
+Default's cost is exact work (deblock +7 M, CDEF +4 M, coefficient walk
++7 M, copies per P frame over AV1, x86).
+
+### AV2 Fast (`presets/av2-fast.toml`)
+
+Single levers vs the Default (proxy-4 J_real quality %, Jetson
+instruction % crowd / bodycam, 60 f CBR 600):
+
+| lever | quality | CPU | worst-1% NEG |
+|---|---|---|---|
+| `decision.refine_cheap_vector` 0 | +0.5 | −5.3 / −6.6 | +0.8 |
+| `codec_subpel_seed_lambdas` 0.1 | +0.5 | −4.8 / −4.8 | +1.2 |
+| sub-pel move biases 1.1 | +0.5 | −3.6 / −4.7 | +0.7 |
+| `exact_rank_margin` 1.1 | +0.1 | −2.3 / −1.9 | +0.1 |
+| `av2.pre_tx_skip` 1 | +1.1 | −3.6 / −6.5 | +0.1 |
+| `av2.zero_test_texture_scale` 8 | +1.5 | −3.6 / −5.6 | +1.2 |
+| `av2.skip_estimate` 8 | +0.5 | −2.3 / −1.3 | +0.3 |
+| `quant.trellis` 0 | +2.9 | −9.1 / −10.3 | +5.3 |
+| `av2.cdef` 1 (model) | +2.2 | −5.8 / −6.7 | −1.6 (w1%Y +6.6) |
+| `av2.p_tx_split` 0 | +1.7 | −3.1 / −3.8 | +3.2 |
+| `av2.deblock` 0 | +3.2 | −5.8 / −4.0 | −0.7 (w1%Y +4.9) |
+| quarter-needs-half + row step 2 | +2.0 | −1.2 / −0.6 | +2.3 |
+| key intra cut to AV1 Fast breadth (K3) | key −37% | | +5.2 |
+
+Bundles against AV1 Fast (proxy-6, 150 f; AV2 Default is −16.1 / −14.5
+there; CPU = Jetson instructions vs AV1 Fast, 150 f, crowd / bodycam):
+
+| bundle | quality full / low | CPU | guards |
+|---|---|---|---|
+| F3 (all of the above incl. deblock off, p_tx_split 0) | +9.6 / +7.3 | 1.27 / 1.26 (60 f) | many |
+| F6 (F5 + deblock off) | +6.5 / +5.3 | 1.29 / 1.15 | classes |
+| F5 (sub-pel gates on all frames, key K3, no deblock cut) | −1.9 / −2.9 | 1.47 / 1.29 | pan class, worst NEG +9.3 |
+| F7 (F5 + trellis) | −5.3 / −5.6 | 1.70 / 1.48 | worst NEG +3.3 |
+| F10 (F5 without sub-pel gates and key cuts) | −6.4 / −7.0 | 1.64 / 1.45 | worst NEG +4.0 |
+| **F12 = av2-fast** (F10 + sub-pel gates on non-base frames) | −5.7 / −6.4 | 1.55 / 1.36 (cycles 1.44 / 1.31) | worst NEG +5.1 |
+| F13 (F12 + key K1, skip 16, non-base window 2 and row step 2) | +0.1 / −0.5 | ~−4% | pan class +7.7 |
+
+Key-frame cuts cost static and worst-frame quality (≈3% J against AV1
+Fast for ~3% CPU over 150 frames); deblocking off costs ~8% in the
+bundle. x86 callgrind (61 f, crowd / bodycam / static) F12 vs AV1 Fast
+1.51 / 1.50 / 1.60. Default / Fast (Jetson instructions, 150 f) 1.45 /
+1.58. Long GOP (one key, 600 f, Fast vs Default YUV per 200 f): crowd 300
+−0.33/−0.27/−0.28, pan 600 −0.63/−0.44/−0.42, airport 300
+−0.41/−0.35/−0.27 dB: a steady gap, no drift. The worst-1% NEG term is
+the open guard (pan_jaad_0117 +27%, bodycam_antare; the Default already
+has +11% on pan_jaad_0117 against AV1 Fast).
+
+**The 1.2x target is not reachable with parameters at quality parity:**
+AV2 Default costs 2.1-2.25x AV1 Fast, and every bundle that reaches
+1.2-1.3x loses 6-10% J_real to AV1 Fast. Getting below ~1.4x needs
+structural speed in exact work (deblock, CDEF apply, the coefficient
+walk, the key-frame intra search) or a cheaper trellis-free quantiser.
+Non-base effort works for AV2 since 8158f7a3 (the backend used to reject
+`nonbase.*`).
+
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
 Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key

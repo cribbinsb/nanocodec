@@ -61,7 +61,8 @@ OURS = (("nanocodec-h264", "H.264"), ("nanocodec-h264@h264-fast", "H.264 Fast"),
         ("nanocodec-hevc", "HEVC"),
         ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-av1", "AV1"),
         ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-vp9", "VP9"),
-        ("nanocodec-vp9@vp9-fast", "VP9 Fast"), ("nanocodec-av2", "AV2"), ("nanocodec-vvc", "VVC"),
+        ("nanocodec-vp9@vp9-fast", "VP9 Fast"), ("nanocodec-av2", "AV2"),
+        ("nanocodec-av2@av2-fast", "AV2 Fast"), ("nanocodec-vvc", "VVC"),
         ("nanocodec-vvc@vvc-fast", "VVC Fast"))
 #: Reference encoders: (family, chart label). Families are cbr.anchor_families.
 REFERENCES = (("openh264-baseline", "openh264"),
