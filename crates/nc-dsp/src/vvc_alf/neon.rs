@@ -7,19 +7,24 @@
 //! with pairwise adds and store the groups interleaved (`st4`).
 
 use super::{
-    VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES,
-    VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, filter_row_from, laplacians_from,
+    ACTIVITY_CLASS, ACTIVITY_CLASSES, ACTIVITY_SCALE, ACTIVITY_SHIFT, BOUNDARY_ACTIVITY_SCALE,
+    MAX_ACTIVITY, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
+    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from,
+    filter_row_from, laplacians_from,
 };
 use core::arch::aarch64::{
-    int16x4_t, int16x8_t, int32x4_t, uint8x16_t, uint16x4x4_t, uint16x8_t, vabdq_u16,
-    vaddl_high_u8, vaddl_u8, vaddq_s16, vaddvq_s64, vbslq_u8, vcombine_s16, vcombine_u8,
-    vdupq_n_s32, vdupq_n_s64, vdupq_n_u16, vget_high_s16, vget_high_u16, vget_low_s16,
+    int16x4_t, int16x8_t, int32x4_t, uint8x16_t, uint16x4_t, uint16x4x4_t, uint16x8_t, uint32x4_t,
+    vabdq_u16, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u16, vaddq_u32, vaddvq_s64, vandq_u32,
+    vbslq_u8, vbslq_u32, vcgtq_u32, vcombine_s16, vcombine_u8, vcombine_u16, vdupq_n_s32,
+    vdupq_n_s64, vdupq_n_u16, vdupq_n_u32, vget_high_s16, vget_high_u16, vget_low_s16,
     vget_low_s32, vget_low_u8, vget_low_u16, vld1_s16, vld1q_s16, vld1q_s32, vld1q_u8, vld4q_u8,
-    vmlal_high_s32, vmlal_lane_s16, vmlal_laneq_s16, vmlal_s32, vmovl_high_u8, vmovl_u8,
-    vpaddq_u16, vqaddq_s16, vqmovn_s32, vqmovun_s16, vreinterpretq_s16_u16, vreinterpretq_u16_u64,
-    vreinterpretq_u32_u16, vreinterpretq_u64_u32, vrshlq_s32, vshll_high_n_u8, vshll_n_u8,
-    vst1q_s16, vst1q_s32, vst1q_u8, vst4_u16, vsubq_s16, vsubq_u16, vtrn1q_u16, vtrn1q_u32,
-    vtrn1q_u64, vtrn2q_u16, vtrn2q_u32, vtrn2q_u64,
+    vld4q_u16, vmaxq_u32, vminq_u32, vmlal_high_s32, vmlal_lane_s16, vmlal_laneq_s16, vmlal_s32,
+    vmovl_high_u8, vmovl_high_u16, vmovl_u8, vmovl_u16, vmovn_u32, vmulq_n_u32, vmulq_u32,
+    vorrq_u32, vpaddq_u16, vqaddq_s16, vqmovn_s32, vqmovun_s16, vqtbl1q_u8, vreinterpretq_s16_u16,
+    vreinterpretq_u8_u32, vreinterpretq_u16_u64, vreinterpretq_u32_u8, vreinterpretq_u32_u16,
+    vreinterpretq_u64_u32, vrshlq_s32, vshll_high_n_u8, vshll_n_u8, vshlq_n_u32, vshrq_n_u32,
+    vst1q_s16, vst1q_s32, vst1q_u8, vst1q_u16, vst4_u16, vsubq_s16, vsubq_u16, vsubq_u32,
+    vtrn1q_u16, vtrn1q_u32, vtrn1q_u64, vtrn2q_u16, vtrn2q_u32, vtrn2q_u64,
 };
 
 /// Samples per step.
@@ -367,4 +372,90 @@ pub(super) unsafe fn dot(a: &[i32; VVC_ALF_DOT_LANES], b: &[i32; VVC_ALF_DOT_LAN
         sum = vmlal_high_s32(vmlal_s32(sum, vget_low_s32(a), vget_low_s32(b)), a, b);
     }
     vaddvq_s64(sum)
+}
+
+/// `table[index]` per 32-bit lane (indexes 0..16; `table[0]` must be 0,
+/// which the lanes' upper bytes look up).
+#[target_feature(enable = "neon")]
+fn lookup(table: uint8x16_t, index: uint32x4_t) -> uint32x4_t {
+    vreinterpretq_u32_u8(vqtbl1q_u8(table, vreinterpretq_u8_u32(index)))
+}
+
+/// `[class index, transpose index]` of four blocks as 16-bit lanes, from
+/// their Laplacian sums.
+#[target_feature(enable = "neon")]
+fn classes4(
+    [ver, hor, dg0, dg1]: [uint32x4_t; 4],
+    scale: u32,
+    tables: [uint8x16_t; 2],
+) -> uint16x4_t {
+    let activity = vminq_u32(
+        vshrq_n_u32::<{ ACTIVITY_SHIFT as i32 }>(vmulq_n_u32(vaddq_u32(ver, hor), scale)),
+        vdupq_n_u32(MAX_ACTIVITY),
+    );
+    let vertical = vcgtq_u32(ver, hor);
+    let (hv1, hv0) = (vmaxq_u32(ver, hor), vminq_u32(ver, hor));
+    let hv_direction = vbslq_u32(vertical, vdupq_n_u32(1), vdupq_n_u32(3));
+    let first_diagonal = vcgtq_u32(dg0, dg1);
+    let (d1, d0) = (vmaxq_u32(dg0, dg1), vminq_u32(dg0, dg1));
+    let d_direction = vbslq_u32(first_diagonal, vdupq_n_u32(0), vdupq_n_u32(2));
+    let diagonal = vcgtq_u32(vmulq_u32(d1, hv0), vmulq_u32(hv1, d0));
+    let strong = vbslq_u32(diagonal, d1, hv1);
+    let weak = vbslq_u32(diagonal, d0, hv0);
+    let main = vbslq_u32(diagonal, d_direction, hv_direction);
+    let secondary = vbslq_u32(diagonal, hv_direction, d_direction);
+    // Strength 1 (strong > 2 weak) or 2 (2 strong > 9 weak, which implies
+    // 1): minus the masks.
+    let one = vcgtq_u32(strong, vaddq_u32(weak, weak));
+    let two = vcgtq_u32(vaddq_u32(strong, strong), vmulq_n_u32(weak, 9));
+    let strength = vsubq_u32(vsubq_u32(vdupq_n_u32(0), one), two);
+    let step_classes = vaddq_u32(vshlq_n_u32::<1>(vandq_u32(main, vdupq_n_u32(1))), strength);
+    let directional = vandq_u32(vmulq_n_u32(step_classes, u32::from(ACTIVITY_CLASSES)), one);
+    let index = vaddq_u32(lookup(tables[0], activity), directional);
+    let transposes = lookup(
+        tables[1],
+        vaddq_u32(vshlq_n_u32::<1>(main), vshrq_n_u32::<1>(secondary)),
+    );
+    vmovn_u32(vorrq_u32(index, vshlq_n_u32::<8>(transposes)))
+}
+
+/// NEON [`super::ClassifyFn`]: eight blocks per step; `ld4` separates the
+/// groups' four sums.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn classify(groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]]) {
+    let scale = if boundary {
+        BOUNDARY_ACTIVITY_SCALE
+    } else {
+        ACTIVITY_SCALE
+    };
+    let mut transpose = [0u8; 16];
+    transpose[..8].copy_from_slice(&TRANSPOSE);
+    // SAFETY: NEON is enabled; each load reads exactly 16 table bytes.
+    let tables = unsafe {
+        [
+            vld1q_u8(ACTIVITY_CLASS.as_ptr()),
+            vld1q_u8(transpose.as_ptr()),
+        ]
+    };
+    let (steps, _) = out.as_chunks_mut::<8>();
+    let whole = steps.len() * 8;
+    for (step, out) in steps.iter_mut().enumerate() {
+        let load = |at: usize| {
+            let groups: &[[u16; 4]; 8] = groups[at..at + 8].try_into().expect("eight groups");
+            // SAFETY: NEON is enabled; the load reads exactly `groups`.
+            unsafe { vld4q_u16(groups.as_ptr().cast()) }
+        };
+        let (left, right) = (load(8 * step), load(8 * step + 1));
+        let sums = [
+            vaddq_u16(left.0, right.0),
+            vaddq_u16(left.1, right.1),
+            vaddq_u16(left.2, right.2),
+            vaddq_u16(left.3, right.3),
+        ];
+        let low = classes4(sums.map(|s| vmovl_u16(vget_low_u16(s))), scale, tables);
+        let high = classes4(sums.map(|s| vmovl_high_u16(s)), scale, tables);
+        // SAFETY: NEON is enabled; the store writes exactly the 16 bytes of `out`.
+        unsafe { vst1q_u16(out.as_mut_ptr().cast(), vcombine_u16(low, high)) };
+    }
+    classify_from(groups, boundary, out, whole);
 }

@@ -7,16 +7,19 @@
 //! even/odd shuffles.
 
 use super::{
-    VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH,
-    VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, filter_row_from,
-    laplacians_from,
+    ACTIVITY_CLASS, ACTIVITY_CLASSES, ACTIVITY_SCALE, ACTIVITY_SHIFT, BOUNDARY_ACTIVITY_SCALE,
+    MAX_ACTIVITY, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN,
+    VVC_ALF_GRAM_COLUMNS, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES,
+    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from, filter_row_from, laplacians_from,
 };
 use core::arch::wasm32::{
-    i16x8_abs, i16x8_add, i16x8_add_sat, i16x8_narrow_i32x4, i16x8_shuffle, i16x8_sub, i32x4_add,
-    i32x4_dot_i16x8, i32x4_shr, i32x4_shuffle, i32x4_splat, i64x2_add, i64x2_extmul_high_i32x4,
-    i64x2_extmul_low_i32x4, i64x2_extract_lane, i64x2_splat, u8x16_narrow_i16x8, u8x16_shuffle,
-    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u64x2_shuffle, v128,
-    v128_load, v128_store, v128_store64_lane,
+    i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_add_sat, i16x8_narrow_i32x4, i16x8_shuffle,
+    i16x8_sub, i32x4_add, i32x4_dot_i16x8, i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle,
+    i32x4_splat, i32x4_sub, i64x2_add, i64x2_extmul_high_i32x4, i64x2_extmul_low_i32x4,
+    i64x2_extract_lane, i64x2_splat, u8x16_narrow_i16x8, u8x16_shuffle, u16x8_extend_high_u8x16,
+    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_narrow_i32x4, u32x4_extend_high_u16x8,
+    u32x4_extend_low_u16x8, u32x4_gt, u32x4_max, u32x4_min, u32x4_shr, u32x4_splat, u64x2_shuffle,
+    v128, v128_and, v128_bitselect, v128_load, v128_or, v128_store, v128_store64_lane,
 };
 
 /// Samples per vector.
@@ -350,4 +353,88 @@ pub(super) unsafe fn dot(a: &[i32; VVC_ALF_DOT_LANES], b: &[i32; VVC_ALF_DOT_LAN
         sum = i64x2_add(sum, i64x2_extmul_high_i32x4(a, b));
     }
     i64x2_extract_lane::<0>(sum).wrapping_add(i64x2_extract_lane::<1>(sum))
+}
+
+/// `table[index]` per 32-bit lane (indexes 0..16; `table[0]` must be 0,
+/// which the lanes' upper bytes look up).
+#[target_feature(enable = "simd128")]
+fn lookup(table: v128, index: v128) -> v128 {
+    i8x16_swizzle(table, index)
+}
+
+/// SIMD128 [`super::ClassifyFn`]: four blocks per step in 32-bit lanes;
+/// shuffles separate the groups' interleaved sums.
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn classify(groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]]) {
+    let scale = u32x4_splat(if boundary {
+        BOUNDARY_ACTIVITY_SCALE
+    } else {
+        ACTIVITY_SCALE
+    });
+    let mut transpose = [0u8; 16];
+    transpose[..8].copy_from_slice(&TRANSPOSE);
+    // SAFETY: SIMD128 is enabled; each load reads exactly 16 table bytes.
+    let (activity_class, transpose) = unsafe {
+        (
+            v128_load(ACTIVITY_CLASS.as_ptr().cast()),
+            v128_load(transpose.as_ptr().cast()),
+        )
+    };
+    let load = |at: usize| {
+        let groups: &[[u16; 4]; 2] = groups[at..at + 2].try_into().expect("two groups");
+        // SAFETY: SIMD128 is enabled; the load reads exactly `groups`.
+        unsafe { v128_load(groups.as_ptr().cast()) }
+    };
+    let (steps, _) = out.as_chunks_mut::<4>();
+    let whole = steps.len() * 4;
+    for (step, out) in steps.iter_mut().enumerate() {
+        let first = 4 * step;
+        // Blocks first..first + 2 and the next two, as [v h a c] words.
+        let pairs = [first, first + 2].map(|at| i16x8_add(load(at), load(at + 1)));
+        let straight = i16x8_shuffle::<0, 4, 8, 12, 1, 5, 9, 13>(pairs[0], pairs[1]);
+        let diagonals = i16x8_shuffle::<2, 6, 10, 14, 3, 7, 11, 15>(pairs[0], pairs[1]);
+        let (ver, hor) = (
+            u32x4_extend_low_u16x8(straight),
+            u32x4_extend_high_u16x8(straight),
+        );
+        let (dg0, dg1) = (
+            u32x4_extend_low_u16x8(diagonals),
+            u32x4_extend_high_u16x8(diagonals),
+        );
+        let activity = u32x4_min(
+            u32x4_shr(i32x4_mul(i32x4_add(ver, hor), scale), ACTIVITY_SHIFT),
+            u32x4_splat(MAX_ACTIVITY),
+        );
+        let vertical = u32x4_gt(ver, hor);
+        let (hv1, hv0) = (u32x4_max(ver, hor), u32x4_min(ver, hor));
+        let hv_direction = v128_bitselect(u32x4_splat(1), u32x4_splat(3), vertical);
+        let first_diagonal = u32x4_gt(dg0, dg1);
+        let (d1, d0) = (u32x4_max(dg0, dg1), u32x4_min(dg0, dg1));
+        let d_direction = v128_bitselect(u32x4_splat(0), u32x4_splat(2), first_diagonal);
+        let diagonal = u32x4_gt(i32x4_mul(d1, hv0), i32x4_mul(hv1, d0));
+        let strong = v128_bitselect(d1, hv1, diagonal);
+        let weak = v128_bitselect(d0, hv0, diagonal);
+        let main = v128_bitselect(d_direction, hv_direction, diagonal);
+        let secondary = v128_bitselect(hv_direction, d_direction, diagonal);
+        // Strength 1 (strong > 2 weak) or 2 (2 strong > 9 weak, which
+        // implies 1): minus the masks.
+        let one = u32x4_gt(strong, i32x4_add(weak, weak));
+        let two = u32x4_gt(i32x4_add(strong, strong), i32x4_mul(weak, u32x4_splat(9)));
+        let strength = i32x4_sub(i32x4_sub(u32x4_splat(0), one), two);
+        let step_classes = i32x4_add(i32x4_shl(v128_and(main, u32x4_splat(1)), 1), strength);
+        let directional = v128_and(
+            i32x4_mul(step_classes, u32x4_splat(u32::from(ACTIVITY_CLASSES))),
+            one,
+        );
+        let index = i32x4_add(lookup(activity_class, activity), directional);
+        let transposes = lookup(
+            transpose,
+            i32x4_add(i32x4_shl(main, 1), u32x4_shr(secondary, 1)),
+        );
+        let pairs = v128_or(index, i32x4_shl(transposes, 8));
+        let packed = u16x8_narrow_i32x4(pairs, pairs);
+        // SAFETY: SIMD128 is enabled; the store writes exactly the 8 bytes of `out`.
+        unsafe { v128_store64_lane::<0>(packed, out.as_mut_ptr().cast()) };
+    }
+    classify_from(groups, boundary, out, whole);
 }

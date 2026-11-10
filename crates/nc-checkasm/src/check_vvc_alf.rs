@@ -5,8 +5,8 @@
 use crate::{check::CheckReport, rng::Rng};
 use nc_dsp::{
     Dsp, VVC_ALF_DOT_LANES, VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_MAX_MAGNITUDE,
-    VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP,
-    VVC_ALF_SAMPLES, VVC_ALF_TAPS,
+    VVC_ALF_GRAM_MAX_SAMPLES, VVC_ALF_MAX_GROUP_SUM, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES,
+    VVC_ALF_SAMPLE_STEP, VVC_ALF_SAMPLES, VVC_ALF_TAPS,
 };
 
 /// Widths up to two 64-sample CTBs plus every remainder of the vector steps.
@@ -34,6 +34,7 @@ fn row(rng: &mut Rng, pattern: usize, len: usize) -> Vec<u8> {
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     filter(candidate, reference, rng, report);
     laplacians(candidate, reference, rng, report);
+    classify(candidate, reference, rng, report);
     tap_sums(candidate, reference, rng, report);
     gram(candidate, reference, rng, report);
     dot(candidate, reference, rng, report);
@@ -60,6 +61,41 @@ fn dot(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport
                     "{} vvc_alf_dot bits={weight_bits}/{term_bits} case={case}",
                     candidate.isa()
                 ));
+            }
+        }
+    }
+}
+
+fn classify(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for blocks in [1, 3, 4, 7, 8, 9, 16, 17, 32] {
+        for pattern in 0..8 {
+            // Uniform, flat, one direction dominant, or the largest sums.
+            let groups: Vec<[u16; 4]> = (0..=blocks)
+                .map(|_| {
+                    std::array::from_fn(|d| match pattern {
+                        0 => 0,
+                        1 => VVC_ALF_MAX_GROUP_SUM,
+                        2..=5 if d == pattern - 2 => {
+                            rng.below(usize::from(VVC_ALF_MAX_GROUP_SUM)) as u16
+                        }
+                        2..=5 => rng.below(64) as u16,
+                        _ => rng.below(usize::from(VVC_ALF_MAX_GROUP_SUM) + 1) as u16,
+                    })
+                })
+                .collect();
+            for boundary in [false, true] {
+                let run = |dsp: &Dsp| {
+                    let mut out = vec![[0; 2]; blocks];
+                    dsp.vvc_alf_classify(&groups, boundary, &mut out);
+                    out
+                };
+                report.cases += 1;
+                if run(candidate) != run(reference) {
+                    report.failures.push(format!(
+                        "{} vvc_alf_classify blocks={blocks} pattern={pattern} boundary={boundary}",
+                        candidate.isa()
+                    ));
+                }
             }
         }
     }

@@ -108,6 +108,13 @@ pub(crate) type FilterRowFn =
 /// at least `4 * out.len() + 2` long.
 pub(crate) type LaplacianFn = unsafe fn(rows: &[&[u8]; 4], out: &mut [[u16; 4]]);
 
+/// Classes of a row of 4x4 blocks from the Laplacian group sums summed over
+/// the block row's grid rows (see [`classify`]): `out[b] = [class index,
+/// transpose index]` of block `b` from groups `b` and `b + 1`
+/// (`groups.len() == out.len() + 1`); `boundary`: three grid rows next to
+/// a virtual boundary.
+pub(crate) type ClassifyFn = unsafe fn(groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]]);
+
 /// The filter's tap sums `a + b − 2c` (unweighted, in tap order) at
 /// columns `VVC_ALF_SAMPLE_STEP · i`, `i < count ≤ VVC_ALF_SAMPLES`, into
 /// lanes `0..VVC_ALF_TAPS` of `out[i]`, the other lanes zero: `rows` as
@@ -142,6 +149,7 @@ pub(crate) type DotFn =
 pub(crate) struct Kernels {
     pub filter_row: FilterRowFn,
     pub laplacians: LaplacianFn,
+    pub classify: ClassifyFn,
     pub tap_sums: TapSumsFn,
     pub gram: GramFn,
     pub dot: DotFn,
@@ -152,6 +160,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         Isa::Scalar => Kernels {
             filter_row,
             laplacians,
+            classify,
             tap_sums,
             gram,
             dot,
@@ -160,6 +169,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         Isa::Avx2 => Kernels {
             filter_row: avx2::filter_row,
             laplacians: avx2::laplacians,
+            classify: avx2::classify,
             tap_sums: avx2::tap_sums,
             gram: avx2::gram,
             dot: avx2::dot,
@@ -168,6 +178,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         Isa::Neon => Kernels {
             filter_row: neon::filter_row,
             laplacians: neon::laplacians,
+            classify: neon::classify,
             tap_sums: neon::tap_sums,
             gram: neon::gram,
             dot: neon::dot,
@@ -176,6 +187,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         Isa::Simd128 => Kernels {
             filter_row: simd128::filter_row,
             laplacians: simd128::laplacians,
+            classify: simd128::classify,
             tap_sums: simd128::tap_sums,
             gram: simd128::gram,
             dot: simd128::dot,
@@ -236,6 +248,88 @@ fn laplacians(rows: &[&[u8]; 4], out: &mut [[u16; 4]]) {
             }
         }
         *out = sums;
+    }
+}
+
+/// Activity quantisation (§8.8.5.3: `ac`, 8-bit `BitDepth + 4` shift),
+/// scaled by 64, or 96 for the three Laplacian rows next to a virtual
+/// boundary.
+const ACTIVITY_SHIFT: u32 = 12;
+const ACTIVITY_SCALE: u32 = 64;
+const BOUNDARY_ACTIVITY_SCALE: u32 = 96;
+const MAX_ACTIVITY: u32 = 15;
+const ACTIVITY_CLASS: [u8; 16] = [0, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4];
+/// The transpose index of a block by its main and secondary directions.
+const TRANSPOSE: [u8; 8] = [0, 1, 0, 2, 2, 3, 1, 3];
+/// Directional classes add this many activity classes per step.
+const ACTIVITY_CLASSES: u8 = 5;
+
+/// One block's `[class index, transpose index]` (§8.8.5.3) from its
+/// Laplacian sums `[vertical, horizontal, diagonal 0, diagonal 1]`.
+fn class(sums: [u32; 4], boundary: bool) -> [u8; 2] {
+    let [vertical, horizontal, diagonal0, diagonal1] = sums;
+    let scale = if boundary {
+        BOUNDARY_ACTIVITY_SCALE
+    } else {
+        ACTIVITY_SCALE
+    };
+    let activity = (((vertical + horizontal) * scale) >> ACTIVITY_SHIFT).min(MAX_ACTIVITY);
+    let mut index = ACTIVITY_CLASS[activity as usize];
+    let (hv1, hv0, hv_direction) = if vertical > horizontal {
+        (vertical, horizontal, 1)
+    } else {
+        (horizontal, vertical, 3)
+    };
+    let (d1, d0, d_direction) = if diagonal0 > diagonal1 {
+        (diagonal0, diagonal1, 0)
+    } else {
+        (diagonal1, diagonal0, 2)
+    };
+    let diagonal_wins = d1 * hv0 > hv1 * d0;
+    let (strong, weak, main, secondary) = if diagonal_wins {
+        (d1, d0, d_direction, hv_direction)
+    } else {
+        (hv1, hv0, hv_direction, d_direction)
+    };
+    let strength = if strong * 2 > 9 * weak {
+        2
+    } else {
+        u8::from(strong > 2 * weak)
+    };
+    if strength > 0 {
+        index += (((main & 1) << 1) + strength) * ACTIVITY_CLASSES;
+    }
+    [index, TRANSPOSE[usize::from(main * 2 + (secondary >> 1))]]
+}
+
+/// Largest Laplacian group sum over a block row's grid rows: four grid
+/// rows of a group's four Laplacians (two points, two subsampled positions
+/// each, each at most 510). Block sums (two groups) stay below 2^15, so
+/// every product in [`class`] fits 32 bits.
+pub const VVC_ALF_MAX_GROUP_SUM: u16 = 4 * 4 * 510;
+
+/// Scalar [`ClassifyFn`].
+fn classify(groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]]) {
+    for (out, pair) in out.iter_mut().zip(groups.windows(2)) {
+        *out = class(
+            std::array::from_fn(|d| u32::from(pair[0][d]) + u32::from(pair[1][d])),
+            boundary,
+        );
+    }
+}
+
+/// The [`ClassifyFn`] arguments from block `start` on.
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )),
+    allow(dead_code)
+)]
+fn classify_from(groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]], start: usize) {
+    if start < out.len() {
+        classify(&groups[start..], boundary, &mut out[start..]);
     }
 }
 
@@ -408,6 +502,18 @@ mod tests {
                 out
             };
             assert_eq!(run(&best), run(&scalar), "laplacians width {width}");
+            let groups: Vec<[u16; 4]> = data[0]
+                .chunks(4)
+                .map(|c| std::array::from_fn(|d| u16::from(c[d % c.len()]) * 16))
+                .collect();
+            for boundary in [false, true] {
+                let run = |dsp: &Dsp| {
+                    let mut out = vec![[0; 2]; groups.len() - 1];
+                    dsp.vvc_alf_classify(&groups, boundary, &mut out);
+                    out
+                };
+                assert_eq!(run(&best), run(&scalar), "classify width {width}");
+            }
         }
         let values = noise(9, VVC_ALF_SAMPLE_LANES * 64);
         for len in [0, 2, 4, 32, 64] {

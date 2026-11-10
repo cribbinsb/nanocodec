@@ -3868,4 +3868,25 @@ impl Dsp {
         // SAFETY: the table matches this CPU; the arrays have fixed sizes.
         unsafe { (self.vvc_alf.dot)(a, b) }
     }
+
+    /// The ALF classes (§8.8.5.3) of a row of 4x4 blocks: `out[b] =
+    /// [class index, transpose index]` from the sums of Laplacian groups
+    /// `b` and `b + 1` ([`Self::vvc_alf_laplacians`] summed over the block
+    /// row's grid rows); `boundary`: three grid rows next to a virtual
+    /// boundary (the activity scales by 96 instead of 64).
+    /// Each group sum must be at most
+    /// [`VVC_ALF_MAX_GROUP_SUM`](crate::VVC_ALF_MAX_GROUP_SUM).
+    /// # Panics
+    /// If `groups.len() != out.len() + 1`.
+    pub fn vvc_alf_classify(&self, groups: &[[u16; 4]], boundary: bool, out: &mut [[u8; 2]]) {
+        assert_eq!(groups.len(), out.len() + 1);
+        debug_assert!(
+            groups
+                .as_flattened()
+                .iter()
+                .all(|&sum| sum <= crate::VVC_ALF_MAX_GROUP_SUM)
+        );
+        // SAFETY: the table matches this CPU; the lengths are checked above.
+        unsafe { (self.vvc_alf.classify)(groups, boundary, out) }
+    }
 }

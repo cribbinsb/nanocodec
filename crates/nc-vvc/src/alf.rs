@@ -32,12 +32,6 @@ const VIRTUAL_BOUNDARY_ABOVE: usize = 4;
 /// rows next to the virtual boundary, three more bits of attenuation.
 const SHIFT: u32 = 7;
 const BOUNDARY_SHIFT: u32 = 10;
-/// Activity quantisation (§8.8.5.3: `ac`), 8-bit `BitDepth + 4` shift.
-const ACTIVITY_SHIFT: u32 = 12;
-const ACTIVITY_SCALE: i32 = 64;
-const BOUNDARY_ACTIVITY_SCALE: i32 = 96;
-const MAX_ACTIVITY: i32 = 15;
-const ACTIVITY_CLASS: [u8; 16] = [0, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4];
 
 /// Coefficient order of the transposed filters (transpose index 1..3).
 const TRANSPOSES: [[usize; TAPS]; 4] = [
@@ -133,8 +127,6 @@ const CLASS_TO_FILTER: [[u8; CLASSES]; FIXED_SETS] = [
     [33, 34, 51, 51, 52, 41, 41, 34, 62, 0, 41, 41, 56, 7, 5, 56, 38, 38, 40, 44, 37, 42, 57, 39, 10],
     [16, 31, 32, 15, 60, 30, 4, 17, 19, 25, 22, 20, 4, 53, 19, 21, 22, 46, 25, 55, 26, 48, 63, 58, 55],
 ];
-/// The transpose index of a block by its main and secondary directions.
-const TRANSPOSE: [u8; 8] = [0, 1, 0, 2, 2, 3, 1, 3];
 
 /// One CTB's luma ALF: off, or a fixed filter set.
 pub(crate) type CtbAlf = Option<u8>;
@@ -168,7 +160,8 @@ pub(crate) struct Analysis<'a> {
     samples: Vec<u8>,
     ctu: usize,
     block_columns: usize,
-    classes: Vec<Class>,
+    /// Each 4x4 block's `[class index, transpose index]`, raster order.
+    classes: Vec<[u8; 2]>,
 }
 
 impl<'a> Analysis<'a> {
@@ -236,7 +229,7 @@ impl<'a> Analysis<'a> {
     /// once: grid row j is at y = 2j − 2, group q of a row sums the points
     /// at x = 4q − 2 and 4q, and the block at (x, y) sums groups x/4 and
     /// x/4 + 1 of grid rows y/2 .. y/2 + 4.
-    fn classify_all(&self) -> Vec<Class> {
+    fn classify_all(&self) -> Vec<[u8; 2]> {
         let (groups, grid_height) = (self.block_columns + 1, self.height / 2 + 2);
         let mut grid = vec![[0; 4]; groups * grid_height];
         for (j, row) in grid.chunks_exact_mut(groups).enumerate() {
@@ -254,71 +247,34 @@ impl<'a> Analysis<'a> {
                 0 => 1..4,
                 _ => 0..4,
             };
-            // Each group summed over the rows (at most 4 · 2040), then each
-            // block's two groups.
+            // Each group summed over the rows (at most 4 · 2040); the kernel
+            // classifies each block from its two groups.
             column_sums.fill([0; 4]);
             let boundary = rows.len() == 3;
             for j in rows {
                 let row = &grid[(y / 2 + j) * groups..][..groups];
-                for (sum, group) in column_sums.iter_mut().zip(row) {
-                    for (sum, &l) in sum.iter_mut().zip(group) {
-                        *sum += l;
-                    }
+                // Flat, so the adds vectorise.
+                for (sum, &l) in column_sums
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(row.as_flattened())
+                {
+                    *sum += l;
                 }
             }
-            for pair in column_sums.windows(2) {
-                let sums = std::array::from_fn(|d| i32::from(pair[0][d]) + i32::from(pair[1][d]));
-                classes.push(classify(sums, boundary));
-            }
+            let row = classes.len();
+            classes.resize(row + self.block_columns, [0; 2]);
+            self.dsp
+                .vvc_alf_classify(&column_sums, boundary, &mut classes[row..]);
         }
         classes
     }
 }
 
-/// A block's class from its Laplacian sums (vertical, horizontal, two
-/// diagonals); `boundary`: three Laplacian rows next to the virtual boundary.
-fn classify(sums: [i32; 4], boundary: bool) -> Class {
-    let [vertical, horizontal, diagonal0, diagonal1] = sums;
-    let scale = if boundary {
-        BOUNDARY_ACTIVITY_SCALE
-    } else {
-        ACTIVITY_SCALE
-    };
-    let activity = (((vertical + horizontal) * scale) >> ACTIVITY_SHIFT).clamp(0, MAX_ACTIVITY);
-    let mut index = ACTIVITY_CLASS[activity as usize];
-    let (hv1, hv0, hv_direction) = if vertical > horizontal {
-        (vertical, horizontal, 1)
-    } else {
-        (horizontal, vertical, 3)
-    };
-    let (d1, d0, d_direction) = if diagonal0 > diagonal1 {
-        (diagonal0, diagonal1, 0)
-    } else {
-        (diagonal1, diagonal0, 2)
-    };
-    let diagonal_wins = d1 as u32 * hv0 as u32 > hv1 as u32 * d0 as u32;
-    let (strong, weak, main, secondary) = if diagonal_wins {
-        (d1, d0, d_direction, hv_direction)
-    } else {
-        (hv1, hv0, hv_direction, d_direction)
-    };
-    let strength = if strong * 2 > 9 * weak {
-        2
-    } else {
-        u8::from(strong > 2 * weak)
-    };
-    if strength > 0 {
-        index += (((main & 1) << 1) + strength) * 5;
-    }
-    Class {
-        index,
-        transpose: TRANSPOSE[usize::from(main * 2 + (secondary >> 1))],
-    }
-}
-
 impl Analysis<'_> {
     fn class(&self, x: usize, y: usize) -> Class {
-        self.classes[y / BLOCK * self.block_columns + x / BLOCK]
+        let [index, transpose] = self.classes[y / BLOCK * self.block_columns + x / BLOCK];
+        Class { index, transpose }
     }
 
     /// How far row `y`'s taps may reach vertically: rows across the virtual
