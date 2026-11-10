@@ -402,3 +402,60 @@ Candidate SHA-256 `179d9b2989bed7eaf9211ab8652e704cfd793b4a2459c442a6edcd642190e
 Scripts `own_guard_inter.py` / `key_guard_inter.py`, reports
 `inter-own-guard.json` / `inter-key-guard.json`, frozen executable
 `nanocodec-after--inter`; the baseline executable and counts are unchanged.
+
+
+The P checkpoint landed as `633b9cf9`, with scoped host clippy/tests, layering
+and VP9/AV2/VVC WASM smoke tests passing (`inter-land.log`). Work continued
+immediately on the lossless/quantization streams.
+
+## Extended intra reconstruction checkpoint (in progress)
+
+General CTU128 dual-tree traversal now switches luma/chroma within each 64x64
+region. Added BDPCM, matrix intra prediction (MIP), reference lines 1/2, and
+transform skip with ordinary residual syntax. Pixel arithmetic lives in
+`nc-dsp`; inverse transform skip calls the existing dispatched HEVC dequantizer.
+The decoder keeps its existing coding-tree/CABAC/reference framework and uses
+shared ordinary MPM syntax whenever reference-line signalling permits it.
+
+The first LOSSLESS_A_3 picture parses 4,751 coding units, including 263 MIP
+and 357 displaced-reference-line units. Every unfiltered reconstructed block
+matches pinned VVdeC, and complete filtered-picture FNV is
+`31cd1f8d02120dd5` (149,760 bytes, independently captured through a pipe).
+Seventy-two small prepared-edge MIP cases and a displaced-line case are checked
+in for ordinary tests. Inverse transform skip has an independent wide-integer
+scaling test and scalar/SIMD checkasm coverage over every QP, 2..32 rectangles
+and all differential directions. This is not a full LOSSLESS stream pass:
+its subsequent B pictures remain unsupported; the suite target remains 2/9.
+
+QUANT_C's first picture additionally needs implicit transform-tree splits.
+Reuse the existing `transform_tree` geometry and shared `nc_encoder::Block`
+where possible, retaining CU geometry for prediction/context decisions while
+storing per-TU residual/skip/joint state. General 64-point inverse transforms
+remain explicitly rejected. Current scratch oracle evidence:
+`lossless-intra-syntax.trace`, `lossless-intra-pred.trace`,
+`quant-d-intra-syntax.trace`, `extended-corpus.log`, `extended-unit.log`.
+
+QUANT_D_4's first intra picture also matches the reference decoder (599,040
+bytes, MD5 `18cfb534accf1ab2362acd56d46f4c67`, FNV `cd1a5f19fca74cdf`);
+its two B pictures remain unsupported. This is covered by the same downloaded
+extended-intra regression. `extended-conformance.json` records the full suite
+at 2/9 and those partial outputs separately from passes.
+
+Extended-intra host clippy and 111 DSP / 52 VVC ordinary tests pass.
+AVX2 checkasm passes 1,061,405 cases (`extended-checkasm.log`). All six
+own-stream hashes remain exact; instruction counts against the same frozen
+integration baseline are below. These are instruction diagnostics, not timings.
+
+| Check | Extended-intra candidate | Change |
+| --- | ---: | ---: |
+| static_chirla_s000c3_360p / 22 | 186,183,657 | +0.0536% |
+| static_chirla_s000c3_360p / 48 | 57,340,746 | +0.0795% |
+| pan_jaad_0117_360p / 22 | 261,921,994 | +0.0374% |
+| pan_jaad_0117_360p / 48 | 57,502,395 | +0.0512% |
+| key / 22 | 144,255,997 | -0.0034% |
+| key / 48 | 42,232,334 | +0.0638% |
+
+Candidate SHA-256 `197129cdf844f9938f35d690b98edf4cae538249ae5b363374a339840d10fc2b`;
+frozen executable `nanocodec-after--extin`. Scripts `own_guard_extended.py` /
+`key_guard_extended.py`, reports `extended-own-guard.json` /
+`extended-key-guard.json` preserve the measurements.

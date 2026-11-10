@@ -60,6 +60,41 @@ pub(crate) fn inverse(
     }
 }
 
+impl Dsp {
+    /// Invert transform skip and optional block differential residuals using
+    /// the shared dequantizer. `bdpcm` is zero, one (horizontal), or two (vertical).
+    /// # Panics
+    /// If dimensions/buffers, QP or differential direction are invalid.
+    pub fn vvc_inverse_skip(
+        &self,
+        (width, height): (usize, usize),
+        levels: &[i32],
+        qp: u8,
+        bdpcm: u8,
+        out: &mut [i32],
+    ) {
+        let valid = |n: usize| n.is_power_of_two() && (2..=32).contains(&n);
+        assert!(valid(width) && valid(height) && qp <= 63 && bdpcm <= 2);
+        let length = width * height;
+        assert!(levels.len() >= length && out.len() >= length);
+        let mut accumulated = [0i32; 1024];
+        for i in 0..length {
+            let previous = match bdpcm {
+                1 if i % width != 0 => accumulated[i - 1],
+                2 if i >= width => accumulated[i - width],
+                _ => 0,
+            };
+            accumulated[i] =
+                (i64::from(levels[i]) + i64::from(previous)).clamp(-32768, 32767) as i32;
+        }
+        let mut scaling = VvcQuantizer::new(qp.max(4), 2).0;
+        // The existing HEVC scale includes a factor of sixteen; transform
+        // skip's normative six-bit inverse scale therefore uses ten bits.
+        scaling.bd_shift = 10;
+        self.hevc_dequantize(&accumulated[..length], &scaling, &mut out[..length]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,3 +191,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "vvc_skip_tests.rs"]
+mod skip_tests;

@@ -8,6 +8,7 @@ mod reconstruct;
 mod references;
 pub(super) use reconstruct::reconstruct;
 mod inter_syntax;
+mod intra_syntax;
 mod motion;
 pub(super) use motion::derive as derive_motion;
 mod transform;
@@ -39,6 +40,10 @@ pub(super) struct Unit {
     inter: Option<Inter>,
     motion: Option<motion::Motion>,
     skip: bool,
+    bdpcm: [u8; 2],
+    mip: Option<(u8, bool)>,
+    reference_line: u8,
+    skip_transform: [bool; 3],
     luma_mode: u8,
     chroma_mode: u8,
     joint: u8,
@@ -55,6 +60,7 @@ struct Parser<'a> {
     trees: tree::Models,
     coefficients: coeff::Models,
     cclm: [Context; 2],
+    intra_models: intra_syntax::Models,
     joint: [Context; 3],
     constraint: [Context; 2],
     ref_index: [Context; 2],
@@ -84,15 +90,13 @@ pub(super) fn parse(
         || h.picture.gdr
         || !s.tools.ladf.is_empty()
         || h.picture.boundaries.iter().any(|v| !v.is_empty())
-        || s.ctu_log2 > 5
+        || s.ctu_log2 > 7
         || !s.chroma
         || !s.dual_tree
-        || s.tools.mip
-        || s.tools.mrl
         || s.tools.isp
         || s.tools.palette
         || s.tools.ibc
-        || s.transforms.skip_log2.is_some()
+        || (s.transforms.skip_log2.is_some() && !h.ts_residual_disabled)
         || s.transforms.mts[0]
         || s.transforms.lfnst
         || p.cu_qp_delta
@@ -122,6 +126,7 @@ pub(super) fn parse(
         contexts: Contexts::new(qp, inter),
         trees: tree::Models::new(qp, inter),
         coefficients: coeff::Models::new(qp, inter),
+        intra_models: intra_syntax::Models::new(qp, inter),
         constraint: [Context::new(25, 1, qp), Context::new(12, 0, qp)],
         ref_index: [Context::new(20, 0, qp), Context::new(35, 4, qp)],
         cclm: [
@@ -147,15 +152,7 @@ pub(super) fn parse(
             if inter {
                 parser.tree(&mut reader, Node::root(x, y, ctu), 0, true, Constraint::Any)?;
             } else {
-                for channel in 0..2 {
-                    parser.tree(
-                        &mut reader,
-                        Node::root(x, y, ctu),
-                        channel,
-                        false,
-                        Constraint::Intra,
-                    )?;
-                }
+                parser.intra_ctu(&mut reader, Node::root(x, y, ctu))?;
             }
         }
     }
@@ -165,6 +162,22 @@ pub(super) fn parse(
     Ok(parser.units)
 }
 impl Parser<'_> {
+    fn intra_ctu(&mut self, reader: &mut Reader<'_>, node: Node) -> Result<()> {
+        if node.x >= self.dimensions[0] || node.y >= self.dimensions[1] {
+            return Ok(());
+        }
+        // Dual-tree chroma follows luma independently within each 64x64 region.
+        if node.width > 64 {
+            for child in node.children(Split::Quad, true) {
+                self.intra_ctu(reader, child)?;
+            }
+        } else {
+            for channel in 0..2 {
+                self.tree(reader, node, channel, false, Constraint::Intra)?;
+            }
+        }
+        Ok(())
+    }
     fn neighbour(&self, x: usize, y: usize, channel: usize) -> Option<&Unit> {
         if x >= self.dimensions[0] || y >= self.dimensions[1] {
             return None;
@@ -284,3 +297,6 @@ mod tests;
 
 #[cfg(test)]
 mod inter_tests;
+
+#[cfg(test)]
+mod extended_tests;

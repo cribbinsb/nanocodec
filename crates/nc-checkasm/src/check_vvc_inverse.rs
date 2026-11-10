@@ -35,6 +35,35 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         dependent,
                         &mut actual[..count],
                     );
+                    if !dependent {
+                        for bdpcm in 0..=2 {
+                            let mut skip_expected = vec![GUARD; count + 4];
+                            let mut skip_actual = skip_expected.clone();
+                            reference.vvc_inverse_skip(
+                                (width, height),
+                                &levels,
+                                qp,
+                                bdpcm,
+                                &mut skip_expected[..count],
+                            );
+                            candidate.vvc_inverse_skip(
+                                (width, height),
+                                &levels,
+                                qp,
+                                bdpcm,
+                                &mut skip_actual[..count],
+                            );
+                            report.cases += 1;
+                            if skip_actual != skip_expected
+                                || skip_actual[count..].iter().any(|&v| v != GUARD)
+                            {
+                                report.failures.push(format!(
+                                    "{} vvc_inverse_skip {width}x{height} qp={qp} bdpcm={bdpcm}",
+                                    candidate.isa()
+                                ));
+                            }
+                        }
+                    }
                     report.cases += 1;
                     if actual != expected || actual[count..].iter().any(|&v| v != GUARD) {
                         report.failures.push(format!(

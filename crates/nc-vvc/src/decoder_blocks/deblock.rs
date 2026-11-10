@@ -158,7 +158,12 @@ fn store<const L: usize, const W: usize>(
 // H.266 §8.8.3: intra edges, coded residuals, then reference/motion changes.
 fn strength(p: &Unit, q: &Unit, plane: usize) -> i32 {
     if p.inter.is_none() || q.inter.is_none() {
-        return 2;
+        let channel = usize::from(plane != 0);
+        return if p.bdpcm[channel] != 0 && q.bdpcm[channel] != 0 {
+            0
+        } else {
+            2
+        };
     }
     if [p, q]
         .iter()

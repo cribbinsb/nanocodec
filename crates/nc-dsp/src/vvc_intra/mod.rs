@@ -9,6 +9,7 @@ mod cclm;
 pub use cclm::{vvc_cclm_downsample, vvc_cclm_downsample_collocated, vvc_cclm_predict};
 mod generic;
 mod isp;
+mod mip;
 pub(crate) mod rectangular;
 pub use isp::vvc_isp_predict;
 

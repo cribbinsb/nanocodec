@@ -46,6 +46,51 @@ pub(super) struct References {
     pub corner: i32,
 }
 impl References {
+    pub fn gather_mrl(
+        picture: &Picture,
+        available: &Availability,
+        (x, y, width, height): (usize, usize, usize, usize),
+        line: u8,
+    ) -> Self {
+        let offset = isize::from(line);
+        let view = picture.plane(PlaneIndex::Y).view();
+        let sample = |px: isize, py: isize| {
+            available
+                .has(0, px, py)
+                .then(|| i32::from(view.row(py as usize)[px as usize]))
+        };
+        let (top_length, left_length) = (
+            2 * width + usize::from(line),
+            2 * height + usize::from(line),
+        );
+        let mut chain = Vec::with_capacity(top_length + left_length + 1);
+        for dy in (0..left_length).rev() {
+            chain.push(sample(
+                x as isize - offset - 1,
+                y as isize + dy as isize - offset,
+            ));
+        }
+        chain.push(sample(x as isize - offset - 1, y as isize - offset - 1));
+        for dx in 0..top_length {
+            chain.push(sample(
+                x as isize + dx as isize - offset,
+                y as isize - offset - 1,
+            ));
+        }
+        let mut last = chain.iter().find_map(|&v| v).unwrap_or(128);
+        let samples: Vec<_> = chain
+            .into_iter()
+            .map(|v| {
+                last = v.unwrap_or(last);
+                last
+            })
+            .collect();
+        Self {
+            top: samples[left_length + 1..].to_vec(),
+            left: samples[..left_length].iter().rev().copied().collect(),
+            corner: samples[left_length],
+        }
+    }
     pub fn gather(
         picture: &Picture,
         available: &Availability,

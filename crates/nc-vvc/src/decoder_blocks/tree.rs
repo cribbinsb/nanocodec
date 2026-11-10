@@ -23,6 +23,7 @@ pub(super) struct Node {
     pub implicit_depth: u8,
     pub parent: Split,
     pub child: usize,
+    pub cclm_splits: [Split; 2],
 }
 impl Node {
     pub fn root(x: usize, y: usize, side: usize) -> Self {
@@ -36,6 +37,7 @@ impl Node {
             implicit_depth: 0,
             parent: Split::None,
             child: 0,
+            cclm_splits: [Split::None; 2],
         }
     }
     pub fn outside(self, dimensions: [usize; 2]) -> bool {
@@ -92,6 +94,13 @@ impl Node {
                     + u8::from(implicit && matches!(split, Split::Horizontal | Split::Vertical)),
                 parent: split,
                 child: index,
+                cclm_splits: if self.width == 64 && self.height == 64 {
+                    [split, Split::None]
+                } else if self.width == 64 && self.height == 32 {
+                    [self.cclm_splits[0], split]
+                } else {
+                    self.cclm_splits
+                },
             })
             .collect()
     }

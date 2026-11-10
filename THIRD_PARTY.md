@@ -539,3 +539,13 @@ reference management in `crates/nc-vvc/src/decoder_dpb.rs` use the same pinned
 BSD-Clear VVdeC `CABACReader`, `UnitTools` and `DecLib` as references. Independent
 coefficient, motion and complete-picture fingerprints cover CodingToolsSets_B;
 interpolation and deblocking arithmetic reuse existing shared DSP kernels.
+
+
+`crates/nc-dsp/src/vvc_intra/mip_weights.rs` contains normative matrix-intra
+weights from the same pinned BSD-Clear VVdeC `MipData.h`, copyright (c)
+2018-2026 Fraunhofer-Gesellschaft zur Förderung der angewandten Forschung e.V.
+and the VVdeC Authors. The license and disclaimer above apply to those tables.
+Matrix prediction and multiple-reference-line equations in `vvc_intra/` and
+inverse transform skip in `codec_txfm/vvc_inverse.rs` use `MatrixIntraPrediction`,
+`IntraPrediction` and `Quant` as references. The small prepared-reference MIP/MRL
+fixtures were captured from that decoder, as was the lossless intra picture hash.

@@ -117,7 +117,7 @@ fn fingerprint(mut rows: Vec<Vec<i32>>) -> u64 {
     hash
 }
 
-fn compare_blocks(picture: &nc_common::Picture, units: &[Unit], frame: usize) {
+pub(super) fn compare_blocks(picture: &nc_common::Picture, units: &[Unit], frame: usize) {
     let Ok(path) = std::env::var("NC_VVC_INTER_RECO_TRACE") else {
         return;
     };

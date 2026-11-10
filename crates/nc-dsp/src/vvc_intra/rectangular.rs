@@ -64,7 +64,7 @@ pub(crate) fn predict(
         _ => None,
     };
     if let Some((direction, luma)) = direction {
-        angular(width, height, direction, luma, top, left, corner, out);
+        angular(width, height, direction, luma, top, left, corner, 0, out);
         return;
     }
     if width >= 4 && height >= 4 {
@@ -134,8 +134,8 @@ struct Projection {
     angle: i32,
     inverse: i32,
     gaussian: bool,
-    main: [i32; 3 * MAX_SIDE + 3],
-    side: [i32; 2 * MAX_SIDE + 1],
+    main: [i32; 5 * MAX_SIDE + 8],
+    side: [i32; 2 * MAX_SIDE + 4],
 }
 impl Projection {
     #[allow(clippy::too_many_arguments)]
@@ -147,6 +147,7 @@ impl Projection {
         top: &[i32],
         left: &[i32],
         corner: i32,
+        reference_line: u8,
     ) -> Self {
         let mode = wide_angle(width, height, direction);
         let vertical = mode >= 34;
@@ -161,12 +162,13 @@ impl Projection {
         };
         let diff = (mode - 18).abs().min((mode - 50).abs());
         let gaussian = luma
+            && reference_line == 0
             && diff
                 > i32::from(
                     FILTER_THRESHOLD[u32::midpoint(width.ilog2(), height.ilog2()) as usize],
                 );
-        let mut main = [main_edge[main_edge.len() - 1]; 3 * MAX_SIDE + 3];
-        let mut side = [side_edge[side_edge.len() - 1]; 2 * MAX_SIDE + 1];
+        let mut main = [main_edge[main_edge.len() - 1]; 5 * MAX_SIDE + 8];
+        let mut side = [side_edge[side_edge.len() - 1]; 2 * MAX_SIDE + 4];
         main[ORIGIN] = corner;
         side[0] = corner;
         main[ORIGIN + 1..ORIGIN + 1 + main_edge.len()].copy_from_slice(main_edge);
@@ -196,15 +198,25 @@ fn angular(
     top: &[i32],
     left: &[i32],
     corner: i32,
+    reference_line: u8,
     out: &mut [u8],
 ) {
-    let p = Projection::new(width, height, direction, luma, top, left, corner);
+    let p = Projection::new(
+        width,
+        height,
+        direction,
+        luma,
+        top,
+        left,
+        corner,
+        reference_line,
+    );
     let (columns, rows) = if p.vertical {
         (width, height)
     } else {
         (height, width)
     };
-    let enabled = width >= 4 && height >= 4;
+    let enabled = reference_line == 0 && width >= 4 && height >= 4;
     let pdpc = if enabled && p.angle > 0 {
         let scale = (rows.ilog2() as i32 - ((3 * p.inverse - 2).ilog2() as i32 - 8)).min(2);
         (scale >= 0).then_some(scale as u32)
@@ -213,7 +225,7 @@ fn angular(
     };
     let axis_scale = (width.ilog2() + height.ilog2() - 2) >> 2;
     for y in 0..rows {
-        let delta = (y as i32 + 1) * p.angle;
+        let delta = (y as i32 + 1 + i32::from(reference_line)) * p.angle;
         let offset = delta >> 5;
         let phase = delta & 31;
         let filter = if p.gaussian {
@@ -223,7 +235,7 @@ fn angular(
             CUBIC[phase as usize]
         };
         for x in 0..columns {
-            let index = (ORIGIN as i32 + offset) as usize + x;
+            let index = (ORIGIN as i32 + i32::from(reference_line) + offset) as usize + x;
             let mut value = if p.angle % 32 == 0 {
                 p.main[index + 1]
             } else if luma {
@@ -367,3 +379,62 @@ mod tests {
 #[cfg(test)]
 #[path = "rectangular_fixtures.rs"]
 mod fixtures;
+
+impl crate::Dsp {
+    /// Luma angular/DC prediction from reference line one or two.
+    /// Edges start immediately after the displaced top-left corner and contain
+    /// `2 * side + reference_line` substituted, unfiltered samples.
+    /// # Panics
+    /// If dimensions, mode, line or buffer lengths are invalid.
+    pub fn vvc_mrl_predict(
+        &self,
+        (width, height): (usize, usize),
+        direction: u8,
+        reference_line: u8,
+        top: &[i32],
+        left: &[i32],
+        corner: i32,
+        out: &mut [u8],
+    ) {
+        let valid = |n: usize| n.is_power_of_two() && (4..=32).contains(&n);
+        let line = usize::from(reference_line);
+        assert!(
+            valid(width)
+                && valid(height)
+                && (1..=66).contains(&direction)
+                && matches!(reference_line, 1 | 2)
+        );
+        assert!(
+            top.len() >= 2 * width + line
+                && left.len() >= 2 * height + line
+                && out.len() >= width * height
+        );
+        if direction == 1 {
+            let top = &top[line..line + width];
+            let left = &left[line..line + height];
+            let sum = match width.cmp(&height) {
+                std::cmp::Ordering::Greater => top.iter().sum::<i32>(),
+                std::cmp::Ordering::Less => left.iter().sum::<i32>(),
+                std::cmp::Ordering::Equal => top.iter().chain(left).sum::<i32>(),
+            };
+            let count = if width == height {
+                width + height
+            } else {
+                width.max(height)
+            } as i32;
+            out[..width * height].fill(((sum + count / 2) / count).clamp(0, 255) as u8);
+        } else {
+            angular(
+                width,
+                height,
+                direction,
+                true,
+                &top[..2 * width + line],
+                &left[..2 * height + line],
+                corner,
+                reference_line,
+                out,
+            );
+        }
+    }
+}

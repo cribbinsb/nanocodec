@@ -18,14 +18,24 @@ pub(crate) fn inverse_residuals(
             let channel = usize::from(plane != 0);
             let qp = qp(unit.joint, plane, sequence, header);
             let mut residual = vec![0; levels.len()];
-            dsp.vvc_inverse_dct(
-                unit.node.width >> channel,
-                unit.node.height >> channel,
-                levels,
-                qp,
-                header.dependent_quant,
-                &mut residual,
-            );
+            if unit.skip_transform[plane] {
+                dsp.vvc_inverse_skip(
+                    (unit.node.width >> channel, unit.node.height >> channel),
+                    levels,
+                    qp.max(4 + 6 * sequence.tools.min_qp_ts),
+                    unit.bdpcm[channel],
+                    &mut residual,
+                );
+            } else {
+                dsp.vvc_inverse_dct(
+                    unit.node.width >> channel,
+                    unit.node.height >> channel,
+                    levels,
+                    qp,
+                    header.dependent_quant,
+                    &mut residual,
+                );
+            }
             *levels = residual;
         }
     }

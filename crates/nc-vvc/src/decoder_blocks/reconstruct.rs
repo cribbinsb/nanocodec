@@ -45,47 +45,8 @@ pub(crate) fn reconstruct(
                 n.width >> shift,
                 n.height >> shift,
             );
-            let direction = if index == 0 {
-                unit.luma_mode
-            } else {
-                unit.chroma_mode
-            };
-            let mut prediction = vec![0; width * height];
-            if let Some(motion) = unit.motion {
-                let reference = references[usize::from(motion.reference)].plane(plane);
-                inter_prediction(
-                    dsp,
-                    reference,
-                    (x, y),
-                    (width, height),
-                    motion.vector,
-                    index == 0,
-                    &mut prediction,
-                );
-            } else if direction >= 67 {
-                cclm::predict(&picture, &available, sequence, unit, plane, &mut prediction);
-            } else {
-                let smooth =
-                    index == 0 && nc_dsp::vvc_intra_filter_references((width, height), direction);
-                let refs =
-                    References::gather(&picture, &available, plane, (x, y, width, height), smooth);
-                let mode = match direction {
-                    0 => VvcIntraMode::Planar,
-                    1 => VvcIntraMode::Dc,
-                    _ => VvcIntraMode::Angular {
-                        direction,
-                        luma: index == 0,
-                    },
-                };
-                dsp.vvc_intra_predict_rect(
-                    (width, height),
-                    mode,
-                    &refs.top,
-                    &refs.left,
-                    refs.corner,
-                    &mut prediction,
-                );
-            }
+            let mut prediction =
+                predict(unit, index, &picture, &available, sequence, references, dsp);
             let residual = if unit.joint != 0 && index != 0 {
                 &mixed[index - 1]
             } else {
@@ -134,4 +95,100 @@ fn inter_prediction(
             dest.copy_from_slice(&source[..size.0]);
         }
     }
+}
+
+fn predict(
+    unit: &Unit,
+    index: usize,
+    picture: &Picture,
+    available: &Availability,
+    sequence: &Sequence,
+    references: &[&Picture],
+    dsp: &Dsp,
+) -> Vec<u8> {
+    let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
+    let shift = usize::from(index != 0);
+    let node = unit.node;
+    let (x, y, width, height) = (
+        node.x >> shift,
+        node.y >> shift,
+        node.width >> shift,
+        node.height >> shift,
+    );
+    let direction = if index == 0 {
+        unit.luma_mode
+    } else {
+        unit.chroma_mode
+    };
+    let mut prediction = vec![0; width * height];
+    if let Some(motion) = unit.motion {
+        let reference = references[usize::from(motion.reference)].plane(plane);
+        inter_prediction(
+            dsp,
+            reference,
+            (x, y),
+            (width, height),
+            motion.vector,
+            index == 0,
+            &mut prediction,
+        );
+    } else if index == 0 && unit.reference_line != 0 {
+        let refs = References::gather_mrl(
+            picture,
+            available,
+            (x, y, width, height),
+            unit.reference_line,
+        );
+        dsp.vvc_mrl_predict(
+            (width, height),
+            direction,
+            unit.reference_line,
+            &refs.top,
+            &refs.left,
+            refs.corner,
+            &mut prediction,
+        );
+    } else if unit.bdpcm[shift] != 0 || (index == 0 && unit.mip.is_some()) {
+        let refs = References::gather(picture, available, plane, (x, y, width, height), false);
+        if unit.bdpcm[shift] != 0 {
+            dsp.vvc_bdpcm_predict(
+                (width, height),
+                unit.bdpcm[shift] == 2,
+                &refs.top,
+                &refs.left,
+                &mut prediction,
+            );
+        } else if let Some((mode, transpose)) = unit.mip {
+            dsp.vvc_mip_predict(
+                (width, height),
+                mode,
+                transpose,
+                &refs.top,
+                &refs.left,
+                &mut prediction,
+            );
+        }
+    } else if direction >= 67 {
+        cclm::predict(picture, available, sequence, unit, plane, &mut prediction);
+    } else {
+        let smooth = index == 0 && nc_dsp::vvc_intra_filter_references((width, height), direction);
+        let refs = References::gather(picture, available, plane, (x, y, width, height), smooth);
+        let mode = match direction {
+            0 => VvcIntraMode::Planar,
+            1 => VvcIntraMode::Dc,
+            _ => VvcIntraMode::Angular {
+                direction,
+                luma: index == 0,
+            },
+        };
+        dsp.vvc_intra_predict_rect(
+            (width, height),
+            mode,
+            &refs.top,
+            &refs.left,
+            refs.corner,
+            &mut prediction,
+        );
+    }
+    prediction
 }

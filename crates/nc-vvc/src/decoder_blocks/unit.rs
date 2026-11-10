@@ -13,8 +13,11 @@ impl Parser<'_> {
             return Err(DecodeError::Malformed("VVC coding unit outside picture"));
         }
         let max_transform = 1 << self.sequence.max_transform_log2;
-        if node.width >> channel > max_transform || node.height >> channel > max_transform {
+        if node.width > max_transform || node.height > max_transform {
             return Err(DecodeError::Unsupported("VVC transform tree split"));
+        }
+        if node.width >> channel > 32 || node.height >> channel > 32 {
+            return Err(DecodeError::Unsupported("VVC general 64-point transform"));
         }
         let mut unit = Unit {
             node,
@@ -23,6 +26,10 @@ impl Parser<'_> {
             inter: None,
             motion: None,
             skip: false,
+            bdpcm: [0; 2],
+            mip: None,
+            reference_line: 0,
+            skip_transform: [false; 3],
             luma_mode: intra::PLANAR,
             chroma_mode: intra::PLANAR,
             joint: 0,
@@ -37,49 +44,18 @@ impl Parser<'_> {
             return Ok(());
         }
         if intra && channel == 0 {
-            let left = self
-                .neighbour(node.x.wrapping_sub(1), node.y + node.height - 1, 0)
-                .map_or(intra::PLANAR, |u| u.luma_mode);
-            let above = if node.y.is_multiple_of(1 << self.sequence.ctu_log2) {
-                intra::PLANAR
-            } else {
-                self.neighbour(node.x + node.width - 1, node.y.wrapping_sub(1), 0)
-                    .map_or(intra::PLANAR, |u| u.luma_mode)
-            };
-            unit.luma_mode = intra::mode(
-                r,
-                &mut self.contexts,
-                intra::mpm(left, above),
-                intra::PLANAR,
-                // This decoder rejects ISP streams (`sequence.tools.isp`).
-                false,
-            )?;
+            self.luma_prediction(r, &mut unit)?;
         }
         if intra && (channel != 0 || combined) {
-            if !combined {
-                unit.luma_mode = self
-                    .neighbour(node.x + node.width / 2, node.y + node.height / 2, 0)
-                    .ok_or(DecodeError::Malformed("VVC missing collocated luma"))?
-                    .luma_mode;
-            }
-            unit.chroma_mode = if self.sequence.tools.cclm && r.bin(&mut self.cclm[0])? {
-                // Modes 67/68/69 denote both/left/top cross-component prediction.
-                67 + if r.bin(&mut self.cclm[1])? {
-                    1 + u8::from(r.bypass()?)
-                } else {
-                    0
-                }
-            } else {
-                crate::chroma::code(r, &mut self.contexts, unit.luma_mode, unit.luma_mode)?
-            };
+            self.chroma_prediction(r, &mut unit)?;
         }
         let mut cbf = [false; 3];
         if channel != 0 || combined {
-            cbf[1] = r.bin(&mut self.contexts.cbf_cb)?;
-            cbf[2] = r.bin(&mut self.contexts.cbf_cr[usize::from(cbf[1])])?;
+            cbf[1] = self.coded_flag(r, &unit, 1, false)?;
+            cbf[2] = self.coded_flag(r, &unit, 2, cbf[1])?;
         }
         if channel == 0 {
-            cbf[0] = (!intra && !cbf[1] && !cbf[2]) || r.bin(&mut self.contexts.cbf_y)?;
+            cbf[0] = (!intra && !cbf[1] && !cbf[2]) || self.coded_flag(r, &unit, 0, false)?;
         }
         let mask = 2 * u8::from(cbf[1]) + u8::from(cbf[2]);
         if self.sequence.transforms.joint_cbcr
@@ -90,6 +66,7 @@ impl Parser<'_> {
         }
         for (plane, present) in cbf.into_iter().enumerate() {
             if present && !(plane == 2 && unit.joint == 3) {
+                self.transform_skip(r, &mut unit, plane)?;
                 let channel = usize::from(plane != 0);
                 unit.levels[plane] = coeff::read(
                     r,
