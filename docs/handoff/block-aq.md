@@ -37,7 +37,8 @@ terms are off by default; the reuse term (`persist.reuse`, below) is on.
   hand-set still offset) is gone. Regression test:
   `crates/nc-cli/tests/static_recovery.rs`. History and numbers:
   `rate-control.md`, "Periodic-key collapse of static regions".
-- AV1 (`nc-av1/src/backend/delta_q.rs`): `delta_q_present`, `delta_q_res` 0,
+- AV1 (`nc-av1/src/backend/delta_q.rs`): `delta_q_present` (only on frames
+  whose blocks may carry offsets, `FramePlan::block_qp`), `delta_q_res` 0,
   no `delta_lf` (AV1 §5.9.17/18), `delta_qindex` at the first block of each
   superblock (§5.11.12). Enabled only when AQ or the stress test is on, so
   AQ-off streams are byte-identical. Verified: ours = dav1d = aomdec per-frame

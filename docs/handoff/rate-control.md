@@ -214,7 +214,10 @@ on only on frames whose blocks may carry offsets (`FramePlan::block_qp`),
 and ids are coded with the frame's own tree probabilities (+1.7% with the
 last segmented frame's). With `persist.reuse=0` VP9 is byte-identical to
 before, and so is its demo case: VP9's recovery comes from the reuse term
-alone.
+alone. AV1 likewise now sets `delta_q_present` only on such frames (it
+coded a zero delta per superblock on every frame; TRAIN proxy-4 +0.1%
+against 7c2c1627 afterwards, aomdec = dav1d = ffmpeg = ours on the demo and
+two 720p CBR streams).
 
 Waterfall demo, left strip PSNR-Y at landing (rebased build vs
 `variance-integration` 7c2c1627; 30 frames before the key / at the key /

@@ -1028,7 +1028,7 @@ impl CodecBackend for Av1Backend {
             self.frame_chroma_delta_q = random.chroma_delta_q();
         }
         self.set_block_qindex(self.frame_q_idx);
-        self.delta_q.start_frame(self.frame_q_idx);
+        self.delta_q.start_frame(self.frame_q_idx, plan.block_qp);
         self.loop_filter = self.frame_loop_filter();
         self.tx_mode = self.frame_tx_mode();
         self.txfm.start_frame();

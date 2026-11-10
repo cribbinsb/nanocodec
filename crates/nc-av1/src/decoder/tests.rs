@@ -760,7 +760,7 @@ fn superblock_quantizer_deltas_roundtrip() {
             quantizer: cfg.quantizer,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
-            block_qp: false,
+            block_qp: true,
         });
         // Frame 2 repeats its reference exactly: every block is skipped.
         let input = match (index, &previous) {

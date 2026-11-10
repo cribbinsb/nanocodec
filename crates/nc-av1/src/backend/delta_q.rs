@@ -11,7 +11,9 @@
 //! so its quantizer does not matter.
 //!
 //! Frames code the syntax only when the engine may send offsets
-//! (`CodecBackend::enable_block_qp`), so streams without AQ are unchanged.
+//! (`CodecBackend::enable_block_qp`) and the frame's blocks may carry them
+//! (`FramePlan::block_qp`), so streams without AQ are unchanged and frames
+//! without offsets pay no zero deltas.
 
 use crate::cdf::Cdf;
 use crate::range_coder::SymbolWriter;
@@ -29,8 +31,10 @@ const MAX_QINDEX: i32 = 255;
 /// The superblock quantizer state of the frame being coded.
 #[derive(Debug, Clone, Default)]
 pub(super) struct DeltaQ {
-    /// `delta_q_present` of every frame (set once by `enable_block_qp`).
+    /// Whether frames may code deltas (set once by `enable_block_qp`).
     enabled: bool,
+    /// `delta_q_present` of the frame being coded.
+    present: bool,
     /// `CurrentQIndex`: the quantizer of the block being coded.
     current: u32,
     /// `ReadDeltas`: the superblock's first block is still to be coded.
@@ -38,25 +42,28 @@ pub(super) struct DeltaQ {
 }
 
 impl DeltaQ {
-    /// Code `delta_q_present` = 1 in every frame from now on.
+    /// Code `delta_q_present` = 1 from now on in frames whose blocks may
+    /// carry offsets.
     pub(super) fn enable(&mut self) {
         self.enabled = true;
     }
 
     /// `delta_q_present` of the frame header.
     pub(super) fn present(&self) -> bool {
-        self.enabled
+        self.present
     }
 
-    /// A tile starts at the frame's `base_q_idx` (§5.11.1).
-    pub(super) fn start_frame(&mut self, base_q_idx: u32) {
+    /// A tile starts at the frame's `base_q_idx` (§5.11.1); `block_qp`:
+    /// the frame's blocks may carry offsets.
+    pub(super) fn start_frame(&mut self, base_q_idx: u32, block_qp: bool) {
+        self.present = self.enabled && block_qp;
         self.current = base_q_idx;
         self.pending = false;
     }
 
     /// `ReadDeltas = delta_q_present` at each superblock (§5.11.2).
     pub(super) fn start_superblock(&mut self) {
-        self.pending = self.enabled;
+        self.pending = self.present;
     }
 
     /// The quantizer of the next block: `frame_q_idx + offset` for a
@@ -114,7 +121,7 @@ mod tests {
     fn first_block_sets_the_superblock_quantizer() {
         let mut dq = DeltaQ::default();
         dq.enable();
-        dq.start_frame(100);
+        dq.start_frame(100, true);
         dq.start_superblock();
         assert_eq!(dq.block_qindex(100, -120), 1);
         assert_eq!(dq.block_qindex(100, 200), 255);
@@ -133,7 +140,7 @@ mod tests {
     #[test]
     fn disabled_frames_code_no_deltas() {
         let mut dq = DeltaQ::default();
-        dq.start_frame(60);
+        dq.start_frame(60, true);
         dq.start_superblock();
         assert_eq!(dq.block_qindex(60, -10), 60);
         assert!(!dq.present());
