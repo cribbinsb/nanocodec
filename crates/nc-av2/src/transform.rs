@@ -442,6 +442,46 @@ pub fn coefficient_error_scale(size: TxSize) -> f64 {
     f64::from(1u32 << (2 * dequant_shift(size))) / f64::from(UNIT_QUANT * UNIT_QUANT)
 }
 
+/// How much the squared coefficient error of a transform changes when its
+/// `coefficients` (forward transform, coded area) are coded as `levels`
+/// instead of all zero: the sum over the nonzero levels of
+/// `(c − dq)² − c²`, with `dq` the dequantized level exactly as
+/// [`dequantize`] forms it. Times [`coefficient_error_scale`] this is the
+/// change in squared pixel error the levels buy over the prediction alone,
+/// up to the integer kernels' rounding and the reconstruction's clipping
+/// (Parseval: the transforms are orthonormal up to that scale).
+#[must_use]
+pub fn coefficient_error_change(
+    size: TxSize,
+    levels: &[i32],
+    qindex: impl Into<Qindices>,
+    coefficients: &[i32],
+) -> i64 {
+    let qindex = qindex.into();
+    let area = size.coded_len();
+    let change = |position: usize, step_qindex: u8| {
+        let level = levels[position];
+        let magnitude = dequantized_magnitude(size, step_qindex, level.unsigned_abs());
+        let dequantized = i64::from((magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX));
+        let coefficient = i64::from(coefficients[position]);
+        dequantized * (dequantized - 2 * coefficient)
+    };
+    let mut total = 0;
+    // Sparse levels: most chunks of a coded transform are all zero.
+    for (chunk, values) in levels[..area].chunks(LEVEL_CHUNK).enumerate() {
+        if values.iter().fold(0, |bits, &c| bits | c) == 0 {
+            continue;
+        }
+        for (i, _) in values.iter().enumerate().filter(|&(_, &l)| l != 0) {
+            let position = chunk * LEVEL_CHUNK + i;
+            // DC has its own step, as in `dequantize`.
+            let step_qindex = if position == 0 { qindex.dc } else { qindex.ac };
+            total += change(position, step_qindex);
+        }
+    }
+    total
+}
+
 /// [`quantize`]'s scaling for one transform size and quantizer.
 #[derive(Debug, Clone, Copy)]
 struct LevelQuantizer {
@@ -710,6 +750,73 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn coefficient_error_change_tracks_the_reconstruction() {
+        // The transform-domain estimate of a coded transform's squared
+        // error stays within a few percent of the reconstruction's (12% at
+        // 64x64 on white noise, whose energy sits in the uncoded half), on
+        // smooth and noisy residuals at fine and coarse quantizers (no
+        // clipping: the prediction sits mid-range).
+        let dsp = Dsp::new();
+        let mut seed = 777_u32;
+        for size in TxSize::ALL {
+            let side = size.width();
+            let area = side * side;
+            for (qindex, amplitude) in [(60_u8, 40_i32), (140, 40), (200, 90), (140, 6)] {
+                let residual: Vec<i16> = (0..area)
+                    .map(|i| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let noise = (seed >> 8) as i32 % (2 * amplitude + 1) - amplitude;
+                        let ramp = (i % side) as i32 * amplitude / side as i32;
+                        i32::midpoint(noise, ramp) as i16
+                    })
+                    .collect();
+                let mut coefficients = vec![0; size.coded_len()];
+                forward_samples(
+                    &dsp,
+                    (size, TxType::DctDct),
+                    &residual,
+                    qindex,
+                    &mut coefficients,
+                )
+                .unwrap();
+                let mut levels = vec![0; size.coded_len()];
+                let rounding = Rounding::uniform(NEAREST_ROUNDING_Q7);
+                quantize(&dsp, size, &coefficients, (qindex, rounding), &mut levels);
+                let eob = levels.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1);
+                let mut dequantized = vec![0; size.coded_len()];
+                let mut inverse = vec![0; area];
+                reconstruct_into(
+                    &dsp,
+                    (size, TxType::DctDct),
+                    (&levels, if eob == 0 { 0 } else { size.coded_len() }),
+                    qindex,
+                    &mut dequantized,
+                    &mut inverse,
+                )
+                .unwrap();
+                let sse =
+                    |error: &dyn Fn(usize) -> i64| (0..area).map(|i| error(i).pow(2)).sum::<i64>();
+                let predicted = sse(&|i| i64::from(residual[i]));
+                let actual = if eob == 0 {
+                    predicted
+                } else {
+                    sse(&|i| i64::from(residual[i]) - i64::from(inverse[i]))
+                };
+                let change = coefficient_error_change(size, &levels, qindex, &coefficients);
+                let estimate = predicted as f64 + change as f64 * coefficient_error_scale(size);
+                // 64-point transforms code only their low 32x32 frequencies,
+                // and the kernels' rounding is about one per sample.
+                let relative = if size == TxSize::Tx64 { 0.12 } else { 0.05 };
+                let tolerance = relative * actual as f64 + 2.0 * area as f64;
+                assert!(
+                    (estimate - actual as f64).abs() <= tolerance,
+                    "{size:?} q{qindex} a{amplitude}: estimate {estimate} actual {actual}"
+                );
             }
         }
     }

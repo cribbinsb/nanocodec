@@ -178,6 +178,19 @@ pub(crate) struct CoderOptions {
     /// P-frame texture-aware zero test of large `DCT_DCT` transforms, at
     /// this AC energy allowance, or `None` for none.
     pub zero_test_texture_scale: Option<f32>,
+    /// How inter RD trials measure each coded plane's squared error.
+    pub trial_distortion: TrialDistortion,
+}
+
+/// How inter RD trials measure a coded plane's squared error
+/// (`av2.trial_distortion`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrialDistortion {
+    /// On the plane's reconstruction.
+    Reconstructed,
+    /// From the transform coefficients ([`Output::Estimate`]); only the
+    /// coding that is kept is reconstructed.
+    Estimated,
 }
 
 /// The frame's trellis quantisation (`quant.*` engine params,
@@ -224,6 +237,17 @@ enum Quantisation {
     /// Trials stay cheap; most P blocks end up skipped and never pay for a
     /// trellis.
     Final,
+}
+
+/// What [`Quantizer::code`] does with a transform besides choosing its
+/// levels.
+enum Output<'a, 'b> {
+    /// Reconstruct its samples (prediction plus dequantized residual).
+    Reconstruct(&'a mut PlaneViewMut<'b>),
+    /// Leave the samples and add the change in squared error the levels buy
+    /// over the prediction, estimated from the coefficients (Parseval,
+    /// [`transform::coefficient_error_change`]; `av2.trial_distortion`).
+    Estimate(&'a mut f64),
 }
 
 /// What the trellis prices one transform's levels with: the tile's writer
@@ -368,6 +392,12 @@ struct BlockCoding {
     /// left it, and the coefficients (laid out as `levels`).
     forward: [Vec<Forward>; 3],
     coefficients: [Vec<i32>; 3],
+    /// Per plane, while `pixels` does not hold the plane's reconstruction:
+    /// the change in squared error its levels buy over the prediction,
+    /// estimated from the coefficients (`av2.trial_distortion`,
+    /// [`Quantizer::estimate`]). Only kept codings are reconstructed
+    /// ([`BlockCoder::reconstruct_estimated`]).
+    estimated: [Option<f64>; 3],
     distortion: u64,
     /// The layout the buffers are sized for.
     layout: Option<Layout>,
@@ -391,6 +421,7 @@ impl BlockCoding {
         let luma_count = 1 << (2 * (layout.plane_log2(LUMA) - layout.tx(LUMA).log2()));
         self.luma_types.clear();
         self.luma_types.resize(luma_count, TxType::DctDct);
+        self.estimated = [None; 3];
         self.distortion = 0;
         self.layout = Some(layout);
     }
@@ -465,17 +496,17 @@ impl Quantizer {
 
     /// Quantize the difference between `source` (`plane` at `position`) and
     /// `predicted` for one transform of type `tx_type` into `levels`, and
-    /// reconstruct it into `reconstructed`. With a `rate` source the
-    /// frame's trellis chooses the levels of a trellised plane; otherwise
-    /// the plain quantiser does, followed by trimming where it is on. A
-    /// `forward` slot keeps the forward transform, or supplies it when it
-    /// already holds this type's.
+    /// reconstruct it or estimate its distortion as `output` says. With a
+    /// `rate` source the frame's trellis chooses the levels of a trellised
+    /// plane; otherwise the plain quantiser does, followed by trimming
+    /// where it is on. A `forward` slot keeps the forward transform, or
+    /// supplies it when it already holds this type's.
     fn code(
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
         (tx, tx_type): (TxSize, TxType),
         prediction: &PlaneView<'_>,
-        (levels, reconstructed): (&mut [i32], &mut PlaneViewMut<'_>),
+        (levels, output): (&mut [i32], Output<'_, '_>),
         rate: Option<RateSource<'_>>,
         forward: Option<ForwardSlot<'_>>,
     ) -> Result<LevelStats> {
@@ -527,7 +558,9 @@ impl Quantizer {
         }
         if zero {
             levels.fill(0);
-            reconstructed.copy_from(prediction);
+            if let Output::Reconstruct(reconstructed) = output {
+                reconstructed.copy_from(prediction);
+            }
             return Ok(LevelStats::EMPTY);
         }
         transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
@@ -563,23 +596,52 @@ impl Quantizer {
             plain_eob
         };
         let stats = LevelStats::quantized(levels, tx, eob);
+        match output {
+            Output::Reconstruct(reconstructed) => {
+                self.reconstruct(
+                    plane,
+                    (tx, tx_type),
+                    (levels, stats),
+                    prediction,
+                    reconstructed,
+                )?;
+            }
+            Output::Estimate(change) if stats.eob() != 0 => {
+                *change += estimated_error_change(tx, levels, qindex, coefficients);
+            }
+            Output::Estimate(_) => {}
+        }
+        Ok(stats)
+    }
+
+    /// Reconstruct one transform of `plane` coded as `levels` (with their
+    /// `stats`) over `prediction` into `reconstructed`.
+    fn reconstruct(
+        &mut self,
+        plane: PlaneIndex,
+        (tx, tx_type): (TxSize, TxType),
+        (levels, stats): (&[i32], LevelStats),
+        prediction: &PlaneView<'_>,
+        reconstructed: &mut PlaneViewMut<'_>,
+    ) -> Result<()> {
         if stats.eob() == 0 {
             reconstructed.copy_from(prediction);
-            return Ok(stats);
+            return Ok(());
         }
-        let inverse = &mut self.inverse[..tx.width() * tx.width()];
+        let side = tx.width();
+        let inverse = &mut self.inverse[..side * side];
         transform::reconstruct_into(
             &self.dsp,
             (tx, tx_type),
             (levels, stats.eob()),
-            qindex,
+            self.qindex.of(plane),
             &mut self.dequantized,
             inverse,
         )?;
         for (row, residual) in inverse.chunks_exact(side).enumerate() {
             add_residual(prediction.row(row), residual, reconstructed.row_mut(row));
         }
-        Ok(stats)
+        Ok(())
     }
 
     /// Whether the residual between `source` and `prediction` provably
@@ -993,13 +1055,14 @@ impl BlockCoder {
                 predicted.fill(dc);
                 let levels = &mut coded.levels[plane][i * tx.coded_len()..(i + 1) * tx.coded_len()];
                 let reconstructed = &mut self.tx_reconstruction[..area];
+                let mut view = square_view_mut(reconstructed);
                 result = self
                     .quantizer
                     .code(
                         (source, index, position),
                         (tx, TxType::DctDct),
                         &square_view(predicted),
-                        (levels, &mut square_view_mut(reconstructed)),
+                        (levels, Output::Reconstruct(&mut view)),
                         None,
                         None,
                     )
@@ -1232,7 +1295,10 @@ impl BlockCoder {
             (source, PlaneIndex::Y, (x, y)),
             (tx, TxType::DctDct),
             &square_view(predicted),
-            (&mut self.rank_levels, &mut square_view_mut(reconstructed)),
+            (
+                &mut self.rank_levels,
+                Output::Reconstruct(&mut square_view_mut(reconstructed)),
+            ),
             None,
             None,
         );
@@ -1488,7 +1554,10 @@ impl BlockCoder {
                 (source, index, position),
                 (tx, tx_type),
                 &square_view(predicted),
-                (levels, &mut square_view_mut(reconstructed)),
+                (
+                    levels,
+                    Output::Reconstruct(&mut square_view_mut(reconstructed)),
+                ),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
                     context,
@@ -1503,7 +1572,10 @@ impl BlockCoder {
                     (source, index, position),
                     (tx, tx_type),
                     &square_view(predicted),
-                    (levels, &mut square_view_mut(reconstructed)),
+                    (
+                        levels,
+                        Output::Reconstruct(&mut square_view_mut(reconstructed)),
+                    ),
                     context.map(|context| RateSource {
                         writer: &mut self.writer,
                         context,
@@ -1791,7 +1863,11 @@ impl BlockCoder {
         }
         // The trials priced chroma from its levels alone; only the kept
         // coding needs the chroma samples and forward transforms.
+        let mut chroma = chroma;
         if let Some((_, coded, _)) = &mut best {
+            for plane in CHROMA {
+                self.reconstruct_estimated(&mut chroma, first, plane, (x, y))?;
+            }
             copy_chroma_reconstruction(coded, &chroma);
         }
         self.recycle(chroma);
@@ -1861,11 +1937,9 @@ impl BlockCoder {
             }
             None => return Ok(None),
         };
-        if self.quantizer.trellis.is_none() {
-            return Ok(Some((coded, layout)));
-        }
         for plane in 0..coded.levels.len() {
             if self.final_coding_skips(&coded, plane) {
+                self.reconstruct_estimated(&mut coded, layout, plane, (x, y))?;
                 continue;
             }
             self.code_inter_plane(
@@ -2064,6 +2138,8 @@ impl BlockCoder {
         {
             return Ok(false);
         }
+        // The search compares each type with the DCT coding's samples.
+        self.reconstruct_estimated(coded, layout, LUMA, (x, y))?;
         let size = 1 << layout.block_log2;
         let side = 1 << layout.plane_log2(LUMA);
         let (len, width) = (tx.coded_len(), tx.width());
@@ -2113,7 +2189,10 @@ impl BlockCoder {
                     (source, PlaneIndex::Y, position),
                     (tx, candidate),
                     &square_view(predicted),
-                    (trial_levels, &mut square_view_mut(reconstructed)),
+                    (
+                        trial_levels,
+                        Output::Reconstruct(&mut square_view_mut(reconstructed)),
+                    ),
                     None,
                     None,
                 )?;
@@ -2250,6 +2329,8 @@ impl BlockCoder {
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
         let set = self.options.tx_set;
+        let estimate = self.estimates_distortion(quantisation);
+        let mut estimated_change = 0.0;
         let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
             let tx_type = match (plane, quantisation) {
@@ -2271,11 +2352,16 @@ impl BlockCoder {
                 state: &mut coded.forward[plane][i],
                 coefficients: &mut coded.coefficients[plane][i * len..(i + 1) * len],
             };
+            let output = if estimate {
+                Output::Estimate(&mut estimated_change)
+            } else {
+                Output::Reconstruct(&mut reconstructed)
+            };
             let stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
                 &prediction,
-                (levels, &mut reconstructed),
+                (levels, output),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
                     context,
@@ -2294,6 +2380,59 @@ impl BlockCoder {
             }
         }
         self.end_trellis_contexts(saved);
+        coded.estimated[plane] = estimate.then_some(estimated_change);
+        Ok(())
+    }
+
+    /// Whether a `quantisation` coding of inter planes estimates its
+    /// distortion instead of reconstructing (`av2.trial_distortion`): the
+    /// plain trials only, with `DCT_DCT` transforms (random decisions pick
+    /// other types) and not lossless.
+    fn estimates_distortion(&self, quantisation: Quantisation) -> bool {
+        self.options.trial_distortion == TrialDistortion::Estimated
+            && quantisation == Quantisation::Plain
+            && self.random.is_none()
+            && !self.lossless()
+    }
+
+    /// Reconstruct `plane` of the inter coding `coded` (with `layout`, of
+    /// the block at `(x, y)`) from its levels if its trial only estimated
+    /// the distortion ([`BlockCoding::estimated`]).
+    fn reconstruct_estimated(
+        &mut self,
+        coded: &mut Coded,
+        layout: Layout,
+        plane: usize,
+        (x, y): (usize, usize),
+    ) -> Result<()> {
+        if coded.estimated[plane].take().is_none() {
+            return Ok(());
+        }
+        let tx = layout.tx(plane);
+        let side = 1 << layout.plane_log2(plane);
+        let origin = plane_origin(plane, (x, y));
+        let len = tx.coded_len();
+        for (i, position) in layout.positions(plane, (x, y)).enumerate() {
+            let offset = (position.0 - origin.0, position.1 - origin.1);
+            let prediction = block_window(&self.prediction[plane], side, offset, tx.width());
+            let mut reconstructed =
+                block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
+            let tx_type = if plane == LUMA {
+                coded.luma_types[i]
+            } else {
+                TxType::DctDct
+            };
+            self.quantizer.reconstruct(
+                PlaneIndex::ALL[plane],
+                (tx, tx_type),
+                (
+                    &coded.levels[plane][i * len..(i + 1) * len],
+                    coded.stats[plane][i],
+                ),
+                &prediction,
+                &mut reconstructed,
+            )?;
+        }
         Ok(())
     }
 
@@ -2320,7 +2459,9 @@ impl BlockCoder {
                 &coded.pixels[plane],
             )
         };
-        if coded.stats[plane].iter().all(|stats| stats.eob() == 0) {
+        if let Some(change) = coded.estimated[plane] {
+            (prediction_sse as f64 + change).max(0.0).round() as u64
+        } else if coded.stats[plane].iter().all(|stats| stats.eob() == 0) {
             debug_assert_eq!(prediction_sse, measure());
             prediction_sse
         } else {
@@ -2976,6 +3117,18 @@ fn sse(
         .expect("blocks lie inside the picture");
     let samples = PlaneView::new(samples, side, side, side).expect("square raster");
     u64::from(dsp.variance(size, &source, &samples).sse)
+}
+
+/// The change in squared pixel error that `levels` buy over coding nothing,
+/// estimated from the transform's `coefficients` ([`Output::Estimate`]).
+fn estimated_error_change(
+    tx: TxSize,
+    levels: &[i32],
+    qindex: Qindices,
+    coefficients: &[i32],
+) -> f64 {
+    transform::coefficient_error_change(tx, levels, qindex, coefficients) as f64
+        * transform::coefficient_error_scale(tx)
 }
 
 /// Squared error of the prediction alone (the skipped block), per plane.
