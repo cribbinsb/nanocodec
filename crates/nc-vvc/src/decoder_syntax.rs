@@ -37,6 +37,7 @@ pub(crate) fn block(
         chroma_mode: crate::intra::DC,
         isp: None,
         qp_delta: None,
+        mts: 0,
     };
     let mut delta = if delta_pending {
         DeltaRead::Pending
@@ -90,6 +91,9 @@ pub(crate) fn block(
         }
     }
     coding.qp_delta = delta.value();
+    if tools.mts.is_some() && crate::mts::signalled(tools.mts, intra, &cu, &coding.levels[0]) {
+        coding.mts = crate::mts::code(r, &mut c.mts_idx, 0)?;
+    }
     Ok(coding)
 }
 

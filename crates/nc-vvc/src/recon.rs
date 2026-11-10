@@ -3,7 +3,7 @@
 //! Normative arithmetic checked against `VVenC` Quant
 //! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`). Codec control is safe Rust; arithmetic uses shared DSP dispatch.
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer};
+use nc_dsp::{BlockSize, HevcForwardMode, HevcForwardStaging, VvcQuantizer, VvcTransformKind};
 
 /// Samples of the largest transform block (32x32).
 const MAX_SAMPLES: usize = 32 * 32;
@@ -31,6 +31,19 @@ pub(crate) struct Quant {
     pub(crate) shave_gap: usize,
     /// The 16- and 32-point forward DCTs.
     pub(crate) forward: Forward,
+    /// The block's primary transform (`mts.rs`): DCT-II unless MTS.
+    pub(crate) transform: crate::mts::Selection,
+}
+
+impl Quant {
+    /// The inverse of this quantiser's plain (not dependent) levels.
+    pub(crate) fn scaling(self) -> Scaling {
+        Scaling {
+            qp: self.qp,
+            dependent: false,
+            transform: self.transform,
+        }
+    }
 }
 
 /// The encoder's 16- and 32-point forward DCTs ([`EXACT_FORWARD`] or, with
@@ -125,6 +138,9 @@ pub(crate) struct Quantizers {
     pub(crate) shave_gap: usize,
     /// [`Quant::forward`] of every block.
     pub(crate) forward: Forward,
+    /// [`Quant::transform`] of intra luma blocks that are not sub-partitions:
+    /// implicit MTS when the SPS enables MTS but not explicitly for intra.
+    pub(crate) intra_luma: crate::mts::Selection,
 }
 
 impl Quantizers {
@@ -159,6 +175,11 @@ impl Quantizers {
             } else {
                 self.forward
             },
+            transform: if intra && chroma == 0 {
+                self.intra_luma
+            } else {
+                crate::mts::Selection::Dct2
+            },
         }
     }
 }
@@ -174,6 +195,7 @@ impl Quantizers {
             inter_zero_bound_percent: EXACT_ZERO_BOUND_PERCENT,
             shave_gap: 0,
             forward: Forward::uniform(EXACT_FORWARD),
+            intra_luma: crate::mts::Selection::Dct2,
         }
     }
 }
@@ -286,6 +308,47 @@ pub(crate) fn quantize_rect<'a>(
     }
 }
 
+/// The forward coefficients of the block `width` samples wide
+/// (`pred.len() / width` high) at `(x, y)` by `quant.transform`, and their
+/// plain dead-zone levels (no sign hiding, no shaving), borrowed from
+/// `scratch`: the inputs of transform-domain estimates (`mts::choose`).
+pub(crate) fn transform_levels<'a>(
+    dsp: &nc_dsp::Dsp,
+    source: &Picture,
+    (x, y, width): (usize, usize, usize),
+    pred: &[u8],
+    quant: Quant,
+    scratch: &'a mut QuantScratch,
+) -> (&'a [i32], &'a [i32]) {
+    let height = pred.len() / width;
+    let samples = width * height;
+    let source = source
+        .plane(PlaneIndex::Y)
+        .region(x as isize, y as isize, width, height)
+        .unwrap();
+    let prediction = PlaneView::new(pred, width, width, height).unwrap();
+    let residual = &mut scratch.residual[..samples];
+    let size = BlockSize::new(width, height).unwrap();
+    dsp.residual(size, &source, &prediction, residual, width);
+    let coefficients = &mut scratch.coefficients[..samples];
+    forward_selected(
+        dsp,
+        quant.transform,
+        (width, height),
+        residual,
+        coefficients,
+    );
+    let quantizer = VvcQuantizer::rect_with_rounding(
+        quant.qp as u8,
+        width.ilog2() as u8,
+        height.ilog2() as u8,
+        quant.rounding_512ths,
+    );
+    let levels = &mut scratch.levels[..samples];
+    dsp.vvc_quantize_from(coefficients, &quantizer, levels);
+    (&scratch.coefficients[..samples], &scratch.levels[..samples])
+}
+
 /// Trellis quantisation of one block: the search's buffers and its inputs.
 pub(crate) struct Trellis<'a> {
     pub(crate) search: &'a mut crate::trellis::TrellisQuantizer,
@@ -340,7 +403,16 @@ fn quantize_into(
     let limit = quantizer.largest_zero_coefficient();
     let staged = square && side >= STAGED_MIN_SIDE;
     let mode = quant.forward.of(side);
-    let coded = if !square {
+    let coded = if quant.transform != crate::mts::Selection::Dct2 {
+        forward_selected(
+            dsp,
+            quant.transform,
+            (width, height),
+            residual,
+            coefficients,
+        );
+        true
+    } else if !square {
         dsp.vvc_forward_dct(width, height, residual, coefficients);
         true
     } else if staged && mode != HevcForwardMode::EXACT {
@@ -398,6 +470,27 @@ fn quantize_into(
     }
     hide_signs(coefficients, levels, size, coded, &quantizer);
     true
+}
+
+/// The forward transform of a block by `selection` (one resolving to a
+/// square DCT-II, as implicit MTS on 32x32, takes the exact HEVC forward).
+/// Out of line: the DCT-II blocks' path through [`quantize_into`] stays as
+/// it was without MTS.
+#[inline(never)]
+fn forward_selected(
+    dsp: &nc_dsp::Dsp,
+    selection: crate::mts::Selection,
+    size: (usize, usize),
+    residual: &[i16],
+    coefficients: &mut [i32],
+) {
+    let kinds = selection.kinds(size);
+    if kinds == [VvcTransformKind::Dct2; 2] && size.0 == size.1 {
+        let tx = nc_dsp::HevcTransform::dct(size.0.ilog2() as u8).unwrap();
+        dsp.hevc_forward(tx, residual, size.0, coefficients);
+    } else {
+        dsp.vvc_forward_primary(size, kinds, residual, coefficients);
+    }
 }
 
 /// λ in squared quantiser steps: the HM λ, 0.57 · 2^((QP − 12) / 3), over
@@ -608,6 +701,8 @@ pub(crate) struct Scaling {
     /// `sh_dep_quant_used_flag`: levels pass through the quantiser state
     /// machine (§8.7.3), see [`add_dependent`].
     pub dependent: bool,
+    /// The luma primary transform rule (`mts.rs`; chroma: DCT-II).
+    pub transform: crate::mts::Selection,
 }
 
 /// Store the reconstruction of the block `width` samples wide
@@ -628,11 +723,7 @@ pub(crate) fn store(
         .region_mut(x as isize, y as isize, width, height)
         .unwrap();
     copy_prediction(&mut view, pred, width);
-    if scaling.dependent {
-        add_dependent(dsp, &mut view, levels, scaling.qp);
-    } else {
-        add(dsp, &mut view, levels, scaling.qp);
-    }
+    add(dsp, &mut view, levels, scaling);
 }
 
 /// Copy `pred` (`width` samples per row) into `view`, by block width so
@@ -661,16 +752,42 @@ fn copy_rows<const W: usize>(view: &mut PlaneViewMut<'_>, pred: &[u8]) {
     }
 }
 
-/// [`add`] of dependently quantised `levels` (§8.7.3): each level `k`
-/// reconstructs at index 2k in quantiser states 0 and 1 and 2k − sgn(k)
-/// in states 2 and 3 (states from 0 at the last level, along the reverse
-/// scan, `coeff::next_state`), scaled at QP + 1 with one more shift.
-pub(crate) fn add_dependent(
+/// [`add`] of a block of other kinds (MTS): its levels, or their
+/// dependent reconstruction indices. Out of line, as [`forward_selected`].
+#[inline(never)]
+fn add_primary(
     dsp: &nc_dsp::Dsp,
     prediction: &mut PlaneViewMut<'_>,
     levels: &[i32],
-    qp: u32,
+    scaling: Scaling,
+    kinds: [VvcTransformKind; 2],
 ) {
+    if levels.iter().all(|&level| level == 0) {
+        return;
+    }
+    let size = (prediction.width(), prediction.height());
+    let indices;
+    let levels = if scaling.dependent {
+        indices = dependent_indices(levels, size);
+        &indices[..levels.len()]
+    } else {
+        levels
+    };
+    add_rect_scaled(
+        dsp,
+        prediction,
+        levels,
+        scaling.qp,
+        scaling.dependent,
+        kinds,
+    );
+}
+
+/// [`add`] of dependently quantised DCT-II `levels` (§8.7.3): each level `k`
+/// reconstructs at index 2k in quantiser states 0 and 1 and 2k − sgn(k)
+/// in states 2 and 3 (states from 0 at the last level, along the reverse
+/// scan, `coeff::next_state`), scaled at QP + 1 with one more shift.
+fn add_dependent(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
     if levels.iter().all(|&level| level == 0) {
         return;
     }
@@ -678,7 +795,14 @@ pub(crate) fn add_dependent(
     let indices = dependent_indices(levels, (width, height));
     let indices = &indices[..levels.len()];
     if width != height {
-        add_rect_scaled(dsp, prediction, indices, qp, true);
+        add_rect_scaled(
+            dsp,
+            prediction,
+            indices,
+            qp,
+            true,
+            [VvcTransformKind::Dct2; 2],
+        );
         return;
     }
     let log2 = width.ilog2() as u8;
@@ -712,13 +836,41 @@ pub(crate) fn dependent_indices(
     indices
 }
 
-/// Reconstruct a predicted block through the existing shared residual-add kernel.
-pub(crate) fn add(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
+/// Add the inverse transform of `levels` (scaled by `scaling`) to the
+/// predicted block `prediction`.
+pub(crate) fn add(
+    dsp: &nc_dsp::Dsp,
+    prediction: &mut PlaneViewMut<'_>,
+    levels: &[i32],
+    scaling: Scaling,
+) {
+    if scaling.transform != crate::mts::Selection::Dct2 {
+        let kinds = scaling
+            .transform
+            .kinds((prediction.width(), prediction.height()));
+        add_primary(dsp, prediction, levels, scaling, kinds);
+    } else if scaling.dependent {
+        add_dependent(dsp, prediction, levels, scaling.qp);
+    } else {
+        add_plain(dsp, prediction, levels, scaling.qp);
+    }
+}
+
+/// [`add`] of the DCT-II blocks' plain levels through the shared
+/// residual-add kernel.
+fn add_plain(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
     if levels.iter().all(|&level| level == 0) {
         return; // no residual: the reconstruction is the prediction
     }
     if prediction.width() != prediction.height() {
-        add_rect(dsp, prediction, levels, qp);
+        add_rect_scaled(
+            dsp,
+            prediction,
+            levels,
+            qp,
+            false,
+            [VvcTransformKind::Dct2; 2],
+        );
         return;
     }
     // Scratch sized to the block: zeroing a 32x32 buffer for every 8x8
@@ -760,33 +912,53 @@ fn add_sized<const N: usize>(
     );
 }
 
-/// [`add`] for a rectangular block: the normative rectangular inverse
-/// scaling and DCT (§8.7.3, §8.7.4), then the residual added.
-fn add_rect(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32], qp: u32) {
-    add_rect_scaled(dsp, prediction, levels, qp, false);
-}
-
-/// [`add_rect`] of plain levels or of dependent reconstruction indices.
+/// [`add`] through the normative inverse scaling and primary transform of
+/// `kinds` (§8.7.3, §8.7.4): rectangular DCT-II blocks and MTS, of plain
+/// levels or of dependent reconstruction indices; then the residual added.
 fn add_rect_scaled(
     dsp: &nc_dsp::Dsp,
     prediction: &mut PlaneViewMut<'_>,
     levels: &[i32],
     qp: u32,
     dependent: bool,
+    kinds: [VvcTransformKind; 2],
+) {
+    // Buffers sized to the block, as `add` does for squares.
+    let scaled = (qp, dependent, kinds);
+    let samples = prediction.width() * prediction.height();
+    if samples <= SMALL_SAMPLES {
+        add_rect_sized::<SMALL_SAMPLES>(dsp, prediction, levels, scaled);
+    } else if samples <= MEDIUM_SAMPLES {
+        add_rect_sized::<MEDIUM_SAMPLES>(dsp, prediction, levels, scaled);
+    } else {
+        add_rect_sized::<MAX_SAMPLES>(dsp, prediction, levels, scaled);
+    }
+}
+
+/// Buffer sizes of [`add_rect_sized`] below the largest block's.
+const SMALL_SAMPLES: usize = 64;
+const MEDIUM_SAMPLES: usize = 256;
+
+/// [`add_rect_scaled`] with buffers of `N` samples, at least the block's.
+fn add_rect_sized<const N: usize>(
+    dsp: &nc_dsp::Dsp,
+    prediction: &mut PlaneViewMut<'_>,
+    levels: &[i32],
+    (qp, dependent, kinds): (u32, bool, [VvcTransformKind; 2]),
 ) {
     let (width, height) = (prediction.width(), prediction.height());
     let samples = width * height;
-    let mut wide = [0; MAX_SAMPLES];
-    dsp.vvc_inverse_dct(
-        width,
-        height,
+    let mut wide = [0; N];
+    dsp.vvc_inverse_primary(
+        (width, height),
+        kinds,
         levels,
         qp as u8,
         dependent,
         &mut wide[..samples],
     );
     // Within ±23040 as for squares (`add_sized`).
-    let mut residual = [0i16; MAX_SAMPLES];
+    let mut residual = [0i16; N];
     for (out, &value) in residual.iter_mut().zip(&wide[..samples]) {
         *out = value as i16;
     }

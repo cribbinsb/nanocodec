@@ -98,6 +98,9 @@ pub(crate) struct Tools {
     pub temporal_mvp: bool,
     /// `MaxNumMergeCand` (`motion::MergeList`), 1 to 6.
     pub merge_candidates: usize,
+    /// `sps_mts_enabled_flag` and which prediction types signal `mts_idx`
+    /// (`mts.rs`); `None`: every transform is a DCT-II.
+    pub mts: Option<crate::mts::Mts>,
 }
 
 /// Two merge candidates, as HEVC's backend: the second costs one context bin.
@@ -112,6 +115,7 @@ impl Default for Tools {
             affine: AffineTool::Off,
             temporal_mvp: false,
             merge_candidates: DEFAULT_MERGE_CANDIDATES,
+            mts: None,
         }
     }
 }
@@ -147,14 +151,15 @@ pub(crate) fn sps_prefix(
     chroma_qp: &ChromaQpTable,
     tools: Tools,
 ) -> BitWriter {
-    let mut w = sps_head(geometry);
+    let mut w = sps_head(geometry, tools.mts);
     chroma_qp.write(&mut w);
     sps_tools(&mut w, tools);
     w
 }
 
-/// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4).
-pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
+/// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4), with the
+/// MTS flags of `mts`.
+pub(crate) fn sps_head(geometry: &Geometry, mts: Option<crate::mts::Mts>) -> BitWriter {
     let &Geometry {
         width,
         height,
@@ -208,12 +213,14 @@ pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
     w.put_bit(false); // dual tree
     w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // inter min QT 8x8
     write_inter_partitioning(&mut w, partitioning);
-    write_after_partitioning(&mut w, ctu_log2);
+    write_transform_sizes(&mut w, ctu_log2);
+    write_mts(&mut w, mts);
+    write_after_mts(&mut w);
     w
 }
 
-/// [`sps_head`] after the inter partitioning fields.
-fn write_after_partitioning(w: &mut BitWriter, ctu_log2: u8) {
+/// [`sps_head`] after the inter partitioning fields, before MTS.
+fn write_transform_sizes(w: &mut BitWriter, ctu_log2: u8) {
     if ctu_log2 > MIN_CTU_LOG2 {
         // sps_max_luma_transform_size_64_flag (MaxTbLog2SizeY is 5 plus
         // it): 0, 32x32 transforms; 64x64 CUs split implicitly
@@ -221,7 +228,30 @@ fn write_after_partitioning(w: &mut BitWriter, ctu_log2: u8) {
         w.put_bit(crate::transform_tree::MAX_TB_LOG2 > MIN_CTU_LOG2);
     }
     w.put_bit(false); // transform skip
-    w.put_bit(false); // MTS
+}
+
+/// `sps_mts_enabled_flag` and, when set, the explicit intra and inter flags.
+fn write_mts(w: &mut BitWriter, mts: Option<crate::mts::Mts>) {
+    w.put_bit(mts.is_some());
+    if let Some(mts) = mts {
+        w.put_bit(mts.intra); // sps_explicit_mts_intra_enabled_flag
+        w.put_bit(mts.inter); // sps_explicit_mts_inter_enabled_flag
+    }
+}
+
+/// The MTS flags [`write_mts`] wrote at `r`.
+pub(crate) fn read_mts(r: &mut BitReader<'_>) -> Result<Option<crate::mts::Mts>> {
+    if !r.read_bit()? {
+        return Ok(None);
+    }
+    Ok(Some(crate::mts::Mts {
+        intra: r.read_bit()?,
+        inter: r.read_bit()?,
+    }))
+}
+
+/// [`sps_head`] after the MTS flags.
+fn write_after_mts(w: &mut BitWriter) {
     w.put_bit(false); // LFNST
     w.put_bit(false); // joint CbCr
     w.put_bit(true); // same chroma QP table
@@ -241,12 +271,24 @@ fn write_inter_partitioning(w: &mut BitWriter, partitioning: Partitioning) {
 /// Bits of [`sps_head`] of `geometry` before the inter slices'
 /// multi-type tree fields.
 pub(crate) fn sps_bits_before_partitioning(geometry: &Geometry) -> usize {
+    sps_bits_before_mts(geometry) - partitioning_bits(geometry)
+}
+
+/// Bits of [`sps_head`] of `geometry` before `sps_mts_enabled_flag`.
+pub(crate) fn sps_bits_before_mts(geometry: &Geometry) -> usize {
+    // Everything after the MTS flags is the same for every geometry.
+    let mut after = BitWriter::new();
+    write_mts(&mut after, None);
+    write_after_mts(&mut after);
+    sps_head(geometry, None).bit_len() - after.bit_len()
+}
+
+/// Bits of the inter partitioning fields and the transform sizes after them.
+fn partitioning_bits(geometry: &Geometry) -> usize {
     let mut fields = BitWriter::new();
     write_inter_partitioning(&mut fields, geometry.partitioning);
-    // Everything after the fields is the same for every partitioning.
-    let mut after = BitWriter::new();
-    write_after_partitioning(&mut after, geometry.ctu_log2);
-    sps_head(geometry).bit_len() - fields.bit_len() - after.bit_len()
+    write_transform_sizes(&mut fields, geometry.ctu_log2);
+    fields.bit_len()
 }
 
 /// The SPS's fixed tool flags after the chroma QP table, up to the VUI flag.

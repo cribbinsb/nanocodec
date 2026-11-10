@@ -40,6 +40,7 @@ mod quant_group;
 mod inter_intra;
 mod intra;
 mod isp;
+mod mts;
 
 mod filter;
 

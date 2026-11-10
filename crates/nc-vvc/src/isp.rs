@@ -322,7 +322,7 @@ pub(crate) fn cost(
         let (w, h) = (part.width(), part.height());
         {
             let mut view = PlaneViewMut::new(&mut pred, w, w, h).unwrap();
-            recon::add(dsp, &mut view, levels, quant.qp);
+            recon::add(dsp, &mut view, levels, quant.scaling());
         }
         if coded[index] {
             crate::coeff::emit_rect(&mut bits, &mut c.coeff, levels, (w, h), 0);

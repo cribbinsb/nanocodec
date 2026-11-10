@@ -138,6 +138,8 @@ pub(crate) struct Contexts {
     pub isp_split: Context,
     pub chroma_mode: Context,
     pub cbf_y: Context,
+    /// `mts_idx` by bin (`mts.rs`).
+    pub mts_idx: [Context; crate::mts::MTS_BINS],
     /// `tu_y_coded_flag` of an intra sub-partition, by the previous one's.
     pub cbf_y_isp: [Context; 2],
     pub cbf_cb: Context,
@@ -182,6 +184,12 @@ impl Contexts {
             isp_split: select(43, 36, 2),
             chroma_mode: select(34, 25, 5),
             cbf_y: select(15, 23, 5),
+            mts_idx: [
+                select(29, 45, 8),
+                select(0, 40, 0),
+                select(28, 27, 9),
+                select(0, 0, 0),
+            ],
             cbf_y_isp: [select(5, 20, 8), select(7, 7, 9)],
             cbf_cb: select(12, 25, 5),
             cbf_cr: [select(33, 25, 2), select(28, 29, 1)],

@@ -167,6 +167,25 @@ nc_encoder::param_group! {
         // instructions +4.0% over 0, against +12.2% unlimited.
         pairwise_merge_reach: 1.0, [0.0, 64.0],
             "with vvc.merge_candidates 3 or more (no affine), eighth-sample pairwise merge candidates within this many quarter samples of the engine's vector are ranked by SATD and checked by luma RD (0: never): higher tries more, more search",
+        // Default off until screened (docs/handoff/vvc.md "vvc-mts").
+        mts: 0.0, [0.0, 1.0],
+            "1 enables multiple transform selection (sps_mts_enabled_flag): luma may use DST-VII and DCT-VIII as well as the DCT-II; intra sub-partitions then use them implicitly by size: sharper residuals, more transform work",
+        mts_intra: 1.0, [0.0, 1.0],
+            "with vvc.mts, 1 lets intra CUs up to 32x32 choose their luma transforms (mts_idx, by RD); 0 transforms every intra luma block implicitly by size (DST-VII on sides of 4 to 16)",
+        mts_intra_search: 1.0, [0.0, 1.0],
+            "with vvc.mts and vvc.mts_intra, 1 chooses intra CUs' mts_idx by RD; 0 codes them all with the DCT-II (mts_idx 0): less search",
+        mts_inter: 1.0, [0.0, 1.0],
+            "with vvc.mts, 1 lets inter CUs up to 32x32 choose their luma transforms (mts_idx, by RD); 0 keeps their DCT-II",
+        mts_min_levels: 2.0, [1.0, 64.0],
+            "with vvc.mts_intra or vvc.mts_inter, other transforms are tried only on luma blocks whose DCT-II codes at least this many nonzero levels: higher tries fewer blocks, less search",
+        mts_lambda_scale: 1.0, [0.25, 8.0],
+            "with vvc.mts_intra or vvc.mts_inter, multiple of the mode-decision λ the mts_idx choice trades bits at: higher picks the DST-VII / DCT-VIII only where they save more",
+        mts_predicted: 0.0, [0.0, 1.0],
+            "with vvc.mts_intra or vvc.mts_inter, 1 tries only the DST-VII / DCT-VIII pair the residual's energy profile suggests (DST-VII where the residual is stronger in the right / lower half), instead of vvc.mts_candidates of them: less search",
+        mts_max_side: 16.0, [4.0, 32.0],
+            "with vvc.mts_intra or vvc.mts_inter, other transforms are tried only on CUs no wider or taller than this: 32x32 CUs hold 3-9% of their RD gain for about a third of the search (720p CBR 600 probes)",
+        mts_candidates: 4.0, [1.0, 4.0],
+            "with vvc.mts_intra or vvc.mts_inter, the mts_idx values tried: 1 DST-VII both ways only, up to 4 every DST-VII / DCT-VIII pair: more search",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
             "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
     }
@@ -415,6 +434,8 @@ pub struct VvcBackend {
     isp_search: IspSearch,
     /// How affine motion is searched (`vvc.affine_*`).
     affine_search: AffineSearch,
+    /// How explicit MTS is searched (`vvc.mts_*`).
+    mts_search: crate::mts::Search,
     /// `vvc.pairwise_merge_reach`, quarter samples.
     pairwise_merge_reach: i32,
     /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
@@ -448,6 +469,22 @@ impl VvcParams {
             affine: self.affine_tool(),
             temporal_mvp: self.temporal_mvp >= 0.5,
             merge_candidates: self.merge_candidates.round() as usize,
+            mts: (self.mts >= 0.5).then_some(crate::mts::Mts {
+                intra: self.mts_intra >= 0.5,
+                inter: self.mts_inter >= 0.5,
+            }),
+        }
+    }
+
+    /// How explicit MTS is searched.
+    fn mts_search(&self) -> crate::mts::Search {
+        crate::mts::Search {
+            intra: self.mts_intra_search >= 0.5,
+            min_levels: self.mts_min_levels.round() as usize,
+            max_side: self.mts_max_side.round() as usize,
+            lambda_scale: self.mts_lambda_scale,
+            predicted: self.mts_predicted >= 0.5,
+            candidates: self.mts_candidates.round() as u8,
         }
     }
 
@@ -702,6 +739,7 @@ impl CodecBackend for VvcBackend {
             ],
             isp_search: params.isp_search(),
             affine_search: params.affine_search(),
+            mts_search: params.mts_search(),
             pairwise_merge_reach: params.pairwise_merge_reach.round() as i32,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
@@ -953,18 +991,7 @@ impl CodecBackend for VvcBackend {
         self.begin_block_qp(decision.qp_offset);
         let (intra_mode, chroma_mode, isp) =
             self.intra_directions(block, decision.mode, source, reconstruction);
-        let motion = match decision.mode {
-            PredictionMode::IntraDc => None,
-            PredictionMode::Inter(mv) => Some(self.choose_motion(
-                block,
-                Mv16::from_quarter(mv),
-                source,
-                reference.expect("inter frame reference"),
-            )),
-        };
-        if self.inter && decision.mode == PredictionMode::IntraDc {
-            self.inter_intra_search.add(block);
-        }
+        let motion = self.block_motion(block, decision.mode, source, reference);
         // A sub-partitioned luma quantised to nothing is coded whole instead.
         let mut isp_luma = isp.and_then(|split| {
             self.reconstruct_isp(block, split, intra_mode, source, reconstruction)
@@ -976,6 +1003,10 @@ impl CodecBackend for VvcBackend {
         let quantizers = self.quantizers();
         let mut unit_prediction = Vec::new();
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
+        let mut mts = 0;
+        let search_mts = self
+            .mts_search
+            .tries(self.tools.mts, motion.is_none(), block);
         for plane in PlaneIndex::ALL {
             if plane == PlaneIndex::Y
                 && let Some((_, luma)) = isp_luma.take()
@@ -996,6 +1027,12 @@ impl CodecBackend for VvcBackend {
                 &buffer
             });
             let quant = quantizers.plane(plane, motion.is_none());
+            let searched = plane == PlaneIndex::Y && search_mts;
+            let direction = if plane == PlaneIndex::Y {
+                intra_mode
+            } else {
+                chroma_mode
+            };
             for (index, tu) in transform_tree::units(block).enumerate() {
                 let prediction = match &inter_prediction {
                     Some(prediction) if tu == *block => prediction,
@@ -1016,23 +1053,19 @@ impl CodecBackend for VvcBackend {
                             Some(&self.motion),
                             plane,
                             (&tu, block),
-                            if plane == PlaneIndex::Y {
-                                intra_mode
-                            } else {
-                                chroma_mode
-                            },
+                            direction,
                         );
                         &unit_prediction
                     }
                 };
-                let level = self.reconstruct_unit(
-                    source,
-                    reconstruction,
-                    plane,
-                    (tu.x >> shift, tu.y >> shift, tu.width() >> shift),
-                    prediction,
+                let unit = (tu.x >> shift, tu.y >> shift, tu.width() >> shift);
+                let (level, unit_mts) = self.code_unit(
+                    (source, reconstruction),
+                    (block, plane, motion.is_none(), searched),
+                    (unit, prediction),
                     (quant, lambdas),
                 );
+                mts = mts.max(unit_mts);
                 transform_tree::place(&mut levels[plane as usize], count, index, level);
             }
             self.inter_predictions[plane as usize] = buffer;
@@ -1045,6 +1078,7 @@ impl CodecBackend for VvcBackend {
             levels,
             (intra_mode, chroma_mode, isp),
             qp_delta,
+            mts,
         );
         self.current = None;
     }
@@ -1250,6 +1284,7 @@ impl VvcBackend {
         levels: [Vec<i32>; 3],
         (intra_mode, chroma_mode, isp): (u8, u8, Option<crate::isp::Split>),
         qp_delta: Option<i32>,
+        mts: u8,
     ) {
         let p = self.predictors(block);
         let inter = motion.map(|motion| syntax::Inter {
@@ -1275,6 +1310,7 @@ impl VvcBackend {
                 chroma_mode,
                 isp,
                 qp_delta,
+                mts,
             },
         });
         self.motion
@@ -1316,6 +1352,11 @@ impl VvcBackend {
     /// `prediction` (trellis at the plane's λ when on) and store its
     /// reconstruction; returns its levels (empty, allocating nothing, when
     /// all are zero).
+    #[allow(
+        clippy::inline_always,
+        reason = "the coded-block path: outlined (three callers) it cost 0.3% of a VVC Fast encode (x86 callgrind)"
+    )]
+    #[inline(always)]
     fn reconstruct_unit(
         &mut self,
         source: &Picture,
@@ -1357,9 +1398,103 @@ impl VvcBackend {
             recon::Scaling {
                 qp: quant.qp,
                 dependent: self.tools.dep_quant,
+                transform: quant.transform,
             },
         );
         level.to_vec()
+    }
+
+    /// The motion of CU `block` coded in `mode` (none for intra), refined
+    /// by the backend's motion choice; notes P-picture intra CUs for the
+    /// intra-dense gate.
+    fn block_motion(
+        &mut self,
+        block: &Block,
+        mode: PredictionMode,
+        source: &Picture,
+        reference: Option<&Picture>,
+    ) -> Option<Motion> {
+        match mode {
+            PredictionMode::IntraDc => {
+                if self.inter {
+                    self.inter_intra_search.add(block);
+                }
+                None
+            }
+            PredictionMode::Inter(mv) => Some(self.choose_motion(
+                block,
+                Mv16::from_quarter(mv),
+                source,
+                reference.expect("inter frame reference"),
+            )),
+        }
+    }
+
+    /// Code transform unit `unit` of `plane` of CU `block` (`intra` or
+    /// inter): with the MTS search when `searched`, else the DCT-II.
+    /// Returns its levels and the `mts_idx` chosen (0 unless searched).
+    fn code_unit(
+        &mut self,
+        (source, reconstruction): (&Picture, &mut Picture),
+        (block, plane, intra, searched): (&Block, PlaneIndex, bool, bool),
+        (unit, prediction): ((usize, usize, usize), &[u8]),
+        inputs: (recon::Quant, [f32; 2]),
+    ) -> (Vec<i32>, u8) {
+        if searched {
+            let pictures = (source, reconstruction);
+            self.reconstruct_luma(pictures, (block, intra), unit, prediction, inputs)
+        } else {
+            let level =
+                self.reconstruct_unit(source, reconstruction, plane, unit, prediction, inputs);
+            (level, 0)
+        }
+    }
+
+    /// [`Self::reconstruct_unit`] of luma transform unit `unit` of CU
+    /// `block` (`intra` or inter, which the MTS search tries) with the
+    /// `mts_idx` [`Self::choose_mts`] picks; returns the levels and that index. The coded block's level
+    /// search (trellis) may leave levels that cannot signal it (only a DC
+    /// level): the unit is then coded with its default transform.
+    // Kept out of `encode_block`, whose loop codes every other unit.
+    #[inline(never)]
+    fn reconstruct_luma(
+        &mut self,
+        (source, reconstruction): (&Picture, &mut Picture),
+        (block, intra): (&Block, bool),
+        unit: (usize, usize, usize),
+        prediction: &[u8],
+        (quant, lambdas): (recon::Quant, [f32; 2]),
+    ) -> (Vec<i32>, u8) {
+        let mut code = |backend: &mut Self, quant| {
+            backend.reconstruct_unit(
+                source,
+                reconstruction,
+                PlaneIndex::Y,
+                unit,
+                prediction,
+                (quant, lambdas),
+            )
+        };
+        // The default transform first: most blocks keep it, and its coded
+        // levels decide whether the others are tried at all.
+        let level = code(self, quant);
+        let nonzero = level.iter().filter(|&&v| v != 0).count();
+        if nonzero < self.mts_search.min_levels {
+            return (level, 0);
+        }
+        let index = self.choose_mts(source, block, intra, prediction, quant);
+        if index == 0 {
+            return (level, 0);
+        }
+        let chosen = recon::Quant {
+            transform: crate::mts::luma(self.tools.mts, intra, false, index),
+            ..quant
+        };
+        let level = code(self, chosen);
+        if crate::mts::signalled(self.tools.mts, intra, block, &level) {
+            return (level, index);
+        }
+        (code(self, quant), 0)
     }
 
     /// The allowed splits of quadtree node `node` in this slice and their
@@ -1477,6 +1612,7 @@ impl VvcBackend {
             inter_zero_bound_percent: self.inter_zero_bound_percent,
             shave_gap: self.shave_gap,
             forward: self.forward,
+            intra_luma: crate::mts::luma(self.tools.mts, true, false, 0),
         }
     }
 
@@ -1611,7 +1747,7 @@ impl VvcBackend {
             block,
             block,
         );
-        let quant = self.quantizers().plane(PlaneIndex::Y, true);
+        let quant = self.isp_quant(&self.quantizers());
         let mpm = self.motion.intra_mpm(block);
         let modes = std::iter::once(best).chain(second.filter(|_| self.isp_search.modes > 1));
         let mut choice = (best, None, whole);
@@ -1635,6 +1771,44 @@ impl VvcBackend {
         (choice.0, choice.1)
     }
 
+    /// The luma quantiser of intra sub-partitions: implicit MTS whenever
+    /// the SPS enables MTS (§8.7.4.2).
+    fn isp_quant(&self, quantizers: &recon::Quantizers) -> recon::Quant {
+        recon::Quant {
+            transform: crate::mts::luma(self.tools.mts, true, true, 0),
+            ..quantizers.plane(PlaneIndex::Y, true)
+        }
+    }
+
+    /// The `mts_idx` of CU `block` (`intra` or inter, one transform unit)
+    /// whose luma predicts as `prediction` at quantiser `quant` (0 when
+    /// it signals none).
+    fn choose_mts(
+        &mut self,
+        source: &Picture,
+        block: &Block,
+        intra: bool,
+        prediction: &[u8],
+        quant: recon::Quant,
+    ) -> u8 {
+        let candidate = crate::mts::Candidate {
+            source,
+            cu: block,
+            intra,
+            prediction,
+            quant,
+            lambda: self.lambda * self.mts_search.lambda_scale,
+        };
+        crate::mts::choose(
+            &self.dsp,
+            &candidate,
+            self.tools.mts,
+            &self.contexts,
+            self.mts_search,
+            &mut self.quant_scratch[0],
+        )
+    }
+
     /// Reconstruct the luma of `block` as intra sub-partitions `split` in
     /// direction `mode`, one after the other; returns its levels, or `None`
     /// when they are all zero (the trellis may zero what the search's
@@ -1656,7 +1830,7 @@ impl VvcBackend {
             block,
         );
         let quantizers = self.quantizers();
-        let quant = quantizers.plane(PlaneIndex::Y, true);
+        let quant = self.isp_quant(&quantizers);
         let lambdas = [self.lambda, quantizers.chroma_lambda(self.lambda)];
         let mut levels = Vec::new();
         for (index, part) in crate::isp::parts(block, split).into_iter().enumerate() {

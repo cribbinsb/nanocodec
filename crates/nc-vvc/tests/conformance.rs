@@ -712,3 +712,52 @@ fn intra_refresh_switches_temporal_candidates_off() {
     }
     check_external(&vvdec, &stream, &expected, width, height, qp);
 }
+
+#[test]
+#[ignore = "requires NC_FFMPEG (FFmpeg >= 8.0) and NC_VVDEC pointing to vvdecapp"]
+fn multiple_transform_selection_matches_standard_decoders() {
+    let vvdec = std::env::var("NC_VVDEC").unwrap();
+    // Oblique texture moving across CTU and picture edges: explicit MTS on
+    // intra and inter CUs (every index, 32-point zero-out), implicit MTS
+    // on intra sub-partitions and, with explicit intra off, on every intra
+    // CU; with dependent quantisation, and on multi-type tree leaves.
+    let variants: [&[(&str, f32)]; 6] = [
+        &[("vvc.isp", 1.)],
+        &[("vvc.mts_intra", 0.), ("vvc.isp", 1.)],
+        &[("vvc.mts_inter", 0.), ("vvc.mts_min_levels", 1.)],
+        &[("vvc.mts_predicted", 1.), ("vvc.mts_lambda_scale", 0.25)],
+        &[("vvc.dep_quant", 1.)],
+        &[("vvc.mtt", 2.), ("vvc.mts_candidates", 1.)],
+    ];
+    for ctu in CTU_SIZES {
+        for (width, height) in [(66, 34), (200, 136)] {
+            for (variant, qp) in variants
+                .iter()
+                .zip([22, 37, 45, 27, 32, 17].into_iter().cycle())
+            {
+                let mut c = config_ctu(width, height, qp, ctu);
+                c.params.set("vvc.mts", 1.);
+                for &(name, value) in *variant {
+                    c.params.set(name, value);
+                }
+                let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+                let mut decoder = nc_vvc::Decoder::new();
+                let mut stream = Vec::new();
+                let mut expected = Vec::new();
+                for frame in 0..3 {
+                    let source = turning_texture(width, height, frame);
+                    let packet = encoder.encode(&source).data;
+                    let own = decoder.decode(&packet).unwrap();
+                    let mut a = Vec::new();
+                    let mut b = Vec::new();
+                    yuv::write_frame(&mut a, &own).unwrap();
+                    yuv::write_frame(&mut b, encoder.reconstruction()).unwrap();
+                    assert!(a == b, "{width}x{height} ctu{ctu} {variant:?} frame{frame}");
+                    stream.extend(packet);
+                    expected.extend(b);
+                }
+                check_external(&vvdec, &stream, &expected, width, height, qp);
+            }
+        }
+    }
+}

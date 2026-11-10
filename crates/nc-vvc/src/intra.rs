@@ -489,7 +489,7 @@ fn luma_cost(
     references.predict(dsp, selected, pred);
     let levels = recon::quantize(dsp, source, PlaneIndex::Y, x, y, pred, quant, None, scratch);
     let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-    recon::add(dsp, &mut predicted, levels, quant.qp);
+    recon::add(dsp, &mut predicted, levels, quant.scaling());
     let source = source
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, n, n)

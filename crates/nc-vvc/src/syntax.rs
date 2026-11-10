@@ -56,6 +56,8 @@ pub(crate) struct Coding {
     /// The `CuQpDeltaVal` the CU's first transform unit with a coded block
     /// carries (`quant_group.rs`); `None` when it codes none.
     pub qp_delta: Option<i32>,
+    /// `mts_idx` (`mts.rs`): 0 (DCT-II) unless signalled.
+    pub mts: u8,
 }
 
 /// Decisions recorded during the shared walk. Like HEVC, entropy coding waits
@@ -96,6 +98,7 @@ pub(crate) fn block(
         chroma_mode,
         isp,
         qp_delta,
+        mts,
     } = coding;
     let mut qp_delta = qp_delta;
     let intra = motion.is_none();
@@ -174,6 +177,11 @@ pub(crate) fn block(
             luma_flag,
             &mut qp_delta,
         );
+    }
+    if tools.mts.is_some() && crate::mts::signalled(tools.mts, intra, &cu, &levels[0]) {
+        crate::mts::code(w, &mut c.mts_idx, mts).expect("valid mts_idx");
+    } else {
+        debug_assert_eq!(mts, 0, "mts_idx without its syntax");
     }
 }
 

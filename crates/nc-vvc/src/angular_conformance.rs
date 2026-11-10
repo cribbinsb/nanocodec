@@ -163,6 +163,7 @@ impl ForcedFrame {
                     zero_bound_percent: recon::EXACT_ZERO_BOUND_PERCENT,
                     shave_gap: 0,
                     forward: recon::Forward::EXACT,
+                    transform: crate::mts::Selection::Dct2,
                 },
                 None,
                 &mut scratch,
@@ -178,6 +179,7 @@ impl ForcedFrame {
                 recon::Scaling {
                     qp: self.qp,
                     dependent: false,
+                    transform: crate::mts::Selection::Dct2,
                 },
             );
             levels[plane as usize] = coeff;
@@ -197,6 +199,7 @@ impl ForcedFrame {
                 chroma_mode,
                 isp: None,
                 qp_delta: None,
+                mts: 0,
             },
         );
         self.grid.record(&block, None, false, selected, &units);

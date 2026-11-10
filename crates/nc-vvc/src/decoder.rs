@@ -570,9 +570,15 @@ fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
     };
     let geometry = geometry.with_partitioning(parse_partitioning(bytes, &geometry)?);
     let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_head(&geometry).bit_len())?;
+    r.skip_bits(headers::sps_bits_before_mts(&geometry))?;
+    let mts = headers::read_mts(&mut r)?;
+    let mut r = BitReader::new(bytes);
+    r.skip_bits(headers::sps_head(&geometry, mts).bit_len())?;
     let chroma_qp = ChromaQpTable::parse(&mut r)?;
-    let tools = headers::read_sps_tools(&mut r)?;
+    let tools = headers::Tools {
+        mts,
+        ..headers::read_sps_tools(&mut r)?
+    };
     let colour = read_colour(&mut r)?;
     if bytes != headers::sps(&geometry, colour, &chroma_qp, tools) {
         return Err(DecodeError::Unsupported("VVC SPS tools"));
@@ -966,6 +972,7 @@ impl SliceDecoder<'_, '_> {
                 recon::Scaling {
                     qp: self.qp[0],
                     dependent: self.tools.dep_quant,
+                    transform: crate::mts::luma(self.tools.mts, true, true, 0),
                 },
             );
         }
@@ -981,6 +988,11 @@ impl SliceDecoder<'_, '_> {
     ) -> Result<()> {
         let shift = usize::from(plane != PlaneIndex::Y);
         let qp = self.qp[shift];
+        let transform = if plane == PlaneIndex::Y {
+            crate::mts::luma(self.tools.mts, coding.inter.is_none(), false, coding.mts)
+        } else {
+            crate::mts::Selection::Dct2
+        };
         let inter = match coding.inter {
             None => None,
             Some(inter) => {
@@ -1031,6 +1043,7 @@ impl SliceDecoder<'_, '_> {
                 recon::Scaling {
                     qp,
                     dependent: self.tools.dep_quant,
+                    transform,
                 },
             );
         }

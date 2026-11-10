@@ -13,6 +13,9 @@ use nc_encoder::Block;
 /// log2 of `MaxTbSizeY` (§7.4.3.4 with `sps_max_luma_transform_size_64_flag` 0).
 pub(crate) const MAX_TB_LOG2: u8 = 5;
 
+/// Samples of the largest transform block.
+pub(crate) const MAX_TB_SAMPLES: usize = 1 << (2 * MAX_TB_LOG2);
+
 /// The most transform units of one CU (a 64x64 CU's four).
 pub(crate) const MAX_UNITS: usize = 4;
 

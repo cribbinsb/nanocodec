@@ -72,7 +72,7 @@ pub(crate) fn choose(
                 let quantized =
                     recon::quantize(dsp, source, plane, x, y, pred, quant, None, scratch);
                 let mut predicted = PlaneViewMut::new(pred, n, n, n).unwrap();
-                recon::add(dsp, &mut predicted, quantized, quant.qp);
+                recon::add(dsp, &mut predicted, quantized, quant.scaling());
                 let original = source
                     .plane(plane)
                     .region(x as isize, y as isize, n, n)

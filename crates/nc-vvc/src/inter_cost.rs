@@ -67,7 +67,7 @@ pub(crate) fn residual_cost(
             emit_rect(&mut bits, contexts, levels, (tw, th), 0);
         }
         let mut reconstructed = PlaneViewMut::new(&mut unit, tw, tw, th).expect("unit buffer");
-        recon::add(dsp, &mut reconstructed, levels, quant.qp);
+        recon::add(dsp, &mut reconstructed, levels, quant.scaling());
         let original = source
             .plane(PlaneIndex::Y)
             .region(tu.x as isize, tu.y as isize, tw, th)
