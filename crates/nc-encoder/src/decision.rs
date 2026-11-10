@@ -22,7 +22,6 @@ use nc_analysis::still::StillMap;
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance};
 use std::cell::{Cell, RefCell};
-use std::marker::PhantomData;
 
 use crate::backend::{CodecBackend, PredictionMode};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -236,7 +235,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             };
         }
     }
-    let measurer = Measurer::new(dsp, source, reference, block)
+    let measurer = Measurer::new::<B>(dsp, source, reference, block)
         .with_refresh(refresh)
         .with_prediction_scratch(prediction)
         .with_prediction_energy(params.psy_strength > 0.0)
@@ -301,14 +300,14 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         // that was a second variance pass per block.
         let search_stats = stats_of(search_mv);
         let start = distortion(search_stats);
-        let area = block.area() as f32;
+        let area = leaf_area::<B>(block) as f32;
         let integer = integer_probe_worth_trying(start.0, lambda, area, params)
             .then(|| best_integer_neighbor::<B>(search_mv, start.0, block, stats_of))
             .flatten();
         let (_, new_distortion, new) = refine_codec_seed(
             (start.0, start.1, search_mv),
             lambda,
-            block.area() as f32,
+            leaf_area::<B>(block) as f32,
             params,
             refine_cost,
         );
@@ -431,7 +430,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     let best = rank(candidates, cost_of);
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
-    let area = block.area() as f32;
+    let area = leaf_area::<B>(block) as f32;
     // The codec's skip vector winning with a negligible residual is final:
     // refining it would cost up to 8 evaluations to move a block that is
     // about to be coded as skip anyway.
@@ -722,7 +721,7 @@ const PRUNED: (f32, f32, Variance) = (f32::INFINITY, f32::INFINITY, FORBIDDEN_ST
 fn consider_exact<B: CodecBackend>(
     backend: &mut B,
     (block, mv, filter): (&Block, Mv, Filter),
-    (measurer, psy): (&Measurer<'_, B>, Option<Psy>),
+    (measurer, psy): (&Measurer<'_>, Option<Psy>),
     rate: f32,
     cached_best_cost: &mut Option<f32>,
     (stats, pixels, energy): (Variance, Option<&[u8]>, Option<u64>),
@@ -754,7 +753,7 @@ fn consider_exact<B: CodecBackend>(
 fn rank_cached_exact<B: CodecBackend>(
     backend: &mut B,
     block: &Block,
-    (measurer, psy): (&Measurer<'_, B>, Option<Psy>),
+    (measurer, psy): (&Measurer<'_>, Option<Psy>),
     candidates: &[Mv],
     cheap: usize,
     filter: Filter,
@@ -802,7 +801,7 @@ struct Psy {
 
 impl Psy {
     /// The term for the measurer's block, or `None` when it is off.
-    fn of<B: CodecBackend>(params: &DecisionParams, measurer: &Measurer<'_, B>) -> Option<Self> {
+    fn of(params: &DecisionParams, measurer: &Measurer<'_>) -> Option<Self> {
         (params.psy_strength > 0.0).then(|| Self {
             strength: params.psy_strength,
             source_energy: measurer.source_energy(),
@@ -850,15 +849,16 @@ fn dc_error<B: CodecBackend>(params: &DecisionParams, stats: Variance, block: &B
 /// +0.35dB PSNR-YUV; crowd09 Q47 -1.2% rate at +0.20dB.
 fn intra_or_inter<B: CodecBackend>(
     backend: &B,
-    measurer: &Measurer<'_, B>,
+    measurer: &Measurer<'_>,
     block: &Block,
     lambda: f32,
     params: &DecisionParams,
     inter: InterChoice,
 ) -> Choice {
-    let area = block.area() as f32;
+    let area = leaf_area::<B>(block) as f32;
     // Rectangular leaves are inter only (`CodecBackend::partition_shapes`).
-    if block.is_square() && inter.distortion + inter.dc > params.intra_gate_variance * area {
+    if is_square_leaf::<B>(block) && inter.distortion + inter.dc > params.intra_gate_variance * area
+    {
         // The DC prediction's residual is the source about its mean: its
         // distortion is the source's AC energy.
         let intra_distortion = measurer.source_energy() as f32;
@@ -935,8 +935,7 @@ fn refine_subpel(
 /// `n · variance` of residual statistics over `block`: the sum of squared
 /// residuals minus the squared residual sum over the area.
 pub(crate) fn n_variance<B: CodecBackend>(stats: Variance, block: &Block) -> u64 {
-    let (width, height) = leaf_extent::<B>(block);
-    u64::from(stats.n_variance((width * height) as u32))
+    u64::from(stats.n_variance(leaf_area::<B>(block) as u32))
 }
 
 /// Width and height of leaf `block` of backend `B`: for square-only
@@ -952,6 +951,31 @@ pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
     }
 }
 
+/// Whether leaf `block` of backend `B` is square: always for square-only
+/// backends, without comparing the sides ([`leaf_extent`]).
+#[inline]
+pub(crate) fn is_square_leaf<B: CodecBackend>(block: &Block) -> bool {
+    !B::RECTANGULAR_LEAVES || block.is_square()
+}
+
+/// log2 of the shorter side of leaf `block` of backend `B`
+/// ([`leaf_extent`]).
+#[inline]
+pub(crate) fn leaf_log2_min_side<B: CodecBackend>(block: &Block) -> u8 {
+    if B::RECTANGULAR_LEAVES {
+        block.log2_min_side()
+    } else {
+        block.log2_width
+    }
+}
+
+/// Area of leaf `block` of backend `B` in luma samples ([`leaf_extent`]).
+#[inline]
+pub(crate) fn leaf_area<B: CodecBackend>(block: &Block) -> usize {
+    let (width, height) = leaf_extent::<B>(block);
+    width * height
+}
+
 /// Residual statistics of one block at many vectors, with the source view
 /// and kernel size set up once: the sum and sum of squares of the luma
 /// residual of the block predicted from the reference at a vector;
@@ -960,10 +984,12 @@ pub(crate) fn leaf_extent<B: CodecBackend>(block: &Block) -> (usize, usize) {
 /// (SVT's `svf`). Reference samples outside the picture repeat its edge:
 /// reconstructions carry extended borders, and vectors that reach past them
 /// use a clamped copy of the reference window.
-pub(crate) struct Measurer<'a, B: CodecBackend> {
-    /// The backend whose leaves are measured (square-only or not:
-    /// [`leaf_extent`]).
-    backend: PhantomData<fn() -> B>,
+///
+/// Not generic over the backend (only [`Measurer::new`] is): its methods
+/// stay shared, out-of-line functions, as before rectangular leaves. Generic,
+/// every method inlined into its single caller per backend and h264-faster
+/// cost +0.5-0.8% Jetson cycles.
+pub(crate) struct Measurer<'a> {
     dsp: &'a Dsp,
     src: PlaneView<'a>,
     plane: &'a Plane,
@@ -1002,8 +1028,9 @@ const FORBIDDEN_STATS: Variance = Variance {
     sum: 0,
 };
 
-impl<'a, B: CodecBackend> Measurer<'a, B> {
-    pub(crate) fn new(
+impl<'a> Measurer<'a> {
+    /// The measurer of leaf `block` of backend `B` ([`leaf_extent`]).
+    pub(crate) fn new<B: CodecBackend>(
         dsp: &'a Dsp,
         source: &'a Picture,
         reference: &'a Picture,
@@ -1012,7 +1039,6 @@ impl<'a, B: CodecBackend> Measurer<'a, B> {
         let (w, h) = leaf_extent::<B>(block);
         let plane = reference.plane(PlaneIndex::Y);
         Self {
-            backend: PhantomData,
             dsp,
             src: source
                 .plane(PlaneIndex::Y)
@@ -1035,10 +1061,10 @@ impl<'a, B: CodecBackend> Measurer<'a, B> {
         }
     }
 
-    /// The block's width and height ([`leaf_extent`]).
+    /// The block's width and height.
     #[inline]
     fn extent(&self) -> (usize, usize) {
-        leaf_extent::<B>(&self.block)
+        (self.block.width(), self.block.height())
     }
 
     /// Whole-sample and exact distortions on every `row_step`th row only
@@ -1201,7 +1227,7 @@ impl<'a, B: CodecBackend> Measurer<'a, B> {
         let block = &self.block;
         let energy = self
             .source_moments
-            .filter(|_| !B::RECTANGULAR_LEAVES || block.is_square())
+            .filter(|_| block.is_square())
             .and_then(|pre| pre.luma_energy(block.x, block.y, block.log2_width))
             .unwrap_or_else(|| ac_energy(self.dsp, self.size, &self.src));
         self.source_energy.set(Some(energy));
@@ -1373,7 +1399,7 @@ mod tests {
 
     fn residual_variance(source: &Picture, reference: &Picture, block: &Block, mv: Mv) -> u64 {
         n_variance::<RankingCacheBackend>(
-            Measurer::<RankingCacheBackend>::new(&Dsp::new(), source, reference, block).measure(mv),
+            Measurer::new::<RankingCacheBackend>(&Dsp::new(), source, reference, block).measure(mv),
             block,
         )
     }
@@ -1658,7 +1684,7 @@ mod tests {
         let source = picture_with(|y, x| (((x + 1) * 13 + y * 7 + ((x + 1) ^ y) * 3) % 251) as u8);
         let dsp = Dsp::new();
         let block = Block::square(8, 8, 3);
-        let measurer = Measurer::<RankingCacheBackend>::new(&dsp, &source, &reference, &block);
+        let measurer = Measurer::new::<RankingCacheBackend>(&dsp, &source, &reference, &block);
         assert_eq!(measurer.measure(Mv { x: 4, y: 0 }).sse, 0);
         let mut backend = RankingCacheBackend { saved: None };
         let params = DecisionParams::from_overrides(&crate::params::ParamOverrides::default());

@@ -19,7 +19,10 @@ use nc_dsp::Dsp;
 use crate::aq::{VarianceAq, native_offset};
 use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
-use crate::decision::{DecisionScratch, choose_inter_mode, is_static, is_still, leaf_extent};
+use crate::decision::{
+    DecisionScratch, choose_inter_mode, is_square_leaf, is_static, is_still, leaf_extent,
+    leaf_log2_min_side,
+};
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
@@ -1390,7 +1393,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             let skip_vector = self.backend.skip_vector(node);
             let search_mv =
-                planned.map_or_else(|| search_vector(frame.motion, node), |p| p.search_mv);
+                planned.map_or_else(|| search_vector::<B>(frame.motion, node), |p| p.search_mv);
             // The pre-analysis moments give the source block's energy
             // exactly, saving a variance pass, where its 8x8 cells hold only
             // picture samples (not replicated border).
@@ -1412,7 +1415,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &self.frame_decision_params,
                 refresh,
             );
-            if node.is_square() && node.log2_size() > SUB_BLOCK_LOG2 {
+            if is_square_leaf::<B>(node) && node.log2_size() > SUB_BLOCK_LOG2 {
                 let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
                 let count = sub_block_vectors(frame.motion, node, &mut vectors);
                 if let Some(window) = refresh {
@@ -1602,10 +1605,10 @@ fn random_inter_leaf<B: CodecBackend>(
     {
         // Rectangular leaves are inter only (`CodecBackend::partition_shapes`);
         // shapes are never planned under refresh, so zero is allowed.
-        PredictionMode::IntraDc if !node.is_square() => PredictionMode::Inter(Mv::ZERO),
+        PredictionMode::IntraDc if !is_square_leaf::<B>(node) => PredictionMode::Inter(Mv::ZERO),
         mode => mode,
     };
-    if node.is_square() && node.log2_size() > SUB_BLOCK_LOG2 {
+    if is_square_leaf::<B>(node) && node.log2_size() > SUB_BLOCK_LOG2 {
         let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
         let count = (node.size() >> SUB_BLOCK_LOG2).pow(2);
         random.sub_block_vectors(&mut vectors[..count]);
@@ -1847,8 +1850,8 @@ struct FrameInputs<'a> {
 /// rectangle, that of its top-left square of the shorter side. Zero where no
 /// search result exists (no analysis, or a block in the padded area outside
 /// the visible picture).
-pub(crate) fn search_vector(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
-    square_search_vector(motion, block.x, block.y, block.log2_min_side())
+pub(crate) fn search_vector<B: CodecBackend>(motion: Option<&MotionAnalysis>, block: &Block) -> Mv {
+    square_search_vector(motion, block.x, block.y, leaf_log2_min_side::<B>(block))
 }
 
 /// The distinct motion-search vectors of the squares of `block`'s shorter

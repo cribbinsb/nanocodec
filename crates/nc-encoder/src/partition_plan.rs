@@ -56,7 +56,7 @@ use nc_common::Picture;
 use nc_dsp::{Dsp, Variance};
 
 use crate::backend::CodecBackend;
-use crate::decision::{Measurer, is_static, n_variance};
+use crate::decision::{Measurer, is_square_leaf, is_static, leaf_area, n_variance};
 use crate::encoder::{MAX_TILING_SQUARES, search_vector, search_vectors};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::PlannerParams;
@@ -321,16 +321,16 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// Capped prediction variance of `node` at its best whole-sample vector,
     /// and the residual statistics it was computed from.
     fn distortion(&self, node: &Block) -> (f32, LeafStats) {
-        let area = node.area() as f32;
+        let area = leaf_area::<B>(node) as f32;
         let cap = self.backend.lambda()
             * self.params.lambda_scale
             * self.params.distortion_cap_per_lambda
             * area;
         // One measurer for both vectors: its setup costs about as much as
         // a small block's measurement.
-        let measurer = Measurer::new(self.dsp, self.source, self.reference, node);
-        let (search_mv, search) = if node.is_square() {
-            let mv = search_vector(self.motion, node);
+        let measurer = Measurer::new::<B>(self.dsp, self.source, self.reference, node);
+        let (search_mv, search) = if is_square_leaf::<B>(node) {
+            let mv = search_vector::<B>(self.motion, node);
             (mv, measurer.measure(mv))
         } else {
             self.best_search_vector(&measurer, node)
@@ -356,7 +356,7 @@ impl<B: CodecBackend> Planner<'_, B> {
 
     /// The best of rectangular `node`'s tiling-square search vectors
     /// ([`search_vectors`]) by residual variance, with its statistics.
-    fn best_search_vector(&self, measurer: &Measurer<'_, B>, node: &Block) -> (Mv, Variance) {
+    fn best_search_vector(&self, measurer: &Measurer<'_>, node: &Block) -> (Mv, Variance) {
         let mut vectors = [Mv::ZERO; MAX_TILING_SQUARES];
         let count = search_vectors(self.motion, node, &mut vectors);
         vectors[..count]

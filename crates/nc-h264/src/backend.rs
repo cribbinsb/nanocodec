@@ -1148,6 +1148,12 @@ impl CodecBackend for H264Backend {
         Some(self.skip_mv_of(block))
     }
 
+    // Inline hint: once the engine's leaf walk grew (rectangular leaves),
+    // LLVM stopped inlining this into the static-skip test of
+    // `decide_inter_leaf`. Without the hint h264-faster costs 0.1% more
+    // x86 instructions and 0.3-0.7% more Jetson cycles (crowd and bodycam
+    // 720p, 60 frames).
+    #[inline]
     fn try_static_skip(
         &mut self,
         block: &Block,
