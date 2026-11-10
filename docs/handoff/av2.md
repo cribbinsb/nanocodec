@@ -851,6 +851,40 @@ NEG +15%, MS-SSIM +30%), lowlight_pp22_049 worse on every metric (+8..9%).
 Scripts: `~/nanocodec-data/work/av2-quality2/` (`board.sh`, `screen.sh`,
 `tools/ccso_oracle.py`, `tools/wiener_oracle.py`).
 
+**Session summary and next levers (2026-11-10, 02:30).** Landed: the
+gap-adaptive chroma offset (d47c885f slope 1, c43fb055 slope 2; VAL −1.2%,
+no CPU). Landed and reverted: λ 0.1 + chroma −20 (8b79b49e → d253ebeb,
+VAL static_otw_homes390 +16.6%; homes390 at 600 kbps: Y −0.21 dB at −0.8%
+rate). Board vs our AV1: −0.0% (2a44c10e) → −1.6% (c43fb055) → −1.25% at
+86e78ee7, where the CPU agent's `av2.trial_distortion` 1 (d95e83ee) costs
+bodycam_airport (NEG +15.9% vs AV1) and lowlight_pp22_049 (+10.8%); that
+agent is fixing or reverting it (`reports/realboard-2026-11-10-0158.md`).
+Diagnosis for what is left:
+
+- Intra is level or better than AV1 (pan_jaad_0101 all-key at fixed QP:
+  AV2 q160 22.7 Mb/s Y 39.71 vs AV1 q185 23.1 Mb/s 39.81; q140 beats AV1
+  q160 by 0.7 dB at +3% rate). Inter is not: fixed-QP P frames lose ~0.4 dB
+  Y at equal rate on pan_jaad_0101 (~9% bits) and ~0.15 dB on
+  lowlight_pp22_049 (~6%). Loop filters are not the cause (deblock off
+  −0.03 dB, AV1 loop filter off −0.03 dB); neither are filter choice,
+  sub-pel walk, NEW-vector pricing, split policy, max block size, rounding
+  (all within ±0.05 dB at fixed QP).
+- The structural candidates, each a larger job: (1) more MV predictors.
+  Our sequence disables temporal, bank and derived candidates, so only two
+  spatial vectors reach the DRL; AV1 has NEAREST/NEAR plus the DRL. A full
+  AVM `setup_ref_mv_list` (extra search, derived candidates) with a larger
+  `max_drl_bits`, conformance-gated, is the first thing to try for
+  pan/lowlight. (2) AV2 skip mode is compound-only (NEAR_NEARMV, two refs),
+  so it needs compound prediction first. (3) TCQ and parity hiding
+  (coefficient coding: coordinate with the CPU agents, who own
+  `coeff/*` and `block_coder.rs`).
+- A static-aware λ could keep λ 0.1's gain on moving content (TRAIN quality
+  −0.1%, worst-1% Y −0.8%) without homes390's loss; the backend would need a
+  static-share signal (the engine has one for the cadence).
+- Pan worst-1% NEG (+5.3% vs AV1 at head) is a hard segment (frames 38–55
+  of pan_jaad_0101), where AV2 is 0.3–0.5 dB below AV1 at the same bits.
+  It is the inter gap above, not a cadence collapse.
+
 **Adopted: chroma offset from the luma/chroma error gap**
 (`av2.chroma_delta_gap_slope` 1, `av2.chroma_delta_gap_pivot` 10 dB,
 `chroma_weight::adaptive_offset`). Every uniform chroma lever trades
