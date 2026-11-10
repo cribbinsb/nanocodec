@@ -244,3 +244,47 @@ fn layered_links_search_against_the_named_slot() {
         assert!(fraction > 0.99, "frame {i}: only {fraction:.3} exact");
     }
 }
+
+#[test]
+fn seeded_disposable_frames_track_a_pan_and_can_become_references() {
+    // L1T2 with `hme_from_seed`: the disposable T1 frames centre their
+    // window on the T0 frame's HME vectors, halved, and build no pyramid.
+    // Frame 3 is then refreshed as a reference (a scene cut coded as a key),
+    // and frame 4 turns sharply: only an HME search against frame 3's own
+    // levels finds that.
+    use nc_analysis::{FrameLink, ReferenceLink, SlotMask};
+    let positions = [(0, 0), (12, 4), (24, 8), (36, 12), (-4, 24)];
+    let frames: Vec<Picture> = positions
+        .iter()
+        .map(|&(px, py)| picture(|x, y| detailed(x + f64::from(px), y + f64::from(py))))
+        .collect();
+    let link = |distance, refresh| FrameLink {
+        reference: ReferenceLink { slot: 0, distance },
+        refresh,
+    };
+    let structure = [
+        link(1, SlotMask::ALL),
+        link(1, SlotMask::NONE),
+        link(2, SlotMask::ALL),
+        link(1, SlotMask::NONE),
+        link(1, SlotMask::ALL),
+    ];
+    let references = [0, 0, 0, 2, 3];
+    let mut analyzer = Analyzer::new(WIDTH, HEIGHT, Dsp::new()).unwrap();
+    for (i, (frame, link)) in frames.iter().zip(structure).enumerate() {
+        analyzer.set_search_config(SearchConfig {
+            hme_from_seed: link.refresh == SlotMask::NONE,
+            ..SearchConfig::default()
+        });
+        let analysis = analyzer.analyze_linked(frame, link);
+        if i > 0 {
+            let (r, c) = (positions[references[i]], positions[i]);
+            let expected = Mv::new((c.0 - r.0) as i16, (c.1 - r.1) as i16);
+            let fraction = exact_fraction(analysis, expected);
+            assert!(fraction > 0.99, "frame {i}: only {fraction:.3} exact");
+        }
+        if i == 3 {
+            analyzer.refresh_current(SlotMask::ALL);
+        }
+    }
+}
