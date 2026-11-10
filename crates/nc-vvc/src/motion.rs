@@ -716,19 +716,34 @@ impl MotionGrid {
         let transform = units.as_slice()[0].0;
         for &(tu, nonzero) in cells {
             let transform = if narrow { transform } else { tu };
+            let cell = |mv| {
+                Some(Cell {
+                    mv,
+                    affine,
+                    skip,
+                    cu: CellBlock::of(block),
+                    tu: CellBlock::of(&tu),
+                    transform_log2: [transform.log2_width, transform.log2_height],
+                    isp: units.isp(),
+                    intra_mode,
+                    nonzero,
+                })
+            };
+            // Without an affine field every cell of the unit is the same:
+            // one value filled along each row (building one per cell was
+            // most of this function).
+            let uniform = field.is_none().then(|| cell(cell_mvs(0, 0)));
+            let (x0, x1) = (tu.x / GRID_SIZE, (tu.x + tu.width()) / GRID_SIZE);
             for y in tu.y / GRID_SIZE..(tu.y + tu.height()) / GRID_SIZE {
-                for x in tu.x / GRID_SIZE..(tu.x + tu.width()) / GRID_SIZE {
-                    self.cells[y * self.cols + x] = Some(Cell {
-                        mv: cell_mvs(x - block.x / GRID_SIZE, y - block.y / GRID_SIZE),
-                        affine,
-                        skip,
-                        cu: CellBlock::of(block),
-                        tu: CellBlock::of(&tu),
-                        transform_log2: [transform.log2_width, transform.log2_height],
-                        isp: units.isp(),
-                        intra_mode,
-                        nonzero,
-                    });
+                let row = &mut self.cells[y * self.cols + x0..y * self.cols + x1];
+                match uniform {
+                    Some(uniform) => row.fill(uniform),
+                    None => {
+                        for (x, target) in (x0..).zip(row) {
+                            *target =
+                                cell(cell_mvs(x - block.x / GRID_SIZE, y - block.y / GRID_SIZE));
+                        }
+                    }
                 }
             }
         }

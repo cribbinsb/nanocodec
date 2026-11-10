@@ -32,15 +32,16 @@ use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
 use crate::{inter, syntax};
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
+use std::borrow::Cow;
 
 /// What the searches of one CU share.
 struct Search<'a> {
     frame: Frame<'a>,
     p: Predictors,
-    /// The engine's vector, its luma prediction and SATD, and its
-    /// SATD-domain cost.
+    /// The engine's vector, its luma prediction (borrowed from the
+    /// engine's cache when it kept one) and SATD, and its SATD-domain cost.
     mv: Mv16,
-    vector_prediction: Vec<u8>,
+    vector_prediction: Cow<'a, [u8]>,
     vector_satd: u32,
     vector_cost: f32,
     /// √λ: the SATD-domain price of a bit.
@@ -131,9 +132,11 @@ impl VvcBackend {
             .quarter()
             .is_some_and(|q| self.cached_luma == Some((*block, q)));
         let vector_prediction = if cached {
-            self.cached_luma_samples.clone()
+            Cow::Borrowed(&self.cached_luma_samples[..])
         } else {
-            vector_prediction(&frame, mv)
+            let mut prediction = Vec::new();
+            vector_prediction(&frame, mv, &mut prediction);
+            Cow::Owned(prediction)
         };
         let vector_satd = frame.satd(&vector_prediction);
         let distortion = vector_satd as f32;
@@ -154,13 +157,16 @@ impl VvcBackend {
     fn off_grid_merge(&self, s: &Search<'_>, near: impl Fn(Mv16) -> bool) -> Option<(Motion, f32)> {
         let mut best = None;
         let merge = s.p.merge.as_slice();
+        // The RD buffer is free until the confirmation (`luma_rd`).
+        let mut prediction = self.rd_prediction.borrow_mut();
         for (index, &candidate) in merge.iter().enumerate() {
             if candidate.quarter().is_none()
                 && near(candidate)
                 && !merge[..index].contains(&candidate)
             {
                 let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
-                let satd = s.frame.satd(&vector_prediction(&s.frame, candidate));
+                vector_prediction(&s.frame, candidate, &mut prediction);
+                let satd = s.frame.satd(&prediction);
                 let cost = satd as f32 + s.satd_lambda * bits;
                 keep_cheapest(&mut best, Motion::Vector(candidate), cost);
             }
@@ -331,14 +337,13 @@ impl VvcBackend {
     }
 }
 
-/// The CU's luma prediction at vector `mv`.
-fn vector_prediction(frame: &Frame<'_>, mv: Mv16) -> Vec<u8> {
+/// The CU's luma prediction at vector `mv` into `prediction`.
+fn vector_prediction(frame: &Frame<'_>, mv: Mv16, prediction: &mut Vec<u8>) {
     let cu = &frame.cu;
-    let mut prediction = vec![0u8; cu.area()];
+    prediction.resize(cu.area(), 0);
     let luma = frame.reference.plane(PlaneIndex::Y);
     let size = (cu.width(), cu.height());
-    inter::predict_luma(frame.dsp, luma, (cu.x, cu.y), size, mv, &mut prediction);
-    prediction
+    inter::predict_luma(frame.dsp, luma, (cu.x, cu.y), size, mv, prediction);
 }
 
 /// Keep `item` in `best` if it costs less than what `best` holds.
