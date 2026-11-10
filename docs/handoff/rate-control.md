@@ -168,7 +168,7 @@ Cause, two parts:
   residual sits under their quantizer's dead zone), so skip copied the poor
   key forever. `persist.still_boost` (at most 8 QP) was far too weak.
 
-Fix (landed):
+Fix (branch `periodic-key`, rebased on d06055f7, NOT yet landed):
 - One key path (`RateController::key_step`): every key after the first
   takes the finer of its budget and the inter level (times a frame reuse
   offset for codecs without block QP), within the physical buffer, the
@@ -211,6 +211,33 @@ TRAIN proxy-4 J_real (k 0.1): AV1 +0.3%, H.264 -0.2%, no guard. CPU
 (callgrind, `pan_jaad_0117` 720p 31 f): H.264 +6.8%, AV1 +1.8%, mostly the
 per-cell error measurement; reusing the distortion the encoder already
 computes is the next step.
+
+State at handoff (2026-11-10 evening, session restart). Candidate =
+branch HEAD built into `~/nanocodec-data/targets/periodic-key-cand/nanocodec`,
+anchor = `variance-integration` d06055f7 in
+`~/nanocodec-data/targets/periodic-key-anchor/nanocodec`.
+- Done: TRAIN proxy-4 J_real (k 0.1) AV1 +0.3%, H.264 +0.3%, AV2 -0.0%,
+  no guard; conformance of CBR streams (waterfall seam and off-seam keys,
+  static_cam22, crowd_pp22_027; all six codecs) through both standard
+  decoders and ours: 24/24 pass; long single key (long_static_chirla 1800 f,
+  600 kbps, PSNR-Y per third): H.264 40.30/40.09/39.72 -> 40.28/40.06/39.75,
+  AV1 39.76/39.52/39.10 -> 39.42 mean (anchor 39.46): no drift; unit tests,
+  `static_recovery` test, clippy on nc-encoder.
+- BLOCKER: VP9 proxy-4 WORSE, J_real +2.9% on every class (static +3.4%,
+  guards). VP9 codes block offsets through segmentation
+  (`nc-vp9/src/block_qp.rs`): enabling it for frames with a few refined
+  cells costs segment-id syntax on the whole frame. Next: measure VP9 with
+  `persist.reuse=0` vs on and the segment cost per frame; likely fix is to
+  enable segmentation only on frames whose offsets are non-zero (the engine
+  already skips such frames, `BlockAq::active`), else exclude VP9 per its
+  syntax cost with the numbers.
+- Pending: HEVC and VVC proxy-4 (killed at the restart), deeper stages
+  (proxy-6, TRAIN 18 clips) and the periodic-key pulse pass for AV1/H.264,
+  then `tools/dev/land.sh` (in a memory scope).
+- Demo test inputs: `fps=15,scale=640:360` of
+  `clips/svt/excerpts/waterfall.mkv` (10 s), looped 6x (900 f); keys every
+  450 (seam) and 375 (off seam), CBR 300 kbps, 1 s buffer; left strip x
+  0-63.
 
 ### Start-up lookahead sizes the first key (2026-11-09, landed)
 
