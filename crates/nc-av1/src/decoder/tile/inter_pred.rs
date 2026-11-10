@@ -57,7 +57,7 @@ const HORIZONTAL_ANGLE: u16 = 180;
 #[derive(Debug, Default)]
 pub(in super::super) struct PredictionScratch {
     /// Reference windows gathered with clamped coordinates.
-    window: Vec<u8>,
+    pub(super) window: Vec<u8>,
     /// Neighbour predictions of OBMC and intra predictions of inter-intra.
     block: Vec<u8>,
     /// Smooth inter-intra masks and difference-weighted compound masks.
@@ -111,7 +111,7 @@ impl PlaneReference<'_> {
     reason = "part of `translate`, which is always inlined"
 )]
 #[inline(always)]
-fn window_position(
+pub(super) fn window_position(
     (x, y): (usize, usize),
     mv: Av1Mv,
     (sub_x, sub_y): (bool, bool),
@@ -180,7 +180,7 @@ fn translate_compound(
 /// coordinates, in `buffer`: only for vectors reaching past the border.
 #[cold]
 #[inline(never)]
-fn gather<'b>(
+pub(super) fn gather<'b>(
     reference: PlaneReference<'_>,
     buffer: &'b mut Vec<u8>,
     (x0, y0): (isize, isize),
@@ -376,7 +376,10 @@ impl<'a> FrameDecoder<'a> {
 
     /// The plane block of `block`: its plane sample position and size (4x4
     /// chroma at least, starting a unit up or left for 4-sample sides).
-    fn plane_block(block: BlockPos, plane: PlaneIndex) -> ((usize, usize), (usize, usize)) {
+    pub(super) fn plane_block(
+        block: BlockPos,
+        plane: PlaneIndex,
+    ) -> ((usize, usize), (usize, usize)) {
         if plane == PlaneIndex::Y {
             return (
                 (block.mi_col * MI_SIZE, block.mi_row * MI_SIZE),

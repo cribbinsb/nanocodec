@@ -288,6 +288,11 @@ struct Scan<'a, 's> {
 }
 
 /// The reference MV stack of `block` (§7.10.2).
+#[expect(
+    clippy::inline_always,
+    reason = "once per inter block from one call site; out of line it cost ~13M instructions on static 720p"
+)]
+#[inline(always)]
 pub(crate) fn find_mv_stack(
     grid: &MotionGrid,
     field: &MotionField,
@@ -331,6 +336,11 @@ pub(crate) fn find_mv_stack(
 }
 
 impl<'a> Scan<'a, '_> {
+    #[expect(
+        clippy::inline_always,
+        reason = "one call site, part of `find_mv_stack`, which is always inlined"
+    )]
+    #[inline(always)]
     fn run(&mut self) {
         let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
         let (mi_rows, mi_cols) = (self.frame.mi_rows as i32, self.frame.mi_cols as i32);
@@ -418,6 +428,11 @@ impl<'a> Scan<'a, '_> {
     /// Visit the candidates along the row above and then the column left
     /// of the block, `mi_size` units of each, one per neighbouring block
     /// (the extra search's order), while `visit` returns true.
+    #[expect(
+        clippy::inline_always,
+        reason = "one call site per search; part of the extra search, inlined with it"
+    )]
+    #[inline(always)]
     fn scan_edges(
         &mut self,
         mi_size: i32,
@@ -723,6 +738,11 @@ impl<'a> Scan<'a, '_> {
     /// The extra search of a single-reference block (§7.10.2.12, libaom
     /// `process_single_ref_mv_candidate`): vectors of any reference,
     /// negated when its sign bias differs, until two are found.
+    #[expect(
+        clippy::inline_always,
+        reason = "one call site; out of line it cost ~5M instructions on static 720p"
+    )]
+    #[inline(always)]
     fn extra_single(&mut self, mi_size: i32, above: bool, left: bool) {
         let name = self.block.refs[0] as usize;
         self.scan_edges(mi_size, above, left, |scan, cand| {

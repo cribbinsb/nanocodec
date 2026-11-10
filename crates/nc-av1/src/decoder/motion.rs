@@ -164,6 +164,17 @@ impl MotionCell {
             Av1Filters::both(Av1Filter::Regular),
         )
     }
+    /// A plain intra block of a frame with intra block copy: no reference
+    /// at all, so no stack takes it as a candidate.
+    pub(crate) fn no_reference(size: BlockSize) -> Self {
+        Self::inter(
+            size,
+            [NONE_FRAME, NONE_FRAME],
+            InterMode::default(),
+            [Av1Mv::ZERO; 2],
+            Av1Filters::both(Av1Filter::Regular),
+        )
+    }
     pub(crate) fn is_inter(&self) -> bool {
         self.refs[0] > INTRA_FRAME
     }

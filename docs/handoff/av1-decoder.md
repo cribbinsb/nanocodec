@@ -785,3 +785,61 @@ is rejected in `subset.rs`. Needs: palette syntax (§5.11.46
 prediction from the MV stack with `INTRA_FRAME`, DV coding, prediction
 from the current frame's pre-filter samples with the §7.11.2.? delay
 constraints; loop filters, CDEF and LR are off in intrabc frames).
+
+## Session 2026-11-10: palette, intra block copy, intra-only frames: 176/176
+
+Every AV1 Main 8-bit conformance vector decodes bit-exact.
+
+- Palette (`tile/palette.rs`, §5.11.46/49/50, §7.11.4): `PaletteState`
+  exists only in frames with `allow_screen_content_tools`; it keeps the
+  luma and U palettes of the 4x4 units above and left (the
+  `has_palette_y` context and the colour caches; the above block is
+  skipped across a 64-sample row), the current block's palettes and its
+  colour maps (wavefront order, contexts by neighbour score hash).
+  Prediction replaces intra prediction per transform block. Filter intra
+  is not read for palette blocks. 4x16 / 16x4 blocks qualify (`MiSize`
+  order) with the `+ 2` chroma map. CDF tables are generated
+  (`tools/codegen/gen_av1_tables.py`: palette and `intrabc` CDFs).
+- Intra block copy (`tile/intrabc.rs`): `use_intrabc` blocks are decoded
+  through `inter_block` (one call site for the MV stack, transform and
+  residual helpers, which matters for inlining, see below) with the
+  frame's `allow_intrabc` flag selecting the DV modes: the stack of
+  `INTRA_FRAME`, the reference DV as libaom `read_intrabc_info` (nearest
+  or near at quarter precision, else `av1_find_ref_dv`'s default, then
+  whole samples), the difference with its own MV CDFs (`Cdfs::dv`,
+  integer precision), bilinear prediction from the frame's own samples
+  (copied out first), `BlockInfo::intrabc` (counts as inter for
+  contexts). Plain intra blocks of such frames go into the motion store
+  as `MotionCell::no_reference` so the DV stacks skip them.
+- Intra-only frames decode as key frames in the block layer (`subset.rs`).
+- Verified beyond the vectors: aomenc `--tune-content=screen` streams on a
+  synthetic screen clip with palette (Y and UV, incl. 4x16, tiles, 128x128
+  superblocks) and with `--enable-intrabc=1` (incl. 2x2 tiles) match
+  aomdec. (Debug counts: the intrabc vector codes 17050 intrabc blocks.)
+
+Speed on our streams (MD5s identical). Joining intra block copy to the
+inter path upset the inliner (each fix moved the next function out of
+line: `mv_stack`, `find_mv_stack`, `Scan::run`, `inter_modes`,
+`extra_single`/`scan_edges`); now `inter_block` is `#[inline(never)]`
+and its single-call-site helpers are `#[inline(always)]`. Palette
+bookkeeping lives in the block functions (a `Result` epilogue in `leaf`
+cost ~25 instructions per block). Found on the way: CDEF grew three
+`Vec`s push by push every frame (`decoder/cdef.rs`); the reallocations'
+copies moved with heap layout (the larger `Cdfs` shifted it, +10M on
+crowd) and are now sized up front: callgrind vs 65873680 crowd -0.59%,
+static -0.57%, pan -0.52%.
+Jetson vs f2f7ed68 (min of 7): instructions crowd -0.61%, pan -1.12%,
+static -1.32%; cycles crowd -0.58%, pan -0.77%, static -0.11%. Static
+cycles, which read +0.1 to +0.8% over slice 1-2 runs, settle at the
+baseline here (9 rounds at 65873680 gave +0.14%; 7 rounds at this head
+-0.06% for 65873680 and -0.11% for this candidate): within noise, no
+regression to chase. WASM: wall time at load 15-20 is too noisy to
+settle 1-3%, so `~/nanocodec-data/work/av1-dec/wasm-cg.sh` counts
+instructions deterministically (callgrind on node, TurboFan only, no
+tier-up; module compile included): vs f2f7ed68 crowd -3.2%, static
+-0.8%, pan -1.6%.
+
+Remaining AV1 decoder gaps beyond conformance (subset rejections in
+`subset.rs`): odd frame sizes, segmentation, loop filter deltas,
+quantizer matrices, switch frames, large-scale tile / tile list OBUs,
+10-bit.

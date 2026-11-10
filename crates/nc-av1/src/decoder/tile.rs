@@ -27,7 +27,9 @@ mod inter;
 mod inter_pred;
 mod inter_residual;
 mod intra;
+mod intrabc;
 mod lr_units;
+mod palette;
 mod reference;
 mod residual;
 
@@ -107,6 +109,9 @@ pub(super) struct FrameDecoder<'a> {
     txfm: TxContexts,
     /// The tile being decoded.
     tile: TileBounds,
+    /// Palette contexts and the current block's palettes, in frames that
+    /// allow screen content tools.
+    palette: Option<Box<palette::PaletteState>>,
     /// Which 4x4 units of the current superblock are decoded.
     decoded: DecodedUnits,
     /// The chroma modes intra edge filtering reads.
@@ -258,12 +263,13 @@ impl<'a> FrameDecoder<'a> {
     ) -> Self {
         let (w, h) = (header.width, header.height);
         let (mi_cols, mi_rows) = (w / MI_SIZE, h / MI_SIZE);
+        let screen_content = header.screen_content;
         let margin = MAX_SUPERBLOCK_MI;
         let sb_mi = sequence_tools.superblock.width_mi();
         maps.blocks.start_frame(mi_cols);
         maps.edges.start_frame(mi_cols, mi_rows);
         maps.cdef.start_frame(mi_cols, mi_rows);
-        if header.kind == FrameKind::Inter {
+        if header.kind == FrameKind::Inter || header.allow_intrabc {
             maps.motion.start_frame(mi_cols, mi_rows);
         }
         let mv_frame = MvFrame {
@@ -310,6 +316,7 @@ impl<'a> FrameDecoder<'a> {
             dsp,
             txfm: TxContexts::new(mi_cols),
             tile: TileBounds::frame(mi_cols, mi_rows),
+            palette: screen_content.then(|| Box::new(palette::PaletteState::new(mi_cols))),
             decoded: DecodedUnits::new(mi_cols, mi_rows, sequence_tools.superblock),
             uv_smooth: ChromaSmooth::new(mi_cols),
             filter_intra: sequence_tools.filter_intra,
@@ -546,7 +553,9 @@ impl<'a> FrameDecoder<'a> {
         }
         let inter = skip_mode
             || inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
-        if inter {
+        let intrabc =
+            !inter_frame && self.header.allow_intrabc && r.boolean(&mut self.cdfs.intrabc)?;
+        if inter || intrabc {
             self.inter_block(r, block, near, skip, skip_mode)
         } else {
             self.intra_block(r, block, near, skip)
@@ -619,7 +628,15 @@ impl<'a> FrameDecoder<'a> {
         skip: bool,
     ) -> Result<(), DecodeError> {
         let intra_frame = self.header.kind == FrameKind::Key;
+        if let Some(palette) = &mut self.palette {
+            palette.block = palette::BlockPalette::default();
+        }
         let modes = self.intra_modes(r, block, near, intra_frame)?;
+        if let Some(palette) = &mut self.palette {
+            let frame_mi = (self.header.width / MI_SIZE, self.header.height / MI_SIZE);
+            palette.read_tokens(r, &mut self.cdfs, block, frame_mi)?;
+            palette.record(block);
+        }
         let tx = self.intra_tx_size(r, block, near)?;
         let units = block.units();
         let at = (block.mi_col, block.mi_row);
@@ -649,14 +666,26 @@ impl<'a> FrameDecoder<'a> {
                 .fill(origin, span, modes.smooth(PlaneIndex::U));
         }
         self.decoded.mark(at, units);
-        if !intra_frame {
-            self.record_motion(block, MotionCell::intra(block.size));
+        // Intra frames record blocks only for intra block copy, whose
+        // stacks must not take plain intra blocks (one call site keeps the
+        // motion store's fill inlined).
+        if !intra_frame || self.header.allow_intrabc {
+            let cell = if intra_frame {
+                MotionCell::no_reference(block.size)
+            } else {
+                MotionCell::intra(block.size)
+            };
+            self.record_motion(block, cell);
         }
         Ok(())
     }
-    /// An inter block (§5.11.23): its mode info, transform sizes,
-    /// prediction and residual, then the state later blocks and the loop
-    /// filters read.
+    /// An inter block (§5.11.23), or an intra block copy block (§5.11.7,
+    /// the only kind decoded here in frames that allow it): its mode info, transform sizes, prediction and
+    /// residual, then the state later blocks and the loop filters read.
+    // Out of line: inlined into `leaf` (once intra block copy could
+    // reach it), its mode reading went out of line instead (+8M
+    // instructions on static 720p).
+    #[inline(never)]
     fn inter_block(
         &mut self,
         r: &mut SymbolReader<'_>,
@@ -665,6 +694,8 @@ impl<'a> FrameDecoder<'a> {
         skip: bool,
         skip_mode: bool,
     ) -> Result<(), DecodeError> {
+        // Only intra block copy blocks are decoded here in such frames.
+        let intrabc = self.header.allow_intrabc;
         let modes = self.inter_modes(r, block, near, skip_mode)?;
         let at = (block.mi_col, block.mi_row);
         // Recorded first: the chroma of 4-sample-wide blocks reads it.
@@ -682,7 +713,11 @@ impl<'a> FrameDecoder<'a> {
             levels,
         };
         self.record_inter_edges(block, edge_block);
-        self.predict_inter(block, &modes)?;
+        if intrabc {
+            self.predict_intrabc(block, modes.mv[0])?;
+        } else {
+            self.predict_inter(block, &modes)?;
+        }
         if skip {
             self.reset_block_contexts(block);
         } else {
@@ -691,7 +726,11 @@ impl<'a> FrameDecoder<'a> {
         self.maps.blocks.fill(
             block.mi_col,
             block.mi_row,
-            BlockInfo::inter(block.size, skip, modes.refs, modes.flags),
+            if intrabc {
+                BlockInfo::intrabc(block.size, skip)
+            } else {
+                BlockInfo::inter(block.size, skip, modes.refs, modes.flags)
+            },
         );
         let units = block.units();
         self.decoded.mark(at, units);
@@ -699,6 +738,9 @@ impl<'a> FrameDecoder<'a> {
             let origin = (block.mi_col & !1, block.mi_row & !1);
             let span = (units.0.max(2), units.1.max(2));
             self.uv_smooth.fill(origin, span, false);
+        }
+        if let Some(palette) = &mut self.palette {
+            palette.record_none(block);
         }
         Ok(())
     }

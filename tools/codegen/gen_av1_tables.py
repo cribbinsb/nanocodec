@@ -43,6 +43,9 @@ CONSTANTS = {
     "MAX_WEDGE_TYPES": 16, "RESTORE_SWITCHABLE_TYPES": 3, "DELTA_Q_PROBS": 3,
     "DELTA_LF_PROBS": 3, "FRAME_LF_COUNT": 4, "SEG_TEMPORAL_PRED_CTXS": 3,
     "SPATIAL_PREDICTION_PROBS": 3, "MAX_SEGMENTS": 8,
+    # libaom spells the palette block-size contexts PALATTE_BSIZE_CTXS.
+    "PALATTE_BSIZE_CTXS": 7, "PALETTE_Y_MODE_CONTEXTS": 3, "PALETTE_UV_MODE_CONTEXTS": 2,
+    "PALETTE_SIZES": 7, "PALETTE_COLOR_INDEX_CONTEXTS": 5, "PALETTE_COLORS": 8,
 }
 
 # (C name, source file, Rust name). CDF tables.
@@ -103,6 +106,15 @@ CDF_TABLES = [
     ("default_switchable_restore_cdf", "av1/common/entropymode.c", "SWITCHABLE_RESTORE_CDF"),
     ("default_wiener_restore_cdf", "av1/common/entropymode.c", "WIENER_RESTORE_CDF"),
     ("default_sgrproj_restore_cdf", "av1/common/entropymode.c", "SGRPROJ_RESTORE_CDF"),
+    ("default_palette_y_mode_cdf", "av1/common/entropymode.c", "PALETTE_Y_MODE_CDF"),
+    ("default_palette_uv_mode_cdf", "av1/common/entropymode.c", "PALETTE_UV_MODE_CDF"),
+    ("default_palette_y_size_cdf", "av1/common/entropymode.c", "PALETTE_Y_SIZE_CDF"),
+    ("default_palette_uv_size_cdf", "av1/common/entropymode.c", "PALETTE_UV_SIZE_CDF"),
+    ("default_palette_y_color_index_cdf", "av1/common/entropymode.c",
+     "PALETTE_Y_COLOR_INDEX_CDF"),
+    ("default_palette_uv_color_index_cdf", "av1/common/entropymode.c",
+     "PALETTE_UV_COLOR_INDEX_CDF"),
+    ("default_intrabc_cdf", "av1/common/entropymode.c", "INTRABC_CDF"),
     ("default_delta_q_cdf", "av1/common/entropymode.c", "DELTA_Q_CDF"),
     ("default_delta_lf_multi_cdf", "av1/common/entropymode.c", "DELTA_LF_MULTI_CDF"),
     ("default_delta_lf_cdf", "av1/common/entropymode.c", "DELTA_LF_CDF"),

@@ -52,6 +52,10 @@ pub(super) struct FrameParameters {
     /// `delta_q_res` (a shift) when superblocks code `delta_q_abs`
     /// (`delta_q_present`).
     pub delta_q_res: Option<u8>,
+    /// `allow_screen_content_tools`: blocks may use palettes.
+    pub screen_content: bool,
+    /// `allow_intrabc`: blocks of this intra frame may copy from it.
+    pub allow_intrabc: bool,
 }
 
 /// The block layer's frame parameters for `h`.
@@ -61,9 +65,11 @@ pub(super) struct FrameParameters {
 /// layer's subset.
 pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, DecodeError> {
     let kind = match h.frame_type {
-        FrameType::Key => FrameKind::Key,
         FrameType::Inter => FrameKind::Inter,
-        FrameType::IntraOnly => return Err(DecodeError::Unsupported("AV1 intra-only frames")),
+        // The block layer decodes intra-only frames as key frames
+        // (`FrameIsIntra`); their references and refresh are the frame
+        // header's.
+        FrameType::Key | FrameType::IntraOnly => FrameKind::Key,
         FrameType::Switch => return Err(DecodeError::Unsupported("AV1 switch frames")),
     };
     check_coding_tools(h)?;
@@ -97,6 +103,8 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
             .skip_mode_frames
             .map(|frames| frames.map(|name| name as i8)),
         delta_q_res: h.delta.q_present.then_some(h.delta.q_res),
+        screen_content: h.allow_screen_content_tools,
+        allow_intrabc: h.allow_intrabc,
     })
 }
 
@@ -104,9 +112,6 @@ pub(super) fn frame_parameters(h: &FrameHeader) -> Result<FrameParameters, Decod
 fn check_coding_tools(h: &FrameHeader) -> Result<(), DecodeError> {
     if !h.size.width.is_multiple_of(2) || !h.size.height.is_multiple_of(2) {
         unsupported("AV1 odd frame size")?;
-    }
-    if h.allow_screen_content_tools {
-        unsupported("AV1 screen content tools (palette, intrabc)")?;
     }
     if h.segmentation.enabled {
         unsupported("AV1 segmentation")?;

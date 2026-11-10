@@ -5,7 +5,7 @@
 use super::super::block_info::Neighbours;
 use super::super::transform::chroma_block;
 use super::{BlockPos, FrameDecoder};
-use crate::backend::{ANGLE_DELTA_SYMBOLS, INTRA_MODES, UV_CFL_PRED};
+use crate::backend::{ANGLE_DELTA_SYMBOLS, INTRA_MODES, Picture, UV_CFL_PRED};
 use crate::decoder_range::SymbolReader;
 use crate::intra::{FILTER_INTRA_MODES, LumaIntra, MAX_ANGLE_DELTA};
 use crate::predict::{FilterIntraMode, IntraMode};
@@ -29,6 +29,8 @@ const CFL_SIGN_CLASSES: usize = 3;
 const CFL_SIGN_NEGATIVE: usize = 1;
 /// Degrees per angle-delta step (`ANGLE_STEP`).
 const ANGLE_STEP: i16 = 3;
+/// Largest side of a palette block (`MAX_PALETTE_BLOCK_WIDTH`).
+const PALETTE_MAX_BLOCK: usize = 64;
 
 /// An intra block's modes.
 #[derive(Debug, Clone, Copy)]
@@ -129,9 +131,20 @@ impl FrameDecoder<'_> {
                 modes.uv_angle_delta = self.angle_delta(reader, ctx)?;
             }
         }
+        // palette_mode_info() (§5.11.46): blocks 8x8 (in `MiSize` order) to
+        // 64x64.
+        let mut palette_y = false;
+        if let Some(palette) = &mut self.palette
+            && block.size.index() >= block_size_8x8_index()
+            && block.size.width().max(block.size.height()) <= PALETTE_MAX_BLOCK
+        {
+            let uv_dc = modes.uv == IntraMode::Dc.symbol();
+            palette.read_mode_info(reader, &mut self.cdfs, block, mode == IntraMode::Dc, uv_dc)?;
+            palette_y = palette.block.y.size > 0;
+        }
         // filter_intra_mode_info() (§5.11.24).
         let small = block.size.width_log2().max(block.size.height_log2()) <= SMALL_BLOCK_MAX_LOG2;
-        if self.filter_intra && mode == IntraMode::Dc && small {
+        if self.filter_intra && mode == IntraMode::Dc && !palette_y && small {
             let cdf = &mut self.cdfs.filter_intra[block.size.index()];
             if reader.boolean(cdf)? {
                 let filter = reader.symbol(&mut self.cdfs.filter_intra_mode, FILTER_INTRA_MODES)?;
@@ -182,6 +195,11 @@ impl FrameDecoder<'_> {
     ) -> Result<(), DecodeError> {
         let (x, y) = tx.origin;
         let (w, h) = tx.size;
+        if let Some(palette) = &self.palette
+            && palette.predict(tx.plane, tx.origin, &mut region(&mut self.recon, tx)?)
+        {
+            return Ok(());
+        }
         let cfl = tx.plane != PlaneIndex::Y && modes.uv == UV_CFL_PRED;
         let ac = cfl.then(|| {
             let luma = self.recon.plane(PlaneIndex::Y);
@@ -234,16 +252,24 @@ impl FrameDecoder<'_> {
         &mut self,
         tx: IntraTransform,
     ) -> Result<nc_common::PlaneViewMut<'_>, DecodeError> {
-        self.recon
-            .plane_mut(tx.plane)
-            .region_mut(
-                tx.origin.0 as isize,
-                tx.origin.1 as isize,
-                tx.size.0,
-                tx.size.1,
-            )
-            .ok_or(DecodeError::Malformed("AV1 intra rectangle"))
+        region(&mut self.recon, tx)
     }
+}
+
+/// The samples of `tx` in `recon`.
+fn region(
+    recon: &mut Picture,
+    tx: IntraTransform,
+) -> Result<nc_common::PlaneViewMut<'_>, DecodeError> {
+    recon
+        .plane_mut(tx.plane)
+        .region_mut(
+            tx.origin.0 as isize,
+            tx.origin.1 as isize,
+            tx.size.0,
+            tx.size.1,
+        )
+        .ok_or(DecodeError::Malformed("AV1 intra rectangle"))
 }
 
 /// `MiSize` of `BLOCK_8X8`: smaller blocks code no angle deltas.

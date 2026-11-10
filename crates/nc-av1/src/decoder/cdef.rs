@@ -118,7 +118,9 @@ pub(super) fn apply(
     // Directions come from the unfiltered luma, so every unit's is found
     // before any plane changes, and only where a primary strength uses it.
     let luma = recon.plane(PlaneIndex::Y).view();
-    let mut units = Vec::new();
+    // Sized up front: grown push by push, the reallocations copied ~30M
+    // bytes per crowd 720p stream (and their cost moved with heap layout).
+    let mut units = Vec::with_capacity(map.coded.len());
     for (i, &coded) in map.coded.iter().enumerate() {
         if !coded {
             continue;
@@ -169,31 +171,30 @@ pub(super) fn apply(
 fn plane_blocks(units: &[Unit], params: &CdefParams, plane: PlaneIndex) -> Vec<(u8, CdefBlock)> {
     let chroma = plane != PlaneIndex::Y;
     let shift = usize::from(chroma);
-    units
-        .iter()
-        .filter_map(|unit| {
-            let s = unit.set;
-            let (pri, sec) = if chroma {
-                (params.uv_pri[s], params.uv_sec[s])
-            } else {
-                (params.y_pri[s], params.y_sec[s])
+    let mut blocks = Vec::with_capacity(units.len());
+    blocks.extend(units.iter().filter_map(|unit| {
+        let s = unit.set;
+        let (pri, sec) = if chroma {
+            (params.uv_pri[s], params.uv_sec[s])
+        } else {
+            (params.y_pri[s], params.y_sec[s])
+        };
+        let adjusted = if chroma {
+            i32::from(pri)
+        } else {
+            adjust_strength(i32::from(pri), unit.var)
+        };
+        (adjusted != 0 || sec != 0).then(|| {
+            let block = CdefBlock {
+                x: unit.x >> shift,
+                y: unit.y >> shift,
+                pri: adjusted as u8,
+                dir: if pri == 0 { 0 } else { unit.dir },
             };
-            let adjusted = if chroma {
-                i32::from(pri)
-            } else {
-                adjust_strength(i32::from(pri), unit.var)
-            };
-            (adjusted != 0 || sec != 0).then(|| {
-                let block = CdefBlock {
-                    x: unit.x >> shift,
-                    y: unit.y >> shift,
-                    pri: adjusted as u8,
-                    dir: if pri == 0 { 0 } else { unit.dir },
-                };
-                (sec, block)
-            })
+            (sec, block)
         })
-        .collect()
+    }));
+    blocks
 }
 
 /// Block size and damping shared by a plane's blocks.
@@ -216,7 +217,7 @@ impl PlaneFilter {
     ) {
         let band = FILTER_BLOCK_SIZE * self.size / UNIT_SIZE;
         storage.start(plane.width(), plane.height());
-        let mut group = Vec::new();
+        let mut group = Vec::with_capacity(blocks.len());
         let mut rest = blocks;
         while let Some((_, first)) = rest.first() {
             let band_end = (first.y / band + 1) * band;

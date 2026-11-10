@@ -11,9 +11,11 @@ use crate::tables::{
     ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, COMP_BWDREF_CDF, COMP_GROUP_IDX_CDF,
     COMP_INTER_CDF, COMP_REF_CDF, COMP_REF_TYPE_CDF, COMPOUND_IDX_CDF, COMPOUND_TYPE_CDF,
     DELTA_Q_CDF, DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF,
-    INTERINTRA_CDF, INTERINTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, MOTION_MODE_CDF,
-    NEWMV_CDF, OBMC_CDF, PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF,
-    SKIP_MODE_CDF, SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
+    INTERINTRA_CDF, INTERINTRA_MODE_CDF, INTRA_INTER_CDF, INTRABC_CDF, KF_Y_MODE_CDF,
+    MOTION_MODE_CDF, NEWMV_CDF, OBMC_CDF, PALETTE_UV_COLOR_INDEX_CDF, PALETTE_UV_MODE_CDF,
+    PALETTE_UV_SIZE_CDF, PALETTE_Y_COLOR_INDEX_CDF, PALETTE_Y_MODE_CDF, PALETTE_Y_SIZE_CDF,
+    PARTITION_CDF, REFMV_CDF, SGRPROJ_RESTORE_CDF, SINGLE_REF_CDF, SKIP_CDF, SKIP_MODE_CDF,
+    SWITCHABLE_INTERP_CDF, SWITCHABLE_RESTORE_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF,
     UNI_COMP_REF_CDF, UV_MODE_CDF, WEDGE_IDX_CDF, WEDGE_INTERINTRA_CDF, WIENER_RESTORE_CDF,
     Y_MODE_CDF, ZEROMV_CDF,
 };
@@ -96,6 +98,22 @@ pub(super) struct Cdfs {
     pub motion_mode: [Cdf<3>; 22],
     /// `delta_q_abs`.
     pub delta_q: Cdf<4>,
+    /// `has_palette_y`, by block-size and neighbour context;
+    /// `has_palette_uv`, by whether luma has a palette.
+    pub palette_y_mode: [[Cdf<2>; 3]; 7],
+    pub palette_uv_mode: [Cdf<2>; 2],
+    /// `palette_size_y_minus_2`, `palette_size_uv_minus_2`, by block-size
+    /// context.
+    pub palette_y_size: [Cdf<7>; 7],
+    pub palette_uv_size: [Cdf<7>; 7],
+    /// `palette_color_idx_y`, `palette_color_idx_uv`, by palette size and
+    /// colour context.
+    pub palette_y_color_index: [[Cdf<8>; 5]; 7],
+    pub palette_uv_color_index: [[Cdf<8>; 5]; 7],
+    /// `use_intrabc`.
+    pub intrabc: Cdf<2>,
+    /// Intra block copy vector differences (`MvCtx` `MV_INTRABC_CONTEXT`).
+    pub dv: DecoderMvCdfs,
     /// Transform-type and coefficient CDFs.
     pub coefficients: CoefficientCdfs,
 }
@@ -145,6 +163,14 @@ impl Cdfs {
             obmc: OBMC_CDF.cdfs(),
             motion_mode: MOTION_MODE_CDF.cdfs(),
             delta_q: Cdf::new(DELTA_Q_CDF),
+            palette_y_mode: PALETTE_Y_MODE_CDF.cdfs(),
+            palette_uv_mode: PALETTE_UV_MODE_CDF.cdfs(),
+            palette_y_size: PALETTE_Y_SIZE_CDF.cdfs(),
+            palette_uv_size: PALETTE_UV_SIZE_CDF.cdfs(),
+            palette_y_color_index: PALETTE_Y_COLOR_INDEX_CDF.cdfs(),
+            palette_uv_color_index: PALETTE_UV_COLOR_INDEX_CDF.cdfs(),
+            intrabc: Cdf::new(INTRABC_CDF),
+            dv: DecoderMvCdfs::default(),
             coefficients: CoefficientCdfs::new(q_ctx),
         }
     }
@@ -201,6 +227,14 @@ impl ResetCounters for Cdfs {
         self.obmc.reset_counters();
         self.motion_mode.reset_counters();
         self.delta_q.reset_counters();
+        self.palette_y_mode.reset_counters();
+        self.palette_uv_mode.reset_counters();
+        self.palette_y_size.reset_counters();
+        self.palette_uv_size.reset_counters();
+        self.palette_y_color_index.reset_counters();
+        self.palette_uv_color_index.reset_counters();
+        self.intrabc.reset_counters();
+        self.dv.reset_counters();
         self.coefficients.reset_counters();
     }
 }

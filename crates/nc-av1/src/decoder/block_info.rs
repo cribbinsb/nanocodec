@@ -9,7 +9,7 @@
 //! `width * height`. Cells are packed into 4 aligned bytes so those writes
 //! are plain 32-bit fills.
 use super::block_size::BlockSize;
-use super::frame_header::{ALTREF_FRAME, GOLDEN_FRAME, INTRA_FRAME, LAST_FRAME};
+use super::frame_header::{ALTREF_FRAME, GOLDEN_FRAME, INTRA_FRAME, LAST_FRAME, TOTAL_REFS};
 use crate::tables::INTRA_MODE_CONTEXT;
 
 const LAST2_FRAME: usize = 2;
@@ -55,6 +55,10 @@ const REF_NIBBLE_MASK: u8 = (1 << REF_NIBBLE_BITS) - 1;
 const NO_REFERENCE_NIBBLE: u8 = 0;
 /// The nibble of `RefFrame[0] = INTRA_FRAME`.
 const INTRA_NIBBLE: u8 = INTRA_FRAME as u8 + 1;
+/// The first nibble of an intra block copy block: above every reference,
+/// so it counts as inter (libaom `is_inter_block`). Such blocks occur only
+/// in intra frames, where no context reads a neighbour's references.
+const INTRABC_NIBBLE: u8 = TOTAL_REFS as u8 + 1;
 /// The smooth intra modes (`SMOOTH_PRED` ..= `SMOOTH_H_PRED`).
 const SMOOTH_MODES: std::ops::RangeInclusive<u8> = 9..=11;
 /// `skip` in [`BlockInfo::mode`]; the low bits hold `YMode` of intra
@@ -94,6 +98,15 @@ impl BlockInfo {
             size,
             refs: INTRA_NIBBLE | (NO_REFERENCE_NIBBLE << REF_NIBBLE_BITS),
             mode: y_mode | if skip { SKIP_BIT } else { 0 },
+        }
+    }
+    /// An intra block copy block (`use_intrabc`): an inter block whose
+    /// mode is `DC_PRED`.
+    pub(crate) fn intrabc(size: BlockSize, skip: bool) -> Self {
+        Self {
+            size,
+            refs: INTRABC_NIBBLE | (NO_REFERENCE_NIBBLE << REF_NIBBLE_BITS),
+            mode: if skip { SKIP_BIT } else { 0 },
         }
     }
     /// An inter block predicted from `refs` (`RefFrame[1]` is `NONE` or

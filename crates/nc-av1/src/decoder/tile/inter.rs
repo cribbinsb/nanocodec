@@ -191,7 +191,14 @@ pub(super) fn wedge_used(size: BlockSize) -> bool {
 
 impl FrameDecoder<'_> {
     /// `inter_block_mode_info()` (§5.11.23); `skip_mode` blocks take
-    /// their references and mode from the frame.
+    /// their references and mode from the frame. In a frame with intra
+    /// block copy every block decoded here is one (§5.11.7): it predicts
+    /// from `INTRA_FRAME` with a DV.
+    #[expect(
+        clippy::inline_always,
+        reason = "one call site; out of line (as the inliner left it once intra block copy joined it) it cost ~15M instructions on static 720p"
+    )]
+    #[inline(always)]
     pub(super) fn inter_modes(
         &mut self,
         r: &mut SymbolReader<'_>,
@@ -199,13 +206,23 @@ impl FrameDecoder<'_> {
         near: Neighbours,
         skip_mode: bool,
     ) -> Result<InterModes, DecodeError> {
-        // Each helper has one call site, so the single-reference path
-        // inlines whole into the block walk as before compound support.
-        let refs = match self.compound_frame_references(r, block, near, skip_mode)? {
-            Some(refs) => refs,
-            None => [self.read_single_reference(r, near)?, NONE_FRAME],
+        // Each helper has one call site (intra block copy shares the
+        // stack's), so the single-reference path inlines whole into the
+        // block walk. The frame's flag, not a per-block one, selects intra
+        // block copy: a parameter carried through the walk cost ~0.3%.
+        let intrabc = self.header.allow_intrabc;
+        let refs = if intrabc {
+            [INTRA_FRAME, NONE_FRAME]
+        } else {
+            match self.compound_frame_references(r, block, near, skip_mode)? {
+                Some(refs) => refs,
+                None => [self.read_single_reference(r, near)?, NONE_FRAME],
+            }
         };
         let stack = self.mv_stack(block, refs);
+        if intrabc {
+            return self.intrabc_modes(r, block, &stack);
+        }
         if refs[1] > INTRA_FRAME {
             self.compound_modes(r, block, near, &stack, refs, skip_mode)
         } else {
@@ -257,7 +274,12 @@ impl FrameDecoder<'_> {
     }
 
     /// The reference MV stack of `block` predicted from `refs`.
-    fn mv_stack(&self, block: BlockPos, refs: [i8; 2]) -> MvStack {
+    #[expect(
+        clippy::inline_always,
+        reason = "one call site; left to the inliner it went out of line once intra block copy joined it (+15M instructions on static 720p)"
+    )]
+    #[inline(always)]
+    pub(super) fn mv_stack(&self, block: BlockPos, refs: [i8; 2]) -> MvStack {
         let top_right = (
             block.mi_row as isize - 1,
             (block.mi_col + block.size.width_mi()) as isize,
