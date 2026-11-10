@@ -20,11 +20,12 @@
 //!   well (a starved first key). Slow drift is not a jump and is left
 //!   alone: refining it on `crowd_pp22_027` re-refined a fifth of the still
 //!   cells every frame (H.264 600 kbps: -0.55 dB at equal rate).
-//! - **Gate.** An inter frame refines a quantizer square while any of its
-//!   still cells is worse than its target beyond the measurement spread
-//!   and its source's own frame-to-frame change (sensor noise: a copy holds
-//!   an earlier frame's). Once refined the gate closes and the cells are
-//!   copied for free, so the term costs nothing where nothing degraded.
+//! - **Gate.** An inter frame refines a still cell once when it is worse
+//!   than its target beyond the measurement spread and its source's own
+//!   frame-to-frame change (sensor noise: a copy holds an earlier frame's),
+//!   and its price step can still lower its error. What that one
+//!   refinement buys is what the cell is owed, so the cells are then
+//!   copied for free: the term costs nothing where nothing degraded.
 //! - **Price.** A block reused by `R` later frames carries its distortion
 //!   into each of them while its bits are paid once: minimising
 //!   `D·(1 + R) + λ·bits` is the frame's problem at `λ / (1 + R)`, and since
@@ -116,9 +117,8 @@ pub(crate) struct CodedFrame {
 /// Per-cell reconstruction history of one stream.
 #[derive(Debug)]
 pub(crate) struct ReuseTerm {
-    /// log2 of the side, in cells, of a square sharing one quantizer;
-    /// `None` for codecs with one quantizer per frame.
-    square_log2: Option<u8>,
+    /// Whether the codec codes the offsets per block (else one per frame).
+    per_block: bool,
     cols: usize,
     /// Mean squared luma error of every cell's reconstruction against its
     /// source after the last coded frame; empty before the first.
@@ -126,6 +126,13 @@ pub(crate) struct ReuseTerm {
     /// The error to restore every cell to: what it had before a coding
     /// made it worse beyond [`SPREAD`]; infinite when nothing is owed.
     restore: Vec<f64>,
+    /// The offset of each cell's last refinement since its source last
+    /// moved or it was restored (infinite: none). A further refinement at
+    /// the same price buys no more, so the next waits until the cell's
+    /// reuse, and with it the price, has doubled: without this,
+    /// `crowd_pp22_027` H.264 refined a sixth of its still cells every
+    /// frame, cells some decision keeps degrading again.
+    attempt: Vec<f64>,
     /// Error and sample step of every cell's last coding (key frames and
     /// refinements; other inter frames copy still cells).
     coded_error: Vec<f64>,
@@ -140,15 +147,18 @@ pub(crate) struct ReuseTerm {
 }
 
 impl ReuseTerm {
-    /// A term for a codec coding one quantizer per aligned square of
-    /// `1 << block_qp_log2` luma samples (`CodecBackend::BLOCK_QP_LOG2`),
-    /// or (`None`) one per frame.
-    pub fn new(block_qp_log2: Option<u8>) -> Self {
+    /// A term for a codec with (`per_block`) or without block quantizers.
+    /// Offsets are per cell: block AQ averages them over the codec's
+    /// quantizer squares, so a few degraded cells refine their square only
+    /// a little (applying a degraded cell's price to every still cell of
+    /// its square refined 10-25x as many AV1 cells as were degraded).
+    pub fn new(per_block: bool) -> Self {
         Self {
-            square_log2: block_qp_log2.map(|log2| log2.saturating_sub(CELL_LOG2)),
+            per_block,
             cols: 0,
             error: Vec::new(),
             restore: Vec::new(),
+            attempt: Vec::new(),
             coded_error: Vec::new(),
             coded_step: Vec::new(),
             change: Vec::new(),
@@ -207,43 +217,26 @@ impl ReuseTerm {
             let offset = reuse_offset(reuse as f64).max(offset_to(noise_step, frame.sample_step));
             (reuse > 0 && offset < 0.).then_some(offset)
         };
-        let rows = runs.len() / cols;
-        let side = 1usize << self.square_log2.unwrap_or(0);
-        let square = |row0: usize, col0: usize| {
-            (row0..(row0 + side).min(rows))
-                .flat_map(move |row| {
-                    (col0..(col0 + side).min(cols)).map(move |col| row * cols + col)
-                })
-                .filter(|&cell| runs[cell] > 0)
-        };
-        for row0 in (0..rows).step_by(side) {
-            for col0 in (0..cols).step_by(side) {
-                if frame.key {
-                    // Keep each cell no worse than it is (or at its target),
-                    // at no more than its price: the step of its last coding
-                    // scaled to that error.
-                    for cell in square(row0, col0) {
-                        let Some(price) = price(cell) else { continue };
-                        let keep = self.error[cell].min(target(cell));
-                        let keep_step = self.coded_step[cell]
-                            * (keep / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
-                        let keep = offset_to(keep_step, frame.sample_step);
-                        self.offsets[cell] = price.max(keep.min(0.));
-                    }
-                    continue;
-                }
-                // The square shares one quantizer: refine it when any still
-                // cell in it is degraded (the others, already at their
-                // target, quantise to little more at the finer step).
-                let degraded = square(row0, col0)
-                    .any(|cell| self.error[cell] > degraded_from(cell) + self.change[cell]);
-                if degraded {
-                    for cell in square(row0, col0) {
-                        if let Some(price) = price(cell) {
-                            self.offsets[cell] = price;
-                        }
-                    }
-                }
+        for cell in (0..runs.len()).filter(|&cell| runs[cell] > 0) {
+            let Some(price) = price(cell) else { continue };
+            if frame.key {
+                // Keep the cell no worse than it is (or at its target), at
+                // no more than its price: the step of its last coding
+                // scaled to that error.
+                let keep = self.error[cell].min(target(cell));
+                let keep_step = self.coded_step[cell]
+                    * (keep / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
+                self.offsets[cell] = price.max(offset_to(keep_step, frame.sample_step).min(0.));
+                continue;
+            }
+            // Refine a degraded cell, and only where its price step can
+            // still lower its error (a residual whose error is below that
+            // step's quantisation noise codes to nothing).
+            let error = self.error[cell];
+            let refinable = error > expected_distortion(frame.sample_step * step_ratio(price));
+            let finer = price < self.attempt[cell] - REUSE_QP_PER_OCTAVE;
+            if refinable && finer && error > degraded_from(cell) + self.change[cell] {
+                self.offsets[cell] = price;
             }
         }
     }
@@ -285,12 +278,14 @@ impl ReuseTerm {
         if fresh {
             self.restore.clear();
             self.restore.resize(self.error.len(), f64::INFINITY);
+            self.attempt.clear();
+            self.attempt.resize(self.error.len(), f64::INFINITY);
             self.coded_error.clone_from(&self.error);
             self.coded_step.clear();
             self.coded_step.resize(self.error.len(), coded.sample_step);
             return;
         }
-        let per_block = self.square_log2.is_some() && self.offsets.len() == self.error.len();
+        let per_block = self.per_block && self.offsets.len() == self.error.len();
         for cell in 0..self.error.len() {
             let offset = if per_block { self.offsets[cell] } else { 0. };
             if coded.key || offset < 0. {
@@ -298,22 +293,23 @@ impl ReuseTerm {
                 self.coded_step[cell] = coded.sample_step * step_ratio(offset);
             }
         }
-        for (cell, (restore, (&error, &before))) in self
-            .restore
-            .iter_mut()
-            .zip(self.error.iter().zip(&previous))
-            .enumerate()
-        {
+        for (cell, &before) in previous.iter().enumerate() {
+            let error = self.error[cell];
             let change = self.change.get(cell).copied().unwrap_or(f64::INFINITY);
+            if per_block && !coded.key && self.offsets[cell] < 0. {
+                self.attempt[cell] = self.offsets[cell];
+            }
             if change > before {
                 // The source moved by more than the old reconstruction's
                 // error: that history means nothing for the new content.
-                *restore = f64::INFINITY;
+                self.restore[cell] = f64::INFINITY;
+                self.attempt[cell] = f64::INFINITY;
             } else if error > before * SPREAD + change {
                 // A coding made the cell markedly worse.
-                *restore = restore.min(before);
-            } else if error <= *restore * SPREAD {
-                *restore = f64::INFINITY;
+                self.restore[cell] = self.restore[cell].min(before);
+            } else if error <= self.restore[cell] * SPREAD {
+                self.restore[cell] = f64::INFINITY;
+                self.attempt[cell] = f64::INFINITY;
             }
         }
     }
@@ -340,6 +336,11 @@ fn offset_to(to: f64, from: f64) -> f64 {
 fn source_change(sad_prev: Option<u32>) -> f64 {
     let mean_abs = f64::from(sad_prev.unwrap_or(0)) / CELL_SAMPLES;
     GAUSSIAN_SQUARE_PER_SQUARED_ABS * mean_abs * mean_abs
+}
+
+/// Mean squared error of a block coded at `sample_step`.
+fn expected_distortion(sample_step: f64) -> f64 {
+    UNIFORM_NOISE_PER_SQUARED_STEP * sample_step * sample_step
 }
 
 /// The step whose expected distortion is `distortion`.
@@ -390,9 +391,10 @@ mod tests {
             change: vec![0.; cells],
             coded_error: vec![LEVEL; cells],
             coded_step: vec![16.; cells],
+            attempt: vec![f64::INFINITY; cells],
             error,
             restore,
-            ..ReuseTerm::new(Some(0))
+            ..ReuseTerm::new(true)
         }
     }
 
@@ -462,7 +464,7 @@ mod tests {
         let dsp = Dsp::new();
         let source = Picture::new(8, 8, 0).unwrap();
         let mut recon = Picture::new(8, 8, 0).unwrap();
-        let mut t = ReuseTerm::new(Some(0));
+        let mut t = ReuseTerm::new(true);
         let mut code = |t: &mut ReuseTerm, value: u8, change: f64| {
             recon.plane_mut(PlaneIndex::Y).view_mut().fill(value);
             t.change = vec![change];

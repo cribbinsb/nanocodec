@@ -247,7 +247,7 @@ impl<B: CodecBackend> Encoder<B> {
         let cadence = configured_cadence(&config, &backend);
         let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
         let reuse = (PersistParams::from_overrides(&config.params).reuse >= 0.5)
-            .then(|| ReuseTerm::new(B::SUPPORTS_BLOCK_QP.then_some(B::BLOCK_QP_LOG2)));
+            .then(|| ReuseTerm::new(B::SUPPORTS_BLOCK_QP));
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
