@@ -550,36 +550,48 @@ mod browser_tests {
             }
         }
     }
-    #[test]
-    fn browser_resolutions_and_fast_preset() {
-        for (w, h) in [(384, 216), (640, 360), (1280, 720)] {
-            for qp in [0, 28, 51] {
-                for fast in [false, true] {
-                    let mut encoder = Encoder::<HevcBackend>::new(config(w, h, qp, fast)).unwrap();
-                    let mut decoder = Decoder::new();
-                    for frame in 0..3 {
-                        let mut source = Picture::new(w, h, 0).unwrap();
-                        for p in PlaneIndex::ALL {
-                            let mut v = source.plane_mut(p).view_mut();
-                            for y in 0..v.height() {
-                                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
-                                    *s = (((x + frame) * 13
-                                        + y * 7
-                                        + (x / 64 + y / 64) * 19
-                                        + p as usize * 31)
-                                        % 256) as u8;
-                                }
+    /// Every quantizer extreme, default and fast, at one browser resolution.
+    /// One test per resolution, so the three run in parallel (720p alone
+    /// was most of the crate's test time).
+    fn browser_resolution_and_fast_preset(w: usize, h: usize) {
+        for qp in [0, 28, 51] {
+            for fast in [false, true] {
+                let mut encoder = Encoder::<HevcBackend>::new(config(w, h, qp, fast)).unwrap();
+                let mut decoder = Decoder::new();
+                for frame in 0..3 {
+                    let mut source = Picture::new(w, h, 0).unwrap();
+                    for p in PlaneIndex::ALL {
+                        let mut v = source.plane_mut(p).view_mut();
+                        for y in 0..v.height() {
+                            for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                                *s = (((x + frame) * 13
+                                    + y * 7
+                                    + (x / 64 + y / 64) * 19
+                                    + p as usize * 31)
+                                    % 256) as u8;
                             }
                         }
-                        let packet = encoder.encode(&source);
-                        let decoded = decoder.decode(&packet.data).unwrap_or_else(|e| {
-                            panic!("{w}x{h} qp{qp} fast{fast} frame{frame}: {e}")
-                        });
-                        pixels_equal(&decoded, encoder.reconstruction());
                     }
+                    let packet = encoder.encode(&source);
+                    let decoded = decoder
+                        .decode(&packet.data)
+                        .unwrap_or_else(|e| panic!("{w}x{h} qp{qp} fast{fast} frame{frame}: {e}"));
+                    pixels_equal(&decoded, encoder.reconstruction());
                 }
             }
         }
+    }
+    #[test]
+    fn browser_resolution_216p_and_fast_preset() {
+        browser_resolution_and_fast_preset(384, 216);
+    }
+    #[test]
+    fn browser_resolution_360p_and_fast_preset() {
+        browser_resolution_and_fast_preset(640, 360);
+    }
+    #[test]
+    fn browser_resolution_720p_and_fast_preset() {
+        browser_resolution_and_fast_preset(1280, 720);
     }
     #[test]
     fn shown_pictures_equal_decoded_ones() {

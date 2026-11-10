@@ -68,15 +68,56 @@ anchors. If a run would exceed the budget, cut its scope or split it; never just
   -p MemoryMax=8G` scope). It rebases onto the current `variance-integration`, prints
   the candidate's file list against it, refuses a candidate that undoes recent upstream
   changes (`tools/dev/land_guard.py`: a stale tree, e.g. squashed with `git reset --soft`,
-  as in 2fae95f), runs
-  `tools/ci/check.sh --quick` and the eval pytest suite on exactly that rebased commit
-  (building into your own `CARGO_TARGET_DIR`, default `~/nanocodec-data/targets/<branch>`),
-  and only then fast-forwards `~/nanocodec-data/worktrees/variance-integration`; if the
+  as in 2fae95f), runs the checks its changed paths need (below) on exactly that rebased
+  commit (building into your own persistent `CARGO_TARGET_DIR`, default
+  `~/nanocodec-data/targets/<branch>`, so a second landing builds incrementally), and only
+  then fast-forwards `~/nanocodec-data/worktrees/variance-integration`; if the
   branch moved meanwhile it rebases again (up to 10 attempts): if the newly arrived
   commits touch none of the candidate's files, a clean rebase needs only `cargo check
-  --workspace`; any overlap re-runs the full checks. Never `merge --ff-only` by hand,
+  --workspace` (nothing for a candidate without Rust); any overlap re-runs the checks.
+  Never `merge --ff-only` by hand,
   `update-ref`, `branch -f` or push: a commit rebased after it was checked has broken the
   integration branch twice (a red test in c5d38a4, a non-compiling fce47a0).
+- **Which checks a landing runs** (`tools/dev/land_scope.py`, which prints each changed
+  path's class; the first matching row wins, and a candidate runs the union of its rows):
+
+  | class | paths | checks |
+  |---|---|---|
+  | gate | `Cargo.toml`, `Cargo.lock`, `rustfmt.toml`, `clippy.toml`, `.cargo/`, `rust-toolchain*`, `tools/ci/check.sh`, `check_layering.py`, `check_test_modules.py`, `browser_smoke.sh`, `tools/web/**`, `tools/dev/land.sh`, `land_scope.py`, `land_guard.py`, `check_docs.py` | everything: `check.sh --quick` on the whole workspace and the eval suite |
+  | crate | `crates/<c>/**` (any file, docs and test data included) | `check.sh --quick --crates`: fmt (whole workspace), clippy `--all-targets` and tests of `<c>` and every crate depending on it (`cargo metadata`, dev-dependencies included); host checkasm if `nc-checkasm` is among them, the browser module if `nc-web` is; the layering check always |
+  | included | a file outside its crate that a crate embeds (`include_str!`/`include_bytes!`, found by scanning the sources: today `presets/*.toml` into nc-cli, nc-web, nc-hevc) | as crate, for the embedding crates; presets also run the eval suite and a TOML parse |
+  | presets | other `presets/**` (`candidates/`) | TOML parse and the eval suite (nceval reads presets) |
+  | eval | `eval/**` | the eval suite |
+  | web | `web/**` | the browser module build and its VP9/AV2/VVC smoke tests |
+  | fuzz | `fuzz/**` (its own workspace, never in the gate) | `rustfmt --check` of changed `.rs` |
+  | python | other `*.py` (`tools/**`) | byte-compile; the eval suite if an eval test names the file |
+  | shell | other `*.sh` | `bash -n` |
+  | docs | `*.md`, `*.svg`, `*.json`, `*.csv`, `*.txt`, images outside `crates/`, `LICENSE`, `.gitignore` | `tools/dev/check_docs.py`: relative links and images resolve, SVG and JSON parse |
+  | unknown | anything else | everything (the safe default) |
+
+  So a docs, chart or results commit lands in seconds, an eval commit in about the eval
+  suite's time, a codec change checks that codec and its front ends, and an nc-dsp
+  change still checks (nearly) the whole workspace. `NC_LAND_FULL=1` forces the full gate.
+  Measured 2026-11-10 (warm target dir, -j8, load ~11 on 32 threads), checks only:
+  docs commit 121 s -> 0.1 s, eval commit 112 s -> 8 s, nc-vvc change 116 s -> 5 s,
+  nc-dsp change 240 s -> 44 s.
+  Build parallelism follows the load rules: `CARGO_BUILD_JOBS` defaults to 4, or 8 when
+  the 1-minute load leaves 16 of the cores free; the eval suite runs under pytest-xdist
+  with as many workers (`NC_LAND_PYTEST_WORKERS`). A crate selection unifies features
+  over the selected crates only; that cannot matter while the workspace has no features.
+- **Keeping the tests fast.** `cargo test` builds at opt-level 1 (`[profile.test]`:
+  the workspace tests ran in 75 s unoptimised, 17 s optimised, for 19 s more cold build;
+  debug assertions and overflow checks stay on). The gate's release builds (host checkasm,
+  the browser module) use `--profile gate`: release without fat LTO, incremental, so a
+  rebuild after a one-crate change is seconds; `tools/web/build.sh` without `WEB_PROFILE`
+  still builds the shipped LTO module, so run it before serving or timing `web/pkg`.
+  Crates with several integration-test files link them as one binary (`autotests = false`,
+  `tests/integration.rs` declares each file as a module): add a new `tests/*.rs` as a
+  `mod` there, or `tools/ci/check_test_modules.py` fails the gate. Wall time of a test
+  binary is its slowest test, so split a long table-driven test into one test per case
+  group (as `browser_resolution_*p_and_fast_preset` in nc-hevc) rather than letting one
+  test run alone. Eval tests must run under pytest-xdist: no shared fixed paths, and
+  subtest parameters must be plain values (an enum is not serialisable across workers).
 - **The revert guard's rule** (`tools/dev/land_guard.py`, run on the rebased candidate
   against `variance-integration`): for each upstream commit C of the last 21 days that
   touched a file the candidate changes, a hunk of C is *undone* when the candidate deletes

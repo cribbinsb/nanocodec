@@ -7,6 +7,11 @@
 #   tools/ci/check.sh --quick    skip the WASM checkasm run, the syntax stress test and
 #                                the H.264 conformance streams
 #                                (the VP9/AV2/VVC browser-module smoke tests always run)
+#   tools/ci/check.sh --quick --crates "nc-vvc nc-cli"
+#                                clippy and test only these crates (land.sh passes
+#                                the changed crates plus their dependents); host
+#                                checkasm runs only if nc-checkasm is listed and
+#                                the browser module only if nc-web is
 #
 # Exits non-zero on the first failure.
 set -euo pipefail
@@ -15,7 +20,24 @@ cd "$(dirname "$0")/../.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
 quick=false
-[[ "${1:-}" == "--quick" ]] && quick=true
+crates=""
+while (($#)); do
+    case $1 in
+        --quick) quick=true ;;
+        --crates) crates=${2:?--crates needs a list}; shift ;;
+        *) printf 'check.sh: unknown argument %s\n' "$1" >&2; exit 2 ;;
+    esac
+    shift
+done
+if [[ -n "$crates" ]]; then
+    $quick || { echo 'check.sh: --crates needs --quick' >&2; exit 2; }
+    selection=()
+    for name in $crates; do selection+=(-p "$name"); done
+else
+    selection=(--workspace)
+fi
+# Whether the selection includes crate $1 (the whole workspace always does).
+selected() { [[ -z "$crates" || " $crates " == *" $1 "* ]]; }
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -25,24 +47,26 @@ target_dir=${CARGO_TARGET_DIR:-target}
 step "format"
 cargo fmt --all --check
 
-step "clippy (host)"
-cargo clippy --workspace --all-targets -- -D warnings
+step "clippy (host): ${crates:-workspace}"
+cargo clippy "${selection[@]}" --all-targets -- -D warnings
 
-step "tests"
-cargo test --workspace --quiet
+step "tests: ${crates:-workspace}"
+cargo test "${selection[@]}" --quiet
 
-step "checkasm (host SIMD vs scalar)"
-cargo run --release --quiet -p nc-checkasm
+if selected nc-checkasm; then
+    step "checkasm (host SIMD vs scalar)"
+    cargo run --profile gate --quiet -p nc-checkasm
+fi
 
-step "crate layering"
+step "crate layering, integration-test modules"
 python3 tools/ci/check_layering.py
+python3 tools/ci/check_test_modules.py
 
 # Runs in --quick too (land.sh), so browser API changes cannot land unchecked.
-step "browser module (VP9/AV2/VVC WASM smoke tests under node)"
-BUILD_JOBS=${BUILD_JOBS:-8} tools/web/build.sh
-node --no-warnings web/tests/vp9-wasm-smoke.mjs
-node --no-warnings web/tests/av2-wasm-smoke.mjs
-node --no-warnings web/tests/vvc-wasm-smoke.mjs
+if selected nc-web; then
+    step "browser module (VP9/AV2/VVC WASM smoke tests under node)"
+    tools/ci/browser_smoke.sh
+fi
 
 if ! $quick; then
     step "syntax stress (random legal decisions vs JM/HM/aomdec/dav1d/ffmpeg)"

@@ -27,11 +27,14 @@ base_flags="${RUSTFLAGS:-} -C link-arg=-zstack-size=8388608"
 target_root=${CARGO_TARGET_DIR:-$repo_root/target}
 # PKG_DIR builds elsewhere (e.g. a benchmark A/B) without replacing web/pkg.
 pkg_dir=${PKG_DIR:-web/pkg}
+# WEB_PROFILE=gate (tools/ci/browser_smoke.sh) builds without whole-program
+# LTO: the same behaviour, a much faster rebuild, a larger module.
+profile=${WEB_PROFILE:-release}
 build() { # build TARGET_DIR FEATURES OUT_DIR
   RUSTFLAGS="$base_flags -C target-feature=$2" CARGO_TARGET_DIR=$1 \
-    cargo build --locked --release -p nc-web --target wasm32-unknown-unknown -j "${BUILD_JOBS:-2}"
+    cargo build --locked --profile "$profile" -p nc-web --target wasm32-unknown-unknown -j "${BUILD_JOBS:-2}"
   mkdir -p "$3"
-  "$bindgen" "$1/wasm32-unknown-unknown/release/nc_web.wasm" --target web --out-dir "$3" --out-name nc_web
+  "$bindgen" "$1/wasm32-unknown-unknown/$profile/nc_web.wasm" --target web --out-dir "$3" --out-name nc_web
 }
 build "$target_root" +simd128 "$pkg_dir"
 build "$target_root/relaxed-simd" +simd128,+relaxed-simd "$pkg_dir/relaxed"

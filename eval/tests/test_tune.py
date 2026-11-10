@@ -520,7 +520,7 @@ class TuningGuards(unittest.TestCase):
     def test_noise_extension_preserves_original_points_and_cost_index(self):
         for codec, qs, extra in [(tune.Codec.H264, [20, 30, 40, 44], [46, 48]),
                                  (tune.Codec.AV1, [160, 180, 200, 220], [229, 238])]:
-            with self.subTest(codec=codec):
+            with self.subTest(codec=codec.name):
                 rates = dict(zip(qs + extra, [600, 400, 300, 220, 210, 190]))
                 curve, clip, seen, gated, scored = self._mock_noise_measurement(codec, qs, rates, True)
                 self.assertEqual(seen, qs + extra)

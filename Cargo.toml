@@ -66,6 +66,17 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# The landing gate's release builds (host checkasm, the browser module smoke
+# test): release code generation without whole-program LTO, split into
+# codegen units and incremental, so a rebuild after a one-crate change takes
+# seconds instead of a full fat-LTO link. LTO and unit splitting change no
+# results, only speed; measured releases still use `release`.
+[profile.gate]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 # Benchmarks and checkasm want release code generation with debug info for
 # profiling.
 [profile.profiling]
@@ -77,4 +88,11 @@ debug = true
 # debug test threads near their 2 MiB stack. Basic optimisation coalesces
 # them; debug assertions and overflow checks stay on.
 [profile.dev.package.nc-dsp]
+opt-level = 1
+
+# Tests run encodes and decodes of whole pictures; unoptimised they took 75 s
+# of the workspace test run, at opt-level 1 they take 17 s, for 19 s more
+# cold build (2026-11-10, -j8, see docs/PROCEDURES.md "Landing"). Debug
+# assertions and overflow checks stay on.
+[profile.test]
 opt-level = 1
