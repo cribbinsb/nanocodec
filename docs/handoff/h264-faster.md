@@ -231,3 +231,75 @@ The L1T2 + cheap disposable frames h264-faster candidate built on them
 failed VAL (layering loses bodycam_airport +9.2% and lowlight_pp22_049
 +12.4%); it and its measurements stay on branch `h264-faster3`
 (handoff section "Temporal layers with cheap disposable frames").
+
+## Fixed per-macroblock costs (h264-speed agent, 2026-11-10)
+
+Goal: cheaper H.264 per macroblock by exact work on the costs every preset
+pays (transform, reconstruction, CABAC, pre-analysis, per-MB control).
+Worktrees `~/nanocodec-data/worktrees/h264-speed{,-b,-cabac,-pre}`; tools
+in `~/nanocodec-data/work/h264-speed/` (`same.sh BIN [all]` identity vs a
+`BASE`, `cg.sh BIN` x86 instructions/frame at CBR 600 on the chart clips,
+`ship.sh NAME [REV]` Jetson build; Jetson `jfps.py CONFIGS` fps with each
+line naming its binary, `prof.sh` perf record, `stages2.py` cycles per MB
+by stage for ours and x264).
+
+**Jetson cycles per macroblock** (720p, CBR 600, chart clips, perf
+cycles:u / 3600 MBs / 150 f; lowlight / crowd / bodycam). x264 at the
+chart's rate-matched QPs (ultrafast: CAVLC, no deblocking, no sub-pel;
+superfast at the veryfast QPs):
+
+| stage | h264-faster (start) | x264 ultrafast | x264 superfast |
+|---|---|---|---|
+| CABAC / CAVLC | 273 / 266 / 323 | 104 / 113 / 104 | 162 / 190 / 209 |
+| deblocking | 81 / 126 / 217 | 0 | 149 / 189 / 235 |
+| pre-analysis (pyramid, moments, still, noise, AQ) | 306 / 309 / 265 | 44 / 48 / 38 | 947 / 887 / 922 (lowres) |
+| HME + full-pel ME | 256 / 344 / 533 | 690 / 732 / 783 | 201 / 403 / 544 |
+| decision: ranking + sub-pel | 575 / 601 / 887 | 7 / 9 / 9 | 28 / 37 / 56 |
+| intra + partition | 39 / 142 / 282 | 27 / 45 / 99 | 87 / 273 / 552 |
+| transform + quant | 325 / 348 / 415 | 235 / 190 / 197 | 248 / 239 / 328 |
+| MC + recon + copies | 428 / 475 / 567 | 314 / 337 / 314 | 497 / 596 / 625 |
+| zero-residual / skip SADs | 267 / 239 / 170 | 297 / 262 / 251 | 300 / 240 / 272 |
+| frame / MB control | 406 / 466 / 605 | 425 / 450 / 507 | 537 / 623 / 626 |
+| total | 2976 / 3339 / 4290 | 2270 / 2325 / 2455 | 3350 / 3936 / 4642 |
+
+Against superfast the fixed stages are already comparable (we win MC,
+control, deblocking; lose CABAC by ~80 and transform by ~100 cycles/MB);
+the gap to ultrafast is decision (~600 vs ~10: ultrafast has no sub-pel,
+which `decision.subpel_stages 0` showed costs +15 points), CABAC vs CAVLC
+(~160) and deblocking (~140), i.e. coding tools, not implementation.
+
+**Landed (all exact: streams identical, `same.sh`):**
+
+| commit | change | x86 instr Default / fast / faster |
+|---|---|---|
+| f3db26f2 | fused scaling + inverse + add (`h264_add_inverse_4x4/8x8`, generic over I32Lanes; zero blocks skipped, DC-only blocks add `(d+32)>>6` without a transform); used by MB reconstruction and Intra_4x4/8x8 | -1.4 / -1.7 / -1.7% |
+| 8f3df7b3 | one-check square block copies (`nc_dsp::copy_square`) for prediction → recon, static-skip copies, whole-sample MC | -1.3 / -1.9 / -2.2% |
+| 8e5dd3b1 | fused chroma transform + DC Hadamard + quantisation (`h264_forward_quantize_chroma`); dead zone and AC elimination skipped without AC levels | -1.1 / -1.5 / -1.6% |
+| 70aac671 | reconstruction takes each plane's block view once (`PlaneViewMut::sub_view_mut`) | -0.3 / -0.5 / -0.55% |
+| a654b8de, cd7250c5, 86706385 | (CABAC fork) mvp reuse in `write_motion`, direct 16x16 MV prediction, integer mvd bits, cheaper `Neighbours::of` | -0.7 / -0.9 / -1.0% |
+
+Jetson (jfps, 5 rounds, one session): upstream 04dd2358 95.4 / 113.0 fps
+(fast / faster) → with the above 97.8 / 116.1 (+2.5 / +2.7%).
+
+**Upstream regression found:** the reuse term (`nc-encoder/src/reuse.rs`,
+5f6a930e..d9936212, periodic-key work) costs h264-faster +10% x86
+instructions (crowd: 37.86 → 41.75 M/frame; Default +4.9%, fast +7.1%)
+and Jetson 125.1 → 113.0 fps (fast 104.1 → 95.4). On the Jetson
+`ReuseTerm::observe` (a full-frame 8x8 SSE pass over every row holding a
+still cell) is 1.1-2.0%, `ReuseTerm::plan` 0.4-1.8%, log2/exp2 0.2-0.6%,
+and decision cycles rose ~100-180 per MB (refined still cells). That is
+bigger than everything this round saved; any preset that does not need it
+should be able to switch it off.
+
+**Tried and dropped:** next-superblock prefetch of source, reference (at
+the search vector) and recon (`prfm`): Jetson -5% fps (slower). Reusing
+the static-skip test's SADs for the coded MB's zero test: +0.5% x86 (rare
+hits, the cached struct costs more). The CABAC engine is at ~15
+instructions per bin (x264's C coder level); see the fork's notes in the
+commits.
+
+**Not reached:** h264-faster ≥ 1.5x h264-fast. Exact fixed-cost work moves
+both presets about equally (it was asked for every preset), so the ratio
+stays ~1.19; the remaining per-MB difference to x264 ultrafast is coding
+tools (sub-pel, CABAC, deblocking), which the h264-faster2 frontier
+already priced.
