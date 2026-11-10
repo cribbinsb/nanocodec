@@ -302,6 +302,17 @@ cost 123.4 -> 116.9 M per frame (-5.3%).
   Fast **1.57x / 1.42x / 1.53x** (about 1.61x -> 1.50x; the Fast bar is ~1.3x). x86 tune cost
   (per frame): VVC Default 204.6, HEVC Default 133.9 (1.53x), VVC Fast 116.9, HEVC Fast 73.0.
 
+**Where VVC Default still spends more than HEVC** (Jetson gdb samples of fb9845dc, CBR 600, 150 f,
+three clips: 851 VVC vs 469 HEVC samples = 1.81x; in units of HEVC's total = 100): ALF 24.5,
+encode glue +20 (`inter::predict_with` 5, `encode_block` 5, `vvc_intra::predict` 3.4 from P
+intra, `MotionGrid::predictors` / `record` 3, malloc / memcpy 3), residual RD +12 (48 vs 36:
+`quantize_rect` 25, 32-point forward `staged32_bounded` 8.5, 16-point 3.2, trellis rate model
+6.4), inter search +9.6 (TMVP / six merges), deblocking +5.9, analysis +3. **Next forward
+approximation:** a 32-point forward that computes only the 16 lowest frequencies per dimension
+(as AV1's `av1_forward_dct_low`; VVC's coded 32-point blocks at these rates rarely keep levels
+there), an nc-dsp kernel (scalar + NEON/AVX2/SIMD128 + checkasm): at most about half of the 4.7%
+`staged32_bounded` takes on the Jetson.
+
 **Tried and dropped**
 - `vvc.fast_forward` 2 (staged 16/32 columns as well, HEVC's `fast_forward32_columns`): Jetson
   cycles +1.5% / +1.3% / -1.2% on Default (the staged column pass loses the proven-zero column
