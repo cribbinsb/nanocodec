@@ -1,5 +1,63 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-cpu3 (2026-11-09/10 night): exact CPU cuts at CTU 64
+
+Worktree `~/nanocodec-data/worktrees/vvc-cpu3`, target `targets/vvc-cpu3`,
+logs and per-frame profiles `work/vvc/cpu3/`. Tools in `work/vvc/tools/`:
+`ident.sh A B [frames]` (byte identity, 6 clips x CBR 300 / QP 37 intra 8 x
+CTU 32/64; `EXTRA="--param ..."`, `CODEC=hevc`), `cg.sh` with `CG_DUMP=1`
+(one callgrind dump per frame) and `pframe.sh PREFIX.cg FIRST LAST [self]`
+(mean per-frame profile; dump 1 = key, 2..11 = P). Jetson: instruction and
+cycle counts with `tools/dev/jperf.py` (copied to `~/nanocodec-data/work/jperf.py`
+there), 40 f CBR 300, under `jetson-timed.sh`.
+
+Landed (all exact: streams byte-identical, trellis on and off, VVdeC +
+FFmpeg + ours conformance):
+
+| Commit | Change | Crowd x86 P / key |
+|---|---|---|
+| dfd837af | quantiser scratch owned by the backend (`recon::QuantScratch`), no zeroed stack arrays / Vec per TU | P -1.4% |
+| 6f258f43 | exact forward skips proven-zero column groups (`recon::EXACT_FORWARD`; trellis keeps the fully exact forward) | P -1.4%, key -1.6% |
+| ac14ac98 | `Dsp::vvc_quantize_from`; all-zero blocks stop at the nonzero count | P -1.9% (with 2d01049d), Jetson -0.8% cycles |
+| 2d01049d | intra reference availability once per grid cell | key -1.1% |
+| f583db47 | in-place luma deblocking loads/stores p3..q3 only between short sides | Jetson -0.3..-0.4% cycles |
+| c22385da | coefficient walk on a padded level grid (`coeff::Levels`), last position from the last coded group, inverse scan table, `coeff::emit` without collecting levels | P -2.3%, key -6.2% (Jetson with f583db47: -2.6% / -2.9% cycles) |
+| 1111d807 | intra references built per availability run, filtered edges only where used | P -2.0%, key -8.6% |
+
+Crowd x86 per frame now P 125.5M / key 1428M (HEVC Default: 67M / 480M).
+
+Jetson VVC/HEVC (vvc-timing.sh, user time): at 5a5beb59 (CTU 64 default)
+crowd 4.45 / 2.28 = **1.95x**, bodycam 5.93 / 2.93 = **2.02x**; at c22385da
+crowd 4.31 / 2.25 = **1.92x**, bodycam 5.74 / 2.90 = **1.98x**; at 1111d807
+(also others' landings since; VVC streams changed, 195.2 / 196.4 kB)
+crowd 4.17 / 2.27 = **1.84x**, bodycam 5.17 / 2.93 = **1.77x**.
+
+Tried and dropped:
+
+- Fused 4-class SAO statistics kernel (`vvc-cpu3-sao-fused` branch, generic
+  lanes + NEON byte kernel, exact): at CTU 64 x86 SAO stats 9.2M -> 8.4M but
+  Jetson -0.25% instructions, +0.04% cycles (32 accumulators spill). Not
+  landed. Fusing boundary CTBs too was worse on x86.
+- Approximate P-frame intra levers, dCPU (tune cost, 3 clips) at CTU 64:
+  `vvc.coarse_inter_intra` 1 -3.7%, `vvc.inter_rd_candidates` 4 -2.3%,
+  `vvc.inter_angular_candidates` 2 -1.3%, `vvc.inter_angular_step` 8 -0.4%,
+  `vvc.fast_forward` 1 -1.4%, `vvc.pre_transform_zero_scale` 2 -1.5%. At
+  k 0.1 each buys at most ~0.4% J; none screened (Fast-preset material).
+
+Where VVC still differs from HEVC per crowd P frame (x86, before the last
+commit): P-frame intra search ~29M (proxy sweep ~12M, full RD ~14M, chroma
+~4M; HEVC Default uses core+MPM only), SAO statistics 9M vs ~5M (HEVC reuses
+classes every 4th frame), deblocking 9.6M vs ~3M, engine decision 26M vs
+20M, inter forward transforms (HEVC Default uses staged rows and zero scale
+2). Key frame: angular predictions ~270M self, coefficient pricing ~140M,
+recon add/inverse ~100M.
+
+Next (exact): intra prediction straight into the reconstruction (no Vec
+per TU, no row copies in `recon::store`; backend.rs); the key planner's
+`intra_leaf_cost` (16k calls) reuses source references across its DC leaf
+costs; chroma deblocking in place. The 1.3x target needs Fast-type levers
+or structural changes (P-frame intra search shape), not exact cuts.
+
 ## vvc-quality (2026-11-09 night): SAO merges, trellis, periodic-key boost
 
 Worktree `~/nanocodec-data/worktrees/vvc-quality`, target
