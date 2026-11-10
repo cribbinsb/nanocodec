@@ -7,7 +7,10 @@
 //! before it, so every block is predicted, transformed, quantised and
 //! reconstructed before the next one is looked at. The mode of each block
 //! is the one with the lowest SATD plus `lambda` times its signalling bits,
-//! among the shortlist of [`crate::intra_nxn`] (or every mode).
+//! among the shortlist of [`crate::intra_nxn`] (or every mode). The search
+//! is this module's own, not `intra_nxn`'s generic one: generic, the 4x4
+//! predictor was no longer inlined per mode and key frames cost 4-20% more
+//! instructions.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, H264Quantizer};
@@ -18,7 +21,7 @@ use crate::residual::{BlockCat, SCAN_4X4, write_residual_block};
 use crate::syntax::write_intra_4x4_mode;
 use crate::tables::ZIGZAG_4X4;
 
-use crate::intra_nxn::{Choice, best_of_all_modes, best_of_shortlist, mode_bits};
+use crate::intra_nxn::mode_bits;
 pub use crate::intra_nxn::{
     DC, DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT, HORIZONTAL, HORIZONTAL_DOWN, HORIZONTAL_UP,
     MODE_COUNT, VERTICAL, VERTICAL_LEFT, VERTICAL_RIGHT,
@@ -243,7 +246,7 @@ pub struct Intra4x4Result {
 }
 
 /// A block's chosen mode, its prediction and its cost.
-pub(crate) type ModeChoice = Choice<[u8; 16]>;
+pub(crate) type ModeChoice = (u8, [u8; 16], f32);
 
 /// Rate-distortion coding of each block (`h264.intra_rd`) and its trellis
 /// quantisation (`quant.trellis` with `h264.trellis_i4x4`): the CABAC
@@ -433,7 +436,11 @@ pub fn code_intra_4x4(
         quantizer,
         predicted_mode,
         |src, neighbours, predicted| {
-            best_mode(dsp, src, neighbours, (predicted, lambda), all_modes)
+            if all_modes {
+                best_of_all_modes(dsp, src, neighbours, predicted, lambda)
+            } else {
+                best_mode(dsp, src, neighbours, predicted, lambda)
+            }
         },
         rdo,
         abort_above,
@@ -528,30 +535,60 @@ fn evaluate_mode(
     let block4 = BlockSize::new(4, 4).expect("4x4 is a kernel size");
     let pred = neighbours.predict(m);
     let view = PlaneView::new(&pred, 4, 4, 4).expect("prediction covers the block");
-    (
-        m,
-        pred,
-        dsp.satd(block4, src, &view) as f32 + lambda * mode_bits(m, predicted),
-    )
+    let bits = mode_bits(m, predicted);
+    (m, pred, dsp.satd(block4, src, &view) as f32 + lambda * bits)
+}
+
+/// The cheaper of two mode choices (the first on a tie).
+fn better(a: ModeChoice, b: ModeChoice) -> ModeChoice {
+    if b.2 < a.2 { b } else { a }
 }
 
 /// The mode of one block with the lowest SATD plus `lambda` times its bits,
-/// among every mode the neighbours allow (`h264.intra4x4_all_modes`) or the
-/// shortlist.
+/// among every mode the neighbours allow (`h264.intra4x4_all_modes`).
+fn best_of_all_modes(
+    dsp: &Dsp,
+    src: &PlaneView<'_>,
+    neighbours: &Neighbours,
+    predicted: u8,
+    lambda: f32,
+) -> ModeChoice {
+    let evaluate = |m| evaluate_mode(dsp, src, neighbours, (predicted, lambda), m);
+    (0..MODE_COUNT)
+        .filter(|&m| m != DC && neighbours.allows(m))
+        .fold(evaluate(DC), |best, m| better(best, evaluate(m)))
+}
+
+/// The mode of one block with the lowest SATD plus `lambda` times its bits,
+/// from the shortlist in the module comment.
 fn best_mode(
     dsp: &Dsp,
     src: &PlaneView<'_>,
     neighbours: &Neighbours,
-    (predicted, lambda): (u8, f32),
-    all_modes: bool,
+    predicted: u8,
+    lambda: f32,
 ) -> ModeChoice {
     let evaluate = |m| evaluate_mode(dsp, src, neighbours, (predicted, lambda), m);
-    let allows = |m| neighbours.allows(m);
-    if all_modes {
-        best_of_all_modes(allows, evaluate)
-    } else {
-        best_of_shortlist(predicted, allows, evaluate)
+    // Shortlist: the three basic modes and the predicted one, then only
+    // the diagonal modes next to the best basic direction.
+    let mut best = evaluate(DC);
+    for m in [VERTICAL, HORIZONTAL, predicted] {
+        if m != DC && neighbours.allows(m) {
+            best = better(best, evaluate(m));
+        }
     }
+    let refinements: &[u8] = match best.0 {
+        VERTICAL => &[VERTICAL_LEFT, VERTICAL_RIGHT],
+        HORIZONTAL => &[HORIZONTAL_UP, HORIZONTAL_DOWN],
+        DC => &[DIAGONAL_DOWN_LEFT, DIAGONAL_DOWN_RIGHT],
+        _ => &[],
+    };
+    for &m in refinements {
+        if m != predicted && neighbours.allows(m) {
+            best = better(best, evaluate(m));
+        }
+    }
+    best
 }
 
 #[cfg(test)]

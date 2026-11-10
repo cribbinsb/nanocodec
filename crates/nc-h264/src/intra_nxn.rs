@@ -1,12 +1,12 @@
 //! What `Intra_4x4` and `Intra_8x8` blocks (`I_NxN` macroblocks, H.264
 //! §8.3.1, §8.3.2) share in the encoder: the mode numbering, the mode
-//! signalling estimate and the SATD mode search.
+//! signalling estimate, and `Intra_8x8`'s SATD mode search.
 //!
-//! The search takes each mode's evaluation as a closure, so both block
-//! sizes rank modes identically: the shortlist evaluates DC, vertical,
-//! horizontal and the predicted mode, then only the two diagonal modes next
-//! to whichever of the first three won (5–7 of the nine modes); the full
-//! search evaluates every mode the neighbours allow.
+//! The search takes each mode's evaluation as a closure: the shortlist
+//! evaluates DC, vertical, horizontal and the predicted mode, then only the
+//! two diagonal modes next to whichever of the first three won (5–7 of the
+//! nine modes); the full search evaluates every mode the neighbours allow.
+//! `Intra_4x4` ranks its modes the same way in its own loop (`intra4x4`).
 
 /// `Intra4x4PredMode` and `Intra8x8PredMode` values (Tables 8-2 and 8-3
 /// number the directions alike).

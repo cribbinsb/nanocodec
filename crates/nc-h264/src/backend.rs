@@ -185,11 +185,13 @@ nc_encoder::param_group! {
         intra4x4_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_4x4 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
         /// `I_NxN` with `Intra_8x8` prediction and the 8x8 transform
-        /// (`transform_size_8x8_flag`, High profile), tried where
-        /// `Intra_4x4` is (`intra4x4_gate_satd`) and before it; `Intra_4x4`
-        /// then stops as soon as it costs more than the best so far.
+        /// (`transform_size_8x8_flag`, High profile), tried above its own
+        /// gate and before `Intra_4x4`, which then stops as soon as it
+        /// costs more than the best so far.
         intra8x8: 0.0, [0.0, 1.0],
-            "1 also tries Intra_8x8 macroblocks (8x8 transform) where Intra_4x4 is tried: slower, better intra",
+            "1 also tries Intra_8x8 macroblocks (8x8 transform): slower, better intra",
+        intra8x8_gate_satd: 24.314_306, [0.0, 64.0],
+            "with intra8x8, Intra_8x8 tried only above this Intra_16x16 SATD/sample: higher is faster",
         intra8x8_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_8x8 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
         /// A speed lever (h264-faster): `disable_deblocking_filter_idc` 1 in P
@@ -518,7 +520,8 @@ impl H264Backend {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
         let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
         // Lambda is in the squared-error domain, SATD is not.
-        // I_NxN is only searched where Intra_16x16 predicts poorly: a
+        // I_NxN is only searched where Intra_16x16 predicts poorly (a gate
+        // per block size): a
         // smooth macroblock gains nothing from per-block directions. Quick
         // clips, 10 s IP: gate 8 costs +0.06% BD-rate for -4M instructions
         // per 720p frame (gate 4: +0.09%, -2M; gate 16: +0.54%, -6M).
@@ -530,7 +533,10 @@ impl H264Backend {
             .refresh
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(&block));
-        if refresh_edge || (modes.luma_satd as f32) < self.tuning.intra4x4_gate_satd * 256.0 {
+        let above = |gate: f32| modes.luma_satd as f32 >= gate * 256.0;
+        let try_4x4 = above(self.tuning.intra4x4_gate_satd);
+        let try_8x8 = self.tuning.intra8x8 >= 0.5 && above(self.tuning.intra8x8_gate_satd);
+        if refresh_edge || !(try_4x4 || try_8x8) {
             return MbChoice::Intra16x16(modes);
         }
         let rd = self.intra_rd_covers(self.slice);
@@ -546,7 +552,7 @@ impl H264Backend {
         let abort_above = |best: f32| if rd { f32::INFINITY } else { best };
         let mut best = MbChoice::Intra16x16(modes);
         let mut luma_8x8 = None;
-        if self.tuning.intra8x8 >= 0.5
+        if try_8x8
             && let Some(i8) =
                 self.code_intra_8x8_mb(source, recon, (col, row), abort_above(best_cost))
         {
@@ -558,14 +564,16 @@ impl H264Backend {
             };
             if cost < best_cost {
                 best_cost = cost;
-                luma_8x8 = Some(copy_luma(recon, (x, y)));
+                luma_8x8 = try_4x4.then(|| copy_luma(recon, (x, y)));
                 best = MbChoice::Intra8x8 {
                     modes,
                     i8: Box::new(i8),
                 };
             }
         }
-        let i4 = self.code_intra_4x4_mb(source, recon, (col, row), rd, abort_above(best_cost));
+        let i4 = try_4x4
+            .then(|| self.code_intra_4x4_mb(source, recon, (col, row), rd, abort_above(best_cost)))
+            .flatten();
         if let Some(i4) = i4 {
             let cost = if rd {
                 let luma = NxnLuma::Blocks4x4(&i4);
@@ -600,6 +608,10 @@ impl H264Backend {
     /// Code the luma of macroblock `(col, row)` as `Intra_4x4` into `recon`,
     /// each block trellised if the trellis covers `Intra_4x4` and its mode
     /// chosen by rate-distortion cost if `rd`.
+    // Out of line, so the block loop and its predictors are optimised as
+    // one unit: inlined into `choose_intra`, the Intra_4x4 predictor stayed
+    // a call and key frames cost 5% more instructions.
+    #[inline(never)]
     fn code_intra_4x4_mb(
         &mut self,
         source: &Picture,
@@ -667,6 +679,10 @@ impl H264Backend {
 
     /// Code the luma of macroblock `(col, row)` as `Intra_8x8` into `recon`
     /// (`None` once its cost reaches `abort_above`, see [`code_intra_8x8`]).
+    // Out of line, so the block loop and its predictors are optimised as
+    // one unit: inlined into `choose_intra`, the Intra_4x4 predictor stayed
+    // a call and key frames cost 5% more instructions.
+    #[inline(never)]
     fn code_intra_8x8_mb(
         &self,
         source: &Picture,
