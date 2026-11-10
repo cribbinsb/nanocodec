@@ -10,7 +10,7 @@ use super::{
     ACTIVITY_CLASS, ACTIVITY_CLASSES, ACTIVITY_SCALE, ACTIVITY_SHIFT, BOUNDARY_ACTIVITY_SCALE,
     MAX_ACTIVITY, SAMPLE_BYTE_SOURCES, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES,
     VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_TERMS, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES,
-    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from, filter_row_from, laplacians_from,
+    VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from, filter_block_row_from, laplacians_from,
     vvc_alf_gram_index,
 };
 use core::arch::aarch64::{
@@ -75,67 +75,86 @@ fn block_sum(
     vmlal_lane_s16::<3>(acc, sums[11], c1)
 }
 
-/// NEON [`super::FilterRowFn`].
+/// One row's sixteen filtered samples from its `windows` (each row's
+/// samples from 3 columns left of the first output) and its four blocks'
+/// coefficients.
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn filter_row(
-    rows: &[&[u8]; 7],
-    coefficients: &[[i16; VVC_ALF_TAPS]],
+fn filter_vector(
+    windows: [&[u8; WINDOW]; 7],
+    blocks: &[[i16; VVC_ALF_TAPS]; LANES / VVC_ALF_BLOCK],
     shift: u32,
-    out: &mut [u8],
-) {
+) -> uint8x16_t {
     // `vrshl` by −shift is the rounding right shift `(v + 2^(s−1)) >> s`.
     let shift_right = vdupq_n_s32(-(shift as i32));
-    let (vectors, _) = out.as_chunks_mut::<LANES>();
-    let whole = vectors.len() * LANES;
+    let x = VVC_ALF_REACH;
+    let centre = load_wide(windows[3], x);
+    let centre_bytes = load(windows[3], x);
+    let twice = [
+        vshll_n_u8::<1>(vget_low_u8(centre_bytes)),
+        vshll_high_n_u8::<1>(centre_bytes),
+    ];
+    // a + b − 2c with widening adds, wrapping in u16: the i16 bit
+    // pattern of the sum.
+    let sums: [[int16x8_t; 2]; VVC_ALF_TAPS] = std::array::from_fn(|k| {
+        let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
+        let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
+        let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
+        [
+            vsubq_u16(vaddl_u8(vget_low_u8(a), vget_low_u8(b)), twice[0]),
+            vsubq_u16(vaddl_high_u8(a, b), twice[1]),
+        ]
+        .map(|v| vreinterpretq_s16_u16(v))
+    });
+    // Block b's four samples: half b / 2, low or high four lanes.
+    let block: [int32x4_t; 4] = std::array::from_fn(|b| {
+        let lanes: [int16x4_t; VVC_ALF_TAPS] = std::array::from_fn(|k| {
+            let half = sums[k][b / 2];
+            if b % 2 == 0 {
+                vget_low_s16(half)
+            } else {
+                vget_high_s16(half)
+            }
+        });
+        vrshlq_s32(block_sum(vdupq_n_s32(0), &lanes, &blocks[b]), shift_right)
+    });
+    let offsets =
+        [0, 1].map(|h| vcombine_s16(vqmovn_s32(block[2 * h]), vqmovn_s32(block[2 * h + 1])));
+    // Saturating to 16 bits keeps every out-of-range result out of
+    // range after adding the centre, so the final clamp is exact.
+    let filtered = [0, 1].map(|h| vqmovun_s16(vqaddq_s16(centre[h], offsets[h])));
+    vcombine_u8(filtered[0], filtered[1])
+}
+
+/// NEON [`super::FilterBlockRowFn`] (without the dot-product extension;
+/// `neon_dotprod` has the faster form): sixteen columns at a time.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn filter_block_row(
+    rows: &[[&[u8]; 7]; VVC_ALF_BLOCK],
+    coefficients: &[[i16; VVC_ALF_TAPS]],
+    shifts: &[u32; VVC_ALF_BLOCK],
+    out: &mut [&mut [u8]; VVC_ALF_BLOCK],
+) {
+    let vectors = out[0].len() / LANES;
+    let whole = vectors * LANES;
     let (block_groups, _) = coefficients.as_chunks::<{ LANES / VVC_ALF_BLOCK }>();
-    for (i, (out, blocks)) in vectors.iter_mut().zip(block_groups).enumerate() {
-        // Each row's window once (one bounds check); taps index it at
-        // constant offsets.
-        let windows: [&[u8; WINDOW]; 7] = rows.map(|row| {
-            row[i * LANES..i * LANES + WINDOW]
-                .try_into()
-                .expect("window")
-        });
-        let x = VVC_ALF_REACH;
-        let centre = load_wide(windows[3], x);
-        let centre_bytes = load(windows[3], x);
-        let twice = [
-            vshll_n_u8::<1>(vget_low_u8(centre_bytes)),
-            vshll_high_n_u8::<1>(centre_bytes),
-        ];
-        // a + b − 2c with widening adds, wrapping in u16: the i16 bit
-        // pattern of the sum.
-        let sums: [[int16x8_t; 2]; VVC_ALF_TAPS] = std::array::from_fn(|k| {
-            let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
-            let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
-            let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
-            [
-                vsubq_u16(vaddl_u8(vget_low_u8(a), vget_low_u8(b)), twice[0]),
-                vsubq_u16(vaddl_high_u8(a, b), twice[1]),
-            ]
-            .map(|v| vreinterpretq_s16_u16(v))
-        });
-        // Block b's four samples: half b / 2, low or high four lanes.
-        let block: [int32x4_t; 4] = std::array::from_fn(|b| {
-            let lanes: [int16x4_t; VVC_ALF_TAPS] = std::array::from_fn(|k| {
-                let half = sums[k][b / 2];
-                if b % 2 == 0 {
-                    vget_low_s16(half)
-                } else {
-                    vget_high_s16(half)
-                }
+    for (i, blocks) in block_groups.iter().take(vectors).enumerate() {
+        for ((rows, &shift), out) in rows.iter().zip(shifts).zip(out.iter_mut()) {
+            // Each row's window once (one bounds check); taps index it at
+            // constant offsets.
+            let windows: [&[u8; WINDOW]; 7] = rows.map(|row| {
+                row[i * LANES..i * LANES + WINDOW]
+                    .try_into()
+                    .expect("window")
             });
-            vrshlq_s32(block_sum(vdupq_n_s32(0), &lanes, &blocks[b]), shift_right)
-        });
-        let offsets =
-            [0, 1].map(|h| vcombine_s16(vqmovn_s32(block[2 * h]), vqmovn_s32(block[2 * h + 1])));
-        // Saturating to 16 bits keeps every out-of-range result out of
-        // range after adding the centre, so the final clamp is exact.
-        let filtered = [0, 1].map(|h| vqmovun_s16(vqaddq_s16(centre[h], offsets[h])));
-        // SAFETY: NEON is enabled; the store writes exactly `out`.
-        unsafe { vst1q_u8(out.as_mut_ptr(), vcombine_u8(filtered[0], filtered[1])) };
+            let filtered = filter_vector(windows, blocks, shift);
+            let out: &mut [u8; LANES] = (&mut out[i * LANES..(i + 1) * LANES])
+                .try_into()
+                .expect("sixteen samples");
+            // SAFETY: NEON is enabled; the store writes exactly `out`.
+            unsafe { vst1q_u8(out.as_mut_ptr(), filtered) };
+        }
     }
-    filter_row_from(rows, coefficients, shift, out, whole);
+    filter_block_row_from(rows, coefficients, shifts, out, whole);
 }
 
 /// `|2c − (a + b)|` for sixteen columns, as two 16-bit halves.

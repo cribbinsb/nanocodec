@@ -11,7 +11,7 @@ use super::{
     MAX_ACTIVITY, SAMPLE_BYTE_SOURCES, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES,
     VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_TERMS, VVC_ALF_REACH,
     VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from,
-    filter_row_from, laplacians_from, vvc_alf_gram_index,
+    filter_block_row_from, laplacians_from, vvc_alf_gram_index,
 };
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_setr_epi8,
@@ -74,65 +74,85 @@ fn coefficient_pairs(first: &[i16; VVC_ALF_TAPS], second: &[i16; VVC_ALF_TAPS]) 
     ]
 }
 
-/// AVX2 [`super::FilterRowFn`].
+/// One row's sixteen filtered samples from its `windows` (each row's
+/// samples from 3 columns left of the first output), with the blocks'
+/// coefficient pairs `low` (blocks 0 and 2) and `high` (blocks 1 and 3).
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn filter_row(
-    rows: &[&[u8]; 7],
-    coefficients: &[[i16; VVC_ALF_TAPS]],
+fn filter_vector(
+    windows: [&[u8; WINDOW]; 7],
+    low: &[__m256i; 6],
+    high: &[__m256i; 6],
     shift: u32,
-    out: &mut [u8],
-) {
+) -> __m128i {
     let round = _mm256_set1_epi32(1 << (shift - 1));
     let shift_count = _mm_cvtsi32_si128(shift as i32);
-    let (vectors, _) = out.as_chunks_mut::<LANES>();
-    let whole = vectors.len() * LANES;
+    let x = VVC_ALF_REACH;
+    let centre = load(windows[3], x);
+    let twice = _mm256_add_epi16(centre, centre);
+    let sums: [__m256i; VVC_ALF_TAPS] = std::array::from_fn(|k| {
+        let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
+        let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
+        let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
+        _mm256_sub_epi16(_mm256_add_epi16(a, b), twice)
+    });
+    let mut sum_low = round;
+    let mut sum_high = round;
+    for p in 0..VVC_ALF_TAPS / 2 {
+        let (a, b) = (sums[2 * p], sums[2 * p + 1]);
+        sum_low = _mm256_add_epi32(
+            sum_low,
+            _mm256_madd_epi16(_mm256_unpacklo_epi16(a, b), low[p]),
+        );
+        sum_high = _mm256_add_epi32(
+            sum_high,
+            _mm256_madd_epi16(_mm256_unpackhi_epi16(a, b), high[p]),
+        );
+    }
+    // Saturating to 16 bits keeps every out-of-range result out of
+    // range after adding the centre, so the final clamp is exact.
+    let offsets = _mm256_packs_epi32(
+        _mm256_sra_epi32(sum_low, shift_count),
+        _mm256_sra_epi32(sum_high, shift_count),
+    );
+    let filtered = _mm256_adds_epi16(centre, offsets);
+    let bytes = _mm256_permute4x64_epi64::<0b1000>(_mm256_packus_epi16(filtered, filtered));
+    _mm256_castsi256_si128(bytes)
+}
+
+/// AVX2 [`super::FilterBlockRowFn`]: sixteen columns at a time, their
+/// coefficient pairs built once for the four rows.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn filter_block_row(
+    rows: &[[&[u8]; 7]; VVC_ALF_BLOCK],
+    coefficients: &[[i16; VVC_ALF_TAPS]],
+    shifts: &[u32; VVC_ALF_BLOCK],
+    out: &mut [&mut [u8]; VVC_ALF_BLOCK],
+) {
+    let vectors = out[0].len() / LANES;
+    let whole = vectors * LANES;
     let (block_groups, _) = coefficients.as_chunks::<{ LANES / VVC_ALF_BLOCK }>();
-    for (i, (out, blocks)) in vectors.iter_mut().zip(block_groups).enumerate() {
-        // Each row's window once (one bounds check); taps index it at
-        // constant offsets.
-        let windows: [&[u8; WINDOW]; 7] = rows.map(|row| {
-            row[i * LANES..i * LANES + WINDOW]
-                .try_into()
-                .expect("window")
-        });
-        let x = VVC_ALF_REACH;
-        let centre = load(windows[3], x);
-        let twice = _mm256_add_epi16(centre, centre);
-        let sums: [__m256i; VVC_ALF_TAPS] = std::array::from_fn(|k| {
-            let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
-            let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
-            let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
-            _mm256_sub_epi16(_mm256_add_epi16(a, b), twice)
-        });
+    for (i, blocks) in block_groups.iter().take(vectors).enumerate() {
         // Unpacking two taps' sums puts blocks 0 and 2 in the low unpack,
         // 1 and 3 in the high one.
         let low = coefficient_pairs(&blocks[0], &blocks[2]);
         let high = coefficient_pairs(&blocks[1], &blocks[3]);
-        let mut sum_low = round;
-        let mut sum_high = round;
-        for p in 0..VVC_ALF_TAPS / 2 {
-            let (a, b) = (sums[2 * p], sums[2 * p + 1]);
-            sum_low = _mm256_add_epi32(
-                sum_low,
-                _mm256_madd_epi16(_mm256_unpacklo_epi16(a, b), low[p]),
-            );
-            sum_high = _mm256_add_epi32(
-                sum_high,
-                _mm256_madd_epi16(_mm256_unpackhi_epi16(a, b), high[p]),
-            );
+        for ((rows, &shift), out) in rows.iter().zip(shifts).zip(out.iter_mut()) {
+            // Each row's window once (one bounds check); taps index it at
+            // constant offsets.
+            let windows: [&[u8; WINDOW]; 7] = rows.map(|row| {
+                row[i * LANES..i * LANES + WINDOW]
+                    .try_into()
+                    .expect("window")
+            });
+            let filtered = filter_vector(windows, &low, &high, shift);
+            let out: &mut [u8; LANES] = (&mut out[i * LANES..(i + 1) * LANES])
+                .try_into()
+                .expect("sixteen samples");
+            // SAFETY: AVX2 is enabled; the store writes exactly `out`.
+            unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), filtered) };
         }
-        // Saturating to 16 bits keeps every out-of-range result out of
-        // range after adding the centre, so the final clamp is exact.
-        let offsets = _mm256_packs_epi32(
-            _mm256_sra_epi32(sum_low, shift_count),
-            _mm256_sra_epi32(sum_high, shift_count),
-        );
-        let filtered = _mm256_adds_epi16(centre, offsets);
-        let bytes = _mm256_permute4x64_epi64::<0b1000>(_mm256_packus_epi16(filtered, filtered));
-        // SAFETY: AVX2 is enabled; the store writes exactly `out`.
-        unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), _mm256_castsi256_si128(bytes)) };
     }
-    filter_row_from(rows, coefficients, shift, out, whole);
+    filter_block_row_from(rows, coefficients, shifts, out, whole);
 }
 
 /// AVX2 [`super::LaplacianFn`]: four groups (sixteen columns) per step.

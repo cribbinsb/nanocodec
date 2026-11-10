@@ -4094,30 +4094,42 @@ impl Dsp {
 }
 
 impl Dsp {
-    /// One row of the H.266 luma ALF (`vvc_alf` module docs): `rows` are
-    /// the seven rows the taps read (`dy` −3..=3), each starting
-    /// [`VVC_ALF_REACH`](crate::VVC_ALF_REACH) columns left of `out[0]`;
-    /// `coefficients[i]` filters `out[4i..4i + 4]`; the tap sum is rounded
-    /// by `shift`.
+    /// One block row (four rows) of the H.266 luma ALF (`vvc_alf` module
+    /// docs): `rows[r]` are the seven rows the taps of `out[r]` read (`dy`
+    /// −3..=3), each starting [`VVC_ALF_REACH`](crate::VVC_ALF_REACH)
+    /// columns left of `out[r][0]`; `coefficients[i]` filters columns
+    /// `4i..4i + 4` of every row; row `r`'s tap sum is rounded by
+    /// `shifts[r]`. Coefficients must lie within −128..=127 (§7.4.3.18
+    /// `AlfCoeffL`); kernels may narrow them to bytes.
     /// # Panics
-    /// If a row is shorter than `out.len() + 6`, the coefficients do not
-    /// cover `out` in 4-sample blocks, or `shift` is outside 1..=16.
-    pub fn vvc_alf_filter_row(
+    /// If the output rows differ in length, a row is shorter than their
+    /// length + 6, the coefficients do not cover them in 4-sample blocks, or
+    /// a shift is outside 1..=16.
+    pub fn vvc_alf_filter_block_row(
         &self,
-        rows: &[&[u8]; 7],
+        rows: &[[&[u8]; 7]; crate::VVC_ALF_BLOCK],
         coefficients: &[[i16; crate::VVC_ALF_TAPS]],
-        shift: u32,
-        out: &mut [u8],
+        shifts: &[u32; crate::VVC_ALF_BLOCK],
+        out: &mut [&mut [u8]; crate::VVC_ALF_BLOCK],
     ) {
         use crate::vvc_alf::{VVC_ALF_BLOCK, VVC_ALF_REACH};
-        assert!((1..=16).contains(&shift));
-        assert_eq!(coefficients.len(), out.len().div_ceil(VVC_ALF_BLOCK));
+        let width = out[0].len();
+        assert!(out.iter().all(|row| row.len() == width));
+        assert!(shifts.iter().all(|shift| (1..=16).contains(shift)));
+        assert_eq!(coefficients.len(), width.div_ceil(VVC_ALF_BLOCK));
         assert!(
-            rows.iter()
-                .all(|row| row.len() >= out.len() + 2 * VVC_ALF_REACH)
+            rows.as_flattened()
+                .iter()
+                .all(|row| row.len() >= width + 2 * VVC_ALF_REACH)
+        );
+        debug_assert!(
+            coefficients
+                .as_flattened()
+                .iter()
+                .all(|c| i8::try_from(*c).is_ok())
         );
         // SAFETY: the table matches this CPU; the lengths are checked above.
-        unsafe { (self.vvc_alf.filter_row)(rows, coefficients, shift, out) }
+        unsafe { (self.vvc_alf.filter_block_row)(rows, coefficients, shifts, out) }
     }
 
     /// The Laplacian sums of one ALF classification grid row (`vvc_alf`
@@ -4137,7 +4149,7 @@ impl Dsp {
     /// The ALF encoder's statistics samples at columns `4i`, `i < count`:
     /// sample `i` holds, at lane `VVC_ALF_TRANSPOSES[transposes[i]][k]`,
     /// the tap sum `a + b − 2c` of tap `k`, at lane 12 the error `c −
-    /// source[4i]`, zeros after. `rows` as for [`Self::vvc_alf_filter_row`];
+    /// source[4i]`, zeros after. `rows` as one row's for [`Self::vvc_alf_filter_block_row`];
     /// `source` the original row from column 0.
     /// # Panics
     /// If `count` exceeds [`VVC_ALF_SAMPLES`](crate::VVC_ALF_SAMPLES), a

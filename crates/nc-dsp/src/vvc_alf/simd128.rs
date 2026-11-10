@@ -11,7 +11,7 @@ use super::{
     MAX_ACTIVITY, SAMPLE_BYTE_SOURCES, TRANSPOSE, VVC_ALF_BLOCK, VVC_ALF_DOT_LANES,
     VVC_ALF_GRAM_ALIGN, VVC_ALF_GRAM_COLUMNS, VVC_ALF_GRAM_TERMS, VVC_ALF_REACH,
     VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, classify_from,
-    filter_row_from, laplacians_from, vvc_alf_gram_index,
+    filter_block_row_from, laplacians_from, vvc_alf_gram_index,
 };
 use core::arch::wasm32::{
     i8x16_swizzle, i16x8_abs, i16x8_add, i16x8_add_sat, i16x8_narrow_i32x4, i16x8_shuffle,
@@ -43,54 +43,79 @@ fn pair(c: &[i16; VVC_ALF_TAPS], k: usize) -> v128 {
     i32x4_splat(i32::from(c[k] as u16) | i32::from(c[k + 1]) << 16)
 }
 
-/// SIMD128 [`super::FilterRowFn`].
+/// A block's six coefficient pairs.
 #[target_feature(enable = "simd128")]
-pub(super) unsafe fn filter_row(
-    rows: &[&[u8]; 7],
-    coefficients: &[[i16; VVC_ALF_TAPS]],
+fn pairs(c: &[i16; VVC_ALF_TAPS]) -> [v128; VVC_ALF_TAPS / 2] {
+    std::array::from_fn(|p| pair(c, 2 * p))
+}
+
+/// One row's eight filtered samples (in the low half) from its `windows`
+/// (each row's samples from 3 columns left of the first output), with the
+/// coefficient pairs of its two blocks.
+#[target_feature(enable = "simd128")]
+fn filter_vector(
+    windows: [&[u8; WINDOW]; 7],
+    blocks: &[[v128; VVC_ALF_TAPS / 2]; 2],
     shift: u32,
-    out: &mut [u8],
-) {
+) -> v128 {
     let round = i32x4_splat(1 << (shift - 1));
-    let (vectors, _) = out.as_chunks_mut::<LANES>();
-    let whole = vectors.len() * LANES;
-    let (block_groups, _) = coefficients.as_chunks::<{ LANES / VVC_ALF_BLOCK }>();
-    for (i, (out, blocks)) in vectors.iter_mut().zip(block_groups).enumerate() {
-        // Each row's window once (one bounds check); taps index it at
-        // constant offsets.
-        let windows: [&[u8; WINDOW]; 7] = rows.map(|row| {
-            row[i * LANES..i * LANES + WINDOW]
-                .try_into()
-                .expect("window")
-        });
-        let x = VVC_ALF_REACH;
-        let centre = load(windows[3], x);
-        let twice = i16x8_add(centre, centre);
-        let sums: [v128; VVC_ALF_TAPS] = std::array::from_fn(|k| {
-            let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
-            let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
-            let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
-            i16x8_sub(i16x8_add(a, b), twice)
-        });
-        let mut low = round;
-        let mut high = round;
-        for k in (0..VVC_ALF_TAPS).step_by(2) {
-            let (a, b) = (sums[k], sums[k + 1]);
-            // Block 0's samples interleaved, then block 1's.
-            let first = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a, b);
-            let second = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a, b);
-            low = i32x4_add(low, i32x4_dot_i16x8(first, pair(&blocks[0], k)));
-            high = i32x4_add(high, i32x4_dot_i16x8(second, pair(&blocks[1], k)));
-        }
-        // Saturating to 16 bits keeps every out-of-range result out of
-        // range after adding the centre, so the final clamp is exact.
-        let offsets = i16x8_narrow_i32x4(i32x4_shr(low, shift), i32x4_shr(high, shift));
-        let filtered = i16x8_add_sat(centre, offsets);
-        let bytes = u8x16_narrow_i16x8(filtered, filtered);
-        // SAFETY: SIMD128 is enabled; the store writes exactly `out`.
-        unsafe { v128_store64_lane::<0>(bytes, out.as_mut_ptr().cast()) };
+    let x = VVC_ALF_REACH;
+    let centre = load(windows[3], x);
+    let twice = i16x8_add(centre, centre);
+    let sums: [v128; VVC_ALF_TAPS] = std::array::from_fn(|k| {
+        let (dx, dy) = VVC_ALF_TAP_OFFSETS[k];
+        let a = load(windows[(3 + dy) as usize], (x as isize + dx) as usize);
+        let b = load(windows[(3 - dy) as usize], (x as isize - dx) as usize);
+        i16x8_sub(i16x8_add(a, b), twice)
+    });
+    let mut low = round;
+    let mut high = round;
+    for p in 0..VVC_ALF_TAPS / 2 {
+        let (a, b) = (sums[2 * p], sums[2 * p + 1]);
+        // Block 0's samples interleaved, then block 1's.
+        let first = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a, b);
+        let second = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a, b);
+        low = i32x4_add(low, i32x4_dot_i16x8(first, blocks[0][p]));
+        high = i32x4_add(high, i32x4_dot_i16x8(second, blocks[1][p]));
     }
-    filter_row_from(rows, coefficients, shift, out, whole);
+    // Saturating to 16 bits keeps every out-of-range result out of
+    // range after adding the centre, so the final clamp is exact.
+    let offsets = i16x8_narrow_i32x4(i32x4_shr(low, shift), i32x4_shr(high, shift));
+    let filtered = i16x8_add_sat(centre, offsets);
+    u8x16_narrow_i16x8(filtered, filtered)
+}
+
+/// SIMD128 [`super::FilterBlockRowFn`]: eight columns at a time, their
+/// coefficient pairs built once for the four rows.
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn filter_block_row(
+    rows: &[[&[u8]; 7]; VVC_ALF_BLOCK],
+    coefficients: &[[i16; VVC_ALF_TAPS]],
+    shifts: &[u32; VVC_ALF_BLOCK],
+    out: &mut [&mut [u8]; VVC_ALF_BLOCK],
+) {
+    let vectors = out[0].len() / LANES;
+    let whole = vectors * LANES;
+    let (block_groups, _) = coefficients.as_chunks::<{ LANES / VVC_ALF_BLOCK }>();
+    for (i, blocks) in block_groups.iter().take(vectors).enumerate() {
+        let blocks = [pairs(&blocks[0]), pairs(&blocks[1])];
+        for ((rows, &shift), out) in rows.iter().zip(shifts).zip(out.iter_mut()) {
+            // Each row's window once (one bounds check); taps index it at
+            // constant offsets.
+            let windows: [&[u8; WINDOW]; 7] = rows.map(|row| {
+                row[i * LANES..i * LANES + WINDOW]
+                    .try_into()
+                    .expect("window")
+            });
+            let bytes = filter_vector(windows, &blocks, shift);
+            let out: &mut [u8; LANES] = (&mut out[i * LANES..(i + 1) * LANES])
+                .try_into()
+                .expect("eight samples");
+            // SAFETY: SIMD128 is enabled; the store writes exactly `out`.
+            unsafe { v128_store64_lane::<0>(bytes, out.as_mut_ptr().cast()) };
+        }
+    }
+    filter_block_row_from(rows, coefficients, shifts, out, whole);
 }
 
 /// Lane-wise sums of the even and odd lanes of `a` then `b`: `[a0 + a1,

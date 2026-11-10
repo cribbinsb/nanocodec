@@ -344,22 +344,25 @@ impl Analysis<'_> {
         output: &mut nc_common::PlaneViewMut<'_>,
     ) {
         let coefficients = &mut coefficients[..w.div_ceil(BLOCK)];
-        for y in y0..y0 + h {
+        let stride = output.stride();
+        // Picture heights are multiples of the minimum coding block (8), so
+        // every block row is whole.
+        for y in (y0..y0 + h).step_by(BLOCK) {
             // Blocks keep their classes for four rows.
-            if (y - y0).is_multiple_of(BLOCK) {
-                for (block, c) in coefficients.iter_mut().enumerate() {
-                    let class = self.class(x0 + block * BLOCK, y);
-                    *c = set[usize::from(class.index)][usize::from(class.transpose)];
-                }
+            for (block, c) in coefficients.iter_mut().enumerate() {
+                let class = self.class(x0 + block * BLOCK, y);
+                *c = set[usize::from(class.index)][usize::from(class.transpose)];
             }
-            let (rows, shift) = self.tap_rows(y);
-            let rows = rows.map(|row| &row[x0 + PAD - VVC_ALF_REACH..]);
-            self.dsp.vvc_alf_filter_row(
-                &rows,
-                coefficients,
-                shift,
-                &mut output.row_mut(y)[x0..x0 + w],
-            );
+            let taps: [_; BLOCK] = std::array::from_fn(|r| self.tap_rows(y + r));
+            let rows = taps.map(|(rows, _)| rows.map(|row| &row[x0 + PAD - VVC_ALF_REACH..]));
+            let shifts = taps.map(|(_, shift)| shift);
+            let mut lines = output.data_mut()[y * stride..]
+                .chunks_mut(stride)
+                .map(|line| &mut line[x0..x0 + w]);
+            let mut out: [&mut [u8]; BLOCK] =
+                std::array::from_fn(|_| lines.next().expect("four rows in the picture"));
+            self.dsp
+                .vvc_alf_filter_block_row(&rows, coefficients, &shifts, &mut out);
         }
     }
 

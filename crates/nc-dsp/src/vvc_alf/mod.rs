@@ -1,5 +1,5 @@
 //! H.266 §8.8.5 adaptive loop filter (ALF) kernels for 8-bit luma: the 7x7
-//! diamond filter of one row (§8.8.5.2), the subsampled Laplacians that
+//! diamond filter of one block row (§8.8.5.2), the subsampled Laplacians that
 //! classify 4x4 blocks (§8.8.5.3), and the Gram matrix of the encoder's
 //! filter statistics.
 //!
@@ -31,6 +31,9 @@ mod avx2;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon_dotprod;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 mod simd128;
@@ -106,13 +109,21 @@ pub const VVC_ALF_GRAM_MAX_SAMPLES: usize = 4096;
 /// (`a + b − 2c`, at most 510) or error (at most 255).
 pub const VVC_ALF_GRAM_MAX_MAGNITUDE: i16 = 512;
 
-/// One row of the luma filter: `rows` are the seven rows the taps read
-/// (`dy` −3..=3, already mirrored at any virtual boundary), each starting
-/// [`VVC_ALF_REACH`] columns left of `out[0]` and at least
-/// `out.len() + 2 * VVC_ALF_REACH` long; `coefficients[i]` filters
-/// `out[4i..4i + 4]`; the sum is rounded by `shift` (1..=16).
-pub(crate) type FilterRowFn =
-    unsafe fn(rows: &[&[u8]; 7], coefficients: &[[i16; VVC_ALF_TAPS]], shift: u32, out: &mut [u8]);
+/// One block row (four rows) of the luma filter: `rows[r]` are the seven
+/// rows the taps of output row `r` read (`dy` −3..=3, already mirrored at
+/// any virtual boundary), each starting [`VVC_ALF_REACH`] columns left of
+/// `out[r][0]` and at least `width + 2 * VVC_ALF_REACH` long, where every
+/// `out[r]` is `width` long; `coefficients[i]` (each within
+/// −128..=127, the range of §7.4.3.18 `AlfCoeffL`) filters columns
+/// `4i..4i + 4` of every row; row `r`'s sum is rounded by `shifts[r]`
+/// (1..=16). A 4x4 block keeps its coefficients for all four rows, so
+/// kernels build their coefficient vectors once per block row.
+pub(crate) type FilterBlockRowFn = unsafe fn(
+    rows: &[[&[u8]; 7]; VVC_ALF_BLOCK],
+    coefficients: &[[i16; VVC_ALF_TAPS]],
+    shifts: &[u32; VVC_ALF_BLOCK],
+    out: &mut [&mut [u8]; VVC_ALF_BLOCK],
+);
 
 /// Laplacian sums of one classification grid row (see [`laplacians`]):
 /// `rows` are the rows above, at, below and two below the grid row, each
@@ -173,7 +184,7 @@ pub(crate) type DotFn =
 /// The ALF kernels of one ISA.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Kernels {
-    pub filter_row: FilterRowFn,
+    pub filter_block_row: FilterBlockRowFn,
     pub laplacians: LaplacianFn,
     pub classify: ClassifyFn,
     pub samples: SamplesFn,
@@ -184,7 +195,7 @@ pub(crate) struct Kernels {
 pub(crate) fn kernels(isa: Isa) -> Kernels {
     match isa {
         Isa::Scalar => Kernels {
-            filter_row,
+            filter_block_row,
             laplacians,
             classify,
             samples,
@@ -193,7 +204,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         },
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => Kernels {
-            filter_row: avx2::filter_row,
+            filter_block_row: avx2::filter_block_row,
             laplacians: avx2::laplacians,
             classify: avx2::classify,
             samples: avx2::samples,
@@ -202,7 +213,13 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         },
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => Kernels {
-            filter_row: neon::filter_row,
+            // The dot-product extension (Armv8.2, e.g. the Cortex-A78) is
+            // optional in the architecture, so it is detected at run time.
+            filter_block_row: if std::arch::is_aarch64_feature_detected!("dotprod") {
+                neon_dotprod::filter_block_row
+            } else {
+                neon::filter_block_row
+            },
             laplacians: neon::laplacians,
             classify: neon::classify,
             samples: neon::samples,
@@ -211,7 +228,7 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
         },
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => Kernels {
-            filter_row: simd128::filter_row,
+            filter_block_row: simd128::filter_block_row,
             laplacians: simd128::laplacians,
             classify: simd128::classify,
             samples: simd128::samples,
@@ -223,8 +240,21 @@ pub(crate) fn kernels(isa: Isa) -> Kernels {
     }
 }
 
-/// Scalar [`FilterRowFn`]: `centre + round(Σ c_k (a_k + b_k − 2·centre))`,
+/// Scalar [`FilterBlockRowFn`]: each row by [`filter_row`].
+fn filter_block_row(
+    rows: &[[&[u8]; 7]; VVC_ALF_BLOCK],
+    coefficients: &[[i16; VVC_ALF_TAPS]],
+    shifts: &[u32; VVC_ALF_BLOCK],
+    out: &mut [&mut [u8]; VVC_ALF_BLOCK],
+) {
+    for ((rows, &shift), out) in rows.iter().zip(shifts).zip(out.iter_mut()) {
+        filter_row(rows, coefficients, shift, out);
+    }
+}
+
+/// One row of the filter: `centre + round(Σ c_k (a_k + b_k − 2·centre))`,
 /// clamped to 8 bits (§8.8.5.2, equation 1427 with clipping index 0).
+/// `rows` and `coefficients` as for one row of [`FilterBlockRowFn`].
 fn filter_row(rows: &[&[u8]; 7], coefficients: &[[i16; VVC_ALF_TAPS]], shift: u32, out: &mut [u8]) {
     let sample = |dy: isize, x: usize, dx: isize| {
         i32::from(rows[(3 + dy) as usize][(x as isize + VVC_ALF_REACH as isize + dx) as usize])
@@ -439,9 +469,9 @@ fn gram(samples: &[[i16; VVC_ALF_SAMPLE_LANES]], out: &mut [i32; VVC_ALF_DOT_LAN
     }
 }
 
-/// The [`FilterRowFn`] arguments from `start` on (a multiple of
-/// [`VVC_ALF_BLOCK`]): what a SIMD kernel hands the scalar code for the
-/// samples after its last whole vector.
+/// The [`FilterBlockRowFn`] arguments from column `start` on (a multiple
+/// of [`VVC_ALF_BLOCK`]): what a SIMD kernel hands the scalar code for the
+/// columns after its last whole vector.
 #[cfg_attr(
     not(any(
         target_arch = "x86_64",
@@ -450,20 +480,22 @@ fn gram(samples: &[[i16; VVC_ALF_SAMPLE_LANES]], out: &mut [i32; VVC_ALF_DOT_LAN
     )),
     allow(dead_code)
 )]
-fn filter_row_from(
-    rows: &[&[u8]; 7],
+fn filter_block_row_from(
+    rows: &[[&[u8]; 7]; VVC_ALF_BLOCK],
     coefficients: &[[i16; VVC_ALF_TAPS]],
-    shift: u32,
-    out: &mut [u8],
+    shifts: &[u32; VVC_ALF_BLOCK],
+    out: &mut [&mut [u8]; VVC_ALF_BLOCK],
     start: usize,
 ) {
-    if start < out.len() {
-        filter_row(
-            &rows.map(|row| &row[start..]),
-            &coefficients[start / VVC_ALF_BLOCK..],
-            shift,
-            &mut out[start..],
-        );
+    for ((rows, &shift), out) in rows.iter().zip(shifts).zip(out.iter_mut()) {
+        if start < out.len() {
+            filter_row(
+                &rows.map(|row| &row[start..]),
+                &coefficients[start / VVC_ALF_BLOCK..],
+                shift,
+                &mut out[start..],
+            );
+        }
     }
 }
 
@@ -538,18 +570,21 @@ mod tests {
             let coefficients: Vec<[i16; VVC_ALF_TAPS]> = (0..width.div_ceil(4))
                 .map(|b| std::array::from_fn(|k| (b * 7 + k * 13) as i16 % 41 - 20))
                 .collect();
-            for shift in [7, 10] {
-                let run = |dsp: &Dsp| {
-                    let mut out = vec![0; width];
-                    dsp.vvc_alf_filter_row(&rows, &coefficients, shift, &mut out);
-                    out
-                };
-                assert_eq!(
-                    run(&best),
-                    run(&scalar),
-                    "filter width {width} shift {shift}"
+            // Output row r reads the rows rotated by r, with its own shift.
+            let block_rows: [[&[u8]; 7]; VVC_ALF_BLOCK] =
+                std::array::from_fn(|r| std::array::from_fn(|i| rows[(i + r) % 7]));
+            let shifts = [7, 10, 7, 9];
+            let run = |dsp: &Dsp| {
+                let mut out: [Vec<u8>; VVC_ALF_BLOCK] = std::array::from_fn(|_| vec![0; width]);
+                dsp.vvc_alf_filter_block_row(
+                    &block_rows,
+                    &coefficients,
+                    &shifts,
+                    &mut out.each_mut().map(Vec::as_mut_slice),
                 );
-            }
+                out
+            };
+            assert_eq!(run(&best), run(&scalar), "filter width {width}");
             let count = (width / VVC_ALF_SAMPLE_STEP).min(VVC_ALF_SAMPLES);
             let transposes = std::array::from_fn(|i| (i * 7 % 4) as u8);
             let run = |dsp: &Dsp| {

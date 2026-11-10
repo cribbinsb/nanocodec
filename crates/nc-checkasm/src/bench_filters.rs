@@ -268,15 +268,18 @@ fn bench_vvc_alf(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64))
         .map(|b| std::array::from_fn(|k| ((b + 3 * k) % 17) as i16 - 8))
         .collect();
     let block_row = BlockSize::new(WIDTH, 4).expect("block");
-    let mut out = [0; WIDTH];
+    let mut out = [[0; WIDTH]; nc_dsp::VVC_ALF_BLOCK];
     push(
-        "vvc_alf_filter_row",
+        "vvc_alf_filter_block_row",
         block_row,
         time(|| {
-            for _ in 0..4 {
-                dsp.vvc_alf_filter_row(&rows, &coefficients, 7, &mut out);
-            }
-            u32::from(out[5])
+            dsp.vvc_alf_filter_block_row(
+                &[rows; nc_dsp::VVC_ALF_BLOCK],
+                &coefficients,
+                &[7; nc_dsp::VVC_ALF_BLOCK],
+                &mut out.each_mut().map(<[u8; WIDTH]>::as_mut_slice),
+            );
+            u32::from(out[1][5])
         }),
     );
     let grid: [&[u8]; 4] = std::array::from_fn(|r| rows[r]);
