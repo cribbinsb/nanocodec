@@ -4,7 +4,7 @@
 use nc_common::BitWriter;
 
 use super::reference::SpecEncoder;
-use super::{CabacEncoder, Context, SliceKind};
+use super::{BinSink, CabacEncoder, Context, SliceKind};
 use crate::tables::CONTEXT_COUNT;
 
 /// `SplitMix64`.
@@ -28,6 +28,25 @@ fn header(rng: &mut Rng) -> BitWriter {
     out
 }
 
+/// One bin of a fuzz sequence.
+#[derive(Debug, Clone, Copy)]
+enum Bin {
+    Bypass(bool),
+    /// A terminate bin with value 0.
+    Terminate,
+    Decision(usize, bool),
+}
+
+fn code(sink: &mut impl BinSink, bins: &[Bin]) {
+    for &bin in bins {
+        match bin {
+            Bin::Bypass(bin) => sink.encode_bypass(bin),
+            Bin::Terminate => sink.encode_terminate(false),
+            Bin::Decision(ctx, bin) => sink.encode_decision(ctx, bin),
+        }
+    }
+}
+
 #[test]
 fn byte_engine_matches_the_spec_engine() {
     let mut rng = Rng(0x00c0_ffee);
@@ -45,28 +64,41 @@ fn byte_engine_matches_the_spec_engine() {
         // runs, carries and outstanding bytes; a few contexts are hot.
         let length = rng.next() % 3000;
         let bias = rng.next() % 16;
-        for _ in 0..length {
-            let r = rng.next();
-            match r % 16 {
-                0 => {
-                    let bin = (r >> 8) & 1 != 0;
-                    fast.encode_bypass(bin);
-                    spec.encode_bypass(bin);
+        let bins: Vec<Bin> = (0..length)
+            .map(|_| {
+                let r = rng.next();
+                match r % 16 {
+                    0 => Bin::Bypass((r >> 8) & 1 != 0),
+                    1 if (r >> 8).is_multiple_of(64) => Bin::Terminate,
+                    _ => {
+                        let ctx = if (r >> 12).is_multiple_of(4) {
+                            ((r >> 16) % CONTEXT_COUNT as u64) as usize
+                        } else {
+                            ((r >> 16) % 8) as usize
+                        };
+                        Bin::Decision(ctx, (r >> 40) % 16 < bias)
+                    }
                 }
-                1 if (r >> 8).is_multiple_of(64) => {
-                    fast.encode_terminate(false);
-                    spec.encode_terminate(false);
-                }
-                _ => {
-                    let ctx = if (r >> 12).is_multiple_of(4) {
-                        ((r >> 16) % CONTEXT_COUNT as u64) as usize
-                    } else {
-                        ((r >> 16) % 8) as usize
-                    };
-                    let bin = (r >> 40) % 16 < bias;
-                    fast.encode_decision(ctx, bin);
-                    spec.encode_decision(ctx, bin);
-                }
+            })
+            .collect();
+        for &bin in &bins {
+            match bin {
+                Bin::Bypass(bin) => spec.encode_bypass(bin),
+                Bin::Terminate => spec.encode_terminate(false),
+                Bin::Decision(ctx, bin) => spec.encode_decision(ctx, bin),
+            }
+        }
+        // The fast engine codes runs of random length through writers (as
+        // macroblocks are), and single bins through the encoder itself.
+        let mut rest = bins.as_slice();
+        while !rest.is_empty() {
+            let (run, after) = rest.split_at((rng.next() as usize % 64).min(rest.len()));
+            if run.is_empty() {
+                code(&mut fast, &after[..1]);
+                rest = &after[1..];
+            } else {
+                fast.write(|writer| code(writer, run));
+                rest = after;
             }
         }
         fast.encode_terminate(true);

@@ -18,7 +18,7 @@ use nc_encoder::{
     LtrParams, Mv, PredictionMode, QuantParams, RefreshWindow, long_term_slot, reference_slots,
 };
 
-use crate::cabac::{BinCosts, CabacEncoder, MbPart, SliceKind};
+use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Result, code_intra_4x4};
 use crate::macroblock::{
@@ -1341,10 +1341,13 @@ fn write_coded(
 ) {
     let index = row * params.mb_cols + col;
     let nb = Neighbours::of(mbs, params.mb_cols, col, row);
-    let info = write_macroblock(cabac, slice, coded, &nb, qp, mb_qp);
-    // end_of_slice_flag (§7.3.4): the single slice ends after the last
-    // macroblock of the picture.
-    cabac.encode_terminate(index + 1 == params.mb_count());
+    let info = cabac.write(|writer| {
+        let info = write_macroblock(writer, slice, coded, &nb, qp, mb_qp);
+        // end_of_slice_flag (§7.3.4): the single slice ends after the last
+        // macroblock of the picture.
+        writer.encode_terminate(index + 1 == params.mb_count());
+        info
+    });
     mbs[index] = Some(info);
 }
 

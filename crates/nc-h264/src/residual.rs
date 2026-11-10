@@ -2,8 +2,120 @@
 //! §7.3.5.3.3) with the context index derivations of §9.3.3.1.1.9 and
 //! §9.3.3.1.3.
 
-use crate::cabac::BinSink;
-use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8};
+use crate::cabac::{BinRun, BinSink};
+use crate::tables::{LAST_CTX_INC_8X8, SIGNIFICANT_CTX_INC_8X8, ZIGZAG_4X4, ZIGZAG_8X8};
+
+/// A coefficient scan (H.264 §8.5.6, §8.5.7) prepared for the residual
+/// writers: they find a block's coded levels from a bit mask of its non-zero
+/// raster positions (computed without the scan) and visit only those, instead
+/// of reading every position in scan order (finding the last level that way
+/// was a third of the residual writer: Jetson instructions -1.9% on crowd).
+#[derive(Debug)]
+pub struct Scan {
+    /// Raster position of each scan index.
+    order: &'static [usize],
+    /// Scan index of each raster position (only those in `covered`).
+    index: [u8; MAX_COEFFS],
+    /// Raster positions the scan visits, one bit each.
+    covered: u64,
+}
+
+/// Coefficients of the largest block (8x8).
+const MAX_COEFFS: usize = 64;
+
+impl Scan {
+    const fn new(order: &'static [usize]) -> Self {
+        let mut index = [0; MAX_COEFFS];
+        let mut covered = 0;
+        let mut i = 0;
+        while i < order.len() {
+            index[order[i]] = i as u8;
+            covered |= 1 << order[i];
+            i += 1;
+        }
+        Self {
+            order,
+            index,
+            covered,
+        }
+    }
+
+    /// Number of coefficients the scan visits (`maxNumCoeff`).
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    /// The raster position of scan index `i`.
+    pub fn position(&self, i: usize) -> usize {
+        self.order[i]
+    }
+
+    /// The non-zero levels of `levels` (raster order) as a mask over scan
+    /// indices: bit `i` is set when the level at scan index `i` is non-zero.
+    #[inline]
+    fn significance<const N: usize>(&self, levels: &[i32; N]) -> u64 {
+        // Only the non-zero positions, few at our rates, are mapped to scan
+        // indices.
+        // Many blocks are empty: one vectorised OR settles those.
+        if levels.iter().fold(0, |any, &level| any | level) == 0 {
+            return 0;
+        }
+        let mut significant = 0;
+        let mut rest = nonzero_mask(levels) & self.covered;
+        while rest != 0 {
+            let pos = rest.trailing_zeros() as usize % MAX_COEFFS;
+            significant |= 1 << self.index[pos];
+            rest &= rest - 1;
+        }
+        significant
+    }
+}
+
+/// Bit `pos` set where `levels[pos]` is non-zero (at most 64 levels).
+#[inline]
+fn nonzero_mask<const N: usize>(levels: &[i32; N]) -> u64 {
+    // Whole rows of 16 as a sum of distinct lane bits, which vectorises
+    // (compare, mask, horizontal add); a shorter block bit by bit.
+    let (rows, rest) = levels.as_chunks::<ROW>();
+    let mut mask = 0;
+    for (r, row) in rows.iter().enumerate() {
+        let bits: u32 = row
+            .iter()
+            .zip(LANE_BITS)
+            .map(|(&level, bit)| if level != 0 { bit } else { 0 })
+            .sum();
+        mask |= u64::from(bits) << (r * ROW);
+    }
+    for (i, &level) in rest.iter().enumerate() {
+        mask |= u64::from(level != 0) << (rows.len() * ROW + i);
+    }
+    mask
+}
+
+/// Levels per row of [`nonzero_mask`].
+const ROW: usize = 16;
+/// The bit of each level of a row.
+const LANE_BITS: [u32; ROW] = {
+    let mut bits = [0; ROW];
+    let mut i = 0;
+    while i < ROW {
+        bits[i] = 1 << i;
+        i += 1;
+    }
+    bits
+};
+
+/// The 4x4 frame zig-zag scan (all 16 coefficients).
+pub static SCAN_4X4: Scan = Scan::new(&ZIGZAG_4X4);
+/// The 4x4 zig-zag scan without the DC (`Intra16x16ACLevel`,
+/// `ChromaACLevel`: scan positions 1..=15).
+pub static SCAN_4X4_AC: Scan = Scan::new(ZIGZAG_4X4_AC);
+/// The 2x2 chroma DC block of 4:2:0, in raster order (§8.5.11.1).
+pub static SCAN_CHROMA_DC: Scan = Scan::new(&[0, 1, 2, 3]);
+/// The 8x8 frame zig-zag scan.
+pub static SCAN_8X8: Scan = Scan::new(&ZIGZAG_8X8);
+
+const ZIGZAG_4X4_AC: &[usize] = ZIGZAG_4X4.split_at(1).1;
 
 /// `ctxBlockCat` (H.264 Table 9-42) of the block kinds used so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,34 +181,41 @@ const LEVEL_PREFIX_MAX: u32 = 14;
 
 /// Write `coded_block_flag` and, if set, the significance map and levels of
 /// one 4x4-transform block (or DC block). The block's levels in coding order
-/// are `levels[scan[i]]`, with exactly `cat.max_num_coeff()` scan entries
-/// (no scan arrays are built: the levels are read in place);
+/// are `levels[scan.position(i)]`, with exactly `cat.max_num_coeff()` scan
+/// entries (no scan arrays are built: the levels are read in place);
 /// `cbf_ctx_inc` is the `coded_block_flag` context increment from the
 /// neighbouring blocks (§9.3.3.1.1.9). Returns the `coded_block_flag` written.
-pub fn write_residual_block(
+pub fn write_residual_block<const N: usize>(
     cabac: &mut impl BinSink,
     cat: BlockCat,
-    levels: &[i32],
-    scan: &[usize],
+    levels: &[i32; N],
+    scan: &Scan,
     cbf_ctx_inc: usize,
 ) -> bool {
     debug_assert_eq!(scan.len(), cat.max_num_coeff());
-    let last = scan.iter().rposition(|&pos| levels[pos] != 0);
+    let significant = scan.significance(levels);
     cabac.encode_decision(
         CODED_BLOCK_FLAG_OFFSET + cat.cbf_offset() + cbf_ctx_inc,
-        last.is_some(),
+        significant != 0,
     );
-    let Some(last) = last else {
+    if significant == 0 {
         return false;
-    };
+    }
     let contexts = LevelContexts {
         significant: SIGNIFICANT_COEFF_OFFSET + cat.significance_offset(),
         last: LAST_SIGNIFICANT_COEFF_OFFSET + cat.significance_offset(),
         level: COEFF_ABS_LEVEL_OFFSET + cat.level_offset(),
         gt1_cap: if cat == BlockCat::ChromaDc { 3 } else { 4 },
     };
-    let inc = |i: usize| significance_ctx_inc(cat, i);
-    write_significance_and_levels(cabac, levels, scan, last, &contexts, inc, inc);
+    let inc = move |i: usize| significance_ctx_inc(cat, i);
+    cabac.code_run(SignificanceAndLevels {
+        levels,
+        scan,
+        significant,
+        contexts,
+        significant_inc: inc,
+        last_inc: inc,
+    });
     true
 }
 
@@ -109,27 +228,24 @@ const COEFF_ABS_LEVEL_8X8_OFFSET: usize = 426;
 
 /// Write the significance map and levels of one 8x8 luma block
 /// (`ctxBlockCat` 5). `levels` are its 64 levels in raster order, at least
-/// one of them non-zero; they are coded in `scan` order.
-pub fn write_luma_8x8_block(cabac: &mut impl BinSink, levels: &[i32; 64], scan: &[usize; 64]) {
-    let last = scan
-        .iter()
-        .rposition(|&pos| levels[pos] != 0)
-        .expect("a coded 8x8 block has a non-zero level");
+/// one of them non-zero; they are coded in zig-zag order.
+pub fn write_luma_8x8_block(cabac: &mut impl BinSink, levels: &[i32; 64]) {
+    let significant = SCAN_8X8.significance(levels);
+    assert_ne!(significant, 0, "a coded 8x8 block has a non-zero level");
     let contexts = LevelContexts {
         significant: SIGNIFICANT_COEFF_8X8_OFFSET,
         last: LAST_SIGNIFICANT_COEFF_8X8_OFFSET,
         level: COEFF_ABS_LEVEL_8X8_OFFSET,
         gt1_cap: 4,
     };
-    write_significance_and_levels(
-        cabac,
+    cabac.code_run(SignificanceAndLevels {
         levels,
-        scan,
-        last,
-        &contexts,
-        |i| usize::from(SIGNIFICANT_CTX_INC_8X8[i]),
-        |i| usize::from(LAST_CTX_INC_8X8[i]),
-    );
+        scan: &SCAN_8X8,
+        significant,
+        contexts,
+        significant_inc: |i| usize::from(SIGNIFICANT_CTX_INC_8X8[i]),
+        last_inc: |i| usize::from(LAST_CTX_INC_8X8[i]),
+    });
 }
 
 /// Context bases of one block's significance map and levels.
@@ -144,66 +260,81 @@ struct LevelContexts {
     gt1_cap: usize,
 }
 
-/// Significance map (scan order, `last` = index of the last non-zero level)
-/// and then the levels in reverse scan order (§7.3.5.3.3, §9.3.3.1.3).
-fn write_significance_and_levels(
-    cabac: &mut impl BinSink,
-    levels: &[i32],
-    scan: &[usize],
-    last: usize,
-    contexts: &LevelContexts,
-    significant_inc: impl Fn(usize) -> usize,
-    last_inc: impl Fn(usize) -> usize,
-) {
-    // The flags of the final position are never coded (it is significant if
-    // the scan gets that far).
-    for (i, &pos) in scan.iter().enumerate().take(scan.len() - 1) {
-        let c = levels[pos];
-        cabac.encode_decision(contexts.significant + significant_inc(i), c != 0);
-        if c != 0 {
-            let is_last = i == last;
-            cabac.encode_decision(contexts.last + last_inc(i), is_last);
-            if is_last {
-                break;
+/// The significance map of one block (scan order; bit `i` of `significant`
+/// is set when scan index `i` holds a non-zero level, at least one is) and
+/// then its levels in reverse scan order (§7.3.5.3.3, §9.3.3.1.3), with the
+/// ctxIdxInc of the flags by scan index.
+struct SignificanceAndLevels<'a, F, G> {
+    levels: &'a [i32],
+    scan: &'a Scan,
+    significant: u64,
+    contexts: LevelContexts,
+    significant_inc: F,
+    last_inc: G,
+}
+
+impl<F: Fn(usize) -> usize, G: Fn(usize) -> usize> BinRun for SignificanceAndLevels<'_, F, G> {
+    type Output = ();
+
+    fn code(self, cabac: &mut impl BinSink) {
+        let Self {
+            levels,
+            scan,
+            significant,
+            contexts,
+            significant_inc,
+            last_inc,
+        } = self;
+        let last = (u64::BITS - 1 - significant.leading_zeros()) as usize;
+        for i in 0..last {
+            let coded = (significant >> i) & 1 != 0;
+            cabac.encode_decision(contexts.significant + significant_inc(i), coded);
+            if coded {
+                cabac.encode_decision(contexts.last + last_inc(i), false);
             }
         }
-    }
-
-    let mut num_eq1 = 0usize;
-    let mut num_gt1 = 0usize;
-    for c in scan[..=last]
-        .iter()
-        .rev()
-        .map(|&pos| levels[pos])
-        .filter(|&c| c != 0)
-    {
-        let abs_minus1 = c.unsigned_abs() - 1;
-        let first_inc = if num_gt1 != 0 {
-            0
-        } else {
-            (1 + num_eq1).min(4)
-        };
-        let rest_inc = 5 + num_gt1.min(contexts.gt1_cap);
-
-        let prefix = abs_minus1.min(LEVEL_PREFIX_MAX);
-        cabac.encode_decision(contexts.level + first_inc, prefix > 0);
-        if prefix > 0 {
-            for _ in 1..prefix {
-                cabac.encode_decision(contexts.level + rest_inc, true);
-            }
-            if prefix < LEVEL_PREFIX_MAX {
-                cabac.encode_decision(contexts.level + rest_inc, false);
-            }
+        // The flags of the final scan position are never coded (it is
+        // significant if the scan gets that far).
+        if last + 1 < scan.len() {
+            cabac.encode_decision(contexts.significant + significant_inc(last), true);
+            cabac.encode_decision(contexts.last + last_inc(last), true);
         }
-        if abs_minus1 >= LEVEL_PREFIX_MAX {
-            write_exp_golomb_bypass(cabac, abs_minus1 - LEVEL_PREFIX_MAX);
-        }
-        cabac.encode_bypass(c < 0); // coeff_sign_flag
 
-        if abs_minus1 == 0 {
-            num_eq1 += 1;
-        } else {
-            num_gt1 += 1;
+        let mut num_eq1 = 0usize;
+        let mut num_gt1 = 0usize;
+        let mut rest = significant;
+        while rest != 0 {
+            let i = (u64::BITS - 1 - rest.leading_zeros()) as usize;
+            rest ^= 1 << i;
+            let c = levels[scan.position(i)];
+            let abs_minus1 = c.unsigned_abs() - 1;
+            let first_inc = if num_gt1 != 0 {
+                0
+            } else {
+                (1 + num_eq1).min(4)
+            };
+            let rest_inc = 5 + num_gt1.min(contexts.gt1_cap);
+
+            let prefix = abs_minus1.min(LEVEL_PREFIX_MAX);
+            cabac.encode_decision(contexts.level + first_inc, prefix > 0);
+            if prefix > 0 {
+                for _ in 1..prefix {
+                    cabac.encode_decision(contexts.level + rest_inc, true);
+                }
+                if prefix < LEVEL_PREFIX_MAX {
+                    cabac.encode_decision(contexts.level + rest_inc, false);
+                }
+            }
+            if abs_minus1 >= LEVEL_PREFIX_MAX {
+                write_exp_golomb_bypass(cabac, abs_minus1 - LEVEL_PREFIX_MAX);
+            }
+            cabac.encode_bypass(c < 0); // coeff_sign_flag
+
+            if abs_minus1 == 0 {
+                num_eq1 += 1;
+            } else {
+                num_gt1 += 1;
+            }
         }
     }
 }

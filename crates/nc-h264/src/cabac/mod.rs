@@ -11,6 +11,9 @@
 //! literal flowcharts, which `reference.rs` keeps for the fuzz test below.
 //! It is appended to a [`BitWriter`] that already holds the slice header and
 //! `cabac_alignment_one_bit`s.
+//!
+//! Macroblocks are coded through a [`CabacWriter`], which holds the coder's
+//! registers by value and borrows the contexts and the output.
 
 use nc_common::BitWriter;
 
@@ -92,10 +95,30 @@ pub trait BinSink {
     /// The bins that follow belong to `part` (only counters care).
     #[inline]
     fn begin_part(&mut self, _part: MbPart) {}
+    /// Code `run` (e.g. one block's levels) from a local copy of the
+    /// sink's state where that keeps it in machine registers (see
+    /// [`CabacWriter`]).
+    #[inline]
+    fn code_run<T: BinRun>(&mut self, run: T) -> T::Output
+    where
+        Self: Sized,
+    {
+        run.code(self)
+    }
+}
+
+/// A run of bins written to whatever sink [`BinSink::code_run`] hands it.
+pub trait BinRun {
+    /// What the run returns.
+    type Output;
+    /// Write the run's bins to `sink`.
+    fn code(self, sink: &mut impl BinSink) -> Self::Output;
 }
 
 /// `codIRange` below this value triggers renormalisation (§9.3.4.3).
 pub(crate) const RENORM_THRESHOLD: u32 = 256;
+/// Leading zeros of a renormalised `codIRange` (256..=510) as a `u32`.
+const RANGE_LEADING_ZEROS: u32 = u32::BITS - 9;
 /// The two halves of the 10-bit `codILow` register.
 #[cfg(test)]
 pub(crate) const QUARTER: u32 = 256;
@@ -194,26 +217,16 @@ impl Context {
 }
 
 impl BinSink for CabacEncoder {
-    #[allow(
-        clippy::inline_always,
-        reason = "once per bin: the hot path of the entropy coder"
-    )]
-    #[inline(always)]
     fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
-        Self::encode_decision(self, ctx_idx, bin);
+        self.write(|writer| writer.encode_decision(ctx_idx, bin));
     }
 
-    #[allow(
-        clippy::inline_always,
-        reason = "once per bin: the hot path of the entropy coder"
-    )]
-    #[inline(always)]
     fn encode_bypass(&mut self, bin: bool) {
-        Self::encode_bypass(self, bin);
+        self.write(|writer| writer.encode_bypass(bin));
     }
 
     fn encode_terminate(&mut self, bin: bool) {
-        Self::encode_terminate(self, bin);
+        self.write(|writer| writer.encode_terminate(bin));
     }
 }
 
@@ -224,6 +237,17 @@ const LOW_BITS: i32 = 10;
 #[derive(Debug)]
 pub struct CabacEncoder {
     contexts: [Context; CONTEXT_COUNT],
+    registers: Registers,
+    out: Output,
+}
+
+/// The arithmetic coder's registers. They are copied into a
+/// [`CabacWriter`] for each macroblock, and into a local writer for each
+/// block's levels ([`BinSink::code_run`]), where the compiler can keep them
+/// in machine registers; reached through the encoder, every bin loaded and
+/// stored them (Jetson cycles -1.0% on crowd).
+#[derive(Debug, Clone, Copy)]
+struct Registers {
     /// The spec's `codILow` in bits 9..0, preceded by `queue + 8` code
     /// bits that are not written yet (plus a possible carry above them).
     low: u32,
@@ -231,12 +255,18 @@ pub struct CabacEncoder {
     /// Code bits waiting in `low`, minus 8: a byte is written when it
     /// reaches 0. Starts at -9, which drops the spec's suppressed first bit.
     queue: i32,
+}
+
+/// The slice data written so far.
+#[derive(Debug)]
+struct Output {
     /// `0xff` bytes held back until it is known whether a carry turns them
     /// into `0x00`s (and increments the byte before them).
     outstanding: u32,
     /// Slice data bytes written so far.
     bytes: Vec<u8>,
-    out: BitWriter,
+    /// The slice header, before the slice data.
+    header: BitWriter,
 }
 
 impl CabacEncoder {
@@ -256,12 +286,16 @@ impl CabacEncoder {
         // §9.3.1.2: initialisation of the arithmetic encoding engine.
         Self {
             contexts,
-            low: 0,
-            range: 510,
-            queue: -9,
-            outstanding: 0,
-            bytes: Vec::with_capacity(4096),
-            out,
+            registers: Registers {
+                low: 0,
+                range: 510,
+                queue: -9,
+            },
+            out: Output {
+                outstanding: 0,
+                bytes: Vec::with_capacity(4096),
+                header: out,
+            },
         }
     }
 
@@ -270,24 +304,81 @@ impl CabacEncoder {
         BitCounter::new(&self.contexts, costs)
     }
 
+    /// Code the bins `f` writes (e.g. one macroblock's) through a
+    /// [`CabacWriter`].
+    pub fn write<R>(&mut self, f: impl FnOnce(&mut CabacWriter<'_>) -> R) -> R {
+        let mut writer = CabacWriter {
+            registers: self.registers,
+            contexts: &mut self.contexts,
+            out: &mut self.out,
+        };
+        let result = f(&mut writer);
+        self.registers = writer.registers;
+        result
+    }
+
+    /// End the slice data: byte-align with zero bits (the stop bit was
+    /// written by the final `encode_terminate(true)`) and return the RBSP.
+    pub fn finish(self) -> Vec<u8> {
+        let Output {
+            bytes, mut header, ..
+        } = self.out;
+        header.put_bytes(&bytes);
+        header.byte_align_zero();
+        header.into_bytes()
+    }
+}
+
+/// The encoder while it codes a run of bins: its registers by value (so
+/// that they stay in machine registers), its contexts and output borrowed.
+#[derive(Debug)]
+pub struct CabacWriter<'a> {
+    registers: Registers,
+    contexts: &'a mut [Context; CONTEXT_COUNT],
+    out: &'a mut Output,
+}
+
+impl BinSink for CabacWriter<'_> {
+    /// The registers of a writer reached through a reference stay in memory
+    /// (loaded and stored around every bin); a local writer's do not.
+    #[inline]
+    fn code_run<T: BinRun>(&mut self, run: T) -> T::Output {
+        let mut local = CabacWriter {
+            registers: self.registers,
+            contexts: &mut *self.contexts,
+            out: &mut *self.out,
+        };
+        let result = run.code(&mut local);
+        self.registers = local.registers;
+        result
+    }
+
     /// `EncodeDecision` (§9.3.4.2) of `bin` with context `ctx_idx`.
     #[allow(
         clippy::inline_always,
         reason = "once per bin: the hot path of the entropy coder"
     )]
     #[inline(always)]
-    pub fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
+    fn encode_decision(&mut self, ctx_idx: usize, bin: bool) {
         let ctx = &mut self.contexts[ctx_idx];
-        let range_lps = ctx.range_lps((self.range >> 6) as usize);
-        self.range -= range_lps;
-        if bin != ctx.val_mps() {
-            self.low += self.range;
-            self.range = range_lps;
-        }
+        let r = &mut self.registers;
+        let range_lps = ctx.range_lps((r.range >> 6) as usize);
+        let range_mps = r.range - range_lps;
+        // Branch-free: whether a bin is the MPS is close to a coin toss for
+        // the significance and level bins, so selects beat a branch.
+        let is_lps = bin != ctx.val_mps();
+        r.low += if is_lps { range_mps } else { 0 };
+        r.range = if is_lps { range_lps } else { range_mps };
         *ctx = ctx.next(bin);
-        // Most MPS bins leave the range at 256 or above: no renormalisation.
-        if self.range < RENORM_THRESHOLD {
-            self.renormalize();
+        // `RenormE` (§9.3.4.3) unconditionally: the range stays below 512,
+        // so its leading zeros beyond 23 are the shift, 0 when it is at
+        // least 256 (most MPS bins).
+        let shift = r.range.leading_zeros() - RANGE_LEADING_ZEROS;
+        r.range <<= shift;
+        r.low <<= shift;
+        r.queue += shift as i32;
+        if r.queue >= 0 {
+            (r.low, r.queue) = self.out.put_byte(r.low, r.queue);
         }
     }
 
@@ -297,96 +388,93 @@ impl CabacEncoder {
         reason = "once per bin: the hot path of the entropy coder"
     )]
     #[inline(always)]
-    pub fn encode_bypass(&mut self, bin: bool) {
-        self.low <<= 1;
+    fn encode_bypass(&mut self, bin: bool) {
+        let r = &mut self.registers;
+        r.low <<= 1;
         if bin {
-            self.low += self.range;
+            r.low += r.range;
         }
-        self.queue += 1;
-        if self.queue >= 0 {
-            self.put_byte();
+        r.queue += 1;
+        if r.queue >= 0 {
+            (r.low, r.queue) = self.out.put_byte(r.low, r.queue);
         }
     }
 
     /// `EncodeTerminate` (§9.3.4.5) of `bin` (ctxIdx 276). A `true` bin ends
     /// the slice and flushes the engine; the flush writes the
     /// `rbsp_stop_one_bit` itself.
-    pub fn encode_terminate(&mut self, bin: bool) {
-        self.range -= 2;
+    fn encode_terminate(&mut self, bin: bool) {
+        let r = &mut self.registers;
+        r.range -= 2;
         if bin {
-            self.low += self.range;
+            r.low += r.range;
             self.flush();
-        } else if self.range < RENORM_THRESHOLD {
+        } else if r.range < RENORM_THRESHOLD {
             // As for decisions: a range of 256 or more needs no
             // renormalisation (one end_of_slice_flag per macroblock).
-            self.renormalize();
+            self.registers = self.out.renormalize(self.registers);
         }
     }
+}
 
-    /// End the slice data: byte-align with zero bits (the stop bit was
-    /// written by the final `encode_terminate(true)`) and return the RBSP.
-    pub fn finish(mut self) -> Vec<u8> {
-        self.out.put_bytes(&self.bytes);
-        self.out.byte_align_zero();
-        self.out.into_bytes()
-    }
-
+impl CabacWriter<'_> {
     /// `EncodeFlush` (§9.3.4.5): `codIRange = 2`, `RenormE` (a shift by 7),
     /// then `PutBit(codILow >> 9 & 1)` and `WriteBits(((codILow >> 7) & 3) |
     /// 1, 2)`. In this layout that writes every code bit down to bit 7 of
     /// `low`, with bit 7 forced to 1 (the `rbsp_stop_one_bit`); the bits
     /// below are dropped and the last byte is padded with zeros.
     fn flush(&mut self) {
-        self.range = 2;
-        self.renormalize();
-        let low = (self.low | 0x80) >> 7;
+        self.registers.range = 2;
+        let r = self.out.renormalize(self.registers);
+        self.registers = r;
+        let low = (r.low | 0x80) >> 7;
         // `low` now holds the remaining code bits (`queue + 11` of them)
         // with a possible carry above.
-        let count = (self.queue + LOW_BITS + 1) as u32;
-        self.resolve(low >> count);
+        let count = (r.queue + LOW_BITS + 1) as u32;
+        let out = &mut *self.out;
+        out.resolve(low >> count);
         let pad = (8 - count % 8) % 8;
         let mut bits = u64::from(low & ((1 << count) - 1)) << pad;
         let mut remaining = count + pad;
         while remaining > 0 {
             remaining -= 8;
-            self.bytes.push((bits >> remaining) as u8);
+            out.bytes.push((bits >> remaining) as u8);
             bits &= (1 << remaining) - 1;
         }
     }
+}
 
+impl Output {
     /// `RenormE` (§9.3.4.3) in one step: `codIRange` is doubled until it is
     /// at least 256, i.e. shifted by the number of leading zeros it has
     /// beyond the 9-bit range.
-    #[allow(
-        clippy::inline_always,
-        reason = "once per bin: the hot path of the entropy coder"
-    )]
-    #[inline(always)]
-    fn renormalize(&mut self) {
-        let shift = self.range.leading_zeros().saturating_sub(23);
-        self.range <<= shift;
-        self.low <<= shift;
-        self.queue += shift as i32;
-        if self.queue >= 0 {
-            self.put_byte();
+    fn renormalize(&mut self, mut r: Registers) -> Registers {
+        let shift = r.range.leading_zeros().saturating_sub(RANGE_LEADING_ZEROS);
+        r.range <<= shift;
+        r.low <<= shift;
+        r.queue += shift as i32;
+        if r.queue >= 0 {
+            (r.low, r.queue) = self.put_byte(r.low, r.queue);
         }
+        r
     }
 
     /// Write the top 8 code bits of `low` (resolving a carry into what was
-    /// written before) once there are at least 8 of them. Out of line: it
-    /// runs about once per 8 code bits.
+    /// written before) once there are at least 8 of them, and return the
+    /// new `(low, queue)`. Out of line: it runs about once per 8 code bits.
+    /// The registers go by value (not as one struct, which would be passed
+    /// through memory), so that the callers keep them in machine registers.
     #[inline(never)]
-    fn put_byte(&mut self) {
-        let shift = self.queue + LOW_BITS;
-        let out = self.low >> shift;
-        self.low &= (1 << shift) - 1;
-        self.queue -= 8;
+    fn put_byte(&mut self, low: u32, queue: i32) -> (u32, i32) {
+        let shift = queue + LOW_BITS;
+        let out = low >> shift;
         if out & 0xff == 0xff {
             self.outstanding += 1;
         } else {
             self.resolve(out >> 8);
             self.bytes.push(out as u8);
         }
+        (low & ((1 << shift) - 1), queue - 8)
     }
 
     /// Settle held-back bytes: add `carry` (0 or 1) to the last written byte

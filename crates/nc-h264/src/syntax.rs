@@ -19,8 +19,9 @@ use crate::mbinfo::{MbInfo, MbKind, MbPartition, Neighbours};
 use crate::mbqp::{QpTracker, delta_bin_ctx, mapped_delta};
 use crate::mvpred::predict_mv;
 use crate::predict::ChromaMode;
-use crate::residual::{BlockCat, write_luma_8x8_block, write_residual_block};
-use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
+use crate::residual::{
+    BlockCat, SCAN_4X4, SCAN_4X4_AC, SCAN_CHROMA_DC, write_luma_8x8_block, write_residual_block,
+};
 
 /// ctxIdxOffset values (Table 9-34).
 const MB_TYPE_I_CTX: usize = 3; // mb_type, I slice
@@ -505,9 +506,6 @@ fn cond_term(
 }
 
 /// `residual()` (§7.3.5.3): luma, then chroma DC, then chroma AC.
-/// Coding order of the 2x2 chroma DC levels (raster, §8.5.11.1).
-const CHROMA_DC_SCAN: [usize; 4] = [0, 1, 2, 3];
-
 fn write_residual(
     cabac: &mut impl BinSink,
     res: &Residual,
@@ -520,13 +518,8 @@ fn write_residual(
         let coded_dc = |m: &MbInfo| m.is_intra() && m.luma_dc_coded;
         let a = cond_term(nb.left, true, coded_dc);
         let b = cond_term(nb.above, true, coded_dc);
-        info.luma_dc_coded = write_residual_block(
-            cabac,
-            BlockCat::LumaDc,
-            &res.luma_dc,
-            &ZIGZAG_4X4,
-            a + 2 * b,
-        );
+        info.luma_dc_coded =
+            write_residual_block(cabac, BlockCat::LumaDc, &res.luma_dc, &SCAN_4X4, a + 2 * b);
     }
     for b8 in 0..4 {
         if (res.cbp_luma >> b8) & 1 == 0 {
@@ -535,7 +528,7 @@ fn write_residual(
         cabac.begin_part(MbPart::Luma8x8(b8 as u8));
         if res.kind == ResidualKind::Inter8x8 {
             let block = &res.luma_8x8[b8];
-            write_luma_8x8_block(cabac, block, &ZIGZAG_8X8);
+            write_luma_8x8_block(cabac, block);
             for blk in blocks_of_8x8(b8) {
                 info.luma_coded |= 1 << blk;
             }
@@ -555,9 +548,9 @@ fn write_residual(
             };
             let block = &res.luma[blk];
             let coded = if intra16 {
-                write_residual_block(cabac, BlockCat::LumaAc, block, &ZIGZAG_4X4[1..], a + 2 * b)
+                write_residual_block(cabac, BlockCat::LumaAc, block, &SCAN_4X4_AC, a + 2 * b)
             } else {
-                write_residual_block(cabac, BlockCat::Luma4x4, block, &ZIGZAG_4X4, a + 2 * b)
+                write_residual_block(cabac, BlockCat::Luma4x4, block, &SCAN_4X4, a + 2 * b)
             };
             if coded {
                 info.luma_coded |= 1 << blk;
@@ -577,7 +570,7 @@ fn write_residual(
             cabac,
             BlockCat::ChromaDc,
             &res.chroma_dc[c],
-            &CHROMA_DC_SCAN,
+            &SCAN_CHROMA_DC,
             a + 2 * b,
         );
     }
@@ -599,13 +592,7 @@ fn write_residual(
                 cond_term(nb.above, intra, |m| flag(m.chroma_ac_coded[c], bx, 1))
             };
             let block = &res.chroma_ac[c][blk];
-            if write_residual_block(
-                cabac,
-                BlockCat::ChromaAc,
-                block,
-                &ZIGZAG_4X4[1..],
-                a + 2 * b,
-            ) {
+            if write_residual_block(cabac, BlockCat::ChromaAc, block, &SCAN_4X4_AC, a + 2 * b) {
                 info.chroma_ac_coded[c] |= 1 << blk;
             }
         }

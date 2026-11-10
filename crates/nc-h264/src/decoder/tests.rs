@@ -196,7 +196,7 @@ fn decode_external_standard_fixture() {
 
 #[test]
 fn independent_cabac_decodes_decisions_bypass_and_termination() {
-    use crate::cabac::{CabacEncoder, SliceKind};
+    use crate::cabac::{BinSink, CabacEncoder, SliceKind};
     use nc_common::BitWriter;
     let kinds = [
         (SliceKind::I, SliceType::I, 0),

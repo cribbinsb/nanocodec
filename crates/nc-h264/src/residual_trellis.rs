@@ -285,7 +285,7 @@ impl TrellisQuantizer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{write_luma_8x8_block, write_residual_block};
+    use super::super::{SCAN_4X4, SCAN_4X4_AC, write_luma_8x8_block, write_residual_block};
     use super::*;
     use crate::cabac::{BinCosts, CabacEncoder, SliceKind};
     use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
@@ -334,13 +334,17 @@ mod tests {
                 levels[scan[1]] = 3;
                 let mut counter = cabac.bit_counter(&costs);
                 match block {
-                    TrellisBlock::Luma8x8 => write_luma_8x8_block(
-                        &mut counter,
-                        levels.as_slice().try_into().unwrap(),
-                        &ZIGZAG_8X8,
-                    ),
+                    TrellisBlock::Luma8x8 => {
+                        write_luma_8x8_block(&mut counter, levels.as_slice().try_into().unwrap());
+                    }
                     TrellisBlock::Small { cat, cbf_ctx_inc } => {
-                        write_residual_block(&mut counter, cat, &levels, scan, cbf_ctx_inc);
+                        let scan = if cat == BlockCat::ChromaAc {
+                            &SCAN_4X4_AC
+                        } else {
+                            &SCAN_4X4
+                        };
+                        let levels: &[i32; 16] = levels.as_slice().try_into().unwrap();
+                        write_residual_block(&mut counter, cat, levels, scan, cbf_ctx_inc);
                     }
                 }
                 let expected = counter.bits();
