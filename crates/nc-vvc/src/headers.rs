@@ -12,8 +12,6 @@ pub(crate) const MIN_CTU_LOG2: u8 = 5;
 /// log2 of `MinQtSizeY` (8x8): with multi-type trees off, the smallest
 /// node, which carries no `split_cu_flag` (§7.3.11.4).
 pub(crate) const MIN_QT_LOG2: u8 = 3;
-/// log2 of `MinCbSizeY` (4x4, `sps_log2_min_luma_coding_block_size_minus2` 0).
-const MIN_CB_LOG2: u8 = 2;
 /// log2 of the CTU sizes we code: 32x32 and 64x64.
 pub(crate) const CTU_LOG2_RANGE: std::ops::RangeInclusive<u8> = MIN_CTU_LOG2..=6;
 /// §7.4.3.4: `pps_pic_width/height_in_luma_samples` are multiples of
@@ -143,12 +141,13 @@ pub(crate) fn sps_head(geometry: &Geometry) -> BitWriter {
     w.put_ue(1); // current picture plus one reference in DPB
     w.put_ue(0); // max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
-    w.put_ue(u32::from(MIN_CB_LOG2 - 2)); // min CB 4x4
+    let min_cb_log2 = partitioning.min_cb_log2;
+    w.put_ue(u32::from(min_cb_log2 - 2)); // sps_log2_min_luma_coding_block_size_minus2
     w.put_bit(false); // partition override
-    w.put_ue(u32::from(MIN_QT_LOG2 - MIN_CB_LOG2)); // min QT 8x8
+    w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // min QT 8x8
     w.put_ue(0); // intra MTT depth
     w.put_bit(false); // dual tree
-    w.put_ue(u32::from(MIN_QT_LOG2 - MIN_CB_LOG2)); // inter min QT 8x8
+    w.put_ue(u32::from(MIN_QT_LOG2 - min_cb_log2)); // inter min QT 8x8
     write_inter_partitioning(&mut w, partitioning);
     write_after_partitioning(&mut w, ctu_log2);
     w
@@ -180,16 +179,15 @@ fn write_inter_partitioning(w: &mut BitWriter, partitioning: Partitioning) {
     }
 }
 
-/// Bits of [`sps_head`] before the inter slices' partitioning fields, for
-/// a geometry of `geometry`'s visible, coded and CTU sizes.
+/// Bits of [`sps_head`] of `geometry` before the inter slices'
+/// multi-type tree fields.
 pub(crate) fn sps_bits_before_partitioning(geometry: &Geometry) -> usize {
-    let quadtree = geometry.with_partitioning(Partitioning::QUADTREE);
     let mut fields = BitWriter::new();
-    write_inter_partitioning(&mut fields, Partitioning::QUADTREE);
+    write_inter_partitioning(&mut fields, geometry.partitioning);
     // Everything after the fields is the same for every partitioning.
     let mut after = BitWriter::new();
-    write_after_partitioning(&mut after, quadtree.ctu_log2);
-    sps_head(&quadtree).bit_len() - fields.bit_len() - after.bit_len()
+    write_after_partitioning(&mut after, geometry.ctu_log2);
+    sps_head(geometry).bit_len() - fields.bit_len() - after.bit_len()
 }
 
 /// The SPS's fixed tool flags after the chroma QP table, up to the VUI flag.

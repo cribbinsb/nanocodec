@@ -737,7 +737,7 @@ impl VvcBackend {
         let limits = if self.inter {
             self.geometry.partitioning
         } else {
-            crate::coding_tree::Partitioning::QUADTREE
+            self.geometry.partitioning.intra()
         };
         let picture = (self.geometry.coded_width, self.geometry.coded_height);
         let allowed = Allowed::of(&node, limits, picture);

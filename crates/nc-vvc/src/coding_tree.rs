@@ -25,6 +25,9 @@ pub(crate) struct Partitioning {
     pub bt_diff: u8,
     /// `sps_log2_diff_max_tt_min_qt_inter_slice`.
     pub tt_diff: u8,
+    /// log2 of `MinCbSizeY` (`sps_log2_min_luma_coding_block_size_minus2`
+    /// + 2), for both slice types.
+    pub min_cb_log2: u8,
 }
 
 impl Partitioning {
@@ -33,6 +36,7 @@ impl Partitioning {
         mtt_depth: 0,
         bt_diff: 0,
         tt_diff: 0,
+        min_cb_log2: QUADTREE_MIN_CB_LOG2,
     };
 
     /// The configuration of `vvc.mtt` `mode` (0 quadtree, 1 binary, 2
@@ -40,6 +44,9 @@ impl Partitioning {
     /// `ctu_log2`: splits up to the CTU size (§7.4.3.4 bounds the
     /// differences by `CtbLog2SizeY` − `MinQtLog2SizeInterY`), and
     /// `MaxTtSizeY` = `MinQtSizeY` rules every ternary split out of mode 1.
+    /// With a multi-type tree `MinCbSizeY` is 8 (our smallest CU anyway):
+    /// at 4, 8x8 nodes would code a `split_cu_flag` for binary splits we
+    /// never make.
     pub(crate) fn of_mode(mode: u8, ctu_log2: u8) -> Self {
         let largest = ctu_log2 - headers::MIN_QT_LOG2;
         match mode {
@@ -48,18 +55,25 @@ impl Partitioning {
                 mtt_depth: 1,
                 bt_diff: largest,
                 tt_diff: 0,
+                min_cb_log2: MTT_MIN_CB_LOG2,
             },
             _ => Self {
                 mtt_depth: 1,
                 bt_diff: largest,
                 tt_diff: largest,
+                min_cb_log2: MTT_MIN_CB_LOG2,
             },
         }
     }
 
-    /// Whether this crate codes this configuration in CTUs of `ctu_log2`.
-    pub(crate) fn is_supported(self, ctu_log2: u8) -> bool {
-        (0..=MAX_MODE).any(|mode| Self::of_mode(mode, ctu_log2) == self)
+    /// The constraints of intra slices: no multi-type tree.
+    pub(crate) fn intra(self) -> Self {
+        Self {
+            mtt_depth: 0,
+            bt_diff: 0,
+            tt_diff: 0,
+            ..self
+        }
     }
 
     fn max_bt(self) -> usize {
@@ -76,8 +90,9 @@ pub(crate) const MAX_MODE: u8 = 2;
 /// The 64x64 virtual pipeline data unit that §6.4.2/§6.4.3 keep binary
 /// and ternary splits within.
 const VPDU_SIZE: usize = 64;
-/// `MinCbSizeY`.
-const MIN_CB: usize = 4;
+/// log2 of `MinCbSizeY` without and with a multi-type tree.
+const QUADTREE_MIN_CB_LOG2: u8 = 2;
+const MTT_MIN_CB_LOG2: u8 = 3;
 
 /// A coding-tree node: its block and multi-type tree depth (0 for quadtree
 /// nodes, 1 for the leaves of a shape).
@@ -137,18 +152,19 @@ impl Allowed {
                 triple_vertical: false,
             };
         }
+        let min_cb = 1 << limits.min_cb_log2;
         let mtt = mtt
-            && (w > MIN_CB || h > MIN_CB)
+            && (w > min_cb || h > min_cb)
             && ((w <= max_bt && h <= max_bt) || (w <= max_tt && h <= max_tt));
         let binary = mtt && w <= max_bt && h <= max_bt;
         let triple = mtt && w <= max_tt && h <= max_tt && w <= VPDU_SIZE && h <= VPDU_SIZE;
         Self {
             none: true,
             quad,
-            horizontal: binary && h > MIN_CB && (w <= VPDU_SIZE || h > VPDU_SIZE),
-            vertical: binary && w > MIN_CB && (w > VPDU_SIZE || h <= VPDU_SIZE),
-            triple_horizontal: triple && h > 2 * MIN_CB,
-            triple_vertical: triple && w > 2 * MIN_CB,
+            horizontal: binary && h > min_cb && (w <= VPDU_SIZE || h > VPDU_SIZE),
+            vertical: binary && w > min_cb && (w > VPDU_SIZE || h <= VPDU_SIZE),
+            triple_horizontal: triple && h > 2 * min_cb,
+            triple_vertical: triple && w > 2 * min_cb,
         }
     }
 

@@ -287,6 +287,8 @@ param_group! {
         /// only for backends declaring shapes.
         rect_min_log2: 3.0, [2.0, 6.0],
             "smallest side (log2) of a planned rectangular inter leaf: higher plans fewer, larger shapes at less planning work",
+        rect_against_leaf: 1.0, [0.0, 1.0],
+            "1 offers rectangular shapes where the square plan is one leaf as well as where it splits; 0 only replaces quad splits (fewer, cheaper shapes)",
         rect_bias: 1000.0, [800.0, 3000.0],
             "rectangular shape cost multiplier (‰) against the plan it competes with: higher plans fewer shapes (each extra leaf's signalling is not in the planner's cost)",
         rect_motion_gate: 1.0, [0.0, 16.0],

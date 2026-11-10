@@ -240,6 +240,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         // A shape competes like a split: against the leaf with the parent
         // bias, or against the split's own cost.
         let mut bound = match best.1 {
+            Partition::Leaf(_) if self.params.rect_against_leaf < 0.5 => return best,
             Partition::Leaf(_) => limits.bias * leaf_cost / 1000.0,
             _ => best.0,
         };

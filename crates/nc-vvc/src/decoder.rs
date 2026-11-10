@@ -291,25 +291,32 @@ impl Decoder {
 /// them are those of `geometry` (§7.3.2.4); only our configurations
 /// (`Partitioning::of_mode`) are accepted.
 fn parse_partitioning(bytes: &[u8], geometry: &headers::Geometry) -> Result<headers::Partitioning> {
-    let mut r = BitReader::new(bytes);
-    r.skip_bits(headers::sps_bits_before_partitioning(geometry))?;
-    let mtt_depth = r.read_ue()?;
-    let (bt_diff, tt_diff) = if mtt_depth > 0 {
-        (r.read_ue()?, r.read_ue()?)
-    } else {
-        (0, 0)
-    };
-    let field = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
-    let partitioning = headers::Partitioning {
-        mtt_depth: field(mtt_depth),
-        bt_diff: field(bt_diff),
-        tt_diff: field(tt_diff),
-    };
-    if partitioning.is_supported(geometry.ctu_log2) {
-        Ok(partitioning)
-    } else {
-        Err(DecodeError::Unsupported("VVC SPS partition constraints"))
+    // Each configuration fixes the fields before its multi-type tree fields
+    // (`MinCbSizeY` among them); the caller compares the whole SPS.
+    for mode in 0..=coding_tree::MAX_MODE {
+        let candidate = headers::Partitioning::of_mode(mode, geometry.ctu_log2);
+        let mut r = BitReader::new(bytes);
+        r.skip_bits(headers::sps_bits_before_partitioning(
+            &geometry.with_partitioning(candidate),
+        ))?;
+        let mtt_depth = r.read_ue()?;
+        let (bt_diff, tt_diff) = if mtt_depth > 0 {
+            (r.read_ue()?, r.read_ue()?)
+        } else {
+            (0, 0)
+        };
+        let fields = |p: headers::Partitioning| {
+            (
+                u32::from(p.mtt_depth),
+                u32::from(p.bt_diff),
+                u32::from(p.tt_diff),
+            )
+        };
+        if fields(candidate) == (mtt_depth, bt_diff, tt_diff) {
+            return Ok(candidate);
+        }
     }
+    Err(DecodeError::Unsupported("VVC SPS partition constraints"))
 }
 
 fn parse_sps(bytes: &[u8]) -> Result<SequenceInfo> {
@@ -546,7 +553,7 @@ impl SliceDecoder<'_, '_> {
         let limits = if self.inter_frame {
             self.partitioning
         } else {
-            coding_tree::Partitioning::QUADTREE
+            self.partitioning.intra()
         };
         let allowed = coding_tree::Allowed::of(&node, limits, (width, height));
         let contexts = self.motion.split_contexts(&node, allowed);
