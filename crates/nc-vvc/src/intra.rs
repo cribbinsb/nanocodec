@@ -514,6 +514,8 @@ fn luma_cost(
 /// screened with the 64x64 CTUs, docs/handoff/vvc.md.)
 /// The shared engine decides intra versus inter; this selects the codec's intra
 /// direction, like the codec-local intra choices in the other backends.
+/// Returns the best direction and its cost, and the runner-up direction
+/// (intra sub-partitions try both).
 pub(crate) fn choose(
     dsp: &Dsp,
     source: &Picture,
@@ -525,7 +527,7 @@ pub(crate) fn choose(
     lambda: f32,
     search: DirectionSearch,
     scratch: &mut recon::QuantScratch,
-) -> (u8, f32) {
+) -> (u8, f32, Option<u8>) {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
     let cu = block;
     let block = &transform_tree::units(cu)
@@ -580,7 +582,7 @@ pub(crate) fn choose(
             )
         }
     };
-    selected
+    let mut costs: Vec<(u8, f32)> = selected
         .into_iter()
         .map(|selected| {
             let mut snapshot = contexts.clone();
@@ -599,8 +601,9 @@ pub(crate) fn choose(
             );
             (selected, distortion as f32 + lambda * bits.0)
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap()
+        .collect();
+    costs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    (costs[0].0, costs[0].1, costs.get(1).map(|&(m, _)| m))
 }
 
 #[cfg(test)]

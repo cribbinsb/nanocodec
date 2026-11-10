@@ -48,6 +48,8 @@ nc_encoder::param_group! {
         // Default off until screened (docs/handoff/vvc.md "ISP").
         isp: 0.0, [0.0, 1.0],
             "1 enables intra sub-partitions (sps_isp_enabled_flag): 32x32 intra CUs may code their luma as four strips or columns, each predicted from the one before (every intra CU from 8x8 then codes the mode flag): sharper intra, a second RD pass per such CU",
+        isp_modes: 1.0, [1.0, 2.0],
+            "with vvc.isp, the whole-CU directions tried as sub-partitions: 1 the best, 2 also the runner-up (more search)",
         alf: 0.0, [0.0, 1.0],
             "1 enables the luma adaptive loop filter with its 16 fixed filter sets, chosen per CTB by squared error and rate: sharper, more filter work",
         sao_luma_lambda_scale: 1.0, [0.25, 16.0],
@@ -256,6 +258,8 @@ pub struct VvcBackend {
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
+    /// `vvc.isp_modes`.
+    isp_modes: usize,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
@@ -398,6 +402,7 @@ impl CodecBackend for VvcBackend {
                 params.coarse_intra_dense_share,
             ),
             trellis,
+            isp_modes: params.isp_modes.round() as usize,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
@@ -1063,7 +1068,7 @@ impl VvcBackend {
             // Chroma derived from luma, no search either.
             return (crate::intra::DC, crate::intra::DC, None);
         }
-        let (intra_mode, cost) = crate::intra::choose(
+        let (intra_mode, cost, runner_up) = crate::intra::choose(
             &self.dsp,
             source,
             reconstruction,
@@ -1075,7 +1080,8 @@ impl VvcBackend {
             search,
             &mut self.quant_scratch[0],
         );
-        let isp = self.choose_isp(block, intra_mode, cost, source, reconstruction);
+        let (intra_mode, isp) =
+            self.choose_isp(block, (intra_mode, cost, runner_up), source, reconstruction);
         let chroma_mode = if self.chroma_search {
             crate::chroma::choose(
                 &self.dsp,
@@ -1096,19 +1102,19 @@ impl VvcBackend {
         (intra_mode, chroma_mode, isp)
     }
 
-    /// Whether `block`, whose best whole-CU luma direction `mode` costs
-    /// `cost` (`intra::choose`, without the ISP flag), codes cheaper as
-    /// intra sub-partitions in that direction, and with which split.
+    /// The luma direction and intra sub-partitions of `block`, whose best
+    /// whole-CU direction `best` costs `cost` (`intra::choose`, without the
+    /// ISP flag): sub-partitions in that direction, and in the runner-up
+    /// `second` with `vvc.isp_modes` 2, are kept where they cost less.
     fn choose_isp(
         &mut self,
         block: &Block,
-        mode: u8,
-        cost: f32,
+        (best, cost, second): (u8, f32, Option<u8>),
         source: &Picture,
         reconstruction: &Picture,
-    ) -> Option<crate::isp::Split> {
+    ) -> (u8, Option<crate::isp::Split>) {
         if !self.tools.isp || !crate::isp::supported(block) {
-            return None;
+            return (best, None);
         }
         let whole = cost + self.lambda * self.contexts.isp_mode.bits(false);
         let references = crate::intra::References::new(
@@ -1120,9 +1126,10 @@ impl VvcBackend {
         );
         let quant = self.quantizers().plane(PlaneIndex::Y, true);
         let mpm = self.motion.intra_mpm(block);
-        crate::isp::Split::ALL
-            .into_iter()
-            .map(|split| {
+        let modes = std::iter::once(best).chain(second.filter(|_| self.isp_modes > 1));
+        let mut choice = (best, None, whole);
+        for mode in modes {
+            for split in crate::isp::Split::ALL {
                 let cost = crate::isp::cost(
                     &self.dsp,
                     source,
@@ -1133,11 +1140,12 @@ impl VvcBackend {
                     (quant, self.lambda),
                     &mut self.quant_scratch[0],
                 );
-                (split, cost)
-            })
-            .filter(|&(_, cost)| cost < whole)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(split, _)| split)
+                if cost < choice.2 {
+                    choice = (mode, Some(split), cost);
+                }
+            }
+        }
+        (choice.0, choice.1)
     }
 
     /// Reconstruct the luma of `block` as intra sub-partitions `split` in
