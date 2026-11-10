@@ -184,6 +184,16 @@ pub trait CodecBackend {
     /// `delta_q_present`) enable it only then, so other streams are unchanged.
     fn enable_block_qp(&mut self) {}
 
+    /// The native quantizer offset the backend will code for a block the
+    /// engine wants coded `requested` steps from the frame quantizer
+    /// (non-zero; asked before each such block is decided). Codecs that can
+    /// code any offset return it unchanged; VP9, with at most eight
+    /// segment quantizers a frame, returns the nearest it can code. The
+    /// engine ranks, codes and budgets the block with the answer.
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        requested
+    }
+
     /// Create a backend for `config`, rejecting anything the codec (or this
     /// implementation of it) cannot code.
     ///

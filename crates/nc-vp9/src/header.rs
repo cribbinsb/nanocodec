@@ -87,14 +87,24 @@ impl FrameHeader {
         self.base_q_idx == 0 && self.chroma_delta_q == 0
     }
 
-    /// Quantizer steps of `plane`.
+    /// Quantizer steps of `plane` at the frame quantizer.
     pub(crate) fn steps(&self, plane: nc_common::PlaneIndex) -> crate::transform::Steps {
+        self.steps_at(self.base_q_idx, plane)
+    }
+
+    /// Quantizer steps of `plane` for a block coded at `qindex` (its
+    /// segment's, VP9 §8.6.1 `get_qindex`); the chroma deltas apply on top.
+    pub(crate) fn steps_at(
+        &self,
+        qindex: u8,
+        plane: nc_common::PlaneIndex,
+    ) -> crate::transform::Steps {
         let delta = if plane == nc_common::PlaneIndex::Y {
             0
         } else {
             self.chroma_delta_q
         };
-        crate::transform::Steps::new(self.base_q_idx, delta, delta)
+        crate::transform::Steps::new(qindex, delta, delta)
     }
 
     /// Write the uncompressed header for a compressed header of

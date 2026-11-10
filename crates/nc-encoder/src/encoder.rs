@@ -1726,6 +1726,11 @@ impl<B: CodecBackend> Encoder<B> {
                 )
             })
         });
+        let qp_offset = if qp_offset == 0 {
+            0
+        } else {
+            self.backend.block_qp_offset(qp_offset)
+        };
         let (mode, chosen, reference) = match inter {
             None => (PredictionMode::IntraDc, ReferenceChoice::Primary, None),
             Some(_) if region == RefreshRegion::Intra => (

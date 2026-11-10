@@ -15,6 +15,7 @@ use nc_encoder::{
     Mv as EngineMv, PredictionMode, QuantParams,
 };
 
+use crate::block_qp::SegmentQuantizers;
 use crate::bool_coder::BitSink;
 use crate::coeff::{self, Model, PlaneType};
 use crate::contexts::{self, EntropyContexts};
@@ -24,7 +25,7 @@ use crate::mvref::{self, MvRefs};
 use crate::probs::{CoefUpdates, Counts, FrameContext, SWITCHABLE_CONTEXTS, SWITCHABLE_FILTERS};
 use crate::recon::{self, TxBlock};
 use crate::recorder::{self, TileRecorder};
-use crate::segmentation::{self, SegmentFeatures, SegmentMap, Segmentation};
+use crate::segmentation::{self, SegmentFeatures, SegmentMap, SegmentStats, Segmentation};
 use crate::stress::RandomSyntax;
 use crate::tables::{self, AC_QUANT};
 use crate::transform::{self, Rounding, TxSize};
@@ -111,6 +112,9 @@ const MAX_TREE_PROB: u8 = 255;
 /// Probability (/256) of a coded 0 that a segment statistic without
 /// counts assumes (an even split).
 const EVEN_PROB: u8 = 128;
+/// Side (log2) of the square sharing one block quantizer: a superblock,
+/// so a frame's offsets stay few enough for its eight segments.
+const BLOCK_QP_LOG2: u8 = 6;
 
 nc_encoder::param_group! {
     pub(crate) struct Vp9Params ("vp9") {
@@ -277,10 +281,18 @@ pub struct Vp9Backend {
     width: usize,
     height: usize,
     params: Vp9Params,
-    /// Segment-id statistics of this frame, and the split probability the
-    /// last segmented frame's statistics give the next one.
+    /// Segment-id statistics of this frame, and the split probability (of
+    /// ids 0/1, `vp9.skip_filter_off`) and tree probabilities (block QP)
+    /// the last segmented frame's statistics give the next one.
     segment_stats: SegmentStats,
     segment_split_prob: u8,
+    segment_tree_probs: [u8; segmentation::TREE_PROBS],
+    /// Block quantizers through segmentation (`enable_block_qp`): the
+    /// segment of each offset this frame codes.
+    block_qp: Option<SegmentQuantizers>,
+    /// The qindex the current block is coded at: the frame's outside
+    /// `encode_block`, its segment's inside.
+    coding_q_idx: u8,
     /// Segment ids of the last segmented frame (`last_frame_seg_map`).
     segment_map: SegmentMap,
     quantizer_mode: QuantizerMode,
@@ -288,6 +300,8 @@ pub struct Vp9Backend {
     /// The segment features of the last committed frame's header, which a
     /// frame that is not past-independent continues from.
     committed_segment_features: SegmentFeatures,
+    /// The segment features in force before the current frame's header.
+    segment_state: SegmentFeatures,
     lossless: bool,
     grid: ModeInfoGrid,
     /// The previous frame's mode info, for its co-located vectors.
@@ -415,6 +429,9 @@ impl CodecBackend for Vp9Backend {
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
+    const SUPPORTS_BLOCK_QP: bool = true;
+    const BLOCK_QP_LOG2: u8 = BLOCK_QP_LOG2;
+
     /// The engine's motion decisions (AV1's quality point: sub-sample move
     /// margins 1, the four-neighbour integer probe, refining the best cheap
     /// vector as a NEW candidate at gate 0.05) except the sub-sample seed
@@ -488,9 +505,13 @@ impl CodecBackend for Vp9Backend {
             params: Vp9Params::from_overrides(&config.params),
             segment_stats: SegmentStats::default(),
             segment_split_prob: EVEN_PROB,
+            segment_tree_probs: [EVEN_PROB; segmentation::TREE_PROBS],
+            block_qp: None,
+            coding_q_idx: qindex,
             segment_map: SegmentMap::cleared(mi_cols, mi_rows),
             quantizer_mode: QuantizerMode::Fixed,
             committed_segment_features: SegmentFeatures::default(),
+            segment_state: SegmentFeatures::default(),
             header: FrameHeader {
                 key: true,
                 error_resilient: false,
@@ -563,8 +584,10 @@ impl CodecBackend for Vp9Backend {
         coded_size(width, height)
     }
 
+    /// At the current block's quantizer inside `encode_block` (the engine
+    /// scales its own ranking λ for block offsets, so it sees the frame's).
     fn lambda(&self) -> f32 {
-        let step = AC_QUANT[usize::from(self.header.base_q_idx)] as f32 / AC_Q_PER_SAMPLE_STEP;
+        let step = AC_QUANT[usize::from(self.coding_q_idx)] as f32 / AC_Q_PER_SAMPLE_STEP;
         self.params.lambda_per_step_squared * step * step * self.lambda_scale
     }
 
@@ -594,6 +617,19 @@ impl CodecBackend for Vp9Backend {
 
     fn rate_control_quantizer_step(&self, quantizer: u32) -> f64 {
         f64::from(AC_QUANT[quantizer.min(QINDEX_MAX) as usize])
+    }
+
+    /// Every frame then codes segment ids, segment 0 at the frame
+    /// quantizer (`block_qp.rs`).
+    fn enable_block_qp(&mut self) {
+        self.block_qp = Some(SegmentQuantizers::new(self.header.base_q_idx));
+    }
+
+    fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        match self.block_qp.as_mut() {
+            Some(segments) if self.header.segmentation.enabled => segments.assign(requested).1,
+            _ => 0,
+        }
     }
 
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
@@ -791,6 +827,7 @@ impl CodecBackend for Vp9Backend {
             base
         } as u8;
         self.lossless = qindex == 0;
+        self.coding_q_idx = qindex;
         // `None`: switchable.
         let frame_filter = match &mut self.random {
             Some(random) => random.interp_filter(),
@@ -854,6 +891,10 @@ impl CodecBackend for Vp9Backend {
             self.context = FrameContext::default();
         }
         self.mode_costs = ModeCosts::new(&self.context);
+        if let Some(segments) = self.block_qp.as_mut() {
+            *segments = SegmentQuantizers::new(qindex);
+        }
+        self.segment_state = segment_state;
         self.header.segmentation = self.plan_segmentation(segment_state);
         if past_independent {
             self.segment_map = SegmentMap::cleared(self.grid.cols, self.grid.rows);
@@ -910,6 +951,7 @@ impl CodecBackend for Vp9Backend {
     ) {
         let position = self.position(block);
         let (row, col) = (position.row, position.col);
+        let block_segment = self.block_segment(decision.qp_offset);
         let tx = if self.lossless {
             TxSize::Tx4
         } else {
@@ -974,8 +1016,12 @@ impl CodecBackend for Vp9Backend {
             self.drop_unprofitable_residual(block, source, recon, known_bits);
         }
         let skip = self.scratch.coded.iter().all(|c| !c.eob_nonzero);
-        let (segment_id, segment_predicted) =
-            self.segment_of(row, col, block.log2_size(), inter.is_some() && skip);
+        let (segment_id, segment_predicted) = self.segment_of(
+            row,
+            col,
+            block.log2_size(),
+            block_segment.unwrap_or(u8::from(inter.is_some() && skip)),
+        );
         let info = ModeInfo {
             size_log2: block.log2_size(),
             inter: inter.map(|(mode, mv, _, _)| (mode, mv)),
@@ -1001,6 +1047,7 @@ impl CodecBackend for Vp9Backend {
         }
         self.grid.fill(row, col, info);
         self.refs = None;
+        self.coding_q_idx = self.header.base_q_idx;
     }
 
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
@@ -1016,6 +1063,7 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn end_frame(&mut self) -> Vec<u8> {
+        self.finish_segment_quantizers();
         // Forward updates of this frame's coefficient models, chosen on
         // its counts; the tile is written with them.
         let sizes = if self.lossless {
@@ -1040,7 +1088,9 @@ impl CodecBackend for Vp9Backend {
         let key = self.header.key;
         if self.header.segmentation.enabled {
             self.segment_map.update(&self.grid);
-            self.segment_split_prob = self.segment_stats.split_prob();
+            let [zeros, ones, ..] = self.segment_stats.explicit;
+            self.segment_split_prob = segmentation::split_prob(zeros, ones);
+            self.segment_tree_probs = self.segment_stats.tree_probs();
         }
         // Backward adaptation starts from the context before the forward
         // updates; error-resilient frames do not adapt and leave the default.
@@ -1056,6 +1106,11 @@ impl CodecBackend for Vp9Backend {
 }
 
 impl Vp9Backend {
+    /// Quantizer steps of `plane` for the block being coded.
+    fn block_steps(&self, plane: PlaneIndex) -> transform::Steps {
+        self.header.steps_at(self.coding_q_idx, plane)
+    }
+
     fn position(&self, block: &Block) -> BlockPosition {
         BlockPosition {
             row: block.y >> MI_LOG2,
@@ -1621,6 +1676,9 @@ impl Vp9Backend {
     /// without the map the same filtering change costs only +2%, and
     /// temporal map prediction costs more still.
     fn plan_segmentation(&mut self, state: SegmentFeatures) -> Segmentation {
+        if self.block_qp.is_some() && !self.lossless {
+            return self.block_qp_segmentation(state);
+        }
         if let Some(random) = &mut self.random {
             return random.segmentation(state, self.header.key);
         }
@@ -1652,21 +1710,70 @@ impl Vp9Backend {
     /// The segment of a block (skipped inter blocks to the filter-off
     /// segment) and whether it is coded as predicted from the last map;
     /// counted for the next frame's probabilities.
-    fn segment_of(&mut self, row: usize, col: usize, log2: u8, skipped_inter: bool) -> (u8, bool) {
+    fn segment_of(&mut self, row: usize, col: usize, log2: u8, planned: u8) -> (u8, bool) {
         let segmentation = self.header.segmentation;
         if !segmentation.enabled {
             return (0, false);
         }
         let id = match &mut self.random {
-            Some(random) => random.segment_id(),
-            None => u8::from(skipped_inter),
+            Some(random) if self.block_qp.is_none() => random.segment_id(),
+            _ => planned,
         };
         let predicted = segmentation.temporal.is_some()
             && id == self.segment_map.predicted(row, col, 1 << (log2 - MI_LOG2));
-        if !predicted && id <= 1 {
-            self.segment_stats.explicit[usize::from(id)] += 1;
+        if !predicted {
+            self.segment_stats.count(id);
         }
         (id, predicted)
+    }
+
+    /// The segmentation of a frame with block quantizers: always on, so
+    /// any block can take a segment; the quantizer features are filled in
+    /// once the frame's offsets are known (`finish_segment_quantizers`).
+    /// It replaces `vp9.skip_filter_off`'s use of the segments. In the
+    /// stress test the tree and prediction probabilities and the
+    /// loop-filter features stay random.
+    fn block_qp_segmentation(&mut self, state: SegmentFeatures) -> Segmentation {
+        let key = self.header.key;
+        match self.random.as_mut().map(|r| r.segmentation(state, key)) {
+            Some(random) if random.enabled => random,
+            _ => Segmentation {
+                enabled: true,
+                tree_probs: self.segment_tree_probs,
+                // As for skip segments, ids are coded explicitly.
+                temporal: None,
+                update_data: false,
+                features: SegmentFeatures {
+                    quantizer: [None; segmentation::MAX_SEGMENTS],
+                    ..state
+                },
+            },
+        }
+    }
+
+    /// The segment of a block coded `offset` from the frame quantizer
+    /// (the engine asked `block_qp_offset` first, so it is in use), or
+    /// `None` without block quantizers; sets the block's coding qindex.
+    fn block_segment(&mut self, offset: i16) -> Option<u8> {
+        let segments = self.block_qp.as_mut()?;
+        if !self.header.segmentation.enabled {
+            return None;
+        }
+        let (segment, coded) = segments.assign(offset);
+        debug_assert_eq!(coded, offset, "offsets come from block_qp_offset");
+        self.coding_q_idx = (i16::from(self.header.base_q_idx) + coded) as u8;
+        Some(segment)
+    }
+
+    /// Write the frame's segment quantizers into its features, sending them
+    /// when they changed.
+    fn finish_segment_quantizers(&mut self) {
+        let (Some(segments), true) = (&self.block_qp, self.header.segmentation.enabled) else {
+            return;
+        };
+        let segmentation = &mut self.header.segmentation;
+        segmentation.features.quantizer = segments.feature_data(segmentation.features.absolute);
+        segmentation.update_data |= segmentation.features != self.segment_state;
     }
 
     /// The transform size of an inter block: from the largest down by up to
@@ -1798,7 +1905,7 @@ impl Vp9Backend {
             1.0
         } else {
             let ratio =
-                self.header.steps(plane).ac as f32 / self.header.steps(PlaneIndex::Y).ac as f32;
+                self.block_steps(plane).ac as f32 / self.block_steps(PlaneIndex::Y).ac as f32;
             trellis.chroma_scale? * ratio * ratio
         };
         Some(self.lambda() * trellis.lambda_scale * scale)
@@ -1877,7 +1984,7 @@ impl Vp9Backend {
                 let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
                 let sad = self.dsp.residual_sad(size, &src, &rec, residual, side);
                 let coefficients = &mut self.scratch.coefficients[..area];
-                let steps = self.header.steps(plane);
+                let steps = self.header.steps_at(self.coding_q_idx, plane);
                 let (rounding, min_level) = plane_quantization[usize::from(plane != PlaneIndex::Y)];
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let certainly_zero = ty == transform::TxType::DctDct
@@ -2162,28 +2269,6 @@ enum TrialPlanes {
 impl TrialPlanes {
     fn includes(self, plane: PlaneIndex) -> bool {
         self == Self::All || plane == PlaneIndex::Y
-    }
-}
-
-/// Explicit segment ids 0/1 (the ones `vp9.skip_filter_off` uses) coded
-/// in one frame.
-#[derive(Debug, Default)]
-struct SegmentStats {
-    explicit: [u32; 2],
-}
-
-impl SegmentStats {
-    /// The segment-tree split probability (of id 0) for the next segmented
-    /// frame: an even split without counts, kept inside 1..=255.
-    fn split_prob(&self) -> u8 {
-        let [zeros, ones] = self.explicit;
-        if zeros + ones == 0 {
-            EVEN_PROB
-        } else {
-            (256.0 * zeros as f32 / (zeros + ones) as f32)
-                .round()
-                .clamp(1.0, 255.0) as u8
-        }
     }
 }
 

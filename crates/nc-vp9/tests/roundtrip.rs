@@ -232,3 +232,28 @@ fn overflowing_frames_are_recoded_and_decode_exactly() {
         assert_eq!(&bytes(&decoder.decode(packet).unwrap()), recon);
     }
 }
+
+/// Block quantizers through segmentation (`SEG_LVL_ALT_Q`): with AQ the
+/// stream differs from frame-QP coding, every frame decodes to the
+/// reconstruction across keys, layers and rate control, and coding every
+/// frame twice changes nothing.
+#[test]
+fn block_quantizer_segments_decode_exactly() {
+    let aq = [("rate.aq_strength", 3.), ("rate.aq_max_offset", 12.)];
+    for (layers, bitrate) in [(1, None), (2, None), (1, Some(150_000))] {
+        let (packets, recons, _) = coded_sequence(layers, &aq, bitrate);
+        let (plain, _, _) = coded_sequence(layers, &[], bitrate);
+        let case = format!("layers {layers} rate {bitrate:?}");
+        assert_ne!(packets, plain, "{case}");
+        let mut decoder = Decoder::new();
+        for (packet, recon) in packets.iter().zip(&recons) {
+            assert_eq!(&bytes(&decoder.decode(packet).unwrap()), recon, "{case}");
+        }
+        let recoded = coded_sequence(
+            layers,
+            &[aq[0], aq[1], ("debug.recode_identity", 1.)],
+            bitrate,
+        );
+        assert_eq!(packets, recoded.0, "{case}");
+    }
+}

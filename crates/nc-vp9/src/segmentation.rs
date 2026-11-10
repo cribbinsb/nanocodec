@@ -5,9 +5,10 @@
 //!
 //! Written: a segment map coded every enabled frame (`update_map` = 1),
 //! each id either explicit or predicted from the last segmented frame's
-//! map (`temporal_update`), and the per-segment loop-filter level
-//! (`SEG_LVL_ALT_LF`, absolute or a delta from the frame level). Features
-//! and the last map persist across frames until a key frame resets them.
+//! map (`temporal_update`), the per-segment quantizer (`SEG_LVL_ALT_Q`:
+//! block-level QP, `block_qp.rs`) and loop-filter level (`SEG_LVL_ALT_LF`),
+//! each absolute or a delta from the frame value. Features and the last map
+//! persist across frames until a key frame resets them.
 //! The decoder parses every segmentation feature (`decoder/header.rs`).
 
 use nc_common::BitWriter;
@@ -25,9 +26,11 @@ pub(crate) const PREDICTION_PROBS: usize = 3;
 /// A tree probability left at `MAX_PROB` is not sent.
 const MAX_PROB: u8 = 255;
 const PROB_BITS: u32 = 8;
+/// Magnitude bits of `SEG_LVL_ALT_Q` data (`get_unsigned_bits(255)`).
+/// Features are coded in the order `SEG_LVL_ALT_Q`, `_ALT_LF`,
+/// `_REF_FRAME`, `_SKIP`; the last two are never used.
+const ALT_Q_BITS: u32 = 8;
 /// Magnitude bits of `SEG_LVL_ALT_LF` data (`get_unsigned_bits(63)`).
-/// Its features are coded in the order `SEG_LVL_ALT_Q`, `_ALT_LF`,
-/// `_REF_FRAME`, `_SKIP`; only `_ALT_LF` is supported.
 const ALT_LF_BITS: u32 = 6;
 /// Largest filter level.
 const MAX_FILTER_LEVEL: i32 = 63;
@@ -38,6 +41,8 @@ pub(crate) struct SegmentFeatures {
     /// `abs_delta`: feature data replaces the frame value instead of
     /// adjusting it.
     pub absolute: bool,
+    /// `SEG_LVL_ALT_Q` data of each segment (-255..=255).
+    pub quantizer: [Option<i16>; MAX_SEGMENTS],
     /// `SEG_LVL_ALT_LF` data of each segment.
     pub filter: [Option<i8>; MAX_SEGMENTS],
 }
@@ -106,8 +111,17 @@ impl Segmentation {
             return;
         }
         bits.put_bit(self.features.absolute);
-        for filter in self.features.filter {
-            bits.put_bit(false); // SEG_LVL_ALT_Q
+        for (quantizer, filter) in self
+            .features
+            .quantizer
+            .into_iter()
+            .zip(self.features.filter)
+        {
+            bits.put_bit(quantizer.is_some());
+            if let Some(data) = quantizer {
+                bits.put_bits(u32::from(data.unsigned_abs()), ALT_Q_BITS);
+                bits.put_bit(data < 0);
+            }
             bits.put_bit(filter.is_some());
             if let Some(data) = filter {
                 bits.put_bits(u32::from(data.unsigned_abs()), ALT_LF_BITS);
@@ -169,6 +183,54 @@ impl SegmentMap {
     }
 }
 
+/// Explicitly coded segment ids of one frame, which set the next segmented
+/// frame's segment-tree probabilities.
+#[derive(Debug, Default)]
+pub(crate) struct SegmentStats {
+    pub explicit: [u32; MAX_SEGMENTS],
+}
+
+impl SegmentStats {
+    /// Count one explicitly coded id.
+    pub(crate) fn count(&mut self, id: u8) {
+        self.explicit[usize::from(id)] += 1;
+    }
+
+    /// The segment-tree node probabilities (of the 0 branch) these counts
+    /// give, each inside 1..=255; a node no id reached is even.
+    /// `SEGMENT_TREE` is balanced: node 0 splits on bit 2 of the id, nodes
+    /// 1 and 2 on bit 1, nodes 3 to 6 on bit 0.
+    pub(crate) fn tree_probs(&self) -> [u8; TREE_PROBS] {
+        let mut branches = [[0u32; 2]; TREE_PROBS];
+        for (id, &count) in self.explicit.iter().enumerate() {
+            let path = [
+                (0, id >> 2),
+                (1 + (id >> 2), (id >> 1) & 1),
+                (3 + (id >> 1), id & 1),
+            ];
+            for (node, bit) in path {
+                branches[node][bit] += count;
+            }
+        }
+        branches.map(|[zeros, ones]| split_prob(zeros, ones))
+    }
+}
+
+/// Probability (/256) of the 0 branch for `zeros` and `ones` counts:
+/// even without counts, kept inside 1..=255.
+pub(crate) fn split_prob(zeros: u32, ones: u32) -> u8 {
+    if zeros + ones == 0 {
+        EVEN_PROB
+    } else {
+        (256.0 * zeros as f32 / (zeros + ones) as f32)
+            .round()
+            .clamp(1.0, 255.0) as u8
+    }
+}
+
+/// Probability of a branch with no counts behind it.
+const EVEN_PROB: u8 = 128;
+
 /// `vp9_get_pred_context_seg_id`: predicted flags of the above and left
 /// blocks.
 pub(crate) fn prediction_context(
@@ -190,8 +252,23 @@ mod tests {
         let features = SegmentFeatures {
             absolute: false,
             filter: [None, Some(-63), Some(40), None, None, None, None, None],
+            ..SegmentFeatures::default()
         };
         let levels = features.filter_levels(30);
         assert_eq!(levels[..3], [30, 0, 63]);
+    }
+
+    #[test]
+    fn tree_probabilities_follow_the_id_counts() {
+        let mut stats = SegmentStats::default();
+        assert_eq!(stats.tree_probs(), [EVEN_PROB; TREE_PROBS]);
+        stats.explicit = [3, 1, 0, 0, 4, 0, 0, 0];
+        let probs = stats.tree_probs();
+        // Node 0: ids 0-3 (4) against 4-7 (4); node 3: id 0 (3) against 1 (1).
+        assert_eq!(probs[0], 128);
+        assert_eq!(probs[1], 255);
+        assert_eq!(probs[3], 192);
+        assert_eq!(probs[5], 255);
+        assert_eq!(probs[4], EVEN_PROB);
     }
 }
