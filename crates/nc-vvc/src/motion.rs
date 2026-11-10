@@ -18,6 +18,9 @@ use nc_encoder::Mv;
 /// The largest `MaxNumMergeCand` (§7.4.3.4: `sps_six_minus_max_num_merge_cand`
 /// codes 6 minus it).
 pub(crate) const MAX_MERGE_CANDIDATES: usize = 6;
+/// §8.5.2.4: lists of this many candidates or more may end in a pairwise
+/// average (an eighth-sample vector where the two components' sum is odd).
+pub(crate) const PAIRWISE_LIST_SIZE: usize = 3;
 /// §8.5.2.6: history candidates fill the list up to one short of its size;
 /// they are compared with A1 and B1 only for the two most recent entries.
 const HISTORY_PRUNED_ENTRIES: usize = 2;

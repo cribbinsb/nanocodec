@@ -1,10 +1,12 @@
 //! The encoder's choice of an inter CU's motion beyond the engine's vector.
 //!
-//! The engine decides inter CUs with quarter-sample vectors. With affine
-//! motion enabled (`vvc.affine`), each inter CU also considers, ranked by
-//! luma SATD plus √λ-weighted bits:
+//! The engine decides inter CUs with quarter-sample vectors. Each inter CU
+//! also considers, ranked by luma SATD plus √λ-weighted bits:
 //! - regular merge candidates off the quarter-sample grid (merged from an
-//!   affine neighbour; the engine cannot price them);
+//!   affine neighbour, or pairwise averages at an eighth sample in lists of
+//!   three or more; the engine cannot price them);
+//!
+//! and with affine motion enabled (`vvc.affine`):
 //! - its sub-block merge candidates (`vvc.affine_merge`);
 //! - an affine AMVP model fitted by `affine_search::refine` from the vector
 //!   and from the best merged model (`vvc.affine_amvp`).
@@ -25,7 +27,7 @@ use super::{VvcBackend, merge_position};
 use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
-use crate::motion::{Motion, Mv16, Predictors};
+use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
 use crate::{inter, syntax};
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
@@ -58,16 +60,23 @@ impl VvcBackend {
         reference: &Picture,
     ) -> Motion {
         let vector = Motion::Vector(mv);
-        if !self.tools.affine.enabled() {
+        let affine = self.tools.affine.enabled();
+        // Without affine motion, only pairwise averages leave the grid.
+        if !affine && self.tools.merge_candidates < PAIRWISE_LIST_SIZE {
             return vector;
         }
-        let search = self.search(block, mv, source, reference);
+        let p = self.predictors(block);
+        if !affine && p.merge.as_slice().iter().all(|m| m.quarter().is_some()) {
+            return vector;
+        }
+        let search = self.search(block, mv, p, source, reference);
         let mut best = self.off_grid_merge(&search);
         let mut best_affine = None;
-        if self.affine_search.merge && search.leftover > self.affine_search.merge_gate {
+        if affine && self.affine_search.merge && search.leftover > self.affine_search.merge_gate {
             best_affine = self.affine_merge(&search);
         }
-        if self.affine_search.amvp
+        if affine
+            && self.affine_search.amvp
             && search.leftover > self.affine_search.amvp_gate
             && syntax::affine_signalled(self.tools, block)
             && affine_candidates::motion_varies(&self.motion, block, mv)
@@ -89,12 +98,14 @@ impl VvcBackend {
         }
     }
 
-    /// The shared state of `block`'s searches, with the vector's cost
-    /// (from the engine's cached prediction when it kept one).
+    /// The shared state of `block`'s searches (its predictors `p`), with
+    /// the vector's cost (from the engine's cached prediction when it kept
+    /// one).
     fn search<'a>(
         &'a self,
         block: &Block,
         mv: Mv16,
+        p: Predictors,
         source: &'a Picture,
         reference: &'a Picture,
     ) -> Search<'a> {
@@ -104,7 +115,6 @@ impl VvcBackend {
             reference,
             cu: *block,
         };
-        let p = self.predictors(block);
         let satd_lambda = self.lambda.sqrt();
         let cached = mv
             .quarter()
