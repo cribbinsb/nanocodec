@@ -201,6 +201,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
         config.params = config.params.layered_over(B::DEFAULT_PARAMS);
+        config.temporal_layers = configured_temporal_layers(&config);
         validate_stream(&config)?;
         let effort_overlay = validated_params::<B>(&config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
@@ -1723,6 +1724,22 @@ fn check_dimensions(
 
 /// Check the frame rate, intra period, temporal structure and colour
 /// signalling of `config`.
+/// The stream's temporal layer count: `layers.count` when a preset or
+/// `--param` sets it, so that presets can turn layering on, otherwise
+/// `EncoderConfig::temporal_layers`. Every later reader sees this one value;
+/// `validate_stream` rejects counts outside `1..=MAX_TEMPORAL_LAYERS`.
+fn configured_temporal_layers(config: &EncoderConfig) -> u8 {
+    if config.params.names().any(|name| name == LAYER_COUNT_PARAM) {
+        let count = LayerParams::from_overrides(&config.params).count;
+        count.round().clamp(0.0, f32::from(u8::MAX)) as u8
+    } else {
+        config.temporal_layers
+    }
+}
+
+/// The parameter that sets the temporal layer count from presets.
+const LAYER_COUNT_PARAM: &str = "layers.count";
+
 fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
     if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
         Err(ConfigError::FrameRate)

@@ -292,6 +292,34 @@ fn moving(width: usize, height: usize, frame: usize) -> Picture {
     p
 }
 
+/// The bytes of 12 frames encoded with `temporal_layers` and `params`.
+fn layered_bytes(temporal_layers: u8, params: ParamOverrides) -> Vec<u8> {
+    let mut settings = config(64, 48, 30, params);
+    settings.temporal_layers = temporal_layers;
+    let mut encoder = Encoder::<crate::H264Backend>::new(settings).unwrap();
+    (0..12)
+        .flat_map(|frame| encoder.encode(&moving(64, 48, frame)).data)
+        .collect()
+}
+
+#[test]
+fn layer_count_parameter_takes_precedence_over_the_stream_setting() {
+    let with_count = |count: f32| {
+        let mut params = ParamOverrides::default();
+        params.set("layers.count", count);
+        params
+    };
+    let layered = layered_bytes(3, ParamOverrides::default());
+    assert_ne!(layered, layered_bytes(1, ParamOverrides::default()));
+    // A preset turns layering on...
+    assert_eq!(layered_bytes(1, with_count(3.0)), layered);
+    // ...or off, whatever the stream setting says.
+    assert_eq!(
+        layered_bytes(3, with_count(1.0)),
+        layered_bytes(1, ParamOverrides::default())
+    );
+}
+
 #[test]
 fn layered_streams_and_their_lower_layers_decode_exactly() {
     for layers in [2u8, 3] {

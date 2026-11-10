@@ -521,6 +521,11 @@ param_group! {
         // layer; few of their blocks are still (`still.*`).
         adaptive_min_still: 0.0, [0.0, 1.0],
             "adaptive: smallest still-block fraction (`still.*`, a running average) of a layered mini-GOP (0 = no gate): higher layers only more static scenes",
+        // A parameter so that presets can turn layering on; the stream
+        // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
+        // applies only while this is not set (`Encoder::new`).
+        count: 1.0, [1.0, crate::structure::MAX_TEMPORAL_LAYERS as f32],
+            "temporal layers when set (a preset or --param): 1 flat, 2 L1T2, 3 L1T3; it takes precedence over --temporal-layers",
     }
 }
 

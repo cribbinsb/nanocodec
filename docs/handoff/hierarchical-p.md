@@ -289,6 +289,12 @@ binary 54cbb3c with hysteresis; adaptive 3-layer vs flat; `val2.log`):
   disproportionately expensive. Net VAL is clearly better without it, and
   airport's loss is mixed (HEVC VMAF −12.5%).
 
+**Presets can set the layer count:** `layers.count` (1-3) takes precedence
+over `--temporal-layers` / `EncoderConfig::temporal_layers` whenever a preset
+or `--param` sets it (`encoder.rs::configured_temporal_layers`; to force flat
+under a layered preset, pass `--param layers.count=1`). Unset, streams are
+byte-identical to before.
+
 Since VAL confirmed, `layers.adaptive` defaults to 1. This applies only
 when `--temporal-layers` > 1; plain flat remains the overall default.
 Whether layering becomes the overall default is Mark's call, after the
