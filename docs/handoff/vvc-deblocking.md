@@ -151,3 +151,42 @@ cross-target clippy is clean. See the
 for current host counts and cross logs.
 The Jetson figures in the earlier section apply only to the earlier controller
 checkpoint, not to this in-place chroma follow-up.
+
+
+### Combined native Jetson instruction verification
+
+The final combined source `8707a169` includes this chroma work, BDOF/DMVR/PROF
+SIMD, decoder scratch reuse, and shared transform basis lookup hoisting. These
+figures measure that complete bundle against `876d2bd7`, **not isolated chroma**.
+Both native release binaries use ordinary release flags, without target-cpu
+flags. User-space instructions are counted with `tools/dev/jperf.py`, pinned to
+core 3, interleaving two baseline/candidate rounds; the minimum of each pair is
+shown. No elapsed-time claim is made.
+
+| Case | Baseline instructions | Combined instructions | Change |
+| --- | ---: | ---: | ---: |
+| static_chirla_s000c3_360p-q22 | 151,623,968 | 148,120,742 | -2.310% |
+| static_chirla_s000c3_360p-q48 | 46,144,320 | 44,441,076 | -3.691% |
+| pan_jaad_0117_360p-q22 | 215,726,878 | 212,280,297 | -1.598% |
+| pan_jaad_0117_360p-q48 | 47,319,143 | 45,744,192 | -3.328% |
+| key-q22 | 117,813,871 | 115,239,805 | -2.185% |
+| key-q48 | 34,985,820 | 33,395,226 | -4.546% |
+| 8b420_A_2-three | 1,785,757,835 | 1,036,900,745 | -41.935% |
+| 8b400_B_2-three | 8,532,236,871 | 5,652,936,816 | -33.746% |
+
+All eight independently checked decoded hashes match, covering the six own
+streams and both official three-picture prefixes (color A and monochrome B).
+This complements the combined host full 9-stream / 313-picture conformance run;
+the native counter run itself covers only these eight cases.
+
+Native baseline SHA-256
+`f800c8ff6a7c77ab425af04618ca783447fe345b482479cc7a4eaaad5cf968e4`;
+combined candidate
+`570e796fd7b43cce4a25b8a59b984d6cf89b3f09f2466fa5d5f3d311e1e538e9`.
+Evidence in `/home/mark/nanocodec-data/work/vvc-deblock-opt`:
+`combined-jetson-compare.json`, `native-combined.log`,
+`combined_jetson_compare.py`, `combined-jetson-cases.json`, and
+`native_baseline_and_counts.sh`. Remote evidence is under
+`mark@192.168.1.35:/home/mark/nanocodec-data/work/vvc-chroma-edge`.
+Native baseline build and all comparisons completed in a bounded 8-GiB scope,
+with at most four build jobs and no decoded pixel files.
