@@ -198,6 +198,7 @@ fn explicit_motion_and_mixed_intra_match_standard_decoders() {
                 quantizer: qp,
                 references: FrameReferences::FLAT,
                 lambda_scale: 1.,
+                block_qp: false,
             });
             let mut recon = Picture::new(128, 96, 0).unwrap();
             for y in (0..96).step_by(32) {

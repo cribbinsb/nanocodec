@@ -72,6 +72,12 @@ pub struct FramePlan {
     /// quality for rate (more skip, less residual) where the quantizer
     /// cannot go further. Backends multiply every λ they use by it.
     pub lambda_scale: f32,
+    /// Whether blocks of this frame may carry quantizer offsets
+    /// ([`BlockDecision::qp_offset`]): block AQ planned a non-zero offset,
+    /// or the syntax stress test may draw one. Backends whose block-QP
+    /// syntax costs bits on every block (VP9 segment ids) leave it off
+    /// otherwise.
+    pub block_qp: bool,
 }
 
 /// How a block is predicted.

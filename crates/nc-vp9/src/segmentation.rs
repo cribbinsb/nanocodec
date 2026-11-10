@@ -183,53 +183,49 @@ impl SegmentMap {
     }
 }
 
-/// Explicitly coded segment ids of one frame, which set the next segmented
-/// frame's segment-tree probabilities.
+/// The `(node, bit)` decisions that code segment `id` in `SEGMENT_TREE`,
+/// root first. The tree is balanced: node 0 splits on bit 2 of the id,
+/// nodes 1 and 2 on bit 1, nodes 3 to 6 on bit 0.
+pub(crate) fn tree_path(id: u8) -> [(usize, bool); 3] {
+    let id = usize::from(id);
+    [
+        (0, id & 4 != 0),
+        (1 + (id >> 2), id & 2 != 0),
+        (3 + (id >> 1), id & 1 != 0),
+    ]
+}
+
+/// The branches taken at each segment-tree node by one frame's explicitly
+/// coded ids, which give that frame's own tree probabilities (the header
+/// sends them, VP9 §6.2.11, and the tile is written after the frame).
 #[derive(Debug, Default)]
 pub(crate) struct SegmentStats {
-    pub explicit: [u32; MAX_SEGMENTS],
+    branches: [[u32; 2]; TREE_PROBS],
 }
 
 impl SegmentStats {
     /// Count one explicitly coded id.
     pub(crate) fn count(&mut self, id: u8) {
-        self.explicit[usize::from(id)] += 1;
+        for (node, bit) in tree_path(id) {
+            self.branches[node][usize::from(bit)] += 1;
+        }
     }
 
     /// The segment-tree node probabilities (of the 0 branch) these counts
-    /// give, each inside 1..=255; a node no id reached is even.
-    /// `SEGMENT_TREE` is balanced: node 0 splits on bit 2 of the id, nodes
-    /// 1 and 2 on bit 1, nodes 3 to 6 on bit 0.
+    /// give, each inside 1..=255; a node no id reached is `MAX_PROB`, which
+    /// costs nothing to send.
     pub(crate) fn tree_probs(&self) -> [u8; TREE_PROBS] {
-        let mut branches = [[0u32; 2]; TREE_PROBS];
-        for (id, &count) in self.explicit.iter().enumerate() {
-            let path = [
-                (0, id >> 2),
-                (1 + (id >> 2), (id >> 1) & 1),
-                (3 + (id >> 1), id & 1),
-            ];
-            for (node, bit) in path {
-                branches[node][bit] += count;
+        self.branches.map(|[zeros, ones]| {
+            if zeros + ones == 0 {
+                MAX_PROB
+            } else {
+                (256.0 * zeros as f32 / (zeros + ones) as f32)
+                    .round()
+                    .clamp(1.0, 255.0) as u8
             }
-        }
-        branches.map(|[zeros, ones]| split_prob(zeros, ones))
+        })
     }
 }
-
-/// Probability (/256) of the 0 branch for `zeros` and `ones` counts:
-/// even without counts, kept inside 1..=255.
-pub(crate) fn split_prob(zeros: u32, ones: u32) -> u8 {
-    if zeros + ones == 0 {
-        EVEN_PROB
-    } else {
-        (256.0 * zeros as f32 / (zeros + ones) as f32)
-            .round()
-            .clamp(1.0, 255.0) as u8
-    }
-}
-
-/// Probability of a branch with no counts behind it.
-const EVEN_PROB: u8 = 128;
 
 /// `vp9_get_pred_context_seg_id`: predicted flags of the above and left
 /// blocks.
@@ -261,14 +257,18 @@ mod tests {
     #[test]
     fn tree_probabilities_follow_the_id_counts() {
         let mut stats = SegmentStats::default();
-        assert_eq!(stats.tree_probs(), [EVEN_PROB; TREE_PROBS]);
-        stats.explicit = [3, 1, 0, 0, 4, 0, 0, 0];
+        assert_eq!(stats.tree_probs(), [MAX_PROB; TREE_PROBS]);
+        for (id, count) in [(0, 3), (1, 1), (4, 4)] {
+            for _ in 0..count {
+                stats.count(id);
+            }
+        }
         let probs = stats.tree_probs();
         // Node 0: ids 0-3 (4) against 4-7 (4); node 3: id 0 (3) against 1 (1).
         assert_eq!(probs[0], 128);
         assert_eq!(probs[1], 255);
         assert_eq!(probs[3], 192);
         assert_eq!(probs[5], 255);
-        assert_eq!(probs[4], EVEN_PROB);
+        assert_eq!(probs[4], MAX_PROB);
     }
 }

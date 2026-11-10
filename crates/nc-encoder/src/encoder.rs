@@ -448,6 +448,7 @@ impl<B: CodecBackend> Encoder<B> {
             quantizer,
             references,
             lambda_scale,
+            block_qp: self.random.is_some() || self.active_aq().is_some(),
         }
     }
 

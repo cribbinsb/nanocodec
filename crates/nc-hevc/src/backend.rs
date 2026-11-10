@@ -2654,6 +2654,7 @@ mod exact_prediction_cache_tests {
                 quantizer: 28,
                 references: nc_encoder::FrameReferences::FLAT,
                 lambda_scale: 1.0,
+                block_qp: false,
             });
             assert!(backend.cached_luma.is_none());
             assert_eq!(backend.frame_index, index);
@@ -2687,6 +2688,7 @@ mod early_merge_tests {
             quantizer: 28,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
+            block_qp: false,
         });
         backend
     }
@@ -2718,6 +2720,7 @@ mod early_merge_tests {
             quantizer: 28,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
+            block_qp: false,
         });
         assert!(backend.early_merge.is_none());
         assert!(!backend.prefer_cached_inter(&block, Mv::ZERO, stats, 4.0));

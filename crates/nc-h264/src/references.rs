@@ -381,6 +381,7 @@ mod tests {
                 secondary: None,
             },
             lambda_scale: 1.0,
+            block_qp: false,
         }
     }
 
@@ -419,6 +420,7 @@ mod tests {
                 quantizer: 30,
                 references: FrameReferences::FLAT,
                 lambda_scale: 1.0,
+                block_qp: false,
             })
         };
         assert_eq!(flat(0, true).frame_num, 0);

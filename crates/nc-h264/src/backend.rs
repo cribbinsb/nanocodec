@@ -2198,6 +2198,7 @@ mod weight_tests {
                         quantizer: u32::from(qp),
                         references: nc_encoder::FrameReferences::FLAT,
                         lambda_scale: 1.0,
+                        block_qp: false,
                     });
                     let expected_qp = if frame_type == FrameType::Key {
                         qp.saturating_sub(offset as u8)

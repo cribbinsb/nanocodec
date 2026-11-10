@@ -430,6 +430,7 @@ fn changing_noise_chroma_offsets_roundtrip_and_match_frame_headers() {
             quantizer: cfg.quantizer,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
+            block_qp: false,
         });
         let input = source(64, 64, index as usize);
         let mut expected = Picture::new(64, 64, 64).unwrap();
@@ -539,6 +540,7 @@ fn mixed_cdef_indices_are_read_at_their_normative_block_position() {
         quantizer: cfg.quantizer,
         references: nc_encoder::FrameReferences::FLAT,
         lambda_scale: 1.0,
+        block_qp: false,
     });
     let input = source(128, 64, 0);
     let mut expected = Picture::new(128, 64, 64).unwrap();
@@ -758,6 +760,7 @@ fn superblock_quantizer_deltas_roundtrip() {
             quantizer: cfg.quantizer,
             references: nc_encoder::FrameReferences::FLAT,
             lambda_scale: 1.0,
+            block_qp: false,
         });
         // Frame 2 repeats its reference exactly: every block is skipped.
         let input = match (index, &previous) {

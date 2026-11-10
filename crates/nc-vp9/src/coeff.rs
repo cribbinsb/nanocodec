@@ -610,7 +610,10 @@ mod tests {
                                 write(&mut writer, l, model, &mut coder, initial)
                             })
                             .collect();
-                        let packet = writer.finish(&crate::recorder::slot_probs(&context.coef));
+                        let packet = writer.finish(
+                            &crate::recorder::slot_probs(&context.coef),
+                            [0; crate::segmentation::TREE_PROBS],
+                        );
                         let mut reader = BoolReader::new(&packet).unwrap();
                         let mut decoded = vec![0; area];
                         let mut cache = TokenCache::new();
