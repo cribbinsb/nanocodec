@@ -1114,14 +1114,7 @@ impl CodecBackend for VvcBackend {
         cabac.encode_terminate(true);
         let mut coded = cabac.finish();
         coded.trailing_bits();
-        let mut slice = headers::slice(
-            self.qp,
-            self.inter,
-            self.poc,
-            self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
-            self.block_qp.is_some(),
-            self.tools.temporal_mvp.then(|| self.temporal_mvp()),
-        );
+        let mut slice = self.slice_header();
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();
         if !self.inter {
@@ -1384,6 +1377,18 @@ impl VvcBackend {
         self.current
             .filter(|(cached, _)| cached == block)
             .map_or_else(|| self.motion.predictors(block), |(_, p)| p)
+    }
+
+    /// The current picture's slice header (with its picture header).
+    fn slice_header(&self) -> Vec<u8> {
+        headers::slice(
+            self.qp,
+            self.inter,
+            self.poc,
+            self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
+            self.block_qp.is_some(),
+            self.tools.temporal_mvp.then(|| self.temporal_mvp()),
+        )
     }
 
     /// Whether the current picture uses temporal candidates
