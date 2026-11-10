@@ -411,7 +411,7 @@ impl<B: CodecBackend> Encoder<B> {
             hint.residual_sigma = motion.and_then(|m| residual_sigma(&m.fine));
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
-            if let Some(aq) = self.aq.as_ref() {
+            if let Some(aq) = self.aq.as_ref().filter(|aq| aq.active()) {
                 hint.block_qp_offset = controller.effective_block_offset(aq.cells());
             }
             controller.select(
@@ -483,6 +483,15 @@ impl<B: CodecBackend> Encoder<B> {
     /// frames, or only the first while intra refresh replaces periodic keys.
     fn periodic_key(&self, index: u64) -> bool {
         index.is_multiple_of(self.key_period())
+    }
+
+    /// Block AQ, when the frame being coded has any non-zero offset: a
+    /// frame whose offsets are all zero (most frames with only the reuse
+    /// term on) codes, budgets and ranks exactly as without block AQ, and
+    /// skips the per-block offset work (`pan_jaad_0117` H.264: 4% of the
+    /// instructions).
+    fn active_aq(&self) -> Option<&BlockAq> {
+        self.aq.as_ref().filter(|aq| aq.active())
     }
 
     /// Frames from `index` to the next scheduled key frame (`None` when no
@@ -1065,7 +1074,7 @@ impl<B: CodecBackend> Encoder<B> {
             term.observe(&self.dsp, (coded_source, recon), size, coded);
         }
         if let Some(controller) = self.rate_control.as_mut() {
-            if self.aq.is_some() {
+            if self.aq.as_ref().is_some_and(BlockAq::active) {
                 let realised =
                     controller.effective_block_offset(self.block_offsets.iter().copied());
                 controller.set_realised_block_offset(realised);
@@ -1779,7 +1788,7 @@ impl<B: CodecBackend> Encoder<B> {
                 )
             });
         let qp_offset = random_qp.unwrap_or_else(|| {
-            self.aq.as_ref().map_or(0, |aq| {
+            self.active_aq().map_or(0, |aq| {
                 let codec = self.config.codec;
                 native_offset(
                     &self.quantizer_steps,
@@ -1824,8 +1833,8 @@ impl<B: CodecBackend> Encoder<B> {
                 self.frame_decision_params.lambda_scale = frame_lambda_scale;
                 let Some((mode, chosen)) = decided else {
                     // A static skip: coded at the frame quantizer.
-                    if self.aq.is_some() {
-                        let weight = self.aq.as_ref().map_or(0., |aq| aq.block_weight(&node));
+                    if self.active_aq().is_some() {
+                        let weight = self.active_aq().map_or(0., |aq| aq.block_weight(&node));
                         self.block_offsets.push((weight, 0.));
                     }
                     return;
@@ -1839,7 +1848,7 @@ impl<B: CodecBackend> Encoder<B> {
                 (mode, chosen, Some(picture))
             }
         };
-        if let Some(aq) = self.aq.as_ref() {
+        if let Some(aq) = self.active_aq() {
             let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
             let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
             let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();

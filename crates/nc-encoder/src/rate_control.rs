@@ -1150,7 +1150,13 @@ impl RateController {
         let exponent = self.settings.config.rate_exponent;
         let (mut weighted, mut area) = (0., 0.);
         for (weight, offset) in blocks {
-            weighted += weight * step_ratio(offset).powf(-exponent);
+            // Most blocks carry no offset: their ratio is exactly 1.
+            let ratio = if offset == 0. {
+                1.
+            } else {
+                step_ratio(offset).powf(-exponent)
+            };
+            weighted += weight * ratio;
             area += weight;
         }
         if area <= 0. || weighted <= 0. {

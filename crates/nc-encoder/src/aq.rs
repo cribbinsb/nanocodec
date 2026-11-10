@@ -56,6 +56,8 @@ pub(crate) struct BlockAq {
     offset: Vec<f64>,
     /// The reuse term's share of `offset`, before pooling (scratch).
     reuse_offset: Vec<f64>,
+    /// Whether any cell of the planned frame has a non-zero offset.
+    active: bool,
     /// Expected share of the frame's bits of every cell (rate control's
     /// block-offset weight): its residual activity, temporal where the
     /// pre-analysis has a previous frame, spatial otherwise.
@@ -78,6 +80,7 @@ impl BlockAq {
             cols: 0,
             offset: Vec::new(),
             reuse_offset: Vec::new(),
+            active: false,
             bit_weight: Vec::new(),
         })
     }
@@ -92,6 +95,13 @@ impl BlockAq {
         reuse: Option<&[f64]>,
     ) {
         self.cols = pre.blocks.cols();
+        let reuse = reuse.filter(|r| r.iter().any(|&offset| offset != 0.));
+        if self.strength == 0. && self.persistence.is_none() && reuse.is_none() {
+            // Nothing to plan (most frames with only the reuse term on):
+            // the frame codes as without block AQ.
+            self.active = false;
+            return;
+        }
         self.offset.clear();
         if self.strength > 0. {
             self.offset.extend(pre.blocks.cells().iter().map(|b| {
@@ -138,6 +148,12 @@ impl BlockAq {
         for (offset, reuse) in self.offset.iter_mut().zip(&self.reuse_offset) {
             *offset = offset.clamp(-max, max) + reuse;
         }
+        self.active = self.offset.iter().any(|&offset| offset != 0.);
+    }
+
+    /// Whether the planned frame has any non-zero offset.
+    pub fn active(&self) -> bool {
+        self.active
     }
 
     /// `(expected bits weight, offset in QP units)` of every cell: the
