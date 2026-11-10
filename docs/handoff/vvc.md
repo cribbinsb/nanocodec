@@ -136,9 +136,33 @@ vs 0, bodycam_bc1 / crowd_mot17_09 / static_cam22; `kq*.txt`): period 60: 9 -20.
 15 -15.3%; period 300: 9 -19.8%, 12 -20.4%, 15 -19.5%. VVC's optimum is 3 QP below HEVC's.
 Rate control is unaffected (CBR keys are sized by the controller), so J_real does not change.
 
-Next: screen `period 8 / base 6 / leaf 1` (static-scaled) through proxy-6 and VAL for VVC and HEVC. For
-h264-faster's L1T2: under CBR the per-frame quality swing of a QP cascade is what the flicker
-guard punishes, and the static scaling is what kept it inside the limit here.
+**Static-scaled period 8 / base 6 / leaf 1 cascade** (`rate.cadence_period=8
+rate.cadence_base_boost=6 rate.cadence_leaf_penalty=1`, static scaling kept at 1; staged J_real,
+k 0.1, dCPU 0, `logs/{vvc,hevc}-c8-*.log`):
+
+| | VVC | HEVC |
+|---|---|---|
+| proxy-6 (6 clips, 150 f) | BETTER, J_real -3.3% (static -6.4%, pan -4.0%, crowd -3.0%, bodycam +0.1%); flicker +0.05 dB (at the limit), w1% NEG -1.2% (pan +0.7%) | BETTER, J_real -3.4% (static -6.4%, pan -4.4%, crowd -3.1%, bodycam +0.5%); flicker +0.05 dB, w1% NEG -0.2% |
+| VAL (val-proxy-5) | BETTER, J_real -4.8% (crowd -7.9%, static -6.8%, bodycam -5.0%, lowlight -3.0%, pan -0.2%); flicker +0.04 dB; pulse -0.10 dB | BETTER, J_real -4.1% (static -7.2%, crowd -7.1%, lowlight -3.4%, bodycam -2.7%, pan +0.5%); flicker +0.04 dB; pulse pass not run (stopped: the long GOP already blocks adoption) |
+| long GOP, 900 f one key, CBR 300, 1 s buffer: chirla static Y (thirds) | 37.94 (37.12/38.69/38.02) -> 37.81 (37.09/38.54/37.81) at +0.9% rate, flicker 0.249 -> 0.312 | 37.66 (36.81/38.36/37.82) -> 37.47 (36.75/38.08/37.58) at +0.5% rate, flicker 0.246 -> 0.283 |
+| long GOP: pan_bdd Y | 31.09 -> 31.11, flicker 0.377 -> 0.385 | 30.37 -> 30.42, flicker 0.361 -> 0.373 |
+
+The pan clip's worst-1% NEG (+10.5% at proxy-4) did not hold up (pan +0.7% at proxy-6, -4.6% on VAL),
+so a stillness gate is not needed for pan. **The long static scene is the problem:** in both codecs
+the cascade loses 0.13-0.19 dB luma on chirla at equal rate. It is spread over the clip, not a
+drift (VVC Y per 100 frames, default vs cascade: 35.45/35.54, 37.53/37.36, 38.37/38.36, 38.37/38.18,
+38.83/38.77, 38.88/38.68, 38.51/38.19, 37.74/37.70, 37.80/37.54). Gentler period-8 forms lose too (VVC base 4 leaf 1: 37.70; base 6 leaf
+0: 37.83), so it is the period: the default period 4 / -3 / +1 is best for a static scene that has
+no periodic key. The 150-frame screens see a key and its first few hundred frames only. **Not adopted**:
+it fails the long-GOP check. Next: find out why period 8 loses over a long static GOP (per-frame Y
+and bits of the two arms; the rate-control level smoothing and `rate.key_level_offset` under a
+deeper cadence are the first suspects), or make the period adaptive to the time since the last key.
+The layers-conf agent's adaptive temporal layers also target static content: compare against its
+handoff before counting both gains.
+
+For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP cascade is what the
+flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
+static scaling is what kept it inside the limit here.
 
 ## vvc-depquant-alf (2026-11-10): signalled (APS) luma ALF, adopted in Default
 
