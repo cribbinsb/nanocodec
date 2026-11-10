@@ -7,7 +7,7 @@
 use crate::affine::Model;
 use crate::motion::Mv16;
 use nc_common::{Picture, PlaneIndex, PlaneView};
-use nc_dsp::{BlockSize, Dsp};
+use nc_dsp::{BlockSize, Dsp, Filter};
 use nc_encoder::Block;
 
 /// Sixteenths per luma sample.
@@ -21,6 +21,8 @@ const SATD_TILE: usize = 32;
 const FIT_STEP: usize = 2;
 /// The search predicts in blocks of this side (`Frame::predict_coarse`).
 const SEARCH_BLOCK: usize = 8;
+/// Search blocks of the largest (64x64) CU.
+const MAX_SEARCH_BLOCKS: usize = 64;
 
 /// A CU's luma, its reference and the kernels to predict and measure it.
 pub(crate) struct Frame<'a> {
@@ -71,23 +73,24 @@ impl Frame<'_> {
             return;
         }
         let field = model.field(w, h);
-        let reference = self.reference.plane(PlaneIndex::Y);
-        let mut block = [0u8; SEARCH_BLOCK * SEARCH_BLOCK];
-        for row in 0..h / SEARCH_BLOCK {
-            for col in 0..w / SEARCH_BLOCK {
-                let mv = field.at_block(SEARCH_BLOCK, col, row);
-                let (x, y) = (
-                    self.cu.x + SEARCH_BLOCK * col,
-                    self.cu.y + SEARCH_BLOCK * row,
-                );
-                let size = (SEARCH_BLOCK, SEARCH_BLOCK);
-                crate::inter::predict_luma(self.dsp, reference, (x, y), size, mv, &mut block);
-                for (r, line) in block.as_chunks::<SEARCH_BLOCK>().0.iter().enumerate() {
-                    let at = (SEARCH_BLOCK * row + r) * w + SEARCH_BLOCK * col;
-                    out[at..at + SEARCH_BLOCK].copy_from_slice(line);
-                }
-            }
+        let per_row = w / SEARCH_BLOCK;
+        let mut vectors = [Mv16::ZERO; MAX_SEARCH_BLOCKS];
+        let vectors = &mut vectors[..per_row * (h / SEARCH_BLOCK)];
+        for (i, mv) in vectors.iter_mut().enumerate() {
+            *mv = field.at_block(SEARCH_BLOCK, i % per_row, i / per_row);
         }
+        // VVC's luma table at quarter phases is HEVC's: one filter serves
+        // every vector of the batch.
+        crate::inter::predict_sub_blocks(
+            self.dsp,
+            Filter::VvcLuma,
+            self.reference.plane(PlaneIndex::Y),
+            (self.cu.x, self.cu.y),
+            (w, h),
+            SEARCH_BLOCK,
+            vectors,
+            out,
+        );
     }
 
     /// SATD of the search's prediction of `model` (`scratch` holds it
@@ -107,19 +110,26 @@ pub(crate) fn is_affine(model: &Model) -> bool {
 /// Refine `start` by up to `iterations` Gauss-Newton steps of its
 /// parameters (4, or 6 when `start.six`), each rounded to quarter-sample
 /// control points, while each lowers `cost` (SATD and the coding bits it
-/// prices); returns the last model that did and its cost.
+/// prices); returns the last model that did and its cost. `known` is the start's
+/// search prediction and SATD when the caller has them (a translation's is
+/// its vector's).
 pub(crate) fn refine(
     frame: &Frame<'_>,
     start: Model,
+    known: Option<(&[u8], u32)>,
     iterations: usize,
     cost: impl Fn(&Model, u32) -> f32,
 ) -> (Model, f32) {
-    let mut prediction = vec![0u8; frame.cu.area()];
     let mut model = round_to_quarter(start);
-    let mut best = (
-        model,
-        cost(&model, frame.model_satd(&model, &mut prediction)),
-    );
+    let (mut prediction, satd) = match known {
+        Some((prediction, satd)) if model == start => (prediction.to_vec(), satd),
+        _ => {
+            let mut prediction = vec![0u8; frame.cu.area()];
+            let satd = frame.model_satd(&model, &mut prediction);
+            (prediction, satd)
+        }
+    };
+    let mut best = (model, cost(&model, satd));
     for _ in 0..iterations {
         let Some(next) = step(frame, &model, &prediction) else {
             break;

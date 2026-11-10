@@ -10,6 +10,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     deblock(candidate, reference, rng, report);
     crate::check_vvc_deblock_edge::check(candidate, reference, rng, report);
     crate::check_vvc_alf::check(candidate, reference, rng, report);
+    crate::check_sub_blocks::check(candidate, reference, rng, report);
 }
 fn quant(candidate: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     for log2 in 2..=5 {

@@ -405,6 +405,22 @@ impl SeparableTaps<4> for VvcChromaTaps {
 /// H.264 luma half-sample filter (H.264 §8.4.2.2.1).
 pub(crate) const H264_TAPS: [i16; 6] = [1, -5, 20, 20, -5, 1];
 
+/// One sub-block of a [`crate::Dsp::predict_sub_blocks`] batch: where its
+/// filter window starts in the batch's reference window (whole samples:
+/// the sub-block's position plus its vector's whole-sample part, minus
+/// [`Filter::before`]) and its vector's sub-sample parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SubBlockMotion {
+    /// Column of the filter window's first sample in the batch's window.
+    pub x: u16,
+    /// Row of the filter window's first sample in the batch's window.
+    pub y: u16,
+    /// Horizontal sub-sample position ([`Filter::positions`] units).
+    pub frac_x: u8,
+    /// Vertical sub-sample position.
+    pub frac_y: u8,
+}
+
 /// Window geometry of one codec's prediction filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {

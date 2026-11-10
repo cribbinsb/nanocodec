@@ -34,8 +34,11 @@ use nc_encoder::Block;
 struct Search<'a> {
     frame: Frame<'a>,
     p: Predictors,
-    /// The engine's vector and its SATD-domain cost.
+    /// The engine's vector, its luma prediction and SATD, and its
+    /// SATD-domain cost.
     mv: Mv16,
+    vector_prediction: Vec<u8>,
+    vector_satd: u32,
     vector_cost: f32,
     /// √λ: the SATD-domain price of a bit.
     satd_lambda: f32,
@@ -106,17 +109,21 @@ impl VvcBackend {
         let cached = mv
             .quarter()
             .is_some_and(|q| self.cached_luma == Some((*block, q)));
-        let distortion = if cached {
-            frame.satd(&self.cached_luma_samples) as f32
+        let vector_prediction = if cached {
+            self.cached_luma_samples.clone()
         } else {
-            vector_satd(&frame, mv)
+            vector_prediction(&frame, mv)
         };
+        let vector_satd = frame.satd(&vector_prediction);
+        let distortion = vector_satd as f32;
         Search {
             vector_cost: distortion + satd_lambda * self.vector_bits(block, &p, mv),
             leftover: distortion / (satd_lambda * block.area() as f32),
             frame,
             p,
             mv,
+            vector_prediction,
+            vector_satd,
             satd_lambda,
         }
     }
@@ -127,7 +134,8 @@ impl VvcBackend {
         for (index, &candidate) in s.p.merge.iter().enumerate() {
             if candidate.quarter().is_none() && !s.p.merge[..index].contains(&candidate) {
                 let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
-                let cost = vector_satd(&s.frame, candidate) + s.satd_lambda * bits;
+                let satd = s.frame.satd(&vector_prediction(&s.frame, candidate));
+                let cost = satd as f32 + s.satd_lambda * bits;
                 keep_cheapest(&mut best, Motion::Vector(candidate), cost);
             }
         }
@@ -166,11 +174,19 @@ impl VvcBackend {
             .filter(|&(model, cost)| !model.six && cost < s.vector_cost)
             .map(|(model, _)| model);
         let mut best = None;
-        for start in std::iter::once(translation).chain(merged) {
-            let (model, cost) =
-                affine_search::refine(&s.frame, start, self.affine_search.iterations, |m, satd| {
-                    satd as f32 + s.satd_lambda * self.affine_amvp_bits(&s.p, &preds, m)
-                });
+        // The translation's search prediction is the vector's (one vector
+        // for every block).
+        let starts =
+            std::iter::once((translation, Some((&s.vector_prediction[..], s.vector_satd))))
+                .chain(merged.map(|model| (model, None)));
+        for (start, known) in starts {
+            let (model, cost) = affine_search::refine(
+                &s.frame,
+                start,
+                known,
+                self.affine_search.iterations,
+                |m, satd| satd as f32 + s.satd_lambda * self.affine_amvp_bits(&s.p, &preds, m),
+            );
             if affine_search::is_affine(&model) {
                 keep_cheapest(&mut best, model, cost);
             }
@@ -281,14 +297,14 @@ impl VvcBackend {
     }
 }
 
-/// Luma SATD of the CU's prediction at vector `mv`.
-fn vector_satd(frame: &Frame<'_>, mv: Mv16) -> f32 {
+/// The CU's luma prediction at vector `mv`.
+fn vector_prediction(frame: &Frame<'_>, mv: Mv16) -> Vec<u8> {
     let cu = &frame.cu;
     let mut prediction = vec![0u8; cu.area()];
     let luma = frame.reference.plane(PlaneIndex::Y);
     let size = (cu.width(), cu.height());
     inter::predict_luma(frame.dsp, luma, (cu.x, cu.y), size, mv, &mut prediction);
-    frame.satd(&prediction) as f32
+    prediction
 }
 
 /// Keep `item` in `best` if it costs less than what `best` holds.

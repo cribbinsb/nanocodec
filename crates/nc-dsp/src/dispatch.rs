@@ -33,7 +33,7 @@ use crate::deblock::{
     self, DeblockFns, Edge, H264EdgeParams, H264MbEdges, HEVC_LINES, HEVC_REACH, HevcEdge, h264_mb,
 };
 use crate::diff::{self, DiffFns, SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
-use crate::mc::{self, ConvolveFn, Filter, McFns};
+use crate::mc::{self, ConvolveFn, Filter, McFns, SubBlockMotion};
 use crate::pixel::{self, GridBest, GridRows, PixelFns};
 use crate::sample::{self, Moments, SampleFns};
 use crate::sao::{self, Rect, SAO_EO_NEIGHBOURS, SaoFns, SaoStats};
@@ -934,6 +934,85 @@ impl Dsp {
                 frac_x,
                 frac_y,
             );
+        }
+    }
+
+    /// [`Self::predict`] of a block whose `size` sub-blocks each have their
+    /// own vector (H.266 affine motion, §8.5.6.3), in one call: sub-block
+    /// `i` of `motion` (raster order, `per_row` to a row) is predicted from
+    /// `window` at its [`SubBlockMotion`] into its place in `dst`. The
+    /// batch is checked once and each sub-block goes straight to the ISA's
+    /// kernel, without the per-call checks and window construction a
+    /// [`Self::predict`] per sub-block costs (on 4x4 sub-blocks, as much as
+    /// the filtering).
+    ///
+    /// # Panics
+    ///
+    /// If a sub-block's window leaves `window`, an offset is out of range,
+    /// `per_row` is zero or does not divide `motion`, or `dst` is smaller
+    /// than the block.
+    pub fn predict_sub_blocks(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        motion: &[SubBlockMotion],
+        per_row: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let (w, h) = (size.width(), size.height());
+        let extra = filter.taps() - 1;
+        assert!(
+            per_row > 0 && motion.len().is_multiple_of(per_row),
+            "{} sub-blocks do not fill rows of {per_row}",
+            motion.len()
+        );
+        for m in motion {
+            assert!(
+                usize::from(m.x) + w + extra <= window.width()
+                    && usize::from(m.y) + h + extra <= window.height(),
+                "{filter:?} sub-block window at ({}, {}) leaves the {}x{} window",
+                m.x,
+                m.y,
+                window.width(),
+                window.height()
+            );
+            assert!(
+                usize::from(m.frac_x) < filter.positions()
+                    && usize::from(m.frac_y) < filter.positions(),
+                "{filter:?} sub-sample offsets ({}, {}) out of range",
+                m.frac_x,
+                m.frac_y
+            );
+        }
+        let rows = motion.len() / per_row;
+        assert!(
+            dst.width() >= w * per_row && dst.height() >= h * rows,
+            "destination {}x{} is smaller than {per_row}x{rows} sub-blocks of {w}x{h}",
+            dst.width(),
+            dst.height()
+        );
+        let kernel = self.mc.table(filter)[size.width_class()];
+        let (src, src_stride) = (window.data(), window.stride());
+        let dst_stride = dst.stride();
+        let out = dst.data_mut();
+        for (i, m) in motion.iter().enumerate() {
+            let from = usize::from(m.y) * src_stride + usize::from(m.x);
+            let to = (i / per_row) * h * dst_stride + (i % per_row) * w;
+            // SAFETY: the sub-block's window lies inside `window` and its
+            // place inside `dst` (checked above), and the table matches a
+            // supported ISA (checked in `with_isa`).
+            unsafe {
+                kernel(
+                    &src[from..],
+                    src_stride,
+                    &mut out[to..],
+                    dst_stride,
+                    h,
+                    usize::from(m.frac_x),
+                    usize::from(m.frac_y),
+                );
+            }
         }
     }
 

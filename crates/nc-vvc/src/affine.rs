@@ -145,44 +145,40 @@ pub(crate) fn predict(
     let chroma = plane != PlaneIndex::Y;
     let shift = usize::from(chroma);
     let (w, h) = (cu.width() >> shift, cu.height() >> shift);
-    let mut block = [0u8; SUB_BLOCK * SUB_BLOCK];
-    for row in 0..h / SUB_BLOCK {
-        for col in 0..w / SUB_BLOCK {
-            let (mv, filter) = if chroma {
-                let (a, b) = (
-                    field.at(2 * col, 2 * row),
-                    field.at(2 * col + 1, 2 * row + 1),
-                );
-                let mean = |a: i32, b: i32| round_shift(i64::from(a) + i64::from(b), 1);
-                (
-                    Mv16 {
-                        x: mean(a.x, b.x),
-                        y: mean(a.y, b.y),
-                    },
-                    Filter::VvcChroma,
-                )
-            } else {
-                (field.at(col, row), Filter::VvcAffineLuma)
-            };
-            let (x, y) = (
-                (cu.x >> shift) + SUB_BLOCK * col,
-                (cu.y >> shift) + SUB_BLOCK * row,
+    let per_row = w / SUB_BLOCK;
+    let mut vectors = [Mv16::ZERO; crate::inter::MAX_SUB_BLOCKS];
+    let vectors = &mut vectors[..per_row * (h / SUB_BLOCK)];
+    for (i, mv) in vectors.iter_mut().enumerate() {
+        let (col, row) = (i % per_row, i / per_row);
+        *mv = if chroma {
+            let (a, b) = (
+                field.at(2 * col, 2 * row),
+                field.at(2 * col + 1, 2 * row + 1),
             );
-            crate::inter::predict_with(
-                dsp,
-                filter,
-                reference,
-                (x, y),
-                (SUB_BLOCK, SUB_BLOCK),
-                mv,
-                &mut block,
-            );
-            for (r, line) in block.as_chunks::<SUB_BLOCK>().0.iter().enumerate() {
-                let at = (SUB_BLOCK * row + r) * w + SUB_BLOCK * col;
-                out[at..at + SUB_BLOCK].copy_from_slice(line);
+            let mean = |a: i32, b: i32| round_shift(i64::from(a) + i64::from(b), 1);
+            Mv16 {
+                x: mean(a.x, b.x),
+                y: mean(a.y, b.y),
             }
-        }
+        } else {
+            field.at(col, row)
+        };
     }
+    let filter = if chroma {
+        Filter::VvcChroma
+    } else {
+        Filter::VvcAffineLuma
+    };
+    crate::inter::predict_sub_blocks(
+        dsp,
+        filter,
+        reference,
+        (cu.x >> shift, cu.y >> shift),
+        (w, h),
+        SUB_BLOCK,
+        vectors,
+        out,
+    );
 }
 
 #[cfg(test)]

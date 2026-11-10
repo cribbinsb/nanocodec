@@ -102,17 +102,7 @@ pub(crate) fn predict_with(
     mv: Mv16,
     out: &mut [u8],
 ) {
-    let (frac_bits, phase_shift) = match filter {
-        Filter::HevcLuma => (LUMA_FRAC_BITS, 2),
-        Filter::HevcChroma => (CHROMA_FRAC_BITS, 2),
-        Filter::VvcChroma => (CHROMA_FRAC_BITS, 0),
-        _ => (LUMA_FRAC_BITS, 0),
-    };
-    let (int_x, frac_x) = split(mv.x, frac_bits);
-    let (int_y, frac_y) = split(mv.y, frac_bits);
-    let (frac_x, frac_y) = (frac_x >> phase_shift, frac_y >> phase_shift);
-    let before = filter.before() as i32;
-    let (wx, wy) = (x as i32 + int_x - before, y as i32 + int_y - before);
+    let ((wx, wy), (frac_x, frac_y)) = window_of(filter, (x, y), mv);
     let (ww, wh) = (w + filter.taps() - 1, h + filter.taps() - 1);
     let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 a side");
     let mut dst = PlaneViewMut::new(out, w, w, h).expect("output covers the block");
@@ -123,6 +113,103 @@ pub(crate) fn predict_with(
         let window = PlaneView::new(&samples, ww, ww, wh).expect("gathered window");
         dsp.predict(filter, size, &window, frac_x, frac_y, &mut dst);
     }
+}
+
+/// Where the `filter` window of the block at `(x, y)` displaced by `mv`
+/// starts in the reference (it may lie outside the picture), and the
+/// vector's sub-sample parts in the filter's units (an HEVC filter reads
+/// `mv` at its coarser phases).
+fn window_of(filter: Filter, (x, y): (usize, usize), mv: Mv16) -> ((i32, i32), (usize, usize)) {
+    let (frac_bits, phase_shift) = match filter {
+        Filter::HevcLuma => (LUMA_FRAC_BITS, 2),
+        Filter::HevcChroma => (CHROMA_FRAC_BITS, 2),
+        Filter::VvcChroma => (CHROMA_FRAC_BITS, 0),
+        _ => (LUMA_FRAC_BITS, 0),
+    };
+    let (int_x, frac_x) = split(mv.x, frac_bits);
+    let (int_y, frac_y) = split(mv.y, frac_bits);
+    let before = filter.before() as i32;
+    (
+        (x as i32 + int_x - before, y as i32 + int_y - before),
+        (frac_x >> phase_shift, frac_y >> phase_shift),
+    )
+}
+
+/// Most sub-blocks of one batch: a 64x64 CU's 4x4 luma sub-blocks.
+pub(crate) const MAX_SUB_BLOCKS: usize = 256;
+
+/// Predict the `w`x`h` block at `(x, y)` of `reference` in `side`-sample
+/// sub-blocks, sub-block `i` (raster order) displaced by `vectors[i]` with
+/// `filter`, writing `w * h` samples row-major into `out`: one
+/// `Dsp::predict_sub_blocks` batch where every sub-block's window lies
+/// inside the padded reference, else sub-block by sub-block with windows
+/// clamped to the picture (§8.5.6.3.2).
+pub(crate) fn predict_sub_blocks(
+    dsp: &Dsp,
+    filter: Filter,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    side: usize,
+    vectors: &[Mv16],
+    out: &mut [u8],
+) {
+    let per_row = w / side;
+    let extra = filter.taps() - 1;
+    let mut motion = [nc_dsp::SubBlockMotion::default(); MAX_SUB_BLOCKS];
+    let mut origins = [(0i32, 0i32); MAX_SUB_BLOCKS];
+    let (mut low, mut high) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+    for (i, &mv) in vectors.iter().enumerate() {
+        let at = (x + side * (i % per_row), y + side * (i / per_row));
+        let (origin, (frac_x, frac_y)) = window_of(filter, at, mv);
+        origins[i] = origin;
+        motion[i].frac_x = frac_x as u8;
+        motion[i].frac_y = frac_y as u8;
+        low = (low.0.min(origin.0), low.1.min(origin.1));
+        high = (high.0.max(origin.0), high.1.max(origin.1));
+    }
+    let span = |from: i32, to: i32| (to - from) as usize + side + extra;
+    let window = reference.region(
+        low.0 as isize,
+        low.1 as isize,
+        span(low.0, high.0),
+        span(low.1, high.1),
+    );
+    let Some(window) = window else {
+        let mut block = [0u8; 8 * 8];
+        let block = &mut block[..side * side];
+        for (i, &mv) in vectors.iter().enumerate() {
+            let (col, row) = (side * (i % per_row), side * (i / per_row));
+            predict_with(
+                dsp,
+                filter,
+                reference,
+                (x + col, y + row),
+                (side, side),
+                mv,
+                block,
+            );
+            for (r, line) in block.chunks_exact(side).enumerate() {
+                let at = (row + r) * w + col;
+                out[at..at + side].copy_from_slice(line);
+            }
+        }
+        return;
+    };
+    for (m, origin) in motion.iter_mut().zip(&origins).take(vectors.len()) {
+        m.x = (origin.0 - low.0) as u16;
+        m.y = (origin.1 - low.1) as u16;
+    }
+    let size = BlockSize::new(side, side).expect("sub-blocks are 4 or 8 a side");
+    let mut dst = PlaneViewMut::new(out, w, w, h).expect("output covers the block");
+    dsp.predict_sub_blocks(
+        filter,
+        size,
+        &window,
+        &motion[..vectors.len()],
+        per_row,
+        &mut dst,
+    );
 }
 
 /// Integer and fractional parts of a vector component with `frac_bits`
