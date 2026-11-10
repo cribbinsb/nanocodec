@@ -93,15 +93,19 @@ impl BlockAq {
     ) {
         self.cols = pre.blocks.cols();
         self.offset.clear();
-        self.offset.extend(pre.blocks.cells().iter().map(|b| {
-            (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
-                .max(MIN_VARIANCE)
-                .log2()
-        }));
-        let count = self.offset.len().max(1) as f64;
-        let mean = self.offset.iter().sum::<f64>() / count;
-        for offset in &mut self.offset {
-            *offset = self.strength * (*offset - mean);
+        if self.strength > 0. {
+            self.offset.extend(pre.blocks.cells().iter().map(|b| {
+                (f64::from(b.sum_sq_dev) / CELL_SAMPLES)
+                    .max(MIN_VARIANCE)
+                    .log2()
+            }));
+            let count = self.offset.len().max(1) as f64;
+            let mean = self.offset.iter().sum::<f64>() / count;
+            for offset in &mut self.offset {
+                *offset = self.strength * (*offset - mean);
+            }
+        } else {
+            self.offset.resize(pre.blocks.cells().len(), 0.);
         }
         if let Some(persistence) = self.persistence.as_mut() {
             persistence.observe(motion);

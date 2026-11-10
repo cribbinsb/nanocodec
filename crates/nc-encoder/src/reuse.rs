@@ -45,7 +45,7 @@
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView};
-use nc_dsp::{BlockSize, Dsp};
+use nc_dsp::{Dsp, Variance};
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
@@ -135,6 +135,8 @@ pub(crate) struct ReuseTerm {
     change: Vec<f64>,
     /// Offset of every cell in the frame being coded, QP units.
     offsets: Vec<f64>,
+    /// One row of cells' error statistics (scratch).
+    row_scratch: Vec<Variance>,
 }
 
 impl ReuseTerm {
@@ -151,6 +153,7 @@ impl ReuseTerm {
             coded_step: Vec::new(),
             change: Vec::new(),
             offsets: Vec::new(),
+            row_scratch: Vec::new(),
         }
     }
 
@@ -206,19 +209,21 @@ impl ReuseTerm {
         };
         let rows = runs.len() / cols;
         let side = 1usize << self.square_log2.unwrap_or(0);
+        let square = |row0: usize, col0: usize| {
+            (row0..(row0 + side).min(rows))
+                .flat_map(move |row| {
+                    (col0..(col0 + side).min(cols)).map(move |col| row * cols + col)
+                })
+                .filter(|&cell| runs[cell] > 0)
+        };
         for row0 in (0..rows).step_by(side) {
             for col0 in (0..cols).step_by(side) {
-                let cells: Vec<(usize, f64)> = (row0..(row0 + side).min(rows))
-                    .flat_map(|row| {
-                        (col0..(col0 + side).min(cols)).map(move |col| row * cols + col)
-                    })
-                    .filter_map(|cell| price(cell).map(|p| (cell, p)))
-                    .collect();
                 if frame.key {
                     // Keep each cell no worse than it is (or at its target),
                     // at no more than its price: the step of its last coding
                     // scaled to that error.
-                    for (cell, price) in cells {
+                    for cell in square(row0, col0) {
+                        let Some(price) = price(cell) else { continue };
                         let keep = self.error[cell].min(target(cell));
                         let keep_step = self.coded_step[cell]
                             * (keep / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
@@ -230,12 +235,13 @@ impl ReuseTerm {
                 // The square shares one quantizer: refine it when any still
                 // cell in it is degraded (the others, already at their
                 // target, quantise to little more at the finer step).
-                let degraded = cells
-                    .iter()
-                    .any(|&(cell, _)| self.error[cell] > degraded_from(cell) + self.change[cell]);
+                let degraded = square(row0, col0)
+                    .any(|cell| self.error[cell] > degraded_from(cell) + self.change[cell]);
                 if degraded {
-                    for (cell, price) in cells {
-                        self.offsets[cell] = price;
+                    for cell in square(row0, col0) {
+                        if let Some(price) = price(cell) {
+                            self.offsets[cell] = price;
+                        }
                     }
                 }
             }
@@ -254,7 +260,6 @@ impl ReuseTerm {
         (width, height): (usize, usize),
         coded: CodedFrame,
     ) {
-        let size = BlockSize::new(CELL, CELL).expect("8x8 is a block size");
         let (source, recon) = (
             source.plane(PlaneIndex::Y).view(),
             recon.plane(PlaneIndex::Y).view(),
@@ -263,14 +268,19 @@ impl ReuseTerm {
         let fresh = self.cols != cols || self.restore.len() != cols * rows;
         self.cols = cols;
         let previous = std::mem::take(&mut self.error);
+        self.row_scratch.resize(cols, Variance::default());
         for row in 0..rows {
-            for col in 0..cols {
-                let (x, y) = (col * CELL, row * CELL);
-                let sse = dsp
-                    .variance(size, &cell(&source, x, y), &cell(&recon, x, y))
-                    .sse;
-                self.error.push(f64::from(sse) / CELL_SAMPLES);
-            }
+            let (y, width) = (row * CELL, cols * CELL);
+            dsp.variance_8x8_row(
+                &cell_row(&source, y, width),
+                &cell_row(&recon, y, width),
+                &mut self.row_scratch,
+            );
+            self.error.extend(
+                self.row_scratch
+                    .iter()
+                    .map(|v| f64::from(v.sse) / CELL_SAMPLES),
+            );
         }
         if fresh {
             self.restore.clear();
@@ -309,9 +319,9 @@ impl ReuseTerm {
     }
 }
 
-/// The cell at `(x, y)` of a coded picture's plane.
-fn cell<'a>(view: &PlaneView<'a>, x: usize, y: usize) -> PlaneView<'a> {
-    view.sub_view(x, y, CELL, CELL)
+/// The `width` samples by one cell of rows from row `y` of a coded plane.
+fn cell_row<'a>(view: &PlaneView<'a>, y: usize, width: usize) -> PlaneView<'a> {
+    view.sub_view(0, y, width, CELL)
         .expect("the coded picture covers whole cells")
 }
 
