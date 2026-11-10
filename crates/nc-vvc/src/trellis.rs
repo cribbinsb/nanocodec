@@ -103,7 +103,8 @@ pub(crate) struct RateModel<'a> {
     side: usize,
     /// Channel type: 0 luma, 1 chroma.
     ch: usize,
-    positions: &'static [usize],
+    /// Each scan position's [`Decided`] cell and diagonal.
+    places: &'static [Place],
     groups: &'static [usize],
     decided: &'a Decided,
     entered: Option<Entered>,
@@ -118,7 +119,7 @@ impl<'a> RateModel<'a> {
             contexts,
             side,
             ch,
-            positions: crate::scan::positions(side),
+            places: places(side),
             groups: crate::scan::groups(side),
             decided,
             entered: None,
@@ -185,8 +186,8 @@ impl<'a> RateModel<'a> {
         if state.last.is_some() && scan_pos % GROUP_SIZE == GROUP_SIZE - 1 {
             bits += self.close_group(state, (scan_pos + 1) / GROUP_SIZE);
         }
-        let raster = self.positions[scan_pos];
-        let cell = Decided::cell(raster % self.side, raster / self.side);
+        let place = self.places[scan_pos];
+        let cell = usize::from(place.cell);
         let (pass_one, count, whole) = self.template(state, cell);
         let coding = if usize::from(state.budget) < MIN_REGULAR_BUDGET {
             Coding::Bypass {
@@ -197,7 +198,7 @@ impl<'a> RateModel<'a> {
             let group = scan_pos / GROUP_SIZE;
             let inferred = is_last
                 || (scan_pos.is_multiple_of(GROUP_SIZE) && group != 0 && state.group_levels == 0);
-            let diag = raster % self.side + raster / self.side;
+            let diag = usize::from(place.diag);
             let (significance, level) = template_contexts(pass_one, count, diag, self.ch);
             Coding::Regular {
                 significance: (!inferred).then_some(significance),
@@ -279,7 +280,7 @@ impl<'a> RateModel<'a> {
         let bits = self.code_level(state, position, level);
         if state.last.is_none() {
             // A new path starts here: what an older one decided past it is gone.
-            self.decided.restart(scan_pos, self.positions, self.side);
+            self.decided.restart(scan_pos, self.places);
             state.last = Some(scan_pos as u16);
         }
         self.decided.set(position.cell, scan_pos, level);
@@ -303,8 +304,8 @@ impl CoeffRateModel for RateModel<'_> {
 
     /// `last_sig_coeff_{x,y}_{prefix,suffix}` (§7.3.11.11, §9.3.4.2.4).
     fn eob_rate(&mut self, scan_pos: usize) -> f32 {
-        let p = self.positions[scan_pos];
-        let coordinates = [p % self.side, p / self.side];
+        let cell = usize::from(self.places[scan_pos].cell);
+        let coordinates = [cell % DECIDED_STRIDE, cell / DECIDED_STRIDE];
         let mut bits = 0.;
         for (axis, value) in coordinates.into_iter().enumerate() {
             let contexts = if axis == 0 {
@@ -351,6 +352,10 @@ impl CoeffRateModel for RateModel<'_> {
         }
     }
 
+    fn zero_step(&mut self, state: &mut ContextState, scan_pos: usize) -> f32 {
+        self.step(state, scan_pos, 0)
+    }
+
     fn empty_rate(&mut self) -> f32 {
         0.
     }
@@ -371,6 +376,47 @@ pub(crate) struct TrellisQuantizer {
 const DECIDED_STRIDE: usize = MAX_SIDE + 2;
 const DECIDED_CELLS: usize = DECIDED_STRIDE * DECIDED_STRIDE;
 
+/// A scan position of a square block: its [`Decided`] cell and its
+/// anti-diagonal `x + y` (the significance and level contexts' band),
+/// tabulated so the search's inner step does no division by the side.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    cell: u16,
+    diag: u8,
+}
+
+/// The [`Place`]s of a `side`-square block in scan order.
+const fn place_table<const N: usize>(side: usize) -> [Place; N] {
+    let scan = crate::scan::positions(side);
+    let mut out = [Place { cell: 0, diag: 0 }; N];
+    let mut i = 0;
+    while i < N {
+        let (x, y) = (scan[i] % side, scan[i] / side);
+        out[i] = Place {
+            cell: Decided::cell(x, y) as u16,
+            diag: (x + y) as u8,
+        };
+        i += 1;
+    }
+    out
+}
+
+const PLACES_4: [Place; 16] = place_table(4);
+const PLACES_8: [Place; 64] = place_table(8);
+const PLACES_16: [Place; 256] = place_table(16);
+const PLACES_32: [Place; 1024] = place_table(32);
+
+/// [`place_table`] of a `side`-square block.
+fn places(side: usize) -> &'static [Place] {
+    match side {
+        4 => &PLACES_4,
+        8 => &PLACES_8,
+        16 => &PLACES_16,
+        32 => &PLACES_32,
+        _ => panic!("unsupported VVC trellis block size"),
+    }
+}
+
 /// The survivor's levels (see the module comment), zero everywhere else
 /// and between blocks.
 #[derive(Debug)]
@@ -390,7 +436,7 @@ impl Default for Decided {
 }
 
 impl Decided {
-    fn cell(x: usize, y: usize) -> usize {
+    const fn cell(x: usize, y: usize) -> usize {
         y * DECIDED_STRIDE + x
     }
 
@@ -405,20 +451,20 @@ impl Decided {
         }
     }
 
-    /// Zero every level past `scan_pos` (`positions` is the block's scan).
-    fn restart(&self, scan_pos: usize, positions: &[usize], side: usize) {
-        self.zero_from(scan_pos + 1, positions, side);
+    /// Zero every level past `scan_pos` (`places` is the block's scan).
+    fn restart(&self, scan_pos: usize, places: &[Place]) {
+        self.zero_from(scan_pos + 1, places);
     }
 
     /// Zero every level, for the next block.
-    fn clear(&self, positions: &[usize], side: usize) {
-        self.zero_from(0, positions, side);
+    fn clear(&self, places: &[Place]) {
+        self.zero_from(0, places);
     }
 
-    fn zero_from(&self, start: usize, positions: &[usize], side: usize) {
+    fn zero_from(&self, start: usize, places: &[Place]) {
         if let Some(highest) = self.highest.get() {
-            for &p in positions.get(start..=highest).unwrap_or_default() {
-                self.cells[Self::cell(p % side, p / side)].set(0);
+            for place in places.get(start..=highest).unwrap_or_default() {
+                self.cells[usize::from(place.cell)].set(0);
             }
         }
         self.highest.set(None);
@@ -440,11 +486,11 @@ pub(crate) struct BlockTrellis<'a> {
 impl TrellisQuantizer {
     /// Choose the levels of a `side`² block from its transform coefficients
     /// `coefficients` (raster order), by distortion plus λ times the rate.
-    /// On entry `levels` holds the plain quantiser's levels; the search
-    /// spans up to their last level and each coefficient's candidates sit
-    /// below its level rounded to the nearest (`block.round_up`) or its
-    /// plain level. Returns whether any level
-    /// remains. One survivor (see the module comment).
+    /// On entry `levels` holds the plain quantiser's levels, whose last
+    /// nonzero one is at scan index `last`; the search spans up to it and
+    /// each coefficient's candidates sit below its level rounded to the
+    /// nearest (`block.round_up`) or its plain level. Returns whether any
+    /// level remains. One survivor (see the module comment).
     pub(crate) fn quantize(
         &mut self,
         block: BlockTrellis<'_>,
@@ -452,12 +498,10 @@ impl TrellisQuantizer {
         quantizer: &VvcQuantizer,
         qp: u32,
         levels: &mut [i32],
+        last: usize,
     ) -> bool {
         let side = levels.len().isqrt();
         let positions = crate::scan::positions(side);
-        let Some(last) = positions.iter().rposition(|&p| levels[p] != 0) else {
-            return false;
-        };
         let step_sse = 2f32.powf((qp as f32 - QSTEP_UNIT_QP) / 3.);
         self.candidates.clear();
         self.candidates.extend(positions[..=last].iter().map(|&p| {
@@ -482,7 +526,7 @@ impl TrellisQuantizer {
             1,
             &mut self.chosen,
         );
-        self.decided.clear(positions, side);
+        self.decided.clear(places(side));
         for (i, &p) in positions[..=last].iter().enumerate() {
             let level = if i < coded { self.chosen[i] as i32 } else { 0 };
             levels[p] = if coefficients[p] < 0 { -level } else { level };
@@ -676,7 +720,9 @@ mod tests {
                 lambda,
                 round_up: true,
             };
-            let coded = trellis.quantize(block, &coefficients, &quantizer, 32, &mut levels);
+            let positions = crate::scan::positions(8);
+            let last = positions.iter().rposition(|&p| levels[p] != 0).unwrap();
+            let coded = trellis.quantize(block, &coefficients, &quantizer, 32, &mut levels, last);
             assert_eq!(coded, !expect_empty);
             if !expect_empty {
                 assert_eq!(levels, nearest);

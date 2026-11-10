@@ -125,6 +125,16 @@ pub trait CoeffRateModel {
     /// Move `state` past `level` coded at `scan_pos`.
     fn advance(&self, state: &mut Self::State, scan_pos: usize, level: u32);
 
+    /// Bits of coding a zero at `scan_pos` in `state`, moving `state` past
+    /// it: [`Self::level_rates`] of the zero then [`Self::advance`], which a
+    /// model may fuse (most positions of a large block can only be zero).
+    fn zero_step(&mut self, state: &mut Self::State, scan_pos: usize) -> f32 {
+        let mut rate = [0.0];
+        self.level_rates(state, scan_pos, &[0], &mut rate);
+        self.advance(state, scan_pos, 0);
+        rate[0]
+    }
+
     /// Bits paid once the first scan position is coded (0 by default).
     fn final_rate(&mut self, _state: &Self::State) -> f32 {
         0.0
@@ -312,9 +322,7 @@ impl<S: Clone + PartialEq> Trellis<S> {
             if cands.count == 1 && cands.levels[0] == 0 {
                 let distortion = f64::from(cands.distortion[0]);
                 if let Some((state, cost, _)) = survivor.as_mut() {
-                    model.level_rates(state, pos, &[0], &mut rates[..1]);
-                    *cost += distortion + lambda * f64::from(rates[0]);
-                    model.advance(state, pos, 0);
+                    *cost += distortion + lambda * f64::from(model.zero_step(state, pos));
                 }
                 tail = tail.map(|t| t + distortion);
                 levels[pos] = 0;
@@ -399,11 +407,9 @@ impl<S: Clone + PartialEq> Trellis<S> {
         distortion: f32,
         lambda: f64,
     ) {
-        let mut rate = [0.0];
         for node in &mut self.nodes {
-            model.level_rates(&node.state, pos, &[0], &mut rate);
-            node.cost += f64::from(distortion) + lambda * f64::from(rate[0]);
-            model.advance(&mut node.state, pos, 0);
+            let rate = model.zero_step(&mut node.state, pos);
+            node.cost += f64::from(distortion) + lambda * f64::from(rate);
             self.steps.push(Step {
                 parent: node.step,
                 level: 0,

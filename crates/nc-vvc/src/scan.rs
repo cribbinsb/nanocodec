@@ -82,7 +82,7 @@ macro_rules! scans {
 
         /// The raster positions of a `width` x `height` block in coding
         /// order, [`GROUP_SIZE`] per group.
-        pub(crate) fn rect_positions(width: usize, height: usize) -> &'static [usize] {
+        pub(crate) const fn rect_positions(width: usize, height: usize) -> &'static [usize] {
             match (width, height) {
                 $(($w, $h) => &$positions,)*
                 _ => panic!("unsupported VVC transform size"),
@@ -125,7 +125,7 @@ pub(crate) const fn groups(side: usize) -> &'static [usize] {
 }
 
 /// [`rect_positions`] of a `side`-square block.
-pub(crate) fn positions(side: usize) -> &'static [usize] {
+pub(crate) const fn positions(side: usize) -> &'static [usize] {
     rect_positions(side, side)
 }
 

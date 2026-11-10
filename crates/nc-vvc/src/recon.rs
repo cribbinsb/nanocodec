@@ -300,7 +300,10 @@ fn quantize_into(
         return false;
     }
     if let Some(Trellis { search, block }) = trellis.filter(|_| square) {
-        if !search.quantize(block, coefficients, &quantizer, quant.qp, levels) {
+        let Some(last) = previous_nonzero(levels, size, coded, samples) else {
+            return false;
+        };
+        if !search.quantize(block, coefficients, &quantizer, quant.qp, levels, last) {
             return false;
         }
         coded = CodedGroups::of(levels, size);
