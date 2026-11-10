@@ -59,6 +59,11 @@ pub(crate) fn diff_fns() -> DiffFns {
             super::neon_dotprod::variance::<32>,
             super::neon_dotprod::variance::<64>,
         ]);
+        functions.variance_energy[2..].copy_from_slice(&[
+            super::neon_dotprod::variance_energy::<16>,
+            super::neon_dotprod::variance_energy::<32>,
+            super::neon_dotprod::variance_energy::<64>,
+        ]);
         functions.sub_pixel_variance[2..].copy_from_slice(&[
             super::neon_dotprod::subpel::<16>,
             super::neon_dotprod::subpel::<32>,

@@ -13,19 +13,19 @@
 //! loads need `unsafe`.
 
 use core::arch::aarch64::{
-    int16x8_t, uint8x8_t, uint16x8_t, uint32x4_t, vabal_u8, vabd_u8, vabdq_u8, vabsq_s16,
-    vaddlvq_u16, vaddq_s16, vaddq_u32, vaddv_u32, vaddvq_u32, vbslq_u32, vcltq_u32, vcombine_s16,
-    vcreate_u8, vdup_n_u32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vget_low_s16, vgetq_lane_u32,
-    vld1_u8, vld1q_u8, vld1q_u32, vminq_u32, vpadal_u16, vpadalq_u8, vpadalq_u16, vpaddl_u8,
-    vpaddlq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1q_u32, vsubl_u8, vsubq_s16,
-    vuzp1q_s16, vuzp2q_s16,
+    int16x8_t, uint8x8_t, uint16x8_t, vabal_u8, vabd_u8, vabdq_u8, vabsq_s16, vaddlvq_u16,
+    vaddq_s16, vaddv_u32, vaddvq_u32, vbslq_u32, vcltq_u32, vcombine_s16, vcreate_u8, vdup_n_u32,
+    vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8,
+    vld1q_u32, vminq_u32, vpadal_u16, vpadalq_u8, vpadalq_u16, vpaddl_u8, vpaddlq_u16, vpmaxq_u16,
+    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16,
+    vuzp2q_s16,
 };
 
 use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn pixel_fns() -> PixelFns {
-    PixelFns {
+    let mut functions = PixelFns {
         sad: [
             sad_w4,
             sad_w8,
@@ -47,7 +47,14 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
+    };
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        use super::neon_dotprod as dot;
+        functions.sad_scan_16x16_even_rows = dot::sad_scan_16x16_even_rows;
+        functions.sad_grid_best_64x64 =
+            [dot::sad_grid_best_64x64::<1>, dot::sad_grid_best_64x64::<2>];
     }
+    functions
 }
 
 // ---------------------------------------------------------------- loads ----
@@ -324,7 +331,12 @@ unsafe fn sad_quads_8x8_pair(
 /// 4..8: right), one accumulator per half of the block: at most 4 * 255 per
 /// lane, no overflow.
 #[target_feature(enable = "neon")]
-unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+pub(super) unsafe fn sad_quads_8x8(
+    src: &[u8],
+    src_stride: usize,
+    rf: &[u8],
+    ref_stride: usize,
+) -> [u32; 4] {
     let mut halves = [vdupq_n_u16(0); 2];
     for y in 0..8 {
         // SAFETY: row y (8 bytes) is inside the 8x8 blocks.
@@ -460,7 +472,7 @@ unsafe fn sad_grid_best_64x64<const STEP: usize>(
 /// Keep-minimum over a grid update, four blocks per step: `vminq_u32`, and
 /// the tag taken from `tag` wherever the cost was lower.
 #[target_feature(enable = "neon")]
-fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
+pub(super) fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
     let lanes = GRID_BLOCKS / 4 * 4;
     let fresh = vdupq_n_u32(tag);
     for i in (0..lanes).step_by(4) {
@@ -570,8 +582,8 @@ unsafe fn hadamard_4x4_abs_sum(
     let a = vcombine_s16(vget_low_s16(d[0]), vget_low_s16(d[1]));
     let b = vcombine_s16(vget_low_s16(d[2]), vget_low_s16(d[3]));
     let (s1, d1) = pairwise_add_sub(a, b);
-    let (s2, d2) = pairwise_add_sub(s1, d1);
-    vaddvq_u32(vaddq_u32(abs_widen(s2), abs_widen(d2)))
+    // The last stage pairs adjacent lanes of `s1 | d1`.
+    2 * vaddlvq_u16(last_stage_abs_max(s1, d1))
 }
 
 /// Unnormalised Hadamard absolute sum of one 8x8 difference tile.
@@ -606,10 +618,25 @@ unsafe fn hadamard_8x8_abs_sum(
     for pair in d.as_chunks::<2>().0 {
         let (s1, d1) = pairwise_add_sub(pair[0], pair[1]);
         let (s2, d2) = pairwise_add_sub(s1, d1);
-        let (s3, d3) = pairwise_add_sub(s2, d2);
-        acc = vaddq_u32(acc, vaddq_u32(abs_widen(s3), abs_widen(d3)));
+        acc = vpadalq_u16(acc, last_stage_abs_max(s2, d2));
     }
-    vaddvq_u32(acc)
+    2 * vaddvq_u32(acc)
+}
+
+/// Half the absolute sum of the last Hadamard stage over `a | b`, whose
+/// butterflies pair adjacent lanes, as eight u16 lanes: `|x + y| + |x − y|
+/// = 2 · max(|x|, |y|)`, so the stage, both absolute values and their sum
+/// become one pairwise maximum of the inputs' absolute values (at most
+/// 8160 before the last stage of an 8x8 tile). With the dot-product
+/// variance energy, h264-faster −0.2% (crowd) / −0.7% (bodycam) Jetson
+/// cycles. x86's last stage is `phaddw`, where this saves little.
+#[inline]
+#[target_feature(enable = "neon")]
+fn last_stage_abs_max(a: int16x8_t, b: int16x8_t) -> uint16x8_t {
+    vpmaxq_u16(
+        vreinterpretq_u16_s16(vabsq_s16(a)),
+        vreinterpretq_u16_s16(vabsq_s16(b)),
+    )
 }
 
 /// One butterfly stage across row registers: rows `i` and `i + half`.
@@ -632,13 +659,6 @@ fn butterflies<const N: usize>(rows: &mut [int16x8_t; N], half: usize) {
 fn pairwise_add_sub(a: int16x8_t, b: int16x8_t) -> (int16x8_t, int16x8_t) {
     let (even, odd) = (vuzp1q_s16(a, b), vuzp2q_s16(a, b));
     (vaddq_s16(even, odd), vsubq_s16(even, odd))
-}
-
-/// |x| widened and summed in lane pairs to four u32 lanes.
-#[inline]
-#[target_feature(enable = "neon")]
-fn abs_widen(x: int16x8_t) -> uint32x4_t {
-    vpaddlq_u16(vreinterpretq_u16_s16(vabsq_s16(x)))
 }
 
 /// The 4x4 SADs of a macroblock from this ISA's row kernel.

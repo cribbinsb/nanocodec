@@ -4,26 +4,12 @@
 //! Five paired Orin runs: HEVC CPU -5.91%/-5.66%, AV1 -7.02%/-6.28%
 //! on bodycam/crowd, with identical streams and independent decoder gates.
 
-use super::Variance;
+use super::{Variance, VarianceEnergy};
+use crate::simd::neon_dot::udot as dot;
 use core::arch::aarch64::{
-    uint8x16_t, uint32x4_t, vabdq_u8, vaddvq_u32, vcombine_u8, vdup_n_u8, vdupq_n_u8, vdupq_n_u32,
+    uint8x16_t, vabdq_u8, vaddvq_u32, vcombine_u8, vdup_n_u8, vdupq_n_u8, vdupq_n_u32,
     vget_high_u8, vget_low_u8, vhaddq_u8, vld1q_u8, vmlal_u8, vmull_u8, vrhaddq_u8, vrshrn_n_u16,
 };
-
-#[inline]
-#[target_feature(enable = "neon,dotprod")]
-unsafe fn dot(mut sum: uint32x4_t, a: uint8x16_t, b: uint8x16_t) -> uint32x4_t {
-    // SAFETY: dotprod is enabled; this instruction only accesses its registers.
-    // Inline assembly preserves support for the project's Rust1.90 MSRV.
-    unsafe {
-        core::arch::asm!(
-            "udot {sum:v}.4s, {a:v}.16b, {b:v}.16b",
-            sum = inout(vreg) sum, a = in(vreg) a, b = in(vreg) b,
-            options(pure, nomem, nostack, preserves_flags),
-        );
-    }
-    sum
-}
 
 #[inline]
 #[target_feature(enable = "neon")]
@@ -65,6 +51,56 @@ pub(super) unsafe fn variance<const W: usize>(
     // SAFETY: both exact-width windows are checked above. H=false/V=false
     // reads no neighboring samples; every16-byte load ends within its row.
     unsafe { block::<W, false, false>(pred, pred_stride, 0, 0, src, src_stride, h) }
+}
+
+/// Whole-pel [`VarianceEnergy`]: [`variance`]'s three dot-product sums
+/// plus the prediction's sum of squares, five vector operations per 16
+/// samples. Jetson 16x16: 1.19x [`variance`] (the generic 8-lane kernel
+/// took about 2.8x). Only 16/32/64 widths use this table entry, as for
+/// [`variance`].
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn variance_energy<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    h: usize,
+) -> VarianceEnergy {
+    assert!(matches!(W, 16 | 32 | 64));
+    assert!(super::generic::covers(src.len(), src_stride, h, W));
+    assert!(super::generic::covers(pred.len(), pred_stride, h, W));
+    let mut squares = vdupq_n_u32(0);
+    let mut source_sum = vdupq_n_u32(0);
+    let mut pred_sum = vdupq_n_u32(0);
+    let mut pred_squares = vdupq_n_u32(0);
+    let ones = vdupq_n_u8(1);
+    // SAFETY: both exact-width windows are checked above; every 16-byte
+    // load ends within its row. A 64x64 block's squares stay below
+    // 4096 * 255^2 < 2^32.
+    unsafe {
+        for c in (0..W).step_by(16) {
+            for r in 0..h {
+                let source = vld1q_u8(src.as_ptr().add(r * src_stride + c));
+                let prediction = vld1q_u8(pred.as_ptr().add(r * pred_stride + c));
+                let difference = vabdq_u8(source, prediction);
+                squares = dot(squares, difference, difference);
+                source_sum = dot(source_sum, source, ones);
+                pred_sum = dot(pred_sum, prediction, ones);
+                pred_squares = dot(pred_squares, prediction, prediction);
+            }
+        }
+    }
+    let prediction_sum = vaddvq_u32(pred_sum);
+    VarianceEnergy {
+        residual: Variance {
+            sse: vaddvq_u32(squares),
+            sum: vaddvq_u32(source_sum) as i32 - prediction_sum as i32,
+        },
+        prediction: Variance {
+            sse: vaddvq_u32(pred_squares),
+            sum: prediction_sum as i32,
+        },
+    }
 }
 
 /// The checked reference window holds W+1 bytes per row for h+1 rows;

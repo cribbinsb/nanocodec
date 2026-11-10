@@ -44,6 +44,9 @@ pub(crate) mod simd128;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
+pub(crate) mod neon_dot;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
 pub(crate) mod neon_u8;
 
 /// A vector of `LANES` signed 32-bit lanes (transform arithmetic).
