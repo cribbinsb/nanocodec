@@ -143,6 +143,11 @@ NEG -5.2; flicker -0.03 dB; periodic pulse -0.28 dB); pan -7.6/-7.9,
 crowd -4.1/-5.7, bodycam +2.0/+1.9, lowlight +3.6/+2.3, static +4.8/+3.5.
 (+16.0% at 2a44c10e; CTU 64 is the CTU64 agent's.)
 
+Chroma QP offset -2 on the new Default (probes at 150 kbps: YUV
++0.08..+0.18 dB, luma -0.08..-0.13 dB): J_real proxy-6 -0.6% (PSNR-YUV
+-3.9%, NEG +1.3%, MS-SSIM +1.1%, worst-1% Y +1.2%, luma metrics worse on
+5-6/6 clips): a luma-for-chroma trade within noise; stopped, not adopted.
+
 Next steps (largest first): rectangular partitions (engine-partition
 agent; oracle -9..-13%), ALF (ALF-SIMD agent; fixed sets -2.9% quality at
 proxy-4 once cheap; APS filters would add more), a second TPE round around
