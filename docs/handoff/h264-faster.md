@@ -224,8 +224,29 @@ local writer escapes); `copy_rows` by walking row slices or by exact chunks
 spills are); vectorising the mask in safe Rust (LLVM keeps 16- and 64-lane
 `!= 0` folds scalar on aarch64, with or without a multiply bit-gather).
 
-Next: bins outside the level runs (CBF, CBP, mvd, mb_type) still load and
-store the registers through the writer pointer; inlining the hot small
-writers into one local run is the remaining CABAC lever (~1% Jetson at
-most). Candidate dedup and the psy energy pass were not touched (see items
-1-2 above).
+Second pass (after the coordinator's "keep going"), nothing landed:
+
+- Header bins in registers: every header writer `#[inline]` into
+  `write_coded` and the residual as its own `code_run`, so the macroblock's
+  writer never escapes. Exact, host instr -0.07 / -0.13%, Jetson instr
+  -0.19 / -0.15% but **cycles +0.22 / +0.30%** (inlining bloat): dropped.
+  The remaining CABAC register traffic is not worth more work.
+- Psy energy by 8x8 cell moments (`ac_energy` from `moments_8x8_row` bands
+  instead of the variance kernel against zeros; exact): host +0.6% (the
+  moments kernel costs more per sample than `variance_w16`): dropped. A
+  fused measure + energy pass still needs a cheaper `variance_energy`
+  kernel (SIMD agent; ~2.8x `variance` on NEON).
+- Candidate dedup (`holds` in `rank_with_stats`): host ~0.45% in total, so
+  at most ~0.3% to gain; not attempted while the engine-partition agent
+  (engine-rect2) rewrites `decision.rs` / `encoder.rs`.
+
+Where Jetson time is now (head 66102b33, bodycam self time): kernels lead
+(`sad_grid_best_64x64` 7.2%, `sad_scan_16x16_even_rows` 5.6%, deblock luma
+5.1%, `satd_8x8_tiles` 4.8%, `variance<16>` 4.6%); control code is
+`code_leaf` 5.5%, `code_macroblock` 4.3%, `write_coded` 3.1%,
+`code_picture` (deblock control) 2.9%, `motion::search` 2.9%. The rest of
+the gap to openh264 (2.4% crowd, 4.3% bodycam) is mostly in the motion
+search and SATD/variance kernels (SIMD agent) and the engine's per-leaf
+control (engine agents). Small exact items seen: `motion::search` clears
+its per-frame `Fields` buffers with a memset (~0.3% host);
+`reconstruct_macroblock` / `transform_chroma` zero-fill scratch (~0.3%).
