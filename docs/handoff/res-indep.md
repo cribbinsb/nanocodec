@@ -127,6 +127,30 @@ OBMC cannot remove the dominant seams: they are inherited (copied by
 skipped blocks from the reference, `blocky-seams.md`), and OBMC only blends
 neighbouring vectors' predictions at block edges.
 
+## Parked for Mark's eye: inherited-seam experiments (not landed)
+
+Experiment tree `~/nanocodec-data/worktrees/res-indep-exp` (env-gated in
+`nc-av1/src/backend.rs`, `seam_worth` / `seam_correction` / `seam_energy`).
+Both produce conformant streams (dav1d, aomdec and our decoder agree).
+
+- **Zero-coefficient refresh** (`NC_EXP_SEAMMODE=zero`, `NC_EXP_SEAMT`): a
+  skipped inter block of 32x32 or larger whose prediction steps at an
+  internal 8-aligned line where the source does not is coded non-skip with a
+  two-level transform split and all-zero coefficients, so deblocking reaches
+  the stale seams. 720p 100k, PSNR-Y/MS-SSIM/VMAF, mixed%: CrowdRun
+  20.21/.605 → 20.14/.590, mixed 2.61 → 2.03; FoodMarket 26.83/.769/21.6 →
+  26.68/.760/16.2. Visibly closer to 360p's smooth picture on CrowdRun, with
+  less detail. Crops: `work/res-indep/cmp/cr100-seam.png`,
+  `work/res-indep/cmp/fm100-seamlf.png`.
+- **RD-priced low-frequency correction** (`NC_EXP_SEAMMODE=lf`, `NC_EXP_SEAMK`
+  coefficients per 16x16 leaf, `NC_EXP_SEAMW` weight on the drop in
+  excess-step energy along internal lines). It rarely pays: on CrowdRun
+  never (λ is about 8x past the ceiling), on FoodMarket with weight 1 mixed
+  2.35 → 2.07 at equal metrics. Higher seam weights trigger it less, because
+  DC corrections per 16x16 leaf create new steps at the leaf edges (the seam
+  term is mostly negative). Low-frequency coefficients do not remove a step;
+  only filtering (or the upscaler) does.
+
 ## Next
 
 - Patchwork: OBMC in the AV1/AV2 encoders (the decoders support it), or a
