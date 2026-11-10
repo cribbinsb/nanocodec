@@ -99,7 +99,7 @@ pub struct NcEncoderConfig {
     pub target_kbps: u32,
     /// Peak bitrate in kbps; 0 = twice the target.
     pub peak_kbps: u32,
-    /// Rate-control buffer in ms; 0 = default (500).
+    /// Rate-control buffer in ms; 0 = default (1000).
     pub buffer_ms: u32,
     /// Non-zero: drop frames rather than overflow the buffer.
     pub frame_drop: u8,

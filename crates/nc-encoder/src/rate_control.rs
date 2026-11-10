@@ -49,14 +49,21 @@ pub struct RateControlConfig {
     /// unreachable target. Off by default.
     pub frame_drop: bool,
 }
+/// Default [`RateControlConfig::buffer_ms`].
+pub const DEFAULT_BUFFER_MS: u32 = 1000;
 impl RateControlConfig {
-    /// Construct a practical500ms low-delay target; all settings remain adjustable.
+    /// Construct a low-delay target with a 1 s buffer, the size the browser
+    /// panels and every measurement use; all settings remain adjustable.
+    /// The earlier 500 ms default had no recorded reason and made CLI and
+    /// C API runs differ from measured ones: AV2's inter re-code ceiling
+    /// (`rate.recode_overflow_inter` 1.1) re-coded 17-26 of 150 frames on
+    /// `crowd_mot20_02` at 600 kbps with 500 ms, none with 1000 ms.
     #[must_use]
     pub const fn new(target_bps: u64) -> Self {
         Self {
             target_bps,
             peak_bps: None,
-            buffer_ms: 500,
+            buffer_ms: DEFAULT_BUFFER_MS,
             min_quantizer: None,
             max_quantizer: None,
             max_step: None,
@@ -1354,8 +1361,10 @@ mod tests {
         let p = r.inter_budget();
         let key = p * 8.;
         r.select(true, 0, HINT, LayerPosition::FLAT);
-        r.feedback((key + 10_000.).round() as u64);
-        assert!((r.budget(false) / p - 0.96).abs() < 0.001);
+        let overspend = 10_000.;
+        r.feedback((key + overspend).round() as u64);
+        let corrected = 1. - overspend / r.settings.capacity;
+        assert!((r.budget(false) / p - corrected).abs() < 0.001);
         r.select(false, 1, HINT, LayerPosition::FLAT);
         r.feedback(p.round() as u64);
         let loan = r.scheduled_key_debt;
@@ -1365,7 +1374,10 @@ mod tests {
         assert!((r.scheduled_key_debt - (loan - (r.uniform_budget() - p))).abs() < 0.001);
         let after = r.fullness - r.settings.capacity / 2. - r.scheduled_key_debt;
         assert!((after - error - (key - p)).abs() < 1.);
-        assert!(r.budget(false) < p * 0.6);
+        // The unscheduled key's bits are corrected as debt at once.
+        let corrected = 1. - after / r.settings.capacity;
+        assert!((r.budget(false) / p - corrected).abs() < 0.001);
+        assert!(corrected < 0.8);
     }
 
     #[test]

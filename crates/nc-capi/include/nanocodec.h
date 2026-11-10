@@ -53,7 +53,7 @@ typedef struct nc_encoder_config {
     uint32_t ltr_interval;      /* frames between long-term reference marks; 0 = none */
     uint32_t target_kbps;       /* 0 = fixed quantizer */
     uint32_t peak_kbps;         /* 0 = twice the target */
-    uint32_t buffer_ms;         /* 0 = 500 ms */
+    uint32_t buffer_ms;         /* 0 = 1000 ms */
     uint8_t frame_drop;         /* drop frames rather than overflow the buffer */
     uint8_t colour[3];          /* primaries, transfer, matrix (ISO/IEC 23091-2); 0,0,0 = unsignalled */
     uint8_t full_range;         /* full-range samples */
