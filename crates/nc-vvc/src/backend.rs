@@ -141,9 +141,9 @@ nc_encoder::param_group! {
         fast_forward: 0.0, [0.0, 1.0],
             "1 computes 16- and 32-point forward DCT rows with staged butterflies and skips proven-zero column groups (HEVC Default's hevc.fast_forward16/32): faster, approximate coefficients",
         forward_low16: 0.0, [0.0, 1.0],
-            "1 computes only the 8 lowest frequencies per dimension of the 16x16 forward DCT and codes no level above them: faster, drops 16x16 detail",
+            "1 computes only the 8 lowest frequencies per dimension of inter blocks' 16x16 forward DCT and codes no level above them: faster, drops 16x16 detail",
         forward_low32: 0.0, [0.0, 1.0],
-            "1 computes only the 16 lowest frequencies per dimension of the 32x32 forward DCT and codes no level above them (as AV1's low-frequency forward): faster, drops 32x32 detail",
+            "1 computes only the 16 lowest frequencies per dimension of inter blocks' 32x32 forward DCT and codes no level above them (as AV1's low-frequency forward): faster, drops 32x32 detail",
         shave_gap: 8.0, [0.0, 16.0],
             "drop trailing ±1 levels that are at least this many scan positions past the previous level (SVT shave_coeff, HEVC's hevc.shave_gap; 0 off): lower drops more",
         trellis_round_up: 1.0, [0.0, 1.0],
@@ -260,7 +260,7 @@ impl SaoSearch {
 /// The 16- and 32-point forward DCTs: `vvc.fast_forward`'s staged rows, or
 /// exact (fully so under the trellis, which may raise a level the
 /// zero-column skip would have left zero); each keeps only its low
-/// frequencies under `vvc.forward_low16` / `vvc.forward_low32`.
+/// frequencies in inter blocks under `vvc.forward_low16` / `vvc.forward_low32`.
 fn forward_mode(params: &VvcParams, trellis: bool) -> recon::Forward {
     let mode = if params.fast_forward >= 0.5 {
         recon::FAST_FORWARD

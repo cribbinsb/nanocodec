@@ -36,7 +36,8 @@ pub(crate) struct Quant {
 /// The encoder's 16- and 32-point forward DCTs ([`EXACT_FORWARD`] or, with
 /// the trellis, [`HevcForwardMode::EXACT`]; or HEVC's staged rows:
 /// `vvc.fast_forward`), each keeping only the lower half of its
-/// frequencies per dimension under `vvc.forward_low16` / `vvc.forward_low32`.
+/// frequencies per dimension in inter blocks under `vvc.forward_low16` /
+/// `vvc.forward_low32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Forward {
     pub(crate) n16: HevcForwardMode,
@@ -58,6 +59,20 @@ impl Forward {
 }
 
 impl Forward {
+    /// These forwards keeping every frequency: intra blocks' (the low-half
+    /// levers dropped key-picture detail: VAL `bodycam_airport` key -0.35 dB,
+    /// `J_real` +7.6%).
+    fn full(self) -> Self {
+        let full = |mode: HevcForwardMode| HevcForwardMode {
+            low_half: false,
+            ..mode
+        };
+        Self {
+            n16: full(self.n16),
+            n32: full(self.n32),
+        }
+    }
+
     /// The mode of a `side`-point square forward (16 or 32).
     fn of(self, side: usize) -> HevcForwardMode {
         if side == 32 { self.n32 } else { self.n16 }
@@ -139,7 +154,11 @@ impl Quantizers {
                 self.inter_zero_bound_percent
             },
             shave_gap: self.shave_gap,
-            forward: self.forward,
+            forward: if intra {
+                self.forward.full()
+            } else {
+                self.forward
+            },
         }
     }
 }
