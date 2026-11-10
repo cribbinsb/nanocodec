@@ -168,11 +168,42 @@ per-frame Y in `scratch/`):
 - The win is a post-key effect: with 5 s keys on the same 900 frames the period-8 cascade wins
   (Y 35.39 -> 35.67 at -0.6% rate, worst-1% Y 28.43 -> 31.24); with one key it loses from about
   frame 100 on (per-100-frame Y above).
-- Next: a period that follows the time since the last key (period 8 for the first ~100 frames after
-  a key, then the default period 4; switch only at a base picture so the role models stay
-  consistent), screened like this one plus the single-key chirla run.
-The layers-conf agent's adaptive temporal layers also target static content: compare against its
-handoff before counting both gains.
+
+**Start-up cadence + motion gate (landed off: 5fa3ef8a..817f6596).** Engine params
+(`qp_cadence.rs`): `rate.cadence_startup_period` / `_base_boost` / `_frames` (a deeper cadence for
+the first frames after a key, switching to `rate.cadence_period` at a start-up base frame) and
+`rate.cadence_motion_gate` with `_max_camera_motion` 2 / `_max_compensable` 0.68 (a frame with
+little camera motion and a low compensable share gets the full cadence whatever its still-block
+share: layers-conf found clean talking heads coded almost flat because their still share is low;
+full below 75% of both limits, 0 at either). The J_real flicker guard now compares 8-frame window
+means (`jreal.window_flicker`, coordinator 2026-11-10); the frame-to-frame form is reported as
+`dFlk1`. Screens may name adv12 clips (`realuse.EXTRA_SCREEN_CLIPSETS`).
+
+Candidate `c3` = start-up period 8 / base 6 for 100 frames + motion gate (one binary both arms,
+k 0.1, dCPU 0; `logs/*-c3-*.log`, `long3-*.log`):
+
+| | VVC | HEVC |
+|---|---|---|
+| proxy-6 (150 f) | BETTER, J_real -4.2% (static -7.2%, crowd -6.1%, pan -3.5%, bodycam +0.1%); window flicker +0.00 dB, dFlk1 +0.10; w1% NEG +1.0% (crowd +7.8%) | BETTER, J_real -4.5% (static -8.1%, crowd -6.4%, pan -3.4%, bodycam +0.6%); flicker +0.01, dFlk1 +0.10; w1% NEG +1.3% |
+| conference (johnny, fourpeople, meridiantalk; 130 f) | J_real **-19.3%** (-20.8 / -17.6 / -17.8%), w1% Y -6.8%, NEG -6.7%, but window flicker **+0.09 dB** (fourpeople +0.17, johnny +0.09, meridian +0.01): WORSE on the guard | J_real **-20.5%** (-21.9 / -20.0 / -17.5%), w1% Y -5.6%, NEG -6.4%; window flicker **+0.12 dB** (fourpeople +0.25, johnny +0.10, meridian +0.01): WORSE on the guard |
+| long GOP chirla (Y, one key, CBR 300) | 37.94 -> 38.08, frame flicker 0.249 -> 0.250 | 37.66 -> 37.63 (-0.4% rate), 0.246 -> 0.236 |
+| long GOP pan_bdd | 31.09 -> 31.11 | 30.37 -> 30.40 |
+
+The start-up form without the motion gate (`su`): VVC proxy-6 -2.7%, VAL -4.1% (pulse -0.10 dB),
+HEVC proxy-6 -2.7%, all BETTER under the old flicker guard; chirla 37.98 / 37.64.
+
+**What the conference flicker is** (VVC adv_fourpeople_270p, 150 kbps, `scratch/fp*.csv`): Y 31.09
+-> 32.09 dB at -1.8% rate, window flicker 0.18 -> 0.40. Two parts: (1) the stream's first base frame
+(QP 30 after a QP 37 key: its role model is unmeasured) took 50 kbit, as much as the key, and the
+next 16 frames ran at QP 43-49 to repay it; halving the offset of unmeasured roles removes that
+transient but costs 0.4 dB and leaves window flicker at 0.31; (2) the window means follow the
+content as the default's do, amplified: gain and window flicker scale together (start-up base 4:
++0.58 dB / +0.10; base 5: +0.79 / +0.16; base 6: +1.0 / +0.22). Keeping base frames no finer than the key removes both the flicker and the whole gain. So at 0.05 dB the window guard
+still rejects the conference gain; that is a guard-threshold decision (coordinator), not a bug.
+VAL was not run for `c3` (stopped pending that decision). Codec defaults are unchanged; the
+VVC Default + Fast-pin diff for the start-up form is saved in `vvc-default.patch`.
+The layers-conf agent's adaptive temporal layers target the same content: its L3 and this cadence
+are alternatives, not additive (its casc8s0 arm is this cadence without the start-up switch).
 
 For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP cascade is what the
 flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
