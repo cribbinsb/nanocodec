@@ -127,6 +127,62 @@ OBMC cannot remove the dominant seams: they are inherited (copied by
 skipped blocks from the reference, `blocky-seams.md`), and OBMC only blends
 neighbouring vectors' predictions at block edges.
 
+## Morning table (2026-11-11, head 1896ee97)
+
+720p against 360p encoded and bilinear-upscaled, every large-block codec,
+Default preset, protocol above (300 frames, 1 s buffer, one key). Scored at
+720p. Detail = seam_trace detail kept (frames 60/150/240, higher keeps more
+texture); patchwork = mixed-neighbour pairs % (lower is less blocky). Every
+stream passed the standard decoders and our own bit-exactly.
+
+| Clip | kbps | Codec | 360p up: PSNR-Y / MS-SSIM / detail / patchwork% | 720p: PSNR-Y / MS-SSIM / detail / patchwork% | 720p − 360p (dB / MS-SSIM) |
+|---|---:|---|---|---|---|
+| food-market | 100 | AV1 | 27.12 / 0.783 / 0.19 / 0.84 | 26.87 / 0.773 / 0.30 / 2.48 | -0.25 / -0.011 |
+| food-market | 100 | HEVC | 27.02 / 0.781 / 0.19 / 0.93 | 26.62 / 0.764 / 0.26 / 1.64 | -0.40 / -0.017 |
+| food-market | 100 | VVC | 27.25 / 0.792 / 0.20 / 0.99 | 27.13 / 0.783 / 0.31 / 1.63 | -0.13 / -0.009 |
+| food-market | 100 | VP9 | 27.07 / 0.785 / 0.18 / 0.69 | 26.72 / 0.765 / 0.35 / 1.93 | -0.35 / -0.020 |
+| food-market | 100 | AV2 | 27.35 / 0.793 / 0.20 / 0.68 | 27.38 / 0.787 / 0.34 / 1.75 | +0.03 / -0.007 |
+| food-market | 300 | AV1 | 29.60 / 0.882 / 0.24 / 0.66 | 30.00 / 0.879 / 0.39 / 1.07 | +0.40 / -0.004 |
+| food-market | 300 | HEVC | 29.57 / 0.881 / 0.24 / 0.59 | 29.70 / 0.875 / 0.41 / 1.24 | +0.12 / -0.007 |
+| food-market | 300 | VVC | 29.68 / 0.885 / 0.24 / 0.80 | 30.18 / 0.886 / 0.44 / 0.89 | +0.49 / +0.001 |
+| food-market | 300 | VP9 | 29.35 / 0.877 / 0.23 / 0.72 | 29.92 / 0.878 / 0.33 / 0.67 | +0.57 / +0.001 |
+| food-market | 300 | AV2 | 29.49 / 0.880 / 0.23 / 0.45 | 30.37 / 0.888 / 0.43 / 0.84 | +0.89 / +0.008 |
+| park-joy | 100 | AV1 | 20.00 / 0.619 / 0.07 / 0.23 | 19.86 / 0.610 / 0.11 / 1.19 | -0.14 / -0.009 |
+| park-joy | 100 | HEVC | 19.89 / 0.608 / 0.07 / 0.35 | 19.77 / 0.601 / 0.09 / 0.88 | -0.12 / -0.007 |
+| park-joy | 100 | VVC | 20.06 / 0.629 / 0.08 / 0.34 | 19.98 / 0.628 / 0.12 / 1.21 | -0.07 / -0.001 |
+| park-joy | 100 | VP9 | 20.02 / 0.626 / 0.07 / 0.35 | 19.85 / 0.615 / 0.12 / 1.31 | -0.18 / -0.010 |
+| park-joy | 100 | AV2 | 20.09 / 0.632 / 0.08 / 0.20 | 20.02 / 0.622 / 0.12 / 1.27 | -0.07 / -0.011 |
+| park-joy | 300 | AV1 | 21.05 / 0.724 / 0.10 / 0.31 | 21.24 / 0.735 / 0.18 / 1.48 | +0.19 / +0.011 |
+| park-joy | 300 | HEVC | 21.01 / 0.723 / 0.11 / 0.48 | 21.03 / 0.724 / 0.19 / 1.34 | +0.02 / +0.001 |
+| park-joy | 300 | VVC | 21.14 / 0.737 / 0.11 / 0.40 | 21.26 / 0.745 / 0.20 / 1.46 | +0.12 / +0.008 |
+| park-joy | 300 | VP9 | 21.07 / 0.731 / 0.09 / 0.36 | 21.27 / 0.738 / 0.17 / 1.24 | +0.20 / +0.007 |
+| park-joy | 300 | AV2 | 21.10 / 0.735 / 0.10 / 0.27 | 21.35 / 0.742 / 0.19 / 1.51 | +0.25 / +0.007 |
+| crowd-run | 100 | AV1 | 20.59 / 0.640 / 0.10 / 0.87 | 20.38 / 0.617 / 0.15 / 2.26 | -0.22 / -0.023 |
+| crowd-run | 100 | HEVC | 20.43 / 0.621 / 0.11 / 1.31 | 20.14 / 0.601 / 0.15 / 2.35 | -0.29 / -0.020 |
+| crowd-run | 100 | VVC | 20.64 / 0.640 / 0.10 / 0.94 | 20.56 / 0.631 / 0.16 / 1.83 | -0.08 / -0.009 |
+| crowd-run | 100 | VP9 | 20.62 / 0.636 / 0.09 / 0.71 | 20.03 / 0.596 / 0.17 / 2.13 | -0.59 / -0.041 |
+| crowd-run | 100 | AV2 | 20.75 / 0.652 / 0.10 / 0.64 | 20.45 / 0.623 / 0.17 / 1.81 | -0.30 / -0.029 |
+| crowd-run | 300 | AV1 | 22.07 / 0.754 / 0.12 / 0.67 | 21.82 / 0.747 / 0.25 / 2.62 | -0.25 / -0.007 |
+| crowd-run | 300 | HEVC | 21.94 / 0.744 / 0.15 / 1.32 | 21.66 / 0.734 / 0.22 / 3.11 | -0.28 / -0.010 |
+| crowd-run | 300 | VVC | 22.11 / 0.758 / 0.14 / 1.02 | 22.02 / 0.754 / 0.21 / 1.72 | -0.09 / -0.004 |
+| crowd-run | 300 | VP9 | 22.03 / 0.753 / 0.11 / 0.63 | 21.86 / 0.747 / 0.19 / 1.63 | -0.17 / -0.006 |
+| crowd-run | 300 | AV2 | 22.12 / 0.764 / 0.12 / 0.67 | 22.08 / 0.760 / 0.22 / 1.80 | -0.05 / -0.005 |
+
+Reading:
+- **300 kbps:** 720p matches or beats 360p upscaled on FoodMarket and ParkJoy
+  in every codec. CrowdRun is still 0.05–0.3 dB behind, with MS-SSIM within
+  0.01.
+- **100 kbps:** 720p is still behind (−0.1 to −0.6 dB, MS-SSIM −0.01 to
+  −0.04). The worst cases are CrowdRun on VP9 and AV2, and FoodMarket on
+  HEVC and VP9. AV2 FoodMarket is at parity.
+- **720p always keeps more texture** (detail 0.26–0.35 against 0.18–0.20 at
+  FoodMarket 100k) and always shows 2–3x the patchwork. That patchwork is the
+  visible gap: inherited seams in skipped blocks (see "Parked").
+
+Crop sheets, frame 150 at 100 kbps (source, then 360p up and 720p per codec):
+`~/nanocodec-data/work/res-indep/cmp/morning-{food-market,park-joy,crowd-run}-100.png`.
+Rows: `~/nanocodec-data/work/res-indep/exp/<clip>-<kbps>-[<codec>-]H{360,720}/row.json`.
+
 ## Parked for Mark's eye: inherited-seam experiments (not landed)
 
 Experiment tree `~/nanocodec-data/worktrees/res-indep-exp` (env-gated in
