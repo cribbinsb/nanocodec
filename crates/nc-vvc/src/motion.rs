@@ -292,6 +292,18 @@ impl MotionGrid {
     /// For each CTU in raster order, whether every CU coded in it is a skip
     /// CU (merge, no residual: `vvc.sao_skip_unchanged`).
     pub(crate) fn skipped_ctus(&self) -> Vec<bool> {
+        self.ctus_where(|c| c.skip)
+    }
+
+    /// For each CTU in raster order, whether every CU coded in it is an inter
+    /// CU without luma residual (`vvc.alf_skip_unchanged` 2).
+    pub(crate) fn luma_predicted_ctus(&self) -> Vec<bool> {
+        self.ctus_where(|c| c.mv.is_some() && !c.nonzero[0])
+    }
+
+    /// For each CTU in raster order, whether every coded cell in it meets
+    /// `test`.
+    fn ctus_where(&self, test: impl Fn(&Cell) -> bool) -> Vec<bool> {
         let side = self.ctu_size() / GRID_SIZE;
         let rows = self.cells.len() / self.cols;
         let ctu_cols = self.cols.div_ceil(side);
@@ -301,7 +313,7 @@ impl MotionGrid {
                 (row0..(row0 + side).min(rows)).all(|row| {
                     let start = row * self.cols + col0;
                     let end = row * self.cols + (col0 + side).min(self.cols);
-                    self.cells[start..end].iter().flatten().all(|c| c.skip)
+                    self.cells[start..end].iter().flatten().all(&test)
                 })
             })
             .collect()

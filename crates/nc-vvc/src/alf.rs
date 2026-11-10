@@ -333,9 +333,9 @@ impl Analysis<'_> {
         (rows, if reach == 0 { BOUNDARY_SHIFT } else { SHIFT })
     }
 
-    /// Filter CTB `ctb` with the fixed set whose coefficients by class and
-    /// transpose are `set` into `output`; `coefficients` holds at least a
-    /// CTB row's blocks.
+    /// Filter the CTBs of rectangle `ctb` (whole CTBs of one CTB row) with
+    /// the set whose coefficients by class and transpose are `set` into
+    /// `output`; `coefficients` holds at least the rectangle's blocks of a row.
     fn filter_ctb(
         &self,
         (x0, y0, w, h): Ctb,
@@ -374,17 +374,45 @@ impl Analysis<'_> {
         let mut output = picture.plane_mut(PlaneIndex::Y).view_mut();
         let sets: Vec<SetCoefficients> = (0..FIXED_SETS as u8).map(set_coefficients).collect();
         let signalled = signalled.map(|bank| class_coefficients(|class| bank.filter(class)));
-        let mut coefficients = vec![[0; TAPS]; self.ctu.div_ceil(BLOCK)];
-        for (ctb, decision) in ctbs(self.width, self.height, self.ctu).zip(decisions) {
-            let set = match *decision {
+        let mut coefficients = vec![[0; TAPS]; self.block_columns];
+        for (run, decision) in self.runs(decisions) {
+            let set = match decision {
                 None => continue,
                 Some(CtbFilter::Fixed(set)) => &sets[usize::from(set)],
                 Some(CtbFilter::Signalled) => signalled
                     .as_ref()
                     .expect("a signalled CTB has its slice's bank"),
             };
-            self.filter_ctb(ctb, set, &mut coefficients, &mut output);
+            self.filter_ctb(run, set, &mut coefficients, &mut output);
         }
+    }
+
+    /// The runs of horizontally adjacent CTBs whose `items` (raster order)
+    /// are equal, as rectangles with their item: one filter call per row of
+    /// a run rather than of each CTB.
+    fn runs<'i, T: PartialEq + Copy>(&self, items: &'i [T]) -> impl Iterator<Item = (Ctb, T)> + 'i {
+        let (ctu, width, height) = (self.ctu, self.width, self.height);
+        let columns = width.div_ceil(ctu);
+        items
+            .chunks(columns)
+            .enumerate()
+            .flat_map(move |(row, items)| {
+                let y0 = row * ctu;
+                let mut first = 0;
+                std::iter::from_fn(move || {
+                    (first < items.len()).then(|| {
+                        let item = items[first];
+                        let end = items[first..]
+                            .iter()
+                            .position(|&i| i != item)
+                            .map_or(items.len(), |n| first + n);
+                        let x0 = first * ctu;
+                        let run = (x0, y0, (end * ctu).min(width) - x0, ctu.min(height - y0));
+                        first = end;
+                        (run, item)
+                    })
+                })
+            })
     }
 
     /// Choose each CTB's filters (or none) by luma squared error against
@@ -487,7 +515,13 @@ impl Analysis<'_> {
         // `scratch.filtered` (which `apply_decided` then copies). Sampled
         // statistics alone turned filtering on where it hurt (crowd, pan:
         // −0.03..−0.08 dB luma at 4-row sampling).
-        let changes = self.exact_changes(&original, &bank, &scratch.ctbs, &mut scratch.filtered);
+        let changes = self.exact_changes(
+            &original,
+            &bank,
+            &scratch.ctbs,
+            f64::from(options.detail_weight),
+            &mut scratch.filtered,
+        );
         let (ctbs, cost) = chooser.choose(Some(&bank), options.fixed, Some(&changes));
         let cost = cost + chooser.units.lambda * f64::from(bank.bits());
         let (fallback, fallback_cost) = chooser.choose(None, options.fixed, None);
@@ -512,6 +546,7 @@ impl Analysis<'_> {
         original: &PlaneView<'_>,
         bank: &SignalledFilters,
         statistics: &[CtbStatistics],
+        detail_weight: f64,
         filtered: &mut Vec<u8>,
     ) -> Vec<f64> {
         filtered.resize(self.width * self.height, 0);
@@ -519,7 +554,14 @@ impl Analysis<'_> {
             nc_common::PlaneViewMut::new(filtered, self.width, self.width, self.height)
                 .expect("a picture-sized plane");
         let set = class_coefficients(|class| bank.filter(class));
-        let mut coefficients = vec![[0; TAPS]; self.ctu.div_ceil(BLOCK)];
+        let mut coefficients = vec![[0; TAPS]; self.block_columns];
+        let candidates: Vec<bool> = statistics.iter().map(|s| s.candidate).collect();
+        for (run, candidate) in self.runs(&candidates) {
+            if candidate {
+                self.filter_ctb(run, &set, &mut coefficients, &mut output);
+            }
+        }
+        let output = output.as_view();
         let unfiltered = PlaneView::new(
             &self.samples[PAD * self.stride + PAD..],
             self.stride,
@@ -533,11 +575,20 @@ impl Analysis<'_> {
                 if !statistics.candidate {
                     return 0.;
                 }
-                self.filter_ctb(ctb, &set, &mut coefficients, &mut output);
-                let output = output.as_view();
                 let after = region_sse(self.dsp, original, &output, ctb);
                 let before = region_sse(self.dsp, original, &unfiltered, ctb);
-                after as f64 - before as f64
+                // Detail the filter removes (AC energy lost), weighed as
+                // squared error: VMAF NEG fell where Wiener filtering gained
+                // PSNR by smoothing (bodycam_antare_0815 at 105 kbps: Y
+                // +0.3..0.8 dB, NEG −2..−6 per frame at equal bits).
+                let detail = if detail_weight > 0. {
+                    let lost = ac_energy(self.dsp, &unfiltered, ctb)
+                        .saturating_sub(ac_energy(self.dsp, &output, ctb));
+                    detail_weight * lost as f64
+                } else {
+                    0.
+                };
+                after as f64 - before as f64 + detail
             })
             .collect()
     }
@@ -827,6 +878,9 @@ pub(crate) struct DecideOptions {
     /// Whether the CTBs of a chosen bank are decided on their exact error
     /// change (`vvc.alf_exact_decision`).
     pub(crate) exact: bool,
+    /// With `exact`, the squared-error weight of the AC energy filtering
+    /// removes from a CTB (`vvc.alf_detail_weight`).
+    pub(crate) detail_weight: f32,
 }
 
 /// A picture's ALF decision: each CTB's filters (raster order) and the APS
@@ -1007,6 +1061,26 @@ fn region_sse(
     }
     sse
 }
+
+/// The AC energy (`n · variance` of each 8x8 block, summed) of `view` over
+/// the rectangle `(x0, y0, width, height)` (sides multiples of 8).
+fn ac_energy(dsp: &Dsp, view: &PlaneView<'_>, (x0, y0, width, height): Ctb) -> u64 {
+    let size = nc_dsp::BlockSize::new(ENERGY_BLOCK, ENERGY_BLOCK).expect("8x8");
+    let mut energy = 0;
+    for y in (y0..y0 + height).step_by(ENERGY_BLOCK) {
+        for x in (x0..x0 + width).step_by(ENERGY_BLOCK) {
+            let block = view
+                .sub_view(x, y, ENERGY_BLOCK, ENERGY_BLOCK)
+                .expect("inside the picture");
+            let area = (ENERGY_BLOCK * ENERGY_BLOCK) as u32;
+            energy += u64::from(dsp.block_sums(size, &block).n_variance(area));
+        }
+    }
+    energy
+}
+
+/// The block side of [`ac_energy`].
+const ENERGY_BLOCK: usize = 8;
 
 /// The largest block side of the SSE kernels.
 const MAX_SSE_BLOCK: usize = 64;

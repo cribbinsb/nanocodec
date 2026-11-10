@@ -90,6 +90,10 @@ nc_encoder::param_group! {
             "1 enables the luma adaptive loop filter: per CTB off, one of the 16 fixed filter sets or (vvc.alf_aps) the picture's signalled filters, chosen by squared error and rate: sharper, more filter work",
         alf_aps: 1.0, [0.0, 1.0],
             "with vvc.alf, 1 lets a picture signal its own luma filters in an APS (Wiener filters of its statistics, classes merged by rate and distortion) when their bits pay: sharper, a little more search",
+        alf_lambda_scale: 1.0, [0.25, 16.0],
+            "with vvc.alf, multiple of the mode-decision λ for ALF decisions: higher filters fewer CTBs, only where the error falls most",
+        alf_detail_weight: 0.0, [0.0, 2.0],
+            "with vvc.alf_exact_decision, squared-error weight of the AC energy filtering removes from a CTB: higher keeps more detail (VMAF NEG), less PSNR gain",
         alf_exact_decision: 1.0, [0.0, 1.0],
             "with vvc.alf_aps, 1 decides the CTBs of a chosen bank on their exact squared-error change (filtering every candidate CTB) rather than the sampled statistics' estimate: never filters where it hurts, more filtering work",
         alf_fixed_sets: 1.0, [0.0, 1.0],
@@ -102,8 +106,8 @@ nc_encoder::param_group! {
             "SAO classes are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's search interval 4; with vvc.sao_skip_unchanged, all-skip CTUs keep their last classes): higher gathers a quarter of the statistics more often, coarser SAO",
         alf_stats_row_step: crate::alf::STATS_ROW_STEP as f32, [1.0, 8.0],
             "with vvc.alf, the encoder's filter statistics sample every Nth row: higher is faster, a coarser set choice",
-        alf_skip_unchanged: 0.0, [0.0, 1.0],
-            "with vvc.alf, 1 leaves ALF off without classification or statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples): faster encode and decode",
+        alf_skip_unchanged: 0.0, [0.0, 2.0],
+            "with vvc.alf, 1 leaves ALF off without classification or statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples), 2 also in those whose CUs are all inter without luma residual: faster encode and decode",
         sao_skip_unchanged: 0.0, [0.0, 1.0],
             "1 switches SAO off without statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples; HEVC's hevc.sao_skip_unchanged): faster",
         // On everywhere it tripped the worst-1% NEG guard (proxy-6 +3.6,
@@ -263,25 +267,45 @@ struct AffineSearch {
 /// The `aps_adaptation_parameter_set_id` of every picture's luma ALF bank.
 const ALF_APS_ID: u8 = 0;
 
+/// The P-frame CTBs whose luma ALF stays off without classification or
+/// statistics (`vvc.alf_skip_unchanged`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlfSkip {
+    None,
+    /// CTBs whose CUs are all skipped: they copy samples their reference
+    /// already filtered.
+    Skipped,
+    /// CTBs whose CUs are all inter without luma residual.
+    LumaPredicted,
+}
+
 /// How ALF parameters are searched (`vvc.alf_*`), and the search's buffers.
 #[derive(Debug)]
 struct AlfSearch {
-    /// `vvc.alf_skip_unchanged`: all-skip P-frame CTBs keep ALF off.
-    skip_unchanged: bool,
+    /// `vvc.alf_skip_unchanged`: which P-frame CTBs keep ALF off.
+    skip_unchanged: AlfSkip,
     /// `vvc.alf_stats_row_step` and `vvc.alf_aps`.
     options: crate::alf::DecideOptions,
+    /// `vvc.alf_lambda_scale`.
+    lambda_scale: f32,
     scratch: Box<crate::alf::DecideScratch>,
 }
 impl AlfSearch {
     fn new(params: &VvcParams) -> Self {
         Self {
-            skip_unchanged: params.alf_skip_unchanged >= 0.5,
+            skip_unchanged: match params.alf_skip_unchanged.round() as u8 {
+                0 => AlfSkip::None,
+                1 => AlfSkip::Skipped,
+                _ => AlfSkip::LumaPredicted,
+            },
             options: crate::alf::DecideOptions {
                 row_step: params.alf_stats_row_step.round() as usize,
                 signalled: params.alf_aps >= 0.5,
                 fixed: params.alf_fixed_sets >= 0.5,
                 exact: params.alf_exact_decision >= 0.5,
+                detail_weight: params.alf_detail_weight,
             },
+            lambda_scale: params.alf_lambda_scale,
             scratch: Box::default(),
         }
     }
@@ -857,13 +881,17 @@ impl CodecBackend for VvcBackend {
             let ctu = self.geometry.ctu_size();
             // All-skip P-frame CTBs copy samples their reference already
             // filtered (`vvc.alf_skip_unchanged`).
-            let skipped =
-                (self.alf_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus());
+            let skipped = match self.alf_search.skip_unchanged {
+                _ if !self.inter => None,
+                AlfSkip::None => None,
+                AlfSkip::Skipped => Some(self.motion.skipped_ctus()),
+                AlfSkip::LumaPredicted => Some(self.motion.luma_predicted_ctus()),
+            };
             let is_skipped = |ctb: usize| skipped.as_ref().is_some_and(|s| s[ctb]);
             let analysis = crate::alf::Analysis::new(&self.dsp, recon, ctu, |ctb| !is_skipped(ctb));
             self.alf = analysis.decide(
                 source,
-                self.lambda,
+                self.lambda * self.alf_search.lambda_scale,
                 &self.contexts,
                 is_skipped,
                 self.alf_search.options,
