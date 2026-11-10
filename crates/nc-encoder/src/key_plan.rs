@@ -27,6 +27,9 @@ use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::Partition;
 
+/// Area (an 8x8 block) `planner.intra_flat_stop` is counted per.
+const FLAT_STOP_UNIT_AREA: usize = 64;
+
 /// How key-frame leaves are costed (`planner.intra_plan`, rounded).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyPlanMode {
@@ -96,6 +99,16 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
         distortion + self.lambda() * self.backend.partition_bits(node, false)
     }
 
+    /// Speed heuristic (`planner.intra_flat_stop`): a leaf this cheap is
+    /// smooth content its quadrants could improve on by little more than
+    /// their own partition and mode bits, so they are not planned at all.
+    /// Measured in docs/handoff/vvc.md "Key-frame CPU".
+    fn is_flat(&self, node: &Block, leaf_cost: f32) -> bool {
+        let per_8x8 = (node.area() / FLAT_STOP_UNIT_AREA) as f32;
+        self.params.intra_flat_stop > 0.0
+            && leaf_cost <= self.params.intra_flat_stop * self.lambda() * per_8x8
+    }
+
     fn plan_node(&mut self, node: Block) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_log2 = self.backend.min_block_log2();
@@ -106,7 +119,7 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
         // superblock looked as cheap as a flat one and stayed 64x64 (AV1
         // low-light key frame: −6.5 dB for −24% bytes).
         let leaf_cost = may_be_leaf.then(|| self.leaf_cost(&node));
-        if !can_split {
+        if !can_split || leaf_cost.is_some_and(|cost| self.is_flat(&node, cost)) {
             return (leaf_cost.unwrap_or(0.0), Partition::Leaf(None));
         }
         let mut split_cost = self.lambda()

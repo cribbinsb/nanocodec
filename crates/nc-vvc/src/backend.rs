@@ -32,6 +32,8 @@ nc_encoder::param_group! {
             "vvc.angular_step for intra CUs in P frames",
         rd_candidates: 0.0, [0.0, 16.0],
             "full-RD directions per key-frame intra leaf: the cheapest this many by the SATD proxy among the core modes and the angular shortlist (0: all of them): lower is faster",
+        rd_proxy_margin: 0.0, [0.0, 2000.0],
+            "full-RD directions per key-frame intra leaf are only those whose SATD proxy is within this many ‰ of the cheapest (0: no margin, every shortlisted direction): lower is faster",
         inter_rd_candidates: 0.0, [0.0, 16.0],
             "vvc.rd_candidates for intra CUs in P frames",
         intra_rounding: recon::INTRA_ROUNDING_512THS, [0.0, 256.0],
@@ -225,6 +227,18 @@ pub struct VvcBackend {
     /// the planner calls through a shared reference.
     planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
 }
+impl VvcParams {
+    /// The direction search of key-frame intra leaves.
+    fn key_intra_search(&self) -> crate::intra::DirectionSearch {
+        crate::intra::DirectionSearch::Ranked {
+            angular_candidates: self.angular_candidates.round() as usize,
+            coarse_step: self.angular_step.round() as u8,
+            rd_candidates: self.rd_candidates.round() as usize,
+            rd_margin_permille: self.rd_proxy_margin.round() as u32,
+        }
+    }
+}
+
 impl CodecBackend for VvcBackend {
     const RECODE: bool = true;
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
@@ -334,16 +348,13 @@ impl CodecBackend for VvcBackend {
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
             sao_search: SaoSearch::new(&params),
-            key_intra_search: crate::intra::DirectionSearch::Ranked {
-                angular_candidates: params.angular_candidates.round() as usize,
-                coarse_step: params.angular_step.round() as u8,
-                rd_candidates: params.rd_candidates.round() as usize,
-            },
+            key_intra_search: params.key_intra_search(),
             inter_intra_search: InterIntraSearch::new(
                 crate::intra::DirectionSearch::Ranked {
                     angular_candidates: params.inter_angular_candidates.round() as usize,
                     coarse_step: params.inter_angular_step.round() as u8,
                     rd_candidates: params.inter_rd_candidates.round() as usize,
+                    rd_margin_permille: 0,
                 },
                 if params.inter_intra_dc_only >= 0.5 {
                     Some(crate::intra::DirectionSearch::DcOnly)

@@ -349,6 +349,49 @@ for static (ISP oracle -8.4% static, MTS -2.4%; intra-slice MTT is the
 engine-rect agent's), a cheaper ALF, DepQuant (-2.1% oracle; on top of the
 trellis it replaces SDH), affine for bodycam (-8.5% oracle).
 
+## Key-frame CPU (engine-partition agent, 2026-11-10 morning): levers, nothing adopted
+
+Worktree `~/nanocodec-data/worktrees/vvc-key`, tools in
+`~/nanocodec-data/work/vvc-key/` (`cg/cgk.sh`: callgrind of one key frame;
+`kbd/kbd.py`: key-only BD, 30 TRAIN clips x 4 QPs, one intra frame each;
+`scr.sh`, `pk.sh`). x86 instructions, one 720p key at QP 36: VVC Default
+1.38G (crowd_pp22_027) / 1.92G (pan_jaad_0117); HEVC Default 0.92G; HEVC
+Fast 0.30G. A P frame is ~0.14G (crowd), so a key costs ~10 P frames.
+
+- **Where it goes** (crowd): direction search 50% (SATD shortlist with its
+  ~30 predictions per leaf 18%, full RD of 7 directions per leaf 29%), key
+  planner 36% (DC leaf cost, transform+quantise+price, at 64/32/16/8),
+  chroma search 7%, `References::new` 6%.
+- **Exact cuts: none worth having.** Coefficient-domain distortion
+  instead of inverse transform+add in the planner and the direction RD
+  (Parseval; within 1.5% from 8x8 up): -0.5% even with an integer
+  accumulator (the inverse is not the cost). Reusing shortlist predictions
+  in the RD: about 2% at most (horizontal modes are predicted transposed).
+  Not landed.
+- **Approximate levers** (key-only BD-YUV vs key instructions, crowd):
+  `vvc.angular_step` 8: -3%; `vvc.angular_candidates` 2: +0.16% / -6.4%,
+  1: +0.65% / -13%; `vvc.rd_candidates` 5: +0.19% / -7.2%, 3: +1.49% /
+  -16%, 1: -24%; `planner.intra_min_log2` 4: +7.5% / -16%;
+  `planner.intra_plan` 1 costs more (+20%). New this round (default 0):
+  - `vvc.rd_proxy_margin` (‰): full RD only for shortlisted directions
+    whose SATD proxy is within the margin of the cheapest. 200: +0.17% /
+    -9.1% (pan -7.8%); 100: +0.63% / -13.4%. The best point per CPU.
+  - `planner.intra_flat_stop` (λ per 8x8): a key-plan node whose leaf is
+    this cheap is not split further. 4: +0.03% / -3.4% (pan -1.5%); 6:
+    +0.22% / -7.4%; 8: +0.45% / -9.4%.
+  - Combined: margin 200 + flat-stop 4: +0.23% / -12.4%; margin 200 +
+    `angular_candidates` 2: +0.35% / -14.6%.
+- **Default screen: margin 200 + flat-stop 4, rejected.** dCPU of a real-use
+  encode is only -0.6% (one key per 150 frames). TRAIN staged k 0.1:
+  proxy-4 +0.1%, proxy-6 -0.1%, train BETTER -0.3%, periodic-key pulse
+  +0.02 dB; VAL WORSE: J_real +0.2% (full +0.2%, low +0.4%), 9/11 clips
+  worse. At k 0.1 a key cut pays only if it is nearly free: the key's
+  share of a real-use encode is ~3-6%.
+- **Next:** these are Fast-preset levers (k 0.6, short key periods, peak
+  latency). For Default the key search needs faster kernels, not fewer
+  decisions: the angular predictions of the SATD shortlist (`nc_dsp::vvc_intra`,
+  ~0.3G) and the planner's quantise-and-price per node.
+
 ## Multi-type tree (engine-rect agent, 2026-11-10): `vvc.mtt`
 
 Worktree `~/nanocodec-data/worktrees/engine-rect`, logs/scripts in
@@ -445,6 +488,12 @@ recon/ours/VVdeC/FFmpeg md5; `cost.py`; `ident.sh`). Engine side:
     the full stage (CPU rules it out at k 0.1, ~+40-70%). All four
     conformance round trips (mtt 1/2, CTU 32/64, CBR) match VVdeC, FFmpeg
     and ours.
+- **Parked (coordinator decision, 2026-11-10)**: about -1% BD for
+  +32-70% CPU does not fit VVC's CPU budget (VVenC's ~-9% comes from full
+  RD we cannot afford). Since then the trellis is on in Default (87ae906c)
+  and prices rectangular TBs too (05a83477): a re-screen of
+  `vvc.mtt=1 planner.rect_rd=1` on top of them is the first thing to run
+  if MTT is picked up again.
 - **Next** (MTT stays off): the CPU is the blocker. Levers: a butterfly or
   SIMD rectangular forward DCT (it costs mtt 1 itself +10-15%), the coded
   cost only against leaf square plans (a split plan prices four children),

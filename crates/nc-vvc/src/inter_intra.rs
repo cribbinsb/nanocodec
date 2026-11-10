@@ -96,6 +96,7 @@ mod tests {
         angular_candidates: 3,
         coarse_step: 4,
         rd_candidates: 0,
+        rd_margin_permille: 0,
     };
     const COARSE: Option<DirectionSearch> = Some(DirectionSearch::CoreAndMpm);
     const WIDTH: usize = 256;

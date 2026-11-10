@@ -283,6 +283,8 @@ param_group! {
             "key-frame parent cost multiplier (‰): higher favours smaller intra blocks, spending more work and partition bits for finer prediction",
         intra_min_log2: 3.0, [3.0, 6.0],
             "smallest planned key-frame block (log2): higher is faster and cheaper to signal, but predicts detail worse",
+        intra_flat_stop: 0.0, [0.0, 16.0],
+            "key frames: a node whose leaf costs at most this many λ per 8x8 of its area is kept whole without planning its quadrants (0: off): higher is faster, keeping smooth areas in large blocks",
         /// Rectangular leaves (`partition_plan.rs` "Rectangular shapes"),
         /// only for backends declaring shapes.
         rect_min_log2: 3.0, [2.0, 6.0],

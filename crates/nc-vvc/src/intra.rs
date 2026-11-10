@@ -317,11 +317,14 @@ pub(crate) enum DirectionSearch {
     /// The four core modes and the cheapest `angular_candidates` others by
     /// the SATD proxy ([`shortlist_directions`]), whose first pass visits
     /// every `coarse_step`-th angular direction (a power of two); with a
-    /// non-zero `rd_candidates`, only that many of them, cheapest first.
+    /// non-zero `rd_candidates`, only that many of them, cheapest first;
+    /// with a non-zero `rd_margin_permille`, only those whose proxy is
+    /// within that many ‰ of the cheapest.
     Ranked {
         angular_candidates: usize,
         coarse_step: u8,
         rd_candidates: usize,
+        rd_margin_permille: u32,
     },
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
     /// `hevc.coarse_inter_intra` for intra CUs in P frames.
@@ -339,11 +342,14 @@ const MODES: u8 = 67;
 /// `angular_candidates` cheapest others by `proxy` (SATD plus signalling),
 /// and of those only the `rd_candidates` cheapest by `proxy` when it is
 /// non-zero (core modes included: a smooth block's angular proxies, or an
-/// edge's core ones, rarely win the full RD).
+/// edge's core ones, rarely win the full RD), and of those only the ones
+/// within `rd_margin_permille` ‰ of the cheapest proxy when that is
+/// non-zero (VTM's fast intra search likewise drops directions whose SATD
+/// cost is far above the best before its RD stage).
 fn shortlist_directions(
     angular_candidates: usize,
     coarse_step: u8,
-    rd_candidates: usize,
+    (rd_candidates, rd_margin_permille): (usize, u32),
     mut proxy: impl FnMut(u8) -> f32,
 ) -> Vec<u8> {
     let mut costs = [None; MODES as usize];
@@ -354,14 +360,22 @@ fn shortlist_directions(
     } else {
         coarse_to_fine(angular_candidates, coarse_step, &mut cost)
     };
-    if rd_candidates == 0 || kept.len() <= rd_candidates {
+    let by_count = rd_candidates != 0 && kept.len() > rd_candidates;
+    if !by_count && rd_margin_permille == 0 {
         return kept;
     }
     let mut ranked: Vec<(u8, f32)> = kept.into_iter().map(|m| (m, cost(m))).collect();
     ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let limit = ranked[0].1 * (1. + rd_margin_permille as f32 / 1000.);
+    let count = if by_count {
+        rd_candidates
+    } else {
+        ranked.len()
+    };
     ranked
         .into_iter()
-        .take(rd_candidates)
+        .take(count)
+        .take_while(|&(_, cost)| rd_margin_permille == 0 || cost <= limit)
         .map(|(m, _)| m)
         .collect()
 }
@@ -522,6 +536,7 @@ pub(crate) fn choose(
             angular_candidates,
             coarse_step,
             rd_candidates,
+            rd_margin_permille,
         } => {
             // SATD is transpose invariant, so horizontal directions are
             // ranked in the kernel's transposed layout against the
@@ -534,17 +549,22 @@ pub(crate) fn choose(
             }
             let source_transposed =
                 nc_common::PlaneView::new(&transposed_samples, n, n, n).unwrap();
-            shortlist_directions(angular_candidates, coarse_step, rd_candidates, |m| {
-                let transposed = references.predict_oriented(dsp, m, &mut proxy[..n * n]);
-                let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
-                let source = if transposed {
-                    &source_transposed
-                } else {
-                    &source_luma
-                };
-                dsp.satd(nc_dsp::BlockSize::new(n, n).unwrap(), source, &predicted) as f32
-                    + lambda.sqrt() * mode_bits(contexts, candidates, m)
-            })
+            shortlist_directions(
+                angular_candidates,
+                coarse_step,
+                (rd_candidates, rd_margin_permille),
+                |m| {
+                    let transposed = references.predict_oriented(dsp, m, &mut proxy[..n * n]);
+                    let predicted = nc_common::PlaneView::new(&proxy, n, n, n).unwrap();
+                    let source = if transposed {
+                        &source_transposed
+                    } else {
+                        &source_luma
+                    };
+                    dsp.satd(nc_dsp::BlockSize::new(n, n).unwrap(), source, &predicted) as f32
+                        + lambda.sqrt() * mode_bits(contexts, candidates, m)
+                },
+            )
         }
     };
     selected
@@ -573,6 +593,25 @@ pub(crate) fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_margin_keeps_directions_near_the_cheapest() {
+        // Planar costs 100, DC 105, every other direction 100 more per step
+        // from DC: a 10% margin keeps planar and DC only.
+        let proxy = |m: u8| {
+            if m == PLANAR {
+                100.
+            } else {
+                105. + 100. * f32::from(m.abs_diff(DC))
+            }
+        };
+        let mut all = shortlist_directions(2, 4, (0, 0), proxy);
+        let mut near = shortlist_directions(2, 4, (0, 100), proxy);
+        all.sort_unstable();
+        near.sort_unstable();
+        assert!(all.len() > 2);
+        assert_eq!(near, [PLANAR, DC]);
+    }
 
     #[test]
     fn diagonal_content_selects_angular_and_preserves_core_rd_candidates() {
@@ -606,6 +645,7 @@ mod tests {
                     angular_candidates: budget,
                     coarse_step: 2,
                     rd_candidates: 0,
+                    rd_margin_permille: 0,
                 },
                 &mut recon::QuantScratch::default(),
             )
