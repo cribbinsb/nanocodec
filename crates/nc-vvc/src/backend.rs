@@ -2,7 +2,7 @@
 use crate::coding_tree::{Allowed, TreeSplit};
 use crate::{
     cabac::CabacWriter, chroma_qp::ChromaQpTable, contexts::Contexts, headers, inter,
-    motion::MotionGrid, recon, syntax, transform_tree,
+    inter_intra::InterIntraSearch, motion::MotionGrid, recon, syntax, transform_tree,
 };
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
@@ -49,12 +49,22 @@ nc_encoder::param_group! {
             "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
-        // Default off (a Fast lever): on, bodycam_bc1 20 f -12.6%
-        // instructions, but staged TRAIN proxy-6 tripped the worst-1% guards
-        // (bodycam_antare_0815 worst-1% NEG +22.7%); off, the same clips are
-        // neutral (J full +0.1%, no guard).
-        coarse_inter_intra: 0.0, [0.0, 1.0],
-            "1 gives P-frame intra CUs full RD over planar, DC, pure horizontal/vertical and the MPMs only (no angular sweep): faster, coarser intra",
+        // On everywhere it tripped the worst-1% NEG guard (proxy-6 +3.6,
+        // bodycam_antare_0815 +14.7%: its fast-motion P frames are coded
+        // mostly intra). With the intra-dense gate (`inter_intra`), on the
+        // tuned Default (7acc741f), staged TRAIN J_real at k 0.1: BETTER,
+        // -0.5% (quality full +0.2% / low +0.1%, worst-1% NEG +0.4%, antare
+        // +2.3%), no guard, periodic-key pulse +0.02 dB; VAL BETTER, -0.6%
+        // (full +0.2% / low +0.1%); long GOP no drift. CPU x86 -3.8%,
+        // Jetson -8.1% / -9.0% (crowd_mot17_09 / bodycam_bc1, CBR 300).
+        coarse_inter_intra: 1.0, [0.0, 1.0],
+            "1 gives P-frame intra CUs full RD over planar, DC, pure horizontal/vertical and the MPMs only (no angular sweep) outside intra-dense pictures: faster, coarser intra",
+        inter_intra_dc_only: 0.0, [0.0, 1.0],
+            "1 codes P-frame intra CUs outside intra-dense pictures with DC and the derived chroma direction, without a search (HEVC's hevc.inter_intra_dc_only; overrides vvc.coarse_inter_intra): faster, coarser intra",
+        // 0.3: see `inter_intra` (worst frames 56-99% intra, crowd and
+        // bodycam_bc1 P pictures below 30%).
+        coarse_intra_dense_share: 0.3, [0.0, 1.0],
+            "with vvc.coarse_inter_intra or vvc.inter_intra_dc_only, P-frame intra CUs keep the ranked search once intra CUs cover more than this share of the picture so far (or of the previous P picture): lower protects more fast-motion pictures and saves less; 1 never",
         pre_transform_zero_scale: recon::PRE_TRANSFORM_ZERO_SCALE, [1.0, 4.0],
             "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
         fast_forward: 0.0, [0.0, 1.0],
@@ -170,7 +180,7 @@ pub struct VvcBackend {
     sao_luma_lambda_scale: f32,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
-    inter_intra_search: crate::intra::DirectionSearch,
+    inter_intra_search: InterIntraSearch,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
@@ -276,15 +286,21 @@ impl CodecBackend for VvcBackend {
                 coarse_step: params.angular_step.round() as u8,
                 rd_candidates: params.rd_candidates.round() as usize,
             },
-            inter_intra_search: if params.coarse_inter_intra >= 0.5 {
-                crate::intra::DirectionSearch::CoreAndMpm
-            } else {
+            inter_intra_search: InterIntraSearch::new(
                 crate::intra::DirectionSearch::Ranked {
                     angular_candidates: params.inter_angular_candidates.round() as usize,
                     coarse_step: params.inter_angular_step.round() as u8,
                     rd_candidates: params.inter_rd_candidates.round() as usize,
-                }
-            },
+                },
+                if params.inter_intra_dc_only >= 0.5 {
+                    Some(crate::intra::DirectionSearch::DcOnly)
+                } else if params.coarse_inter_intra >= 0.5 {
+                    Some(crate::intra::DirectionSearch::CoreAndMpm)
+                } else {
+                    None
+                },
+                params.coarse_intra_dense_share,
+            ),
             trellis,
             quant_scratch: Box::default(),
             items: Vec::new(),
@@ -419,6 +435,7 @@ impl CodecBackend for VvcBackend {
         self.sao.clear();
         self.alf.clear();
         self.inter = plan.frame_type == FrameType::Inter;
+        self.inter_intra_search.begin_picture();
         self.poc = if self.inter { self.next_poc } else { 0 };
         self.lambda = LAMBDA_AT_QP12 * 2f32.powf((self.qp as f32 - 12.) / 3.) * plan.lambda_scale;
         self.contexts = Contexts::new(self.qp, self.inter);
@@ -480,6 +497,9 @@ impl CodecBackend for VvcBackend {
     ) {
         let (intra_mode, chroma_mode) =
             self.intra_directions(block, decision.mode, source, reconstruction);
+        if self.inter && decision.mode == PredictionMode::IntraDc {
+            self.inter_intra_search.add(block);
+        }
         let mut levels: [Vec<i32>; 3] = Default::default();
         let count = transform_tree::count(block);
         let quantizers = self.quantizers();
@@ -593,6 +613,8 @@ impl CodecBackend for VvcBackend {
     fn commit_frame(&mut self) {
         // Recode attempts and dropped frames must not advance the reference POC.
         self.next_poc = self.poc.wrapping_add(1);
+        let samples = self.geometry.coded_width * self.geometry.coded_height;
+        self.inter_intra_search.commit(self.inter, samples);
     }
     fn end_frame(&mut self) -> Vec<u8> {
         // A picture whose CTBs all leave ALF off disables it in its slice.
@@ -819,28 +841,36 @@ impl VvcBackend {
         source: &Picture,
         reconstruction: &Picture,
     ) -> (u8, u8) {
-        let intra_mode = if mode == PredictionMode::IntraDc {
-            crate::intra::choose(
-                &self.dsp,
-                source,
-                reconstruction,
-                Some(&self.motion),
+        if mode != PredictionMode::IntraDc {
+            return (crate::intra::DC, crate::intra::DC);
+        }
+        let search = if self.inter {
+            self.inter_intra_search.search(
                 block,
-                &self.contexts,
-                &self.quantizers(),
-                self.lambda,
-                if self.inter {
-                    self.inter_intra_search
-                } else {
-                    self.key_intra_search
-                },
-                &mut self.quant_scratch[0],
+                self.geometry.coded_width,
+                self.geometry.ctu_size(),
             )
-            .0
         } else {
-            crate::intra::DC
+            self.key_intra_search
         };
-        let chroma_mode = if mode == PredictionMode::IntraDc && self.chroma_search {
+        if search == crate::intra::DirectionSearch::DcOnly {
+            // Chroma derived from luma, no search either.
+            return (crate::intra::DC, crate::intra::DC);
+        }
+        let intra_mode = crate::intra::choose(
+            &self.dsp,
+            source,
+            reconstruction,
+            Some(&self.motion),
+            block,
+            &self.contexts,
+            &self.quantizers(),
+            self.lambda,
+            search,
+            &mut self.quant_scratch[0],
+        )
+        .0;
+        let chroma_mode = if self.chroma_search {
             crate::chroma::choose(
                 &self.dsp,
                 source,

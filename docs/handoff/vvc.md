@@ -1,5 +1,68 @@
 # Experimental H.266 / VVC handoff
 
+## vvc-fast (2026-11-10 night): P-frame intra outside intra-dense pictures, VVC Fast
+
+Worktree `~/nanocodec-data/worktrees/vvc-fast`, frozen binaries and logs in
+`~/nanocodec-data/work/vvc-fast/` (`bins/`, `logs/`), tools in
+`work/vvc-fast/tools/` (`perframe.py` per-frame PSNR-Y / NEG / bits of two
+configurations on a clip's CBR ladder; `diagsum.py` / `diagrule.py` read the
+P-intra diagnostic log described below; `costbatch.py` tune instruction cost
+of many configurations; `levers.sh` proxy-4 quality of single levers;
+`longgop.sh`). Jetson: `work/vvc-fast/timing.sh` (user time, CBR 300, 150 f)
+and jperf wrappers in `work/vvc-fast/w/`.
+
+**Why `vvc.coarse_inter_intra` failed on bodycam_antare_0815.** Per frame
+(150 f, CBR 105/211/422): the worst P frames are f54-f59 (worst-1% NEG at 105
+kbps 11.15 -> 8.22, f56 NEG 16.98 -> 8.22 with Y only -0.4 dB). A temporary
+diagnostic (never committed: `NC_DIAG` printed, for each P-frame intra CU, the
+ranked, the core+MPM and the exhaustive choice and their RD costs) showed that
+the coarse set's RD cost is 3.7-5.7% above the ranked search's on every CU
+size alike (16: 3.7/5.1%, 32: 4.1/5.7%; it picks another mode on only 10-15%
+of CUs, so those lose ~35%), and that the frames that lose are coded mostly
+intra: f47 84%, f48 92%, f53-f55 75-99%, f58 62% of the picture (fast motion
+defeats the motion search). On crowd_mot17_09 and bodycam_bc1 (300 kbps) the
+per-CU loss is similar (3.7% / 2.1%) but no P picture is more than ~10-20%
+intra, so the intra CUs carry little of each frame. No CU-size or neighbour
+rule separates them (keeping 16x16 or intra-neighbour CUs ranked keeps 50-80%
+of the work on crowd/bc1); the picture's intra share does.
+
+**Landed: the intra-dense gate** (`nc-vvc/src/inter_intra.rs`,
+`vvc.coarse_intra_dense_share` 0.3): a P-frame intra CU uses the cheap search
+unless the intra CUs so far cover more than 30% of the CTUs coded so far (at
+least one CTU row) or covered more than 30% of the previous P picture; then
+the ranked search. On antare the worst frames get the ranked search on 92-100%
+of their intra area; on crowd/bc1 it fires on ~1% / ~4% of the intra area,
+and on the COST_CLIPS not at all (x86 cost identical to the ungated lever).
+With it, **`vvc.coarse_inter_intra` is on by default**:
+- first base b0cb1e27, staged TRAIN J_real, k 0.1 (`logs/screen-dense30.log`): proxy-4 J_real
+  +0.5% AMBIGUOUS, proxy-6 -0.5% AMBIGUOUS (antare worst-1% NEG +4.3%, was
+  +14.7%; class-balanced +1.0), TRAIN **BETTER, J_real -0.4%** (full +0.1 /
+  low -0.1; PSNR-YUV -0.0, NEG +0.1, MS-SSIM +0.1, worst-1% Y +0.2, NEG +0.1;
+  x86 dCPU -4.0% only), no guard, periodic-key pulse +0.02 dB;
+- VAL (`logs/screen-dense30-val.log`): val-proxy-5 AMBIGUOUS, all 11 natural
+  clips **BETTER, J_real -0.6%** (full +0.1 / low +0.1, dCPU -6.8%
+  weighted), no guard;
+- long GOP (single key, full gate: VVdeC + FFmpeg + ours, Y by thirds):
+  pan_bdd 900 f 32.94/28.06/31.27 vs 32.93/28.09/31.28, chirla 900 f
+  36.53/38.32/37.65 vs 36.58/38.26/37.62, antare 250 f at 105 kbps
+  34.41/33.71/31.72 vs 34.41/33.78/31.73: no drift;
+- **re-screened on the jointly tuned Default (7acc741f)**, binary
+  `bins/c3` vs the same with `vvc.coarse_inter_intra=0`
+  (`logs/screen-c3.log`): proxy-4 +0.1% / proxy-6 -0.8% AMBIGUOUS (antare
+  worst-1% NEG +2.3%), TRAIN **BETTER, J_real -0.5%** (full +0.2 / low
+  +0.1, worst-1% Y +0.2, NEG +0.4), no guard, pulse +0.02 dB; x86 tune
+  cost -3.8%, Jetson user time crowd 4.19 -> 3.85 s, bodycam 5.13 -> 4.66
+  s: **VVC/HEVC Default 1.86x / 1.76x -> 1.71x / 1.60x** (HEVC 2.26 /
+  2.91 s). VAL on this base (`logs/screen-c3-val.log`): val-proxy-5
+  -0.7% AMBIGUOUS, all 11 natural clips **BETTER, J_real -0.6%** (full +0.2
+  / low +0.1), no guard. Long GOP (`logs/longgop-c3.log`, full gate):
+  pan_bdd 33.00/28.09/31.37 vs 33.00/28.09/31.36, chirla 36.43/38.21/37.55
+  vs 36.38/38.17/37.58, antare 34.52/33.84/31.73 vs 34.50/33.79/31.72;
+- CPU (first base b0cb1e27): x86 tune cost -3.95% (P -4.1%); Jetson jperf 40 f cycles -8.3% /
+  -6.4% (crowd / bc1); Jetson user time 150 f CBR 300: crowd 4.14 -> 3.79 s,
+  bodycam 5.14 -> 4.58 s, so **VVC/HEVC Default 1.83x / 1.77x -> 1.68x /
+  1.58x**.
+
 ## vvc-cpu3 (2026-11-09/10 night): exact CPU cuts at CTU 64
 
 Worktree `~/nanocodec-data/worktrees/vvc-cpu3`, target `targets/vvc-cpu3`,

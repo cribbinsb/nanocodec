@@ -326,6 +326,9 @@ pub(crate) enum DirectionSearch {
     /// The four core modes and the six MPMs, without a proxy sweep: HEVC's
     /// `hevc.coarse_inter_intra` for intra CUs in P frames.
     CoreAndMpm,
+    /// DC alone, the mode the engine's intra test priced, without RD: HEVC's
+    /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
+    DcOnly,
 }
 
 /// First angular direction (2) and the number of intra modes (67).
@@ -509,6 +512,7 @@ pub(crate) fn choose(
         .unwrap();
     let mut proxy = [0u8; MAX_BLOCK_SAMPLES];
     let selected = match search {
+        DirectionSearch::DcOnly => vec![DC],
         DirectionSearch::CoreAndMpm => {
             let mut modes = CORE_MODES.to_vec();
             modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
