@@ -76,6 +76,15 @@ try:
             width = int(resolution.split('x')[0])
             before = page.evaluate('window.workerFrames.length')
             page.wait_for_function(f'window.workerFrames.slice({before}).filter(f => f.width === {width}).length >= 4', timeout=60000)
+        # Film grain is offered for AV1 only (B); ticking it restarts B with grain synthesis.
+        assert page.evaluate("[...document.querySelectorAll('.grain-option')].map(o => o.hidden)") == [True, False]
+        page.evaluate('window.workerConfigs.length = 0')
+        before = page.evaluate('window.workerFrames.length')
+        page.locator('.film-grain').nth(1).check()
+        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'av1' && c.filmGrain)", timeout=10000)
+        page.wait_for_function(f'window.workerFrames.length >= {before} + 8', timeout=60000)
+        assert not any(c['filmGrain'] for c in page.evaluate('window.workerConfigs') if c['codec'] != 'av1')
+        assert not errors, errors
         page.locator('#start').click()  # stop the clip before configuring the webcam run
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator('.codec-picker').nth(0).select_option('vp9')
@@ -134,7 +143,7 @@ try:
         page.locator('#start').click()
         page.wait_for_function('window.workerFrames.length >= 12', timeout=60000)
         assert page.evaluate("window.workerFrames.every(f => f.format === 'i420' && f.width === 384 && f.height === 216)")
-        assert [(c['codec'], c['fast']) for c in page.evaluate('window.workerConfigs')[-2:]] == [('vvc', False), ('vvc', True)]
+        assert [(c['codec'], c['preset']) for c in page.evaluate('window.workerConfigs')[-2:]] == [('vvc', 'default'), ('vvc', 'fast')]
         assert all(float(t) > 20 for t in page.locator('[data-metric="psnr"]').all_inner_texts())
         assert all(t.startswith('Target 300 kbps · QP') for t in page.locator('.rate-status').all_inner_texts())
         page.locator('#original').focus()
@@ -171,7 +180,7 @@ try:
         summary = {'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
-                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'clip_variants':True}
+                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'clip_variants':True}
         # A GL context that stays lost falls back to the CPU path on a fresh canvas (VVC in
         # both views here); the magnifier follows it.
         page.evaluate("document.querySelector('.viewport canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")

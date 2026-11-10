@@ -167,12 +167,29 @@ fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
     Ok(params)
 }
 
+/// The encoder's parameters: the preset, then film grain synthesis (AV1
+/// only) at its default strength when `film_grain` is set.
+fn encoder_params(
+    codec: Codec,
+    preset_name: &str,
+    film_grain: bool,
+) -> Result<ParamOverrides, String> {
+    let mut params = preset(codec, preset_name)?;
+    if film_grain {
+        nc_av1::enable_film_grain(codec, None, &mut params).map_err(|e| e.to_string())?;
+    }
+    Ok(params)
+}
+
 #[wasm_bindgen]
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
-    /// `preset_name` is "default", "fast" or (H.264 only) "faster".
+    /// `preset_name` is "default", "fast" or (H.264 only) "faster";
+    /// `film_grain` (AV1 only) turns on film grain synthesis, which the
+    /// decoder applies to its output.
     /// # Errors
-    /// Rejects invalid codecs, presets, configurations, or dimensions above1080p.
+    /// Rejects invalid codecs, presets, configurations, film grain outside
+    /// AV1, or dimensions above1080p.
     #[wasm_bindgen(constructor)]
     pub fn new(
         codec: &str,
@@ -182,6 +199,7 @@ impl BrowserEncoder {
         fps: u32,
         key_interval: u32,
         preset_name: &str,
+        film_grain: bool,
     ) -> Result<Self, JsValue> {
         if width > 1920 || height > 1080 || width < 64 || height < 64 {
             return Err(js_error("Use dimensions between64x64 and1920x1080"));
@@ -209,7 +227,7 @@ impl BrowserEncoder {
             key_qp_offset: None,
             temporal_layers: 1,
             signal: nc_encoder::StreamSignal::default(),
-            params: preset(codec, preset_name).map_err(js_error)?,
+            params: encoder_params(codec, preset_name, film_grain).map_err(js_error)?,
         };
         let inner = match codec {
             Codec::H264 => EncoderKind::H264(Box::new(Encoder::new(config).map_err(js_error)?)),
@@ -502,6 +520,22 @@ mod preset_tests {
             assert_eq!(fast.value(spec), expected);
         }
         assert!(preset(Codec::Av1, "default").unwrap().is_empty());
+    }
+
+    #[test]
+    fn film_grain_is_av1_only() {
+        let fast = preset(Codec::Av1, "fast").unwrap();
+        let grain = encoder_params(Codec::Av1, "fast", true).unwrap();
+        let enable = nc_av1::Av1Backend::PARAM_SPECS
+            .iter()
+            .flat_map(|specs| specs.iter())
+            .find(|s| s.name == "grain.enable")
+            .unwrap();
+        assert_eq!(fast.value(enable), 0.0);
+        assert_eq!(grain.value(enable), 1.0);
+        for codec in [Codec::H264, Codec::Hevc, Codec::Vvc, Codec::Vp9, Codec::Av2] {
+            assert!(encoder_params(codec, "default", true).is_err());
+        }
     }
 
     #[test]

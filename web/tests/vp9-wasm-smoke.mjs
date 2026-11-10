@@ -7,6 +7,9 @@ const wasm = await init({ module_or_path: await readFile(new URL('../pkg/nc_web_
 // Any even size codes (180 is not a multiple of 8); odd sizes do not.
 new BrowserEncoder('vp9', 322, 180, 0, 30, 900, 'default').free();
 assert.throws(() => new BrowserEncoder('vp9', 321, 180, 0, 30, 900, 'default'), /multiples of/);
+// Film grain synthesis is AV1-only; AV1 accepts it.
+assert.throws(() => new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default', true), /only available for AV1/);
+new BrowserEncoder('av1', 64, 64, 180, 30, 900, 'default', true).free();
 const encoder = new BrowserEncoder('vp9', 64, 64, 0, 30, 900, 'default');
 const decoder = new BrowserDecoder('vp9');
 try {

@@ -16,6 +16,7 @@
 use nc_common::{BitWriter, Picture};
 use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints, av1_grain_template_rms};
 use nc_encoder::grain::{BIN_WIDTH, INTENSITY_BINS, MeasureSettings, NoiseModel, NoiseStats};
+use nc_encoder::{Codec, ConfigError, ParamOverrides};
 
 nc_encoder::param_group! {
     /// Film grain synthesis (AV1 `film_grain_params`).
@@ -39,6 +40,31 @@ nc_encoder::param_group! {
         min_strength: 4.0, [0.0, 32.0],
             "measured lost-texture standard deviation (8-bit luma levels, peak over intensities) below which no grain is synthesized: the clean-content gate",
     }
+}
+
+/// The front ends' film grain option (the CLI's `--film-grain [STRENGTH]`,
+/// the C API's `film_grain`, the browser demo's checkbox): `grain.enable`,
+/// plus `grain.strength` when one is given (otherwise any earlier override,
+/// or the default, stands). Only AV1 signals film grain here.
+///
+/// # Errors
+///
+/// [`ConfigError::Unsupported`] for any codec but AV1.
+pub fn enable_film_grain(
+    codec: Codec,
+    strength: Option<f32>,
+    params: &mut ParamOverrides,
+) -> Result<(), ConfigError> {
+    if codec != Codec::Av1 {
+        return Err(ConfigError::Unsupported(
+            "film grain synthesis is only available for AV1",
+        ));
+    }
+    params.set("grain.enable", 1.0);
+    if let Some(strength) = strength {
+        params.set("grain.strength", strength);
+    }
+    Ok(())
 }
 
 /// `NUM_REF_FRAMES`: reference slots whose parameters inter frames load.
@@ -519,6 +545,23 @@ mod tests {
             chroma: 1.0,
             min_strength: 1.0,
             ..GrainParams::default()
+        }
+    }
+
+    #[test]
+    fn the_film_grain_option_is_av1_only() {
+        let spec = |name| {
+            GrainParams::SPECS
+                .iter()
+                .find(|s| s.name == name)
+                .expect("spec")
+        };
+        let mut overrides = ParamOverrides::default();
+        enable_film_grain(Codec::Av1, Some(0.4), &mut overrides).expect("AV1");
+        assert_eq!(overrides.value(spec("grain.enable")), 1.0);
+        assert_eq!(overrides.value(spec("grain.strength")), 0.4);
+        for codec in [Codec::H264, Codec::Hevc, Codec::Vvc, Codec::Vp9, Codec::Av2] {
+            assert!(enable_film_grain(codec, None, &mut ParamOverrides::default()).is_err());
         }
     }
 

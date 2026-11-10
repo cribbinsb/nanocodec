@@ -55,3 +55,4 @@ mod txsize;
 
 pub use backend::Av1Backend;
 pub use backend::decoder::{Decoder, temporal_unit_layer};
+pub use grain::enable_film_grain;

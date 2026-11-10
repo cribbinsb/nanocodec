@@ -9,7 +9,7 @@ export class Panel {
     this.element.innerHTML = `
       <div class="version-top"><span class="version-letter">${letter}</span><h2>Version ${letter}</h2><select class="codec-picker" aria-label="Version ${letter} codec">${Object.entries(CODECS).map(([value, { label }]) => `<option value="${value}">${label}</option>`).join('')}</select></div>
       <div class="viewport"><canvas aria-label="Version ${letter} decoded output"></canvas><div class="empty-overlay"><div class="empty-symbol">◉</div><strong>Your decoded video appears here</strong><span>Choose a source and start comparing</span></div><span class="frame-badge">WASM DECODER · READY</span></div>
-      <div class="options"><label class="compact-control">Rate mode<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="rate-options"><label class="compact-control">Target (kbps)<input class="target-rate" type="number" required min="10" max="100000" step="10" value="300"></label><label class="compact-control">Peak (kbps)<input class="peak-rate" type="number" required min="10" max="100000" step="10" value="600"></label><label class="compact-control">Buffer<select class="buffer-ms"><option value="250">250 ms</option><option value="500">500 ms</option><option value="1000" selected>1 second</option><option value="2000">2 seconds</option></select></label></div><div class="quality-option" hidden><label class="quality-label" for="qp-${letter}">Compression / quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div><label class="compact-control">Encoder preset<select class="preset"><option value="default">Default</option><option value="fast">Fast · quality tradeoff</option><option value="faster">Faster · H.264 only</option></select></label><label class="compact-control">Keyframe interval<select class="gop"><option value="1">1 second</option><option value="2">2 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30" selected>30 seconds</option></select></label></div>
+      <div class="options"><label class="compact-control">Rate mode<select class="rate-mode"><option value="cbr" selected>Target bitrate</option><option value="qp">Fixed quantizer</option></select></label><div class="rate-options"><label class="compact-control">Target (kbps)<input class="target-rate" type="number" required min="10" max="100000" step="10" value="300"></label><label class="compact-control">Peak (kbps)<input class="peak-rate" type="number" required min="10" max="100000" step="10" value="600"></label><label class="compact-control">Buffer<select class="buffer-ms"><option value="250">250 ms</option><option value="500">500 ms</option><option value="1000" selected>1 second</option><option value="2000">2 seconds</option></select></label></div><div class="quality-option" hidden><label class="quality-label" for="qp-${letter}">Compression / quality <output></output></label><input id="qp-${letter}" type="range" step="1"><div class="range-ends"><span>More detail · larger stream</span><span>Smaller stream</span></div></div><label class="compact-control">Encoder preset<select class="preset"><option value="default">Default</option><option value="fast">Fast · quality tradeoff</option><option value="faster">Faster · H.264 only</option></select></label><label class="compact-control">Keyframe interval<select class="gop"><option value="1">1 second</option><option value="2">2 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30" selected>30 seconds</option></select></label><label class="grain-option" title="Experimental AV1 film grain synthesis: the encoder measures the texture that coding smoothed away and signals grain parameters; the decoder re-synthesizes the grain on its output. The WASM decoder's grain synthesis is still slow scalar code (no SIMD yet), so decode time rises, roughly doubling on textured clips. PSNR is measured on the grained output and drops by construction. Clean content is gated off and gets no grain."><input class="film-grain" type="checkbox">Film grain · slow decode</label></div>
       <div class="metrics"><div class="metric"><span>Bitrate</span><p><b data-metric="bitrate">—</b><small>kbps</small></p></div><div class="metric"><span>Encode</span><p><b data-metric="encode">—</b><small>ms</small></p></div><div class="metric"><span>Decode</span><p><b data-metric="decode">—</b><small>ms</small></p></div><div class="metric"><span>PSNR-YUV</span><p><b data-metric="psnr">—</b><small>dB</small></p></div></div>
       <p class="rate-status" aria-live="off">Target 300 kbps · waiting for frames</p><div class="history"><div class="history-label"><span>FRAME SIZE · LAST 90 FRAMES</span><span class="history-max">—</span></div><canvas width="540" height="42" aria-label="Recent compressed frame sizes"></canvas></div>
       <div class="version-bottom"><span class="frame-count">No frames encoded</span><button class="download" disabled>Download stream ↓</button></div>`;
@@ -17,7 +17,7 @@ export class Panel {
     this.element.querySelector(".options").before(this.element.querySelector(".metrics"));
     this.codec = this.element.querySelector('.codec-picker'); this.codec.value = codec;
     this.qp = this.element.querySelector('input[type=range]'); this.preset = this.element.querySelector('.preset');
-    this.gop = this.element.querySelector('.gop'); this.canvas = this.element.querySelector('.viewport canvas');
+    this.gop = this.element.querySelector('.gop'); this.filmGrain = this.element.querySelector('.film-grain'); this.canvas = this.element.querySelector('.viewport canvas');
     this.viewport = this.element.querySelector('.viewport'); this.useRenderer(display); this.badge = this.element.querySelector('.frame-badge');
     this.chart = this.element.querySelector('.history canvas'); this.downloadButton = this.element.querySelector('.download');
     this.rateMode = this.element.querySelector('.rate-mode');
@@ -35,7 +35,7 @@ export class Panel {
     this.updateCodec();
     this.codec.addEventListener('change', () => { this.updateCodec(); changed(); });
     this.qp.addEventListener('input', () => this.updateLabel());
-    for (const control of [this.qp, this.preset, this.gop]) control.addEventListener('change', changed);
+    for (const control of [this.qp, this.preset, this.gop, this.filmGrain]) control.addEventListener('change', changed);
     this.downloadButton.addEventListener('click', () => this.save());
   }
   /** Draw with `preferred` (renderer.js), falling back to the CPU path if GL set-up fails. */
@@ -56,7 +56,9 @@ export class Panel {
     this.viewport.dataset.display = this.renderer.kind;
   }
   updateCodec() {
-    const { fast, faster, quantizer } = CODECS[this.codec.value];
+    const { fast, faster, filmGrain, quantizer } = CODECS[this.codec.value];
+    this.element.querySelector('.grain-option').hidden = !filmGrain;
+    if (!filmGrain) this.filmGrain.checked = false;
     this.preset.disabled = !fast;
     this.preset.querySelector('option[value="faster"]').disabled = !faster;
     if (this.preset.disabled || (!faster && this.preset.value === 'faster')) this.preset.value = 'default';
@@ -64,7 +66,7 @@ export class Panel {
     this.qp.value = String(quantizer.initial); this.updateLabel();
   }
   updateLabel() { this.element.querySelector('output').textContent = `${CODECS[this.codec.value].quantizer.name} ${this.qp.value}`; }
-  config(width, height, fps) { return { codec: this.codec.value, width, height, fps, qp: +this.qp.value, preset: this.preset.value, keyInterval: +this.gop.value * fps, rateMode: this.rateMode.value, targetKbps: +this.targetRate.value, peakKbps: +this.peakRate.value, bufferMs: +this.bufferMs.value }; }
+  config(width, height, fps) { return { codec: this.codec.value, width, height, fps, qp: +this.qp.value, preset: this.preset.value, filmGrain: this.filmGrain.checked, keyInterval: +this.gop.value * fps, rateMode: this.rateMode.value, targetKbps: +this.targetRate.value, peakKbps: +this.peakRate.value, bufferMs: +this.bufferMs.value }; }
   reset(config) {
     this.current = config; this.frames = []; this.history = []; this.bytes = 0; this.full = false; this.count = 0;
     this.element.querySelector('.rate-status').textContent = config.rateMode === 'cbr' ? `Target ${config.targetKbps} kbps · waiting for frames` : 'Fixed quantizer';

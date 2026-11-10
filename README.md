@@ -60,6 +60,10 @@ speed and still uses about 22% fewer bits ([details](docs/handoff/h264-fast.md))
 **Faster** point (`--preset h264-faster`): 1.2x Fast's speed (129 vs 106 fps on one Jetson core) for about 16%
 more bits, still level with x264 `medium` (+2%) and far ahead of x264 `ultrafast` ([details](docs/handoff/h264-faster.md)).
 
+AV1 adds an optional, experimental **film grain** option on top of any preset (`--film-grain [STRENGTH]`, the C
+API's `film_grain`, a checkbox in the browser demo): decoders re-synthesize the texture coding smoothed away. It is
+off by default, since it lowers PSNR and VMAF and suits stochastic texture best ([details](docs/handoff/av1-grain.md)).
+
 ## Decoders
 
 Our own Rust decoders, natively and in WebAssembly. 8-bit only (no 10-bit).

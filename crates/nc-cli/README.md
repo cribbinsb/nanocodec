@@ -32,6 +32,18 @@ chooses the header timing info (timestamped input defaults to variable).
 across the picture every N frames (flat structures): a decoder that lost a
 frame recovers within two sweeps, without a key frame burst.
 
+`--film-grain [STRENGTH]` (AV1 only; other codecs refuse it) turns on
+experimental film grain synthesis: the encoder measures the texture coding
+smoothed away and signals AV1 film grain parameters, and decoders lay matching
+grain over the shown picture. It is off by default. STRENGTH is the noise level
+relative to the measured lost texture (default 0.7, up to 4); clean content
+stays grain-free (`grain.min_strength`). It is shorthand for
+`--param grain.enable=1` (plus `grain.strength`); the other `grain.*`
+parameters, such as `grain.chroma=1` for chroma grain, still apply. Grain
+lowers PSNR and VMAF by construction and helps mostly on stochastic texture
+(water, spray); decoded output then differs from `--recon`, which stays
+grain-free. Details: [AV1 film grain](../../docs/handoff/av1-grain.md).
+
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
 the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).

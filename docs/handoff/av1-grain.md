@@ -1,5 +1,10 @@
 # AV1 film grain synthesis (experimental, `grain.enable`, off by default)
 
+**Options (2026-11-10):** `--film-grain [STRENGTH]` in the CLI, `film_grain` /
+`film_grain_strength` in the C API's `nc_encoder_config`, and a "Film grain"
+checkbox for AV1 panels in the browser demo. All three go through
+`nc_av1::enable_film_grain`, which refuses every codec but AV1.
+
 Goal (Mark, 2026-11-10): at low rates our AV1 turns stochastic natural texture
 (foliage, water spray, glitter, smoke) into "smoothed mush". Can AV1 film
 grain synthesis put the texture impression back? This is the feasibility

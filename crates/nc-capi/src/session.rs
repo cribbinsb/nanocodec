@@ -48,6 +48,11 @@ pub struct SessionConfig {
     pub frame_drop: bool,
     /// Colour and timing signalling.
     pub signal: StreamSignal,
+    /// AV1 film grain synthesis (`nc_av1::enable_film_grain`); other codecs
+    /// reject it.
+    pub film_grain: bool,
+    /// Its strength; `None` = the default.
+    pub film_grain_strength: Option<f32>,
     /// Heuristic parameters set away from their defaults.
     pub params: ParamOverrides,
 }
@@ -71,6 +76,8 @@ impl SessionConfig {
             buffer_ms: 0,
             frame_drop: false,
             signal: StreamSignal::default(),
+            film_grain: false,
+            film_grain_strength: None,
             params: ParamOverrides::default(),
         }
     }
@@ -187,6 +194,9 @@ impl Session {
         }
         if config.ltr_interval > 0 {
             params.set("ltr.interval", config.ltr_interval as f32);
+        }
+        if config.film_grain {
+            nc_av1::enable_film_grain(config.codec, config.film_grain_strength, &mut params)?;
         }
         let engine = EncoderConfig {
             codec: config.codec,
@@ -447,6 +457,25 @@ mod tests {
         }
         assert_eq!(times, [0, 33_333, 100_000, 166_667]);
         assert!(session.set_frame_rate(0, 1).is_err());
+    }
+
+    #[test]
+    fn film_grain_is_av1_only() {
+        let (w, h) = (64, 48);
+        let frame = vec![77u8; w * h * 3 / 2];
+        let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            let mut config = SessionConfig::new(codec, w, h);
+            config.film_grain = true;
+            config.film_grain_strength = Some(0.5);
+            match Session::new(&config) {
+                Ok(mut session) => {
+                    assert_eq!(codec, Codec::Av1);
+                    assert_ne!(session.encode(&raw, None).unwrap().data.len(), 0);
+                }
+                Err(e) => assert_ne!(codec, Codec::Av1, "{e:?}"),
+            }
+        }
     }
 
     #[test]

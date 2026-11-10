@@ -5,7 +5,7 @@
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc,vvc}
 //!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
 //!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
-//!                  [--param name=value]...
+//!                  [--param name=value]... [--film-grain [STRENGTH]]
 //! nanocodec decode --codec av1|h264|hevc|vvc|vp9|av2 --input stream [--output decoded.yuv]
 //!                  [--frame-md5 frames.md5]
 //! nanocodec params      # list tunable parameters, defaults, ranges
@@ -22,6 +22,8 @@
 //! between; the default is a key frame every 10 seconds of video.
 //! Heuristic parameters: `--preset`, then `--params FILE`, then each
 //! `--param name=value`, later settings winning (see `params.rs`).
+//! `--film-grain [STRENGTH]` (AV1 only) turns on film grain synthesis
+//! (`grain.enable`, and `grain.strength` when given), over those.
 
 #![forbid(unsafe_code)]
 
@@ -110,6 +112,7 @@ const USAGE: &str = concat!(
     "       [--timing nominal|constant|variable] [--intra-refresh frames]\n",
     "       [--ltr-interval frames] [--simulate-loss frame]\n",
     "       [--preset NAME] [--params FILE] [--param name=value]...\n",
+    "       [--film-grain [STRENGTH]]   (AV1 only)\n",
     "       [--buffer-ms ms] [--peak-bitrate kbps] [--min-qp Q] [--max-qp Q]\n",
     "       [--max-qp-step N] [--rate-log frames.csv] [--frame-drop]\n",
     "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]... [--resize FRAME:WxH]...\n",
@@ -250,18 +253,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             colour: colour::parse(get)?,
             timing: parse_timing(get("--timing").as_deref(), timestamps.is_some())?,
         },
-        params: {
-            let mut params = params::overrides_from_args(args)?;
-            // `--intra-refresh N` is `--param refresh.period=N`.
-            if let Some(period) = get("--intra-refresh") {
-                params.set("refresh.period", number(period, "--intra-refresh")? as f32);
-            }
-            // `--ltr-interval N` is `--param ltr.interval=N`.
-            if let Some(interval) = get("--ltr-interval") {
-                params.set("ltr.interval", number(interval, "--ltr-interval")? as f32);
-            }
-            params
-        },
+        params: encode_params(args, codec)?,
         rate_control,
         rate_changes,
         resizes: parse_resizes(args)?,
@@ -272,6 +264,33 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             .map(|v| number(v, "--simulate-loss"))
             .transpose()?,
     })
+}
+
+/// The heuristic parameters (`--preset`, `--params`, `--param`) with the
+/// options that stand for parameters applied over them.
+fn encode_params(args: &[String], codec: Codec) -> Result<ParamOverrides, String> {
+    let get = |flag: &str| {
+        let i = args.iter().position(|a| a == flag)?;
+        args.get(i + 1).cloned()
+    };
+    let number = |v: String, flag: &str| {
+        v.parse::<u64>()
+            .map_err(|_| format!("bad value for {flag}: {v}"))
+    };
+    let mut params = params::overrides_from_args(args)?;
+    // `--intra-refresh N` is `--param refresh.period=N`.
+    if let Some(period) = get("--intra-refresh") {
+        params.set("refresh.period", number(period, "--intra-refresh")? as f32);
+    }
+    // `--ltr-interval N` is `--param ltr.interval=N`.
+    if let Some(interval) = get("--ltr-interval") {
+        params.set("ltr.interval", number(interval, "--ltr-interval")? as f32);
+    }
+    if let Some(FilmGrainFlag { strength }) = parse_film_grain(args)? {
+        nc_av1::enable_film_grain(codec, strength, &mut params)
+            .map_err(|e| format!("--film-grain: {e}"))?;
+    }
+    Ok(params)
 }
 
 /// Every `--resize FRAME:WxH`, in frame order.
@@ -305,6 +324,30 @@ fn parse_timing(text: Option<&str>, timestamped: bool) -> Result<TimingSignal, S
         Some(other) => Err(format!(
             "bad --timing {other} (nominal, constant, variable)"
         )),
+    }
+}
+
+/// `--film-grain [STRENGTH]`, when given.
+struct FilmGrainFlag {
+    /// `None`: the default strength.
+    strength: Option<f32>,
+}
+
+/// `--film-grain [STRENGTH]`; `None` without the flag.
+fn parse_film_grain(args: &[String]) -> Result<Option<FilmGrainFlag>, String> {
+    let Some(index) = args.iter().position(|a| a == "--film-grain") else {
+        return Ok(None);
+    };
+    match args.get(index + 1).filter(|next| !next.starts_with("--")) {
+        None => Ok(Some(FilmGrainFlag { strength: None })),
+        Some(text) => match text.parse::<f32>() {
+            Ok(strength) if strength.is_finite() && strength > 0.0 => Ok(Some(FilmGrainFlag {
+                strength: Some(strength),
+            })),
+            _ => Err(format!(
+                "bad --film-grain strength {text} (a positive number; 1 matches the measured lost texture)"
+            )),
+        },
     }
 }
 

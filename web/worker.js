@@ -54,7 +54,7 @@ self.onmessage = async ({ data: message }) => {
       ({ BrowserEncoder, BrowserDecoder } = module);
       wasm = await module.default();
       const c = message.config;
-      encoder = new BrowserEncoder(c.codec, c.width, c.height, c.qp, c.fps, c.keyInterval, c.preset);
+      encoder = new BrowserEncoder(c.codec, c.width, c.height, c.qp, c.fps, c.keyInterval, c.preset, c.filmGrain);
       decoder = new BrowserDecoder(c.codec);
       configureRate(c);
       self.postMessage({ type: 'ready', relaxedSimd: RELAXED_SIMD });

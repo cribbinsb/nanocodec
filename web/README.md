@@ -71,7 +71,13 @@ are needed: each worker has its own ordinary WASM memory.
   `vvc-fast` preset, and for H.264 also `h264-faster` (the same files as the
   CLI's `--preset`). These are explicit speed/quality tradeoffs. The page offers
   no Fast for VP9 and AV2.
-- **Other live changes:** codec, quantizer, preset, GOP, resolution and fps changes
+- **Film grain (AV1 only):** the checkbox turns on the encoder's experimental film
+  grain synthesis at its default strength (the CLI's `--film-grain`), and the WASM
+  decoder lays the grain over its output. It is off by default. The decoder's
+  grain synthesis is still scalar code, so decode time rises (roughly doubling on
+  textured clips; the tooltip says so). PSNR is measured on the grained output and
+  drops by construction. See [AV1 film grain](../docs/handoff/av1-grain.md).
+- **Other live changes:** codec, quantizer, preset, film grain, GOP, resolution and fps changes
   restart both pipelines on a keyframe and
   clears statistics/download buffers. Video files continue from their current
   playback position; the test scene restarts its deterministic animation.

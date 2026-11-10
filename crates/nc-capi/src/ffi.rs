@@ -110,6 +110,12 @@ pub struct NcEncoderConfig {
     pub full_range: u8,
     /// Header timing: 0 nominal, 1 constant, 2 variable frame rate.
     pub timing: u8,
+    /// Non-zero: AV1 film grain synthesis; other codecs reject it
+    /// (`NC_ERROR_CONFIG`).
+    pub film_grain: u8,
+    /// Film grain strength relative to the measured lost texture; 0 = the
+    /// default.
+    pub film_grain_strength: f32,
 }
 
 /// `nc_frame`: one borrowed input frame.
@@ -199,6 +205,8 @@ pub unsafe extern "C" fn nc_encoder_config_default(
         colour: [0; 3],
         full_range: 0,
         timing: 0,
+        film_grain: 0,
+        film_grain_strength: 0.0,
     };
     NcStatus::Ok
 }
@@ -607,8 +615,25 @@ fn session_config(config: &NcEncoderConfig, params: &[NcParam]) -> Option<Sessio
             colour: colour_info(config.colour, config.full_range != 0),
             timing: timing_signal(config.timing)?,
         },
+        film_grain: config.film_grain != 0,
+        film_grain_strength: film_grain_strength(config.film_grain_strength).ok()?,
         params: overrides,
     })
+}
+
+/// A negative or non-finite `nc_encoder_config.film_grain_strength`.
+struct InvalidStrength;
+
+/// `nc_encoder_config.film_grain_strength`: 0 is the default (`None`), a
+/// positive value a strength.
+fn film_grain_strength(strength: f32) -> Result<Option<f32>, InvalidStrength> {
+    if strength == 0.0 {
+        Ok(None)
+    } else if strength.is_finite() && strength > 0.0 {
+        Ok(Some(strength))
+    } else {
+        Err(InvalidStrength)
+    }
 }
 
 /// A plane of `width` x `height` samples at `stride`, borrowed from C.
