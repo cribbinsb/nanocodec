@@ -180,8 +180,29 @@ impl CodecBackend for VvcBackend {
     // the analysis statistics it reads are per 64x64 superblock, so it acts
     // from `vvc.ctu_size` 64 on, where everywhere it cost detail (worst-1%
     // VMAF NEG +2.3, crowd/pan/lowlight NEG +2.5%). See `DEFAULT_CTU_SIZE`.
-    const DEFAULT_PARAMS: &'static [(&'static str, f32)] =
-        &[("planner.depth_removal_min_quantizer", 0.86)];
+    //
+    // The rest is one jointly tuned point (real-use TPE study
+    // `vvc-quality-rt3`, trial 27 rounded; docs/handoff/vvc.md): a lower
+    // mode-decision λ, a planner that splits less, finer intra and chroma
+    // inter dead zones, a coarser luma inter one, less luma SAO smoothing,
+    // a slightly wider shave, and depth removal from a little finer
+    // quantizers. Staged J_real TRAIN (18 clips, 150 f, k 0.1) vs the
+    // previous defaults: BETTER, J_real -3.6% (full -3.4%, low -4.0%;
+    // PSNR-YUV -4.8%, NEG -3.9%, MS-SSIM -1.4%, worst-1% Y -1.8%, NEG
+    // -3.7%), 1/18 clips worse (crowd_mot17_09 +0.8%), no guard, periodic
+    // pulse -0.02 dB, dCPU +0.4%. Long GOP (900 f, one key, 300 kbps, Y by
+    // thirds): pan_bdd +0.07 / 0.00 / +0.08 dB, chirla -0.20 / -0.09 /
+    // -0.04 dB (YUV -0.06): no drift.
+    const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        ("planner.depth_removal_min_quantizer", 0.8),
+        ("decision.lambda_scale", 0.8),
+        ("planner.lambda_scale", 4.0),
+        ("vvc.inter_rounding", 133.0),
+        ("vvc.intra_rounding", 196.0),
+        ("vvc.chroma_inter_rounding", 170.0),
+        ("vvc.sao_luma_lambda_scale", 1.4),
+        ("vvc.shave_gap", 9.0),
+    ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vvc {
