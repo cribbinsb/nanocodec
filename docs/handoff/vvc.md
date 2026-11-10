@@ -180,6 +180,12 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
     gather) might save ~1-1.5M per P frame (~1.5%). Not done.
   - The luma kernel (~1400 instructions per 8-line edge, most edges long)
     is now the bulk: the long filter's 16-position transposes and blends.
+- Next for vvc-fast: the engine-partition agent's key-frame levers
+  (de6f1841, default 0; "Key-frame CPU"): `vvc.rd_proxy_margin` 200 +
+  `planner.intra_flat_stop` 4 (key BD-YUV +0.23%, key instructions -12.4%)
+  or margin 200 + `vvc.angular_candidates` 2 (+0.35% / -14.6%). Keys are
+  ~8% of a 150-frame Fast encode, so expect ~-1% CPU; screen on top of
+  vvc-fast at k 0.6 (TRAIN staged, then VAL, long GOP). Not screened yet.
 - MTT (engine-partition agent, edf8f325) is parked: its scalar rectangular
   forward DCT (`codec_txfm/vvc_forward.rs`, plus a 4 KB zero fill per
   call) is most of `vvc.mtt` 1's +16-26%.
