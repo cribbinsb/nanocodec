@@ -9,8 +9,8 @@
 //! ([`crate::tx_partition`]). Mirrors the encoder's syntax order exactly.
 use crate::block_coder::{
     IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, SKIP_MODE_FILTER,
-    SKIP_MODE_SKIP_CONTEXTS, add_residual, block_edges, copy_from_block, lossless_size_group,
-    plane_origin, skipped_layout, store,
+    SKIP_MODE_SKIP_CONTEXTS, add_constant_residual, add_residual, block_edges, copy_from_block,
+    lossless_size_group, plane_origin, skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
 use crate::cdef::{self, CdefParams, StrengthIndices};
@@ -510,15 +510,25 @@ impl TileDecoder<'_> {
                     } else {
                         Dequantizer::Plain
                     };
-                    transform::reconstruct_with(
-                        &self.dsp,
-                        (tx, tx_type),
-                        (levels, dequantizer),
-                        self.plane_qindex.of(index),
-                        residual,
-                    )?;
+                    let qindex = self.plane_qindex.of(index);
+                    let eob = coeff::end_of_block(&levels[..tx.coded_len()], tx);
                     let reconstructed = &mut self.tx_reconstruction[..area];
-                    add_residual(predicted, residual, reconstructed);
+                    if let Some(constant) = transform::dc_only_residual(
+                        (tx, tx_type),
+                        (levels, eob, dequantizer),
+                        qindex,
+                    ) {
+                        add_constant_residual(predicted, constant, reconstructed);
+                    } else {
+                        transform::reconstruct_with(
+                            &self.dsp,
+                            (tx, tx_type),
+                            (levels, eob, dequantizer),
+                            qindex,
+                            residual,
+                        )?;
+                        add_residual(predicted, residual, reconstructed);
+                    }
                     store(&mut self.recon, index, position, tx.width(), reconstructed);
                 } else {
                     // No coefficients: the reconstruction is the prediction

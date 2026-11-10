@@ -173,3 +173,34 @@ fn typed_dct_matrices_equal_the_butterflies() {
         assert_eq!(butterfly, matrix, "inverse {size:?}");
     }
 }
+
+#[test]
+fn dc_residual_equals_the_full_inverse() {
+    let dsp = Dsp::with_isa(Isa::Scalar).unwrap();
+    let mut values = Values(0x1234_5679);
+    for size in Av2TxSize::ALL {
+        let (n, c) = (size.side(), size.coded_side());
+        let extremes = [
+            0,
+            1,
+            -1,
+            7,
+            -8,
+            32767,
+            -32768,
+            40_000,
+            -40_000,
+            i32::MAX,
+            i32::MIN,
+        ];
+        let random = (0..200).map(|_| values.below(1 << 17) - (1 << 16));
+        for dc in extremes.into_iter().chain(random) {
+            let mut coeffs = vec![0; c * c];
+            coeffs[0] = dc;
+            let mut inverse = vec![0; n * n];
+            dsp.av2_inverse(size, &coeffs, &mut inverse);
+            let expected = size.inverse_dc_residual(dc);
+            assert!(inverse.iter().all(|&r| r == expected), "{size:?} dc {dc}");
+        }
+    }
+}

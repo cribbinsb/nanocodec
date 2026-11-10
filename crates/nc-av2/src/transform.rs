@@ -710,10 +710,11 @@ pub fn reconstruct(
     qindex: impl Into<Qindices>,
     residual: &mut [i32],
 ) -> Result<()> {
+    let eob = crate::coeff::end_of_block(&levels[..transform.0.coded_len()], transform.0);
     reconstruct_with(
         dsp,
         transform,
-        (levels, Dequantizer::Plain),
+        (levels, eob, Dequantizer::Plain),
         qindex,
         residual,
     )
@@ -729,7 +730,8 @@ pub enum Dequantizer {
     Tcq,
 }
 
-/// [`reconstruct`] of levels dequantized by `dequantizer`.
+/// [`reconstruct`] of levels dequantized by `dequantizer`, whose end of
+/// block (in the coefficient scan) is `eob`.
 ///
 /// # Errors
 /// As [`reconstruct`].
@@ -739,12 +741,11 @@ pub enum Dequantizer {
 pub fn reconstruct_with(
     dsp: &Dsp,
     transform: (TxSize, TxType),
-    (levels, dequantizer): (&[i32], Dequantizer),
+    (levels, eob, dequantizer): (&[i32], usize, Dequantizer),
     qindex: impl Into<Qindices>,
     residual: &mut [i32],
 ) -> Result<()> {
     let qindex = qindex.into();
-    let eob = crate::coeff::end_of_block(&levels[..transform.0.coded_len()], transform.0);
     with_scratch(transform.0.coded_len(), |coefficients: &mut [i32]| {
         reconstruct_into(
             dsp,
@@ -799,6 +800,42 @@ pub fn reconstruct_into(
         );
     }
     Ok(())
+}
+
+/// The residual of a transform whose only nonzero level is the DC (end of
+/// block 1), when it is one value for every sample: a lossy `DCT_DCT` with
+/// plain dequantization ([`Av2TxSize::inverse_dc_residual`]). The DC is
+/// dequantized exactly as [`dequantize`] does. `None` otherwise, and for a
+/// level outside the 20-bit range, which the full path rejects. A quarter
+/// of the encoder's reconstructions are DC only (bodycam 720p CBR 600), and
+/// this skips their dequantization, inverse DCT and residual raster.
+#[must_use]
+pub fn dc_only_residual(
+    (size, tx_type): (TxSize, TxType),
+    (levels, eob, dequantizer): (&[i32], usize, Dequantizer),
+    qindex: impl Into<Qindices>,
+) -> Option<i32> {
+    let qindex = qindex.into();
+    let level = levels[0];
+    let applies = eob == 1
+        && tx_type == TxType::DctDct
+        && dequantizer == Dequantizer::Plain
+        && level.unsigned_abs() <= MAX_LEVEL.unsigned_abs()
+        && matches!(is_lossless(size, tx_type, qindex.ac), Ok(false));
+    if !applies {
+        return None;
+    }
+    let magnitude = if qindex.dc == qindex.ac {
+        let product = level
+            .unsigned_abs()
+            .wrapping_mul(quantizer_step_q3(qindex.ac).unsigned_abs())
+            & DEQUANT_MASK;
+        (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32
+    } else {
+        dequantized_magnitude(size, qindex.dc, level.unsigned_abs())
+    };
+    let dc = (magnitude * level.signum()).clamp(COEFF_MIN, COEFF_MAX);
+    Some(kernel_size(size).inverse_dc_residual(dc))
 }
 
 /// The side of the top-left corner holding every nonzero coefficient of a

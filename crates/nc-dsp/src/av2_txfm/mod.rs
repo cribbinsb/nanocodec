@@ -162,6 +162,58 @@ impl Av2TxSize {
 /// Points of the largest DCT.
 const MAX_POINTS: usize = 64;
 
+/// 16-bit clamp of the inverse input and row pass (AVM `clamp_buf`).
+const INVERSE_STAGE_MIN: i32 = -32768;
+const INVERSE_STAGE_MAX: i32 = 32767;
+/// Range of the inverse column pass output, the 8-bit residual range.
+const INVERSE_RESIDUAL_MIN: i32 = -256;
+const INVERSE_RESIDUAL_MAX: i32 = 255;
+
+/// libaom / AVM `round_shift` for `bits >= 1`, in 64 bits (`i32` input
+/// times the DC weight cannot overflow).
+const fn round_shift(value: i64, bits: u32) -> i64 {
+    (value + (1 << (bits - 1))) >> bits
+}
+
+impl Av2TxSize {
+    /// The residual of an inverse DCT whose only nonzero coefficient is the
+    /// DC `dc`: one value for every sample. The DC basis vector is the
+    /// constant [`DC_WEIGHT`] at every size, so the row pass turns row 0
+    /// into one clamped value and the column pass every column into one
+    /// clamped sample; the 64x64 repetition of the 32x32 result keeps it
+    /// constant. The same clamps and shifts as the full inverse, so the
+    /// result equals every sample of it (exact).
+    #[must_use]
+    pub const fn inverse_dc_residual(self, dc: i32) -> i32 {
+        let (first, second) = self.inverse_shifts();
+        let dc = clamp(dc, INVERSE_STAGE_MIN, INVERSE_STAGE_MAX) as i64;
+        let row = round_shift(dc * DC_WEIGHT as i64, first);
+        let row = clamp_i64(row, INVERSE_STAGE_MIN, INVERSE_STAGE_MAX);
+        let sample = round_shift(row * DC_WEIGHT as i64, second);
+        clamp_i64(sample, INVERSE_RESIDUAL_MIN, INVERSE_RESIDUAL_MAX) as i32
+    }
+}
+
+const fn clamp(value: i32, low: i32, high: i32) -> i32 {
+    if value < low {
+        low
+    } else if value > high {
+        high
+    } else {
+        value
+    }
+}
+
+const fn clamp_i64(value: i64, low: i32, high: i32) -> i64 {
+    if value < low as i64 {
+        low as i64
+    } else if value > high as i64 {
+        high as i64
+    } else {
+        value
+    }
+}
+
 /// Weight of the DC basis vector (`tx_kernel_dct2_size*[.][0][.]`).
 const DC_WEIGHT: i32 = 64;
 

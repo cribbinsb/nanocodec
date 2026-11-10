@@ -764,12 +764,21 @@ impl Quantizer {
             return Ok(());
         }
         let side = tx.width();
+        let qindex = self.qindex.of(plane);
+        if let Some(residual) =
+            transform::dc_only_residual((tx, tx_type), (levels, stats.eob(), dequantizer), qindex)
+        {
+            for row in 0..side {
+                add_constant_residual(prediction.row(row), residual, reconstructed.row_mut(row));
+            }
+            return Ok(());
+        }
         let inverse = &mut self.inverse[..side * side];
         transform::reconstruct_into(
             &self.dsp,
             (tx, tx_type),
             (levels, stats.eob(), dequantizer),
-            self.qindex.of(plane),
+            qindex,
             &mut self.dequantized,
             inverse,
         )?;
@@ -3526,6 +3535,19 @@ pub(crate) fn add_residual(predicted: &[u8], residual: &[i32], out: &mut [u8]) {
     let (predicted, residual) = (&predicted[..n], &residual[..n]);
     for i in 0..n {
         let residual = residual[i].clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        out[i] = i16::from(predicted[i])
+            .saturating_add(residual)
+            .clamp(0, i16::from(u8::MAX)) as u8;
+    }
+}
+
+/// [`add_residual`] of a residual that is `residual` at every sample (a DC
+/// only transform, [`transform::dc_only_residual`]), `-256..=255`.
+pub(crate) fn add_constant_residual(predicted: &[u8], residual: i32, out: &mut [u8]) {
+    let n = out.len();
+    let predicted = &predicted[..n];
+    let residual = residual.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    for i in 0..n {
         out[i] = i16::from(predicted[i])
             .saturating_add(residual)
             .clamp(0, i16::from(u8::MAX)) as u8;
