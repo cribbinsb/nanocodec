@@ -665,6 +665,19 @@ impl CodecBackend for Av1Backend {
         ("av1.keyframe_directional", 1.0),
         ("av1.keyframe_angle_deltas", 1.0),
         ("av1.keyframe_filter_intra", 1.0),
+        // Directional P-frame intra estimate (`decision.intra_directional`,
+        // engine `intra_estimate.rs`) with the inter-frame intra search and
+        // fallback for the blocks it sends to intra (`av1.inter_intra_search`
+        // 1, `p_intra.rs`): inter frames used to code intra DC only. J_real
+        // (k 0.1, dCPU 1.1): TRAIN (18 clips) BETTER -0.2%, quality -0.3%
+        // full / -0.3% low (PSNR -0.3%, NEG -0.3%, VMAF v1 -0.3%), 5/18
+        // clips worse (at most +0.3%), pulse -0.02 dB; VAL (11 clips)
+        // BETTER -0.2%, quality -0.3% / -0.4%, pulse +0.01 dB. Fixed QP 60 f:
+        // Riverbed -4.0% PSNR-YUV / -1.4% VMAF. Cost-clip P frames +1.1%,
+        // key 0. Single-key 600 f CBR (chirla, crowd_mot20, pan_bdd): no
+        // drift. av1-fast keeps it off (not screened at k 0.6).
+        ("decision.intra_directional", 1.0),
+        ("av1.inter_intra_search", 1.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

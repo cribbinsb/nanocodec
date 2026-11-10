@@ -99,3 +99,7 @@ av1.keyframe_filter_intra = 0
 # Fast keeps Default's start-up QP cadence (base boost 4) and cadence motion
 # gate: proxy-6 J_real (k 0.6) vs both off BETTER -1.3% (crowd -3.5%, static
 # -2.1%), no guard, pulse -0.01 dB; CPU-neutral (docs/handoff/vvc.md, qp-cascade).
+# The Default's directional P-frame intra estimate and inter-frame intra
+# search stay off (not screened at k 0.6; docs/handoff/av1.md).
+decision.intra_directional = 0
+av1.inter_intra_search = 0

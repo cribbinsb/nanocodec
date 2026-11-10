@@ -225,6 +225,10 @@ mod tests {
         expected.set("av1.keyframe_directional", 0.0);
         expected.set("av1.keyframe_angle_deltas", 0.0);
         expected.set("av1.keyframe_filter_intra", 0.0);
+        // Fast keeps inter-frame intra DC only when the Default adopted the
+        // directional estimate and its intra search.
+        expected.set("decision.intra_directional", 0.0);
+        expected.set("av1.inter_intra_search", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

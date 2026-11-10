@@ -1,5 +1,29 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Inter-frame intra search (p-intra, 2026-11-10)
+
+Inter frames coded every intra block DC. The Default now turns on the
+engine's directional intra estimate (`decision.intra_directional`) and
+`av1.inter_intra_search` 1 (`backend/p_intra.rs`): blocks the estimate sent
+to intra rank DC, V, H, D45, D135, smooth and Paeth by prediction SATD +
+√λ·bits (inter-frame `y_mode` costs), transform-cost the best
+`av1.inter_intra_rd_candidates` (2) with the key-frame search's
+`rd_best_luma`, then compare the winner with the engine's inter vector
+(one transform's residual RD + λ·mode bits) and code the cheaper. Intra
+refresh dirty-edge blocks keep DC.
+
+Measured (binary with the original every-other-row estimate): cost-clip P
+frames +1.1% (2: every inter-frame intra block searched, +2.0%; the
+estimate alone with DC only, +0.24%). Fixed QP 60 f: Riverbed -4.0% PSNR /
+-1.4% VMAF, ParkJoy -0.9%, TreesAndGrass -0.2%. J_real k 0.1: TRAIN BETTER
+-0.2% (quality -0.3% full / -0.3% low, no guard, pulse -0.02 dB), VAL
+BETTER -0.2% (-0.3% / -0.4%, pulse +0.01 dB). Single-key 600 f CBR thirds
+(off -> on): chirla 150 kbps 35.77/37.77/38.34 -> 35.71/37.74/38.48,
+crowd_mot20 400 kbps +0.01/+0.04/+0.04 dB, pan_bdd 600 kbps
++0.01/+0.02/0.00 dB. `av1-fast` keeps both off. Logs:
+`~/nanocodec-data/work/p-intra/jr_av1_s1*.log`; overview in
+[h264.md](h264.md), "P-frame intra: directional estimate".
+
 ## Decoder conformance (2026-11-09, AV1 decoder-compliance agent)
 
 Goal: AV1 Main 8-bit 4:2:0 compliance for our decoder (also the WASM
