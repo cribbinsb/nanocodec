@@ -334,6 +334,9 @@ pub(crate) fn previous_in(picture: &Picture, cu: &Block, split: Split, region: &
 /// direction `mode`: reconstruction SSE plus λ times the ISP flags, the
 /// direction (MPM list `mpm`), the coded flags and the coefficients, each
 /// sub-partition quantised and reconstructed before the next is predicted.
+/// Infinite once the sub-partitions so far reach `bound` (the best cost
+/// found): both terms only grow, so the rest cannot bring it below (exact;
+/// most candidates stop after one or two sub-partitions).
 #[allow(clippy::too_many_arguments, reason = "one CU's complete search inputs")]
 pub(crate) fn cost(
     dsp: &Dsp,
@@ -342,7 +345,7 @@ pub(crate) fn cost(
     cu: &Block,
     (split, mode, mpm): (Split, u8, [u8; 6]),
     contexts: &Contexts,
-    (quant, lambda): (recon::Quant, f32),
+    (quant, lambda, bound): (recon::Quant, f32, f32),
     scratch: &mut recon::QuantScratch,
 ) -> f32 {
     let mut c = contexts.clone();
@@ -397,6 +400,9 @@ pub(crate) fn cost(
                 .sum::<u64>();
             let (dx, dy) = (part.x - cu.x, part.y - cu.y + row);
             samples[dy * width + dx..dy * width + dx + w].copy_from_slice(line);
+        }
+        if distortion as f32 + lambda * bits.0 >= bound {
+            return f32::INFINITY;
         }
     }
     distortion as f32 + lambda * bits.0

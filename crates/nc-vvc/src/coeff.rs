@@ -34,6 +34,8 @@ impl Bins for Reader<'_> {
 
 /// Coefficients of one luma coefficient group (§7.3.11.11).
 use crate::scan::GROUP_SIZE;
+/// Side of the coefficient groups of blocks at least 4 a side.
+const GROUP_SIDE: usize = 4;
 /// Coefficient groups of the largest (32x32) transform block.
 const MAX_GROUPS: usize = 64;
 
@@ -299,18 +301,26 @@ fn remainder(io: &mut impl Bins, value: u32, rice: u32) -> Result<u32> {
 /// cheaper than walking a sparse block's scan backwards), then its last
 /// nonzero position.
 fn last_significant(source: &[i32], (width, height): (usize, usize), scan: &[usize]) -> usize {
-    let (gw, gh) = crate::scan::group_shape(width, height);
-    let columns = width / gw;
     let groups = crate::scan::rect_groups(width, height);
-    // Branch-free per group: the OR of its sixteen levels.
-    let coded = |group: usize| {
-        let (x, y) = (group % columns * gw, group / columns * gh);
-        (y..y + gh)
-            .flat_map(|row| &source[row * width + x..][..gw])
-            .fold(0, |any, &v| any | v)
-            != 0
+    let found = if width < GROUP_SIDE || height < GROUP_SIDE {
+        // Intra sub-partitions 1 or 2 wide: a few groups, from the scan.
+        scan.as_chunks::<GROUP_SIZE>()
+            .0
+            .iter()
+            .rposition(|group| group.iter().any(|&p| source[p] != 0))
+    } else {
+        let columns = width / GROUP_SIDE;
+        // Branch-free per group: the OR of its sixteen levels.
+        let coded = |group: usize| {
+            let (x, y) = (group % columns * GROUP_SIDE, group / columns * GROUP_SIDE);
+            (y..y + GROUP_SIDE)
+                .flat_map(|row| &source[row * width + x..][..GROUP_SIDE])
+                .fold(0, |any, &v| any | v)
+                != 0
+        };
+        (0..groups.len()).rev().find(|&g| coded(groups[g]))
     };
-    let Some(g) = (0..groups.len()).rev().find(|&g| coded(groups[g])) else {
+    let Some(g) = found else {
         return 0;
     };
     let first = g * GROUP_SIZE;

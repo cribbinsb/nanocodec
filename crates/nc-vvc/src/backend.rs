@@ -1785,7 +1785,7 @@ impl VvcBackend {
                     block,
                     (split, mode, mpm),
                     &self.contexts,
-                    (quant, self.lambda),
+                    (quant, self.lambda, choice.2),
                     &mut self.quant_scratch[0],
                 );
                 if cost < choice.2 {

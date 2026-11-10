@@ -333,22 +333,25 @@ fn quantize_into(
         height.ilog2() as u8,
         quant.rounding_512ths,
     );
-    let Some(size) = BlockSize::new(width, height) else {
-        return quantize_narrow(dsp, source, prediction, quant, search, scratch);
-    };
-    // Most inter blocks are proven zero from the residual's SAD alone, before
-    // any residual or transform work (HEVC's `pre_transform_zero_limit`).
-    let zero_limit = u64::from(quantizer.largest_zero_coefficient());
-    let sad = u64::from(dsp.sad(size, source, prediction));
-    if forward_bound(width.ilog2() + height.ilog2(), sad) * 100
-        <= zero_limit * u64::from(quant.zero_bound_percent)
-    {
-        return false;
-    }
     let residual = &mut scratch.residual[..samples];
-    dsp.residual(size, source, prediction, residual, width);
+    if let Some(size) = BlockSize::new(width, height) {
+        // Most inter blocks are proven zero from the residual's SAD alone,
+        // before any residual or transform work (HEVC's
+        // `pre_transform_zero_limit`).
+        let zero_limit = u64::from(quantizer.largest_zero_coefficient());
+        let sad = u64::from(dsp.sad(size, source, prediction));
+        if forward_bound(width.ilog2() + height.ilog2(), sad) * 100
+            <= zero_limit * u64::from(quant.zero_bound_percent)
+        {
+            return false;
+        }
+        dsp.residual(size, source, prediction, residual, width);
+    } else {
+        narrow_residual(source, prediction, residual);
+    }
     let side = width;
-    let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
+    // Square blocks only (narrow intra sub-partitions have no HEVC size).
+    let tx = || nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
     // Exact: when every coefficient provably quantises to zero the forward
     // transform stops after its first pass and the levels stay zero.
     let coefficients = &mut scratch.coefficients[..samples];
@@ -366,30 +369,20 @@ fn quantize_into(
         dsp.vvc_forward_dct(width, height, residual, coefficients);
         true
     } else if side >= STAGED_MIN_SIDE && quant.forward != HevcForwardMode::EXACT {
-        dsp.hevc_forward_staged_unless_zero(tx, residual, side, limit, quant.forward, coefficients)
+        dsp.hevc_forward_staged_unless_zero(
+            tx(),
+            residual,
+            side,
+            limit,
+            quant.forward,
+            coefficients,
+        )
     } else {
-        dsp.hevc_forward_unless_zero(tx, residual, side, limit, coefficients)
+        dsp.hevc_forward_unless_zero(tx(), residual, side, limit, coefficients)
     };
     if !coded {
         return false;
     }
-    finish_levels(dsp, (width, height), quant, &quantizer, search, scratch)
-}
-
-/// The levels of the forward coefficients in `scratch` (a `width` x
-/// `height` block): dependent quantisation's search, or the plain
-/// quantiser, shaving, the trellis and sign hiding; false when every level
-/// is zero.
-fn finish_levels(
-    dsp: &nc_dsp::Dsp,
-    (width, height): (usize, usize),
-    quant: Quant,
-    quantizer: &VvcQuantizer,
-    search: Option<LevelSearch<'_>>,
-    scratch: &mut QuantScratch,
-) -> bool {
-    let samples = width * height;
-    let coefficients = &scratch.coefficients[..samples];
     let levels = &mut scratch.levels[..samples];
     if let Some(LevelSearch::Dependent(search)) = &search {
         let nearest = VvcQuantizer::rect(quant.qp as u8, width.ilog2() as u8, height.ilog2() as u8);
@@ -402,7 +395,7 @@ fn finish_levels(
             (width, height),
         );
     }
-    if dsp.vvc_quantize_from(coefficients, quantizer, levels) == 0 {
+    if dsp.vvc_quantize_from(coefficients, &quantizer, levels) == 0 {
         return false;
     }
     let size = (width, height);
@@ -414,53 +407,34 @@ fn finish_levels(
         let Some(last) = previous_nonzero(levels, size, coded, samples) else {
             return false;
         };
-        let Some(chosen) =
-            search.quantize(block, coefficients, quantizer, quant.qp, levels, size, last)
-        else {
+        let Some(chosen) = search.quantize(
+            block,
+            coefficients,
+            &quantizer,
+            quant.qp,
+            levels,
+            size,
+            last,
+        ) else {
             return false;
         };
         coded = chosen;
     }
-    hide_signs(coefficients, levels, size, coded, quantizer);
+    hide_signs(coefficients, levels, size, coded, &quantizer);
     true
 }
 
-/// [`quantize_into`] of the one- or two-sample-wide luma blocks of intra
-/// sub-partitions, which the dispatched residual kernels do not take: the
-/// residual in scalar (a few such blocks per CU), then the forward
-/// transform and the levels as any rectangle's.
+/// The residual of the one- or two-sample-wide luma blocks of intra
+/// sub-partitions, which the dispatched kernels do not take (a few small
+/// blocks per such CU).
 #[inline(never)]
-fn quantize_narrow(
-    dsp: &nc_dsp::Dsp,
-    source: &PlaneView<'_>,
-    prediction: &PlaneView<'_>,
-    quant: Quant,
-    search: Option<LevelSearch<'_>>,
-    scratch: &mut QuantScratch,
-) -> bool {
-    let (width, height) = (prediction.width(), prediction.height());
-    let samples = width * height;
-    for y in 0..height {
-        let row = source.row(y).iter().zip(prediction.row(y));
-        for (out, (&s, &p)) in scratch.residual[y * width..][..width].iter_mut().zip(row) {
+fn narrow_residual(source: &PlaneView<'_>, prediction: &PlaneView<'_>, residual: &mut [i16]) {
+    let width = prediction.width();
+    for (y, out) in residual.chunks_exact_mut(width).enumerate() {
+        for ((out, &s), &p) in out.iter_mut().zip(source.row(y)).zip(prediction.row(y)) {
             *out = i16::from(s) - i16::from(p);
         }
     }
-    let coefficients = &mut scratch.coefficients[..samples];
-    forward_selected(
-        dsp,
-        quant.transform,
-        (width, height),
-        &scratch.residual[..samples],
-        coefficients,
-    );
-    let quantizer = VvcQuantizer::rect_with_rounding(
-        quant.qp as u8,
-        width.ilog2() as u8,
-        height.ilog2() as u8,
-        quant.rounding_512ths,
-    );
-    finish_levels(dsp, (width, height), quant, &quantizer, search, scratch)
 }
 
 /// The forward transform of a block by `selection` (one resolving to a
