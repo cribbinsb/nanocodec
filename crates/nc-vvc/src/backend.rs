@@ -23,6 +23,8 @@ nc_encoder::param_group! {
     /// Directional intra search budget for the experimental VVC backend.
     pub struct VvcParams("vvc") {
         chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
+        chroma_search_inter: 1.0, [0.0, 1.0],
+            "with vvc.chroma_search, 1 also searches the chroma direction of P-picture intra CUs (0: key pictures only): more search",
         // 3 from a step-4 sweep vs 8 from step 2 on key frames: key frames
         // -32% instructions; staged TRAIN (k 0.1) J full +0.1%, low +0.0%,
         // J_real -0.2%, no guard, periodic-key pulse -0.03 dB.
@@ -400,7 +402,8 @@ pub struct VvcBackend {
     /// motion search prices through a shared reference (kept allocated).
     rd_prediction: std::cell::RefCell<Vec<u8>>,
     contexts: Contexts,
-    chroma_search: bool,
+    /// `vvc.chroma_search` on key pictures, and on P pictures.
+    chroma_search: [bool; 2],
     sao_search: SaoSearch,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
@@ -717,7 +720,10 @@ impl CodecBackend for VvcBackend {
             }),
             rate_control: false,
             refresh: None,
-            chroma_search: params.chroma_search >= 0.5,
+            chroma_search: [
+                params.chroma_search >= 0.5,
+                params.chroma_search >= 0.5 && params.chroma_search_inter >= 0.5,
+            ],
             sao_search: SaoSearch::new(&params),
             key_intra_search: params.key_intra_search(),
             inter_intra_search: params.inter_intra_search(),
@@ -1727,7 +1733,7 @@ impl VvcBackend {
         );
         let (intra_mode, isp) =
             self.choose_isp(block, (intra_mode, cost, runner_up), source, reconstruction);
-        let chroma_mode = if self.chroma_search {
+        let chroma_mode = if self.chroma_search[usize::from(self.inter)] {
             crate::chroma::choose(
                 &self.dsp,
                 source,
