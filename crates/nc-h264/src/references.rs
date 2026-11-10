@@ -43,6 +43,16 @@
 //!   it to index 0 with `modification_of_pic_nums_idc` 2
 //!   (`long_term_pic_num` 0, §8.2.4.3.2), and one predicting from an
 //!   older short-term picture subtracts as above.
+//! - **Second reference** (`refs.second`, the engine's
+//!   `second_reference.rs`): the last high-quality picture is the long-term
+//!   one, marked as above (every high-quality picture refreshes the
+//!   long-term slot, and nothing waits for an acknowledgement). A picture
+//!   that may predict from it sets `num_ref_idx_active_override_flag` with
+//!   two active references, list index 0 the primary reference and index 1
+//!   the long-term picture. A flat chain's initial list is already that
+//!   (its one short-term picture, then the long-term one); otherwise both
+//!   are placed with explicit commands, since commands fill the list from
+//!   index 0 (§8.2.4.3).
 
 use nc_common::decode::{DecodeError, annex_b_units};
 use nc_encoder::{FramePlan, FrameType, MAX_REFERENCE_SLOTS, SlotMask};
@@ -97,8 +107,13 @@ pub struct PictureReferences {
     /// `frame_num` (0 for IDR pictures).
     pub frame_num: u32,
     /// The list modification, when the reference is not at index 0 of the
-    /// initial list.
+    /// initial list (or the second reference needs explicit placement).
     pub list_modification: Option<ListModification>,
+    /// `num_ref_idx_l0_active_minus1 + 1`: 2 with the second reference.
+    pub active_references: u8,
+    /// The command placing the long-term picture at index 1 after
+    /// `list_modification`, when the initial list does not hold it there.
+    pub second_modification: Option<ListModification>,
     /// Marking of a reference picture (ignored for non-reference ones).
     pub marking: Marking,
 }
@@ -181,6 +196,8 @@ impl ReferenceTracker {
                 nal_ref_idc: NAL_REF_IDC_IDR,
                 frame_num: 0,
                 list_modification: None,
+                active_references: 1,
+                second_modification: None,
                 marking,
             };
         }
@@ -193,8 +210,20 @@ impl ReferenceTracker {
             NAL_REF_IDC_MIDDLE
         };
         let target = self.slot_frame_num[refs.reference.slot];
+        let mut second_modification = None;
         let (list_modification, marking) = if let Some(dpb) = self.long_term.as_mut() {
-            let modification = dpb.list_modification(refs.reference.slot, target, frame_num);
+            let mut modification = dpb.list_modification(refs.reference.slot, target, frame_num);
+            if let Some(secondary) = refs.secondary {
+                debug_assert!(dpb.slot_long_term[secondary.slot] && dpb.slot == secondary.slot);
+                debug_assert!(!dpb.slot_long_term[refs.reference.slot]);
+                let initial_fits = modification.is_none() && dpb.short_terms == [target];
+                if !initial_fits {
+                    modification = Some(modification.unwrap_or(ListModification::Subtract(
+                        pic_num_difference(frame_num, target) - 1,
+                    )));
+                    second_modification = Some(ListModification::LongTerm(LONG_TERM_FRAME_IDX));
+                }
+            }
             let marking = if nal_ref_idc == NAL_REF_IDC_NONE {
                 Marking::ShortTerm
             } else {
@@ -214,10 +243,13 @@ impl ReferenceTracker {
                 }
             }
         }
+        debug_assert!(refs.secondary.is_none() || self.long_term.is_some());
         PictureReferences {
             nal_ref_idc,
             frame_num,
             list_modification,
+            active_references: if refs.secondary.is_some() { 2 } else { 1 },
+            second_modification,
             marking,
         }
     }
@@ -346,6 +378,7 @@ mod tests {
                 },
                 reference: ReferenceLink { slot, distance: 1 },
                 refresh,
+                secondary: None,
             },
             lambda_scale: 1.0,
         }

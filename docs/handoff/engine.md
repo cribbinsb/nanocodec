@@ -23,6 +23,72 @@ Several agents edit the engine: the AV1 agent (this note's original author), the
   - `Measurer` measures one block's residual statistics at many vectors (the planner shares one per leaf).
 - `backend.rs`: the `CodecBackend` trait. Distortions are in sample-domain squared error, `lambda()` is per bit.
 
+## Second reference: the last HQ frame (two-ref agent, 2026-11-10)
+
+**Landed off** (`refs.second` 0 by default; coordinator, 2026-11-10: available for a
+slower preset or a static-scene mode). Evidence in `~/nanocodec-data/work/two-ref/`
+(`screen-h264-*.log`, `cost-h264-*.jsonl`, frozen binaries `nanocodec-probe{1..6}`).
+Off is byte-identical to the base: H.264 fixed QP, CBR, three layers and LTR, and
+HEVC, AV1, VVC, VP9, AV2 streams match the integration build's md5.
+
+**What it is.** `refs.second` 1 keeps the last high-quality frame (key, or cadence
+base frame: `qp_cadence` role Base, or T0 when layered) in the long-term slot as a
+second reference (`second_reference.rs`). Frames whose previous-frame reference is
+younger carry it as `FrameReferences::secondary`; per leaf the engine tries it after
+the primary choice and keeps the cheaper (`encoder.rs` `with_secondary`). The backend
+interface: `supports_second_reference`, `select_reference` (which reference the next
+`mv_candidates`/`skip_vector`/`mode_bits` mean; `mode_bits` includes the reference
+index), `BlockDecision::reference`, `ReferenceChoice`. H.264 only so far: two active
+references (index 1 = the long-term picture, list commands when the initial list is
+not already [primary, LT]), `ref_idx_l0` in CABAC (§9.3.3.1.1.6), reference-aware MV
+prediction and deblocking bS, `P_Skip` only for index 0, one index per macroblock.
+Bit-exact with JM, ffmpeg and our decoder. `tools/ci/realuse_conformance.sh` has four `refs.second` cases
+(H.264: fixed QP, CBR, the full decision, a detected scene cut). Rejected (ConfigError) with temporal layers, LTR feedback,
+intra refresh and in every other backend.
+
+**Variants** (params `refs.second_full`, `refs.second_refine_margin` (default 0.3),
+`refs.second_gate_lambdas`, `refs.second_max_distance` (default 64: none),
+`refs.second_min_still` (default 0)):
+
+| variant | H.264 P Minstr (off 75.1) | evidence |
+|---|---:|---|
+| full decision against the HQ frame (`second_full` 1) | 92.2 (+23%) | CBR 5 clips J_real **-1.2%** (meva -4.4, pan -2.4, crowd -0.3, cam22 -0.1, bodycam +0.4); no guard |
+| cheap ranking, no refinement | 83.7 (+11%) | fixed QP: meva ≈ full, pan loses the gain |
+| cheap + refine the winner when within 30% of the primary cost (default 0.1: 85.7, +14%) | 87.0 (+16%) | fixed QP: meva better than full, pan about half of full; CBR with the deep cadence below |
+| any cost gate (`second_gate_lambdas` 0.5..8) | +1.5% at 2 | the gain goes with it: the blocks that win are cheap ones |
+| default + `second_max_distance` 2 | 79.4 (+5.6%) | CBR, deep cadence: J_real -0.3%, meva **+0.3%** (gain gone) |
+| default + `max_distance` 8 + `second_min_still` 0.5 | 76.4 (+1.6%) | CBR, deep cadence: -0.1%; off on meva too (still fraction < 0.5) |
+
+The instruction counts are at the default cadence (period 4), on the cost clips
+crowd/bodycam/cam22. Distance-2 gating halves the CPU and loses meva entirely: its gain
+comes from frames 3-8 after the HQ frame of the period-8 cadence. Reusing the
+primary's predictions does not apply as such (the secondary's predictions come from
+another picture); the cheap ranking now reuses the source moments instead.
+
+Usage (instrumented run, QP 34): the HQ frame wins 1-25% of the coded area, mostly two
+frames after it; static backgrounds gain nothing (the previous frame already copied
+the HQ detail). Gotchas found: the cheap ranking must use the primary's cost terms
+(psy, H.264 0.25: without it the secondary won wrongly), and must not replace an intra
+choice (intra beat inter with the DC error counted; replacing it cost bodycam_bc1
+-1 dB at 300 kbps, the first cheap screen read J_real +7.7%, WORSE).
+
+**With a finer HQ frame** (qp-cascade's `rate.cadence_period` 8, `base_boost` 6,
+`leaf_penalty` 1), fixed QP 90 f, cheap+0.3 vs the same cadence off: meva QP 36 -4.9%
+bits at +0.18 dB, QP 30 -1.2% at +0.05 dB; pan about -1%. The deep-cadence CBR screen (5 TRAIN clips, 150 f, anchor = the same deep cadence with
+`refs.second` 0; periodic-key pass not run): cheap+0.3 J_real **-1.4%**, no guard:
+meva -10.7%, pan -1.5%, cam22 0.0%, bodycam +0.5%, crowd +0.9%. With dCPU +15.7% at
+k 0.1 that is J ≈ +0.2%: not a Default pass, a slower-preset candidate (most of it
+is one clip class: a fixed camera with moving people).
+
+**Next, if picked up.** The CPU (+16% for the cheap version, unlimited distance) is
+the blocker for Default at k 0.1; neither a per-block cost gate, a distance limit nor
+a still-fraction gate keeps the meva gain. Untried: a per-block gate from the
+analysis (try the HQ frame only on blocks the primary predicts worse than the HQ
+frame's co-located block, e.g. moving-people blocks over a static background), and
+the period-8 cadence itself, which is the qp-cascade agent's call (the meva gain was
+measured with it). Generalising (HEVC RPS, AV1/AV2/VP9 slots, VVC RPL,
+an adaptive HQ distance, sharing the slot with LTR) only after one variant passes.
+
 ## Rectangular partitions (engine-rect agent, 2026-11-09 night)
 
 Design (slices 1-2 landed with the capability off: byte-identical):

@@ -49,17 +49,37 @@ impl ReferencePool {
         })
     }
 
-    /// The reference in `slot` and the picture to reconstruct into.
-    pub(crate) fn frame(&mut self, slot: usize) -> (&Picture, &mut Picture) {
+    /// The reference in `slot`, the one in `secondary` if any, and the
+    /// picture to reconstruct into.
+    pub(crate) fn frames(
+        &mut self,
+        slot: usize,
+        secondary: Option<usize>,
+    ) -> (&Picture, Option<&Picture>, &mut Picture) {
         let (reference, current) = (self.slots[slot], self.current);
-        debug_assert_ne!(reference, current);
-        if reference < current {
-            let (low, high) = self.pictures.split_at_mut(current);
-            (&low[reference], &mut high[0])
-        } else {
-            let (low, high) = self.pictures.split_at_mut(reference);
-            (&high[0], &mut low[current])
+        let second = secondary.map(|s| self.slots[s]);
+        debug_assert!(reference != current && second != Some(current));
+        let mut primary = None;
+        let mut other = None;
+        let mut recon = None;
+        for (i, picture) in self.pictures.iter_mut().enumerate() {
+            if i == current {
+                recon = Some(picture);
+            } else {
+                let picture: &Picture = picture;
+                if i == reference {
+                    primary = Some(picture);
+                }
+                if Some(i) == second {
+                    other = Some(picture);
+                }
+            }
         }
+        (
+            primary.expect("the slot holds a picture"),
+            other,
+            recon.expect("the current picture exists"),
+        )
     }
 
     /// Finish the current picture: extend its borders for prediction, make
@@ -90,7 +110,7 @@ mod tests {
     use super::*;
 
     fn mark(pool: &mut ReferencePool, slot: usize, value: u8) {
-        let (_, current) = pool.frame(slot);
+        let (_, _, current) = pool.frames(slot, None);
         current
             .plane_mut(nc_common::PlaneIndex::Y)
             .view_mut()
@@ -109,11 +129,11 @@ mod tests {
         mark(&mut pool, 0, 20);
         pool.finish(SlotMask::NONE);
         assert_eq!(first_sample(pool.last()), 20);
-        assert_eq!(first_sample(pool.frame(0).0), 10);
-        assert_eq!(first_sample(pool.frame(1).0), 10);
+        assert_eq!(first_sample(pool.frames(0, None).0), 10);
+        assert_eq!(first_sample(pool.frames(1, None).0), 10);
         mark(&mut pool, 0, 30);
         pool.finish(SlotMask::only(1));
-        assert_eq!(first_sample(pool.frame(0).0), 10);
-        assert_eq!(first_sample(pool.frame(1).0), 30);
+        assert_eq!(first_sample(pool.frames(0, None).0), 10);
+        assert_eq!(first_sample(pool.frames(1, None).0), 30);
     }
 }

@@ -770,7 +770,10 @@ fn superblock_quantizer_deltas_roundtrip() {
         } else {
             PredictionMode::Inter(nc_encoder::Mv::ZERO)
         };
-        let decision = |qp_offset| BlockDecision { mode, qp_offset };
+        let decision = |qp_offset| BlockDecision {
+            qp_offset,
+            ..BlockDecision::new(mode)
+        };
         encoder.begin_superblock(0, 0);
         let sb = Block::square(0, 0, 6);
         encoder.write_partition(&sb, false);

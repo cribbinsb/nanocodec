@@ -715,6 +715,25 @@ param_group! {
 }
 
 param_group! {
+    /// A second reference beside the structure's (`second_reference.rs`):
+    /// the last high-quality frame, kept in the long-term slot.
+    pub struct RefParams ("refs") {
+        second: 0.0, [0.0, 1.0],
+            "1 lets inter blocks also predict from the last high-quality frame (key or cadence base), held in the long-term slot: helps where that frame is coded finer than the previous one, at a second mode decision per block",
+        second_gate_lambdas: 0.0, [0.0, 64.0],
+            "try the second reference only on blocks whose primary choice costs more than this many λ per sample (0 tries every block): higher is faster",
+        second_refine_margin: 0.3, [0.0, 4.0],
+            "cheap ranking: refine the second reference's best vector to sub-sample precision only when it costs within this fraction above the primary choice (0 refines only outright winners): higher is slower",
+        second_max_distance: 64.0, [2.0, 64.0],
+            "frames after the high-quality frame that may still reference it (64 = no limit): higher reaches further, at a second mode decision on more frames",
+        second_min_still: 0.0, [0.0, 1.0],
+            "still-block fraction below which a frame does not reference the high-quality frame (0 = every frame): higher limits it to fixed cameras, faster",
+        second_full: 0.0, [0.0, 1.0],
+            "1 runs the full mode decision (sub-sample refinement, intra trial) against the second reference; 0 ranks its zero, predicted and scaled-seed vectors only: 0 is faster",
+    }
+}
+
+param_group! {
     /// Trellis quantisation of the coded block (`trellis.rs`), in backends
     /// that provide a coefficient rate model.
     pub struct QuantParams ("quant") {
@@ -755,6 +774,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         SceneParams::SPECS,
         RefreshParams::SPECS,
         LtrParams::SPECS,
+        RefParams::SPECS,
         QuantParams::SPECS,
         DebugParams::SPECS,
     ]

@@ -13,7 +13,8 @@ pub enum MbKind {
     /// `I_NxN` with 4x4 transforms (`Intra_4x4` prediction).
     Intra4x4,
     /// `P_L0_16x16`, `P_L0_L0_16x8`, `P_L0_L0_8x16` or `P_8x8` (all
-    /// `P_L0_8x8` sub-macroblocks): reference index 0.
+    /// `P_L0_8x8` sub-macroblocks), every partition with the reference
+    /// index [`MbInfo::ref_idx`].
     Inter,
     /// `P_Skip`: predicted vector, no residual.
     Skip,
@@ -85,6 +86,10 @@ pub struct MbInfo {
     /// `QP_Y` (§7.4.5): the predicted QP when no `mb_qp_delta` was coded.
     /// Deblocking averages it across each edge (§8.7.2.2).
     pub qp: u8,
+    /// `ref_idx_l0` of every partition (0 for skipped and intra
+    /// macroblocks): one per macroblock, as the engine chooses one
+    /// reference per macroblock.
+    pub ref_idx: u8,
 }
 
 impl MbInfo {

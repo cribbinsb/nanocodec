@@ -14,8 +14,9 @@ use nc_common::Picture;
 use nc_common::nal::write_nal_unit;
 use nc_dsp::Dsp;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    LtrParams, Mv, PredictionMode, QuantParams, RefreshWindow, long_term_slot, reference_slots,
+    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, long_term_slot, reference_slots,
+    uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -39,7 +40,7 @@ use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::references::{NAL_REF_IDC_IDR, ReferenceTracker};
 use crate::residual::trellis::TrellisQuantizer;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
-use crate::syntax::{CodedMb, write_macroblock};
+use crate::syntax::{CodedMb, ref_idx_ctx, ref_idx_first_inc, write_macroblock};
 
 mod stress;
 use stress::RandomSyntax;
@@ -258,6 +259,13 @@ pub struct H264Backend {
     next_references: Option<ReferenceTracker>,
     /// `nal_ref_idc` of the current picture.
     nal_ref_idc: u8,
+    /// `num_ref_idx_l0_active_minus1 + 1` of the current slice: 2 when the
+    /// frame has the engine's second reference (index 1, the long-term
+    /// picture; `references.rs`).
+    active_references: u8,
+    /// `ref_idx_l0` of the reference the engine selected for the
+    /// macroblock being decided or coded (`CodecBackend::select_reference`).
+    selected_ref: u8,
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
     idr_pic_id: u32,
     cabac: Option<CabacEncoder>,
@@ -353,25 +361,29 @@ impl H264Trellis {
 #[derive(Debug, Clone, Copy)]
 struct PredictionCache {
     index: (usize, usize),
+    /// The reference index `mvp` predicts for.
+    ref_idx: u8,
     skip: Mv,
     mvp: Option<Mv>,
 }
 
 /// An exact 6-tap luma prediction the engine already computed while ranking:
-/// the macroblock at `origin` predicted at `mv`.
+/// the macroblock at `origin` predicted at `mv` from reference `ref_idx`.
 #[derive(Debug, Clone, Copy)]
 struct ExactLuma {
     origin: (usize, usize),
     mv: Mv,
+    ref_idx: u8,
     pixels: [u8; MB_SIZE * MB_SIZE],
 }
 
 /// The vectors a macroblock can signal most cheaply.
 #[derive(Debug, Clone, Copy)]
 struct PredictedVectors {
-    /// The `P_Skip` vector.
-    skip: Mv,
-    /// The 16x16 predicted vector.
+    /// The `P_Skip` vector; `None` for a reference index other than 0,
+    /// which `P_Skip` cannot use (§8.4.1.1).
+    skip: Option<Mv>,
+    /// The 16x16 predicted vector for the selected reference index.
     mvp: Mv,
 }
 
@@ -393,9 +405,18 @@ enum MbChoice {
     },
 }
 
-/// The predicted vector of a 16x16 partition.
-fn predict_16x16(nb: &Neighbours<'_>) -> Mv {
-    predict_mv(nb, &[None; 4], MbPartition::P16x16, 0)
+/// The predicted vector of a 16x16 partition predicting from `ref_idx`.
+fn predict_16x16(nb: &Neighbours<'_>, ref_idx: u8) -> Mv {
+    predict_mv(nb, &[None; 4], MbPartition::P16x16, 0, ref_idx)
+}
+
+/// `ref_idx_l0` of the engine's reference choice (`references.rs`: the
+/// secondary reference is list index 1).
+fn ref_idx_of(choice: ReferenceChoice) -> u8 {
+    match choice {
+        ReferenceChoice::Primary => 0,
+        ReferenceChoice::Secondary => 1,
+    }
 }
 
 impl H264Backend {
@@ -633,10 +654,9 @@ impl H264Backend {
         };
         // A cached prediction belongs to one macroblock of this frame (the
         // cache is cleared per frame), so position and vector identify it.
-        let exact = self
-            .exact_luma
-            .take()
-            .filter(|cached| cached.origin == (x, y) && cached.mv == mv);
+        let exact = self.exact_luma.take().filter(|cached| {
+            cached.origin == (x, y) && cached.mv == mv && cached.ref_idx == self.selected_ref
+        });
         if let Some(exact) = exact {
             pred.luma = exact.pixels;
             predict_inter_chroma(&self.mc, reference, x, y, mv, pred);
@@ -647,7 +667,7 @@ impl H264Backend {
         // P_Skip as early as possible (the reference encoder's order): the
         // skip vector passing all residual thresholds needs no partition search.
         // With threshold scales above 1 this is a deliberate speed/quality tradeoff.
-        if zero16.all() && mv == predicted.skip {
+        if zero16.all() && Some(mv) == predicted.skip {
             return (unsplit, zero16);
         }
         let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
@@ -826,7 +846,7 @@ impl H264Backend {
             // P_Skip: the skip vector and nothing to code (§7.4.4).
             MbChoice::Inter { partition, mvs }
                 if partition == MbPartition::P16x16
-                    && mvs[0] == self.skip_mv_of(block)
+                    && Some(mvs[0]) == self.skip_mv_of(block)
                     && residual.is_empty()
                     && !self.random.as_ref().is_some_and(RandomSyntax::keeps_coded) =>
             {
@@ -835,6 +855,7 @@ impl H264Backend {
             MbChoice::Inter { partition, mvs } => CodedMb::Inter {
                 partition,
                 mvs,
+                ref_idx: self.coded_ref_idx(),
                 residual,
             },
         };
@@ -1025,11 +1046,13 @@ impl H264Backend {
         if self.residual.cbp_luma != 0 {
             self.trellis_residual_luma(block);
         }
+        let ref_idx = self.coded_ref_idx();
         let mut cost = |residual: &Residual| {
             reconstruct_macroblock(&self.dsp, recon, pred, x, y, residual, &self.quantizers);
             let coded = CodedMb::Inter {
                 partition,
                 mvs,
+                ref_idx,
                 residual,
             };
             luma_sse(&self.dsp, source, recon, (x, y))
@@ -1086,6 +1109,7 @@ impl H264Backend {
         recon: &mut Picture,
     ) -> bool {
         let skip_mv = self.skip_mv_of(block);
+        let ref_idx = self.coded_ref_idx();
         let lambda = self.residual_rd_multiplier() * self.rd_lambda;
         let residual = &mut *self.residual;
         let considered = prunable_quadrants(residual, self.lambda_scale > 1.0);
@@ -1120,15 +1144,17 @@ impl H264Backend {
         let priced = price(&CodedMb::Inter {
             partition,
             mvs,
+            ref_idx,
             residual,
         });
         (residual.cbp_luma, residual.cbp_chroma) = coded_pattern;
         // Without any residual a skip-vector macroblock becomes P_Skip and
         // saves its header too.
-        let uncoded_saving_bits = if partition == MbPartition::P16x16 && mvs[0] == skip_mv {
-            priced.part_bits(MbPart::Header) - price(&CodedMb::Skip(skip_mv)).bits()
-        } else {
-            0.0
+        let uncoded_saving_bits = match skip_mv {
+            Some(skip_mv) if partition == MbPartition::P16x16 && mvs[0] == skip_mv => {
+                priced.part_bits(MbPart::Header) - price(&CodedMb::Skip(skip_mv)).bits()
+            }
+            _ => 0.0,
         };
         let keep = choose_quadrants(
             residual,
@@ -1230,24 +1256,65 @@ impl H264Backend {
         let index = Self::mb_index(block);
         if let Some(PredictionCache {
             index: cached,
+            ref_idx,
             skip,
             mvp: Some(mvp),
         }) = self.predicted.get()
             && cached == index
+            && ref_idx == self.selected_ref
         {
-            return PredictedVectors { skip, mvp };
+            return PredictedVectors {
+                skip: self.usable_skip(skip),
+                mvp,
+            };
         }
         self.compute_predicted_vectors(block)
     }
 
-    /// The `P_Skip` vector of `block`, from the cache when present (with or
-    /// without the 16x16 prediction), otherwise with both vectors.
+    /// `skip` where the selected reference allows `P_Skip` (index 0).
+    fn usable_skip(&self, skip: Mv) -> Option<Mv> {
+        (self.selected_ref == 0).then_some(skip)
+    }
+
+    /// The `P_Skip` vector of `block` if the selected reference allows
+    /// `P_Skip`, from the cache when present (with or without the 16x16
+    /// prediction), otherwise with both vectors.
     #[inline]
-    fn skip_mv_of(&self, block: &Block) -> Mv {
+    fn skip_mv_of(&self, block: &Block) -> Option<Mv> {
         match self.predicted.get() {
-            Some(cache) if cache.index == Self::mb_index(block) => cache.skip,
+            Some(cache) if cache.index == Self::mb_index(block) => self.usable_skip(cache.skip),
             _ => self.predicted_vectors(block).skip,
         }
+    }
+
+    /// The coded `ref_idx_l0` of the macroblock being coded: `None` when
+    /// the slice has one active reference.
+    fn coded_ref_idx(&self) -> Option<u8> {
+        (self.active_references > 1).then_some(self.selected_ref)
+    }
+
+    /// Estimated bits of `ref_idx_l0` of a 16x16 inter macroblock using the
+    /// selected reference, from the slice's contexts as they stand; 0 with
+    /// one active reference.
+    fn ref_idx_bits(&self, block: &Block) -> f32 {
+        if self.active_references <= 1 {
+            return 0.0;
+        }
+        let cabac = self.cabac.as_ref().expect("mode decision outside a frame");
+        let counter = cabac.bit_counter(&self.bin_costs);
+        let inc = ref_idx_first_inc(
+            MbPartition::P16x16,
+            self.selected_ref,
+            &self.neighbours(block),
+        );
+        (0..=usize::from(self.selected_ref))
+            .map(|bin| {
+                counter.bin_bits(
+                    ref_idx_ctx(bin, inc[0]),
+                    bin < usize::from(self.selected_ref),
+                )
+            })
+            .sum()
     }
 
     /// The `P_Skip` vector of a static candidate, leaving the 16x16
@@ -1264,9 +1331,13 @@ impl H264Backend {
         }
         let nb = self.neighbours(block);
         let mut mvp = None;
-        let skip = skip_mv_from(&nb, || *mvp.insert(predict_16x16(&nb)));
-        self.predicted
-            .set(Some(PredictionCache { index, skip, mvp }));
+        let skip = skip_mv_from(&nb, || *mvp.insert(predict_16x16(&nb, 0)));
+        self.predicted.set(Some(PredictionCache {
+            index,
+            ref_idx: 0,
+            skip,
+            mvp,
+        }));
         skip
     }
 
@@ -1274,17 +1345,23 @@ impl H264Backend {
     fn compute_predicted_vectors(&self, block: &Block) -> PredictedVectors {
         let index = Self::mb_index(block);
         let nb = self.neighbours(block);
-        let mvp = predict_16x16(&nb);
+        let ref_idx = self.selected_ref;
+        let mvp = predict_16x16(&nb, ref_idx);
         let skip = match self.predicted.get() {
             Some(cache) if cache.index == index => cache.skip,
-            _ => skip_mv_from(&nb, || mvp),
+            _ if ref_idx == 0 => skip_mv_from(&nb, || mvp),
+            _ => skip_mv_from(&nb, || predict_16x16(&nb, 0)),
         };
         self.predicted.set(Some(PredictionCache {
             index,
+            ref_idx,
             skip,
             mvp: Some(mvp),
         }));
-        PredictedVectors { skip, mvp }
+        PredictedVectors {
+            skip: self.usable_skip(skip),
+            mvp,
+        }
     }
 
     fn neighbours(&self, block: &Block) -> Neighbours<'_> {
@@ -1403,7 +1480,7 @@ impl CodecBackend for H264Backend {
         let qp = config.quantizer as u8;
         let tuning = H264Params::from_overrides(&config.params);
         let (rd_lambda, satd_lambda) = frame_weights(qp);
-        let long_term = LtrParams::from_overrides(&config.params).interval > 0.0;
+        let long_term = uses_long_term_slot(&config.params);
         let mut params = StreamParams::new(config.width, config.height, config.frame_rate)
             .with_structure(
                 config.temporal_layers,
@@ -1445,6 +1522,8 @@ impl CodecBackend for H264Backend {
             ),
             next_references: None,
             nal_ref_idc: NAL_REF_IDC_IDR,
+            active_references: 1,
+            selected_ref: 0,
             idr_pic_id: 0,
             cabac: None,
             bin_costs: BinCosts::new(),
@@ -1513,6 +1592,16 @@ impl CodecBackend for H264Backend {
         true
     }
 
+    /// The long-term picture becomes list index 1 (`references.rs`); each
+    /// macroblock codes `ref_idx_l0` for all its partitions.
+    fn supports_second_reference(&self) -> bool {
+        true
+    }
+
+    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
+        self.selected_ref = ref_idx_of(reference);
+    }
+
     /// SVT's level-8 exit (`h264.subpel_skip_variance`, default 10): refining
     /// below 10 per sample gains H.264 nothing measurable on the quick clips
     /// and costs 6 M instructions/frame.
@@ -1549,6 +1638,7 @@ impl CodecBackend for H264Backend {
         self.exact_luma.set(Some(ExactLuma {
             origin: (block.x, block.y),
             mv,
+            ref_idx: self.selected_ref,
             pixels,
         }));
     }
@@ -1563,12 +1653,12 @@ impl CodecBackend for H264Backend {
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
         let predicted = self.predicted_vectors(block);
-        out.push(predicted.skip);
+        out.extend(predicted.skip);
         out.push(predicted.mvp);
     }
 
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        Some(self.skip_mv_of(block))
+        self.skip_mv_of(block)
     }
 
     // Inline hint: once the engine's leaf walk grew (rectangular leaves),
@@ -1628,10 +1718,11 @@ impl CodecBackend for H264Backend {
             PredictionMode::IntraDc => INTRA_16X16_BITS,
             PredictionMode::Inter(mv) => {
                 let PredictedVectors { skip, mvp } = self.predicted_vectors(block);
-                if mv == skip {
+                if Some(mv) == skip {
                     return SKIP_BITS;
                 }
                 INTER_16X16_OVERHEAD_BITS
+                    + self.ref_idx_bits(block)
                     + mvd_bits(i32::from(mv.x) - i32::from(mvp.x))
                     + mvd_bits(i32::from(mv.y) - i32::from(mvp.y))
             }
@@ -1664,6 +1755,8 @@ impl CodecBackend for H264Backend {
         self.qp_tracker = QpTracker::new(self.qp);
         let mut next_references = self.references.clone();
         let refs = next_references.next(plan);
+        self.active_references = refs.active_references;
+        self.selected_ref = 0;
         self.next_references = Some(next_references);
         self.nal_ref_idc = refs.nal_ref_idc;
         self.deblock = self.tuning.deblock_control(plan.frame_type);
@@ -1735,7 +1828,9 @@ impl CodecBackend for H264Backend {
         let sub_vectors = self.sub_vectors.take();
         let mb_qp = (i32::from(self.qp) + i32::from(decision.qp_offset)).clamp(0, QP_MAX as i32);
         self.use_qp(mb_qp as u8);
+        self.selected_ref = ref_idx_of(decision.reference);
         self.code_macroblock(block, *decision, source, reference, recon, sub_vectors);
+        self.selected_ref = 0;
         self.use_qp(self.qp);
     }
 

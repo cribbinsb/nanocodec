@@ -17,18 +17,21 @@ use nc_common::{Picture, PlaneIndex, RawFrame};
 use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
-use crate::backend::{BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode};
+use crate::backend::{
+    BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice,
+};
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::decision::{
-    DecisionScratch, choose_inter_mode, is_square_leaf, is_static, is_still, leaf_extent,
-    leaf_log2_min_side,
+    Choice, DecisionScratch, choose_inter_mode, choose_secondary_mode, is_square_leaf, is_static,
+    is_still, leaf_area, leaf_extent, leaf_log2_min_side,
 };
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::layer::LayerPosition;
 use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
-use crate::mv::Mv;
+use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
+use crate::params::RefParams;
 use crate::params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamOverrides,
     PlannerParams, RateParams, RefreshParams, SceneParams, StillParams, engine_specs,
@@ -36,7 +39,7 @@ use crate::params::{
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
 use crate::qp_cadence::{
-    LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, step_ratio,
+    CadenceRole, LayerLadder, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer, step_ratio,
 };
 use crate::quality_cap::residual_sigma;
 use crate::random_decisions::{DebugRng, RandomDecisions};
@@ -50,6 +53,7 @@ use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
 use crate::scene::{FrameCosts, SceneDetector};
+use crate::second_reference::{SecondReference, second_reference_enabled};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::startup_lookahead::startup_camera_motion;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
@@ -159,6 +163,8 @@ pub struct Encoder<B: CodecBackend> {
     force_keyframe: bool,
     /// Long-term reference with feedback (`ltr.interval`), when enabled.
     ltr: Option<LongTermReference>,
+    /// The last high-quality frame as a second reference (`refs.second`).
+    second: Option<SecondReference>,
     /// The most recent coded frames no frame references (top temporal
     /// layer): losing one needs no recovery.
     non_reference: VecDeque<u64>,
@@ -227,12 +233,8 @@ impl<B: CodecBackend> Encoder<B> {
             multiple,
         };
         let ltr = long_term_reference(&config, &backend)?;
-        // The long-term reference needs a slot beside the structure's.
-        let slots = structure.slot_count().max(if ltr.is_some() {
-            long_term_slot(config.temporal_layers) + 1
-        } else {
-            1
-        });
+        let second = second_reference(&config, &backend, ltr.is_some())?;
+        let slots = pool_slots(&structure, &config, ltr.is_some() || second.is_some());
         let (references, padding) =
             frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
@@ -286,6 +288,7 @@ impl<B: CodecBackend> Encoder<B> {
             frame_quantizer: 0,
             force_keyframe: false,
             ltr,
+            second,
             non_reference: VecDeque::with_capacity(NON_REFERENCE_MEMORY),
             refresh: None,
             window: None,
@@ -576,6 +579,11 @@ impl<B: CodecBackend> Encoder<B> {
             if self.ltr.is_some() {
                 return Err(ConfigError::IntraRefresh("not with a long-term reference"));
             }
+            // A block predicting from the HQ frame may reach back past the
+            // sweep's clean region.
+            if self.second.is_some() {
+                return Err(ConfigError::IntraRefresh("not with a second reference"));
+            }
             if settings.period < MIN_REFRESH_PERIOD {
                 return Err(ConfigError::IntraRefresh("period below 2 frames"));
             }
@@ -828,6 +836,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.structure
                 .peek(index, scheduled == FrameType::Key || recovery),
         );
+        let planned = self.with_second(index, planned, (scheduled == FrameType::Key, None));
         // Shared analysis, when enabled, runs on every frame so that the
         // next frame always has its reference's source to search against.
         // The analyzer is moved out of `self` for the frame so its results
@@ -856,8 +865,17 @@ impl<B: CodecBackend> Encoder<B> {
         let references = self.structure.next(index, key || recovery);
         let ltr_action = if key { LtrAction::None } else { ltr_action };
         let references = self.with_ltr(ltr_action, index, references);
+        let still_fraction = analyzer
+            .as_ref()
+            .and_then(Analyzer::analysis)
+            .filter(|a| a.motion.is_some())
+            .map(|a| a.still.fraction);
+        let references = self.with_second(index, references, (key, still_fraction));
         if let Some(ltr) = self.ltr.as_mut() {
             ltr.coded(index, key, ltr_action);
+        }
+        if let Some(second) = self.second.as_mut() {
+            second.coded(index, &references);
         }
         if references.refresh.is_empty() {
             if self.non_reference.len() == NON_REFERENCE_MEMORY {
@@ -923,7 +941,15 @@ impl<B: CodecBackend> Encoder<B> {
             }
             None => source,
         };
-        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs { motion, pre, still });
+        let secondary_ratio = references
+            .secondary
+            .map(|link| link.distance as f32 / references.reference.distance.max(1) as f32);
+        let inter = (frame_type == FrameType::Inter).then_some(FrameInputs {
+            motion,
+            pre,
+            still,
+            secondary_ratio,
+        });
         let role = self.frame_role(index, &references, key);
         let (decision_params, planner_params) =
             self.frame_params(index, &references, role, analysis);
@@ -945,10 +971,15 @@ impl<B: CodecBackend> Encoder<B> {
             .references
             .take()
             .expect("references are present between frames");
-        let (reference, recon) = pool.frame(references.reference.slot);
+        let secondary_slot = references
+            .secondary
+            .filter(|_| frame_type == FrameType::Inter)
+            .map(|link| link.slot);
+        let (reference, secondary, recon) = pool.frames(references.reference.slot, secondary_slot);
         let pictures = FramePictures {
             source: coded_source,
             reference,
+            secondary,
             recon,
         };
         let first = self.identity_trial(plan).unwrap_or(plan);
@@ -965,6 +996,7 @@ impl<B: CodecBackend> Encoder<B> {
             let pictures = FramePictures {
                 source: coded_source,
                 reference,
+                secondary,
                 recon: &mut *recon,
             };
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
@@ -1063,6 +1095,7 @@ impl<B: CodecBackend> Encoder<B> {
         let FramePictures {
             source: coded_source,
             reference,
+            secondary,
             recon,
         } = pictures;
         self.backend.begin_frame(plan);
@@ -1126,6 +1159,7 @@ impl<B: CodecBackend> Encoder<B> {
                     let pictures = FramePictures {
                         source: coded_source,
                         reference,
+                        secondary,
                         recon: &mut *recon,
                     };
                     self.code_node(sb, plan.as_ref(), pictures, inter);
@@ -1169,6 +1203,35 @@ impl<B: CodecBackend> Encoder<B> {
                 action => (FrameType::Inter, action),
             },
             _ => (scheduled, LtrAction::None),
+        }
+    }
+
+    /// `references` of frame `index` (a key frame if `key`, with the
+    /// analysis' still-block fraction if known) with the second reference,
+    /// when it is on (`second_reference.rs`).
+    fn with_second(
+        &self,
+        index: u64,
+        references: FrameReferences,
+        (key, still_fraction): (bool, Option<f32>),
+    ) -> FrameReferences {
+        match self.second.as_ref() {
+            Some(second) => {
+                let high_quality = key || self.is_high_quality(index, references.position);
+                second.apply(index, (high_quality, still_fraction), references)
+            }
+            None => references,
+        }
+    }
+
+    /// Whether inter frame `index` is coded finer than its neighbours: a
+    /// base-layer frame of a layered structure, or a base frame of the QP
+    /// cadence (`qp_cadence.rs`) in a flat one.
+    fn is_high_quality(&self, index: u64, position: LayerPosition) -> bool {
+        if position.layers > 1 {
+            position.layer == 0
+        } else {
+            self.cadence.role(index.saturating_sub(self.last_key_index)) == CadenceRole::Base
         }
     }
 
@@ -1324,10 +1387,10 @@ impl<B: CodecBackend> Encoder<B> {
             .fold(ShapeSet::EMPTY, ShapeSet::with)
     }
 
-    /// The mode of inter-frame leaf `node`, or `None` when the backend
-    /// accepted it as a static skip and has already coded it. `clean`: the
-    /// node is in the intra-refresh clean region, whose vectors the window
-    /// constrains.
+    /// The mode of inter-frame leaf `node` and the reference it predicts
+    /// from, or `None` when the backend accepted it as a static skip and
+    /// has already coded it. `clean`: the node is in the intra-refresh
+    /// clean region, whose vectors the window constrains.
     fn decide_inter_leaf(
         &mut self,
         node: &Block,
@@ -1335,10 +1398,11 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         pictures: FramePictures<'_>,
         clean: bool,
-    ) -> Option<PredictionMode> {
+    ) -> Option<(PredictionMode, ReferenceChoice)> {
         let FramePictures {
             source,
             reference,
+            secondary,
             recon,
         } = pictures;
         let window = self.window.take();
@@ -1352,7 +1416,7 @@ impl<B: CodecBackend> Encoder<B> {
                 refresh,
             );
             self.window = window;
-            return Some(mode);
+            return Some((mode, ReferenceChoice::Primary));
         }
         let skip_allowed = refresh.is_none_or(|w| {
             self.backend
@@ -1387,7 +1451,7 @@ impl<B: CodecBackend> Encoder<B> {
             // A reliably still block (static for several frames, away from
             // motion; `still.*`): the zero vector, with no candidate or
             // intra trials.
-            Some(PredictionMode::Inter(Mv::ZERO))
+            Some((PredictionMode::Inter(Mv::ZERO), ReferenceChoice::Primary))
         } else {
             let skip_vector = self.backend.skip_vector(node);
             let search_mv =
@@ -1399,7 +1463,7 @@ impl<B: CodecBackend> Encoder<B> {
             let inside =
                 node.x + width <= self.config.width && node.y + height <= self.config.height;
             let source_moments = frame.pre.filter(|_| inside);
-            let choice = choose_inter_mode(
+            let primary = choose_inter_mode(
                 &self.dsp,
                 &mut self.backend,
                 node,
@@ -1413,18 +1477,143 @@ impl<B: CodecBackend> Encoder<B> {
                 &self.frame_decision_params,
                 refresh,
             );
+            let (choice, chosen) = self.with_secondary(
+                node,
+                source,
+                secondary.zip(frame.secondary_ratio),
+                (search_mv, primary),
+                source_moments,
+                refresh,
+            );
             if is_square_leaf::<B>(node) && node.log2_size() > SUB_BLOCK_LOG2 {
                 let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
-                let count = sub_block_vectors(frame.motion, node, &mut vectors);
+                // The motion search measured the primary reference only.
+                let count = if chosen == ReferenceChoice::Primary {
+                    sub_block_vectors(frame.motion, node, &mut vectors)
+                } else {
+                    0
+                };
                 if let Some(window) = refresh {
                     forbid_sub_block_vectors(window, node, &mut vectors[..count]);
                 }
                 self.backend.sub_block_motion(node, &vectors[..count]);
             }
-            Some(choice.mode)
+            Some((choice.mode, chosen))
         };
         self.window = window;
         mode
+    }
+
+    /// `primary`, the choice of `node` against the primary reference, or the
+    /// `secondary` reference's (with its distance ratio to the primary's)
+    /// where that costs less; `search_mv` seeds the secondary's vectors.
+    /// The backend's reference selection is left on the returned choice.
+    fn with_secondary(
+        &mut self,
+        node: &Block,
+        source: &Picture,
+        secondary: Option<(&Picture, f32)>,
+        (search_mv, primary): (Mv, Choice),
+        source_moments: Option<&PreAnalysis>,
+        refresh: Option<&RefreshWindow>,
+    ) -> (Choice, ReferenceChoice) {
+        let Some((secondary, ratio)) = secondary else {
+            return (primary, ReferenceChoice::Primary);
+        };
+        // An intra primary choice beat inter with the residual's DC error
+        // counted (`decision.intra_test_dc`), which the cheap secondary
+        // ranking does not measure: comparing their costs replaced intra
+        // on exposure changes (bodycam_bc1 J_real +16%).
+        if !matches!(primary.mode, PredictionMode::Inter(_))
+            || !self.secondary_worth_trying(node, primary.cost)
+        {
+            return (primary, ReferenceChoice::Primary);
+        }
+        let seed = scaled_vector(search_mv, ratio);
+        match self.secondary_choice(
+            node,
+            source,
+            secondary,
+            (seed, primary.cost),
+            source_moments,
+            refresh,
+        ) {
+            Some(second) if second.cost < primary.cost => (second, ReferenceChoice::Secondary),
+            _ => {
+                self.backend
+                    .select_reference(node, ReferenceChoice::Primary);
+                (primary, ReferenceChoice::Primary)
+            }
+        }
+    }
+
+    /// Whether leaf `node`, whose primary choice cost `primary_cost`, tries
+    /// the second reference (`refs.second_gate_lambdas`): a block the
+    /// primary reference already predicts within the gate has little left
+    /// for a finer reference to win. A cached planner choice (`-inf`) was
+    /// accepted as good without ranking.
+    fn secondary_worth_trying(&self, node: &Block, primary_cost: f32) -> bool {
+        let gate = self.second.as_ref().map_or(0.0, |s| s.gate_lambdas);
+        let lambda = self.backend.lambda() * self.frame_decision_params.lambda_scale;
+        primary_cost > gate * lambda * leaf_area::<B>(node) as f32
+            && primary_cost > f32::NEG_INFINITY
+    }
+
+    /// The best inter mode of `node` predicted from the `secondary`
+    /// reference, from the codec's predicted vectors and `seed` (the
+    /// primary search vector scaled to the secondary's distance), to beat
+    /// `primary_cost`: the cheap
+    /// ranking (`decision::choose_secondary_mode`), or with
+    /// `refs.second_full` the full decision. `None` when intra beats it.
+    /// Leaves the backend's reference selected as
+    /// [`ReferenceChoice::Secondary`].
+    ///
+    /// The secondary reference gets no motion search of its own: its best
+    /// vectors are near zero where it pays most (the HQ frame's still and
+    /// slowly moving detail), and the scaled primary vector covers steady
+    /// motion.
+    fn secondary_choice(
+        &mut self,
+        node: &Block,
+        source: &Picture,
+        secondary: &Picture,
+        (seed, primary_cost): (Mv, f32),
+        source_moments: Option<&PreAnalysis>,
+        refresh: Option<&RefreshWindow>,
+    ) -> Option<Choice> {
+        self.backend
+            .select_reference(node, ReferenceChoice::Secondary);
+        if !self.second.as_ref().is_some_and(|s| s.full_decision) {
+            let refine_margin = self.second.as_ref().map_or(0.0, |s| s.refine_margin);
+            return choose_secondary_mode(
+                &self.dsp,
+                &mut self.backend,
+                node,
+                source,
+                secondary,
+                seed,
+                (primary_cost, refine_margin),
+                &mut self.decision_scratch,
+                (&self.frame_decision_params, source_moments),
+                refresh,
+            );
+        }
+        let skip_vector = self.backend.skip_vector(node);
+        let choice = choose_inter_mode(
+            &self.dsp,
+            &mut self.backend,
+            node,
+            source,
+            secondary,
+            seed,
+            None,
+            &mut self.decision_scratch,
+            skip_vector,
+            source_moments,
+            &self.frame_decision_params,
+            refresh,
+        );
+        matches!(choice.mode, PredictionMode::Inter(_)).then_some(choice)
     }
 
     /// Depth-first partition walk of one node, following `plan` where there
@@ -1440,6 +1629,7 @@ impl<B: CodecBackend> Encoder<B> {
         let FramePictures {
             source,
             reference,
+            secondary,
             recon,
         } = pictures;
         let (width, height) = (self.coded_width, self.coded_height);
@@ -1454,6 +1644,7 @@ impl<B: CodecBackend> Encoder<B> {
                     let pictures = FramePictures {
                         source,
                         reference,
+                        secondary,
                         recon: &mut *recon,
                     };
                     self.code_node(child, child_plans.map(|c| &c[i]), pictures, inter);
@@ -1466,6 +1657,7 @@ impl<B: CodecBackend> Encoder<B> {
                     let pictures = FramePictures {
                         source,
                         reference,
+                        secondary,
                         recon: &mut *recon,
                     };
                     let planned = part_plans.and_then(|p| p[i].as_ref());
@@ -1481,6 +1673,7 @@ impl<B: CodecBackend> Encoder<B> {
                 let pictures = FramePictures {
                     source,
                     reference,
+                    secondary,
                     recon,
                 };
                 self.code_leaf(node, planned, pictures, inter);
@@ -1500,6 +1693,7 @@ impl<B: CodecBackend> Encoder<B> {
         let FramePictures {
             source,
             reference,
+            secondary,
             recon,
         } = pictures;
         let region = self
@@ -1528,13 +1722,18 @@ impl<B: CodecBackend> Encoder<B> {
                 )
             })
         });
-        let (mode, reference) = match inter {
-            None => (PredictionMode::IntraDc, None),
-            Some(_) if region == RefreshRegion::Intra => (PredictionMode::IntraDc, Some(reference)),
+        let (mode, chosen, reference) = match inter {
+            None => (PredictionMode::IntraDc, ReferenceChoice::Primary, None),
+            Some(_) if region == RefreshRegion::Intra => (
+                PredictionMode::IntraDc,
+                ReferenceChoice::Primary,
+                Some(reference),
+            ),
             Some(frame) => {
                 let pictures = FramePictures {
                     source,
                     reference,
+                    secondary,
                     recon: &mut *recon,
                 };
                 let clean = region == RefreshRegion::Clean;
@@ -1550,7 +1749,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 let decided = self.decide_inter_leaf(&node, planned, frame, pictures, clean);
                 self.frame_decision_params.lambda_scale = frame_lambda_scale;
-                let Some(mode) = decided else {
+                let Some((mode, chosen)) = decided else {
                     // A static skip: coded at the frame quantizer.
                     if self.aq.is_some() {
                         let weight = self.aq.as_ref().map_or(0., |aq| aq.block_weight(&node));
@@ -1558,7 +1757,13 @@ impl<B: CodecBackend> Encoder<B> {
                     }
                     return;
                 };
-                (mode, Some(reference))
+                let picture = match chosen {
+                    ReferenceChoice::Primary => reference,
+                    ReferenceChoice::Secondary => {
+                        secondary.expect("only frames with a secondary reference choose it")
+                    }
+                };
+                (mode, chosen, Some(picture))
             }
         };
         if let Some(aq) = self.aq.as_ref() {
@@ -1567,7 +1772,11 @@ impl<B: CodecBackend> Encoder<B> {
             let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
             self.block_offsets.push((aq.block_weight(&node), offset));
         }
-        let decision = BlockDecision { mode, qp_offset };
+        let decision = BlockDecision {
+            mode,
+            reference: chosen,
+            qp_offset,
+        };
         self.backend
             .encode_block(&node, &decision, source, reference, recon);
     }
@@ -1696,6 +1905,9 @@ struct FramePictures<'a> {
     /// The reconstruction of this frame's reference slot (unused on key
     /// frames).
     reference: &'a Picture,
+    /// The reconstruction of the secondary reference slot, on inter frames
+    /// that have one ([`FrameReferences::secondary`]).
+    secondary: Option<&'a Picture>,
     /// The reconstruction being written.
     recon: &'a mut Picture,
 }
@@ -1824,6 +2036,67 @@ fn long_term_reference<B: CodecBackend>(
     )))
 }
 
+/// Reference slots the pool keeps: the structure's, and the long-term slot
+/// beside them when the long-term or second reference (`long_term`) uses it.
+fn pool_slots(structure: &TemporalStructure, config: &EncoderConfig, long_term: bool) -> usize {
+    let long_term_slots = if long_term {
+        long_term_slot(config.temporal_layers) + 1
+    } else {
+        1
+    };
+    structure.slot_count().max(long_term_slots)
+}
+
+/// The second reference `refs.second` asks for, if the configuration and
+/// backend allow it. It takes the long-term slot, so not beside a
+/// long-term reference (`ltr_active`) yet.
+fn second_reference<B: CodecBackend>(
+    config: &EncoderConfig,
+    backend: &B,
+    ltr_active: bool,
+) -> Result<Option<SecondReference>, ConfigError> {
+    if !second_reference_enabled(&config.params) || !backend.supports_inter() {
+        return Ok(None);
+    }
+    // Layered structures would also need the HQ frame placed after an
+    // older short-term reference in every codec's list; not tested yet.
+    if config.temporal_layers > 1 {
+        return Err(ConfigError::SecondReference("not with temporal layers yet"));
+    }
+    let slot = long_term_slot(config.temporal_layers);
+    if !backend.supports_second_reference() {
+        return Err(ConfigError::SecondReference(
+            "not supported by this codec yet",
+        ));
+    }
+    if ltr_active {
+        return Err(ConfigError::SecondReference(
+            "not with a long-term reference yet",
+        ));
+    }
+    if RefreshParams::from_overrides(&config.params).period > 0.0 {
+        return Err(ConfigError::SecondReference("not with intra refresh"));
+    }
+    Ok(Some(SecondReference::new(
+        slot,
+        &RefParams::from_overrides(&config.params),
+    )))
+}
+
+/// `mv` scaled by `ratio` (to another reference distance), rounded to the
+/// nearest whole sample: it seeds a search that refines it.
+fn scaled_vector(mv: Mv, ratio: f32) -> Mv {
+    let unit = MV_UNITS_PER_SAMPLE as f32;
+    let scale = |v: i16| {
+        let samples = (f32::from(v) * ratio / unit).round() * unit;
+        samples.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+    };
+    Mv {
+        x: scale(mv.x),
+        y: scale(mv.y),
+    }
+}
+
 /// The reference structure `config` asks for: fixed or adaptive layers.
 fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
     match LayerParams::from_overrides(&config.params).adaptive_rule() {
@@ -1873,6 +2146,10 @@ struct FrameInputs<'a> {
     pre: Option<&'a PreAnalysis>,
     /// Reliably static blocks (`nc_analysis::still`); `None` as `pre`.
     still: Option<&'a StillMap>,
+    /// The secondary reference's distance over the primary's, when the
+    /// frame has one: motion measured against the primary is scaled by it
+    /// to seed the secondary's search.
+    secondary_ratio: Option<f32>,
 }
 
 /// The motion search's whole-sample vector for `block`: the field matching

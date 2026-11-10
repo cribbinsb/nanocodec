@@ -83,11 +83,25 @@ pub enum PredictionMode {
     Inter(Mv),
 }
 
+/// Which of the frame's references an inter block predicts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReferenceChoice {
+    /// [`FrameReferences::reference`]: the previous frame in a flat chain.
+    #[default]
+    Primary,
+    /// [`FrameReferences::secondary`]: the last high-quality frame
+    /// (`second_reference.rs`).
+    Secondary,
+}
+
 /// Everything the engine decided about one leaf block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDecision {
     /// Prediction mode.
     pub mode: PredictionMode,
+    /// The reference an inter mode predicts from (always
+    /// [`ReferenceChoice::Primary`] unless the frame has a secondary one).
+    pub reference: ReferenceChoice,
     /// Quantizer offset of this block from the frame quantizer, in the
     /// codec's native units (QP; AV1 qindex). Backends signal it with their
     /// block-level syntax (H.264 `mb_qp_delta`); 0 codes at frame QP.
@@ -98,7 +112,11 @@ impl BlockDecision {
     /// A decision for `mode` at the frame quantizer.
     #[must_use]
     pub const fn new(mode: PredictionMode) -> Self {
-        Self { mode, qp_offset: 0 }
+        Self {
+            mode,
+            reference: ReferenceChoice::Primary,
+            qp_offset: 0,
+        }
     }
 }
 
@@ -200,6 +218,29 @@ pub trait CodecBackend {
     /// reference needs (`ltr.rs`: slot 1 beside a flat chain's slot 0).
     fn supports_long_term_reference(&self) -> bool {
         false
+    }
+
+    /// Whether inter frames may carry a second reference
+    /// ([`FrameReferences::secondary`], `refs.second`): the backend then
+    /// signals both references, a per-block reference choice
+    /// ([`BlockDecision::reference`]) and prediction from either. The
+    /// second one lives in the long-term slot, as with
+    /// [`CodecBackend::supports_long_term_reference`].
+    fn supports_second_reference(&self) -> bool {
+        false
+    }
+
+    /// The reference the following [`CodecBackend::mv_candidates`],
+    /// [`CodecBackend::mv_seeds`], [`CodecBackend::skip_vector`] and
+    /// [`CodecBackend::mode_bits`] calls for `block` mean: their vectors
+    /// are predicted from neighbours using that reference, and the mode's
+    /// bits include its reference-index syntax. It is
+    /// [`ReferenceChoice::Primary`] at the start of every block, and the
+    /// engine selects it again before coding a block that predicts from
+    /// the primary reference after trying the secondary one. Only called
+    /// on backends that support a second reference.
+    fn select_reference(&mut self, block: &Block, reference: ReferenceChoice) {
+        let _ = (block, reference);
     }
 
     /// The intra-refresh window of the next frame, or `None` (the default:
@@ -531,8 +572,9 @@ pub trait CodecBackend {
 
     /// Code one leaf block: predict, transform, quantise, write its syntax
     /// and write the reconstruction of all three planes into `recon`.
-    /// `reference` is the reconstruction of the frame's reference slot
-    /// (borders extended); it is `Some` exactly on inter frames.
+    /// `reference` is the reconstruction of the reference slot
+    /// `decision.reference` names (borders extended); it is `Some` exactly
+    /// on inter frames.
     fn encode_block(
         &mut self,
         block: &Block,

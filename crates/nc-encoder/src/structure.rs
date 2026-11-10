@@ -44,6 +44,10 @@ pub struct FrameReferences {
     pub reference: ReferenceLink,
     /// Slots this frame's reconstruction replaces (empty: non-reference).
     pub refresh: SlotMask,
+    /// A second slot inter blocks may predict from, holding an older frame
+    /// than `reference` (`second_reference.rs`); `None` in a
+    /// single-reference stream.
+    pub secondary: Option<ReferenceLink>,
 }
 
 impl FrameReferences {
@@ -53,6 +57,7 @@ impl FrameReferences {
         position: LayerPosition::FLAT,
         reference: FrameLink::PREVIOUS.reference,
         refresh: FrameLink::PREVIOUS.refresh,
+        secondary: None,
     };
 
     /// The analysis link of this frame.
@@ -356,6 +361,7 @@ impl TemporalStructure {
             } else {
                 entry.refresh
             },
+            secondary: None,
         }
     }
 

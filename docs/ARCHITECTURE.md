@@ -179,6 +179,10 @@ Per frame:
   quantizer, so the stream stays plain IPP.
 - `ltr`: a long-term reference referenced for recovery only after the
   receiver acknowledges it, so recovery after a lost frame is a cheap P frame.
+- `second_reference` (`refs.second`, off by default): the last high-quality
+  frame (key or cadence base) kept in the long-term slot as a second
+  reference for the frames just after it; mode decision chooses the
+  reference per block (H.264 so far).
 - `refresh`: GDR-style intra refresh, a column of intra blocks sweeping
   across the picture so a decoder that lost a frame or joined late recovers
   without a key frame.

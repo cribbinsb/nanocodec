@@ -30,6 +30,7 @@ const MB_SKIP_P_CTX: usize = 11; // mb_skip_flag, P slice
 const MB_TYPE_P_PREFIX_CTX: usize = 14; // mb_type prefix, P slice
 const MB_TYPE_P_SUFFIX_CTX: usize = 17; // mb_type suffix (intra in P)
 const SUB_MB_TYPE_P_CTX: usize = 21; // sub_mb_type, P slice
+const REF_IDX_CTX: usize = 54; // ref_idx_l0
 const MVD_CTX: [usize; 2] = [40, 47]; // mvd_l0[][][0], [1]
 const INTRA_CHROMA_PRED_MODE_CTX: usize = 64;
 const CBP_LUMA_CTX: usize = 73;
@@ -37,6 +38,10 @@ const CBP_CHROMA_CTX: usize = 77;
 const TRANSFORM_SIZE_8X8_FLAG_CTX: usize = 399;
 const PREV_INTRA_PRED_MODE_CTX: usize = 68;
 const REM_INTRA_PRED_MODE_CTX: usize = 69;
+
+/// `ctxIdxInc` of `ref_idx_l0` bin 1 and of the bins after it (Table 9-39).
+const REF_IDX_BIN1_INC: usize = 4;
+const REF_IDX_LATER_INC: usize = 5;
 
 /// mvd binarization UEG3 (§9.3.2.3): `uCoff` and the Exp-Golomb order.
 const MVD_PREFIX_MAX: u32 = 9;
@@ -62,12 +67,16 @@ pub enum CodedMb<'a> {
         residual: &'a Residual,
     },
     /// An inter macroblock: its partitioning, the vector of each 8x8
-    /// quadrant (equal within a partition) and the residual.
+    /// quadrant (equal within a partition), the reference index of every
+    /// partition and the residual.
     Inter {
         /// The motion partitioning.
         partition: MbPartition,
         /// Vector of each 8x8 quadrant, raster.
         mvs: [Mv; 4],
+        /// `ref_idx_l0` of every partition, or `None` when the slice has
+        /// one active reference (then index 0, not coded).
+        ref_idx: Option<u8>,
         /// The residual.
         residual: &'a Residual,
     },
@@ -152,6 +161,7 @@ fn write_macroblock_layer(
             chroma_pred_mode: ChromaMode::Dc,
             intra_4x4_modes: [2; 16],
             qp: 0,
+            ref_idx: 0,
         },
         CodedMb::Intra4x4 {
             luma_modes,
@@ -192,11 +202,17 @@ fn write_macroblock_layer(
         CodedMb::Inter {
             partition,
             mvs,
+            ref_idx,
             residual,
         } => {
             write_mb_type_p(cabac, partition);
-            let abs_mvd = write_motion(cabac, partition, &mvs, nb);
+            if let Some(ref_idx) = ref_idx {
+                write_ref_indices(cabac, partition, ref_idx, nb);
+            }
+            let ref_idx = ref_idx.unwrap_or(0);
+            let abs_mvd = write_motion(cabac, partition, &mvs, ref_idx, nb);
             let mut info = new_info(MbKind::Inter, mvs, abs_mvd, residual);
+            info.ref_idx = ref_idx;
             write_coded_block_pattern(cabac, residual, nb);
             if residual.cbp_luma != 0 {
                 // transform_size_8x8_flag (§7.3.5): present for inter
@@ -234,6 +250,7 @@ fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) 
         chroma_pred_mode: ChromaMode::Dc,
         intra_4x4_modes: [2; 16],
         qp: 0,
+        ref_idx: 0,
     }
 }
 
@@ -365,12 +382,62 @@ fn write_mb_type_p(cabac: &mut impl BinSink, partition: MbPartition) {
     }
 }
 
+/// `ref_idx_l0` of every partition in order (§7.3.5.1 / §7.3.5.2), all
+/// `ref_idx`: unary bins (§9.3.2.1), the first with `ctxIdxInc`
+/// `condTermFlagA + 2 · condTermFlagB` (§9.3.3.1.1.6: the partition left of
+/// and above the partition's top-left block uses an index above 0; skipped,
+/// intra and absent neighbours do not).
+fn write_ref_indices(
+    cabac: &mut impl BinSink,
+    partition: MbPartition,
+    ref_idx: u8,
+    nb: &Neighbours<'_>,
+) {
+    let inc = ref_idx_first_inc(partition, ref_idx, nb);
+    for &first_inc in &inc[..partition.count()] {
+        for bin in 0..=usize::from(ref_idx) {
+            cabac.encode_decision(ref_idx_ctx(bin, first_inc), bin < usize::from(ref_idx));
+        }
+    }
+}
+
+/// `ctxIdxInc` of the first `ref_idx_l0` bin of each partition of a
+/// macroblock whose partitions all use `ref_idx` (§9.3.3.1.1.6).
+pub fn ref_idx_first_inc(partition: MbPartition, ref_idx: u8, nb: &Neighbours<'_>) -> [usize; 4] {
+    let outside = |m: Option<&MbInfo>| {
+        usize::from(m.is_some_and(|m| !m.is_intra() && !m.is_skip() && m.ref_idx > 0))
+    };
+    let own = usize::from(ref_idx > 0);
+    core::array::from_fn(|part| {
+        if part >= partition.count() {
+            return 0;
+        }
+        let (x8, y8, _, _) = partition.rect(part);
+        let a = if x8 > 0 { own } else { outside(nb.left) };
+        let b = if y8 > 0 { own } else { outside(nb.above) };
+        a + 2 * b
+    })
+}
+
+/// The context index of `ref_idx_l0` bin `bin` whose first bin has
+/// `first_inc` (for pricing).
+pub fn ref_idx_ctx(bin: usize, first_inc: usize) -> usize {
+    REF_IDX_CTX
+        + match bin {
+            0 => first_inc,
+            1 => REF_IDX_BIN1_INC,
+            _ => REF_IDX_LATER_INC,
+        }
+}
+
 /// `mvd_l0` of every partition in order (§7.3.5.1 / §7.3.5.2), each against
-/// its predicted vector; returns `|mvd|` per quadrant for later contexts.
+/// its predicted vector for reference index `ref_idx`; returns `|mvd|` per
+/// quadrant for later contexts.
 fn write_motion(
     cabac: &mut impl BinSink,
     partition: MbPartition,
     mvs: &[Mv; 4],
+    ref_idx: u8,
     nb: &Neighbours<'_>,
 ) -> [[u16; 2]; 4] {
     let mut own = [None; 4];
@@ -378,7 +445,7 @@ fn write_motion(
     for part in 0..partition.count() {
         let (x8, y8, w8, h8) = partition.rect(part);
         let mv = mvs[y8 * 2 + x8];
-        let mvp = predict_mv(nb, &own, partition, part);
+        let mvp = predict_mv(nb, &own, partition, part, ref_idx);
         let mvd = Mv {
             x: mv.x - mvp.x,
             y: mv.y - mvp.y,

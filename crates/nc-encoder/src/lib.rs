@@ -64,6 +64,7 @@ mod references;
 mod refinement_gain;
 mod refresh;
 mod scene;
+mod second_reference;
 mod shape;
 mod startup_lookahead;
 mod still_skip;
@@ -75,6 +76,7 @@ mod zero_residual;
 
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FramePlan, FrameType, PredictionMode,
+    ReferenceChoice,
 };
 pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use cdef_search::{StrengthSelection, select_strength_sets};
@@ -93,7 +95,7 @@ pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
-    ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams,
+    ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams, RefParams,
     RefreshParams, SceneParams, StillParams, engine_specs,
 };
 pub use partition::Block;
@@ -101,6 +103,7 @@ pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
 pub use psy::{ac_energy, psy_penalty};
 pub use random_decisions::DebugRng;
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
+pub use second_reference::uses_long_term_slot;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use still_skip::{
     MIN_STILL_SKIP_SIZE, PlaneZeroLimits, copy_zero_vector_prediction, zero_vector_residual_is_zero,

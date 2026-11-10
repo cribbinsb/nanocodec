@@ -153,6 +153,10 @@ fn covers_all<B: CodecBackend, T>(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Choice {
     pub mode: PredictionMode,
+    /// The cost `mode` won with (distortion + λ · bits; for intra, the
+    /// intra cost it beat inter with). `-inf` when a cached planner
+    /// measurement was accepted without ranking: nothing need be compared.
+    pub cost: f32,
 }
 
 /// Buffers mode decision reuses from block to block, owned by the encoder:
@@ -237,6 +241,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         {
             return Choice {
                 mode: PredictionMode::Inter(mv),
+                cost: f32::NEG_INFINITY,
             };
         }
     }
@@ -505,6 +510,124 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         mv: inter_mv,
     };
     intra_or_inter(backend, &measurer, block, lambda, params, inter)
+}
+
+/// The best inter mode of `block` predicted from a second reference
+/// (`second_reference.rs`), ranked cheaply: the zero vector, the codec's
+/// predicted vectors for that reference and `seed`, each measured once at
+/// distortion + λ · bits (+ the psy term), with the codec's filter where it
+/// has one, and no intra trial. The winner is refined to sub-sample
+/// precision only when it comes within `refine_margin` of `primary_cost`
+/// (the cost to beat), so refinement is spent on blocks the second
+/// reference may win. The cost terms are the primary ranking's, so the two
+/// costs compare directly. `source_moments` (as for the primary) give the
+/// source block's energy without another pass.
+///
+/// The full decision against the second reference (refinement included)
+/// cost +23% H.264 P-frame instructions for `J_real` −1.2% (5 TRAIN clips,
+/// CBR; `docs/handoff/engine.md` "Second reference").
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn choose_secondary_mode<B: CodecBackend>(
+    dsp: &Dsp,
+    backend: &mut B,
+    block: &Block,
+    source: &Picture,
+    reference: &Picture,
+    seed: Mv,
+    (primary_cost, refine_margin): (f32, f32),
+    scratch: &mut DecisionScratch,
+    (params, source_moments): (&DecisionParams, Option<&PreAnalysis>),
+    refresh: Option<&RefreshWindow>,
+) -> Option<Choice> {
+    let DecisionScratch {
+        candidates,
+        prediction,
+        ..
+    } = scratch;
+    candidates.clear();
+    candidates.push(Mv::ZERO);
+    backend.mv_candidates(block, candidates);
+    candidates.truncate(1 + params.max_cheap_vectors as usize);
+    let cheap = candidates.len();
+    if !holds(candidates, seed) {
+        candidates.push(seed);
+    }
+    let lambda = backend.lambda() * params.lambda_scale;
+    let measurer = Measurer::new::<B>(dsp, source, reference, block)
+        .with_refresh(refresh)
+        .with_prediction_scratch(prediction)
+        .with_prediction_energy(params.psy_strength > 0.0)
+        .with_row_step(params.distortion_row_step)
+        .with_source_moments(source_moments);
+    let psy = Psy::of(params, &measurer);
+    let (mut cost, _, mut mv) = match backend.luma_filter() {
+        Some(filter) => {
+            let prune = ExactPrune {
+                margin: 0.0,
+                known: &[],
+            };
+            rank_cached_exact(
+                backend,
+                block,
+                (&measurer, psy),
+                candidates,
+                cheap,
+                filter,
+                lambda,
+                params.new_rate_scale,
+                &prune,
+                |mv| measurer.measure_with_energy(mv),
+            )
+            .0
+        }
+        None => rank(candidates, |mv| {
+            let stats = measurer.measure(mv);
+            let distortion = n_variance::<B>(stats, block) as f32;
+            let penalty = psy.map_or(0.0, |psy| psy.penalty(measurer.prediction_energy(mv, None)));
+            let rate = lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
+            (distortion + rate + penalty, distortion)
+        }),
+    };
+    if cost.is_finite() && cost < primary_cost * (1.0 + refine_margin) {
+        // Refinement on distortion alone, as for the primary's NEW seed;
+        // the refined vector is then costed like the candidates.
+        let distortion = |stats: Variance| {
+            let distortion = n_variance::<B>(stats, block) as f32;
+            (distortion, distortion)
+        };
+        let one = |mv: Mv| distortion(measurer.measure(mv));
+        let four = |mvs: [Mv; 4]| measurer.measure_four(mvs).map(distortion);
+        let start = one(mv);
+        let (_, _, refined) = refine_codec_subpel(
+            (start.0, start.1, mv),
+            params,
+            BatchedCost {
+                one: &one,
+                four: &four,
+            },
+        );
+        if refined != mv {
+            let stats = match backend.luma_filter() {
+                Some(filter) => measurer.measure_exact(refined, filter),
+                None => measurer.measure(refined),
+            };
+            let penalty = psy.map_or(0.0, |psy| {
+                psy.penalty(measurer.prediction_energy(refined, None))
+            });
+            let refined_cost = n_variance::<B>(stats, block) as f32
+                + lambda
+                    * params.new_rate_scale
+                    * backend.mode_bits(block, &PredictionMode::Inter(refined))
+                + penalty;
+            if refined_cost < cost {
+                (cost, mv) = (refined_cost, refined);
+            }
+        }
+    }
+    cost.is_finite().then_some(Choice {
+        mode: PredictionMode::Inter(mv),
+        cost,
+    })
 }
 
 /// Optional work/quality tradeoff, using already measured seed variance.
@@ -906,11 +1029,13 @@ fn intra_or_inter<B: CodecBackend>(
         if intra_cost < inter.cost + inter.dc {
             return Choice {
                 mode: PredictionMode::IntraDc,
+                cost: intra_cost,
             };
         }
     }
     Choice {
         mode: PredictionMode::Inter(inter.mv),
+        cost: inter.cost,
     }
 }
 

@@ -293,18 +293,24 @@ pub fn p_slice_header(
     w.put_ue(SLICE_TYPE_P_ALL);
     w.put_ue(parameter_set_id); // pic_parameter_set_id
     w.put_bits(refs.frame_num, FRAME_NUM_BITS);
-    w.put_bit(false); // num_ref_idx_active_override_flag
+    // num_ref_idx_active_override_flag: the PPS default is one reference.
+    w.put_bit(refs.active_references > 1);
+    if refs.active_references > 1 {
+        w.put_ue(u32::from(refs.active_references) - 1); // num_ref_idx_l0_active_minus1
+    }
     // ref_pic_list_modification() (§7.3.3.1).
     w.put_bit(refs.list_modification.is_some()); // ref_pic_list_modification_flag_l0
-    if let Some(modification) = refs.list_modification {
-        match modification {
-            ListModification::Subtract(abs_diff_pic_num_minus1) => {
-                w.put_ue(MODIFICATION_SUBTRACT);
-                w.put_ue(abs_diff_pic_num_minus1);
-            }
-            ListModification::LongTerm(long_term_pic_num) => {
-                w.put_ue(MODIFICATION_LONG_TERM);
-                w.put_ue(long_term_pic_num);
+    if let Some(first) = refs.list_modification {
+        for modification in core::iter::once(first).chain(refs.second_modification) {
+            match modification {
+                ListModification::Subtract(abs_diff_pic_num_minus1) => {
+                    w.put_ue(MODIFICATION_SUBTRACT);
+                    w.put_ue(abs_diff_pic_num_minus1);
+                }
+                ListModification::LongTerm(long_term_pic_num) => {
+                    w.put_ue(MODIFICATION_LONG_TERM);
+                    w.put_ue(long_term_pic_num);
+                }
             }
         }
         w.put_ue(MODIFICATION_END);

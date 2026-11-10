@@ -111,6 +111,18 @@ LOSS_CASES=(
   "all|$L1T2 --simulate-loss $LOST --bitrate 300|Inter"
 )
 
+# Second reference (refs.second, engine second_reference.rs): the last
+# high-quality frame as a second reference, chosen per block; H.264 only so
+# far. Fixed QP and rate control (cadence base frames refresh it), on the
+# scene-cut source, with and without the cut detected (a key mid-stream).
+SECOND_REF_CODECS=" h264 "
+SECOND_REF_CASES=(
+  "--param refs.second=1"
+  "--param refs.second=1 --bitrate 300"
+  "--param refs.second=1 --param refs.second_full=1 --bitrate 300"
+  "--param refs.second=1 --param scene.detect=1 --bitrate 400"
+)
+
 md5() { md5sum <"$1" | cut -d' ' -f1; }
 
 {
@@ -336,6 +348,14 @@ for codec in "${CODECS[@]}"; do
     [[ $status == PASS ]] || failures=$((failures + 1))
     printf '%-5s %-65s %-5s %s\n' "$codec" "$flags" "$got" "$status"
   done
+  if [[ $SECOND_REF_CODECS == *" $codec "* ]]; then
+    for flags in "${SECOND_REF_CASES[@]}"; do
+      # shellcheck disable=SC2086 # flags are intentionally word-split
+      status=$(PERIOD=1000 SRC=$WORK/cut.yuv encode_and_check "$codec" $flags)
+      [[ $status == PASS ]] || failures=$((failures + 1))
+      printf '%-5s %-77s %s\n' "$codec" "$flags" "$status"
+    done
+  fi
   for flags in "${SCENE_CASES[@]}"; do
     # shellcheck disable=SC2086 # flags are intentionally word-split
     status=$(PERIOD=1000 SRC=$WORK/cut.yuv encode_and_check "$codec" $flags \

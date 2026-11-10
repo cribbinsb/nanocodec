@@ -256,7 +256,7 @@ fn mb_strengths(mbs: &[Option<MbInfo>], mb_cols: usize, index: usize) -> Option<
     // of a P picture.
     if uniform_inter {
         let quiet = |n: Option<&MbInfo>| {
-            n.is_none_or(|n| is_uniform_inter(n) && mv_strength(mb.mvs[0], n.mvs[0]) == 0)
+            n.is_none_or(|n| is_uniform_inter(n) && motion_strength(mb, 0, n, 0) == 0)
         };
         if quiet(left) && quiet(above) {
             return None;
@@ -288,7 +288,7 @@ fn mb_strengths(mbs: &[Option<MbInfo>], mb_cols: usize, index: usize) -> Option<
                 && uniform_inter
                 && let Some(n) = neighbour.filter(|n| is_uniform_inter(n))
             {
-                return [mv_strength(mb.mvs[0], n.mvs[0]); 4];
+                return [motion_strength(mb, 0, n, 0); 4];
             }
             edge_strengths(mb, neighbour, dir, edge)
         })
@@ -299,6 +299,18 @@ fn mb_strengths(mbs: &[Option<MbInfo>], mb_cols: usize, index: usize) -> Option<
 /// edges have bS 0 and its edges to another such macroblock one bS.
 fn is_uniform_inter(mb: &MbInfo) -> bool {
     !mb.is_intra() && mb.luma_coded == 0 && mb.mvs.iter().all(|&mv| mv == mb.mvs[0])
+}
+
+/// bS 1 if quadrant `q_quadrant` of `q` and `p_quadrant` of `p` predict
+/// from different reference pictures or with vectors at least one sample
+/// apart, else 0 (§8.7.2.1). Every partition of a macroblock uses its one
+/// reference index, and the indices of the one slice name distinct
+/// pictures, so comparing indices compares pictures.
+fn motion_strength(q: &MbInfo, q_quadrant: usize, p: &MbInfo, p_quadrant: usize) -> u8 {
+    if q.ref_idx != p.ref_idx {
+        return 1;
+    }
+    mv_strength(q.mvs[q_quadrant], p.mvs[p_quadrant])
 }
 
 /// bS 1 if two vectors differ by at least one sample in either component,
@@ -339,9 +351,11 @@ fn edge_strengths(mb: &MbInfo, neighbour: Option<&MbInfo>, dir: Direction, edge:
     let quadrant = |(bx, by): (usize, usize)| (by / 2) * 2 + bx / 2;
     // Segments 0-1 and 2-3 each lie in one quadrant on either side.
     let mv_bs = [0, 2].map(|seg| {
-        mv_strength(
-            mb.mvs[quadrant(block(edge, seg))],
-            p_mb.mvs[quadrant(block(p_edge, seg))],
+        motion_strength(
+            mb,
+            quadrant(block(edge, seg)),
+            p_mb,
+            quadrant(block(p_edge, seg)),
         )
     });
     core::array::from_fn(|seg| {
@@ -542,6 +556,7 @@ mod tests {
                 chroma_pred_mode: ChromaMode::Dc,
                 intra_4x4_modes: [2; 16],
                 qp: 0,
+                ref_idx: 0,
             };
             let (mb, neighbour) = (random_mb(), random_mb());
             for dir in [Direction::Vertical, Direction::Horizontal] {
