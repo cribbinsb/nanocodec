@@ -117,7 +117,8 @@ per key; `tools/longgop.sh`, `tools/screen.sh`, `tools/cgq.sh`).
   direction; an inter vector one axis step (power of two quarter samples)
   from merge candidate 0 or 1 is coded as MMVD where cheaper than AMVP;
   `vvc.mmvd_candidates` offers the nearest MMVD vectors to the engine.
-  Probes (CBR 300, 60 f, 0/4/8 candidates): neutral (within ±0.04 dB).
+  Probes (CBR 300, 60 f, 0/4/8 candidates): neutral (within ±0.04 dB);
+  J_real proxy-6 (pricing only, 0 candidates): +0.3%. Not adopted.
 - **Real-use TPE study** `vvc-quality-rt3` (`work/vvc-quality/tools/tune.sh`:
   60 f, rungs 0 and 3, crowd_mot17_09 / bodycam_bc1 / static_cam22 /
   pan_jaad_0117 / lowlight_bdd_00c497ae / crowd_mot20_02, 31 trials on the
