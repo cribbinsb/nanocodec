@@ -4,7 +4,8 @@
 //! also considers, ranked by luma SATD plus √λ-weighted bits:
 //! - regular merge candidates off the quarter-sample grid (merged from an
 //!   affine neighbour, or pairwise averages at an eighth sample in lists of
-//!   three or more; the engine cannot price them);
+//!   three or more, within `vvc.pairwise_merge_reach` of the vector without
+//!   affine motion; the engine cannot price them);
 //!
 //! and with affine motion enabled (`vvc.affine`):
 //! - its sub-block merge candidates (`vvc.affine_merge`);
@@ -61,16 +62,26 @@ impl VvcBackend {
     ) -> Motion {
         let vector = Motion::Vector(mv);
         let affine = self.tools.affine.enabled();
-        // Without affine motion, only pairwise averages leave the grid.
-        if !affine && self.tools.merge_candidates < PAIRWISE_LIST_SIZE {
+        // Without affine motion, only pairwise averages leave the grid, and
+        // only those near the vector are tried: a far average rarely beats
+        // it, and each costs an exact prediction and two RD checks.
+        let reach = 4 * self.pairwise_merge_reach;
+        let near = |c: Mv16| affine || ((c.x - mv.x).abs() <= reach && (c.y - mv.y).abs() <= reach);
+        if !affine && (reach == 0 || self.tools.merge_candidates < PAIRWISE_LIST_SIZE) {
             return vector;
         }
         let p = self.predictors(block);
-        if !affine && p.merge.as_slice().iter().all(|m| m.quarter().is_some()) {
+        if !affine
+            && !p
+                .merge
+                .as_slice()
+                .iter()
+                .any(|&m| m.quarter().is_none() && near(m))
+        {
             return vector;
         }
         let search = self.search(block, mv, p, source, reference);
-        let mut best = self.off_grid_merge(&search);
+        let mut best = self.off_grid_merge(&search, near);
         let mut best_affine = None;
         if affine && self.affine_search.merge && search.leftover > self.affine_search.merge_gate {
             best_affine = self.affine_merge(&search);
@@ -138,12 +149,16 @@ impl VvcBackend {
         }
     }
 
-    /// The cheapest regular merge candidate off the quarter-sample grid.
-    fn off_grid_merge(&self, s: &Search<'_>) -> Option<(Motion, f32)> {
+    /// The cheapest regular merge candidate off the quarter-sample grid
+    /// among those `near` accepts.
+    fn off_grid_merge(&self, s: &Search<'_>, near: impl Fn(Mv16) -> bool) -> Option<(Motion, f32)> {
         let mut best = None;
         let merge = s.p.merge.as_slice();
         for (index, &candidate) in merge.iter().enumerate() {
-            if candidate.quarter().is_none() && !merge[..index].contains(&candidate) {
+            if candidate.quarter().is_none()
+                && near(candidate)
+                && !merge[..index].contains(&candidate)
+            {
                 let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
                 let satd = s.frame.satd(&vector_prediction(&s.frame, candidate));
                 let cost = satd as f32 + s.satd_lambda * bits;

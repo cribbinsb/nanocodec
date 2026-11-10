@@ -158,6 +158,11 @@ nc_encoder::param_group! {
             "1 enables temporal motion vector prediction (sps_temporal_mvp_enabled_flag): merge and AMVP lists also hold the vector of the previous picture's block below-right of (or at the centre of) the CU: cheaper motion where it continues, a few more candidates to evaluate",
         merge_candidates: headers::DEFAULT_MERGE_CANDIDATES as f32, [1.0, 6.0],
             "regular merge list size (MaxNumMergeCand): spatial, temporal, history, pairwise average and zero candidates; each further index costs a bypass bin: more merge choices, more candidates to evaluate",
+        // 1 keeps the quality of every reach (probes, TMVP + 6 candidates,
+        // 60 f CBR 300 on 4 clips) at less than half the search: x86 P
+        // instructions +4.0% over 0, against +12.2% unlimited.
+        pairwise_merge_reach: 1.0, [0.0, 64.0],
+            "with vvc.merge_candidates 3 or more (no affine), eighth-sample pairwise merge candidates within this many quarter samples of the engine's vector are ranked by SATD and checked by luma RD (0: never): higher tries more, more search",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
             "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
     }
@@ -395,6 +400,8 @@ pub struct VvcBackend {
     isp_search: IspSearch,
     /// How affine motion is searched (`vvc.affine_*`).
     affine_search: AffineSearch,
+    /// `vvc.pairwise_merge_reach`, quarter samples.
+    pairwise_merge_reach: i32,
     /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
     dep_quant_lambda: [f32; 3],
     /// `quant.trellis`: trellis quantisation of every coded transform block.
@@ -627,6 +634,7 @@ impl CodecBackend for VvcBackend {
             ],
             isp_search: params.isp_search(),
             affine_search: params.affine_search(),
+            pairwise_merge_reach: params.pairwise_merge_reach.round() as i32,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
