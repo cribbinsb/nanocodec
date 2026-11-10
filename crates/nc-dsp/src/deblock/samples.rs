@@ -6,6 +6,7 @@ use crate::simd::I16x8Shuffles;
 
 pub(crate) const LANES: usize = 8;
 pub(crate) const POSITIONS: usize = 8;
+const HALF_LANES: usize = LANES / 2;
 pub(crate) const REACH: usize = POSITIONS / 2;
 
 /// Geometry of independent lines crossing an edge, starting at q0.
@@ -56,7 +57,13 @@ pub(crate) fn load<V: I16x8Shuffles>(plane: &[u8], e: &Edge) -> [V; POSITIONS] {
                 V::load_u8(&plane[at..])
             } else {
                 let mut bytes = [0u8; LANES];
-                bytes[..e.lines].copy_from_slice(&plane[at..at + e.lines]);
+                // A four-line chroma batch can use a word load instead
+                // of a runtime memcpy when its copy size is constant.
+                if e.lines == HALF_LANES {
+                    bytes[..HALF_LANES].copy_from_slice(&plane[at..at + HALF_LANES]);
+                } else {
+                    bytes[..e.lines].copy_from_slice(&plane[at..at + e.lines]);
+                }
                 V::load_u8(&bytes)
             };
         }
@@ -87,7 +94,11 @@ pub(crate) fn store<V: I16x8Shuffles>(
             } else {
                 let mut bytes = [0u8; LANES];
                 v.store_u8_sat(&mut bytes);
-                plane[at..at + e.lines].copy_from_slice(&bytes[..e.lines]);
+                if e.lines == HALF_LANES {
+                    plane[at..at + HALF_LANES].copy_from_slice(&bytes[..HALF_LANES]);
+                } else {
+                    plane[at..at + e.lines].copy_from_slice(&bytes[..e.lines]);
+                }
             }
         }
     } else {
