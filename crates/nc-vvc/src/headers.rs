@@ -76,8 +76,12 @@ impl Geometry {
 }
 
 pub(crate) fn nal(kind: u8, rbsp: &[u8], out: &mut Vec<u8>) {
-    // forbidden_zero_bit, reserved_zero_bit, layer_id=0, type, temporal_id_plus1=1.
-    nal::write_nal_unit(&[0, (kind << 3) | 1], rbsp, out);
+    temporal_nal(kind, 0, rbsp, out);
+}
+
+/// H.266 §7.3.1.2: all NAL units of a picture carry its temporal id.
+pub(crate) fn temporal_nal(kind: u8, layer: u8, rbsp: &[u8], out: &mut Vec<u8>) {
+    nal::write_nal_unit(&[0, (kind << 3) | (layer + 1)], rbsp, out);
 }
 
 /// The optional coding tools a stream's SPS enables.
@@ -160,6 +164,10 @@ pub(crate) fn sps_prefix(
 /// The SPS up to `sps_same_qp_table_for_chroma_flag` (§7.3.2.4), with the
 /// MTS flags of `mts`.
 pub(crate) fn sps_head(geometry: &Geometry, mts: Option<crate::mts::Mts>) -> BitWriter {
+    sps_layered_head(geometry, mts, 1)
+}
+
+fn sps_layered_head(geometry: &Geometry, mts: Option<crate::mts::Mts>, layers: u8) -> BitWriter {
     let &Geometry {
         width,
         height,
@@ -171,7 +179,7 @@ pub(crate) fn sps_head(geometry: &Geometry, mts: Option<crate::mts::Mts>) -> Bit
     let mut w = BitWriter::new();
     w.put_bits(0, 4); // sps_seq_parameter_set_id
     w.put_bits(0, 4); // sps_video_parameter_set_id: no VPS
-    w.put_bits(0, 3); // max sublayers minus one
+    w.put_bits(u32::from(layers - 1), 3); // max sublayers minus one
     w.put_bits(1, 2); // 4:2:0
     w.put_bits(u32::from(ctu_log2 - MIN_CTU_LOG2), 2); // sps_log2_ctu_size_minus5
     w.put_bit(true); // PTL/DPB/HRD present
@@ -181,6 +189,10 @@ pub(crate) fn sps_head(geometry: &Geometry, mts: Option<crate::mts::Mts>) -> Bit
     w.put_bit(true); // frame only
     w.put_bit(false); // multilayer
     w.put_bit(false); // general constraints absent
+    w.byte_align_zero();
+    for _ in 1..layers {
+        w.put_bit(false); // sublayer level inherited from highest layer
+    }
     w.byte_align_zero();
     w.put_bits(0, 8); // subprofiles
     w.put_bit(false); // GDR
@@ -202,7 +214,10 @@ pub(crate) fn sps_head(geometry: &Geometry, mts: Option<crate::mts::Mts>) -> Bit
     w.put_bits(POC_BITS - 4, 4);
     w.put_bit(false); // POC MSB
     w.put_bits(0, 4); // extra PH/SH bytes
-    w.put_ue(1); // current picture plus one reference in DPB
+    if layers > 1 {
+        w.put_bit(false); // sublayer DPB parameters inherited
+    }
+    w.put_ue(nc_encoder::reference_slots(layers) as u32); // references plus current picture
     w.put_ue(0); // max_num_reorder_pics
     w.put_ue(0); // max_latency_increase_plus1
     let min_cb_log2 = partitioning.min_cb_log2;
@@ -401,7 +416,25 @@ pub(crate) fn sps(
     chroma_qp: &ChromaQpTable,
     tools: Tools,
 ) -> Vec<u8> {
-    let mut w = sps_prefix(geometry, chroma_qp, tools);
+    sps_layered(geometry, colour, chroma_qp, tools, 1)
+}
+
+/// SPS for the shared engine's low-delay temporal structure.
+pub(crate) fn sps_layered(
+    geometry: &Geometry,
+    colour: nc_common::ColourInfo,
+    chroma_qp: &ChromaQpTable,
+    tools: Tools,
+    layers: u8,
+) -> Vec<u8> {
+    let mut w = if layers == 1 {
+        sps_prefix(geometry, chroma_qp, tools)
+    } else {
+        let mut w = sps_layered_head(geometry, tools.mts, layers);
+        chroma_qp.write(&mut w);
+        sps_tools(&mut w, tools);
+        w
+    };
     w.put_bit(colour.is_signalled());
     if colour.is_signalled() {
         let mut vui = BitWriter::new();
@@ -497,10 +530,31 @@ pub(crate) fn slice(
     block_qp: bool,
     temporal_mvp: Option<bool>,
 ) -> Vec<u8> {
+    slice_layered(
+        qp,
+        inter,
+        poc,
+        alf,
+        block_qp,
+        temporal_mvp,
+        &crate::references::Syntax::FLAT,
+    )
+}
+
+/// Picture reference syntax follows the slots selected by the shared engine.
+pub(crate) fn slice_layered(
+    qp: u32,
+    inter: bool,
+    poc: u8,
+    alf: Option<SliceAlf>,
+    block_qp: bool,
+    temporal_mvp: Option<bool>,
+    references: &crate::references::Syntax,
+) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_bit(true); // PH embedded in slice header
     w.put_bit(!inter); // IRAP
-    w.put_bit(false); // reference picture
+    w.put_bit(inter && references.non_reference); // ph_non_ref_pic_flag
     if !inter {
         w.put_bit(false);
     } // not GDR
@@ -526,10 +580,17 @@ pub(crate) fn slice(
         w.put_bit(false); // ph_mvd_l1_zero_flag; no RPL in PH
         w.put_ue(1); // P slice
         slice_alf(&mut w, alf);
-        w.put_ue(1); // one entry in local RPL0
-        w.put_ue(0); // abs_delta_poc_st minus one: previous coded picture
-        w.put_bit(true); // negative POC delta
+        w.put_ue(references.count as u32);
+        let mut previous = 0;
+        for &distance in &references.distances[..references.count] {
+            w.put_ue(distance - previous - 1); // cumulative short-term POC delta
+            w.put_bit(true);
+            previous = distance;
+        }
         w.put_ue(0); // empty local RPL1
+        if references.count > 1 {
+            w.put_bit(false); // default one active reference; retain the other in DPB
+        }
     } else {
         w.put_bit(false); // no_output_of_prior_pics_flag
         slice_alf(&mut w, alf);
@@ -568,3 +629,20 @@ pub(crate) const QUANT_GROUP_SUBDIV: u32 = 0;
 
 /// Bits of `sh_num_alf_aps_ids_luma` and of each `sh_alf_aps_id_luma`.
 pub(crate) const APS_ID_BITS: u32 = 3;
+
+/// Read the `TemporalId` of the first VCL NAL unit in an Annex-B access unit.
+///
+/// # Errors
+/// Returns an error for invalid NAL headers or an access unit without a slice.
+pub fn access_unit_layer(access_unit: &[u8]) -> nc_common::decode::Result<u8> {
+    use nc_common::decode::{DecodeError, annex_b_units};
+    for unit in annex_b_units(access_unit)? {
+        if unit.len() < 2 || unit[0] != 0 || unit[1].trailing_zeros() >= 3 {
+            return Err(DecodeError::Malformed("VVC NAL header"));
+        }
+        if unit[1] >> 3 < 12 {
+            return Ok((unit[1] & 7) - 1);
+        }
+    }
+    Err(DecodeError::Malformed("VVC access unit without a slice"))
+}

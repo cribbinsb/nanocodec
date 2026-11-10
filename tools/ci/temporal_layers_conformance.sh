@@ -27,7 +27,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 CODECS=("$@")
-((${#CODECS[@]})) || CODECS=(h264 hevc av1 av2)
+((${#CODECS[@]})) || CODECS=(h264 hevc av1 av2 vvc)
 
 # width height frames intra_period
 SHAPES=(
@@ -127,6 +127,10 @@ decode_operating_point() {
 
 failures=0
 for codec in "${CODECS[@]}"; do
+  if [[ $codec == vvc ]]; then
+    NANOCODEC="$NANOCODEC" python3 "$REPO/tools/ci/vvc_temporal_layers.py"
+    continue
+  fi
   case $codec in
     h264) q=30 ext=264 ;; hevc) q=30 ext=hevc ;; av1) q=120 ext=ivf ;; av2) q=140 ext=ivf ;;
   esac

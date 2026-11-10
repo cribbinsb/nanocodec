@@ -26,10 +26,12 @@ mod decoder_dpb;
 mod decoder_headers;
 mod decoder_metadata;
 pub use decoder::Decoder;
+pub use headers::access_unit_layer;
 mod decoder_syntax;
 mod inter;
 mod inter_cost;
 mod motion;
+mod references;
 mod temporal;
 
 mod coeff;

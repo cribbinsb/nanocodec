@@ -8,16 +8,13 @@
 //! a 6-bit mantissa and a 4-bit exponent (§8.5.2.12; `VVdeC`
 //! `roundMvComp`), applied here when a picture's motion is stored.
 //!
-//! Each inter picture of our streams references the previous picture only
-//! (`headers::slice`), which is also its collocated picture, and that
-//! picture's vectors referenced the picture before it. Both POC distances
-//! of §8.5.2.12 are one, so its scaling is the identity and the stored
-//! vector is the candidate. No long-term references, so the long-term
-//! check never rejects one.
+//! Temporal layers use the shared engine reference slots; candidates are scaled
+//! by current and collocated reference distances (§8.5.2.12).
 //!
 //! Derived from `VVdeC` `UnitTools::getColocatedMVP` and `DecCu`'s
 //! collocated motion store (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 use crate::motion::Mv16;
+use nc_common::decode::{DecodeError, Result};
 use nc_encoder::Block;
 
 /// log2 of the collocated motion granularity (§8.5.2.11).
@@ -102,6 +99,27 @@ fn storage_precision(c: i32) -> i32 {
     let mantissa_max = (1 << (MANTISSA_BITS - 1)) - 1;
     let shift = ((magnitude | mantissa_max).ilog2() + 1).saturating_sub(MANTISSA_BITS);
     ((c + ((1 << shift) >> 1)) >> shift) << shift
+}
+
+/// Normative short-term temporal scaling, shared by encoder and decoder.
+pub(crate) fn scale(vector: Mv16, target: i32, source: i32) -> Result<Mv16> {
+    if target == source {
+        return Ok(vector.clip());
+    }
+    let (target, source) = (target.clamp(-128, 127), source.clamp(-128, 127));
+    if source == 0 {
+        return Err(DecodeError::Malformed("VVC zero temporal distance"));
+    }
+    let reciprocal = (16384 + (source / 2).abs()) / source;
+    let factor = ((target * reciprocal + 32) >> 6).clamp(-4096, 4095);
+    let component = |v: i32| {
+        let product = v * factor;
+        ((product + 128 - i32::from(product >= 0)) >> 8).clamp(-131_072, 131_071)
+    };
+    Ok(Mv16 {
+        x: component(vector.x),
+        y: component(vector.y),
+    })
 }
 
 #[cfg(test)]

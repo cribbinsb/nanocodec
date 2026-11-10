@@ -54,22 +54,4 @@ pub(super) fn mmvd(
     }
     Ok(motion)
 }
-pub(super) fn scale(vector: Mv16, target: i32, source: i32) -> Result<Mv16> {
-    if target == source {
-        return Ok(vector.clip());
-    }
-    let (target, source) = (target.clamp(-128, 127), source.clamp(-128, 127));
-    if source == 0 {
-        return Err(DecodeError::Malformed("VVC zero temporal distance"));
-    }
-    let reciprocal = (16384 + (source / 2).abs()) / source;
-    let factor = ((target * reciprocal + 32) >> 6).clamp(-4096, 4095);
-    let component = |v: i32| {
-        let product = v * factor;
-        ((product + 128 - i32::from(product >= 0)) >> 8).clamp(-131_072, 131_071)
-    };
-    Ok(Mv16 {
-        x: component(vector.x),
-        y: component(vector.y),
-    })
-}
+pub(super) use crate::temporal::scale;

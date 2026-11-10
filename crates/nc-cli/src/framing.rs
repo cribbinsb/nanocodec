@@ -113,7 +113,7 @@ pub(crate) fn read_ivf<R: BufRead>(
     Ok(count)
 }
 
-/// Read an H.264 or HEVC Annex-B stream, calling `visit` with every access
+/// Read an H.264, HEVC or VVC Annex-B stream, calling `visit` with every access
 /// unit (its parameter sets and one slice, start codes included); returns
 /// the number of access units.
 pub(crate) fn read_annex_b<R: BufRead>(
@@ -147,10 +147,10 @@ pub(crate) fn read_annex_b<R: BufRead>(
                     return Err("truncated VVC NAL header".into());
                 }
                 // H.266 Table 5 NAL unit types: TRAIL_NUT 0 and IDR_N_LP 8
-                // carry a picture; SPS_NUT 15 and PPS_NUT 16 precede it.
+                // carry a picture; SPS/PPS and prefix APS precede it.
                 match nal[1] >> 3 {
                     0 | 8 => true,
-                    15 | 16 => false,
+                    15..=17 => false,
                     _ => return Err("unsupported VVC NAL type outside emitted subset".into()),
                 }
             }

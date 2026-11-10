@@ -88,7 +88,7 @@ fn unsupported_configurations_fail_before_encoding() {
     let mut c = config(64, 64, 64);
     assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
     c.quantizer = 32;
-    c.temporal_layers = 2;
+    c.temporal_layers = 4;
     assert!(Encoder::<VvcBackend>::new(c.clone()).is_err());
     c.temporal_layers = 1;
     c.block_log2 = 2;
@@ -356,5 +356,36 @@ fn block_qp_streams_reconstruct_exactly_and_differ() {
             sizes.push(total);
         }
         assert_ne!(sizes[0], sizes[1], "QP{qp}: AQ changed nothing");
+    }
+}
+
+#[test]
+fn temporal_layers_decode_every_extracted_substream() {
+    for layers in [2, 3] {
+        for period in [6, 300] {
+            let mut c = config(64, 64, 32);
+            c.temporal_layers = layers;
+            c.intra_period = period;
+            let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
+            let mut decoders: Vec<_> = (0..layers).map(|_| Decoder::new()).collect();
+            let frames = if period == 300 { 262 } else { 15 };
+            for frame in 0..frames {
+                let packet = encoder.encode(&source(64, 64, frame + 2));
+                let layer = nc_vvc::access_unit_layer(&packet.data).unwrap();
+                assert!(layer < layers);
+                for (maximum, decoder) in decoders.iter_mut().enumerate() {
+                    if usize::from(layer) <= maximum {
+                        let decoded = decoder.decode(&packet.data).unwrap_or_else(|e| {
+                            panic!("L{layers} period{period} frame{frame} max{maximum}: {e}")
+                        });
+                        assert_eq!(
+                            bytes(&decoded),
+                            bytes(encoder.reconstruction()),
+                            "L{layers} period{period} frame{frame} max{maximum}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

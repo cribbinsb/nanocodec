@@ -16,7 +16,9 @@ def test_vvc_registration_and_capabilities():
     assert encoder.quantizer_range == quantizer_bounds(Codec.VVC) == (10, 63)
     assert encoder.supports_recon() and encoder.verify_recon()
     assert encoder.supports_temporal_layers(1)
-    assert not encoder.supports_temporal_layers(2)
+    assert encoder.supports_temporal_layers(2)
+    assert encoder.supports_temporal_layers(3)
+    assert not encoder.supports_temporal_layers(4)
     assert Codec.VVC.bitstream_suffix == ".vvc"
 
 

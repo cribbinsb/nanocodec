@@ -291,9 +291,10 @@ pub(crate) struct MotionGrid {
     history: Vec<Mv16>,
     /// `MaxNumMergeCand`.
     merge_candidates: usize,
-    /// The motion of the last committed picture: the next picture's
-    /// collocated picture.
-    collocated: MotionField,
+    /// One stored motion field per shared reference slot. Flat streams keep one.
+    collocated: Vec<MotionField>,
+    collocated_slot: usize,
+    temporal_distances: [u32; 2],
     /// Whether this picture uses temporal candidates
     /// (`ph_temporal_mvp_enabled_flag`).
     temporal: bool,
@@ -310,7 +311,9 @@ impl MotionGrid {
             cells: vec![None; cols * height.div_ceil(GRID_SIZE)],
             history: Vec::with_capacity(5),
             merge_candidates,
-            collocated: MotionField::new(width, height),
+            collocated: vec![MotionField::new(width, height)],
+            collocated_slot: 0,
+            temporal_distances: [1, 1],
             temporal: false,
         }
     }
@@ -328,7 +331,22 @@ impl MotionGrid {
     /// Keep the coded picture's motion as the next picture's collocated
     /// motion (§8.5.2.11), once the picture is final.
     pub(crate) fn commit_motion_field(&mut self) {
-        self.collocated.store(
+        self.store_motion_field(0);
+    }
+
+    /// Allocate only the reference slots the shared temporal structure needs.
+    pub(crate) fn with_slots(mut self, slots: usize) -> Self {
+        self.collocated.resize(slots, self.collocated[0].clone());
+        self
+    }
+
+    pub(crate) fn select_collocated(&mut self, slot: usize, target: u32, source: u32) {
+        self.collocated_slot = slot;
+        self.temporal_distances = [target, source];
+    }
+
+    pub(crate) fn store_motion_field(&mut self, slot: usize) {
+        self.collocated[slot].store(
             self.cells
                 .iter()
                 .map(|cell| cell.and_then(|c| c.mv).map(|mvs| mvs[0])),
@@ -581,8 +599,9 @@ impl MotionGrid {
     /// temporal candidates.
     pub(crate) fn temporal_candidate(&self, block: &Block) -> Option<Mv16> {
         self.temporal
-            .then(|| self.collocated.candidate(block, self.ctu_log2))
+            .then(|| self.collocated[self.collocated_slot].candidate(block, self.ctu_log2))
             .flatten()
+            .and_then(|mv| self.scale_temporal(mv))
     }
 
     /// The collocated vector below and right of `block` alone, if this
@@ -590,8 +609,14 @@ impl MotionGrid {
     /// point).
     pub(crate) fn temporal_corner(&self, block: &Block) -> Option<Mv16> {
         self.temporal
-            .then(|| self.collocated.bottom_right(block, self.ctu_log2))
+            .then(|| self.collocated[self.collocated_slot].bottom_right(block, self.ctu_log2))
             .flatten()
+            .and_then(|mv| self.scale_temporal(mv))
+    }
+
+    fn scale_temporal(&self, mv: Mv16) -> Option<Mv16> {
+        let [target, source] = self.temporal_distances;
+        crate::temporal::scale(mv, target as i32, source as i32).ok()
     }
 
     /// §8.5.2.8-8.5.2.9: the AMVP list from the left (A) and above (B)

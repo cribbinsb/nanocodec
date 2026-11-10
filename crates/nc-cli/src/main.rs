@@ -118,7 +118,7 @@ const USAGE: &str = concat!(
     "       [--rate-change FRAME:KBPS[:PEAK_KBPS[:BUFFER_MS]]]... [--resize FRAME:WxH]...\n",
     "       nanocodec decode --codec av1|h264|hevc|vvc|vp9|av2 --input stream [--output decoded.yuv]\n",
     "                 [--frame-md5 frames.md5] [--film-grain 0|1]   (AV1: 0 = grain-free)\n",
-    "       nanocodec extract --codec av1|av2|h264|hevc --temporal-layers N --max-layer M\n",
+    "       nanocodec extract --codec av1|av2|h264|hevc|vvc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
     "       nanocodec params [--codec av1|h264|hevc|vvc|vp9|av2]"
 );

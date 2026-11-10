@@ -1,5 +1,11 @@
 # Status (updated 2026-11-08)
 
+**VVC temporal layers (2026-11-10):** two- and three-layer hierarchical P
+use the shared engine, including adaptive structures and per-slot TMVP. CLI
+extraction and the temporal-layer conformance runner support VVC. All 30
+operating points across 12 cases match reconstruction in our decoder, VVdeC
+and FFmpeg 8.0.1; see [handoff](handoff/vvc-temporal-layers.md).
+
 **AV1 decoder conformance (2026-11-09, in progress):** target AV1 Main
 8-bit 4:2:0 (as H.264 65/65, VP9 303/303). Suite `tools/ci/av1_conformance.sh`
 over the 176 libaom 8-bit vectors: 171 / 176 (every block size, intra and

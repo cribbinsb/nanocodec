@@ -384,6 +384,8 @@ pub struct VvcBackend {
     inter: bool,
     poc: u8,
     next_poc: u8,
+    temporal_layers: u8,
+    references: crate::references::References,
     lambda: f32,
     dsp: Dsp,
     motion: MotionGrid,
@@ -742,6 +744,8 @@ impl CodecBackend for VvcBackend {
             inter: false,
             poc: 0,
             next_poc: 0,
+            temporal_layers: config.temporal_layers,
+            references: crate::references::References::new(config.temporal_layers),
             lambda: 1.,
             dsp: Dsp::new(),
             motion: MotionGrid::new(
@@ -749,7 +753,8 @@ impl CodecBackend for VvcBackend {
                 geometry.coded_height,
                 ctu_log2,
                 params.tools().merge_candidates,
-            ),
+            )
+            .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
         })
     }
@@ -892,6 +897,9 @@ impl CodecBackend for VvcBackend {
     fn relative_quantizer(&self) -> f32 {
         self.qp as f32 / headers::MAX_QP as f32
     }
+    fn supports_temporal_layers(&self) -> bool {
+        true
+    }
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
     }
@@ -916,6 +924,12 @@ impl CodecBackend for VvcBackend {
         self.contexts =
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         self.begin_block_qp_frame();
+        self.references.begin(plan.references, self.poc, self.inter);
+        self.motion.select_collocated(
+            plan.references.reference.slot,
+            self.references.syntax.distances[0],
+            self.references.collocated_distance(),
+        );
         self.motion.reset(self.temporal_mvp());
         self.current = None;
         self.cached_luma = None;
@@ -1112,8 +1126,13 @@ impl CodecBackend for VvcBackend {
         // POC or replace the collocated motion.
         self.next_poc = self.poc.wrapping_add(1);
         if self.tools.temporal_mvp {
-            self.motion.commit_motion_field();
+            for slot in 0..nc_encoder::reference_slots(self.temporal_layers) {
+                if self.references.plan.refresh.contains(slot) {
+                    self.motion.store_motion_field(slot);
+                }
+            }
         }
+        self.references.commit(self.poc);
         let samples = self.geometry.coded_width * self.geometry.coded_height;
         self.inter_intra_search.commit(self.inter, samples);
         if let Some(classes) = self.sao_search.pending.take() {
@@ -1192,28 +1211,25 @@ impl CodecBackend for VvcBackend {
         slice.extend(coded.into_bytes());
         let mut out = Vec::new();
         if !self.inter {
-            headers::nal(
-                headers::SPS_NUT,
-                &headers::sps(&self.geometry, self.colour, &self.chroma_qp, self.tools),
-                &mut out,
-            );
-            headers::nal(
-                headers::PPS_NUT,
-                &headers::pps(&self.geometry, self.block_qp.is_some()),
-                &mut out,
-            );
+            self.write_parameter_sets(&mut out);
         }
         // Each picture carries the bank it uses, so no picture depends on
         // another's APS (a lost picture never breaks a later one).
         if let Some(bank) = self.alf.signalled.as_ref().filter(|_| alf_enabled) {
-            headers::nal(headers::PREFIX_APS_NUT, &bank.rbsp(ALF_APS_ID), &mut out);
+            headers::temporal_nal(
+                headers::PREFIX_APS_NUT,
+                self.references.plan.position.layer,
+                &bank.rbsp(ALF_APS_ID),
+                &mut out,
+            );
         }
-        headers::nal(
+        headers::temporal_nal(
             if self.inter {
                 headers::TRAIL_NUT
             } else {
                 headers::IDR_N_LP
             },
+            self.references.plan.position.layer,
             &slice,
             &mut out,
         );
@@ -1554,15 +1570,36 @@ impl VvcBackend {
             .map_or_else(|| self.motion.predictors(block), |(_, p)| p)
     }
 
+    /// Parameter sets repeated at every key for independent extraction and recovery.
+    fn write_parameter_sets(&self, out: &mut Vec<u8>) {
+        headers::nal(
+            headers::SPS_NUT,
+            &headers::sps_layered(
+                &self.geometry,
+                self.colour,
+                &self.chroma_qp,
+                self.tools,
+                self.temporal_layers,
+            ),
+            out,
+        );
+        headers::nal(
+            headers::PPS_NUT,
+            &headers::pps(&self.geometry, self.block_qp.is_some()),
+            out,
+        );
+    }
+
     /// The current picture's slice header (with its picture header).
     fn slice_header(&self) -> Vec<u8> {
-        headers::slice(
+        headers::slice_layered(
             self.qp,
             self.inter,
             self.poc,
             self.tools.alf.then(|| self.alf.slice_syntax(ALF_APS_ID)),
             self.block_qp.is_some(),
             self.tools.temporal_mvp.then(|| self.temporal_mvp()),
+            &self.references.syntax,
         )
     }
 

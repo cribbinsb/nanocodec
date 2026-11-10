@@ -1,5 +1,10 @@
 # Experimental H.266 / VVC handoff
 
+**2026-11-10 temporal-layer update:** the encoder now supports the shared two-
+and three-layer structures, including TMVP and substream extraction. See
+[VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
+below describe earlier implementation stages.
+
 ## Gap vs VVenC (vvc-gap, 2026-11-10): where the bits go
 
 Analysis only, no code changes. **Built at d327b15a, before signalled ALF entered Default**

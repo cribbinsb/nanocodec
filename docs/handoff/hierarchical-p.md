@@ -52,6 +52,11 @@ every slot and restart the pattern.
 
 ### Signalling (all strictly standard)
 
+- **VVC**: SPS sublayers/DPB, NAL TemporalId, non-reference picture flags,
+  local RPLs retaining the base picture, and per-slot distance-scaled TMVP.
+  Uses the shared structure and supports CLI extraction; see
+  [VVC temporal-layer handoff](vvc-temporal-layers.md).
+
 - **H.264** (`nc-h264/references.rs`):
   - `nal_ref_idc`: T0 = 2 (as flat P), T1 = 1, top = 0 (no
     `dec_ref_pic_marking`). IDR and parameter sets use 3.

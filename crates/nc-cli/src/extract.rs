@@ -8,7 +8,8 @@
 //! point selection, AV1 §7.18; the sequence header keeps listing every
 //! operating point, which stays valid since the dropped frames refresh no
 //! reference slot the kept ones use), AV2 likewise by the frame OBU's
-//! `temporal_id` (`nc_av2::temporal_unit_layer`).
+//! `temporal_id` (`nc_av2::temporal_unit_layer`). VVC uses NAL `TemporalId`
+//! (`nc_vvc::access_unit_layer`), retaining each kept picture's prefix ALF APS.
 
 use std::fs;
 use std::io::Cursor;
@@ -56,6 +57,7 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
         "av2" => Codec::Av2,
         "h264" => Codec::H264,
         "hevc" => Codec::Hevc,
+        "vvc" => Codec::Vvc,
         other => return Err(format!("unsupported extract codec '{other}'")),
     };
     let temporal_layers = layer("--temporal-layers")?;
@@ -108,10 +110,10 @@ fn layer_of(codec: Codec, unit: &[u8], temporal_layers: u8) -> Result<u8, String
     match codec {
         Codec::H264 => nc_h264::access_unit_layer(unit, temporal_layers),
         Codec::Hevc => nc_hevc::access_unit_layer(unit),
+        Codec::Vvc => nc_vvc::access_unit_layer(unit),
         Codec::Av1 => nc_av1::temporal_unit_layer(unit),
         Codec::Av2 => nc_av2::temporal_unit_layer(unit),
         Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
-        Codec::Vvc => return Err("experimental VVC does not support temporal layers".into()),
     }
     .map_err(|e| e.to_string())
 }
@@ -125,9 +127,10 @@ fn layers(args: &ExtractArgs, input: &[u8]) -> Result<Vec<u8>, String> {
     };
     match args.codec {
         Codec::Av1 | Codec::Av2 => read_ivf(&mut Cursor::new(input), |_, frame| add(frame.packet))?,
-        Codec::H264 | Codec::Hevc => read_annex_b(args.codec, &mut Cursor::new(input), add)?,
+        Codec::H264 | Codec::Hevc | Codec::Vvc => {
+            read_annex_b(args.codec, &mut Cursor::new(input), add)?
+        }
         Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
-        Codec::Vvc => return Err("experimental VVC does not support temporal layers".into()),
     };
     Ok(layers)
 }
@@ -139,7 +142,6 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
     };
     match args.codec {
         Codec::Vp9 => return Err(NO_VP9_LAYERS.into()),
-        Codec::Vvc => return Err("experimental VVC does not support temporal layers".into()),
         Codec::Av1 | Codec::Av2 => {
             let fourcc = ivf_fourcc(args.codec).expect("AV1 and AV2 streams are IVF");
             let mut kept = 0u32;
@@ -160,7 +162,7 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
             let count = IVF_FRAME_COUNT_OFFSET..IVF_FRAME_COUNT_OFFSET + 4;
             output[count].copy_from_slice(&kept.to_le_bytes());
         }
-        Codec::H264 | Codec::Hevc => {
+        Codec::H264 | Codec::Hevc | Codec::Vvc => {
             read_annex_b(args.codec, &mut Cursor::new(input), |unit| {
                 if keep(unit)? {
                     output.extend_from_slice(unit);
@@ -194,5 +196,31 @@ mod tests {
         assert!(matches!(parse(&list).unwrap().action, Action::List));
         assert!(with("3", "3").is_err());
         assert!(with("4", "0").is_err());
+    }
+
+    #[test]
+    fn vvc_extraction_keeps_each_selected_pictures_alf_aps() {
+        let mut packets = Vec::new();
+        for layer in [0, 2, 1, 2] {
+            let mut packet = Vec::new();
+            for kind in [17, 0] {
+                // prefix APS, then TRAIL slice
+                packet.extend_from_slice(&[0, 0, 0, 1, 0, (kind << 3) | (layer + 1), 0x80]);
+            }
+            packets.push(packet);
+        }
+        let args = ExtractArgs {
+            codec: Codec::Vvc,
+            temporal_layers: 3,
+            input: PathBuf::new(),
+            action: Action::List,
+        };
+        let stream = packets.concat();
+        assert_eq!(layers(&args, &stream).unwrap(), [0, 2, 1, 2]);
+        assert_eq!(extract(&args, 0, &stream).unwrap(), packets[0]);
+        assert_eq!(
+            extract(&args, 1, &stream).unwrap(),
+            [packets[0].clone(), packets[2].clone()].concat()
+        );
     }
 }
