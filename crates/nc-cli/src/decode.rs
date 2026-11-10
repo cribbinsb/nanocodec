@@ -258,14 +258,23 @@ fn decode_stream<R: BufRead>(
             let Decoder::Vvc(vvc) = &mut decoder else {
                 unreachable!("VVC decoder for VVC input");
             };
+            let mut write = |picture: Picture| {
+                shown += 1;
+                output(&Shown::whole(picture))
+            };
             read_nal_units(input, |nal| {
                 if let Some(picture) = vvc.push_nal(nal).map_err(|error| error.to_string())? {
-                    shown += 1;
-                    output(&Shown::whole(picture))?;
+                    write(picture)?;
+                }
+                while let Some(picture) = vvc.next_output() {
+                    write(picture)?;
                 }
                 Ok(())
             })?;
             vvc.flush().map_err(|error| error.to_string())?;
+            while let Some(picture) = vvc.next_output() {
+                write(picture)?;
+            }
             0
         }
     };

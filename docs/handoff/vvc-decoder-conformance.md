@@ -1,7 +1,7 @@
 # VVC decoder conformance: 8-bit Main
 
 Worktree `~/nanocodec-data/worktrees/vvc-dec-conformance`, branch
-`vvc-dec-conformance`; current checkpoint rebased onto integration `796367cb`. Target directory
+`vvc-dec-conformance`; own-stream cost baseline is integration `796367cb`. Target directory
 `~/nanocodec-data/targets/vvc-dec-conformance`. Four build jobs maximum;
 `CARGO_BUILD_JOBS=4 BUILD_JOBS=4`. Land only with `tools/dev/land.sh`.
 
@@ -12,13 +12,12 @@ without a material slowdown decoding our streams (the user explicitly allows a v
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by
 other agents and were not changed.
 
-**The objective is NOT complete: current official result is 2/9.**
-CodingToolsSets_A_2 and CodingToolsSets_B_2 match official output MD5 (2 and 9 pictures).
+**The objective is NOT complete: current official result is 5/9 (B work not yet landed).**
+CodingToolsSets_A_2, CodingToolsSets_B_2, QUANT_C_2/QUANT_D_4 and LOSSLESS_A_3 match official output MD5 (117 pictures total).
 General dual-tree intra reconstruction supports CTU32, rectangular DCT-II,
 dependent quantization, all ordinary intra directions, CCLM, joint chroma and
 intra deblocking through shared DSP. All 313 official picture headers parse.
-The other seven streams still need additional coding tools, general B-picture/reference
-management and/or monochrome output. Header acceptance is not a conformance pass.
+The remaining four streams still need additional coding tools and/or monochrome output. Header acceptance is not a conformance pass.
 
 ## Corpus and gate
 
@@ -43,9 +42,9 @@ Reference pixels were streamed directly into MD5, never stored as YUV.
 | 8b420_B_2 | 4:2:0 | 49 | unsupported general coding tools |
 | CodingToolsSets_A_2 | 4:2:0 | 2 | **pass: official MD5** |
 | CodingToolsSets_B_2 | 4:2:0 | 9 | **pass: official MD5** |
-| LOSSLESS_A_3 | 4:2:0 | 100 | unsupported general coding tools |
-| QUANT_C_2 | 4:2:0 | 3 | unsupported general coding tools |
-| QUANT_D_4 | 4:2:0 | 3 | unsupported general coding tools |
+| LOSSLESS_A_3 | 4:2:0 | 100 | **pass: official MD5** |
+| QUANT_C_2 | 4:2:0 | 3 | **pass: official MD5** |
+| QUANT_D_4 | 4:2:0 | 3 | **pass: official MD5** |
 
 The prior baseline failed before picture syntax, at canonical SPS checks or
 APS NAL rejection. The new parser validates headers before rejecting the
@@ -494,3 +493,52 @@ All six own-stream hashes match the frozen baseline; instruction diagnostics:
 
 Candidate SHA-256 `3a254cfcaea126461861ec15c6902af312eab139eda92725f366dfb593bb7a73`; frozen executable
 `nanocodec-after--tunit`, reports `tunit-own-guard.json` / `tunit-key-guard.json`.
+
+## General B-picture work (in progress)
+
+The public decoder/CLI now pass **5/9** official streams: CodingToolsSets_A/B, LOSSLESS_A_3
+and QUANT_C_2/QUANT_D_4 (`bidir-conformance.json` in the scratch evidence directory).
+All three QUANT_D pictures match independently captured reference hashes. Its
+POC2 unfiltered reconstruction also matches all 11,999 reference regions; POC1
+matches 393 regions. General pictures now retain both reference lists and
+collocated motion; streaming output drains in display order, following the
+existing HEVC `next_output`/`flush` pattern. Canonical own streams keep their
+existing decoder path.
+
+B/P/I context initialization, affine and translational AMVP, spatial/history/
+temporal merge, MMVD, BCW, CIIP, geometric blending and subblock temporal motion
+reuse the existing vector/model, shared interpolation and weighted-prediction
+kernels. General CU/TU reconstruction remains in the existing decoder modules.
+The shared DSP adds unclipped 14-bit interpolation and geometric weight blending.
+
+LOSSLESS_A_3 passes all 100 pictures after retaining motion metadata for inactive
+RPL entries that become collocated references in later pictures. The four
+8b400/8b420 streams still reject unsupported tools. The B changes are awaiting the complete landing checks. Own-stream instruction
+diagnostics below cover the rebased candidate.
+
+QUANT_C also matches all three per-picture reference hashes and all 33,971 /
+36,785 unfiltered B reconstruction regions. Its fixes preserve both inherited
+affine directional slots when they come from one CU, and ignore inherited BCW
+for CIIP's inter average. Both are covered by downloaded-corpus regressions;
+the affine ordering also has a small independent unit regression.
+
+Current host checks: 115 DSP unit tests, 61 VVC unit tests and 12 VVC integration
+tests pass (`b-unit-tests.log`); downloaded QUANT_C/D reference checks pass.
+
+All six frozen own-stream hashes remain exact. The shared streamed point engine
+also gates the four three-picture streams against both reference decoders.
+Whole-process Callgrind instruction diagnostics against the same baseline:
+
+| Check | B-picture candidate | Change |
+| --- | ---: | ---: |
+| static_chirla_s000c3_360p / 22 | 186,285,025 | +0.1081% |
+| static_chirla_s000c3_360p / 48 | 57,342,765 | +0.0830% |
+| pan_jaad_0117_360p / 22 | 261,970,728 | +0.0560% |
+| pan_jaad_0117_360p / 48 | 57,502,493 | +0.0514% |
+| key / 22 | 144,352,199 | +0.0633% |
+| key / 48 | 42,253,914 | +0.1149% |
+
+Candidate SHA-256 `6d7a9ac00193287ea1edfb9590d68b1693f9cb2cb5b4b51abad0ee8596912f00`;
+frozen executable `nanocodec-after--bidir`, reports `bidir-own-guard.json` /
+`bidir-key-guard.json`, complete log `bidir-validation.log`. These are instruction
+counts, not timing benchmarks. The 5/9 public result is `bidir-conformance.json`.

@@ -549,3 +549,12 @@ Matrix prediction and multiple-reference-line equations in `vvc_intra/` and
 inverse transform skip in `codec_txfm/vvc_inverse.rs` use `MatrixIntraPrediction`,
 `IntraPrediction` and `Quant` as references. The small prepared-reference MIP/MRL
 fixtures were captured from that decoder, as was the lossless intra picture hash.
+
+The general B-picture contexts, both-list merge/AMVP/affine/MMVD/temporal motion,
+CIIP and geometric prediction, reference/output ordering and deblocking control
+in `crates/nc-vvc/src/decoder_blocks/` and `decoder_dpb.rs` use the same pinned
+BSD-Clear VVdeC `Contexts`, `CABACReader`, `UnitTools`, `InterPrediction`,
+`LoopFilter` and `DecLib` references. Shared high-precision interpolation in
+`crates/nc-dsp/src/mc/precision.rs` and geometric weights in `vvc_geo.rs` follow
+`InterpolationFilter` and `Rom`. Independent coefficient, motion, mask and
+picture fingerprints are captured test evidence; no reference decoder is linked.

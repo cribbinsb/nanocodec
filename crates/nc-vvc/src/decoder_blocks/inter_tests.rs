@@ -42,15 +42,15 @@ fn official_predicted_syntax() {
                 derive_motion(
                     &mut units,
                     p.dimensions.map(|v| v as usize),
-                    s.ctu_log2,
-                    s.tools.parallel_merge_log2,
-                    &references,
-                    s.tools.max_merge,
+                    s,
+                    &header,
+                    [&references, &[]],
+                    None,
                 )
                 .unwrap();
                 record_units(&mut trace, &units, frames);
-                let (_, pocs) = dpb.prepare(previous.take(), s, &header, kind).unwrap();
-                let references = dpb.pictures(&pocs);
+                let (_, pocs) = dpb.prepare(previous.take(), s, &header, kind, 1).unwrap();
+                let references = pocs.each_ref().map(|list| dpb.pictures(list));
                 let dsp = nc_dsp::Dsp::new();
                 inverse_residuals(&mut units, s, &header, &dsp);
                 let mut reconstructed = reconstruct(
@@ -58,7 +58,7 @@ fn official_predicted_syntax() {
                     s,
                     p.dimensions.map(|v| v as usize),
                     header.picture.joint_sign,
-                    &references,
+                    [&references[0], &references[1]],
                     &dsp,
                 )
                 .unwrap();
@@ -208,7 +208,7 @@ fn compare_filtered(picture: &nc_common::Picture, frame: usize) {
 
 fn record_units(trace: &mut String, units: &[Unit], frames: usize) {
     for unit in units {
-        if let Some(m) = unit.motion {
+        if let Some(m) = unit.motion.and_then(|m| m.lists[0]) {
             writeln!(
                 trace,
                 "NC_MOTION {frames} {} {} {} {} {} {} {}",

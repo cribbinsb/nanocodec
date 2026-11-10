@@ -40,7 +40,19 @@ pub(crate) fn apply(
                     let at = (y >> 2) * stride + (x >> 2);
                     let p = &blocks[grid[channel][at - if horizontal { stride } else { 1 }]];
                     let q = &blocks[grid[channel][at]];
-                    if std::ptr::eq(p, q) {
+                    let transform_edge = !std::ptr::eq(p, q);
+                    let cu_origin = if horizontal {
+                        q.unit.node.y
+                    } else {
+                        q.unit.node.x
+                    };
+                    let affine = q.unit.affine_models.iter().any(Option::is_some)
+                        || !q.unit.subblocks.is_empty();
+                    if !(transform_edge
+                        || (channel == 0
+                            && affine
+                            && (perpendicular - cu_origin).is_multiple_of(8)))
+                    {
                         continue;
                     }
                     let sizes = [p, q].map(|u| {
@@ -50,7 +62,7 @@ pub(crate) fn apply(
                             u.transform.block.width()
                         }
                     });
-                    let strength = strength(p, q, plane as usize);
+                    let strength = strength(p, q, plane as usize, (x, y), horizontal, header);
                     if strength == 0
                         || (channel == 1 && strength == 1 && sizes.iter().any(|&size| size < 16))
                     {
@@ -77,16 +89,9 @@ pub(crate) fn apply(
                         + 2)
                         >> 2;
                     if channel == 0 {
-                        let lengths = if sizes.contains(&4) {
-                            [1, 1]
-                        } else {
-                            [
-                                if sizes[0] >= 32 && !boundary { 7 } else { 3 },
-                                if sizes[1] >= 32 { 7 } else { 3 },
-                            ]
-                        };
+                        let lengths = luma_lengths(p, q, perpendicular, horizontal, boundary);
                         let mut edge = gather::<4, 16>(picture, plane, (x, y), horizontal);
-                        if lengths == [1, 1] {
+                        if lengths[0] < 3 {
                             nc_dsp::vvc_deblock_luma(&mut edge, beta, tc, lengths);
                         } else {
                             dsp.vvc_deblock_luma(&mut edge, beta, tc, lengths);
@@ -160,7 +165,14 @@ fn store<const L: usize, const W: usize>(
 }
 
 // H.266 §8.8.3: intra edges, coded residuals, then reference/motion changes.
-fn strength(p: &EdgeBlock<'_>, q: &EdgeBlock<'_>, plane: usize) -> i32 {
+fn strength(
+    p: &EdgeBlock<'_>,
+    q: &EdgeBlock<'_>,
+    plane: usize,
+    (x, y): (usize, usize),
+    horizontal: bool,
+    header: &SliceHeader,
+) -> i32 {
     if p.unit.inter.is_none() || q.unit.inter.is_none() {
         let channel = usize::from(plane != 0);
         return if p.unit.bdpcm[channel] != 0 && q.unit.bdpcm[channel] != 0 {
@@ -169,19 +181,30 @@ fn strength(p: &EdgeBlock<'_>, q: &EdgeBlock<'_>, plane: usize) -> i32 {
             2
         };
     }
-    if [p, q].iter().any(|unit| {
-        !unit.transform.levels[plane].is_empty() || (plane != 0 && unit.transform.joint != 0)
-    }) {
+    if [p, q]
+        .iter()
+        .any(|u| matches!(u.unit.inter, Some(super::Inter::Ciip(_))))
+    {
+        return 2;
+    }
+    if !std::ptr::eq(p, q)
+        && [p, q].iter().any(|unit| {
+            !unit.transform.levels[plane].is_empty() || (plane != 0 && unit.transform.joint != 0)
+        })
+    {
         return 1;
     }
     if plane == 0
-        && let (Some(p), Some(q)) = (p.unit.motion, q.unit.motion)
+        && let (Some(p), Some(q)) = (
+            super::motion::at(
+                p.unit,
+                x - usize::from(!horizontal),
+                y - usize::from(horizontal),
+            ),
+            super::motion::at(q.unit, x, y),
+        )
     {
-        return i32::from(
-            p.reference != q.reference
-                || (p.vector.x - q.vector.x).abs() >= 8
-                || (p.vector.y - q.vector.y).abs() >= 8,
-        );
+        return motion_strength(p, q, header);
     }
     0
 }
@@ -207,4 +230,77 @@ fn edge_grid(blocks: &[EdgeBlock<'_>], stride: usize, height: usize) -> [Vec<usi
         }
     }
     grid
+}
+
+fn motion_strength(
+    p: super::motion::Motion,
+    q: super::motion::Motion,
+    header: &SliceHeader,
+) -> i32 {
+    let describe = |motion: super::motion::Motion| {
+        std::array::from_fn::<_, 2, _>(|list| {
+            motion.lists[list].map(|v| {
+                let reference = &header.references[list].entries[usize::from(v.reference)];
+                (reference, v.vector)
+            })
+        })
+    };
+    let (p, q) = (describe(p), describe(q));
+    let same =
+        |p: Option<(&crate::decoder_headers::ReferenceEntry, crate::motion::Mv16)>,
+         q: Option<(&crate::decoder_headers::ReferenceEntry, crate::motion::Mv16)>| match (
+            p, q,
+        ) {
+            (Some((pr, p)), Some((qr, q))) => {
+                pr == qr && (p.x - q.x).abs() < 8 && (p.y - q.y).abs() < 8
+            }
+            (None, None) => true,
+            _ => false,
+        };
+    i32::from(!((same(p[0], q[0]) && same(p[1], q[1])) || (same(p[0], q[1]) && same(p[1], q[0]))))
+}
+
+fn luma_lengths(
+    p: &EdgeBlock<'_>,
+    q: &EdgeBlock<'_>,
+    position: usize,
+    horizontal: bool,
+    boundary: bool,
+) -> [usize; 2] {
+    let size = |u: &EdgeBlock<'_>| {
+        if horizontal {
+            u.transform.block.height()
+        } else {
+            u.transform.block.width()
+        }
+    };
+    if std::ptr::eq(p, q) {
+        let origin = if horizontal {
+            q.transform.block.y
+        } else {
+            q.transform.block.x
+        };
+        let distance = (position - origin).min(origin + size(q) - position);
+        return [if distance <= 4 {
+            1
+        } else if distance <= 8 {
+            2
+        } else {
+            3
+        }; 2];
+    }
+    if size(p) == 4 || size(q) == 4 {
+        return [1, 1];
+    }
+    [p, q].map(|unit| {
+        if size(unit) < 32 || (boundary && std::ptr::eq(unit, p)) {
+            3
+        } else if unit.unit.affine_models.iter().any(Option::is_some)
+            || !unit.unit.subblocks.is_empty()
+        {
+            5
+        } else {
+            7
+        }
+    })
 }

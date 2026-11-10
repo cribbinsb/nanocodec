@@ -1,6 +1,7 @@
 //! H.266 §9.3 rectangular residuals and dependent-quantization state transitions.
 //! Shares the existing CABAC engine and ordinary coefficient context banks.
 //! Additional state contexts follow BSD-Clear `VVdeC` (`THIRD_PARTY.md`).
+use super::initialization::bank;
 use crate::{coeff_contexts::CoeffContexts, contexts::Context, decoder_cabac::Reader};
 use nc_common::decode::{DecodeError, Result};
 
@@ -12,43 +13,52 @@ pub(super) struct Models {
     extra_significance: [[[Context; 12]; 2]; 2],
 }
 impl Models {
-    pub fn new(qp: u32, inter: bool) -> Self {
-        let bank = |intra: &[u8], predicted: &[u8], windows: &[u8]| {
-            let mut bank = [Context::UNUSED; 12];
-            for ((destination, &value), &window) in bank
-                .iter_mut()
-                .zip(if inter { predicted } else { intra })
-                .zip(windows)
-            {
-                *destination = Context::new(value, window, qp);
-            }
-            bank
-        };
+    pub fn new(qp: u32, kind: u8) -> Self {
         Self {
-            common: CoeffContexts::new(qp, inter),
+            common: super::initialization::coefficients(qp, kind),
             extra_significance: [
                 [
                     bank(
-                        &[11, 38, 46, 54, 27, 39, 39, 39, 44, 39, 39, 39],
-                        &[19, 38, 38, 46, 34, 54, 54, 39, 6, 39, 39, 39],
-                        &[9, 13, 8, 8, 8, 8, 8, 5, 8, 0, 0, 0],
+                        [
+                            [26, 45, 53, 46, 49, 54, 61, 39, 35, 39, 39, 39],
+                            [19, 38, 38, 46, 34, 54, 54, 39, 6, 39, 39, 39],
+                            [11, 38, 46, 54, 27, 39, 39, 39, 44, 39, 39, 39],
+                        ],
+                        [9, 13, 8, 8, 8, 8, 8, 5, 8, 0, 0, 0],
+                        qp,
+                        kind,
                     ),
                     bank(
-                        &[18, 39, 39, 39, 27, 39, 39, 39, 0, 39, 39, 39],
-                        &[19, 39, 54, 39, 19, 39, 39, 39, 56, 39, 39, 39],
-                        &[8, 8, 8, 8, 8, 0, 4, 4, 0, 0, 0, 0],
+                        [
+                            [19, 54, 39, 39, 50, 39, 39, 39, 0, 39, 39, 39],
+                            [19, 39, 54, 39, 19, 39, 39, 39, 56, 39, 39, 39],
+                            [18, 39, 39, 39, 27, 39, 39, 39, 0, 39, 39, 39],
+                        ],
+                        [8, 8, 8, 8, 8, 0, 4, 4, 0, 0, 0, 0],
+                        qp,
+                        kind,
                     ),
                 ],
                 [
                     bank(
-                        &[19, 46, 38, 39, 52, 39, 39, 39],
-                        &[35, 45, 53, 54, 44, 39, 39, 39],
-                        &[8, 12, 12, 8, 4, 0, 0, 0],
+                        [
+                            [34, 45, 38, 31, 58, 39, 39, 39],
+                            [35, 45, 53, 54, 44, 39, 39, 39],
+                            [19, 46, 38, 39, 52, 39, 39, 39],
+                        ],
+                        [8, 12, 12, 8, 4, 0, 0, 0],
+                        qp,
+                        kind,
                     ),
                     bank(
-                        &[11, 39, 39, 39, 19, 39, 39, 39],
-                        &[34, 38, 62, 39, 26, 39, 39, 39],
-                        &[8, 8, 8, 8, 4, 0, 0, 0],
+                        [
+                            [34, 38, 54, 39, 41, 39, 39, 39],
+                            [34, 38, 62, 39, 26, 39, 39, 39],
+                            [11, 39, 39, 39, 19, 39, 39, 39],
+                        ],
+                        [8, 8, 8, 8, 4, 0, 0, 0],
+                        qp,
+                        kind,
                     ),
                 ],
             ],
@@ -497,7 +507,7 @@ mod tests {
                         // Deliberately bypass the square fast-path delegation.
                         let actual = read_general(
                             &mut reader,
-                            &mut Models::new(37, inter),
+                            &mut Models::new(37, if inter { 1 } else { 2 }),
                             side,
                             side,
                             channel,

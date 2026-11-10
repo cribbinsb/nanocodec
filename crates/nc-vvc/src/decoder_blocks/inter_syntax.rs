@@ -2,13 +2,36 @@
 use super::{Constraint, DecodeError, Parser, Reader, Result, Unit};
 
 #[derive(Debug, Clone, Copy)]
+pub(super) struct Prediction {
+    pub reference: u8,
+    pub mvp: bool,
+    pub mvd: [[i32; 2]; 3],
+}
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Inter {
     Merge(u8),
-    Amvp {
-        reference: u8,
-        mvp: bool,
-        mvd: [i32; 2],
+    Subblock(u8),
+    Mmvd {
+        base: u8,
+        step: u8,
+        direction: u8,
     },
+    Ciip(u8),
+    Geometric {
+        split: u8,
+        indices: [u8; 2],
+    },
+    Amvp {
+        lists: [Option<Prediction>; 2],
+        points: u8,
+        precision: u8,
+        weight: u8,
+    },
+}
+impl Inter {
+    pub fn affine(self) -> bool {
+        matches!(self, Self::Subblock(_) | Self::Amvp { points: 2.., .. })
+    }
 }
 impl Parser<'_> {
     pub(super) fn prediction(
@@ -46,38 +69,43 @@ impl Parser<'_> {
             return Ok(true);
         }
         unit.inter = Some(if unit.skip || r.bin(&mut self.contexts.merge)? {
-            let maximum = self.sequence.tools.max_merge;
-            let mut index = 0;
-            if maximum > 1 && r.bin(&mut self.contexts.merge_idx)? {
-                index = 1;
-                while index + 1 < maximum && r.bypass()? {
-                    index += 1;
-                }
-            }
-            Inter::Merge(index)
+            self.merge_syntax(r, unit)?
         } else {
-            let count = self.header.active[0];
-            if count == 0 {
-                return Err(DecodeError::Malformed("VVC empty active P reference list"));
-            }
-            let mut reference = 0;
-            if count > 1 && r.bin(&mut self.ref_index[0])? {
-                reference = 1;
-                if count > 2 && r.bin(&mut self.ref_index[1])? {
-                    reference = 2;
-                    while reference + 1 < count && r.bypass()? {
-                        reference += 1;
-                    }
-                }
-            }
-            let mvd = crate::decoder_syntax::read_mvd(r, &mut self.contexts)?;
-            let mvp = r.bin(&mut self.contexts.mvp)?;
-            Inter::Amvp {
-                reference,
-                mvp,
-                mvd,
-            }
+            self.amvp_syntax(r, unit)?
         });
+        if matches!(unit.inter, Some(Inter::Ciip(_))) {
+            unit.ciip_weight = 1 + [
+                self.neighbour(n.x.wrapping_sub(1), n.y + n.height - 1, 0),
+                self.neighbour(n.x + n.width - 1, n.y.wrapping_sub(1), 0),
+            ]
+            .into_iter()
+            .filter(|u| u.is_some_and(|u| u.inter.is_none()))
+            .count() as u8;
+        }
         Ok(false)
     }
+    pub(super) fn affine_context(&self, unit: &Unit) -> usize {
+        let n = unit.node;
+        [
+            self.neighbour(n.x.wrapping_sub(1), n.y, 0),
+            self.neighbour(n.x, n.y.wrapping_sub(1), 0),
+        ]
+        .into_iter()
+        .filter(|u| u.and_then(|u| u.inter).is_some_and(Inter::affine))
+        .count()
+    }
+}
+
+pub(super) fn index(r: &mut Reader<'_>, context: &mut super::Context, count: u8) -> Result<u8> {
+    if count == 0 {
+        return Err(DecodeError::Malformed("VVC empty candidate list"));
+    }
+    let mut index = 0;
+    if count > 1 && r.bin(context)? {
+        index = 1;
+        while index + 1 < count && r.bypass()? {
+            index += 1;
+        }
+    }
+    Ok(index)
 }

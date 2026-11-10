@@ -1,16 +1,27 @@
 //! H.266 intra and predicted coding trees, using the shared CABAC and intra-mode syntax.
 //! General-tree syntax follows BSD-Clear `VVdeC`; see `THIRD_PARTY.md`.
 mod cclm;
+mod ciip;
 mod coeff;
 mod deblock;
 pub(super) use deblock::apply as deblock;
 mod reconstruct;
 mod references;
 pub(super) use reconstruct::reconstruct;
+mod affine_motion;
+mod amvp_syntax;
+mod initialization;
+mod inter_models;
+mod inter_prediction;
 mod inter_syntax;
 mod intra_syntax;
+mod merge_syntax;
 mod motion;
+mod motion_candidates;
+mod motion_refine;
+mod temporal;
 pub(super) use motion::derive as derive_motion;
+pub(crate) use temporal::{Field as MotionField, Temporal};
 mod transform;
 mod transform_units;
 use transform_units::Transform;
@@ -41,7 +52,11 @@ pub(super) struct Unit {
     combined: bool,
     inter: Option<Inter>,
     motion: Option<motion::Motion>,
+    affine_models: [Option<crate::affine::Model>; 2],
+    geometric: Option<[motion::Motion; 2]>,
+    subblocks: Vec<motion::Motion>,
     skip: bool,
+    ciip_weight: u8,
     bdpcm: [u8; 2],
     mip: Option<(u8, bool)>,
     reference_line: u8,
@@ -64,6 +79,7 @@ struct Parser<'a> {
     joint: [Context; 3],
     constraint: [Context; 2],
     ref_index: [Context; 2],
+    inter_models: inter_models::Models,
 }
 
 /// Decode supported general I/P syntax before reconstruction. Unsupported tools
@@ -74,18 +90,13 @@ pub(super) fn parse(
     p: &PictureParameters,
     h: &SliceHeader,
 ) -> Result<Vec<Unit>> {
-    if h.kind == 0
-        || h.cabac_init
-        || (h.kind != 2
-            && (s.tools.temporal_mvp
-                || s.tools.affine
-                || s.tools.amvr
-                || s.tools.mmvd
-                || s.tools.ciip
-                || s.tools.gpm
-                || s.tools.sbt
-                || s.tools.weighted.contains(&true)
-                || s.tools.wraparound))
+    if h.kind != 2
+        && (s.tools.sbt
+            || s.tools.weighted.contains(&true)
+            || s.tools.wraparound
+            || !h.picture.motion.bdof_disabled
+            || !h.picture.motion.dmvr_disabled
+            || !h.picture.motion.prof_disabled)
         || !h.picture.output
         || h.picture.gdr
         || !s.tools.ladf.is_empty()
@@ -116,6 +127,11 @@ pub(super) fn parse(
     let cells = stride * dimensions[1].div_ceil(4);
     let qp = h.qp as u32;
     let inter = h.kind != 2;
+    let init_kind = if h.cabac_init && inter {
+        1 - h.kind
+    } else {
+        h.kind
+    };
     let mut parser = Parser {
         sequence: s,
         header: h,
@@ -123,23 +139,20 @@ pub(super) fn parse(
         stride,
         grid: [vec![None; cells], vec![None; cells]],
         units: Vec::new(),
-        contexts: Contexts::new(qp, inter),
-        trees: tree::Models::new(qp, inter),
-        coefficients: coeff::Models::new(qp, inter),
-        intra_models: intra_syntax::Models::new(qp, inter),
-        constraint: [Context::new(25, 1, qp), Context::new(12, 0, qp)],
-        ref_index: [Context::new(20, 0, qp), Context::new(35, 4, qp)],
-        cclm: [
-            Context::new(if inter { 34 } else { 59 }, 4, qp),
-            Context::new(27, 9, qp),
-        ],
-        joint: std::array::from_fn(|i| {
-            Context::new(
-                (if inter { [27, 36, 45] } else { [12, 21, 35] })[i],
-                [1, 1, 0][i],
-                qp,
-            )
-        }),
+        contexts: initialization::contexts(qp, init_kind),
+        inter_models: inter_models::Models::new(qp, init_kind),
+        trees: tree::Models::new(qp, init_kind),
+        coefficients: coeff::Models::new(qp, init_kind),
+        intra_models: intra_syntax::Models::new(qp, init_kind),
+        constraint: initialization::bank([[25, 20], [25, 12], [35, 35]], [1, 0], qp, init_kind),
+        ref_index: initialization::bank([[5, 35], [20, 35], [35, 35]], [0, 4], qp, init_kind),
+        cclm: initialization::bank([[26, 27], [34, 27], [59, 27]], [4, 9], qp, init_kind),
+        joint: initialization::bank(
+            [[42, 43, 52], [27, 36, 45], [12, 21, 35]],
+            [1, 1, 0],
+            qp,
+            init_kind,
+        ),
     };
     let mut reader = Reader::new(
         bytes
@@ -300,3 +313,6 @@ mod inter_tests;
 
 #[cfg(test)]
 mod extended_tests;
+
+#[cfg(test)]
+mod b_reconstruction_tests;

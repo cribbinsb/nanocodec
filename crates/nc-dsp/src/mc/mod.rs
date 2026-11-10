@@ -57,6 +57,7 @@
 
 #[allow(unsafe_code)]
 pub(crate) mod generic;
+mod precision;
 pub(crate) mod scalar;
 
 #[cfg(target_arch = "x86_64")]

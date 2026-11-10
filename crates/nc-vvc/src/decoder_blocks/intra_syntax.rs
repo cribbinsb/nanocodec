@@ -1,5 +1,6 @@
 //! General intra tools and transform-skip flags (§7.3.11), sharing ordinary MPM syntax.
 //! Contexts and conditional syntax checked against BSD-Clear `VVdeC`.
+use super::initialization::bank;
 use super::{Context, DecodeError, Parser, Reader, Result, Split, Transform, Unit, intra};
 
 pub(super) struct Models {
@@ -10,24 +11,26 @@ pub(super) struct Models {
     bdpcm_cbf: [Context; 3],
 }
 impl Models {
-    pub fn new(qp: u32, inter: bool) -> Self {
-        let bank = |intra: [u8; 4], predicted: [u8; 4], windows: [u8; 4]| {
-            std::array::from_fn(|i| {
-                Context::new(if inter { predicted[i] } else { intra[i] }, windows[i], qp)
-            })
-        };
+    pub fn new(qp: u32, kind: u8) -> Self {
         Self {
-            bdpcm: bank([19, 35, 1, 27], [40, 36, 0, 13], [1, 4, 1, 0]),
-            mip: bank([33, 49, 50, 25], [41, 57, 58, 26], [9, 10, 9, 6]),
-            reference_line: [
-                Context::new(25, 5, qp),
-                Context::new(if inter { 58 } else { 60 }, 8, qp),
-            ],
-            skip: [Context::new(25, 1, qp), Context::new(9, 1, qp)],
+            bdpcm: bank(
+                [[19, 21, 0, 28], [40, 36, 0, 13], [19, 35, 1, 27]],
+                [1, 4, 1, 0],
+                qp,
+                kind,
+            ),
+            mip: bank(
+                [[56, 57, 50, 26], [41, 57, 58, 26], [33, 49, 50, 25]],
+                [9, 10, 9, 6],
+                qp,
+                kind,
+            ),
+            reference_line: bank([[25, 59], [25, 58], [25, 60]], [5, 8], qp, kind),
+            skip: bank([[25, 17], [25, 9], [25, 9]], [1, 1], qp, kind),
             bdpcm_cbf: [
-                Context::new(if inter { 5 } else { 12 }, 1, qp),
-                Context::new(if inter { 28 } else { 21 }, 0, qp),
-                Context::new(if inter { 45 } else { 36 }, 0, qp),
+                bank::<1, 1>([[6], [5], [12]], [1], qp, kind)[0],
+                bank::<1, 1>([[37], [28], [21]], [0], qp, kind)[0],
+                bank::<1, 1>([[45], [45], [36]], [0], qp, kind)[0],
             ],
         }
     }

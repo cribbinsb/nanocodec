@@ -14,13 +14,14 @@ pub(crate) fn reconstruct(
     sequence: &Sequence,
     dimensions: [usize; 2],
     joint_sign: bool,
-    references: &[&Picture],
+    references: [&[&Picture]; 2],
     dsp: &Dsp,
 ) -> Result<Picture> {
     let mut picture = Picture::new(dimensions[0], dimensions[1], 0)
         .map_err(|_| DecodeError::Malformed("VVC picture dimensions"))?;
     let mut available = Availability::new(dimensions);
     for unit in units {
+        let ciip = super::ciip::prepare(unit, &picture, &available, dsp);
         for transform in &unit.transforms {
             let mut mixed = [Vec::new(), Vec::new()];
             if transform.joint != 0 {
@@ -56,6 +57,14 @@ pub(crate) fn reconstruct(
                     references,
                     dsp,
                 );
+                super::ciip::blend(
+                    unit,
+                    transform.block,
+                    index,
+                    &ciip[index],
+                    &mut prediction,
+                    dsp,
+                );
                 let residual = if transform.joint != 0 && index != 0 {
                     &mixed[index - 1]
                 } else {
@@ -76,37 +85,6 @@ pub(crate) fn reconstruct(
     Ok(picture)
 }
 
-// Shared interpolation accepts blocks of at least four samples. Predicting a
-// padded chroma block preserves the requested samples and its filter support.
-fn inter_prediction(
-    dsp: &Dsp,
-    reference: &nc_common::Plane,
-    position: (usize, usize),
-    size: (usize, usize),
-    vector: crate::motion::Mv16,
-    luma: bool,
-    out: &mut [u8],
-) {
-    let predict = if luma {
-        crate::inter::predict_luma
-    } else {
-        crate::inter::predict_chroma
-    };
-    if size.0 >= 4 && size.1 >= 4 {
-        predict(dsp, reference, position, size, vector, out);
-    } else {
-        let padded = (size.0.max(4), size.1.max(4));
-        let mut samples = vec![0; padded.0 * padded.1];
-        predict(dsp, reference, position, padded, vector, &mut samples);
-        for (dest, source) in out
-            .chunks_exact_mut(size.0)
-            .zip(samples.chunks_exact(padded.0))
-        {
-            dest.copy_from_slice(&source[..size.0]);
-        }
-    }
-}
-
 fn predict(
     unit: &Unit,
     block: nc_encoder::Block,
@@ -114,7 +92,7 @@ fn predict(
     picture: &Picture,
     available: &Availability,
     sequence: &Sequence,
-    references: &[&Picture],
+    references: [&[&Picture]; 2],
     dsp: &Dsp,
 ) -> Vec<u8> {
     let plane = [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V][index];
@@ -132,17 +110,8 @@ fn predict(
         unit.chroma_mode
     };
     let mut prediction = vec![0; width * height];
-    if let Some(motion) = unit.motion {
-        let reference = references[usize::from(motion.reference)].plane(plane);
-        inter_prediction(
-            dsp,
-            reference,
-            (x, y),
-            (width, height),
-            motion.vector,
-            index == 0,
-            &mut prediction,
-        );
+    if unit.motion.is_some() {
+        super::inter_prediction::predict_unit(dsp, references, unit, plane, block, &mut prediction);
     } else if index == 0 && unit.reference_line != 0 {
         let refs = References::gather_mrl(
             picture,

@@ -119,3 +119,6 @@ pub use vvc_alf::{
     VVC_ALF_MAX_GROUP_SUM, VVC_ALF_REACH, VVC_ALF_SAMPLE_LANES, VVC_ALF_SAMPLE_STEP,
     VVC_ALF_SAMPLES, VVC_ALF_TAP_OFFSETS, VVC_ALF_TAPS, VVC_ALF_TRANSPOSES, vvc_alf_gram_index,
 };
+
+mod vvc_geo;
+pub use vvc_geo::VvcGeometric;

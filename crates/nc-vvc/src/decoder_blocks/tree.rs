@@ -1,5 +1,6 @@
 //! H.266 §6.4.1 / §9.3 coding-tree split availability and context selection.
 //! Normative decisions checked against BSD-Clear `VVdeC`, with decoder-local state.
+use super::initialization::bank;
 use crate::{contexts::Context, decoder_cabac::Reader};
 use nc_common::decode::Result;
 
@@ -216,49 +217,44 @@ pub(super) struct Models {
     binary: [Context; 4],
 }
 impl Models {
-    pub fn new(qp: u32, inter: bool) -> Self {
-        let init = |value, window| Context::new(value, window, qp);
+    pub fn new(qp: u32, kind: u8) -> Self {
         Self {
-            split: std::array::from_fn(|i| {
-                init(
-                    (if inter {
-                        [11, 35, 53, 12, 6, 30, 13, 15, 31]
-                    } else {
-                        [19, 28, 38, 27, 29, 38, 20, 30, 31]
-                    })[i],
-                    [12, 13, 8, 8, 13, 12, 5, 9, 9][i],
-                )
-            }),
-            quad: std::array::from_fn(|i| {
-                init(
-                    (if inter {
-                        [20, 14, 23, 18, 19, 6]
-                    } else {
-                        [27, 6, 15, 25, 19, 37]
-                    })[i],
-                    [0, 8, 8, 12, 12, 8][i],
-                )
-            }),
-            direction: std::array::from_fn(|i| {
-                init(
-                    (if inter {
-                        [43, 35, 37, 34, 52]
-                    } else {
-                        [43, 42, 29, 27, 44]
-                    })[i],
-                    [9, 8, 9, 8, 5][i],
-                )
-            }),
-            binary: std::array::from_fn(|i| {
-                init(
-                    (if inter {
-                        [43, 37, 21, 22]
-                    } else {
-                        [36, 45, 36, 45]
-                    })[i],
-                    [12, 13, 12, 13][i],
-                )
-            }),
+            split: bank(
+                [
+                    [18, 27, 15, 18, 28, 45, 26, 7, 23],
+                    [11, 35, 53, 12, 6, 30, 13, 15, 31],
+                    [19, 28, 38, 27, 29, 38, 20, 30, 31],
+                ],
+                [12, 13, 8, 8, 13, 12, 5, 9, 9],
+                qp,
+                kind,
+            ),
+            quad: bank(
+                [
+                    [26, 36, 38, 18, 34, 21],
+                    [20, 14, 23, 18, 19, 6],
+                    [27, 6, 15, 25, 19, 37],
+                ],
+                [0, 8, 8, 12, 12, 8],
+                qp,
+                kind,
+            ),
+            direction: bank(
+                [
+                    [43, 42, 37, 42, 44],
+                    [43, 35, 37, 34, 52],
+                    [43, 42, 29, 27, 44],
+                ],
+                [9, 8, 9, 8, 5],
+                qp,
+                kind,
+            ),
+            binary: bank(
+                [[28, 29, 28, 29], [43, 37, 21, 22], [36, 45, 36, 45]],
+                [12, 13, 12, 13],
+                qp,
+                kind,
+            ),
         }
     }
     pub fn read(

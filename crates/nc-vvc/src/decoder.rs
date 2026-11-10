@@ -64,8 +64,9 @@ impl Decoder {
 
     /// Feed one NAL without its Annex-B start code. Metadata emits no picture.
     ///
-    /// This currently accepts the same single-slice I/P subset as `decode`;
-    /// unsupported picture types and multi-slice syntax still fail explicitly.
+    /// General single-slice pictures are reordered using the SPS DPB limits.
+    /// Call `next_output` after each NAL and after `flush` to drain additional
+    /// pictures. Unsupported coding tools and multi-slice syntax fail explicitly.
     /// # Errors
     /// Rejects malformed metadata, oversized pending headers and unsupported NALs.
     pub fn push_nal(&mut self, nal: &[u8]) -> Result<Option<Picture>> {
@@ -117,14 +118,31 @@ impl Decoder {
         parameters.clear();
         self.pending = parameters;
         result?;
-        self.output().map(Some)
+        let picture = self.output()?;
+        if let Some(references) = &mut self.general_references {
+            references.queue_output(picture);
+            Ok(references.next_output())
+        } else {
+            Ok(Some(picture))
+        }
     }
 
-    /// Complete a NAL stream. This subset has no reordered output to drain.
+    /// Take another picture released by the streaming decoder, in display order.
+    #[must_use]
+    pub fn next_output(&mut self) -> Option<Picture> {
+        self.general_references
+            .as_mut()
+            .and_then(|r| r.next_output())
+    }
+
+    /// Complete a NAL stream and release delayed pictures through `next_output`.
     /// # Errors
     /// Rejects parameter sets left without a following picture.
     pub fn flush(&mut self) -> Result<()> {
         if self.pending.is_empty() {
+            if let Some(references) = &mut self.general_references {
+                references.flush_output();
+            }
             Ok(())
         } else {
             Err(DecodeError::Malformed("VVC headers without a picture"))
@@ -161,7 +179,7 @@ impl Decoder {
     pub fn shown(&self) -> Option<ShownPicture<'_>> {
         let picture = self.reference.as_ref().filter(|_| self.shown)?;
         if let Some(parameters) = &self.general_picture {
-            // General reconstruction currently accepts only 4:2:0 intra.
+            // General reconstruction currently accepts only 4:2:0 pictures.
             let [left, right, top, bottom] = parameters.crop.map(|v| 2 * v as usize);
             let [width, height] = parameters.dimensions.map(|v| v as usize);
             return ShownPicture::window(
@@ -259,29 +277,33 @@ impl Decoder {
             self.picture_header.as_deref(),
         )?;
         let mut units = crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
-        if temporal_id != 1 {
-            return Err(DecodeError::Unsupported(
-                "VVC general temporal-layer references",
-            ));
-        }
         let references = self.general_references.get_or_insert_with(Default::default);
-        let (_, pocs) = references.prepare(self.reference.take(), sequence, &header, kind)?;
+        let (poc, pocs) =
+            references.prepare(self.reference.take(), sequence, &header, kind, temporal_id)?;
         crate::decoder_blocks::derive_motion(
             &mut units,
             parameters.dimensions.map(|v| v as usize),
-            sequence.ctu_log2,
-            sequence.tools.parallel_merge_log2,
-            &pocs,
-            sequence.tools.max_merge,
+            sequence,
+            &header,
+            [&pocs[0], &pocs[1]],
+            references
+                .temporal(poc, [&pocs[0], &pocs[1]], &header, sequence.ctu_log2)
+                .as_ref(),
         )?;
-        let references = references.pictures(&pocs);
+        references.record_motion(crate::decoder_blocks::MotionField::new(
+            &units,
+            parameters.dimensions.map(|v| v as usize),
+            poc,
+            pocs.clone(),
+        ));
+        let references = pocs.each_ref().map(|list| references.pictures(list));
         crate::decoder_blocks::inverse_residuals(&mut units, sequence, &header, &self.dsp);
         let mut picture = crate::decoder_blocks::reconstruct(
             &units,
             sequence,
             parameters.dimensions.map(|v| v as usize),
             header.picture.joint_sign,
-            &references,
+            [&references[0], &references[1]],
             &self.dsp,
         )?;
         crate::decoder_blocks::deblock(&mut picture, &units, sequence, &header, &self.dsp);
@@ -338,8 +360,8 @@ impl Decoder {
                         ));
                     }
                     let decoded = self.decode_general(&rbsp, kind, unit[1] & 7)?;
-                    // Supported general I/P pictures are published in decoding order.
-                    // The subset's eight-bit next_poc is unused on this path.
+                    // Access-unit decoding exposes the decoded reference; the streaming
+                    // API applies display ordering after cropping the output copy.
                     picture = Some((decoded, 0));
                 }
                 kind @ (headers::IDR_N_LP | headers::TRAIL_NUT)
