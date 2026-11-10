@@ -20,3 +20,6 @@ analysis.window_half_width = 3
 analysis.mixed_motion = 0
 quant.trellis_lambda_scale = 1
 h264.split_gate_lambda = 0
+# Intra_8x8 (the Default's since 2026-11-10) costs +2.7% P-frame instructions
+# for -0.5% quality: J +1.1 at k 0.6.
+h264.intra8x8 = 0

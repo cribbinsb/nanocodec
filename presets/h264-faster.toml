@@ -34,3 +34,6 @@ h264.exact_ranking = 0
 # -3.5% Jetson time, but blocking then accumulates in long GOPs (single key,
 # 300 f, 600 kbps: static_meva_hospital -0.83 / -1.15 / -1.25 dB per third
 # against -0.64 / -0.69 / -0.70 with it on).
+# Intra_8x8 (the Default's since 2026-11-10) costs +2.7% P-frame instructions
+# for -0.5% quality: J +1.1 at k 0.6.
+h264.intra8x8 = 0

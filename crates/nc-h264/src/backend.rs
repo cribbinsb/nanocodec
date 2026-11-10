@@ -1641,6 +1641,16 @@ impl CodecBackend for H264Backend {
         ("analysis.mixed_motion", 1.0),
         ("quant.trellis_lambda_scale", 1.3),
         ("h264.split_gate_lambda", 0.8),
+        // Intra_8x8 in every frame, on every macroblock that tries intra
+        // (docs/handoff/h264.md "Intra_8x8"): J_real staged TRAIN (18 clips,
+        // 150 f) at k 0.1 BETTER, J -0.2% (quality full -0.7%, low -0.3%;
+        // NEG -1.8%, worst-1% NEG -2.5%; static -2.0%, crowd and lowlight
+        // -1.3%, bodycam and pan +0.4%), no guard. Fixed QP 26-38: Riverbed
+        // -7.8% PSNR-YUV BD; key frames -5..-12%. CPU: P frames host +2.7%
+        // (mean of two QP sets), Jetson crowd +2.2% instructions; key frames
+        // +28%. h264-fast and h264-faster pin it off.
+        ("h264.intra8x8", 2.0),
+        ("h264.intra8x8_gate_satd", 0.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
