@@ -260,3 +260,20 @@ Jetson time (`work/h264-simd2/jt.py`, 5 interleaved rounds, rate-matched QPs, la
 e61f8441): crowd 10.00 ms vs openh264 10.33 (**0.969x**, was 1.010x at the start of the
 batch), bodycam 11.76 vs 12.12 (**0.971x**, was 1.037x). h264-faster is now faster than
 openh264 on both clips.
+
+## Engine psy fusion (engine-psy agent, 2026-11-10)
+
+Worktree `~/nanocodec-data/worktrees/engine-psy`, data `~/nanocodec-data/work/engine-psy/`
+(same scripts as h264-exact2: `ident.sh`, `cg.sh`, `cgx.sh`, `fdiff.py`, `ship.sh`); Jetson
+`work/engine-psy/{jp.sh,jt.py,jprof.sh}`. Exact: 96/96 identity.
+
+| commit | change | host instr. crowd / bodycam | Jetson instr. / cycles (min of 8) |
+|---|---|---|---|
+| 958e22de | `Measurer::measure_with_energy`: whole-sample candidates the ranking measures itself, and the search vector, take the reference block's psy energy from one `variance_energy` pass (the psy term was a second `block_sums` pass over the same samples) | −0.65 / −0.48% | −1.06 / −1.12%, cycles −0.80 / −0.78% |
+
+Other codecs (psy off): host +0.02..+0.05% (AV1 / HEVC / VVC: the
+`(Variance, Option<u64>)` shape of the ranking's whole-sample closure); H.264 Default
+−0.39%. Variants: fusing only the ranked candidates (not the search vector) was
+host −0.36 / −1.08% but Jetson cycles only −0.48 / −0.83%; inlining the energy gate
+(`#[inline]` split) cut AV1's host cost to +0.01% but grew `code_leaf` and lost the
+bodycam Jetson gain (cycles +0.04%).
