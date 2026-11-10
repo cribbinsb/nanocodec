@@ -151,6 +151,10 @@ pub struct FrameAnalysis {
 struct SourceFrame {
     picture: Picture,
     pyramid: Pyramid,
+    /// Whether `pyramid` holds `picture`'s levels: a frame nothing
+    /// references whose search reuses the previous HME vectors
+    /// (`SearchConfig::hme_from_seed`) skips them.
+    pyramid_built: bool,
 }
 
 impl SourceFrame {
@@ -158,7 +162,13 @@ impl SourceFrame {
         Ok(Self {
             picture: Picture::with_borders(width, height, LUMA_BORDER, CHROMA_BORDER)?,
             pyramid: Pyramid::new(width, height)?,
+            pyramid_built: false,
         })
+    }
+
+    fn build_pyramid(&mut self, dsp: &Dsp) {
+        self.pyramid.build(dsp, self.picture.plane(PlaneIndex::Y));
+        self.pyramid_built = true;
     }
 }
 
@@ -294,6 +304,10 @@ impl Analyzer {
     /// slot in `refresh` as well: a frame analysed as an inter frame and then
     /// coded as a key frame (a scene cut) refreshes every slot.
     pub fn refresh_current(&mut self, refresh: SlotMask) {
+        // A reference needs its levels: later frames search against them.
+        if !self.frames[self.current].pyramid_built {
+            self.frames[self.current].build_pyramid(&self.dsp);
+        }
         let slot_count = self.frames.len() - 1;
         for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
             if refresh.contains(slot) {
@@ -342,11 +356,17 @@ impl Analyzer {
         );
         let index = self.next;
         let dsp = &self.dsp;
+        // Only the HME search reads a frame's own levels, and later frames
+        // read only references' levels.
+        let seeded = self.search.hme_from_seed
+            && link.refresh == SlotMask::NONE
+            && self.last.as_ref().is_some_and(|l| l.motion.is_some());
         let frame = &mut self.frames[index];
         timed(timer, Stage::Ingest, || frame.picture.extend_borders());
-        timed(timer, Stage::Pyramid, || {
-            frame.pyramid.build(dsp, frame.picture.plane(PlaneIndex::Y));
-        });
+        frame.pyramid_built = false;
+        if !seeded {
+            timed(timer, Stage::Pyramid, || frame.build_pyramid(dsp));
+        }
 
         let cur = &self.frames[index];
         let prev = self.slots[link.reference.slot].map(|i| &self.frames[i]);

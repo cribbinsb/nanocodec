@@ -117,6 +117,11 @@ pub struct SearchConfig {
     pub hme_level1_max_variance: f32,
     /// Extra full-pel positions for SBs with mixed motion.
     pub mixed_motion: bool,
+    /// The full-pel window of a hierarchical SB centres on the previous
+    /// frame's HME vector, rescaled to this frame's distance, instead of a
+    /// new HME search (when that vector exists). A disposable-frame lever:
+    /// the frame then needs no pyramid of its own.
+    pub hme_from_seed: bool,
     /// zz SAD gates choosing each SB's search path.
     pub gates: ZeroVectorGates,
 }
@@ -132,6 +137,7 @@ impl Default for SearchConfig {
             hme_level1: true,
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
+            hme_from_seed: false,
             gates: ZeroVectorGates::default(),
         }
     }
@@ -526,7 +532,7 @@ impl SbSearchContext<'_, '_> {
         } else if per_pixel < gates.skip_hme_per_pixel {
             (SbSearch::WindowAtZero, Mv::ZERO)
         } else {
-            (SbSearch::Hierarchical, self.hme(effort))
+            (SbSearch::Hierarchical, self.hme_or_seed(effort))
         };
         effort.record_sb(search);
 
@@ -593,6 +599,20 @@ impl SbSearchContext<'_, '_> {
 
     /// Quarter-resolution search: the best vector (in luma samples) over
     /// the window around the best of zero and the seed candidates.
+    /// The window centre of a hierarchical SB: the previous frame's
+    /// (rescaled) HME vector with `hme_from_seed`, else a new HME search.
+    fn hme_or_seed(&self, effort: &mut MotionEffort) -> Mv {
+        let seed = self
+            .inputs
+            .last_hme
+            .filter(|_| self.inputs.config.hme_from_seed)
+            .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
+        match seed {
+            Some(&mv) => mv,
+            None => self.hme(effort),
+        }
+    }
+
     fn hme(&self, effort: &mut MotionEffort) -> Mv {
         let q = self.quarter;
         // A superblock overhanging the picture edge would match its padding

@@ -434,6 +434,11 @@ param_group! {
             "below this zero-vector SAD per pixel the full-pel search is the zero vector alone: higher is faster",
         skip_hme_sad_per_pixel: nc_analysis::motion::SKIP_HME_SAD_PER_PIXEL, [0.0, 8.0],
             "below this zero-vector SAD per pixel HME is skipped and the window centres on zero: higher is faster",
+        // A disposable-frame lever (`nonbase.analysis.hme_from_seed` with
+        // `decision.nonbase_disposable_only`): such a frame then builds no
+        // pyramid either. Measured in docs/handoff/h264-faster.md.
+        hme_from_seed: 0.0, [0.0, 1.0],
+            "1 centres the full-pel window on the previous frame's HME vectors rescaled to this frame's distance instead of a new HME search (frames nothing references then build no pyramid): faster, misses changes of motion",
     }
 }
 
@@ -580,6 +585,7 @@ impl AnalysisParams {
                 f32::INFINITY
             },
             mixed_motion: self.mixed_motion >= 0.5,
+            hme_from_seed: self.hme_from_seed >= 0.5,
             gates: nc_analysis::motion::ZeroVectorGates {
                 static_per_pixel: self.static_sad_per_pixel,
                 one_position_per_pixel: self.one_position_sad_per_pixel,
