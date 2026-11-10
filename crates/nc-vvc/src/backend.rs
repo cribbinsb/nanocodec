@@ -730,10 +730,7 @@ impl CodecBackend for VvcBackend {
         self.cache_predictors(block).merge[0].quarter()
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let p = self
-            .current
-            .filter(|(cached, _)| cached == block)
-            .map_or_else(|| self.motion.predictors(block), |(_, p)| p);
+        let p = self.predictors(block);
         let c = &self.contexts;
         match *mode {
             PredictionMode::IntraDc => {
@@ -1095,7 +1092,7 @@ impl VvcBackend {
         levels: [Vec<i32>; 3],
         (intra_mode, chroma_mode, isp): (u8, u8, Option<crate::isp::Split>),
     ) {
-        let p = self.motion.predictors(block);
+        let p = self.predictors(block);
         let inter = motion.map(|motion| syntax::Inter {
             motion,
             syntax: self.inter_syntax(block, &p, motion),
@@ -1267,6 +1264,14 @@ impl VvcBackend {
             }
         }
         inter::predict_cu_into(&self.dsp, reference, plane, block, motion, prediction);
+    }
+
+    /// `block`'s predictors: the cached ones when the engine is deciding
+    /// it (the grid changes only when a CU is coded, which clears them).
+    fn predictors(&self, block: &Block) -> crate::motion::Predictors {
+        self.current
+            .filter(|(cached, _)| cached == block)
+            .map_or_else(|| self.motion.predictors(block), |(_, p)| p)
     }
 
     /// `block`'s predictors, kept for the engine's following `mode_bits`.

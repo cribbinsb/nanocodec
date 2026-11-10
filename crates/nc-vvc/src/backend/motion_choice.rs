@@ -104,7 +104,7 @@ impl VvcBackend {
             reference,
             cu: *block,
         };
-        let p = self.motion.predictors(block);
+        let p = self.predictors(block);
         let satd_lambda = self.lambda.sqrt();
         let cached = mv
             .quarter()
