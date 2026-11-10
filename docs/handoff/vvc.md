@@ -154,9 +154,23 @@ drift (VVC Y per 100 frames, default vs cascade: 35.45/35.54, 37.53/37.36, 38.37
 38.83/38.77, 38.88/38.68, 38.51/38.19, 37.74/37.70, 37.80/37.54). Gentler period-8 forms lose too (VVC base 4 leaf 1: 37.70; base 6 leaf
 0: 37.83), so it is the period: the default period 4 / -3 / +1 is best for a static scene that has
 no periodic key. The 150-frame screens see a key and its first few hundred frames only. **Not adopted**:
-it fails the long-GOP check. Next: find out why period 8 loses over a long static GOP (per-frame Y
-and bits of the two arms; the rate-control level smoothing and `rate.key_level_offset` under a
-deeper cadence are the first suspects), or make the period adaptive to the time since the last key.
+it fails the long-GOP check. **Parked** after a one-hour diagnosis (`tools/roles.py`, rate logs and
+per-frame Y in `scratch/`):
+- Where the bits go (VVC chirla, 900 f, one key, CBR 300; QP / kbit per frame / Y by cadence
+  position): default period 4: base 32.3 / 28.8 / 38.09, others 34.6-35.7 / 2.0-4.8 / 37.9. Period 8:
+  base 32.9 / **57.6** / 38.30, others 37.1-38.8 / 1.3-5.2 / 37.6-38.0. The base picture lands at the
+  same absolute QP as before, but now re-refines 8 frames of decay and takes ~70% of every 8-frame
+  budget, so the level of the other seven rises ~3 QP. Level smoothing and `key_level_offset` are not
+  involved (the key is identical; the level moves where the role models put it).
+- It is the period, not the boost: period 4 base 6 37.91, base 4 37.98 (vs 37.94); period 8 base 4
+  37.70, base 6 leaf 0 37.83. But period 4 base 6 loses the screens (proxy-4 WORSE: static_cam22
+  +5.5%, flicker +0.16 dB), so period 8 is what wins on the 150-frame clips.
+- The win is a post-key effect: with 5 s keys on the same 900 frames the period-8 cascade wins
+  (Y 35.39 -> 35.67 at -0.6% rate, worst-1% Y 28.43 -> 31.24); with one key it loses from about
+  frame 100 on (per-100-frame Y above).
+- Next: a period that follows the time since the last key (period 8 for the first ~100 frames after
+  a key, then the default period 4; switch only at a base picture so the role models stay
+  consistent), screened like this one plus the single-key chirla run.
 The layers-conf agent's adaptive temporal layers also target static content: compare against its
 handoff before counting both gains.
 
