@@ -341,6 +341,13 @@ by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
   -5.7/-6.7, static -1.8/-2.4, bodycam -1.9/-1.8, lowlight +0.7/-0.4
   (lowlight MS-SSIM +5.0%, PSNR-YUV +1.5% are the weakest terms). Was
   -0.75% at a717f2a1. Fast row: -9.0% vs hevc-fast.
+- **Not adopted**: chroma QP offset -2 on the trellis Default (proxy-6
+  J_real 0.0%: PSNR-YUV -3.4%, NEG +1.7%, MS-SSIM +1.3%, again a trade);
+  chroma trellis (`quant.trellis_chroma` 0.25, +0.5% cost: proxy-6 -0.1%,
+  neutral). Lowlight MS-SSIM (+5% vs HEVC at the board) did not move with
+  SAO luma off, CTU 32, planner λ 1-2, mode λ 1 or inter rounding 110
+  (lowlight_bdd_00ce95b0, 300 kbps: VVC beats HEVC on Y / NEG / VMAF but
+  MS-SSIM 0.9630 vs 0.9662): open.
 - **Rectangular TBs** (05a83477): the trellis prices them too (MTT leaves);
   Default streams unchanged.
 - **ALF** (coordinator, after the ALF-SIMD agent): +23.6% host P / +22..51%
@@ -352,7 +359,8 @@ by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
   Jetson +14.6% / +16.3%; with skip and row step 4 host +12.1%. Staged
   J_real (k 0.1): skip, dCPU 15.1: proxy-4 quality -2.95%, proxy-6 -1.8%
   (J_real -0.3%); skip + row 4, dCPU 12.5: proxy-4 -2.45%, proxy-6 -1.25%
-  (J_real 0.0%). At 150-frame real-use rates the fixed sets buy too little:
+  (J_real 0.0%; Jetson +12.0% / +12.7%). At 150-frame real-use rates the
+  fixed sets buy too little:
   not adopted. Signalled (APS) filters are what VVenC's -5.7% rests on.
 
 Next steps: chroma on the VAL losers (U/V 0.3-0.8 dB under HEVC at equal
