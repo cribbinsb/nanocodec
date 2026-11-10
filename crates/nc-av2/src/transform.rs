@@ -358,6 +358,9 @@ fn with_scratch<T: Copy + Default, R>(len: usize, body: impl FnOnce(&mut [T]) ->
 /// contract. The scalar per-coefficient division it replaces was
 /// `Quantizer::code`'s largest self cost on the Jetson.
 ///
+/// Returns whether any level is nonzero (the kernel counts them as it
+/// stores), so an all-zero result needs no end-of-block pass.
+///
 /// # Panics
 /// If `coefficients` or `levels` holds fewer than `size.coded_len()` values.
 pub fn quantize(
@@ -366,14 +369,13 @@ pub fn quantize(
     coefficients: &[i32],
     (qindex, rounding): (impl Into<Qindices>, Rounding),
     levels: &mut [i32],
-) {
+) -> bool {
     let qindex = qindex.into();
     let area = size.coded_len();
     let levels = &mut levels[..area];
-    levels.copy_from_slice(&coefficients[..area]);
     let step = quantizer_step_q3(qindex.ac);
-    dsp.av1_quantize(
-        levels,
+    let nonzero = dsp.av1_quantize_from(
+        &coefficients[..area],
         &Av1Quantizer {
             dc_step: quantizer_step_q3(qindex.dc),
             ac_step: step,
@@ -381,9 +383,12 @@ pub fn quantize(
             max_level: MAX_LEVEL,
             log_scale: QUANT_BITS + dequant_shift(size),
         },
+        levels,
     );
+    let ac_nonzero = nonzero > u32::from(levels[0] != 0);
     // The kernel has one rounding offset; DC has its own.
     levels[0] = LevelQuantizer::new(size, qindex.dc, rounding.dc_q7).level(coefficients[0]);
+    ac_nonzero || levels[0] != 0
 }
 
 /// Largest squared Euclidean norm of a `DCT_DCT` basis row (one coded

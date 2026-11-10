@@ -623,10 +623,14 @@ impl Quantizer {
             }
             return Ok(LevelStats::EMPTY);
         }
-        transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
+        let coded = transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
         // One raster pass finds the plain end of block; the trellis and
         // trimming start from it and return theirs.
-        let plain_eob = coeff::end_of_block(levels, tx);
+        let plain_eob = if coded {
+            coeff::end_of_block(levels, tx)
+        } else {
+            0
+        };
         // TCQ luma takes the rate source; the trellis, trimming and parity
         // hiding see plain levels only.
         let (tcq_rate, rate) = match tcq {
