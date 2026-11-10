@@ -2222,9 +2222,21 @@ lowlight_pp22_049 1015 (`trio.sh`), and P instructions:
 | 0 (one survivor) | +0.02 / −0.01 / −0.09 | +22% |
 
 J_real (prune 5, `--dcpu 35`, k 0.1): proxy-4 full −2.9% / low −2.0%,
-proxy-6 full −2.8% / low −2.2%, J +1.0% (no guard); TRAIN below. Jetson
-prune 5: instructions +23% / +28% but cycles +37% / +47%: the pruned
-search is branchy, so on the Jetson it saves instructions, not time.
+proxy-6 full −2.8% / low −2.2%, J +1.0%; **full TRAIN full −3.2% / low
+−2.6%, J +0.6% WORSE** (no guard; every class better: PSNR-YUV −2.6%,
+NEG −4.4%, MS-SSIM −2.7%, worst-1% Y −3.0%, flicker +0.01 dB). Break-even
+for that quality is dCPU ≈ 29%. Jetson at 9376a9ee (jperf, 60 f incl.
+key, crowd / bodycam, vs TCQ off):
+
+| setting | instructions | cycles |
+|---|---|---|
+| exact | +33% / +42% | +35% / +44% |
+| prune 5 | +22% / +27% | +31% / +40% |
+| prune 3 | +18% / +21% | +23% / +30% |
+
+Pruning saves fewer cycles than instructions (the pruned loop is
+branchy). With the 2:1 Jetson:x86 weight, prune 5 is dCPU ≈ 33-35% and
+prune 3 ≈ 27% for about two thirds of the gain: neither reaches J < 0.
 
 **What did not work** (all measured with `trio.sh`, Y vs TCQ off):
 - plain trials, TCQ only on the final coding of the winner (idea 1;
