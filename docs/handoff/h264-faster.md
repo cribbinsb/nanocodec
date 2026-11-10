@@ -270,6 +270,7 @@ Worktree `~/nanocodec-data/worktrees/engine-psy`, data `~/nanocodec-data/work/en
 | commit | change | host instr. crowd / bodycam | Jetson instr. / cycles (min of 8) |
 |---|---|---|---|
 | 958e22de | `Measurer::measure_with_energy`: whole-sample candidates the ranking measures itself, and the search vector, take the reference block's psy energy from one `variance_energy` pass (the psy term was a second `block_sums` pass over the same samples) | −0.65 / −0.48% | −1.06 / −1.12%, cycles −0.80 / −0.78% |
+| (prefetch) | motion search hints the next SB's full-pel reference window (at the current SB's centre) before that SB's zero SAD and HME (`nc_dsp::prefetch_block`, `prfm` per cache line, aarch64 only); the grid kernel's remaining time was reference misses | +0.02% (no hints on x86) | +0.78 / +0.58%, cycles **≈ −0.5 / −0.35%** (mean of 4 jperf runs, each −0.13..−0.77%); av1-fast −0.30 / −0.18% |
 
 Other codecs (psy off): host +0.02..+0.05% (AV1 / HEVC / VVC: the
 `(Variance, Option<u64>)` shape of the ranking's whole-sample closure); H.264 Default
@@ -277,3 +278,20 @@ Other codecs (psy off): host +0.02..+0.05% (AV1 / HEVC / VVC: the
 host −0.36 / −1.08% but Jetson cycles only −0.48 / −0.83%; inlining the energy gate
 (`#[inline]` split) cut AV1's host cost to +0.01% but grew `code_leaf` and lost the
 bodycam Jetson gain (cycles +0.04%).
+
+Prefetch on x86-64 is off: the same hints cost +0.5% host instructions and
+the host was too busy to time their cycle effect; time it on a quiet machine
+before enabling (`prefetch.rs` `hint`). A cheaper hint loop (one hint per
+line by aligned walk, not per 64-byte chunk plus the last sample) gained
+~0.05-0.1% more on the Jetson.
+
+Jetson time after the psy landing (`jt.py`, 5 interleaved rounds,
+rate-matched): crowd 9.91 ms vs openh264 10.35 (**0.958x**, was 0.967x),
+bodycam 11.72 vs 12.14 (**0.966x**, was 0.970x).
+
+Looked at and not worth it: `Variance::n_variance` divides by the area, but
+LLVM already turns it into a shift on every hot path (no `sdiv` in the
+Jetson annotate); the per-block decision glue (`code_leaf` ~5%) has no line
+above 0.2% of host instructions (largest: `holds` in the candidate dedup,
+0.19%).
+
