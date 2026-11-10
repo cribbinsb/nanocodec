@@ -94,7 +94,10 @@ type CtuStats = [[SaoStats; CLASSES]; 3];
 /// every `row_step`-th row (1..=4, weighted back to the full count: HEVC's
 /// `hevc.sao_stats_row_step`), which leaves the classification unchanged.
 /// `lambdas` are the luma and chroma channels' (`Quantizers::chroma_lambda`);
-/// CTUs are `ctu` luma samples square, in raster order.
+/// CTUs are `ctu` luma samples square, in raster order. CTUs marked in
+/// `skipped` (every CU a skip CU: `vvc.sao_skip_unchanged`) copy already
+/// filtered reference samples: SAO off, without statistics (HEVC's
+/// `hevc.sao_skip_unchanged`).
 pub(crate) fn decide(
     dsp: &Dsp,
     source: &Picture,
@@ -102,11 +105,16 @@ pub(crate) fn decide(
     lambdas: [f32; 2],
     row_step: usize,
     ctu: usize,
+    skipped: Option<&[bool]>,
 ) -> Vec<CtuSao> {
     let columns = recon.width().div_ceil(ctu);
     let mut all: Vec<CtuSao> = Vec::new();
     for y in (0..recon.height()).step_by(ctu) {
         for x in (0..recon.width()).step_by(ctu) {
+            if skipped.is_some_and(|s| s[all.len()]) {
+                all.push(CtuSao::default());
+                continue;
+            }
             let stats = ctu_statistics(dsp, source, recon, (x, y), ctu, row_step);
             let (mut chosen, mut best) = own_parameters(&stats, lambdas);
             let index = all.len();

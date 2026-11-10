@@ -165,6 +165,24 @@ impl MotionGrid {
     pub(crate) fn available(&self, x: isize, y: isize) -> bool {
         self.get(x, y).is_some()
     }
+
+    /// For each CTU in raster order, whether every CU coded in it is a skip
+    /// CU (merge, no residual: `vvc.sao_skip_unchanged`).
+    pub(crate) fn skipped_ctus(&self) -> Vec<bool> {
+        let side = self.ctu_size() / GRID_SIZE;
+        let rows = self.cells.len() / self.cols;
+        let ctu_cols = self.cols.div_ceil(side);
+        (0..rows.div_ceil(side) * ctu_cols)
+            .map(|index| {
+                let (col0, row0) = ((index % ctu_cols) * side, (index / ctu_cols) * side);
+                (row0..(row0 + side).min(rows)).all(|row| {
+                    let start = row * self.cols + col0;
+                    let end = row * self.cols + (col0 + side).min(self.cols);
+                    self.cells[start..end].iter().flatten().all(|c| c.skip)
+                })
+            })
+            .collect()
+    }
     pub(crate) fn intra_mpm(&self, block: &Block) -> [u8; 6] {
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);

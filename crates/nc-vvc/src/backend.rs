@@ -49,6 +49,8 @@ nc_encoder::param_group! {
             "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
         sao_stats_row_step: 4.0, [1.0, 4.0],
             "sample every Nth row for SAO statistics; higher trades decision precision for speed",
+        sao_skip_unchanged: 0.0, [0.0, 1.0],
+            "1 switches SAO off without statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples; HEVC's hevc.sao_skip_unchanged): faster",
         // On everywhere it tripped the worst-1% NEG guard (proxy-6 +3.6,
         // bodycam_antare_0815 +14.7%: its fast-motion P frames are coded
         // mostly intra). With the intra-dense gate (`inter_intra`), on the
@@ -131,6 +133,26 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 };
 const PERIODIC_KEY_BOOST_SCALE: f64 = 0.7;
 
+/// How SAO parameters are searched (`vvc.sao_*`).
+#[derive(Debug, Clone, Copy)]
+struct SaoSearch {
+    /// `vvc.sao_stats_row_step`: statistics on every Nth row.
+    row_step: usize,
+    /// `vvc.sao_skip_unchanged`: all-skip P-frame CTUs off, no statistics.
+    skip_unchanged: bool,
+    /// `vvc.sao_luma_lambda_scale`.
+    luma_lambda_scale: f32,
+}
+impl SaoSearch {
+    fn new(params: &VvcParams) -> Self {
+        Self {
+            row_step: params.sao_stats_row_step.round() as usize,
+            skip_unchanged: params.sao_skip_unchanged >= 0.5,
+            luma_lambda_scale: params.sao_luma_lambda_scale,
+        }
+    }
+}
+
 /// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 or
 /// 64x64 CTUs (`vvc.ctu_size`).
 ///
@@ -175,9 +197,7 @@ pub struct VvcBackend {
     cached_luma_samples: Vec<u8>,
     contexts: Contexts,
     chroma_search: bool,
-    sao_stats_row_step: usize,
-    /// `vvc.sao_luma_lambda_scale`.
-    sao_luma_lambda_scale: f32,
+    sao_search: SaoSearch,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
@@ -279,8 +299,7 @@ impl CodecBackend for VvcBackend {
             key_qp_offset: config.key_qp_offset.unwrap_or(0),
             rate_control: false,
             chroma_search: params.chroma_search >= 0.5,
-            sao_stats_row_step: params.sao_stats_row_step.round() as usize,
-            sao_luma_lambda_scale: params.sao_luma_lambda_scale,
+            sao_search: SaoSearch::new(&params),
             key_intra_search: crate::intra::DirectionSearch::Ranked {
                 angular_candidates: params.angular_candidates.round() as usize,
                 coarse_step: params.angular_step.round() as u8,
@@ -595,11 +614,14 @@ impl CodecBackend for VvcBackend {
             source,
             recon,
             [
-                self.lambda * self.sao_luma_lambda_scale,
+                self.lambda * self.sao_search.luma_lambda_scale,
                 self.quantizers().chroma_lambda(self.lambda),
             ],
-            self.sao_stats_row_step,
+            self.sao_search.row_step,
             self.geometry.ctu_size(),
+            (self.sao_search.skip_unchanged && self.inter)
+                .then(|| self.motion.skipped_ctus())
+                .as_deref(),
         );
         crate::sao::apply(&self.dsp, recon, &self.sao, self.geometry.ctu_size());
         self.alf.clear();
