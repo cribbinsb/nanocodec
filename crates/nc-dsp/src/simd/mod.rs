@@ -107,18 +107,11 @@ pub(crate) trait I32Lanes: Copy {
     fn gt(self, other: Self) -> Self;
     /// All ones in the lanes where `self == other`, zero elsewhere.
     fn eq(self, other: Self) -> Self;
-    /// Lane-wise bitwise and.
-    fn and(self, other: Self) -> Self;
     /// Lane-wise bitwise or.
     fn or(self, other: Self) -> Self;
-    /// `self & !other` per lane.
-    fn and_not(self, other: Self) -> Self;
     /// `if_set` in the lanes where the mask `self` is all ones, `if_clear`
     /// where it is zero (`self` comes from [`I32Lanes::gt`] and friends).
     fn select(self, if_set: Self, if_clear: Self) -> Self;
-    /// The first `4 * LANES` bytes of `src`, four per lane, little-endian
-    /// (byte `4 * i` is the low byte of lane `i`).
-    fn load_u8_quads(src: &[u8]) -> Self;
 }
 
 /// A vector of `LANES` signed 16-bit lanes (prediction and residual

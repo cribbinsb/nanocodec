@@ -17,9 +17,8 @@ pub(crate) unsafe fn deblock_fns() -> DeblockFns {
         hevc_luma,
         hevc_chroma,
         av2_ramps,
-        av2_chunk_ramps,
         av1_edge,
-        av2_decide,
+        av2_chunk,
     }
 }
 
@@ -86,27 +85,14 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn av2_decide(plane: &[u8], segments: &super::av2::Av2Segments) -> super::av2::Av2Decisions {
-    use crate::simd::avx2::I32x8;
-    // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe {
-        if segments.along == 1 {
-            super::av2_decide::horizontal::<I32x8>(plane, segments)
-        } else {
-            super::av2_decide::vertical::<I32x8>(plane, segments)
-        }
-    }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn av2_chunk_ramps(plane: &mut [u8], ramps: &super::av2::Av2ChunkRamps) {
-    use crate::simd::avx2::{I16x8, I16x16};
+unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
+    use crate::lpf_bytes::avx2::B;
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
-        if ramps.along == 1 {
-            super::av2_ramp::chunk_horizontal::<I16x16>(plane, ramps);
+        if segments.along == 1 {
+            super::av2_decide::horizontal::<B>(plane, segments);
         } else {
-            super::av2_ramp::chunk_vertical::<I16x8>(plane, ramps);
+            super::av2_decide::vertical::<B>(plane, segments);
         }
     }
 }

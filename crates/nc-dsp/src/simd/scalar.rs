@@ -108,23 +108,11 @@ impl I32Lanes for i32 {
         -i32::from(self == other)
     }
 
-    fn and(self, other: Self) -> Self {
-        self & other
-    }
-
     fn or(self, other: Self) -> Self {
         self | other
     }
 
-    fn and_not(self, other: Self) -> Self {
-        self & !other
-    }
-
     fn select(self, if_set: Self, if_clear: Self) -> Self {
         if self != 0 { if_set } else { if_clear }
-    }
-
-    fn load_u8_quads(src: &[u8]) -> Self {
-        i32::from_le_bytes(src[..4].try_into().expect("4 bytes"))
     }
 }

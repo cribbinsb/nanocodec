@@ -20,7 +20,7 @@ use core::arch::wasm32::{
     i32x4_extmul_low_i16x8, i32x4_extract_lane, i32x4_gt, i32x4_max, i32x4_min, i32x4_mul,
     i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, i64x2_shuffle, u8x16_narrow_i16x8,
     u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_min, u16x8_sub_sat,
-    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_andnot, v128_load, v128_load32_zero,
+    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_load, v128_load32_zero,
     v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
 };
 
@@ -51,7 +51,7 @@ pub(crate) mod relaxed {
 
     /// `if_set` where the 16-bit mask lane is all ones, `if_clear` where zero.
     #[inline(always)]
-    pub(super) fn select_i16(mask: v128, if_set: v128, if_clear: v128) -> v128 {
+    pub(crate) fn select_i16(mask: v128, if_set: v128, if_clear: v128) -> v128 {
         #[cfg(target_feature = "relaxed-simd")]
         return i16x8_relaxed_laneselect(if_set, if_clear, mask);
         #[cfg(not(target_feature = "relaxed-simd"))]
@@ -283,30 +283,13 @@ impl I32Lanes for I32x4 {
     }
 
     #[inline(always)]
-    fn and(self, other: Self) -> Self {
-        Self(v128_and(self.0, other.0))
-    }
-
-    #[inline(always)]
     fn or(self, other: Self) -> Self {
         Self(v128_or(self.0, other.0))
     }
 
     #[inline(always)]
-    fn and_not(self, other: Self) -> Self {
-        Self(v128_andnot(self.0, other.0))
-    }
-
-    #[inline(always)]
     fn select(self, if_set: Self, if_clear: Self) -> Self {
         Self(select_i32(self.0, if_set.0, if_clear.0))
-    }
-
-    #[inline(always)]
-    fn load_u8_quads(src: &[u8]) -> Self {
-        let src = &src[..16];
-        // SAFETY: `src` holds 16 bytes.
-        Self(unsafe { v128_load(src.as_ptr().cast()) })
     }
 }
 

@@ -67,6 +67,59 @@ pub(crate) trait Bytes: Copy {
     }
 }
 
+/// Word lanes with the masks, products and memory access of a decision
+/// cascade (AV2 deblocking, `deblock::av2_decide`). Masks are all ones or
+/// all zeros per lane.
+pub(crate) trait MaskWords: Words {
+    /// Eight values from `src`.
+    fn load(src: &[i16; LANES]) -> Self;
+    fn store(self, dst: &mut [i16; LANES]);
+    fn abs(self) -> Self;
+    fn min(self, b: Self) -> Self;
+    fn max(self, b: Self) -> Self;
+    /// The low 16 bits of each product.
+    fn mul(self, b: Self) -> Self;
+    /// `(self · b + 2^14) >> 15` per lane.
+    fn mul_q15_round(self, b: Self) -> Self;
+    /// Mask of the lanes where `self > b` (signed).
+    fn gt(self, b: Self) -> Self;
+    /// Mask of the lanes where `self == b`.
+    fn eq(self, b: Self) -> Self;
+    fn and(self, b: Self) -> Self;
+    fn or(self, b: Self) -> Self;
+    /// `self & !b`.
+    fn and_not(self, b: Self) -> Self;
+    /// Per lane, `if_set` where the mask `self` is set, else `if_clear`.
+    fn select(self, if_set: Self, if_clear: Self) -> Self;
+    /// Whether any lane is nonzero.
+    fn any(self) -> bool;
+}
+
+/// Byte lanes of four interleaved lines: 32 bytes where byte `4k + l` is
+/// line `l` of lane `k` (a horizontal AV2 edge row: four lines per
+/// segment), and two half-loads.
+pub(crate) trait QuadBytes: Bytes<W: MaskWords> {
+    /// The four lines of the 32 bytes at `src`, one vector each.
+    ///
+    /// # Safety
+    ///
+    /// `src` points to 32 readable bytes; the ISA is enabled.
+    unsafe fn load_lines4(src: *const u8) -> [Self; 4];
+    /// Interleave `lines` back into the 32 bytes at `dst`
+    /// ([`QuadBytes::load_lines4`] inverted).
+    ///
+    /// # Safety
+    ///
+    /// `dst` points to 32 writable bytes; the ISA is enabled.
+    unsafe fn store_lines4(lines: [Self; 4], dst: *mut u8);
+    /// Lanes 0..3 from the four bytes at `low`, lanes 4..7 from `high`.
+    ///
+    /// # Safety
+    ///
+    /// Both point to four readable bytes; the ISA is enabled.
+    unsafe fn load_halves(low: *const u8, high: *const u8) -> Self;
+}
+
 #[inline(always)]
 pub(crate) fn difference<B: Bytes>(a: B, b: B) -> B {
     a.sub_sat(b).max(b.sub_sat(a))

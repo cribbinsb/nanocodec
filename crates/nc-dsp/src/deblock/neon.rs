@@ -15,9 +15,8 @@ pub(crate) fn deblock_fns() -> DeblockFns {
         hevc_luma,
         hevc_chroma,
         av2_ramps,
-        av2_chunk_ramps,
         av1_edge,
-        av2_decide,
+        av2_chunk,
     }
 }
 
@@ -82,27 +81,14 @@ unsafe fn av2_ramps(plane: &mut [u8], ramps: &super::av2::Av2Ramps) {
 }
 
 #[target_feature(enable = "neon")]
-unsafe fn av2_decide(plane: &[u8], segments: &super::av2::Av2Segments) -> super::av2::Av2Decisions {
-    use crate::simd::neon::I32x4;
-    // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe {
-        if segments.along == 1 {
-            super::av2_decide::horizontal::<I32x4>(plane, segments)
-        } else {
-            super::av2_decide::vertical::<I32x4>(plane, segments)
-        }
-    }
-}
-
-#[target_feature(enable = "neon")]
-unsafe fn av2_chunk_ramps(plane: &mut [u8], ramps: &super::av2::Av2ChunkRamps) {
-    use crate::simd::neon::I16x8;
+unsafe fn av2_chunk(plane: &mut [u8], segments: &super::av2::Av2Segments) {
+    use crate::lpf_bytes::neon::B;
     // SAFETY: the ISA is enabled for this function (dispatch contract).
     unsafe {
-        if ramps.along == 1 {
-            super::av2_ramp::chunk_horizontal::<I16x8>(plane, ramps);
+        if segments.along == 1 {
+            super::av2_decide::horizontal::<B>(plane, segments);
         } else {
-            super::av2_ramp::chunk_vertical::<I16x8>(plane, ramps);
+            super::av2_decide::vertical::<B>(plane, segments);
         }
     }
 }

@@ -89,7 +89,7 @@ pub(crate) const Q15_RAMP_WEIGHTS: [i16; MAX_WIDTH + 1] = {
 };
 /// `q_thresh_mults`: clamp of the edge step per width, in units of the
 /// quantizer threshold.
-const STEP_CLAMP: [i32; MAX_WIDTH] = [32, 25, 19, 19, 18, 18, 17, 17];
+pub(super) const STEP_CLAMP: [i32; MAX_WIDTH] = [32, 25, 19, 19, 18, 18, 17, 17];
 /// `DF_6_THRESH` / `DF_8_THRESH`: largest transition (the two second
 /// derivatives at the edge) for two- and three-sample modification, in
 /// quantizer thresholds.
@@ -157,14 +157,6 @@ pub struct Av2EdgeFilter {
 }
 
 impl Av2EdgeFilter {
-    /// A segment that is not filtered (zero thresholds decide width 0).
-    pub(crate) const OFF: Self = Self {
-        length_neg: 0,
-        length_pos: 0,
-        q_threshold: 0,
-        side_threshold: 0,
-    };
-
     /// Samples the filter may read or write on each side: `(p side, q
     /// side)`. The curvature tests always read three; the straightness
     /// tests read one beyond the modified samples, up to the 8-sample cap.
@@ -181,6 +173,30 @@ const MIN_REACH: usize = 3;
 /// Most samples a side of maximum filter length `length` may modify.
 pub(super) fn max_samples(length: u8) -> usize {
     usize::from(length / 2).saturating_sub(1)
+}
+
+/// What the decision and the step clamp read of an [`Av2EdgeFilter`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SegmentLimits {
+    /// Quantizer threshold.
+    pub q: u32,
+    /// Side threshold.
+    pub side: u32,
+    /// Most samples the p side may modify ([`max_samples`]).
+    pub max_neg: usize,
+    /// Most samples the q side may modify.
+    pub max_pos: usize,
+}
+
+impl From<Av2EdgeFilter> for SegmentLimits {
+    fn from(filter: Av2EdgeFilter) -> Self {
+        Self {
+            q: u32::from(filter.q_threshold),
+            side: u32::from(filter.side_threshold),
+            max_neg: max_samples(filter.length_neg),
+            max_pos: max_samples(filter.length_pos),
+        }
+    }
 }
 
 /// Samples across one edge of one line: `at(i)` is `q[i]` for `i ≥ 0` and
@@ -245,14 +261,16 @@ fn both(first: &Line<'_>, last: &Line<'_>, measure: impl Fn(&Line<'_>) -> u32) -
 
 /// `filt_choice_highbd`: how many samples to modify on the q side, from the
 /// segment's first and last lines (0 = leave the segment alone).
-fn choose_width(first: &Line<'_>, last: &Line<'_>, filter: Av2EdgeFilter) -> usize {
-    let q = u32::from(filter.q_threshold);
-    let side = u32::from(filter.side_threshold);
+fn choose_width(first: &Line<'_>, last: &Line<'_>, limits: SegmentLimits) -> usize {
+    let SegmentLimits {
+        q,
+        side,
+        max_neg,
+        max_pos,
+    } = limits;
     if q == 0 || side == 0 {
         return 0;
     }
-    let max_neg = max_samples(filter.length_neg);
-    let max_pos = max_samples(filter.length_pos);
     if max_pos < 1 || max_pos < max_neg {
         return 0;
     }
@@ -326,49 +344,6 @@ pub(crate) struct Av2Ramps {
 /// Applies [`Av2Ramps`] to a plane.
 pub(crate) type Av2RampFn = unsafe fn(plane: &mut [u8], ramps: &Av2Ramps);
 
-/// The ramps of the [`AV2_DECIDE_SEGMENTS`] segments of one decided chunk
-/// ([`Av2Segments`]); a segment with widths `(0, 0)` is left alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Av2ChunkRamps {
-    /// Index of the first segment's first q0 sample.
-    pub q0: usize,
-    /// Index step from p0 to q0.
-    pub across: usize,
-    /// Index step from one line to the next.
-    pub along: usize,
-    /// Per segment, the samples moved on the p and q sides.
-    pub widths: [(usize, usize); AV2_DECIDE_SEGMENTS],
-    /// Per segment and line, the clamped edge step (|step| <= 4080, see
-    /// [`AV2_Q15_RAMP_SCALE`]); the ramp weights follow from the widths.
-    pub steps: [[i16; AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
-}
-
-impl Av2ChunkRamps {
-    /// The ramps of segment `s`, if it has any.
-    pub(crate) fn segment(&self, s: usize) -> Option<Av2Ramps> {
-        (self.widths[s] != (0, 0)).then(|| Av2Ramps {
-            q0: self.q0 + s * AV2_EDGE_LINES * self.along,
-            across: self.across,
-            along: self.along,
-            widths: self.widths[s],
-            scaled: scaled_steps(self.widths[s], self.steps[s]),
-        })
-    }
-}
-
-/// Applies [`Av2ChunkRamps`] to a plane. The caller guarantees that
-/// [`AV2_DECIDE_REACH`] samples on each side of every line lie inside it.
-pub(crate) type Av2ChunkRampFn = unsafe fn(plane: &mut [u8], ramps: &Av2ChunkRamps);
-
-/// Scalar reference of [`Av2ChunkRampFn`]: [`apply_ramps`] per segment.
-pub(crate) fn apply_chunk_ramps(plane: &mut [u8], ramps: &Av2ChunkRamps) {
-    for s in 0..AV2_DECIDE_SEGMENTS {
-        if let Some(segment) = ramps.segment(s) {
-            apply_ramps(plane, &segment);
-        }
-    }
-}
-
 /// Fixed-point bits of a ramp offset (see [`Av2Ramps`]).
 pub(crate) const AV2_RAMP_SHIFT: u32 = RAMP_SHIFT;
 /// Most samples a ramp moves on one side.
@@ -376,16 +351,27 @@ pub(crate) const AV2_MAX_RAMP: usize = MAX_WIDTH;
 
 /// Scale of the edge step (the `· 4` of `step = (3 · Δ0 − Δ1) · 4`).
 pub(crate) const EDGE_STEP_SCALE: i32 = 4;
-/// Segments one [`Av2DecideFn`] call decides.
+/// Segments one [`Av2ChunkFn`] call filters.
 pub(crate) const AV2_DECIDE_SEGMENTS: usize = 8;
-/// Samples a batched decision reads on each side of the edge, whatever the
-/// segments' filter lengths (p8..q7 at most, see [`Av2EdgeFilter::reach`]).
+/// Samples a chunk's decisions read on each side of the edge, whatever the
+/// segments' filter lengths (p7..q7 at most, see [`Av2EdgeFilter::reach`]).
 pub(crate) const AV2_DECIDE_REACH: usize = MAX_WIDTH;
+/// Largest quantizer threshold a chunk kernel takes: its 16-bit lanes hold
+/// `q · 45` (the 4-sample test's transition limit). AV2's thresholds stay
+/// far below (at most 120); larger ones go segment by segment.
+pub(crate) const AV2_CHUNK_MAX_Q: u16 = 727;
+/// Largest side threshold a chunk kernel takes (16-bit lanes hold twice the
+/// sum of two line measures compared with it; AV2's are at most 52).
+pub(crate) const AV2_CHUNK_MAX_SIDE: u16 = 4095;
 
 /// [`AV2_DECIDE_SEGMENTS`] consecutive segments of one edge line (one
 /// vertical edge column or horizontal edge row): segment `s` has its first
 /// line's q0 at `q0 + s * AV2_EDGE_LINES * along`. Segments of one edge
-/// line never share a sample, so they can be decided together.
+/// line never share a sample, so they can be filtered together.
+///
+/// The filters are stored by field (one value per segment and lane, as
+/// [`SegmentLimits`]; all zero for a segment left alone), so the kernels
+/// load each as one vector.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Av2Segments {
     /// Index of the first segment's first q0 sample.
@@ -395,41 +381,80 @@ pub(crate) struct Av2Segments {
     pub across: usize,
     /// Index step from one line to the next.
     pub along: usize,
-    /// Each segment's filter ([`Av2EdgeFilter::OFF`] for unfiltered ones).
-    pub filters: [Av2EdgeFilter; AV2_DECIDE_SEGMENTS],
+    /// Quantizer thresholds (at most [`AV2_CHUNK_MAX_Q`]).
+    pub q: [i16; AV2_DECIDE_SEGMENTS],
+    /// Side thresholds (at most [`AV2_CHUNK_MAX_SIDE`]).
+    pub side: [i16; AV2_DECIDE_SEGMENTS],
+    /// Most samples each p side may modify ([`max_samples`]).
+    pub max_neg: [i16; AV2_DECIDE_SEGMENTS],
+    /// Most samples each q side may modify.
+    pub max_pos: [i16; AV2_DECIDE_SEGMENTS],
 }
 
-/// What an [`Av2DecideFn`] returns for every segment of an [`Av2Segments`]:
-/// its q-side width ([`choose_width`]) and its lines' edge steps
-/// ([`edge_steps`]), which the ramps scale. The steps of a segment whose
-/// width is 0 are unspecified (it is never ramped).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Av2Decisions {
-    pub widths: [u8; AV2_DECIDE_SEGMENTS],
-    pub steps: [[i32; AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
+impl Av2Segments {
+    /// The chunk of `filters` (`None`: left alone) at `q0`, or `None` if a
+    /// threshold exceeds the kernels' range.
+    pub(crate) fn new(
+        q0: usize,
+        across: usize,
+        along: usize,
+        filters: &[Option<Av2EdgeFilter>; AV2_DECIDE_SEGMENTS],
+    ) -> Option<Self> {
+        let mut segments = Self {
+            q0,
+            across,
+            along,
+            q: [0; AV2_DECIDE_SEGMENTS],
+            side: [0; AV2_DECIDE_SEGMENTS],
+            max_neg: [0; AV2_DECIDE_SEGMENTS],
+            max_pos: [0; AV2_DECIDE_SEGMENTS],
+        };
+        for (s, filter) in filters.iter().enumerate() {
+            let Some(filter) = filter else { continue };
+            if filter.q_threshold > AV2_CHUNK_MAX_Q || filter.side_threshold > AV2_CHUNK_MAX_SIDE {
+                return None;
+            }
+            // In range: thresholds checked above, lengths are bytes.
+            segments.q[s] = filter.q_threshold as i16;
+            segments.side[s] = filter.side_threshold as i16;
+            segments.max_neg[s] = max_samples(filter.length_neg) as i16;
+            segments.max_pos[s] = max_samples(filter.length_pos) as i16;
+        }
+        Some(segments)
+    }
+
+    /// The limits of segment `s`.
+    fn limits(&self, s: usize) -> SegmentLimits {
+        // Every field is non-negative (see `new`).
+        SegmentLimits {
+            q: self.q[s] as u32,
+            side: self.side[s] as u32,
+            max_neg: self.max_neg[s] as usize,
+            max_pos: self.max_pos[s] as usize,
+        }
+    }
 }
 
-/// Decides every segment of an [`Av2Segments`] ([`Av2Decisions`]). The
-/// caller guarantees that [`AV2_DECIDE_REACH`] samples on each side of every
-/// line lie inside the plane.
-pub(crate) type Av2DecideFn = unsafe fn(plane: &[u8], segments: &Av2Segments) -> Av2Decisions;
+/// Decides and filters every segment of an [`Av2Segments`], equal to
+/// [`segment_ramps`] and [`apply_ramps`] per segment. The caller guarantees
+/// that [`AV2_DECIDE_REACH`] samples on each side of every line lie inside
+/// the plane.
+pub(crate) type Av2ChunkFn = unsafe fn(plane: &mut [u8], segments: &Av2Segments);
 
-/// Scalar reference of [`Av2DecideFn`]: [`choose_width`] and [`edge_steps`]
-/// per segment.
-pub(crate) fn decide_segments(plane: &[u8], segments: &Av2Segments) -> Av2Decisions {
-    let q0 = |s: usize| segments.q0 + s * AV2_EDGE_LINES * segments.along;
-    let widths = core::array::from_fn(|s| {
-        let line_at =
-            |line: usize| Line::new(plane, q0(s) + line * segments.along, segments.across);
-        let width = choose_width(
-            &line_at(0),
-            &line_at(AV2_EDGE_LINES - 1),
-            segments.filters[s],
-        );
-        width as u8
-    });
-    let steps = core::array::from_fn(|s| edge_steps(plane, q0(s), segments.across, segments.along));
-    Av2Decisions { widths, steps }
+/// Scalar reference of [`Av2ChunkFn`].
+pub(crate) fn filter_chunk(plane: &mut [u8], segments: &Av2Segments) {
+    for s in 0..AV2_DECIDE_SEGMENTS {
+        let q0 = segments.q0 + s * AV2_EDGE_LINES * segments.along;
+        if let Some(ramps) = limited_ramps(
+            plane,
+            q0,
+            segments.across,
+            segments.along,
+            segments.limits(s),
+        ) {
+            apply_ramps(plane, &ramps);
+        }
+    }
 }
 
 /// Decide the [`AV2_EDGE_LINES`] lines across one edge of `plane` (`q0`:
@@ -444,51 +469,20 @@ pub(crate) fn segment_ramps(
     along: usize,
     filter: Av2EdgeFilter,
 ) -> Option<Av2Ramps> {
+    limited_ramps(plane, q0, across, along, filter.into())
+}
+
+/// [`segment_ramps`] of a filter given by its limits.
+fn limited_ramps(
+    plane: &[u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+    limits: SegmentLimits,
+) -> Option<Av2Ramps> {
     let line_at = |line: usize| Line::new(plane, q0 + line * along, across);
-    let width_pos = choose_width(&line_at(0), &line_at(AV2_EDGE_LINES - 1), filter);
-    ramps_of_width(plane, q0, across, along, filter, width_pos)
-}
-
-/// The ramps of a segment (arguments as [`segment_ramps`]) whose q-side
-/// width [`choose_width`] decided as `width_pos`, or `None` when it is left
-/// alone.
-pub(crate) fn ramps_of_width(
-    plane: &[u8],
-    q0: usize,
-    across: usize,
-    along: usize,
-    filter: Av2EdgeFilter,
-    width_pos: usize,
-) -> Option<Av2Ramps> {
-    let steps = edge_steps(plane, q0, across, along);
-    ramps_from_steps(q0, across, along, filter, width_pos, steps)
-}
-
-/// Per line of the segment at `q0`, the edge step `4 · (3 · (q0 − p0) −
-/// (q1 − p1))` before its clamp (it reads only p1..q1).
-pub(crate) fn edge_steps(
-    plane: &[u8],
-    q0: usize,
-    across: usize,
-    along: usize,
-) -> [i32; AV2_EDGE_LINES] {
-    core::array::from_fn(|line| {
-        let line_q0 = q0 + line * along;
-        let at = |i: isize| i32::from(plane[line_q0.wrapping_add_signed(i * across as isize)]);
-        (3 * (at(0) - at(-1)) - (at(1) - at(-2))) * EDGE_STEP_SCALE
-    })
-}
-
-/// [`ramps_of_width`] from the segment's [`edge_steps`].
-pub(crate) fn ramps_from_steps(
-    q0: usize,
-    across: usize,
-    along: usize,
-    filter: Av2EdgeFilter,
-    width_pos: usize,
-    steps: [i32; AV2_EDGE_LINES],
-) -> Option<Av2Ramps> {
-    let (widths, steps) = clamped_steps(filter, width_pos, steps)?;
+    let width_pos = choose_width(&line_at(0), &line_at(AV2_EDGE_LINES - 1), limits);
+    let (widths, steps) = clamped_steps(limits, width_pos, edge_steps(plane, q0, across, along))?;
     Some(Av2Ramps {
         q0,
         across,
@@ -498,18 +492,31 @@ pub(crate) fn ramps_from_steps(
     })
 }
 
+/// Per line of the segment at `q0`, the edge step `4 · (3 · (q0 − p0) −
+/// (q1 − p1))` before its clamp (it reads only p1..q1).
+fn edge_steps(plane: &[u8], q0: usize, across: usize, along: usize) -> [i32; AV2_EDGE_LINES] {
+    core::array::from_fn(|line| {
+        let line_q0 = q0 + line * along;
+        let at = |i: isize| i32::from(plane[line_q0.wrapping_add_signed(i * across as isize)]);
+        (3 * (at(0) - at(-1)) - (at(1) - at(-2))) * EDGE_STEP_SCALE
+    })
+}
+
 /// A segment's ramp widths `(p side, q side)` and clamped edge steps, or
-/// `None` when it is left alone (arguments as [`ramps_from_steps`]).
-pub(crate) fn clamped_steps(
-    filter: Av2EdgeFilter,
+/// `None` when it is left alone: the p side moves at most `max_neg`
+/// samples, and a segment with no sample to move on either side is not
+/// filtered.
+fn clamped_steps(
+    limits: SegmentLimits,
     width_pos: usize,
     steps: [i32; AV2_EDGE_LINES],
 ) -> Option<((usize, usize), [i16; AV2_EDGE_LINES])> {
-    let width_neg = width_pos.min(max_samples(filter.length_neg));
+    let width_neg = width_pos.min(limits.max_neg);
     if width_neg < 1 || width_pos < 1 {
         return None;
     }
-    let clamp = i32::from(filter.q_threshold) * STEP_CLAMP[width_neg.max(width_pos) - 1];
+    // width_neg <= width_pos, so the larger width is the q side's.
+    let clamp = limits.q as i32 * STEP_CLAMP[width_pos - 1];
     // The unclamped step is within ±4080, so the clamped one fits i16.
     let steps = steps.map(|step| step.clamp(-clamp, clamp) as i16);
     Some(((width_neg, width_pos), steps))

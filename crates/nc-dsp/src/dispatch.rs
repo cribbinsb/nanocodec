@@ -1582,42 +1582,19 @@ impl Dsp {
         for (chunk, first) in chunks.iter().zip((0..).step_by(AV2_DECIDE_SEGMENTS)) {
             if chunk.iter().all(Option::is_none) {
                 // Nothing to decide.
-            } else if batched {
-                let segments = Av2Segments {
-                    q0: coordinate * across + first * AV2_EDGE_LINES * along,
+            } else if batched
+                && let Some(segments) = Av2Segments::new(
+                    coordinate * across + first * AV2_EDGE_LINES * along,
                     across,
                     along,
-                    filters: chunk.map(|filter| filter.unwrap_or(Av2EdgeFilter::OFF)),
-                };
-                let plane = dst.data_mut();
+                    chunk,
+                )
+            {
                 // SAFETY: the table matches a supported ISA (checked in
                 // `with_isa`); the kernel indexes the plane, and the checks
                 // above keep AV2_DECIDE_REACH samples on each side of every
                 // line inside it.
-                let decisions = unsafe { (self.deblock.av2_decide)(plane, &segments) };
-                let mut ramps = deblock::av2::Av2ChunkRamps {
-                    q0: segments.q0,
-                    across,
-                    along,
-                    widths: [(0, 0); AV2_DECIDE_SEGMENTS],
-                    steps: [[0; AV2_EDGE_LINES]; AV2_DECIDE_SEGMENTS],
-                };
-                for (s, (&filter, &width)) in chunk.iter().zip(&decisions.widths).enumerate() {
-                    let Some(filter) = filter.filter(|_| width != 0) else {
-                        continue;
-                    };
-                    if let Some((widths, steps)) =
-                        deblock::av2::clamped_steps(filter, usize::from(width), decisions.steps[s])
-                    {
-                        ramps.widths[s] = widths;
-                        ramps.steps[s] = steps;
-                    }
-                }
-                if ramps.widths.iter().any(|&w| w != (0, 0)) {
-                    // SAFETY: as for the decisions; the ramps move at most
-                    // AV2_DECIDE_REACH samples on each side of every line.
-                    unsafe { (self.deblock.av2_chunk_ramps)(plane, &ramps) };
-                }
+                unsafe { (self.deblock.av2_chunk)(dst.data_mut(), &segments) };
             } else {
                 self.av2_deblock_segments(dst, coordinate, vertical, first, chunk);
             }
