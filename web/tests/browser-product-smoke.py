@@ -56,6 +56,21 @@ try:
         assert page.evaluate("[...document.querySelectorAll('.viewport')].map(v => v.dataset.display)") == ['webgl2', 'webgl2']
         assert page.evaluate("window.workerFrames.every(f => f.format === 'i420')")
         page.locator('.loupe-toggle').click()
+        # Clips come in 360p and 720p files (clips.js): the default 640x360 reads the 360p
+        # one, picking a clip restarts on it, and 1280x720 switches to the 720p file.
+        clip_src = "document.querySelector('#input-video').currentSrc"
+        assert page.evaluate(clip_src).endswith('/clips/tos-canal-360p.mp4')
+        missing = page.evaluate("""import('./clips.js').then(({ CLIPS, clipUrl }) => Promise.all(CLIPS.flatMap(c =>
+          [360, 720].map(h => fetch(clipUrl(c, h), { method: 'HEAD' }).then(r => r.ok ? null : clipUrl(c, h)))))
+          ).then(urls => urls.filter(Boolean))""")
+        assert not missing, missing
+        for clip_id, resolution, variant in (('svt-waterfall', '640x360', '360p'), ('svt-smoke-sauna', '1280x720', '720p')):
+            page.locator('#resolution').select_option(resolution)
+            page.locator('#clip').select_option(clip_id)
+            page.wait_for_function(f"{clip_src}.endsWith('/clips/{clip_id}-{variant}.mp4')", timeout=10000)
+            width = int(resolution.split('x')[0])
+            before = page.evaluate('window.workerFrames.length')
+            page.wait_for_function(f'window.workerFrames.slice({before}).filter(f => f.width === {width}).length >= 4', timeout=60000)
         page.locator('#start').click()  # stop the clip before configuring the webcam run
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator('.codec-picker').nth(0).select_option('vp9')
@@ -151,7 +166,7 @@ try:
         summary = {'status':'pass','browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
-                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True}
+                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'clip_variants':True}
         # A GL context that stays lost falls back to the CPU path on a fresh canvas (VVC in
         # both views here); the magnifier follows it.
         page.evaluate("document.querySelector('.viewport canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")

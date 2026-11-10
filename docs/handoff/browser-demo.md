@@ -21,6 +21,25 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Sample clips (2026-11-10, demo-clips)
+
+`web/clips/` holds six looping H.264 sample clips, each as `<id>-360p.mp4` (read at
+384x216 and 640x360) and `<id>-720p.mp4` (1280x720); `clipUrl` in `web/clips.js` picks
+the file and a resolution change reloads it. Three are the earlier Blender excerpts
+(CC BY 3.0), re-cut from the download.blender.org masters; three are new 5 s excerpts of
+SVT's *Open Content Video Test Suite 2022 - Natural Complexity* (CC BY 4.0; waterfall,
+midnight_sun, smoke_sauna), streamed from SVT's FTP Rec. 709 4K50 JPEG 2000 masters,
+Lanczos-downscaled and decimated to 25 fps. Encoding: x264 veryslow, CRF 22/24 (Blender)
+and 25/28 (SVT) for 360p/720p, chosen by eye on crops against the lossless excerpts.
+H.264 rather than AV1 because Safari plays AV1 only with a hardware decoder. Total 23 MB
+(7 MB at 360p); the default clip now costs 1.7 MB instead of 4.7 MB. Water and waterfall
+detail from 4K masters does not fit in a few hundred KB at these settings (waterfall
+720p 4.5 MB for 5 s); smoke_sauna is 0.4 MB. SVT's 2006 HD Multi Format set (CrowdRun,
+ParkJoy, ...) is excluded: its terms are not an open licence. Attribution, segments and
+changes: [`web/clips/ATTRIBUTION.md`](../../web/clips/ATTRIBUTION.md); lossless
+excerpts kept in `~/nanocodec-data/clips/{svt,blender}/excerpts/`. The product smoke test
+checks every clip file is served and the 360p/720p switch on two SVT clips.
+
 ## VVC (2026-11-10, web-vvc)
 
 VVC is the sixth codec in nc-web and the page (picker label "VVC · experimental", QP 0-63,
