@@ -1,0 +1,172 @@
+# Results
+
+Detailed results behind the [README](../../README.md) charts: how the comparison is run, the full numbers, the
+results on content we never tuned on, and the known weaknesses. Negative BD-rate always means fewer bits than the
+comparison encoder for the same quality.
+
+- [Bitrate vs speed](#bitrate-vs-speed)
+- [Real-use scoreboard (J_real)](#real-use-scoreboard-j_real)
+- [Per content class](#per-content-class)
+- [Content we never tuned on](#content-we-never-tuned-on)
+- [Known weaknesses](#known-weaknesses)
+- [Method](#method)
+- [Caveats](#caveats)
+
+## Bitrate vs speed
+
+![Bitrate saving vs encode speed, one Jetson Orin Nano core](bd-vs-speed.svg)
+
+![Bitrate saving vs encode speed, one Ryzen 9 5950X core](bd-vs-speed-x86.svg)
+
+Every encoder, ours and the references, on one scale: class-balanced BD-rate against x264 `medium` (vertical, bars
+are the per-clip interquartile range) and single-thread encode speed (horizontal; top Jetson, bottom PC). The full
+table for every encoder and preset, the head-to-head pairs measured on the same points, and the exact command lines
+are in **[bd-vs-speed.md](bd-vs-speed.md)** (data: [bd-vs-speed.csv](bd-vs-speed.csv)).
+
+## Real-use scoreboard (J_real)
+
+The scoreboard each encoder change is judged against. Each of our encoders is compared with its bar: openh264 for
+H.264, SVT-AV1 M12 `--rtc` for HEVC and AV1, and our own encoders for VP9 (vs our HEVC), AV2 (vs our AV1) and VVC
+(vs our HEVC, same preset class). x264 `veryfast` and x265 `superfast` rows are context.
+
+Board of 2026-11-10 04:46: 11 natural VAL clips, 150 frames, CBR ladder, full conformance gate. Builds: 58b3314
+(2026-11-09) for H.264, HEVC, AV1, VP9, AV2; `h264-faster` built 2026-11-09 21:39; VVC 87ae906c and `vvc-fast`
+d0dc83ab (2026-11-10). Class-balanced BD-rate:
+
+| Ours | vs | J_real | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | Δflicker | rate-invalid (ours / theirs) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| H.264 Default | openh264 | **−21.2%** | −23.8% | −27.1% | −15.4% | −14.1% | +0.19 dB | 0 / 15 |
+| H.264 Default | x264 `veryfast` | −12.8% | −18.9% | −20.0% | −6.8% | −24.0% | +0.25 dB | 0 / 0 |
+| H.264 `h264-faster` | openh264 | **−21.6%** | −22.8% | −28.5% | −15.2% | −12.2% | +0.18 dB | 0 / 15 |
+| H.264 `h264-faster` | x264 `veryfast` | −15.6% | −18.7% | −23.2% | −7.8% | −25.8% | +0.23 dB | 0 / 0 |
+| HEVC Default | SVT-AV1 M12 | **−11.7%** | −16.7% | −0.3% | −18.4% | −38.5% | +0.01 dB | 0 / 1 |
+| HEVC Default | x265 `superfast` | −9.6% | −12.1% | +0.9% | −13.6% | −12.0% | +0.13 dB | 0 / 0 |
+| HEVC Fast | SVT-AV1 M12 | **−9.1%** | −14.6% | +1.2% | −15.0% | −36.0% | +0.02 dB | 0 / 1 |
+| HEVC Fast | x265 `superfast` | −6.5% | −9.6% | +2.6% | −9.7% | −9.1% | +0.15 dB | 0 / 0 |
+| AV1 Default | SVT-AV1 M12 | **−12.0%** | −18.9% | −4.9% | −11.2% | −35.5% | +0.01 dB | 0 / 1 |
+| AV1 Fast | SVT-AV1 M12 | **−9.9%** | −13.5% | −6.4% | −9.0% | −33.0% | +0.03 dB | 2 / 1 |
+| VP9 Default | our HEVC | +1.6% | −3.0% | −2.8% | +7.5% | +0.4% | −0.02 dB | 0 / 0 |
+| AV2 Default | our AV1 | **−7.9%** | −1.3% | −6.9% | −17.1% | −11.0% | +0.08 dB | 0 / 0 |
+| VVC Default | our HEVC | **−4.3%** | −3.3% | −5.9% | −2.4% | −8.8% | −0.01 dB | 0 / 0 |
+| VVC Fast | our HEVC Fast | **−9.0%** | −8.4% | −11.2% | −7.0% | −15.3% | −0.02 dB | 0 / 0 |
+
+J_real is the mean of the full-range and low-rate-half BD of (PSNR-YUV + VMAF NEG + MS-SSIM) / 3; see
+[Method](#method). Δflicker is ours minus theirs in mean frame-to-frame PSNR-Y change (positive = more flicker).
+Against SVT-AV1 our worst frames are much better (worst-1% −33 to −39%), and our key frames pulse less (periodic-key
+pulse 1.8–2.8 dB smaller). VP9 is level with our HEVC: ahead on PSNR and VMAF NEG, behind on MS-SSIM.
+
+## Per content class
+
+J full / J low (class-balanced BD-rate against the bar anchor above), same board:
+
+| Ours | bodycam | crowd | lowlight | pan | static |
+|---|---|---|---|---|---|
+| H.264 Default | −25.5 / −24.9 | −26.3 / −27.8 | −21.5 / −27.8 | −28.2 / −30.7 | −9.1 / +9.4 |
+| H.264 `h264-faster` | −24.4 / −24.8 | −26.2 / −28.4 | −21.3 / −28.7 | −31.8 / −35.2 | −7.2 / +11.8 |
+| HEVC Default | −11.8 / −11.9 | −10.7 / −14.1 | −14.1 / −15.6 | −11.7 / −10.7 | −10.8 / −5.3 |
+| HEVC Fast | −10.0 / −9.8 | −8.0 / −11.0 | −9.6 / −10.1 | −7.7 / −6.0 | −12.0 / −6.2 |
+| AV1 Default | −16.0 / −17.1 | −6.9 / −11.7 | −4.1 / −6.2 | −8.8 / −6.0 | −22.6 / −20.5 |
+| AV1 Fast | −11.8 / −12.9 | −4.2 / −9.1 | +0.4 / −1.3 | −7.8 / −5.2 | −24.9 / −22.7 |
+| VP9 Default | −1.2 / +0.5 | +6.8 / +8.2 | +4.9 / +6.2 | +10.3 / +15.6 | −18.0 / −17.5 |
+| AV2 Default | −12.4 / −10.5 | −2.9 / −1.5 | −11.9 / −10.7 | −0.2 / −1.3 | −14.8 / −12.2 |
+| VVC Default | −1.9 / −1.8 | −5.7 / −6.7 | +0.7 / −0.4 | −10.7 / −11.9 | −1.8 / −2.4 |
+| VVC Fast | −4.3 / −4.6 | −9.9 / −10.4 | −10.1 / −8.9 | −13.8 / −15.0 | −6.0 / −6.7 |
+
+H.264's static-class low-rate loss is against an openh264 that breaks the 1 s buffer on all three static clips
+(its first key frame takes 1.4–2.6 s of target rate); the board ranks such cells after every compliant one.
+
+## Content we never tuned on
+
+12 pristine AOM test sequences that nobody tunes or screens on (CrowdRun, ParkJoy, Riverbed, RushFieldCuts,
+MountainBike, TreesAndGrass, MeridianTalk, DinnerScene, Johnny, DrivingPOV, TouchdownPass, FourPeople; 270p to
+1080p, 130 frames), same real-use CBR method. **Dated: build 319694e, 2026-11-09** (adversarial review,
+`reports/realboard-adv12-2026-11-09-0324.md`); VP9, AV2 and VVC were not yet on this board.
+
+| Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM |
+|---|---|---:|---:|---:|
+| H.264 | openh264 | **−18.5%** | **−28.6%** | **−11.5%** |
+| H.264 | x264 `veryfast` | −3.3% | +2.8% | +8.6% |
+| HEVC | SVT-AV1 M12 | **−13.5%** | +1.1% | **−9.5%** |
+| HEVC | x265 `superfast` | **−11.5%** | +15.1% | **−9.4%** |
+| AV1 | SVT-AV1 M12 | **−19.7%** | **−8.8%** | **−6.8%** |
+
+The wins against openh264 and SVT-AV1 hold. Against x264 and x265 the picture is mixed: large wins on studio,
+conference and dim content (MeridianTalk, Johnny, FourPeople, DinnerScene: −18 to −48% PSNR) and losses on fine
+moving texture (Riverbed, ParkJoy, TreesAndGrass, MountainBike). Our training and VAL clips are pre-compressed
+surveillance and bodycam footage with little fine texture; a pristine texture class was added to the training set
+after this review.
+
+## Known weaknesses
+
+- **Fine pristine texture** (water, foliage, grass), above all against x264 and x265.
+- **Flicker:** our H.264 flickers more than openh264 and x264 (+0.2 to +0.25 dB mean frame-to-frame PSNR-Y change); HEVC and
+  AV1 flicker slightly more than SVT-AV1 on low-light content (+0.14 to +0.18 dB in that class).
+- **Panning key frames** stand out more than SVT-AV1's (pan-class periodic-key pulse +3 to +4 dB, against an anchor
+  that breaks the buffer on one of the two pan clips).
+- **Bodycam worst frames under CBR:** on bodycam_bc1 our worst-1% P-frame PSNR-Y is 20–24% worse than SVT-AV1 M12's
+  (AV1 and HEVC, Default and Fast; 2026-11-09), while the class average wins.
+- **VP9** still trails our HEVC on crowd and pan (fast motion at low rates).
+- **VVC** is young: rate control and quality work are ongoing, and its decoder is a subset decoder for our own
+  streams (Main-profile conformance in progress); it is not in the browser demo yet.
+
+Current status and work in progress: [STATUS.md](../STATUS.md).
+
+## Method
+
+**Real-use rate control.** Every encoder runs its own real-time rate control at the same targets: 150, 300, 600 and
+1200 kbps at 720p30, scaled by pixel rate for other sizes and capped at half the source bitrate (many clips are
+already compressed); 1 s buffer; intra period 300, 150 frames (one key frame per clip). Ours in CBR; openh264
+realtime (medium complexity, CAVLC, frame skip off); SVT-AV1 `--rtc --rc 2` with a 1 s buffer; x264 / x265
+`--tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut` ABR with a 1 s VBV, one thread; libvpx VP9 and
+libaom AV1 in realtime CBR (`--rt --end-usage=cbr --lag-in-frames=0 --threads=1`). Anchor versions: x264 0.165,
+x265 4.2, SVT-AV1 v4.3.0, libvpx v1.16.0, libaom v3.15.3; command lines in
+[tools/anchors/README.md](../../tools/anchors/README.md).
+
+**Metrics.** Per frame PSNR (per plane), VMAF v0.6.1 NEG and MS-SSIM (every 4th frame). We use VMAF **NEG** ("no
+enhancement gain") rather than plain VMAF v1: an adversarial review found that v1's enhancement gain credited our
+encoders with about 20 points of BD-rate against SVT-AV1 that vanish under NEG. Plain VMAF is reported, never used.
+
+**BD-rate** on the rates actually achieved (PCHIP, reliable-overlap rule, at least three points; never extrapolated).
+**J_real** = (CB(Q_full) + CB(Q_low)) / 2, where Q is the mean BD of PSNR-YUV, VMAF NEG and MS-SSIM, Q_low uses only
+the lower-rate half of the overlap (we target low rates), and CB is the class-balanced mean: the mean over content
+classes (bodycam, crowd, lowlight, pan, static) of the mean over each class's clips, so no single class dominates.
+The chart's BD-J is the same quantity against x264 `medium`.
+
+**Guards** (an encoder change is rejected whatever J_real says): any class worse than +3%; worst-1% frames worse
+than +2%; flicker worse than +0.05 dB; periodic-key pulse worse than +0.25 dB; more buffer-non-compliant points than
+the anchor. Worst-1% is the lowest 1% of P-frame PSNR-Y and VMAF NEG; the periodic-key pulse comes from an extra pass
+with 2 s key periods.
+
+**Rate validity and buffer.** Every point is replayed through a strict 1 s leaky bucket (drain = target). A point is
+rate-invalid when its bucket peaks above 1.5× the buffer, or its average overshoots the target by more than 10% plus
+the buffer's share of the window (+30% at 150 frames, 30 fps). Against external anchors a rate-invalid point stays on
+its curve (it is a real rate/quality point, usually a rate floor) and is counted in the table; between two of our own
+builds, the rung is dropped from both curves.
+
+**TRAIN, VAL and held-out.** Changes are tuned and screened on TRAIN clips (15 camera clips plus a pristine texture
+class), confirmed on 11 natural VAL clips that screens never see, and every number on this page comes from VAL or
+the held-out pristine set above, which is never used for tuning or screening.
+
+**Conformance.** Every stream on the board passed the full gate: both standard decoders, bit-exact with our
+encoder's reconstruction and our own decoder (per-frame hashes).
+
+**Speed.** Single-thread encode CPU time per frame (rusage), 150 frames of 720p, median of three rotated rounds after
+a warm-up; each point is paired with the x264 `medium` anchor in the same window, and speed is the geometric mean of
+the per-clip anchor/point time ratios. Each encoder runs at a fixed quantizer chosen to land it at about 600 kbps on
+three clips (lowlight_city_night, crowd_mot17_09, bodycam_bc1). Jetson: Orin Nano, one Cortex-A78AE core at a
+locked 1.728 GHz. PC: one Ryzen 9 5950X core (AVX2). Exact settings are in [bd-vs-speed.md](bd-vs-speed.md).
+
+Full procedures: [PROCEDURES.md](../PROCEDURES.md), "Adoption rule: J_real".
+
+## Caveats
+
+- 11 short clips (150 frames): differences of a few percent are within the per-clip spread.
+- The chart and the scoreboard use different builds and anchors; compare within one table, not across them.
+- A clip without a reliable rate overlap has no BD: the chart's clip column shows unscored clips, and an encoder
+  with BD on fewer than half the clips is flagged. The usual cause is the static clips, where x264 undershoots its
+  targets (about 90 kbps at the 150 kbps rung) while our encoders reach them.
+- Several reference encoders have rate-invalid points (openh264 15, libvpx 9–10, libaom 4): they cannot reach the
+  lowest rungs on fast 720p content or break the 1 s buffer. They stay on their curves.
+- Speed is timed at a fixed quantizer, which switches x264/x265 adaptive quantisation off and is a few percent cheaper
+  than their CBR mode.
+- The reference encoders' real-time modes are tuned for latency, not for these metrics.
