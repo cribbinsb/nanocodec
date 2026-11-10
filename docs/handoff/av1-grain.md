@@ -265,8 +265,23 @@ everywhere, so it stays off by default. Mark should look at the crops.
      autovectorise for now);
    - template generation (or an analytic AR gain: the impulse-response
      energy).
-4. Optionally encode a denoised source when grain is on, so bits go to
-   structure, not noise. Not tried.
+4. Denoise before encoding (approved by Mark 2026-11-10): encode a
+   denoised source and signal the removed noise as grain. **Probed, not
+   built: no saving on the clips we have.** An offline prototype replaced
+   every block the grain model calls flat (the same blur and tests) by its
+   blur, then encoded at fixed QP 100 / 160 / 200, 90 frames:
+   - midnight_sun: 5 % of blocks flat; size +0.04 % / +0.10 % / −0.25 %;
+   - crowd_mot17_09 360p30: 15 % of blocks flat; size −0.18 % / −0.34 % /
+     +0.24 %;
+   - PSNR-Y against the original source moves by at most 0.13 dB.
+   The 360p clips are downscaled and carry about 1 level of noise on a few
+   flat blocks, so there is nothing to save. The engine plumbing (denoise in
+   nc-encoder before analysis, the original passed to the backend so that
+   grain is measured against it, an nc-dsp kernel with checkasm) is only
+   worth building once a genuinely noisy real-time clip shows a saving,
+   e.g. full-resolution low-light sensor footage. Measure that first, with
+   the same prototype (`denoise.py` in the scratchpad of the grain-fix
+   session: a flat-block 3x3 blur on luma).
 
 ## Carry-over
 
