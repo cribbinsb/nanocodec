@@ -1247,6 +1247,31 @@ that end up skipped), memcpy/memset +171 (many small copies, no
 frame-sized ones), deblock about +150, coefficient coding +125, intra +88,
 MV candidates about +60.
 
+## Approximate CPU levers and AV2 Fast (branch `av2-fast`, 2026-11-10)
+
+Scripts and logs: `~/nanocodec-data/work/av2-fast/` (`jlev.sh` Jetson
+instruction counts per lever via `tools/dev/jperf.py`, `cg.sh` /
+`cgbatch.sh` x86 callgrind, `screen.sh` J_real screens, `singles.sh`
+proxy-4 lever ranking, `tools/xcheck.py` AV2 candidate vs AV1 Fast,
+`longgop.sh`, `tools/gate.sh` recon/ours/avmdec/dav2d).
+
+**Adopted in Default: `av2.trial_distortion` 1.** The inter RD trials
+estimate each coded plane's squared error from its transform coefficients
+(Parseval: prediction SSE plus, over the nonzero levels, `(c - dq)^2 - c^2`
+times `coefficient_error_scale`; `transform::coefficient_error_change`)
+instead of reconstructing it, and only the kept coding is reconstructed
+(or re-coded by the final trellis). Estimate vs reconstruction: within
+~1% on real-size transforms, within 12% at 64x64 on white noise (the
+uncoded half). Jetson instructions (60 f CBR 600) crowd −2.9%, bodycam
+−4.3%; x86 callgrind (31 f) −2.3% / −3.2% / static −1.6%; weighted
+−3.2%. J_real TRAIN (k 0.1) −0.2% BETTER (quality full +0.2% / low
++0.1%, no guard; homes432 +3.1% the only clip over +1%), periodic-key
+pulse +0.04 dB. Long GOP (one key, 600 f, YUV per 200 f vs off): pan 600
+−0.01/+0.02/0.00, crowd 300 +0.02/−0.01/0.00, airport 300
+0.00/+0.04/−0.01 dB. Gate 6/6 (CBR pan/bodycam, q160, keys every 10,
+`inter_tx_types` 2, trellis off). With the trellis off (Fast) it saves
+only ~0.5%: the winner must then be reconstructed anyway.
+
 ## CPU (branch `av2-cpu`, 2026-11-08)
 
 Bar: AV1 Default, 85.9M instructions per P frame and 1029.6M per key
