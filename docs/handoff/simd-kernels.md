@@ -279,3 +279,40 @@ Next (by value):
 - A 4-row filter kernel (block row): coefficient vectors and the per-call
   checks once per 4 rows (~1-2M per 720p frame on the host).
 - Decoder: filter only, so the padded copy could cover only enabled CTB rows.
+
+## H.264 Fast kernels on the Jetson (h264-simd2, 2026-11-10)
+
+Worktree `~/nanocodec-data/worktrees/h264-simd2`, target `~/nanocodec-data/targets/h264-simd2`,
+evidence `~/nanocodec-data/work/h264-simd2` (host `ident.sh A B`: 96 streams, six codecs,
+Default + Fast presets; `ship.sh NAME [REV]` builds nanocodec + nc-checkasm on the Jetson into
+`work/h264-simd2/bin/NAME{,-ca}`; Jetson `jp.sh BIN...` (jperf, h264-faster crowd QP 39 /
+bodycam QP 45, 150 f), `jt.py` (time vs openh264), `jprof.sh` + `report.sh` (perf self time),
+`ident.sh` (same 96 streams on NEON, run under `jetson-build.sh`)).
+
+All exact (checkasm NEON/AVX2/SIMD128, identity 96/96 on host and Jetson). Jetson cycles,
+h264-faster, jperf min of 5 rounds, crowd / bodycam:
+
+| commit | change | cycles |
+|---|---|---|
+| f4656c16 | H.264 deblock on 16 byte lanes (`deblock/h264_bytes`): a whole luma edge per pass, both chroma planes per pass (`chroma_pair`); exact byte forms for decisions, weak p1/q1 and bS 4 non-strong p0; delta and strong sums widened in the lane trait. NEON, SSE4.1, SIMD128. Fully filtered luma MB 613 → 342 ns | −2.2 / −3.4% |
+| a94f4e1c | NEON dotprod `variance_energy` (16x16 1.19x `variance`, was ~2.8x); SATD last Hadamard stage as one pairwise max (`|x+y|+|x−y| = 2 max(|x|,|y|)`) | −0.2 / −0.7% |
+| a94f4e1c | NEON dotprod `sad_scan_16x16_even_rows` (4 positions per batch, two udot chains each; x33 225 → 179 ns) and `sad_grid_best_64x64` (udot, one pairwise add per block row; 250 → 224, even 168 → 157) | −1.4 / −1.7% |
+| d2b9634f | `Dsp::block_sums` (own sum + sum of squares; NEON 2 udot / 16 samples); `psy::ac_energy` uses it instead of variance against zeros | −0.4 / −0.8% |
+| total | | ≈ −4.1 / −6.2% |
+
+Why udot helps: on the A78 `uadalp` issues on one vector pipe, `udot` on both; abd + udot
+is the same op count but balanced, and the 4-byte groups match the 8x8 halves, so result
+extraction is one `addp`.
+
+Tried and dropped: udot 4x4 quadrant SADs (`sad_quads_8x8_row` / `sad_4x4_macroblock`):
+bench 60 → 66 ns for the macroblock form (whole-vector stores feeding scalar reads), encode
+worse than without it. x86 SATD keeps `phaddw` (the max trick saves little there).
+
+Grid kernel annotate (before): time is in the SAD loop's loads (reference misses on the first
+positions of each SB), not the epilogue; the remaining lever there is prefetching the next
+SB's window (control code in `nc_analysis::motion`, not a kernel).
+
+Next: fused whole-sample measure + psy energy (`variance_energy` is now cheap; engine agent's
+call site in `decision.rs`); SATD 8x8 for x86 with the max trick through `pmaxsw` on shifted
+pairs; deblock decisions could skip the transpose back when only p0/q0 change (vertical
+luma normal filter writes p1..q1 only).
