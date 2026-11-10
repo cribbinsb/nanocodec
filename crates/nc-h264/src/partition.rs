@@ -4,9 +4,9 @@
 //!
 //! The engine decides per macroblock; the motion search's 8x8 vectors
 //! (`CodecBackend::sub_block_motion`) say where the motion inside it is not
-//! uniform. Where it is (all four within one sample of the 16x16 vector)
-//! the macroblock stays 16x16 at no cost. Otherwise each 8x8 quadrant picks
-//! the better of the 16x16 vector and its own search vector, refined to
+//! uniform. Where it is (all four within `SplitSearch::uniform_qpel` of the
+//! 16x16 vector) the macroblock may stay 16x16 at no cost. Otherwise each
+//! 8x8 quadrant picks the better of the 16x16 vector and its own search vector, refined to
 //! quarter samples; 16x8 and 8x16 halves pick among their quadrants'
 //! vectors. The shapes are ranked by luma SATD plus `lambda` (SATD units
 //! per bit) times estimated vector and mode bits.
@@ -22,9 +22,6 @@ use nc_encoder::Mv;
 use crate::mbinfo::MbPartition;
 use crate::mc::McKernels;
 
-/// Search vectors this close (quarter samples, per component) to the 16x16
-/// vector mean the motion inside the macroblock is uniform.
-const UNIFORM_MOTION_QPEL: i16 = 4;
 /// Estimated `mb_type` (+ `sub_mb_type`) bits per shape.
 const SHAPE_BITS: [f32; 4] = [1.0, 10.0, 10.0, 20.0];
 /// Quarter-sample refinement steps around a quadrant's best vector: a cross
@@ -34,6 +31,12 @@ const REFINE_STEPS: [i16; 2] = [2, 1];
 /// How much partition search a macroblock gets (`h264.split_*` params).
 #[derive(Clone, Copy, Debug)]
 pub struct SplitSearch {
+    /// Search vectors this close (quarter samples, per component) to the
+    /// 16x16 vector mean the motion inside the macroblock is uniform, and it
+    /// stays 16x16 without a search; `None` always searches. The search
+    /// vectors are whole-sample, so this cannot see the sub-sample motion
+    /// differences that fine texture is most sensitive to.
+    pub uniform_qpel: Option<i16>,
     /// Splitting is only considered when the 16x16 prediction's SATD per
     /// sample exceeds this.
     pub gate_satd: f32,
@@ -153,8 +156,10 @@ pub fn choose_partition(
     search: SplitSearch,
 ) -> (MbPartition, [Mv; 4]) {
     let unsplit = (MbPartition::P16x16, [mv16; 4]);
-    let uniform = sub_vectors.iter().all(|v| {
-        (v.x - mv16.x).abs() <= UNIFORM_MOTION_QPEL && (v.y - mv16.y).abs() <= UNIFORM_MOTION_QPEL
+    let uniform = search.uniform_qpel.is_some_and(|limit| {
+        sub_vectors
+            .iter()
+            .all(|v| (v.x - mv16.x).abs() <= limit && (v.y - mv16.y).abs() <= limit)
     });
     if uniform {
         return unsplit;

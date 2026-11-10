@@ -80,6 +80,14 @@ nc_encoder::param_group! {
         /// rates and narrows at low ones.
         split_gate_lambda: 0.0, [0.0, 4.0],
             "if > 0, split search gate is this many sqrt(lambda) of 16x16 SATD/sample (replaces split_gate_satd): lower searches more",
+        /// Macroblocks whose quadrant search vectors all lie within this
+        /// many quarter samples of the 16x16 vector stay 16x16 without a
+        /// split search (0: always search). The search vectors are
+        /// whole-sample, so the exit misses the sub-sample motion
+        /// differences fine texture has (docs/handoff/h264.md, "Fine
+        /// texture vs x264 veryfast").
+        split_uniform_qpel: 4.0, [0.0, 8.0],
+            "16x16 kept without split search when every quadrant search vector is within this many quarter samples of it (rounded; 0 always searches): higher is faster",
         /// Quarter-sample refinement steps of each quadrant's vector in the
         /// split search (half then quarter sample). Each step costs four 8x8
         /// motion-compensated SATDs per quadrant.
@@ -682,6 +690,10 @@ impl H264Backend {
             predicted.mvp,
             self.satd_lambda,
             SplitSearch {
+                uniform_qpel: match self.tuning.split_uniform_qpel.round() as i16 {
+                    0 => None,
+                    limit => Some(limit),
+                },
                 gate_satd: if self.tuning.split_gate_lambda > 0.0 {
                     self.tuning.split_gate_lambda * self.satd_lambda
                 } else {
