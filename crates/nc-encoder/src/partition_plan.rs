@@ -42,9 +42,10 @@
 //! - nothing is measured for static nodes, nodes the planner may not code
 //!   as leaves, or shapes whose leaves would be smaller than
 //!   `planner.rect_min_log2`;
-//! - a shape is measured only when its leaves' motion-search vectors differ
-//!   (`planner.rect_motion_gate`): leaves predicted by one vector rarely
-//!   repay the extra block's bits;
+//! - a shape is measured only when the motion search separates its leaves
+//!   (`planner.rect_motion_gate`: every search vector of one leaf differs
+//!   from every one of the next by that many samples): leaves predicted by
+//!   about one vector rarely repay the extra block's bits;
 //! - its measurement stops as soon as the summed cost reaches the plan it
 //!   competes with (costs are nonnegative, so this is exact).
 
@@ -56,7 +57,7 @@ use nc_dsp::{Dsp, Variance};
 use crate::backend::CodecBackend;
 use crate::decision::{Measurer, is_static, n_variance};
 use crate::encoder::{MAX_TILING_SQUARES, search_vector, search_vectors};
-use crate::mv::Mv;
+use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape};
@@ -250,7 +251,8 @@ impl<B: CodecBackend> Planner<'_, B> {
             }
             let parts = shape.parts(node);
             let parts = &parts[..shape.part_count()];
-            if self.params.rect_motion_gate >= 0.5 && !self.motion_differs(parts) {
+            let gate = self.params.rect_motion_gate;
+            if gate > 0.0 && !self.motion_separates(parts, gate) {
                 continue;
             }
             let mut cost = lambda
@@ -272,17 +274,25 @@ impl<B: CodecBackend> Planner<'_, B> {
         chosen.unwrap_or(best)
     }
 
-    /// Whether the motion-search vectors of `parts` differ: some part's set
-    /// of tiling-square vectors is not another's.
-    fn motion_differs(&self, parts: &[Block]) -> bool {
-        let mut first = [Mv::ZERO; MAX_TILING_SQUARES];
-        let first_count = search_vectors(self.motion, &parts[0], &mut first);
-        let first = &first[..first_count];
-        parts[1..].iter().any(|part| {
-            let mut other = [Mv::ZERO; MAX_TILING_SQUARES];
-            let count = search_vectors(self.motion, part, &mut other);
-            let other = &other[..count];
-            other.len() != first.len() || other.iter().any(|mv| !first.contains(mv))
+    /// Whether the motion search separates neighbouring `parts`: every
+    /// tiling-square vector of one differs from every one of the next by at
+    /// least `samples` whole samples in some component.
+    fn motion_separates(&self, parts: &[Block], samples: f32) -> bool {
+        let vectors = |part: &Block| {
+            let mut out = [Mv::ZERO; MAX_TILING_SQUARES];
+            let count = search_vectors(self.motion, part, &mut out);
+            (out, count)
+        };
+        let threshold = (samples * MV_UNITS_PER_SAMPLE as f32).round() as i32;
+        parts.windows(2).any(|pair| {
+            let ((a, a_count), (b, b_count)) = (vectors(&pair[0]), vectors(&pair[1]));
+            a[..a_count].iter().all(|u| {
+                b[..b_count].iter().all(|v| {
+                    let dx = (i32::from(u.x) - i32::from(v.x)).abs();
+                    let dy = (i32::from(u.y) - i32::from(v.y)).abs();
+                    dx.max(dy) >= threshold
+                })
+            })
         })
     }
 
