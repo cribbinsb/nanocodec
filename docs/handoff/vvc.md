@@ -119,6 +119,28 @@ recon/ours/VVdeC/FFmpeg md5; `cost.py`; `ident.sh`). Engine side:
   on crowd/pan 360p/720p and `debug.random_decisions` seeds: all match.
   Note: VVdeC writes garbage to `-o /dev/stdout`; use a file.
 
+- **MinCbSizeY 8** whenever `vvc.mtt` > 0 (no 8x8 `split_cu_flag`, no
+  ternary into 4-sample CUs); mode 0 keeps 4.
+- **Screens (not adopted; default 0)**. x86 instructions per frame
+  (COST_CLIPS, intra period 300) vs mtt 0: mtt 1 with "any vector
+  difference" gate +49.5%, mtt 2 +64%; gate 1 sample +30.7%, 2 samples
+  +12.0%, 2 samples + `rect_min_log2` 4 +5.4%. Quality (real-use J_real,
+  proxy-4 clips 60 f, k 0.1, vs mtt 0; sigma ~1.3%): gate 2 +1.2% (all 4
+  clips worse, worst-1% NEG guard), gate 2 + `planner.leaf_bits` 4 +2.7%,
+  gate 16 (almost no shapes) -0.6% / +0.5% (two runs), gate 1 + bias 1600
+  +0.1%, gate 1 + bias 2000 +0.1%, gate 2 + bias 1300 +1.1% (static guard).
+  Fixed-QP diagnostics (crowd_pp22_027, static_cam22, pan_jaad_0117, 60 f):
+  shapes save bits at matched QP (-1..-3.7%) but lose more PSNR
+  (-0.03..-0.14 dB); `planner.rect_against_leaf` 0 (shapes only instead of
+  quad splits) +1.75% PSNR-YUV BD. static_cam22 is worse in every
+  configuration (+0.4..+3.5%).
+- **Next**: the planner's leaf-cost model (whole-sample capped variance,
+  no per-leaf mode bits) misjudges rectangles; candidates: price the shape
+  with the real mode decision on its leaves at the largest sizes only
+  (64x64 nodes: few, and where VVenC's MTT gains concentrate), or a
+  transform-aware leaf cost (`intra_leaf_cost`-style SATD of the residual).
+  Check rectangular leaves forced inter (no intra) on occlusions first.
+
 ## vvc-quality (2026-11-09 night): SAO merges, chroma, AMVR, tuned Default, oracle
 
 Worktree `~/nanocodec-data/worktrees/vvc-quality`, target

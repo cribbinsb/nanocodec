@@ -61,6 +61,34 @@ Design (slices 1-2 landed with the capability off: byte-identical):
   half the inter leaves of shape-capable backends (no extra draws for
   others, so their stress streams are unchanged).
 
+### Results and state (2026-11-10 ~03:00)
+
+- **Off-path cost** (capability off, everything byte-identical, 96/96
+  six-codec identity): the generic width/height path first cost h264-faster
+  +0.75% host instructions. Now `CodecBackend::RECTANGULAR_LEAVES` (default
+  false, VVC true) monomorphises the Measurer and per-leaf helpers
+  (`decision::leaf_extent`: square-only backends see the side twice),
+  `consider_exact` and `PreAnalysis::luma_energy` are always inlined
+  (`#[inline(always)]` with a measured reason), square search-vector lookups
+  build no Block. Fair callgrind (tip with the two rect commits reverted,
+  crowd 720p 13 f): h264-faster +0.17%, H.264 Default +0.17%, HEVC Default
+  +0.09%, hevc-fast +0.04%. Jetson jperf (h264-faster QP 39, 60 f, 5
+  rounds): instructions +0.28% crowd / +0.26% bodycam, cycles +0.71% /
+  +0.67%. Remaining: inlining placement (H.264's `try_static_skip` and the
+  pre-analysis energy around the split `code_leaf`; forcing `code_leaf`
+  inline made it worse). Profiles and tools: `work/engine-rect/cg/`
+  (`cgrun.sh`, `diff.py`), Jetson `work/engine-rect/bin/{cf3,mono2}`.
+- **Planner knobs** (all default to the first behaviour): `planner.rect_min_log2`
+  3, `planner.rect_motion_gate` 1 (whole samples every leaf's search vectors
+  must differ by), `planner.rect_bias` 1000‰, `planner.rect_against_leaf` 1.
+- **VVC MTT is not adopted** (`vvc.mtt` stays 0); see `vvc.md` "Multi-type
+  tree" for the screens. Our cheap planner picks shapes that save bits at
+  matched QP but lose more PSNR; static content loses even with few shapes.
+- **AV1/AV2 not started**: their encoders code square blocks with square
+  transforms only (AV1 `Partition::Horz` appears only at the frame edge), so
+  a screen needs rectangular prediction/transform/mode-info support in each
+  backend first; given the VVC result, fix the shape cost model on VVC first.
+
 ## Findings
 
 - **2026-11-06 late (AV1 agent, round 6, in progress; details in `av1.md` "Round 6"):**
