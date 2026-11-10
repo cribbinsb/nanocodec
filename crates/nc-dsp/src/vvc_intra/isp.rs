@@ -50,7 +50,7 @@ pub fn vvc_isp_predict(
 }
 
 /// Planar (`planar`) or DC, then PDPC (§8.4.5.2.15, nScale from both sides).
-fn smooth(
+pub(super) fn smooth(
     (width, height): (usize, usize),
     planar: bool,
     top: &[i32],

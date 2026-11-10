@@ -28,7 +28,6 @@ fn official_intra_syntax() {
                 let p = picture.as_ref().unwrap();
                 let header = SliceHeader::parse(&rbsp, kind, s, p, None).unwrap();
                 let mut units = parse(&rbsp, s, p, &header).unwrap();
-                eprintln!("picture {frames}: {} coding units", units.len());
                 for unit in &units {
                     if unit.channel == 0 {
                         fingerprint(
@@ -83,6 +82,15 @@ fn official_intra_syntax() {
                         fingerprint(&mut residuals, values.iter().copied());
                     }
                 }
+                let reconstructed = reconstruct(
+                    &units,
+                    s,
+                    p.dimensions.map(|v| v as usize),
+                    header.picture.joint_sign,
+                    &nc_dsp::Dsp::new(),
+                )
+                .unwrap();
+                compare_reconstruction(&reconstructed, &units, frames);
                 corruptions(&rbsp, s, p, &header);
                 assert_eq!(units.len(), [1468, 1425][frames]);
                 frames += 1;
@@ -127,4 +135,82 @@ fn corruptions(rbsp: &[u8], s: &Sequence, p: &PictureParameters, header: &SliceH
         corrupted[index] ^= 1 << (seed >> 29);
         let _ = parse(&corrupted, s, p, header);
     }
+}
+
+fn compare_reconstruction(picture: &nc_common::Picture, units: &[Unit], frame: usize) {
+    let trace = std::env::var("NC_VVC_RECO_TRACE")
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .unwrap_or_default();
+    let mut expected = std::collections::BTreeMap::new();
+    for line in trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("NC_RECO "))
+    {
+        let values: Vec<u64> = line
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        if values[0] == frame as u64 {
+            expected.insert(values[1..6].to_vec(), values[6]);
+        }
+    }
+    let mut records = Vec::new();
+    let mut count = 0;
+    for unit in units {
+        for plane in if unit.channel == 0 { 0..1 } else { 1..3 } {
+            let n = &unit.node;
+            let (x, y, width, height) = (
+                n.x >> unit.channel,
+                n.y >> unit.channel,
+                n.width >> unit.channel,
+                n.height >> unit.channel,
+            );
+            let view = picture
+                .plane(
+                    [
+                        nc_common::PlaneIndex::Y,
+                        nc_common::PlaneIndex::U,
+                        nc_common::PlaneIndex::V,
+                    ][plane],
+                )
+                .view();
+            let mut hash = FNV_OFFSET;
+            for dy in 0..height {
+                for &value in &view.row(y + dy)[x..x + width] {
+                    hash = (hash ^ u64::from(value)).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            let key = [plane, x, y, width, height].map(|v| v as u64).to_vec();
+            records.push([key[0], key[1], key[2], key[3], key[4], hash]);
+            if !trace.is_empty() {
+                assert_eq!(
+                    Some(&hash),
+                    expected.get(&key),
+                    "frame {frame} block {key:?} mode {} joint {}",
+                    if plane == 0 {
+                        unit.luma_mode
+                    } else {
+                        unit.chroma_mode
+                    },
+                    unit.joint
+                );
+            }
+            count += 1;
+        }
+    }
+    if !trace.is_empty() {
+        assert_eq!(count, expected.len());
+    }
+    records.sort_unstable();
+    let mut hash = FNV_OFFSET;
+    for row in records {
+        for value in row {
+            for byte in value.to_le_bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    // Independent VVdeC hashes of all blocks before in-loop filtering.
+    assert_eq!(hash, [0x707b_247b_3172_0035, 0x4464_1c04_5aaa_fa8b][frame]);
+    eprintln!("{count} reconstructed blocks match VVdeC");
 }

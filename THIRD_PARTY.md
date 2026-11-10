@@ -524,3 +524,10 @@ the H.266 luma, affine luma and chroma interpolation taps in
 affine-aware deblocking filter lengths and the 5-sample long filter in
 `crates/nc-vvc/src/filter.rs` and `crates/nc-dsp/src/vvc_deblock/` follow
 `LoopFilter`, all under the same license.
+
+`crates/nc-dsp/src/vvc_intra/rectangular.rs`, `vvc_intra/cclm.rs`,
+`vvc_recon.rs` and the general intra reconstruction/reference/filter control in
+`crates/nc-vvc/src/decoder_blocks/` use the same pinned BSD-Clear VVdeC
+`IntraPrediction`, `TrQuant` and `LoopFilter` as normative references. Small
+prepared-reference fixtures and reconstruction fingerprints were captured from
+that reference; no reference decoder is linked into nanocodec.

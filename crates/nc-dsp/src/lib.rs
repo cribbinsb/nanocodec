@@ -103,8 +103,14 @@ pub mod intra_prediction;
 mod vvc_deblock;
 pub use vvc_deblock::{vvc_deblock_chroma, vvc_deblock_luma};
 
+mod vvc_recon;
+pub use vvc_recon::vvc_joint_chroma;
 mod vvc_intra;
-pub use vvc_intra::{VvcIntraMode, vvc_isp_predict};
+pub use vvc_intra::rectangular::vvc_intra_filter_references;
+pub use vvc_intra::{
+    VvcIntraMode, vvc_cclm_downsample, vvc_cclm_downsample_collocated, vvc_cclm_predict,
+    vvc_isp_predict,
+};
 
 mod vvc_alf;
 pub use vvc_alf::{

@@ -3777,6 +3777,42 @@ impl Dsp {
         self.vvc_intra_predict_checked(side, mode, top, left, corner, false, out);
     }
 
+    /// VVC rectangular prediction from substituted, optionally smoothed references.
+    /// Each edge contains twice its block dimension, excluding `corner`.
+    /// Square blocks retain the existing dispatched predictor.
+    /// # Panics
+    /// If dimensions are not powers of two in 2..=32, the direction is invalid,
+    /// buffers are short, or reference samples are outside the byte range.
+    pub fn vvc_intra_predict_rect(
+        &self,
+        (width, height): (usize, usize),
+        mode: crate::VvcIntraMode,
+        top: &[i32],
+        left: &[i32],
+        corner: i32,
+        out: &mut [u8],
+    ) {
+        let supported = |n: usize| n.is_power_of_two() && (2..=32).contains(&n);
+        assert!(supported(width) && supported(height));
+        assert!(top.len() >= 2 * width && left.len() >= 2 * height);
+        assert!(out.len() >= width * height);
+        if let crate::VvcIntraMode::Angular { direction, .. } = mode {
+            assert!((2..=66).contains(&direction));
+        }
+        let (top, left) = (&top[..2 * width], &left[..2 * height]);
+        assert!(
+            top.iter()
+                .chain(left)
+                .chain(std::iter::once(&corner))
+                .all(|&v| (0..=255).contains(&v))
+        );
+        if width == height && width >= 4 {
+            self.vvc_intra_predict(width, mode, top, left, corner, out);
+        } else {
+            crate::vvc_intra::rectangular::predict(width, height, mode, top, left, corner, out);
+        }
+    }
+
     /// [`Self::vvc_intra_predict`] in the kernel's natural orientation:
     /// horizontal angular directions (2..=33) may come out transposed,
     /// which the result reports. For costs that are transpose invariant

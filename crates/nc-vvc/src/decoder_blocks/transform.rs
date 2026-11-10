@@ -16,17 +16,7 @@ pub(crate) fn inverse_residuals(
             .filter(|(_, v)| !v.is_empty())
         {
             let channel = usize::from(plane != 0);
-            let qp = if plane == 0 {
-                header.qp
-            } else {
-                // Joint mode 3 codes one Cb residual at the joint CbCr QP.
-                // The other joint modes retain the coded component's QP.
-                let index = if unit.joint == 3 { 2 } else { plane - 1 };
-                let tables = &sequence.transforms.qp_tables;
-                let mapped = tables[if tables.len() == 1 { 0 } else { index }][header.qp as usize];
-                // SliceHeader stores the sum of PPS and slice offsets.
-                (i32::from(mapped) + i32::from(header.chroma_offsets[index])).clamp(0, 63)
-            } as u8;
+            let qp = qp(unit.joint, plane, sequence, header);
             let mut residual = vec![0; levels.len()];
             dsp.vvc_inverse_dct(
                 unit.node.width >> channel,
@@ -39,4 +29,18 @@ pub(crate) fn inverse_residuals(
             *levels = residual;
         }
     }
+}
+
+pub(super) fn qp(joint: u8, plane: usize, sequence: &Sequence, header: &SliceHeader) -> u8 {
+    (if plane == 0 {
+        header.qp
+    } else {
+        // Joint mode 3 codes one Cb residual at the joint CbCr QP.
+        // The other joint modes retain the coded component's QP.
+        let index = if joint == 3 { 2 } else { plane - 1 };
+        let tables = &sequence.transforms.qp_tables;
+        let mapped = tables[if tables.len() == 1 { 0 } else { index }][header.qp as usize];
+        // SliceHeader stores the sum of PPS and slice offsets.
+        (i32::from(mapped) + i32::from(header.chroma_offsets[index])).clamp(0, 63)
+    }) as u8
 }

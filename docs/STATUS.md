@@ -9,6 +9,12 @@ tiles, palette/intrabc, in the order of
 [AV1 decoder handoff](handoff/av1-decoder.md). Our own streams decode
 within ~0.5% of the pre-inter baseline (Jetson, callgrind, WASM).
 
+**VVC decoder conformance (2026-11-10):** 1/9 official 8-bit streams pass.
+CodingToolsSets_A_2 is MD5-exact, using shared DSP for rectangular intra,
+CCLM, joint chroma, inverse transforms and deblocking. Inter/reference
+management, larger general coding trees and monochrome output remain;
+see [decoder handoff](handoff/vvc-decoder-conformance.md).
+
 **Experimental H.266/VVC (2026-11-09, isolated branch):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine
 block path, native CLI encode/decode, and a bounded subset decoder. Initial

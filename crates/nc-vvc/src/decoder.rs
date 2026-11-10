@@ -155,6 +155,16 @@ impl Decoder {
     #[must_use]
     pub fn shown(&self) -> Option<ShownPicture<'_>> {
         let picture = self.reference.as_ref().filter(|_| self.shown)?;
+        if let Some(parameters) = &self.general_picture {
+            // General reconstruction currently accepts only 4:2:0 intra.
+            let [left, right, top, bottom] = parameters.crop.map(|v| 2 * v as usize);
+            let [width, height] = parameters.dimensions.map(|v| v as usize);
+            return ShownPicture::window(
+                picture,
+                (left, top),
+                (width - left - right, height - top - bottom),
+            );
+        }
         let geometry = self.geometry?;
         ShownPicture::window(picture, (0, 0), (geometry.width, geometry.height))
     }
@@ -229,7 +239,15 @@ impl Decoder {
         )?;
         let mut units = crate::decoder_blocks::parse(rbsp, sequence, parameters, &header)?;
         crate::decoder_blocks::inverse_residuals(&mut units, sequence, &header, &self.dsp);
-        Err(DecodeError::Unsupported("VVC general reconstruction"))
+        let mut picture = crate::decoder_blocks::reconstruct(
+            &units,
+            sequence,
+            parameters.dimensions.map(|v| v as usize),
+            header.picture.joint_sign,
+            &self.dsp,
+        )?;
+        crate::decoder_blocks::deblock(&mut picture, &units, sequence, &header, &self.dsp);
+        Ok(picture)
     }
 
     fn decode_units<'a>(&mut self, units: impl IntoIterator<Item = &'a [u8]>) -> Result<()> {
@@ -273,10 +291,15 @@ impl Decoder {
                     self.adaptation[kind][id] = Some(Box::new(parameters));
                 }
                 kind @ (0..=3 | 7..=10) if self.general_picture.is_some() => {
-                    // The general path stops before reconstruction, so it
-                    // has no picture to show yet; once it has one, it should
-                    // become `reference` as below.
-                    return self.decode_general(&rbsp, kind, unit[1] & 7).map(drop);
+                    if picture.is_some() {
+                        return Err(DecodeError::Unsupported(
+                            "VVC multiple slices per access unit",
+                        ));
+                    }
+                    let decoded = self.decode_general(&rbsp, kind, unit[1] & 7)?;
+                    // General inter/reference ordering is rejected before decoding.
+                    // The subset's eight-bit next_poc is unused on this path.
+                    picture = Some((decoded, 0));
                 }
                 kind @ (headers::IDR_N_LP | headers::TRAIL_NUT)
                     if picture.is_none() && self.pps_ready =>

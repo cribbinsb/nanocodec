@@ -1,6 +1,12 @@
 //! H.266 intra coding trees, using the shared CABAC and intra-mode syntax.
 //! General-tree syntax follows BSD-Clear `VVdeC`; see `THIRD_PARTY.md`.
+mod cclm;
 mod coeff;
+mod deblock;
+pub(super) use deblock::apply as deblock;
+mod reconstruct;
+mod references;
+pub(super) use reconstruct::reconstruct;
 mod transform;
 mod tree;
 use crate::{
@@ -45,6 +51,10 @@ pub(super) fn parse(
     h: &SliceHeader,
 ) -> Result<Vec<Unit>> {
     if h.kind != 2
+        || !h.picture.output
+        || h.picture.gdr
+        || !s.tools.ladf.is_empty()
+        || h.picture.boundaries.iter().any(|v| !v.is_empty())
         || s.ctu_log2 > 5
         || !s.chroma
         || !s.dual_tree

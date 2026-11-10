@@ -12,13 +12,13 @@ without slowing decoding of our streams. No 10-bit decoder support. The VVC
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by
 other agents and were not changed.
 
-**The objective is NOT complete: current official result is 0/9.** The existing
-VVC decoder was an encoder-subset decoder with canonical SPS/PPS/slice-header
-comparisons, not a general VVC implementation. The corpus, runner and metadata/streaming foundation are landed. The next
-checkpoint adds native bounded SPS/PTL/PPS/APS/PH/SH parsing, including the
-headers of all 313 official pictures. Pixel reconstruction is still the
-encoder subset; general coding trees, B pictures and monochrome output remain
-unimplemented. Header acceptance is not a conformance pass.
+**The objective is NOT complete: current official result is 1/9.**
+CodingToolsSets_A_2 now matches the official output MD5 for both pictures.
+General dual-tree intra reconstruction supports CTU32, rectangular DCT-II,
+dependent quantization, all ordinary intra directions, CCLM, joint chroma and
+intra deblocking through shared DSP. All 313 official picture headers parse.
+The other eight streams still need additional coding tools, inter/reference
+management and/or monochrome output. Header acceptance is not a conformance pass.
 
 ## Corpus and gate
 
@@ -37,15 +37,15 @@ Reference pixels were streamed directly into MD5, never stored as YUV.
 
 | Stream | Format | Pictures | Current first failure |
 | --- | --- | ---: | --- |
-| 8b400_A_2 | monochrome | 49 | general coding tree |
-| 8b400_B_2 | monochrome | 49 | general coding tree |
-| 8b420_A_2 | 4:2:0 | 49 | general coding tree |
-| 8b420_B_2 | 4:2:0 | 49 | general coding tree |
-| CodingToolsSets_A_2 | 4:2:0 | 2 | general coding tree |
-| CodingToolsSets_B_2 | 4:2:0 | 9 | general coding tree |
-| LOSSLESS_A_3 | 4:2:0 | 100 | general coding tree |
-| QUANT_C_2 | 4:2:0 | 3 | general coding tree |
-| QUANT_D_4 | 4:2:0 | 3 | general coding tree |
+| 8b400_A_2 | monochrome | 49 | unsupported general coding tools |
+| 8b400_B_2 | monochrome | 49 | unsupported general coding tools |
+| 8b420_A_2 | 4:2:0 | 49 | unsupported general coding tools |
+| 8b420_B_2 | 4:2:0 | 49 | unsupported general coding tools |
+| CodingToolsSets_A_2 | 4:2:0 | 2 | **pass: official MD5** |
+| CodingToolsSets_B_2 | 4:2:0 | 9 | inter coding tools (first intra picture decodes) |
+| LOSSLESS_A_3 | 4:2:0 | 100 | unsupported general coding tools |
+| QUANT_C_2 | 4:2:0 | 3 | unsupported general coding tools |
+| QUANT_D_4 | 4:2:0 | 3 | unsupported general coding tools |
 
 The prior baseline failed before picture syntax, at canonical SPS checks or
 APS NAL rejection. The new parser validates headers before rejecting the
@@ -283,3 +283,43 @@ Binary SHA-256 `8d28e36154d1dd21041673b8a06e7e99e034ebd0c11bb747c983c09b8e8f0680
 Evidence: `inverse-own-guard.log`, `inverse-key-guard.log`, `inverse-unit.log`.
 Quick CI passes with 933,695 host AVX2 checkasm cases, workspace clippy/tests,
 layering and VP9/AV2 browser smoke (`inverse-quick-ci.log`).
+
+
+## General intra reconstruction: first official pass
+
+CodingToolsSets_A_2 now passes the official whole-stream MD5 (two pictures).
+The full manifest remains **1/9**, with all eight unsupported streams counted
+as failures. The fetcher reverified the same nine 8-bit selections/274 exclusions.
+
+New rectangular prediction retains existing square SIMD dispatch and reuses
+ISP's planar/DC equations without changing the ISP kernel body. Wide-angle
+mapping, fractional luma/chroma interpolation and PDPC live in shared DSP.
+CCLM downsampling/model arithmetic and joint-chroma mixing are shared DSP too;
+the decoder only gathers references, selects templates and orchestrates the
+existing shared Picture and reconstruction kernels. Two-sample chroma edges
+have a bounded scalar residual-adder fallback; larger edges use the existing
+SIMD residual adder. No encoder or DSP deblocking kernel was modified.
+
+General reference availability follows coding order independently for luma and
+chroma. General intra deblocking derives edge strengths, per-side reach and
+mapped/joint chroma QPs from those trees, then calls the existing dispatched
+filters (or the existing one-sample scalar filter for 4-sample blocks). General
+pictures now enter the ordinary decoder output/recycling path and respect the
+PPS conformance window. Unsupported tools still fail before entropy decoding.
+
+Independent VVdeC evidence: all 2,840 ordinary prediction blocks match with
+prepared references; all 3,466 reconstructed luma/chroma blocks match before
+filtering, including CCLM and joint chroma. The ignored corpus test pins the
+unfiltered reconstruction fingerprints as well as syntax/residual fingerprints.
+Small independent rectangular fixtures run in ordinary tests. The optional
+`official_prepared_predictions` test reads `NC_VVC_PRED_TRACE`; setting
+`NC_VVC_RECO_TRACE` enables per-block comparison in `official_intra_syntax`.
+Private oracle traces contain prediction samples or block hashes, not decoded
+video files. Evidence: `reference-pred.trace`, `reference-reco.trace`,
+`pred-oracle-test.log`, `pred-corpus-test.log`, `pred-conformance.json`.
+
+Next: extend CodingToolsSets_B to inter coding trees, reference lists and B
+pictures; then additional prediction/transform/filter tools and larger CTUs
+for the remaining vectors, and true monochrome output. General CTU64/128 and
+64-point inverse transforms are still unsupported. Rebase against the VVC
+quality agent's affine work, and preserve the own-stream fast path.

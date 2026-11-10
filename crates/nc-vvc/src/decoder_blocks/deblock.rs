@@ -1,0 +1,144 @@
+//! H.266 general dual-tree intra edge control; all filtering uses shared DSP.
+use super::{Sequence, SliceHeader, Unit, transform};
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::Dsp;
+
+pub(crate) fn apply(
+    picture: &mut Picture,
+    units: &[Unit],
+    sequence: &Sequence,
+    header: &SliceHeader,
+    dsp: &Dsp,
+) {
+    if header.deblock.disabled {
+        return;
+    }
+    let stride = picture.width().div_ceil(4);
+    let mut grid = [
+        vec![0; stride * picture.height().div_ceil(4)],
+        vec![0; stride * picture.height().div_ceil(4)],
+    ];
+    for (index, unit) in units.iter().enumerate() {
+        let n = &unit.node;
+        for y in (n.y..n.y + n.height).step_by(4) {
+            for x in (n.x..n.x + n.width).step_by(4) {
+                grid[unit.channel][(y >> 2) * stride + (x >> 2)] = index;
+            }
+        }
+    }
+    for horizontal in [false, true] {
+        for plane in PlaneIndex::ALL {
+            let channel = usize::from(plane != PlaneIndex::Y);
+            for y in (0..picture.height()).step_by(4) {
+                for x in (0..picture.width()).step_by(4) {
+                    let perpendicular = if horizontal { y } else { x };
+                    if perpendicular == 0 || (channel == 1 && !perpendicular.is_multiple_of(16)) {
+                        continue;
+                    }
+                    let at = (y >> 2) * stride + (x >> 2);
+                    let p = &units[grid[channel][at - if horizontal { stride } else { 1 }]];
+                    let q = &units[grid[channel][at]];
+                    if std::ptr::eq(p, q) {
+                        continue;
+                    }
+                    let sizes = [p, q].map(|u| {
+                        if horizontal {
+                            u.node.height
+                        } else {
+                            u.node.width
+                        }
+                    });
+                    let boundary = horizontal && y.is_multiple_of(1 << sequence.ctu_log2);
+                    let qp = (i32::from(transform::qp(p.joint, plane as usize, sequence, header))
+                        + i32::from(transform::qp(q.joint, plane as usize, sequence, header))
+                        + 1)
+                        >> 1;
+                    let [beta_offset, tc_offset] =
+                        header.deblock.offsets[plane as usize].map(i32::from);
+                    let beta = crate::filter::BETA[(qp + 2 * beta_offset).clamp(0, 63) as usize];
+                    // Every supported unit is intra, hence boundary strength two.
+                    let tc = (crate::filter::TC[(qp + 2 + 2 * tc_offset).clamp(0, 65) as usize]
+                        + 2)
+                        >> 2;
+                    if channel == 0 {
+                        let lengths = if sizes.contains(&4) {
+                            [1, 1]
+                        } else {
+                            [
+                                if sizes[0] >= 32 && !boundary { 7 } else { 3 },
+                                if sizes[1] >= 32 { 7 } else { 3 },
+                            ]
+                        };
+                        let mut edge = gather::<4, 16>(picture, plane, (x, y), horizontal);
+                        if lengths == [1, 1] {
+                            nc_dsp::vvc_deblock_luma(&mut edge, beta, tc, lengths);
+                        } else {
+                            dsp.vvc_deblock_luma(&mut edge, beta, tc, lengths);
+                        }
+                        store(picture, plane, (x, y), horizontal, &edge);
+                    } else {
+                        let position = (x / 2, y / 2);
+                        let mut edge = gather::<2, 8>(picture, plane, position, horizontal);
+                        dsp.vvc_deblock_chroma(
+                            &mut edge,
+                            beta,
+                            tc,
+                            sizes.iter().all(|&size| size >= 16),
+                            boundary,
+                        );
+                        store(picture, plane, position, horizontal, &edge);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn position(
+    (x, y): (usize, usize),
+    horizontal: bool,
+    line: usize,
+    tap: usize,
+    width: usize,
+) -> (isize, isize) {
+    let offset = tap as isize - (width / 2) as isize;
+    if horizontal {
+        ((x + line) as isize, y as isize + offset)
+    } else {
+        (x as isize + offset, (y + line) as isize)
+    }
+}
+fn gather<const L: usize, const W: usize>(
+    picture: &Picture,
+    plane: PlaneIndex,
+    origin: (usize, usize),
+    horizontal: bool,
+) -> [[u8; W]; L] {
+    let view = picture.plane(plane).view();
+    // Narrow edges never read the padded far taps, but keeping the common
+    // kernel buffer shape lets the decoder reuse the same checked DSP APIs.
+    std::array::from_fn(|line| {
+        std::array::from_fn(|tap| {
+            let (x, y) = position(origin, horizontal, line, tap, W);
+            view.row(y.clamp(0, view.height() as isize - 1) as usize)
+                [x.clamp(0, view.width() as isize - 1) as usize]
+        })
+    })
+}
+fn store<const L: usize, const W: usize>(
+    picture: &mut Picture,
+    plane: PlaneIndex,
+    origin: (usize, usize),
+    horizontal: bool,
+    edge: &[[u8; W]; L],
+) {
+    let mut view = picture.plane_mut(plane).view_mut();
+    for (line, values) in edge.iter().enumerate() {
+        for (tap, &value) in values.iter().enumerate() {
+            let (x, y) = position(origin, horizontal, line, tap, W);
+            if x >= 0 && y >= 0 && (x as usize) < view.width() && (y as usize) < view.height() {
+                view.row_mut(y as usize)[x as usize] = value;
+            }
+        }
+    }
+}
