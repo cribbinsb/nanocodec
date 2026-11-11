@@ -7,6 +7,76 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
+## Gap to our AV1 by stage (branch `av2-gap`, 2026-11-10/11)
+
+Scripts and results: `~/nanocodec-data/work/av2-gap/` (`tools/fqp.py` one
+point with per-frame bits and per-plane SSE, recon through a FIFO;
+`tools/batch.py` job lists; `tools/ana.py` per-plane BD between result tags;
+`tools/planes.py` per-plane BD of cached board points; `board.sh`).
+
+**Board at a654b8de** (VAL 11, full gate, AV2 cascade in;
+`reports/realboard-2026-11-10-2109.md`): J_real **-3.9%** vs our AV1 (full
+-3.3 / low -4.4). Per class J full: bodycam -9.0, crowd -0.9, lowlight
+**+1.7**, pan -1.2, static -7.2. PSNR-YUV -2.0% (crowd +5.3, lowlight +5.8,
+pan +2.6), NEG -3.3%, MS-SSIM -4.6%.
+
+**Stage split.**
+- *Luma vs chroma on the board points* (BD vs total rate): luma is level or
+  better everywhere but `lowlight_pp22_049` (+2.9%): crowd -4.8%, pan
+  -4.2%, static -8.2%, lowlight +1.6%. Chroma is +72% / +42% / +37% / +9%
+  (crowd / lowlight / pan / static). The PSNR-YUV loss is chroma.
+- *Chroma is allocation, not efficiency.* Fixed QP (AV2 q140 / AV1 q160,
+  flat, 60 f, 5 clips) sweeping chroma_delta_q: a chroma dB costs about the
+  same total bits in both (AV1 66-129 kbps/dB, AV2 75-95). AV2 at -16 sits
+  1.0-1.3 dB below AV1 at -32 (the "matched" step); AV2 -28 matches AV1's
+  chroma at AV1's rate. AV2's P rounding 32/128 vs AV1's 48 is part of it
+  (`av2.inter_rounding_q7` 48: YUV -2.5%, Y +2.0% at fixed QP). Handed to the
+  chroma-policy agent; no AV2-only chroma change.
+- *Loop filters* are worth the same in both (deblock off: AV2 Y +4.1%, AV1
+  +5.2%). CDEF off: AV2 +39%. `cdef_search_row_period` 1: -1.4% (CPU, see
+  above).
+- *Residual coding*: no luma lever. Trellis λ 0.6 -0.2%, trim off +0.8%, λ
+  0.10 -1.4% Y / +2.1% YUV, DRL 2 -0.2%, `inter_tx_types` 1 -1.9% (all on
+  `static_cam29`, -6.4%; +7.1% x86 instructions, +3.8% with
+  `inter_tx_min_nonzero` 8: not worth it at k 0.1).
+- *Decisions*: the planner. AV2 alone keeps `planner.depth_removal_min_quantizer`
+  0 (removal at every quantizer); AV1 0.8, HEVC 0.86, VVC 0.8. At fixed QP
+  (q126-168, 4 moving/noisy clips) 0.8 gives Y -9.7% (crowd -5.5,
+  lowlight_bdd -11.8, pan_bdd -7.6, cam29 -14.0) for +0.8..1.3% x86
+  instructions, Jetson cycles level. It is also the whole lowlight luma loss:
+  `lowlight_pp22_049` CBR 508 kbps Y 41.00 -> 41.45 dB (AV1 41.20); at fixed
+  QP AV2's P-frame luma there is already 3.1% better than AV1's.
+- AVM (`avmenc --cpu-used=9 --lag-in-frames=0`) wrote no frame of 720p in 5
+  minutes: not usable as a real-time reference.
+
+**Depth-removal gate: not adopted (VAL guard).** J_real k 0.1, dCPU +0.3:
+
+| candidate | TRAIN | VAL |
+|---|---|---|
+| gate 0.8 | +0.2% WORSE (full -1.0 / low +1.3; texture low +7.1 guard) | - |
+| gate 0.6 | -0.4% WORSE (texture low +3.6 guard; lowlight -3.4 full) | - |
+| gate 0.5 | **-0.5% BETTER** (full -0.8 / low -0.1, no clip worse) | val-proxy-5 **+0.6% WORSE**: bodycam_airport +4.0 / +4.3 (class guard), homes390 +1.2, lowlight -3.2, crowd -2.2 |
+| gate 0.8 + `planner.leaf_bits` 4 | proxy-6 -0.4% (stopped) | - |
+| gate 0.5 + still-leaf bits 6 (prototype) | proxy-6 +0.3% (cam22 +1.1, crowd_mot20_02 +0.9) | - |
+| AV1-step relative quantizer + gate 0.8 | proxy-4 -0.2% (low +0.6; stopped) | - |
+
+Why it trades clips: small blocks pay at fine quantizers on noisy and
+detailed moving content, and lose on easy or still content whose leaves
+would be skipped anyway (airport at q84-120: gate +4.3% Y at fixed QP;
+homes390 at q126-168 +8.9%, yet -8.2% at q84-120) and on fine texture at low
+rates (texture_aerial3200 600 kbps, q~135: -0.26 dB). Neither the quantizer
+nor a per-superblock motion-error ratio (texture 0.14-0.20 √λ vs lowlight
+0.03) separates them: the ratio also trips on lowlight at 508 kbps.
+Leads, all unbuilt: a per-leaf cost of AV2's skipped-block syntax that the
+planner can see (charging a fixed 6 bits to still leaves fixed airport and
+homes390 at fixed QP but cost cam22 at CBR); a split decision checked by
+actual block RD on the 16x16 level only where the SB is not still.
+Patches: `work/av2-gap/wip-depth-removal-still-leaf.patch` (AV2 default 0.5,
+Fast pinned 0, still-leaf prototype), `wip-relq-mapping.patch`
+(`transform::av1_equivalent_qindex`, a quadratic in log2 step fitted to
+AV1's `ac_qlookup`, max error 3.6 qindex; alone +0.4% at fixed QP because
+the split bias and SVT weighting were tuned on the raw scale).
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate
