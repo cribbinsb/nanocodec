@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Build the browser module (tools/web/build.sh) and run its VP9/AV2/VVC WASM
-# smoke tests under node. Called by check.sh (every run, --quick included, so
+# smoke tests under node, then the product smoke in headless Chromium
+# (web/tests/browser-product-smoke.py: the demo page end to end, workers,
+# pipelining, display). nc-web embeds the encoder and every codec crate, so
+# a change there can break the page (frame hold once stopped it: the
+# workers expected a packet per input). Called by check.sh (every run, --quick included, so
 # browser API changes cannot land unchecked) and by land.sh for a candidate
 # that changes only web/. It builds with the gate profile (Cargo.toml: no
 # fat LTO, so rebuilds are fast) unless WEB_PROFILE says otherwise, and
@@ -12,3 +16,9 @@ WEB_PROFILE=${WEB_PROFILE:-gate} BUILD_JOBS=${BUILD_JOBS:-8} tools/web/build.sh
 node --no-warnings web/tests/vp9-wasm-smoke.mjs
 node --no-warnings web/tests/av2-wasm-smoke.mjs
 node --no-warnings web/tests/vvc-wasm-smoke.mjs
+# The product smoke needs Playwright's Chromium (this PC; not the Jetson).
+if python3 -c 'import playwright' 2>/dev/null; then
+    python3 web/tests/browser-product-smoke.py
+else
+    echo 'browser product smoke skipped: Playwright is not installed' >&2
+fi

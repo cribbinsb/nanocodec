@@ -93,7 +93,7 @@ export class Panel {
     this.element.querySelector('.empty-overlay').hidden = true;
     // `previous`: frame 0, coded together with frame 1 after the start-up lookahead.
     for (const coded of [result.previous, result]) if (coded) this.record(coded);
-    this.badge.textContent = `${showOriginal ? 'ORIGINAL SOURCE' : 'WASM DECODED'} · ${result.key ? 'KEY' : 'INTER'} · #${this.count}`;
+    this.badge.textContent = `${showOriginal ? 'ORIGINAL SOURCE' : 'WASM DECODED'} · ${result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER'} · #${this.count}`;
     for (const [key, value] of Object.entries({ bitrate: this.average('bytes') * 8 * this.current.fps / 1000, encode: this.average('encode'), decode: this.average('decode'), psnr: this.average('psnr') })) {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value.toFixed(key === 'bitrate' ? 0 : 1);
     }
@@ -114,6 +114,9 @@ export class Panel {
     ++this.count;
     this.history.push({ bytes: coded.packet.byteLength, encode: coded.encodeMs, decode: coded.decodeMs, decodeStage: coded.decodeStageMs, psnr: coded.psnr, key: coded.key });
     if (this.history.length > 90) this.history.shift();
+    // A repeat (frame hold) codes nothing: the saved stream skips it, its
+    // IVF timestamps (and an Annex-B player's last picture) cover the time.
+    if (coded.repeat) return;
     if (!this.full && this.bytes + coded.packet.byteLength <= MAX_RECORDING_BYTES) {
       this.frames.push({ data: coded.packet, timestamp: coded.timestamp }); this.bytes += coded.packet.byteLength;
       this.downloadButton.disabled = false;

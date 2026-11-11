@@ -132,6 +132,9 @@ pub struct BrowserEncoder {
     dsp: nc_dsp::Dsp,
     key: bool,
     quantizer: u32,
+    /// The last input repeated the picture (`hold.rs`) or was dropped:
+    /// nothing was coded, and the decoder keeps showing its last frame.
+    repeat: bool,
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -250,10 +253,12 @@ impl BrowserEncoder {
             dsp: nc_dsp::Dsp::new(),
             key: false,
             quantizer: qp,
+            repeat: false,
         })
     }
 
-    /// Convert one RGBA frame and encode an independent access unit / AV1 temporal unit.
+    /// Convert one RGBA frame and encode an access unit / AV1 temporal unit:
+    /// empty when the input repeated the picture ([`BrowserEncoder::repeat`]).
     /// # Errors
     /// Rejects input whose byte count differs from the configured dimensions.
     pub fn encode(&mut self, rgba: &[u8]) -> Result<Vec<u8>, JsValue> {
@@ -264,8 +269,11 @@ impl BrowserEncoder {
         }
         pixels::from_rgba(&self.dsp, rgba, &mut self.source);
         let frame = self.inner.encode(&self.source);
-        self.key = frame.metadata.frame_type == FrameType::Key;
-        self.quantizer = frame.metadata.quantizer;
+        self.repeat = frame.metadata.held || frame.metadata.dropped;
+        self.key = frame.metadata.frame_type == FrameType::Key && !self.repeat;
+        if !self.repeat {
+            self.quantizer = frame.metadata.quantizer;
+        }
         Ok(frame.data)
     }
 
@@ -341,6 +349,16 @@ impl BrowserEncoder {
         self.inner.rate_control_stats().map_or(0, |stats| {
             u32::try_from(stats.buffer_overflows).unwrap_or(u32::MAX)
         })
+    }
+
+    /// Whether the last input coded nothing (its packet is empty): it
+    /// repeated the picture (frame hold) or rate control dropped it. Send
+    /// nothing; the decoder keeps showing its last frame, which is the
+    /// picture for this input.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn repeat(&self) -> bool {
+        self.repeat
     }
 
     /// Whether the last encoded packet is a key frame.

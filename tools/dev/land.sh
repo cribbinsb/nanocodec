@@ -127,7 +127,7 @@ run_checks() {
         *) "$root/tools/ci/check.sh" --quick --crates "${plan[rust]}" || return 1 ;;
     esac
     if [[ "${plan[web]}" == 1 && "${plan[rust]}" != all && " ${plan[rust]} " != *" nc-web "* ]]; then
-        printf '== browser module (web/ changed)\n'
+        printf '== browser module and product smoke (web/ changed)\n'
         "$root/tools/ci/browser_smoke.sh" || return 1
     fi
     if [[ "${plan[eval]}" == 1 ]]; then

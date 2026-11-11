@@ -35,6 +35,7 @@ try:
               const d=e.data;window.pagePosts.add(script+':'+d.type);if(d.held)window.heldFrames=(window.heldFrames||0)+1;
               if(d.type==='frame')this.view.received++;
               if(d.pixels)window.workerFrames.push({key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous,psnr:d.psnr});
+              window.repeatFrames=(window.repeatFrames||0)+Number(!!d.repeat)+Number(!!d.previous?.repeat);
             });}
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);
               if(d.type==='frame'){this.view.sent++;window.maxInFlight=Math.max(window.maxInFlight,this.view.sent-this.view.received);}
@@ -234,6 +235,8 @@ try:
         assert 1 <= max_in_flight <= 3, max_in_flight
         summary = {'status':'pass','max_frames_in_flight':max_in_flight,'browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
+                   # Frames the encoder held as repeats (frame hold): shown, with nothing coded.
+                   'repeated_frames':page.evaluate('window.repeatFrames || 0'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
                    'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'advanced_overrides':True,'clip_variants':True}
         # A GL context that stays lost falls back to the CPU path on a fresh canvas (VVC in

@@ -64,7 +64,7 @@ python3 tools/ci/check_test_modules.py
 
 # Runs in --quick too (land.sh), so browser API changes cannot land unchecked.
 if selected nc-web; then
-    step "browser module (VP9/AV2/VVC WASM smoke tests under node)"
+    step "browser module (VP9/AV2/VVC WASM smoke tests under node, product smoke in Chromium)"
     tools/ci/browser_smoke.sh
 fi
 
