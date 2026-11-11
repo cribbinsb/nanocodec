@@ -8,6 +8,8 @@ Latest continuation and experiment state: [overnight.md](overnight.md).
 
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
 
+HEVC Faster preset (levers, bundles, stage profile against SVT-AV1 M13): [hevc-faster.md](hevc-faster.md).
+
 Chroma policy (one luma/chroma balance for every codec; reference-encoder survey, gaps, screens): [chroma-policy.md](chroma-policy.md).
 
 Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).
