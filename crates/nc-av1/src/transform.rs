@@ -12,7 +12,7 @@
 //! Coefficient layout follows libaom throughout this crate: coefficient
 //! (row `r`, column `c`) of an `n`×`n` block is stored at `c * n + r`.
 
-use nc_dsp::{BlockSize, DctSize, Dsp};
+use nc_dsp::{Av1Quantizer, BlockSize, DctSize, Dsp};
 
 /// AV1's 12-bit `cospi[32]`, used once in each DC-only inverse pass.
 const INVERSE_COS_PI_OVER_FOUR: i32 = 2896;
@@ -144,6 +144,65 @@ impl ForwardPolicy {
             16 => LOW_SCAN_LEN_16X16,
             _ => LOW_SCAN_LEN_32X32,
         }
+    }
+
+    /// Leading coefficients of `tx`'s coded block (libaom layout, one line
+    /// of `coded_size()` per horizontal frequency) that can be nonzero under
+    /// this policy: all of them, or with the low-frequency forward the first
+    /// [`nc_dsp::av1_low_keep`] lines (the later ones transform to zero).
+    #[must_use]
+    pub fn coded_prefix(self, tx: TxSize) -> usize {
+        let coded = tx.coded_size();
+        if self.low(tx) {
+            nc_dsp::av1_low_keep(tx.size()) * coded
+        } else {
+            coded * coded
+        }
+    }
+}
+
+/// Quantise `tx`'s forward coefficients in place (`levels`, the whole coded
+/// block) where `policy` lets them be nonzero; the rest are zero already and
+/// stay zero. Returns the number of nonzero levels. Exact: a low-frequency
+/// 32x32 forward quantised only its first 16 of 32 lines halves the work
+/// (2026-11-11, x86 av1-faster).
+pub fn quantize_coded(
+    dsp: &Dsp,
+    policy: ForwardPolicy,
+    tx: TxSize,
+    levels: &mut [i32],
+    quantizer: &Av1Quantizer,
+) -> u32 {
+    dsp.av1_quantize(&mut levels[..policy.coded_prefix(tx)], quantizer)
+}
+
+/// [`quantize_coded`] out of place: `coeffs` (the whole coded block, kept)
+/// into `levels`, whose lines beyond the policy's prefix are zeroed.
+pub fn quantize_coded_from(
+    dsp: &Dsp,
+    policy: ForwardPolicy,
+    tx: TxSize,
+    coeffs: &[i32],
+    quantizer: &Av1Quantizer,
+    levels: &mut [i32],
+) -> u32 {
+    let prefix = policy.coded_prefix(tx);
+    levels[prefix..coeffs.len()].fill(0);
+    dsp.av1_quantize_from(&coeffs[..prefix], quantizer, &mut levels[..prefix])
+}
+
+/// Leading dequantised coefficients [`inverse_dct_add_eob`] reads for a
+/// block with end of block `eob` (at least 1): the lines of the EOB-bounded
+/// square for 32x32 and 64x64, else the whole coded block. Every later
+/// level is zero, so it dequantises to zero and adds nothing to
+/// [`coefficient_gain`] either.
+#[must_use]
+pub fn dequantized_extent(tx: TxSize, eob: usize) -> usize {
+    let coded = tx.coded_size();
+    if matches!(tx, TxSize::Tx32x32 | TxSize::Tx64x64) {
+        nc_dsp::av1_dct_nonzero_side(eob) * coded
+    } else {
+        coded * coded
     }
 }
 

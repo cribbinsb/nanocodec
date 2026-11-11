@@ -55,7 +55,8 @@ use crate::tables::{
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{
-    ForwardPolicy, TxSize, forward_dct_with, inverse_dct_add_eob, inverse_dct_dc_add,
+    ForwardPolicy, TxSize, dequantized_extent, forward_dct_with, inverse_dct_add_eob,
+    inverse_dct_dc_add, quantize_coded, quantize_coded_from,
 };
 use crate::txsize::{self, TxSplit, TxfmContexts};
 use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
@@ -2113,7 +2114,7 @@ impl Av1Backend {
         // them and quantise out of place (no copy).
         let original = &mut scratch.original_coefficients[..coded_area];
         forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, original);
-        let nonzero = self.dsp.av1_quantize_from(original, &quantizer, levels);
+        let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
         let eob = quantized_eob(tx, levels, nonzero, policy);
         let plane_type = if plane == PlaneIndex::Y {
             PlaneType::Luma
@@ -2125,9 +2126,13 @@ impl Av1Backend {
             .cdfs
             .coeff
             .cost(tx, plane_type, is_inter, intra_mode, ctx, levels, eob);
-        // A DC-only block needs only its first coefficient: the others
+        // Only the levels the EOB leaves room for can be nonzero: the others
         // dequantise to zero and add nothing to the gain.
-        let dequant_area = if eob == 1 { 1 } else { coded_area };
+        let dequant_area = if eob == 1 {
+            1
+        } else {
+            dequantized_extent(tx, eob)
+        };
         let gain = if eob == 0 {
             0.0
         } else {
@@ -2545,7 +2550,7 @@ impl Av1Backend {
                     )
                 } else {
                     forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, levels);
-                    self.dsp.av1_quantize(levels, &quantizer)
+                    quantize_coded(&self.dsp, policy, tx, levels, &quantizer)
                 }
             };
             let levels = &mut scratch.tree_levels[offset..offset + coded_area];
@@ -2559,8 +2564,10 @@ impl Av1Backend {
                 );
             }
             if eob > 0 {
+                let area = dequantized_extent(tx, eob);
                 let dequant = &mut scratch.dequant[..coded_area];
-                self.dsp.av1_dequantize(levels, &quantizer, dequant);
+                self.dsp
+                    .av1_dequantize(&levels[..area], &quantizer, &mut dequant[..area]);
                 inverse_dct_add_eob(&self.dsp, tx, dequant, eob, &mut dst);
             }
             leaves.push(LumaLeaf {
@@ -3320,14 +3327,16 @@ impl Av1Backend {
                         original,
                         levels,
                     ),
-                    None => self.dsp.av1_quantize_from(original, &quantizer, levels),
+                    None => {
+                        quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels)
+                    }
                 }
             } else {
                 forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
                 // Quantization already counts every nonzero level. Avoid
                 // walking the diagonal scan again for all-zero and DC-only
                 // blocks.
-                self.dsp.av1_quantize(levels, &quantizer)
+                quantize_coded(&self.dsp, policy, tx, levels, &quantizer)
             }
         };
         let nonzero = if headroom {
@@ -3362,7 +3371,11 @@ impl Av1Backend {
             pre_tx_sse.unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
         });
         let dequant = &mut scratch.dequant[..coded_area];
-        let dequant_area = if eob == 1 { 1 } else { coded_area };
+        let dequant_area = if eob == 1 {
+            1
+        } else {
+            dequantized_extent(tx, eob)
+        };
         self.dsp.av1_dequantize(
             &levels[..dequant_area],
             &quantizer,
