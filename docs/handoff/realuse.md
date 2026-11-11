@@ -114,10 +114,28 @@ reconstruction).
   `metadata.held`, empty `data`, nothing sent; the decoder keeps showing
   the last picture. It takes no place: no frame index, no rate-control
   `select`/`feedback`, no layer-pattern, key-period, LTR or analysis step.
-  Only time passes: the next coded frame's interval covers it
-  (`Timeline::hold`), so the stream equals the one for the input without
-  the repeats at the same capture times. `crates/nc-cli/tests/frame_hold.rs`
-  checks that byte for byte in all six codecs, CBR and fixed QP.
+  Only time passes: rate control drains the buffers for the held interval
+  and repays its share of a key's loan, but does not credit its inter
+  budget to the debt at once: the coded frames that follow spend it, over
+  a running mean of 8 coded frames (`RateController::hold_frame`,
+  `held_budget`), so the frame after a hold is budgeted like any other and
+  a steady repeat (every other frame) settles at two frames' budget per
+  coded frame. At fixed QP the stream is byte for byte the one for the
+  input without the repeats (`frame_hold.rs`, all six codecs); under CBR it
+  differs only by that spreading (sizes within 5% in the test).
+  - History: the first version gave the next frame an interval covering
+    the held one; after an exact repeat following the first key,
+    `bodycam_antare_0815` coded that frame at QP 27 instead of 30. Plain
+    buffer smoothing instead (the held interval credited to the debt)
+    underspent repeat sources by 18-29%: the correction is capped at 2x.
+  - **Measurement trap:** J_real's MS-SSIM scores every 4th input frame
+    (`metrics.REAL_MS_SSIM_SUBSAMPLE`). A hold shifts the QP cadence by one
+    frame against the input, moving the sampled frames off the finer
+    cadence frames: on `bodycam_antare_0815` (one hold, right after the
+    first key) H.264 211 kbps MS-SSIM every 4th frame 0.8951 -> 0.8854,
+    every frame 0.8885 -> 0.8887 (AV1: 0.9720 -> 0.9695 vs 0.9702 ->
+    0.9705). That alone made the screen read +2.3% (H.264) / +3.3% (AV1)
+    J_real there, with PSNR-YUV and VMAF v1 BD within ±1.5%.
 - **Decision.** Against the last *coded* frame's source, never the
   previous input, so slow change cannot creep through a run of holds; from
   the frame's pre-analysis, computed ahead (`Analyzer::pre_analyze_next`)

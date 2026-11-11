@@ -2,19 +2,20 @@
 
 **Frame hold, default on (2026-11-11):** an input frame that would not
 change the picture (exact or near-exact repeat of the last *coded* frame)
-is not coded and takes no place: no index, no rate-control, layer, key,
-LTR or analysis step; only its time passes. A repeated input codes byte for
-byte as the input without the repeats (all six codecs, CBR and fixed QP,
+is not coded and takes no place: no index, no layer, key, LTR or analysis
+step; rate control drains the buffers for its time and spreads the budget
+it saved over the next 8 coded frames. At fixed QP a repeated input codes
+byte for byte as the input without the repeats (all six codecs,
 `crates/nc-cli/tests/frame_hold.rs`). Sources repeating every other frame
-(`fit_pan_bdd_ce82`, `fit_lowlight_bdd_still2`, real-use ladder, A/B vs
-`hold.enable=0`, mean BD of PSNR-YUV/VMAF v1/MS-SSIM): H.264 -20.4% /
--7.7%, AV1 -12.6% / -2.3%, HEVC -19.6% / -19.3%. Normal clips: VAL holds
-nothing (streams identical apart from H.264's `fixed_frame_rate_flag`);
-TRAIN proxy-6 J_real +0.6% (AMBIGUOUS): the only hold is an exact repeat
-just after the first key of `bodycam_antare_0815` (+2.5%; `bodycam_bc1`
-+1.7% outside proxy-6), from the rate-control path the doubled interval
-of the next frame takes, not the held picture. Detector cost: none (it
-reads the frame's pre-analysis, which analysis reuses). See
+(`fit_lowlight_bdd_still2` / `fit_pan_bdd_ce82`, real-use ladder, A/B vs
+`hold.enable=0`, mean BD of PSNR-YUV/VMAF v1/MS-SSIM): H.264 -11.7% /
+-20.2%, AV1 -4.8% / -12.3%, HEVC -19.1% / -20.3%. Normal clips: VAL holds
+nothing; on TRAIN only `bodycam_antare_0815` and `bodycam_bc1` hold one
+exact repeat each. Their PSNR-YUV and VMAF v1 BD stay within ±1.5%; the
+screen's J_real there (+0.4..+3.3%) is the MS-SSIM subsampling trap in the
+handoff (every 4th frame, shifted against the cadence by the hold). Detector
+cost: none (it reads the frame's pre-analysis, which analysis reuses). The
+browser demo shows a held frame as a repeat. See
 [realuse handoff](handoff/realuse.md#frame-hold-landed-2026-11-11-default-on).
 
 **Periodic-key collapse fixed (2026-11-10):** static regions no longer drop

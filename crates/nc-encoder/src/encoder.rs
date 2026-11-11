@@ -1458,16 +1458,21 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Hold the last picture instead of coding a frame: only time passes
-    /// (the next coded frame's interval covers this one).
+    /// Hold the last picture instead of coding a frame: only time passes,
+    /// which rate control accounts as an interval without bits.
     fn hold_frame(&mut self, timestamp_us: Option<i64>) -> EncodedFrame {
+        let time = self.timeline.next(timestamp_us);
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.set_frame_interval(time.interval);
+            controller.hold_frame();
+        }
         EncodedFrame {
             data: Vec::new(),
             metadata: FrameMetadata {
                 index: self.next_index,
                 frame_type: FrameType::Inter,
                 temporal_layer: 0,
-                timestamp_us: self.timeline.hold(timestamp_us),
+                timestamp_us: time.timestamp_us,
                 dropped: false,
                 held: true,
                 quantizer: 0,

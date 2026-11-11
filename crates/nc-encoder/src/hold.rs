@@ -6,9 +6,13 @@
 //! and, worse, counts as a frame everywhere: rate control budgets it,
 //! the temporal-layer pattern and key period advance on it, and in a layered
 //! structure it can take a base-layer place. A held frame takes no place:
-//! no coded unit, no frame index, and no state change except time (the
-//! next coded frame's interval covers it, `timeline.rs`), so the stream is
-//! the one the input without the repeats would give. All codecs signal it
+//! no coded unit, no frame index, and no state change except time. Rate
+//! control drains the buffers for its interval and spreads the inter budget
+//! it saved over the next coded frames (`RateController::hold_frame`), so
+//! the frame after a hold is budgeted like any other. At fixed QP the
+//! stream is the one the input without the repeats would give; under rate
+//! control it differs only in that spreading (the input without repeats
+//! hands a long interval's whole budget to one frame). All codecs signal it
 //! the same way, by sending nothing: a decoder shows a picture until the
 //! next one arrives (H.264/HEVC/VVC carry no timing in the elementary
 //! stream, containers carry timestamps; AV1/VP9/AV2 `show_existing_frame`

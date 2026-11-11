@@ -352,6 +352,12 @@ const STARTUP_CAMERA_MOTION: f64 = 1.0;
 /// debt quarters it, a buffer of credit doubles it at most.
 const MIN_BUDGET_CORRECTION: f64 = 0.25;
 const MAX_BUDGET_CORRECTION: f64 = 2.;
+/// Coded frames over which the time of held frames (`hold.rs`) is spread
+/// ([`RateController::hold_frame`]): the smoothing horizon of the held
+/// time per coded frame. A single held frame's interval is spent over about
+/// this many frames; a steady repeat (every other frame) reaches its two
+/// intervals per coded frame within about as many.
+const HELD_TIME_FRAMES: f64 = 8.;
 /// Re-codes `rate.recode_overflow` may spend on one frame.
 const MAX_RECODES: u32 = 2;
 /// Bits-versus-step slope the first re-code of a frame assumes. Static
@@ -423,6 +429,14 @@ pub(crate) struct RateController {
     loan_boost: f64,
     /// Frames coded since the last key (the loan repayment phase).
     frames_since_key: u32,
+    /// Inter budget of the frames held since the last coded frame
+    /// (`hold_frame`).
+    held_pending: f64,
+    /// Running mean of the held frames' inter budget per coded frame, over
+    /// [`HELD_TIME_FRAMES`]: what inter budgets add (`held_budget`).
+    held_per_frame: f64,
+    /// The held time's bits in the current frame's budget (`held_budget`).
+    held_spent: f64,
     /// Effective step ratio of the frame's block-level offsets (planned at
     /// `select`, replaced by the realised one before `feedback`); 1 without.
     block_ratio: f64,
@@ -517,6 +531,9 @@ impl RateController {
             first_key_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             loan_boost: config.keyframe_boost * f64::from(params.first_key_boost_scale),
             frames_since_key: 0,
+            held_pending: 0.,
+            held_per_frame: 0.,
+            held_spent: 0.,
             block_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
             key_cap_buffer: f64::from(params.key_cap_buffer),
@@ -682,6 +699,11 @@ impl RateController {
         }
         boost.min(cap * (phase_frames - 1.) / (phase - cap)).max(1.)
     }
+    /// The held frames' budget each coded inter frame spends.
+    fn held_budget(&self) -> f64 {
+        self.held_per_frame
+    }
+
     /// Budget of the next inter frame: the repayment-phase budget, then the
     /// uniform budget once the phase is over.
     fn inter_budget(&self) -> f64 {
@@ -697,7 +719,7 @@ impl RateController {
             let boost = self.key_boost();
             self.phase_inter_budget(boost) * boost
         } else {
-            self.inter_budget()
+            self.inter_budget() + self.held_budget()
         };
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
         let correction =
@@ -986,6 +1008,9 @@ impl RateController {
             self.last_key_index = index;
         }
         let h = hint.value(key);
+        let held = std::mem::take(&mut self.held_pending);
+        self.held_per_frame += (held - self.held_per_frame) / HELD_TIME_FRAMES;
+        self.held_spent = if key { 0. } else { self.held_budget() };
         let budget = self.budget(key);
         let slot = self.model_slot(key, index, layer);
         let strength = self.cadence.strength(hint.static_fraction, hint.motion);
@@ -1190,8 +1215,37 @@ impl RateController {
     /// buffer drains and the target debt falls by an under-spent inter
     /// budget. The models are untouched (nothing was coded).
     pub fn drop_frame(&mut self) {
+        self.pass_interval();
+        self.stats.dropped_frames += 1;
+    }
+
+    /// Account for a held frame (`hold.rs`): as for a dropped one, its
+    /// interval passes with no bits, drains the buffers and repays its share
+    /// of a key's loan. Its own inter budget is not credited to the debt at
+    /// once (the correction would then spend it on top of everything): the
+    /// inter frames that follow spend it over [`HELD_TIME_FRAMES`]
+    /// (`held_budget`), each counting what it took against the debt
+    /// (`held_spent`), instead of the next frame alone (whose interval
+    /// covered the held frame's at first: on
+    /// `bodycam_antare_0815`, an exact repeat after the first key coded the
+    /// next frame at QP 27 instead of 30, `J_real` +2.5% H.264, +4.4% AV1).
+    pub fn hold_frame(&mut self) {
+        let budget = self.inter_budget();
+        self.held_pending += budget;
+        self.fullness -= self.uniform_budget() - budget;
+        self.drain_interval();
+    }
+
+    /// The current frame's interval passes with no bits coded.
+    fn pass_interval(&mut self) {
+        self.fullness -= self.uniform_budget();
+        self.drain_interval();
+    }
+
+    /// The current frame's interval drains the buffers and the key's loan
+    /// schedule (`pass_interval` without the debt credit).
+    fn drain_interval(&mut self) {
         let uniform = self.uniform_budget();
-        self.fullness -= uniform;
         self.scheduled_key_debt =
             (self.scheduled_key_debt - (uniform - self.inter_budget())).max(0.);
         self.frames_since_key = self.frames_since_key.saturating_add(1);
@@ -1199,7 +1253,6 @@ impl RateController {
         self.target_occupancy = (self.target_occupancy - uniform).max(0.);
         self.strict_occupancy = (self.strict_occupancy - uniform).max(0.);
         self.elapsed += 1. / self.frame_fps;
-        self.stats.dropped_frames += 1;
         self.stats.key_loan_bits = self.scheduled_key_debt;
         self.stats.buffer_fullness = (self.occupancy / self.settings.capacity).clamp(0., 1.);
         self.stats.actual_bps = self.stats.total_bits as f64 / self.elapsed;
@@ -1239,7 +1292,7 @@ impl RateController {
         self.learn(bits);
         let uniform = self.uniform_budget();
         let p = self.inter_budget();
-        self.fullness += bits as f64 - uniform;
+        self.fullness += bits as f64 - uniform - std::mem::take(&mut self.held_spent);
         // Every key, periodic or requested, borrows its planned budget and
         // the frames after it repay that on schedule; what it took beyond
         // (or short of) the plan, and what is left of an earlier key's loan,

@@ -1,8 +1,11 @@
 //! Frame hold (`nc-encoder` `hold.rs`): repeated input frames are not coded
-//! and take no place in the stream, so an input with every frame repeated
-//! codes byte for byte as the input without the repeats, given the same
-//! capture times. Every codec, under CBR (rate control sees only elapsed
-//! time) and at fixed QP, with the codec defaults (H.264: adaptive layers).
+//! and take no place in the stream, so at fixed QP an input with every frame
+//! repeated codes byte for byte as the input without the repeats, given the
+//! same capture times. Under CBR rate control spreads each held interval's
+//! bits over the next frames, where the input without repeats gives the
+//! whole interval to one frame, so the streams differ: there every repeat is
+//! held and both spend the same within `CBR_RATE_SPREAD`. Every codec, with
+//! the codec defaults (H.264: adaptive layers).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -12,11 +15,13 @@ use nc_encoder::{
 const WIDTH: usize = 128;
 const HEIGHT: usize = 64;
 /// Distinct source frames.
-const FRAMES: usize = 24;
+const FRAMES: usize = 48;
 /// Capture interval of the repeated input (a 15 fps source sent at 30 fps):
 /// source frame `i`'s copies are captured from `2 i` intervals on.
 const FRAME_US: i64 = 33_333;
 const TARGET_BPS: u64 = 60_000;
+/// Largest relative difference of the CBR streams' sizes.
+const CBR_RATE_SPREAD: f64 = 0.05;
 
 /// Source frame `index`: a fixed texture on the left, a texture moving 2
 /// samples per frame on the right.
@@ -98,7 +103,18 @@ fn check<B: CodecBackend>(codec: Codec) {
         let (once, none) = encode::<B>(codec, cbr, 1);
         let (twice, held) = encode::<B>(codec, cbr, 2);
         assert_eq!((none, held), (0, FRAMES), "{codec:?} cbr {cbr}");
-        assert!(once == twice, "{codec:?} cbr {cbr}: streams differ");
+        if cbr {
+            let bytes = |units: &[Vec<u8>]| units.iter().map(Vec::len).sum::<usize>() as f64;
+            let spread = (bytes(&twice) / bytes(&once) - 1.).abs();
+            assert!(
+                spread < CBR_RATE_SPREAD,
+                "{codec:?}: sizes differ by {spread:.3} (once {}, twice {})",
+                bytes(&once),
+                bytes(&twice)
+            );
+        } else {
+            assert!(once == twice, "{codec:?}: streams differ");
+        }
     }
 }
 
