@@ -7,7 +7,8 @@
 
 use core::arch::wasm32::{
     i32x4_abs, i32x4_add, i32x4_bitmask, i32x4_eq, i32x4_shl, i32x4_shr, i32x4_shuffle,
-    i32x4_splat, i32x4_sub, u32x4_min, u32x4_splat, u64x2_extmul_high_u32x4,
+    i32x4_splat, i32x4_sub, i64x2_add, i64x2_extmul_high_i32x4, i64x2_extmul_low_i32x4,
+    i64x2_extract_lane, i64x2_splat, u32x4_min, u32x4_splat, u64x2_extmul_high_u32x4,
     u64x2_extmul_low_u32x4, u64x2_shr, v128_load, v128_store, v128_xor,
 };
 
@@ -32,7 +33,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
             simd128_inverse::inverse_32_sparse,
             simd128_inverse::inverse_64_sparse,
         ],
-        coefficient_gain: super::scalar::coefficient_gain,
+        coefficient_gain,
         quantize,
         quantize_from,
         dequantize,
@@ -53,6 +54,39 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         forward_dct_raster_low: [Some(forward_16_low_raster), Some(forward_32_low_raster)],
         forward_dct_raster_bounded: [forward_16_bounded, forward_32_bounded],
     }
+}
+
+/// As the NEON kernel: `|c| < 2^22` and `d` is signed 16-bit, so
+/// `|2c - d| < 2^24`, each product `(2c - d) · d` is below `2^40` and a
+/// 1024-term sum below `2^50`; the products widen into two 64-bit lanes per
+/// half (`i64x2.extmul`), exactly as the scalar oracle sums in `i64`.
+///
+/// # Safety
+///
+/// Kernel contract (`txfm` module docs).
+#[target_feature(enable = "simd128")]
+unsafe fn coefficient_gain(original: &[i32], dequantized: &[i32]) -> i64 {
+    let n = original.len().min(dequantized.len());
+    let (original, dequantized) = (&original[..n], &dequantized[..n]);
+    let end = n / 4 * 4;
+    let mut sum = i64x2_splat(0);
+    for i in (0..end).step_by(4) {
+        // SAFETY: i + 4 <= end <= n, so both 4-lane loads are in bounds.
+        let (c, d) = unsafe {
+            (
+                v128_load(original[i..].as_ptr().cast()),
+                v128_load(dequantized[i..].as_ptr().cast()),
+            )
+        };
+        let t = i32x4_sub(i32x4_shl(c, 1), d);
+        sum = i64x2_add(
+            sum,
+            i64x2_add(i64x2_extmul_low_i32x4(t, d), i64x2_extmul_high_i32x4(t, d)),
+        );
+    }
+    // SAFETY: the scalar oracle has no ISA requirement.
+    let tail = unsafe { super::scalar::coefficient_gain(&original[end..], &dequantized[end..]) };
+    i64x2_extract_lane::<0>(sum) + i64x2_extract_lane::<1>(sum) + tail
 }
 
 unsafe fn transpose<const N: usize>(src: &[i32], dst: &mut [i32]) {
