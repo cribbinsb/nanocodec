@@ -33,7 +33,7 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/bd-vs-speed-x86.svg)
 
 <sub>Test conditions: 11 natural camera clips (validation set) at 720p (one 1884×720), 24–30 fps, 150 frames each; real-time CBR at 150–1200 kbps (scaled to each clip's pixel rate, capped at half the source bitrate), 1 s buffer, one key frame. BD-J = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM against x264 `medium`; speed = one core, single thread.</sub><br>
-<sub>Updated 2026-11-11, quality of every row re-scored with MS-SSIM on every frame; builds 79e08b49 (H.264, HEVC, AV1 Default, VVC), 9974717c (VP9 Default, AV2 Default), a2cb17ea (AV1 Faster), 0c9c1d94 (AV1 Fast, VP9 Fast, AV2 Fast); the 79e08b49 rows keep their previous builds' speeds; PC fps of AV1 Faster, VP9, VP9 Fast, AV2 and AV2 Fast timed on a loaded PC</sub>
+<sub>Updated 2026-11-11, quality of every row re-scored with MS-SSIM on every frame; builds 79e08b49 (H.264, HEVC, AV1 Default, VVC), 9974717c (VP9 Default, AV2 Default), 1a94b271 (AV1 Faster), 0c9c1d94 (AV1 Fast, VP9 Fast, AV2 Fast); the 79e08b49 rows keep their previous builds' speeds; PC fps of AV1 Faster, VP9, VP9 Fast, AV2 and AV2 Fast timed on a loaded PC</sub>
 
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
@@ -65,7 +65,7 @@ speed (109 vs 111 fps on one Jetson core) and still uses about 24% fewer bits ([
 H.264 also has a third, **Faster** point (`--preset h264-faster`): 1.2x Fast's speed (131 vs 109 fps on one Jetson
 core) for about 13% more bits, still 5% ahead of x264 `medium` and 37% ahead of x264 `ultrafast`
 ([details](docs/handoff/h264-faster.md)). AV1 likewise has a **Faster** point
-(`--preset av1-faster`): SVT-AV1 M12 `--rtc`'s speed (73 vs 71 fps on one Jetson core) with 8% fewer bits
+(`--preset av1-faster`): SVT-AV1 M12 `--rtc`'s speed (76 vs 71 fps on one Jetson core) with 8% fewer bits
 ([details](docs/handoff/av1-faster.md)).
 
 AV1 adds an optional, experimental **film grain** option on top of any preset (`--film-grain [STRENGTH]`, the C

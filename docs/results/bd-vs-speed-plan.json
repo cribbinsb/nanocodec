@@ -3952,8 +3952,8 @@
   },
   "nanocodec-av1@av1-faster": {
    "lowlight_city_night": {
-    "qp": 180,
-    "bytes": 377905,
+    "qp": 181,
+    "bytes": 373854,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -3977,7 +3977,7 @@
      "--output",
      "{OUTPUT}",
      "--qp",
-     "180",
+     "181",
      "--param",
      "analysis.window_exit_sad_per_pixel=2",
      "--param",
@@ -4020,6 +4020,8 @@
      "av1.keyframe_directional=0",
      "--param",
      "av1.keyframe_filter_intra=0",
+     "--param",
+     "av1.keyframe_intra_modes=0",
      "--param",
      "av1.loop_filter=0",
      "--param",
@@ -4096,11 +4098,11 @@
      "quant.trellis=0"
     ],
     "fps": 29.97,
-    "key": "3e015cae975886b1"
+    "key": "6c46ba5ed3b4cd43"
    },
    "crowd_mot17_09": {
     "qp": 205,
-    "bytes": 372528,
+    "bytes": 373674,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -4167,6 +4169,8 @@
      "av1.keyframe_directional=0",
      "--param",
      "av1.keyframe_filter_intra=0",
+     "--param",
+     "av1.keyframe_intra_modes=0",
      "--param",
      "av1.loop_filter=0",
      "--param",
@@ -4243,11 +4247,11 @@
      "quant.trellis=0"
     ],
     "fps": 30.0,
-    "key": "d5c69cd0a53b2915"
+    "key": "1e365bae0edd0277"
    },
    "bodycam_bc1": {
     "qp": 206,
-    "bytes": 374090,
+    "bytes": 375403,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -4314,6 +4318,8 @@
      "av1.keyframe_directional=0",
      "--param",
      "av1.keyframe_filter_intra=0",
+     "--param",
+     "av1.keyframe_intra_modes=0",
      "--param",
      "av1.loop_filter=0",
      "--param",
@@ -4390,7 +4396,7 @@
      "quant.trellis=0"
     ],
     "fps": 29.97,
-    "key": "74418d1e21466b52"
+    "key": "06309f50cc802594"
    }
   }
  },
@@ -4411,6 +4417,6 @@
   "nanocodec-vvc@vvc-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-h264@h264-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-h264@h264-faster": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
-  "nanocodec-av1@av1-faster": "b16b022600140e59319a7e1d26feed1da10236c777d4543375c61389f761905f"
+  "nanocodec-av1@av1-faster": "4e26b9ae37ea53c7331c3f5e9bfc9e48369e3044ba77d2d4535daf81986ecb3b"
  }
 }
