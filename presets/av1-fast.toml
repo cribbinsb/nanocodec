@@ -109,3 +109,12 @@ av1.keyframe_filter_intra = 0
 # +1.9% x86 CPU (Jetson instructions +5.9% / +2.6%), stopped.
 decision.intra_directional = 0
 av1.inter_intra_search = 0
+# Low-frequency forward for 32x32 and 64x64 residuals in coding too (as
+# HEVC Fast's fast_forward16/32; av1-faster agent, 2026-11-11, owner
+# decision). Proxy-6 150 f vs the previous Fast, k 0: J_real -1.0% (PSNR-YUV
+# +1.1, VMAF v1 -1.7, MS-SSIM -2.8), Jetson -2.3% time. Worst-1% PSNR-Y
+# +2.2% sits just over the 2.0 guard: it comes from the first frames after the
+# key on pan_jaad_0117 (-0.5 dB on frame 1 at 600 kbps, worst 4-frame window
+# itself unchanged or better), and the frame shows no artefact (softer fine
+# texture only); the other metrics improve.
+av1.partial_forward = 2

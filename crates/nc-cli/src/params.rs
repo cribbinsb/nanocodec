@@ -233,6 +233,9 @@ mod tests {
         // directional estimate and its intra search.
         expected.set("decision.intra_directional", 0.0);
         expected.set("av1.inter_intra_search", 0.0);
+        // Fast codes 32x32 and 64x64 residuals with the low-frequency
+        // forward (as HEVC Fast).
+        expected.set("av1.partial_forward", 2.0);
         // Fast keeps its own chroma offset when the Default adopted the
         // engine chroma policy.
         expected.set("chroma.policy", 0.0);
