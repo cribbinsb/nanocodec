@@ -8,6 +8,7 @@
 //! decide each leaf's mode, and keep the reconstruction in the slots it
 //! refreshes.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 
 use nc_analysis::preanalysis::PreAnalysis;
@@ -1452,6 +1453,7 @@ impl<B: CodecBackend> Encoder<B> {
                         params: planner_params,
                         shapes,
                         lambda_headroom: plan.lambda_scale,
+                        leaf_bits: OnceCell::new(),
                     };
                     let key_mode =
                         KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);

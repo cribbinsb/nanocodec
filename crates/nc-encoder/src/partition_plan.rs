@@ -88,6 +88,8 @@
 //! confirms each planned shape against the square plan: the variance model
 //! proposes, the coded cost decides.
 
+use std::cell::OnceCell;
+
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_common::Picture;
@@ -177,6 +179,11 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     ///
     /// [`FramePlan::lambda_scale`]: crate::backend::FramePlan::lambda_scale
     pub lambda_headroom: f32,
+    /// [`Self::leaf_bits`], computed on first use: the backend prices it
+    /// from about thirty CDFs, which do not change while one superblock is
+    /// planned, and every costed node needs it (re-pricing it per node was
+    /// 1.7% of AV1 Faster's P-frame instructions).
+    pub leaf_bits: OnceCell<f32>,
 }
 
 /// Per-superblock limits derived from the motion statistics.
@@ -440,11 +447,13 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// instructions; long-GOP (one key, 300 frames, crowd and pan at 400
     /// kbps) without drift.
     fn leaf_bits(&self) -> f32 {
-        if self.params.leaf_bits > 0.0 {
-            self.params.leaf_bits
-        } else {
-            self.backend.planner_leaf_bits()
-        }
+        *self.leaf_bits.get_or_init(|| {
+            if self.params.leaf_bits > 0.0 {
+                self.params.leaf_bits
+            } else {
+                self.backend.planner_leaf_bits()
+            }
+        })
     }
 
     /// Capped prediction variance of `node` at its best whole-sample vector,
@@ -694,6 +703,7 @@ mod tests {
             params: &params,
             shapes: true,
             lambda_headroom: 1.0,
+            leaf_bits: OnceCell::new(),
         };
         planner.plan(Block::square(0, 0, 5))
     }
