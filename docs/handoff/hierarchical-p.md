@@ -578,12 +578,18 @@ proxy-6 clips at 150 frames, `work/layer-gate/{av1fast,hevcfast,h264fast}-p6.log
 | av1-fast | -0.4% | +3.4 | -3.5 | crowd quality, worst-1% (WORSE) |
 | hevc-fast | +2.3% | +8.2 | +3.2 | crowd, pan, worst-1% (WORSE) |
 | h264-fast (ratios 0.5 / 0.75) | -3.5% | -5.4 | -6.2 | none (BETTER, pulse +0.11 dB) |
+| vp9-fast (ratios 0.35 / 0.7) | +3.3% | +10.5 | +3.1 | crowd, pan, worst-1% (WORSE) |
+| av2-fast (ratios 0.35 / 0.7) | -0.6% | +5.1 | -5.3 | crowd, worst-1% (WORSE) |
 
 The richer codecs lose where H.264 gains (crowd_mot20_02 +10.5% AV1,
 +14.5% HEVC; pan_jaad_0117 +11% HEVC): their flat Fast streams already
 code the base well, and the coarse disposable frames cost more than the
 better-funded T0 returns (with ratios 0.5 / 0.75; the engine's 0.35 / 0.7
-not tried there). Not tried: vp9-fast, vvc-fast, av2-fast.
+not tried there). vp9-fast and av2-fast (engine ratios) fail the same way:
+crowd_mot20_02 +19.7% / +11.4%, pan_jaad_0117 +14.0% / +1.3%, while
+pan_jaad_0223 gains (-7.9% / -12.0%). Not tried: vvc-fast. For these
+codecs the gate would need a per-codec fit, or the cheap-frame cuts off;
+neither was tested.
 
 **h264-fast: the long-run drift and the fix (adopted 2026-11-11).** With
 h264-faster's CBR step ratios (T0 0.5, T1 0.75) h264-fast screened well
