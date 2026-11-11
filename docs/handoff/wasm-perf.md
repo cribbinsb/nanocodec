@@ -516,6 +516,56 @@ the 8x8 tile code went from 410 to 391 instructions (12 `vpaddd` and 24 `vpsrld`
 79.7, 64x64 1278 -> 1084. The host was loaded (20-40) throughout; narrow blocks (4- and
 8-wide) moved within the noise.
 
+## Encode (2026-11-11, wasm-encode)
+
+Worktree `~/nanocodec-data/worktrees/wasm-encode`, evidence and tools in
+`~/nanocodec-data/work/wasm-encode/` (node profiles `prof/`, native callgrind `cg/`):
+
+- `irab.sh A B OUT [codecs] [presets] [WxH]`: **instruction-count A/B of two modules**, the
+  measurement to use on this loaded machine. Runs `enc.mjs` under callgrind with
+  `node --no-liftoff --single-threaded` (lazy TurboFan only: counts repeat to 0.002 %),
+  at 10 and 20 frames, and subtracts the JS set-up slope: encode instructions per frame.
+  Four runs at a time, ~10 min for three codecs x two presets.
+- `abproc.mjs A B codec W H preset frames yuv passes`: both modules in one node process,
+  frames interleaved A/B, so load hits both alike (±2-4 % at load 30; separate processes
+  pinned to one core swung ±10 %).
+- `enc.mjs` (stream hash, `DUMP=` writes the packets, `--dump-i420` writes the I420 the
+  browser encoder sees, for native identity checks), `prof.sh` (`node --cpu-prof`),
+  `cmp.py` (WASM sample share vs native callgrind share per function).
+
+Demo settings: 854x480 (the new default) of the Bar · shuffleboard clip's 720p file, 15 fps,
+300 kbps CBR, 600 peak, 1 s buffer, 30 s keys.
+
+| Commit | Change | Effect (WASM encode instructions per frame, 480p) |
+|---|---|---|
+| f787871d | nc-dsp SIMD128 `rgba_to_i420` in one pass (each pixel loaded once; `[R,B]`/`[G,A]` 16-bit lanes by mask and shift, `dot_i16x8_s` weights; was three two-input byte shuffles per channel, twice per row): 480p frame 684 -> 157 us. SIMD128 `nonzero_mask` and AV1 `coefficient_gain` (were scalar on wasm32) | H.264 -8.7 % / -10.7 % (Default / Fast), HEVC -6.0 / -7.0 %, AV1 -2.9 / -5.5 % |
+| 7ae43ea7 | nc-encoder `nearest_quantizer` by binary search (block AQ took a software-libm `ln` per quantizer per leaf: ~1 % of WASM AV1, 0.7 % of H.264) | exact; native streams identical, all six codecs |
+| 0a206040 | SIMD128 staged HEVC forward rows on eight 16-bit lanes (`txfm::simd128_forward`, port of NEON's packed rows; the presets stage 16/32-point rows) | HEVC -1.8 % / -2.2 % |
+
+All exact: checkasm SIMD128 and relaxed under node, browser streams identical before/after;
+H.264 and HEVC browser streams equal the native CLI's on the converted I420. AV1 cannot be
+compared that way: the CLI signals colour in the sequence header (`StreamSignal`), the browser
+encoder does not, so every AV1 stream differs from the first OBU on (before these changes too).
+
+Tried, not landed (patch `k2-h264-16bit-and-pow-memo.patch`): H.264 forward 4x4/8x8 on 16-bit
+lanes (NEON's design, `dot_i16x8_s` columns) and a last-offset memo for the `powf` per AQ cell
+in `RateController::effective_block_offset`: exact, but +0.05 to +0.3 % instructions.
+
+What the profiles showed (node `--cpu-prof` against native callgrind, after these):
+- Many apparent WASM-only costs are artefacts: `Picture::new`/`alloc_zeroed`, GC and module
+  instantiation come from the benchmark building encoders per pass; `extend_borders` and the
+  plane copies are memory-bound (cold source frames) and callgrind's instruction share hides
+  that natively (a hot-cache micro-benchmark: `extend_borders` 20 us WASM vs 13 us native).
+- `passArray8ToWasm0` (2-3 %) is the unavoidable copy of the RGBA frame into WASM memory.
+- Scalar RD code (trellis, coefficient cost walks, CABAC) has a smaller share in WASM than
+  natively: no specific gap. The remaining kernel gaps are roughly the SIMD128/AVX2 width
+  ratio (SATD, variance, SAD quads, HEVC 16/32 forwards).
+- Largest WASM shares now: H.264 `TrellisQuantizer::quantize` 9 % (Default),
+  `h264_forward_quantize_mb` 6-8 %, `sub_pixel_variance_w16` 5-6 %; HEVC `code_residual`
+  17 %, `hevc_forward16_bounded` 8 %, `write_transform_node` 5 %; AV1 `CoeffCdfs::cost` 14-21 %.
+- Per-function WASM instruction counts were not obtainable: V8 22's `--perf-basic-prof`,
+  `--perf-prof` and `--print-wasm-code` addresses do not match the JIT code callgrind sees.
+
 ## Next (by value)
 
 - AV2 deblocking decisions: done by av2-cpu6 (115e04c4, see `av2.md` "Exact kernel cuts"):
