@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dc_delta_q: false,
         parity_hiding: false,
         tcq: nc_av2::sequence::TcqFrames::Off,
+        ccso: false,
         reference_lists: nc_av2::mv_refs::ListConfig::BASIC,
     };
     let mut packet = Vec::new();
@@ -59,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             levels: nc_av2::coeff::LevelCoding::Plain,
             deblock: nc_av2::deblock::DeblockParams::OFF,
             cdef: nc_av2::cdef::CdefParams::OFF,
+            ccso: nc_av2::ccso::CcsoParams::OFF,
             delta_q: None,
         };
         let mut payload = frame_header::write_keyframe(&sequence, frame)?;

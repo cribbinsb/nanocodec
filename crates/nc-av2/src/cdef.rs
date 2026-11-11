@@ -377,7 +377,8 @@ impl StrengthIndices {
 
     /// Top-left luma samples of the filter blocks that have an index, in
     /// coding (raster) order.
-    pub(crate) fn coded_positions(&self) -> Vec<(usize, usize)> {
+    #[cfg(test)]
+    fn coded_positions(&self) -> Vec<(usize, usize)> {
         self.indices
             .iter()
             .enumerate()

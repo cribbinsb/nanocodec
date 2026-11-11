@@ -407,6 +407,7 @@ fn keyframe_packet(
         dc_delta_q: false,
         parity_hiding: false,
         tcq: crate::sequence::TcqFrames::Off,
+        ccso: false,
         reference_lists: crate::mv_refs::ListConfig::BASIC,
     };
     let frame = frame_header::KeyframeHeader {
@@ -419,6 +420,7 @@ fn keyframe_packet(
         adaptive_cdf,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,
+        ccso: crate::ccso::CcsoParams::OFF,
         delta_q: None,
     };
     let mut payload = frame_header::write_keyframe(&seq, frame)?;

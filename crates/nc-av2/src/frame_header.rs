@@ -5,6 +5,7 @@
 //! a valid entropy-coded tile must follow before the OBU is a picture.
 //! AVM reference terms: BSD-3-Clause-Clear and separate AOM patent terms.
 
+use crate::ccso::CcsoParams;
 use crate::cdef::CdefParams;
 use crate::coeff::LevelCoding;
 use crate::deblock::DeblockParams;
@@ -50,6 +51,9 @@ pub struct KeyframeHeader {
     /// CDEF parameters; must be off for lossless frames, which have no CDEF
     /// syntax.
     pub cdef: CdefParams,
+    /// CCSO parameters; off for lossless frames and in sequences without
+    /// CCSO, which have no CCSO syntax.
+    pub ccso: CcsoParams,
     /// How lossy luma levels are coded: luma DC parities hidden
     /// (`allow_parity_hiding`) or trellis-coded (`tcq_mode`), each only in
     /// sequences that enable it; lossless frames are plain.
@@ -59,7 +63,7 @@ pub struct KeyframeHeader {
     pub delta_q: Option<u8>,
 }
 
-fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
+fn validate(seq: &SequenceHeader, frame: &KeyframeHeader) -> Result<()> {
     seq.validate()?;
     let allowed = match frame.levels {
         _ if frame.quantizer == 0 => frame.levels == LevelCoding::Plain,
@@ -85,6 +89,11 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
     }
     if frame.quantizer == 0 && frame.cdef.is_on() {
         return Err(DecodeError::Malformed("AV2 lossless frames have no CDEF"));
+    }
+    if (frame.quantizer == 0 || !seq.ccso) && frame.ccso.is_on() {
+        return Err(DecodeError::Malformed(
+            "AV2 CCSO needs a lossy frame of a CCSO sequence",
+        ));
     }
     if frame.delta_q.is_some_and(|res_log2| {
         frame.quantizer == 0 || res_log2 >= 1 << crate::delta_q::DELTA_Q_RES_BITS
@@ -132,7 +141,7 @@ fn validate(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<()> {
 /// # Errors
 /// Rejects invalid sequence parameters, order hints and oversized single tiles.
 pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec<u8>> {
-    validate(seq, frame)?;
+    validate(seq, &frame)?;
     let mut bits = BitWriter::new();
     bits.put_bit(true); // first tile group in frame
     bits.put_uvlc(0); // no multi-frame header
@@ -163,6 +172,9 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
         write_level_coding(&mut bits, seq, frame.levels);
         frame.deblock.write(&mut bits);
         frame.cdef.write(&mut bits, seq.single_picture);
+        if seq.ccso {
+            frame.ccso.write(&mut bits, seq.single_picture, true);
+        }
         bits.put_bit(frame.transform_select); // lossless infers ONLY_4X4
     }
     bits.put_bits(frame.tx_set.header_value(), tx_type::HEADER_BITS);
@@ -179,7 +191,7 @@ pub fn write_keyframe(seq: &SequenceHeader, frame: KeyframeHeader) -> Result<Vec
 pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeHeader, usize)> {
     validate(
         seq,
-        KeyframeHeader {
+        &KeyframeHeader {
             order_hint: 0,
             quantizer: 0,
             quant_deltas: QuantDeltas::NONE,
@@ -189,6 +201,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             adaptive_cdf: false,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            ccso: CcsoParams::OFF,
             delta_q: None,
         },
     )?;
@@ -210,13 +223,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     };
     fixed(&mut bits, 0, 1, "AV2 intra block copy")?;
     let adaptive_cdf = !bits.read_bit()?;
-    fixed(&mut bits, 1, 1, "AV2 non-uniform tile spacing")?;
-    if seq.max_width > 64 {
-        fixed(&mut bits, 0, 1, "AV2 multiple tile columns")?;
-    }
-    if seq.max_height > 64 {
-        fixed(&mut bits, 0, 1, "AV2 multiple tile rows")?;
-    }
+    read_single_tile(&mut bits, seq)?;
     let quantizer = bits.read_bits(8)? as u8;
     let quant_deltas = read_quant_deltas(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
@@ -226,8 +233,9 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
         levels,
         deblock,
         cdef,
+        ccso,
         transform_select,
-    } = read_lossy_tools(&mut bits, seq, (quantizer, seq.single_picture))?;
+    } = read_lossy_tools(&mut bits, seq, (quantizer, seq.single_picture, true))?;
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
     while !bits.is_byte_aligned() {
         if bits.read_bit()? {
@@ -244,6 +252,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             adaptive_cdf,
             deblock,
             cdef,
+            ccso,
             levels,
             delta_q,
         },
@@ -300,6 +309,8 @@ pub struct InterHeader {
     pub deblock: DeblockParams,
     /// CDEF parameters (off for lossless frames).
     pub cdef: CdefParams,
+    /// CCSO parameters, as [`KeyframeHeader::ccso`].
+    pub ccso: CcsoParams,
     /// The frame's interpolation filter, or per-block switchable filters.
     pub filter: FrameFilter,
     /// Blocks may code skip mode (`skip_mode_flag`): the same-reference
@@ -311,10 +322,10 @@ pub struct InterHeader {
     pub delta_q: Option<u8>,
 }
 
-fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
+fn validate_inter(seq: &SequenceHeader, frame: &InterHeader) -> Result<()> {
     validate(
         seq,
-        KeyframeHeader {
+        &KeyframeHeader {
             order_hint: frame.order_hint,
             quantizer: frame.quantizer,
             quant_deltas: frame.quant_deltas,
@@ -324,6 +335,7 @@ fn validate_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<()> {
             adaptive_cdf: frame.adaptive_cdf,
             deblock: frame.deblock,
             cdef: frame.cdef,
+            ccso: frame.ccso,
             delta_q: frame.delta_q,
         },
     )?;
@@ -384,7 +396,7 @@ fn read_primary_reference(bits: &mut BitReader<'_>) -> Result<bool> {
 /// # Errors
 /// Rejects unsupported reference refresh, still sequences and invalid frame fields.
 pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> {
-    validate_inter(seq, frame)?;
+    validate_inter(seq, &frame)?;
     let mut bits = BitWriter::new();
     bits.put_bit(true); // first tile group
     bits.put_uvlc(0); // no multi-frame header
@@ -421,6 +433,9 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
         write_level_coding(&mut bits, seq, frame.levels);
         frame.deblock.write(&mut bits);
         frame.cdef.write(&mut bits, false);
+        if seq.ccso {
+            frame.ccso.write(&mut bits, false, false);
+        }
         bits.put_bit(frame.transform_select);
     }
     bits.put_bit(false); // SINGLE_REFERENCE
@@ -432,23 +447,37 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     Ok(bits.into_bytes())
 }
 
+/// The tile layout of our frames: uniform spacing, one tile (no
+/// `log2_tile_cols` / `log2_tile_rows` increment bits).
+fn read_single_tile(bits: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<()> {
+    fixed(bits, 1, 1, "AV2 non-uniform tile spacing")?;
+    if seq.max_width > 64 {
+        fixed(bits, 0, 1, "AV2 multiple tile columns")?;
+    }
+    if seq.max_height > 64 {
+        fixed(bits, 0, 1, "AV2 multiple tile rows")?;
+    }
+    Ok(())
+}
+
 /// The tools a lossy frame codes after its quantizer, as read.
 struct LossyTools {
     delta_q: Option<u8>,
     levels: LevelCoding,
     deblock: DeblockParams,
     cdef: CdefParams,
+    ccso: CcsoParams,
     transform_select: bool,
 }
 
 /// The tools a lossy frame (`quantizer` nonzero) codes after its
 /// quantizer: `delta_q_present` (with `delta_q_res`), the level coding,
-/// deblocking, CDEF (`single`: of a single picture) and the transform mode;
-/// lossless frames have none of them.
+/// deblocking, CDEF (`single`: of a single picture), CCSO (`intra`: of an
+/// intra frame) and the transform mode; lossless frames have none of them.
 fn read_lossy_tools(
     bits: &mut BitReader<'_>,
     seq: &SequenceHeader,
-    (quantizer, single): (u8, bool),
+    (quantizer, single, intra): (u8, bool, bool),
 ) -> Result<LossyTools> {
     if quantizer == 0 {
         return Ok(LossyTools {
@@ -456,6 +485,7 @@ fn read_lossy_tools(
             levels: LevelCoding::Plain,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            ccso: CcsoParams::OFF,
             transform_select: false,
         });
     }
@@ -467,11 +497,17 @@ fn read_lossy_tools(
     let levels = read_level_coding(bits, seq)?;
     let deblock = DeblockParams::read(bits)?;
     let cdef = CdefParams::read(bits, single)?;
+    let ccso = if seq.ccso {
+        CcsoParams::read(bits, single, intra)?
+    } else {
+        CcsoParams::OFF
+    };
     Ok(LossyTools {
         delta_q,
         levels,
         deblock,
         cdef,
+        ccso,
         transform_select: bits.read_bit()?,
     })
 }
@@ -541,7 +577,7 @@ fn read_frame_filter(bits: &mut BitReader<'_>) -> Result<FrameFilter> {
 pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader, usize)> {
     validate_inter(
         seq,
-        InterHeader {
+        &InterHeader {
             order_hint: 0,
             quantizer: 0,
             quant_deltas: QuantDeltas::NONE,
@@ -554,6 +590,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
             reference: seq.layering.explicit_references.then_some(0),
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            ccso: CcsoParams::OFF,
             filter: FrameFilter::Fixed(InterpFilter::Regular),
             skip_mode: false,
             delta_q: None,
@@ -594,13 +631,7 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
     fixed(&mut bits, 1, 1, "AV2 non-quarter-pel motion")?;
     let filter = read_frame_filter(&mut bits)?;
     let adaptive_cdf = !bits.read_bit()?;
-    fixed(&mut bits, 1, 1, "AV2 non-uniform tile spacing")?;
-    if seq.max_width > 64 {
-        fixed(&mut bits, 0, 1, "AV2 multiple tile columns")?;
-    }
-    if seq.max_height > 64 {
-        fixed(&mut bits, 0, 1, "AV2 multiple tile rows")?;
-    }
+    read_single_tile(&mut bits, seq)?;
     let quantizer = bits.read_bits(8)? as u8;
     let quant_deltas = read_quant_deltas(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 frame segmentation")?;
@@ -610,8 +641,9 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         levels,
         deblock,
         cdef,
+        ccso,
         transform_select,
-    } = read_lossy_tools(&mut bits, seq, (quantizer, false))?;
+    } = read_lossy_tools(&mut bits, seq, (quantizer, false, false))?;
     fixed(&mut bits, 0, 1, "AV2 compound reference selection")?;
     let skip_mode = bits.read_bit()?;
     let tx_set = TxSetMode::from_header(bits.read_bits(tx_type::HEADER_BITS)?)?;
@@ -632,12 +664,13 @@ pub fn parse_inter(seq: &SequenceHeader, payload: &[u8]) -> Result<(InterHeader,
         reference,
         deblock,
         cdef,
+        ccso,
         filter,
         skip_mode,
         levels,
         delta_q,
     };
-    validate_inter(seq, frame)?;
+    validate_inter(seq, &frame)?;
     Ok((frame, bits.position() / 8))
 }
 
@@ -740,6 +773,7 @@ mod tests {
             dc_delta_q: false,
             parity_hiding: false,
             tcq: TcqFrames::Off,
+            ccso: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for quantizer in [0, 90, 191, 255] {
@@ -754,6 +788,7 @@ mod tests {
                     adaptive_cdf,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
+                    ccso: CcsoParams::OFF,
                     delta_q: None,
                 };
                 let bytes = write_keyframe(&sequence, key).unwrap();
@@ -774,6 +809,7 @@ mod tests {
                     cross_frame_context: false,
                     deblock: DeblockParams::from_qindex(quantizer),
                     cdef: CdefParams::OFF,
+                    ccso: CcsoParams::OFF,
                     filter: FrameFilter::Fixed(InterpFilter::Regular),
                     skip_mode: false,
                     delta_q: None,
@@ -815,6 +851,7 @@ mod tests {
             dc_delta_q: false,
             parity_hiding: false,
             tcq: TcqFrames::Off,
+            ccso: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for (refresh_flags, slot) in [(0, 0), (1, 0), (0b0110, 7), (REFRESH_ALL, 3)] {
@@ -831,6 +868,7 @@ mod tests {
                 reference: Some(slot),
                 deblock: DeblockParams::from_qindex(120),
                 cdef: CdefParams::OFF,
+                ccso: CcsoParams::OFF,
                 filter: FrameFilter::Fixed(InterpFilter::Regular),
                 skip_mode: false,
                 delta_q: None,
@@ -860,6 +898,7 @@ mod tests {
             dc_delta_q: false,
             parity_hiding: false,
             tcq: TcqFrames::Off,
+            ccso: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         let sequence = SequenceHeader {
@@ -881,6 +920,7 @@ mod tests {
             adaptive_cdf: true,
             deblock: DeblockParams::from_qindex(120),
             cdef: CdefParams::OFF,
+            ccso: CcsoParams::OFF,
             delta_q: None,
         };
         let inter = InterHeader {
@@ -896,6 +936,7 @@ mod tests {
             cross_frame_context: false,
             deblock: DeblockParams::from_qindex(120),
             cdef: CdefParams::OFF,
+            ccso: CcsoParams::OFF,
             filter: FrameFilter::Fixed(InterpFilter::Regular),
             skip_mode: false,
             delta_q: None,
@@ -1012,6 +1053,7 @@ mod tests {
                 dc_delta_q: false,
                 parity_hiding: false,
                 tcq: TcqFrames::Off,
+                ccso: false,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
             for quantizer in [0, 1, 100, 255] {
@@ -1028,6 +1070,7 @@ mod tests {
                     reference: None,
                     deblock: DeblockParams::OFF,
                     cdef: CdefParams::OFF,
+                    ccso: CcsoParams::OFF,
                     filter: FrameFilter::Fixed(InterpFilter::Regular),
                     skip_mode: false,
                     delta_q: None,
@@ -1081,6 +1124,7 @@ mod tests {
                     dc_delta_q: false,
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
+                    ccso: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 for quantizer in [0, 1, 100, 255] {
@@ -1094,6 +1138,7 @@ mod tests {
                         adaptive_cdf: false,
                         deblock: DeblockParams::OFF,
                         cdef: CdefParams::OFF,
+                        ccso: CcsoParams::OFF,
                         delta_q: None,
                     };
                     let prefix = write_keyframe(&seq, frame).unwrap();

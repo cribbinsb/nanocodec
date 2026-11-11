@@ -9,6 +9,8 @@
 //! reconstruction into the engine's picture. [`crate::tile_decoder`] reads
 //! exactly this subset.
 use crate::block_state::{BlockInfo, BlockState, SavedContexts};
+use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
+use crate::ccso_search;
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
 use crate::coeff::tcq::{TcqQuantizer, TcqSearch};
@@ -194,6 +196,9 @@ pub(crate) struct CoderOptions {
     pub chroma_weight: f64,
     /// How CDEF strengths are chosen.
     pub cdef: CdefMode,
+    /// The sequence enables CCSO: lossy frames code unit flags, chosen with
+    /// the frame's filters after CDEF.
+    pub ccso: bool,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
     /// How the frame codes lossy luma levels: hidden DC parities
@@ -967,6 +972,21 @@ pub(crate) struct BlockCoder {
     cdef_indices: StrengthIndices,
     /// The frame's CDEF parameters, once [`Self::cdef`] has chosen them.
     cdef_params: CdefParams,
+    /// Each CCSO unit's flags, once [`Self::ccso`] has chosen them.
+    ccso_flags: UnitFlags,
+    /// The frame's CCSO parameters, once [`Self::ccso`] has chosen them.
+    ccso_params: CcsoParams,
+    /// The symbols deferred until the filters are chosen, in coding order.
+    deferred: Vec<DeferredSymbol>,
+}
+
+/// A symbol the block coder defers until the frame's filters are chosen.
+#[derive(Debug, Clone, Copy)]
+enum DeferredSymbol {
+    /// The CDEF strength index of the filter block at this luma sample.
+    Cdef((usize, usize)),
+    /// The CCSO flags of the unit at this luma sample.
+    Ccso((usize, usize)),
 }
 
 impl BlockCoder {
@@ -1000,8 +1020,9 @@ impl BlockCoder {
                 writer.freeze_estimates();
             }
         }
-        // Strength indices are chosen after reconstruction: defer them.
-        if matches!(options.cdef, CdefMode::Search(_)) && qindex != 0 {
+        // Strength indices and CCSO flags are chosen after reconstruction:
+        // defer them.
+        if (matches!(options.cdef, CdefMode::Search(_)) || options.ccso) && qindex != 0 {
             writer.record();
         }
         let chroma_weight = options.chroma_weight;
@@ -1043,6 +1064,9 @@ impl BlockCoder {
             random,
             cdef_indices: StrengthIndices::new(width, height),
             cdef_params: CdefParams::OFF,
+            ccso_flags: UnitFlags::new(width, height),
+            ccso_params: CcsoParams::OFF,
+            deferred: Vec::new(),
         })
     }
 
@@ -1957,6 +1981,7 @@ impl BlockCoder {
                 .model(0, &IS_INTER[context], |m| &mut m.is_inter[context])?;
         }
         self.cdef_index((x, y), false);
+        self.ccso_flags((x, y));
         self.write_delta_q(size, false)?;
         let lossless = self.lossless();
         intra_modes::write_block(&mut self.writer, lossless, modes, luma, chroma)?;
@@ -3081,8 +3106,20 @@ impl BlockCoder {
             return;
         }
         self.cdef_indices.set(x, y, Some(0));
-        if matches!(self.options.cdef, CdefMode::Search(_)) {
-            self.writer.defer();
+        if matches!(self.options.cdef, CdefMode::Search(_)) && self.writer.defer() {
+            self.deferred.push(DeferredSymbol::Cdef((x, y)));
+        }
+    }
+
+    /// `write_ccso`, after the CDEF index: the unit's first block codes its
+    /// flags, deferred until [`Self::ccso`] has chosen them.
+    fn ccso_flags(&mut self, (x, y): (usize, usize)) {
+        if self.options.ccso
+            && !self.lossless()
+            && UnitFlags::codes_flags(x, y)
+            && self.writer.defer()
+        {
+            self.deferred.push(DeferredSymbol::Ccso((x, y)));
         }
     }
 
@@ -3135,6 +3172,7 @@ impl BlockCoder {
                 &mut m.block_skip[skip_context]
             })?;
         self.cdef_index((x, y), residual.is_none());
+        self.ccso_flags((x, y));
         self.write_delta_q(size, residual.is_none())?;
         match signal {
             Signal::Single {
@@ -3466,29 +3504,65 @@ impl BlockCoder {
         self.cdef_params
     }
 
+    /// Choose this tile's CCSO filters ([`ccso_search::choose`], or random
+    /// ones for random-decision tiles) from the CDEF-filtered
+    /// reconstruction `recon` and `source`, and filter `recon`, classifying
+    /// on `deblocked`, the luma before CDEF.
+    pub fn ccso(
+        &mut self,
+        source: &Picture,
+        recon: &mut Picture,
+        deblocked: &CcsoSource,
+    ) -> CcsoParams {
+        if !self.options.ccso || self.lossless() {
+            return CcsoParams::OFF;
+        }
+        self.ccso_params = if let Some(random) = self.random.as_mut() {
+            let params = ccso::random_params(random);
+            ccso::random_flags(random, &params, &mut self.ccso_flags);
+            params
+        } else {
+            let lambda = self.lambda_at(self.qindex);
+            ccso_search::choose(
+                source,
+                recon,
+                deblocked,
+                &mut self.ccso_flags,
+                lambda,
+                self.chroma_weight,
+            )
+        };
+        ccso::filter_picture(recon, deblocked, &self.ccso_params, &self.ccso_flags);
+        self.ccso_params
+    }
+
     /// Finish the tile's entropy coding, with the CDEF strength indices
-    /// coded where they were deferred.
+    /// and CCSO flags coded where they were deferred.
     pub fn finish(self) -> FinishedTile {
-        let params = self.cdef_params;
-        let mut defaults = params
-            .codes_indices()
+        let cdef_params = self.cdef_params;
+        let ccso_params = self.ccso_params;
+        let mut defaults = (cdef_params.codes_indices() || ccso_params.is_on())
             .then(|| Box::new(TileCdfs::new(self.qindex)));
-        let mut positions = self.cdef_indices.coded_positions().into_iter();
-        let indices = &self.cdef_indices;
+        let mut deferred = self.deferred.into_iter();
+        let (indices, flags) = (&self.cdef_indices, &self.ccso_flags);
         let (bytes, models) = self
             .writer
             .replay(|writer| {
-                let position = positions
-                    .next()
-                    .expect("one deferred index per coded filter block");
-                match defaults.as_deref_mut() {
-                    Some(defaults) => {
-                        cdef::write_index(writer, params, indices, position, defaults)
+                let symbol = deferred.next().expect("every deferred symbol was listed");
+                let Some(defaults) = defaults.as_deref_mut() else {
+                    return Ok(());
+                };
+                match symbol {
+                    DeferredSymbol::Cdef(position) => {
+                        cdef::write_index(writer, cdef_params, indices, position, defaults)
                     }
-                    None => Ok(()),
+                    DeferredSymbol::Ccso(position) if ccso_params.is_on() => {
+                        ccso::write_flags(writer, &ccso_params, flags, position, defaults)
+                    }
+                    DeferredSymbol::Ccso(_) => Ok(()),
                 }
             })
-            .expect("chosen CDEF indices are codable");
+            .expect("chosen filter symbols are codable");
         FinishedTile {
             bytes,
             models,

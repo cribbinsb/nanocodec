@@ -260,6 +260,48 @@ crowd -0.3%, bodycam +0.1%, static +0.5%. Long GOP (one key, 600 f, Y per
 -0.16/-0.04/-0.10 at 1.3% fewer bits (153 vs 155 kbps). No drift.
 Probes (6 clips, 60 f): `av2.chroma_weight_adapt` 0.5 +0.2%.
 
+## In-loop luma filters (branch `av2-ccso`, 2026-11-11)
+
+Goal (coordinator): close the gap to our VVC Default (AV2 vs VVC paired
+J_real at 9974717c, adopt clips: proxy-6 +6.3%, val-proxy-5 -0.1%, all
++2.6%; VVC wins MS-SSIM by 5-27% per clip, AV2 wins PSNR-YUV) with an AV2
+in-loop luma filter. Our AV1 loop restoration does not carry over: AVM
+v1.0.0 has no self-guided or separable Wiener filter, only PC-Wiener,
+Wiener-NS, CCSO and GDF.
+
+AVM oracle (`work/av2-ahead/lr/oracle.py`: avmenc low delay, one key,
+6 f, 4 QPs, each tool alone against all four off, PSNR-Y BD; avmdec into a
+FIFO): crowd_pp22_051 / pan_jaad_0223 at speed 6: CCSO -0.66 / -0.55%,
+GDF -0.92 / -1.22%; restoration is disabled at speed 5 and up, so at speed
+4 (crowd_pp22_051, QP 150-210): Wiener-NS -0.52%, PC-Wiener -0.07%. AVM
+takes ~40 s per 720p frame at speed 6.
+
+**Landed (off by default): CCSO** (`ccso.rs`, `ccso_search.rs`,
+`av2.ccso`): sequence flag (`enable_ccso`, units not matched to
+superblocks, so 256×256 units in our one-tile frames), frame syntax
+(`setup_ccso`, no reuse), unit flags after the CDEF index (deferred like
+CDEF's indices; context: the left unit's flag, since a unit's first block
+has its left and bottom-left neighbours in the left unit), the picture
+filter (classifies on the deblocked luma, after CDEF), our decoder, and
+random filters and flags under `debug.random_decisions`
+(`work/av2-ahead/ccso/stress.py`: 120 random streams, five sizes incl.
+1884×64 and 600×320, bit-exact in avmdec, dav2d and ours). Default and Fast
+streams are byte-identical. The encoder search fits each class's offset
+and each unit's flag from per-unit class sums of four classifiers
+(threshold 8 or 16, vertical or horizontal pair; one band), one pass per
+plane. Result: proxy-4 60 f J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%,
+MS-SSIM +1.0%; static_cam22 +1.2%); crowd 720p CBR 600 30 f +0.01 dB Y,
++0.04 dB U. Trying all 56 scale-0/1 classifiers moves luma only +0.02 dB.
+So CCSO stays off: it is an MSE tool worth about what the oracle says, and
+MS-SSIM pays for it. The filter is scalar (no nc-dsp kernel) until a
+default uses it.
+
+Next: GDF has the largest oracle gain (about 1% PSNR-Y) but a heavy
+per-sample cost (22 inputs × 3 weights of trained tables per sample);
+Wiener-NS is AVM's ALF counterpart. Measure MS-SSIM in the oracle before
+building either: the VVC gap is MS-SSIM, and none of these filters alone
+reaches 2.6%.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate

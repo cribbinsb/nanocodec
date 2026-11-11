@@ -302,14 +302,16 @@ impl Writer {
     /// live coder codes nothing here and [`Self::replay`] asks for it.
     /// Its probability models must not be used by any other syntax, so they
     /// are still untouched when the replay codes it.
-    pub(crate) fn defer(&mut self) {
+    /// Returns whether it reserved one (estimates reserve nothing).
+    pub(crate) fn defer(&mut self) -> bool {
         if self.estimate.is_some() {
-            return;
+            return false;
         }
         self.log
             .as_mut()
             .expect("deferred symbols need a recording writer")
             .push(Operation::Deferred);
+        true
     }
 
     /// Enable normative within-tile adaptation from fresh frame defaults.

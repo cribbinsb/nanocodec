@@ -8,6 +8,8 @@
 
 pub mod obu;
 
+pub mod ccso;
+mod ccso_search;
 pub mod cdef;
 pub mod cdf_models;
 pub mod deblock;

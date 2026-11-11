@@ -705,6 +705,7 @@ fn encode_inter_impl(
         dc_delta_q: false,
         parity_hiding: false,
         tcq: crate::sequence::TcqFrames::Off,
+        ccso: false,
         reference_lists: crate::mv_refs::ListConfig::BASIC,
     };
     let header = crate::frame_header::InterHeader {
@@ -720,6 +721,7 @@ fn encode_inter_impl(
         cross_frame_context: false,
         deblock: crate::deblock::DeblockParams::OFF,
         cdef: crate::cdef::CdefParams::OFF,
+        ccso: crate::ccso::CcsoParams::OFF,
         filter: crate::interp_filter::FrameFilter::Fixed(NATIVE_FILTER),
         skip_mode: false,
         delta_q: None,

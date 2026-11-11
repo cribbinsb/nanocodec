@@ -62,6 +62,8 @@ def specs():
         ('mv_col_greater', [2], 2, 'default_nmv_context.col_mv_greater_flags_cdf[a]'),
         ('mv_col_index', [4], 2, 'default_nmv_context.col_mv_index_cdf[a]'),
         ('cdef_index0', [4], 2, 'default_cdef_strength_index0_cdf[a]'),
+        # Cross-component sample offset unit flags, by plane and context.
+        ('ccso', [3, 4], 2, 'default_ccso_cdf[a][b]'),
         # Superblock quantizer deltas (read_delta_qindex: DELTA_Q_PROBS + 1 symbols).
         ('delta_q', [], 8, 'default_delta_q_cdf'),
         # Single-reference, direction-0 contexts only (offsets 0..3 of

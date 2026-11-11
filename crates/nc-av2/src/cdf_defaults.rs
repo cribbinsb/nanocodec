@@ -9528,6 +9528,62 @@ pub(super) const CDEF_INDEX0: [Initial<2>; 4] = [
         rates: [1, 2, 3],
     },
 ];
+pub(super) const CCSO: [[Initial<2>; 4]; 3] = [
+    [
+        Initial {
+            inverse: [14299, 0],
+            rates: [0, 1, 2],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [27819, 0],
+            rates: [1, 1, 2],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+    [
+        Initial {
+            inverse: [9298, 0],
+            rates: [1, 1, 2],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [26102, 0],
+            rates: [1, 1, 2],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+    [
+        Initial {
+            inverse: [9854, 0],
+            rates: [1, 1, 2],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+        Initial {
+            inverse: [25775, 0],
+            rates: [1, 1, 2],
+        },
+        Initial {
+            inverse: [16384, 0],
+            rates: [2, 3, 4],
+        },
+    ],
+];
 pub(super) const DELTA_Q: Initial<8> = Initial {
     inverse: [16174, 9443, 6344, 4543, 3410, 2669, 2155, 0],
     rates: [1, 3, 4],
@@ -13916,8 +13972,8 @@ pub(super) const BASE_LF_TCQ: [[[Initial<6>; 33]; 5]; 4] = [
 ];
 #[cfg(test)]
 pub(super) const TRACE_HASHES: [u64; 4] = [
-    2_424_810_029_735_014_194,
-    17_585_956_956_048_100_572,
-    3_788_897_492_358_744_080,
-    14_359_412_390_699_619_957,
+    13_581_021_817_837_484_525,
+    14_925_460_914_117_768_915,
+    228_047_278_519_162_027,
+    8_367_475_528_015_982_486,
 ];

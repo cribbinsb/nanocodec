@@ -13,6 +13,7 @@ use crate::block_coder::{
     lossless_size_group, plane_origin, skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
+use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
 use crate::cdef::{self, CdefParams, StrengthIndices};
 use crate::cdf_models::TileCdfs;
 use crate::coeff::LevelCoding;
@@ -48,6 +49,8 @@ pub(crate) struct TileParams {
     pub deblock: DeblockParams,
     /// Applied after deblocking.
     pub cdef: CdefParams,
+    /// Applied after CDEF, classifying on the deblocked luma.
+    pub ccso: CcsoParams,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
     /// The sequence's motion-vector reference lists.
@@ -111,6 +114,12 @@ struct TileDecoder<'r> {
     /// Default index models, for fixed probabilities when the tile does not
     /// adapt (present only when blocks code indices).
     cdef_defaults: Option<Box<TileCdfs>>,
+    ccso: CcsoParams,
+    /// Each CCSO unit's flags, as read.
+    ccso_flags: UnitFlags,
+    /// Default flag models, for fixed probabilities when the tile does not
+    /// adapt (present only when the frame filters with CCSO).
+    ccso_defaults: Option<Box<TileCdfs>>,
 }
 
 /// What the decoder keeps between pictures instead of allocating them per
@@ -124,6 +133,7 @@ pub(crate) struct Workspace {
     dsp: Dsp,
     pictures: PictureRecycler,
     cdef_source: nc_dsp::CdefSource,
+    ccso_source: CcsoSource,
 }
 
 impl Default for Workspace {
@@ -132,6 +142,7 @@ impl Default for Workspace {
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
             cdef_source: nc_dsp::CdefSource::new(),
+            ccso_source: CcsoSource::new(),
         }
     }
 }
@@ -204,6 +215,12 @@ pub(crate) fn decode(
             .cdef
             .codes_indices()
             .then(|| Box::new(TileCdfs::new(params.qindex))),
+        ccso: params.ccso,
+        ccso_flags: UnitFlags::new(width, height),
+        ccso_defaults: params
+            .ccso
+            .is_on()
+            .then(|| Box::new(TileCdfs::new(params.qindex))),
     };
     let mut partitions = PartitionReader::new(width, height)?;
     for y in (0..height).step_by(SUPERBLOCK) {
@@ -228,6 +245,10 @@ pub(crate) fn decode(
             &decoder.dsp,
         );
     }
+    if params.ccso.is_on() {
+        work.ccso_source
+            .fill_from(&decoder.recon.plane(PlaneIndex::Y).view());
+    }
     cdef::filter_picture(
         &mut decoder.recon,
         &decoder.state,
@@ -236,6 +257,14 @@ pub(crate) fn decode(
         &decoder.dsp,
         &mut work.cdef_source,
     );
+    if params.ccso.is_on() {
+        ccso::filter_picture(
+            &mut decoder.recon,
+            &work.ccso_source,
+            &params.ccso,
+            &decoder.ccso_flags,
+        );
+    }
     Ok((decoder.recon, reader.into_models()))
 }
 
@@ -272,8 +301,9 @@ impl TileDecoder<'_> {
     }
 
     /// `read_cdef`, after the block's skip flag (intra blocks never skip),
-    /// then the superblock quantizer delta (`read_delta_q_params`), which
-    /// sets the qindex the block dequantizes and deblocks with.
+    /// then `read_ccso`, then the superblock quantizer delta
+    /// (`read_delta_q_params`), which sets the qindex the block dequantizes
+    /// and deblocks with.
     fn read_cdef_index(
         &mut self,
         reader: &mut Reader<'_>,
@@ -288,6 +318,9 @@ impl TileDecoder<'_> {
             skip,
             self.cdef_defaults.as_deref_mut(),
         )?;
+        if let Some(defaults) = self.ccso_defaults.as_deref_mut() {
+            ccso::read_flags(reader, &self.ccso, &mut self.ccso_flags, position, defaults)?;
+        }
         let qindex = self
             .superblock_qindex
             .read(reader, size == SUPERBLOCK, skip)?;

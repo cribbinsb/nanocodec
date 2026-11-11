@@ -6,6 +6,7 @@ use crate::block_coder::{
     FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy,
     TrellisOptions, TrialDistortion,
 };
+use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::{self, CdefParams};
 use crate::cdf_models::TileCdfs;
 use crate::chroma_weight::{self, ChromaWeight};
@@ -39,6 +40,7 @@ nc_encoder::param_group! {
         estimate_adaptation: 0.0, [0.0, 1.0], "rate estimates in RD trials adapt a scratch copy of the tile's CDFs symbol by symbol (1) or price with the live CDFs frozen for the trial (0, default): P instructions -3.4% x86 / Jetson -1.4% at CBR 600; J_real proxy-6 vs 1 -1.0% (quality full +0.2% / low +0.3%, weighted dCPU -2.1%), no guards",
         lambda_per_step_squared: 0.135, [0.01, 4.0], "Lagrange multiplier per squared quantizer step (SSE per bit)",
         deblock: 1.0, [0.0, 1.0], "apply the deblocking filter with AVM's qindex-derived strength (1) or leave it off (0)",
+        ccso: 0.0, [0.0, 1.0], "the sequence enables CCSO, the cross-component sample offset filter after CDEF (enable_ccso): 1 lets lossy frames filter each plane by offsets looked up from the deblocked luma around each sample, chosen from class statistics (crate::ccso_search); 0 off. Default 0: proxy-4 (60 f) J_real +0.5% (PSNR-YUV -0.2%, VMAF v1 +0.5%, MS-SSIM +1.0%); the AVM oracle puts CCSO at -0.6% PSNR-Y BD (docs/handoff/av2.md, \"In-loop luma filters\")",
         cdef: 2.0, [0.0, 2.0], "CDEF: off (0), the quantiser model's single strength set, each plane kept where a sampled error check favours it (1), or a strength search with up to cdef_max_sets sets chosen per 64x64 block (2)",
         cdef_max_sets: 4.0, [1.0, 8.0], "most CDEF strength sets a searched frame may code (cdef=2); more sets cost index bits per 64x64 block; rounded",
         cdef_search_row_period: 8.0, [1.0, 8.0], "CDEF search measures candidates on every n-th row of 8x8 units (cdef=2): higher searches faster on a smaller sample; rounded. Proxy-4 vs single-set: 4 -4.00%/-1.48%, 8 -4.36%/-1.75% PSNR-YUV/VMAF BD at +5.5%/+3.7% instructions",
@@ -260,6 +262,10 @@ pub struct Av2Backend {
     deblock: DeblockParams,
     /// The current frame's CDEF, chosen in `filter_frame`.
     cdef: CdefParams,
+    /// The current frame's CCSO, chosen in `filter_frame`.
+    ccso: CcsoParams,
+    /// The deblocked luma CCSO classifies on, reused across frames.
+    ccso_source: CcsoSource,
     /// The current frame's reduced transform set.
     tx_set: TxSetMode,
     /// The current frame's interpolation filter mode.
@@ -866,6 +872,8 @@ impl CodecBackend for Av2Backend {
             coder: None,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
+            ccso: CcsoParams::OFF,
+            ccso_source: CcsoSource::new(),
             tx_set: TxSetMode::IntraDct,
             frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
             psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
@@ -884,7 +892,11 @@ impl CodecBackend for Av2Backend {
                 reference_lists(&ToolParams::from_overrides(&config.params)),
                 {
                     let tools = ToolParams::from_overrides(&config.params);
-                    (tools.parity_hiding >= 0.5, tools.tcq >= 0.5)
+                    (
+                        tools.parity_hiding >= 0.5,
+                        tools.tcq >= 0.5,
+                        tools.ccso >= 0.5,
+                    )
                 },
             ),
             references: FrameReferences::FLAT,
@@ -922,6 +934,8 @@ impl CodecBackend for Av2Backend {
 
     fn enable_random_decisions(&mut self, rng: nc_encoder::DebugRng) {
         self.random = Some(rng);
+        // Random decisions exercise every filter's syntax.
+        self.sequence.ccso = true;
     }
 
     fn enable_block_qp(&mut self) {
@@ -1149,6 +1163,7 @@ impl CodecBackend for Av2Backend {
             plan_chroma: self.params.key_plan_chroma >= 0.5,
             inter_split_min_nonzero: self.params.inter_split_min_nonzero.round() as usize,
             cdef: self.cdef_mode(),
+            ccso: self.sequence.ccso,
             tx_set: self.tx_set,
             levels: self.level_coding(),
             tcq_prune_bits: (self.params.tcq_prune_bits > 0.0)
@@ -1214,8 +1229,8 @@ impl CodecBackend for Av2Backend {
         .expect("engine decisions are codable");
     }
 
-    /// Deblock, then CDEF, the finished reconstruction (it becomes the
-    /// reference); CDEF strengths are measured against `source`.
+    /// Deblock, then CDEF, then CCSO, the finished reconstruction (it
+    /// becomes the reference); CDEF strengths are measured against `source`.
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.deblock = if self.params.deblock >= 0.5 {
             DeblockParams::from_qindex(self.qindex)
@@ -1226,11 +1241,22 @@ impl CodecBackend for Av2Backend {
             let params = self.deblock;
             self.coder().deblock(recon, params);
         }
+        let ccso = self.sequence.ccso && self.qindex != 0;
+        if ccso {
+            self.ccso_source
+                .fill_from(&recon.plane(nc_common::PlaneIndex::Y).view());
+        }
         self.cdef = if self.params.cdef >= 0.5 {
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
             coder.cdef(source, recon, self.key, &mut self.cdef_scratch)
         } else {
             CdefParams::OFF
+        };
+        self.ccso = if ccso {
+            let coder = self.coder.as_mut().expect("filtering runs inside a frame");
+            coder.ccso(source, recon, &self.ccso_source)
+        } else {
+            CcsoParams::OFF
         };
         let measures_ratio = self.chroma_policy.is_none()
             && (self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0);
@@ -1270,6 +1296,7 @@ impl CodecBackend for Av2Backend {
                     adaptive_cdf,
                     deblock: self.deblock,
                     cdef: self.cdef,
+                    ccso: self.ccso,
                     delta_q: self.frame_delta_q(),
                 },
                 &tile,
@@ -1289,6 +1316,7 @@ impl CodecBackend for Av2Backend {
                 cross_frame_context: self.inherits_context,
                 deblock: self.deblock,
                 cdef: self.cdef,
+                ccso: self.ccso,
                 filter: self.frame_filter,
                 skip_mode: self.skip_mode_enabled(),
                 delta_q: self.frame_delta_q(),

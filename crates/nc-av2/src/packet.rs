@@ -40,7 +40,7 @@ pub fn sequence_header(
     height: usize,
     layering: sequence::Layering,
     reference_lists: ListConfig,
-    (parity_hiding, tcq): (bool, bool),
+    (parity_hiding, tcq, ccso): (bool, bool, bool),
 ) -> sequence::SequenceHeader {
     let (coded_width, coded_height) = coded_size(width, height);
     sequence::SequenceHeader {
@@ -64,6 +64,7 @@ pub fn sequence_header(
             sequence::TcqFrames::Off
         },
         reference_lists,
+        ccso,
     }
 }
 

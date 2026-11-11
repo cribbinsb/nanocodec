@@ -52,6 +52,9 @@ pub struct SequenceHeader {
     pub parity_hiding: bool,
     /// Which lossy frames use trellis-coded quantisation (`enable_tcq`).
     pub tcq: TcqFrames,
+    /// Lossy frames may filter with CCSO (`enable_ccso`; units of
+    /// [`crate::ccso::UNIT`], not matched to superblocks).
+    pub ccso: bool,
 }
 
 /// Which lossy frames code their luma with trellis-coded quantisation
@@ -197,6 +200,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             dc_delta_q: false,
             parity_hiding: false,
             tcq: TcqFrames::Off,
+            ccso: false,
             reference_lists: ListConfig::BASIC,
         },
     )?;
@@ -343,7 +347,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         single,
         (h.chroma_delta_q, h.dc_delta_q, h.parity_hiding, h.tcq),
     )?;
-    filters(s, single)?;
+    let ccso = filters(s, single, h.ccso)?;
     s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
     s.off("AV2 film grain")?;
     s.off("AV2 sequence extension")?;
@@ -364,6 +368,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         reference_lists,
         parity_hiding,
         tcq,
+        ccso,
     })
 }
 
@@ -555,15 +560,15 @@ fn tcq_frames(s: &mut Syntax<'_>, single: bool, tcq: TcqFrames) -> Result<TcqFra
     }
 }
 
-fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
+/// The loop-filter tools; returns `enable_ccso`.
+fn filters(s: &mut Syntax<'_>, single: bool, ccso: bool) -> Result<bool> {
     s.off("AV2 disabled tile-boundary filtering")?;
     s.fixed(1, 1, "AV2 sequence without CDEF")?; // frames choose CDEF themselves
-    for name in [
-        "AV2 guided directional filter",
-        "AV2 restoration",
-        "AV2 cross-component sample offset",
-    ] {
-        s.off(name)?;
+    s.off("AV2 guided directional filter")?;
+    s.off("AV2 restoration")?;
+    let ccso = s.field(u32::from(ccso), 1)? != 0;
+    if ccso {
+        s.off("AV2 CCSO units matched to superblocks")?;
     }
     if !single {
         // CDEF_ON_SKIP_TXFM_DISABLED: blocks with skipped transforms stay
@@ -571,7 +576,8 @@ fn filters(s: &mut Syntax<'_>, single: bool) -> Result<()> {
         s.off("AV2 always-on CDEF for skipped transforms")?;
         s.fixed(1, 1, "AV2 adaptive CDEF for skipped transforms")?;
     }
-    s.fixed(0, 2, "AV2 deblocking parameter width above two")
+    s.fixed(0, 2, "AV2 deblocking parameter width above two")?;
+    Ok(ccso)
 }
 
 #[cfg(test)]
@@ -595,6 +601,7 @@ mod tests {
                     dc_delta_q: false,
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
+                    ccso: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let payload = write(&h).unwrap();
@@ -633,6 +640,7 @@ mod tests {
             dc_delta_q: true,
             parity_hiding: false,
             tcq: TcqFrames::Off,
+            ccso: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -675,6 +683,7 @@ mod tests {
                     dc_delta_q: explicit_references,
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
+                    ccso: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -701,6 +710,7 @@ mod tests {
                     dc_delta_q: false,
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
+                    ccso: false,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let hex = vectors.next().unwrap();
@@ -730,6 +740,7 @@ mod tests {
             dc_delta_q: false,
             parity_hiding: false,
             tcq: TcqFrames::Off,
+            ccso: false,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for bad in [
