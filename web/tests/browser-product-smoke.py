@@ -24,9 +24,14 @@ try:
         page.on('pageerror', lambda error: errors.append(str(error)))
         # Each view has an encode and a decode worker (pipeline.js), created in that
         # order. The hook records the decoded frames, the encoder configs, which
-        # worker posts what to the page, and the most frames one view has had in flight.
+        # worker posts what to the page, the frames in flight in the live views (sent to an
+        # encoder, not yet back from its decoder; a stopped view's workers are terminated
+        # with frames still in them) and the most frames one view has had in flight. Each
+        # decoded frame records its view (a counter over every view ever created), since
+        # the two views' decoders finish frames in no fixed order.
         page.add_init_script('''window.workerFrames=[];window.workerConfigs=[];window.workerScripts=[];
           window.pagePosts=new Set();window.maxInFlight=0;const views=[];
+          window.framesInFlight=()=>views.filter(v=>!v.terminated).reduce((n,v)=>n+v.sent-v.received,0);
           const Original=Worker;window.Worker=class extends Original {
             constructor(url,...args){super(url,...args);const script=String(url).split('/').pop();
               window.workerScripts.push(script);
@@ -34,12 +39,13 @@ try:
               this.addEventListener('message', e=>{
               const d=e.data;window.pagePosts.add(script+':'+d.type);if(d.held)window.heldFrames=(window.heldFrames||0)+1;
               if(d.type==='frame')this.view.received++;
-              if(d.pixels)window.workerFrames.push({key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous,psnr:d.psnr});
+              if(d.pixels)window.workerFrames.push({view:views.indexOf(this.view),key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous,psnr:d.psnr});
               window.repeatFrames=(window.repeatFrames||0)+Number(!!d.repeat)+Number(!!d.previous?.repeat);
             });}
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);
               if(d.type==='frame'){this.view.sent++;window.maxInFlight=Math.max(window.maxInFlight,this.view.sent-this.view.received);}
               super.postMessage(d,...rest);}
+            terminate(){this.view.terminated=true;super.terminate();}
           };''')
         # Headless Chromium has only software GL (SwiftShader), which the automatic
         # choice refuses: ask for WebGL2 explicitly to exercise the GL display.
@@ -152,15 +158,20 @@ try:
         assert not errors, errors
         assert page.locator('.rate-status').nth(0).inner_text().startswith('Target 300 kbps')
         page.locator('#pause').click()
-        page.wait_for_timeout(500)  # allow the frames in flight to complete
+        # Pausing stops capture; the frames already sent still complete, however
+        # long that takes under load. Once they have, nothing more arrives.
+        page.wait_for_function('window.framesInFlight() === 0', timeout=60000)
         frozen = page.locator('.frame-count').all_inner_texts()
         page.wait_for_timeout(600)
         assert page.locator('.frame-count').all_inner_texts() == frozen
+        assert page.evaluate('window.framesInFlight()') == 0
+        # A key frame requested while paused is the next frame each view codes.
         before = page.evaluate('window.workerFrames.length')
         page.locator('#keyframe').click()
         page.locator('#pause').click()
-        page.wait_for_function(f'window.workerFrames.length >= {before + 4}')
-        assert page.evaluate(f'window.workerFrames.slice({before},{before + 2}).every(x=>x.key)')
+        first_after_key = f'''new Map(window.workerFrames.slice({before}).reverse().map(f => [f.view, f.key]))'''
+        page.wait_for_function(f'{first_after_key}.size === 2', timeout=60000)
+        assert page.evaluate(f'[...{first_after_key}.values()]') == [True, True]
         page.locator('.target-rate').nth(0).fill('300')
         page.locator('.target-rate').nth(0).dispatch_event('change')
         page.wait_for_function("document.querySelector('.rate-status').textContent.startsWith('Target 300 kbps')")
