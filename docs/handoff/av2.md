@@ -154,6 +154,52 @@ homes390, crowd_mot20_06 at 150 f; both vs the Default):
 - CPU arms (quality only): `decision.refine_cheap_vector` 0 +0.4%,
   `decision.exact_rank_margin` 1.1 +0.1%.
 
+### Chroma rounding and speed arms (branch `av2-ahead`, 2026-11-11)
+
+AV2 rounded every plane's P-frame coefficients at 32/128 where AV1 rounds
+chroma at 48/128 (the av2-gap finding above). New
+`av2.inter_chroma_rounding_delta_q7` (P-frame chroma only;
+`block_coder::PlaneRounding` carries luma and chroma rounding separately;
+default 0 is byte-identical). The AV2 Default takes it at 16 (chroma at
+48/128) and spends the quality on two AV2 Fast speed arms:
+`decision.exact_rank_margin` 1.1 and `decision.refine_cheap_vector` 0.
+AV2 Fast pins the rounding delta to 0 (it already had both arms).
+
+x86 callgrind (31 f, CBR 600): crowd_mot17_09 -4.9%, bodycam_bc1 -5.7%,
+static_cam22 -1.7%, mean -4.1%. Adopt screen vs the Default (J_real k
+0.1, dCPU -4.1, `work/av2-ahead/screens/ad2-crc.log`):
+
+| stage | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | notes |
+|---|---|---|---|---|---|
+| proxy-6 | -1.9% (full -1.4 / low -1.6) | -1.8% | -3.9% | +1.5% | no guard; w1% Y +1.3% |
+| val-proxy-5 | -1.8% (full -1.2 / low -1.6) | -1.3% | -5.2% | +2.9% | no guard; airport w1% VMAF +8.9%, lowlight J-full +0.5% |
+| TRAIN 18 | -1.8% (full -1.2 / low -1.6), w1% Y guard +2.39 > 2.00 | -1.4% | -4.4% | +2.3% | 17/18 clips better on J; worst static_otw_homes432 +1.4/+2.0; w1% VMAF -4.5% |
+| VAL 11 | **-1.8% BETTER** (full -1.2 / low -1.5), no guard | -1.6% | -4.2% | +2.3% | worst lowlight_pp22_049 +0.5/-0.1; airport w1% VMAF +8.9% |
+
+Adopted over the TRAIN worst-1% Y guard (missed by 0.4): it is the same
+small luma loss MS-SSIM shows (+2.3%), spread evenly over the clips (17 of
+18 slightly worse, none far), while the worst-1% VMAF improves 4.5% and
+every class gains on J; VAL passes with no guard.
+
+The trade is visible in the terms: chroma gains PSNR-YUV and VMAF v1
+(which has a chroma feature), luma loses a little (MS-SSIM is luma-only).
+Long GOP (one key, 600 f, Y / YUV per 200 f, base -> candidate):
+long_crowd_mot20_02 300 kbps Y -0.06/-0.07/-0.07, YUV
++0.08/+0.15/+0.14; long_static_chirla 150 kbps Y -0.22/-0.29/-0.17,
+YUV -0.10/-0.18/-0.13. No drift (flat differences); chirla's luma loss
+is the rounding's bit shift plus the arms.
+
+Probes (proxy-4, J_real, vs the Default at the time):
+- `av2.chroma_delta_q` -20/-24/-28: -1.5/-2.1/-3.0% (PSNR-YUV and VMAF v1
+  better, MS-SSIM and worst-1% Y worse), but the bodycam class (airport,
+  bc1; MS-SSIM +7..+16%) loses every time, with any pairing. -28 with the
+  depth-removal gate off and the CPU arms: proxy-6 -3.2% BETTER,
+  val-proxy-5 WORSE (airport +6.1%). Bodycam codes at qindex 85-120,
+  crowd/pan/static at 140-205 on the ladder, so the next lever is a chroma
+  offset ramped by qindex.
+- `chroma.policy` 1 was screened by the chroma-policy agent (proxy-6
+  +2.2%, pan guard): its target is coarser than -16 at fine quantizers.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate

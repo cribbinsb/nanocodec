@@ -162,8 +162,8 @@ pub(crate) struct CoderOptions {
     /// Lagrange multiplier per squared quantizer pixel step for residual RD.
     pub lambda_per_step_squared: f64,
     /// Quantizer rounding offsets in 1/128 step ([`transform::quantize`]),
-    /// by transform size.
-    pub rounding: [transform::Rounding; TxSize::ALL.len()],
+    /// by plane kind and transform size.
+    pub rounding: PlaneRounding,
     /// The frame's quantizer offsets (header `quant_deltas`).
     pub quant_deltas: QuantDeltas,
     /// The frame codes superblock quantizer deltas (`delta_q_present`,
@@ -258,6 +258,23 @@ struct TrellisLambdas {
     /// `None` leaves chroma to the plain quantiser.
     chroma: Option<f32>,
     max_states: usize,
+}
+
+/// Quantizer rounding offsets by transform size, for luma and for chroma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaneRounding {
+    pub luma: [transform::Rounding; TxSize::ALL.len()],
+    pub chroma: [transform::Rounding; TxSize::ALL.len()],
+}
+
+impl PlaneRounding {
+    /// The offsets of `plane`'s transforms of size `tx`.
+    fn of(&self, plane: PlaneIndex, tx: TxSize) -> transform::Rounding {
+        match plane {
+            PlaneIndex::Y => self.luma[tx.index()],
+            PlaneIndex::U | PlaneIndex::V => self.chroma[tx.index()],
+        }
+    }
 }
 
 impl TrellisLambdas {
@@ -526,7 +543,7 @@ struct Quantizer {
     frame_qindex: u8,
     /// The quantizer of the block being coded, per plane.
     qindex: PlaneQindex,
-    rounding: [transform::Rounding; TxSize::ALL.len()],
+    rounding: PlaneRounding,
     trim: Option<Trim>,
     trellis: Option<TrellisLambdas>,
     /// The trellis's search buffers.
@@ -563,7 +580,7 @@ struct Quantizer {
 impl Quantizer {
     fn new(
         frame_qindex: u8,
-        rounding: [transform::Rounding; TxSize::ALL.len()],
+        rounding: PlaneRounding,
         settings: QuantizerSettings,
         zero_test: bool,
         texture_zero_scale: Option<f32>,
@@ -629,7 +646,7 @@ impl Quantizer {
     ) -> Result<LevelStats> {
         let (picture, plane, (x, y)) = source;
         let qindex = self.qindex.of(plane);
-        let rounding = self.rounding[tx.index()];
+        let rounding = self.rounding.of(plane, tx);
         // Every coding of TCQ luma, trials included, is a TCQ search: mode
         // decision then weighs the levels that will be coded (trials of
         // plain levels cost 0.2-0.9 dB luma at equal rate).
@@ -2588,7 +2605,7 @@ impl BlockCoder {
             &self.quantizer.dsp,
             &block,
             self.quantizer.qindex.luma,
-            self.options.rounding[tx.index()],
+            self.options.rounding.luma[tx.index()],
         )
     }
 

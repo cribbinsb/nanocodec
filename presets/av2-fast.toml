@@ -39,3 +39,6 @@ av2.cdef = 1
 # The Default's depth removal at threshold scale 1 (finer partitions on
 # moving content) is a Default quality arm; Fast keeps the engine's 2.
 planner.depth_removal_qp_scale = 2
+# The Default's chroma P-frame rounding (48/128) is a Default quality arm;
+# Fast keeps chroma at luma's 32/128.
+av2.inter_chroma_rounding_delta_q7 = 0

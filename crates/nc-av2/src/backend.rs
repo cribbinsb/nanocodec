@@ -3,8 +3,8 @@
 //! syntax through [`BlockCoder`] and packages each picture.
 use crate::block_coder::{
     self, BlockCoder, CdefMode, CoderOptions, DeltaSearch, EstimateModels, FilterSearch,
-    FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, SplitPolicy, TrellisOptions,
-    TrialDistortion,
+    FinishedTile, InterTxSearch, IntraSearch, LumaCandidates, PlaneRounding, SplitPolicy,
+    TrellisOptions, TrialDistortion,
 };
 use crate::cdef::{self, CdefParams};
 use crate::cdf_models::TileCdfs;
@@ -44,6 +44,7 @@ nc_encoder::param_group! {
         cdef_search_row_period: 8.0, [1.0, 8.0], "CDEF search measures candidates on every n-th row of 8x8 units (cdef=2): higher searches faster on a smaller sample; rounded. Proxy-4 vs single-set: 4 -4.00%/-1.48%, 8 -4.36%/-1.75% PSNR-YUV/VMAF BD at +5.5%/+3.7% instructions",
         key_rounding_q7: 48.0, [16.0, 64.0], "key-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
         inter_rounding_q7: 32.0, [16.0, 64.0], "P-frame coefficient rounding offset in 1/128 step (64 rounds to nearest; lower is an encoder-side deadzone)",
+        inter_chroma_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to av2.inter_rounding_q7 for the chroma transforms of P frames only (1/128 step; positive narrows chroma's deadzone without moving luma's)",
         dc_rounding_delta_q7: 0.0, [-32.0, 32.0], "added to the frame's rounding offset for each transform's DC coefficient (1/128 step; positive narrows the DC deadzone)",
         coeff_trim: 3.0, [0.0, 3.0], "drop trailing +-1 coefficient levels whose estimated rate outweighs their distortion: never (0), in every frame (1), in key frames only (2), in P frames only (3, default). J_real proxy-6 vs 0: P frames -2.7% (BETTER; VMAF v1 -0.9%, worst clip +1.7%); every frame -3.4% but VMAF v1 +9.3% on crowd_pp22 (trimming the key frame costs VMAF across the GOP); key frames plus P chroma, proxy-4: +1.1%; rounded",
         coeff_trim_rate_scale: 1.0, [0.25, 4.0], "scale of the static rate estimate that luma coefficient trimming weighs against distortion (higher trims more)",
@@ -509,27 +510,37 @@ impl Av2Backend {
         }
     }
 
-    /// The frame's quantizer rounding by transform size: the key or P-frame
-    /// offset, with the DC and large-transform deltas, kept within a step.
-    fn rounding(&self) -> [transform::Rounding; TxSize::ALL.len()] {
-        let base = if self.key {
-            self.params.key_rounding_q7
+    /// The frame's quantizer rounding by plane kind and transform size: the
+    /// key or P-frame offset (P-frame chroma moved by
+    /// `av2.inter_chroma_rounding_delta_q7`), with the DC and
+    /// large-transform deltas, kept within a step.
+    fn rounding(&self) -> PlaneRounding {
+        let (luma, chroma) = if self.key {
+            (self.params.key_rounding_q7, self.params.key_rounding_q7)
         } else {
-            self.params.inter_rounding_q7
+            let base = self.params.inter_rounding_q7;
+            (base, base + self.params.inter_chroma_rounding_delta_q7)
         };
-        let offset =
-            |delta: f32| ((base + delta).round() as i32).clamp(MIN_ROUNDING_Q7, MAX_ROUNDING_Q7);
-        TxSize::ALL.map(|tx| {
-            let large = if tx >= TxSize::Tx16 {
-                self.params.large_tx_rounding_delta_q7
-            } else {
-                0.0
+        let by_size = |base: f32| {
+            let offset = |delta: f32| {
+                ((base + delta).round() as i32).clamp(MIN_ROUNDING_Q7, MAX_ROUNDING_Q7)
             };
-            transform::Rounding {
-                dc_q7: offset(self.params.dc_rounding_delta_q7),
-                ac_q7: offset(large),
-            }
-        })
+            TxSize::ALL.map(|tx| {
+                let large = if tx >= TxSize::Tx16 {
+                    self.params.large_tx_rounding_delta_q7
+                } else {
+                    0.0
+                };
+                transform::Rounding {
+                    dc_q7: offset(self.params.dc_rounding_delta_q7),
+                    ac_q7: offset(large),
+                }
+            })
+        };
+        PlaneRounding {
+            luma: by_size(luma),
+            chroma: by_size(chroma),
+        }
     }
 
     /// The frame's coefficient trimming (`av2.coeff_trim` scope).
@@ -684,10 +695,14 @@ impl CodecBackend for Av2Backend {
     const SUPPORTS_BLOCK_QP: bool = true;
     const BLOCK_QP_LOG2: u8 = SUPERBLOCK_LOG2;
 
-    /// Exact-rank pruning off: at 1.1, `J_real` proxy-4 J-full +0.3% /
-    /// J-low +0.3% (the static clip gave no curve) for -2.0% P
-    /// instructions; outside the near-free bar the engine default met on
-    /// AV1. `work/engine-cpu/screens/av2-prune11.log`.
+    /// Speed arms taken from AV2 Fast, with chroma's P-frame rounding at
+    /// AV1's 48/128 (`av2.inter_chroma_rounding_delta_q7` 16; luma keeps
+    /// 32) paying for their quality: exact-rank pruning at margin 1.1 and
+    /// no cheap-vector refinement (x86 instructions -1.3% and -3.8% alone;
+    /// proxy-4 `J_real` +0.1% and +0.4%). The bundle against the Default:
+    /// x86 instructions -4.1% (crowd / bodycam / static -4.9 / -5.7 /
+    /// -1.7%), `J_real` TRAIN -1.8% and VAL -1.8% BETTER; see
+    /// docs/handoff/av2.md "Chroma rounding and speed arms".
     ///
     /// Trellis quantisation of P frames' coded blocks (`quant.*`,
     /// `docs/handoff/trellis.md`): λ×1, one survivor, chroma at 0.25, key
@@ -723,7 +738,9 @@ impl CodecBackend for Av2Backend {
     /// dB at equal rate (overrun frames 43 -> 2), 300 kbps -0.04..-0.08 dB;
     /// `static_london_bus` 300 f the first 100 f -0.2..-0.4 dB, then level.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        ("decision.exact_rank_margin", 0.0),
+        ("decision.exact_rank_margin", 1.1),
+        ("decision.refine_cheap_vector", 0.0),
+        ("av2.inter_chroma_rounding_delta_q7", 16.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),
         ("quant.trellis_states", 1.0),
