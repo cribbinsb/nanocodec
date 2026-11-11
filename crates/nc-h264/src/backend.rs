@@ -1789,6 +1789,26 @@ impl CodecBackend for H264Backend {
         // +28%. h264-fast and h264-faster pin it off.
         ("h264.intra8x8", 2.0),
         ("h264.intra8x8_gate_satd", 0.0),
+        // Gated temporal layers (docs/handoff/hierarchical-p.md "Layer
+        // gate", fitted on 44 clips in neither TRAIN nor VAL): L1T3 unless
+        // the running averages show repeated inputs (share > 0.25), a mostly
+        // static scene (static fraction > 0.68), a shaking camera (jitter
+        // > 2) or motion past the search reach (16 px/frame); the engine's
+        // CBR layer step ratios. An explicit `--temporal-layers` replaces
+        // these; `--param layers.count=1` keeps a stream flat.
+        // J_real vs flat (k 0.1, PSNR-YUV / VMAF v1 / MS-SSIM thirds, full
+        // gate): TRAIN 18 clips -8.6% (-6.7 / -6.7 / -10.9), VAL 11 clips
+        // -5.7% (-2.3 / -3.1 / -10.9), no guard; 900-frame single-key runs
+        // within -0.09..+0.03 dB per third (no drift); x86 instructions
+        // +0.5%. The disposable-frame cuts of h264-fast stay out (pan
+        // -0.32 dB in the long run's middle third).
+        ("layers.count", 3.0),
+        ("layers.adaptive", 1.0),
+        ("layers.adaptive_max_camera_motion", 16.0),
+        ("layers.adaptive_max_compensable", 1.0),
+        ("layers.adaptive_max_repeat_share", 0.25),
+        ("layers.adaptive_max_static", 0.68),
+        ("layers.adaptive_max_camera_jitter", 2.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

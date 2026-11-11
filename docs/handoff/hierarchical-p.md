@@ -629,6 +629,30 @@ h264-faster adopted the engine ratios too (2026-11-11): J_real vs 0.5 /
 (every class but static +0.7 better), VAL 11 clips -2.1% (crowd -7.0),
 no guard, pulse +0.01 dB TRAIN, -0.03 dB VAL.
 
+**H.264 Default (adopted 2026-11-11).** The backend's `DEFAULT_PARAMS`
+carry the gate (layers alone, engine step ratios, no disposable-frame
+cuts). An explicit `EncoderConfig::temporal_layers` above 1
+(`--temporal-layers`) drops the backend's `layers.*` defaults
+(`backend_defaults` in `encoder.rs`), so explicit structures are unchanged;
+`--param layers.count=1` keeps a stream flat. Intra refresh holds an adaptive
+structure flat (`TemporalStructure::set_hold_flat`): the mini-GOP in
+progress finishes and the sweep starts on the first flat frame; fixed
+layered structures still refuse it. h264-fast, h264-faster and
+`--temporal-layers 3` streams are byte-identical to before. Long runs
+(900 f, CBR 600, PSNR-YUV per third vs flat): crowd +0.03 / -0.02 / -0.05
+dB, pan -0.09 / -0.09 / +0.03; with h264-fast's cheap cuts pan -0.07 /
+-0.32 / +0.04, so they stay out. J_real on the new score (PSNR-YUV, VMAF
+v1, MS-SSIM thirds; k 0.1; full gate; `work/layer-gate/def-{train,val}.log`):
+
+| set | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | guards |
+|---|---:|---:|---:|---:|---|
+| TRAIN 18 clips | -8.6% | -6.7 | -6.7 | -10.9 | none (pulse -0.05 dB) |
+| VAL 11 clips | -5.7% | -2.3 | -3.1 | -10.9 | none (pulse -0.06 dB) |
+
+VAL per class: crowd -16.6, pan -5.4, bodycam -3.6, lowlight -2.3,
+static +0.7 (static_otw_homes390 +2.0). x86 instructions (90 f, CBR 600):
+crowd +0.9%, bodycam +0.2%, static +0.3%. Jetson fps not measured here.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It

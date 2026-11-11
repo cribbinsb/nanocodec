@@ -221,6 +221,9 @@ pub struct TemporalStructure {
     position: usize,
     /// Per-mini-GOP structure choice; `None` keeps `layers` throughout.
     adaptive: Option<AdaptiveRule>,
+    /// An adaptive structure held flat from its next mini-GOP on (a feature
+    /// that needs every frame to reference the previous one, intra refresh).
+    hold_flat: bool,
     trend: MotionTrend,
     /// Index of the frame each slot holds (valid once a key frame has been
     /// coded, which refreshes all of them).
@@ -241,6 +244,7 @@ impl TemporalStructure {
             pattern_layers: layers,
             position: 0,
             adaptive: None,
+            hold_flat: false,
             trend: MotionTrend::default(),
             slot_frame: [0; MAX_REFERENCE_SLOTS],
         }
@@ -268,6 +272,19 @@ impl TemporalStructure {
             .flat_map(|e| (0..MAX_REFERENCE_SLOTS).filter(move |&s| e.refresh.contains(s)))
             .max()
             .map_or(1, |s| s + 1)
+    }
+
+    /// Whether mini-GOPs are chosen adaptively ([`TemporalStructure::adaptive`]).
+    #[must_use]
+    pub fn is_adaptive(&self) -> bool {
+        self.adaptive.is_some()
+    }
+
+    /// Hold an adaptive structure flat from its next mini-GOP on, or release
+    /// it; the mini-GOP in progress finishes as chosen. No effect on a fixed
+    /// structure.
+    pub fn set_hold_flat(&mut self, hold: bool) {
+        self.hold_flat = hold;
     }
 
     /// Whether the adaptive rule reads `MotionSignal::repeat` (the analysis
@@ -316,6 +333,7 @@ impl TemporalStructure {
     fn choose_pattern(&self) -> u8 {
         match self.adaptive {
             None => self.layers,
+            Some(_) if self.hold_flat => 1,
             Some(rule) => {
                 // Staying layered uses the limits; switching to it needs
                 // margin (`enter_ratio`).
@@ -582,6 +600,41 @@ mod tests {
         // happen at T0 frames only.
         assert_eq!(layers[..9], [0, 0, 2, 1, 2, 0, 2, 1, 2]);
         assert!(layers[20..].iter().all(|&l| l == 0));
+    }
+
+    #[test]
+    fn held_adaptive_structure_turns_flat_after_its_mini_gop() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 1.0,
+            max_compensable: 0.5,
+            min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
+            enter_ratio: 0.9,
+        };
+        let still = MotionSignal {
+            camera_motion: 0.0,
+            compensable: Some(0.1),
+            still_fraction: 0.0,
+            repeat: None,
+            static_fraction: None,
+        };
+        let mut s = TemporalStructure::adaptive(3, rule);
+        let mut flat = Vec::new();
+        for i in 0..16u64 {
+            // Held from the middle of the second mini-GOP (frames 5-8).
+            s.set_hold_flat(i >= 6);
+            let r = s.next(i, i == 0);
+            flat.push(r.position.layers == 1);
+            s.observe(still);
+        }
+        // The layered mini-GOP in progress finishes; flat from the next T0.
+        assert_eq!(
+            flat[..9],
+            [true, false, false, false, false, false, false, false, false]
+        );
+        assert!(flat[9..].iter().all(|&f| f));
     }
 
     #[test]

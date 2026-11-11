@@ -304,20 +304,22 @@ fn layered_bytes(temporal_layers: u8, params: ParamOverrides) -> Vec<u8> {
 
 #[test]
 fn layer_count_parameter_takes_precedence_over_the_stream_setting() {
-    let with_count = |count: f32| {
+    // Fixed patterns (adaptive choice off), so that only the count differs.
+    let fixed = |count: Option<f32>| {
         let mut params = ParamOverrides::default();
-        params.set("layers.count", count);
+        params.set("layers.adaptive", 0.0);
+        if let Some(count) = count {
+            params.set("layers.count", count);
+        }
         params
     };
-    let layered = layered_bytes(3, ParamOverrides::default());
-    assert_ne!(layered, layered_bytes(1, ParamOverrides::default()));
+    let flat = layered_bytes(1, fixed(Some(1.0)));
+    let layered = layered_bytes(3, fixed(None));
+    assert_ne!(layered, flat);
     // A preset turns layering on...
-    assert_eq!(layered_bytes(1, with_count(3.0)), layered);
+    assert_eq!(layered_bytes(1, fixed(Some(3.0))), layered);
     // ...or off, whatever the stream setting says.
-    assert_eq!(
-        layered_bytes(3, with_count(1.0)),
-        layered_bytes(1, ParamOverrides::default())
-    );
+    assert_eq!(layered_bytes(3, fixed(Some(1.0))), flat);
 }
 
 #[test]

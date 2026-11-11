@@ -3,6 +3,7 @@
 # backend's DEFAULT_PARAMS), this preset is kept for scripts. It is no
 # longer an alias: the Default's later changes (key QP offset 6, the
 # 2026-11-10 quality set's intra gate 25) are not in it.
+# It inherits the Default's gated temporal layers (2026-11-11).
 # Full VAL natural clips: PSNR-YUV BD -14.506%, VMAF-NEG BD -12.556%.
 # Current x86 GOP300 instruction cost -11.66% versus the earlier defaults.
 # Explicit tradeoff: strict noise no-loss guard FAILED on one best-measured

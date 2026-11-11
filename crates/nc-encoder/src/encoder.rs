@@ -212,7 +212,7 @@ impl<B: CodecBackend> Encoder<B> {
     ///
     /// A [`ConfigError`] if the engine or the backend rejects the settings.
     pub fn new(mut config: EncoderConfig) -> Result<Self, ConfigError> {
-        config.params = config.params.layered_over(B::DEFAULT_PARAMS);
+        config.params = config.params.layered_over(&backend_defaults::<B>(&config));
         config.temporal_layers = configured_temporal_layers(&config);
         validate_stream(&config)?;
         let effort_overlay = validated_params::<B>(&config.params)?;
@@ -611,17 +611,20 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Enable intra refresh (`refresh.rs`) instead of periodic key frames, or
-    /// disable it (`None`); takes effect at the next frame. Flat structures
-    /// only for now.
+    /// disable it (`None`); takes effect at the next frame. An adaptive
+    /// temporal structure is held flat while it is on (the sweep starts with
+    /// the first flat frame); fixed layered structures are not supported yet.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::IntraRefresh`] with temporal layers, without inter
+    /// [`ConfigError::IntraRefresh`] with fixed temporal layers, without inter
     /// frames, for a picture-owning backend, or for a period below
     /// [`MIN_REFRESH_PERIOD`].
     pub fn set_intra_refresh(&mut self, refresh: Option<IntraRefresh>) -> Result<(), ConfigError> {
         if let Some(settings) = refresh {
-            if self.config.temporal_layers > 1 {
+            // An adaptive structure is held flat instead (the sweep runs on
+            // flat frames only); a fixed layered one cannot be.
+            if self.config.temporal_layers > 1 && !self.structure.is_adaptive() {
                 return Err(ConfigError::IntraRefresh("not yet with temporal layers"));
             }
             if !self.backend.supports_inter() {
@@ -648,6 +651,7 @@ impl<B: CodecBackend> Encoder<B> {
                 return Err(ConfigError::IntraRefresh("period below 2 frames"));
             }
         }
+        self.structure.set_hold_flat(refresh.is_some());
         if refresh != self.refresh.as_ref().map(RefreshSweep::settings) {
             self.refresh = refresh.map(|settings| {
                 RefreshSweep::new(
@@ -1038,13 +1042,18 @@ impl<B: CodecBackend> Encoder<B> {
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
+        // The sweep assumes each frame references the previous one: frames
+        // of a layered mini-GOP still in progress when an adaptive structure
+        // was held flat (`set_intra_refresh`) code no window and leave the
+        // sweep where it is.
+        let flat = references.position.layers == 1;
         self.window = match (self.refresh.as_mut(), frame_type) {
-            (Some(sweep), FrameType::Inter) => Some(sweep.next_window()),
+            (Some(sweep), FrameType::Inter) if flat => Some(sweep.next_window()),
             (Some(sweep), FrameType::Key) => {
                 sweep.restart();
                 None
             }
-            (None, _) => None,
+            _ => None,
         };
         self.backend.set_refresh(self.window.as_ref());
         let mut pool = self
@@ -2074,6 +2083,23 @@ fn configured_temporal_layers(config: &EncoderConfig) -> u8 {
 
 /// The parameter that sets the temporal layer count from presets.
 const LAYER_COUNT_PARAM: &str = "layers.count";
+
+/// The prefix of the temporal-structure parameters (`LayerParams`).
+const LAYER_PARAM_PREFIX: &str = "layers.";
+
+/// The backend's `DEFAULT_PARAMS` that apply to `config`. The backend's
+/// temporal-structure defaults (H.264 Default's gated L1T3) step aside when
+/// the caller sets the structure itself (a layer count above 1: an explicit
+/// `--temporal-layers` keeps the engine's own layer settings) or asks for a
+/// feature that needs a flat stream (the second reference, `refs.second`).
+fn backend_defaults<B: CodecBackend>(config: &EncoderConfig) -> Vec<(&'static str, f32)> {
+    let own_structure = config.temporal_layers > 1 || second_reference_enabled(&config.params);
+    B::DEFAULT_PARAMS
+        .iter()
+        .copied()
+        .filter(|(name, _)| !(own_structure && name.starts_with(LAYER_PARAM_PREFIX)))
+        .collect()
+}
 
 fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
     if config.frame_rate.num == 0 || config.frame_rate.den == 0 {
