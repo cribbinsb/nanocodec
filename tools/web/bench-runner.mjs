@@ -17,7 +17,10 @@
 // bit-exactness check against the native decoder.
 // encode: converts the I420 clip to RGBA once (untimed), then times
 // BrowserEncoder.encode per frame (RGBA->I420 + encode), as the demo does;
-// --fast selects the Fast preset (the demo's "Encoder preset").
+// --fast selects the Fast preset (the demo's "Encoder preset"). The encoder's
+// quantizer argument (under rate control, the seed of the first key frame) is
+// the demo's initial one per codec (web/codecs.js), as the native CLI seeds it:
+// q-index 180 for AV1, VP9 and AV2, QP 32 otherwise.
 // Every pass uses fresh codec instances; the best (minimum-total) pass is reported
 // together with the per-pass totals, so noise from a loaded host is visible.
 import { createHash } from 'node:crypto';
@@ -25,6 +28,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { streamPackets } from './packets.mjs';
+import { CODECS } from '../../web/codecs.js';
 
 function parseArgs(argv) {
   const [mode, ...rest] = argv;
@@ -133,7 +137,7 @@ async function encode(args) {
   const passes = [];
   let bytes = 0;
   for (let pass = 0; pass < +args.repeat; pass++) {
-    const encoder = new module.BrowserEncoder(args.codec, width, height, 32, fps, +args.keySeconds * fps, args.fast ? 'fast' : 'default');
+    const encoder = new module.BrowserEncoder(args.codec, width, height, CODECS[args.codec].quantizer.initial, fps, +args.keySeconds * fps, args.fast ? 'fast' : 'default');
     encoder.set_rate_control(+args.kbps, +args.peakKbps, +args.bufferMs);
     const times = [];
     bytes = 0;
