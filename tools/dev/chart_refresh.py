@@ -253,6 +253,7 @@ class Refresh:
                      env={"CARGO_TARGET_DIR": str(target),
                           "PATH": f"{Path.home() / '.cargo/bin'}:{os.environ['PATH']}"})
             if not self.args.dry_run:  # placed while locked: another refresh may rebuild next
+                verify_build(target / profile / "nanocodec", self.commit)
                 place(target / profile / "nanocodec", destination)
 
     def needs_build(self) -> bool:
@@ -302,13 +303,22 @@ class Refresh:
     def jetson_build_command(self) -> str:
         """git archive of COMMIT synced into the Jetson's persistent source tree (rsync
         without -t: only the files that changed get new times, so cargo rebuilds only
-        what they touch), built under the shared build lock and the tree's own lock."""
+        what they touch; an archive's own mtimes are the commit time, which let cargo
+        keep a stale binary), built under the shared build lock and the tree's own
+        lock. The tree has no git, so NC_BUILD_COMMIT stamps the binary, and the
+        build is refused (no marker) unless `--version` names COMMIT."""
         stage = f"{JETSON_WORK}/stage-{self.commit}"
         build = f"{BUILDS_ROOT}/{self.commit}"
+        full = git("rev-parse", f"{self.commit}^{{commit}}")
+        built = f"~/{JETSON_TARGET}/release/nanocodec"
+        stamp_check = (f"{{ {built} --version | grep -Eq '^nanocodec [^ ]+ {full}$' || "
+                       f"{{ echo \"Jetson build is not {full}: $({built} --version)\" >&2; "
+                       f"false; }}; }}")
         inner = (f"rsync -rc --delete {stage}/ {JETSON_SRC}/ && cd {JETSON_SRC} && "
-                 f"nice -n 19 env PATH=$HOME/.cargo/bin:$PATH cargo build --release "
-                 f"-j{JETSON_BUILD_JOBS} -p nc-cli --target-dir ~/{JETSON_TARGET} && "
-                 f"mkdir -p ~/{build} && cp ~/{JETSON_TARGET}/release/nanocodec ~/{build}/ && "
+                 f"nice -n 19 env PATH=$HOME/.cargo/bin:$PATH NC_BUILD_COMMIT={full} "
+                 f"cargo build --release -j{JETSON_BUILD_JOBS} -p nc-cli "
+                 f"--target-dir ~/{JETSON_TARGET} && {stamp_check} && "
+                 f"mkdir -p ~/{build} && cp {built} ~/{build}/ && "
                  f"echo {self.commit} > ~/{build}/{COMPLETE_MARKER}")
         remote = (f"rm -rf {stage} && mkdir -p {stage} {JETSON_SRC} && tar -x -C {stage} && "
                   f"~/nanocodec-data/jetson-build.sh flock {JETSON_SRC}.lock "
@@ -559,6 +569,13 @@ def place(source: Path, destination: Path) -> None:
     partial = destination.with_name(destination.name + ".partial")
     shutil.copy2(source, partial)
     partial.rename(destination)
+
+
+def verify_build(binary: Path, commit: str) -> None:
+    """Fail loudly unless the fresh build `binary` says (--version) it is `commit`."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.buildinfo import verify_built
+    verify_built(binary, commit)
 
 
 def git(*args: str) -> str:

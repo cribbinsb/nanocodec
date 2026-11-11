@@ -25,13 +25,15 @@ preset bundle, and daily.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import filecmp
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import buildinfo, interval, jreal, pool
@@ -112,33 +114,92 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
 
 # --- final-check: two builds on the day's L3 -------------------------------------------
 
-def build(spec: str, paths: Paths) -> tuple[Path, str]:
-    """(binary, commit) for a binary path or a commit (built once, cached by commit)."""
+#: What decides whether two commits' arms can differ: the encoder's sources and presets.
+CODE_INPUTS = ("crates", "presets")
+
+
+def build(spec: str, paths: Paths, role: str) -> tuple[Path, str]:
+    """(binary, commit) for a binary path or a commit (built once, cached by commit).
+
+    A commit is built in `role`'s own git worktree and target dir (one per arm,
+    so each stays incremental against itself): `git checkout` rewrites only the
+    files that changed, with fresh mtimes, so cargo's freshness check is right.
+    (Builds from a `git archive` into one shared target dir kept the commit
+    time as every file's mtime, and cargo reused the previous commit's
+    binary: a VP9 final check came out at exactly +0.00%.) Every binary,
+    cached or new, must say it is `commit` (nanocodec --version)."""
     if Path(spec).is_file():
         return Path(spec).resolve(), ""
     repo = Path(__file__).resolve().parents[2]
-    commit = subprocess.run(["git", "-C", str(repo), "rev-parse", f"{spec}^{{commit}}"],
-                            capture_output=True, text=True, check=True).stdout.strip()
+    commit = git(repo, "rev-parse", f"{spec}^{{commit}}")
     binary = paths.data_root / "builds" / commit[:12] / "nanocodec"
     if binary.is_file():
-        return binary, commit
-    source = Path(tempfile.mkdtemp(prefix=f"final-check-{commit[:12]}-",
-                                   dir=paths.data_root / "work"))
-    try:
-        archive = subprocess.run(["git", "-C", str(repo), "archive", commit],
-                                 capture_output=True, check=True).stdout
-        subprocess.run(["tar", "-x", "-C", str(source)], input=archive, check=True)
-        target = paths.data_root / "targets" / "final-check"
-        subprocess.run(["cargo", "build", "--release", "-j8", "-p", "nc-cli"], cwd=source,
-                       env={**os.environ, "CARGO_TARGET_DIR": str(target),
-                            "NC_BUILD_COMMIT": commit}, check=True)
+        problem = buildinfo.stamp_problem(buildinfo.info_of(binary), commit)
+        if problem is None:
+            return binary, commit
+        print(f"cached build {binary} is unusable ({problem}): rebuilding", flush=True)
+    tree = paths.data_root / "worktrees" / f"final-check-{role}"
+    target = paths.data_root / "targets" / f"final-check-{role}"
+    with tree_lock(tree):
+        if not (tree / ".git").exists():
+            git(repo, "worktree", "add", "--detach", str(tree), commit)
+        git(tree, "checkout", "-q", "--detach", commit)
+        built = cargo_build(tree, target)
+        buildinfo.verify_built(built, commit)
         presets = binary.parent / "presets"
-        binary.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source / "presets", presets, dirs_exist_ok=True)
-        shutil.copy2(target / "release" / "nanocodec", binary)
-    finally:
-        shutil.rmtree(source, ignore_errors=True)
+        shutil.rmtree(presets, ignore_errors=True)
+        shutil.copytree(tree / "presets", presets)
+        partial = binary.with_name(binary.name + ".partial")
+        shutil.copy2(built, partial)
+        partial.rename(binary)  # present means complete
+    buildinfo.verify_built(binary, commit)
     return binary, commit
+
+
+def cargo_build(tree: Path, target: Path) -> Path:
+    """The release CLI of `tree`, built into `target`."""
+    subprocess.run(["cargo", "build", "--release", "-j8", "-p", "nc-cli"], cwd=tree,
+                   env={**os.environ, "CARGO_TARGET_DIR": str(target),
+                        "PATH": f"{Path.home() / '.cargo/bin'}:{os.environ['PATH']}"},
+                   check=True)
+    return target / "release" / "nanocodec"
+
+
+@contextmanager
+def tree_lock(tree: Path):
+    """One final check at a time checks out and builds in a role's tree."""
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    with tree.with_name(tree.name + ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def same_code(old_commit: str, new_commit: str) -> bool:
+    """Whether two commits have identical crates/ and presets/ trees."""
+    if not (old_commit and new_commit):
+        return False
+    repo = Path(__file__).resolve().parents[2]
+    return all(git(repo, "rev-parse", f"{old_commit}:{part}")
+               == git(repo, "rev-parse", f"{new_commit}:{part}") for part in CODE_INPUTS)
+
+
+def no_change_reason(old: tuple[Path, str], new: tuple[Path, str]) -> str | None:
+    """Why the two arms cannot differ (None: they can); SystemExit when the arms'
+    binaries are byte-identical although their code differs (a stale build)."""
+    (old_binary, old_commit), (new_binary, new_commit) = old, new
+    if same_code(old_commit, new_commit):
+        return f"no code change: {old_commit[:12]} and {new_commit[:12]} have identical " \
+               f"{' and '.join(f'{p}/' for p in CODE_INPUTS)}"
+    if filecmp.cmp(old_binary, new_binary, shallow=False):
+        raise SystemExit(f"old {old_binary} and new {new_binary} are byte-identical, but "
+                         f"their code differs (or is unknown): one is a stale build; "
+                         f"refusing to compare them")
+    return None
 
 
 def preset_args(binary: Path, preset: str | None) -> list[str]:
@@ -154,11 +215,17 @@ def preset_args(binary: Path, preset: str | None) -> list[str]:
 
 def final_check(args: argparse.Namespace) -> dict:
     paths = load_paths()
-    (old, old_commit), (new, new_commit) = build(args.old, paths), build(args.new, paths)
+    (old, old_commit), (new, new_commit) = arms = (build(args.old, paths, "old"),
+                                                   build(args.new, paths, "new"))
     report = {"old": args.old, "old_commit": old_commit, "new": args.new,
               "new_commit": new_commit, "preset": args.preset, "codecs": {},
               "build_info": {"old": buildinfo.check(old, "old", measured=False),
                              "new": buildinfo.check(new, "new", measured=False)}}
+    unchanged = no_change_reason(*arms)
+    if unchanged:
+        print(unchanged, flush=True)
+        report["no_change"] = unchanged
+        return report
     for name in args.codecs.split(","):
         codec = Codec(name)
         anchor = Family(f"nanocodec-{codec.value}", codec, old,

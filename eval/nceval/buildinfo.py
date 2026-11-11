@@ -35,11 +35,43 @@ def build_info(binary: Path, mtime_ns: int | None = None) -> dict:
                               timeout=10).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         line = ""
+    return {"binary": str(binary), **parse_version(line)}
+
+
+def parse_version(line: str) -> dict:
+    """{"commit", "dirty", "version"} of a `nanocodec --version` line."""
+    line = line.strip()
     word = line.split()[-1] if line.startswith("nanocodec ") else ""
     dirty = word.endswith(DIRTY_SUFFIX)
     commit = word.removesuffix(DIRTY_SUFFIX) or None
-    return {"binary": str(binary), "commit": None if commit == UNKNOWN else commit,
-            "dirty": dirty, "version": line or None}
+    return {"commit": None if commit == UNKNOWN else commit, "dirty": dirty,
+            "version": line or None}
+
+
+def stamp_problem(info: dict, commit: str) -> str | None:
+    """Why a build (build_info or parse_version) is not exactly `commit` (None: it is).
+
+    `commit` may be abbreviated; the stamp is the full hash."""
+    stamped = info["commit"]
+    if not stamped or not stamped.startswith(commit):
+        return f"its --version says {info['version']!r}, not commit {commit}"
+    if info["dirty"]:
+        return f"it was built from a dirty tree ({info['version']!r})"
+    return None
+
+
+def verify_built(binary: Path, commit: str) -> dict:
+    """Fail loudly unless a fresh build of `commit` really is that commit.
+
+    Builds from shared target dirs have come out as the previous commit's
+    binary (cargo judged changed sources up to date), so every build the
+    harness makes is checked before it is used."""
+    info = info_of(binary)
+    problem = stamp_problem(info, commit)
+    if problem:
+        raise SystemExit(f"build of {commit} at {binary} is wrong: {problem}; "
+                         f"refusing to use it")
+    return info
 
 
 def info_of(binary: Path) -> dict:

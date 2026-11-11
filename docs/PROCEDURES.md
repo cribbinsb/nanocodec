@@ -196,7 +196,13 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   (`-dirty`: local changes); screens, levels, tune and chart print it, record
   it (`build_info`, `binary_commit`), warn loudly when it is behind HEAD in
   crates/ or presets/, and `--expect-commit SHA` (or `NC_EXPECT_COMMIT`)
-  refuses any other build.
+  refuses any other build. Builds the harness makes itself (final-check's
+  arms, chart_refresh on both machines) are each checked against their
+  commit's stamp and refused otherwise; final-check builds each arm in its
+  own git worktree and target dir (`git archive` sources carry the commit
+  time as mtime, which let cargo reuse the previous binary), and reports
+  "no code change" instead of +0.00% when the arms' crates/ and presets/
+  are identical (byte-identical binaries with different code: refused).
 - **Gate level** (`eval/nceval/gatepolicy.py`): evaluation decodes nothing
   by default (`--gate off`; anchors, which have no reconstruction, are
   decoded once for their metrics). `--gate sample` (our decoder on every

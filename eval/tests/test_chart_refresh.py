@@ -70,3 +70,13 @@ def test_build_note_names_the_families_on_other_builds(tmp_path):
     assert meta["build"] == "aaaa1111 (H.264, H.264 Fast: bbbb2222 (landed as cccc3333))"
     assert meta["x264"] == "0.165"
     assert refresh.stale == refresh.targets == ["nanocodec-h264"]
+
+
+def test_jetson_build_is_stamped_and_refused_unless_it_is_the_commit():
+    refresh = chart_refresh.Refresh.__new__(chart_refresh.Refresh)
+    refresh.commit = chart_refresh.git("rev-parse", "--short=8", "HEAD")
+    full = chart_refresh.git("rev-parse", "HEAD")
+    with patch.object(chart_refresh, "jetson", lambda: "jetson"):
+        command = refresh.jetson_build_command()
+    assert f"NC_BUILD_COMMIT={full}" in command
+    assert command.index(full + "$") < command.index("/COMMIT")  # checked before the marker

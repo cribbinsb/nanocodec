@@ -48,3 +48,19 @@ def test_stale_build_is_flagged(monkeypatch):
     monkeypatch.setattr(buildinfo, "_git", git)
     assert "STALE" in buildinfo.staleness("old1")
     assert buildinfo.staleness("head1") is None
+
+
+def test_stamp_problem_needs_the_exact_clean_commit():
+    line = "nanocodec 0.1.0 abc123def"
+    assert buildinfo.stamp_problem(buildinfo.parse_version(line), "abc123") is None
+    assert "not commit" in buildinfo.stamp_problem(buildinfo.parse_version(line), "fff")
+    assert "not commit" in buildinfo.stamp_problem(
+        buildinfo.parse_version("nanocodec 0.1.0 unknown"), "abc")
+    assert "dirty" in buildinfo.stamp_problem(
+        buildinfo.parse_version(line + "-dirty"), "abc123")
+
+
+def test_verify_built_refuses_a_stale_build(tmp_path):
+    binary = fake_binary(tmp_path, "nanocodec 0.1.0 old111")
+    with pytest.raises(SystemExit, match="refusing to use it"):
+        buildinfo.verify_built(binary, "new222")
