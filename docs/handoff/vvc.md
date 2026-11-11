@@ -61,6 +61,19 @@ intra CUs only. x86 tune cost +0.42% (key +6.3%), Jetson cycles +0.3% / +0.4%. S
 -0.5% (full -0.5%, low -0.6%; static -1.6%), no guard, pulse +0.02 dB; long GOP neutral. All
 pictures (`chroma_search_inter` 1) costs +1.3% x86 (P +1.0%): not screened.
 
+**Not adopted** (staged J_real TRAIN, k 0.1, on the build with both changes above):
+- `vvc.coarse_inter_intra` 0 (full P-picture intra direction search; the closed-loop point the
+  Fable diagnosis left unrun): x86 tune cost +5.5% (P +5.9%); WORSE, J_real +0.4% (full -0.1%,
+  low -0.1%; crowd +0.0% / +0.2%). Teacher-forced the crowd gain was 4.3 points of a P frame's
+  bits; closed loop it does not show.
+- `vvc.isp_inter` 1 (P-picture ISP, now with 8x8): x86 +7.9% (P +8.4%); WORSE, J_real +0.7%
+  (full -0.1%, low -0.0%). The rectangular transforms are scalar; even free it buys nothing.
+
+**Next** (intra): the key-picture partition is the remaining all-intra item (~5 points vs
+VVenC, planner owners); 64x64 ISP comes with the 64-point transform (`isp::signalled` already
+allows it once `MAX_TB_LOG2` is 6; its parts are 64x16 / 16x64); ISP with MTS needs a 2-point-side
+DST-VII forward. Diagnostic build with the Fable hooks on top of 8x8 ISP: `bins/diag-isp8`.
+
 ## Fable gap diagnosis (vvc-fable, 2026-11-10): the gap is not partition or mode decision
 
 Analysis only: no encoder change landed. Worktree `~/nanocodec-data/worktrees/vvc-fable`; the
