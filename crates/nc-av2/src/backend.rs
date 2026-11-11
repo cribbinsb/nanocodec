@@ -440,10 +440,13 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 /// AV2's bits and quality react far more to a step change between
 /// consecutive frames than AV1's (`pan_jaad_0101` at 600 kbps: a frame
 /// coarser than its finer reference collapses to near-skip, about -1 dB),
-/// so its QP cadence is gentler: cadence scale 0.7 (CBR flicker set, 3 pans
-/// plus lowlight, bodycam and crowd, 150 f, `J_real` vs 1: mean |dPSNR| -0.08
-/// dB, `J_real` +1.8%, no guard tripped), traded against AV2's 9% `J_real` lead
-/// over our AV1 to pass the flicker guard (it was +0.07 dB vs AV1).
+/// so its QP cadence was made gentler (scale 0.7) to pass the old
+/// frame-to-frame flicker guard. Under the window flicker guard and MS-SSIM
+/// on every frame the engine's full cadence (scale 1) wins: `J_real` (k 0.1)
+/// vs 0.7, TRAIN 18 clips -1.6%, VAL 11 clips -1.0%, held-out
+/// (`broad_independent_v1`, 13 clips, every class) -2.3%, no guard;
+/// 900-frame single-key runs (chirla, crowd, pan) -0.04..+0.12 dB Y per
+/// third. `av2-fast` keeps 0.7 (its VAL lost on static, +4.5%).
 ///
 /// Start-up lookahead first-key cap (`rate.first_key_lookahead`) 0.5
 /// buffers under camera motion, looser than AV1's 0.3 as for HEVC. `J_real`
@@ -451,7 +454,6 @@ fn to_engine((row, col): (i32, i32)) -> Mv {
 /// worse); 0.3 -0.1% with 5/18 clips worse at low rate (texture +0.5%).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     bootstrap_bits_per_pixel: 0.016,
-    cadence_scale: 0.7,
     first_key_lookahead: 0.5,
     // `rate_control_quantizer_step` divides out the table's Q3 precision
     // (`QUANT_TABLE_BITS`), leaving AV1's scale: eighths of a sample step,
