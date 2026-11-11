@@ -279,13 +279,42 @@ pub(crate) fn step_ratio(offset: f64) -> f64 {
     (offset / QP_UNITS_PER_OCTAVE).exp2()
 }
 
-/// The quantizer in `bounds` whose step is nearest (in log step) to `step`.
-/// `steps[q]` must be increasing over `bounds`.
+/// The quantizer in `bounds` whose step is nearest (in log step) to `step`,
+/// the first one on a tie. `steps[q]` must be increasing over `bounds`.
+///
+/// Log distances fall, then rise along increasing steps, so only the step
+/// just below `step` (the first of a run of equal steps) and the first at
+/// or above it can be nearest: two binary searches find them, instead of
+/// a logarithm per quantizer. Block AQ asks once per leaf, over up to 256
+/// AV1 quantizers (about 1 % of WASM AV1 encode time); the answer is the
+/// full scan's ([`nearest_by_scan`], which also takes non-positive or
+/// non-finite steps).
 pub(crate) fn nearest_quantizer(steps: &[f64], bounds: (u32, u32), step: f64) -> u32 {
+    let (low, high) = bounds;
+    if low > high || !(step.is_finite() && step > 0.) {
+        return nearest_by_scan(steps, low..=high, step).unwrap_or(low);
+    }
+    let range = &steps[low as usize..=high as usize];
+    let first_at_or_above = |value: f64| low + range.partition_point(|&s| s < value) as u32;
+    let above = first_at_or_above(step);
+    let below = if above > low {
+        first_at_or_above(steps[above as usize - 1])
+    } else {
+        low
+    };
+    nearest_by_scan(steps, [below, above.min(high)], step).unwrap_or(low)
+}
+
+/// The first of `candidates` whose step is nearest (in log step) to `step`.
+fn nearest_by_scan(
+    steps: &[f64],
+    candidates: impl IntoIterator<Item = u32>,
+    step: f64,
+) -> Option<u32> {
     let distance = |q: u32| (steps[q as usize] / step).ln().abs();
-    (bounds.0..=bounds.1)
+    candidates
+        .into_iter()
         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
-        .unwrap_or(bounds.0)
 }
 
 #[cfg(test)]
@@ -414,5 +443,31 @@ mod tests {
             assert_eq!(nearest_quantizer(&steps, (0, 51), step), q - 3);
         }
         assert_eq!(nearest_quantizer(&steps, (20, 30), steps[5]), 20);
+    }
+
+    #[test]
+    fn nearest_quantizer_matches_the_full_scan() {
+        // Codec-like tables, one with runs of equal steps, against targets
+        // between, on and beyond the steps, and degenerate ones.
+        let smooth: Vec<f64> = (0..256).map(|q| 4. + f64::from(q).powf(1.3)).collect();
+        let runs: Vec<f64> = (0..64).map(|q| f64::from(q / 3 + 1)).collect();
+        for steps in [&smooth, &runs] {
+            let last = steps.len() as u32 - 1;
+            for bounds in [(0, last), (3, last / 2), (7, 7), (9, 8)] {
+                let probes = (0..400)
+                    .map(|i| f64::from(i) * steps[last as usize] / 300.)
+                    .chain(steps.iter().copied())
+                    .chain([0., -1., f64::INFINITY, f64::NAN]);
+                for step in probes {
+                    let scan =
+                        nearest_by_scan(steps, bounds.0..=bounds.1, step).unwrap_or(bounds.0);
+                    assert_eq!(
+                        nearest_quantizer(steps, bounds, step),
+                        scan,
+                        "bounds {bounds:?} step {step}"
+                    );
+                }
+            }
+        }
     }
 }
