@@ -20,6 +20,10 @@ use nc_hevc::HevcBackend;
 const PRESETS: &[(&str, &str)] = &[
     ("default", include_str!("../../../presets/default.toml")),
     ("av1-fast", include_str!("../../../presets/av1-fast.toml")),
+    (
+        "av1-faster",
+        include_str!("../../../presets/av1-faster.toml"),
+    ),
     ("hevc-fast", include_str!("../../../presets/hevc-fast.toml")),
     ("vp9-fast", include_str!("../../../presets/vp9-fast.toml")),
     ("vvc-fast", include_str!("../../../presets/vvc-fast.toml")),

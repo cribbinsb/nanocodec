@@ -218,7 +218,11 @@ fn h264_layered_streams_recover_at_the_next_base_frame() {
 
 #[test]
 fn av1_static_content_recovers_from_a_starved_key() {
-    for preset in [DEFAULT, include_str!("../../../presets/av1-fast.toml")] {
+    for preset in [
+        DEFAULT,
+        include_str!("../../../presets/av1-fast.toml"),
+        include_str!("../../../presets/av1-faster.toml"),
+    ] {
         check::<nc_av1::Av1Backend>(Codec::Av1, preset, &FLAT_RECOVERY);
     }
 }

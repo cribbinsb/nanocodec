@@ -69,7 +69,8 @@ ANCHOR = "x264-medium"
 OURS = (("nanocodec-h264", "H.264"), ("nanocodec-h264@h264-fast", "H.264 Fast"),
         ("nanocodec-h264@h264-faster", "H.264 Faster"), ("nanocodec-hevc", "HEVC"),
         ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-av1", "AV1"),
-        ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-vp9", "VP9"),
+        ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-av1@av1-faster", "AV1 Faster"),
+        ("nanocodec-vp9", "VP9"),
         ("nanocodec-vp9@vp9-fast", "VP9 Fast"), ("nanocodec-av2", "AV2"),
         ("nanocodec-av2@av2-fast", "AV2 Fast"), ("nanocodec-vvc", "VVC"),
         ("nanocodec-vvc@vvc-fast", "VVC Fast"))
@@ -123,6 +124,7 @@ SELECTED_PAIRS = (
     ("nanocodec-av1", "svtav1-m8"), ("nanocodec-av1", "svtav1-m12"),
     ("nanocodec-av1@av1-fast", "svtav1-m12"), ("nanocodec-av1", "libaom-av1-cpu8"),
     ("nanocodec-av1@av1-fast", "nanocodec-av1"),
+    ("nanocodec-av1@av1-faster", "svtav1-m12"), ("nanocodec-av1@av1-faster", "nanocodec-av1@av1-fast"),
     ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-vp9@vp9-fast", "libvpx-vp9-cpu9"),
     ("nanocodec-vp9@vp9-fast", "nanocodec-vp9"),
     ("nanocodec-av2", "svtav1-m8"), ("nanocodec-av2", "nanocodec-av1"),

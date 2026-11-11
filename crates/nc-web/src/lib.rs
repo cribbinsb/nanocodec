@@ -139,7 +139,7 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
 }
 
 /// The demo's encoder presets: "default" (no overrides), "fast" (each
-/// codec's Fast file, where one exists) and "faster" (H.264 only), the same
+/// codec's Fast file, where one exists) and "faster" (H.264 and AV1), the same
 /// files as the CLI's `--preset`.
 fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
     let mut params = ParamOverrides::default();
@@ -149,6 +149,7 @@ fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
         ("faster", Codec::H264) => include_str!("../../../presets/h264-faster.toml"),
         ("fast", Codec::Hevc) => include_str!("../../../presets/hevc-fast.toml"),
         ("fast", Codec::Av1) => include_str!("../../../presets/av1-fast.toml"),
+        ("faster", Codec::Av1) => include_str!("../../../presets/av1-faster.toml"),
         ("fast", Codec::Vp9) => include_str!("../../../presets/vp9-fast.toml"),
         ("fast", Codec::Av2) => include_str!("../../../presets/av2-fast.toml"),
         ("fast", Codec::Vvc) => include_str!("../../../presets/vvc-fast.toml"),
@@ -194,7 +195,7 @@ fn encoder_params(
 #[wasm_bindgen]
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
-    /// `preset_name` is "default", "fast" or (H.264 only) "faster";
+    /// `preset_name` is "default", "fast" or (H.264 and AV1) "faster";
     /// `overrides` (optional) holds `name=value` lines applied over the
     /// preset ([`check_parameters`] reports bad ones); `film_grain` (AV1 only)
     /// turns on film grain synthesis, which the decoder applies to its
