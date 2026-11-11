@@ -74,13 +74,16 @@ try:
         assert page.evaluate("[...document.querySelectorAll('.viewport')].map(v => v.dataset.display)") == ['webgl2', 'webgl2']
         assert page.evaluate("window.workerFrames.every(f => f.format === 'i420')")
         page.locator('.loupe-toggle').click()
-        # Clips come in 360p and 720p files (clips.js): the default 640x360 reads the 360p
-        # one, picking a clip restarts on it, and 1280x720 switches to the 720p file.
+        # Clips come in 360p and 720p files (clips.js): the default 854x480 reads the 720p
+        # one (scaled down), picking a clip restarts on it, and 640x360 switches to the 360p file.
         clip_src = "document.querySelector('#input-video').currentSrc"
-        assert page.evaluate(clip_src).endswith('/clips/xiph-johnny-360p.mp4')
+        assert page.evaluate(clip_src).endswith('/clips/netflix-bar-scene-720p.mp4')
+        assert page.evaluate('window.workerFrames.every(f => f.width === 854 && f.height === 480)')
+        # The masthead links to the project page.
+        assert page.locator('.project-link').get_attribute('href') == 'https://github.com/cribbinsb/nanocodec'
         # Only the default clip loads on page open: no other clip file was requested.
         fetched = page.evaluate("performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('/clips/') && n.endsWith('.mp4'))")
-        assert all(n.endswith('/clips/xiph-johnny-360p.mp4') for n in fetched), fetched
+        assert all(n.endswith('/clips/netflix-bar-scene-720p.mp4') for n in fetched), fetched
         missing = page.evaluate("""import('./clips.js').then(({ CLIPS, clipUrl }) => Promise.all(CLIPS.flatMap(c =>
           [360, 720].map(h => fetch(clipUrl(c, h), { method: 'HEAD' }).then(r => r.ok ? null : clipUrl(c, h)))))
           ).then(urls => urls.filter(Boolean))""")
