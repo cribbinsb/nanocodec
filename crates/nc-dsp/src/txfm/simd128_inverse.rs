@@ -166,35 +166,7 @@ impl NarrowLanes for Narrow {
 
     #[inline(always)]
     fn transpose(rows: [Self; LANES]) -> [Self; LANES] {
-        let rows = rows.map(|row| row.0);
-        // Pairs of rows interleaved by 16-bit lane, then by 32-bit pairs,
-        // then by 64-bit halves.
-        let lanes: [v128; LANES] = core::array::from_fn(|k| {
-            let (x, y) = (rows[k & !1], rows[k | 1]);
-            if k % 2 == 0 {
-                i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(x, y)
-            } else {
-                i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(x, y)
-            }
-        });
-        // `quads[4 * h + q]`: columns 2q and 2q + 1 of rows 4h..4h + 4.
-        let quads: [v128; LANES] = core::array::from_fn(|k| {
-            let (block, pair) = (k / 4 * 4, k % 4);
-            let (x, y) = (lanes[block + pair / 2], lanes[block + 2 + pair / 2]);
-            if pair % 2 == 0 {
-                i32x4_shuffle::<0, 4, 1, 5>(x, y)
-            } else {
-                i32x4_shuffle::<2, 6, 3, 7>(x, y)
-            }
-        });
-        core::array::from_fn(|column| {
-            let (x, y) = (quads[column / 2], quads[4 + column / 2]);
-            Self(if column % 2 == 0 {
-                i64x2_shuffle::<0, 2>(x, y)
-            } else {
-                i64x2_shuffle::<1, 3>(x, y)
-            })
-        })
+        transpose8(rows.map(|row| row.0)).map(Self)
     }
 
     #[inline(always)]
@@ -252,4 +224,37 @@ mod tests {
             );
         }
     }
+}
+
+/// Transpose eight rows of eight 16-bit lanes: pairs of rows interleaved by
+/// 16-bit lane, then by 32-bit pairs, then by 64-bit halves (standard
+/// unpacks, one instruction each under V8).
+#[inline(always)]
+pub(super) fn transpose8(rows: [v128; LANES]) -> [v128; LANES] {
+    let lanes: [v128; LANES] = core::array::from_fn(|k| {
+        let (x, y) = (rows[k & !1], rows[k | 1]);
+        if k % 2 == 0 {
+            i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(x, y)
+        } else {
+            i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(x, y)
+        }
+    });
+    // `quads[4 * h + q]`: columns 2q and 2q + 1 of rows 4h..4h + 4.
+    let quads: [v128; LANES] = core::array::from_fn(|k| {
+        let (block, pair) = (k / 4 * 4, k % 4);
+        let (x, y) = (lanes[block + pair / 2], lanes[block + 2 + pair / 2]);
+        if pair % 2 == 0 {
+            i32x4_shuffle::<0, 4, 1, 5>(x, y)
+        } else {
+            i32x4_shuffle::<2, 6, 3, 7>(x, y)
+        }
+    });
+    core::array::from_fn(|column| {
+        let (x, y) = (quads[column / 2], quads[4 + column / 2]);
+        if column % 2 == 0 {
+            i64x2_shuffle::<0, 2>(x, y)
+        } else {
+            i64x2_shuffle::<1, 3>(x, y)
+        }
+    })
 }

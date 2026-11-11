@@ -334,7 +334,7 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
 
 /// Input scale of a staged row pass: residuals (`|r| <= 255`) times 4,
 /// which reduces the staged graph's intermediate rounding noise.
-const ROW_INPUT_SHIFT: i32 = 2;
+pub(crate) const ROW_INPUT_SHIFT: i32 = 2;
 
 /// Largest magnitude a staged pass's scaled input may have: the staged
 /// rows' own input range (`4 · 255`), which keeps every butterfly stage of
@@ -747,6 +747,39 @@ pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2:
     // SAFETY: checked output; this function shares the NEON contract.
     unsafe { crate::txfm::neon_forward::hevc_columns::<N>(m, second.shift, out) };
     true
+}
+
+/// SIMD128 packed staged rows (`txfm::simd128_forward::hevc_rows`),
+/// followed by the 4-lane column pass (exact, or the generic staged columns
+/// for [`HevcForwardStaging::RowsAndColumns`]).
+/// # Safety
+/// Residual and output slices cover the N-square block.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+pub(crate) unsafe fn hevc_forward_simd128_rows<T: Line, const N: usize, const LOG2: u32>(
+    residual: &[i16],
+    stride: usize,
+    zero_limit: u32,
+    out: &mut [i32],
+    mode: HevcForwardMode,
+) -> bool {
+    let mut m = [MaybeUninit::<i32>::uninit(); MAX_AREA];
+    // SAFETY: checked caller slices; SIMD128 is a compile-time feature.
+    unsafe { crate::txfm::simd128_forward::hevc_rows::<N>(residual, stride, &mut m[..N * N]) };
+    // SAFETY: packed rows initialized the complete N-square intermediate.
+    let m = unsafe { written(&m, N * N) };
+    let (_, second) = hevc_forward_passes(LOG2);
+    // SAFETY: initialized block, supported ISA and checked output.
+    unsafe {
+        columns_bounded::<crate::simd::simd128::I32x4, T, N>(
+            m,
+            second,
+            out,
+            Some(zero_limit),
+            mode.staging == HevcForwardStaging::RowsAndColumns,
+            mode.zero_columns,
+        )
+    }
 }
 
 /// HM's forward shifts for a `2^log2` transform (8-bit video).

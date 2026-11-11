@@ -88,6 +88,10 @@ pub(crate) mod simd128_inverse;
 #[allow(unsafe_code)]
 pub(crate) mod simd128;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+pub(crate) mod simd128_forward;
+
 /// Square DCT sizes the transform kernels support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DctSize {
