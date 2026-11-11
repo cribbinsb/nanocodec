@@ -247,6 +247,8 @@ mod tests {
         // Fast keeps its own chroma offset when the Default adopted the
         // engine chroma policy.
         expected.set("chroma.policy", 0.0);
+        // Fast's P-frame deadzone (L3 2026-11-11: J -2.2 %, faster).
+        expected.set("av1.inter_rounding_q7", 41.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

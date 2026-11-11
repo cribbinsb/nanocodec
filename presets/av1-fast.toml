@@ -118,3 +118,9 @@ av1.inter_intra_search = 0
 # itself unchanged or better), and the frame shows no artefact (softer fine
 # texture only); the other metrics improve.
 av1.partial_forward = 2
+# P-frame rounding offset 41/128 (code default 48): a wider encoder-side
+# deadzone drops more small P-frame coefficients. Sensitivity sweep
+# (16 clips) J -2.20 % at x0.981 x86 CPU; parameter-only L3 final-check on
+# the disjoint 2026-11-11 pool draw (79 clips, single-point) J -2.22 %
+# [-2.65, -1.72] BETTER, no guards (44: sweep -1.94 %, L3 -1.70 %).
+av1.inter_rounding_q7 = 41
