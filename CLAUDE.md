@@ -57,6 +57,9 @@ tools/  eval/  docs/
   never control logic.
 - **Every speed heuristic / early termination** has a comment: what it skips,
   why that is safe, and its measured speed and BD-rate effect.
+- **Port speed-ups across codecs:** when a speed-up lands for one codec, check
+  whether the same pattern exists in the others (H.264, HEVC, AV1, VP9, AV2,
+  VVC) and port it, or say in the commit why it doesn't apply.
 - **No magic numbers:** named constants and enums.
 - **Hot loops:** avoid per-element bounds checks with slices/iterators or one
   up-front length check; verify with benchmarks. No `unsafe` outside nc-dsp to
