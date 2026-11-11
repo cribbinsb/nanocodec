@@ -118,6 +118,10 @@ tools/  eval/  docs/
   - Anything that changes frame structure, references or rate control: run
     `crates/nc-cli/tests/static_recovery.rs` and a long single-key run
     *before* screening.
+  - Guards are judgement calls, not tripwires: a guard missed by a few
+    tenths while the score and most metrics improve gets a quick look at
+    what it flags (e.g. the worst frames) and is adopted if nothing is
+    visibly wrong; say why in the commit.
   - The score is PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds
     (`eval/nceval/jreal.py`). Before quoting what any tool measures, read
     the code that computes it.
