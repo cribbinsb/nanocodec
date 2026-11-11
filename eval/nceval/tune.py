@@ -1810,7 +1810,9 @@ def main() -> None:
     args = parser.parse_args()
     if getattr(args, "workers", 1) > MAX_WORKERS:
         raise SystemExit(f"at most {MAX_WORKERS} workers (project rule)")
-    if getattr(args, "binary", None):
+    if getattr(args, "binary", None) and hasattr(args, "expect_commit"):
+        # Legacy commands; nceval.tune_pool's take a commit and check its build
+        # (nceval.levels.build).
         args.build_info = buildinfo.check(Path(args.binary), "binary", args.expect_commit)
     args.func(args)
 
