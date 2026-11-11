@@ -61,7 +61,7 @@ SIGN_FLOOR = 0.3
 
 def measure(args: argparse.Namespace) -> None:
     codec = Codec(args.codec)
-    binary, _ = levels.build(args.binary, load_paths())
+    binary, _ = levels.build(args.binary, load_paths(), "tune")
     presets = binary.parent / "presets"
     presets = presets if presets.is_dir() else REPO_ROOT / "presets"
     preset = read_preset(presets / f"{args.preset}.toml") if args.preset != "default" else {}

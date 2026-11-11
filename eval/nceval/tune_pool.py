@@ -536,7 +536,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
     if not (args.codec and args.binary and (args.space or args.params)):
         raise SystemExit("a new study needs --codec, --binary and --space or --params")
     codec = Codec(args.codec)
-    binary, commit = levels.build(args.binary, load_paths())
+    binary, commit = levels.build(args.binary, load_paths(), "tune")
     specs = specs_of(binary, codec)
     presets = binary.parent / "presets"
     presets = presets if presets.is_dir() else REPO_ROOT / "presets"
