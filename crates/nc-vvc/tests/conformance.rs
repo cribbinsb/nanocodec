@@ -1,4 +1,4 @@
-//! Independent decoder checks of the experimental VVC subset. No YUV files.
+//! Independent decoder checks of the VVC subset. No YUV files.
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_encoder::{Codec, Encoder, EncoderConfig, FrameRate, ParamOverrides, StreamSignal};
 use nc_vvc::VvcBackend;

@@ -1,6 +1,6 @@
 [package]
 name = "nc-vvc"
-description = "Experimental H.266/VVC shared-engine backend and subset decoder"
+description = "H.266/VVC shared-engine backend and subset decoder"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

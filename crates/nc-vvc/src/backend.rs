@@ -20,7 +20,7 @@ mod block_qp;
 mod motion_choice;
 
 nc_encoder::param_group! {
-    /// Directional intra search budget for the experimental VVC backend.
+    /// Directional intra search budget for the VVC backend.
     pub struct VvcParams("vvc") {
         chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
         chroma_search_inter: 1.0, [0.0, 1.0],
@@ -355,7 +355,7 @@ impl AlfSearch {
     }
 }
 
-/// Experimental VVC backend: shared-engine quadtree CUs inside 32x32 or
+/// VVC backend: shared-engine quadtree CUs inside 32x32 or
 /// 64x64 CTUs (`vvc.ctu_size`).
 ///
 /// The shared engine owns traversal, frame planning, rate control and padding.
@@ -1327,7 +1327,7 @@ fn check_config(config: &EncoderConfig) -> Result<(), ConfigError> {
     }
     if config.width > headers::MAX_DIMENSION || config.height > headers::MAX_DIMENSION {
         return Err(ConfigError::Unsupported(
-            "experimental VVC dimensions are limited to 4096",
+            "VVC dimensions are limited to 4096",
         ));
     }
     if config.quantizer > headers::MAX_QP {
@@ -1338,9 +1338,7 @@ fn check_config(config: &EncoderConfig) -> Result<(), ConfigError> {
         });
     }
     if config.signal.timing != TimingSignal::Nominal {
-        return Err(ConfigError::Unsupported(
-            "experimental VVC has no HRD timing yet",
-        ));
+        return Err(ConfigError::Unsupported("VVC has no HRD timing yet"));
     }
     Ok(())
 }

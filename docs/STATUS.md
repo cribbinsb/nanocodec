@@ -68,7 +68,7 @@ prefixes; corresponding combined host prefix reductions are 29.75–36.32%.
 These are instruction counts, not timing claims; see the
 [combined decoder evidence](handoff/vvc-decoder-conformance.md#combined-decoder-performance-validation-2026-11-10).
 
-**Experimental H.266/VVC (2026-11-09, isolated branch):**
+**H.266/VVC (2026-11-09):**
 `feature/h266-experimental` adds `nc-vvc` through the ordinary shared-engine
 block path, native CLI encode/decode, and a bounded subset decoder. Initial
 scope is 8-bit 4:2:0, 8–32 quadtree blocks, all 67 square intra modes, forward inter,

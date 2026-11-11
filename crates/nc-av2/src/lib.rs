@@ -1,4 +1,4 @@
-//! Experimental native AV2 encoder and matching emitted-subset decoder.
+//! Native AV2 encoder and matching emitted-subset decoder.
 //!
 //! Supports 8-bit 4:2:0 I/P pictures, every intra mode except chroma-from-luma, lossless/lossy residuals,
 //! skip and optional quarter-pel motion. CLI and WASM use shared realtime controls.

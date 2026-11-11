@@ -26,7 +26,7 @@ const ALF_APS_IDS: usize = 8;
 const SPS_PREFIX_BITS: usize = 48;
 const SPS_BITS_BEFORE_CTU_SIZE: usize = 13;
 
-/// Decoder for this crate's experimental VVC streams.
+/// Decoder for this crate's VVC streams.
 #[derive(Debug, Default)]
 pub struct Decoder {
     geometry: Option<headers::Geometry>,

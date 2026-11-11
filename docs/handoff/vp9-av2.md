@@ -39,8 +39,7 @@ and model-state prerequisites are in
 
 Both codecs have native Rust picture encoders and matching emitted-subset
 decoders, CLI/WASM/demo integration, realtime rate control and independent
-reconstruction checks. **These are experimental v1 implementations, not
-competitive replacements for the reference encoders.** Initial quality curves
+reconstruction checks. Initial quality curves
 and CPU measurements below quantify the substantial remaining gaps.
 
 ## VP9: moved to the shared engine

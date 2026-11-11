@@ -184,7 +184,7 @@ checks every clip file is served and the 360p/720p switch on two SVT clips.
 
 ## VVC (2026-11-10, web-vvc)
 
-VVC is the sixth codec in nc-web and the page (picker label "VVC · experimental", QP 0-63,
+VVC is the sixth codec in nc-web and the page (picker label "VVC", QP 0-63,
 Default and Fast = `presets/vvc-fast.toml`, 32x32 leaves and CTU 64 as the CLI, Annex-B `.vvc`
 downloads). The decoder shows its own reference picture in place (`decode_shown` / `shown`)
 and recycles replaced references (nc-vvc `decoder.rs`, see [vvc.md](vvc.md)). Codec facts the

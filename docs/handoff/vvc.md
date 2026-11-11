@@ -1,4 +1,4 @@
-# Experimental H.266 / VVC handoff
+# H.266 / VVC handoff
 
 **2026-11-10 temporal-layer update:** the encoder now supports the shared two-
 and three-layer structures, including TMVP and substream extraction. See
@@ -2601,8 +2601,7 @@ normal backend callbacks, including transform-based `intra_leaf_cost`.
 Instruction profiling and the exact scan-table optimization are recorded in
 [vvc-instructions.md](vvc-instructions.md).
 
-This remains experimental: no performance parity, BD-rate result or tuned
-preset is claimed. There are no MTT/rectangular blocks or wide-angle remapping,
+There are no MTT/rectangular blocks or wide-angle remapping,
 transform skip, dependent quantization, ALF, SAO band/merge, B pictures, temporal
 layers, LTR, intra refresh or HRD timing. Unsupported timing requests fail.
 The C API/browser do not expose VVC. The decoder accepts our emitted subset,

@@ -85,7 +85,7 @@ cmp encoder.yuv decoded.yuv
 
 `nanocodec params` lists encoder controls. Decoder controls are limited to codec, input and output; no encoder settings are needed to reconstruct a saved stream.
 
-## Experimental H.266 / VVC
+## H.266 / VVC
 
 The native CLI accepts `--codec vvc` (alias `h266`) for encode and decode:
 
@@ -95,26 +95,24 @@ nanocodec encode --codec vvc --input input.yuv --width 640 --height 480 \
 nanocodec decode --codec vvc --input output.vvc --output /dev/null
 ```
 
-This experimental subset uses IDR/P pictures, 8–32 quadtree blocks, planar/DC and all 65
+This subset uses IDR/P pictures, 8–32 quadtree blocks, planar/DC and all 65
 square-block angular intra directions, independent chroma prediction, forward inter (skip/merge/AMVP), full DCT-II residuals,
 deblocking and edge-offset SAO. The shared engine owns motion search, partition
 planning, intra/inter selection and rate control. It accepts even sizes up to
 4096 per axis and QP 0–63; the default maximum block is 32. Colour VUI and fixed
 QP keyframe offsets are supported. Temporal layers, LTR, intra refresh and HRD
-timing are not yet supported. Output is Annex B. No performance parity or tuned
-preset is claimed. See [the VVC handoff](../../docs/handoff/vvc.md) for validation
+timing are not yet supported. Output is Annex B. See [the VVC handoff](../../docs/handoff/vvc.md) for validation
 and next steps.
 
 VVC considers every angular direction using shared DSP SATD and signalling
 cost, then uses the shared engine's shortlist helper before transform RD.
-`--param vvc.angular_candidates=8` is the experimental default: retain the four
+`--param vvc.angular_candidates=8` is the default: retain the four
 core modes plus eight ranked angular alternatives. `0` keeps the previous four
-modes; `63` evaluates all 67 modes with full RD. This is not a tuned preset and
-no compression-efficiency gain is claimed without quality measurements.
+modes; `63` evaluates all 67 modes with full RD.
 
 Key-frame partitions are planned from a luma-only DC transform cost on the
 source (as HEVC's); the final leaf direction search uses `vvc.angular_candidates`.
 
 VVC chroma selection compares all five ordinary candidates using reconstructed
 distortion and estimated bits. `--param vvc.chroma_search=0` retains derived-only
-chroma for comparisons; the experimental default is `1`. CCLM is not implemented.
+chroma for comparisons; the default is `1`. CCLM is not implemented.

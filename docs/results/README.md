@@ -85,8 +85,8 @@ against our native build of the same code on the same core (the range over the t
 | AV1 Fast | | | | 46 | 160 | 2.71–2.96x |
 | VP9 Default | 336 | 942 | 1.43x | 24 | 70 | 2.46–2.59x |
 | AV2 Default | 224 | 677 | 1.64–1.78x | 18 | 56 | 2.47–2.74x |
-| VVC Default (experimental) | 214 | 585 | 1.17–1.32x | 35 | 112 | 1.71–1.91x |
-| VVC Fast (experimental) | | | | 50 | 170 | 1.76–2.09x |
+| VVC Default | 214 | 585 | 1.17–1.32x | 35 | 112 | 1.71–1.91x |
+| VVC Fast | | | | 50 | 170 | 1.76–2.09x |
 
 Decode is a stream's decode alone (fps); the demo's CPU display path adds an I420-to-RGBA hand-off of about 0.7 ms
 per 720p frame and 0.2 ms per 360p frame (WebGL: 0.15–0.3 ms at 720p). The demo has no Fast preset for VP9 and AV2.

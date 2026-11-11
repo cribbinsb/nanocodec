@@ -64,7 +64,7 @@ fn encode<B: CodecBackend>(codec: Codec, cbr: bool, copies: usize) -> (Vec<Vec<u
         },
         key_qp_offset: None,
         temporal_layers: 1,
-        // Experimental VVC has no timing signalling (the stream is untimed).
+        // VVC has no timing signalling (the stream is untimed).
         signal: StreamSignal {
             timing: if codec == Codec::Vvc {
                 TimingSignal::Nominal

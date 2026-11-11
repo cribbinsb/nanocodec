@@ -1,7 +1,7 @@
-//! Experimental H.266/VVC backend using the shared encoder engine.
+//! H.266/VVC backend using the shared encoder engine.
 //!
 //! Native 8-bit 4:2:0, quadtree intra/forward inter prediction, full DCT-II
-//! residuals, deblocking and SAO. Experimental, without a tuned quality preset.
+//! residuals, deblocking and SAO.
 #![forbid(unsafe_code)]
 mod affine;
 mod affine_candidates;

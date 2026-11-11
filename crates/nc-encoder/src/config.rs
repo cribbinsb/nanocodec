@@ -17,9 +17,9 @@ pub enum Codec {
     Av1,
     /// VP9 Profile 0.
     Vp9,
-    /// AV2 final v1.0.0 (experimental native subset).
+    /// AV2 final v1.0.0 (native subset).
     Av2,
-    /// H.266 / VVC (experimental real-time subset).
+    /// H.266 / VVC (real-time subset).
     Vvc,
 }
 
