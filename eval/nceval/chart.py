@@ -241,7 +241,8 @@ def measure(args: argparse.Namespace) -> None:
     if args.part:
         index, count = (int(x) for x in args.part.split("/"))
         clips = balanced_parts(clips, count)[index - 1]
-    runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget)
+    runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget,
+                    stored_ms_ssim=not args.rescore)
     jobs = runner.points(families, clips, args.frames, None)
     minutes = estimate_minutes(runner.price(jobs))
     print(f"chart measure: {len(clips)} clips, {len(families)} families, {len(jobs)} points, "
@@ -1021,7 +1022,8 @@ def render(args: argparse.Namespace) -> None:
                               binaries=binary_overrides(args.binary_for),
                               presets_for=binary_overrides(args.presets_for))
     clips = chart_clips(args.clipset)
-    runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget)
+    runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget,
+                    stored_ms_ssim=True)  # untouched families keep their stored numbers
     quality = quality_points(runner, families, clips, args.frames)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
     untimed = points
@@ -1092,6 +1094,9 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--points", help="comma-separated families (default: all); the anchor "
                                     "is always included")
     m.add_argument("--part", help="I/N: only part I of N class-balanced clip parts")
+    m.add_argument("--rescore", action="store_true",
+                   help="re-measure stored points of an older MS-SSIM protocol too "
+                        "(default: reuse them; only points not stored are measured)")
     r = sub.choices["render"]
     r.add_argument("--timing", help="timing JSON (tools/dev/anchor_chart_timing.py)")
     r.add_argument("--timing-x86", help="the PC's timing JSON (anchor_chart_timing.py "

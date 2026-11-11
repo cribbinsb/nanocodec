@@ -99,8 +99,12 @@ def history_path() -> Path:
 class Runner:
     """Benches per frame count, budgeted measurement, curves and comparisons."""
 
-    def __init__(self, paths: Paths, policy: GatePolicy, workers: int, over_budget: bool):
+    def __init__(self, paths: Paths, policy: GatePolicy, workers: int, over_budget: bool,
+                 stored_ms_ssim: bool = False):
+        """`stored_ms_ssim`: reuse stored results of an older MS-SSIM protocol
+        (cbr.Bench.stored_ms_ssim)."""
         self.paths, self.policy = paths, policy
+        self.stored_ms_ssim = stored_ms_ssim
         self.workers, self.over_budget = min(workers, DEFAULT_WORKERS), over_budget
         self._benches: dict[int, Bench] = {}
         #: Points that are not rate-valid (rate_valid: buffer broken, or average
@@ -115,7 +119,8 @@ class Runner:
         if (frames, intra) not in self._benches:
             work = self.paths.work / WORK_SUBDIR / f"f{frames}-ip{intra}"
             self._benches[(frames, intra)] = Bench(self.paths, frames, intra, work,
-                                                   metric_set="real")
+                                                   metric_set="real",
+                                                   stored_ms_ssim=self.stored_ms_ssim)
         return self._benches[(frames, intra)]
 
     def points(self, families: list[Family], clips: list[Clip], frames: int,

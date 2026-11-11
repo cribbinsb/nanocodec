@@ -266,6 +266,12 @@ class Bench:
     #: "classic" (PSNR + VMAF v1) or "real" (nceval.realuse: + MS-SSIM and
     #: the per-frame series J_real's temporal terms need).
     metric_set: str = "classic"
+    #: Reuse a stored real-use result whatever its MS-SSIM protocol (the
+    #: published chart: families a refresh does not touch keep their stored
+    #: numbers; every-4th-frame vs every-frame MS-SSIM barely moves a
+    #: sequence mean, coordinator 2026-11-11). Points not stored are always
+    #: measured on the current protocol.
+    stored_ms_ssim: bool = False
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -374,7 +380,7 @@ class Bench:
         cached = read_json(result_path)
         if cached is None or not level_satisfies(cached.get("gate_level", ""), point.check):
             return None
-        if self.metric_set == "real" and \
+        if self.metric_set == "real" and not self.stored_ms_ssim and \
                 cached.get("ms_ssim_revision", 1) != REAL_MS_SSIM_REVISION:
             return None
         return cached

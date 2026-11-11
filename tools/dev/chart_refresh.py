@@ -56,10 +56,12 @@ time-jetson times only the point, against the stored anchor time.
 
 Each step prints its wall time; a failed step names the `--from` to resume at.
 
-`--rescore` (alone or with --families) measures every chart point, references
-included, each on its recorded build: after a metric protocol change (e.g. the
-real-use MS-SSIM revision of eeab2c2b) render would otherwise re-measure them all
-inside one budget-checked call.
+Families not named in --families keep their stored results as they are, even
+of an older MS-SSIM protocol (eeab2c2b moved real-use MS-SSIM from every 4th
+frame to every frame, which barely moves a sequence mean): render and measure
+re-measure only points that are not stored. `--rescore` (explicit opt-in, not
+for routine refreshes) re-measures every chart point on its recorded build,
+references included, in parts.
 
 This replaces the per-refresh scripts of the chart5 work (h264q.sh, run.py,
 check_landed.sh, del_av1.py).
@@ -380,7 +382,8 @@ class Refresh:
             # part whenever the machine got busier after sizing. It guards hand-run jobs.
             self.run(["python3", "-m", "nceval.chart", "measure", *self.chart_args(),
                       *([] if self.args.rescore else ["--points", ",".join(self.targets)]),
-                      "--workers", str(self.args.workers), "--over-budget", *part], "measure.log", REPO / "eval", scope=True)
+                      "--workers", str(self.args.workers), "--over-budget", *part,
+                      *(["--rescore"] if self.args.rescore else [])], "measure.log", REPO / "eval", scope=True)
 
     def measure_parts(self) -> int:
         """How many class-balanced clip parts keep each measure under the budget.
