@@ -128,7 +128,11 @@ tools/  eval/  docs/
   - Keep only bitstreams; delete decoded and reconstructed YUVs as soon as they
     have been checked.
   - Keep one result version per curve.
-  - Delete scratch files when done.
+  - Delete scratch files when done, with explicit literal paths only:
+    `rm -- /abs/path/a /abs/path/b` or `rm -r -- /abs/literal/dir`. Never
+    rm with globs, variables, command substitution, loops or
+    `find -delete` (each needs owner approval); for long lists, have a
+    script remove its computed list path by path.
   - Never write to `/mldata`.
 
 - **Our streams must decode with standard decoders:**
