@@ -154,8 +154,10 @@ nc_encoder::param_group! {
         /// +2.0% with class guards tripped.
         inter_tx_split_spread: 1.0, [1.0, 4.0],
             "smaller inter transforms are tried only when the luma residual's largest quadrant holds at least this fraction x 1/4 of its energy (1 always): higher is faster, keeps evenly spread residual in one transform",
-        /// See `inter_rounding_divisor`.
-        shave_gap: 8.0, [0.0, 16.0],
+        /// See `inter_rounding_divisor`. Default no longer shaves (with
+        /// key trellis, ungated P-frame intra and fine-quantizer small
+        /// blocks: see `DEFAULT_PARAMS`); vp9-fast keeps 8.
+        shave_gap: 0.0, [0.0, 16.0],
             "drop trailing ±1 levels at least this many scan positions past the previous level (SVT shave_coeff; 0 off): lower drops more",
         /// A speed lever for Fast: crowd 720p q230 Jetson -3.9%, x86 +1.6%
         /// (full forward then zeroed there); J_real TRAIN quality +0.2% /
@@ -448,6 +450,18 @@ impl CodecBackend for Vp9Backend {
     /// third: airport 600 kbps +0.04/+0.07/+0.06 dB, chirla 150 kbps
     /// +0.01/+0.04/-0.02, homes390 300 kbps -0.05/-0.08/-0.10. vp9-fast keeps
     /// it off.
+    ///
+    /// Key-frame trellis (`quant.trellis_key` 1), no level shaving
+    /// (`vp9.shave_gap` 0), P-frame intra tried on every block
+    /// (`decision.intra_gate_variance` 0) and small blocks kept on offer
+    /// below relative quantizer 0.86 (`planner.depth_removal_min_quantizer`),
+    /// as one bundle: `J_real --clips adopt` (proxy-6 + val-proxy-5, k 0.6)
+    /// BETTER -2.9% (full -3.0%, low -2.8%), no guard (val-proxy-5 alone
+    /// -1.9%, bodycam +4.0%; proxy-6 -3.3%); periodic-key pulse -0.01 /
+    /// +0.02 dB. Alone (6 TRAIN clips, 60 f): `trellis_key` + shave 0 -1.7%,
+    /// intra gate 0 -0.7%, depth removal 0.86 -0.6%. Instructions (crowd
+    /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. vp9-fast keeps
+    /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         // Start-up QP cadence (period 8, base frames 4 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
@@ -463,9 +477,11 @@ impl CodecBackend for Vp9Backend {
         ("rate.cadence_motion_gate", 1.0),
         ("decision.codec_subpel_seed_lambdas", 0.0),
         ("quant.trellis", 1.0),
-        ("quant.trellis_key", 0.0),
+        ("quant.trellis_key", 1.0),
         ("quant.trellis_states", 1.0),
         ("quant.trellis_chroma", 0.0),
+        ("decision.intra_gate_variance", 0.0),
+        ("planner.depth_removal_min_quantizer", 0.86),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
