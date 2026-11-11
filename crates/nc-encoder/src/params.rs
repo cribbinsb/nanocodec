@@ -287,7 +287,16 @@ param_group! {
         /// about +110–215M instructions per 720p key frame.
         intra_plan: 2.0, [0.0, 2.0],
             "key frames: 0 codes the configured fixed block size, 1 plans the partition by source variance, 2 by the backend's transform-based leaf cost where it has one (AV1; others keep the fixed size), at extra planning work",
-        intra_bias: 1000.0, [800.0, 1400.0],
+        /// 1050: the transform leaf cost predicts DC only, so it misses what
+        /// smaller blocks gain from their own directions (a 64x64 VVC CU
+        /// with 32-point units costs the same as its four 32x32 CUs). `VVenC`'s
+        /// all-intra partitions in our encoder gain ~5% YUV; 1050, all-intra
+        /// fixed-QP BD (4 TRAIN clips, PSNR-YUV): VVC −1.1%, AV1 −1.1%, HEVC
+        /// −1.6%, VP9 −1.1%, AV2 −1.9%. Real-use screen at k 0.1, proxy-6:
+        /// VVC `J_real` −0.6%, AV1 −0.4%, no guards. Best-of-four-directions
+        /// leaf costs gain luma but lose chroma (+0.2% to +2.4% YUV), also
+        /// with a reference-noise term (docs/handoff/res-indep.md).
+        intra_bias: 1050.0, [800.0, 1400.0],
             "key-frame parent cost multiplier (‰): higher favours smaller intra blocks, spending more work and partition bits for finer prediction",
         intra_min_log2: 3.0, [3.0, 6.0],
             "smallest planned key-frame block (log2): higher is faster and cheaper to signal, but predicts detail worse",

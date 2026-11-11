@@ -147,6 +147,31 @@ Real-use screen at k 0.1: leaf alone proxy-6 `J_real` −0.1%; tx64 + leaf
 TRAIN BETTER −0.9% (full −0.7%, low −1.2%), no guards. Fast keeps tx64 off
 (CPU not measured against its bars).
 
+## Key-frame partitions (2026-11-11)
+
+Encoder-side CU dump (experiment tree, `NC_EXP_CUDUMP`) against VVenC's
+all-intra partitions (vvc-fable `st/vi_*.cu`, 4 TRAIN clips, QP 32/42):
+we under-split 17–31% of the area (mostly 64x64 where VVenC has 32x32) and
+over-split 10–21% (8x8 where VVenC has 16x16). Scripts:
+`~/nanocodec-data/work/res-indep/intra/{cmp,ai,bd}.py`.
+
+Landed: `planner.intra_bias` 1000 → 1050 (all-intra YUV BD −1.1 to −1.9% in
+every planning codec; screen VVC −0.6%, AV1 −0.4%). Tried in the experiment
+tree (VVC `intra::leaf_cost`, env-gated), all-intra BD vs base, Y / YUV:
+
+| leaf cost | Y | YUV |
+|---|---:|---:|
+| best of planar/DC/H/V | −1.5% | +2.4% |
+| + reference-noise term 0.1 · step²/12 per copied sample | −1.7% | +0.2% |
+| + noise 0.25 | −0.8% | −0.1% |
+| + noise ≥ 0.5 (directions never pay; same as DC) | 0.0% | 0.0% |
+| + chroma DC term | −1.8% | +0.5% |
+| bias 1050 alone | −2.6% | −1.1% |
+
+Directions help luma but the extra splits cost chroma that a DC chroma term
+does not capture; the VVenC replay's 5% needs a cost that models chroma
+signalling per CU (mode, CBFs) as well.
+
 ## Morning table (2026-11-11, head 1896ee97)
 
 720p against 360p encoded and bilinear-upscaled, every large-block codec,
