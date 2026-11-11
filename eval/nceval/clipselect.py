@@ -46,13 +46,16 @@ from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import read_preset
 from .gatepolicy import EVALUATION_GATE, file_sha256
+from .singlepoint import assign_rungs, single_points
 from .tune import REPO_ROOT, specs_of
-from .tune_pool import (assign_rungs, family, read_space, settings_label, single_points,
-                        sparse_moves)
+from .tune_pool import family, read_space, settings_label, sparse_moves
 
 FOLDS = 6
 REPEATS = 10
 RANDOM_DRAWS = 20
+#: L1's chosen sets: their size and how many near-equivalent ones rotate.
+L1_SIZE = 12
+L1_SETS_KEPT = 4
 #: Sign agreement counts perturbations whose pool J is at least this (percent).
 SIGN_FLOOR = 0.3
 
@@ -236,6 +239,25 @@ def select(args: argparse.Namespace) -> None:
               f"(p90 {s['random']['r']['p90']:.3f}) sign {s['random']['sign']['median']:.0%}")
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")
     print(f"wrote {args.out}")
+    if args.l1_out:
+        write_l1_sets(report, Path(args.l1_out), args.matrix)
+
+
+def write_l1_sets(report: dict, path: Path, matrix: str) -> None:
+    """L1's chosen sets (nceval.pool.L1_SETS): the most frequent greedy subsets of
+    size L1_SIZE, only when greedy beats the random draws' p90 on held-out r."""
+    result = next((r for r in report["subsets"] if r["k"] == L1_SIZE), None)
+    if result is None:
+        raise SystemExit(f"--l1-out needs k {L1_SIZE} in --k")
+    scores = result["scores"]
+    better = scores["greedy"]["r"] > scores["random"]["r"]["p90"]
+    sets = result["subsets"][:L1_SETS_KEPT] if better else []
+    path.write_text(json.dumps({
+        "_comment": f"written by nceval.clipselect from {Path(matrix).name}: greedy k {L1_SIZE} "
+                    f"held-out r {scores['greedy']['r']:.3f} vs random median "
+                    f"{scores['random']['r']['median']:.3f} (p90 "
+                    f"{scores['random']['r']['p90']:.3f})", "sets": sets}, indent=1) + "\n")
+    print(f"wrote {path}: {len(sets)} sets" + ("" if better else " (greedy did not beat random)"))
 
 
 def main() -> None:
@@ -257,6 +279,7 @@ def main() -> None:
     s.add_argument("--k", default="8,12,16")
     s.add_argument("--seed", type=int, default=7)
     s.add_argument("--out", required=True)
+    s.add_argument("--l1-out", help="also write L1's chosen sets here (eval/clipset/l1_sets.json)")
     s.set_defaults(func=select)
     args = parser.parse_args()
     args.func(args)

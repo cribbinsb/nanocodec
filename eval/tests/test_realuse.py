@@ -129,7 +129,10 @@ def test_adopt_runs_the_three_levels_on_disjoint_draws_without_decoding(pool_wor
     measured = {c for _, c, *_ in main_calls(fake)}
     assert measured == {c.name for level in draw.levels.values() for c in level}
     quick = {c.name for c in draw.levels["quick"]}
-    assert len([c for c in main_calls(fake) if c[1] in quick]) == 24 * 3 * 2  # outer 3 rungs
+    # L1 is single-point: one candidate rung per clip on the anchor's full curve
+    quick_calls = [c for c in main_calls(fake) if c[1] in quick]
+    assert len([c for c in quick_calls if c[0] == "nanocodec-h264@candidate"]) == 24
+    assert len([c for c in quick_calls if c[0] == "nanocodec-h264"]) == 24 * 4
     # evaluation decodes nothing (conformance is checked when a change lands)
     assert result["gate"] == "off" and fake.checks == {PointCheck.NONE}
 

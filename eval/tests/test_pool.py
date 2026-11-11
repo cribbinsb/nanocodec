@@ -166,3 +166,18 @@ def test_encoded_clip_decodes_frame_exact_from_any_start(tmp_path):
         with ClipFrames(encoded, 10, tmp_path / "frames") as frames:
             got = read_all([frames.reader(), frames.reader()])
         assert got == [whole[start * frame:(start + 10) * frame]] * 2, start
+
+
+def test_l1_is_the_chosen_set_and_the_other_levels_avoid_its_families(tmp_path):
+    clips = [Clip(name=f"{cls}{i}", yuv=Path(f"/x/{cls}{i}.yuv"), width=640, height=360,
+                  fps=30.0, frames=600, source_kbps=4000.0, content_class=cls, split="train",
+                  family=f"{cls}{i}", grade="A", dataset=f"d{i % 3}")
+             for cls in ("crowd", "pan", "static") for i in range(6)]
+    sets = tmp_path / "l1_sets.json"
+    sets.write_text(json.dumps({"sets": [["crowd0", "pan0", "static0"]]}))
+    draw = pool.draw(clips, "day", 150, {pool.QUICK: 3, pool.ADOPT: 3, pool.FINAL: None}, sets)
+    assert [c.name for c in draw.levels[pool.QUICK]] == ["crowd0", "pan0", "static0"]
+    others = {c.family for level in (pool.ADOPT, pool.FINAL) for c in draw.levels[level]}
+    assert not others & {"crowd0", "pan0", "static0"} and len(others) == 15
+    sets.write_text(json.dumps({"sets": [["gone"]]}))  # a clip left the pool: drawn instead
+    assert pool.draw(clips, "day", 150, {pool.QUICK: 3}, sets).levels[pool.QUICK][0].name != "gone"

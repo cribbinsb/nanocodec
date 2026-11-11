@@ -1,0 +1,91 @@
+"""Single-point J_real: one ladder rung per clip, priced on the anchor's full curve.
+
+At equal points, one rung on more clips predicts a disjoint clip set's
+full-ladder J better than the full ladder on fewer clips (102 recorded
+screens: r 0.38 / 0.43 vs 0.27 / 0.32 at 8 / 12 points; docs/handoff/
+tuning.md). So the small-change measurements take one point per clip: the
+tuner's trials (nceval.tune_pool), L1 screens and the single-point L3
+(nceval.levels). Each clip's rung is fixed by its position in the set,
+cycled low to high over the clip's legal ladder; the candidate's point is
+turned into an equivalent rate delta on the anchor's full curve per metric
+and averaged as J_real does (jreal.point_quality). The anchor's curves are
+cached, so a run measures one candidate point per clip.
+
+One point per clip cannot see a change of curve shape (better at low rate,
+worse at high). `reshaping` flags a set whose per-clip deltas trend with
+the rung (more than RESHAPE_PCT over the ladder at |t| > RESHAPE_T); the
+callers then measure the full ladder instead.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from . import jreal, realuse
+from .cbr import Family, clip_targets
+from .clips import Clip
+
+FRAMES = realuse.DEFAULT_FRAMES
+LADDER_RUNGS = len(realuse.LADDER_KBPS)
+#: Curve-reshaping guard: J change over the ladder (percent) and its t-value.
+RESHAPE_PCT = 1.0
+RESHAPE_T = 2.5
+
+
+def assign_rungs(clips: list[Clip], offset: int = 0) -> dict[str, int]:
+    """One ladder rung per clip, cycled low to high over the set (strata interleave)."""
+    return {c.name: (i + offset) % len(clip_targets(c, realuse.LADDER_KBPS))
+            for i, c in enumerate(clips)}
+
+
+def single_points(runner: realuse.Runner, anchor: Family, test: Family, clips: list[Clip],
+                  rungs: dict[str, int], frames: int = FRAMES,
+                  budgeted: bool = False) -> dict[str, dict]:
+    """Per clip {"class", "rung", "quality" (= "quality_low", the clip's J for
+    nceval.interval), "noncompliant"}: the test's one rung against the anchor's
+    full (cached) curve. `budgeted` splits a long run into parts (Runner.measure)."""
+    curves = runner.measure(f"{anchor.name} curves", [anchor], clips, frames, None,
+                            budgeted=budgeted)
+    target = lambda c: [clip_targets(c, realuse.LADDER_KBPS)[rungs[c.name]]]
+    tests = runner.measure(f"{test.name} single points", [test], clips, frames, None,
+                           budgeted=budgeted, ladder=target)
+    rows = {}
+    for clip in clips:
+        points = tests[(test.name, clip.name)]
+        if not points:
+            continue
+        rows[clip.name] = {"class": clip.content_class, "rung": rungs[clip.name],
+                           "quality": jreal.point_quality(curves[(anchor.name, clip.name)],
+                                                          points[0]),
+                           "noncompliant": int(jreal.noncompliant(points[0]))}
+        rows[clip.name]["quality_low"] = rows[clip.name]["quality"]
+    return rows
+
+
+def balanced_j(rows: dict[str, dict]) -> float | None:
+    classes: dict[str, list[float]] = {}
+    for row in rows.values():
+        if row["quality"] is not None:
+            classes.setdefault(row["class"], []).append(row["quality"])
+    return sum(sum(v) / len(v) for v in classes.values()) / len(classes) if classes else None
+
+
+def rung_trend(rows: dict[str, dict]) -> tuple[float, float]:
+    """(J change from the lowest to the highest rung, its t-value) by least squares."""
+    pairs = [(r["rung"], r["quality"]) for r in rows.values() if r["quality"] is not None]
+    x = np.array([p[0] for p in pairs], float)
+    y = np.array([p[1] for p in pairs], float)
+    if len(pairs) < 4 or np.ptp(x) == 0:
+        return 0.0, 0.0
+    slope, intercept = np.polyfit(x, y, 1)
+    residual = y - (slope * x + intercept)
+    error = math.sqrt(residual @ residual / (len(x) - 2) / ((x - x.mean()) @ (x - x.mean())))
+    return float(slope * (LADDER_RUNGS - 1)), float(slope / error) if error > 0 else math.inf
+
+
+def reshaping(rows: dict[str, dict]) -> bool:
+    """Whether the per-clip deltas trend with the rung (see the module docstring)."""
+    change, t_value = rung_trend(rows)
+    return abs(change) > RESHAPE_PCT and abs(t_value) > RESHAPE_T

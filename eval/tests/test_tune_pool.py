@@ -4,7 +4,7 @@ import math
 import unittest
 from types import SimpleNamespace
 
-from nceval import jreal, tune_pool
+from nceval import jreal, singlepoint, tune_pool
 
 SPECS = {"a.x": (2.0, 0.0, 64.0), "a.n": (3.0, 0.0, 3.0), "a.z": (0.0, 0.0, 10.0)}
 
@@ -49,7 +49,7 @@ class Space(unittest.TestCase):
 class Estimates(unittest.TestCase):
     def test_rung_trend(self):
         rows = {f"c{i}": {"rung": i % 4, "quality": 0.5 * (i % 4)} for i in range(12)}
-        change, t = tune_pool.rung_trend(rows)
+        change, t = singlepoint.rung_trend(rows)
         self.assertAlmostEqual(change, 1.5)
         self.assertTrue(math.isinf(t) or t > 10)
 

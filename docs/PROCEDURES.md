@@ -174,10 +174,15 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   allows their size are used (`grade.py` above). Anchor and
   candidate share the draw; the result JSON records it (`--rotation KEY`
   reproduces a run, nothing else picks clips). Levels, in one command:
-  L1 quick (24 clips, outer 3 rungs, ~2 min), L2 adopt (48 more, full
-  ladder, ~9 min), L3 final (the other ~75 families, full ladder, in parts
-  under 30 min, NC_GPU_SLOTS raised to 8, ~17 min; measured on a loaded
-  machine, 2026-11-11). Each level reports the class-balanced J, a 90 %
+  L1 quick (the key's chosen set from `eval/clipset/l1_sets.json` once the
+  pool response matrix has produced one, else 24 drawn clips; SINGLE-POINT:
+  one rung per clip priced on the anchor's cached curve), L2 adopt (48 more,
+  full ladder, ~9 min), L3 final (the other ~75 families: single-point for
+  parameter-only changes, the full ladder for code / structural changes and
+  charts; `screen --final-estimator`, `final-check --estimator`). A
+  single-point level whose deltas trend with the rung (the change reshapes
+  the curve) is re-measured on the full ladder (`eval/nceval/singlepoint.py`;
+  owner, 2026-11-11). Each level reports the class-balanced J, a 90 %
   bootstrap interval over clips (resampled within strata) and n. L1/L2 stop
   only a confident loss (lower bound > +0.5 %); L3 adopts when the interval
   favours the candidate (mean < 0, upper bound ≤ +0.3 %, L2+L3 clips

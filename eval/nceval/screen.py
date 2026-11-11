@@ -407,6 +407,10 @@ def main() -> None:
     p.add_argument("--max-level", type=int, choices=(1, 2, 3), default=3,
                    help="--clips adopt: stop after this level (3, the default, is adoption "
                         "evidence; 1-2 rank ideas)")
+    p.add_argument("--final-estimator", choices=("single", "ladder"),
+                   help="--clips adopt: L3 per clip, one rung on the anchor's curve or the "
+                        "full ladder (default: single for a parameter-only change, i.e. "
+                        "one binary; ladder for code changes and anything reshaping the curve)")
     p.add_argument("--rotation",
                    help="--clips adopt: the pool rotation key (default: today's UTC date); "
                         "only to reproduce a recorded run")

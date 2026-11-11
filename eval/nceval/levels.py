@@ -3,14 +3,26 @@
 `nceval.screen` (real mode, `--clips adopt`, the default) runs the levels of
 nceval.pool's draw in order, candidate vs anchor in CBR on the ladder:
 
-    level   clips                                   rungs        measured (loaded machine)
-    quick   24 families, every stratum              outer three  ~2 min
-    adopt   48 more, disjoint                       all four     ~9 min
-    final   every other pool family (one clip each) all four     ~17 min, in parts
+    level   clips                                       per clip
+    quick   L1: the key's chosen set (pool.L1_SETS),    one rung, single-point
+            else 24 drawn families, every stratum
+    adopt   48 more, disjoint                           full ladder
+    final   every other pool family (one clip each)     single-point (parameter-only
+                                                        changes) or full ladder
+
+Single-point (nceval.singlepoint, owner 2026-11-11): one rung per clip,
+priced on the anchor's cached full curve; on recorded screens it predicted
+held-out clips better than the full ladder on a quarter of the clips. A
+single-point level whose per-clip deltas trend with the rung (the change
+reshapes the curve) is re-measured on the full ladder. L3's estimator:
+`--final-estimator` (screen) / `--estimator` (final-check); by default
+single-point when the arms differ only in parameters (one binary, or
+commits with identical crates/), the full ladder for code changes; charts
+and structural changes keep the full ladder.
 
 Each level is decided on its per-clip J deltas (nceval.interval): L1 and L2
 stop only a confidently worse candidate; L3 adopts when the interval
-favours it, judged on L2 and L3's clips together (both full ladder).
+favours it, judged on L2 and L3's clips together.
 `--max-level 2` stops after L2 (ranking ideas; not adoption evidence). The
 draw (rotation key, clips and start frames) is in the result JSON.
 
@@ -36,7 +48,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import buildinfo, interval, jreal, pool
+from . import buildinfo, interval, jreal, pool, singlepoint
 from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
@@ -48,6 +60,9 @@ from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, LADDER_KBPS, Runner, Trac
 from .stages import ALL_FOUR, OUTER_THREE, Stage
 
 RUNGS = {pool.QUICK: OUTER_THREE, pool.ADOPT: ALL_FOUR, pool.FINAL: ALL_FOUR}
+#: Level estimators: one rung per clip on the anchor's curve (nceval.singlepoint),
+#: or the full ladder.
+SINGLE, LADDER, AUTO = "single", "ladder", "auto"
 FINAL_GPU_SLOTS = 8
 GPU_SLOTS_ENV = "NC_GPU_SLOTS"
 #: Levels whose clips L3's adoption interval pools (same full ladder).
@@ -61,7 +76,12 @@ def usable(clip: Clip) -> bool:
 
 def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         args: argparse.Namespace, levels: tuple[str, ...] | None = None) -> dict:
-    """Run the levels in order, stopping at a confident loss; the result fields."""
+    """Run the levels in order, stopping at a confident loss; the result fields.
+
+    L1 is single-point; L3 is single-point when `args.final_estimator` says so
+    (small changes), else the full ladder. A single-point level whose deltas
+    trend with the rung is re-measured on the full ladder (singlepoint.reshaping).
+    """
     levels = levels or pool.LEVELS[:args.max_level]
     frames = int(args.frames)
     draw = pool.draw(pool.load_pool(paths, usable), pool.rotation_key(args.rotation), frames)
@@ -75,11 +95,8 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
             print(f"{level}: no pool families left for this level", flush=True)
             continue
         started = time.monotonic()
-        track = Track(level, draw.levels[level], None, [])
-        stage = Stage(level, None, RUNGS[level], 0.0)
-        run_step(runner, families, [(track, stage)], frames, True, args, early_stop=False,
-                 announce=False)
-        result = track.stages[-1]
+        result = measure_level(runner, families, draw.levels[level], frames, level,
+                               estimator_of(level, args), args)
         rows = result["per_clip"]
         if level == pool.FINAL:
             pooled = {name: row for s in stages if s["stage"] in FINAL_POOLED
@@ -87,17 +104,20 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
             rows = {**pooled, **rows}
             pulse = one_per_class(draw.levels[level])
             add_periodic_pulse(runner, *families, pulse, frames, result["per_clip"], level)
+        if level == pool.FINAL or result["estimator"] == SINGLE:
             result["summary"] = jreal.summarise(result["per_clip"])
             result["verdict"] = jreal.objective(result["summary"], args.dcpu, 0.0, args.k)
         stats = interval.interval(rows, args.dcpu, args.k)
         result["interval"] = stats
         result["decision"] = interval.decide(stats, final=level == pool.FINAL)
         wall = time.monotonic() - started
-        per_level[level] = {"decision": result["decision"], **stats,
-                            "guards": result["verdict"]["guards"], "wall_seconds": round(wall)}
+        per_level[level] = {"decision": result["decision"], "estimator": result["estimator"],
+                            **stats, "guards": result["verdict"]["guards"],
+                            "wall_seconds": round(wall)}
         stages.append(result)
-        print(format_stage(result), flush=True)
-        print(f"{level}: {interval.describe(stats)}"
+        if result["estimator"] == LADDER:
+            print(format_stage(result), flush=True)
+        print(f"{level} ({result['estimator']}): {interval.describe(stats)}"
               + (" (L2+L3 pooled)" if level == pool.FINAL else "")
               + f" -> {result['decision'].upper()} ({wall / 60:.1f} min)"
               + (f"; guards (judge): {'; '.join(result['verdict']['guards'])}"
@@ -110,6 +130,35 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     print(f"levels -> {decision.upper()}", flush=True)
     return {"clips": "adopt", "staged": True, "decision": decision, "levels": per_level,
             "draw": draw.record(), "stages": stages}
+
+
+def estimator_of(level: str, args: argparse.Namespace) -> str:
+    """L1 single-point; L2 full ladder; L3 as `args.final_estimator` (default ladder)."""
+    if level == pool.QUICK:
+        return SINGLE
+    if level == pool.FINAL:
+        return getattr(args, "final_estimator", None) or LADDER
+    return LADDER
+
+
+def measure_level(runner: Runner, families: tuple[Family, Family], clips: list[Clip],
+                  frames: int, level: str, estimator: str, args: argparse.Namespace) -> dict:
+    """One level's per-clip rows ({"stage", "estimator", "per_clip", ...})."""
+    if estimator == SINGLE:
+        rows = singlepoint.single_points(runner, *families, clips,
+                                         singlepoint.assign_rungs(clips), frames,
+                                         budgeted=True)
+        change, t_value = singlepoint.rung_trend(rows)
+        if not singlepoint.reshaping(rows):
+            return {"stage": level, "estimator": SINGLE, "per_clip": rows,
+                    "rung_trend": [change, t_value]}
+        print(f"{level}: single-point deltas trend with the rung ({change:+.2f}% over the "
+              f"ladder, t {t_value:+.1f}): the change reshapes the curve, full ladder",
+              flush=True)
+    track = Track(level, clips, None, [])
+    run_step(runner, families, [(track, Stage(level, None, RUNGS[level], 0.0))], frames, True,
+             args, early_stop=False, announce=False)
+    return {**track.stages[-1], "estimator": LADDER}
 
 
 # --- final-check: two builds on the day's L3 -------------------------------------------
@@ -188,6 +237,19 @@ def same_code(old_commit: str, new_commit: str) -> bool:
                == git(repo, "rev-parse", f"{new_commit}:{part}") for part in CODE_INPUTS)
 
 
+def final_estimator(choice: str, old_commit: str, new_commit: str) -> str:
+    """The L3 estimator: `choice`, or for "auto" single-point when only presets differ
+    (a parameter-only change: the encoder's sources are identical), else the ladder."""
+    if choice != AUTO:
+        return choice
+    if not (old_commit and new_commit):
+        return LADDER
+    repo = Path(__file__).resolve().parents[2]
+    same = git(repo, "rev-parse", f"{old_commit}:crates") == \
+        git(repo, "rev-parse", f"{new_commit}:crates")
+    return SINGLE if same else LADDER
+
+
 def no_change_reason(old: tuple[Path, str], new: tuple[Path, str]) -> str | None:
     """Why the two arms cannot differ (None: they can); SystemExit when the arms'
     binaries are byte-identical although their code differs (a stale build)."""
@@ -221,6 +283,9 @@ def final_check(args: argparse.Namespace) -> dict:
               "new_commit": new_commit, "preset": args.preset, "codecs": {},
               "build_info": {"old": buildinfo.check(old, "old", measured=False),
                              "new": buildinfo.check(new, "new", measured=False)}}
+    estimator = final_estimator(args.estimator, old_commit, new_commit)
+    report["estimator"] = estimator
+    print(f"L3 estimator: {estimator}", flush=True)
     unchanged = no_change_reason(*arms)
     if unchanged:
         print(unchanged, flush=True)
@@ -235,7 +300,8 @@ def final_check(args: argparse.Namespace) -> dict:
         runner = Runner(paths, GatePolicy(EVALUATION_GATE.value), args.workers, args.over_budget)
         screen_args = argparse.Namespace(frames=args.frames, rotation=args.rotation,
                                          max_level=len(pool.LEVELS), dcpu=None,
-                                         k=jreal.K_CPU, all_stages=False)
+                                         k=jreal.K_CPU, all_stages=False,
+                                         final_estimator=estimator)
         print(f"== {codec.value}: {args.old} -> {args.new}", flush=True)
         report["codecs"][codec.value] = run(runner, (anchor, test), paths, screen_args,
                                             (pool.FINAL,))
@@ -255,6 +321,10 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     f.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     f.add_argument("--over-budget", action="store_true")
+    f.add_argument("--estimator", choices=(AUTO, SINGLE, LADDER), default=AUTO,
+                   help="L3 per clip: single (one rung on the anchor's curve; small changes), "
+                        "ladder (full ladder; structural changes, charts) or auto (single "
+                        "when only presets differ)")
     f.add_argument("--json", help="also write the report here")
     args = parser.parse_args(argv)
     report = final_check(args)

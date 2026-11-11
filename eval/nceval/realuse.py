@@ -564,6 +564,10 @@ def screen(args: argparse.Namespace) -> dict:
     runner = Runner(paths, gate, args.workers, args.over_budget)
     if args.clips == ADOPT:
         from . import levels  # the pool levels build on this module's runner
+        # L3 per clip: single-point for a parameter-only change (one binary), the
+        # full ladder for a code change, unless --final-estimator says.
+        args.final_estimator = getattr(args, "final_estimator", None) or (
+            levels.SINGLE if binary == anchor_binary else levels.LADDER)
         return {"mode": "real", "codec": codec.value, "binary": str(binary),
                 "params": args.param, "anchor_binary": str(anchor_binary),
                 "anchor_params": args.anchor_param, "frames": args.frames,

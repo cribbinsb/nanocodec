@@ -66,8 +66,9 @@ flicker and pulse guards are full-curve terms left to L3.
 Finalists: the top FINALISTS of the front by J + k * dCPU (k: --k, J_real's
 K_CPU by default; 0.1 for Default quality arms), among those that beat the
 preset on it (score < 0), get a Jetson cost
-(nceval.jetson; 2:1 over x86) and L3 (nceval.levels, full ladder, candidate
-vs preset, J with that combined dCPU); only BETTER passes. Nothing lands
+(nceval.jetson; 2:1 over x86) and L3 (nceval.levels, single-point over the
+whole disjoint L3 pool, escalated to the full ladder when the change reshapes
+the curve; candidate vs preset, J with that combined dCPU); only BETTER passes. Nothing lands
 automatically: `write-presets` writes candidate preset files and a report
 (front plot, finalist table with the overfit gap) for review.
 
@@ -101,7 +102,9 @@ import numpy as np
 import optuna
 
 from . import interval, jetson, jreal, levels, pool, realuse, slots
-from .cbr import DEFAULT_INTRA_PERIOD, Family, clip_targets
+from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, rung_trend,
+                          single_points)
+from .cbr import DEFAULT_INTRA_PERIOD, Family
 from .clips import Clip
 from .codecs import Codec
 from .config import load_paths
@@ -126,9 +129,6 @@ EDGE_FRACTION = 0.1
 RECHECK_EVERY = 25
 #: Re-check: a gain that shrinks by more than this share is dropped.
 RECHECK_SHRINK = 0.5
-#: Curve-reshaping guard: J change over the ladder (percent) and its t-value.
-RESHAPE_PCT = 1.0
-RESHAPE_T = 2.5
 #: L3 gains under this share of the trial gains mark a study distrusted.
 TRUST_GAIN_SHARE = 0.5
 #: Agreement: a move smaller than this share of the domain width is no move.
@@ -140,7 +140,6 @@ JETSON_WEIGHT = 2.0
 TPE_STARTUP_TRIALS = 10
 #: Share of the parameters each start-up trial moves (sparse_moves).
 SPARSE_SHARE = 1 / 3
-LADDER_RUNGS = len(realuse.LADDER_KBPS)
 FIDELITY_ATTR = "fidelity"
 CONSTRAINT_ATTR = "constraint"
 FULL, LADDER, STOPPED = 2, "ladder", 1
@@ -272,12 +271,6 @@ def draw_sets(key: str, half: str) -> tuple[list[Clip], list[Clip]]:
     return mine[:TRIAL_CLIPS], other
 
 
-def assign_rungs(clips: list[Clip], offset: int = 0) -> dict[str, int]:
-    """One ladder rung per clip, cycled low to high over the set (strata interleave)."""
-    return {c.name: (i + offset) % len(clip_targets(c, realuse.LADDER_KBPS))
-            for i, c in enumerate(clips)}
-
-
 def clip_record(clips: list[Clip]) -> list[dict]:
     return [{"clip": c.name, "start_frame": c.start_frame, "class": c.content_class}
             for c in clips]
@@ -304,48 +297,6 @@ def family(codec: Codec, binary: Path, values: dict[str, float], name: str) -> F
 
 def settings_label(values: dict[str, float]) -> str:
     return hashlib.sha256(" ".join(param_pairs(values)).encode()).hexdigest()[:12]
-
-
-def single_points(runner: realuse.Runner, anchor: Family, test: Family, clips: list[Clip],
-                  rungs: dict[str, int]) -> dict[str, dict]:
-    """Per clip {"class", "quality", "rung", "noncompliant"}: the test's one rung
-    against the anchor's full (cached) curve."""
-    curves = runner.measure(f"tune {test.name}", [anchor], clips, FRAMES, None, budgeted=False)
-    jobs = runner.points([test], clips, FRAMES, None,
-                         ladder=lambda c: [clip_targets(c, realuse.LADDER_KBPS)[rungs[c.name]]])
-    tests = runner.curves(jobs, runner.run_jobs(jobs))
-    rows = {}
-    for clip in clips:
-        points = tests[(test.name, clip.name)]
-        if not points:
-            continue
-        rows[clip.name] = {"class": clip.content_class, "rung": rungs[clip.name],
-                           "quality": jreal.point_quality(curves[(anchor.name, clip.name)],
-                                                          points[0]),
-                           "noncompliant": int(jreal.noncompliant(points[0]))}
-        rows[clip.name]["quality_low"] = rows[clip.name]["quality"]  # interval's clip J
-    return rows
-
-
-def balanced_j(rows: dict[str, dict]) -> float | None:
-    classes: dict[str, list[float]] = {}
-    for row in rows.values():
-        if row["quality"] is not None:
-            classes.setdefault(row["class"], []).append(row["quality"])
-    return sum(sum(v) / len(v) for v in classes.values()) / len(classes) if classes else None
-
-
-def rung_trend(rows: dict[str, dict]) -> tuple[float, float]:
-    """(J change from the lowest to the highest rung, its t-value) by least squares."""
-    pairs = [(r["rung"], r["quality"]) for r in rows.values() if r["quality"] is not None]
-    x = np.array([p[0] for p in pairs], float)
-    y = np.array([p[1] for p in pairs], float)
-    if len(pairs) < 4 or np.ptp(x) == 0:
-        return 0.0, 0.0
-    slope, intercept = np.polyfit(x, y, 1)
-    residual = y - (slope * x + intercept)
-    error = math.sqrt(residual @ residual / (len(x) - 2) / ((x - x.mean()) @ (x - x.mean())))
-    return float(slope * (LADDER_RUNGS - 1)), float(slope / error) if error > 0 else math.inf
 
 
 def class_constraints(rows: dict[str, dict]) -> list[float]:
@@ -614,14 +565,15 @@ def jetson_ratios(commit: str, codec: Codec, preset: dict[str, float],
 
 def l3_check(setting: Study, values: dict[str, float], label: str, x86_ratio: float,
              jetson_ratio: float | None, workers: int) -> dict:
-    """L3 of the study's draw for one candidate (full ladder, J with the combined dCPU)."""
+    """L3 of the study's draw for one candidate: single-point (a parameter-only change;
+    the full ladder if it reshapes the curve), J with the combined dCPU."""
     x86 = 100 * (x86_ratio - 1)
     jet = None if jetson_ratio is None else 100 * (jetson_ratio - 1)
     dcpu = x86 if jet is None else (JETSON_WEIGHT * jet + x86) / (JETSON_WEIGHT + 1)
     test = family(setting.codec, setting.binary, values, f"nanocodec-{setting.codec.value}@{label}")
     check_args = argparse.Namespace(frames=FRAMES, rotation=setting.study.user_attrs["rotation"],
                                     max_level=len(pool.LEVELS), dcpu=dcpu, k=setting.k,
-                                    all_stages=False)
+                                    all_stages=False, final_estimator=levels.SINGLE)
     print(f"== {label}: dCPU x86 {x86:+.1f}%" + (f", Jetson {jet:+.1f}%" if jet is not None
                                                   else "") + "; L3", flush=True)
     level = levels.run(setting.runner(workers), (setting.anchor, test), load_paths(),

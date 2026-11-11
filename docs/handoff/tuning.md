@@ -40,7 +40,9 @@ python3 -m nceval.tune agree --studies X-a,X-b        # two --half a/b studies o
 - **Finalists:** top 5 of the front by J + k dCPU (`--k`, 0.6; 0.1 for
   Default quality arms): Jetson cycles (`nceval.jetson`, jperf on the cost
   clips under the timing lock; build shared with chart refresh), then L3 of the
-  study's draw (full ladder, J with dCPU = (2 Jetson + x86) / 3). Only BETTER
+  study's draw, single-point (one rung per clip over the whole disjoint L3
+  pool; the full ladder if the change reshapes the curve), J with dCPU =
+  (2 Jetson + x86) / 3. Only BETTER
   passes. The report gives each finalist's trial J vs L3 J (the overfit gap);
   a study whose L3 gains are under half its trial gains is DISTRUSTED.
 - **Output:** `write-presets` writes `presets/candidates/<preset>-<study>-tN.toml`
@@ -102,9 +104,14 @@ AV1 Fast, 15 parameters (`eval/tune_spaces/av1-fast.txt`), 20 trials, on
   parameters each (`sparse_moves`).
 - Not run to the end: L3 of a finalist (79 clips in 7 parts, ~26 min a part on
   this load); the Jetson cost and the L3 start were exercised.
-- L1 screens still use the full ladder: switching them to single points is
-  offered, not done, since it changes every agent's screen statistics and needs
-  its own check against recorded L1 runs.
+- Since then (coordinator, 2026-11-11): L1 screens are single-point, and L3 is
+  single-point for parameter-only changes (`nceval.levels`, PROCEDURES). L1's
+  chosen sets wait for the pool response matrix: the screen-history greedy
+  sets cannot be used, since about half their clips (bodycam_bc1,
+  crowd_mot17_09, static_cam22, ...) are not in the graded pool. When
+  `tools/dev/clipselect_overnight.sh` finishes, run `nceval.clipselect select
+  --matrix ... --k 8,12,16 --l1-out eval/clipset/l1_sets.json` (it writes sets
+  only if greedy beats random draws' p90) and land the file.
 
 ## Archive: the legacy protocol (`tune search-legacy`)
 

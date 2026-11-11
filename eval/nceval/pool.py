@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import json
 import os
 import random
 from collections.abc import Callable
@@ -68,6 +69,10 @@ LEVELS = (QUICK, ADOPT, FINAL)
 #: (~17 min); a bigger pool (eval/clipset/pool.json) lengthens L3 towards 30.
 LEVEL_SIZES = {QUICK: 24, ADOPT: 48, FINAL: None}
 ROTATION_ENV = "NC_POOL_ROTATION"
+#: L1's chosen clip sets (nceval.clipselect: the clips whose mean best predicts
+#: the pool's J on measured responses), used one per rotation key in turn.
+#: While it lists none, L1 is drawn like the other levels.
+L1_SETS = Path(__file__).resolve().parents[1] / "clipset" / "l1_sets.json"
 
 
 def rotation_key(override: str | None = None) -> str:
@@ -134,15 +139,29 @@ class Draw:
                            for level, clips in self.levels.items()}}
 
 
+def chosen_quick(pool: list[Clip], key: str, path: Path = L1_SETS) -> list[Clip] | None:
+    """L1's chosen set for `key` (the sets in turn, by the key's hash), or None when
+    no set is recorded or one of its clips has left the pool."""
+    sets = json.loads(path.read_text())["sets"] if path.exists() else []
+    if not sets:
+        return None
+    by_name = {c.name: c for c in pool}
+    names = sets[_seed("quick", key) % len(sets)]
+    return [by_name[n] for n in names] if all(n in by_name for n in names) else None
+
+
 def draw(pool: list[Clip], key: str, frames: int,
-         sizes: dict[str, int | None] = LEVEL_SIZES) -> Draw:
+         sizes: dict[str, int | None] = LEVEL_SIZES, l1_sets: Path = L1_SETS) -> Draw:
     """The levels of rotation `key`: stratified, family-disjoint, rotated starts.
 
     Families are shuffled within each stratum by the key and dealt
     round-robin over their datasets; each level takes families from the
     strata in turn (so every stratum is in every level
     that has room), one clip per family (the family's forms rotate too).
+    When L1 has chosen sets (chosen_quick), L1 is the key's set and the
+    other levels are dealt from the remaining families.
     """
+    quick = chosen_quick(pool, key, l1_sets)
     rng = random.Random(_seed("draw", key))
     families: dict[str, dict[str, list[Clip]]] = {s: {} for s in STRATA}
     for clip in pool:
@@ -154,9 +173,12 @@ def draw(pool: list[Clip], key: str, frames: int,
         order = spread_datasets(order, {f: members[f][0].dataset for f in order})
         queues[name] = [(family, rng.choice(sorted(members[family], key=lambda c: c.name)))
                         for family in order]
-    used: set[str] = set()
+    used = {c.family for c in quick or ()}
     levels: dict[str, list[Clip]] = {}
     for level, size in sizes.items():
+        if level == QUICK and quick is not None:
+            levels[level] = [rotated(c, key, frames) for c in quick]
+            continue
         chosen: list[Clip] = []
         while size is None or len(chosen) < size:
             took = False
