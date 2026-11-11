@@ -2198,6 +2198,9 @@ fn copy_square(
     }
 }
 
+/// One `N`x`N` copy through `nc_dsp::copy_square`: a single range check,
+/// then one fixed-size row move per row (the per-row slice checks here
+/// cost about as much as the copies; HEVC Faster x86 callgrind).
 #[inline]
 fn copy_prediction<const N: usize>(
     out: &mut PlaneViewMut<'_>,
@@ -2206,13 +2209,8 @@ fn copy_prediction<const N: usize>(
     pred: &[u8],
     stride: usize,
 ) {
-    let out_stride = out.stride();
-    let dst = block_mut::<N>(out, x, y);
-    let src = &pred[..(N - 1) * stride + N];
-    for row in 0..N {
-        dst[row * out_stride..row * out_stride + N]
-            .copy_from_slice(&src[row * stride..row * stride + N]);
-    }
+    let mut dst = out.sub_view_mut(x, y, N, N).expect("block inside the view");
+    nc_dsp::copy_square::<N>(&mut dst, pred, stride);
 }
 
 /// `clamp(prediction + residual)` into the `n`x`n` block at `(x, y)` of
