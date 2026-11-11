@@ -112,6 +112,48 @@ guard); the cost is CPU, not quality: x86 tune cost +0.8% (fixed QP; the
 +1.0% (crowd / bodycam, CBR 300). A marginal loss, so it stays on (one
 backend path); if AV2 Fast needs the CPU back, gate it per preset.
 
+### Depth removal scale (branch `av2-ahead`, 2026-11-11)
+
+Chart5 per clip, AV2 vs AV1 Default (paired, BD %, PSNR-YUV / VMAF v1 /
+MS-SSIM): AV2 wins MS-SSIM on 10 of 11 VAL clips but loses PSNR-YUV and
+VMAF on crowd (+4.7/+6.6, +8.6/+10.4), pan_bdd (+10.2/+8.0), lowlight
+PSNR-YUV (+5.4, +9.2) and homes390 VMAF (+24.1, low rungs).
+
+Landed: `planner.depth_removal_qp_scale` 1 (engine 2) in the AV2 Default;
+AV2 Fast pins 2. SVT's thresholds scale with the headroom below the top
+quantizer; on AV2's qindex scale that headroom is larger than AV1's at
+the same step, so removal fired too often. J_real k 0.1 vs 2:
+
+| stage | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | notes |
+|---|---|---|---|---|---|
+| proxy-6 | -0.8% | | | | ambiguous |
+| TRAIN 18 | **-0.7% BETTER** (full -0.9 / low -0.5) | -1.2% | -1.2% | -0.3% | crowd -2.0, lowlight -1.9; worst clip static_meva_hospital +1.2/+1.9 |
+| VAL 11 (full gate) | **-1.2%** (full -1.4 / low -0.9), no guard | -1.4% | -2.5% | -0.3% | worst static_london_bus +1.9/+1.5; airport -1.1/-1.3 |
+
+x86 callgrind 31 f CBR 600: crowd +0.59%, bodycam_bc1 +0.38%, static_cam22
+-0.86%. Long GOP (one key, 600 f, Y per 200 f): long_crowd_mot20_02 300
+kbps +0.07/+0.05/+0.04 dB; long_static_chirla 150 kbps +0.01/-0.14/+0.03.
+
+Probes (proxy-4 60 f, J_real; "VAL4" = airport, lowlight_pp22_049,
+homes390, crowd_mot20_06 at 150 f; both vs the Default):
+- the gate `depth_removal_min_quantizer` 1 (removal off): proxy-4 -1.5%,
+  VAL4 -0.4% with the static guard (homes390 MS-SSIM +7.7%, low +3.9);
+  0.7 and 0.8 are the same streams on VAL4 (no rung reaches qindex 179).
+- scale 0.5: proxy-4 -1.3%, VAL4 -1.3% (airport worst-1% VMAF +10%);
+  0.25: VAL4 -0.4%. Scale 1 is the safe middle.
+- a per-child new-vector charge in the planner (children whose vector
+  differs from the parent's pay N extra bits; prototype, removed): with
+  the gate off, 6 bits -0.1%, 12 bits +1.6%; alone 8 bits +1.6%. The AV2
+  planner under-splits, it does not over-split.
+- `av2.lambda_per_step_squared` 0.115: proxy-4 -0.6%, VAL4 +0.6% (homes390
+  +6.0/+5.2, the static guard again); with the gate off +0.2%.
+- no gain: `av2.coeff_trim` 0 (+1.3%, VMAF v1 worse too), inter rounding
+  48 (-0.3%, worst-1% Y guard), `decision.intra_directional` 1 (+0.5%; with
+  `p_intra_modes` 3 +0.5%), `decision.intra_test_dc` 0 (+0.1%),
+  `chroma_delta_gap_slope` 0 (+2.4%, pan guard), trellis λ 0.8 (+0.8%).
+- CPU arms (quality only): `decision.refine_cheap_vector` 0 +0.4%,
+  `decision.exact_rank_margin` 1.1 +0.1%.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate

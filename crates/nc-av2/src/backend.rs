@@ -739,6 +739,19 @@ impl CodecBackend for Av2Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 5.0),
         ("rate.cadence_motion_gate", 1.0),
+        // Depth removal at half the engine's threshold scale (SVT
+        // `qp_scale_factor`): the scale grows with the headroom below the
+        // top quantizer, and AV2's coarser qindex scale (step doubling every
+        // 24) leaves more headroom than AV1 at the same step, so at 2 the
+        // planner dropped 16x16 children that pay on moving and noisy
+        // content. J_real (k 0.1) vs 2: TRAIN (18 clips) BETTER -0.7% (full
+        // -0.9 / low -0.5; crowd -2.0, lowlight -1.9, worst-1% Y -1.3%),
+        // no guard; VAL (11 clips, full gate) -1.2% (VMAF v1 -2.5%), no
+        // guard. x86 instructions -0.9..+0.6%; long GOP without drift
+        // (docs/handoff/av2.md "Depth removal scale"). Switching removal
+        // off below a quantizer gate instead (0.5..1) lost the static class
+        // guard on `static_otw_homes390` at low rates.
+        ("planner.depth_removal_qp_scale", 1.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see

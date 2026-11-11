@@ -36,3 +36,6 @@ av2.cdef = 1
 # the split inter layout (p_tx_split 0: +1.7% for -3.4%, pan guard) and the
 # key-frame intra search (cut to AV1 Fast's breadth: worst-1% NEG and
 # static classes, J_real +3% against AV1 Fast).
+# The Default's depth removal at threshold scale 1 (finer partitions on
+# moving content) is a Default quality arm; Fast keeps the engine's 2.
+planner.depth_removal_qp_scale = 2
