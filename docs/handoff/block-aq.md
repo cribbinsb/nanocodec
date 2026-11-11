@@ -102,6 +102,51 @@ as a parameter.
 
 Verdict: keep the persistence term off; the block-QP plumbing stays.
 
+## Re-screen under the corrected score (2026-11-11)
+
+J_real = PSNR-YUV, VMAF v1, MS-SSIM in thirds, every frame. `--clips adopt`,
+Default, k 0.1. Every arm was WORSE at proxy-6 and stopped early, nearly
+always on `bodycam_antare_0815` (the first clip measured), so the figures
+are one or two clips, not class-balanced:
+
+| lever | AV1 | H.264 |
+|---|---|---|
+| `rate.aq_strength` 0.25 / 0.5 | +8.5% / +11.4% | +5.0% / +5.8% |
+| `persist.strength` 1 / 2 | +7.7% / +3.8% | +6.1% / +4.7% |
+| aq 0.25 + persist 1 | +10.5% | +9.1% |
+| variance boost 0.5 / 1 / 2 (threshold 64) | +9.5% / +13.2% / +17.8% | +13.0% / +22.5% / +31.1% |
+| variance boost 1, threshold 16 | +10.9% | +17.6% |
+| reuse forecast 1 / 2 | +6.6% / +6.7% | +6.2% / +4.2% |
+
+`static_cam22` is the only clip that gains (persist 2: AV1 -3.8%, H.264
+-2.2%; forecast 2, H.264: -1.9%); bodycam loses 5-15% on every lever. The
+plumbing is not the cost: `aq_strength` 0.01 is +0.2% on bodycam. Probe
+(AV1, bodycam, 400 kbps): aq 0.25 is -0.17 dB PSNR-Y at equal rate; boost
+0.5 raises the key qindex 67 -> 82 to pay for the flat cells it refines,
+-0.09 dB. Variance-led reallocation moves bits away from what PSNR, VMAF
+v1 and MS-SSIM reward on this content.
+
+- **Variance boost** (`rate.aq_boost`, one-sided, SVT-style: finer by
+  `strength · (log2 threshold - log2 variance)` below
+  `rate.aq_boost_variance`, never coarser): branch `aq-rescreen`, not
+  landed.
+- **Reuse forecast** (`persist.forecast`, `reuse_forecast.rs` on branch
+  `aq-rescreen`, not landed): measured reuse is mbtree's one-step
+  propagation (each cell of frame t sends `intra · (1 - inter/intra)` back
+  along its vector, by area); history is its motion-compensated moving
+  average (0.75); the forecast is linear in the history and its 3x3 mean
+  and max (motion, motion change, variance and the persistence signal fit
+  to negligible weights); offset `strength · log2(1 - f)`, f <= 0.9. Fit on
+  TRAIN, 60 frames per clip (`tools/dev/reuse_forecast_fit.py` on that
+  branch, source-domain motion): VAL pooled correlation with measured reuse
+  0.49, history alone 0.43, the persistence signal 0.25 (per clip 0.19 to
+  0.65; bodycam lowest). A better predictor of reuse, but the J_real
+  result is no better than persistence: the bodycam loss does not come from
+  a poor reuse signal.
+
+Verdict: all variance and temporal AQ terms stay off for every codec (no
+cross-codec port: none wins on AV1 or H.264).
+
 ## VP9: segment quantizers
 
 `nc-vp9/src/block_qp.rs`: no per-block delta exists, so offsets ride on
