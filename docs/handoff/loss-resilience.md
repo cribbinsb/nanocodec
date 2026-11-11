@@ -83,17 +83,24 @@ python3 -m nceval.losssim table matrix|ltr|startup   (Markdown tables)
    VP9 practice). The session's `transport` receiver uses it for every
    codec; with it no codec ever showed a mismatching frame (below).
 
-Not fixed (receivers must use the dependency signal; possible encoder
-work, measured below):
+5. **Decoders now detect a loss from the stream itself** (H.264, HEVC,
+   AV1; standard syntax only, see "In-band loss detection" below), so a
+   browser receiver without the transport's dependency signal never shows
+   a picture predicted from the wrong reference.
+6. **One per-frame outcome everywhere** (`nc_common::outcome`): decoded,
+   or frozen with a reason (`MissingReference`, `MissingKey`, `Corrupt`)
+   and the frame to name in the loss report; see "Decoder outcomes".
 
-- **Bitstream-only detection is incomplete even for H.264/HEVC.** A lost
-  IDR: the next P picture restarts `frame_num` / POC and can name the
-  previous IDR's picture, which the receiver still holds. H.264 with LTR:
-  a lost long-term mark (MMCO 6) leaves the old long-term picture under
-  `LongTermFrameIdx` 0, and frames that predict from the new mark through
-  it decode from the old one. Fix would be deferred marking (keep the mark
-  short-term, convert it with MMCO 3 at the next T0 frame), so a lost mark
-  becomes a "non-existing" frame.
+Not fixed:
+
+- **VP9 and AV2 need the transport's dependency signal.** VP9 has no
+  frame numbers at all; AV2 (AVM v1.0.0) dropped AV1's
+  `frame_id_numbers_present_flag` and only numbers key frames
+  (`long_term_id`, for RAS frames). An order-hint gap in AV2 shows that a
+  frame was lost but not which slots it refreshed, so refusing on it would
+  also refuse every LTR recovery frame. Their decoders report what the
+  stream shows (missing key, empty slot, corrupt data); a lost inter frame
+  goes unnoticed in band.
 - **One LTR slot.** A new mark replaces the acknowledged LTR, so for one
   round trip after every mark a loss can only be repaired by a key (see
   the LTR-interval sweep). Two alternating LTR slots would remove that
@@ -119,11 +126,126 @@ loss. Results `work/losssim/checks.json`. All pass:
   repair key was lost too (375 ms at 100 ms RTT). With 300 ms RTT and 20%
   feedback loss: 709 ms worst, no storms.
 
-Bitstream-only receiver (`--receiver bitstream`, burst5, 3 clips, LTR on /
-off): HEVC 0 / 2 mismatching frames (lost IDR), H.264 9 / 2 (lost LTR
-mark, lost IDR), AV1 14 / 9, VP9 8 / 5, AV2 4 / 10 (no frame numbers; the
-rest of their undecodable frames errored). So the dependency signal is
-required for every codec; the browser player must carry it too.
+Bitstream-only receiver, before the in-band detection below
+(`--receiver bitstream`, burst5, 3 clips, LTR on / off): HEVC 0 / 2
+mismatching frames (lost IDR), H.264 9 / 2 (lost LTR mark, lost IDR), AV1
+14 / 9, VP9 8 / 5, AV2 4 / 10. Now see "In-band loss detection".
+
+## In-band loss detection (2026-11-11)
+
+Branch `loss-detect`. Each decoder refuses (`MissingReference`) a frame
+whose reference it does not hold, from standard syntax only:
+
+- **AV1:** the sequence header sets `frame_id_numbers_present_flag`
+  (`delta_frame_id_length` 8, `idLen` 9). Every frame codes
+  `current_frame_id`, every reference `delta_frame_id_minus_1`; the
+  decoder checks the expected id against the slot's `RefFrameId` (§5.9.2,
+  §6.8.2), keeps `RefValid` (`mark_ref_frames`, §7.20) and checks
+  `display_frame_id`. dav1d and libaom check the same ids, so they refuse
+  the same frames. References are bounded to 256 frames back
+  (`nc_encoder::MAX_REFERENCE_AGE`; the LTR policy re-marks before that
+  and does not recover from an older LTR).
+- **HEVC:** key frames after the first are CRA pictures with an empty
+  RPS (IDR only when the VPS/SPS change), so POC keeps counting: after a
+  lost key the next pictures name its POC, which the receiver lacks
+  (§8.3.2 "no reference picture"). Before, a POC restart at an IDR named
+  POC 0..n pictures the receiver still held.
+- **H.264:** `frame_num` is 8 bits (was 4); gaps are inferred even where
+  the SPS does not allow them (an unintentional loss, §8.2.5.2); a
+  repeated `frame_num` is a wrapped loss (a lost IDR after a picture with
+  `frame_num` 1); the long-term index alternates from mark to mark
+  (MMCO 2 + 4 + 6), so a lost mark leaves the new index empty instead of
+  the old LTR answering for it; marks use indices 1 and 2, index 0 is the
+  IDR's alone, and a gap through `frame_num` 0 (a lost IDR) drops it
+  (`max_num_ref_frames` +1 so `MaxLongTermFrameIdx` 2 is allowed); a list modification naming nothing is a
+  missing reference. Residual: an IDR lost right after a picture with
+  `frame_num` 0 (1 in 256), and two consecutive lost marks before a key.
+- **All decoders:** pictures before the first key (lost key or parameter
+  sets) are `MissingKey`; malformed data stays `Corrupt`. HEVC no longer
+  finishes a picture whose slice failed (it entered the DPB and later
+  pictures decoded from it); a failed AV1 unit changes nothing.
+- The losssim receiver reports a refused frame as lost when no loss
+  report is pending (`lossloop.py`), so feedback works without the
+  transport signal.
+
+Signalling cost, fixed QP, crowd 720p, 150 frames, keys every 2 s: AV1
++62 bits per frame (65 per inter frame: `idLen` + 7 x 8-bit deltas; +0.07%
+at 2.9 Mbit/s, about +1.5 kbit/s or 0.25% at 600 kbit/s 24 fps); H.264 +6
+bytes in total (the 4 extra `frame_num` bits mostly fall into the CABAC
+alignment); HEVC +3 bytes (CRA POC and empty RPS). Streams decode
+bit-exactly with dav1d, aomdec and ffmpeg (and the landing conformance
+check: JM, HM).
+
+**Bitstream receiver vs transport receiver** (`python3 -m nceval.losssim
+detect`, `work/losssim/detect.jsonl`; H.264 rows from the final binary,
+`detect-h264.jsonl`): Default, flat, burst5 and uniform5, one-way 25 and
+100 ms, 3 clips, 150 frames, 600 kbit/s; 12 runs per row. "Corrupt":
+frames the decoder rejected as malformed (VP9/AV2 decoding from wrong
+references run into invalid syntax).
+
+| codec | LTR | receiver | PSNR-YUV | VMAF v1 | frozen % | resp. keys | recovery frames | mismatching frames | corrupt |
+|---|---|---|---|---|---|---|---|---|---|
+| h264 | off | bitstream | 30.03 | 54.0 | 24.0 | 9.6 | 0.0 | 0 | 0 |
+| h264 | off | transport | 30.03 | 54.0 | 24.0 | 9.6 | 0.0 | 0 | 0 |
+| h264 | 15 | bitstream | 30.75 | 57.7 | 23.6 | 3.5 | 5.4 | 0 | 0 |
+| h264 | 15 | transport | 30.75 | 57.7 | 23.6 | 3.5 | 5.4 | 0 | 0 |
+| hevc | off | bitstream | 30.80 | 58.3 | 25.5 | 10.2 | 0.0 | 0 | 0 |
+| hevc | off | transport | 30.80 | 58.3 | 25.5 | 10.2 | 0.0 | 0 | 0 |
+| hevc | 15 | bitstream | 31.35 | 61.3 | 24.8 | 3.1 | 6.4 | 0 | 0 |
+| hevc | 15 | transport | 31.35 | 61.3 | 24.8 | 3.1 | 6.4 | 0 | 0 |
+| av1 | off | bitstream | 31.42 | 59.9 | 25.7 | 10.6 | 0.0 | 0 | 0 |
+| av1 | off | transport | 31.42 | 59.9 | 25.7 | 10.6 | 0.0 | 0 | 0 |
+| av1 | 15 | bitstream | 31.85 | 62.0 | 24.3 | 5.3 | 4.3 | 0 | 0 |
+| av1 | 15 | transport | 31.85 | 62.0 | 24.3 | 5.3 | 4.3 | 0 | 0 |
+| vp9 | off | bitstream | 30.70 | 55.2 | 25.4 | 10.6 | 0.0 | 29 | 233 |
+| vp9 | off | transport | 30.82 | 56.1 | 25.4 | 10.6 | 0.0 | 0 | 0 |
+| vp9 | 15 | bitstream | 31.12 | 57.1 | 24.9 | 4.8 | 5.2 | 44 | 208 |
+| vp9 | 15 | transport | 31.32 | 58.4 | 24.9 | 4.8 | 5.2 | 0 | 0 |
+| av2 | off | bitstream | 31.57 | 60.7 | 24.9 | 10.2 | 0.0 | 112 | 142 |
+| av2 | off | transport | 31.53 | 60.6 | 24.9 | 10.2 | 0.0 | 0 | 0 |
+| av2 | 15 | bitstream | 31.97 | 63.1 | 25.3 | 4.7 | 4.8 | 65 | 200 |
+| av2 | 15 | transport | 31.92 | 63.0 | 25.3 | 4.7 | 4.8 | 0 | 0 |
+
+H.264, HEVC and AV1 with the stream alone now equal the transport
+receiver in every statistic, with no mismatching frame. VP9 and AV2 show
+wrong pictures after a loss without the transport signal (as expected:
+no in-band syntax). The first H.264 pass still had 36 mismatching frames
+(a lost key in an adaptive-layered stream with LTR: the T0 picture after
+it named long-term index 0, still the receiver's previous IDR); fixed by
+reserving index 0 for the IDR and dropping it on a gap through
+`frame_num` 0.
+
+## Decoder outcomes
+
+`nc_common::outcome`: `FrameOutcome::{Decoded, Frozen {reason, report}}`
+with `FreezeReason::{MissingReference, MissingKey, Corrupt}` (from
+`DecodeError`; parsing errors are `Corrupt`, kept apart from the two
+missing cases). `report` is the coded-frame index to pass to
+`report_loss`: the missing reference when the transport's dependency
+signal named it (`ReceivedFrames`, which also covers VP9/AV2), else the
+refused frame itself (the encoder repairs everything a reported frame
+depends on). Surfaced in:
+
+- **Rust:** every decoder's `DecodeError`; `ReceivedFrames::receive`
+  wraps any decoder.
+- **C API:** `nc_decoder_create / decode / picture / destroy`
+  (H.264, HEVC, AV1): `nc_decode_result {outcome, report_index}`, the
+  picture stays the last decoded one while frozen; a frozen packet returns
+  `NC_OK`.
+- **Browser:** `BrowserDecoder.decode_frame(packet, index, references)`
+  returns `DecodeOutcome {decoded, reason, report_index}` and never throws
+  for stream problems; `decode()` still throws, the message starting with
+  the reason. The demo player is loss-free and still uses `decode()`.
+- **`nanocodec session`:** statuses `missing-reference`, `missing-key`,
+  `corrupt` (was `error`).
+
+Tests per codec (`nc-cli/src/outcome_tests.rs`: H.264, HEVC, AV1, VP9,
+AV2; `nc-capi` ABI test for its three): a dropped key (`MissingKey`), a
+dropped inter frame (`MissingReference`, in band for H.264/HEVC/AV1 and
+with the dependency signal for all), a truncated frame (`Corrupt`, nothing
+after it decodes wrongly) and random garbage (refused, and the next frame
+still decodes exactly; garbage that happens to parse as a header naming a
+reference the receiver lacks is refused as `MissingReference`).
 
 ## Matrix (`python3 -m nceval.losssim matrix`, 450 runs)
 
@@ -371,10 +493,12 @@ driven by the loss rate the receiver reports) is the natural next step.
   decoded frame ever differed from the encoder's reconstruction with the
   transport receiver (2,100+ runs).
 - Fixed: HEVC decoding from a grey stand-in after a loss; key storms from
-  repeated / late loss reports; no dependency signal for AV1/VP9/AV2.
+  repeated / late loss reports; no dependency signal for AV1/VP9/AV2;
+  H.264, HEVC and AV1 decoders now detect a loss from the stream alone,
+  and every front end reports one per-frame outcome.
 - Use LTR with an interval ≥ 1 s; it buys +0.5-1.2 dB and halves recovery
   bits at 2-5% loss. Freeze time is RTT-bound either way.
 - Next (by value): two LTR slots (removes the keys left in the
-  one-RTT-after-mark window); expose `FrameMetadata::references` in the C
-  API / WASM player and use it there; deferred H.264 LTR marking (MMCO 3)
-  so H.264 decoders alone can detect a lost mark; a loss-driven key cap.
+  one-RTT-after-mark window); the web player using `decode_frame` with
+  loss feedback (the dependency signal is required for VP9/AV2); a
+  loss-driven key cap.
