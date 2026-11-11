@@ -21,6 +21,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_4x4_macroblock,
         sad_scan_16x16_even_rows,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
+        sad_grid_best_x4: None,
         sad_quads_16x16: sad_quads::<8>,
         satd_4x4: satd_tiled::<4>,
         satd_8x8: satd_tiled::<8>,

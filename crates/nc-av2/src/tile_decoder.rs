@@ -9,8 +9,8 @@
 //! ([`crate::tx_partition`]). Mirrors the encoder's syntax order exactly.
 use crate::block_coder::{
     IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, SKIP_MODE_FILTER,
-    SKIP_MODE_SKIP_CONTEXTS, add_constant_residual, add_residual, block_edges, copy_from_block,
-    lossless_size_group, plane_origin, skipped_layout, store,
+    SKIP_MODE_SKIP_CONTEXTS, block_edges, copy_from_block, lossless_size_group, plane_origin,
+    skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
 use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
@@ -31,9 +31,9 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PictureRecycler, PlaneIndex};
-use nc_dsp::Dsp;
+use nc_common::{Picture, PictureRecycler, PlaneIndex, PlaneView};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
+use nc_dsp::{BlockSize, Dsp, Residual32};
 
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
@@ -107,7 +107,6 @@ struct TileDecoder<'r> {
     tx_prediction: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
-    tx_reconstruction: Vec<u8>,
     cdef: CdefParams,
     /// Each filter block's CDEF strength set, as read.
     cdef_indices: StrengthIndices,
@@ -208,7 +207,6 @@ pub(crate) fn decode(
         residual: vec![0; MAX_PLANE_AREA],
         tx_prediction: vec![0; MAX_PLANE_AREA],
         edges: Av2IntraEdges::new(),
-        tx_reconstruction: vec![0; MAX_PLANE_AREA],
         cdef: params.cdef,
         cdef_indices: StrengthIndices::new(width, height),
         cdef_defaults: params
@@ -563,13 +561,12 @@ impl TileDecoder<'_> {
                     };
                     let qindex = self.plane_qindex.of(index);
                     let eob = coeff::end_of_block(&levels[..tx.coded_len()], tx);
-                    let reconstructed = &mut self.tx_reconstruction[..area];
-                    if let Some(constant) = transform::dc_only_residual(
+                    let output = if let Some(constant) = transform::dc_only_residual(
                         (tx, tx_type),
                         (levels, eob, dequantizer),
                         qindex,
                     ) {
-                        add_constant_residual(predicted, constant, reconstructed);
+                        Residual32::Constant(constant)
                     } else {
                         transform::reconstruct_with(
                             &self.dsp,
@@ -578,9 +575,20 @@ impl TileDecoder<'_> {
                             qindex,
                             residual,
                         )?;
-                        add_residual(predicted, residual, reconstructed);
-                    }
-                    store(&mut self.recon, index, position, tx.width(), reconstructed);
+                        Residual32::Samples(residual)
+                    };
+                    let side = tx.width();
+                    let prediction = PlaneView::new(predicted, side, side, side).unwrap();
+                    let mut plane = self.recon.plane_mut(index).view_mut();
+                    let mut destination = plane
+                        .sub_view_mut(position.0, position.1, side, side)
+                        .unwrap();
+                    self.dsp.reconstruct_i32(
+                        BlockSize::new(side, side).unwrap(),
+                        &prediction,
+                        output,
+                        &mut destination,
+                    );
                 } else {
                     // No coefficients: the reconstruction is the prediction
                     // (a zero residual added and clipped changes nothing).

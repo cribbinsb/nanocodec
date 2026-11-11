@@ -767,15 +767,34 @@ impl SbSearchContext<'_, '_> {
         };
         if !centre_only {
             let skip_centre = positions > 0;
+            let mut batch = [Mv::ZERO; 4];
+            let mut pending = 0;
             for dy in config.window_y() {
                 for dx in config.window_x() {
                     if skip_centre && (dx, dy) == (0, 0) {
                         continue;
                     }
                     let mv = Mv::new(centre.x + dx, centre.y + dy).clamped(FINE_LIMIT);
-                    self.evaluate(src, mv, &visible, &mut best);
+                    batch[pending] = mv;
+                    pending += 1;
+                    if pending == 4 {
+                        let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
+                        self.dsp.sad_grid_best_x4_at(
+                            src,
+                            &self.full.reference,
+                            batch.map(|mv| self.full.position(x, y, mv)),
+                            &visible,
+                            GRID_ROWS,
+                            &mut best.0,
+                            batch.map(pack),
+                        );
+                        pending = 0;
+                    }
                     positions += 1;
                 }
+            }
+            for mv in &batch[..pending] {
+                self.evaluate(src, *mv, &visible, &mut best);
             }
         }
         // Extra positions where the window misses them: the 64x64 vectors of

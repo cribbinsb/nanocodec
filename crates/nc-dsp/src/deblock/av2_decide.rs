@@ -42,7 +42,7 @@ use super::av2::{
     THREE_SAMPLE_TRANSITION, TWO_SAMPLE_SIDE_SHIFT, TWO_SAMPLE_TRANSITION, WIDE_TESTS,
     WIDE_TRANSITION_SHIFT,
 };
-use crate::lpf_bytes::{Bytes, LANES, MaskWords, QuadBytes, Words, transpose};
+use crate::lpf_bytes::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words, transpose};
 
 const _: () = assert!(LANES == AV2_DECIDE_SEGMENTS && AV2_MAX_RAMP == LANES);
 
@@ -333,18 +333,13 @@ impl<B: QuadBytes> Chunk<B> for Columns {
 /// Per lane, the Q15 ramp weight of its width ([`Q15_RAMP_WEIGHTS`]).
 #[inline(always)]
 fn ramp_weights<V: MaskWords>(widths: V) -> V {
-    lane_table(widths, &Q15_RAMP_WEIGHTS)
+    widths.lookup(&RAMP_WEIGHTS)
 }
 
-/// Per lane, `table[index]` for an index below `table.len()` (others 0).
-#[inline(always)]
-fn lane_table<V: MaskWords>(index: V, table: &[i16]) -> V {
-    let mut out = V::splat(0);
-    for (i, &value) in table.iter().enumerate() {
-        out = index.eq(V::splat(i as i16)).select(V::splat(value), out);
-    }
-    out
-}
+// Widths are bounded to 0..=8 by the decision cascade. Register lookups
+// replace nine compare/select pairs per table, on every ISA.
+const RAMP_WEIGHTS: WordTable = WordTable::new(&Q15_RAMP_WEIGHTS);
+const CLAMP_SCALES: WordTable = WordTable::new(&STEP_CLAMP_BY_WIDTH);
 
 /// The first and last lines of the segments: the inner octet, and the
 /// outer one once a lane reaches the wide tests.
@@ -589,7 +584,7 @@ fn filter<B: QuadBytes, C: Chunk<B>>(chunk: &mut C, segments: &Av2Segments) {
         pos: ramped.select(width_pos, W::<B>::splat(0)),
     };
     // The clamp of the larger width, the q side's.
-    let clamp_scale = lane_table(widths.pos, &STEP_CLAMP_BY_WIDTH);
+    let clamp_scale = widths.pos.lookup(&CLAMP_SCALES);
     let steps = clamped_steps(chunk.step_samples(&lines.inner), f.q.mul(clamp_scale));
     chunk.ramp(widths, steps);
 }

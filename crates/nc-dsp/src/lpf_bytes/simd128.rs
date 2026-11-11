@@ -1,7 +1,7 @@
 //! SIMD128 byte and word lanes of the packed loop filters (`lpf_bytes`).
 
-use super::{Bytes, LANES, MaskWords, QuadBytes, Words};
-use crate::simd::simd128::relaxed::{q15_mul_round, select_i16};
+use super::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words};
+use crate::simd::simd128::relaxed::{q15_mul_round, select_i16, swizzle_in_bounds};
 use core::arch::wasm32::{
     i8x16_add_sat, i8x16_bitmask, i8x16_eq, i8x16_shr, i8x16_shuffle, i8x16_sub_sat, i16x8_add,
     i16x8_extend_low_u8x16, i16x8_shr, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_shuffle,
@@ -185,6 +185,34 @@ impl Words for W {
     }
 }
 impl MaskWords for W {
+    #[inline(always)]
+    fn lookup(self, table: &WordTable) -> Self {
+        // SAFETY: both byte tables contain sixteen bytes; caller enables the ISA.
+        unsafe {
+            // The lookup contract restricts every word index to 0..=15.
+            let index = u8x16_narrow_i16x8(self.0, self.0);
+            let low = swizzle_in_bounds(v128_load(table.low.as_ptr().cast()), index);
+            let high = swizzle_in_bounds(v128_load(table.high.as_ptr().cast()), index);
+            Self(i8x16_shuffle::<
+                0,
+                16,
+                1,
+                17,
+                2,
+                18,
+                3,
+                19,
+                4,
+                20,
+                5,
+                21,
+                6,
+                22,
+                7,
+                23,
+            >(low, high))
+        }
+    }
     #[inline(always)]
     fn load(src: &[i16; LANES]) -> Self {
         // SAFETY: `src` holds 16 bytes.

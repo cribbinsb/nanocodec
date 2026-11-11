@@ -172,37 +172,18 @@ fn check_case(
         let wide = PlaneView::new(&ref_data[rf.start..], rf.stride, rf.count * w, h)
             .expect("test buffer covers every block");
         let positions = (wide.width() - 16 + 1).min(MAX_SCAN_POSITIONS);
-        let mut got = vec![0u32; positions];
-        let mut want = got.clone();
-        candidate.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut got);
-        reference.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut want);
-        compare("sad_scan_16x16_even_rows", &got, &want);
+        for count in [1, 3, 4, 7, 8, 9, 15, 16, 17, 32, positions] {
+            let mut got = vec![0u32; count];
+            let mut want = got.clone();
+            candidate.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut got);
+            reference.sad_scan_16x16_even_rows_at(&src_view, &wide, (0, 0), &mut want);
+            compare("sad_scan_16x16_even_rows", &got, &want);
+        }
     }
     if (w, h) == (64, 64) {
-        // Random starting bests (so wins, losses and ties all occur) and a
-        // random visibility mask.
-        let mut start = GridBest::default();
-        let mut bytes = [0u8; 2 * GRID_BLOCKS + 64];
-        rng.fill(&mut bytes);
-        for i in 0..GRID_BLOCKS {
-            start.sad[i] = u32::from(bytes[i]) << (4 + i / 32);
-            start.tag[i] = u32::from(bytes[GRID_BLOCKS + i]);
-        }
-        let visible: [u32; 64] = std::array::from_fn(|i| {
-            if bytes[2 * GRID_BLOCKS + i] < 32 {
-                0
-            } else {
-                u32::MAX
-            }
-        });
-        for rows in [GridRows::All, GridRows::Even] {
-            let (mut got, mut want) = (start, start);
-            let (s, r) = (&src_view, &ref_views[0]);
-            candidate.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut got, 7);
-            reference.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut want, 7);
-            compare("sad_grid_best_64x64 sad", &got.sad, &want.sad);
-            compare("sad_grid_best_64x64 tag", &got.tag, &want.tag);
-        }
+        let wide = PlaneView::new(&ref_data[rf.start..], rf.stride, rf.count * w, h)
+            .expect("test buffer covers four grids");
+        check_grid(candidate, reference, &src_view, &wide, rng, &mut compare);
     }
     if h == 8 {
         // Every row length, including tails after a 2/4-block SIMD batch.
@@ -473,5 +454,82 @@ fn checkerboard(buf: &mut [u8], stride: usize, phase: usize) {
         } else {
             0
         };
+    }
+}
+
+/// Hierarchy grid SADs, masked edges and ordered multi-candidate ties.
+fn check_grid(
+    candidate: &Dsp,
+    reference: &Dsp,
+    src: &PlaneView<'_>,
+    wide: &PlaneView<'_>,
+    rng: &mut Rng,
+    compare: &mut impl FnMut(&str, &[u32], &[u32]),
+) {
+    // Distinct tags on identical nonzero SADs prove that the first
+    // candidate wins, both within a batch and across successive batches.
+    let flat_source = [31; 64 * 64];
+    let flat_reference = [73; 67 * 64];
+    let flat_src = PlaneView::new(&flat_source, 64, 64, 64).unwrap();
+    let flat_ref = PlaneView::new(&flat_reference, 67, 67, 64).unwrap();
+    for rows in [GridRows::All, GridRows::Even] {
+        let mut best = GridBest::default();
+        for tags in [[7, 2, 1, 0], [6, 5, 4, 3]] {
+            candidate.sad_grid_best_x4_at(
+                &flat_src,
+                &flat_ref,
+                [(0, 0), (1, 0), (2, 0), (3, 0)],
+                &[u32::MAX; 64],
+                rows,
+                &mut best,
+                tags,
+            );
+        }
+        compare(
+            "sad_grid_best_x4 constant ties",
+            &best.tag,
+            &[7; GRID_BLOCKS],
+        );
+    }
+    // Random starting bests (so wins, losses and ties all occur) and a
+    // random visibility mask.
+    let mut start = GridBest::default();
+    let mut bytes = [0u8; 2 * GRID_BLOCKS + 64];
+    rng.fill(&mut bytes);
+    for i in 0..GRID_BLOCKS {
+        start.sad[i] = u32::from(bytes[i]) << (4 + i / 32);
+        start.tag[i] = u32::from(bytes[GRID_BLOCKS + i]);
+    }
+    let visible: [u32; 64] = std::array::from_fn(|i| {
+        if bytes[2 * GRID_BLOCKS + i] < 32 {
+            0
+        } else {
+            u32::MAX
+        }
+    });
+    for rows in [GridRows::All, GridRows::Even] {
+        let (mut got, mut want) = (start, start);
+        let (s, r) = (src, wide);
+        candidate.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut got, 7);
+        reference.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut want, 7);
+        compare("sad_grid_best_64x64 sad", &got.sad, &want.sad);
+        compare("sad_grid_best_64x64 tag", &got.tag, &want.tag);
+        for positions in [
+            [(0, 0), (1, 0), (2, 0), (3, 0)],
+            [(3, 0), (0, 0), (3, 0), (1, 0)],
+        ] {
+            let tags = [17, 3, 29, 8];
+            got = start;
+            want = start;
+            candidate.sad_grid_best_x4_at(s, wide, positions, &visible, rows, &mut got, tags);
+            for (position, tag) in positions.into_iter().zip(tags) {
+                reference.sad_grid_best_64x64_at(s, wide, position, &visible, rows, &mut want, tag);
+            }
+            compare("sad_grid_best_x4 sad", &got.sad, &want.sad);
+            compare("sad_grid_best_x4 tag", &got.tag, &want.tag);
+            // Repeating the candidates must retain the original tags on ties.
+            candidate.sad_grid_best_x4_at(s, wide, positions, &visible, rows, &mut got, [99; 4]);
+            compare("sad_grid_best_x4 ties", &got.tag, &want.tag);
+        }
     }
 }

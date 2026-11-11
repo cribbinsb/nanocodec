@@ -1,6 +1,6 @@
 //! AVX2 byte and word lanes of the packed loop filters (`lpf_bytes`).
 
-use super::{Bytes, LANES, MaskWords, QuadBytes, Words};
+use super::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words};
 use core::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_adds_epi8, _mm_adds_epu8, _mm_and_si128, _mm_cmpeq_epi8,
     _mm_cvtepi8_epi16, _mm_cvtepu8_epi16, _mm_loadl_epi64, _mm_max_epu8, _mm_movemask_epi8,
@@ -147,6 +147,16 @@ impl Words for W {
     }
 }
 impl MaskWords for W {
+    #[inline(always)]
+    fn lookup(self, table: &WordTable) -> Self {
+        // SAFETY: both byte tables contain sixteen bytes; caller enables the ISA.
+        unsafe {
+            let index = _mm_packus_epi16(self.0, self.0);
+            let low = _mm_shuffle_epi8(_mm_loadu_si128(table.low.as_ptr().cast()), index);
+            let high = _mm_shuffle_epi8(_mm_loadu_si128(table.high.as_ptr().cast()), index);
+            Self(_mm_unpacklo_epi8(low, high))
+        }
+    }
     #[inline(always)]
     fn load(src: &[i16; LANES]) -> Self {
         // SAFETY: `src` holds 16 bytes; only reached through the ISA entry

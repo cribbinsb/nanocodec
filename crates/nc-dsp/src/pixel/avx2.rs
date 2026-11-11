@@ -46,6 +46,7 @@ pub(crate) unsafe fn pixel_fns() -> PixelFns {
         sad_quads_8x8_row,
         sad_scan_16x16_even_rows,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
+        sad_grid_best_x4: None,
         sad_quads_16x16,
         sad_4x4_macroblock,
         satd_4x4: satd_4x4_tiles,

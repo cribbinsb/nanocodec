@@ -52,6 +52,7 @@ pub struct Dsp {
     av2_typed: Av2TypedFns,
     mc: McFns,
     diff: DiffFns,
+    reconstruct: crate::reconstruct::Kernel,
     cdef: CdefFns,
     sao: SaoFns,
     deblock: DeblockFns,
@@ -165,6 +166,7 @@ impl Dsp {
             av2_typed: av2_typed_fns(isa),
             mc,
             diff,
+            reconstruct: crate::reconstruct::kernel(isa),
             cdef,
             sao,
             deblock,
@@ -763,6 +765,44 @@ impl Dsp {
         }
     }
 
+    /// Evaluate four hierarchy-search candidates, retaining input-order ties.
+    /// Source loads can be shared across candidates on supported ISAs.
+    ///
+    /// # Panics
+    /// If the source or any reference position does not cover 64x64 pixels.
+    pub fn sad_grid_best_x4_at(
+        &self,
+        src: &PlaneView<'_>,
+        reference: &PlaneView<'_>,
+        positions: [(usize, usize); 4],
+        visible: &[u32; 64],
+        rows: GridRows,
+        best: &mut GridBest,
+        tags: [u32; 4],
+    ) {
+        if let Some(kernels) = self.pixel.sad_grid_best_x4 {
+            let size = BlockSize::new(64, 64).expect("64x64 is valid");
+            check_covers(size, src, "source");
+            let refs = positions.map(|position| block_slice(size, reference, position));
+            // SAFETY: source and all four reference extents were checked above.
+            unsafe {
+                kernels[rows as usize](
+                    src.data(),
+                    src.stride(),
+                    refs,
+                    reference.stride(),
+                    visible,
+                    best,
+                    tags,
+                );
+            }
+        } else {
+            for (position, tag) in positions.into_iter().zip(tags) {
+                self.sad_grid_best_64x64_at(src, reference, position, visible, rows, best, tag);
+            }
+        }
+    }
+
     /// SADs of the four 8x8 quadrants of a 16x16 block, with the reference
     /// block given as a position inside `reference` (see [`Dsp::sad_at`]):
     /// [top-left, top-right, bottom-left, bottom-right]. They sum to the
@@ -1210,6 +1250,38 @@ impl Dsp {
                 dst_stride,
                 residual,
                 residual_stride,
+                size.height(),
+            );
+        }
+    }
+
+    /// Add a packed i32 residual (or DC constant) to prediction and store clipped
+    /// pixels directly into the destination plane, without an intermediate block.
+    ///
+    /// # Panics
+    /// If either view or the residual does not cover `size`.
+    pub fn reconstruct_i32(
+        &self,
+        size: BlockSize,
+        prediction: &PlaneView<'_>,
+        residual: crate::Residual32<'_>,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        check_covers(size, prediction, "prediction");
+        check_covers(size, &dst.as_view(), "destination");
+        if let crate::Residual32::Samples(r) = residual {
+            assert!(r.len() >= size.width() * size.height());
+        }
+        let ds = dst.stride();
+        // SAFETY: supported ISA and all row/sample spans checked above.
+        unsafe {
+            (self.reconstruct)(
+                prediction.data(),
+                prediction.stride(),
+                residual,
+                dst.data_mut(),
+                ds,
+                size.width(),
                 size.height(),
             );
         }

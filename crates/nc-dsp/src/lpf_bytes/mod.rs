@@ -67,10 +67,36 @@ pub(crate) trait Bytes: Copy {
     }
 }
 
+/// A small word table split into byte planes, for register lookups by width.
+/// Unused entries are zero; packing constants here avoids rebuilding vectors
+/// inside each edge's decision/ramp kernel.
+pub(crate) struct WordTable {
+    low: [u8; 16],
+    high: [u8; 16],
+}
+impl WordTable {
+    pub const fn new(values: &[i16]) -> Self {
+        assert!(values.len() <= 16);
+        let mut table = Self {
+            low: [0; 16],
+            high: [0; 16],
+        };
+        let mut i = 0;
+        while i < values.len() {
+            table.low[i] = values[i] as u8;
+            table.high[i] = (values[i] as u16 >> 8) as u8;
+            i += 1;
+        }
+        table
+    }
+}
+
 /// Word lanes with the masks, products and memory access of a decision
 /// cascade (AV2 deblocking, `deblock::av2_decide`). Masks are all ones or
 /// all zeros per lane.
 pub(crate) trait MaskWords: Words {
+    /// Look up each word lane in a constant table; indices must be 0..=15.
+    fn lookup(self, table: &WordTable) -> Self;
     /// Eight values from `src`.
     fn load(src: &[i16; LANES]) -> Self;
     fn store(self, dst: &mut [i16; LANES]);

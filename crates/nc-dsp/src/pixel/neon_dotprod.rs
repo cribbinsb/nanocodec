@@ -32,9 +32,9 @@ use super::GridBest;
 use super::neon::MAX_COLUMNS;
 use crate::simd::neon_dot::udot;
 
-/// Positions of a scan measured together: their sums reduce in one
-/// pairwise tree and store as one vector.
-const SCAN_BATCH: usize = 4;
+/// Positions of a scan measured together: two four-result pairwise trees
+/// reduce the independent accumulation chains.
+const SCAN_BATCH: usize = 8;
 
 /// `acc + Σ |a − b|` over each four-byte group of the 16 lanes.
 #[inline]
@@ -44,9 +44,10 @@ fn sad_acc(acc: uint32x4_t, a: uint8x16_t, b: uint8x16_t) -> uint32x4_t {
 }
 
 /// SAD scan of a 16x16 block over rows 0, 2, ..., 14, [`SCAN_BATCH`]
-/// positions at a time. Each position sums its rows into two accumulators
-/// (rows 0, 4, 8, 12 and 2, 6, 10, 14), which halves the `udot` dependency
-/// chains; the batch's eight accumulators reduce with three pairwise adds.
+/// positions at a time. Eight independent dot-product chains cover latency
+/// while requiring only one accumulator per candidate. Two pairwise trees
+/// reduce the eight results without scalar lane extraction. Jetson, paired
+/// locked timings for 33 positions: 186 → 176 ns (about 5.5% faster).
 #[target_feature(enable = "neon,dotprod")]
 pub(super) unsafe fn sad_scan_16x16_even_rows(
     src: &[u8],
@@ -67,22 +68,29 @@ pub(super) unsafe fn sad_scan_16x16_even_rows(
         .iter_mut()
         .enumerate()
     {
-        let mut acc = [[vdupq_n_u32(0); 2]; SCAN_BATCH];
+        let mut acc = [vdupq_n_u32(0); SCAN_BATCH];
         for (k, &reg) in a.iter().enumerate() {
             for (i, sums) in acc.iter_mut().enumerate() {
                 let dx = SCAN_BATCH * batch + i;
                 // SAFETY: row 2k of the candidate at offset dx is inside the
                 // reference (kernel contract: 16 + n - 1 columns).
                 let b = unsafe { vld1q_u8(rf.as_ptr().add(2 * k * ref_stride + dx)) };
-                sums[k % 2] = sad_acc(sums[k % 2], reg, b);
+                *sums = sad_acc(*sums, reg, b);
             }
         }
-        let total = vpaddq_u32(
-            vpaddq_u32(sum_pair(acc[0]), sum_pair(acc[1])),
-            vpaddq_u32(sum_pair(acc[2]), sum_pair(acc[3])),
-        );
-        // SAFETY: `sads` holds SCAN_BATCH (4) u32.
-        unsafe { vst1q_u32(sads.as_mut_ptr(), total) };
+        for (group, out) in acc
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(sads.as_chunks_mut::<4>().0)
+        {
+            let total = vpaddq_u32(
+                vpaddq_u32(group[0], group[1]),
+                vpaddq_u32(group[2], group[3]),
+            );
+            // SAFETY: each output group holds four u32 results.
+            unsafe { vst1q_u32(out.as_mut_ptr(), total) };
+        }
     }
     for (dx, sad) in out.iter_mut().enumerate().skip(batches * SCAN_BATCH) {
         let mut acc = vdupq_n_u32(0);
@@ -139,13 +147,6 @@ fn sum_columns(cols: &[uint32x4_t]) -> u32 {
     vaddvq_u32(acc)
 }
 
-/// Lane-wise sum of a position's two accumulators.
-#[inline]
-#[target_feature(enable = "neon")]
-fn sum_pair([a, b]: [uint32x4_t; 2]) -> uint32x4_t {
-    core::arch::aarch64::vaddq_u32(a, b)
-}
-
 /// The 8x8 SADs of a 64x64 block (rows stepping by `STEP`). Per block row,
 /// each 16-byte column accumulates `[left, left, right, right]` group sums;
 /// one pairwise add of two columns gives four blocks in order.
@@ -196,4 +197,50 @@ pub(super) unsafe fn sad_grid_best_64x64<const STEP: usize>(
     // SAFETY: the kernel contract covers both 64x64 blocks.
     let grid = unsafe { sad_grid_8x8_in_64x64::<STEP>(src, src_stride, rf, ref_stride) };
     super::neon::keep_min(best, &super::grid_costs(&grid, visible, STEP as u32), tag);
+}
+
+/// Reuse each source load across four candidate grids. Four columns per
+/// candidate keep independent dot-product chains; reductions remain ordered
+/// so equal costs retain exactly the same vector as the single-position path.
+/// Jetson locked paired timings: four even-row candidates 711 → 615 ns,
+/// exact rows 1063 → 897 ns. The accumulation loop has no register spills.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn sad_grid_best_x4<const STEP: usize>(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tags: [u32; 4],
+) {
+    let mut grids = [[0u32; 64]; 4];
+    for block_row in 0..8 {
+        let mut acc = [[vdupq_n_u32(0); 4]; 4];
+        for y in (8 * block_row..8 * block_row + 8).step_by(STEP) {
+            for (column, sums) in acc.iter_mut().enumerate() {
+                // SAFETY: each source row covers all 64 pixels.
+                let source = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride + 16 * column)) };
+                for candidate in 0..4 {
+                    // SAFETY: each reference covers a complete 64x64 block.
+                    let reference = unsafe {
+                        vld1q_u8(refs[candidate].as_ptr().add(y * ref_stride + 16 * column))
+                    };
+                    sums[candidate] = sad_acc(sums[candidate], source, reference);
+                }
+            }
+        }
+        for candidate in 0..4 {
+            let out = &mut grids[candidate][8 * block_row..8 * block_row + 8];
+            let sums = acc.map(|column| column[candidate]);
+            // SAFETY: this block row has eight writable u32 entries.
+            unsafe {
+                vst1q_u32(out.as_mut_ptr(), vpaddq_u32(sums[0], sums[1]));
+                vst1q_u32(out.as_mut_ptr().add(4), vpaddq_u32(sums[2], sums[3]));
+            }
+        }
+    }
+    for (grid, tag) in grids.iter().zip(tags) {
+        super::neon::keep_min(best, &super::grid_costs(grid, visible, STEP as u32), tag);
+    }
 }

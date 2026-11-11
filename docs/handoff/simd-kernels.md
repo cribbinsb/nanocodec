@@ -316,3 +316,98 @@ Next: fused whole-sample measure + psy energy (`variance_energy` is now cheap; e
 call site in `decision.rs`); SATD 8x8 for x86 with the max trick through `pmaxsw` on shifted
 pairs; deblock decisions could skip the transpose back when only p0/q0 change (vertical
 luma normal filter writes p1..q1 only).
+
+## Shared search, AV2 decode and browser input (astra-kernels, 2026-11-11)
+
+Baseline `dae8974b`; worktree `~/nanocodec-data/worktrees/astra-kernels`, evidence
+`~/nanocodec-data/work/astra-kernels`. Builds use separate targets and at most
+four jobs. The Jetson source/targets are `astra-kernels-base` and
+`astra-kernels-candidate`. Timing runs use the machine's shared lock.
+
+Implementation:
+
+- `Dsp::sad_grid_best_x4_at` evaluates four complete 85-block hierarchy grids.
+  NEON dotprod shares each source load across the four positions; the other
+  ISA tables fall back to their existing single-candidate kernel four times.
+  Both exact and even-row SADs retain candidate order, including ties. The
+  shared `nc-analysis` window groups candidates without reordering, finishes
+  leftovers singly, and retains its centre-first early exit before batching.
+  The NEON accumulation loop has no register spills.
+- NEON's 16x16 even-row scan processes eight candidates with one accumulator
+  each, replacing four candidates with two accumulators each. Checkasm covers
+  batch boundaries and short tails as well as the 33-position window.
+- AV2 reconstructs prediction plus i32 residual directly into the destination
+  plane through the shared `Dsp::reconstruct_i32`, removing an intermediate
+  reconstructed block and its copy. Scalar, AVX2, NEON and SIMD128 kernels
+  handle spatially constant DC and sampled residuals, including extreme i32
+  values. Its deblocking width tables use register lookups instead of nine
+  compare/select steps per table; the relaxed-SIMD lookup is exact because
+  every index is in 0..=15 (AV2 uses 0..=8).
+- RGBA input conversion has native AVX2 and NEON kernels using bounded unsigned
+  16-bit arithmetic. SIMD128 retains its dot products but uses eight pixels
+  per batch instead of sixteen to reduce live channel vectors. Browser source
+  pictures no longer allocate or extend borders: the shared analyzer copies
+  their visible samples and extends its own pictures. Plane copies already
+  use bulk row copies; no additional copy kernel was needed.
+
+These are shared DSP/analysis improvements, available to all six codecs.
+The AV2 copy elimination applies to its separate prediction/reconstruction
+staging buffers. H.264/VVC already use shared residual operations, AV1 has
+fused inverse-add, and VP9 adds its residual in place, so these decoders have
+no matching intermediate reconstruction copy to remove. VP9's scalar in-place
+addition would need a distinct in-place kernel, not a copy into this API.
+No presets or coding decisions change. SATD was inspected: NEON already uses
+its last-stage absolute-maximum identity; this patch leaves it unchanged.
+
+Measured kernel costs (720p conversion; paired runs):
+
+| Kernel | Baseline | Candidate | Reduction |
+|---|---:|---:|---:|
+| NEON hierarchy, four even-row candidates | 711 ns | 615 ns | 13.5% |
+| NEON hierarchy, four exact candidates | 1063 ns | 897 ns | 15.6% |
+| NEON even-row scan, 33 positions | 186 ns | 176 ns | 5.5% |
+| NEON RGBA conversion, 500 frames | 959.9 ms | 629.7 ms | 34.4% |
+| SIMD128 RGBA conversion, 500 frames, V8 median | 178.0 ms | 145.0 ms | 18.5% |
+| AVX2 RGBA conversion, callgrind, 100 frames | 1.925G instructions | 0.321G instructions | 83.3% |
+
+The x86 conversion baseline is the scalar dispatch entry used before this
+change, measured against the new AVX2 entry in the same binary. Reproduce
+kernel probes with `nc-checkasm`'s `input_cost` example; modes are `rgba`,
+`grid`, `grid-all`, `scan`, `satd`, `sad` and `sad_x4`. A third argument
+`scalar` selects scalar dispatch. `nc-checkasm --bench` also includes both
+four-candidate hierarchy modes.
+
+Whole-command Jetson counters, 30 frames of crowd_mot17_09, minimum of five
+interleaved rounds (HEVC QP 32, AV1/AV2 QP 140):
+
+| Command | Instructions | Cycles |
+|---|---:|---:|
+| HEVC Fast encode | -0.093% | -0.85% |
+| HEVC Faster encode | -0.117% | -0.39% |
+| AV1 Fast encode | -0.075% | -0.18% |
+| AV2 Fast encode | -0.137% | -0.61% |
+| AV2 decode | -0.253% | -0.60% |
+
+These are small whole-codec gains, not the kernel percentages above. On x86,
+callgrind finds no encoder regression for HEVC Fast/Faster and AV1 Fast
+(-0.008% to -0.030%). AV2 decode instructions fall 0.51–0.55% across crowd
+and bodycam, Default/Fast. The browser's borrowed-output AV2 decode API under
+WASI/V8 takes 8055 -> 7924 ms median for 900 decoded frames (-1.6%, five
+paired runs); run variation is material, so this is evidence for this clip,
+not a broad decoder throughput claim. The `nc-av2` example `decode_cost`
+reads IVF on stdin and reports timing without writing decoded video.
+
+Exactness evidence: 24 native bitstream/reconstruction comparisons (six
+codecs, Default/Fast, crowd/bodycam, eight input frames), four 30-frame
+NEON bitstreams (the encode rows above), native AV2 decoder outputs against
+encoder hashes, and all 30 NEON AV2 output frames against baseline. The
+browser-input regression compares borderless and extended-border input
+packets for all six codecs. Checkasm includes deliberate constant-block
+hierarchy ties across and within batches, duplicate positions, masks,
+strides, residual extremes and untouched output padding. Exact changes
+need identity/counter evidence, not quality screens.
+
+Checkasm passes 1,220,084 cases each on AVX2, NEON, SIMD128 and
+SIMD128 with relaxed SIMD. The relaxed lookup's in-range precondition is
+covered by the AV2 scalar comparisons. Full standard-decoder conformance
+and the native/browser gates run through `tools/dev/land.sh` when landing.

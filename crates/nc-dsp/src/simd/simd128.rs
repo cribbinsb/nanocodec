@@ -29,7 +29,7 @@ use core::mem::MaybeUninit;
 use super::{I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, packed_pair};
 use relaxed::{q15_mul_round, select_i16, select_i32};
 
-/// Lane selects and the rounding Q15 multiply, as relaxed-SIMD instructions
+/// Lane selects, bounded byte lookups and the rounding Q15 multiply, as relaxed-SIMD instructions
 /// when the build enables them and plain SIMD128 otherwise. Each relaxed
 /// form is used only where its result is fully specified:
 ///
@@ -40,14 +40,27 @@ use relaxed::{q15_mul_round, select_i16, select_i32};
 ///   sign test in `with_sign_of`).
 /// - `relaxed_q15mulr` may differ from the saturating form only for
 ///   `i16::MIN * i16::MIN`, which [`I16Lanes::mul_q15_round`] excludes.
+/// - `relaxed_swizzle` differs only for out-of-range byte indices; callers
+///   of `swizzle_in_bounds` restrict them to 0..=15.
 pub(crate) mod relaxed {
     use core::arch::wasm32::v128;
-    #[cfg(not(target_feature = "relaxed-simd"))]
-    use core::arch::wasm32::{i16x8_q15mulr_sat, v128_bitselect};
     #[cfg(target_feature = "relaxed-simd")]
     use core::arch::wasm32::{
-        i16x8_relaxed_laneselect, i16x8_relaxed_q15mulr, i32x4_relaxed_laneselect,
+        i8x16_relaxed_swizzle, i16x8_relaxed_laneselect, i16x8_relaxed_q15mulr,
+        i32x4_relaxed_laneselect,
     };
+    #[cfg(not(target_feature = "relaxed-simd"))]
+    use core::arch::wasm32::{i8x16_swizzle, i16x8_q15mulr_sat, v128_bitselect};
+
+    /// Table lookup with every byte index in 0..=15. Relaxed swizzle differs
+    /// only for out-of-range indices, so this restricted form is bit-exact.
+    #[inline(always)]
+    pub(crate) fn swizzle_in_bounds(table: v128, index: v128) -> v128 {
+        #[cfg(target_feature = "relaxed-simd")]
+        return i8x16_relaxed_swizzle(table, index);
+        #[cfg(not(target_feature = "relaxed-simd"))]
+        return i8x16_swizzle(table, index);
+    }
 
     /// `if_set` where the 16-bit mask lane is all ones, `if_clear` where zero.
     #[inline(always)]

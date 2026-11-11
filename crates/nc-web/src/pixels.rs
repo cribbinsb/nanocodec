@@ -7,7 +7,8 @@ use nc_dsp::Dsp;
 
 /// Fill the visible samples of `picture` from packed RGBA (limited-range
 /// BT.601, chroma from each 2x2 group's mean) with this instance's SIMD
-/// kernels, then extend the borders.
+/// kernels. The shared engine copies visible input and extends its own
+/// analysis/reference borders; display PSNR also reads only visible samples.
 pub(crate) fn from_rgba(dsp: &Dsp, rgba: &[u8], picture: &mut Picture) {
     let [luma, cb, cr] = picture.planes_mut();
     dsp.rgba_to_i420(
@@ -16,7 +17,6 @@ pub(crate) fn from_rgba(dsp: &Dsp, rgba: &[u8], picture: &mut Picture) {
         &mut cb.view_mut(),
         &mut cr.view_mut(),
     );
-    picture.extend_borders();
 }
 
 /// Display conversion of the visible picture into `rgba` (exactly

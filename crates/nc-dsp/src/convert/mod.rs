@@ -14,11 +14,17 @@
 //!   limited-range BT.601 luma per pixel, chroma from the rounded mean of
 //!   each whole 2x2 group (a trailing odd row or column gets no chroma).
 //!   Every intermediate fits 16 bits: luma sums are at most 56228 (unsigned),
-//!   chroma sums lie in -28177..=28688, and every result is already inside
+//!   chroma sums lie in -28432..=28688, and every result is already inside
 //!   16..=240, so the scalar clamps never bind.
 //! - **Row SSE:** the sum of squared differences of two sample rows (the
 //!   browser demo's per-frame PSNR, `nc-web`). A row of at most
 //!   [`MAX_SSE_ROW`] samples sums to at most `65536 * 255^2 < 2^32`.
+//!
+//! The native forward kernels fold rounding and output offsets into the
+//! weighted sum. The final numerators are 4224..=60324 for Y and
+//! 4336..=61456 for Cb/Cr, fitting unsigned 16 bits. Wrapping 16-bit
+//! multiply/add (including negative coefficients modulo 65536) followed by
+//! an unsigned shift is therefore exactly the scalar signed arithmetic.
 //!
 //! # Kernel contract
 //!
@@ -141,3 +147,10 @@ pub(crate) struct ConvertFns {
     pub rgba_to_i420: RgbaToI420Fn,
     pub sse_row: SseRowFn,
 }
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod rgba_avx2;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod rgba_neon;

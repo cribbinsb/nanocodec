@@ -246,6 +246,17 @@ pub(crate) fn grid_costs(grid: &[u32; 64], visible: &[u32; 64], scale: u32) -> [
     cost
 }
 
+/// Four grid positions, folded in input order to preserve ties.
+pub(crate) type SadGridBestX4Fn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    refs: [&[u8]; 4],
+    ref_stride: usize,
+    visible: &[u32; 64],
+    best: &mut GridBest,
+    tags: [u32; 4],
+);
+
 /// One ISA's implementations of every pixel kernel.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelFns {
@@ -257,6 +268,7 @@ pub(crate) struct PixelFns {
     pub sad_scan_16x16_even_rows: SadScan16x16Fn,
     /// Indexed by `GridRows` (every row, every other row).
     pub sad_grid_best_64x64: [SadGridBestFn; 2],
+    pub sad_grid_best_x4: Option<[SadGridBestX4Fn; 2]>,
     pub sad_quads_16x16: SadQuadsFn,
     pub sad_4x4_macroblock: SadMacroblockFn,
     pub satd_4x4: SatdFn,

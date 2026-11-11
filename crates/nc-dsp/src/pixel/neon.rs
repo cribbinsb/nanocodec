@@ -45,12 +45,14 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_4x4_macroblock,
         sad_scan_16x16_even_rows,
         sad_grid_best_64x64: [sad_grid_best_64x64::<1>, sad_grid_best_64x64::<2>],
+        sad_grid_best_x4: None,
         sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
+        functions.sad_grid_best_x4 = Some([dot::sad_grid_best_x4::<1>, dot::sad_grid_best_x4::<2>]);
         functions.sad_scan_16x16_even_rows = dot::sad_scan_16x16_even_rows;
         functions.sad_x4[2] = dot::sad_x4_wide::<16>;
         functions.sad_x4[3] = dot::sad_x4_wide::<32>;

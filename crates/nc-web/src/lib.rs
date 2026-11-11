@@ -252,7 +252,7 @@ impl BrowserEncoder {
         };
         Ok(Self {
             inner,
-            source: Picture::new(width, height, 64).map_err(js_error)?,
+            source: Picture::new(width, height, 0).map_err(js_error)?,
             dsp: nc_dsp::Dsp::new(),
             key: false,
             quantizer: qp,
@@ -681,5 +681,41 @@ mod preset_tests {
         }
         assert!(preset(Codec::Vvc, "default").unwrap().is_empty());
         assert!(preset(Codec::Vvc, "faster").is_err());
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn visible_input_matches_extended_borders_for_every_codec() {
+        let (width, height) = (128, 72);
+        for (codec, qp) in [
+            ("h264", 32),
+            ("hevc", 32),
+            ("vvc", 32),
+            ("av1", 140),
+            ("vp9", 140),
+            ("av2", 140),
+        ] {
+            let make = || {
+                BrowserEncoder::new(codec, width, height, qp, 30, 300, "fast", None, false).unwrap()
+            };
+            let (mut visible, mut extended) = (make(), make());
+            let mut padded = Picture::new(width, height, 64).unwrap();
+            for frame in 0..3 {
+                let rgba: Vec<u8> = (0..4 * width * height)
+                    .map(|i| (i * 17 + i / 37 + frame * 53) as u8)
+                    .collect();
+                pixels::from_rgba(&extended.dsp, &rgba, &mut padded);
+                padded.extend_borders();
+                assert_eq!(
+                    visible.encode(&rgba).unwrap(),
+                    extended.inner.encode(&padded).data,
+                    "{codec} frame {frame}"
+                );
+            }
+        }
     }
 }

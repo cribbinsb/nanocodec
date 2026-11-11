@@ -59,6 +59,30 @@ pub(crate) fn bench_extra(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSi
             best.sad[0]
         }),
     );
+    // Four adjacent full-pel positions, including every hierarchy level.
+    let wide_data: [u8; 67 * SIDE] = core::array::from_fn(|i| (i * 17 + i / 67 * 11) as u8);
+    let wide = PlaneView::new(&wide_data, 67, 67, SIDE).expect("four grid positions");
+    for (name, rows) in [
+        ("sad_grid_x4", GridRows::All),
+        ("sad_grid_x4_even", GridRows::Even),
+    ] {
+        push(
+            name,
+            block,
+            time(|| {
+                dsp.sad_grid_best_x4_at(
+                    &src,
+                    &wide,
+                    [(0, 0), (1, 0), (2, 0), (3, 0)],
+                    &visible,
+                    rows,
+                    &mut best,
+                    [0, 1, 2, 3],
+                );
+                best.sad[84]
+            }),
+        );
+    }
     bench_bounded(dsp, &source, push);
 }
 

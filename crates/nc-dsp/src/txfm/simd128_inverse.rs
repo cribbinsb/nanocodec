@@ -212,20 +212,6 @@ pub(super) unsafe fn inverse_64_sparse(
     narrow_inverse::inverse::<Narrow, 64>(coeffs, dst, stride, limit);
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn guard_boundary_matches_scalar_on_both_sides() {
-        // SAFETY: the build enables SIMD128.
-        unsafe {
-            super::super::narrow_inverse::tests::assert_guard_boundary(
-                super::inverse_32_sparse,
-                super::inverse_64_sparse,
-            );
-        }
-    }
-}
-
 /// Transpose eight rows of eight 16-bit lanes: pairs of rows interleaved by
 /// 16-bit lane, then by 32-bit pairs, then by 64-bit halves (standard
 /// unpacks, one instruction each under V8).
@@ -257,4 +243,18 @@ pub(super) fn transpose8(rows: [v128; LANES]) -> [v128; LANES] {
             i64x2_shuffle::<1, 3>(x, y)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn guard_boundary_matches_scalar_on_both_sides() {
+        // SAFETY: the build enables SIMD128.
+        unsafe {
+            super::super::narrow_inverse::tests::assert_guard_boundary(
+                super::inverse_32_sparse,
+                super::inverse_64_sparse,
+            );
+        }
+    }
 }

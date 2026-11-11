@@ -1,6 +1,6 @@
 //! NEON byte and word lanes of the packed loop filters (`lpf_bytes`).
 
-use super::{Bytes, LANES, MaskWords, QuadBytes, Words};
+use super::{Bytes, LANES, MaskWords, QuadBytes, WordTable, Words};
 use core::arch::aarch64::{
     int16x8_t, uint8x8_t, vaddq_s16, vand_u8, vceq_u8, vdup_n_u8, vdupq_n_s16, veor_u8, vld1_u8,
     vmax_u8, vmaxv_u8, vmovl_u8, vqadd_s8, vqadd_u8, vqmovun_s16, vqsub_s8, vqsub_u8,
@@ -148,6 +148,24 @@ impl Words for W {
     }
 }
 impl MaskWords for W {
+    #[inline(always)]
+    fn lookup(self, table: &WordTable) -> Self {
+        // SAFETY: both byte tables contain sixteen bytes; caller enables the ISA.
+        unsafe {
+            let index = core::arch::aarch64::vmovn_u16(vreinterpretq_u16_s16(self.0));
+            let low = core::arch::aarch64::vqtbl1_u8(
+                core::arch::aarch64::vld1q_u8(table.low.as_ptr()),
+                index,
+            );
+            let high = core::arch::aarch64::vqtbl1_u8(
+                core::arch::aarch64::vld1q_u8(table.high.as_ptr()),
+                index,
+            );
+            Self(core::arch::aarch64::vreinterpretq_s16_u8(
+                core::arch::aarch64::vcombine_u8(vzip1_u8(low, high), vzip2_u8(low, high)),
+            ))
+        }
+    }
     #[inline(always)]
     fn load(src: &[i16; LANES]) -> Self {
         // SAFETY: `src` holds eight values; only reached through the ISA
