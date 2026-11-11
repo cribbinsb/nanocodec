@@ -70,3 +70,6 @@ decision.exact_rank_margin = 1.0
 # The Default's directional P-frame intra estimate stays off (not screened
 # at k 0.6; docs/handoff/vvc.md).
 decision.intra_directional = 0
+# 64-point transform units stay off in Fast until their CPU is measured
+# against the Fast bars (Default turned them on, 2026-11-11, res-indep).
+vvc.tx64 = 0

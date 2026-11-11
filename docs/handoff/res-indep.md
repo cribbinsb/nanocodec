@@ -127,6 +127,26 @@ OBMC cannot remove the dominant seams: they are inherited (copied by
 skipped blocks from the reference, `blocky-seams.md`), and OBMC only blends
 neighbouring vectors' predictions at block edges.
 
+## VVC 64-point transform with the planner (2026-11-11)
+
+`vvc.tx64` (850f8b9f) turned on in Default together with a VVC
+`planner_leaf_bits` (cheapest skipped CU: skip flag at its cheapest context
+plus `merge_idx` bin 0). With tx64 alone the planner's 64x64 share did not
+grow (no per-leaf cost; 720p FoodMarket 100k 51% 64x64); the leaf cost takes
+it to about 78%. Merging harder (bias 800 / 900) loses. 720p VVC, PSNR-Y /
+MS-SSIM, standard-decoder gated:
+
+| | head | tx64 | leaf | tx64 + leaf |
+|---|---|---|---|---|
+| bodycam 100k | 26.33/.742 | 26.42/.743 | 26.38/.744 | 26.45/.743 |
+| bodycam 300k | 29.07/.844 | 29.07/.844 | 29.15/.846 | 29.16/.846 |
+| FoodMarket 100k | 27.13/.783 | 27.17/.782 | 27.17/.787 | 27.23/.786 |
+| FoodMarket 300k | 30.17/.886 | 30.18/.886 | 30.20/.887 | 30.23/.887 |
+
+Real-use screen at k 0.1: leaf alone proxy-6 `J_real` −0.1%; tx64 + leaf
+TRAIN BETTER −0.9% (full −0.7%, low −1.2%), no guards. Fast keeps tx64 off
+(CPU not measured against its bars).
+
 ## Morning table (2026-11-11, head 1896ee97)
 
 720p against 360p encoded and bilinear-upscaled, every large-block codec,
