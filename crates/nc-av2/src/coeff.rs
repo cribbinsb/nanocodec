@@ -432,7 +432,20 @@ fn code_levels<C: SymbolCoder, const WALK: u8>(
     let mut hidden = false;
     let mut state = tcq::INITIAL_STATE;
     let mut map = LevelMap::new();
-    for (index, &at) in positions.iter().enumerate().rev() {
+    // The last coefficient is coded before the loop (as nc-av1's walk), so
+    // the loop does not test for it.
+    let (&last_at, earlier) = positions
+        .split_last()
+        .expect("a block with levels has an end of block");
+    let level = code_last_level(coder, block, (last_at, earlier.len()), source, tcq)?;
+    map.set(last_at, level);
+    if tcq {
+        state = tcq::next_state(state, level);
+    }
+    if hides && !earlier.is_empty() {
+        after_dc.add(level);
+    }
+    for (index, &at) in earlier.iter().enumerate().rev() {
         let region = at.region(ctx.plane);
         let target = source[at.pos()].unsigned_abs();
         let neighbours = map.neighbours(at);
@@ -442,20 +455,12 @@ fn code_levels<C: SymbolCoder, const WALK: u8>(
             map.set(at, level);
             continue;
         }
-        let last = index + 1 == eob;
-        // The last coefficient's neighbours are all zero (nothing is coded
-        // yet), which gives AVM's fixed low-range contexts for it.
-        let base_context = if last {
-            levels::last_base_context(index, tx)
-        } else {
-            levels::base_context(neighbours, at, region, ctx.plane)
-        };
-        // A TCQ level codes the low part that keeps its parity; the last
-        // coefficient's models have no second quantizer set.
+        let base_context = levels::base_context(neighbours, at, region, ctx.plane);
+        // A TCQ level codes the low part that keeps its parity.
         let (target, upper) = if tcq {
             (
                 tcq::low_part(target, region.saturation()),
-                !last && tcq::upper(state),
+                tcq::upper(state),
             )
         } else {
             (target, false)
@@ -464,7 +469,7 @@ fn code_levels<C: SymbolCoder, const WALK: u8>(
             at,
             family: BaseFamily {
                 region,
-                last,
+                last: false,
                 upper,
             },
             target,
@@ -516,6 +521,40 @@ fn code_levels<C: SymbolCoder, const WALK: u8>(
         store(pos, if sign { -magnitude } else { magnitude });
     }
     Ok(())
+}
+
+/// The template neighbours of the last coefficient: nothing is coded yet.
+const NO_NEIGHBOURS: Neighbours = [0; levels::NEIGHBOURS.len()];
+
+/// Code the base symbol and low-range increment of the last coefficient,
+/// at scan position `at` (scan index `index`) of `source`. It is nonzero by
+/// definition; its neighbours are all zero (nothing is coded yet), which
+/// gives AVM's fixed contexts for it; and its TCQ models have no second
+/// quantizer set.
+fn code_last_level<C: SymbolCoder>(
+    coder: &mut C,
+    block: Block,
+    (at, index): (ScanPosition, usize),
+    source: &[i32],
+    tcq: bool,
+) -> Result<u32> {
+    let region = at.region(block.ctx.plane);
+    let target = source[at.pos()].unsigned_abs();
+    let coefficient = Coefficient {
+        at,
+        family: BaseFamily {
+            region,
+            last: true,
+            upper: false,
+        },
+        target: if tcq {
+            tcq::low_part(target, region.saturation())
+        } else {
+            target
+        },
+    };
+    let base_context = levels::last_base_context(index, block.tx);
+    code_level(coder, NO_NEIGHBOURS, block, coefficient, base_context)
 }
 
 /// One coefficient of the level pass: its scan position, its base model
