@@ -621,8 +621,8 @@
   },
   "nanocodec-av1@av1-fast": {
    "lowlight_city_night": {
-    "qp": 185,
-    "bytes": 376073,
+    "qp": 183,
+    "bytes": 377772,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -646,7 +646,7 @@
      "--output",
      "{OUTPUT}",
      "--qp",
-     "185",
+     "183",
      "--param",
      "av1.cdef_local_noise_full_search_sigma=1",
      "--param",
@@ -675,6 +675,8 @@
      "av1.keyframe_filter_intra=0",
      "--param",
      "av1.loop_filter=0",
+     "--param",
+     "av1.partial_forward=2",
      "--param",
      "av1.pre_tx_luma_dominant=1",
      "--param",
@@ -728,7 +730,7 @@
    },
    "crowd_mot17_09": {
     "qp": 217,
-    "bytes": 373832,
+    "bytes": 378575,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -782,6 +784,8 @@
      "--param",
      "av1.loop_filter=0",
      "--param",
+     "av1.partial_forward=2",
+     "--param",
      "av1.pre_tx_luma_dominant=1",
      "--param",
      "av1.pre_tx_skip=1",
@@ -833,8 +837,8 @@
     "fps": 30.0
    },
    "bodycam_bc1": {
-    "qp": 215,
-    "bytes": 370158,
+    "qp": 214,
+    "bytes": 380322,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -858,7 +862,7 @@
      "--output",
      "{OUTPUT}",
      "--qp",
-     "215",
+     "214",
      "--param",
      "av1.cdef_local_noise_full_search_sigma=1",
      "--param",
@@ -887,6 +891,8 @@
      "av1.keyframe_filter_intra=0",
      "--param",
      "av1.loop_filter=0",
+     "--param",
+     "av1.partial_forward=2",
      "--param",
      "av1.pre_tx_luma_dominant=1",
      "--param",
@@ -1034,7 +1040,7 @@
   "nanocodec-av2": {
    "lowlight_city_night": {
     "qp": 153,
-    "bytes": 372368,
+    "bytes": 371642,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -1064,7 +1070,7 @@
    },
    "crowd_mot17_09": {
     "qp": 171,
-    "bytes": 376403,
+    "bytes": 375705,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -1094,7 +1100,7 @@
    },
    "bodycam_bc1": {
     "qp": 169,
-    "bytes": 372186,
+    "bytes": 374428,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -2860,7 +2866,7 @@
   "nanocodec-vp9@vp9-fast": {
    "lowlight_city_night": {
     "qp": 186,
-    "bytes": 374820,
+    "bytes": 377880,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -2908,7 +2914,7 @@
    },
    "crowd_mot17_09": {
     "qp": 215,
-    "bytes": 375504,
+    "bytes": 376232,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -2956,7 +2962,7 @@
    },
    "bodycam_bc1": {
     "qp": 208,
-    "bytes": 374865,
+    "bytes": 374504,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -3005,8 +3011,8 @@
   },
   "nanocodec-av2@av2-fast": {
    "lowlight_city_night": {
-    "qp": 154,
-    "bytes": 383405,
+    "qp": 155,
+    "bytes": 368697,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -3030,7 +3036,7 @@
      "--output",
      "{OUTPUT}",
      "--qp",
-     "154",
+     "155",
      "--param",
      "av2.cdef=1",
      "--param",
@@ -3052,13 +3058,15 @@
      "--param",
      "nonbase.decision.subpel_move_bias_nonzero=1.1",
      "--param",
+     "planner.depth_removal_qp_scale=2",
+     "--param",
      "quant.trellis=0"
     ],
     "fps": 29.97
    },
    "crowd_mot17_09": {
     "qp": 172,
-    "bytes": 375641,
+    "bytes": 377518,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -3104,13 +3112,15 @@
      "--param",
      "nonbase.decision.subpel_move_bias_nonzero=1.1",
      "--param",
+     "planner.depth_removal_qp_scale=2",
+     "--param",
      "quant.trellis=0"
     ],
     "fps": 30.0
    },
    "bodycam_bc1": {
     "qp": 168,
-    "bytes": 379598,
+    "bytes": 380203,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -3155,6 +3165,8 @@
      "nonbase.decision.subpel_move_bias=1.1",
      "--param",
      "nonbase.decision.subpel_move_bias_nonzero=1.1",
+     "--param",
+     "planner.depth_removal_qp_scale=2",
      "--param",
      "quant.trellis=0"
     ],
@@ -4324,12 +4336,12 @@
   "nanocodec-hevc": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-hevc@hevc-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-av1": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
-  "nanocodec-av1@av1-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
+  "nanocodec-av1@av1-fast": "a1208bbb0f76b6490fae598c3765f1fa6a2a4ac0834cb4976b22bf8b4ecb5fdb",
   "nanocodec-vp9": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
-  "nanocodec-av2": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
+  "nanocodec-av2": "a1208bbb0f76b6490fae598c3765f1fa6a2a4ac0834cb4976b22bf8b4ecb5fdb",
   "nanocodec-vvc": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
-  "nanocodec-vp9@vp9-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
-  "nanocodec-av2@av2-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
+  "nanocodec-vp9@vp9-fast": "a1208bbb0f76b6490fae598c3765f1fa6a2a4ac0834cb4976b22bf8b4ecb5fdb",
+  "nanocodec-av2@av2-fast": "a1208bbb0f76b6490fae598c3765f1fa6a2a4ac0834cb4976b22bf8b4ecb5fdb",
   "nanocodec-vvc@vvc-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-h264@h264-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-h264@h264-faster": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
