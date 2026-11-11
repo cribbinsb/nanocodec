@@ -27,8 +27,10 @@ CONFIDENCE = 0.90
 BOOTSTRAP_DRAWS = 2000
 #: L1/L2 stop: the interval's lower bound above this (percent J).
 STOP_LOWER_PCT = 0.5
-#: L3 adopt: mean below 0 and the upper bound at most this (percent J).
+#: L3 adopt: mean below -ADOPT_MIN_GAIN_PCT (identical builds measure
+#: -0.00%, rounding) and the upper bound at most ADOPT_UPPER_PCT (percent J).
 ADOPT_UPPER_PCT = 0.3
+ADOPT_MIN_GAIN_PCT = 0.05
 WORSE, BETTER, AMBIGUOUS, CONTINUE = "worse", "better", "ambiguous", "continue"
 
 
@@ -97,7 +99,7 @@ def decide(stats: dict, final: bool) -> str:
         return WORSE
     if not final:
         return CONTINUE
-    if stats["mean"] < 0 and stats["hi"] <= ADOPT_UPPER_PCT:
+    if stats["mean"] < -ADOPT_MIN_GAIN_PCT and stats["hi"] <= ADOPT_UPPER_PCT:
         return BETTER
     # At L3 a loss the interval is sure of is a loss, however small.
     return WORSE if stats["lo"] > 0 else AMBIGUOUS

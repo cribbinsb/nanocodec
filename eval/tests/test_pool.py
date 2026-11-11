@@ -42,6 +42,12 @@ def test_draw_is_stratified_disjoint_and_reproducible():
         assert {pool.stratum(c) for c in first.levels[level]} == set(pool.STRATA)
 
 
+def test_datasets_are_dealt_round_robin():
+    order = ["a1", "a2", "a3", "b1", "c1"]
+    dataset = {f: f[0] for f in order}
+    assert pool.spread_datasets(order, dataset) == ["a1", "b1", "c1", "a2", "a3"]
+
+
 def test_start_frame_rotates_within_the_clip():
     long, short = clip("long", "pan", frames=600), clip("short", "pan", frames=130)
     starts = {pool.rotated(long, f"day{d}", 150).start_frame for d in range(20)}
@@ -60,13 +66,17 @@ def test_sealed_families_and_test_split_stay_out(tmp_path):
     entry = lambda name, split="train", source=None: {
         "name": name, "yuv": f"/{name}.yuv", "width": 64, "height": 32, "fps": 30,
         "frames": 300, "source_kbps": 2000, "content_class": "static", "split": split,
-        **({"source": source} if source else {})}
+        "grade": "A", **({"source": source} if source else {})}
     write("main", [entry("a", source="/src/a.mp4"), entry("t", "test", "/src/t.mp4"),
                    entry("t_sibling", source="/src/t.mp4")])
     write("adv12", [entry("adv", "val", "/src/adv.y4m")])
-    write("pool", [entry("adv_camera", source="/src/adv.y4m"), entry("new", source="/src/n")])
+    poor = {**entry("poor", source="/src/p"), "grade": "B", "downscale": 1.0}
+    small = {**entry("small", source="/src/s"), "grade": "B", "downscale": 2.5,
+             "source_bpp": 0.4}
+    write("pool", [entry("adv_camera", source="/src/adv.y4m"), entry("new", source="/src/n"),
+                   poor, small, {**entry("bad", source="/src/b"), "grade": "C"}])
     paths = Paths(data_root=tmp_path, anchors=tmp_path, nanocodec_bin=tmp_path)
-    assert [c.name for c in pool.load_pool(paths)] == ["a", "new"]
+    assert [c.name for c in pool.load_pool(paths)] == ["a", "new", "small"]
 
 
 def rows(values):
@@ -95,6 +105,11 @@ def test_interval_stops_only_confident_losses():
 def test_one_clip_per_class_is_not_a_zero_width_interval():
     stats = interval.interval(rows([("crowd", 1.0), ("pan", 3.0), ("static", 2.0)]), None, 0.6)
     assert stats["hi"] - stats["lo"] > 0.5
+
+
+def test_identical_builds_are_not_better():
+    same = interval.interval(rows([("crowd", -1e-12), ("pan", 0.0)]), None, 0.6)
+    assert interval.decide(same, final=True) == interval.AMBIGUOUS
 
 
 def test_dcpu_shifts_every_clip():

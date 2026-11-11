@@ -22,8 +22,10 @@ rotated start frame decodes from a key at most one second earlier):
              the excerpt's size. Source kbps = stored rate (no practical cap).
 
 Camera entries cut `seconds` from `start` of a /mldata source (whole 20-60 s
-clips, so the pool's daily start-frame rotation has room); pristine entries
-use the whole excerpt. Frame rates above MAX_FPS are halved (dropping
+clips, so the pool's daily start-frame rotation has room), at most
+`height` lines (default MAX_HEIGHT; a mediocre source is stored downscaled
+2-3x, eval/clipset/grade.py); pristine entries use the whole excerpt.
+After a build, run clipset/grade.py pool: ungraded clips are not used. Frame rates above MAX_FPS are halved (dropping
 frames, never duplicating them). Every output is checked for scene cuts
 (ffmpeg scdet, as extract.py): a clip with one is cut short before it, or
 dropped if what is left is under MIN_SECONDS. Outputs whose recorded
@@ -95,7 +97,7 @@ def forms(spec: dict) -> list[dict]:
     """The stored forms of one selection entry."""
     spec = {**spec, "source": os.path.expanduser(spec["source"])}
     if not spec.get("pristine"):
-        return [{**spec, "form": "camera", "max_height": MAX_HEIGHT}]
+        return [{**spec, "form": "camera", "max_height": spec.get("height", MAX_HEIGHT)}]
     return [{**spec, "form": "camera", "max_height": MAX_HEIGHT},
             {**spec, "name": f"{spec['name']}_360p", "form": "camera",
              "max_height": SECOND_FORM_HEIGHT},
@@ -142,6 +144,11 @@ def encode(job: dict, out: Path, inventory: dict, data_root: Path,
            "-movflags", "+faststart", str(out)]
     subprocess.run(cmd, check=True)
     frames = count_frames(out)
+    if frames < MIN_SECONDS * fps:
+        out.unlink()
+        print(f"{job['name']}: only {frames} frames from {job.get('start', 0)}s, dropped",
+              flush=True)
+        return None
     cuts = scene_cuts(out)
     if cuts:
         keep = cuts[0] - CUT_MARGIN_SECONDS
@@ -174,7 +181,7 @@ def count_frames(path: Path) -> int:
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
                           "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0",
                           str(path)], capture_output=True, text=True, check=True).stdout
-    return int(out.strip())
+    return int(out.strip() or 0)
 
 
 def scene_cuts(path: Path) -> list[float]:

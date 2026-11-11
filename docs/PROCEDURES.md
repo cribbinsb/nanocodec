@@ -70,7 +70,11 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 New clips: `eval/clipset/extract.py` (raw YUV; enforces the ≤ 50 % source-bitrate
 rule) or, for the pool, `eval/clipset/build_pool.py clipset/pool.json` (whole
 20-60 s clips stored as high-bitrate H.264 with 1 s keys, decoded on the fly by
-`nceval/clipframes.py`; the stored rate is the source kbps).
+`nceval/clipframes.py`; the stored rate is the source kbps), then
+`eval/clipset/grade.py <sets>`: each source's bpp, blockiness and noise give a
+grade (A clean: any size; B mediocre: only downscaled 2-3x; C poor: never;
+ungraded clips are not used) plus its dataset, and one crop per accepted clip
+goes to the contact sheets in `~/nanocodec-data/work/pool-sheets/`.
 
 ### Build and check
 
@@ -165,7 +169,9 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   `pool.json`; sealed families excluded) by a rotation key that is the UTC
   date, stratified over crowd / lowlight / pan / static / bodycam / other,
   one clip per source family, families disjoint across levels, and a
-  rotated start frame for every clip longer than the screen. Anchor and
+  rotated start frame for every clip longer than the screen; families are
+  dealt round-robin over source datasets, and only clips whose source grade
+  allows their size are used (`grade.py` above). Anchor and
   candidate share the draw; the result JSON records it (`--rotation KEY`
   reproduces a run, nothing else picks clips). Levels, in one command:
   L1 quick (24 clips, outer 3 rungs, ~2 min), L2 adopt (48 more, full

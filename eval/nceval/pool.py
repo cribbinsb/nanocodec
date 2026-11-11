@@ -36,6 +36,7 @@ import os
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from .clips import Clip, load_clipset
 from .config import Paths
@@ -47,6 +48,14 @@ POOL_SETS = ("main", "broad_independent_v1", "layergate_fit", "layergate_fit2", 
 #: enter the pool.
 SEALED_SETS = ("adv12",)
 SEALED_SPLIT = "test"
+#: Source quality (owner, 2026-11-11): our encoder sees clean camera frames,
+#: so a clip of a poorly compressed source mostly tests transcoding. Each
+#: clip's source is graded by eval/clipset/grade.py (bits per pixel,
+#: blockiness, noise): A clean is used at any size, B mediocre only
+#: downscaled by MIN_POOR_DOWNSCALE or more with at least BPP_FLOOR source
+#: bits per stored pixel left, C poor never.
+BPP_FLOOR = 0.15
+MIN_POOR_DOWNSCALE = 2.0
 #: Draw strata: the five camera classes and everything else.
 STRATA = {"crowd": ("crowd",), "lowlight": ("lowlight",), "pan": ("pan",),
           "static": ("static",), "bodycam": ("bodycam",), "other": ("texture", "drone")}
@@ -79,16 +88,30 @@ def load_pool(paths: Paths, usable: Callable[[Clip], bool] = lambda clip: True) 
     sets = {name: load_clipset(paths.clips / f"{name}.json", paths.data_root).clips
             for name in (*POOL_SETS, *SEALED_SETS) if (paths.clips / f"{name}.json").exists()}
     for name, clips in sets.items():
-        sealed_families |= {c.family for c in clips
+        sealed_families |= {family_key(c.family) for c in clips
                             if name in SEALED_SETS or c.split == SEALED_SPLIT}
     for name in POOL_SETS:
         for clip in sets.get(name, ()):
             if clip.split == SEALED_SPLIT or clip.clean_reference is not None or \
-                    clip.family in sealed_families or not _in_strata(clip) or \
-                    not usable(clip):
+                    family_key(clip.family) in sealed_families or not _in_strata(clip) or \
+                    not clean_source(clip) or not usable(clip):
                 continue
-            chosen.setdefault(clip.name, clip)
+            chosen.setdefault(clip.name, replace(clip, family=family_key(clip.family)))
     return sorted(chosen.values(), key=lambda c: c.name)
+
+
+def family_key(family: str) -> str:
+    """One key per source video, wherever its copy lives (a dataset is often
+    under both /mldata/tracking_original and /mldata/downloaded_datasets)."""
+    return Path(family).stem.lower().removeprefix("bdd_")
+
+
+def clean_source(clip: Clip) -> bool:
+    """The source-quality rule (see BPP_FLOOR); ungraded clips are not used."""
+    if clip.grade == "A":
+        return True
+    return clip.grade == "B" and clip.downscale >= MIN_POOR_DOWNSCALE and \
+        (clip.source_bpp or 0.0) >= BPP_FLOOR
 
 
 def _in_strata(clip: Clip) -> bool:
@@ -115,8 +138,9 @@ def draw(pool: list[Clip], key: str, frames: int,
          sizes: dict[str, int | None] = LEVEL_SIZES) -> Draw:
     """The levels of rotation `key`: stratified, family-disjoint, rotated starts.
 
-    Families are shuffled within each stratum by the key; each level takes
-    families from the strata in turn (so every stratum is in every level
+    Families are shuffled within each stratum by the key and dealt
+    round-robin over their datasets; each level takes families from the
+    strata in turn (so every stratum is in every level
     that has room), one clip per family (the family's forms rotate too).
     """
     rng = random.Random(_seed("draw", key))
@@ -127,6 +151,7 @@ def draw(pool: list[Clip], key: str, frames: int,
     for name, members in families.items():
         order = sorted(members)
         rng.shuffle(order)
+        order = spread_datasets(order, {f: members[f][0].dataset for f in order})
         queues[name] = [(family, rng.choice(sorted(members[family], key=lambda c: c.name)))
                         for family in order]
     used: set[str] = set()
@@ -148,6 +173,20 @@ def draw(pool: list[Clip], key: str, frames: int,
                 break
         levels[level] = chosen
     return Draw(key, frames, levels)
+
+
+def spread_datasets(order: list[str], dataset_of: dict[str, str]) -> list[str]:
+    """`order` dealt round-robin over datasets, so no dataset dominates a level."""
+    by_dataset: dict[str, list[str]] = {}
+    for family in order:
+        by_dataset.setdefault(dataset_of[family], []).append(family)
+    queues = list(by_dataset.values())
+    spread = []
+    while any(queues):
+        for queue in queues:
+            if queue:
+                spread.append(queue.pop(0))
+    return spread
 
 
 def rotated(clip: Clip, key: str, frames: int) -> Clip:

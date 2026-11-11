@@ -58,6 +58,13 @@ class Clip:
     #: First frame a measurement uses (the pool rotates it daily, nceval.pool).
     start_frame: int = 0
     family: str = ""
+    #: Source quality (eval/clipset/grade.py; None: ungraded): grade A clean,
+    #: B mediocre (usable downscaled), C poor; source height over clip height;
+    #: source bits per stored pixel per frame; the source's dataset.
+    grade: str | None = None
+    downscale: float = 1.0
+    source_bpp: float | None = None
+    dataset: str = ""
 
     @property
     def encoded(self) -> bool:
@@ -129,6 +136,10 @@ def _parse_clip(entry: dict, data_root: Path) -> Clip:
         split=entry["split"],
         clean_reference=resolve(entry.get("clean_reference")),
         family=entry.get("family") or entry.get("source") or entry["name"],
+        grade=entry.get("grade"),
+        downscale=float(entry.get("downscale", 1.0)),
+        source_bpp=entry.get("source_bpp"),
+        dataset=entry.get("dataset", ""),
     )
     if clip.content_class not in CONTENT_CLASSES:
         raise ValueError(f"clip {clip.name}: unknown content class {clip.content_class!r}")
