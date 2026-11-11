@@ -694,6 +694,17 @@ impl CodecBackend for VvcBackend {
         ("vvc.chroma_search_inter", 0.0),
         ("vvc.pre_transform_zero_scale", 2.0),
         ("decision.codec_subpel_seed_lambdas", 0.05),
+        // Directional P-frame intra estimate (`decision.intra_directional`,
+        // engine `intra_estimate.rs`), estimated only where DC intra costs
+        // under 2x inter, with this backend's RD fallback
+        // (`inter_fallback`). J_real (k 0.1, dCPU 0.8): TRAIN (18 clips)
+        // BETTER -0.3%, quality -0.3% full / -0.3% low (PSNR -0.5%, NEG
+        // -0.2%, VMAF v1 +0.1%), 5/18 clips worse (static_meva_hospital
+        // +0.9% / +1.9%), pulse +0.01 dB; VAL proxy-5 BETTER -1.0% (every
+        // class better), pulse +0.05 dB. Cost-clip P frames +0.7%, key 0.
+        // vvc-fast keeps it off (not screened at k 0.6).
+        ("decision.intra_directional", 1.0),
+        ("decision.intra_directional_dc_ratio", 2.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[VvcParams::SPECS];
     const SUPPORTS_BLOCK_QP: bool = true;

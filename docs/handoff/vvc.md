@@ -162,6 +162,24 @@ VVenC, planner owners); 64x64 ISP comes with the 64-point transform (`isp::signa
 allows it once `MAX_TB_LOG2` is 6; its parts are 64x16 / 16x64); ISP with MTS needs a 2-point-side
 DST-VII forward. Diagnostic build with the Fable hooks on top of 8x8 ISP: `bins/diag-isp8`.
 
+## Directional P-frame intra estimate (p-intra, 2026-11-11)
+
+The Default turns on the engine's directional intra estimate
+(`decision.intra_directional` 1, `decision.intra_directional_dc_ratio` 2)
+with VVC's fallback (`backend.rs` `inter_fallback`): a CU the estimate sent
+to intra compares its best direction's RD cost (`intra::choose`, first
+transform unit, scaled to the CU's area) with `inter_leaf_cost` of the
+vector it beat and codes the cheaper; a CU whose search is DC only falls
+back. J_real k 0.1 (dCPU 0.8; cost-clip P frames +0.7%): TRAIN BETTER
+-0.3% (quality -0.3% / -0.3%; static_meva_hospital +0.9% / +1.9%), VAL
+proxy-5 BETTER -1.0% (every class better), pulses +0.01 / +0.05 dB.
+Single-key 300 f CBR thirds (off -> on): crowd_mot20 400 kbps
++0.02/+0.06/+0.05 dB, pan_bdd 600 kbps +0.04/+0.01/+0.02, chirla 150 kbps
+34.95/36.97/38.19 at 156.2 kbps -> 34.77/36.84/37.86 at 152.6 kbps (2.3%
+fewer bits, -0.13..-0.33 dB: the static long clip is the weak spot, as
+meva_hospital in TRAIN). `vvc-fast` keeps it off. Overview:
+[h264.md](h264.md), "P-frame intra: directional estimate".
+
 ## Fable gap diagnosis (vvc-fable, 2026-11-10): the gap is not partition or mode decision
 
 Analysis only: no encoder change landed. Worktree `~/nanocodec-data/worktrees/vvc-fable`; the

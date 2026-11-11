@@ -67,3 +67,6 @@ decision.exact_rank_margin = 1.0
 # Fast keeps Default's start-up QP cadence and cadence motion gate: proxy-6
 # J_real (k 0.6) vs both off BETTER -3.4% (crowd -5.1%, static -5.8%, pan
 # -2.8%, bodycam -0.5%), no guard, pulse -0.13 dB; CPU-neutral (coarser leaves).
+# The Default's directional P-frame intra estimate stays off (not screened
+# at k 0.6; docs/handoff/vvc.md).
+decision.intra_directional = 0
