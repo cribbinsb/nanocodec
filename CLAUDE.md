@@ -122,6 +122,9 @@ tools/  eval/  docs/
     tenths while the score and most metrics improve gets a quick look at
     what it flags (e.g. the worst frames) and is adopted if nothing is
     visibly wrong; say why in the commit.
+  - Guards apply to the final bundle, not each step: a change that gains
+    overall but misses a guard can be paired with another that wins the
+    guard back (single-change screening otherwise stalls at local maxima).
   - The score is PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds
     (`eval/nceval/jreal.py`). Before quoting what any tool measures, read
     the code that computes it.
