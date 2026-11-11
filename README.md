@@ -32,6 +32,7 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/bd-vs-speed-x86.svg)
 
+<sub>Test conditions: 11 natural camera clips (validation set) at 720p (one 1884×720), 24–30 fps, 150 frames each; real-time CBR at 150–1200 kbps (scaled to each clip's pixel rate, capped at half the source bitrate), 1 s buffer, one key frame. BD-J = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM against x264 `medium`; speed = one core, single thread.</sub><br>
 <sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
 
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
