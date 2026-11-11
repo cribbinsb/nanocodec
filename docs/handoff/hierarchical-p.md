@@ -653,6 +653,37 @@ VAL per class: crowd -16.6, pan -5.4, bodycam -3.6, lowlight -2.3,
 static +0.7 (static_otw_homes390 +2.0). x86 instructions (90 f, CBR 600):
 crowd +0.9%, bodycam +0.2%, static +0.3%. Jetson fps not measured here.
 
+**Reuse term on layered streams (fixed 2026-11-11).** The reuse term
+(`reuse.rs`) assumed each frame copies the one before. Under L1T3 it refined
+still cells on the disposable T2 after a starved key, then took them as done
+when the T0 (predicting from the key) came: the static half stayed 7.5 dB
+down, worse than with the term off. This hit h264-fast and h264-faster too
+(landed with gated layers earlier the same night). Now the term sees only
+keys and base-layer frames (`on_reuse_chain` in `encoder.rs`), and a T0
+predicting from the previous T0 counts as a copy. Flat streams are
+byte-identical. `crates/nc-cli/tests/static_recovery.rs` covers flat H.264,
+the layered Default, h264-fast and h264-faster: a layered stream recovers
+at the next base frame (46.5 dB from 19.9; 36.0 with the term off).
+Re-screen with the fix (d316e2d6, new score, layered vs flat with
+`layers.count` 1, full gate on VAL; `work/layer-gate/fix*-*.log`):
+
+| arm | stage | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | guards |
+|---|---|---:|---:|---:|---:|---|
+| Default (k 0.1) | proxy-6 | -3.4% | -2.9 | -2.7 | -3.2 | none |
+| Default (k 0.1) | VAL, 11 clips | -4.9% | -1.9 | -1.8 | -9.6 | none (pulse -0.09 dB) |
+| h264-fast (k 0.6) | proxy-6 | -4.7% | -3.6 | -3.3 | -4.9 | none |
+| h264-fast (k 0.6) | VAL-proxy-5 | -3.9% | -2.4 | -1.9 | -6.2 | none |
+| h264-faster (k 0.6) | proxy-6 | -5.2% | -4.4 | -4.2 | -5.3 | none |
+| h264-faster (k 0.6) | VAL-proxy-5 | -3.5% | -2.2 | -2.0 | -5.7 | none |
+
+The only VAL loser, static_otw_homes390 (+0.6% full, +4.9% low), is a
+gate miss, not the reuse term: the gate layers all its mini-GOPs (static
+fraction under 0.68) and at 300 kbps layered luma is 0.18 dB lower at every
+layer position for +2% bits; the fix moves it by under 0.05 dB
+(`work/layer-gate/pf/`). VAL-proxy-5 tripped the static quality_low guard
+on that one clip (+4.87); the full VAL, with its two flat static siblings,
+does not.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
