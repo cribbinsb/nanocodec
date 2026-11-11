@@ -21,15 +21,19 @@ const DOWNSCALE_STEP: usize = 16;
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn sample_fns() -> SampleFns {
-    SampleFns {
+    let mut functions = SampleFns {
         moments_8x8_row,
         downscale_2x,
+    };
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        functions.moments_8x8_row = super::neon_dotprod::moments_8x8_row;
     }
+    functions
 }
 
 /// [`moments_8x8`] for each block along a row, two blocks per 16-byte load.
 #[target_feature(enable = "neon")]
-unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
+pub(super) unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
     let pairs = out.len() / 2;
     for (p, pair) in out[..2 * pairs]
         .as_chunks_mut::<2>()
