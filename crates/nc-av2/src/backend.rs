@@ -443,8 +443,12 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
     bootstrap_bits_per_pixel: 0.016,
     cadence_scale: 0.7,
     first_key_lookahead: 0.5,
-    // `rate_control_quantizer_step` already divides the Q3 step by 8.
-    sample_step_scale: 1.,
+    // `rate_control_quantizer_step` divides out the table's Q3 precision
+    // (`QUANT_TABLE_BITS`), leaving AV1's scale: eighths of a sample step,
+    // AV1's `sample_step_scale`. At 1 the reuse term (`nc_encoder`
+    // `reuse.rs`) took every step for 8x its size and judged two in five
+    // still cells of a starved key not refinable (`av2-fast` stayed 0.9 dB
+    // short for good: `nc-cli/tests/static_recovery.rs`).
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
 
