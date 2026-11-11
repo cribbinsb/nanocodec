@@ -42,6 +42,12 @@ quant.trellis = 0
 av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
 av1.keyframe_filter_intra = 0
+# Key frames predict with DC only (SVT M11+ is DC-only on every frame): the
+# transform-costed key mode search was 2.6-3.3x SVT M13's whole key frame.
+# J_real +0.6% VAL / +1.2% proxy-6 / +0.4% held-out (14 clips of
+# broad_independent_v1, every class); Jetson -3.0% time, x86 -4.5%
+# instructions (150 f, the chart clips). (2026-11-11)
+av1.keyframe_intra_modes = 0
 decision.intra_directional = 0
 av1.inter_intra_search = 0
 #

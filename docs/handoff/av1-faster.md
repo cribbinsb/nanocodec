@@ -306,3 +306,103 @@ key, PSNR-YUV per third, vs the first av1-faster): crowd +0.22 / +0.30 /
 +0.26 dB, pan +0.10 / +0.09 / +0.23, static chirla (300 kbps) +0.42 / +0.36
 / +0.34; no drift. Static recovery: the layered av1-faster recovers at the
 next base frame (`av1_layered_streams_recover_at_the_next_base_frame`).
+
+## AV1 Faster vs SVT-AV1 M13, stage by stage (2026-11-11)
+
+Both on x86 under callgrind (instructions are not time: SVT's kernels are
+denser and it pays thread hand-offs, but the ratio shows where work goes).
+The chart's command line for both: CBR 600 kbps, 1 s buffer, flat, one key,
+720p; SVT `--rtc 1 --preset 13 --pred-struct 1 --hierarchical-levels 0 --lp
+1` (`eval/nceval/cbr.py`); ours `--preset av1-faster` at a2cb17ea. P frames
+= (60-frame run − the key-frame-only run) / 59. Self cost of each function,
+grouped into stages by name (`work/av1-faster/cmpstages.py`, `cmpP.py`).
+
+| P frames, M instr/frame | bodycam ours | M13 | lowlight ours | M13 | crowd ours | M13 | mean ours | mean M13 |
+|---|---|---|---|---|---|---|---|---|
+| input / pre-analysis | 2.7 | 1.0 | 3.0 | 1.0 | 2.4 | 1.0 | 2.7 | 1.0 |
+| motion search (HME + full-pel) | 5.5 | 4.5 | 2.0 | 1.6 | 4.1 | 3.1 | 3.9 | 3.0 |
+| partition planning | 7.0 | 4.5 | 5.8 | 2.6 | 7.0 | 4.1 | 6.6 | 3.7 |
+| sub-pel + mode decision | 3.3 | 5.7 | 2.5 | 3.7 | 4.3 | 6.6 | 3.4 | 5.3 |
+| intra search | 0.1 | 1.0 | 0.0 | 0.1 | 0.1 | 1.1 | 0.1 | 0.7 |
+| prediction / MC / recon | 4.3 | 4.9 | 3.1 | 2.3 | 3.6 | 5.5 | 3.7 | 4.2 |
+| transform + quant + distortion | 10.8 | 11.9 | 8.0 | 7.2 | 8.7 | 8.8 | 9.2 | 9.3 |
+| coefficient / mode costing | 2.2 | 0.8 | 2.2 | 0.4 | 3.0 | 0.8 | 2.5 | 0.7 |
+| entropy coding | 4.8 | 2.4 | 4.3 | 2.5 | 3.8 | 2.4 | 4.3 | 2.4 |
+| CDEF (search + filter) | 13.0 | 8.7 | 4.7 | 2.4 | 8.0 | 5.6 | 8.5 | 5.6 |
+| memset / memcpy | 4.1 | 3.4 | 2.5 | 2.5 | 2.4 | 3.0 | 3.0 | 2.9 |
+| control / other | 7.1 | 1.4 | 6.4 | 0.9 | 7.9 | 1.6 | 7.1 | 1.3 |
+| total | 64.8 | 50.0 | 44.3 | 27.1 | 55.3 | 43.7 | 54.8 | 40.3 |
+
+| key frame, M instr | bodycam ours | M13 | lowlight ours | M13 | crowd ours | M13 |
+|---|---|---|---|---|---|---|
+| input / pre-analysis | 8 | 1 | 7 | 1 | 7 | 1 |
+| motion search (HME + full-pel) | 1 | 5 | 2 | 6 | 3 | 6 |
+| partition planning | 27 | 4 | 31 | 10 | 29 | 10 |
+| sub-pel + mode decision | 0 | 4 | 0 | 10 | 0 | 10 |
+| intra search | 43 | 5 | 58 | 13 | 49 | 14 |
+| prediction / MC / recon | 46 | 2 | 68 | 4 | 54 | 4 |
+| transform + quant + distortion | 218 | 47 | 244 | 100 | 234 | 102 |
+| coefficient / mode costing | 175 | 2 | 301 | 3 | 218 | 4 |
+| entropy coding | 54 | 8 | 91 | 7 | 65 | 10 |
+| CDEF (search + filter) | 19 | 106 | 27 | 104 | 27 | 106 |
+| memset / memcpy | 32 | 10 | 31 | 12 | 30 | 12 |
+| control / other | 40 | 7 | 65 | 13 | 49 | 14 |
+| total | 663 | 202 | 925 | 284 | 767 | 292 |
+
+Totals at the chart's 150 frames (one key): ours about 60 M/frame, M13 about
+42 M/frame (1.4x). Where M13 spends far less for the same job:
+
+1. **Per-block control and entropy coding: +7.7 M per P frame** (control
+   7.1 vs 1.3, entropy 4.3 vs 2.4, costing 2.5 vs 0.7). Ours is spread thin
+   over `encode_block` / `code_plane` glue, the range coder
+   (`write_interval`, `write_fixed`) and per-symbol CDF adaptation
+   (`cdf.rs`); no single hot line. M13 codes 7 of 8 frames with
+   `disable_cdf_update` and prices coefficients with a linear end-of-block
+   model. Exact speedups (range coder, coefficient writer, block glue), not
+   preset levers.
+2. **The key frame: 2.6-3.3x M13's instructions** (663-925 M vs 202-292 M;
+   and 3.5-8x its bytes: our rate control gives the key far more bits).
+   Transform-costed intra mode search (`rd_best_luma`) and the RD key
+   planner (`KeyPlanner::leaf_cost`) via `residual_rd_cost`; M13 is DC-only
+   on every frame. About 3.5 M per frame over 150 frames.
+3. **Partition planning, pre-analysis and CDEF: +7.4 M per P frame**
+   (planning 6.6 vs 3.7, pre-analysis 2.7 vs 1.0, CDEF 8.5 vs 5.6). M13's
+   CDEF searches 2 luma strengths on base frames only, reuses on the rest.
+
+Where we spend less: sub-pel and mode decision (3.4 vs 5.3), intra in P
+frames, prediction.
+
+### Preset levers against the M13 target (vs av1-faster at a2cb17ea)
+
+Jetson `jcbr.py` (K9c 14.1 ms, 70.7 fps); x86 callgrind 40 f; J_real k 0 on
+VAL-proxy-5 + lowlight_bdd_00ce95b0 (GPU metrics):
+
+| lever | Jetson | J_real VAL |
+|---|---|---|
+| fixed L1T3 + cheap disposable frames | -5.0% | |
+| integer probes off | -3.8% | +8.1 |
+| chroma skip 12 | -3.8% | |
+| 32x32 minimum inter | -3.7% | |
+| NEARMV off (`near_count` 0) | -1.8% | +3.3 |
+| HME trio (x 8, level 1 off, skip 8) | -1.7% | +7.6 |
+| seed gate 1 | -1.5% | |
+| key frame DC-only + variance plan (kb) | -6.4% | +5.0 / proxy-6 +4.8 |
+| Y1 = kb + probes off + chroma 10 + near 0 + HME trio | -13.8% (82.2 fps) | **+52** |
+| Y2 = Y1 + fixed L1T3 cheap frames | -18.5% (86.9 fps) | +64 |
+
+Every lever costs 1.3-4% J_real per 1% of Jetson time and they compound:
+the 85 fps target is out of reach on preset levers within the ~7% bits the
+M13 margin allows. The gap is overhead (item 1 and 3 above), so it needs
+exact speedups.
+
+### Key frame DC-only (landed)
+
+The cheapest copy from M13: `av1.keyframe_intra_modes` 0 in av1-faster
+(the RD key planner stays). Key frame 663 / 925 M instructions -> 363 / 480
+(bodycam / lowlight). Vs av1-faster at a2cb17ea: J_real +0.6% VAL-6,
++1.2% proxy-6 (worst-1% VMAF v1 +2.25, one-clip, judged acceptable for the
+speed), +0.43% on 14 held-out clips of broad_independent_v1 (every class;
+worst clip +1.3, meva_admin -2.6); Jetson -3.0% (jcbr), x86 instructions
+-3.1 / -6.0 / -4.4% (150 f). Adding `planner.intra_min_log2` 4 doubles the
+speed-up (Jetson -5.4%, x86 -6.6%) but costs proxy-6 +4.7% (static +10%):
+not taken.
