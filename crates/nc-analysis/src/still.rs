@@ -57,6 +57,9 @@ pub struct StillMap {
     /// 0 where the block is not still. How long a block has been reused is
     /// the encoder's estimate of how long it will be (`reuse.rs`).
     pub runs: Grid<u8>,
+    /// Consecutive static frames of every block, still or not, saturating
+    /// at 255 (0: it changed in this frame).
+    pub static_runs: Grid<u8>,
     /// Fraction of blocks that are still.
     pub fraction: f32,
 }
@@ -128,6 +131,7 @@ impl StillTracker {
             fraction: count as f32 / still.len().max(1) as f32,
             blocks: Grid::from_cells(self.cols, rows, still),
             runs: Grid::from_cells(self.cols, rows, runs),
+            static_runs: Grid::from_cells(self.cols, rows, self.runs.clone()),
         }
     }
 }

@@ -413,8 +413,23 @@ impl<B: CodecBackend> Encoder<B> {
             }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
-            if let Some(aq) = self.aq.as_ref().filter(|aq| aq.active()) {
-                hint.block_qp_offset = controller.effective_block_offset(aq.cells());
+            if let Some(aq) = self.aq.as_mut().filter(|aq| aq.active()) {
+                if aq.reuse_only() {
+                    // The cells' bit weights summed (`BlockAq::set_total_weight`).
+                    let previous = pre.is_some_and(|p| {
+                        p.blocks
+                            .cells()
+                            .first()
+                            .is_some_and(|b| b.sad_prev.is_some())
+                    });
+                    aq.set_total_weight(if previous {
+                        hint.temporal
+                    } else {
+                        hint.spatial
+                    });
+                }
+                hint.block_qp_offset =
+                    controller.effective_block_offset(aq.total_weight(), aq.offset_cells());
             }
             controller.select(
                 frame_type == FrameType::Key,
@@ -975,6 +990,7 @@ impl<B: CodecBackend> Encoder<B> {
             };
             if let Some(term) = self.reuse.as_mut() {
                 term.plan(&frame);
+                term.set_reference(!key && references.reference.distance == 1);
             }
             let offsets = self.reuse.as_ref().map(ReuseTerm::offsets);
             if let Some(aq) = self.aq.as_mut() {
@@ -1073,15 +1089,15 @@ impl<B: CodecBackend> Encoder<B> {
                     [(plan.quantizer as usize).min(self.quantizer_steps.len() - 1)]
                     * self.backend.rate_model().sample_step_scale,
                 pre: analysis.map(|a| &a.pre),
-                previous: (!key && references.reference.distance == 1).then_some(reference),
+                still: analysis.map(|a| &a.still),
             };
             let size = (self.config.width, self.config.height);
             term.observe(&self.dsp, (coded_source, recon), size, coded);
         }
         if let Some(controller) = self.rate_control.as_mut() {
-            if self.aq.as_ref().is_some_and(BlockAq::active) {
-                let realised =
-                    controller.effective_block_offset(self.block_offsets.iter().copied());
+            if let Some(aq) = self.aq.as_ref().filter(|aq| aq.active()) {
+                let offsets = self.block_offsets.iter().copied();
+                let realised = controller.effective_block_offset(aq.total_weight(), offsets);
                 controller.set_realised_block_offset(realised);
             }
             controller.feedback(bit_count(&data));
@@ -1517,13 +1533,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .backend
                 .static_skip_vector(node)
                 .expect("a backend accepting static skips has a skip vector");
-            self.backend.encode_block(
-                node,
-                &BlockDecision::new(PredictionMode::Inter(skip)),
-                source,
-                Some(reference),
-                recon,
-            );
+            self.code_static_skip(node, skip, (source, reference), recon);
             None
         } else if self.frame_decision_params.static_zero_vector >= 0.5
             && frame.still.is_some_and(|still| is_still::<B>(still, node))
@@ -1839,10 +1849,6 @@ impl<B: CodecBackend> Encoder<B> {
                 self.frame_decision_params.lambda_scale = frame_lambda_scale;
                 let Some((mode, chosen)) = decided else {
                     // A static skip: coded at the frame quantizer.
-                    if self.active_aq().is_some() {
-                        let weight = self.active_aq().map_or(0., |aq| aq.block_weight(&node));
-                        self.block_offsets.push((weight, 0.));
-                    }
                     return;
                 };
                 let picture = match chosen {
@@ -1854,16 +1860,14 @@ impl<B: CodecBackend> Encoder<B> {
                 (mode, chosen, Some(picture))
             }
         };
-        if let Some(aq) = self.active_aq() {
-            // Most leaves of a frame with block offsets carry none (the reuse
-            // term refines a few cells): skip the logarithm of a unit ratio.
-            let offset = if qp_offset == 0 {
-                0.
-            } else {
-                let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
-                let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
-                QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2()
-            };
+        // Rate control's realised offset needs only the leaves coded off the
+        // frame quantizer (the others' ratio is 1; the frame's total weight
+        // covers them): on a frame where the reuse term refines a few cells,
+        // a few leaves.
+        if let Some(aq) = self.active_aq().filter(|_| qp_offset != 0) {
+            let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
+            let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
+            let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
             self.block_offsets.push((aq.block_weight(&node), offset));
         }
         let decision = BlockDecision {
@@ -1873,10 +1877,35 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.backend
             .encode_block(&node, &decision, source, reference, recon);
+        if let Some(term) = self.reuse.as_mut().filter(|_| inter.is_some()) {
+            let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
+            term.coded_block((node.x, node.y), leaf_extent::<B>(&node), copy);
+        }
     }
 }
 
 impl<B: CodecBackend> Encoder<B> {
+    /// Code the static skip of `node` at vector `skip`, and report it to the
+    /// reuse term (a copy of the reference at the zero vector).
+    fn code_static_skip(
+        &mut self,
+        node: &Block,
+        skip: Mv,
+        (source, reference): (&Picture, &Picture),
+        recon: &mut Picture,
+    ) {
+        self.backend.encode_block(
+            node,
+            &BlockDecision::new(PredictionMode::Inter(skip)),
+            source,
+            Some(reference),
+            recon,
+        );
+        if let Some(term) = self.reuse.as_mut() {
+            term.coded_block((node.x, node.y), leaf_extent::<B>(node), skip == Mv::ZERO);
+        }
+    }
+
     /// λ of a block coded `qp_offset` native quantizer steps from the
     /// frame's, relative to the frame λ: λ is proportional to the squared
     /// quantizer step in every codec.

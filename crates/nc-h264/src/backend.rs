@@ -2056,6 +2056,15 @@ impl CodecBackend for H264Backend {
         accepted
     }
 
+    fn copied_reference(&self, block: &Block) -> bool {
+        let (col, row) = Self::mb_index(block);
+        self.mbs[row * self.params.mb_cols + col]
+            .as_ref()
+            .is_some_and(|mb| {
+                !mb.is_intra() && mb.cbp_luma == 0 && mb.ref_idx == 0 && mb.mvs == [Mv::ZERO; 4]
+            })
+    }
+
     fn sub_block_motion(&mut self, _block: &Block, vectors: &[Mv]) {
         // A macroblock has four 8x8 sub-blocks.
         self.sub_vectors = vectors.try_into().ok();

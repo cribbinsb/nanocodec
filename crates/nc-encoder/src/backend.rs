@@ -528,6 +528,17 @@ pub trait CodecBackend {
         self.skip_vector(block)
     }
 
+    /// Whether the [`CodecBackend::encode_block`] just made of inter `block`
+    /// left its luma an exact copy of the primary reference at the zero
+    /// vector (zero motion, no luma residual), before the loop filters. The
+    /// engine's reuse term then keeps the block's measured error instead
+    /// of measuring it again (`reuse.rs`). The default reports no copies,
+    /// which is always correct, only slower.
+    fn copied_reference(&self, block: &Block) -> bool {
+        let _ = block;
+        false
+    }
+
     /// Offered for inter blocks that pre-analysis marks static (unchanged
     /// since the previous source frame, against a noise-aware bound), before
     /// any mode decision; `still` says whether the stillness detector

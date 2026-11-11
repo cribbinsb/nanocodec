@@ -53,6 +53,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             sub_pixel_variance::<32>,
             sub_pixel_variance::<64>,
         ],
+        sse_8x8_row,
     }
 }
 
@@ -180,4 +181,30 @@ fn sub_pixel_variance<const W: usize>(
         }
     }
     variance::<W>(src, src_stride, &pred, W, h)
+}
+
+/// Sum of squared differences of each 8x8 block along a row (the reference
+/// for every ISA).
+pub(crate) fn sse_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    out: &mut [u32],
+) {
+    for (i, sse) in out.iter_mut().enumerate() {
+        *sse = (0..8)
+            .map(|y| {
+                let (s, p) = (
+                    &src[y * src_stride + 8 * i..],
+                    &pred[y * pred_stride + 8 * i..],
+                );
+                s[..8]
+                    .iter()
+                    .zip(&p[..8])
+                    .map(|(&a, &b)| u32::from(a.abs_diff(b)).pow(2))
+                    .sum::<u32>()
+            })
+            .sum();
+    }
 }

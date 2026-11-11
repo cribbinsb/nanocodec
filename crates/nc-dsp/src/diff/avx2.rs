@@ -3,6 +3,12 @@
 //!
 //! Kernel contract: see the `diff` module docs.
 
+use core::arch::x86_64::{
+    __m256i, _mm256_add_epi32, _mm256_hadd_epi32, _mm256_loadu_si256, _mm256_madd_epi16,
+    _mm256_max_epu8, _mm256_min_epu8, _mm256_setr_epi64x, _mm256_setzero_si256,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_unpackhi_epi8, _mm256_unpacklo_epi8,
+};
+
 use super::generic;
 use super::{DiffFns, Variance, VarianceEnergy};
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
@@ -63,6 +69,7 @@ pub(crate) unsafe fn diff_fns() -> DiffFns {
             sub_pixel_variance_w32,
             sub_pixel_variance_w64,
         ],
+        sse_8x8_row,
     }
 }
 
@@ -221,3 +228,103 @@ block_sums_kernel!(I16x8, 8, block_sums_w8);
 block_sums_kernel!(I16x16, 16, block_sums_w16);
 block_sums_kernel!(I16x16, 32, block_sums_w32);
 block_sums_kernel!(I16x16, 64, block_sums_w64);
+
+/// Blocks measured per iteration of [`sse_8x8_row`]: one 32-byte row load
+/// covers four 8x8 blocks.
+const SSE_GROUP: usize = 4;
+
+/// SSE of each 8x8 block along a row: four blocks per 32-byte row load
+/// ([`sse_8x8_quad`]), single blocks for the tail ([`sse_8x8`]).
+#[target_feature(enable = "avx2")]
+unsafe fn sse_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    out: &mut [u32],
+) {
+    let groups = out.len() / SSE_GROUP;
+    let (quads, tail) = out.as_chunks_mut::<SSE_GROUP>();
+    for (g, quad) in quads.iter_mut().enumerate() {
+        let x = 32 * g;
+        // SAFETY: blocks 4g..4g + 4 lie inside the row (kernel contract).
+        *quad = unsafe { sse_8x8_quad(&src[x..], src_stride, &pred[x..], pred_stride) };
+    }
+    for (i, sse) in tail.iter_mut().enumerate() {
+        let x = 8 * (SSE_GROUP * groups + i);
+        // SAFETY: the block lies inside the row (kernel contract).
+        *sse = unsafe { sse_8x8(&src[x..], src_stride, &pred[x..], pred_stride) };
+    }
+}
+
+/// `|a - b|` per byte, widened into its two 16-bit halves (per 128-bit lane:
+/// bytes 0..8 and 8..16), each squared and summed in pairs into i32 lanes
+/// (at most 2 * 255^2).
+#[target_feature(enable = "avx2")]
+fn squared_differences(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
+    let zero = _mm256_setzero_si256();
+    let d = _mm256_sub_epi8(_mm256_max_epu8(a, b), _mm256_min_epu8(a, b));
+    let (lo, hi) = (_mm256_unpacklo_epi8(d, zero), _mm256_unpackhi_epi8(d, zero));
+    (_mm256_madd_epi16(lo, lo), _mm256_madd_epi16(hi, hi))
+}
+
+/// SSE of four horizontally adjacent 8x8 blocks. Per 128-bit lane the low
+/// unpack holds blocks 0 and 2, the high one blocks 1 and 3 (at most
+/// 64 * 255^2 per block, well inside i32).
+///
+/// # Safety
+///
+/// Kernel contract for a 32-sample-wide block.
+#[target_feature(enable = "avx2")]
+unsafe fn sse_8x8_quad(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+) -> [u32; SSE_GROUP] {
+    let (mut even, mut odd) = (_mm256_setzero_si256(), _mm256_setzero_si256());
+    for y in 0..8 {
+        // SAFETY: row y (32 bytes) is inside the four blocks of both.
+        let (a, b) = unsafe {
+            (
+                _mm256_loadu_si256(src.as_ptr().add(y * src_stride).cast()),
+                _mm256_loadu_si256(pred.as_ptr().add(y * pred_stride).cast()),
+            )
+        };
+        let (lo, hi) = squared_differences(a, b);
+        even = _mm256_add_epi32(even, lo);
+        odd = _mm256_add_epi32(odd, hi);
+    }
+    // Two horizontal adds leave block 0 in lane 0, block 1 in lane 1,
+    // block 2 in lane 4 and block 3 in lane 5.
+    let pairs = _mm256_hadd_epi32(even, odd);
+    let totals = _mm256_hadd_epi32(pairs, pairs);
+    let mut lanes = [0u32; 8];
+    // SAFETY: `lanes` is 32 bytes.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), totals) };
+    [lanes[0], lanes[1], lanes[4], lanes[5]]
+}
+
+/// SSE of one 8x8 block: its eight rows gathered four to a register.
+///
+/// # Safety
+///
+/// Kernel contract for an 8-sample-wide block.
+#[target_feature(enable = "avx2")]
+unsafe fn sse_8x8(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize) -> u32 {
+    let rows = |data: &[u8], stride: usize, y0: usize| {
+        // SAFETY: rows y0..y0 + 4 (8 bytes each) are inside the block.
+        let row =
+            |y: usize| unsafe { data.as_ptr().add(y * stride).cast::<i64>().read_unaligned() };
+        _mm256_setr_epi64x(row(y0), row(y0 + 1), row(y0 + 2), row(y0 + 3))
+    };
+    let mut total = _mm256_setzero_si256();
+    for y0 in [0, 4] {
+        let (lo, hi) = squared_differences(rows(src, src_stride, y0), rows(pred, pred_stride, y0));
+        total = _mm256_add_epi32(total, _mm256_add_epi32(lo, hi));
+    }
+    let mut lanes = [0u32; 8];
+    // SAFETY: `lanes` is 32 bytes.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), total) };
+    lanes.iter().sum()
+}

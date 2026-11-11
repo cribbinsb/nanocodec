@@ -3,6 +3,11 @@
 //!
 //! Kernel contract: see the `diff` module docs.
 
+use core::arch::wasm32::{
+    i32x4_add, i32x4_dot_i16x8, i32x4_extract_lane, i32x4_splat, u8x16_max, u8x16_min, u8x16_sub,
+    u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u64x2,
+};
+
 use super::generic;
 use super::{DiffFns, Variance, VarianceEnergy};
 use crate::simd::simd128::{I16x4, I16x8};
@@ -59,6 +64,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             sub_pixel_variance_w32,
             sub_pixel_variance_w64,
         ],
+        sse_8x8_row,
     }
 }
 
@@ -211,3 +217,45 @@ block_sums_kernel!(I16x8, 8, block_sums_w8);
 block_sums_kernel!(I16x8, 16, block_sums_w16);
 block_sums_kernel!(I16x8, 32, block_sums_w32);
 block_sums_kernel!(I16x8, 64, block_sums_w64);
+
+/// SSE of each 8x8 block along a row, two rows of a block per 16-byte
+/// vector: `|a - b|` from max - min, widened to 16 bits and squared and
+/// pair-summed by the i16 dot product (at most 2 * 255^2 per i32 lane).
+#[target_feature(enable = "simd128")]
+unsafe fn sse_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    out: &mut [u32],
+) {
+    let rows = |data: &[u8], stride: usize, y: usize| {
+        // SAFETY: rows y and y + 1 (8 bytes each) are inside the block
+        // (kernel contract).
+        unsafe {
+            let p = data.as_ptr();
+            u64x2(
+                p.add(y * stride).cast::<u64>().read_unaligned(),
+                p.add((y + 1) * stride).cast::<u64>().read_unaligned(),
+            )
+        }
+    };
+    for (i, sse) in out.iter_mut().enumerate() {
+        let (src, pred) = (&src[8 * i..], &pred[8 * i..]);
+        let mut acc = i32x4_splat(0);
+        for y in (0..8).step_by(2) {
+            let (a, b) = (rows(src, src_stride, y), rows(pred, pred_stride, y));
+            let d = u8x16_sub(u8x16_max(a, b), u8x16_min(a, b));
+            for half in [u16x8_extend_low_u8x16(d), u16x8_extend_high_u8x16(d)] {
+                acc = i32x4_add(acc, i32x4_dot_i16x8(half, half));
+            }
+        }
+        let lanes = [
+            i32x4_extract_lane::<0>(acc),
+            i32x4_extract_lane::<1>(acc),
+            i32x4_extract_lane::<2>(acc),
+            i32x4_extract_lane::<3>(acc),
+        ];
+        *sse = lanes.iter().sum::<i32>() as u32;
+    }
+}

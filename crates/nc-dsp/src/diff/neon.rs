@@ -3,6 +3,11 @@
 //!
 //! Kernel contract: see the `diff` module docs.
 
+use core::arch::aarch64::{
+    vabd_u8, vabdq_u8, vaddvq_u32, vdupq_n_u32, vget_high_u8, vget_low_u8, vld1_u8, vld1q_u8,
+    vmull_u8, vpadalq_u16,
+};
+
 use super::generic;
 use super::{DiffFns, Variance, VarianceEnergy};
 use crate::simd::neon::{I16x4, I16x8};
@@ -59,6 +64,7 @@ pub(crate) fn diff_fns() -> DiffFns {
             sub_pixel_variance_w32,
             sub_pixel_variance_w64,
         ],
+        sse_8x8_row,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         functions.variance[2..].copy_from_slice(&[
@@ -240,3 +246,49 @@ block_sums_kernel!(I16x8, 8, block_sums_w8);
 block_sums_kernel!(I16x8, 16, block_sums_w16);
 block_sums_kernel!(I16x8, 32, block_sums_w32);
 block_sums_kernel!(I16x8, 64, block_sums_w64);
+
+/// SSE of each 8x8 block along a row: two blocks per 16-byte row load, a
+/// single 8-byte one for an odd tail. `vabd` gives `|a - b|`, `vmull` its
+/// exact square in u16 (at most 255^2), pairwise accumulated into u32.
+#[target_feature(enable = "neon")]
+unsafe fn sse_8x8_row(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+    out: &mut [u32],
+) {
+    let (pairs, tail) = out.as_chunks_mut::<2>();
+    for (p, pair) in pairs.iter_mut().enumerate() {
+        let x = 16 * p;
+        let mut acc = [vdupq_n_u32(0); 2];
+        for y in 0..8 {
+            // SAFETY: row y (16 bytes) of blocks 2p, 2p + 1 is inside both
+            // (kernel contract).
+            let d = unsafe {
+                vabdq_u8(
+                    vld1q_u8(src.as_ptr().add(y * src_stride + x)),
+                    vld1q_u8(pred.as_ptr().add(y * pred_stride + x)),
+                )
+            };
+            acc[0] = vpadalq_u16(acc[0], vmull_u8(vget_low_u8(d), vget_low_u8(d)));
+            acc[1] = vpadalq_u16(acc[1], vmull_u8(vget_high_u8(d), vget_high_u8(d)));
+        }
+        *pair = [vaddvq_u32(acc[0]), vaddvq_u32(acc[1])];
+    }
+    if let [last] = tail {
+        let x = 16 * pairs.len();
+        let mut acc = vdupq_n_u32(0);
+        for y in 0..8 {
+            // SAFETY: row y (8 bytes) of the last block is inside both.
+            let d = unsafe {
+                vabd_u8(
+                    vld1_u8(src.as_ptr().add(y * src_stride + x)),
+                    vld1_u8(pred.as_ptr().add(y * pred_stride + x)),
+                )
+            };
+            acc = vpadalq_u16(acc, vmull_u8(d, d));
+        }
+        *last = vaddvq_u32(acc);
+    }
+}

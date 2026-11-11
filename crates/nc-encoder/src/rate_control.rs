@@ -1161,23 +1161,23 @@ impl RateController {
     /// bits as its blocks' `(weight, offset)` mix, `weight` being each
     /// block's expected share of the bits: bits scale as step^-exponent,
     /// so the weighted mean of `ratio^-exponent` is what matters.
-    pub fn effective_block_offset(&self, blocks: impl Iterator<Item = (f64, f64)>) -> f64 {
+    /// `total_weight` covers every block; `offsets` lists those with a
+    /// non-zero offset (the others' ratio is exactly 1, so a frame with a
+    /// few refined blocks costs a few terms).
+    pub fn effective_block_offset(
+        &self,
+        total_weight: f64,
+        offsets: impl Iterator<Item = (f64, f64)>,
+    ) -> f64 {
         let exponent = self.settings.config.rate_exponent;
-        let (mut weighted, mut area) = (0., 0.);
-        for (weight, offset) in blocks {
-            // Most blocks carry no offset: their ratio is exactly 1.
-            let ratio = if offset == 0. {
-                1.
-            } else {
-                step_ratio(offset).powf(-exponent)
-            };
-            weighted += weight * ratio;
-            area += weight;
+        let mut weighted = total_weight;
+        for (weight, offset) in offsets.filter(|&(_, offset)| offset != 0.) {
+            weighted += weight * (step_ratio(offset).powf(-exponent) - 1.);
         }
-        if area <= 0. || weighted <= 0. {
+        if total_weight <= 0. || weighted <= 0. {
             return 0.;
         }
-        -QP_UNITS_PER_OCTAVE / exponent * (weighted / area).log2()
+        -QP_UNITS_PER_OCTAVE / exponent * (weighted / total_weight).log2()
     }
 
     /// Replace the planned block offset with the one the frame realised

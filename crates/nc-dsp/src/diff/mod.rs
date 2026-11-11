@@ -16,6 +16,9 @@
 //!   (a [`Variance`] against zero): `n · variance` is its AC energy, the
 //!   psychovisual term's measure of a source block or a whole-sample
 //!   prediction.
+//! - **SSE of 8x8 cells:** the sum of squared differences of each 8x8
+//!   block along a row of `src - pred` (the encoder's reconstruction error
+//!   per analysis cell, `nc_encoder::reuse`). Exact integers on every ISA.
 //! - **Sub-pixel variance:** the variance of `src` against a bilinear
 //!   prediction at 1/8-sample offsets, exactly libaom's
 //!   `aom_sub_pixel_variance` (two passes, each `(a * f0 + b * f1 + 64) >> 7`
@@ -134,6 +137,11 @@ pub(crate) type SubpelVarianceFn = unsafe fn(
     h: usize,
 ) -> Variance;
 
+/// Sum of squared differences of each 8x8 block along a row of `src` and
+/// `pred` (block i covers columns 8i..8i+8 of 8 rows) into `out`.
+pub(crate) type Sse8x8RowFn =
+    unsafe fn(src: &[u8], src_stride: usize, pred: &[u8], pred_stride: usize, out: &mut [u32]);
+
 /// One ISA's residual kernels, indexed by width class (4..64).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DiffFns {
@@ -144,4 +152,5 @@ pub(crate) struct DiffFns {
     pub variance_energy: [VarianceEnergyFn; 5],
     pub block_sums: [BlockSumsFn; 5],
     pub sub_pixel_variance: [SubpelVarianceFn; 5],
+    pub sse_8x8_row: Sse8x8RowFn,
 }

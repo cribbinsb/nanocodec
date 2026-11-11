@@ -100,6 +100,18 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             isa,
             ns_per_call: moments,
         });
+        let other = PlaneView::new(&rf, STRIDE, 8, 8).expect("plane covers block");
+        let mut sse = [0u32; 1];
+        let sse_8x8 = time(|| {
+            dsp.sse_8x8_row(&block, &other, &mut sse);
+            sse[0]
+        });
+        results.push(BenchResult {
+            kernel: "sse_8x8_row",
+            size: (eight.width(), eight.height()),
+            isa,
+            ns_per_call: sse_8x8,
+        });
         // Downscale: `size` is the *output* block (input is twice as large).
         let out_size = BlockSize::new(DOWNSCALE_OUT, DOWNSCALE_OUT).expect("valid size");
         let input = PlaneView::new(&src, STRIDE, 2 * DOWNSCALE_OUT, 2 * DOWNSCALE_OUT)

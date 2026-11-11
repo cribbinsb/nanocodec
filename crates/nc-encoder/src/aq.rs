@@ -25,7 +25,7 @@
 //! (`CodecBackend::SUPPORTS_BLOCK_QP`) receive non-zero offsets.
 
 use nc_analysis::MotionAnalysis;
-use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
 
 use crate::params::{ParamOverrides, PersistParams, RateParams};
 use crate::partition::Block;
@@ -56,12 +56,16 @@ pub(crate) struct BlockAq {
     offset: Vec<f64>,
     /// The reuse term's share of `offset`, before pooling (scratch).
     reuse_offset: Vec<f64>,
+    /// The cells of `offset` that are not zero.
+    nonzero: Vec<usize>,
     /// Whether any cell of the planned frame has a non-zero offset.
     active: bool,
+    /// Sum of `bit_weight` over the frame.
+    total_weight: f64,
     /// Expected share of the frame's bits of every cell (rate control's
     /// block-offset weight): its residual activity, temporal where the
     /// pre-analysis has a previous frame, spatial otherwise.
-    bit_weight: Vec<f64>,
+    bit_weight: Vec<f32>,
 }
 
 impl BlockAq {
@@ -80,7 +84,9 @@ impl BlockAq {
             cols: 0,
             offset: Vec::new(),
             reuse_offset: Vec::new(),
+            nonzero: Vec::new(),
             active: false,
+            total_weight: 0.,
             bit_weight: Vec::new(),
         })
     }
@@ -102,32 +108,27 @@ impl BlockAq {
             self.active = false;
             return;
         }
+        if self.strength == 0.
+            && self.persistence.is_none()
+            && let Some(reuse) = reuse.filter(|r| r.len() == pre.blocks.cells().len())
+        {
+            self.plan_reuse_only(pre, reuse);
+            return;
+        }
         self.bit_weight.clear();
         // Gathered first, then the square roots on their own: that loop
-        // vectorises (in one pass it cost ~20 instructions per cell, on
-        // every frame the reuse term refines a few cells).
+        // vectorises (in one pass it cost ~20 instructions per cell). f32
+        // is ample for a weight and halves the passes' memory.
         self.bit_weight.extend(
             pre.blocks
                 .cells()
                 .iter()
-                .map(|b| f64::from(b.sad_prev.unwrap_or(b.sum_sq_dev))),
+                .map(|b| b.sad_prev.unwrap_or(b.sum_sq_dev) as f32),
         );
         for weight in &mut self.bit_weight {
             *weight = 1. + weight.sqrt();
         }
-        if self.strength == 0. && self.persistence.is_none() {
-            // Only the reuse term: its pooled offsets are the frame's (the
-            // general path below adds them to zeros, which changes nothing).
-            if let Some(reuse) = reuse.filter(|r| r.len() == self.bit_weight.len()) {
-                self.offset.clear();
-                self.offset.extend_from_slice(reuse);
-                if self.unit_log2 > CELL_LOG2 {
-                    pool_units(&mut self.offset, self.cols, self.unit_log2);
-                }
-                self.active = self.offset.iter().any(|&offset| offset != 0.);
-                return;
-            }
-        }
+        self.total_weight = self.bit_weight.iter().map(|&w| f64::from(w)).sum();
         self.offset.clear();
         if self.strength > 0. {
             self.offset.extend(pre.blocks.cells().iter().map(|b| {
@@ -167,7 +168,66 @@ impl BlockAq {
         for (offset, reuse) in self.offset.iter_mut().zip(&self.reuse_offset) {
             *offset = offset.clamp(-max, max) + reuse;
         }
-        self.active = self.offset.iter().any(|&offset| offset != 0.);
+        self.nonzero.clear();
+        self.nonzero
+            .extend((0..self.offset.len()).filter(|&cell| self.offset[cell] != 0.));
+        self.active = !self.nonzero.is_empty();
+    }
+
+    /// Plan a frame whose only offsets are the reuse term's `reuse`: a few
+    /// refined cells, so only their quantizer squares are pooled and
+    /// written (the general path pooled and scanned every cell, ~2% of
+    /// Jetson h264-faster cycles on the frames that refine anything).
+    fn plan_reuse_only(&mut self, pre: &PreAnalysis, reuse: &[f64]) {
+        if self.bit_weight.len() != reuse.len() {
+            self.bit_weight.clear();
+            self.bit_weight.resize(reuse.len(), 0.);
+        }
+        if self.offset.len() == reuse.len() {
+            for &cell in &self.nonzero {
+                self.offset[cell] = 0.;
+            }
+        } else {
+            self.offset.clear();
+            self.offset.resize(reuse.len(), 0.);
+        }
+        self.nonzero.clear();
+        let (cols, rows) = (self.cols, reuse.len() / self.cols.max(1));
+        let side = 1usize << self.unit_log2.saturating_sub(CELL_LOG2);
+        for cell in (0..reuse.len()).filter(|&cell| reuse[cell] != 0.) {
+            if self.offset[cell] != 0. {
+                // Its square is pooled already.
+                continue;
+            }
+            let (row0, col0) = ((cell / cols) / side * side, (cell % cols) / side * side);
+            let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(cols));
+            let index = |row: usize, col: usize| row * cols + col;
+            let sum: f64 = (row0..row1)
+                .flat_map(|row| (col0..col1).map(move |col| (row, col)))
+                .map(|(row, col)| reuse[index(row, col)])
+                .sum();
+            let mean = sum / ((row1 - row0) * (col1 - col0)) as f64;
+            for row in row0..row1 {
+                self.offset[index(row, col0)..index(row, col1)].fill(mean);
+                self.nonzero.extend(index(row, col0)..index(row, col1));
+            }
+        }
+        // Only the offset squares' weights are read (the leaves coded off
+        // the frame quantizer lie inside them: a square is the codec's
+        // largest block); the frame's total comes from rate control's
+        // complexity pass ([`Self::set_total_weight`]).
+        for &cell in &self.nonzero {
+            self.bit_weight[cell] = bit_weight(&pre.blocks.cells()[cell]);
+        }
+        self.active = !self.nonzero.is_empty();
+    }
+
+    /// The frame's total expected bits weight: the sum of every cell's
+    /// [`bit_weight`], which rate control's complexity pass computes
+    /// anyway (`Complexity`: its temporal sum, or spatial without a
+    /// previous frame).
+    pub fn set_total_weight(&mut self, total: f64) {
+        self.total_weight = total;
     }
 
     /// Whether the planned frame has any non-zero offset.
@@ -175,15 +235,26 @@ impl BlockAq {
         self.active
     }
 
-    /// `(expected bits weight, offset in QP units)` of every cell: the
-    /// frame's planned block offsets, for rate control's budgeting. Bits
-    /// concentrate in active cells, so an area weight would let the many
-    /// cheap flat cells that AQ refines dominate the estimate.
-    pub fn cells(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
-        self.bit_weight
+    /// `(expected bits weight, offset in QP units)` of every cell with an
+    /// offset: the frame's planned block offsets, for rate control's
+    /// budgeting with [`Self::total_weight`]. Bits concentrate in active
+    /// cells, so an area weight would let the many cheap flat cells that AQ
+    /// refines dominate the estimate.
+    pub fn offset_cells(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.nonzero
             .iter()
-            .copied()
-            .zip(self.offset.iter().copied())
+            .map(|&cell| (f64::from(self.bit_weight[cell]), self.offset[cell]))
+    }
+
+    /// Whether the reuse term is the only term (its offsets are planned
+    /// sparsely, and the frame's total weight is set from outside).
+    pub fn reuse_only(&self) -> bool {
+        self.strength == 0. && self.persistence.is_none()
+    }
+
+    /// Expected bits weight of the whole frame (every cell's).
+    pub fn total_weight(&self) -> f64 {
+        self.total_weight
     }
 
     /// Expected bits weight of `block`: the sum over the cells it covers.
@@ -196,19 +267,32 @@ impl BlockAq {
         let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
         (row0..(row0 + height).min(rows))
             .flat_map(|row| (col0..(col0 + width).min(self.cols)).map(move |col| (row, col)))
-            .map(|(row, col)| self.bit_weight[row * self.cols + col])
+            .map(|(row, col)| f64::from(self.bit_weight[row * self.cols + col]))
             .sum()
     }
 
     /// Offset of `block` in QP units: the mean offset of the cells it
     /// covers inside the picture.
+    #[inline]
     pub fn offset_qp(&self, block: &Block) -> f64 {
         if self.cols == 0 {
             return 0.;
         }
-        let rows = self.offset.len() / self.cols;
         let (width, height) = cell_extent(block);
         let (col0, row0) = (block.x >> CELL_LOG2, block.y >> CELL_LOG2);
+        // A block inside one quantizer square has the square's pooled
+        // offset in every cell: read one (the mean over its cells, below,
+        // was a few dozen instructions per leaf on every frame with an
+        // offset).
+        let side = 1usize << self.unit_log2.saturating_sub(CELL_LOG2);
+        if width.max(height) <= side && self.unit_log2 > CELL_LOG2 {
+            return self
+                .offset
+                .get(row0 * self.cols + col0)
+                .copied()
+                .unwrap_or(0.);
+        }
+        let rows = self.offset.len() / self.cols;
         let (mut sum, mut count) = (0., 0.);
         for row in row0..(row0 + height).min(rows) {
             for col in col0..(col0 + width).min(self.cols) {
@@ -251,6 +335,12 @@ fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
             }
         }
     }
+}
+
+/// Expected share of the frame's bits of a cell: its residual activity,
+/// temporal where the pre-analysis has a previous frame, spatial otherwise.
+fn bit_weight(block: &BlockStats) -> f32 {
+    1. + (block.sad_prev.unwrap_or(block.sum_sq_dev) as f32).sqrt()
 }
 
 /// `(width, height)` of `block` in cells (at least one each).

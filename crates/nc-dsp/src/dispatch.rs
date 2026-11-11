@@ -2047,6 +2047,23 @@ impl Dsp {
         }
     }
 
+    /// Sum of squared differences of each 8x8 block along a row of `src`
+    /// and `pred` into `out`: block i covers columns 8i..8i+8 of the top 8
+    /// rows (the variance kernels' `sse`, without their sums).
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 8 rows of `8 * out.len()` samples.
+    pub fn sse_8x8_row(&self, src: &PlaneView<'_>, pred: &PlaneView<'_>, out: &mut [u32]) {
+        check_covers_row(out.len(), src, "source");
+        check_covers_row(out.len(), pred, "prediction");
+        // SAFETY: both views cover 8 rows of `8 * out.len()` samples
+        // (checked above), and the table matches a supported ISA.
+        unsafe {
+            (self.diff.sse_8x8_row)(src.data(), src.stride(), pred.data(), pred.stride(), out);
+        }
+    }
+
     /// [`Self::variance`] of `src - pred` and the sums of `pred` itself
     /// ([`VarianceEnergy`]) in one pass.
     ///

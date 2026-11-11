@@ -79,6 +79,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     for pattern in PATTERNS {
         for _ in 0..iterations {
             check_moments(&candidate, &reference, pattern, &mut rng, &mut report);
+            check_sse_8x8_row(&candidate, &reference, pattern, &mut rng, &mut report);
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
             check_deinterleave(&candidate, &reference, pattern, &mut rng, &mut report);
         }
@@ -286,6 +287,33 @@ fn check_moments(
                 "{} moments_8x8_row x{blocks} {pattern:?} stride={}: got {got:?}, want {want:?}",
                 candidate.isa(),
                 block.stride
+            ));
+        }
+    }
+}
+
+fn check_sse_8x8_row(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    // Rows of 1 to MAX_MOMENTS_BLOCKS blocks: every SIMD group and tail.
+    for blocks in 1..=MAX_MOMENTS_BLOCKS {
+        let block = TestBlock::new(8 * blocks, 8, 1, rng);
+        let other = TestBlock::new(8 * blocks, 8, 1, rng);
+        let (src, pred) = fill(pattern, &block, &other, rng);
+        let (src, pred) = (block.view(&src, 0), other.view(&pred, 0));
+        let mut got = vec![0; blocks];
+        let mut want = got.clone();
+        candidate.sse_8x8_row(&src, &pred, &mut got);
+        reference.sse_8x8_row(&src, &pred, &mut want);
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} sse_8x8_row x{blocks} {pattern:?}: got {got:?}, want {want:?}",
+                candidate.isa(),
             ));
         }
     }
