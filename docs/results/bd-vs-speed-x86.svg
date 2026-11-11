@@ -157,5 +157,5 @@
 <line x1="707" x2="733" y1="798" y2="798" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <text x="739" y="802" fill="#0b0b0b">Pareto front</text>
 <text x="70" y="824" fill="#52514e">Bars: interquartile range of per-clip BD. Every point is averaged over the same clips (see the table for excluded clips). Hollow: flagged.</text>
-<text x="990" y="842" font-size="10" text-anchor="end" fill="#52514e">Updated 2026-11-11, build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; AV1: 730e4e16 + 843a2d4a; H.264, H.264 Fast, H.264 Faster: d316e2d6 (stream-identical to landed 14fc126b); AV1 Faster: f56b06d5)</text>
+<text x="990" y="842" font-size="10" text-anchor="end" fill="#52514e">Updated 2026-11-11, build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; AV1 Faster: 2317eb5d (stream-identical to f56b06d5); AV1: 730e4e16 + 843a2d4a; H.264, H.264 Fast, H.264 Faster: d316e2d6 (stream-identical to landed 14fc126b))</text>
 </svg>

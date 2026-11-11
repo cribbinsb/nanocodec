@@ -27,7 +27,7 @@ second at 720p). Top: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano); botto
 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF v1 and
 MS-SSIM.
 
-<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a; AV1 Faster f56b06d5; AV1 Fast, VP9 Fast, AV2, AV2 Fast 0c9c1d94; PC fps of AV1 Faster, VP9 Fast and AV2 Fast timed on a loaded PC)</sub>
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a; AV1 Faster 2317eb5d (stream-identical to f56b06d5); AV1 Fast, VP9 Fast, AV2, AV2 Fast 0c9c1d94; PC fps of AV1 Faster, VP9 Fast and AV2 Fast timed on a loaded PC)</sub>
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
@@ -55,7 +55,7 @@ as fast on the Jetson.
 
 **Builds (refresh of 2026-11-11, new score: PSNR-YUV, VMAF v1, MS-SSIM in equal thirds).** Frozen build 730e4e16
 for HEVC, VP9 Default and VVC; AV1 Fast, VP9 Fast, AV2 and AV2 Fast at 0c9c1d94. AV1 Default: 730e4e16 + 843a2d4a (engine chroma policy off). AV1 Faster:
-f56b06d5 (`--preset av1-faster`). H.264 rows (all
+2317eb5d, stream-identical to f56b06d5 (`--preset av1-faster`). H.264 rows (all
 three presets) measured at d316e2d6, stream-identical to landed 14fc126b (gated temporal layers in Default, static
 recovery under layers), with its `h264-fast` / `h264-faster` presets. Reference encoders' points and timings are
 from the earlier sessions, re-scored on the new score. PC fps: our points re-timed that night, scaled to the

@@ -1,6 +1,6 @@
 # Bitrate vs encode speed
 
-<sub>Updated 2026-11-11, build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; AV1: 730e4e16 + 843a2d4a; H.264, H.264 Fast, H.264 Faster: d316e2d6 (stream-identical to landed 14fc126b); AV1 Faster: f56b06d5)</sub>
+<sub>Updated 2026-11-11, build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; AV1 Faster: 2317eb5d (stream-identical to f56b06d5); AV1: 730e4e16 + 843a2d4a; H.264, H.264 Fast, H.264 Faster: d316e2d6 (stream-identical to landed 14fc126b))</sub>
 
 ![bitrate vs speed](bd-vs-speed.svg)
 
@@ -22,7 +22,7 @@ The same on x86 (one Ryzen 9 5950X core):
 | **HEVC Fast** | -44.3% | -43.3% | -50.5% | -49.1 … -37.4 | 70.3 | 2.63× | 142.7 | 2.11× | 11/11 | Pareto; Pareto x86 |
 | **VP9 Fast** | -43.0% | -44.8% | -47.0% | -47.1 … -34.9 | 45.6 | 1.70× | 107.1 | 1.58× | 11/11 |  |
 | SVT-AV1 M10 | -42.0% | -43.9% | -43.0% | -44.0 … -35.1 | 39.3 | 1.47× | 106.6 | 1.58× | 11/11 | 2 rate-invalid pts |
-| **AV1 Faster** | -41.8% | -39.7% | -46.6% | -49.0 … -34.4 | 72.7 | 2.72× | 156.4 | 2.31× | 11/11 | Pareto; Pareto x86 |
+| **AV1 Faster** | -41.8% | -39.7% | -46.6% | -49.0 … -34.4 | 72.7 | 2.73× | 156.4 | 2.31× | 11/11 | Pareto; Pareto x86 |
 | x265 medium | -40.6% | -40.2% | -43.2% | -43.3 … -33.1 | 8.0 | 0.30× | 25.6 | 0.37× | 11/11 |  |
 | x265 superfast | -38.8% | -38.1% | -43.8% | -44.9 … -29.4 | 12.1 | 0.45× | 38.8 | 0.54× | 11/11 |  |
 | SVT-AV1 M12 | -35.7% | -35.7% | -39.8% | -43.3 … -25.5 | 70.9 | 2.67× | 154.1 | 2.37× | 11/11 | 2 rate-invalid pts |
@@ -85,7 +85,7 @@ Direct BD-rate of our encoders against the reference encoders and against each o
   --rc-lookahead 0 --no-scenecut --threads 1`, ABR with a 1 s VBV at each target.
   BD 0 % and speed 1× by definition.
 - **Points:** every encoder in its own real-time rate control at the same targets:
-  ours in CBR (`--bitrate`, 1 s buffer; build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; AV1: 730e4e16 + 843a2d4a; H.264, H.264 Fast, H.264 Faster: d316e2d6 (stream-identical to landed 14fc126b); AV1 Faster: f56b06d5), its presets), openh264
+  ours in CBR (`--bitrate`, 1 s buffer; build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; AV1 Faster: 2317eb5d (stream-identical to f56b06d5); AV1: 730e4e16 + 843a2d4a; H.264, H.264 Fast, H.264 Faster: d316e2d6 (stream-identical to landed 14fc126b)), its presets), openh264
   realtime (medium complexity, CAVLC), SVT-AV1 v4.3.0 `--rtc --rc 2` (CBR, 1 s buffer),
   x264 / x265 4.2 as the anchor (zero latency, no B-frames, one thread / no pools),
   libvpx v1.16.0 VP9 and libaom v3.15.3 AV1 in realtime CBR (`--rt --end-usage=cbr
@@ -94,9 +94,9 @@ Direct BD-rate of our encoders against the reference encoders and against each o
   1 s buffer are counted as rate-invalid in the table but stay on their curve.
 - **Ladder and clips:** 150 / 300 / 600 / 1200 kbps at 720p30, scaled by pixel rate and
   capped at half the source bitrate; 11 natural VAL clips in 5 content
-  classes, 150 frames, one key frame. Every stream passed the full conformance
-  gate (both standard decoders; ours also bit-exact with its reconstruction and our
-  decoder).
+  classes, 150 frames, one key frame. Metrics are scored on our encoder's
+  reconstruction; the build passed the landing conformance check (standard decoders
+  and ours bit-exact with the reconstruction on every shipped preset).
 - **Quality axis:** BD-rate on the achieved-rate curves (PCHIP, reliable-overlap rule).
   BD-J = (CB(Q_full) + CB(Q_low)) / 2, Q = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM,
   CB = mean over content classes of the class means, Q_low = the lower-rate half of

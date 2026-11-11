@@ -34,7 +34,8 @@
      "{OUTPUT}",
      "{INPUT}"
     ],
-    "fps": 29.97
+    "fps": 29.97,
+    "key": "7b386eb1fea0d8a0"
    },
    "crowd_mot17_09": {
     "qp": 43,
@@ -69,7 +70,8 @@
      "{OUTPUT}",
      "{INPUT}"
     ],
-    "fps": 30.0
+    "fps": 30.0,
+    "key": "c43f2184b8b838c3"
    },
    "bodycam_bc1": {
     "qp": 45,
@@ -104,7 +106,8 @@
      "{OUTPUT}",
      "{INPUT}"
     ],
-    "fps": 29.97
+    "fps": 29.97,
+    "key": "befa041ae808ab7e"
    }
   },
   "nanocodec-h264": {
@@ -4086,7 +4089,8 @@
      "--param",
      "quant.trellis=0"
     ],
-    "fps": 29.97
+    "fps": 29.97,
+    "key": "0bcc679f39b08d98"
    },
    "crowd_mot17_09": {
     "qp": 205,
@@ -4232,7 +4236,8 @@
      "--param",
      "quant.trellis=0"
     ],
-    "fps": 30.0
+    "fps": 30.0,
+    "key": "d011959f854da4ee"
    },
    "bodycam_bc1": {
     "qp": 206,
@@ -4378,7 +4383,8 @@
      "--param",
      "quant.trellis=0"
     ],
-    "fps": 29.97
+    "fps": 29.97,
+    "key": "03fad4ea7711fc73"
    }
   }
  },
@@ -4399,6 +4405,6 @@
   "nanocodec-vvc@vvc-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-h264@h264-fast": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
   "nanocodec-h264@h264-faster": "5b7cbd469b375c27c57b4cf2d1d09da0ea7542b248215c090ef66117d357c535",
-  "nanocodec-av1@av1-faster": "0d21e306ca3554c1653b0f8aae5a20a3fcb48922c5666354fb69d26ddf39f2cd"
+  "nanocodec-av1@av1-faster": "9f1af376c99e1a7f3db6c7dab6fc09d8907b9f02bbbb06c447c0a3d62b73c1af"
  }
 }
