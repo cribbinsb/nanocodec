@@ -210,6 +210,58 @@ rows (-0.5% instructions, wall time within noise) and the fused
 x86 wall (reserved cores, best of 5, 150 f CBR 600): round 1 145.2 fps,
 round 1 + exact 149.8, + bundle 159.6 (M12 154, M13 171 on the chart).
 
+## Round 3: x86 against M13 (hevc-faster-x86 agent, 2026-11-11 night)
+
+Worktree `~/nanocodec-data/worktrees/hevc-faster-x86`, data
+`~/nanocodec-data/work/hevc-faster-x86/` (`plan.py` chart argv, `cgp.sh`
+callgrind of the chart's fixed-QP command, `sweep.sh` / `sum.py` lever
+sweeps, `paired2.py` side-by-side wall time on CPUs 14/15 incl. against
+M13, `pairlev.sh` lever wall times, `fnlines.py` per-line self cost inside
+one function, `scr.sh` / `runq.sh` pool screens).
+
+**Side by side against M13** (chart fixed-QP commands, PGO build, 12
+rounds, B/A CPU time): HEVC Faster 1.073 (lowlight 1.16, crowd 1.04,
+bodycam 1.02). The x86 gap is mostly lowlight. Reaching 175 fps on the
+chart needs B/A <= 0.977, i.e. -9% time.
+
+**Exact (landed, byte-identical streams)**: left/above neighbours without
+z-scan addresses (split, skip and intra-mode contexts; -0.9% instructions)
+and the SAD-bound zero path returning before any transform set-up (-1.7%).
+Together -2.6% callgrind instructions, but paired wall time 0.997 (within
+noise): on the loaded PC glue instructions are nearly free.
+
+**Why instructions do not move wall time**: cachegrind (crowd, 40 f) shows
+1.1% I1 misses (20 M per 1.8 G instructions) and 5.3% branch mispredicts.
+`hevc_forward16_bounded` (16 KB of straight-line code, ~2,800
+instructions per call, all executed once) has 15% of all I1 misses,
+`hevc_idct16_bounded` (10 KB) 9%, `code_residual` (21 KB inlined) 8%,
+`choose_inter_mode` 8%. A compact 16-point transform (HM-style
+`pmaddwd` on 16-bit rows, looped) is the lead for x86 wall time; it must
+reproduce the staged rows and the proven-zero bounds exactly.
+
+**Levers on round 2** (L1 quick, 24 clips, J_real k 0; x86 callgrind
+instructions; paired wall time vs head, 10 rounds):
+
+| lever | J_real | x86 instr | x86 wall |
+|---|---|---|---|
+| `nonbase.hevc.sao_luma` 0 | +0.4 | -1.7% | -0.9% |
+| `analysis.window_half_width` 2 | +0.6 | -1.3% | |
+| `nonbase.hevc.early_merge_lambdas` 0.06 | +1.1 (ladder) | -2.2% | -0.8% |
+| `hevc.partial_forward` 2 | +0.8 | -1.5% | +1.0% (slower) |
+| `analysis` HME trio | +2.3 | -1.5% | |
+| `nonbase.planner.inter_min_log2` 5 | +2.2 | -2.7% | -1.4% |
+| `planner.inter_min_log2` 5 | +2.8 | -3.9% | -2.2% |
+| `nonbase.hevc.early_merge_lambdas` 0.1 | +3.0 (ladder) | -3.9% | -1.4% |
+| `nonbase.decision.codec_subpel_seed_lambdas` 1 | +3.0 | -1.1% | |
+| `hevc.pre_transform_zero_scale` 4 | +3.4 | -1.3% | |
+| `nonbase.hevc.deblock_inter` 0 | +4.7 | -3.9% | -1.0% |
+
+Bundle (non-base SAO off + window 2 + non-base early merge 0.06): J_real
++1.85%, wall vs M13 1.064 (-0.9%): not adopted. Lever wall gains are about
+a third of their instruction gains, so the 1.5-point BD budget buys only
+~1-2% of x86 time. Closing the x86 gap needs the I-cache work above or a
+cheaper lowlight residual path, not more preset levers.
+
 ## Next steps
 
 - x86 is the tight side (M13 runs 1.4-1.9x fewer instructions than Fast).
