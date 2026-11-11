@@ -374,16 +374,26 @@ class Refresh:
     def measure(self) -> None:
         if not (self.targets or self.args.rescore):
             return
-        parts = 1 if self.args.dry_run else self.measure_parts()  # needs the build
-        for index in range(1, parts + 1):
+        # Sized to the budget (measure_parts), and at least --part-jobs parts so that many
+        # run side by side (each measure process holds at most its own slot share).
+        parts = max(self.args.part_jobs,
+                    1 if self.args.dry_run else self.measure_parts())  # needs the build
+
+        def measure_part(index: int) -> None:
             part = ["--part", f"{index}/{parts}"] if parts > 1 else []
-            # The parts are already sized to the budget (measure_parts); measure's own
-            # 30-minute check prices at the slots free at that instant, so it would refuse a
-            # part whenever the machine got busier after sizing. It guards hand-run jobs.
+            # measure's own 30-minute check prices at the slots free at that instant, so it
+            # would refuse a part whenever the machine got busier after sizing; it guards
+            # hand-run jobs.
             self.run(["python3", "-m", "nceval.chart", "measure", *self.chart_args(),
                       *([] if self.args.rescore else ["--points", ",".join(self.targets)]),
                       "--workers", str(self.args.workers), "--over-budget", *part,
-                      *(["--rescore"] if self.args.rescore else [])], "measure.log", REPO / "eval", scope=True)
+                      *(["--rescore"] if self.args.rescore else [])],
+                     f"measure-{index}.log" if parts > 1 else "measure.log", REPO / "eval",
+                     scope=True)
+
+        with ThreadPoolExecutor(self.args.part_jobs) as pool:
+            for job in [pool.submit(measure_part, i) for i in range(1, parts + 1)]:
+                job.result()
 
     def measure_parts(self) -> int:
         """How many class-balanced clip parts keep each measure under the budget.
@@ -480,12 +490,15 @@ class Refresh:
     def execute(self, start: str) -> None:
         """Every step from `start` on, each as soon as the steps it needs are done."""
         wanted = set(STEPS[STEPS.index(start):])
+        if self.args.metrics_only:
+            wanted -= {"scan", "time-x86", "time-jetson"}
         with ThreadPoolExecutor(len(STEPS)) as pool:
             def launch(step: str, *after: Future, part_of: str = "") -> Future:
                 """`step` after `after`; skipped when it (or the step it is part of) is
                 before `start`."""
-                return pool.submit(self.step, step if (part_of or step) in wanted else None,
-                                   after)
+                skipped = self.args.metrics_only and step in ("build-timed", "build-jetson")
+                return pool.submit(self.step, None if skipped or (part_of or step) not in wanted
+                                   else step, after)
             jetson_build = launch("build-jetson", part_of="build")
             timed_build = launch("build-timed", part_of="build")
             x86_build = launch("build")
@@ -620,6 +633,11 @@ def main() -> None:
     p.add_argument("commit", help="the commit to build (e.g. the landed change)")
     p.add_argument("--families", default="",
                    help="comma-separated chart families it changes, e.g. nanocodec-h264")
+    p.add_argument("--metrics-only", action="store_true",
+                   help="no scan and no timing (nor the release and Jetson builds they need): "
+                        "quality only, the stored timings stay")
+    p.add_argument("--part-jobs", type=int, default=1,
+                   help="measure parts run side by side (each its own process and slot share)")
     p.add_argument("--rescore", action="store_true",
                    help="measure every chart point on its recorded build (after a metric "
                         "protocol change), in parts that fit the budget")
