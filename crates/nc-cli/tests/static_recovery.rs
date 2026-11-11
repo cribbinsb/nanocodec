@@ -9,7 +9,10 @@
 //! half-moving picture under CBR, starves one requested key in the middle
 //! (as a periodic key on a waterfall did in the browser demo), and checks
 //! that the static half returns to the quality of an undisturbed stream
-//! (and that without the term it does not).
+//! (and that without the term it does not). H.264 runs flat and with the
+//! Default's adaptive layers and the h264-fast / h264-faster presets: in a
+//! layered stream the static half recovers at the next base-layer frame,
+//! where the reuse term refines (`nc-encoder` `on_reuse_chain`).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -33,9 +36,17 @@ const STARVED_KEY: usize = 16;
 /// dB, the frames after it 41.6-42.2 / 43.1 dB; without the reuse term
 /// 31.9-32.8 / 35.3 dB.
 const RECOVERY_FRAMES: usize = 1;
+/// Frames to the next base-layer frame after the key in a three-layer
+/// stream (the layer period), where a layered stream recovers.
+const LAYERED_RECOVERY_FRAMES: usize = 4;
 /// Largest shortfall of the recovered static half against the undisturbed
 /// stream.
 const RECOVERED_DB: f64 = 0.5;
+/// The same for a layered stream, whose undisturbed static half keeps
+/// improving at every base frame (H.264 Default: 41.9 dB after the key,
+/// 47.1 at the next T0 but one, 47.9 at frame 36) while the recovered one
+/// is refined once, to 46.5 dB (from 19.9; 36.0 without the term).
+const LAYERED_RECOVERED_DB: f64 = 1.5;
 /// Least shortfall that counts as degraded.
 const DEGRADED_DB: f64 = 3.;
 
@@ -87,10 +98,10 @@ fn static_psnr(source: &Picture, recon: &Picture) -> f64 {
 
 /// Static-half PSNR of every frame; with `starve`, the frame `STARVED_KEY`
 /// is a requested key coded at the starved target, the rest at the normal.
-fn encode<B: CodecBackend>(codec: Codec, starve: bool, reuse: bool) -> Vec<f64> {
+fn encode<B: CodecBackend>(codec: Codec, preset: &str, starve: bool, reuse: bool) -> Vec<f64> {
     // The rate controller's seed quantizer (the CLI's default).
     let quantizer = if codec == Codec::Av1 { 180 } else { 32 };
-    let mut params = ParamOverrides::default();
+    let mut params = preset_params(preset);
     params.set("persist.reuse", if reuse { 1. } else { 0. });
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,
@@ -123,10 +134,45 @@ fn encode<B: CodecBackend>(codec: Codec, starve: bool, reuse: bool) -> Vec<f64> 
         .collect()
 }
 
-fn check<B: CodecBackend>(codec: Codec) {
-    let steady = encode::<B>(codec, false, true);
-    let starved = encode::<B>(codec, true, true);
-    let stuck = encode::<B>(codec, true, false);
+/// The overrides of a parameter file in the CLI's preset format (`name =
+/// value` lines, `#` comments).
+fn preset_params(text: &str) -> ParamOverrides {
+    let mut params = ParamOverrides::default();
+    for line in text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+    {
+        if let Some((name, value)) = line.split_once('=') {
+            params.set(name.trim(), value.trim().parse().unwrap());
+        }
+    }
+    params
+}
+
+/// The codec defaults (H.264: adaptive layers).
+const DEFAULT: &str = "";
+/// A flat stream.
+const FLAT: &str = "layers.count = 1";
+
+/// How soon, and how close to the undisturbed stream, a stream recovers.
+struct Recovery {
+    frames: usize,
+    shortfall_db: f64,
+}
+
+const FLAT_RECOVERY: Recovery = Recovery {
+    frames: RECOVERY_FRAMES,
+    shortfall_db: RECOVERED_DB,
+};
+const LAYERED_RECOVERY: Recovery = Recovery {
+    frames: LAYERED_RECOVERY_FRAMES,
+    shortfall_db: LAYERED_RECOVERED_DB,
+};
+
+fn check<B: CodecBackend>(codec: Codec, preset: &str, recovery: &Recovery) {
+    let steady = encode::<B>(codec, preset, false, true);
+    let starved = encode::<B>(codec, preset, true, true);
+    let stuck = encode::<B>(codec, preset, true, false);
     // The starved key really is degraded...
     assert!(
         starved[STARVED_KEY] < steady[STARVED_KEY] - DEGRADED_DB,
@@ -135,8 +181,7 @@ fn check<B: CodecBackend>(codec: Codec) {
         steady[STARVED_KEY]
     );
     // ...without the reuse term the copies stay degraded...
-    let after = STARVED_KEY + RECOVERY_FRAMES;
-    for index in after..FRAMES {
+    for index in STARVED_KEY + RECOVERY_FRAMES..FRAMES {
         assert!(
             stuck[index] < steady[index] - DEGRADED_DB,
             "{codec:?} off, frame {index}: {:.2} vs {:.2} dB",
@@ -145,9 +190,9 @@ fn check<B: CodecBackend>(codec: Codec) {
         );
     }
     // ...and with it the static half recovers, and stays recovered.
-    for index in after..FRAMES {
+    for index in STARVED_KEY + recovery.frames..FRAMES {
         assert!(
-            starved[index] > steady[index] - RECOVERED_DB,
+            starved[index] > steady[index] - recovery.shortfall_db,
             "{codec:?}, frame {index}: {:.2} vs {:.2} dB",
             starved[index],
             steady[index]
@@ -157,10 +202,21 @@ fn check<B: CodecBackend>(codec: Codec) {
 
 #[test]
 fn h264_static_content_recovers_from_a_starved_key() {
-    check::<nc_h264::H264Backend>(Codec::H264);
+    check::<nc_h264::H264Backend>(Codec::H264, FLAT, &FLAT_RECOVERY);
+}
+
+#[test]
+fn h264_layered_streams_recover_at_the_next_base_frame() {
+    for preset in [
+        DEFAULT,
+        include_str!("../../../presets/h264-fast.toml"),
+        include_str!("../../../presets/h264-faster.toml"),
+    ] {
+        check::<nc_h264::H264Backend>(Codec::H264, preset, &LAYERED_RECOVERY);
+    }
 }
 
 #[test]
 fn av1_static_content_recovers_from_a_starved_key() {
-    check::<nc_av1::Av1Backend>(Codec::Av1);
+    check::<nc_av1::Av1Backend>(Codec::Av1, DEFAULT, &FLAT_RECOVERY);
 }

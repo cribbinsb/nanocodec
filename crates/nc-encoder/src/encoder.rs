@@ -161,6 +161,11 @@ pub struct Encoder<B: CodecBackend> {
     /// The reuse term (`persist.reuse`, `reuse.rs`): per block through
     /// block AQ, or one offset per key frame for codecs without block QP.
     reuse: Option<ReuseTerm>,
+    /// The frame being coded, when it is on the reuse term's chain
+    /// ([`on_reuse_chain`]): the term sees only those frames.
+    reuse_frame: Option<u64>,
+    /// The last frame the reuse term saw (the reference its state describes).
+    reuse_last_frame: Option<u64>,
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
@@ -293,6 +298,8 @@ impl<B: CodecBackend> Encoder<B> {
             lookahead: None,
             aq,
             reuse,
+            reuse_frame: None,
+            reuse_last_frame: None,
             block_offsets: Vec::new(),
             frame_quantizer: 0,
             force_keyframe: false,
@@ -984,6 +991,8 @@ impl<B: CodecBackend> Encoder<B> {
         let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
 
         let mut key_reuse_offset = 0.;
+        let reuse_frame = on_reuse_chain(key, &references);
+        self.reuse_frame = reuse_frame.then_some(index);
         if let Some(analysis) = analysis {
             let frame = ReuseFrame {
                 still: &analysis.still,
@@ -992,11 +1001,20 @@ impl<B: CodecBackend> Encoder<B> {
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
             };
-            if let Some(term) = self.reuse.as_mut() {
+            // The term's state is the frame before, or on a layered stream
+            // the previous base frame (the last one it saw).
+            let reference_index = index.checked_sub(u64::from(references.reference.distance));
+            let follows = references.reference.distance == 1
+                || (reference_index.is_some() && reference_index == self.reuse_last_frame);
+            if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
                 term.plan(&frame);
-                term.set_reference(!key && references.reference.distance == 1);
+                term.set_reference(!key && follows);
             }
-            let offsets = self.reuse.as_ref().map(ReuseTerm::offsets);
+            let offsets = self
+                .reuse
+                .as_ref()
+                .filter(|_| reuse_frame)
+                .map(ReuseTerm::offsets);
             if let Some(aq) = self.aq.as_mut() {
                 aq.plan(&analysis.pre, motion, offsets);
             } else if key {
@@ -1091,7 +1109,8 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
-        if let Some(term) = self.reuse.as_mut() {
+        if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
+            self.reuse_last_frame = Some(index);
             let coded = CodedFrame {
                 key,
                 sample_step: self.quantizer_steps
@@ -1886,7 +1905,12 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.backend
             .encode_block(&node, &decision, source, reference, recon);
-        if let Some(term) = self.reuse.as_mut().filter(|_| inter.is_some()) {
+        let reuse_frame = self.reuse_frame.is_some();
+        if let Some(term) = self
+            .reuse
+            .as_mut()
+            .filter(|_| inter.is_some() && reuse_frame)
+        {
             let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
             term.coded_block((node.x, node.y), leaf_extent::<B>(&node), copy);
         }
@@ -1910,7 +1934,8 @@ impl<B: CodecBackend> Encoder<B> {
             Some(reference),
             recon,
         );
-        if let Some(term) = self.reuse.as_mut() {
+        let reuse_frame = self.reuse_frame.is_some();
+        if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
             term.coded_block((node.x, node.y), leaf_extent::<B>(node), skip == Mv::ZERO);
         }
     }
@@ -2083,6 +2108,17 @@ fn configured_temporal_layers(config: &EncoderConfig) -> u8 {
 
 /// The parameter that sets the temporal layer count from presets.
 const LAYER_COUNT_PARAM: &str = "layers.count";
+
+/// Whether the reuse term (`reuse.rs`) sees a frame: keys and base-layer
+/// frames. Its state describes the picture later frames copy from; in a
+/// layered mini-GOP that is the T0 chain (each T0 predicts from the one
+/// before), while T1 and T2 frames are reused by at most the rest of their
+/// mini-GOP: refining there is spent where nothing keeps it, and the T0
+/// after them would find the term believing it done (a starved key left
+/// static content 7.5 dB down, `crates/nc-cli/tests/static_recovery.rs`).
+fn on_reuse_chain(key: bool, references: &FrameReferences) -> bool {
+    key || references.position.layer == 0
+}
 
 /// The prefix of the temporal-structure parameters (`LayerParams`).
 const LAYER_PARAM_PREFIX: &str = "layers.";
