@@ -289,7 +289,9 @@ and Jetson 125.1 → 113.0 fps (fast 104.1 → 95.4). On the Jetson
 still cell) is 1.1-2.0%, `ReuseTerm::plan` 0.4-1.8%, log2/exp2 0.2-0.6%,
 and decision cycles rose ~100-180 per MB (refined still cells). That is
 bigger than everything this round saved; any preset that does not need it
-should be able to switch it off.
+should be able to switch it off. Since halved (2026-11-11): Jetson
+h264-fast 98.6 -> 100.9 fps, h264-faster 117.6 -> 120.8 (reuse off 108.2 /
+131.1); see `rate-control.md`, "Cheaper reuse term".
 
 **Tried and dropped:** next-superblock prefetch of source, reference (at
 the search vector) and recon (`prfm`): Jetson -5% fps (slower). Reusing

@@ -17,9 +17,12 @@ terms are off by default; the reuse term (`persist.reuse`, below) is on.
   (`persist.memory`) of the motion-search error per sample; offset
   `persist.strength * (log2 error - frame mean)`. Past frames only; key
   frames keep the history.
-- `nc-encoder/src/reuse.rs`: the reuse term (on). Each frame the encoder
-  measures the reconstruction MSE of the 8x8 cells in rows holding a still
-  cell (every cell on keys). A still cell is *degraded* when a coding made
+- `nc-encoder/src/reuse.rs`: the reuse term (on). The encoder tracks the
+  reconstruction MSE of the 8x8 cells: a key measures every cell; an inter
+  frame forgets cells pre-analysis saw move, keeps the error of cells whose
+  reconstruction equals the previous frame's (copies; one XOR pass over the
+  luma, only when the frame predicts from the frame before) and measures
+  the rest (cells actually re-coded: ~1-2k of 14400 at 720p). A still cell is *degraded* when a coding made
   its error jump beyond the 3-sigma spread of a 64-sample MSE plus its
   source's own frame-to-frame change (`π/2·(SAD/64)²`, the noise no copy
   removes); it is then owed its earlier error until restored or its source

@@ -259,8 +259,8 @@ of the earlier session; VP9 after the segment change, demo key 450 (900 f),
 ffmpeg = ours per frame; `syntax_stress --quick --codecs vp9` 64/64.
 
 CPU (callgrind, `pan_jaad_0117` 720p 31 f): H.264 +6.8%, AV1 +1.8%, mostly
-the per-cell error measurement; reusing the distortion the encoder already
-computes is the next step. VP9 still pays more than AV1 for the same
+the per-cell error measurement. Halved since: see "Cheaper reuse term"
+below. VP9 still pays more than AV1 for the same
 refinements (proxy-6 +0.9% against +0.2%; at equal bytes on `pan_jaad_0117`
 400 kbps PSNR-Y -0.025 dB against -0.004): each active frame sends ~12 bytes
 of segmentation header, which explains part of it; not yet understood.
@@ -275,6 +275,68 @@ takes the finer of its budget and the inter level).
 Demo test inputs: `fps=15,scale=640:360` of
 `clips/svt/excerpts/waterfall.mkv` (10 s), looped 6x (900 f); keys every 450
 (seam) and 375 (off seam), CBR 300 kbps, 1 s buffer; left strip x 0-63.
+
+### Cheaper reuse term (2026-11-11, reuse-cheap agent)
+
+The reuse term measured every 8x8 cell of every row holding a still cell
+on every frame (a full-frame SSE pass), planned over every cell, and
+pooled block-AQ offsets over the whole frame whenever it refined a cell
+(~75% of frames, 4-12 cells each): h264-faster +11..18% x86 instructions
+against `persist.reuse=0`, Jetson 125 -> 113 fps.
+
+Now (`reuse.rs`, `block-aq.md`): an inter frame forgets cells
+pre-analysis saw move, keeps the error of cells whose reconstruction
+equals the previous frame's (copies: one XOR pass, only when the frame
+predicts from the frame before) and measures only the rest (~1-2k of
+14400 cells at 720p); the planner prefilters still cells on a per-cell
+f32 bound and keeps sparse offsets; block AQ pools only bands holding an
+offset and takes reuse-only offsets directly (exact). Not exact: copies
+no longer re-measure source noise, and moved cells lose their history;
+streams change.
+
+Results against `variance-integration` bfe460c2 (x86 callgrind, CBR 600,
+20 f; chart clips = `h264-speed/cg.sh`): H.264 Default / fast / faster
+-2.0 / -3.1 / -4.0% (chart geomean); per clip -2.4..-8.4% H.264, -0.6..-3.7%
+HEVC, -0.6..-3.5% AV1, -0.5..-2.6% VP9, -0.3..-1.3% VVC, -0.3..-0.7% AV2.
+What remains against `persist.reuse=0` (h264-faster crowd +5.6%, static
++8.4%) is: the XOR + per-cell pass (~30 instructions per cell), measuring
+the re-coded still cells (~1-2k per frame through `Dsp::variance`, 128
+instructions per 8x8 plus checks), and block AQ on frames with a few
+refined cells (bit weights, pooling, per-leaf offsets: ~0.5M per frame).
+Jetson (jfps: CBR 600, 150 f, chart clips, 5 rounds, one session; jperf:
+`crowd_mot17_09`, min of 3):
+
+| | base fps | new fps | reuse off fps | jperf instr new/base | cycles new/base | cycles off/base |
+|---|---:|---:|---:|---:|---:|---:|
+| h264-fast | 98.6 | 100.9 (+2.3%) | 108.2 | -6.7% | -3.4% | -11.6% |
+| h264-faster | 117.6 | 120.8 (+2.7%) | 131.1 | -7.6% | -3.7% | -13.8% |
+
+So on the Jetson the term still costs ~8% (fast) / ~9% (faster) against
+`persist.reuse=0`. perf (cycles, three chart clips, against reuse off):
+`ReuseTerm::observe` 3.0% (the XOR pass streams two luma planes: memory
+bound), `plan` 0.9%, measuring 0.8%, block AQ on refining frames ~2%
+(`BlockAq::plan`, pooling, per-leaf offsets and weights), the rest the
+refined blocks' own coding.
+
+Tried and dropped: measuring each coded leaf's still cells inside the
+coding loop while they are in cache (no frame pass; copies skipped by the
+engine's static-skip report and a SAD = 0 test): more x86 instructions
+(per-leaf bookkeeping, ~250 per macroblock) and no Jetson gain (h264-faster
+118.8 fps against 120.8). A scalar 8x8 SSE instead of the dispatched kernel:
+slower. Next: an SSE-only 8x8 kernel (nc-dsp), and a sparse block-AQ path
+for reuse-only frames (rate control's leaf-order sums keep it from being
+exact).
+
+Behaviour: `static_recovery.rs` passes; waterfall demo left strip (30 f
+before / key / next / +30..+120), base -> new: H.264 key 375 30.9 / 35.0 /
+33.5 / 32.6 -> 30.8 / 35.3 / 33.9 / 32.7, key 450 30.3 / 28.8 / 29.4 / 29.1
+-> 30.4 / 28.9 / 29.5 / 29.2; AV1 key 375 30.2 / 28.2 / 28.5 / 28.4 -> 30.4 /
+27.5 / 29.7 / 29.5, key 450 30.1 / 26.9 / 29.1 / 28.5 -> 30.2 / 27.0 / 29.0 /
+28.5. Screens (`nceval.screen`, k 0.1, staged real mode, against bfe460c2;
+the screened build's streams are identical to the landed build's on 22
+codec / preset / clip checks): H.264 J_real -0.1% (TRAIN 18, no guard, periodic-key pulse
+-0.03 dB: BETTER); AV1 -0.2% (no guard, pulse -0.07 dB: BETTER). HEVC and
+VP9 screens were still running at landing.
 
 ### Start-up lookahead sizes the first key (2026-11-09, landed)
 
