@@ -436,6 +436,7 @@ impl CodecBackend for Vp9Backend {
 
     const SUPPORTS_BLOCK_QP: bool = true;
     const BLOCK_QP_LOG2: u8 = BLOCK_QP_LOG2;
+    const BLOCK_QP_OFFSETS: usize = segmentation::MAX_SEGMENTS - 1;
 
     /// The engine's motion decisions (AV1's quality point: sub-sample move
     /// margins 1, the four-neighbour integer probe, refining the best cheap

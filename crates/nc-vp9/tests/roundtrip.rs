@@ -153,20 +153,30 @@ fn rejects_unsupported_configurations_and_malformed_packets() {
     }
 }
 
+/// Packets, reconstructions and rate-control statistics of a sequence.
+type CodedSequence = (
+    Vec<Vec<u8>>,
+    Vec<Vec<u8>>,
+    Option<nc_encoder::RateControlStats>,
+);
+
 /// Packets and reconstructions of 16 moving 64x48 frames at qindex 120
 /// (key every 7, a requested key at frame 9) with `layers` temporal layers
 /// and `params`, under rate control at `bitrate` (bits/s, 200 ms buffer)
 /// if given.
-fn coded_sequence(
+fn coded_sequence(layers: u8, params: &[(&str, f32)], bitrate: Option<u64>) -> CodedSequence {
+    coded_sequence_of(moving, (64, 48), layers, params, bitrate)
+}
+
+/// [`coded_sequence`] of `source(width, height, frame)` pictures.
+fn coded_sequence_of(
+    source: fn(usize, usize, usize) -> Picture,
+    (width, height): (usize, usize),
     layers: u8,
     params: &[(&str, f32)],
     bitrate: Option<u64>,
-) -> (
-    Vec<Vec<u8>>,
-    Vec<Vec<u8>>,
-    Option<nc_encoder::RateControlStats>,
-) {
-    let mut settings = config(64, 48, 120);
+) -> CodedSequence {
+    let mut settings = config(width, height, 120);
     settings.intra_period = 7;
     settings.temporal_layers = layers;
     for &(name, value) in params {
@@ -183,7 +193,7 @@ fn coded_sequence(
         if frame == 9 {
             encoder.request_keyframe();
         }
-        packets.push(encoder.encode(&moving(64, 48, frame)).data);
+        packets.push(encoder.encode(&source(width, height, frame)).data);
         recons.push(bytes(encoder.reconstruction()));
     }
     (packets, recons, encoder.rate_control_stats())
@@ -234,6 +244,22 @@ fn overflowing_frames_are_recoded_and_decode_exactly() {
     }
 }
 
+/// Two superblocks wide, so block AQ has a flat and a detailed square.
+const AQ_SIZE: (usize, usize) = (128, 64);
+
+/// [`moving`] with its left superblock column flat in luma: AQ gives the
+/// two columns offsets a grid step apart.
+fn half_flat(width: usize, height: usize, frame: usize) -> Picture {
+    const FLAT_COLUMNS: usize = 64;
+    const FLAT_LUMA: u8 = 128;
+    let mut picture = moving(width, height, frame);
+    let mut luma = picture.plane_mut(PlaneIndex::Y).view_mut();
+    for y in 0..luma.height() {
+        luma.row_mut(y)[..FLAT_COLUMNS].fill(FLAT_LUMA);
+    }
+    picture
+}
+
 /// Block quantizers through segmentation (`SEG_LVL_ALT_Q`): with AQ the
 /// stream differs from frame-QP coding, every frame decodes to the
 /// reconstruction across keys, layers and rate control, and coding every
@@ -241,18 +267,21 @@ fn overflowing_frames_are_recoded_and_decode_exactly() {
 #[test]
 fn block_quantizer_segments_decode_exactly() {
     let aq = [("rate.aq_strength", 3.), ("rate.aq_max_offset", 12.)];
+    let coded = |params: &[(&str, f32)], layers, bitrate| {
+        coded_sequence_of(half_flat, AQ_SIZE, layers, params, bitrate)
+    };
     for (layers, bitrate) in [(1, None), (2, None), (1, Some(150_000))] {
-        let (packets, recons, _) = coded_sequence(layers, &aq, bitrate);
-        let (plain, _, _) = coded_sequence(layers, &[], bitrate);
+        let (packets, recons, _) = coded(&aq, layers, bitrate);
+        let (plain, _, _) = coded(&[], layers, bitrate);
         let case = format!("layers {layers} rate {bitrate:?}");
         assert_ne!(packets, plain, "{case}");
         let mut decoder = Decoder::new();
         for (packet, recon) in packets.iter().zip(&recons) {
             assert_eq!(&bytes(&decoder.decode(packet).unwrap()), recon, "{case}");
         }
-        let recoded = coded_sequence(
-            layers,
+        let recoded = coded(
             &[aq[0], aq[1], ("debug.recode_identity", 1.)],
+            layers,
             bitrate,
         );
         assert_eq!(packets, recoded.0, "{case}");

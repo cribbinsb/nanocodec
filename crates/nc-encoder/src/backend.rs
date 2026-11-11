@@ -179,6 +179,13 @@ pub trait CodecBackend {
     /// 0: each leaf has its own.
     const BLOCK_QP_LOG2: u8 = 0;
 
+    /// Distinct non-zero block offsets one frame can code (VP9: the seven
+    /// segments besides the frame quantizer's); unlimited where the syntax
+    /// codes any offset per block. Block AQ rounds its heuristic terms onto
+    /// a grid that fits, so the offsets rate control plans are the ones the
+    /// codec codes (`aq.rs`).
+    const BLOCK_QP_OFFSETS: usize = usize::MAX;
+
     /// Whether the backend applies [`FramePlan::lambda_scale`]: rate control
     /// plans past the largest quantizer (`rate.lambda_headroom_octaves`)
     /// only for backends that do. Scaling λ alone is not enough: residual

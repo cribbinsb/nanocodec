@@ -270,7 +270,8 @@ impl<B: CodecBackend> Encoder<B> {
             .map_err(bad_dims)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config, &backend);
-        let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
+        let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2, B::BLOCK_QP_OFFSETS)
+            .filter(|_| B::SUPPORTS_BLOCK_QP);
         let reuse = (PersistParams::from_overrides(&config.params).reuse >= 0.5)
             .then(|| ReuseTerm::new(B::SUPPORTS_BLOCK_QP));
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;

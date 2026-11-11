@@ -38,6 +38,9 @@ const CELL_LOG2: u8 = 3;
 const CELL_SAMPLES: f64 = 64.;
 /// Variance floor, so flat blocks do not dominate the log mean.
 const MIN_VARIANCE: f64 = 1.;
+/// Distinct offsets kept free for the reuse term (added after the grid)
+/// when the codec codes only a few per frame.
+const RESERVED_REUSE_OFFSETS: usize = 1;
 
 /// Per-frame block AQ state of one encoder.
 #[derive(Debug)]
@@ -49,6 +52,10 @@ pub(crate) struct BlockAq {
     /// log2 of the side of the square sharing one offset
     /// (`CodecBackend::BLOCK_QP_LOG2`).
     unit_log2: u8,
+    /// Grid (QP units) the heuristic terms are rounded to when the codec
+    /// codes only a few distinct offsets per frame
+    /// (`CodecBackend::BLOCK_QP_OFFSETS`), else `None`.
+    offset_step: Option<f64>,
     persistence: Option<PersistenceTracker>,
     cols: usize,
     /// Offset of every cell of the current frame in QP units, pooled per
@@ -70,8 +77,9 @@ pub(crate) struct BlockAq {
 
 impl BlockAq {
     /// `None` when every term is off. Offsets are planned per aligned
-    /// `1 << unit_log2` square (cells of 8x8 at 3 or below).
-    pub fn new(overrides: &ParamOverrides, unit_log2: u8) -> Option<Self> {
+    /// `1 << unit_log2` square (cells of 8x8 at 3 or below), at most
+    /// `max_offsets` distinct non-zero ones per frame.
+    pub fn new(overrides: &ParamOverrides, unit_log2: u8, max_offsets: usize) -> Option<Self> {
         let params = RateParams::from_overrides(overrides);
         let persist = PersistParams::from_overrides(overrides);
         let persistence = PersistenceTracker::new(&persist);
@@ -80,6 +88,7 @@ impl BlockAq {
             strength: f64::from(params.aq_strength),
             max_offset: f64::from(params.aq_max_offset),
             unit_log2,
+            offset_step: heuristic_offset_step(params.aq_max_offset, max_offsets),
             persistence,
             cols: 0,
             offset: Vec::new(),
@@ -166,7 +175,11 @@ impl BlockAq {
         }
         let max = self.max_offset;
         for (offset, reuse) in self.offset.iter_mut().zip(&self.reuse_offset) {
-            *offset = offset.clamp(-max, max) + reuse;
+            let clamped = offset.clamp(-max, max);
+            let coded = self
+                .offset_step
+                .map_or(clamped, |step| (clamped / step).round() * step);
+            *offset = coded + reuse;
         }
         self.nonzero.clear();
         self.nonzero
@@ -351,6 +364,21 @@ fn cell_extent(block: &Block) -> (usize, usize) {
 
 /// A QP-unit offset as a native quantizer offset from `quantizer`, within
 /// `bounds`, through the codec's step table.
+/// The grid step (QP units) that leaves the heuristic terms
+/// `max_offsets - RESERVED_REUSE_OFFSETS` distinct non-zero values, evenly
+/// either side of zero over `±max_offset`; `None` when the codec codes any
+/// offset. Without it, a codec with a few per-frame offsets (VP9's
+/// segments) handed them to the first values in coding order and coded the
+/// rest at the nearest: the realised offsets missed rate control's plan
+/// (VP9 variance AQ 1: key frames 17% over their budget, `J_real` +23%).
+fn heuristic_offset_step(max_offset: f32, max_offsets: usize) -> Option<f64> {
+    if max_offsets == usize::MAX {
+        return None;
+    }
+    let per_side = max_offsets.saturating_sub(RESERVED_REUSE_OFFSETS) / 2;
+    (per_side > 0).then(|| f64::from(max_offset) / per_side as f64)
+}
+
 pub(crate) fn native_offset(steps: &[f64], bounds: (u32, u32), quantizer: u32, offset: f64) -> i16 {
     if offset == 0. {
         return 0;
@@ -370,7 +398,7 @@ mod tests {
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 1.);
         o.set("persist.reuse", 0.);
-        let mut aq = BlockAq::new(&o, 0).unwrap();
+        let mut aq = BlockAq::new(&o, 0, usize::MAX).unwrap();
         // Left half flat (variance 4), right half busy (variance 256).
         let cells = (0..4)
             .map(|i| BlockStats {
@@ -395,7 +423,40 @@ mod tests {
         assert_eq!(native_offset(&steps, (0, 51), 50, 3.), 1);
         let mut off = ParamOverrides::default();
         off.set("persist.reuse", 0.);
-        assert!(BlockAq::new(&off, 0).is_none());
+        assert!(BlockAq::new(&off, 0, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn few_offset_codecs_get_offsets_on_a_grid_that_fits() {
+        let mut o = ParamOverrides::default();
+        o.set("rate.aq_strength", 1.);
+        o.set("persist.reuse", 0.);
+        // Seven offsets (VP9's segments): three a side of zero, 8/3 apart.
+        let mut aq = BlockAq::new(&o, 0, 7).unwrap();
+        let cells = (0..16)
+            .map(|i| BlockStats {
+                sum_sq_dev: (1u32 << i) * 64,
+                ..BlockStats::default()
+            })
+            .collect();
+        aq.plan(
+            &PreAnalysis {
+                blocks: Grid::from_cells(16, 1, cells),
+                static_fraction: 0.,
+                mean_luma: 0.,
+            },
+            None,
+            None,
+        );
+        let step = 8. / 3.;
+        let mut levels: Vec<i64> = (0..16)
+            .map(|x| aq.offset_qp(&Block::square(x * 8, 0, 3)) / step)
+            .inspect(|level| assert!((level - level.round()).abs() < 1e-9))
+            .map(|level| level.round() as i64)
+            .collect();
+        levels.dedup();
+        assert_eq!(levels, [-3, -2, -1, 0, 1, 2, 3]);
+        assert_eq!(heuristic_offset_step(8., usize::MAX), None);
     }
 
     #[test]
@@ -403,7 +464,7 @@ mod tests {
         let mut o = ParamOverrides::default();
         o.set("rate.aq_strength", 1.);
         o.set("persist.reuse", 0.);
-        let mut aq = BlockAq::new(&o, 4).unwrap();
+        let mut aq = BlockAq::new(&o, 4, usize::MAX).unwrap();
         // One 16x16 square: a flat and a busy column; a busy square beside it.
         let cells = (0..8)
             .map(|i| BlockStats {
