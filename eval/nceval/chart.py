@@ -31,7 +31,8 @@ PC (`--timing-x86`) gives the same chart with x86 speed (`-x86` outputs).
     python3 -m nceval.chart measure --binary BIN [--points a,b] [--part I/N]
     python3 -m nceval.chart render --binary BIN --timing FILE [--timing-x86 FILE]
         [--meta FILE] [--out DIR]
-    (both take --binary-for FAMILY=PATH for a codec merged after BIN's commit)
+    (both take --binary-for FAMILY=PATH and --presets-for FAMILY=DIR for a family on
+    another build; tools/dev/chart_refresh.py refreshes the families a commit changes)
 
 `measure` caches points (each invocation is budgeted under 30 min; split
 with --part or --points); `render` reads the cache and writes
@@ -177,17 +178,21 @@ class ChartPoint:
 # --- families and measurement ----------------------------------------------------------
 
 def chart_families(binary: Path, presets: Path, names: list[str] | None = None,
-                   binaries: dict[str, Path] | None = None) -> list[Family]:
+                   binaries: dict[str, Path] | None = None,
+                   presets_for: dict[str, Path] | None = None) -> list[Family]:
     """The anchor first, then every requested point's family.
 
     `binaries` gives some of our families another build than `binary` (a
-    codec merged after the frozen build, e.g. nanocodec-vvc)."""
+    codec merged after the frozen build, e.g. nanocodec-vvc), `presets_for`
+    that build's own presets directory (tools/dev/chart_refresh.py keeps
+    every family on its own build)."""
     paths = load_paths()
     wanted = names or [name for name, _ in OURS + REFERENCES]
     extra = [n for n, _ in REFERENCES if n not in BUILT_IN_ANCHORS]
     anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS, extra=extra)}
-    binaries = binaries or {}
-    ours = {name: own_family(name, binaries.get(name, binary), presets) for name, _ in OURS}
+    binaries, presets_for = binaries or {}, presets_for or {}
+    ours = {name: own_family(name, binaries.get(name, binary), presets_for.get(name, presets))
+            for name, _ in OURS}
     unknown = [n for n in wanted if n not in anchors and n not in ours]
     if unknown:
         raise SystemExit(f"unknown points: {', '.join(unknown)}")
@@ -230,7 +235,8 @@ def measure(args: argparse.Namespace) -> None:
     """Measure (cache) the points of one part; refuse a part over the time budget."""
     families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
                               args.points.split(",") if args.points else None,
-                              binary_overrides(args.binary_for))
+                              binary_overrides(args.binary_for),
+                              binary_overrides(args.presets_for))
     clips = chart_clips(args.clipset)
     if args.part:
         index, count = (int(x) for x in args.part.split("/"))
@@ -253,7 +259,8 @@ def measure_low_rungs(args: argparse.Namespace, runner: Runner, families: list[F
     """The low rungs of `families` on the clips that need them, once every chart
     point's real-use ladder is cached (which clips need them depends on all)."""
     every = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
-                           binaries=binary_overrides(args.binary_for))
+                           binaries=binary_overrides(args.binary_for),
+                           presets_for=binary_overrides(args.presets_for))
     if runner.price(runner.points(every, clips, args.frames, None)):
         print("low rungs: wait until every point's real-use ladder is cached")
         return
@@ -265,12 +272,12 @@ def measure_low_rungs(args: argparse.Namespace, runner: Runner, families: list[F
 
 
 def binary_overrides(pairs: list[str]) -> dict[str, Path]:
-    """`--binary-for FAMILY=PATH` pairs."""
+    """`--binary-for` / `--presets-for` FAMILY=PATH pairs."""
     overrides = {}
     for pair in pairs:
         family, sep, path = pair.partition("=")
         if not sep:
-            raise SystemExit(f"--binary-for needs FAMILY=PATH, got {pair!r}")
+            raise SystemExit(f"--binary-for / --presets-for need FAMILY=PATH, got {pair!r}")
         overrides[family] = Path(path).resolve()
     return overrides
 
@@ -993,7 +1000,8 @@ METHODOLOGY = """\
 
 def render(args: argparse.Namespace) -> None:
     families = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
-                              binaries=binary_overrides(args.binary_for))
+                              binaries=binary_overrides(args.binary_for),
+                              presets_for=binary_overrides(args.presets_for))
     clips = chart_clips(args.clipset)
     runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
     quality = quality_points(runner, families, clips, args.frames)
@@ -1060,6 +1068,8 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("--binary-for", action="append", default=[], metavar="FAMILY=PATH",
                        help="another build for one of our families (e.g. a codec merged "
                             "after --binary's commit)")
+        p.add_argument("--presets-for", action="append", default=[], metavar="FAMILY=DIR",
+                       help="that build's own presets directory")
     m = sub.choices["measure"]
     m.add_argument("--points", help="comma-separated families (default: all); the anchor "
                                     "is always included")

@@ -84,10 +84,18 @@ x86 chart: `docs/results/bd-vs-speed-x86.{svg,csv}` (`render --timing-x86`), tim
 logical CPU (`--cpus`, one per physical core; CPUs 1 and 17 are offline), every point paired
 with x264 medium on the same CPU in interleaved rounds, minimum of 5 per clip (the machine is
 shared; pairing cancels its load). Raw speed inputs: `docs/results/bd-vs-speed-{plan,timing,timing-x86}.json`.
-To refresh: rebuild ours (and the Jetson build of the same commit), `scan --points <ours>`,
-`chart measure --points <ours> --part 1/2` and `2/2` per family, time only our points on the
-Jetson and the PC, merge, `chart render --timing ... --timing-x86 ... --meta ...`.
-Scripts of the last refresh: `~/nanocodec-data/work/chart3/` (`queue*.sh`, `jdrive*.sh`, `hostq.sh`).
+To refresh the families a commit changes: `tools/dev/chart_refresh.py COMMIT --families
+nanocodec-h264,nanocodec-h264@h264-fast` from your own worktree (`--dry-run` prints the
+steps, `--from STEP` resumes). Every family is measured on its own build, recorded in
+`docs/results/bd-vs-speed-builds.json` (builds in `~/nanocodec-data/charts/builds/<id>/` on
+both machines, `nanocodec` + its commit's `presets/`); the tool builds the commit for x86
+and the Jetson, deletes the replaced build's cached chart points, re-scans, re-measures
+and re-times (PC and Jetson) only those families, merges the timings (x86 on the stored
+session's x264-medium footing) and re-renders; commit `docs/results` and land. A family
+whose crates/Cargo/presets did not change keeps its build and cached points. The record
+was seeded from chart5 (2026-11-11): with it, `render` reproduces the published CSVs
+byte for byte. It replaces the per-refresh scripts of `~/nanocodec-data/work/chart3/` and
+`chart5/` (`h264q.sh`, `run.py`, `check_landed.sh`, `del_av1.py`).
 **H.264 presets (2026-11-10):** H.264 has Default and Fast only. The `h264-faster` set became
 `h264-fast`; its cached points were copied to the `nanocodec-h264@h264-fast` family directories
 (identities match: same binary and parameters) and the old Fast row dropped, so `render` with the
