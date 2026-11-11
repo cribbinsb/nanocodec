@@ -2,21 +2,29 @@
 """Refresh the bitrate-vs-speed charts for the families one commit changes.
 
     python3 tools/dev/chart_refresh.py COMMIT --families nanocodec-h264,nanocodec-h264@h264-fast \\
-        [--from STEP] [--workers 4] [--cpus 9,11,13] [--dry-run]
+        [--rescore] [--from STEP] [--workers 8] [--cpus 9,11,13] [--dry-run]
 
 Run it from your own worktree: it writes that tree's docs/results (the
 charts, their plan, timing and build record), which you then commit and land.
 Every chart family is measured on its own build, recorded in
 docs/results/bd-vs-speed-builds.json (family -> build id; build id ->
-description); a build lives in BUILDS_ROOT/<id>/ on the PC (`nanocodec` and
-the commit's `presets/`) and on the Jetson (`nanocodec`). The steps, in order
-(`--from` resumes at one):
+description); a build lives in BUILDS_ROOT/<id>/ on the PC (`nanocodec`, the
+scoring build; `nanocodec-timed`, the release build x86 timing uses; the
+commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
+`COMMIT` file written last (a build without it is incomplete). The steps
+(`--from` resumes at one; the steps before it are skipped):
 
-  build        COMMIT built for x86 in the tool's own worktree and target dir
-               (chart-build) and for the Jetson from the same tree (git archive
-               over ssh, under jetson-build.sh), in parallel. A family whose
-               sources (crates/, Cargo.*, presets/) did not change since its
-               recorded build keeps that build: its cached points stay valid.
+  build        COMMIT built for x86 in the tool's own worktrees and target dirs:
+               the scoring build (`gate` profile, incremental: seconds to a minute)
+               first, the timed release build (fat LTO, minutes) in the
+               background, and for the Jetson, also in the background (git archive
+               over ssh into a persistent source tree, under jetson-build.sh;
+               only changed files get new times, so cargo rebuilds incrementally).
+               A family whose sources (crates/, Cargo.*, presets/) did not change
+               since its recorded build keeps that build: its cached points stay
+               valid. A build that already exists is kept; one whose binary
+               sources (all but presets/) equal a recorded build's reuses that
+               binary on both machines and only takes COMMIT's presets.
   delete       the replaced build's cached chart points of each refreshed family
                (VAL ladder and low rungs, by exact identity: cbr.Bench.result_path),
                so each curve keeps one result version.
@@ -34,6 +42,25 @@ the commit's `presets/`) and on the Jetson (`nanocodec`). The steps, in order
                merged into bd-vs-speed-timing.json.
   render       nceval.chart render of both charts, every family on its build.
 
+Independent steps overlap, so the wall time is the measure (or the Jetson's
+lock wait), not the sum:
+
+  x86 scoring build -> delete -> measure -> time-x86 -------.
+                              `-> scan ----'                |-> render
+  x86 release build (background) -----'                     |
+  Jetson build (background) -> (after scan) time-jetson ----'
+
+time-x86 waits for measure: our own measure beside it skewed even the
+anchor-paired x86 times. It times a point's clips side by side on the --cpus;
+time-jetson times only the point, against the stored anchor time.
+
+Each step prints its wall time; a failed step names the `--from` to resume at.
+
+`--rescore` (alone or with --families) measures every chart point, references
+included, each on its recorded build: after a metric protocol change (e.g. the
+real-use MS-SSIM revision of eeab2c2b) render would otherwise re-measure them all
+inside one budget-checked call.
+
 This replaces the per-refresh scripts of the chart5 work (h264q.sh, run.py,
 check_landed.sh, del_av1.py).
 """
@@ -41,6 +68,7 @@ check_landed.sh, del_av1.py).
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -48,19 +76,35 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 #: Chart builds on both machines (the Jetson's home has the same layout).
 BUILDS_ROOT = "nanocodec-data/charts/builds"
+#: x86 build trees and target directories: the timed `release` build (fat LTO) and
+#: the scoring `gate` build (Cargo.toml: no LTO, incremental; LTO and unit
+#: splitting change no stream, so its points are the release build's, and both
+#: timing steps check every timed stream against the scan's bytes).
 BUILD_TREE = DATA / "worktrees" / "chart-build"
 BUILD_TARGET = DATA / "targets" / "chart-build"
+SCORING_TREE = DATA / "worktrees" / "chart-build-gate"
+SCORING_TARGET = DATA / "targets" / "chart-build-gate"
+SCORING_PROFILE = "gate"
+#: A build directory's binaries: the scoring build (scan, measure, render) and
+#: the timed release build (time-x86). The Jetson's `nanocodec` is a release build.
+SCORING_BINARY = "nanocodec"
+TIMED_BINARY = "nanocodec-timed"
 WORK = DATA / "work" / "chart-refresh"
 JETSON = "mark@192.168.1.35"
 JETSON_WORK = "nanocodec-data/work/chart-refresh"
 JETSON_TARGET = "nanocodec-data/targets/chart-build"
+#: The Jetson's persistent build source tree (incremental builds) and its lock.
+JETSON_SRC = f"{JETSON_WORK}/src"
 JETSON_BUILD_JOBS = 6
 RESULTS = "docs/results"
 BUILDS_FILE = f"{RESULTS}/bd-vs-speed-builds.json"
@@ -68,22 +112,30 @@ PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
 TIMING_FILE = f"{RESULTS}/bd-vs-speed-timing.json"
 TIMING_X86_FILE = f"{RESULTS}/bd-vs-speed-timing-x86.json"
 #: The paths whose change can change an encoder build's output.
-BUILD_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "presets", "rust-toolchain.toml",
-                ".cargo")
+BINARY_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo")
+BUILD_INPUTS = (*BINARY_INPUTS, "presets")
+#: Written last into a finished build directory (on both machines).
+COMPLETE_MARKER = "COMMIT"
 STEPS = ("build", "delete", "scan", "measure", "time-x86", "time-jetson", "render")
 MEMORY_SCOPE = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
                 "-p", "MemorySwapMax=0"]
 ANCHOR = "x264-medium"
+#: The stored Jetson anchor timing, in `anchor_chart_timing.py time --anchor-from` form.
+STORED_ANCHOR = "t-stored-anchor.json"
 #: Times a quiet-board timing slot is retried before giving up (jetson-timed.sh
 #: refuses after 5 minutes of load).
 JETSON_ATTEMPTS = 6
+#: Measure workers: a point holds its slots only while encoding and scoring, so
+#: more workers than the slot share fits keep that share busy through each
+#: point's unslotted setup and summary (nceval.realuse caps workers at 8).
+DEFAULT_WORKERS = 8
 
 
 class Refresh:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.commit = git("rev-parse", "--short=8", f"{args.commit}^{{commit}}")
-        self.families = args.families.split(",")
+        self.families = args.families.split(",") if args.families else []
         self.record = json.loads((REPO / BUILDS_FILE).read_text())
         unknown = [f for f in self.families if f not in self.record["families"]]
         if unknown:
@@ -99,14 +151,19 @@ class Refresh:
                 print(f"{family}: sources unchanged since {recorded[family]}: keeps that build")
         #: Families measured and timed on this commit's build.
         self.targets = [f for f in self.families if f in self.stale or recorded[f] == self.commit]
+        self.print_lock = threading.Lock()
         WORK.mkdir(parents=True, exist_ok=True)
 
     # --- helpers ---------------------------------------------------------------------
 
+    def say(self, line: str) -> None:
+        with self.print_lock:
+            print(line, flush=True)
+
     def run(self, cmd: list[str], log: str, cwd: Path = REPO, scope: bool = False,
             env: dict[str, str] | None = None) -> None:
         cmd = (MEMORY_SCOPE + cmd) if scope else cmd
-        print(f"  $ {shlex.join(cmd)}  [{WORK / 'logs' / log}]", flush=True)
+        self.say(f"  $ {shlex.join(cmd)}  [{WORK / 'logs' / log}]")
         if self.args.dry_run:
             return
         (WORK / "logs").mkdir(exist_ok=True)
@@ -123,13 +180,13 @@ class Refresh:
     def builds(self) -> tuple[dict[str, Path], dict[str, Path]]:
         """Every family's (binary, presets directory), as recorded."""
         dirs = {f: self.build_dir(b) for f, b in self.record["families"].items()}
-        return ({f: d / "nanocodec" for f, d in dirs.items()},
+        return ({f: d / SCORING_BINARY for f, d in dirs.items()},
                 {f: d / "presets" for f, d in dirs.items()})
 
     def chart_args(self) -> list[str]:
         """nceval.chart's build arguments: every family on its recorded build."""
         base = self.build_dir(self.record["base"])
-        args = ["--binary", str(base / "nanocodec"), "--presets-dir", str(base / "presets")]
+        args = ["--binary", str(base / SCORING_BINARY), "--presets-dir", str(base / "presets")]
         binaries, presets = self.builds()
         for family in sorted(binaries):
             args += ["--binary-for", f"{family}={binaries[family]}",
@@ -143,55 +200,120 @@ class Refresh:
     # --- steps -----------------------------------------------------------------------
 
     def build(self) -> None:
-        """Build COMMIT on both machines (unless no stale family needs it)."""
-        if not self.stale:
+        """COMMIT's x86 scoring build (the release builds run alongside: `build_timed`,
+        `build_jetson`)."""
+        if not self.needs_build():
             return
-        target = self.build_dir(self.commit)
-        jetson = self.start_jetson_build()
-        if not BUILD_TREE.exists():
-            self.run(["git", "worktree", "add", "--detach", str(BUILD_TREE), self.commit],
-                     "build.log")
-        self.run(["git", "checkout", "-q", "--detach", self.commit], "build.log", BUILD_TREE)
-        self.run(["cargo", "build", "--release", "-j8", "-p", "nc-cli"], "build.log",
-                 BUILD_TREE, env={"CARGO_TARGET_DIR": str(BUILD_TARGET),
-                                  "PATH": f"{Path.home() / '.cargo/bin'}:{os.environ['PATH']}"})
+        if ((self.build_dir(self.commit) / COMPLETE_MARKER).is_file()
+                or self.commit in self.record["builds"]):
+            self.say(f"  build {self.commit} exists: kept")
+        elif (donor := self.binary_donor()) is not None:
+            self.say(f"  build {self.commit}: binary sources equal build {donor}'s: its binaries "
+                     f"with {self.commit}'s presets")
+            if not self.args.dry_run:
+                place(self.build_dir(donor) / SCORING_BINARY,
+                      self.build_dir(self.commit) / SCORING_BINARY)
+        else:
+            self.cargo_build(SCORING_TREE, SCORING_TARGET, SCORING_PROFILE,
+                             self.build_dir(self.commit) / SCORING_BINARY)
         if not self.args.dry_run:
-            target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(BUILD_TARGET / "release" / "nanocodec", target / "nanocodec")
-            shutil.rmtree(target / "presets", ignore_errors=True)
-            shutil.copytree(BUILD_TREE / "presets", target / "presets")
-        if jetson is not None and jetson.wait():
-            raise SystemExit(f"Jetson build failed; see {WORK / 'logs' / 'jetson-build.log'}")
-        self.verify_jetson_build()
+            self.install_presets()
         self.record["builds"].setdefault(self.commit, self.commit)
-        self.save_record()  # builds exist on both machines; families move after delete
+        self.save_record()
 
-    def start_jetson_build(self) -> subprocess.Popen | None:
-        """git archive of COMMIT into a fresh Jetson source dir, built under the shared lock."""
-        src = f"{JETSON_WORK}/src-{self.commit}"
-        build = f"{BUILDS_ROOT}/{self.commit}"
-        remote = (f"rm -rf {src} && mkdir -p {src} && cd {src} && tar -x -m && "
-                  f"echo {self.commit} > COMMIT && ~/nanocodec-data/jetson-build.sh nice -n 19 "
-                  f"env PATH=$HOME/.cargo/bin:$PATH cargo build --release "
-                  f"-j{JETSON_BUILD_JOBS} -p nc-cli --target-dir ~/{JETSON_TARGET} && "
-                  f"mkdir -p ~/{build} && cp ~/{JETSON_TARGET}/release/nanocodec ~/{build}/ && "
-                  f"cp COMMIT ~/{build}/ && cd && rm -rf {src}")
-        command = (f"git -C {shlex.quote(str(REPO))} archive {self.commit} | "
-                   f"ssh -o BatchMode=yes {JETSON} {shlex.quote(remote)}")
-        print(f"  $ {command}", flush=True)
-        if self.args.dry_run:
-            return None
-        (WORK / "logs").mkdir(exist_ok=True)
-        log = (WORK / "logs" / "jetson-build.log").open("a")
-        return subprocess.Popen(["bash", "-c", command], stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL)
-
-    def verify_jetson_build(self) -> None:
-        if self.args.dry_run:
+    def build_timed(self) -> None:
+        """COMMIT's x86 release build (time-x86), unless it exists or a donor's applies."""
+        if not self.needs_build():
             return
-        built = ssh(f"cat ~/{BUILDS_ROOT}/{self.commit}/COMMIT").strip()
-        if built != self.commit:
-            raise SystemExit(f"the Jetson build names {built!r}, not {self.commit}")
+        timed = self.build_dir(self.commit) / TIMED_BINARY
+        if timed.is_file():
+            self.say(f"  release build {self.commit} exists: kept")
+            return
+        donor = self.binary_donor()
+        if donor is None:
+            self.cargo_build(BUILD_TREE, BUILD_TARGET, "release", timed)
+        elif not self.args.dry_run:
+            place(self.build_dir(donor) / TIMED_BINARY, timed)
+
+    def cargo_build(self, tree: Path, target: Path, profile: str, destination: Path) -> None:
+        """COMMIT checked out in `tree` (its own worktree: unchanged files keep their
+        times, so the build is incremental), built with `profile`, its binary placed
+        at `destination`."""
+        log = f"build-{profile}.log"
+        with build_tree_lock(tree):
+            if not tree.exists():
+                self.run(["git", "worktree", "add", "--detach", str(tree), self.commit], log)
+            self.run(["git", "checkout", "-q", "--detach", self.commit], log, tree)
+            self.run(["cargo", "build", "--profile", profile, "-j8", "-p", "nc-cli"], log, tree,
+                     env={"CARGO_TARGET_DIR": str(target),
+                          "PATH": f"{Path.home() / '.cargo/bin'}:{os.environ['PATH']}"})
+            if not self.args.dry_run:  # placed while locked: another refresh may rebuild next
+                place(target / profile / "nanocodec", destination)
+
+    def needs_build(self) -> bool:
+        return bool(self.stale) or self.commit in self.record["families"].values()
+
+    def install_presets(self) -> None:
+        """COMMIT's presets into its build directory, then the marker."""
+        target = self.build_dir(self.commit)
+        presets = target / "presets"
+        shutil.rmtree(presets, ignore_errors=True)
+        presets.mkdir(parents=True)
+        archive = subprocess.run(["git", "-C", str(REPO), "archive", self.commit, "presets"],
+                                 check=True, capture_output=True).stdout
+        subprocess.run(["tar", "-x", "--strip-components=1", "-C", str(presets)], input=archive,
+                       check=True)
+        (target / COMPLETE_MARKER).write_text(self.commit + "\n")
+
+    def binary_donor(self) -> str | None:
+        """A recorded build (complete on the PC) whose binaries COMMIT would rebuild unchanged."""
+        for build in sorted(self.record["builds"]):
+            directory = self.build_dir(build)
+            if (build != self.commit and (directory / SCORING_BINARY).is_file()
+                    and (directory / TIMED_BINARY).is_file()
+                    and sources_equal(build, self.commit, BINARY_INPUTS)):
+                return build
+        return None
+
+    def build_jetson(self) -> None:
+        """COMMIT's Jetson build, unless it exists; a binary donor's copy when one applies."""
+        if not self.needs_build():
+            return
+        build = f"{BUILDS_ROOT}/{self.commit}"
+        if not self.args.dry_run and self.jetson_build_done():
+            self.say(f"  Jetson build {self.commit} exists: kept")
+            return
+        donor = self.binary_donor()
+        if donor is not None:
+            self.say(f"  $ ssh {JETSON} cp {BUILDS_ROOT}/{donor}/nanocodec {build}/")
+            if not self.args.dry_run:
+                ssh(f"mkdir -p ~/{build} && cp ~/{BUILDS_ROOT}/{donor}/nanocodec ~/{build}/ && "
+                    f"echo {self.commit} > ~/{build}/{COMPLETE_MARKER}")
+        else:
+            self.run(["bash", "-c", self.jetson_build_command()], "jetson-build.log")
+        if not self.args.dry_run and not self.jetson_build_done():
+            raise SystemExit(f"the Jetson build of {self.commit} is incomplete")
+
+    def jetson_build_command(self) -> str:
+        """git archive of COMMIT synced into the Jetson's persistent source tree (rsync
+        without -t: only the files that changed get new times, so cargo rebuilds only
+        what they touch), built under the shared build lock and the tree's own lock."""
+        stage = f"{JETSON_WORK}/stage-{self.commit}"
+        build = f"{BUILDS_ROOT}/{self.commit}"
+        inner = (f"rsync -rc --delete {stage}/ {JETSON_SRC}/ && cd {JETSON_SRC} && "
+                 f"nice -n 19 env PATH=$HOME/.cargo/bin:$PATH cargo build --release "
+                 f"-j{JETSON_BUILD_JOBS} -p nc-cli --target-dir ~/{JETSON_TARGET} && "
+                 f"mkdir -p ~/{build} && cp ~/{JETSON_TARGET}/release/nanocodec ~/{build}/ && "
+                 f"echo {self.commit} > ~/{build}/{COMPLETE_MARKER}")
+        remote = (f"rm -rf {stage} && mkdir -p {stage} {JETSON_SRC} && tar -x -C {stage} && "
+                  f"~/nanocodec-data/jetson-build.sh flock {JETSON_SRC}.lock "
+                  f"bash -c {shlex.quote(inner)}; status=$?; rm -rf {stage}; exit $status")
+        return (f"git -C {shlex.quote(str(REPO))} archive {self.commit} | "
+                f"ssh -o BatchMode=yes {JETSON} {shlex.quote(remote)}")
+
+    def jetson_build_done(self) -> bool:
+        marker = f"~/{BUILDS_ROOT}/{self.commit}/{COMPLETE_MARKER}"
+        return ssh(f"cat {marker} 2>/dev/null || true").strip() == self.commit
 
     def delete(self) -> None:
         """Delete the replaced builds' cached chart points; record the new build."""
@@ -205,10 +327,10 @@ class Refresh:
         clips = chart_clips(None)
         for family in self.stale:
             old = self.build_dir(self.record["families"][family])
-            if not (old / "nanocodec").is_file():
+            if not (old / SCORING_BINARY).is_file():
                 print(f"  {family}: old build {old} is gone; nothing to delete")
             else:
-                stale = [own_family(family, old / "nanocodec", old / "presets")]
+                stale = [own_family(family, old / SCORING_BINARY, old / "presets")]
                 jobs = (runner.points(stale, clips, DEFAULT_FRAMES, None)
                         + runner.points(stale, clips, DEFAULT_FRAMES, None, ladder=low_ladder))
                 removed = 0
@@ -235,13 +357,21 @@ class Refresh:
                 ssh(f"rm -rf ~/{BUILDS_ROOT}/{build}")
 
     def scan(self) -> None:
+        if not self.targets:
+            return
         build = self.build_dir(self.commit)
         self.run(["python3", "../tools/dev/anchor_chart_timing.py", "scan",
-                  "--binary", str(build / "nanocodec"), "--presets-dir", str(build / "presets"),
+                  "--binary", str(build / SCORING_BINARY), "--presets-dir", str(build / "presets"),
                   "--plan", str(REPO / PLAN_FILE), "--points", ",".join(self.targets)],
                  "scan.log", REPO / "eval", scope=True, env={"PYTHONPATH": "."})
 
+    def measured(self) -> list[str] | None:
+        """The families measure takes: every chart point (None) on --rescore."""
+        return None if self.args.rescore else self.targets
+
     def measure(self) -> None:
+        if not (self.targets or self.args.rescore):
+            return
         parts = 1 if self.args.dry_run else self.measure_parts()  # needs the build
         for index in range(1, parts + 1):
             part = ["--part", f"{index}/{parts}"] if parts > 1 else []
@@ -249,8 +379,8 @@ class Refresh:
             # 30-minute check prices at the slots free at that instant, so it would refuse a
             # part whenever the machine got busier after sizing. It guards hand-run jobs.
             self.run(["python3", "-m", "nceval.chart", "measure", *self.chart_args(),
-                      "--points", ",".join(self.targets), "--workers", str(self.args.workers),
-                      "--over-budget", *part], "measure.log", REPO / "eval", scope=True)
+                      *([] if self.args.rescore else ["--points", ",".join(self.targets)]),
+                      "--workers", str(self.args.workers), "--over-budget", *part], "measure.log", REPO / "eval", scope=True)
 
     def measure_parts(self) -> int:
         """How many class-balanced clip parts keep each measure under the budget.
@@ -269,7 +399,7 @@ class Refresh:
 
         binaries, presets = self.builds()
         base = self.build_dir(self.record["base"])
-        families = chart_families(base / "nanocodec", base / "presets", self.targets,
+        families = chart_families(base / SCORING_BINARY, base / "presets", self.measured(),
                                   binaries, presets)
         runner = Runner(load_paths(), EVALUATION_GATE, self.args.workers, over_budget=True)
         minutes = estimate_minutes(runner.price(runner.points(families, chart_clips(None),
@@ -278,36 +408,54 @@ class Refresh:
         return max(1, math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
 
     def time_x86(self) -> None:
+        if not self.targets:
+            return
         build = self.build_dir(self.commit)
+        if not self.args.dry_run and not (build / TIMED_BINARY).is_file():
+            raise SystemExit(f"no release build of {self.commit}: resume with --from build")
+        load = os.getloadavg()[0]
         out = WORK / f"host-{self.commit}"
         if out.exists() and not self.args.dry_run:
             shutil.rmtree(out)  # a re-run times afresh
         self.run(["python3", "../tools/dev/anchor_chart_timing.py", "time-host",
-                  "--plan", str(REPO / PLAN_FILE), "--binary", str(build / "nanocodec"),
+                  "--plan", str(REPO / PLAN_FILE), "--binary", str(build / TIMED_BINARY),
                   "--presets-dir", str(build / "presets"), "--points", ",".join(self.targets),
                   "--cpus", self.args.cpus, "--out-dir", str(out)],
                  "time-x86.log", REPO / "eval", scope=True, env={"PYTHONPATH": "."})
         if not self.args.dry_run:
             merge_timing(REPO / TIMING_X86_FILE, sorted(out.glob("t-*.json")), rescale=True)
             shutil.rmtree(out)
+        self.say(f"  time-x86: 1-min load {load:.0f} at start, {os.getloadavg()[0]:.0f} at end "
+                 f"(flag the PC fps as loaded above ~10)")
 
     def time_jetson(self) -> None:
+        if not self.targets:
+            return
+        if not self.args.dry_run and not self.jetson_build_done():
+            raise SystemExit(f"no Jetson build of {self.commit}: resume with --from build")
         local = WORK / f"jetson-{self.commit}"
         binary = f"~/{BUILDS_ROOT}/{self.commit}/nanocodec"
         if not self.args.dry_run:
+            # The timing core's clock is locked and x264 medium repeats within ~0.3 ms/frame
+            # across lock windows (anchor_chart_timing.py time), so the stored anchor time
+            # stands in for a paired one: each lock window times only the point (about a
+            # quarter of the window the pair took).
+            anchor = WORK / STORED_ANCHOR
+            stored = json.loads((REPO / TIMING_FILE).read_text())["points"][ANCHOR]
+            anchor.write_text(json.dumps({"clips": {
+                clip: {"ms_per_frame": {"anchor": ms}}
+                for clip, ms in stored["ms_per_frame"].items()}}) + "\n")
             ssh(f"rm -rf {JETSON_WORK}/timing && mkdir -p {JETSON_WORK}/timing")
-            scp([str(REPO / PLAN_FILE), str(REPO / "tools/dev/anchor_chart_timing.py")],
-                f"{JETSON}:{JETSON_WORK}/timing/")
-        first = None
+            scp([str(REPO / PLAN_FILE), str(REPO / "tools/dev/anchor_chart_timing.py"),
+                 str(anchor)], f"{JETSON}:{JETSON_WORK}/timing/")
+            anchor.unlink()
         for family in self.targets:
-            anchor = ["--anchor-from", f"t-{first}.json"] if first else []
             command = (f"cd {JETSON_WORK}/timing && for attempt in $(seq {JETSON_ATTEMPTS}); "
                        f"do ~/nanocodec-data/jetson-timed.sh python3 anchor_chart_timing.py time "
                        f"--plan bd-vs-speed-plan.json --point {shlex.quote(family)} "
                        f"--nanocodec {binary} --out t-{shlex.quote(family)}.json "
-                       f"{shlex.join(anchor)} && exit 0; sleep 60; done; exit 1")
+                       f"--anchor-from {STORED_ANCHOR} && exit 0; sleep 60; done; exit 1")
             self.run(["ssh", "-o", "BatchMode=yes", JETSON, command], "time-jetson.log")
-            first = first or family
         if not self.args.dry_run:
             local.mkdir(parents=True, exist_ok=True)
             scp([f"{JETSON}:{JETSON_WORK}/timing/t-{f}.json" for f in self.targets], str(local))
@@ -323,6 +471,51 @@ class Refresh:
                   "--timing", str(REPO / TIMING_FILE), "--timing-x86", str(REPO / TIMING_X86_FILE),
                   "--meta", str(meta), "--out", str(REPO / RESULTS),
                   "--workers", str(self.args.workers)], "render.log", REPO / "eval", scope=True)
+
+    # --- schedule --------------------------------------------------------------------
+
+    def execute(self, start: str) -> None:
+        """Every step from `start` on, each as soon as the steps it needs are done."""
+        wanted = set(STEPS[STEPS.index(start):])
+        with ThreadPoolExecutor(len(STEPS)) as pool:
+            def launch(step: str, *after: Future, part_of: str = "") -> Future:
+                """`step` after `after`; skipped when it (or the step it is part of) is
+                before `start`."""
+                return pool.submit(self.step, step if (part_of or step) in wanted else None,
+                                   after)
+            jetson_build = launch("build-jetson", part_of="build")
+            timed_build = launch("build-timed", part_of="build")
+            x86_build = launch("build")
+            delete = launch("delete", x86_build)
+            measure = launch("measure", delete)
+            scan = launch("scan", delete)
+            # After measure: our own measure load beside it skewed even the anchor-paired
+            # x86 times (2026-11-11: AV1 Faster 107 instead of 156 fps).
+            time_x86 = launch("time-x86", scan, timed_build, measure)
+            time_jetson = launch("time-jetson", scan, jetson_build)
+            render = launch("render", measure, time_x86, time_jetson)
+            steps = {"build": x86_build, "build-jetson": jetson_build,
+                     "build-timed": timed_build, "delete": delete,
+                     "measure": measure, "scan": scan, "time-x86": time_x86,
+                     "time-jetson": time_jetson, "render": render}
+            failed = [name for name, job in steps.items() if job.exception() is not None]
+        if failed:
+            first = min(STEPS.index("build" if f.startswith("build") else f) for f in failed)
+            for name in failed:
+                self.say(f"failed: {name}: {steps[name].exception()}")
+            raise SystemExit(f"resume with --from {STEPS[first]}")
+
+    def step(self, name: str | None, after: tuple[Future, ...]) -> None:
+        for job in after:
+            if job.exception() is not None:
+                raise SystemExit("an earlier step failed")
+        if not name:
+            return
+        self.say(f"== {name}")
+        began = time.monotonic()
+        getattr(self, name.replace("-", "_"))()
+        minutes, seconds = divmod(round(time.monotonic() - began), 60)
+        self.say(f"== {name} done in {minutes}:{seconds:02d}")
 
     def meta(self) -> dict:
         """The methodology note's build facts, from the build record: the base
@@ -344,20 +537,37 @@ class Refresh:
                 "x86_timing_note": self.record.get("x86_timing_note", "")}
 
 
+def place(source: Path, destination: Path) -> None:
+    """Copy a binary into place atomically: present means complete."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(destination.name + ".partial")
+    shutil.copy2(source, partial)
+    partial.rename(destination)
+
+
 def git(*args: str) -> str:
     return subprocess.run(["git", "-C", str(REPO), *args], check=True, capture_output=True,
                           text=True).stdout.strip()
 
 
-def sources_equal(old: str, new: str) -> bool:
-    """Whether two commits build the same encoder (no change under BUILD_INPUTS);
+@contextmanager
+def build_tree_lock(tree: Path):
+    """One refresh at a time checks out and builds in a shared build tree."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    with (WORK / f"{tree.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def sources_equal(old: str, new: str, inputs: tuple[str, ...] = BUILD_INPUTS) -> bool:
+    """Whether two commits build the same encoder (no change under `inputs`);
     False when `old` is not a commit (a hand-made build)."""
     try:
         git("rev-parse", "--verify", f"{old}^{{commit}}")
     except subprocess.CalledProcessError:
         return False
     return subprocess.run(["git", "-C", str(REPO), "diff", "--quiet", old, new, "--",
-                           *BUILD_INPUTS]).returncode == 0
+                           *inputs]).returncode == 0
 
 
 def ssh(command: str) -> str:
@@ -397,20 +607,25 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("commit", help="the commit to build (e.g. the landed change)")
-    p.add_argument("--families", required=True,
+    p.add_argument("--families", default="",
                    help="comma-separated chart families it changes, e.g. nanocodec-h264")
+    p.add_argument("--rescore", action="store_true",
+                   help="measure every chart point on its recorded build (after a metric "
+                        "protocol change), in parts that fit the budget")
     p.add_argument("--from", dest="start", choices=STEPS, default=STEPS[0],
                    help="resume at this step")
-    p.add_argument("--workers", type=int, default=4, help="measure workers (at most 8)")
+    p.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                   help="measure workers (at most 8)")
     p.add_argument("--cpus", default="9,11,13",
                    help="logical CPUs for x86 timing, one per physical core")
     p.add_argument("--dry-run", action="store_true", help="print the steps' commands only")
     args = p.parse_args()
-    refresh = Refresh(args)
-    for step in STEPS[STEPS.index(args.start):]:
-        print(f"== {step}", flush=True)
-        getattr(refresh, step.replace("-", "_"))()
-    print(f"done: commit {RESULTS} and {BUILDS_FILE}", flush=True)
+    if not (args.families or args.rescore):
+        p.error("give --families, --rescore or both")
+    began = time.monotonic()
+    Refresh(args).execute(args.start)
+    minutes, seconds = divmod(round(time.monotonic() - began), 60)
+    print(f"done in {minutes}:{seconds:02d}: commit {RESULTS} and {BUILDS_FILE}", flush=True)
 
 
 if __name__ == "__main__":

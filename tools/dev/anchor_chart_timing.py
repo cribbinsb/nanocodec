@@ -20,8 +20,10 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
   time-host (PC, from eval/ with PYTHONPATH=.): the same streams on this
         machine (x86), which is shared, so each run is pinned to one logical
         CPU (one per physical core, `--cpus`), every point is paired with the
-        anchor on the same CPU in interleaved rounds (shared-machine load hits
-        both), and each takes the minimum of HOST_ROUNDS runs per clip.
+        anchor on the same CPU and clip in interleaved rounds (shared-machine
+        load hits both), and each takes the minimum of HOST_ROUNDS runs per
+        clip. The (point, clip) pairs share the CPUs, so a single point's
+        clips are timed side by side.
   merge (either): collect the per-point timing files into one timing.json for
         `nceval.chart render --timing`.
 
@@ -46,6 +48,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 #: The rung the speed axis is timed at (kbps at 720p30) and the clip length.
@@ -70,7 +73,9 @@ QUIET_LOAD = 1.5  # jetson-timed.sh's own refusal threshold
 #: ever adds time) and its platform note.
 HOST_ROUNDS = 5
 HOST_PLATFORM = "Ryzen 9 5950X (x86-64, AVX2), one thread pinned to one core"
-SCAN_WORKERS = 4
+SCAN_WORKERS = 3  # one per timing clip
+#: Concurrent quantizer probes per scanned point (each holds one CPU slot).
+SCAN_PROBES = 3
 
 
 # --- scan (PC) -------------------------------------------------------------------------
@@ -83,36 +88,62 @@ def scan_point(family, clip) -> dict:
     """The quantizer whose stream size is closest to the rung's budget (sizes fall with QP)."""
     from nceval.slots import cpu_slots
 
-    grid = list(range(10, 52) if family.own and family.codec.value in ("h264", "hevc")
-                else range(10, 64) if family.own and family.codec.value == "vvc"
-                else range(1, 256) if family.own
-                else range(1, 64) if family.kind in ("svt", "vpx", "aom")
-                else range(10, 52))
+    grid = scan_grid(family)
     sizes: dict[int, int] = {}
+    goal = target_bytes(clip.fps)
     with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
-        out = pathlib.Path(tmp) / "s.bin"
 
         def size(index: int) -> int:
-            if index not in sizes:
-                cmd = family.command(clip, FRAMES, INTRA_PERIOD, out, None, qp=grid[index])
-                with cpu_slots(1):
-                    subprocess.run(["nice", "-n", "19", *cmd], check=True, capture_output=True,
-                                   stdin=subprocess.DEVNULL)
-                sizes[index] = out.stat().st_size
-            return sizes[index]
+            out = pathlib.Path(tmp) / f"s{index}.bin"
+            cmd = family.command(clip, FRAMES, INTRA_PERIOD, out, None, qp=grid[index])
+            with cpu_slots(1):
+                subprocess.run(["nice", "-n", "19", *cmd], check=True, capture_output=True,
+                               stdin=subprocess.DEVNULL)
+            return out.stat().st_size
 
-        goal = target_bytes(clip.fps)
-        lo, hi = 0, len(grid) - 1
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            lo, hi = (mid, hi) if size(mid) >= goal else (lo, mid)
-        best = min((lo, hi), key=lambda i: abs(size(i) - goal))
+        with ThreadPoolExecutor(SCAN_PROBES) as pool:
+            def probe(indices: list[int]) -> None:
+                wanted = [i for i in dict.fromkeys(indices) if i not in sizes]
+                sizes.update(zip(wanted, pool.map(size, wanted)))
+
+            # Bisection with SCAN_PROBES probes a round: the same adjacent pair
+            # (size(lo) >= goal > size(hi)) in log_(probes+1) rounds, not log_2.
+            lo, hi = 0, len(grid) - 1
+            while hi - lo > 1:
+                step = (hi - lo) / (SCAN_PROBES + 1)
+                cuts = sorted({lo + max(1, round(step * k)) for k in range(1, SCAN_PROBES + 1)}
+                              - {hi})
+                probe(cuts)
+                for cut in cuts:
+                    lo, hi = (cut, hi) if sizes[cut] >= goal else (lo, min(hi, cut))
+                    if cut >= hi:
+                        break
+            probe([lo, hi])
+        best = min((lo, hi), key=lambda i: abs(sizes[i] - goal))
         cmd = family.command(clip, FRAMES, INTRA_PERIOD, pathlib.Path("{OUTPUT}"), None,
                              qp=grid[best])
     argv = ["{BIN}/" + pathlib.Path(cmd[0]).name if i == 0 else
             "{INPUT}" if a == str(clip.yuv) else a for i, a in enumerate(cmd)]
     return {"qp": grid[best], "bytes": sizes[best], "target_bytes": goal, "argv": argv,
             "fps": clip.fps}
+
+
+def scan_grid(family) -> list[int]:
+    """The quantizers a point's encoder takes."""
+    return (list(range(10, 52)) if family.own and family.codec.value in ("h264", "hevc")
+            else list(range(10, 64)) if family.own and family.codec.value == "vvc"
+            else list(range(1, 256)) if family.own
+            else list(range(1, 64)) if family.kind in ("svt", "vpx", "aom")
+            else list(range(10, 52)))
+
+
+def scan_key(family, clip, tool_digest: str) -> str:
+    """What a scanned quantizer depends on: the encoder binary's content, its
+    settings, the clip and the budget. A plan entry with the same key is reused
+    (the scan is deterministic: our streams and the anchors' are bit-exact reruns)."""
+    parts = [tool_digest, family.extra, family.preset, clip.name, clip.yuv.stat().st_size,
+             FRAMES, INTRA_PERIOD, target_bytes(clip.fps), scan_grid(family)]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
 def scan(args: argparse.Namespace) -> None:
@@ -129,13 +160,22 @@ def scan(args: argparse.Namespace) -> None:
     digest = hashlib.sha256(pathlib.Path(args.binary).read_bytes()).hexdigest()
     plan.setdefault("nanocodec_sha256", {}).update(
         {f.name: digest for f in families if f.own})  # per point: builds may differ
+    tool_digests = {f.tool: sha256(f.tool) for f in families}
+    keys = {(f.name, c.name): scan_key(f, c, tool_digests[f.tool]) for f in families for c in clips}
     with ThreadPoolExecutor(SCAN_WORKERS) as pool:
-        jobs = {(f.name, c.name): pool.submit(scan_point, f, c) for f in families for c in clips}
+        jobs = {}
+        for f in families:
+            for c in clips:
+                stored = plan["points"].get(f.name, {}).get(c.name, {})
+                jobs[(f.name, c.name)] = (None if stored.get("key") == keys[(f.name, c.name)]
+                                          else pool.submit(scan_point, f, c))
         for (name, clip), job in jobs.items():
-            entry = job.result()
+            entry = plan["points"][name][clip] if job is None else {
+                **job.result(), "key": keys[(name, clip)]}
             plan["points"].setdefault(name, {})[clip] = entry
             print(f"{name:26s} {clip:20s} qp {entry['qp']:3d} "
-                  f"{entry['bytes'] / entry['target_bytes']:.3f} of the budget", flush=True)
+                  f"{entry['bytes'] / entry['target_bytes']:.3f} of the budget"
+                  f"{' (cached)' if job is None else ''}", flush=True)
     plan_path.write_text(json.dumps(plan, indent=1) + "\n")
 
 
@@ -225,42 +265,39 @@ def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int) -> float:
     return (usage.ru_utime + usage.ru_stime) * 1000 / FRAMES
 
 
-def host_time_point(plan: dict, name: str, tools: dict[str, str], clips: dict,
-                    cpu: int) -> dict:
-    """One point and the anchor on one CPU: warm-up, then HOST_ROUNDS interleaved
-    rounds per clip, minimum per role."""
+def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clips: dict,
+                   cpu: int) -> dict:
+    """One point and the anchor on one clip and one CPU: warm-up, then HOST_ROUNDS
+    interleaved rounds, minimum per role."""
     labels = {"point": name, "anchor": plan["anchor"]}
-    result = {"point": name, "anchor": plan["anchor"], "platform": HOST_PLATFORM, "cpu": cpu,
-              "load_at_start": os.getloadavg()[0], "clips": {}}
-    for clip in CLIPS:
-        with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
-            out = pathlib.Path(tmp) / "s.bin"
-            cmds = {role: [tools[n]] + [str(clips[clip].yuv) if a == "{INPUT}" else
-                                        str(out) if a == "{OUTPUT}" else a
-                                        for a in plan["points"][n][clip]["argv"][1:]]
-                    for role, n in labels.items()}
-            streams = {}
-            for role, cmd in cmds.items():  # warm-up; the stream must be the planned one
-                pinned_cpu_ms_per_frame(cmd, cpu)
-                streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
-                planned = plan["points"][labels[role]][clip]["bytes"]
-                if streams[role]["bytes"] != planned:
-                    raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
-                                     f"planned {planned}")
-            samples: dict[str, list[float]] = {role: [] for role in cmds}
-            for round_index in range(HOST_ROUNDS):
-                order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
-                for role in order:
-                    samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu))
-        result["clips"][clip] = {
-            "ms_per_frame": {r: min(v) for r, v in samples.items()},
-            "samples": samples, "streams": streams,
+    with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
+        out = pathlib.Path(tmp) / "s.bin"
+        cmds = {role: [tools[n]] + [str(clips[clip].yuv) if a == "{INPUT}" else
+                                    str(out) if a == "{OUTPUT}" else a
+                                    for a in plan["points"][n][clip]["argv"][1:]]
+                for role, n in labels.items()}
+        streams = {}
+        for role, cmd in cmds.items():  # warm-up; the stream must be the planned one
+            pinned_cpu_ms_per_frame(cmd, cpu)
+            streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
+            planned = plan["points"][labels[role]][clip]["bytes"]
+            if streams[role]["bytes"] != planned:
+                raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
+                                 f"planned {planned}")
+        samples: dict[str, list[float]] = {role: [] for role in cmds}
+        for round_index in range(HOST_ROUNDS):
+            order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
+            for role in order:
+                samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu))
+    return {"ms_per_frame": {r: min(v) for r, v in samples.items()}, "samples": samples,
+            "streams": streams, "cpu": cpu,
             "budget_fraction": streams["point"]["bytes"]
             / plan["points"][name][clip]["target_bytes"]}
-    return result
 
 
 def time_host(args: argparse.Namespace) -> None:
+    """Every (point, clip) pair on the next free CPU: the pairing with the anchor is
+    per clip and CPU, so one point's clips run side by side on the CPUs."""
     from nceval.chart import chart_families
     from nceval.config import load_paths
     from nceval.realuse import main_clips
@@ -277,28 +314,40 @@ def time_host(args: argparse.Namespace) -> None:
     cpus = [int(c) for c in args.cpus.split(",")]
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    pending: queue.SimpleQueue[str] = queue.SimpleQueue()
+    names = [n for n in names if not (out_dir / f"t-{n}.json").is_file()]
+    pending: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
     for name in names:
-        if not (out_dir / f"t-{name}.json").is_file():
-            pending.put(name)
+        for clip in CLIPS:
+            pending.put((name, clip))
+    timed: dict[str, dict] = {name: {} for name in names}
+    lock = threading.Lock()
 
     def worker(cpu: int) -> None:
         while True:
             try:
-                name = pending.get_nowait()
+                name, clip = pending.get_nowait()
             except queue.Empty:
                 return
-            record = host_time_point(plan, name, tools, clips, cpu)
-            (out_dir / f"t-{name}.json").write_text(json.dumps(record, indent=1) + "\n")
-            ratio = statistics.geometric_mean(
-                [c["ms_per_frame"]["anchor"] / c["ms_per_frame"]["point"]
-                 for c in record["clips"].values()])
-            print(f"{name:28s} cpu {cpu:2d} {ratio:.2f}x the anchor", flush=True)
+            entry = host_time_clip(plan, name, clip, tools, clips, cpu)
+            with lock:
+                timed[name][clip] = entry
+                if len(timed[name]) == len(CLIPS):
+                    write_host_record(out_dir, plan, name, timed[name])
 
     # two slots per CPU: its SMT sibling is left idle as far as the slots reach
     with cpu_slots(2 * len(cpus)), ThreadPoolExecutor(len(cpus)) as pool:
         for job in [pool.submit(worker, cpu) for cpu in cpus]:
             job.result()
+
+
+def write_host_record(out_dir: pathlib.Path, plan: dict, name: str, clips: dict) -> None:
+    record = {"point": name, "anchor": plan["anchor"], "platform": HOST_PLATFORM,
+              "load_at_start": os.getloadavg()[0], "clips": {c: clips[c] for c in CLIPS}}
+    (out_dir / f"t-{name}.json").write_text(json.dumps(record, indent=1) + "\n")
+    ratio = statistics.geometric_mean([c["ms_per_frame"]["anchor"] / c["ms_per_frame"]["point"]
+                                       for c in clips.values()])
+    print(f"{name:28s} cpus {','.join(str(clips[c]['cpu']) for c in CLIPS)} "
+          f"{ratio:.2f}x the anchor", flush=True)
 
 
 # --- merge -----------------------------------------------------------------------------

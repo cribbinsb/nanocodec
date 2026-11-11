@@ -92,7 +92,14 @@ both machines, `nanocodec` + its commit's `presets/`); the tool builds the commi
 and the Jetson, deletes the replaced build's cached chart points, re-scans, re-measures
 and re-times (PC and Jetson) only those families, merges the timings (x86 on the stored
 session's x264-medium footing) and re-renders; commit `docs/results` and land. A family
-whose crates/Cargo/presets did not change keeps its build and cached points. The record
+whose crates/Cargo/presets did not change keeps its build and cached points. Independent
+steps overlap (2026-11-11): the Jetson build runs in the background, measure runs beside
+scan + time-x86, and time-jetson starts as soon as scan and the Jetson build are done, so a
+one-family refresh costs about the x86 build plus the measure. An existing build is kept, a
+commit whose crates/Cargo equal a recorded build's reuses that binary (preset-only commits
+build nothing), the Jetson builds incrementally in a persistent source tree, the scan
+reuses a plan entry whose key (binary, settings, clip, budget) is unchanged and probes three
+quantizers a round, and each step prints its wall time. The record
 was seeded from chart5 (2026-11-11): with it, `render` reproduces the published CSVs
 byte for byte. It replaces the per-refresh scripts of `~/nanocodec-data/work/chart3/` and
 `chart5/` (`h264q.sh`, `run.py`, `check_landed.sh`, `del_av1.py`).

@@ -249,7 +249,10 @@ def measure(args: argparse.Namespace) -> None:
     if minutes > MAX_MINUTES and not args.over_budget:
         raise SystemExit(f"over the {MAX_MINUTES:g}-min budget: split with --part I/N "
                          f"(N >= {math.ceil(minutes / MAX_MINUTES)}) or fewer --points")
-    runner.measure("chart", families, clips, args.frames, budgeted=False)
+    low = expected_low_rung_clips(args, runner, families, clips)
+    if low:  # one pool: the low rungs fill the ladder's drain instead of following it
+        print(f"low rungs expected on {', '.join(c.name for c in low)}", flush=True)
+    runner.run_jobs(jobs + runner.points(families, low, args.frames, None, ladder=low_ladder))
     measure_low_rungs(args, runner, families, clips)
     print("refused:", {k: sorted(v) for k, v in runner.refused.items()} or "none")
 
@@ -269,6 +272,21 @@ def measure_low_rungs(args: argparse.Namespace, runner: Runner, families: list[F
     if low:
         runner.measure("chart low rungs", families, low, args.frames, budgeted=False,
                        ladder=low_ladder)
+
+
+def expected_low_rung_clips(args: argparse.Namespace, runner: Runner, families: list[Family],
+                            clips: list[Clip]) -> list[Clip]:
+    """The clips that will need low rungs whatever `families` measure: those the
+    other, fully cached families already need them on (low_rung_clips takes the
+    union over families, so this is a subset of the final set)."""
+    measured = {f.name for f in families[1:]}
+    every = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
+                           binaries=binary_overrides(args.binary_for),
+                           presets_for=binary_overrides(args.presets_for))
+    known = [f for f in every if f.name not in measured]
+    if len(known) < 2 or runner.price(runner.points(known, clips, args.frames, None)):
+        return []
+    return low_rung_clips(runner.measure("chart", known, clips, args.frames), known, clips)
 
 
 def binary_overrides(pairs: list[str]) -> dict[str, Path]:
