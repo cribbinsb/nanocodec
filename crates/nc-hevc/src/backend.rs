@@ -1961,8 +1961,14 @@ impl HevcBackend {
                 if quantization.planned_min_level > 1 {
                     nonzero = apply_planned_dead_zone(levels, quantization.planned_min_level);
                 }
+                // A lone level is the block's first and is never shaved;
+                // skipping the shave there (most coded inter blocks: a DC)
+                // saves its search for the last level through every empty
+                // sub-block. Exact: HEVC Faster x86 instructions -0.6% (callgrind,
+                // chart clips, CBR 600).
                 let kept = nonzero > 0
                     && (self.shave_gap == 0
+                        || nonzero == 1
                         || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap));
                 let trellis = (quantisation == Quantisation::Final)
                     .then(|| self.trellis_for(plane))
