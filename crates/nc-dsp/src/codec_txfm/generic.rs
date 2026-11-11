@@ -38,15 +38,17 @@ pub(crate) const MAX_AREA: usize = MAX_SIDE * MAX_SIDE;
 const MAX_SIDE: usize = 32;
 
 /// A 1-D transform of `V::LANES` lines: `x[i]` holds element `i` of every
-/// line, `y[k]` receives output `k`.
-pub(crate) trait Line {
-    fn apply<V: I32Lanes>(x: &[V], y: &mut [V]);
+/// line, `y[k]` receives output `k`. Generic transforms implement it for
+/// every lane type; an ISA module may implement its own for its lane type
+/// (`avx2_paired`).
+pub(crate) trait Line<V: I32Lanes> {
+    fn apply(x: &[V], y: &mut [V]);
 
     /// As [`Line::apply`], but only outputs `0..N/2` are required (the
     /// others may hold anything): the column pass of a forward that keeps
     /// only its low frequencies ([`HevcForwardMode::low_frequencies`]).
     #[inline(always)]
-    fn apply_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+    fn apply_low(x: &[V], y: &mut [V]) {
         Self::apply(x, y);
     }
 }
@@ -133,8 +135,8 @@ pub(crate) unsafe fn rows_then_columns<V, E, R, C, const N: usize>(
 ) where
     V: I32Lanes,
     E: Element,
-    R: Line,
-    C: Line,
+    R: Line<V>,
+    C: Line<V>,
 {
     // SAFETY: forwarded driver contract; no coefficient bound requested.
     unsafe {
@@ -242,8 +244,8 @@ unsafe fn rows_then_columns_bounded<V, E, R, C, const N: usize>(
 where
     V: I32Lanes,
     E: Element,
-    R: Line,
-    C: Line,
+    R: Line<V>,
+    C: Line<V>,
 {
     let lanes = V::LANES;
     let mut x = [V::splat(0); N];
@@ -285,7 +287,7 @@ where
 const ZERO_COLUMN_GROUP: usize = 8;
 
 #[inline(always)]
-unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
+unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, const N: usize>(
     m: &[i32],
     second: Pass,
     out: &mut [i32],
@@ -463,7 +465,7 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
     out: &mut [i32],
 ) where
     V: I32Lanes,
-    T: Line,
+    T: Line<V>,
 {
     let lanes = V::LANES;
     let mut x = [V::splat(0); N];
@@ -619,21 +621,21 @@ fn hevc_fdct32_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
 macro_rules! hevc_lines {
     ($($forward:ident, $inverse:ident, $f:ident, $f_low:ident, $i:ident);*) => {$(
         pub(crate) struct $forward;
-        impl Line for $forward {
+        impl<V: I32Lanes> Line<V> for $forward {
             #[inline(always)]
-            fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
+            fn apply(x: &[V], y: &mut [V]) {
                 $f(x, y);
             }
 
             #[inline(always)]
-            fn apply_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+            fn apply_low(x: &[V], y: &mut [V]) {
                 $f_low(x, y);
             }
         }
         pub(crate) struct $inverse;
-        impl Line for $inverse {
+        impl<V: I32Lanes> Line<V> for $inverse {
             #[inline(always)]
-            fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
+            fn apply(x: &[V], y: &mut [V]) {
                 $i(x, y);
             }
         }
@@ -738,7 +740,12 @@ fn hevc_idst4<V: I32Lanes>(c: &[V], y: &mut [V]) {
 /// # Safety
 /// As `rows_then_columns`; V's lane count divides N.
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, const LOG2: u32>(
+pub(crate) unsafe fn hevc_forward_bounded<
+    V: I32Lanes,
+    T: Line<V>,
+    const N: usize,
+    const LOG2: u32,
+>(
     residual: &[i16],
     stride: usize,
     zero_limit: u32,
@@ -760,13 +767,41 @@ pub(crate) unsafe fn hevc_forward_bounded<V: I32Lanes, T: Line, const N: usize, 
     }
 }
 
+/// The column pass of a bounded HEVC forward (as [`hevc_forward_bounded`]
+/// after its rows) over `m`, the row-major `N`x`N` output of a row pass
+/// an ISA kernel ran itself.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) unsafe fn hevc_forward_columns<V, T, const N: usize, const LOG2: u32>(
+    m: &[i32],
+    zero_limit: u32,
+    out: &mut [i32],
+    mode: HevcForwardMode,
+) -> bool
+where
+    V: I32Lanes,
+    T: Line<V>,
+{
+    let (_, second) = hevc_forward_passes(LOG2);
+    // SAFETY: forwarded contract.
+    unsafe { columns_bounded::<V, T, N>(m, second, out, Some(zero_limit), mode) }
+}
+
 /// Packed staged rows, followed by the 4-lane column pass (exact, or staged
 /// for [`HevcForwardStaging::RowsAndColumns`]).
 /// # Safety
 /// NEON must be available; residual and output slices cover the N-square block.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2: u32>(
+pub(crate) unsafe fn hevc_forward_neon_rows<
+    T: Line<crate::simd::neon::I32x4>,
+    const N: usize,
+    const LOG2: u32,
+>(
     residual: &[i16],
     stride: usize,
     zero_limit: u32,
@@ -811,7 +846,11 @@ pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2:
 /// Residual and output slices cover the N-square block.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward_simd128_rows<T: Line, const N: usize, const LOG2: u32>(
+pub(crate) unsafe fn hevc_forward_simd128_rows<
+    T: Line<crate::simd::simd128::I32x4>,
+    const N: usize,
+    const LOG2: u32,
+>(
     residual: &[i16],
     stride: usize,
     zero_limit: u32,
@@ -872,7 +911,7 @@ pub(crate) const HEVC_INVERSE_PASSES: (Pass, Pass) = (
 ///
 /// As [`rows_then_columns`].
 #[inline(always)]
-pub(crate) unsafe fn hevc_forward<V: I32Lanes, T: Line, const N: usize, const LOG2: u32>(
+pub(crate) unsafe fn hevc_forward<V: I32Lanes, T: Line<V>, const N: usize, const LOG2: u32>(
     residual: &[i16],
     stride: usize,
     out: &mut [i32],
@@ -888,7 +927,7 @@ pub(crate) unsafe fn hevc_forward<V: I32Lanes, T: Line, const N: usize, const LO
 ///
 /// As [`columns_then_rows`].
 #[inline(always)]
-pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line, const N: usize>(
+pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line<V>, const N: usize>(
     coeffs: &[i32],
     out: &mut [i32],
 ) {
@@ -1024,9 +1063,9 @@ pub(crate) unsafe fn hevc_dequantize<V: I32Lanes>(
 
 /// H.264 4x4 forward core transform rows of `Cf`.
 pub(crate) struct H264Fdct4;
-impl Line for H264Fdct4 {
+impl<V: I32Lanes> Line<V> for H264Fdct4 {
     #[inline(always)]
-    fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
+    fn apply(x: &[V], y: &mut [V]) {
         let (s03, d03) = (x[0].add(x[3]), x[0].sub(x[3]));
         let (s12, d12) = (x[1].add(x[2]), x[1].sub(x[2]));
         y[0] = s03.add(s12);
@@ -1038,9 +1077,9 @@ impl Line for H264Fdct4 {
 
 /// H.264 4x4 inverse transform (eq. 8-338..8-353).
 pub(crate) struct H264Idct4;
-impl Line for H264Idct4 {
+impl<V: I32Lanes> Line<V> for H264Idct4 {
     #[inline(always)]
-    fn apply<V: I32Lanes>(c: &[V], y: &mut [V]) {
+    fn apply(c: &[V], y: &mut [V]) {
         let e0 = c[0].add(c[2]);
         let e1 = c[0].sub(c[2]);
         let e2 = c[1].sra(1).sub(c[3]);
@@ -1054,9 +1093,9 @@ impl Line for H264Idct4 {
 
 /// The 4-point Hadamard of H.264 eq. 8-320.
 pub(crate) struct H264Hadamard4;
-impl Line for H264Hadamard4 {
+impl<V: I32Lanes> Line<V> for H264Hadamard4 {
     #[inline(always)]
-    fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
+    fn apply(x: &[V], y: &mut [V]) {
         let (s01, d01) = (x[0].add(x[1]), x[0].sub(x[1]));
         let (s23, d23) = (x[2].add(x[3]), x[2].sub(x[3]));
         y[0] = s01.add(s23);
@@ -1069,9 +1108,9 @@ impl Line for H264Hadamard4 {
 /// H.264 8-point forward transform: the exact product with `F`, whose row
 /// `k` is 8 times the inverse transform's basis vector `k`.
 pub(crate) struct H264Fdct8;
-impl Line for H264Fdct8 {
+impl<V: I32Lanes> Line<V> for H264Fdct8 {
     #[inline(always)]
-    fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
+    fn apply(x: &[V], y: &mut [V]) {
         let s: [V; 4] = [
             x[0].add(x[7]),
             x[1].add(x[6]),
@@ -1108,9 +1147,9 @@ fn dot4<V: I32Lanes>(d: &[V; 4], w: [i32; 4]) -> V {
 
 /// H.264 8-point inverse transform (eq. 8-355..8-370).
 pub(crate) struct H264Idct8;
-impl Line for H264Idct8 {
+impl<V: I32Lanes> Line<V> for H264Idct8 {
     #[inline(always)]
-    fn apply<V: I32Lanes>(d: &[V], y: &mut [V]) {
+    fn apply(d: &[V], y: &mut [V]) {
         let a0 = d[0].add(d[4]);
         let a4 = d[0].sub(d[4]);
         let a2 = d[2].sra(1).sub(d[6]);
@@ -1179,7 +1218,7 @@ pub(crate) unsafe fn h264_forward_4x4<V: I32Lanes>(
 ///
 /// `V`'s ISA must be available (module docs); `V::LANES <= 4`.
 #[inline(always)]
-pub(crate) unsafe fn h264_blocks_4x4<V: I32Lanes, T: Line>(
+pub(crate) unsafe fn h264_blocks_4x4<V: I32Lanes, T: Line<V>>(
     input: &[[i32; 16]],
     last: Pass,
     out: &mut [[i32; 16]],
@@ -1645,12 +1684,14 @@ pub(crate) fn nonzero_mask(levels: &[i32]) -> u64 {
 
 /// Defines one ISA's `CodecTxfmFns` constructor, `codec_txfm_fns`, and its
 /// kernels: `$v4` lanes for 4-point transforms, `$v8` for the others,
-/// `$v` for the quantisers, each kernel under the attributes given. The
-/// kernels' safety contract is the `codec_txfm` module's.
+/// `$v` for the quantisers, each kernel under the attributes given; the
+/// 16- and 32-point HEVC forward lines are the generic butterflies unless
+/// given (lines on `$v8`). The kernels' safety contract is the
+/// `codec_txfm` module's.
 macro_rules! codec_txfm_kernels {
-    ($(#[$attr:meta])*; $v4:ty, $v8:ty, $v:ty) => {
-        use $crate::codec_txfm::generic::{self as g, HevcFdct4, HevcFdct8, HevcFdct16,
-            HevcFdct32, HevcFdst4, HevcIdct4, HevcIdct8, HevcIdct16, HevcIdct32, HevcIdst4};
+    ($(#[$attr:meta])*; $v4:ty, $v8:ty, $v:ty; $fdct16:ty, $fdct32:ty) => {
+        use $crate::codec_txfm::generic::{self as g, HevcFdct4, HevcFdct8, HevcFdst4,
+            HevcIdct4, HevcIdct8, HevcIdct16, HevcIdct32, HevcIdst4};
         use $crate::codec_txfm::{CodecTxfmFns, HevcQuantizer};
 
         /// The transform table of this ISA.
@@ -1688,14 +1729,14 @@ macro_rules! codec_txfm_kernels {
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
             hevc_fdct8, hevc_idct8, HevcFdct8, HevcIdct8, $v8, 8, 3);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
-            hevc_fdct16, hevc_idct16, HevcFdct16, HevcIdct16, $v8, 16, 4);
+            hevc_fdct16, hevc_idct16, $fdct16, HevcIdct16, $v8, 16, 4);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
-            hevc_fdct32, hevc_idct32, HevcFdct32, HevcIdct32, $v8, 32, 5);
+            hevc_fdct32, hevc_idct32, $fdct32, HevcIdct32, $v8, 32, 5);
 
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward4_bounded, $v4, HevcFdct4, 4, 2);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward8_bounded, $v8, HevcFdct8, 8, 3);
-        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward16_bounded, $v8, HevcFdct16, 16, 4);
-        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward32_bounded, $v8, HevcFdct32, 32, 5);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward16_bounded, $v8, $fdct16, 16, 4);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward32_bounded, $v8, $fdct32, 32, 5);
 
         $(#[$attr])*
         unsafe fn hevc_dequantize(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {
@@ -1812,6 +1853,10 @@ macro_rules! codec_txfm_kernels {
             // SAFETY: see the module docs.
             unsafe { g::quantize::<$v>(coeffs, mf, offset, qbits, max_level) }
         }
+    };
+    ($(#[$attr:meta])*; $v4:ty, $v8:ty, $v:ty) => {
+        $crate::codec_txfm::generic::codec_txfm_kernels!($(#[$attr])*; $v4, $v8, $v;
+            $crate::codec_txfm::generic::HevcFdct16, $crate::codec_txfm::generic::HevcFdct32);
     };
     (@bounded [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $log2:literal) => {
         $(#[$attr])*

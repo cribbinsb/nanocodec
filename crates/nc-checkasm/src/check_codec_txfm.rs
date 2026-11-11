@@ -78,6 +78,20 @@ fn residual(len: usize, stride: usize, mode: usize, rng: &mut Rng) -> Vec<i16> {
         .collect()
 }
 
+/// A ±255 residual with the signs of one 2-D DCT basis function (random
+/// horizontal and vertical frequencies): it drives that coefficient, and
+/// every row output of its frequency, to its largest magnitude.
+fn basis_signs(n: usize, stride: usize, rng: &mut Rng) -> Vec<i16> {
+    let sign = |k: usize, i: usize| {
+        let phase = std::f64::consts::PI * ((2 * i + 1) * k) as f64 / (2 * n) as f64;
+        if phase.cos() >= 0.0 { 1 } else { -1 }
+    };
+    let (u, v) = (rng.below(n), rng.below(n));
+    (0..(n - 1) * stride + n)
+        .map(|i| 255 * sign(u, i % stride) * sign(v, i / stride))
+        .collect()
+}
+
 /// Coefficients within 16 bits: random, extreme, small or sparse.
 fn coefficients(len: usize, mode: usize, rng: &mut Rng) -> Vec<i32> {
     (0..len)
@@ -125,6 +139,10 @@ fn check_hevc_transform(
     });
     if matches!(n, 16 | 32) {
         check_hevc_forward_modes(candidate, reference, transform, &input, stride, rng, report);
+        // The largest row outputs: kernels that carry them in 16 bits must
+        // not wrap or saturate.
+        let peak = basis_signs(n, stride, rng);
+        check_hevc_forward_modes(candidate, reference, transform, &peak, stride, rng, report);
     }
     let coeffs = coefficients(n * n, mode, rng);
     let inverse = |dsp: &Dsp| {

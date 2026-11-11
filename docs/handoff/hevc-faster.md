@@ -262,6 +262,36 @@ a third of their instruction gains, so the 1.5-point BD budget buys only
 ~1-2% of x86 time. Closing the x86 gap needs the I-cache work above or a
 cheaper lowlight residual path, not more preset levers.
 
+## Round 4: compact forward, I-cache check (hevc-x86-r4 agent, 2026-11-11 night)
+
+Data `~/nanocodec-data/work/hevc-x86-r4/` (`paired2.py`, `cgc.sh` cachegrind,
+`cgcall.sh` callgrind with cache simulation, `fdiff.py` per-frame function
+diff, `fnlines.py`).
+
+**Landed, exact (byte-identical, Faster / Fast / Default):** the AVX2 16/32-point
+bounded forward runs its staged rows on sixteen 16-bit lanes
+(`txfm::avx2_forward`, as NEON and SIMD128 already did) and its exact lines
+as `vpmaddwd` matrix rows in one out-of-line loop (`codec_txfm::avx2_paired`;
+`Line` is now generic over the lane type so an ISA can supply its own).
+16x16 forward 2766 -> 1796 instructions per call (crowd), whole encode
+-0.8% instructions; paired wall time vs head 0.993 (14 rounds; noise ±3%).
+
+**The I-cache lead does not hold.** Cachegrind total I1 misses did not move
+(crowd 40 f: 20.06 M -> 20.28 M; the forward's own misses stayed ~105 per
+call although it executes a third fewer instructions), and SVT M13 has
+*more* I1 misses than HEVC Faster on lowlight (16.1 M vs 12.2 M, 40 f).
+A paired (full matrix) 16-point inverse was tried and dropped: +55%
+instructions against the bounded butterflies, misses unchanged.
+
+**Lowlight is instructions, in P frames.** 1 frame: HEVC Faster 275 M,
+M13 310 M instructions (the key frame is not the gap); P frames 27.1 vs
+20.8 M per frame (1.30x, the wall ratio was 1.16x). The extra is spread
+thin: `code_residual` glue 2.1 M/frame, `code_picture` 1.6, CABAC residual
+writing 1.2, forward 1.0, pre-analysis 0.9, 8-tap MC 0.8 + 0.4, memcpy 0.8
+(of which input read 0.2, border extension 0.16), SAO stats + apply 1.3,
+variance 0.7. No single cause; the next lever is fewer coded residual
+blocks / transform calls on noisy dark content, not code size.
+
 ## Next steps
 
 - x86 is the tight side (M13 runs 1.4-1.9x fewer instructions than Fast).

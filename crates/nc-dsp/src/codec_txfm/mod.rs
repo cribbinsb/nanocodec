@@ -62,6 +62,10 @@ pub use vvc_primary::VvcTransformKind;
 #[allow(unsafe_code)]
 pub(crate) mod avx2;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_paired;
+
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 pub(crate) mod neon;
