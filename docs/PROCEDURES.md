@@ -94,6 +94,23 @@ tools/ci/syntax_stress.py --quick          # random legal decisions vs standard 
 cargo run --release -p nc-checkasm [-- --bench]   # SIMD vs scalar reference, kernel timings
 ```
 
+**Profile-guided release build (PGO):** `tools/dev/pgo_build.sh TREE
+TARGET_DIR OUT_BINARY` builds an instrumented release, encodes and decodes
+20 frames of four non-chart clips with every shipped preset of every codec,
+merges the profiles (`rustup component add llvm-tools` provides
+`llvm-profdata`) and builds the release with them (~10 min). Streams are
+byte-identical to the plain release. Paired x86 CPU time (2026-11-11, chart
+clips and commands, plain and PGO run at the same time on CPUs 14 and 15,
+swapped each round, median of 8): AV1 Faster -1.4 %, HEVC Faster -3.2 %,
+H.264 Faster -2.9 %. The chart's x86 timing build is the PGO build
+(`chart_refresh.py`, `nanocodec-timed-pgo`): compare your own x86 wall
+times against a PGO build too, or both plain. The Jetson chart build is
+still a plain release (PGO not measured there). `-C target-cpu=x86-64-v3`
+is not used: paired, it saved only 0.4 / 1.8 / 0.8 % (AV1 / HEVC / H.264
+Faster; 3.4 % of instructions). Sequential runs on the loaded PC drifted up
+to 15 % per clip between sessions for one binary, which is what first made
+it look like 6-9 %: for differences under ~5 %, time A and B side by side.
+
 Gotchas: a new `tests/*.rs` must be added as a `mod` in its crate's
 `tests/integration.rs` (`check_test_modules.py`); eval tests run under
 pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
