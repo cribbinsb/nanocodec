@@ -958,6 +958,20 @@ impl CodecBackend for Av2Backend {
         Some(cost as f32)
     }
 
+    /// The cheapest inter leaf at the current probabilities
+    /// ([`BlockCoder::cheapest_leaf_bits`]), as AV1 and VP9 report it.
+    /// Without it a split paid only its partition symbols, so still and
+    /// easy content split for prediction gains worth under a bit. `J_real`
+    /// (k 0.1, dCPU -0.3%: x86 instructions -0.5% at CBR 600) TRAIN BETTER
+    /// -0.5% (full -0.3% / low -0.7%; bodycam -1.3% / -1.6%), no guard,
+    /// periodic-key pulse -0.08 dB; VAL (11 clips, full gate) +0.0%
+    /// (pan -0.7%, static +1.5%), no guard.
+    fn planner_leaf_bits(&self) -> f32 {
+        self.coder
+            .as_ref()
+            .map_or(0.0, BlockCoder::cheapest_leaf_bits)
+    }
+
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         self.coder.as_ref().map_or(0.0, |coder| {
             coder.partition_bits(node.x, node.y, node.size(), split)

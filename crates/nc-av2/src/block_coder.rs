@@ -1046,6 +1046,31 @@ impl BlockCoder {
         bits
     }
 
+    /// Bits of the cheapest inter leaf under the current probabilities,
+    /// each symbol at its cheapest context: `is_inter` 1, `skip_txfm` 1
+    /// (outside skip mode) and the cheapest reuse of a candidate vector
+    /// ([`mv_refs::cheapest_reuse_bits`]). Every leaf pays at least this
+    /// however it is predicted, so four children pay it four times.
+    pub fn cheapest_leaf_bits(&self) -> f32 {
+        fn cheapest(bits: impl Iterator<Item = f32>) -> f32 {
+            bits.fold(f32::INFINITY, f32::min)
+        }
+        let writer = &self.writer;
+        let is_inter = cheapest((0..IS_INTER.len()).map(|context| {
+            symbol_bits(
+                &writer.current(&IS_INTER[context], |m| &m.is_inter[context]),
+                1,
+            )
+        }));
+        let skip = cheapest((0..SKIP_MODE_SKIP_CONTEXTS).map(|context| {
+            symbol_bits(
+                &writer.current(&SKIP[context], |m| &m.block_skip[context]),
+                1,
+            )
+        }));
+        is_inter + skip + mv_refs::cheapest_reuse_bits(writer)
+    }
+
     /// Approximate bits of the partition decision for a square node.
     pub fn partition_bits(&self, x: usize, y: usize, size: usize, split: bool) -> f32 {
         self.partitions.bits(x, y, size, split)

@@ -773,6 +773,26 @@ fn drl_symbols(max_drl_bits: u8, index: usize) -> impl Iterator<Item = (usize, u
         .map(move |step| (step.min(DRL_MODEL_TYPES - 1), usize::from(index > step)))
 }
 
+/// Bits of the cheapest way to signal an existing vector under the
+/// writer's current probabilities: `GLOBALMV`, or `NEARMV` with DRL index 0
+/// (one DRL decision, as `max_drl_bits` is at least 1), at the cheapest
+/// mode context. For the planner's per-leaf cost.
+#[must_use]
+pub fn cheapest_reuse_bits(writer: &Writer) -> f32 {
+    const FIRST_DRL_TYPE: usize = 0;
+    (0..MODE.len())
+        .map(|context| {
+            let mode = writer.current(&MODE[context], |m| &m.inter_mode[context]);
+            let drl = writer.current(&[DRL[FIRST_DRL_TYPE][context], 0], |m| {
+                &m.drl[FIRST_DRL_TYPE][context]
+            });
+            let global = symbol_bits(&mode, InterMode::Global.symbol());
+            let near = symbol_bits(&mode, InterMode::Near.symbol()) + symbol_bits(&drl, 0);
+            global.min(near)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 /// Code the single-reference inter mode with its neighbor-derived context.
 /// # Errors
 /// Rejects invalid contexts and propagates entropy errors.
@@ -989,6 +1009,19 @@ mod tests {
                 .collect()
         });
         assert_eq!(full, FULL_LIST_HASHES);
+    }
+
+    #[test]
+    fn cheapest_reuse_is_the_cheapest_mode_context() {
+        let writer = Writer::new();
+        let cheapest = cheapest_reuse_bits(&writer);
+        for context in 0..MODE.len() {
+            let c = Candidates::new([(0, 0); MAX_STACK], 1, 1, context as u8);
+            let near = mode_bits(c, InterMode::Near, 0);
+            let global = mode_bits(c, InterMode::Global, 0);
+            assert!(cheapest <= near.min(global) + 1e-4, "context {context}");
+        }
+        assert!(cheapest > 0.0);
     }
 
     #[test]
