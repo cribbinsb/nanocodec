@@ -193,6 +193,91 @@ mod round_trips {
         }
     }
 
+    /// Cheap settings on the frames nothing references (`nonbase.hevc.*`
+    /// with `decision.nonbase_disposable_only`): deblocking and SAO off,
+    /// a coarser pre-transform zero bound. Only the top-layer pictures change
+    /// (the others only gain the slice header's deblocking override flag),
+    /// and every frame decodes to the reconstruction.
+    #[test]
+    fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
+        const FRAMES: usize = 8;
+        let layered = |settings: &[(&str, f32)]| {
+            let mut params = ParamOverrides::default();
+            params.set("layers.count", 2.0);
+            params.set("layers.adaptive", 0.0);
+            for &(name, value) in settings {
+                params.set(name, value);
+            }
+            let config = EncoderConfig {
+                codec: Codec::Hevc,
+                width: 64,
+                height: 48,
+                frame_rate: FrameRate { num: 30, den: 1 },
+                quantizer: 30,
+                intra_period: 300,
+                block_log2: 6,
+                key_qp_offset: None,
+                temporal_layers: 1,
+                signal: nc_encoder::StreamSignal::default(),
+                params,
+            };
+            let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+            let mut decoder = Decoder::new();
+            (0..FRAMES)
+                .map(|index| {
+                    let packet = encoder.encode(&panning(64, 48, index));
+                    compare(
+                        &decoder.decode(&packet.data).unwrap(),
+                        encoder.reconstruction(),
+                    );
+                    (
+                        packet.metadata.temporal_layer,
+                        encoder.reconstruction().clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let plain = layered(&[]);
+        let cheap = layered(&[
+            ("decision.nonbase_disposable_only", 1.0),
+            ("nonbase.hevc.deblock_inter", 0.0),
+            ("nonbase.hevc.sao_luma", 0.0),
+            ("nonbase.hevc.sao_chroma", 0.0),
+            ("nonbase.hevc.pre_transform_zero_scale", 4.0),
+        ]);
+        for ((layer, a), (_, b)) in plain.iter().zip(&cheap) {
+            let same = PlaneIndex::ALL
+                .iter()
+                .all(|&p| a.plane(p).view().rows().eq(b.plane(p).view().rows()));
+            assert_eq!(same, *layer == 0);
+        }
+    }
+
+    #[test]
+    fn stream_fixed_parameters_are_not_per_frame() {
+        for name in [
+            "nonbase.hevc.chroma_qp_offset",
+            "nonbase.hevc.max_transform_log2",
+        ] {
+            let mut params = ParamOverrides::default();
+            params.set(name, 4.0);
+            let config = EncoderConfig {
+                codec: Codec::Hevc,
+                width: 64,
+                height: 48,
+                frame_rate: FrameRate { num: 30, den: 1 },
+                quantizer: 30,
+                intra_period: 300,
+                block_log2: 6,
+                key_qp_offset: None,
+                temporal_layers: 1,
+                signal: nc_encoder::StreamSignal::default(),
+                params,
+            };
+            assert!(Encoder::<HevcBackend>::new(config).is_err(), "{name}");
+        }
+    }
+
     /// A non-repeating texture panning left by 20 samples per frame: motion
     /// vectors point right, towards intra refresh's dirty region.
     fn panning(width: usize, height: usize, frame: usize) -> Picture {

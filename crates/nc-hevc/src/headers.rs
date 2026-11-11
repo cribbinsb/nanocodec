@@ -162,11 +162,9 @@ pub struct StreamInfo {
     /// `pps_beta_offset_div2` and `pps_tc_offset_div2`.
     pub deblock_offsets_div2: (i32, i32),
     /// `deblocking_filter_override_enabled_flag`: slices may override the
-    /// PPS deblocking control (only in the syntax stress test).
+    /// PPS deblocking control (`hevc.deblock_inter` 0, on every frame or on
+    /// non-base frames, and the syntax stress test).
     pub deblock_override: bool,
-    /// SAO is applied to luma, chroma (`slice_sao_luma_flag`,
-    /// `slice_sao_chroma_flag`).
-    pub sao: (bool, bool),
     /// Temporal sub-layers (1 for a flat chain).
     pub temporal_layers: u8,
     /// Colour and timing signalling; when either is set, the SPS carries a

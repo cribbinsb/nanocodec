@@ -499,7 +499,6 @@ impl HevcBackend {
             rng.chance(SAO_COMPONENT_CHANCE),
             rng.chance(SAO_COMPONENT_CHANCE),
         );
-        self.info.sao = components;
         self.sao_components.luma = components.0;
         self.sao_components.chroma = components.1;
         if !(components.0 || components.1) {

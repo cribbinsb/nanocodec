@@ -238,6 +238,34 @@ impl FrameQuantization {
     }
 }
 
+/// The forward quantiser rounding offsets (`hevc.*_rounding`), intra and
+/// inter, for luma and for chroma.
+fn rounding_of(params: &HevcParams) -> [(i32, i32); 2] {
+    let intra = params.intra_rounding.round() as i32;
+    [
+        (intra, params.inter_rounding.round() as i32),
+        (intra, params.chroma_inter_rounding.round() as i32),
+    ]
+}
+
+/// The SAO components and their decision settings (`hevc.sao_*`).
+fn sao_components_of(params: &HevcParams) -> sao::Components {
+    sao::Components {
+        luma: params.sao_luma >= 0.5,
+        chroma: params.sao_chroma >= 0.5,
+        luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
+        stats_row_step: params.sao_stats_row_step.round() as usize,
+        skip_unchanged: params.sao_skip_unchanged >= 0.5,
+    }
+}
+
+/// The `hevc.*` settings of non-base frames: the stream's, overlaid with
+/// its `nonbase.hevc.*` values (`frame_role.rs`).
+fn nonbase_params(config: &EncoderConfig) -> HevcParams {
+    let (nonbase, ordinary) = config.params.split_prefix(nc_encoder::NONBASE_PREFIX);
+    HevcParams::from_overrides(&ordinary.overlaid_with(&nonbase))
+}
+
 /// `hevc.still_skip_limit_scale` while `hevc.still_skip` is on, else 0.
 fn still_skip_limit_scale(params: &HevcParams) -> f32 {
     if params.still_skip >= 0.5 {
@@ -757,6 +785,30 @@ impl CodecBackend for HevcBackend {
     const BLOCK_QP_LOG2: u8 = LOG2_CTB as u8;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
+    /// The `hevc.*` heuristics are re-read per frame (`set_frame_params`),
+    /// so frames nothing references can run cheaper ones
+    /// (`nonbase.hevc.*`, `decision.nonbase_disposable_only`).
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[HevcParams::SPECS];
+    /// Parameter-set syntax (SPS/PPS: transform sizes and depths, chroma QP
+    /// and deblocking offsets) and key-frame settings, read once.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
+        "hevc.max_transform_log2",
+        "hevc.tu16_chroma_concentration",
+        "hevc.chroma_qp_offset",
+        "hevc.deblock_beta_offset",
+        "hevc.deblock_tc_offset",
+        "hevc.key_qp_offset_delta",
+        "hevc.key_intra_coarse",
+        "hevc.intra_leaf_cost",
+        "hevc.intra_nxn",
+        "hevc.intra_nxn_min_cost",
+        "hevc.intra_tu_depth",
+        "hevc.intra_tu_split_spread",
+        "hevc.intra_tu_split_min_cost",
+        "hevc.inter_tu_split",
+        "hevc.inter_tu_split_min_cost",
+        "hevc.inter_tu_split_spread",
+    ];
     /// `begin_frame` derives the picture from its plan; the collocated
     /// motion and the slots' POCs are committed in `commit_frame`.
     const RECODE: bool = true;
@@ -859,16 +911,7 @@ impl CodecBackend for HevcBackend {
         let params = HevcParams::from_overrides(&config.params);
         let info = stream_info(config, &params, fps);
         let (width, height) = (info.width, info.height);
-        let rounding = [
-            (
-                params.intra_rounding.round() as i32,
-                params.inter_rounding.round() as i32,
-            ),
-            (
-                params.intra_rounding.round() as i32,
-                params.chroma_inter_rounding.round() as i32,
-            ),
-        ];
+        let rounding = rounding_of(&params);
         let frame_quantization =
             FrameQuantization::without_headroom(qp, info.chroma_qp_offset, rounding, &params);
         Ok(Self {
@@ -915,13 +958,7 @@ impl CodecBackend for HevcBackend {
                 as u32,
             shave_gap: params.shave_gap.round() as usize,
             lambda_scale: params.lambda_scale,
-            sao_components: sao::Components {
-                luma: params.sao_luma >= 0.5,
-                chroma: params.sao_chroma >= 0.5,
-                luma_lambda_scale: f64::from(params.sao_luma_lambda_scale),
-                stats_row_step: params.sao_stats_row_step.round() as usize,
-                skip_unchanged: params.sao_skip_unchanged >= 0.5,
-            },
+            sao_components: sao_components_of(&params),
             dsp: Dsp::new(),
             inter_pred: [
                 vec![0; CTU_SAMPLES],
@@ -1017,6 +1054,24 @@ impl CodecBackend for HevcBackend {
             filter,
             frame_index: self.frame_index,
         });
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        let params = HevcParams::from_overrides(params);
+        // The frame's quantisation is derived from these in `begin_frame`.
+        self.rounding = rounding_of(&params);
+        self.lambda_scale = params.lambda_scale;
+        self.column_zero_scale = params.column_zero_scale;
+        self.pre_transform_zero_scale = params.pre_transform_zero_scale;
+        self.fast_forward = FastForward::new(&params);
+        self.shave_gap = params.shave_gap.round() as usize;
+        self.sao_components = sao_components_of(&params);
+        self.early_merge_lambdas = params.early_merge_lambdas;
+        self.inter_intra = InterIntraSearch::new(&params);
+        self.still_skip_limit_scale = still_skip_limit_scale(&params);
+        // Switching the filter off needs the PPS override flag, which
+        // `stream_info` sets when any frame's settings do.
+        self.deblock_inter = params.deblock_inter >= 0.5;
     }
 
     fn lambda(&self) -> f32 {
@@ -1216,6 +1271,10 @@ impl CodecBackend for HevcBackend {
                     tc_offset_div2: 0,
                 },
             };
+        } else if self.info.deblock_override {
+            // A frame of a stream whose other frames switch the filter off
+            // (`nonbase.hevc.deblock_inter`): the PPS settings.
+            self.deblocking = SliceDeblocking::Inherited;
         }
     }
 
@@ -1336,7 +1395,7 @@ impl CodecBackend for HevcBackend {
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
             SliceKind::Intra => {
-                idr_slice_header(&mut header, qp, self.info.sao, self.deblocking);
+                idr_slice_header(&mut header, qp, self.slice_sao(), self.deblocking);
                 NalType::IdrWRadl
             }
             SliceKind::Predicted => {
@@ -1363,7 +1422,7 @@ impl CodecBackend for HevcBackend {
                     lsb,
                     references,
                     qp,
-                    self.info.sao,
+                    self.slice_sao(),
                     self.temporal_mvp(),
                     self.deblocking,
                 );
@@ -1935,6 +1994,12 @@ impl HevcBackend {
         }
     }
 
+    /// `slice_sao_luma_flag` and `slice_sao_chroma_flag` of the current
+    /// picture (the SPS always enables SAO).
+    fn slice_sao(&self) -> (bool, bool) {
+        (self.sao_components.luma, self.sao_components.chroma)
+    }
+
     /// The current picture's chroma QP offset (`qPiCb` − `QpY`): the PPS
     /// offset, or the engine chroma policy's for the picture QP (PPS 0
     /// plus the slice offset).
@@ -2299,11 +2364,11 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
             params.deblock_beta_offset.round() as i32,
             params.deblock_tc_offset.round() as i32,
         ),
-        // Only `hevc.deblock_inter` 0 needs per-slice overrides (one more
-        // bit per slice), so the default PPS stays as it was.
-        deblock_override: params.deblock_inter < 0.5,
+        // Only `hevc.deblock_inter` 0, on every frame or on non-base frames
+        // alone, needs per-slice overrides (one more bit per slice), so the
+        // default PPS stays as it was.
+        deblock_override: params.deblock_inter < 0.5 || nonbase_params(config).deblock_inter < 0.5,
         intra_transform_depth: params.intra_tu_depth.round() as u8,
-        sao: (params.sao_luma >= 0.5, params.sao_chroma >= 0.5),
         temporal_layers: config.temporal_layers,
         signal: config.signal,
         frame_rate: config.frame_rate,
