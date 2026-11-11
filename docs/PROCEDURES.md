@@ -204,6 +204,19 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   effects. Wall time (~1 % noise, quiet machine only) is for absolute,
   rate-matched comparisons: `python3 -m nceval speed --clip C --encoders ...
   --core 6 --runs 5` (Jetson: `--core 3`).
+- **Jetson profile** (where the time goes; perf is unavailable there):
+  `tools/dev/pcsample.py` samples the program counter by ptrace.
+
+  ```sh
+  ~/nanocodec-data/jetson-timed.sh python3 tools/dev/pcsample.py record \
+      /tmp/p.txt -- ./nanocodec encode --codec hevc --preset hevc-fast ...
+  python3 tools/dev/pcsample.py report /tmp/p.txt ./nanocodec --top 40
+  python3 tools/dev/pcsample.py report /tmp/p.txt ./nanocodec --callers
+  ```
+
+  Self time per function, about 5000 samples a minute; `--callers` names
+  who calls each libc hot spot (memcpy, read). Reading the input YUV shows
+  up as libc `read`: harness I/O, not encoder work.
 - **Off means free:** a lever that lands switched off, or any change meant to
   leave default encodes alone, must cost nothing at defaults: identical
   streams, instructions within layout noise on both platforms.
