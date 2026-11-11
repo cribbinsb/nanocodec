@@ -102,6 +102,32 @@ impl BlockAq {
             self.active = false;
             return;
         }
+        self.bit_weight.clear();
+        // Gathered first, then the square roots on their own: that loop
+        // vectorises (in one pass it cost ~20 instructions per cell, on
+        // every frame the reuse term refines a few cells).
+        self.bit_weight.extend(
+            pre.blocks
+                .cells()
+                .iter()
+                .map(|b| f64::from(b.sad_prev.unwrap_or(b.sum_sq_dev))),
+        );
+        for weight in &mut self.bit_weight {
+            *weight = 1. + weight.sqrt();
+        }
+        if self.strength == 0. && self.persistence.is_none() {
+            // Only the reuse term: its pooled offsets are the frame's (the
+            // general path below adds them to zeros, which changes nothing).
+            if let Some(reuse) = reuse.filter(|r| r.len() == self.bit_weight.len()) {
+                self.offset.clear();
+                self.offset.extend_from_slice(reuse);
+                if self.unit_log2 > CELL_LOG2 {
+                    pool_units(&mut self.offset, self.cols, self.unit_log2);
+                }
+                self.active = self.offset.iter().any(|&offset| offset != 0.);
+                return;
+            }
+        }
         self.offset.clear();
         if self.strength > 0. {
             self.offset.extend(pre.blocks.cells().iter().map(|b| {
@@ -121,13 +147,6 @@ impl BlockAq {
             persistence.observe(motion);
             persistence.add_offsets(self.cols, &mut self.offset);
         }
-        self.bit_weight.clear();
-        self.bit_weight.extend(
-            pre.blocks
-                .cells()
-                .iter()
-                .map(|b| 1. + f64::from(b.sad_prev.unwrap_or(b.sum_sq_dev)).sqrt()),
-        );
         self.reuse_offset.clear();
         match reuse.filter(|r| r.len() == self.offset.len()) {
             Some(reuse) => self.reuse_offset.extend_from_slice(reuse),
@@ -212,6 +231,13 @@ fn pool_units(values: &mut [f64], cols: usize, unit_log2: u8) {
     let rows = values.len() / cols;
     let side = 1usize << (unit_log2 - CELL_LOG2);
     for row0 in (0..rows).step_by(side) {
+        // A band of all-zero offsets pools to itself: the reuse term's few
+        // refined cells leave nearly every band so (pooling them all cost
+        // ~17 instructions per cell on every frame it refines anything).
+        let band = row0 * cols..(row0 + side).min(rows) * cols;
+        if values[band].iter().all(|&v| v == 0.) {
+            continue;
+        }
         for col0 in (0..cols).step_by(side) {
             let (row1, col1) = ((row0 + side).min(rows), (col0 + side).min(cols));
             let index = |row: usize, col: usize| row * cols + col;

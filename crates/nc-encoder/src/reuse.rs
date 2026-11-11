@@ -6,10 +6,17 @@
 //! a starved key, a scene cut, a loss recovery, an intra refresh, a looping
 //! source or a rate dip all leave still content worse than the stream can
 //! afford, and nothing in ordinary mode decision notices (the residual of a
-//! copy sits under the frame quantizer's dead zone). This term measures
-//! the reconstruction error of the 8x8 cells after every frame (on inter
-//! frames only in rows holding a still cell) and makes the long-run quality
-//! a fixed point the encoder returns to:
+//! copy sits under the frame quantizer's dead zone). This term tracks the
+//! reconstruction error of the 8x8 cells and makes the long-run quality a
+//! fixed point the encoder returns to:
+//!
+//! - **Measurement.** A key measures every cell. An inter frame measures
+//!   only the static cells whose reconstruction it may have changed: a
+//!   cell the engine copied from the previous frame at the zero vector (a
+//!   static skip) keeps its last error, and a cell whose source moved has
+//!   no history. Measuring every row with a still cell on every frame cost
+//!   H.264 `h264-faster` ~10% of its instructions; on still content most
+//!   cells are copies, so the term now costs little (`block-aq.md`).
 //!
 //! - **Target.** A cell's long-run quality is the better of what it had
 //!   before a coding made it markedly worse (`restore`: the error before a
@@ -45,10 +52,10 @@
 //! Measured: `crates/nc-cli/tests/static_recovery.rs`; the looped waterfall
 //! in `docs/handoff/rate-control.md`.
 
-use nc_analysis::preanalysis::PreAnalysis;
+use nc_analysis::preanalysis::{BlockStats, PreAnalysis};
 use nc_analysis::still::StillMap;
 use nc_common::{Picture, PlaneIndex, PlaneView};
-use nc_dsp::{Dsp, Variance};
+use nc_dsp::{BlockSize, Dsp, Variance};
 
 use crate::qp_cadence::{QP_UNITS_PER_OCTAVE, step_ratio};
 
@@ -77,6 +84,10 @@ const GAUSSIAN_SQUARE_PER_SQUARED_ABS: f64 = std::f64::consts::FRAC_PI_2;
 const SPREAD: f64 = 1. + TOLERANCE_SIGMAS * std::f64::consts::SQRT_2 / CELL as f64;
 /// Standard deviations of [`SPREAD`].
 const TOLERANCE_SIGMAS: f64 = 3.;
+/// How much looser [`ReuseTerm::plan`]'s prefilter is than the test it
+/// guards: it computes the level's error in another order, which may round
+/// differently in the last bits.
+const PREFILTER_MARGIN: f64 = 1. - 1e-9;
 /// Independent noise realisations in a cell's frame-to-frame change (its
 /// source's noise variance is half the change).
 const NOISE_REALISATIONS: f64 = 2.;
@@ -109,11 +120,34 @@ impl ReuseFrame<'_> {
 
 /// The coding of the frame just coded, for [`ReuseTerm::observe`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CodedFrame {
+pub(crate) struct CodedFrame<'a> {
     /// Whether every block was coded again (a key frame).
     pub key: bool,
     /// The frame quantizer's step in sample units.
     pub sample_step: f64,
+    /// The frame's pre-analysis (each cell's source change and whether it
+    /// is static), if the frame was analysed.
+    pub pre: Option<&'a PreAnalysis>,
+    /// The reconstruction of the frame coded just before, when this inter
+    /// frame predicted from it: a cell equal to it there was copied, so its
+    /// error is the one last tracked.
+    pub previous: Option<&'a Picture>,
+}
+
+/// The offsets being planned, and which cells have one.
+struct PlannedOffsets {
+    offsets: Vec<f64>,
+    cells: Vec<usize>,
+}
+
+impl PlannedOffsets {
+    /// Plan `cell` at `offset` (QP units).
+    fn set(&mut self, cell: usize, offset: f64) {
+        if offset != 0. {
+            self.offsets[cell] = offset;
+            self.cells.push(cell);
+        }
+    }
 }
 
 /// Per-cell reconstruction history of one stream.
@@ -123,8 +157,11 @@ pub(crate) struct ReuseTerm {
     per_block: bool,
     cols: usize,
     /// Mean squared luma error of every cell's reconstruction against its
-    /// source after the last coded frame; empty before the first.
+    /// source after the last coded frame (infinite: unknown); empty before
+    /// the first.
     error: Vec<f64>,
+    /// [`Self::error`] after the frame before (scratch of `observe`).
+    previous: Vec<f64>,
     /// The error to restore every cell to: what it had before a coding
     /// made it worse beyond [`SPREAD`]; infinite when nothing is owed.
     restore: Vec<f64>,
@@ -139,15 +176,22 @@ pub(crate) struct ReuseTerm {
     /// refinements; other inter frames copy still cells).
     coded_error: Vec<f64>,
     coded_step: Vec<f64>,
-    /// Mean squared frame-to-frame change of every cell's source in the
-    /// frame being coded.
-    change: Vec<f64>,
     /// Offset of every cell in the frame being coded, QP units.
     offsets: Vec<f64>,
-    /// Whether each cell is still in the frame being coded: inter frames
-    /// measure only the rows holding one (an unmeasured cell's error is
-    /// infinite).
-    watch: Vec<bool>,
+    /// The cells of [`Self::offsets`] that are not zero.
+    offset_cells: Vec<usize>,
+    /// Whether any cell of the frame being coded has an offset.
+    any_offset: bool,
+    /// `coded_error / coded_step²` of every cell: its error at the inter
+    /// level per squared step, for the planner's cheap prefilter.
+    level_error: Vec<f64>,
+    /// Per cell of the frame just coded, zero where its reconstruction
+    /// equals the previous frame's (scratch of `observe`).
+    difference: Vec<u64>,
+    /// Cells `plan` looks at (scratch).
+    candidates: Vec<usize>,
+    /// Cells `observe` measures or records a refinement of (scratch).
+    pending: Vec<usize>,
     /// One row of cells' error statistics (scratch).
     row_scratch: Vec<Variance>,
 }
@@ -163,51 +207,57 @@ impl ReuseTerm {
             per_block,
             cols: 0,
             error: Vec::new(),
+            previous: Vec::new(),
             restore: Vec::new(),
             attempt: Vec::new(),
             coded_error: Vec::new(),
             coded_step: Vec::new(),
-            change: Vec::new(),
             offsets: Vec::new(),
-            watch: Vec::new(),
+            offset_cells: Vec::new(),
+            any_offset: false,
+            level_error: Vec::new(),
+            difference: Vec::new(),
+            candidates: Vec::new(),
+            pending: Vec::new(),
             row_scratch: Vec::new(),
         }
     }
 
     /// Every cell's offset in the planned frame, in QP units relative to
-    /// the inter level (negative is finer), on the pre-analysis grid.
+    /// the inter level (negative is finer), on the pre-analysis grid; empty
+    /// when no cell has one.
     pub fn offsets(&self) -> &[f64] {
-        &self.offsets
+        if self.any_offset { &self.offsets } else { &[] }
     }
 
     /// The planned offsets as one offset for the whole frame (their mean),
     /// for codecs without block quantizers.
     pub fn frame_offset(&self) -> f64 {
-        if self.offsets.is_empty() {
+        if !self.any_offset || self.offsets.is_empty() {
             return 0.;
         }
         self.offsets.iter().sum::<f64>() / self.offsets.len() as f64
     }
 
-    /// Plan the offsets of `frame`.
+    /// Plan the offsets of `frame`. Only still cells can carry one, so the
+    /// work is a byte scan of the still runs plus a few operations per
+    /// still cell.
     pub fn plan(&mut self, frame: &ReuseFrame<'_>) {
         let cols = frame.still.blocks.cols();
         let runs = frame.still.runs.cells();
-        self.change.clear();
-        self.change.extend(
-            frame
-                .pre
-                .blocks
-                .cells()
-                .iter()
-                .map(|b| source_change(b.sad_prev)),
-        );
-        self.watch.clear();
-        self.watch.extend(runs.iter().map(|&run| run > 0));
-        self.offsets.clear();
-        self.offsets.resize(runs.len(), 0.);
+        let pre = frame.pre.blocks.cells();
+        if self.offsets.len() == runs.len() {
+            for &cell in &self.offset_cells {
+                self.offsets[cell] = 0.;
+            }
+        } else {
+            self.offsets.clear();
+            self.offsets.resize(runs.len(), 0.);
+        }
+        self.offset_cells.clear();
+        self.any_offset = false;
         let measured = self.cols == cols && self.error.len() == runs.len();
-        if !measured || self.change.len() != runs.len() || cols == 0 {
+        if !measured || pre.len() != runs.len() || cols == 0 {
             return;
         }
         // What coding the cell at the inter level would deliver.
@@ -220,22 +270,53 @@ impl ReuseTerm {
         let degraded_from = |cell: usize| target(cell) * SPREAD;
         // A still cell's price: its reuse-weighted offset, never finer than
         // the step whose quantisation noise is its source's own noise.
-        let price = |cell: usize| {
+        let price = |cell: usize, change: f64| {
             let reuse = frame.reuse(runs[cell]);
-            let noise_step = step_for_distortion(self.change[cell] / NOISE_REALISATIONS);
+            let noise_step = step_for_distortion(change / NOISE_REALISATIONS);
             let offset = reuse_offset(reuse as f64).max(offset_to(noise_step, frame.sample_step));
             (reuse > 0 && offset < 0.).then_some(offset)
         };
-        for cell in (0..runs.len()).filter(|&cell| runs[cell] > 0) {
+        // The cells to look at: on a key every still cell; on an inter
+        // frame those passing a necessary condition for `degraded_from`
+        // below, without the source change (never negative) and a little
+        // looser than its rounding. One branch-light pass over the grid
+        // rules out nearly every still cell without reading its
+        // pre-analysis.
+        let squared_step = frame.sample_step * frame.sample_step;
+        let threshold = |(restore, level): (&f64, &f64)| {
+            restore.min(level * squared_step) * SPREAD * PREFILTER_MARGIN
+        };
+        let mut candidates = std::mem::take(&mut self.candidates);
+        candidates.clear();
+        let cells = runs
+            .iter()
+            .zip(&self.error)
+            .zip(self.restore.iter().zip(&self.level_error));
+        for (cell, ((&run, &error), history)) in cells.enumerate() {
+            if run > 0 && (frame.key || error > threshold(history)) {
+                candidates.push(cell);
+            }
+        }
+        let mut planned = PlannedOffsets {
+            offsets: std::mem::take(&mut self.offsets),
+            cells: std::mem::take(&mut self.offset_cells),
+        };
+        for &cell in &candidates {
+            let change = source_change(pre[cell].sad_prev);
             if frame.key {
-                let Some(price) = price(cell) else { continue };
+                let Some(price) = price(cell, change) else {
+                    continue;
+                };
                 // Keep the cell no worse than it is (or at its target), at
                 // no more than its price: the step of its last coding
                 // scaled to that error.
                 let keep = self.error[cell].min(target(cell));
                 let keep_step = self.coded_step[cell]
                     * (keep / self.coded_error[cell].max(f64::MIN_POSITIVE)).sqrt();
-                self.offsets[cell] = price.max(offset_to(keep_step, frame.sample_step).min(0.));
+                planned.set(
+                    cell,
+                    price.max(offset_to(keep_step, frame.sample_step).min(0.)),
+                );
                 continue;
             }
             // Refine a degraded cell, and only where its price step can
@@ -244,19 +325,24 @@ impl ReuseTerm {
             // (An unmeasured cell, newly still, has an infinite error and
             // nothing to compare: it is skipped.)
             let error = self.error[cell];
-            if !error.is_finite() || error <= degraded_from(cell) + self.change[cell] {
+            if !error.is_finite() || error <= degraded_from(cell) + change {
                 continue;
             }
-            let Some(price) = price(cell) else { continue };
+            let Some(price) = price(cell, change) else {
+                continue;
+            };
             let refinable = error > expected_distortion(frame.sample_step * step_ratio(price));
             let finer = price < self.attempt[cell] - REUSE_QP_PER_OCTAVE;
             if refinable && finer {
-                self.offsets[cell] = price;
+                planned.set(cell, price);
             }
         }
+        self.any_offset = !planned.cells.is_empty();
+        (self.offsets, self.offset_cells) = (planned.offsets, planned.cells);
+        self.candidates = candidates;
     }
 
-    /// Measure every cell's reconstruction error after coding the planned
+    /// Track every cell's reconstruction error after coding the planned
     /// frame (`coded`): the cells of the pre-analysis grid over `width` x
     /// `height` visible luma samples. `source` and `recon` are the coded
     /// pictures, which cover whole cells (the coded size is a multiple of
@@ -266,31 +352,46 @@ impl ReuseTerm {
         dsp: &Dsp,
         (source, recon): (&Picture, &Picture),
         (width, height): (usize, usize),
-        coded: CodedFrame,
+        coded: CodedFrame<'_>,
     ) {
         let (source, recon) = (
             source.plane(PlaneIndex::Y).view(),
             recon.plane(PlaneIndex::Y).view(),
         );
         let (cols, rows) = (width.div_ceil(CELL), height.div_ceil(CELL));
-        let fresh = self.cols != cols || self.restore.len() != cols * rows;
+        let cells = cols * rows;
+        let fresh = self.cols != cols || self.restore.len() != cells;
         self.cols = cols;
-        let previous = std::mem::take(&mut self.error);
-        // A key's error is every cell's coding history; inter frames only
-        // need the rows with still cells (on moving content the term then
-        // costs almost nothing).
-        let every_row = fresh || coded.key || self.watch.len() != cols * rows;
+        let pre = coded
+            .pre
+            .map(|pre| pre.blocks.cells())
+            .filter(|pre| pre.len() == cells);
+        match pre.filter(|_| !fresh && !coded.key) {
+            Some(pre) => self.observe_inter(dsp, (&source, &recon), pre, coded),
+            None => self.observe_all(dsp, (&source, &recon), rows, pre, coded, fresh),
+        }
+    }
+
+    /// Measure every cell (a key, the first frame, or a frame without
+    /// pre-analysis).
+    fn observe_all(
+        &mut self,
+        dsp: &Dsp,
+        (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
+        rows: usize,
+        pre: Option<&[BlockStats]>,
+        coded: CodedFrame<'_>,
+        fresh: bool,
+    ) {
+        let cols = self.cols;
+        std::mem::swap(&mut self.previous, &mut self.error);
+        self.error.clear();
         self.row_scratch.resize(cols, Variance::default());
         for row in 0..rows {
-            let watched = every_row || self.watch[row * cols..(row + 1) * cols].contains(&true);
-            if !watched {
-                self.error.extend(std::iter::repeat_n(f64::INFINITY, cols));
-                continue;
-            }
             let (y, width) = (row * CELL, cols * CELL);
             dsp.variance_8x8_row(
-                &cell_row(&source, y, width),
-                &cell_row(&recon, y, width),
+                &cell_row(source, y, width),
+                &cell_row(recon, y, width),
                 &mut self.row_scratch,
             );
             self.error.extend(
@@ -299,42 +400,131 @@ impl ReuseTerm {
                     .map(|v| f64::from(v.sse) / CELL_SAMPLES),
             );
         }
+        let cells = self.error.len();
         if fresh {
             self.restore.clear();
-            self.restore.resize(self.error.len(), f64::INFINITY);
+            self.restore.resize(cells, f64::INFINITY);
             self.attempt.clear();
-            self.attempt.resize(self.error.len(), f64::INFINITY);
+            self.attempt.resize(cells, f64::INFINITY);
             self.coded_error.clone_from(&self.error);
             self.coded_step.clear();
-            self.coded_step.resize(self.error.len(), coded.sample_step);
+            self.coded_step.resize(cells, coded.sample_step);
+            self.level_error.clear();
+            self.level_error.extend(
+                self.coded_error
+                    .iter()
+                    .map(|&error| level_error(error, coded.sample_step)),
+            );
             return;
         }
-        let per_block = self.per_block && self.offsets.len() == self.error.len();
-        for cell in 0..self.error.len() {
-            let offset = if per_block { self.offsets[cell] } else { 0. };
-            if coded.key || offset < 0. {
-                self.coded_error[cell] = self.error[cell];
-                self.coded_step[cell] = coded.sample_step * step_ratio(offset);
+        for cell in 0..cells {
+            self.coded(cell, self.coded_offset(cell), coded);
+            let change = pre.map_or(f64::INFINITY, |pre| source_change(pre[cell].sad_prev));
+            self.follow(cell, self.previous[cell], change);
+        }
+    }
+
+    /// Track the cells of an inter frame. A cell whose source moved has no
+    /// history; one whose reconstruction equals the frame before's (a copy)
+    /// keeps its error; the others are measured. On still content nearly
+    /// every cell is a copy, so this costs a comparison and a few
+    /// operations per cell: one pass settles moved and copied cells, a
+    /// second the few that are measured or refined.
+    fn observe_inter(
+        &mut self,
+        dsp: &Dsp,
+        (source, recon): (&PlaneView<'_>, &PlaneView<'_>),
+        pre: &[BlockStats],
+        coded: CodedFrame<'_>,
+    ) {
+        let cols = self.cols;
+        let previous = coded.previous.map(|p| p.plane(PlaneIndex::Y).view());
+        self.difference.clear();
+        match previous {
+            Some(previous) => cell_differences(recon, &previous, cols, &mut self.difference),
+            None => self.difference.resize(pre.len(), u64::MAX),
+        }
+        // Only refined cells (a negative offset) record a coding.
+        let refined = self.per_block && self.any_offset && self.offsets.len() == pre.len();
+        let offsets = &self.offsets;
+        let is_refined = |cell: usize| refined && offsets[cell] < 0.;
+        self.pending.clear();
+        let cells = pre.iter().zip(&self.difference).zip(
+            self.error
+                .iter_mut()
+                .zip(&mut self.restore)
+                .zip(&mut self.attempt),
+        );
+        for (cell, ((block, &difference), ((error, restore), attempt))) in cells.enumerate() {
+            if !block.is_static {
+                *error = f64::INFINITY;
+                *restore = f64::INFINITY;
+                *attempt = f64::INFINITY;
+            } else if difference != 0 || !error.is_finite() || is_refined(cell) {
+                self.pending.push(cell);
+            } else if (restore.is_finite() || attempt.is_finite())
+                && source_change(block.sad_prev) > *error
+            {
+                // A copy neither jumped nor recovered: only a change of its
+                // source can end what it owes.
+                *restore = f64::INFINITY;
+                *attempt = f64::INFINITY;
             }
         }
-        for (cell, &before) in previous.iter().enumerate() {
-            let error = self.error[cell];
-            let change = self.change.get(cell).copied().unwrap_or(f64::INFINITY);
-            if per_block && !coded.key && self.offsets[cell] < 0. {
-                self.attempt[cell] = self.offsets[cell];
+        let cell_size = BlockSize::new(CELL, CELL).expect("8x8 is a block size");
+        let pending = std::mem::take(&mut self.pending);
+        for &cell in &pending {
+            let before = self.error[cell];
+            let copy = self.difference[cell] == 0 && before.is_finite();
+            if !copy {
+                let (x, y) = ((cell % cols) * CELL, (cell / cols) * CELL);
+                let (source, recon) = (cell_view(source, x, y), cell_view(recon, x, y));
+                self.error[cell] =
+                    f64::from(dsp.variance(cell_size, &source, &recon).sse) / CELL_SAMPLES;
             }
-            if change > before {
-                // The source moved by more than the old reconstruction's
-                // error: that history means nothing for the new content.
-                self.restore[cell] = f64::INFINITY;
-                self.attempt[cell] = f64::INFINITY;
-            } else if error > before * SPREAD + change {
-                // A coding made the cell markedly worse.
-                self.restore[cell] = self.restore[cell].min(before);
-            } else if error <= self.restore[cell] * SPREAD {
-                self.restore[cell] = f64::INFINITY;
-                self.attempt[cell] = f64::INFINITY;
+            if refined && self.offsets[cell] < 0. {
+                self.coded(cell, self.offsets[cell], coded);
             }
+            self.follow(cell, before, source_change(pre[cell].sad_prev));
+        }
+        self.pending = pending;
+    }
+
+    /// The offset `cell` was coded at (0 for codecs without block
+    /// quantizers).
+    fn coded_offset(&self, cell: usize) -> f64 {
+        let per_block = self.per_block && self.any_offset && self.offsets.len() == self.error.len();
+        if per_block { self.offsets[cell] } else { 0. }
+    }
+
+    /// Record the coding of a `cell` refined at `offset` (and of every
+    /// cell on a key).
+    fn coded(&mut self, cell: usize, offset: f64, coded: CodedFrame<'_>) {
+        if coded.key || offset < 0. {
+            self.coded_error[cell] = self.error[cell];
+            self.coded_step[cell] = coded.sample_step * step_ratio(offset);
+            self.level_error[cell] = level_error(self.coded_error[cell], self.coded_step[cell]);
+        }
+        if !coded.key && offset < 0. {
+            self.attempt[cell] = offset;
+        }
+    }
+
+    /// Follow `cell`'s error from `before` to its new one, its source
+    /// having changed by `change` (mean squared).
+    fn follow(&mut self, cell: usize, before: f64, change: f64) {
+        let error = self.error[cell];
+        if change > before {
+            // The source moved by more than the old reconstruction's
+            // error: that history means nothing for the new content.
+            self.restore[cell] = f64::INFINITY;
+            self.attempt[cell] = f64::INFINITY;
+        } else if error > before * SPREAD + change {
+            // A coding made the cell markedly worse.
+            self.restore[cell] = self.restore[cell].min(before);
+        } else if error <= self.restore[cell] * SPREAD {
+            self.restore[cell] = f64::INFINITY;
+            self.attempt[cell] = f64::INFINITY;
         }
     }
 }
@@ -342,6 +532,31 @@ impl ReuseTerm {
 /// The `width` samples by one cell of rows from row `y` of a coded plane.
 fn cell_row<'a>(view: &PlaneView<'a>, y: usize, width: usize) -> PlaneView<'a> {
     view.sub_view(0, y, width, CELL)
+        .expect("the coded picture covers whole cells")
+}
+
+/// For every cell of the `cols`-wide grid over `a`, a value that is zero
+/// exactly where `a` and `b` hold the same samples (the OR of the XORs of
+/// its eight-sample rows; written so that it vectorises).
+fn cell_differences(a: &PlaneView<'_>, b: &PlaneView<'_>, cols: usize, out: &mut Vec<u64>) {
+    let width = cols * CELL;
+    let rows = a.height() / CELL;
+    out.resize(cols * rows, 0);
+    for (row, cells) in out.chunks_exact_mut(cols).enumerate() {
+        cells.fill(0);
+        for y in row * CELL..(row + 1) * CELL {
+            let (a, b) = (&a.row(y)[..width], &b.row(y)[..width]);
+            let (a, b) = (a.as_chunks::<CELL>().0, b.as_chunks::<CELL>().0);
+            for (cell, (a, b)) in cells.iter_mut().zip(a.iter().zip(b)) {
+                *cell |= u64::from_ne_bytes(*a) ^ u64::from_ne_bytes(*b);
+            }
+        }
+    }
+}
+
+/// The cell at (`x`, `y`) of a coded plane.
+fn cell_view<'a>(view: &PlaneView<'a>, x: usize, y: usize) -> PlaneView<'a> {
+    view.sub_view(x, y, CELL, CELL)
         .expect("the coded picture covers whole cells")
 }
 
@@ -360,6 +575,12 @@ fn offset_to(to: f64, from: f64) -> f64 {
 fn source_change(sad_prev: Option<u32>) -> f64 {
     let mean_abs = f64::from(sad_prev.unwrap_or(0)) / CELL_SAMPLES;
     GAUSSIAN_SQUARE_PER_SQUARED_ABS * mean_abs * mean_abs
+}
+
+/// A cell's error per squared step after a coding at `sample_step` with
+/// error `error`.
+fn level_error(error: f64, sample_step: f64) -> f64 {
+    error / (sample_step * sample_step)
 }
 
 /// Mean squared error of a block coded at `sample_step`.
@@ -387,12 +608,14 @@ mod tests {
         }
     }
 
-    /// A one-row pre-analysis whose cells changed by `sad_prev` each.
+    /// A one-row pre-analysis whose static cells changed by `sad_prev`
+    /// each.
     fn pre(sad_prev: &[u32]) -> PreAnalysis {
         let cells = sad_prev
             .iter()
             .map(|&sad| BlockStats {
                 sad_prev: Some(sad),
+                is_static: true,
                 ..BlockStats::default()
             })
             .collect();
@@ -412,9 +635,9 @@ mod tests {
         let cells = error.len();
         ReuseTerm {
             cols: cells,
-            change: vec![0.; cells],
             coded_error: vec![LEVEL; cells],
             coded_step: vec![16.; cells],
+            level_error: vec![LEVEL / 256.; cells],
             attempt: vec![f64::INFINITY; cells],
             error,
             restore,
@@ -489,25 +712,65 @@ mod tests {
         let source = Picture::new(8, 8, 0).unwrap();
         let mut recon = Picture::new(8, 8, 0).unwrap();
         let mut t = ReuseTerm::new(true);
-        let mut code = |t: &mut ReuseTerm, value: u8, change: f64| {
+        let mut code = |t: &mut ReuseTerm, value: u8, sad: u32| {
             recon.plane_mut(PlaneIndex::Y).view_mut().fill(value);
-            t.change = vec![change];
+            let analysis = pre(&[sad]);
             let coded = CodedFrame {
                 key: false,
                 sample_step: 16.,
+                pre: Some(&analysis),
+                previous: None,
             };
             t.observe(&dsp, (&source, &recon), (8, 8), coded);
             t.restore[0]
         };
-        assert_eq!(code(&mut t, 1, 0.), f64::INFINITY);
+        assert_eq!(code(&mut t, 1, 0), f64::INFINITY);
         // Error 1 -> 1.21 is within the spread, 1 -> 9 a jump...
-        assert_eq!(code(&mut t, 1, 0.), f64::INFINITY);
-        assert_eq!(code(&mut t, 3, 0.), 1.);
+        assert_eq!(code(&mut t, 1, 0), f64::INFINITY);
+        assert_eq!(code(&mut t, 3, 0), 1.);
         // ...owed while it lasts, cleared once restored...
-        assert_eq!(code(&mut t, 3, 0.), 1.);
-        assert_eq!(code(&mut t, 1, 0.), f64::INFINITY);
-        // ...or once the source moves by more than the old error.
-        assert_eq!(code(&mut t, 3, 0.), 1.);
-        assert_eq!(code(&mut t, 3, 20.), f64::INFINITY);
+        assert_eq!(code(&mut t, 3, 0), 1.);
+        assert_eq!(code(&mut t, 1, 0), f64::INFINITY);
+        // ...or once the source moves by more than the old error (a mean
+        // change of 4 per sample, 25 squared).
+        assert_eq!(code(&mut t, 3, 0), 1.);
+        assert_eq!(code(&mut t, 3, 4 * 64), f64::INFINITY);
+    }
+
+    #[test]
+    fn inter_frames_keep_copied_cells_and_forget_moved_ones() {
+        let dsp = Dsp::new();
+        let mut source = Picture::new(16, 8, 0).unwrap();
+        let mut recon = Picture::new(16, 8, 0).unwrap();
+        let mut t = ReuseTerm::new(true);
+        // Code the left cell at `left`, the right one at `right`, moved or
+        // not, and return both errors.
+        let mut code =
+            |t: &mut ReuseTerm, source: &Picture, (left, right): (u8, u8), moved: bool| {
+                let previous = recon.clone();
+                let mut plane = recon.plane_mut(PlaneIndex::Y).view_mut();
+                for y in 0..8 {
+                    plane.row_mut(y)[..8].fill(left);
+                    plane.row_mut(y)[8..].fill(right);
+                }
+                let mut analysis = pre(&[0, 0]);
+                analysis.blocks.get_mut(1, 0).is_static = !moved;
+                let coded = CodedFrame {
+                    key: false,
+                    sample_step: 16.,
+                    pre: Some(&analysis),
+                    previous: Some(&previous),
+                };
+                t.observe(&dsp, (source, &recon), (16, 8), coded);
+                (t.error[0], t.error[1])
+            };
+        assert_eq!(code(&mut t, &source, (1, 1), false), (1., 1.));
+        // A changed cell is measured; a moved one has no error.
+        assert_eq!(code(&mut t, &source, (2, 2), true), (4., f64::INFINITY));
+        // A static cell without an error is measured, copy or not.
+        assert_eq!(code(&mut t, &source, (2, 2), false), (4., 4.));
+        // A copy keeps its error (its source's noise aside).
+        source.plane_mut(PlaneIndex::Y).view_mut().fill(1);
+        assert_eq!(code(&mut t, &source, (2, 3), false), (4., 4.));
     }
 }

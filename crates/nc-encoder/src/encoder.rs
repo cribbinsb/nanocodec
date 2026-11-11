@@ -1072,6 +1072,8 @@ impl<B: CodecBackend> Encoder<B> {
                 sample_step: self.quantizer_steps
                     [(plan.quantizer as usize).min(self.quantizer_steps.len() - 1)]
                     * self.backend.rate_model().sample_step_scale,
+                pre: analysis.map(|a| &a.pre),
+                previous: (!key && references.reference.distance == 1).then_some(reference),
             };
             let size = (self.config.width, self.config.height);
             term.observe(&self.dsp, (coded_source, recon), size, coded);
@@ -1853,9 +1855,15 @@ impl<B: CodecBackend> Encoder<B> {
             }
         };
         if let Some(aq) = self.active_aq() {
-            let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
-            let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
-            let offset = QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2();
+            // Most leaves of a frame with block offsets carry none (the reuse
+            // term refines a few cells): skip the logarithm of a unit ratio.
+            let offset = if qp_offset == 0 {
+                0.
+            } else {
+                let frame_step = self.quantizer_steps[self.frame_quantizer as usize];
+                let coded = (i64::from(self.frame_quantizer) + i64::from(qp_offset)) as usize;
+                QP_UNITS_PER_OCTAVE * (self.quantizer_steps[coded] / frame_step).log2()
+            };
             self.block_offsets.push((aq.block_weight(&node), offset));
         }
         let decision = BlockDecision {
