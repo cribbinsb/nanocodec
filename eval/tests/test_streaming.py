@@ -295,9 +295,9 @@ def test_harness_subprocesses_run_at_lowest_priority():
 def test_one_process_holds_at_most_its_share(monkeypatch):
     monkeypatch.setenv("NC_CPU_SLOTS", "16")
     monkeypatch.setattr(slots, "POLL_SECONDS", (0.001, 0.002))
-    assert slots.owner_share() == 4
+    assert slots.owner_share() == 8
     with slots.cpu_slots(10):
-        assert slots.slots_in_use() == 4
+        assert slots.slots_in_use() == 8
         second = threading.Event()
 
         def another_worker():
@@ -422,7 +422,7 @@ def test_available_slots_shrink_with_contenders_and_load(monkeypatch):
     monkeypatch.setenv("NC_CPU_SLOTS", "16")
     monkeypatch.setattr(slots.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
     monkeypatch.setattr(slots, "contending_owners", lambda: set())
-    assert slots.available_slots() == 4  # the nominal share
+    assert slots.available_slots() == 8  # the nominal share
     monkeypatch.setattr(slots, "contending_owners", lambda: {1, 2, 3, 4, 5, 6, 7})
     assert slots.available_slots() == 2  # 16 slots over 8 processes
     monkeypatch.setattr(slots.os, "getloadavg", lambda: (40.0, 40.0, 40.0))

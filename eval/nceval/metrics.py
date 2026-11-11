@@ -124,6 +124,13 @@ def vmaf_v1_geometry(fmt: YuvFormat) -> tuple[int, int]:
             (1080, even(fmt.height * 1080, fmt.width)))
 
 VMAF_THREADS = 2  # sweeps run ~14 points in parallel
+# Slot weight of one native libvmaf process (VMAF v1, legacy VMAF, MS-SSIM).
+# Paced by the encoder's stream it keeps about one core busy, not
+# VMAF_THREADS: on a streamed 720p 150-frame real-use point (2026-11-11,
+# quiet machine) VMAF v1 used 3.1 CPU-s and MS-SSIM (every 4th frame) 4.7
+# CPU-s over the 4.9 s encode, beside the encoder (1-2 CPU-s) and the Python
+# PSNR/hash reader (2.9 CPU-s over the whole point).
+NATIVE_VMAF_SLOT_WEIGHT = 1
 # Display protocol: two single-threaded upscalers plus a 2-thread libvmaf,
 # paced by the stream: measured ~2 busy cores per streamed 720p point.
 VMAF_V1_DISPLAY_SLOT_WEIGHT = 2
@@ -271,7 +278,7 @@ class NativeVmafMetric:
     prefix. `arguments` select models/features; `parse` reads the JSON.
     """
 
-    cpu_threads = VMAF_THREADS
+    cpu_threads = NATIVE_VMAF_SLOT_WEIGHT
 
     def __init__(self, spec: StreamSpec, label: str, arguments: list[str], parse):
         self._spec, self._label, self._arguments, self._parse = spec, label, arguments, parse

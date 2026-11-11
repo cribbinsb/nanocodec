@@ -67,13 +67,11 @@ from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_ST
 #: Target ladder at 720p30 (kbps): the low-bitrate region we are built for.
 LADDER_KBPS = (150, 300, 600, 1200)
 #: CPU of a real-use point relative to budget.point_cpu_seconds (a VMAF v1
-#: point). MS-SSIM at 1/4 frames alone adds ~20% (~2 CPU-s per 60 720p
-#: frames on top of ~10; VMAF NEG added as much until 2026-11-11), but the
-#: first board seeding (2026-11-08, load ~35 on 32 threads: 84 full-gate
-#: anchor points, 150 frames, ~50 min where 22 were estimated) ran ~2.3x the
-#: model: anchors decode in two standard decoders on every point, and the
-#: slot estimate was optimistic under that load.
-REAL_COST_FACTOR = 3.0
+#: point): MS-SSIM on every 4th frame adds 4.7 CPU-s to the ~10 of a 720p
+#: 150-frame point (measured 2026-11-11: 13-15 CPU-s in all, ~23 priced
+#: with the budget's load margin). The earlier 3.0 was fitted while one
+#: process ran one point at a time (nceval.slots), so it priced waiting.
+REAL_COST_FACTOR = 1.5
 WORK_SUBDIR = "realuse"
 DEFAULT_FRAMES = 150
 DEFAULT_WORKERS = 8

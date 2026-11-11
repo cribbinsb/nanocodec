@@ -93,7 +93,10 @@ memory scope. It rebases onto `variance-integration`, refuses a candidate that
 undoes recent upstream work (`tools/dev/land_guard.py`), runs the checks the
 changed paths need on exactly that rebased commit, then fast-forwards the
 integration worktree, rebasing again if the branch moved. `NC_LAND_FULL=1`
-forces the full gate.
+forces the full gate. Landers take turns (a machine-wide lock) and every
+check runs in one script-owned worktree, `~/nanocodec-data/worktrees/lander`,
+with one warm target dir (`targets/lander`, 8 jobs): a small crate change
+lands in about a minute. Never edit or check out anything in the lander tree.
 
 Checks per changed path (`tools/dev/land_scope.py`; first matching row wins,
 a candidate runs the union):

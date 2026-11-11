@@ -9,10 +9,13 @@ refused with suggested cuts unless `--over-budget` is given, which is logged
 to ~/nanocodec-data/run/over-budget.log.
 
 Cost model: `CPU_SECONDS_PER_MEGAPIXEL_FRAME` per megapixel-frame of a
-gated, natively scored point. First set from a single streamed 720p point
-(0.075), then re-fitted to the first scoreboard seeding (2026-11-08, load
-~18-25): 17 VAL-150 anchor curves (rate probes + 7 points each, full gate)
-took ~26 min on ~3 slots, 2.4x the first model. Rescoring a kept stream
+gated, natively scored point. Measured per process on streamed 720p
+150-frame points (2026-11-11, quiet machine, full gate, H.264/HEVC/AV1):
+encode 1-2, VMAF v1 3.1, own decoder 0.3-0.6, ffmpeg 0.4, JM/HM/aomdec
+0.7-1.9, Python PSNR and hashes 2.9 CPU-s, ~10 CPU-s without MS-SSIM
+(0.072 per megapixel-frame); the constant adds 1.5x for a loaded machine
+(SMT siblings busy). The 2026-11-08 fit (0.18) priced slot waits as CPU:
+one process could then run only one point at a time. Rescoring a kept stream
 (decode + metrics, no encode) costs about `RESCORE_FRACTION` of a point.
 Contention changes during a run, so the estimate is a guide, not a promise.
 """
@@ -27,7 +30,7 @@ from .slots import available_slots
 
 MAX_MINUTES = 30.0
 TARGET_MINUTES = 10.0
-CPU_SECONDS_PER_MEGAPIXEL_FRAME = 0.18
+CPU_SECONDS_PER_MEGAPIXEL_FRAME = 0.11
 RESCORE_FRACTION = 0.4
 
 

@@ -19,8 +19,12 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     multi-slot request is never overtaken forever by single-slot ones.
     A ticket whose holder died is unlocked; the next waiter removes it.
   - Fair shares: one process (an agent's job) holds at most
-    `owner_share()` slots at a time (max(2, pool/4): 6 of 24), so a big job
-    cannot starve the others; its own threads queue FIFO for that share.
+    `owner_share()` slots at a time (max(2, pool/2): 12 of 24), so two big
+    jobs can share the machine and neither starves the other; its own
+    threads queue FIFO for that share. A real-use point claims 3 slots
+    (point.py), so one screen runs 4 points at once. (pool/4, 6 slots, let a
+    screen run only ONE point at a time once MS-SSIM made a point claim 5:
+    proxy-6 took 13-20 min instead of ~2.)
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
     trips under real memory pressure.
@@ -50,7 +54,7 @@ NICENESS = 19
 MIN_AVAILABLE_BYTES = 4 << 30
 POLL_SECONDS = (0.02, 0.2)  # randomised back-off between attempts
 MIN_OWNER_SHARE = 2
-OWNER_SHARE_DIVISOR = 4
+OWNER_SHARE_DIVISOR = 2
 
 
 def low_priority(cmd: list[str]) -> list[str]:

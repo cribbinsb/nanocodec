@@ -7,46 +7,61 @@
 # Twice a branch rebased after it was built broke the integration branch (a
 # red test, a commit that did not compile). This script therefore checks
 # exactly the commit it lands:
-#   1. rebase the branch onto the current integration branch, print its file
-#      list against it, and refuse it if it undoes recent upstream changes
+#   1. take the landing lock (one lander at a time, machine-wide), rebase the
+#      branch onto the current integration branch, print its file list
+#      against it, and refuse it if it undoes recent upstream changes
 #      (tools/dev/land_guard.py: a stale tree, e.g. after `git reset --soft`);
-#   2. run the checks its changed paths need on that exact commit
-#      (tools/dev/land_scope.py classifies them; the table is in
-#      docs/PROCEDURES.md "Landing"): tools/ci/check.sh --quick, limited to the
-#      changed crates and their dependents, for Rust; the eval pytest suite for
-#      eval/ and presets/; cheap link, parse and syntax checks for docs and
-#      scripts; the full gate for build or gate files and anything unclassified.
-#      It builds into the agent's own persistent target dir (CARGO_TARGET_DIR,
-#      default ~/nanocodec-data/targets/<branch>), so builds are incremental;
+#   2. check out that exact commit in the lander worktree and run the checks
+#      its changed paths need there (tools/dev/land_scope.py classifies them;
+#      the table is in docs/PROCEDURES.md "Landing"): tools/ci/check.sh
+#      --quick, limited to the changed crates and their dependents, for Rust;
+#      the eval pytest suite for eval/ and presets/; cheap link, parse and
+#      syntax checks for docs and scripts; the full gate for build or gate
+#      files and anything unclassified;
 #   3. fast-forward the integration worktree to that commit. If the
-#      integration branch moved meanwhile, rebase again (MAX_ATTEMPTS). When
-#      the commits that arrived since the last full checks touch none of the
-#      candidate's files, a clean rebase only needs `cargo check --workspace`
-#      before the fast-forward (both sides were fully checked on their own);
-#      any overlap re-runs the full checks.
+#      integration branch moved anyway (a landing outside this script),
+#      rebase again (MAX_ATTEMPTS). When the commits that arrived since the
+#      last full checks touch none of the candidate's files, a clean rebase
+#      only needs `cargo check --workspace` before the fast-forward (both
+#      sides were fully checked on their own); any overlap re-runs the full
+#      checks.
+#
+# Why one lander worktree and one target dir: the checks build the candidate
+# in three profiles (clippy, tests, the gate-profile browser module). In an
+# agent's own target dir, keyed by branch, every new branch started cold and
+# every older one was hours behind integration: 3-10 min per landing, where
+# the same checks on a warm target take 30-60 s (2026-11-11, nc-h264 one-line
+# change: cold 2.8 min at -j4, warm 30 s). The lander tree always sits on the
+# last landed commit, so each landing rebuilds only its own diff. The lock
+# serialises landers, which also ends the "integration moved during the
+# checks" re-runs; a waiting lander waits for one warm landing.
 #
 # Environment: NC_LAND_TARGET (integration branch, default
 # variance-integration), NC_INTEGRATION_TREE (its worktree, default
-# ~/nanocodec-data/worktrees/variance-integration), NC_LAND_FULL=1 (run the
-# full gate whatever changed), CARGO_BUILD_JOBS (default 4, or 8 when the
-# 1-minute load leaves 16 cores free), NC_LAND_PYTEST_WORKERS (eval pytest
-# workers, default the same as the build jobs).
+# ~/nanocodec-data/worktrees/variance-integration), NC_LANDER_TREE (the
+# lander worktree, created on first use; owned by this script, never edit it;
+# default ~/nanocodec-data/worktrees/lander), NC_LAND_TARGET_DIR (its cargo
+# target dir, default ~/nanocodec-data/targets/lander), NC_LAND_LOCK (default
+# ~/nanocodec-data/run/land.lock), NC_LAND_FULL=1 (run the full gate whatever
+# changed), CARGO_BUILD_JOBS (default 8: warm landings are short bursts),
+# NC_LAND_PYTEST_WORKERS (eval pytest workers, default the same as the build
+# jobs).
 set -euo pipefail
 
 MAX_ATTEMPTS=10
+data_root=${NC_DATA_ROOT:-$HOME/nanocodec-data}
 target=${NC_LAND_TARGET:-variance-integration}
-integration=${NC_INTEGRATION_TREE:-$HOME/nanocodec-data/worktrees/variance-integration}
+integration=${NC_INTEGRATION_TREE:-$data_root/worktrees/variance-integration}
+lander=${NC_LANDER_TREE:-$data_root/worktrees/lander}
+lock=${NC_LAND_LOCK:-$data_root/run/land.lock}
 branch=${1:-$(git rev-parse --abbrev-ref HEAD)}
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/nanocodec-data/targets/$branch}
+# Agents' own CARGO_TARGET_DIR is deliberately ignored: the warm lander
+# target is the point.
+export CARGO_TARGET_DIR=${NC_LAND_TARGET_DIR:-$data_root/targets/lander}
 export PATH="$HOME/.cargo/bin:$PATH"
 
-# The machine's load rules (CLAUDE.md): 4 build jobs, 8 when the machine is quiet.
-QUIET_FREE_CORES=16
-if [[ -z "${CARGO_BUILD_JOBS:-}" ]]; then
-    load=$(cut -d' ' -f1 /proc/loadavg)
-    if (( $(nproc) - ${load%.*} >= QUIET_FREE_CORES )); then CARGO_BUILD_JOBS=8; else CARGO_BUILD_JOBS=4; fi
-fi
-export CARGO_BUILD_JOBS
+DEFAULT_BUILD_JOBS=8  # the per-agent cap (CLAUDE.md "Working in parallel")
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$DEFAULT_BUILD_JOBS}
 export BUILD_JOBS=${BUILD_JOBS:-$CARGO_BUILD_JOBS}
 pytest_workers=${NC_LAND_PYTEST_WORKERS:-$CARGO_BUILD_JOBS}
 pytest_parallel=(-n "$pytest_workers")
@@ -61,7 +76,20 @@ die() { printf 'land: %s\n' "$*" >&2; exit 1; }
 [[ "$(git -C "$integration" rev-parse --abbrev-ref HEAD)" == "$target" ]] ||
     die "$integration is not on $target"
 
-root=$(git rev-parse --show-toplevel)
+# One lander at a time. flock(1) releases the lock when this script exits,
+# however it exits, so a crashed lander never blocks the next one.
+mkdir -p "$(dirname "$lock")"
+exec 9>>"$lock"
+if ! flock -n 9; then
+    printf '== waiting for the landing lock (held by: %s)\n' "$(cat "$lock.holder" 2>/dev/null || echo unknown)"
+    flock 9
+fi
+printf '%s (pid %d, since %s)\n' "$branch" $$ "$(date +%H:%M:%S)" >"$lock.holder"
+
+if [[ ! -e "$lander/.git" ]]; then
+    printf '== creating the lander worktree %s (its first landing builds cold)\n' "$lander"
+    git worktree add --quiet --detach "$lander" "$target"
+fi
 
 # Whether integration commits between $1 and $2 touch any file the candidate
 # (HEAD, on top of $2) changes.
@@ -72,10 +100,11 @@ overlaps() {
     [[ -n "$(LC_ALL=C comm -12 <(printf '%s\n' "$arrived") <(printf '%s\n' "$mine") | sed '/^$/d')" ]]
 }
 
-# The checks the plan in $1 (land_scope.py output) asks for, on HEAD.
+# The checks the plan in $1 (land_scope.py output) asks for, on the lander
+# worktree's HEAD (run from inside it).
 run_checks() {
     local -A plan=()
-    local key values
+    local key values root=$lander
     while read -r key values; do plan[$key]=$values; done <<<"$1"
     if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1; fi
 
@@ -116,19 +145,22 @@ for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
 
     # A stale tree (e.g. squashed with `git reset --soft`) silently reverts
     # others' work while every check passes (2fae95f): refuse it by content.
-    python3 "$root/tools/dev/land_guard.py" "$target" ||
+    python3 "$(git rev-parse --show-toplevel)/tools/dev/land_guard.py" "$target" ||
         die "the candidate reverts upstream work (listed above): not landed"
 
+    # The lander tree is this script's: --force discards anything left in it.
+    git -C "$lander" checkout --quiet --force --detach "$tested"
     printf '== changed paths by class (tools/dev/land_scope.py)\n'
-    scope=$(python3 "$root/tools/dev/land_scope.py" "$base") || die "land_scope.py failed"
+    scope=$(cd "$lander" && python3 tools/dev/land_scope.py "$base") || die "land_scope.py failed"
     if [[ -n "$checked_base" ]] && ! overlaps "$checked_base" "$base"; then
         printf '== %s moved only in files the candidate does not touch: build check only\n' "$target"
         if ! grep -qx 'rust none' <<<"$scope"; then
-            cargo check --workspace --quiet || die "cargo check failed on ${tested:0:9}: not landed"
+            (cd "$lander" && cargo check --workspace --quiet) || die "cargo check failed on ${tested:0:9}: not landed"
         fi
     else
-        printf '== checks on %s (CARGO_TARGET_DIR=%s, %s jobs)\n' "${tested:0:9}" "$CARGO_TARGET_DIR" "$CARGO_BUILD_JOBS"
-        run_checks "$scope" || die "checks failed on ${tested:0:9}: not landed"
+        printf '== checks on %s in %s (CARGO_TARGET_DIR=%s, %s jobs)\n' \
+            "${tested:0:9}" "$lander" "$CARGO_TARGET_DIR" "$CARGO_BUILD_JOBS"
+        (cd "$lander" && run_checks "$scope") || die "checks failed on ${tested:0:9}: not landed"
         checked_base=$base
     fi
 

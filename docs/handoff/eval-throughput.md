@@ -53,7 +53,8 @@ re-baseline.
 
 - 4dda6fe: every harness subprocess at nice 19; 16 slots by default.
 - 88085da: slots acquired before a point spawns its metric processes; one
-  process holds at most max(2, pool/4) slots (FIFO among its threads).
+  process holds at most max(2, pool/4) slots (FIFO among its threads);
+  pool/2 since 2026-11-11 (one point per process had made screens serial).
 - 7297311: gate policy (`gatepolicy.py`): `--gate full|sample`, the
   verified-stream cache (`~/nanocodec-data/run/verified`), gate level stored
   per result (`encodes.gate_level`, curve `gate_levels`, manifests, fastbd).
