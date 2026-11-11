@@ -540,7 +540,7 @@ Demo settings: 854x480 (the new default) of the Bar · shuffleboard clip's 720p 
 |---|---|---|
 | f787871d | nc-dsp SIMD128 `rgba_to_i420` in one pass (each pixel loaded once; `[R,B]`/`[G,A]` 16-bit lanes by mask and shift, `dot_i16x8_s` weights; was three two-input byte shuffles per channel, twice per row): 480p frame 684 -> 157 us. SIMD128 `nonzero_mask` and AV1 `coefficient_gain` (were scalar on wasm32) | H.264 -8.7 % / -10.7 % (Default / Fast), HEVC -6.0 / -7.0 %, AV1 -2.9 / -5.5 % |
 | 7ae43ea7 | nc-encoder `nearest_quantizer` by binary search (block AQ took a software-libm `ln` per quantizer per leaf: ~1 % of WASM AV1, 0.7 % of H.264) | exact; native streams identical, all six codecs |
-| 0a206040 | SIMD128 staged HEVC forward rows on eight 16-bit lanes (`txfm::simd128_forward`, port of NEON's packed rows; the presets stage 16/32-point rows) | HEVC -1.8 % / -2.2 % |
+| 0d306ed5 | SIMD128 staged HEVC forward rows on eight 16-bit lanes (`txfm::simd128_forward`, port of NEON's packed rows; the presets stage 16/32-point rows) | HEVC -1.8 % / -2.2 % |
 
 All exact: checkasm SIMD128 and relaxed under node, browser streams identical before/after;
 H.264 and HEVC browser streams equal the native CLI's on the converted I420. AV1 cannot be
