@@ -116,18 +116,12 @@ enum Direction {
     DownRight,
 }
 
-const DIRECTIONS: [Direction; 4] = [
-    Direction::Vertical,
-    Direction::Horizontal,
-    Direction::DownLeft,
-    Direction::DownRight,
-];
-
-/// Rows measured per sub-block: every other one, as x264's lookahead
-/// measures intra at half resolution; sums are scaled back to all rows.
-/// Kernel calls per 8x8 sub-block cost ~4x as many instructions as these
-/// sampled scalar sums (callgrind, crowd 720p).
-const ROW_STEP: usize = 2;
+/// Samples measured per sub-block: every other row and column, as x264's
+/// lookahead measures intra at half resolution; sums are scaled back to
+/// the whole sub-block. Every other row alone cost about twice as many
+/// instructions (H.264 crowd 720p, `intra_direction_bits` 12: the estimate
+/// was 2.4% of all instructions).
+const SAMPLE_STEP: usize = 2;
 
 /// Sum and sum of squares of samples.
 #[derive(Debug, Clone, Copy, Default)]
@@ -137,12 +131,10 @@ struct Moments {
 }
 
 impl Moments {
-    fn add<const N: usize>(&mut self, row: &[u8; N]) {
-        for &v in row {
-            let v = u32::from(v);
-            self.sum += v;
-            self.squares += v * v;
-        }
+    fn add(&mut self, v: u8) {
+        let v = u32::from(v);
+        self.sum += v;
+        self.squares += v * v;
     }
 
     /// `n · variance` over `count` samples: the energy about the mean.
@@ -150,52 +142,69 @@ impl Moments {
         let sum = u64::from(self.sum);
         self.squares - (sum * sum / u64::from(count)) as u32
     }
+
+    /// Σ(v - p)² over the samples, for a constant prediction `p`.
+    fn sse_to(self, p: u32, count: u32) -> u32 {
+        (self.squares + count * p * p).saturating_sub(2 * p * self.sum)
+    }
 }
 
-/// Squared error between two rows.
-fn row_sse<const N: usize>(src: &[u8; N], pred: &[u8; N]) -> u32 {
-    src.iter()
-        .zip(pred)
-        .map(|(&s, &p)| {
-            let d = i32::from(s) - i32::from(p);
-            (d * d) as u32
-        })
-        .sum()
+/// Squared difference.
+fn square_error(s: u8, p: u8) -> u32 {
+    let d = i32::from(s) - i32::from(p);
+    (d * d) as u32
 }
 
 /// The best direction's residual SSE and AC-energy gap of the `N`-square
-/// sub-block at `(x, y)` of `view`, measured on every [`ROW_STEP`]th row.
+/// sub-block at `(x, y)` of `view`, measured on every [`SAMPLE_STEP`]th
+/// row and column. DC and horizontal follow from the sampled rows'
+/// moments; the others are measured sample by sample.
 fn sub_block<const N: usize>(view: &PlaneView<'_>, (x, y): (usize, usize)) -> (u64, u64) {
     let edges = Edges::<N>::new(view, (x, y));
+    let per_row = N.div_ceil(SAMPLE_STEP) as u32;
     let mut source = Moments::default();
-    let mut sse = [0u32; DIRECTIONS.len()];
-    for r in (0..N).step_by(ROW_STEP) {
+    let mut horizontal = 0;
+    // Vertical, down-left, down-right.
+    let mut sse = [0u32; 3];
+    for r in (0..N).step_by(SAMPLE_STEP) {
         let row: &[u8; N] = view.row(y + r)[x..x + N]
             .try_into()
             .expect("sub-blocks lie inside the coded picture");
-        source.add(row);
-        for (total, direction) in sse.iter_mut().zip(DIRECTIONS) {
-            *total += row_sse(row, &edges.row(direction, r));
+        let mut moments = Moments::default();
+        for c in (0..N).step_by(SAMPLE_STEP) {
+            let v = row[c];
+            moments.add(v);
+            sse[0] += square_error(v, edges.edge[N + 1 + c]);
+            sse[1] += square_error(v, edges.edge[N + 2 + r + c]);
+            sse[2] += square_error(v, edges.edge[N - r + c]);
         }
+        horizontal += moments.sse_to(u32::from(edges.left(r)), per_row);
+        source.sum += moments.sum;
+        source.squares += moments.squares;
     }
-    let count = (N * N / ROW_STEP) as u32;
-    let dc = edges.dc();
-    // Σ(s - dc)² from the source's moments.
-    let dc_sse = (source.squares + count * dc * dc).saturating_sub(2 * dc * source.sum);
-    let (best_sse, best) = DIRECTIONS
-        .into_iter()
-        .zip(sse)
-        .map(|(direction, sse)| (sse, direction))
-        .min_by_key(|&(sse, _)| sse)
-        .expect("four directions");
-    let scaled = |v: u32| u64::from(v) * ROW_STEP as u64;
+    let count = per_row * per_row;
+    let dc_sse = source.sse_to(edges.dc(), count);
+    let (best_sse, best) = [
+        (sse[0], Direction::Vertical),
+        (horizontal, Direction::Horizontal),
+        (sse[1], Direction::DownLeft),
+        (sse[2], Direction::DownRight),
+    ]
+    .into_iter()
+    .min_by_key(|&(sse, _)| sse)
+    .expect("four directions");
+    let scale = (SAMPLE_STEP * SAMPLE_STEP) as u64;
+    let scaled = |v: u32| u64::from(v) * scale;
     if dc_sse <= best_sse {
         // A flat prediction has no AC energy.
         return (scaled(dc_sse), scaled(source.energy(count)));
     }
     let mut prediction = Moments::default();
-    for r in (0..N).step_by(ROW_STEP) {
-        prediction.add(&edges.row(best, r));
+    for r in (0..N).step_by(SAMPLE_STEP) {
+        let row = edges.row(best, r);
+        for c in (0..N).step_by(SAMPLE_STEP) {
+            prediction.add(row[c]);
+        }
     }
     let gap = source.energy(count).abs_diff(prediction.energy(count));
     (scaled(best_sse), scaled(gap))
