@@ -12,7 +12,14 @@
 //! (and that without the term it does not). H.264 runs flat and with the
 //! Default's adaptive layers and the h264-fast / h264-faster presets: in a
 //! layered stream the static half recovers at the next base-layer frame,
-//! where the reuse term refines (`nc-encoder` `on_reuse_chain`).
+//! where the reuse term refines (`nc-encoder` `on_reuse_chain`). Every
+//! shipped preset of every codec runs too: a preset's speed shortcut can
+//! drop the refinement (av1-fast's largest-transform mode and vp9-fast's
+//! partial forward transform dropped the detail it restores). Measured
+//! static half after the starved key, undisturbed / recovered, dB: HEVC
+//! 41.3 / 42.5 (hevc-fast 39.6 / 41.5), VP9 41.4 / 43.8 (vp9-fast 40.4 /
+//! 44.2, 32.3 before), VVC 41.1 / 42.3 (vvc-fast 40.9 / 41.6), AV2 41.1 /
+//! 43.5 (av2-fast 42.8, 40.2 before), h264-balanced 47.9 / 46.5 (layered).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -36,6 +43,8 @@ const STARVED_KEY: usize = 16;
 /// dB, the frames after it 41.6-42.2 / 43.1 dB; without the reuse term
 /// 31.9-32.8 / 35.3 dB.
 const RECOVERY_FRAMES: usize = 1;
+/// Frames a preset's static half is checked for after it recovered.
+const STAYS_RECOVERED_FRAMES: usize = 4;
 /// Frames to the next base-layer frame after the key in a three-layer
 /// stream (the layer period), where a layered stream recovers.
 const LAYERED_RECOVERY_FRAMES: usize = 4;
@@ -96,11 +105,25 @@ fn static_psnr(source: &Picture, recon: &Picture) -> f64 {
     10. * (255. * 255. / mse.max(1e-9)).log10()
 }
 
-/// Static-half PSNR of every frame; with `starve`, the frame `STARVED_KEY`
+/// Static-half PSNR of the first `frames` frames; with `starve`, the frame `STARVED_KEY`
 /// is a requested key coded at the starved target, the rest at the normal.
-fn encode<B: CodecBackend>(codec: Codec, preset: &str, starve: bool, reuse: bool) -> Vec<f64> {
+fn encode<B: CodecBackend>(
+    codec: Codec,
+    preset: &str,
+    (starve, reuse): (bool, bool),
+    frames: usize,
+) -> Vec<f64> {
     // The rate controller's seed quantizer (the CLI's default).
-    let quantizer = if codec == Codec::Av1 { 180 } else { 32 };
+    let quantizer = match codec {
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => 180,
+        _ => 32,
+    };
+    // The CLI's default block size.
+    let block_log2 = match codec {
+        Codec::Av2 => 3,
+        Codec::Vvc => 5,
+        _ => 4,
+    };
     let mut params = preset_params(preset);
     params.set("persist.reuse", if reuse { 1. } else { 0. });
     let mut encoder = Encoder::<B>::new(EncoderConfig {
@@ -110,7 +133,7 @@ fn encode<B: CodecBackend>(codec: Codec, preset: &str, starve: bool, reuse: bool
         frame_rate: FrameRate { num: 15, den: 1 },
         quantizer,
         intra_period: 1000,
-        block_log2: 4,
+        block_log2,
         key_qp_offset: None,
         temporal_layers: 1,
         signal: StreamSignal::default(),
@@ -119,7 +142,7 @@ fn encode<B: CodecBackend>(codec: Codec, preset: &str, starve: bool, reuse: bool
     .unwrap();
     let rate = |target| RateControlConfig::new(target);
     encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
-    (0..FRAMES)
+    (0..frames)
         .map(|index| {
             if starve && index == STARVED_KEY {
                 encoder.set_rate_control(rate(STARVED_BPS)).unwrap();
@@ -169,17 +192,12 @@ const LAYERED_RECOVERY: Recovery = Recovery {
     shortfall_db: LAYERED_RECOVERED_DB,
 };
 
+/// The full check: the starved key degrades the static half, without the
+/// reuse term its copies stay degraded, and with it they recover.
 fn check<B: CodecBackend>(codec: Codec, preset: &str, recovery: &Recovery) {
-    let steady = encode::<B>(codec, preset, false, true);
-    let starved = encode::<B>(codec, preset, true, true);
-    let stuck = encode::<B>(codec, preset, true, false);
-    // The starved key really is degraded...
-    assert!(
-        starved[STARVED_KEY] < steady[STARVED_KEY] - DEGRADED_DB,
-        "{codec:?}: key {:.2} vs {:.2} dB",
-        starved[STARVED_KEY],
-        steady[STARVED_KEY]
-    );
+    let steady = encode::<B>(codec, preset, (false, true), FRAMES);
+    let starved = encode::<B>(codec, preset, (true, true), FRAMES);
+    let stuck = encode::<B>(codec, preset, (true, false), FRAMES);
     // ...without the reuse term the copies stay degraded...
     for index in STARVED_KEY + RECOVERY_FRAMES..FRAMES {
         assert!(
@@ -189,8 +207,31 @@ fn check<B: CodecBackend>(codec: Codec, preset: &str, recovery: &Recovery) {
             steady[index]
         );
     }
-    // ...and with it the static half recovers, and stays recovered.
-    for index in STARVED_KEY + recovery.frames..FRAMES {
+    assert_recovers(codec, (&steady, &starved), recovery);
+}
+
+/// The check of a preset: the starved key degrades the static half and the
+/// reuse term recovers it, over a run ending [`STAYS_RECOVERED_FRAMES`]
+/// after the recovery. The premise that without the term the copies stay
+/// degraded is the codec's [`check`]; leaving it out here, and the rest of
+/// the run, keeps the preset sweep under 1 s of test time.
+fn check_preset<B: CodecBackend>(codec: Codec, preset: &str, recovery: &Recovery) {
+    let frames = STARVED_KEY + recovery.frames + STAYS_RECOVERED_FRAMES;
+    let steady = encode::<B>(codec, preset, (false, true), frames);
+    let starved = encode::<B>(codec, preset, (true, true), frames);
+    assert_recovers(codec, (&steady, &starved), recovery);
+}
+
+/// The starved key really is degraded, and the static half recovers by
+/// `recovery.frames` after it and stays recovered.
+fn assert_recovers(codec: Codec, (steady, starved): (&[f64], &[f64]), recovery: &Recovery) {
+    assert!(
+        starved[STARVED_KEY] < steady[STARVED_KEY] - DEGRADED_DB,
+        "{codec:?}: key {:.2} vs {:.2} dB",
+        starved[STARVED_KEY],
+        steady[STARVED_KEY]
+    );
+    for index in STARVED_KEY + recovery.frames..steady.len() {
         assert!(
             starved[index] > steady[index] - recovery.shortfall_db,
             "{codec:?}, frame {index}: {:.2} vs {:.2} dB",
@@ -225,4 +266,42 @@ fn av1_static_content_recovers_from_a_starved_key() {
     ] {
         check::<nc_av1::Av1Backend>(Codec::Av1, preset, &FLAT_RECOVERY);
     }
+}
+
+#[test]
+fn hevc_presets_recover() {
+    for preset in [
+        DEFAULT,
+        include_str!("../../../presets/hevc-fast.toml"),
+        include_str!("../../../presets/hevc-better.toml"),
+    ] {
+        check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, preset, &FLAT_RECOVERY);
+    }
+}
+
+#[test]
+fn vp9_presets_recover() {
+    for preset in [DEFAULT, include_str!("../../../presets/vp9-fast.toml")] {
+        check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, preset, &FLAT_RECOVERY);
+    }
+}
+
+#[test]
+fn vvc_presets_recover() {
+    for preset in [DEFAULT, include_str!("../../../presets/vvc-fast.toml")] {
+        check_preset::<nc_vvc::VvcBackend>(Codec::Vvc, preset, &FLAT_RECOVERY);
+    }
+}
+
+#[test]
+fn av2_presets_recover() {
+    for preset in [DEFAULT, include_str!("../../../presets/av2-fast.toml")] {
+        check_preset::<nc_av2::Av2Backend>(Codec::Av2, preset, &FLAT_RECOVERY);
+    }
+}
+
+#[test]
+fn h264_balanced_recovers() {
+    let preset = include_str!("../../../presets/h264-balanced.toml");
+    check_preset::<nc_h264::H264Backend>(Codec::H264, preset, &LAYERED_RECOVERY);
 }
