@@ -48,6 +48,7 @@ pub(crate) mod h264_bytes;
 pub(crate) mod h264_mb;
 #[allow(unsafe_code)]
 pub(crate) mod hevc;
+#[allow(unsafe_code)]
 pub(crate) mod samples;
 pub(crate) mod scalar;
 

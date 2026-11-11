@@ -18,13 +18,49 @@ pub(crate) struct Edge {
     pub lines: usize,
 }
 
-/// Index of sample `pos` across the edge (p3 = −4 … q3 = 3) of line `line`.
+/// The first line's p3, after one check that every sample a call touches
+/// (p3..q3 of each of the edge's lines) lies in `plane`: the per-sample
+/// index arithmetic and slice checks cost more than the filter itself
+/// (HEVC Faster x86, callgrind).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn index(e: &Edge, line: usize, pos: isize) -> usize {
-    (e.base + line * e.along)
-        .checked_add_signed(pos * e.across as isize)
-        .expect("deblocking sample inside the plane")
+fn checked_origin(plane: &[u8], e: &Edge) -> usize {
+    assert!((1..=LANES).contains(&e.lines), "1 to 8 lines per edge");
+    assert!(e.along == 1 || e.across == 1, "lines are rows or columns");
+    let origin = e
+        .base
+        .checked_sub(REACH * e.across)
+        .expect("deblocking sample inside the plane");
+    let last = origin + (e.lines - 1) * e.along + (POSITIONS - 1) * e.across;
+    assert!(last < plane.len(), "deblocking sample inside the plane");
+    origin
+}
+
+/// The `len` samples of `plane` from `at`, within the range
+/// [`checked_origin`] checked: `at..at + len` is either one line's p3..q3
+/// (`len` = 8, `across` = 1) or one position of the edge's lines (`len` =
+/// lines, `along` = 1).
+///
+/// # Safety
+///
+/// `at..at + len` lies in the range checked by [`checked_origin`].
+#[allow(clippy::inline_always)]
+#[inline(always)]
+unsafe fn run(plane: &[u8], at: usize, len: usize) -> &[u8] {
+    // SAFETY: caller contract.
+    unsafe { plane.get_unchecked(at..at + len) }
+}
+
+/// [`run`], mutable.
+///
+/// # Safety
+///
+/// As [`run`].
+#[allow(clippy::inline_always)]
+#[inline(always)]
+unsafe fn run_mut(plane: &mut [u8], at: usize, len: usize) -> &mut [u8] {
+    // SAFETY: caller contract.
+    unsafe { plane.get_unchecked_mut(at..at + len) }
 }
 
 /// The 8x8 transpose of `rows` (three rounds of interleaving row `k` with
@@ -49,27 +85,32 @@ pub(crate) fn transpose<V: I16x8Shuffles>(rows: [V; LANES]) -> [V; LANES] {
 #[allow(clippy::inline_always)]
 #[inline(always)]
 pub(crate) fn load<V: I16x8Shuffles>(plane: &[u8], e: &Edge) -> [V; POSITIONS] {
+    let origin = checked_origin(plane, e);
     let mut out = [V::splat(0); POSITIONS];
     if e.along == 1 {
         for (k, v) in out.iter_mut().enumerate() {
-            let at = index(e, 0, k as isize - REACH as isize);
+            let at = origin + k * e.across;
             *v = if e.lines == LANES {
-                V::load_u8(&plane[at..])
+                // SAFETY: position k of the edge's 8 lines (`run`).
+                V::load_u8(unsafe { run(plane, at, LANES) })
             } else {
                 let mut bytes = [0u8; LANES];
-                // A four-line chroma batch can use a word load instead
-                // of a runtime memcpy when its copy size is constant.
-                if e.lines == HALF_LANES {
-                    bytes[..HALF_LANES].copy_from_slice(&plane[at..at + HALF_LANES]);
+                // A four-line chroma batch can use a word load instead of a
+                // runtime memcpy when its copy size is constant.
+                let lines = if e.lines == HALF_LANES {
+                    HALF_LANES
                 } else {
-                    bytes[..e.lines].copy_from_slice(&plane[at..at + e.lines]);
-                }
+                    e.lines
+                };
+                // SAFETY: position k of the edge's lines (`run`).
+                bytes[..lines].copy_from_slice(unsafe { run(plane, at, lines) });
                 V::load_u8(&bytes)
             };
         }
     } else {
         for (line, v) in out.iter_mut().enumerate().take(e.lines) {
-            *v = V::load_u8(&plane[index(e, line, -(REACH as isize))..]);
+            // SAFETY: p3..q3 of one line (`across` is 1 for these edges).
+            *v = V::load_u8(unsafe { run(plane, origin + line * e.along, POSITIONS) });
         }
         out = transpose(out);
     }
@@ -86,25 +127,30 @@ pub(crate) fn store<V: I16x8Shuffles>(
     values: [V; POSITIONS],
     (from, to): (usize, usize),
 ) {
+    let origin = checked_origin(plane, e);
     if e.along == 1 {
         for (k, v) in values.iter().enumerate().take(to).skip(from) {
-            let at = index(e, 0, k as isize - REACH as isize);
+            let at = origin + k * e.across;
             if e.lines == LANES {
-                v.store_u8_sat(&mut plane[at..]);
+                // SAFETY: position k of the edge's 8 lines (`run`).
+                v.store_u8_sat(unsafe { run_mut(plane, at, LANES) });
             } else {
                 let mut bytes = [0u8; LANES];
                 v.store_u8_sat(&mut bytes);
-                if e.lines == HALF_LANES {
-                    plane[at..at + HALF_LANES].copy_from_slice(&bytes[..HALF_LANES]);
+                let lines = if e.lines == HALF_LANES {
+                    HALF_LANES
                 } else {
-                    plane[at..at + e.lines].copy_from_slice(&bytes[..e.lines]);
-                }
+                    e.lines
+                };
+                // SAFETY: position k of the edge's lines (`run`).
+                unsafe { run_mut(plane, at, lines) }.copy_from_slice(&bytes[..lines]);
             }
         }
     } else {
         let rows = transpose(values);
         for (line, v) in rows.iter().enumerate().take(e.lines) {
-            v.store_u8_sat(&mut plane[index(e, line, -(REACH as isize))..]);
+            // SAFETY: p3..q3 of one line (`across` is 1 for these edges).
+            v.store_u8_sat(unsafe { run_mut(plane, origin + line * e.along, POSITIONS) });
         }
     }
 }
