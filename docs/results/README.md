@@ -108,151 +108,134 @@ Every module's decoded output is bit-exact with the native decoder on every stre
 
 ## Per metric
 
-> **Previous score.** This table is from before the 2026-11-11 refresh: an earlier build and the old score, which
-> used VMAF v0.6.1 NEG in place of VMAF v1. Do not compare it with the charts above; it is being re-measured on the
-> new score at the charts' builds and will be replaced.
+The chart's head-to-head pairs split by metric: class-balanced full-overlap BD-rate on the same points as the charts (11 VAL clips, CBR ladder plus the 40/75 kbps rungs on four clips, full gate). Ours-vs-ours rows drop any rung either side overshot. Bold: wins on every headline metric.
 
-The chart's head-to-head pairs split by metric: class-balanced full-overlap BD-rate on the same points as the
-charts (build 21e57063, 11 VAL clips, CBR ladder plus the 40/75 kbps rungs on four clips, full gate). Ours-vs-ours rows drop any rung either side overshot.
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
 
-<sub>Updated 2026-11-10, build 21e57063 (previous score)</sub>
-
-| Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | (VMAF v1) |
+| Ours | vs | PSNR-YUV | VMAF v1 | MS-SSIM | worst-1% Y | worst-1% VMAF v1 |
 |---|---|---:|---:|---:|---:|---:|
-| H.264 | openh264 | **−24.6%** | **−30.5%** | **−17.5%** | −14.7% | −35.7% |
-| H.264 Fast | openh264 | **−22.2%** | **−27.8%** | **−14.2%** | −11.5% | −34.4% |
-| H.264 | x264 `veryfast` | **−19.8%** | **−28.0%** | **−10.6%** | −29.5% | −29.1% |
-| HEVC | SVT-AV1 M12 `--rtc` | **−16.8%** | −1.4% | **−16.5%** | −46.3% | −23.0% |
-| HEVC | x265 `superfast` | **−14.7%** | **−4.4%** | **−13.6%** | −22.6% | −18.8% |
-| HEVC Fast | x265 `superfast` | **−5.8%** | +4.4% | **−6.1%** | −16.8% | −11.4% |
-| AV1 | SVT-AV1 M12 `--rtc` | **−31.2%** | **−8.7%** | **−21.5%** | −44.9% | −30.5% |
-| VP9 | our HEVC | −5.6% | −4.0% | +2.3% | −1.0% | +8.7% |
-| AV2 | our AV1 | +0.1% | −4.4% | −6.0% | −5.0% | +1.8% |
-| AV2 | SVT-AV1 M12 `--rtc` | **−31.5%** | **−14.3%** | **−27.9%** | −49.0% | −28.8% |
-| VVC | our HEVC | −5.4% | −8.2% | −4.3% | −8.8% | −7.0% |
-| VVC | x265 `medium` | **−14.6%** | **−17.8%** | **−7.7%** | −29.1% | −25.9% |
+| H.264 | openh264 | **−31.1%** | **−39.0%** | **−31.1%** | −23.4% | −26.3% |
+| HEVC | SVT-AV1 M12 `--rtc` | **−23.1%** | **−27.8%** | **−22.9%** | −43.3% | −53.3% |
+| AV1 | SVT-AV1 M12 `--rtc` | **−34.5%** | **−33.1%** | **−26.3%** | −42.8% | −48.0% |
+| VP9 | our HEVC | +0.2% | +14.6% | +9.1% | +2.8% | +15.1% |
+| AV2 | our AV1 | +1.9% | +3.5% | −3.8% | −3.2% | +7.3% |
+| H.264 | x264 `veryfast` | **−25.9%** | **−33.9%** | **−24.4%** | −28.8% | −37.3% |
+| HEVC | x265 `superfast` | **−20.3%** | **−23.4%** | **−19.2%** | −22.5% | −34.4% |
+| HEVC Fast | x265 `superfast` | **−9.8%** | **−14.9%** | **−9.7%** | −14.9% | −28.8% |
+| H.264 Fast | openh264 | **−24.2%** | **−35.6%** | **−24.5%** | −16.3% | −23.6% |
+| H.264 Faster | openh264 | **−14.5%** | **−27.3%** | **−10.0%** | −6.3% | −15.1% |
+| H.264 Faster | x264 `ultrafast` | **−45.2%** | **−30.0%** | **−43.7%** | −39.7% | −28.2% |
+| H.264 Fast | x264 `veryfast` | **−19.8%** | **−31.0%** | **−18.8%** | −27.3% | −32.2% |
+| VVC | our HEVC | **−11.5%** | **−11.0%** | **−13.4%** | −13.7% | −9.3% |
+| VVC | x265 `medium` | **−24.5%** | **−32.5%** | **−20.9%** | −31.2% | −40.0% |
+| AV2 | SVT-AV1 M12 `--rtc` | **−33.6%** | **−30.4%** | **−30.3%** | −45.2% | −45.1% |
+| VVC | our AV2 | +0.8% | −8.3% | −7.3% | −2.0% | −9.3% |
+| AV1 Fast | SVT-AV1 M12 `--rtc` | **−17.1%** | **−24.7%** | **−13.0%** | −38.4% | −41.8% |
 
-Plain VMAF v1 is shown for reference only (see [Method](#method)). Against SVT-AV1 our worst frames are much
-better (worst-1% −45 to −49%).
+### Our codecs head to head
+
+Default presets on the J_real VAL board (11 clips, 150 frames, CBR ladder, full gate), each pair on the same points with overshooting rungs dropped; J_real and class-balanced BD per metric (negative: the first codec needs fewer bits).
+
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
+
+| Pair | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | bodycam | crowd | lowlight | pan | static |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| VVC vs AV2 | **−3.2%** | +0.8% | −2.7% | −8.6% | +9.3% | −13.2% | −5.8% | −6.7% | +0.3% |
+| VVC vs AV1 | **−4.9%** | +0.1% | −4.3% | −11.1% | −0.9% | −10.8% | −4.9% | −5.0% | −2.8% |
+| VVC vs HEVC | **−12.0%** | −11.6% | −8.8% | −13.9% | −13.6% | −11.6% | −5.2% | −14.1% | −15.4% |
+| AV2 vs AV1 | **−1.3%** | −0.5% | +0.3% | −2.8% | −8.5% | +2.8% | +0.8% | +1.4% | −2.8% |
+| AV2 vs HEVC | **−7.7%** | −11.9% | −3.0% | −5.4% | −18.9% | +2.3% | +0.8% | −7.7% | −14.8% |
+| AV1 vs HEVC | **−6.7%** | −11.3% | −3.8% | −2.8% | −12.0% | −0.3% | +0.4% | −8.6% | −13.1% |
+
+The class columns are J_real per class (mean of the full and low-rate halves).
 
 ## Real-use scoreboard (J_real)
 
-> **Previous score.** This table is from before the 2026-11-11 refresh: an earlier build and the old score, which
-> used VMAF v0.6.1 NEG in place of VMAF v1. Do not compare it with the charts above; it is being re-measured on the
-> new score at the charts' builds and will be replaced.
+The scoreboard each encoder change is judged against (it adds the low-rate half, flicker and key-frame pulse terms, and the Fast presets). Each of our encoders is compared with its bar: openh264 for H.264, SVT-AV1 M12 `--rtc` for HEVC and AV1, and our own encoders for VP9 (vs our HEVC), AV2 (vs our AV1) and VVC (vs our HEVC, same preset class). x264 `veryfast` and x265 `superfast` rows are context.
 
-The scoreboard each encoder change is judged against (it adds the low-rate half, flicker and key-frame pulse
-terms, and the Fast presets). Each of our encoders is compared with its bar: openh264 for
-H.264, SVT-AV1 M12 `--rtc` for HEVC and AV1, and our own encoders for VP9 (vs our HEVC), AV2 (vs our AV1) and VVC
-(vs our HEVC, same preset class). x264 `veryfast` and x265 `superfast` rows are context.
+Board of 2026-11-11 08:05: 11 natural VAL clips, 150 frames, CBR ladder, full conformance gate, the charts' builds. Class-balanced BD-rate:
 
-Board of 2026-11-10 07:32: 11 natural VAL clips, 150 frames, CBR ladder, full conformance gate. Builds: 58b3314
-(2026-11-09) for H.264, HEVC, AV1, VP9, AV2; H.264 Fast (today's `h264-fast` settings, then named `h264-faster`) built 2026-11-09 21:39; VVC 025a6184 and `vvc-fast`
-d0dc83ab (2026-11-10). Class-balanced BD-rate:
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
 
-<sub>Updated 2026-11-10, builds 58b3314, VVC 025a6184 / d0dc83ab (previous score)</sub>
-
-| Ours | vs | J_real | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | Δflicker | rate-invalid (ours / theirs) |
+| Ours | vs | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | worst-1% Y | Δflicker | rate-invalid (ours / theirs) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| H.264 Default | openh264 | **−21.2%** | −23.8% | −27.1% | −15.4% | −14.1% | +0.19 dB | 0 / 15 |
-| H.264 Default | x264 `veryfast` | −12.8% | −18.9% | −20.0% | −6.8% | −24.0% | +0.25 dB | 0 / 0 |
-| H.264 Fast | openh264 | **−21.6%** | −22.8% | −28.5% | −15.2% | −12.2% | +0.18 dB | 0 / 15 |
-| H.264 Fast | x264 `veryfast` | −15.6% | −18.7% | −23.2% | −7.8% | −25.8% | +0.23 dB | 0 / 0 |
-| HEVC Default | SVT-AV1 M12 | **−11.7%** | −16.7% | −0.3% | −18.4% | −38.5% | +0.01 dB | 0 / 1 |
-| HEVC Default | x265 `superfast` | −9.6% | −12.1% | +0.9% | −13.6% | −12.0% | +0.13 dB | 0 / 0 |
-| HEVC Fast | SVT-AV1 M12 | **−9.1%** | −14.6% | +1.2% | −15.0% | −36.0% | +0.02 dB | 0 / 1 |
-| HEVC Fast | x265 `superfast` | −6.5% | −9.6% | +2.6% | −9.7% | −9.1% | +0.15 dB | 0 / 0 |
-| AV1 Default | SVT-AV1 M12 | **−12.0%** | −18.9% | −4.9% | −11.2% | −35.5% | +0.01 dB | 0 / 1 |
-| AV1 Fast | SVT-AV1 M12 | **−9.9%** | −13.5% | −6.4% | −9.0% | −33.0% | +0.03 dB | 2 / 1 |
-| VP9 Default | our HEVC | +1.6% | −3.0% | −2.8% | +7.5% | +0.4% | −0.02 dB | 0 / 0 |
-| AV2 Default | our AV1 | **−7.9%** | −1.3% | −6.9% | −17.1% | −11.0% | +0.08 dB | 0 / 0 |
-| VVC Default | our HEVC | **−4.6%** | −3.5% | −6.4% | −2.8% | −9.3% | −0.01 dB | 0 / 0 |
-| VVC Fast | our HEVC Fast | **−9.0%** | −8.4% | −11.2% | −7.0% | −15.3% | −0.02 dB | 0 / 0 |
+| H.264 Default | openh264 | **−33.8%** | −31.5% | −38.9% | −31.2% | −23.4% | −0.02dB | 0 / 15 |
+| H.264 Default | x264 `veryfast` | −26.2% | −25.9% | −30.3% | −24.2% | −25.5% | +0.12dB | 0 / 0 |
+| H.264 Fast | openh264 | **−29.2%** | −24.5% | −35.0% | −25.0% | −16.2% | −0.02dB | 0 / 16 |
+| H.264 Fast | x264 `veryfast` | −22.6% | −19.2% | −27.0% | −18.4% | −23.5% | +0.12dB | 0 / 0 |
+| H.264 Faster | openh264 | **−18.6%** | −14.1% | −25.3% | −10.3% | −5.0% | +0.00dB | 0 / 16 |
+| H.264 Faster | x264 `veryfast` | −12.7% | −10.5% | −16.0% | −5.3% | −16.2% | +0.13dB | 0 / 0 |
+| HEVC Default | SVT-AV1 M12 | **−28.0%** | −27.4% | −30.8% | −26.4% | −38.3% | −0.05dB | 0 / 1 |
+| HEVC Default | x265 `superfast` | −23.7% | −22.2% | −25.5% | −21.2% | −16.4% | +0.09dB | 0 / 0 |
+| HEVC Fast | SVT-AV1 M12 | **−19.0%** | −17.7% | −22.9% | −17.7% | −32.3% | −0.07dB | 0 / 1 |
+| HEVC Fast | x265 `superfast` | −14.4% | −12.2% | −17.3% | −11.8% | −8.5% | +0.06dB | 0 / 0 |
+| AV1 Default | SVT-AV1 M12 | **−33.0%** | −36.9% | −33.6% | −29.2% | −43.2% | −0.04dB | 0 / 1 |
+| AV1 Fast | SVT-AV1 M12 | **−20.2%** | −18.5% | −25.0% | −15.1% | −32.4% | −0.03dB | 0 / 1 |
+| VP9 Default | our HEVC | +7.7% | −0.3% | +15.7% | +9.3% | +2.7% | −0.01dB | 0 / 0 |
+| VP9 Fast | our HEVC Fast | +5.3% | +2.0% | +8.2% | +9.3% | +1.7% | −0.02dB | 0 / 0 |
+| AV2 Default | our AV1 | **−1.3%** | −0.5% | +0.3% | −2.8% | −4.1% | −0.03dB | 0 / 0 |
+| AV2 Fast | our AV1 Fast | **−5.7%** | +0.6% | +1.5% | −7.4% | −8.8% | −0.04dB | 0 / 0 |
+| VVC Default | our HEVC | **−12.0%** | −11.6% | −8.8% | −13.9% | −13.9% | +0.00dB | 0 / 0 |
+| VVC Fast | our HEVC Fast | **−5.7%** | −2.7% | −6.1% | −7.4% | −12.5% | −0.00dB | 0 / 0 |
 
-J_real is the mean of the full-range and low-rate-half BD of (PSNR-YUV + VMAF NEG + MS-SSIM) / 3; see
-[Method](#method). Δflicker is ours minus theirs in mean frame-to-frame PSNR-Y change (positive = more flicker).
-Against SVT-AV1 our worst frames are much better (worst-1% −33 to −39%), and our key frames pulse less (periodic-key
-pulse 1.8–2.8 dB smaller). VP9 is level with our HEVC: ahead on PSNR and VMAF NEG, behind on MS-SSIM.
+J_real is the mean of the full-range and low-rate-half BD of (PSNR-YUV + VMAF v1 + MS-SSIM) / 3; see [Method](#method). Δflicker is ours minus theirs in mean frame-to-frame PSNR-Y change (positive = more flicker). The board scores the real-use ladder only (no 40/75 kbps rungs), so bodycam_airport has no J against SVT-AV1 and openh264.
 
 ## Per content class
 
-> **Previous score.** This table is from before the 2026-11-11 refresh: an earlier build and the old score, which
-> used VMAF v0.6.1 NEG in place of VMAF v1. Do not compare it with the charts above; it is being re-measured on the
-> new score at the charts' builds and will be replaced.
-
 J full / J low (class-balanced BD-rate against the bar anchor above), same board:
 
-<sub>Updated 2026-11-10, builds 58b3314, VVC 025a6184 / d0dc83ab (previous score)</sub>
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
 
 | Ours | bodycam | crowd | lowlight | pan | static |
 |---|---|---|---|---|---|
-| H.264 Default | −25.5 / −24.9 | −26.3 / −27.8 | −21.5 / −27.8 | −28.2 / −30.7 | −9.1 / +9.4 |
-| H.264 Fast | −24.4 / −24.8 | −26.2 / −28.4 | −21.3 / −28.7 | −31.8 / −35.2 | −7.2 / +11.8 |
-| HEVC Default | −11.8 / −11.9 | −10.7 / −14.1 | −14.1 / −15.6 | −11.7 / −10.7 | −10.8 / −5.3 |
-| HEVC Fast | −10.0 / −9.8 | −8.0 / −11.0 | −9.6 / −10.1 | −7.7 / −6.0 | −12.0 / −6.2 |
-| AV1 Default | −16.0 / −17.1 | −6.9 / −11.7 | −4.1 / −6.2 | −8.8 / −6.0 | −22.6 / −20.5 |
-| AV1 Fast | −11.8 / −12.9 | −4.2 / −9.1 | +0.4 / −1.3 | −7.8 / −5.2 | −24.9 / −22.7 |
-| VP9 Default | −1.2 / +0.5 | +6.8 / +8.2 | +4.9 / +6.2 | +10.3 / +15.6 | −18.0 / −17.5 |
-| AV2 Default | −12.4 / −10.5 | −2.9 / −1.5 | −11.9 / −10.7 | −0.2 / −1.3 | −14.8 / −12.2 |
-| VVC Default | −2.1 / −2.0 | −6.0 / −7.1 | +0.6 / −0.7 | −10.8 / −11.2 | −2.8 / −4.2 |
-| VVC Fast | −4.3 / −4.6 | −9.9 / −10.4 | −10.1 / −8.9 | −13.8 / −15.0 | −6.0 / −6.7 |
-
-H.264's static-class low-rate loss is against an openh264 that breaks the 1 s buffer on all three static clips
-(its first key frame takes 1.4–2.6 s of target rate); the board ranks such cells after every compliant one.
+| H.264 Default | −34.8% / −35.2% | −42.4% / −44.8% | −36.0% / −39.7% | −41.0% / −42.0% | −20.5% / −1.8% |
+| H.264 Fast | −30.7% / −34.9% | −37.8% / −41.9% | −26.5% / −33.6% | −36.9% / −39.1% | −14.6% / +4.3% |
+| H.264 Faster | −15.6% / −22.4% | −28.1% / −34.0% | −10.3% / −22.4% | −26.4% / −30.2% | −8.1% / +11.9% |
+| HEVC Default | −20.3% / −21.8% | −27.3% / −29.7% | −28.7% / −28.9% | −24.4% / −24.6% | −38.6% / −36.1% |
+| HEVC Fast | −13.1% / −13.3% | −19.5% / −22.2% | −15.9% / −17.7% | −16.2% / −15.0% | −30.8% / −26.0% |
+| AV1 Default | −28.3% / −29.1% | −27.4% / −30.6% | −29.1% / −29.0% | −31.3% / −31.8% | −47.3% / −46.0% |
+| AV1 Fast | −15.3% / −16.3% | −13.0% / −17.3% | −9.5% / −11.9% | −19.4% / −19.0% | −40.4% / −39.6% |
+| VP9 Default | +4.1% / +3.3% | +12.7% / +11.1% | +17.6% / +14.3% | +6.3% / +6.9% | +0.5% / +0.3% |
+| VP9 Fast | +7.3% / +4.7% | +12.0% / +9.1% | +9.9% / +8.2% | +4.1% / +2.0% | −0.9% / −3.2% |
+| AV2 Default | −9.9% / −7.2% | +3.9% / +1.7% | +2.4% / −0.8% | +2.6% / +0.3% | −4.1% / −1.6% |
+| AV2 Fast | −4.9% / −8.2% | −5.5% / −9.2% | −0.4% / −7.0% | −2.1% / −5.5% | −8.9% / −5.3% |
+| VVC Default | −12.7% / −14.6% | −11.1% / −12.1% | −4.4% / −5.9% | −13.7% / −14.5% | −15.2% / −15.5% |
+| VVC Fast | −4.2% / −5.2% | −5.7% / −6.7% | −6.3% / −4.7% | −4.5% / −6.7% | −6.3% / −7.1% |
 
 ## Content we never tuned on
 
-> **Previous score.** This table is from before the 2026-11-11 refresh: an earlier build and the old score, which
-> used VMAF v0.6.1 NEG in place of VMAF v1. Do not compare it with the charts above; it is being re-measured on the
-> new score at the charts' builds and will be replaced.
+12 pristine AOM test sequences that nobody tunes or screens on (CrowdRun, ParkJoy, Riverbed, RushFieldCuts, MountainBike, TreesAndGrass, MeridianTalk, DinnerScene, Johnny, DrivingPOV, TouchdownPass, FourPeople; 270p to 1080p, 130 frames), same real-use CBR method and full conformance gate, all six codecs at Default, the charts' builds (board of 2026-11-11 07:58).
 
-12 pristine AOM test sequences that nobody tunes or screens on (CrowdRun, ParkJoy, Riverbed, RushFieldCuts,
-MountainBike, TreesAndGrass, MeridianTalk, DinnerScene, Johnny, DrivingPOV, TouchdownPass, FourPeople; 270p to
-1080p, 130 frames), same real-use CBR method and full conformance gate, all six codecs at Default. **Dated: build
-89ea5568, 2026-11-10** (`reports/realboard-adv12-2026-11-10-1006.md`). VMAF is plain VMAF v1, for reference only.
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
 
-<sub>Updated 2026-11-10, build 89ea5568 (previous score)</sub>
+| Ours | vs | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | worst-1% Y |
+|---|---|---:|---:|---:|---:|---:|
+| H.264 | openh264 | **−42.7%** | −34.4% | −47.3% | −48.1% | −32.9% |
+| H.264 | x264 `veryfast` | −21.6% | −16.4% | −22.1% | −26.1% | +3.4% |
+| HEVC | SVT-AV1 M12 | **−23.1%** | −22.6% | −24.6% | −17.2% | −15.8% |
+| HEVC | x265 `superfast` | −16.3% | −20.0% | −3.9% | −16.7% | −10.2% |
+| AV1 | SVT-AV1 M12 | **−22.7%** | −34.7% | −21.2% | −12.2% | −49.4% |
+| VP9 | our HEVC | +10.5% | −0.2% | +29.7% | +4.5% | +10.8% |
+| AV2 | our AV1 | **−8.8%** | −0.4% | −7.1% | −15.8% | −13.3% |
+| VVC | our HEVC | **−21.1%** | −17.4% | −21.6% | −22.1% | −22.3% |
 
-| Ours | vs | PSNR-YUV | VMAF NEG | VMAF | MS-SSIM |
-|---|---|---:|---:|---:|---:|
-| H.264 | openh264 | **−20.5%** | **−32.3%** | −33.7% | **−14.9%** |
-| H.264 | x264 `veryfast` | **−7.2%** | −2.9% | −9.4% | +3.0% |
-| HEVC | SVT-AV1 M12 | **−16.7%** | +8.2% | −18.3% | **−5.2%** |
-| HEVC | x265 `superfast` | **−14.5%** | +17.0% | +2.1% | **−6.4%** |
-| AV1 | SVT-AV1 M12 | **−23.9%** | **−8.3%** | −14.2% | **−14.9%** |
-| VP9 | SVT-AV1 M12 | **−25.3%** | +6.6% | −0.5% | **−7.5%** |
-| VP9 | our HEVC | −2.3% | +5.0% | +22.8% | −0.5% |
-| AV2 | SVT-AV1 M12 | **−21.3%** | **−20.1%** | −24.2% | **−21.8%** |
-| AV2 | our AV1 | −2.2% | **−17.4%** | −8.9% | **−18.7%** |
-| VVC | SVT-AV1 M12 | **−30.2%** | **−11.0%** | −36.3% | **−12.0%** |
-| VVC | our HEVC | **−13.9%** | **−17.9%** | −22.0% | **−16.7%** |
-
-The wins against openh264 and SVT-AV1 held: on J_real all five codecs compared with SVT-AV1 M12 beat it (HEVC
-−5.3%, VP9 −10.3%, AV2 −14.9%, VVC −17.1%, AV1 −18.2%), though all five still lose Riverbed to it (+5 to +21%).
-Since 2026-11-09 AV1 vs SVT-AV1 doubled (J_real −9.1% → −18.2%, CrowdRun −4% → −25%) and H.264 vs openh264 grew (−19.8% → −22.5%);
-HEVC vs SVT-AV1 slipped (−7.3% → −5.3%, VMAF NEG +1.1% → +8.2%), mostly on DinnerScene (−14.6% → −1.0%), where
-AV1 also lost ground (−27% → −18%). Against x264 and x265 the split by content remains: large wins on studio and
-conference content (MeridianTalk, Johnny, FourPeople: −27 to −45%), losses on fine moving texture (Riverbed
-+20 / +28%, ParkJoy +7 / +22%, TreesAndGrass +8 / +11%), though the x264 losses shrank (TreesAndGrass +23% →
-+8%). VVC is far ahead of our HEVC here (J_real −17.4%, against −4.6% on VAL), better on all 12 clips and most on
-texture and dim content (MountainBike −25%, DinnerScene −21%, Riverbed −17%). AV2 leads our AV1 by −13.7%, but
-unevenly: −42% on DinnerScene and −21% on MountainBike, behind on TouchdownPass (+12%) and FourPeople (+8%); its
-row against SVT-AV1 has no reliable BD on DinnerScene. VP9 is level with our HEVC (J_real +0.4%: ahead on ParkJoy
-and TreesAndGrass, −17% and −13%, behind on MountainBike, +9%).
+On the never-tuned set every codec compared with SVT-AV1 M12 still beats it (HEVC −23.1%, AV1 −22.7%), and the
+ranking among our codecs matches VAL: VVC well ahead of our HEVC (−21.1%), AV2 ahead of our AV1 (−8.8%, mostly
+MS-SSIM), VP9 behind our HEVC (+10.5%, VMAF v1 +29.7%). Per-clip detail: the board pages under
+`~/nanocodec-data/reports/` (`realboard-2026-11-11-0805.md`, `realboard-adv12-2026-11-11-0758.md`).
 
 ## Known weaknesses
 
 - **Fine pristine texture** (water, foliage, grass), above all against x264 and x265; HEVC, AV1, VP9, AV2 and
-  VVC also lose Riverbed to SVT-AV1 M12 (+5 to +21%).
-- **Dim pristine content:** on DinnerScene HEVC and AV1 lost much of their 2026-11-09 lead over SVT-AV1 (J −1%
-  and −18%, VMAF NEG +10% and +4%).
-- **Flicker:** our H.264 flickers more than openh264 and x264 (+0.2 to +0.25 dB mean frame-to-frame PSNR-Y change); HEVC and
-  AV1 flicker slightly more than SVT-AV1 on low-light content (+0.14 to +0.18 dB in that class).
-- **Panning key frames** stand out more than SVT-AV1's (pan-class periodic-key pulse +3 to +4 dB, against an anchor
+  VVC also lost Riverbed to SVT-AV1 M12 (+5 to +21%, 2026-11-10 board, previous score).
+- **Flicker:** our H.264 (all three presets) flickers more than x264 `veryfast` (+0.12 to +0.13 dB mean
+  frame-to-frame PSNR-Y change), though no longer more than openh264 (−0.02 to 0.00 dB).
+- **Panning key frames** stand out more than SVT-AV1's (pan-class periodic-key pulse +2.4 to +3.4 dB, against an anchor
   that breaks the buffer on one of the two pan clips).
 - **Bodycam worst frames under CBR:** on bodycam_bc1 our worst-1% P-frame PSNR-Y is 20–24% worse than SVT-AV1 M12's
   (AV1 and HEVC, Default and Fast; 2026-11-09), while the class average wins.
-- **VP9** still trails our HEVC on crowd and pan (fast motion at low rates).
+- **VP9** trails our HEVC (J_real +7.7% on VAL, +10.5% on the never-tuned set), most on crowd and low light and on
+  VMAF v1.
 - **VVC** is young: rate control and quality work are ongoing, and its decoder is a subset decoder for our own
   streams (Main-profile conformance in progress).
 

@@ -118,6 +118,17 @@ if every unscored point chains. The low rungs also enter the selected pairs on t
 Before → after (BD-J vs x264 medium): AV2 −44.4%† → −51.1, AV1 −45.3 → −49.8, VP9 −43.1 → −47.1,
 HEVC −42.2 → −45.7, VVC −44.7 → −48.7, H.264 −7.1 → −13.6, SVT-AV1 M12 −32.4 → −38.9.
 
+**Refresh of 2026-11-11 (chart5, new score).** Frozen 730e4e16 (`~/nanocodec-data/targets/chart5/frozen`, presets
+at de1b4aae / cb359503); families changed after the freeze were rebuilt alone and swapped in per family:
+AV1 Default 730e4e16 + 843a2d4a (`frozen-av1`), the three H.264 families at d316e2d6 (`frozen-h264`, its H.264
+presets in `frozen/presets`). `~/nanocodec-data/work/chart5/run.py` runs any nceval module or script with
+`NC_BIN_OVERRIDES=family=binary,...` (`overrides.env`); `del_av1.py BIN PRESETS FAMILY` deletes one family's cached
+points by exact identity; `h264q.sh`, `final.sh`, `gen_headline.py`, `gen_boards.py` are the refresh scripts.
+Lessons: copy trees to the Jetson with `tar -x -m` (git archive stamps the commit time; cargo saw nothing to
+rebuild) and check the Jetson binary (tree COMMIT, `Compiling nc-cli`, distinct sha256) before timing; one
+process held one point at a time until 09da1f44 (slot share), so split long measures into processes; x86 times
+are scaled to the reference session's paired x264 medium (`normx86.py`, raw times kept).
+
 Re-rendering needs the frozen binary byte-identical (point identities hash its content): the
 chart3 copy was deleted; `~/nanocodec-data/targets/chart4/frozen-21e57063` is a rebuild of
 21e57063 that hits every cached point (1176/1176).
