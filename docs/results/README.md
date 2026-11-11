@@ -27,6 +27,8 @@ second at 720p). Top: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano); botto
 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF v1 and
 MS-SSIM.
 
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
+
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
 | H.264 | Default | −22.2% | 79 | 155 | −32.3% vs openh264; −28.2% vs x264 `veryfast` |
@@ -68,6 +70,8 @@ The browser build (`tools/web/build.sh`, what the [demo](../../web/README.md) ru
 300 kbps (360p). Encode: the demo's settings (15 fps, CBR 300 kbps at 360p, 600 kbps at 720p, 2x peak, 1 s buffer).
 fps are frame-weighted over three clips (crowd, pan, static; 150 frames each). WASM/native is the time ratio
 against our native build of the same code on the same core (the range over the two resolutions).
+
+<sub>Updated 2026-11-10, builds f2f7a221 (H.264–AV2) and bcbc5601 (VVC)</sub>
 
 | Codec | Decode 720p | Decode 360p | WASM/native | Encode 720p | Encode 360p | WASM/native |
 |---|---:|---:|---:|---:|---:|---:|
@@ -111,6 +115,8 @@ Every module's decoded output is bit-exact with the native decoder on every stre
 The chart's head-to-head pairs split by metric: class-balanced full-overlap BD-rate on the same points as the
 charts (build 21e57063, 11 VAL clips, CBR ladder plus the 40/75 kbps rungs on four clips, full gate). Ours-vs-ours rows drop any rung either side overshot.
 
+<sub>Updated 2026-11-10, build 21e57063 (previous score)</sub>
+
 | Ours | vs | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | (VMAF v1) |
 |---|---|---:|---:|---:|---:|---:|
 | H.264 | openh264 | **−24.6%** | **−30.5%** | **−17.5%** | −14.7% | −35.7% |
@@ -144,6 +150,8 @@ Board of 2026-11-10 07:32: 11 natural VAL clips, 150 frames, CBR ladder, full co
 (2026-11-09) for H.264, HEVC, AV1, VP9, AV2; H.264 Fast (today's `h264-fast` settings, then named `h264-faster`) built 2026-11-09 21:39; VVC 025a6184 and `vvc-fast`
 d0dc83ab (2026-11-10). Class-balanced BD-rate:
 
+<sub>Updated 2026-11-10, builds 58b3314, VVC 025a6184 / d0dc83ab (previous score)</sub>
+
 | Ours | vs | J_real | PSNR-YUV | VMAF NEG | MS-SSIM | worst-1% Y | Δflicker | rate-invalid (ours / theirs) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | H.264 Default | openh264 | **−21.2%** | −23.8% | −27.1% | −15.4% | −14.1% | +0.19 dB | 0 / 15 |
@@ -174,6 +182,8 @@ pulse 1.8–2.8 dB smaller). VP9 is level with our HEVC: ahead on PSNR and VMAF 
 
 J full / J low (class-balanced BD-rate against the bar anchor above), same board:
 
+<sub>Updated 2026-11-10, builds 58b3314, VVC 025a6184 / d0dc83ab (previous score)</sub>
+
 | Ours | bodycam | crowd | lowlight | pan | static |
 |---|---|---|---|---|---|
 | H.264 Default | −25.5 / −24.9 | −26.3 / −27.8 | −21.5 / −27.8 | −28.2 / −30.7 | −9.1 / +9.4 |
@@ -200,6 +210,8 @@ H.264's static-class low-rate loss is against an openh264 that breaks the 1 s bu
 MountainBike, TreesAndGrass, MeridianTalk, DinnerScene, Johnny, DrivingPOV, TouchdownPass, FourPeople; 270p to
 1080p, 130 frames), same real-use CBR method and full conformance gate, all six codecs at Default. **Dated: build
 89ea5568, 2026-11-10** (`reports/realboard-adv12-2026-11-10-1006.md`). VMAF is plain VMAF v1, for reference only.
+
+<sub>Updated 2026-11-10, build 89ea5568 (previous score)</sub>
 
 | Ours | vs | PSNR-YUV | VMAF NEG | VMAF | MS-SSIM |
 |---|---|---:|---:|---:|---:|

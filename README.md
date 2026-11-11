@@ -32,6 +32,8 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/bd-vs-speed-x86.svg)
 
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
+
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
 ### In the browser (WebAssembly)
@@ -39,6 +41,8 @@ How to read the charts, the full table and the method: **[docs/results/](docs/re
 Frames per second of the browser build on one PC core (AMD Ryzen 9 5950X), single-threaded (the WebAssembly module
 has no threads), under V8 (node 22, cross-checked in headless Chromium). Decode: our CBR streams at 600 kbps (720p) and
 300 kbps (360p). Encode: the demo's settings, Default / Fast preset (VP9 and AV2 have no Fast in the demo).
+
+<sub>Updated 2026-11-10, builds f2f7a221 (H.264–AV2) and bcbc5601 (VVC)</sub>
 
 | Codec | Decode 720p | Decode 360p | Encode 720p | Encode 360p |
 |---|---:|---:|---:|---:|

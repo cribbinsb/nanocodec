@@ -245,3 +245,13 @@ def test_a_vanishing_class_is_chained_only_for_every_point_at_once():
                       side_effect=lambda c, a, f, clip, fs, d: links.get((f.name, clip.name))):
         rescued = chart.rescue_classes({}, "x264-medium", families, clips, [clips[0]], direct)
     assert rescued == {"s1": {"P": "P@s1"}}
+
+
+def test_outputs_carry_the_updated_line():
+    assert chart.updated_line({"commit": "abc", "build": "abc; H.264 def"}, "2026-11-11") == \
+        "Updated 2026-11-11, build abc; H.264 def"
+    assert chart.updated_line({"commit": "abc"}, "2026-11-11") == "Updated 2026-11-11, build abc"
+    assert chart.updated_line({}, "2026-11-11") == "Updated 2026-11-11"
+    points = [point("x264-medium", 0.0, fps=30), point("nanocodec-av1", -30, fps=20, ours=True)]
+    svg = chart.svg_chart(points, chart.pareto(points), "test", stamp="Updated 2026-11-11, build abc")
+    assert 'font-size="10" text-anchor="end"' in svg and ">Updated 2026-11-11, build abc<" in svg

@@ -1,5 +1,7 @@
 # Bitrate vs encode speed
 
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a)</sub>
+
 ![bitrate vs speed](bd-vs-speed.svg)
 
 The same on x86 (one Ryzen 9 5950X core):

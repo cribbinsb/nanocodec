@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime
 import io
 import json
 import math
@@ -824,8 +825,15 @@ def log_ticks(lo: float, hi: float) -> list[float]:
     return ticks
 
 
+def updated_line(meta: dict, date: str) -> str:
+    """The "Updated <date>, build <sha>" stamp of every rendered output: the render date and
+    the build(s) measured (`--meta`'s "build", else its "commit")."""
+    build = meta.get("build") or meta.get("commit")
+    return f"Updated {date}" + (f", build {build}" if build else "")
+
+
 def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
-              platform: SpeedPlatform = JETSON) -> str:
+              platform: SpeedPlatform = JETSON, stamp: str = "") -> str:
     timed = [p for p in points if p.fps is not None and p.bd_j is not None]
     bds = [v for p in timed for v in ((p.iqr or (p.bd_j, p.bd_j)) + (p.bd_j,))]
     frame = Frame(min(p.fps for p in timed) / FPS_PAD, max(p.fps for p in timed) * FPS_PAD,
@@ -908,6 +916,9 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">Bars: '
                f'interquartile range of per-clip BD. Every point is averaged over the same '
                f'clips (see the table for excluded clips). Hollow: flagged.</text>')
+    if stamp:  # small and unobtrusive, bottom right
+        out.append(f'<text x="{W - 10}" y="{H - 8}" font-size="10" text-anchor="end" '
+                   f'fill="{MUTED}">{stamp}</text>')
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
@@ -996,7 +1007,8 @@ def render(args: argparse.Namespace) -> None:
     stem = out / (OUTPUT_STEM + (f"-{Path(args.clipset).stem}" if args.clipset else ""))
     stem.with_suffix(".csv").write_text(csv_text(points, front))
     meta = json.loads(Path(args.meta).read_text()) if args.meta else {}
-    page = [f"# {args.title}\n", f"![bitrate vs speed]({stem.name}.svg)\n",
+    stamp = updated_line(meta, args.date or datetime.date.today().isoformat())
+    page = [f"# {args.title}\n", f"<sub>{stamp}</sub>\n", f"![bitrate vs speed]({stem.name}.svg)\n",
             *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86), coverage_note(quality),
@@ -1012,16 +1024,18 @@ def render(args: argparse.Namespace) -> None:
             frames=args.frames, min_scored=MIN_SCORED_FRACTION,
             low=" / ".join(map(str, LOW_LADDER_KBPS)),
             platform=timing.get("platform", "n/a"), rung=timing.get("rung_kbps", "n/a"),
-            x86_note=X86_NOTE.format(stem=stem.name, rounds=X86_ROUNDS) if x86 else "",
+            x86_note=(X86_NOTE.format(stem=stem.name, rounds=X86_ROUNDS)
+                      + meta.get("x86_timing_note", "")) if x86 else "",
             **meta))
     stem.with_suffix(".md").write_text("\n".join(page))
     if any(p.fps for p in points):
-        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle))
+        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle, stamp=stamp))
     if x86:
         x86_stem = stem.with_name(stem.name + X86.suffix)
         x86_front = pareto(x86)
         x86_stem.with_suffix(".csv").write_text(csv_text(x86, x86_front, X86))
-        x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, args.subtitle, X86))
+        x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, args.subtitle, X86,
+                                                          stamp))
         print(f"wrote {x86_stem}.{{csv,svg}}")
     print(markdown_table(points, front, x86))
     print(pairs_table(pairs))
@@ -1055,6 +1069,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--out", default="../docs/results")
     r.add_argument("--subtitle", default="")
     r.add_argument("--title", default="Bitrate vs encode speed")
+    r.add_argument("--date", help="the date in the outputs' Updated line (default: today)")
     r.add_argument("--meta", help="JSON with the methodology note's build facts "
                                   "(commit, x264, x265, svt versions)")
     args = parser.parse_args(argv)
