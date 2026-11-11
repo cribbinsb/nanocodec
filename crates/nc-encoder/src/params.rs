@@ -810,7 +810,7 @@ param_group! {
         policy: 0.0, [0.0, 1.0],
             "1 quantises chroma at the engine policy's step (luma's up to QP-eq 36, then up to 3 QP finer, the JVET CTC map) and weighs chroma error by the squared step ratio; 0 keeps the codec's own chroma offsets and weights",
         /// -1 (chroma 1 QP finer than the CTC map at every rate): better
-        /// than 0 in every codec screened at both (staged TRAIN J_real,
+        /// than 0 in every codec screened at both (staged TRAIN `J_real`,
         /// k 0.1: AV1 -0.3% -> -0.4%, H.264 +0.1% -> -0.2%, VVC +0.3% ->
         /// +0.1%, VP9 +0.2% -> +0.1%; docs/handoff/chroma-policy.md).
         offset: -1.0, [-6.0, 6.0],
