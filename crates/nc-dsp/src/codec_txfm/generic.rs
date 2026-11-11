@@ -41,6 +41,14 @@ const MAX_SIDE: usize = 32;
 /// line, `y[k]` receives output `k`.
 pub(crate) trait Line {
     fn apply<V: I32Lanes>(x: &[V], y: &mut [V]);
+
+    /// As [`Line::apply`], but only outputs `0..N/2` are required (the
+    /// others may hold anything): the column pass of a forward that keeps
+    /// only its low frequencies ([`HevcForwardMode::low_frequencies`]).
+    #[inline(always)]
+    fn apply_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+        Self::apply(x, y);
+    }
 }
 
 /// Rounding (and clamping) after one pass.
@@ -325,6 +333,11 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
         }
         if staged {
             staged_hevc_pass(&x, &mut y, second, input_scale);
+        } else if mode.low_frequencies {
+            // Only the kept (low) vertical frequencies are stored below:
+            // computing just those halves the odd outputs' products.
+            C::apply_low(&x, &mut y);
+            second.apply(&mut y[..kept]);
         } else {
             C::apply(&x, &mut y);
             second.apply(&mut y);
@@ -485,11 +498,13 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 /// odd `k`. Plain constant-bound loops over arrays, which the compiler
 /// unrolls completely (iterator adaptors here were left as loops and cost
 /// a third of the 32-point transform).
+///
+/// Only the first `outputs` odd outputs (`k < 2 · outputs`) are computed.
 #[inline(always)]
-fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V]) {
+fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V], outputs: usize) {
     // Row `k` of the N-point matrix is row `k · 32 / N` of DCT32.
     let row_step = DCT32.len() / (2 * H);
-    for j in 0..H {
+    for j in 0..outputs {
         let k = 2 * j + 1;
         let basis = &DCT32[k * row_step];
         let mut acc = o[0].mul_scalar(basis[0].into());
@@ -534,19 +549,7 @@ macro_rules! hevc_dct_level {
     ($fdct:ident, $idct:ident, $n:literal, $log2:literal, $half_f:ident, $half_i:ident) => {
         #[inline(always)]
         fn $fdct<V: I32Lanes>(x: &[V], y: &mut [V]) {
-            const H: usize = $n / 2;
-            let mut even = [V::splat(0); H];
-            let mut odd = [V::splat(0); H];
-            for i in 0..H {
-                even[i] = x[i].add(x[$n - 1 - i]);
-                odd[i] = x[i].sub(x[$n - 1 - i]);
-            }
-            let mut even_out = [V::splat(0); H];
-            $half_f(&even, &mut even_out);
-            for (j, &e) in even_out.iter().enumerate() {
-                y[2 * j] = e;
-            }
-            hevc_odd_forward(&odd, y);
+            hevc_fdct_split!(x, y, $n, $half_f, $n / 2);
         }
 
         #[inline(always)]
@@ -571,18 +574,60 @@ macro_rules! hevc_dct_level {
     };
 }
 
+/// One even/odd level of an `$n`-point forward DCT on `$x` into `$y`: the
+/// even outputs are `$half` (the half-size forward, called directly so it
+/// inlines) of the sums, and the first `$odd_outputs` odd outputs come from
+/// the differences.
+macro_rules! hevc_fdct_split {
+    ($x:expr, $y:expr, $n:literal, $half:ident, $odd_outputs:expr) => {{
+        const H: usize = $n / 2;
+        let (x, y) = ($x, $y);
+        let mut even = [V::splat(0); H];
+        let mut odd = [V::splat(0); H];
+        for i in 0..H {
+            even[i] = x[i].add(x[$n - 1 - i]);
+            odd[i] = x[i].sub(x[$n - 1 - i]);
+        }
+        let mut even_out = [V::splat(0); H];
+        $half(&even, &mut even_out);
+        for (j, &e) in even_out.iter().enumerate() {
+            y[2 * j] = e;
+        }
+        hevc_odd_forward::<V, H>(&odd, y, $odd_outputs);
+    }};
+}
+
 hevc_dct_level!(hevc_fdct8, hevc_idct8, 8, 3, hevc_fdct4, hevc_idct4);
 hevc_dct_level!(hevc_fdct16, hevc_idct16, 16, 4, hevc_fdct8, hevc_idct8);
 hevc_dct_level!(hevc_fdct32, hevc_idct32, 32, 5, hevc_fdct16, hevc_idct16);
 
+/// The low half (`y[0..8]`) of the 16-point forward DCT: the 8-point DCT
+/// of the sums and four of the eight odd rows.
+#[inline(always)]
+fn hevc_fdct16_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+    hevc_fdct_split!(x, y, 16, hevc_fdct8, 4);
+}
+
+/// The low half (`y[0..16]`) of the 32-point forward DCT, as
+/// [`hevc_fdct16_low`] one level up.
+#[inline(always)]
+fn hevc_fdct32_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+    hevc_fdct_split!(x, y, 32, hevc_fdct16_low, 8);
+}
+
 /// A forward and an inverse HEVC 1-D transform.
 macro_rules! hevc_lines {
-    ($($forward:ident, $inverse:ident, $f:ident, $i:ident);*) => {$(
+    ($($forward:ident, $inverse:ident, $f:ident, $f_low:ident, $i:ident);*) => {$(
         pub(crate) struct $forward;
         impl Line for $forward {
             #[inline(always)]
             fn apply<V: I32Lanes>(x: &[V], y: &mut [V]) {
                 $f(x, y);
+            }
+
+            #[inline(always)]
+            fn apply_low<V: I32Lanes>(x: &[V], y: &mut [V]) {
+                $f_low(x, y);
             }
         }
         pub(crate) struct $inverse;
@@ -595,11 +640,13 @@ macro_rules! hevc_lines {
     )*};
 }
 
-hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_idct4;
-            HevcFdct8, HevcIdct8, hevc_fdct8, hevc_idct8;
-            HevcFdct16, HevcIdct16, hevc_fdct16, hevc_idct16;
-            HevcFdct32, HevcIdct32, hevc_fdct32, hevc_idct32;
-            HevcFdst4, HevcIdst4, hevc_fdst4, hevc_idst4);
+// The 4- and 8-point forwards and the DST compute every output for the low
+// half too: no low-frequency mode uses them.
+hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_fdct4, hevc_idct4;
+            HevcFdct8, HevcIdct8, hevc_fdct8, hevc_fdct8, hevc_idct8;
+            HevcFdct16, HevcIdct16, hevc_fdct16, hevc_fdct16_low, hevc_idct16;
+            HevcFdct32, HevcIdct32, hevc_fdct32, hevc_fdct32_low, hevc_idct32;
+            HevcFdst4, HevcIdst4, hevc_fdst4, hevc_fdst4, hevc_idst4);
 
 /// An inverse line transform that may skip trailing zero coefficients
 /// (the generic bounded inverses below serve AVX2 and NEON; SIMD128 has its
