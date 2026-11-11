@@ -164,11 +164,10 @@ pub struct FrameAnalysis {
 #[derive(Debug)]
 struct SourceFrame {
     picture: Picture,
+    /// `picture`'s levels, once built: a frame nothing references whose
+    /// search reuses the previous HME vectors (`SearchConfig::hme_from_seed`)
+    /// skips them.
     pyramid: Pyramid,
-    /// Whether `pyramid` holds `picture`'s levels: a frame nothing
-    /// references whose search reuses the previous HME vectors
-    /// (`SearchConfig::hme_from_seed`) skips them.
-    pyramid_built: bool,
 }
 
 impl SourceFrame {
@@ -176,13 +175,11 @@ impl SourceFrame {
         Ok(Self {
             picture: Picture::with_borders(width, height, LUMA_BORDER, CHROMA_BORDER)?,
             pyramid: Pyramid::new(width, height)?,
-            pyramid_built: false,
         })
     }
 
     fn build_pyramid(&mut self, dsp: &Dsp) {
         self.pyramid.build(dsp, self.picture.plane(PlaneIndex::Y));
-        self.pyramid_built = true;
     }
 }
 
@@ -385,16 +382,21 @@ impl Analyzer {
     /// area), saving [`Analyzer::analyze`]'s copy; then call
     /// [`Analyzer::analyze_written`]. Its border is the analyzer's business.
     pub fn next_frame_mut(&mut self) -> &mut Picture {
-        // A new frame: any pre-analysis of the one before is stale.
+        // A new frame: any pre-analysis or levels of the one before are
+        // stale.
         self.pending = None;
-        &mut self.frames[self.next].picture
+        let frame = &mut self.frames[self.next];
+        frame.pyramid.invalidate();
+        &mut frame.picture
     }
 
     /// Pre-analyse the written next frame against the reference `link`
     /// names, before the rest of its analysis (frame hold decides from it
     /// whether to analyse and code the frame at all; [`Analyzer::next_pre`]).
     /// The frame's analysis against the same reference reuses it, so this
-    /// costs nothing extra.
+    /// costs nothing extra. It also fills the frame's half-resolution level
+    /// unless the current search settings reuse HME seeds for `link`, so
+    /// set the frame's search settings first.
     pub fn pre_analyze_next(&mut self, link: FrameLink) {
         self.pending = None;
         let pre = self.next_frame_pre(link, &mut NoTimer);
@@ -415,14 +417,35 @@ impl Analyzer {
         {
             return pending.pre;
         }
-        let dsp = &self.dsp;
-        let next = &mut self.frames[self.next].picture;
-        timed(timer, Stage::Ingest, || next.extend_borders());
-        let prev = self.slots[link.reference.slot].map(|i| &self.frames[i].picture);
+        let builds_pyramid = !self.reuses_hme_seeds(link);
         let noise_hint = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        let dsp = &self.dsp;
+        let reference = self.slots[link.reference.slot];
+        // The reference is never the frame being written (`next` is free).
+        let (next, prev) = match reference {
+            Some(i) => {
+                let [next, prev] = self
+                    .frames
+                    .get_disjoint_mut([self.next, i])
+                    .expect("the next frame is not a reference");
+                (next, Some(&prev.picture))
+            }
+            None => (&mut self.frames[self.next], None),
+        };
+        timed(timer, Stage::Ingest, || next.picture.extend_borders());
+        let half = builds_pyramid.then(|| next.pyramid.half_to_fill());
         timed(timer, Stage::PreAnalysis, || {
-            preanalysis::analyze(dsp, &self.frames[self.next].picture, prev, noise_hint)
+            preanalysis::analyze(dsp, &next.picture, prev, noise_hint, half)
         })
+    }
+
+    /// Whether a frame analysed against `link` centres its search on the
+    /// previous frame's HME vectors instead of searching its own levels
+    /// (`SearchConfig::hme_from_seed`), so builds no pyramid.
+    fn reuses_hme_seeds(&self, link: FrameLink) -> bool {
+        self.search.hme_from_seed
+            && link.refresh == SlotMask::NONE
+            && self.last.as_ref().is_some_and(|l| l.motion.is_some())
     }
 
     /// The written next frame's pre-analysis, after
@@ -444,9 +467,7 @@ impl Analyzer {
     /// coded as a key frame (a scene cut) refreshes every slot.
     pub fn refresh_current(&mut self, refresh: SlotMask) {
         // A reference needs its levels: later frames search against them.
-        if !self.frames[self.current].pyramid_built {
-            self.frames[self.current].build_pyramid(&self.dsp);
-        }
+        self.frames[self.current].build_pyramid(&self.dsp);
         let slot_count = self.frames.len() - 1;
         for (slot, held) in self.slots.iter_mut().enumerate().take(slot_count) {
             if refresh.contains(slot) {
@@ -498,11 +519,8 @@ impl Analyzer {
         let dsp = &self.dsp;
         // Only the HME search reads a frame's own levels, and later frames
         // read only references' levels.
-        let seeded = self.search.hme_from_seed
-            && link.refresh == SlotMask::NONE
-            && self.last.as_ref().is_some_and(|l| l.motion.is_some());
+        let seeded = self.reuses_hme_seeds(link);
         let frame = &mut self.frames[index];
-        frame.pyramid_built = false;
         if !seeded {
             timed(timer, Stage::Pyramid, || frame.build_pyramid(dsp));
         }
@@ -511,7 +529,7 @@ impl Analyzer {
         if self.search.hme_level1 {
             let prev = self.slots[link.reference.slot];
             for i in [Some(index), prev].into_iter().flatten() {
-                if self.frames[i].pyramid_built {
+                if self.frames[i].pyramid.is_built() {
                     self.frames[i].pyramid.ensure_half_border();
                 }
             }

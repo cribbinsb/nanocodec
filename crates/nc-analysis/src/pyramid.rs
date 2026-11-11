@@ -24,6 +24,16 @@ pub struct Pyramid {
     quarter: Plane,
     /// Whether `half`'s border holds the current level's edge samples.
     half_border: bool,
+    /// Levels holding the current frame's samples.
+    built: Levels,
+}
+
+/// How much of a [`Pyramid`] holds the current frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Levels {
+    None,
+    Half,
+    Both,
 }
 
 impl Pyramid {
@@ -38,25 +48,53 @@ impl Pyramid {
             half: Plane::new(width / 2, height / 2, LEVEL_BORDER)?,
             quarter: Plane::new(width / 4, height / 4, LEVEL_BORDER)?,
             half_border: false,
+            built: Levels::None,
         })
     }
 
-    /// Rebuild every level from `luma` and extend the quarter level's
-    /// border (the half level's waits for [`Self::ensure_half_border`]).
+    /// Forget the levels: `luma` holds a new frame.
+    pub fn invalidate(&mut self) {
+        self.built = Levels::None;
+    }
+
+    /// Whether every level holds the current frame.
+    #[must_use]
+    pub fn is_built(&self) -> bool {
+        self.built == Levels::Both
+    }
+
+    /// The half level, for the caller to fill now with the 2x box means of
+    /// this frame's luma (as `downscale_2x` would; pre-analysis does, a
+    /// strip at a time), after which it counts as built.
+    pub fn half_to_fill(&mut self) -> &mut Plane {
+        self.half_border = false;
+        self.built = Levels::Half;
+        &mut self.half
+    }
+
+    /// Build every level from `luma` not yet holding this frame and extend
+    /// the quarter level's border (the half level's waits for
+    /// [`Self::ensure_half_border`]).
     ///
     /// # Panics
     ///
     /// If `luma` is not the size this pyramid was created for.
     pub fn build(&mut self, dsp: &Dsp, luma: &Plane) {
-        assert_eq!(
-            (luma.width() / 2, luma.height() / 2),
-            (self.half.width(), self.half.height()),
-            "pyramid built from a plane of a different size"
-        );
-        dsp.downscale_2x(&luma.view(), &mut self.half.view_mut());
-        self.half_border = false;
+        if self.built == Levels::Both {
+            return;
+        }
+        if self.built == Levels::None {
+            assert_eq!(
+                (luma.width() / 2, luma.height() / 2),
+                (self.half.width(), self.half.height()),
+                "pyramid built from a plane of a different size"
+            );
+            dsp.downscale_2x(&luma.view(), &mut self.half.view_mut());
+            self.half_border = false;
+        }
         dsp.downscale_2x(&self.half.view(), &mut self.quarter.view_mut());
         self.quarter.extend_borders();
+        self.built = Levels::Both;
     }
 
     /// Extend the half level's border, if this build has not yet: before a
@@ -102,6 +140,7 @@ mod tests {
         }
         let mut p = Pyramid::new(16, 16).unwrap();
         p.build(&Dsp::new(), &luma);
+        assert!(p.is_built());
         assert_eq!(p.half().view().row(0), &[0, 0, 0, 0, 200, 200, 200, 200]);
         assert_eq!(p.quarter().view().row(1), &[0, 0, 200, 200]);
     }

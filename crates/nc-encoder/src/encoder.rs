@@ -1608,11 +1608,21 @@ impl<B: CodecBackend> Encoder<B> {
         if self.hold.is_none() || waiting || self.next_index == 0 {
             return false;
         }
-        let link = self.structure.peek(self.next_index, false).link();
+        let planned = self.structure.peek(self.next_index, false);
+        let link = planned.link();
         let steps = (
             self.reuse_sample_step(),
             self.sample_step(self.last_quantizer),
         );
+        let mut analyzer = self.analyzer.take();
+        if let Some(a) = analyzer.as_mut() {
+            // The search settings of the frame's expected role, so its
+            // pre-analysis builds the half-resolution level only when its
+            // search will read it (`Analyzer::pre_analyze_next`); the frame's
+            // own analysis applies its final role.
+            self.apply_search_role(a, self.next_index, &planned, false);
+        }
+        self.analyzer = analyzer;
         let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.analyzer.as_mut()) else {
             return false;
         };

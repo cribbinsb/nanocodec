@@ -23,7 +23,7 @@
 //! global lighting or exposure jumps (IR day/night switching, auto-exposure)
 //! by comparing consecutive frames. Live camera input has no scene cuts.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{Dsp, Moments};
 
 use crate::grid::Grid;
@@ -177,7 +177,11 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
 
 /// Analyse `cur` against `prev` (the previous source frame, if any).
 /// `noise_sigma` (the running estimate from `noise`) sets the static
-/// thresholds.
+/// thresholds. With `half_level` (the frame's half-resolution pyramid level),
+/// each luma block row is also downscaled into it right after its moments,
+/// while it is in cache: on the Cortex-A78 a separate pass re-read the
+/// whole luma plane from memory (Jetson bench, crowd 720p: moments plus
+/// downscale 74 -> 47 ns per macroblock).
 ///
 /// Both pictures must have borders of at least one block, so blocks that
 /// overhang the right or bottom edge read replicated samples.
@@ -188,7 +192,13 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
 /// rows' luma is still in cache. The output grid is filled in place, row by
 /// row.
 #[must_use]
-pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f32) -> PreAnalysis {
+pub fn analyze(
+    dsp: &Dsp,
+    cur: &Picture,
+    prev: Option<&Picture>,
+    noise_sigma: f32,
+    mut half_level: Option<&mut Plane>,
+) -> PreAnalysis {
     let cols = cur.width().div_ceil(BLOCK);
     let rows = cur.height().div_ceil(BLOCK);
     let limits = StaticLimits::for_noise(noise_sigma);
@@ -209,6 +219,9 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
             let row = CHROMA_PAIR * strip + half;
             let luma = luma_row(cur, row, cols);
             dsp.moments_8x8_row(&luma, &mut moments);
+            if let Some(level) = half_level.as_deref_mut() {
+                downscale_block_row(dsp, &luma, row, level);
+            }
             let Some(prev) = prev else {
                 for (stats, m) in out.iter_mut().zip(&moments) {
                     *stats = block_stats(*m, None, false);
@@ -231,8 +244,11 @@ pub fn analyze(dsp: &Dsp, cur: &Picture, prev: Option<&Picture>, noise_sigma: f3
                     let q = CHROMA_PAIR * half + i;
                     let sad = quad[0] + quad[1] + quad[2] + quad[3];
                     let busiest = quad[0].max(quad[1]).max(quad[2]).max(quad[3]);
+                    // Both tests, without a branch: the first alone
+                    // mispredicted on about one block in four (callgrind
+                    // branch simulation, crowd 720p).
                     let is_static =
-                        sad <= limits.block && busiest.max(u[q]).max(v[q]) <= limits.sub_block;
+                        (sad <= limits.block) & (busiest.max(u[q]).max(v[q]) <= limits.sub_block);
                     static_count += usize::from(is_static);
                     *stats = block_stats(*m, Some(sad), is_static);
                     luma_sum += u64::from(stats.mean);
@@ -270,6 +286,25 @@ fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
         .plane(PlaneIndex::Y)
         .region(0, (row * BLOCK) as isize, cols * BLOCK, BLOCK)
         .expect("block row inside padded plane")
+}
+
+/// Downscale luma block row `row` (`luma`, its 8 rows) into its 4 rows of
+/// the half-resolution level `half` (fewer at the level's bottom edge).
+fn downscale_block_row(dsp: &Dsp, luma: &PlaneView<'_>, row: usize, half: &mut Plane) {
+    let top = row * BLOCK / 2;
+    let rows = (BLOCK / 2).min(half.height().saturating_sub(top));
+    if rows == 0 {
+        return;
+    }
+    let width = half.width();
+    let source = luma
+        .sub_view(0, 0, 2 * width, 2 * rows)
+        .expect("a block row covers its half-resolution rows");
+    let mut view = half.view_mut();
+    let mut out = view
+        .sub_view_mut(0, top, width, rows)
+        .expect("rows inside the half level");
+    dsp.downscale_2x(&source, &mut out);
 }
 
 /// The 4x4 quadrant SADs (U into `out[0]`, V into `out[1]`) of every 8x8
@@ -333,7 +368,7 @@ mod tests {
                 v.row_mut(y)[16..20].fill(255);
             }
         }
-        let first = analyze(&dsp, &a, None, 0.0);
+        let first = analyze(&dsp, &a, None, 0.0, None);
         assert!(
             first
                 .blocks
@@ -342,11 +377,11 @@ mod tests {
                 .all(|s| s.sad_prev.is_none() && !s.is_static)
         );
 
-        let same = analyze(&dsp, &a, Some(&a), 0.0);
+        let same = analyze(&dsp, &a, Some(&a), 0.0, None);
         assert!(same.blocks.cells().iter().all(|s| s.is_static));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
-        let changed = analyze(&dsp, &b, Some(&a), 0.0);
+        let changed = analyze(&dsp, &b, Some(&a), 0.0, None);
         assert!(!changed.blocks.get(2, 1).is_static);
         assert!(changed.blocks.get(3, 1).is_static);
     }
@@ -355,7 +390,7 @@ mod tests {
     fn luma_energy_matches_the_variance_kernel() {
         let dsp = Dsp::new();
         let picture = textured(64, 32, 5);
-        let pre = analyze(&dsp, &picture, None, 0.0);
+        let pre = analyze(&dsp, &picture, None, 0.0, None);
         let zeros = [0u8; 32 * 32];
         for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (32, 0, 5)] {
             let n = 1usize << log2_size;
@@ -377,9 +412,9 @@ mod tests {
     #[test]
     fn a_duplicated_frame_repeats_and_a_moved_one_does_not() {
         let dsp = Dsp::new();
-        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0);
-        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0);
-        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0);
+        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None);
+        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None);
+        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None);
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
     }

@@ -17,10 +17,46 @@ pyramid, still, noise), partly by measuring at lower resolution.
 x86 (callgrind, 30 f): pre-analysis is 7.3% of h264-faster instructions,
 the per-block loop alone 2.9% (~65 instructions per 8x8 block).
 
+## What the change check costs (owner question: why do even rows save so little?)
+
+Jetson bench (`preanalysis::analyze` and its kernels alone over 60 real
+crowd 720p frames, ns per macroblock; x 1.56 for cycles) plus x86
+callgrind with cache and branch simulation:
+
+| piece | Jetson c/MB | bound by | evidence |
+|---|---|---|---|
+| current luma stream (first read, in the moments pass) | ~55 | memory | x86: one L1 miss per cache line exactly; kernel variants no faster |
+| previous luma stream (the luma SADs) | ~59 | memory | SAD alone 76 ns real vs 40 with prev = cur |
+| chroma, both frames (4 streams) | ~50 | memory | 32 ns real, 23 with prev = cur |
+| SAD / moments arithmetic | <10 | - | udot, zipped stores, 4 chains, prefetch: all within 2 ns |
+| per-block loop (stats, static test, 16-byte stores) | ~80 | compute, IPC ~2 | 66 x86 instructions per 8x8 block; 0.27 mispredicts per block |
+| grid zeroing per frame | 0 | - | push instead of zeroing: no change |
+| pyramid downscale re-reading the current luma | 30-50 | memory | 39 ns alone; 11 ns when run per strip after the moments |
+
+Rows are visited in order (8-row strips, blocks left to right), so
+locality is as good as a separate pass gets: the cost is that every
+stage streams whole frames from memory. Even rows halve only the
+previous frame's luma (the moments still read every current row), about
+a quarter of the change check, and the static decisions they change cost
+coding time back. Still recomputed elsewhere: the motion search's
+zero-vector SAD per 64x64 (`sad_wide::<64>` on even rows, ~1.1% of
+h264-faster) and its zero-vector grid for static SBs (~1%) re-read both
+frames for what the pre-analysis 8x8 SADs hold exactly; using those is a
+behaviour change (exact SADs instead of even-row estimates), the next
+lever.
+
 ## Landed
 
 - Dot-product NEON moments (`nc-dsp/src/sample/neon_dotprod.rs`): moments
   83 -> ~55 c/MB, h264-faster -2.9% cycles, identical streams.
+- The half pyramid level is downscaled per luma block row inside
+  pre-analysis, right after the row's moments (`Pyramid::half_to_fill`),
+  for frames whose search reads it; the encoder applies the frame's search
+  role before the frame-hold pre-analysis so that is known. Jetson (3
+  runs each): downscale -15/-17/-26 c/MB, total h264-faster -0.8%,
+  Fastest -0.8%, Default -0.5%; x86 within 0.1%; identical streams.
+- Branch-free static test: x86 pre-analysis loop -7% instructions, Jetson
+  bench -5.5 ns/MB (~0.3%); identical streams.
 
 ## Tried and dropped (each per-stage number is ±10 c/MB sampling noise)
 
