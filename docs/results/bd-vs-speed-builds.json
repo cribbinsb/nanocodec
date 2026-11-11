@@ -15,11 +15,13 @@
   "nanocodec-vvc": "a33c299d",
   "nanocodec-vvc@vvc-fast": "a33c299d",
   "nanocodec-av1@av1-faster": "a33c299d",
-  "nanocodec-hevc@hevc-faster": "a33c299d"
+  "nanocodec-hevc@hevc-faster": "a33c299d",
+  "nanocodec-h264@h264-fastest": "5bd4238e"
  },
  "builds": {
   "730e4e16": "730e4e16",
-  "a33c299d": "a33c299d"
+  "a33c299d": "a33c299d",
+  "5bd4238e": "5bd4238e"
  },
  "tools": {
   "x264": "0.165",

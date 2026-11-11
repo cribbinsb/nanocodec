@@ -14,8 +14,10 @@ CBR 600). On the rotating pool (2026-11-11 draw, vs h264-faster, k 0.6,
 dCPU -9.0%): L1 J +0.71% [-0.62, +1.56] (n 24), L2 +1.53% [+0.44, +2.60]
 (n 48), L3 +0.95% [-0.04, +1.96] (n 127, L2+L3): AMBIGUOUS, i.e. about as
 much compression lost as k 0.6 credits the time saved (quality about +6.5%,
-worst class lowlight +8.8%); `screens/pool_s4.log`. Chart BD vs x264
-medium: see the chart refresh. Every further cut found costs far more compression than its speed
+worst class lowlight +8.8%); `screens/pool_s4.log`. Chart (refresh at
+5bd4238e, low rungs included): BD-J -1.0% vs x264 medium (h264-faster
+-4.5%; +5.0% direct), Jetson 144.0 fps, x86 321.9 fps (h264-faster 128.8 /
+247.2): Pareto on both charts, x264 ultrafast (190.5 / 525.8) stays on them. Every further cut found costs far more compression than its speed
 is worth, and the fastest bundle measured (167 fps) is still below
 ultrafast's 190. Worktree `~/nanocodec-data/worktrees/h264-fastest`, data
 `~/nanocodec-data/work/h264-fastest/` (PC and Jetson).

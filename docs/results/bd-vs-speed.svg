@@ -40,11 +40,12 @@
 <text x="902.5" y="756" text-anchor="middle" fill="#52514e">200</text>
 <text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">single-thread encode fps, 720p, one Jetson Orin Nano core (log scale; faster →)</text>
 <text transform="translate(18,390.0) rotate(-90)" text-anchor="middle" fill="#0b0b0b">BD-rate vs x264 medium (J composite; lower is better)</text>
-<polyline points="891.2,197.2 799.5,423.3 756.6,473.7 687.8,602.2 674.9,603.8 659.1,626.0 620.6,627.7 563.5,654.4 515.7,661.9 465.8,678.8" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="891.2,197.2 825.6,405.0 799.5,423.3 756.6,473.7 687.8,602.2 674.9,603.8 659.1,626.0 620.6,627.7 563.5,654.4 515.7,661.9 465.8,678.8" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <line x1="430.6" x2="430.6" y1="400.0" y2="400.0" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="683.4" x2="683.4" y1="627.2" y2="436.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="756.6" x2="756.6" y1="613.4" y2="400.8" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="799.5" x2="799.5" y1="600.8" y2="330.0" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="825.6" x2="825.6" y1="578.9" y2="312.5" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="563.5" x2="563.5" y1="684.7" y2="618.9" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="659.1" x2="659.1" y1="656.0" y2="589.7" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="687.8" x2="687.8" y1="635.4" y2="557.9" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
@@ -78,7 +79,10 @@
 <g><title>H.264 Fast: BD-J -14.2%, BD-PSNR -16.0%, BD-VMAF v1 -25.4%, 107.2 fps, 4.02× x264 medium</title><circle cx="756.6" cy="473.7" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
 <text x="766.6" y="477.7" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fast</text>
 <g><title>H.264 Faster: BD-J -4.5%, BD-PSNR -7.3%, BD-VMAF v1 -16.1%, 128.8 fps, 4.83× x264 medium</title><circle cx="799.5" cy="423.3" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="809.5" y="427.3" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Faster</text>
+<line x1="799.5" y1="431.3" x2="831.5" y2="471.3" stroke="#52514e" stroke-width="0.75"/>
+<text x="831.5" y="483.3" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Faster</text>
+<g><title>H.264 Fastest: BD-J -1.0%, BD-PSNR -3.2%, BD-VMAF v1 -12.7%, 144.0 fps, 5.40× x264 medium</title><circle cx="825.6" cy="405.0" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="835.6" y="423.0" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fastest</text>
 <g><title>HEVC: BD-J -48.8%, BD-PSNR -49.5%, BD-VMAF v1 -55.2%, 47.0 fps, 1.76× x264 medium</title><circle cx="563.5" cy="654.4" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
 <line x1="563.5" y1="662.4" x2="547.5" y2="674.4" stroke="#52514e" stroke-width="0.75"/>
 <text x="547.5" y="686.4" text-anchor="end" fill="#0b0b0b" font-weight="600">HEVC</text>
@@ -165,5 +169,5 @@
 <line x1="707" x2="733" y1="798" y2="798" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <text x="739" y="802" fill="#0b0b0b">Pareto front</text>
 <text x="70" y="824" fill="#52514e">Bars: interquartile range of per-clip BD. Every point is averaged over the same clips (see the table for excluded clips). Hollow: flagged.</text>
-<text x="990" y="842" font-size="10" text-anchor="end" fill="#52514e">Updated 2026-11-11, build 730e4e16 (H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9, VP9 Fast, AV2, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster: a33c299d)</text>
+<text x="990" y="842" font-size="10" text-anchor="end" fill="#52514e">Updated 2026-11-11, build 730e4e16 (H.264 Fastest: 5bd4238e; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9, VP9 Fast, AV2, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster: a33c299d)</text>
 </svg>

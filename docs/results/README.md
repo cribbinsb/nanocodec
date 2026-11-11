@@ -34,6 +34,7 @@ MS-SSIM.
 | H.264 | Default | −19.6% | 78 | 160 | −30.7% vs openh264; −26.0% vs x264 `veryfast` |
 | H.264 | Fast | −14.2% | 107 | 209 | −23.9% vs openh264; −21.2% vs x264 `veryfast`; +8.0% vs H.264 Default |
 | H.264 | Faster | −4.5% | 129 | 247 | −36.9% vs x264 `ultrafast`; +13.2% vs H.264 Fast |
+| H.264 | Fastest | −1.0% | 144 | 322 | −33.9% vs x264 `ultrafast`; +5.0% vs H.264 Faster |
 | HEVC | Default | −48.8% | 47 | 93 | −16.0% vs x265 `medium`; −24.0% vs SVT-AV1 M12 `--rtc` |
 | HEVC | Fast | −43.4% | 71 | 135 | −9.7% vs x265 `superfast`; +13.4% vs HEVC Default |
 | HEVC | Faster | −38.8% | 80 | 150 | −10.6% vs SVT-AV1 M13 `--rtc`; +10.2% vs HEVC Fast |
