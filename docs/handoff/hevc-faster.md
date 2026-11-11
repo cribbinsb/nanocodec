@@ -139,6 +139,77 @@ early-merge and half-sample levers that would reach -15% cost 1.5-3x that.
   6.88 / 8.54): x86 lowlight and crowd gained only 5% against the -16%
   callgrind predicted, so x86 wall time stays 6% short of M13.
 
+## Round 2 (hevc-faster2 agent, 2026-11-11 evening)
+
+Goal: a robust margin over M13 on the Jetson (>= 85 fps) at BD-J <= -36%.
+Worktree `~/nanocodec-data/worktrees/hevc-faster2`, data
+`~/nanocodec-data/work/hevc-faster2/` (host and Jetson; `scr.sh` now runs
+the pool levels, `runq.sh` queues them, `jcbr.py` / `prof.sh` as above).
+
+Exact (landed, byte-identical): the low-frequency forward's exact column
+pass computes only the kept outputs (9b5bb36a), and a single-level block
+skips the isolated-ones shave (a4fd7d66). Together Jetson -1.7%
+(13.11 -> 12.89 ms), x86 instructions -0.9%. Storing only the kept row
+outputs too gained nothing on the Jetson and cost +1.9% x86 instructions.
+
+Levers vs round 1 (pool L1 draw of 2026-11-11, 24 clips, J_real k 0 /
+Jetson CPU, CBR 600 chart clips):
+
+| lever | J_real | Jetson |
+|---|---|---|
+| `nonbase.hevc.pre_transform_zero_scale` 4 | -0.3 | -1.9% |
+| `analysis.window_exit_sad_per_pixel` 2 | +0.6 | -0.7% |
+| `hevc.max_transform_log2` 4 | +3.9 (bodycam +7.3, pan +6.8) | -4.9% |
+| `nonbase.analysis.window_half_width` 1 | +1.5 | -1.4% |
+| `decision.subpel_half_only` 1 | +1.8 | -0.6% |
+| `planner.inter_min_log2` 5 | +2.7 (crowd +7.6, drone +7.7) | -3.3% |
+| `nonbase.hevc.early_merge_lambdas` 0.1 | +3.6 | -2.8% |
+| HME trio + window exit 2 + non-base window 1 | +5.2 | -3.7% |
+| `nonbase.analysis.hme_from_seed` 1 + non-base window 1 | +8.6 (bodycam +23.6) | -4.2% |
+| `hevc.partial_forward` 2 | | +3.3% (slower) |
+| `nonbase.decision.subpel_half_only` 1 | | +0.3% |
+| `analysis.mixed_motion` 0 | | -0.1% |
+
+**Round 2 bundle** (adopted): `hevc.max_transform_log2` 4 +
+`nonbase.hevc.pre_transform_zero_scale` 4: J_real +3.9% (L1), Jetson
+-7.0%, x86 instructions -3.5%; long GOP constant loss, no drift.
+
+**L1-L3 pool screen of the bundle** (2026-11-11 draw): quality J_real
++3.8% (L2+L3 pooled, n 127: PSNR-YUV +4.7, VMAF v1 +3.9, MS-SSIM +1.8,
+worst-1% PSNR-Y +1.2; bodycam +7.8, pan +6.7, crowd +0.8, lowlight +1.2,
+static +0.8); with the CPU change folded in (k 0.6, dCPU -5.8% = Jetson and
+x86 weighted 2:1) J +0.22% [-0.60, +1.14], AMBIGUOUS: a move along the
+speed-quality line, which is the Faster preset's job. Expected chart point:
+BD-J about -36.5..-37%, Jetson ~87 fps.
+
+### x86 against M13 (round 2)
+
+Per-stage x86 instructions per frame (callgrind, 150 f, CBR 600; Faster at
+dd3fcdba / M13 at the chart QP; `stagecmp.py`, now with `--auto=no`, which
+had double-counted inlined source lines):
+
+| stage | lowlight | crowd | bodycam |
+|---|---|---|---|
+| loop filters | 4.4 / 2.5 | 5.8 / 4.5 | 7.8 / 8.6 |
+| entropy coding | 2.9 / 2.6 | 2.6 / 2.6 | 3.4 / 2.6 |
+| pre-analysis | 2.7 / 0.9 | 2.7 / 0.9 | 2.5 / 0.9 |
+| HME + full-pel ME | 2.0 / 1.4 | 3.7 / 2.2 | 7.8 / 4.1 |
+| planner | 2.4 / 4.4 | 3.8 / 7.0 | 4.7 / 8.1 |
+| forward transform + quant | 4.0 / 5.7 | 5.1 / 7.3 | 9.9 / 11.3 |
+| MC / prediction | 3.6 / 1.7 | 3.5 / 3.5 | 3.8 / 3.3 |
+| block / frame control | 7.1 / 0.2 | 7.9 / 0.4 | 8.7 / 0.4 |
+| total | 36.9 / 26.4 | 45.0 / 39.7 | 60.6 / 51.6 |
+
+The gap is per-block glue (`code_residual`, views and range checks,
+`Grid::available`), pre-analysis and motion search. Landed, exact: deblocking
+sample access checked once per edge (-1.8%; the per-sample index and slice
+checks cost more than the filter) and prediction copies through
+`nc_dsp::copy_square` (-1.4%). Tried, not landed: AVX2 16-bit packed staged
+rows (-0.5% instructions, wall time within noise) and the fused
+`Dsp::reconstruct_i32` in place of HEVC's reconstruct (+0.2%).
+x86 wall (reserved cores, best of 5, 150 f CBR 600): round 1 145.2 fps,
+round 1 + exact 149.8, + bundle 159.6 (M12 154, M13 171 on the chart).
+
 ## Next steps
 
 - x86 is the tight side (M13 runs 1.4-1.9x fewer instructions than Fast).

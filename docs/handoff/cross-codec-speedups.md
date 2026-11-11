@@ -23,6 +23,8 @@ already has it), **already** (the codec already works this way), **applies**
 | Low-frequency forward transform (AV1 83b22efa; a lever, not exact) | n/a: transforms ≤ 8x8 | tried, failed VAL, removed | origin (`av1.partial_forward`) | has it (`vp9.partial_forward`, vp9-fast) | not tried | tried, failed VAL, removed |
 | Low-frequency forward's exact column pass computes only the kept outputs (HEVC 9b5bb36a; Jetson HEVC Faster -0.9 %, bodycam -1.3 %) | n/a: no low-frequency forward | origin | already: `forward_low` columns keep `KEEP` outputs | applies, small: `vp9.partial_forward` (vp9-fast), not measured | n/a: no low-frequency forward | n/a: removed |
 | No isolated-ones shave for a single-level block (HEVC a4fd7d66; x86 HEVC Faster -0.6 %) | n/a: no shave | origin | n/a: no shave (trellis) | applies, small: `coeff::shave_isolated_ones` has no level count at its call; `last_two_nonzero` already stops at the first two | n/a: no shave | n/a: no shave |
+| Deblocking sample access checked once per edge (nc-dsp `deblock::samples`, d399843d; HEVC Faster x86 -1.8 %) | not checked: `h264_bytes` has its own access | origin | not checked: `av1_packed` has its own access | not checked | not checked | shared for chroma (`chroma_edge`); luma `inplace` already checks once |
+| Prediction copies through `nc_dsp::copy_square` (HEVC 13ff4b38; x86 -1.4 %) | not checked | origin | not checked | not checked | not checked | not checked |
 
 Measurement: x86 callgrind, 720p, 20 frames, CBR 600 kbps, 1 s buffer,
 intra period 300, `crowd_mot17_09` (and `bodycam_bc1` where given); streams
