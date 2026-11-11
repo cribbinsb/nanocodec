@@ -77,6 +77,34 @@ Fast pinned 0, still-leaf prototype), `wip-relq-mapping.patch`
 AV1's `ac_qlookup`, max error 3.6 qindex; alone +0.4% at fixed QP because
 the split bias and SVT weighting were tuned on the raw scale).
 
+### Per-leaf cost for the planner, then the gate again (2026-11-11)
+
+AV2 reported no per-leaf cost to the planner (as AV1 before 6e20dae5).
+Built (patch `work/av2-gap/wip-av2-leaf-bits.patch`, not landed):
+`BlockCoder::cheapest_leaf_bits` = `is_inter` 1 + `skip_txfm` 1 (non-skip-
+mode contexts) + `mv_refs::cheapest_reuse_bits` (GLOBALMV, or NEARMV with
+DRL 0), each at its cheapest context under the live CDFs, returned by
+`planner_leaf_bits`. x86 callgrind (crowd_mot17_09 CBR 600, 31 f) -0.5%.
+J_real k 0.1 against a654b8de:
+
+| candidate | TRAIN | VAL |
+|---|---|---|
+| leaf cost alone | **-0.5% BETTER** (full -0.3 / low -0.7, bodycam -1.3/-1.6) | val-proxy-5 -0.5%; all 11: **+0.0% WORSE** (static +1.5, lowlight +0.5, crowd +0.4; pan -0.7) |
+| leaf cost + gate 0.8 | -0.5% WORSE (texture low +5.8 guard; proxy-6 -1.6) | - |
+| leaf cost + gate 0.5 | **-0.8% BETTER** (full -1.0 / low -0.7, every class better, pulse -0.08 dB) | val-proxy-5 **-0.2% WORSE**: bodycam_airport +3.8 / +4.0 (guard); pan -2.6, lowlight -2.5, crowd -1.7 |
+
+The leaf cost fixes homes390 (fixed QP with gate 0.8: +8.9% -> -1.8%)
+but not bodycam_airport. Airport sits at very fine quantizers on every rung
+(P qindex 73-110 at 600-150 kbps) and loses 0.06-0.09 dB Y with the gate at
+each, with or without the leaf cost; keeping removal on superblocks with a
+small 32x32 motion error (SAD per sample < 0.25 or 0.4; airport's median is
+0.14, lowlight's 0.42) did not help, so the loss is in its moving
+superblocks. Meanwhile lowlight_pp22_049 gains +0.70 dB Y at 1015 kbps from
+the gate (q ~105). Neither the quantizer nor the motion statistics the
+planner has separate the two. The remaining lead is what the planner does
+not price: four children reuse no vector of their parent, so each would pay
+a NEWMV in real coding, while the leaf cost assumes the cheapest reuse.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate
