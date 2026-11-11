@@ -238,6 +238,31 @@ Crop sheets, frame 150 at 100 kbps (source, then 360p up and 720p per codec):
 `~/nanocodec-data/work/res-indep/cmp/morning-{food-market,park-joy,crowd-run}-100.png`.
 Rows: `~/nanocodec-data/work/res-indep/exp/<clip>-<kbps>-[<codec>-]H{360,720}/row.json`.
 
+## Conclusion: seam refresh, low-frequency correction and OBMC (closed 2026-11-11)
+
+Tried at head 902ba871 on 720p AV1, 100 kbps, CrowdRun and FoodMarket. All
+streams decode bit-exactly in dav1d, aomdec and our decoder.
+
+- **Zero-coefficient seam refresh** (seam-all): smoother, but every metric is
+  lower (CrowdRun 20.37/.614 → 20.28/.603 PSNR-Y/MS-SSIM; FoodMarket VMAF v1
+  22.9 → 17.4). It costs +37% instructions on crowd and +45% on static,
+  because its detector runs on every skipped block.
+- **RD-priced low-frequency correction** (lfs-w1): at head it almost never
+  pays, so the output is unchanged.
+- **Search-free OBMC** (32x32 and larger, neighbour vectors 1–16 px apart):
+  every metric lower (FoodMarket 26.95 → 26.70 dB, VMAF −4.6). The k 0.1
+  screen gave `J_real` +2.8% with three guards tripped. It costs +5.2%
+  instructions where it fires and +1.0% where it rarely does.
+
+Mark's verdict on the labelled sheets: all variants are quite blocky, none
+is obviously better than the baseline, and 360p upscaled is still the
+best-looking at 100 kbps. The line is closed.
+
+Kept in `~/nanocodec-data/work/res-indep/`:
+- `obmc-search-free.patch`
+- `exp-hooks6.patch` (seam hooks)
+- `cmp/sheet-{crowd-run,food-market}-100.png` and their `.key.txt` files
+
 ## Parked for Mark's eye: inherited-seam experiments (not landed)
 
 Experiment tree `~/nanocodec-data/worktrees/res-indep-exp` (env-gated in
