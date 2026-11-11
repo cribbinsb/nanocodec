@@ -296,11 +296,35 @@ So CCSO stays off: it is an MSE tool worth about what the oracle says, and
 MS-SSIM pays for it. The filter is scalar (no nc-dsp kernel) until a
 default uses it.
 
-Next: GDF has the largest oracle gain (about 1% PSNR-Y) but a heavy
-per-sample cost (22 inputs × 3 weights of trained tables per sample);
-Wiener-NS is AVM's ALF counterpart. Measure MS-SSIM in the oracle before
-building either: the VVC gap is MS-SSIM, and none of these filters alone
-reaches 2.6%.
+**Oracle with the J_real metrics** (`work/av2-ahead/lr/oracle_j.py`:
+avmenc speed 6, 4 f, QP 150/170/190/210, each tool alone vs all off; the
+shared gate decodes with avmdec + dav2d into a MetricSession, PSNR-YUV,
+VMAF v1, MS-SSIM on every frame; points cached in `lr/pts/`; log
+`lr/oraclej1.log`), six clips, one per class, class-balanced BD:
+
+| tool | J | PSNR-YUV | VMAF v1 | MS-SSIM | per clip J |
+|---|---|---|---|---|---|
+| CCSO | **-2.84%** | -3.04% | -5.11% | -0.37% | crowd -1.8, pan -3.9, static -1.5, bodycam -1.0, lowlight -1.5, texture -7.3 |
+| GDF | -1.73% | -0.91% | -3.43% | -0.85% | -1.3, -1.8, -2.3, -2.0, -1.1, -2.0 |
+
+(Wiener-NS -0.5% and PC-Wiener -0.1% PSNR-Y at speed 4, above; not rerun.)
+
+Reading: AVM's CCSO gain is mostly chroma (PSNR-YUV and VMAF v1, whose
+chroma feature responds; MS-SSIM is luma and barely moves), and AVM's
+baseline codes chroma at luma's qindex, where our Default already codes it
+16-28 finer, so part of it overlaps what our chroma offsets took. Still,
+our search reaches +0.5% where AVM's reaches -2.8%: AVM searches bands,
+band-only mode, all supports and scales per plane, and refilters. GDF
+passes the 1.5% bar only just, its MS-SSIM gain is small, and it costs
+about 100 multiply-adds per luma sample (22 inputs × 3 weights from
+trained tables, plus classification): roughly 10% of our encoder's
+instructions even with SIMD, which nothing in sight wins back. Not built.
+
+Decision (coordinator, 2026-11-11): AV2 Default is close enough to VVC on
+the chart (-53.0% vs -53.4% BD-J vs x264); stop here. If the AV2 gap
+reopens, the cheap lever is CCSO's search (bands and band-only chroma,
+scale 1-3 offsets, all seven supports), measured against our tuned chroma,
+not GDF.
 
 ## Diagnosis (2026-11-08)
 
