@@ -390,7 +390,20 @@ the same upstream): H.264 J_real -0.0% (TRAIN 18, no guard, pulse -0.04 dB:
 BETTER); AV1 -0.6% (TRAIN 18, no guard, pulse -0.06 dB: BETTER); VP9
 -0.4% (no guard, pulse -0.04 dB: BETTER); HEVC +0.1% without CPU credit
 (WORSE, no guard; pan +0.4%), -0.1% with its x86 dCPU -1.8% (BETTER, pulse
--0.01 dB). x86 callgrind round 2 vs round 1:
+-0.01 dB). `Dsp::sse_8x8_row` passes checkasm on AVX2, NEON (Jetson) and
+SIMD128 under node (plain and relaxed SIMD, 1,187,420 cases each).
+
+Copy reports for AV1 (`CodecBackend::copied_reference`): it records the
+last block coded at zero motion with no luma residual and no transform
+tree. Streams change a little (TRAIN J_real +0.0%, no guard; -0.0% with
+its x86 dCPU -0.13%: BETTER, pulse +0.01 dB); x86 -0.04..-0.28%, Jetson
+av1-fast `crowd_mot17_09` instructions -0.14%, cycles -0.48%. The same
+report for HEVC (from its deblocking grid) left every stream identical and
+gained nothing (Jetson +0.04% instructions), so HEVC keeps the default.
+VP9 (high-precision vector refinement after the decision), AV2 (its own
+block coder) and VVC (no block quantizers; ALF changes every block) also
+keep the default, which only costs their measurements.
+ x86 callgrind round 2 vs round 1:
 H.264 -1.9..-4.8%, HEVC -1.3..-2.3%, VP9 -1.0..-1.3%, AV2 -0.7..-1.0%,
 AV1 -0.9..-1.6%, VVC -0.5..-1.1% (VVC streams identical: no block QP).
 

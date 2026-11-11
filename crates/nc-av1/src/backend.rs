@@ -280,6 +280,9 @@ pub struct Av1Backend {
     /// The block `try_static_skip` accepted (`av1.still_skip`): the next
     /// `encode_block` codes it with no residual.
     still_skipped: Option<(usize, usize)>,
+    /// The block [`CodecBackend::encode_block`] last coded as a copy of the
+    /// reference's luma (zero motion, no luma residual), by position.
+    luma_copy: Option<(usize, usize)>,
     /// The block (x, y, log2 size) whose intra the engine chose only
     /// through its directional estimate, and the inter vector it beat
     /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`
@@ -771,6 +774,7 @@ impl CodecBackend for Av1Backend {
             dsp: Dsp::new(),
             scratch: Scratch::new(),
             still_skipped: None,
+            luma_copy: None,
             intra_fallback: None,
             refresh: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
@@ -926,6 +930,10 @@ impl CodecBackend for Av1Backend {
 
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
         (self.params.still_skip >= 0.5).then_some(Mv::ZERO)
+    }
+
+    fn copied_reference(&self, block: &Block) -> bool {
+        self.luma_copy == Some((block.x, block.y))
     }
 
     /// `av1.still_skip`: a still block whose zero-vector residual would
@@ -1284,6 +1292,7 @@ impl CodecBackend for Av1Backend {
             self.write_tx_size(block, inter.is_some(), skip, tx_split, above, left);
         }
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
+        self.luma_copy = luma_copy_at(block, inter.map(|i| i.0), &residuals[0], &luma_leaves);
         self.record_block(block, info, tx_split);
         self.current = None;
         self.use_block_qindex(self.frame_q_idx);
@@ -3805,6 +3814,18 @@ fn uv_mode_alphabet(block: &Block) -> (usize, usize) {
 /// `size_group_lookup` of a square block (8x8 → 1, 16x16 → 2, 32x32 → 3).
 fn size_group(block: &Block) -> usize {
     usize::from(block.log2_size() - 2).min(3)
+}
+
+/// The position of `block` if it copies the reference's luma: inter (at
+/// `mv`) with zero motion and no luma residual (`luma`, transform `leaves`).
+fn luma_copy_at(
+    block: &Block,
+    mv: Option<Av1Mv>,
+    luma: &PlaneResidual,
+    leaves: &[LumaLeaf],
+) -> Option<(usize, usize)> {
+    let copy = mv == Some(Av1Mv::default()) && luma.eob == 0 && leaves.is_empty();
+    copy.then_some((block.x, block.y))
 }
 
 fn to_av1_mv(mv: Mv) -> Av1Mv {
