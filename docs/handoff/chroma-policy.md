@@ -133,3 +133,14 @@ CTC map everywhere) is better than 0 in every codec measured at both.
 - Off means free (`tools/dev/offpath_ab.sh --jetson` on the mechanism commit, 31 f crowd CBR
   600): every codec's Default and Fast streams SAME; x86 instructions -0.10..+0.06%, Jetson
   instructions -0.01..+0.02%, cycles within spread (-0.5..+0.3%).
+
+## Last round (2026-11-11, `bins/rebased`, current Defaults)
+
+- **AV2, policy + `av2.inter_rounding_q7` 48** (AV1's chroma rounding; AV2 has one rounding
+  for all planes, so luma moves too): proxy-4 +3.1%, pan and static guards: WORSE.
+- **AV2, `av2.chroma_delta_q` -28** (the AV2 gap agent's step-equivalent of AV1's old -32,
+  without the policy): proxy-4 J +0.0% (full +0.2 / low -0.2) but worst-1% Y +3.9% and
+  worst-1% NEG +5.4% (limit +2): WORSE. The extra chroma comes out of luma on the worst
+  frames. A per-plane rounding (chroma 48, luma 32) is the untested AV2 next step.
+- **H.264 policy (offset -1) on VAL**: val-proxy-5 +0.3% (static +3.24), all VAL +0.2%:
+  WORSE. H.264 keeps `h264.chroma_qp_offset` -3.
