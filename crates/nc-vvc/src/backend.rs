@@ -1006,6 +1006,21 @@ impl CodecBackend for VvcBackend {
         };
         self.push_split(node, split);
     }
+    /// The cheapest inter leaf at the current probabilities, for the
+    /// shared planner: a skipped CU on merge candidate 0 (`cu_skip_flag`
+    /// at its cheapest context, `merge_idx` bin 0). Without it a split paid
+    /// only its split bins, and whole-sample variance gains worth under a
+    /// bit split 64x64 CUs, which the 64-point transform (`vvc.tx64`) codes
+    /// more cheaply than four 32x32 ones (see the AV1 backend's estimate).
+    fn planner_leaf_bits(&self) -> f32 {
+        let skip = self
+            .contexts
+            .skip
+            .iter()
+            .map(|&c| c.bits(true))
+            .fold(f32::INFINITY, f32::min);
+        skip + self.contexts.merge_idx.bits(false)
+    }
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         let split = if split {
             TreeSplit::Quad
