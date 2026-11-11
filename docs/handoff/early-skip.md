@@ -5,9 +5,10 @@ search and candidate ranking, and code skip when its residual would quantise
 to zero. Also (Mark, mid-task): make the static skip more aggressive, jointly
 with it.
 
-**Result: no preset wins; the mechanism lands off.** `early_skip.*`
-(`crates/nc-encoder/src/early_skip.rs`, `CodecBackend::try_early_skip`;
-H.264 `P_Skip` and HEVC merge-candidate-0 hooks). The frame-level motion
+**Result: closed for good (owner's condition: h264-fastest not clearly
+faster at equal quality). The code was removed again** (it landed off in
+`bf7a06a2` / `9e029421`, which hold the `early_skip.*` group,
+`CodecBackend::try_early_skip` and the H.264 / HEVC hooks, if anyone revisits it). The frame-level motion
 search runs before any block decision, so only the per-block decision is
 skippable.
 
@@ -96,6 +97,20 @@ dCPU -4.2%): Default filter 2 `J_real` +0.79% [+0.08, +1.64], crowd guard
 +4.0%: a confident loss. Closed: no preset adopts early skip. HEVC's gate
 (coordinator's point 2) was not built: its cheap merge path already takes
 these blocks, and Default HEVC was neutral.
+
+## Lean exact probe (last try, 2026-11-11)
+
+Stage 2 rebuilt on the dispatched kernels (16x16 residual, `h264_forward_4x4`
+plus `h264_quantize_4x4` per 8x8 quadrant with early exit, then
+`h264_forward_quantize_chroma` per component): about 3.3k instructions per
+probed macroblock (from 5.5k), plus about 1k for the skip prediction and
+the two SAD passes. h264-fastest, filter 2 / 4: +7.4 / -0.6 / +4.5% and
++8.4 / +0.2 / +6.0% instructions (lowlight / crowd / bodycam). Bound:
+with the exact stage free, filter 4 would be about -5.6% on lowlight and
+about 0 elsewhere; at the 800-instruction target about -2% on lowlight, and
+filter 1 (no exact stage at all) was already +3.0 / -2.5 / +3.0%. A
+dedicated SIMD `quant_all_zero` kernel therefore cannot make Fastest
+clearly faster; not built, no Jetson timing or screen run.
 
 ## Not done
 

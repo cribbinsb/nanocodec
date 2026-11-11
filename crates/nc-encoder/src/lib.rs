@@ -41,7 +41,6 @@ mod chroma_offset;
 pub mod chroma_policy;
 mod config;
 mod decision;
-mod early_skip;
 mod encoder;
 mod feedback;
 mod frame_role;
@@ -90,7 +89,6 @@ pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use cdef_search::{StrengthSelection, select_strength_sets};
 pub use chroma_offset::noise_attenuated_chroma_offset;
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
-pub use early_skip::EarlySkipTest;
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata, validate_params};
 pub use feedback::ReferencedFrames;
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
@@ -106,9 +104,9 @@ pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
-    AnalysisParams, ChromaParams, DebugParams, DecisionParams, EarlySkipParams, LayerParams,
-    LtrParams, ParamError, ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams,
-    RateParams, RefParams, RefreshParams, SceneParams, StillParams, engine_specs,
+    AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
+    ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams, RefParams,
+    RefreshParams, SceneParams, StillParams, engine_specs,
 };
 pub use partition::Block;
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
