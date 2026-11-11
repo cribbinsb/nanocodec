@@ -406,3 +406,48 @@ worst clip +1.3, meva_admin -2.6); Jetson -3.0% (jcbr), x86 instructions
 -3.1 / -6.0 / -4.4% (150 f). Adding `planner.intra_min_log2` 4 doubles the
 speed-up (Jetson -5.4%, x86 -6.6%) but costs proxy-6 +4.7% (static +10%):
 not taken.
+
+## Structural items vs M13: what the table's gaps turned out to be (2026-11-11)
+
+Worktree `~/nanocodec-data/worktrees/av1-faster-struct`, data
+`~/nanocodec-data/work/av1-faster-struct/` (`cg3.sh` x86 callgrind on the
+chart clips, `RC="--qp 180"` for fixed QP; `q2.sh` VAL-6 + proxy-6 J_real
+screen at k 0; Jetson `jbins.py` = `jcbr.py` with one binary per config).
+
+- **Entropy bookkeeping is not the gap.** Both M13 items already exist:
+  `av1.cdf_update` (disable_cdf_update, 7773702c) and the linear EOB rate
+  (`av1.coeff_rate_linear`, `transform_rd_skip` 2, both on in av1-faster).
+  At fixed QP 180 (30 f), `nonbase.av1.cdf_update = 0` saves 0.6-0.7%
+  instructions; `cdf_update = 0` on every frame 1.1-4.7% at +9-13% bytes.
+  The 5-8% drop it shows in CBR is the rate control coding less, not
+  cheaper entropy. The table's "control / other" and "entropy" rows are
+  self time spread over many functions (range coder ~50 instructions per
+  symbol, the coefficient writer ~900 per transform block, block glue),
+  with no single structural saving.
+- **CDEF search reuse across candidate changes** (keep the cached
+  per-64x64 choice when the CBR quantiser moves the modeled candidate):
+  no change (-0.3..+0.8%). The search is a filter pass the reuse frames
+  pay too; CDEF cost is the filtering of every non-skip unit. The kernel
+  is already dav1d-style packed bytes (~720 instructions per 8x8).
+- **CDEF strong candidate without secondary** (M13 level 9 is primary
+  only): -1.1 / -1.6 / -3.6% instructions, J_real +4.3% VAL-6 / +5.8%
+  proxy-6, guards fail. Rejected.
+- **Landed (exact, identical streams):** f3b9a336 planner prices leaf bits
+  once per superblock (x86 -1.2..-2.4%); dd054f5e planner children reuse
+  their parent's quadrant statistics (x86 -0.4..-0.8%). Both in the shared
+  planner, so every codec. Jetson (`jbins.py`, chart method, 3 rounds):
+  13.76 -> 13.57 ms, 72.7 -> 73.7 fps (-1.3%).
+- Tried and dropped: per-mode inter-bits cache (+0.2..+0.7%: computing the
+  six prefixes per block cost more than the lookups saved); a one-frame
+  input read buffer (Jetson read time 0.6 -> 0.46 ms per frame in `dd`, but
+  no measurable change in the encoder's CPU time).
+- Jetson profile (pcsample, crowd): the variance kernels (planner and mode
+  decision measurements) ~9%, CDEF ~9%, `mode_bits` ~3%, range coder +
+  coefficient writer ~5%, block glue (`encode_block`, `code_plane`) ~8%.
+
+Conclusion: the remaining distance to 85 / 180 fps (-12% Jetson, -25% x86)
+is spread over many 1-2% items; exact speedups found so far are worth ~1%
+each, and preset levers cost 1.3-4% J per 1% time. Next exact candidates,
+each ~1-2% on x86: a two-block AVX2 CDEF direction search (horizontally
+adjacent units share 256-bit lanes), quantising only the nonzero low
+region of partial-forward 32x32/64x64 transforms, an inlined range coder.
