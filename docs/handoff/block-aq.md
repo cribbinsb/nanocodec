@@ -144,6 +144,21 @@ v1 and MS-SSIM reward on this content.
   result is no better than persistence: the bodycam loss does not come from
   a poor reuse signal.
 
+Mechanism check (bodycam_antare_0815, 400 kbps CBR, 150 f, boost 0.5 vs
+off; no bug found). Rate control hits the target in both arms (AV1
+426.6/426.7 kbps, H.264 421.7/422.0), so the frame quantizer rises because
+the bits are really spent: AV1 P qindex 163 -> 174.5, H.264 P QP 38.4 ->
+41.0. At threshold 64, 86-89% of the 8x8 cells count as flat (mean planned
+offset -2.2 QP, bit-weighted -1.0 to -1.4), so the boost is close to a
+uniform shift that coarsens the detailed blocks carrying the bits; the
+mean coded MB QP (ffmpeg) ends 0.8 coarser at equal rate. AV1 delta-q
+signalling (aom-inspect "other") grows 118 -> 862 bits per P frame, 4.6%
+of the frame (`delta_q_res` 0 and a distinct pooled offset per
+superblock); a coarser offset grid would recover part of that, not the
++9.5%. No tool is switched off: AV1 skip area 0.45 -> 0.40 and H.264 skip
+MBs 63.4% -> 63.7% (intra 16.5% -> 17.8%), frame types and cadence
+unchanged.
+
 Verdict: all variance and temporal AQ terms stay off for every codec (no
 cross-codec port: none wins on AV1 or H.264).
 
