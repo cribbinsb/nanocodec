@@ -186,6 +186,35 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub leaf_bits: OnceCell<f32>,
 }
 
+/// Residual statistics of a node already measured at up to two vectors
+/// (its parent's search vector and the zero vector), from the parent's
+/// quadrant measurements ([`Measurer::measure_quadrants`]).
+#[derive(Debug, Clone, Copy)]
+struct Known([Option<(Mv, Variance)>; 2]);
+
+impl Known {
+    const NONE: Self = Self([None; 2]);
+
+    /// The statistics at `mv`, if known.
+    fn get(&self, mv: Mv) -> Option<Variance> {
+        self.0
+            .iter()
+            .flatten()
+            .find(|(at, _)| *at == mv)
+            .map(|&(_, stats)| stats)
+    }
+}
+
+/// The statistics of a block from those of its quadrants.
+fn sum_of(parts: [Variance; 4]) -> Variance {
+    parts
+        .iter()
+        .fold(Variance { sse: 0, sum: 0 }, |total, part| Variance {
+            sse: total.sse + part.sse,
+            sum: total.sum + part.sum,
+        })
+}
+
 /// Per-superblock limits derived from the motion statistics.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
@@ -200,11 +229,12 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// Plan the superblock `sb`.
     pub fn plan(&self, sb: Block) -> Partition {
         let limits = self.limits(&sb);
-        self.plan_node(sb, limits).1
+        self.plan_node(sb, limits, Known::NONE).1
     }
 
     /// (cost, partition) of the cheapest way to code `node`.
-    fn plan_node(&self, node: Block, limits: Limits) -> (f32, Partition) {
+    /// `known` holds statistics of `node` its parent already measured.
+    fn plan_node(&self, node: Block, limits: Limits, known: Known) -> (f32, Partition) {
         let inside = node.is_inside(self.width, self.height);
         let min_block = self.backend.min_block_log2();
         let can_split =
@@ -214,8 +244,10 @@ impl<B: CodecBackend> Planner<'_, B> {
 
         // A static node is never split: splitting only spends partition and
         // mode bits on blocks whose residual quantises to zero anyway.
+        let mut children_known = [Known::NONE; 4];
         let leaf = may_be_leaf.then(|| {
-            let (distortion, stats) = self.distortion(&node);
+            let quadrants = can_split.then_some(&mut children_known);
+            let (distortion, stats) = self.distortion_reusing(&node, known, quadrants);
             (
                 distortion
                     + lambda * (self.backend.partition_bits(&node, false) + self.leaf_bits()),
@@ -256,7 +288,7 @@ impl<B: CodecBackend> Planner<'_, B> {
                 // Outside the frame: no syntax, no cost.
                 continue;
             }
-            let (cost, plan) = self.plan_node(child, limits);
+            let (cost, plan) = self.plan_node(child, limits, children_known[i]);
             split_cost += cost;
             children[i] = plan;
         }
@@ -459,6 +491,19 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// Capped prediction variance of `node` at its best whole-sample vector,
     /// and the residual statistics it was computed from.
     fn distortion(&self, node: &Block) -> (f32, LeafStats) {
+        self.distortion_reusing(node, Known::NONE, None)
+    }
+
+    /// [`Self::distortion`], taking the statistics in `known` instead of
+    /// measuring them again, and with `quadrants` filling in what a square
+    /// node's measurements tell each of its quadrants (the planner may
+    /// visit them next). Exact: residual sums add up over the quadrants.
+    fn distortion_reusing(
+        &self,
+        node: &Block,
+        known: Known,
+        quadrants: Option<&mut [Known; 4]>,
+    ) -> (f32, LeafStats) {
         let area = leaf_area::<B>(node) as f32;
         let cap = self.backend.lambda()
             * self.params.lambda_scale
@@ -467,9 +512,27 @@ impl<B: CodecBackend> Planner<'_, B> {
         // One measurer for both vectors: its setup costs about as much as
         // a small block's measurement.
         let measurer = Measurer::new::<B>(self.dsp, self.source, self.reference, node);
+        let square = is_square_leaf::<B>(node) && node.is_square();
+        let mut quadrants = quadrants.filter(|_| square);
+        // Known statistics, else the block's own measurement, split over
+        // its quadrants for them when it can be.
+        let mut measure = |mv: Mv, slot: usize| {
+            if let Some(stats) = known.get(mv) {
+                return stats;
+            }
+            if let Some(children) = quadrants.as_deref_mut()
+                && let Some(parts) = measurer.measure_quadrants(mv)
+            {
+                for (child, part) in children.iter_mut().zip(parts) {
+                    child.0[slot] = Some((mv, part));
+                }
+                return sum_of(parts);
+            }
+            measurer.measure(mv)
+        };
         let (search_mv, search) = if is_square_leaf::<B>(node) {
             let mv = search_vector::<B>(self.motion, node);
-            (mv, measurer.measure(mv))
+            (mv, measure(mv, 0))
         } else {
             self.best_search_vector(&measurer, node)
         };
@@ -477,7 +540,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         let zero = if search_mv == Mv::ZERO {
             search
         } else {
-            measurer.measure(Mv::ZERO)
+            measure(Mv::ZERO, 1)
         };
         let stats = LeafStats {
             search_mv,

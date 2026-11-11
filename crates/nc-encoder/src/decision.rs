@@ -1375,6 +1375,10 @@ pub(crate) struct Measurer<'a> {
     source_moments: Option<&'a PreAnalysis>,
 }
 
+/// Smallest quadrant side [`Measurer::measure_quadrants`] splits a block
+/// into: below it four kernel calls cost more than the reuse saves.
+const MIN_QUADRANT_SIDE: usize = 16;
+
 /// Statistics of a vector intra refresh forbids: a larger distortion than
 /// any real block has (`4096 * 255^2 < u32::MAX`), while the zero vector,
 /// always allowed for clean blocks, keeps every ranking finite.
@@ -1697,6 +1701,39 @@ impl<'a> Measurer<'a> {
             && y >= 0
             && (x as usize) + self.extent().0 < self.padded.width()
             && (y as usize) + self.extent().1 < self.padded.height()
+    }
+
+    /// Residual statistics of the four quadrants of the block at `mv`, in
+    /// raster order ([`Block::quadrants`]): each equals what the quadrant's
+    /// own measurer returns for `mv`, and their sums are this block's
+    /// [`Self::measure`]. The planner measures a node this way so that its
+    /// children reuse the vectors it shares with them. `None` where that
+    /// equality is not plain addition: odd or sub-8 sides, a window outside
+    /// the padded reference (clamped copies), intra refresh, row sampling.
+    pub(crate) fn measure_quadrants(&self, mv: Mv) -> Option<[Variance; 4]> {
+        let (w, h) = self.extent();
+        let (half_w, half_h) = (w / 2, h / 2);
+        let (x, y, fx, fy) = self.window_of(mv);
+        let measurable = self.refresh.is_none()
+            && self.even_rows.is_none()
+            && half_w >= MIN_QUADRANT_SIDE
+            && half_h >= MIN_QUADRANT_SIDE
+            && self.inside(x, y);
+        if !measurable {
+            return None;
+        }
+        let size = BlockSize::new(half_w, half_h)?;
+        let (x, y) = (x as usize, y as usize);
+        Some(
+            [(0, 0), (half_w, 0), (0, half_h), (half_w, half_h)].map(|(dx, dy)| {
+                let src = self
+                    .src
+                    .sub_view(dx, dy, half_w, half_h)
+                    .expect("a quadrant lies inside its block");
+                self.dsp
+                    .prediction_variance(size, &self.padded, x + dx, y + dy, fx, fy, &src)
+            }),
+        )
     }
 
     /// Residual statistics of the block at `mv`.
