@@ -5,8 +5,12 @@ use super::*;
 #[ignore = "requires official corpus"]
 fn official_general_inter_syntax() {
     let name = std::env::var("NC_VVC_GENERAL_STREAM").unwrap_or_else(|_| "8b400_B_2".into());
-    let root = std::env::var("NC_VVC_CORPUS")
-        .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
+    let root = std::env::var("NC_VVC_CORPUS").unwrap_or_else(|_| {
+        format!(
+            "{}/nanocodec-data/conformance/vvc/streams",
+            std::env::var("HOME").unwrap()
+        )
+    });
     let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
     let (mut sequence, mut parameters) = (None, None);
     let mut banks: [Option<Box<crate::decoder_headers::Adaptation>>; 8] =
@@ -95,8 +99,12 @@ fn decode_prefix(limit: usize, reference_hash: Option<u64>) {
 }
 
 fn decode_named_prefix(name: &str, limit: usize, reference_hash: Option<u64>) {
-    let root = std::env::var("NC_VVC_CORPUS")
-        .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
+    let root = std::env::var("NC_VVC_CORPUS").unwrap_or_else(|_| {
+        format!(
+            "{}/nanocodec-data/conformance/vvc/streams",
+            std::env::var("HOME").unwrap()
+        )
+    });
     let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
     let mut decoder = crate::Decoder::new();
     let mut pictures = Vec::new();

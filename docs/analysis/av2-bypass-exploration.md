@@ -40,8 +40,8 @@ replaced. It retains neither raw media nor temporary binaries/source. Example:
 
 ```sh
 nice -n 19 python3 tools/codegen/check_av2_bypass_batching.py \
-  --source /home/mark/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0 \
-  --build /home/mark/nanocodec-data/anchors/vp9-av2/build/avm-v1.0.0 \
+  --source ~/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0 \
+  --build ~/nanocodec-data/anchors/vp9-av2/build/avm-v1.0.0 \
   --chunk 16
 ```
 

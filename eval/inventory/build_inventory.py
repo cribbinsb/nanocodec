@@ -36,7 +36,7 @@ from pathlib import Path
 # --------------------------------------------------------------------------
 
 DEFAULT_ROOTS = ("/mldata/video", "/mldata/tracking_original")
-DEFAULT_OUT = "/home/mark/nanocodec-data/inventory"
+DEFAULT_OUT = str(Path.home() / "nanocodec-data" / "inventory")
 EARLIER_ATTEMPT_INPUTS = "/mldata/benchmarks/preview-codecs-nov05/iteration/inputs.json"
 
 # Bump when the measurement or record layout changes; stale cache entries

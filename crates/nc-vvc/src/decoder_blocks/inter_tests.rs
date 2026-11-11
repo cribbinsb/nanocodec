@@ -4,8 +4,12 @@ use std::fmt::Write;
 #[test]
 #[ignore = "requires downloaded official VVC corpus"]
 fn official_predicted_syntax() {
-    let root = std::env::var("NC_VVC_CORPUS")
-        .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
+    let root = std::env::var("NC_VVC_CORPUS").unwrap_or_else(|_| {
+        format!(
+            "{}/nanocodec-data/conformance/vvc/streams",
+            std::env::var("HOME").unwrap()
+        )
+    });
     let bytes = std::fs::read(format!(
         "{root}/CodingToolsSets_B_2/CodingToolsSets_B_2.bit"
     ))

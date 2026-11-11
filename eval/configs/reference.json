@@ -187,9 +187,9 @@
   },
   "remotes": {
     "jetson": {
-      "host": "mark@192.168.1.35",
-      "workdir": "/home/mark/nanocodec-tools/eval-remote",
-      "data_root": "/home/mark/nanocodec-data",
+      "host": "$NC_JETSON",
+      "workdir": "nanocodec-tools/eval-remote",
+      "data_root": "nanocodec-data",
       "core": 3,
       "min_free_ram_mb": 1500
     }

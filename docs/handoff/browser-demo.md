@@ -267,7 +267,7 @@ decoder tests. Rebuild ignored `web/pkg` after Rust changes.
 - Browser timings include pixel conversion and are wall time. They are not
   native CPU parity measurements. No new encoder performance claim is made.
 
-Evidence root: `/home/mark/nanocodec-data/work/browser-demo/` (workspace-tests.log,
+Evidence root: `~/nanocodec-data/work/browser-demo/` (workspace-tests.log,
 lint.log, wasm-lint.log, lifecycle.log, wasm-conformance/standard-gates.json and
 Playwright scripts). Agent details: overnight work root `cdef-agent/`,
 `h264-subset-decoder/`, `hevc-decoder-agent/`.
@@ -276,7 +276,7 @@ Playwright scripts). Agent details: overnight work root `cdef-agent/`,
 
 Local static server: http://localhost:8765, serving browser-demo worktree `web/`.
 Generated module uses wasm-bindgen 0.2.105, SIMD128 and an 8 MiB WASM stack.
-Source checkout: `/home/mark/nanocodec-data/worktrees/browser-demo`.
+Source checkout: `~/nanocodec-data/worktrees/browser-demo`.
 
 Remaining encoder parity work is tracked in `overnight.md`; do not treat this
 milestone as parity. Full arbitrary-stream support, sustained decoder fuzzing,

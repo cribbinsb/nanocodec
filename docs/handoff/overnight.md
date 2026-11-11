@@ -56,9 +56,9 @@ Completed21 TRAIN/12 VAL: incremental PSNR/V1 BD−1.700%/−1.948% TRAIN,
 Updated VAL versus SVT PSNR+11.545%/V1−2.377%; not uniform parity.
 See [AV1 Fast handoff](av1-fast.md). Browser build pending.
 
-Root worktree: `/home/mark/nanocodec-data/worktrees/overnight`, branch `overnight`.
+Root worktree: `~/nanocodec-data/worktrees/overnight`, branch `overnight`.
 Shared checkout is a clean mirror, updated with external `mirror.py`.
-Evidence/scripts below are relative to `/home/mark/nanocodec-data/work/overnight/`.
+Evidence/scripts below are relative to `~/nanocodec-data/work/overnight/`.
 Earlier checkpoints remain in git; this file describes current work.
 
 ## Latest completed integration and active work
@@ -643,7 +643,7 @@ Keep explicit tradeoffs; do not claim full validation.
   AVX2/NEON/WASM each263600 scalar comparisons pass; host/ARM strict lint pass.
   Native block8 text grows10776→23204bytes; end-to-end gain is not assumed.
   Paired native timing completed (session3415 terminal0); controller
-  `/home/mark/nanocodec-data/work/cdef-specialize-root/controller.py` compares
+  `~/nanocodec-data/work/cdef-specialize-root/controller.py` compares
   frozen330307e with only this kernel patch, both using full joint-fast params;
   every preflight must be byte-identical and decoder/reconstruction gated.
   `cdef-specialize-native/timing.json`: bodycam +0.194% CPU, crowd -1.324%.
@@ -1222,7 +1222,7 @@ latest available old decoder had the known HEVC skipped-TU sentinel bug, so it
 must not certify HEVC. Preserve frozen081 encoder for cohort correspondence.
 
 AV1 chroma24 CBR runner reviewed and queued sequentially after successful HEVC
-finalizer: `/home/mark/nanocodec-data/work/av1-post-demo-speed/chroma24-r2/`.
+finalizer: `~/nanocodec-data/work/av1-post-demo-speed/chroma24-r2/`.
 WaiterPID60958/session79660 (`after-hevc.py`, `queue.log`) binds runner hashes,
 requires full HEVC own-gates/report, then runs one candidate90frame encode plus
 both full-frame V1 scores. Baseline stream/PSNR reused; candidate gates include
@@ -1246,7 +1246,7 @@ on this supportedVALcohort, not a broad/current-speed parity claim.
 Evidence `hevc-packed-prezero-agent/trial2-val/{summary,own-decoder-gates}.json`.
 
 Currentnative confirmation prepared and copied to Jetson
-`/home/mark/nanocodec-data/work/hevc-trial2-current-native/launch.sh`, local
+`~/nanocodec-data/work/hevc-trial2-current-native/launch.sh`, local
 `hevc-packed-prezero-agent/trial2-current-native/`. Reuses source3de594b native
 binarySHA665c2775…,2pilot150f inputs, exact historical standard certificates plus
 fresh own-decoder checks. Three alternating encode-only pairs scale1/2, no build

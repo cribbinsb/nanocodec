@@ -258,7 +258,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='nc-av2-cdf-rust-') as directory:
             path = Path(directory)/name
             path.write_text(text)
-            subprocess.run(['/home/mark/.cargo/bin/rustfmt', '--edition', '2024', '--config', 'skip_children=true', str(path)], check=True)
+            subprocess.run([str(Path.home()/'.cargo/bin/rustfmt'), '--edition', '2024', '--config', 'skip_children=true', str(path)], check=True)
             text=path.read_text()
         target=ROOT/'crates/nc-av2/src'/name
         if args.write:

@@ -60,6 +60,8 @@ def main() -> int:
     args = parser.parse_args()
 
     selection = json.loads(args.selection.read_text())
+    for spec in selection["clips"]:  # sources under the home directory are written ~/...
+        spec["source"] = os.path.expanduser(spec["source"])
     inventory = {rec["path"]: rec for rec in json.loads(args.inventory.read_text())["clips"]}
     clips_root = args.data_root / "clips"
     out_dir = clips_root / selection["name"]

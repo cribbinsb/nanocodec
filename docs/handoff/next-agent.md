@@ -15,18 +15,18 @@ prefer efficient experiments over conservative dithering. Before each new task,
 ask whether it is necessary and whether existing evidence can answer it faster.
 Do not mistake an isolated speed saving for achieved overall parity.
 
-- Shared checkout `/home/mark/stuff/cribbinsb/nanocodec` is a **read-only mirror**
+- Shared checkout `~/stuff/cribbinsb/nanocodec` is a **read-only mirror**
   (`phase0-harness`). Never stage/edit/reset its shared index.
-- Main integration worktree `/home/mark/nanocodec-data/worktrees/variance-integration`,
+- Main integration worktree `~/nanocodec-data/worktrees/variance-integration`,
   branch `variance-integration`. Clean at handover preparation; accepted main
   before this note is `c57fafc`. Latest accepted codec change is `ddb8305`.
-- Coordinator worktree `/home/mark/nanocodec-data/worktrees/overnight`, branch
+- Coordinator worktree `~/nanocodec-data/worktrees/overnight`, branch
   `overnight`. Fast-forward it to integration, then run
-  `/home/mark/nanocodec-data/work/overnight/mirror.py` to refresh the shared mirror.
+  `~/nanocodec-data/work/overnight/mirror.py` to refresh the shared mirror.
 - Build in isolated worktree/target directories. Rust is in `~/.cargo/bin`.
 - Python with metric dependencies:
-  `/home/mark/anaconda3/envs/dataset-processor2/bin/python`.
-- Jetson: `mark@192.168.1.35`, fixed native timing core3 at1.728GHz. One owner
+  `~/anaconda3/envs/dataset-processor2/bin/python`.
+- Jetson: `$NC_JETSON`, fixed native timing core3 at1.728GHz. One owner
   at a time; inspect actual processes before claiming. Never interrupt unrelated
   services, especially port8077. Do not use broad `pkill`.
 - Use bounded host scopes (normally2–3CPU,12–16GiB,no swap). Avoid GPU/browser
@@ -36,8 +36,8 @@ Do not mistake an isolated speed saving for achieved overall parity.
   `/mldata` content. Do not clean unrelated old worktrees indiscriminately.
 
 Artifact path abbreviations below:
-`A=/home/mark/nanocodec-data/work/av1-post-demo-speed`,
-`L=/home/mark/nanocodec-data/work/overnight`, `C=$L/cdef-agent`.
+`A=~/nanocodec-data/work/av1-post-demo-speed`,
+`L=~/nanocodec-data/work/overnight`, `C=$L/cdef-agent`.
 
 ## What is actually accepted and shipped
 
@@ -62,7 +62,7 @@ experimental controls have been merged.
   tests passed (one pre-existing ignored), strict host/ARM/WASM lint passed.
 
 **Browser demo is deployed at http://localhost:8765/**, served worktree
-`/home/mark/nanocodec-data/worktrees/browser-demo`, source `20cdd65` (tree equals
+`~/nanocodec-data/worktrees/browser-demo`, source `20cdd65` (tree equals
 accepted `ddb8305`). Eight CPU-only AV1/HEVC × Default/Fast × CQP/CBR cases pass
 WASM/native packet equality, own and two-standard reconstruction checks.
 HTTP assets match verified hashes. Pause,30-second GOP and rate control remain.
@@ -147,7 +147,7 @@ for150f curves. Quantizer scaling was selected from TRAIN, not VAL parameters.
   changes−.080/+.542/+.736. Threshold.03 CPU+1.084/−1.099/−2.881%, all paired
   directions consistent; V1−.269/−.148/+.211. Mixed small frontier, no full
   curves/promotion. Native artifacts `native/` and `native003/`; native binary
-  `/home/mark/nanocodec-tools/targets/hevc-fractional-merge-d388e26/release/nanocodec`
+  `~/nanocodec-tools/targets/hevc-fractional-merge-d388e26/release/nanocodec`
   (verify manifest path; sourceSHA/binarySHA pinned there). No active native job.
 - **HEVC separate residual confidence**, private `0d3a757`, worktree
   `hevc-early-merge-residual`. Registered residual_scale default1 preserves
@@ -213,7 +213,7 @@ The demo server is intentionally left available.
 - Once the user authorizes the next agent to continue, recorded resume command:
 
 ```bash
-systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=12G -p MemorySwapMax=0 taskset -c 6,8 python3 /home/mark/nanocodec-data/work/av1-post-demo-speed/cdef-model-cap3-seed010-train21/run.py
+systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=12G -p MemorySwapMax=0 taskset -c 6,8 python3 ~/nanocodec-data/work/av1-post-demo-speed/cdef-model-cap3-seed010-train21/run.py
 ```
 
 Preserve existing `run.log` when capturing new output. Confirm interpreter and
@@ -226,7 +226,7 @@ No full cap3 TRAIN verdict, cap3 VAL measurement or promotion exists yet.
 
 - Local `$L/hevc-accepted-native15/{manifest,selection,results,stop-record}.json`,
   `native.py`, `native.log`; remote
-  `/home/mark/nanocodec-data/work/hevc-accepted-native15/`.
+  `~/nanocodec-data/work/hevc-accepted-native15/`.
 - Stopped at2026-11-08T01:16:54Z. Exact owned controller1278158 and child1278294
   terminated; session68608 exit143. `remaining_live_pids=[]` and root's remote
   PID check confirms absence. Native lease is free.
@@ -234,7 +234,7 @@ No full cap3 TRAIN verdict, cap3 VAL measurement or promotion exists yet.
   BC1, handheld11, crowd09, crowdMOT20. Crowd027 warmup was interrupted before
   a gate checkpoint.10 cases/60 samples remain.
 - Same measured native source34f2b47, binary
-  `/home/mark/nanocodec-tools/targets/hevc-early-merge-34f2b47/release/nanocodec`,
+  `~/nanocodec-tools/targets/hevc-early-merge-34f2b47/release/nanocodec`,
   SHA256 `6b5d4759a59c03b74bc2d3c5869fe96e5c7cdcb5837140ce19231335679f9516`.
   This is the functional accepted early.03 code; later accepted changes only
   comments/preset. Manifests pin all host certificates and SVT reference binary.
@@ -249,7 +249,7 @@ No full cap3 TRAIN verdict, cap3 VAL measurement or promotion exists yet.
   checkpoint-aware runner (it skips completed warmups/samples):
 
 ```bash
-ssh mark@192.168.1.35 'python3 -u /home/mark/nanocodec-data/work/hevc-accepted-native15/native.py >> /home/mark/nanocodec-data/work/hevc-accepted-native15/native.log 2>&1'
+ssh $NC_JETSON 'python3 -u ~/nanocodec-data/work/hevc-accepted-native15/native.py >> ~/nanocodec-data/work/hevc-accepted-native15/native.log 2>&1'
 ```
 
 Copy the completed results back, independently check sample hashes/gates/rate

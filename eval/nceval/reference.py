@@ -18,6 +18,7 @@ runs. Every step is idempotent:
 from __future__ import annotations
 
 import json
+import posixpath
 import platform
 import shlex
 import subprocess
@@ -27,7 +28,7 @@ from datetime import datetime
 from math import exp, log
 from pathlib import Path
 
-from . import report, speed
+from . import localenv, report, speed
 from .clips import Clip, ClipSet, load_clipset
 from .config import Paths
 from .encoders import ANCHORS, EncoderAdapter
@@ -145,7 +146,7 @@ class Reference:
                         spec["core"], spec["runs"], fingerprints, self.harness_commit)
 
     def speed_remote(self, name: str, force: bool) -> None:
-        remote = self.config["remotes"][name]
+        remote = _resolve_remote(self.config["remotes"][name])
         spec = self.config["speed"]
         remote_platform = _ssh(remote, "uname -m").strip()
         free_mb = int(_ssh(remote, "free -m | awk '/Mem:/ {print $7}'").strip())
@@ -453,6 +454,17 @@ def _format_quantizers(quantizers: dict[str, tuple[int, float]]) -> str:
 
 def _run_script(args: list[str]) -> None:
     subprocess.run([sys.executable, *args], cwd=REPO_ROOT / "eval", check=True)
+
+
+def _resolve_remote(remote: dict) -> dict:
+    """A config remote made concrete: a `$NAME` host read from the local settings
+    (nceval/localenv.py), and paths relative to the remote's home made absolute."""
+    host = remote["host"]
+    resolved = dict(remote, host=localenv.require(host[1:]) if host.startswith("$") else host)
+    home = _ssh(resolved, 'printf %s "$HOME"')
+    for key in ("workdir", "data_root"):
+        resolved[key] = posixpath.join(home, resolved[key])
+    return resolved
 
 
 def _ssh(remote: dict, command: str) -> str:

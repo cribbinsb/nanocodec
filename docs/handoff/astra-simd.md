@@ -1,7 +1,7 @@
 # Astra SIMD work
 
 Private branch/worktree: `astra-simd`, based initially on `1c65dfa`.
-Plan: `/home/mark/nanocodec-data/astra-donkeywork.md`. Section B remains deferred
+Plan: `~/nanocodec-data/astra-donkeywork.md`. Section B remains deferred
 until coordinator confirmation. Scalar references and tolerances are unchanged.
 Evidence directory: `~/nanocodec-data/work/astra-simd` on host and Jetson.
 

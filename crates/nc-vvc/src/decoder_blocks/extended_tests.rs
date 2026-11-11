@@ -3,8 +3,12 @@ use super::*;
 #[test]
 #[ignore = "requires downloaded official VVC corpus"]
 fn official_extended_intra_syntax() {
-    let root = std::env::var("NC_VVC_CORPUS")
-        .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
+    let root = std::env::var("NC_VVC_CORPUS").unwrap_or_else(|_| {
+        format!(
+            "{}/nanocodec-data/conformance/vvc/streams",
+            std::env::var("HOME").unwrap()
+        )
+    });
     for name in ["LOSSLESS_A_3", "QUANT_D_4", "QUANT_C_2"] {
         let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
         let (mut sequence, mut picture) = (None, None);
@@ -74,8 +78,12 @@ fn official_extended_intra_syntax() {
 #[test]
 #[ignore = "requires downloaded official VVC corpus"]
 fn official_bidirectional_syntax() {
-    let root = std::env::var("NC_VVC_CORPUS")
-        .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
+    let root = std::env::var("NC_VVC_CORPUS").unwrap_or_else(|_| {
+        format!(
+            "{}/nanocodec-data/conformance/vvc/streams",
+            std::env::var("HOME").unwrap()
+        )
+    });
     for name in ["QUANT_D_4", "QUANT_C_2"] {
         let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
         let (mut sequence, mut picture) = (None, None);

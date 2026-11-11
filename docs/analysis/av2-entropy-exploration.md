@@ -31,7 +31,7 @@ apply when extending the supported toolset.
 Audit date: 2026-11-08. No production changes or performance measurements made.
 Reference: final AVM v1.0.0, commit
 `966a7d7cd6fcf60360caf5dc413b2aeeb65e144d`, under
-`/home/mark/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0`.
+`~/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0`.
 The pinned implementation takes precedence over the development paper.
 
 ## Recommendation

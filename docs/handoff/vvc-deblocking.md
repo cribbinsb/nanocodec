@@ -183,10 +183,10 @@ Native baseline SHA-256
 `f800c8ff6a7c77ab425af04618ca783447fe345b482479cc7a4eaaad5cf968e4`;
 combined candidate
 `570e796fd7b43cce4a25b8a59b984d6cf89b3f09f2466fa5d5f3d311e1e538e9`.
-Evidence in `/home/mark/nanocodec-data/work/vvc-deblock-opt`:
+Evidence in `~/nanocodec-data/work/vvc-deblock-opt`:
 `combined-jetson-compare.json`, `native-combined.log`,
 `combined_jetson_compare.py`, `combined-jetson-cases.json`, and
 `native_baseline_and_counts.sh`. Remote evidence is under
-`mark@192.168.1.35:/home/mark/nanocodec-data/work/vvc-chroma-edge`.
+`$NC_JETSON:~/nanocodec-data/work/vvc-chroma-edge`.
 Native baseline build and all comparisons completed in a bounded 8-GiB scope,
 with at most four build jobs and no decoded pixel files.

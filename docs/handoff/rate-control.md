@@ -920,9 +920,9 @@ shown beside the measured packet bitrate. Fixed quantizer remains selectable.
 - Browser UI checks pass: equal default targets, live target change without
   restart, requested keys, fixed/bitrate-mode switching, shutdown and mobile layout.
 
-Browser evidence: `/home/mark/nanocodec-data/work/browser-demo/rate-control-v2/`,
+Browser evidence: `~/nanocodec-data/work/browser-demo/rate-control-v2/`,
 `rate-ui.log`, `rate-workspace-tests-v2.log`, `rate-lint.log`.
-Native evidence: `/home/mark/nanocodec-data/work/overnight/cdef-agent/realtime-ratecontrol/`.
+Native evidence: `~/nanocodec-data/work/overnight/cdef-agent/realtime-ratecontrol/`.
 Keep native and browser preprocessing/measurement identities separate.
 
 ## Bugs caught during integration

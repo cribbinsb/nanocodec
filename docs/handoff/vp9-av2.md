@@ -24,7 +24,7 @@
 >   vpxdec, FFmpeg native VP9, avmdec and dav2d.
 
 Updated 2026-11-08. Branch **`feature/vp9-av2`**, isolated worktree
-`/home/mark/nanocodec-data/worktrees/vp9-av2`, rebased onto main **`0f9c7d7`**.
+`~/nanocodec-data/worktrees/vp9-av2`, rebased onto main **`0f9c7d7`**.
 The basic v1 implementation and acceptance checks are complete. The current framework
 includes streamed measurements, the machine-wide FIFO CPU-slot queue, native-geometry
 VMAF v1 and streamed CBR. Other agents continue work in the main checkout.
@@ -351,12 +351,12 @@ the subset must code it as none. Speed: AV2 32x32 inverse NEON ~9 us vs HEVC ~5 
 
 ## References and reproduction
 
-Private anchors: `/home/mark/nanocodec-data/anchors/vp9-av2`.
+Private anchors: `~/nanocodec-data/anchors/vp9-av2`.
 The evaluator now registers `avm-ld-s9`: pinned AVM, single thread, no lookahead
 or alternate-reference frames, fixed native 0..255 quantizer. This is a low-delay
 reference configuration, not a claimed realtime preset. Its three-frame 16×16
 smoke passes both AVM and dav2d, with raw input/decoded frames kept in pipes.
-Shared feature build cache: `/home/mark/nanocodec-data/targets/vp9-av2`;
+Shared feature build cache: `~/nanocodec-data/targets/vp9-av2`;
 agent caches use separate directories beneath `targets/`. Avoid simultaneous
 builds into the same target, and note that both codecs have an `intra_frame`
 example name. No corpus copies or retained source/reconstruction/decoded YUV are
@@ -374,7 +374,7 @@ needed for these gates.
   language; compatibility evidence comes from the actual final-syntax gates.
 
 ```sh
-cd /home/mark/nanocodec-data/worktrees/vp9-av2
+cd ~/nanocodec-data/worktrees/vp9-av2
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="$HOME/nanocodec-data/targets/vp9-av2-integration"
 nice -n19 cargo build --release -j2 -p nc-vp9 --example intra_frame

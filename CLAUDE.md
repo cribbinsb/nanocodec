@@ -160,7 +160,7 @@ tools/  eval/  docs/
     check.
 
 - Platforms: this PC (Ryzen 9 5950X, AVX2) and the Jetson Orin Nano
-  (`ssh mark@192.168.1.35`, Cortex-A78AE NEON). WASM is tested on the PC.
+  (`ssh $NC_JETSON`, Cortex-A78AE NEON). WASM is tested on the PC.
 - Test clips: `/mldata/video`, `/mldata/tracking_original`. Many are already
   compressed, so **only encode a clip at ≤ 50% of its source bitrate**.
 - Compare against openh264 (the baseline) using BD-rate on VMAF, XPSNR,

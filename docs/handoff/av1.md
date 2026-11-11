@@ -926,8 +926,8 @@ Last updated 2026-11-06 late (round 6 in progress), on top of `10b177a`.
 
 ## Where things are
 
-- **Worktree:** `/home/mark/nanocodec-data/worktrees/av1` (detached; rebase onto `phase0-harness`).
-- **Build dir:** `CARGO_TARGET_DIR=/home/mark/nanocodec-data/targets/av1`. Harness: `NC_NANOCODEC_BIN=/home/mark/nanocodec-data/targets/av1/release`.
+- **Worktree:** `~/nanocodec-data/worktrees/av1` (detached; rebase onto `phase0-harness`).
+- **Build dir:** `CARGO_TARGET_DIR=~/nanocodec-data/targets/av1`. Harness: `NC_NANOCODEC_BIN=~/nanocodec-data/targets/av1/release`.
 - **Diagnostics:**
   - libaom `inspect` with bit accounting: `~/nanocodec-data/anchors/x86_64/build/libaom-inspect/examples/inspect <ivf> --limit=12 -a -bs -s -m -mv`. It is built with `CONFIG_INSPECTION=1 CONFIG_ACCOUNTING=1` and `-D_FORTIFY_SOURCE=0`; with fortify on, its snprintf use aborts. Each length-3 entry in `symbols` is `[symbol index, bits × 8, count]`.
   - Summariser script: `~/nanocodec-data/work/diag/summarize.py <json>...` (block-size area, skip area, modes, bits per symbol per P frame).

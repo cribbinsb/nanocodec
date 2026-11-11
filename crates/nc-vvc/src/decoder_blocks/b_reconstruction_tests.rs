@@ -25,8 +25,12 @@ fn official_quant_c_bidirectional_pictures() {
     );
 }
 fn decode_quant(name: &str, hashes: [Option<u64>; 3]) {
-    let root = std::env::var("NC_VVC_CORPUS")
-        .unwrap_or_else(|_| "/home/mark/nanocodec-data/conformance/vvc/streams".into());
+    let root = std::env::var("NC_VVC_CORPUS").unwrap_or_else(|_| {
+        format!(
+            "{}/nanocodec-data/conformance/vvc/streams",
+            std::env::var("HOME").unwrap()
+        )
+    });
     let bytes = std::fs::read(format!("{root}/{name}/{name}.bit")).unwrap();
     let (mut sequence, mut parameters) = (None, None);
     let mut previous = None;

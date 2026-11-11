@@ -55,8 +55,8 @@ build gentle). The repo isn't cloned there; copy `tools/anchors` and
 
 ```sh
 rsync -a tools/anchors tools/openh264-harness \
-    mark@192.168.1.35:/home/mark/nanocodec-tools/
-ssh mark@192.168.1.35 'cd /home/mark/nanocodec-tools/anchors &&
+    $NC_JETSON:~/nanocodec-tools/
+ssh $NC_JETSON 'cd ~/nanocodec-tools/anchors &&
     PATH=$HOME/.local/bin:$PATH nice -n 19 ./build_anchors.sh -j 4'
 ```
 

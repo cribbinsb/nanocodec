@@ -29,7 +29,7 @@ Validation completed on frozen integration commit `92f2328d`:
   and release checkasm passed 1,071,752 comparisons.
 
 The full checkasm totals include the 10,335 new grain row comparisons.
-Cross/native logs live under `/home/mark/nanocodec-data/work/av1-grain-simd/`:
+Cross/native logs live under `~/nanocodec-data/work/av1-grain-simd/`:
 `cross-check.log`, `native-check.log`, `jetson-counts.log`, `jetson-counts.json`.
 Native source and target were isolated under
 `~/nanocodec-data/work/av1-grain-simd-92f2328d/source` and

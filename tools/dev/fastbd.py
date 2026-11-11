@@ -45,7 +45,8 @@ param_args = [x for k, v in settings if not k.isupper() for x in ("--param", f"{
 SUFFIX = {"h264": ".264", "hevc": ".hevc", "av1": ".ivf"}
 QUANTIZERS = {"h264": [22, 26, 30, 34, 38, 42, 46, 50], "hevc": [22, 26, 30, 34, 38, 42, 46, 50],
               "av1": [40, 65, 90, 115, 140, 165, 190, 215, 240, 255]}
-clips = {c["name"]: c for c in json.load(open("/home/mark/nanocodec-data/clips/quick.json"))["clips"]}
+PATHS = load_paths()
+clips = {c["name"]: c for c in json.load(open(PATHS.data_root / "clips/quick.json"))["clips"]}
 names = ["static_chirla_s000c3", "crowd_mot17_09", "pan_jaad_0117", "bodycam_airport", "lowlight_pp22_004"]
 # FASTBD_QPS="40,42,..." overrides the grid, e.g. to keep four legal points
 # under a low source bitrate cap.
@@ -55,7 +56,6 @@ FRAMES = int(os.environ.get("FASTBD_FRAMES", "0"))
 WORKERS = int(os.environ.get("FASTBD_WORKERS", "6"))
 VMAF_SUBSAMPLE = int(os.environ.get("FASTBD_VMAF_SUBSAMPLE", "3"))
 GATE = GatePolicy(os.environ.get("FASTBD_GATE", EVALUATION_GATE.value))
-PATHS = load_paths()
 if not 1 <= WORKERS <= 8:
     raise ValueError("FASTBD_WORKERS must be between 1 and 8")
 clip_specs = {c.name: c for c in load_clipset(
@@ -66,7 +66,7 @@ PROTOCOL_REVISION = "fastbd-2"
 identity = {"clips": {n: clip_fingerprint(clip_specs[n]) for n in names},
             "measurement": measurement_fingerprint(),
             "protocol": PROTOCOL_REVISION}
-db = sqlite3.connect("file:/home/mark/nanocodec-data/results/results.sqlite?mode=ro", uri=True)
+db = sqlite3.connect(f"file:{PATHS.results_db}?mode=ro", uri=True)
 saved_anchor = None
 if Path(anchor).is_file():
     saved_anchor = json.loads(Path(anchor).read_text())
@@ -76,7 +76,7 @@ if Path(anchor).is_file():
             codec, FRAMES, VMAF_SUBSAMPLE):
         raise ValueError("saved anchor must use the same codec, frame count and VMAF subsampling")
 check_disk(PATHS.data_root / "work")
-tmp = Path(tempfile.mkdtemp(dir="/home/mark/nanocodec-data/work"))
+tmp = Path(tempfile.mkdtemp(dir=PATHS.data_root / "work"))
 
 
 def vmaf_neg_metric(spec: StreamSpec) -> NativeVmafMetric:
@@ -95,7 +95,7 @@ def run(args):
     frames = min(c["frames"], FRAMES) if FRAMES else c["frames"]
     out = tmp / f"{name}_{qp}{SUFFIX[codec]}"
     ip = round(c["fps"] * 10)
-    yuv = "/home/mark/nanocodec-data/" + c["yuv"]
+    yuv = str(PATHS.data_root / c["yuv"])
     command = lambda recon: [
         binary, "encode", "--codec", codec, "--input", yuv, "--width", str(c["width"]),
         "--height", str(c["height"]), "--fps", str(c["fps"]), "--qp", str(qp),

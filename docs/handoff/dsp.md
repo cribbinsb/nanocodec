@@ -253,4 +253,4 @@ All of these changes were byte-identical, verified by stream compare and the con
 
 - **Build dir:** `~/nanocodec-data/targets/filters` (my builds; safe to delete).
 - **Worktree:** none left. Create `~/nanocodec-data/worktrees/dsp` for new work.
-- **Jetson:** the copies used for NEON checks and timing were removed. Recreate them under `/home/mark/nanocodec-tools/src/<name>`.
+- **Jetson:** the copies used for NEON checks and timing were removed. Recreate them under `~/nanocodec-tools/src/<name>`.

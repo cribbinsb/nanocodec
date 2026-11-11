@@ -27,7 +27,7 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 
 ## 2. Hard safety rules
 
-- **Shared checkout:** `/home/mark/stuff/cribbinsb/nanocodec` is a read-only
+- **Shared checkout:** `~/stuff/cribbinsb/nanocodec` is a read-only
   mirror refreshed by the coordinator. Never edit, stage, check out, reset or
   stash in it. Work in your own worktree (`~/nanocodec-data/worktrees/<area>`)
   and build into your own `CARGO_TARGET_DIR` (`~/nanocodec-data/targets/<area>`);
@@ -65,7 +65,7 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 | Anchor tools | `~/nanocodec-data/anchors/<arch>/bin` (`tools/anchors/build_anchors.sh`) |
 | Results DB | `~/nanocodec-data/results/results.sqlite` |
 | Clip sets | `~/nanocodec-data/clips/{quick,main,long,quick360,hires,adv12}.json` |
-| Jetson | `ssh mark@192.168.1.35`; repo copy `/home/mark/nanocodec-tools/src/nanocodec`, same data layout. Always `cd` explicitly; leave the port 8077 service alone. |
+| Jetson | `ssh $NC_JETSON`: the SSH target lives in the machine's `~/nanocodec-data/local.env` (`export NC_JETSON=user@host`, never in the repo), which the tools read; `source` it in a shell. Repo copy `~/nanocodec-tools/src/nanocodec`, same data layout. Always `cd` explicitly; leave the port 8077 service alone. |
 
 New clips: `eval/clipset/extract.py` (enforces the ≤ 50 % source-bitrate rule).
 

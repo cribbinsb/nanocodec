@@ -23,7 +23,6 @@
 # only) lives under ~/nanocodec-data/work/offpath-ab and is removed at exit.
 set -euo pipefail
 
-JETSON=mark@192.168.1.35
 CLIP=$HOME/nanocodec-data/clips/main/crowd_mot17_09.yuv
 JETSON_CLIP='~/nanocodec-data/work/adopted-fast-reference-native/crowd_mot17_09-150f.yuv'
 FRAMES=31
@@ -42,6 +41,12 @@ while [[ ${1:-} == --* ]]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
+if ((jetson)); then
+  # The Jetson's SSH target lives in the machine's local settings, not the repo.
+  local_env=${NC_DATA_ROOT:-$HOME/nanocodec-data}/local.env
+  [[ -f $local_env ]] && source "$local_env"
+  JETSON=${NC_JETSON:?"set NC_JETSON=user@host in $local_env or the environment"}
+fi
 commit=${1:?usage: offpath_ab.sh [--jetson] [--rounds N] [--head] COMMIT [PATH...]}
 shift
 paths=("$@")

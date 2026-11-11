@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import functools
 import json
 import math
 import os
@@ -102,7 +103,6 @@ SCORING_PROFILE = "gate"
 SCORING_BINARY = "nanocodec"
 TIMED_BINARY = "nanocodec-timed"
 WORK = DATA / "work" / "chart-refresh"
-JETSON = "mark@192.168.1.35"
 JETSON_WORK = "nanocodec-data/work/chart-refresh"
 JETSON_TARGET = "nanocodec-data/targets/chart-build"
 #: The Jetson's persistent build source tree (incremental builds) and its lock.
@@ -287,7 +287,7 @@ class Refresh:
             return
         donor = self.binary_donor()
         if donor is not None:
-            self.say(f"  $ ssh {JETSON} cp {BUILDS_ROOT}/{donor}/nanocodec {build}/")
+            self.say(f"  $ ssh {jetson()} cp {BUILDS_ROOT}/{donor}/nanocodec {build}/")
             if not self.args.dry_run:
                 ssh(f"mkdir -p ~/{build} && cp ~/{BUILDS_ROOT}/{donor}/nanocodec ~/{build}/ && "
                     f"echo {self.commit} > ~/{build}/{COMPLETE_MARKER}")
@@ -311,7 +311,7 @@ class Refresh:
                   f"~/nanocodec-data/jetson-build.sh flock {JETSON_SRC}.lock "
                   f"bash -c {shlex.quote(inner)}; status=$?; rm -rf {stage}; exit $status")
         return (f"git -C {shlex.quote(str(REPO))} archive {self.commit} | "
-                f"ssh -o BatchMode=yes {JETSON} {shlex.quote(remote)}")
+                f"ssh -o BatchMode=yes {jetson()} {shlex.quote(remote)}")
 
     def jetson_build_done(self) -> bool:
         marker = f"~/{BUILDS_ROOT}/{self.commit}/{COMPLETE_MARKER}"
@@ -450,7 +450,7 @@ class Refresh:
                 for clip, ms in stored["ms_per_frame"].items()}}) + "\n")
             ssh(f"rm -rf {JETSON_WORK}/timing && mkdir -p {JETSON_WORK}/timing")
             scp([str(REPO / PLAN_FILE), str(REPO / "tools/dev/anchor_chart_timing.py"),
-                 str(anchor)], f"{JETSON}:{JETSON_WORK}/timing/")
+                 str(anchor)], f"{jetson()}:{JETSON_WORK}/timing/")
             anchor.unlink()
         for family in self.targets:
             command = (f"cd {JETSON_WORK}/timing && for attempt in $(seq {JETSON_ATTEMPTS}); "
@@ -458,10 +458,10 @@ class Refresh:
                        f"--plan bd-vs-speed-plan.json --point {shlex.quote(family)} "
                        f"--nanocodec {binary} --out t-{shlex.quote(family)}.json "
                        f"--anchor-from {STORED_ANCHOR} && exit 0; sleep 60; done; exit 1")
-            self.run(["ssh", "-o", "BatchMode=yes", JETSON, command], "time-jetson.log")
+            self.run(["ssh", "-o", "BatchMode=yes", jetson(), command], "time-jetson.log")
         if not self.args.dry_run:
             local.mkdir(parents=True, exist_ok=True)
-            scp([f"{JETSON}:{JETSON_WORK}/timing/t-{f}.json" for f in self.targets], str(local))
+            scp([f"{jetson()}:{JETSON_WORK}/timing/t-{f}.json" for f in self.targets], str(local))
             merge_timing(REPO / TIMING_FILE, sorted(local.glob("t-*.json")), rescale=False)
             shutil.rmtree(local)
             ssh(f"rm -rf {JETSON_WORK}/timing")
@@ -573,8 +573,16 @@ def sources_equal(old: str, new: str, inputs: tuple[str, ...] = BUILD_INPUTS) ->
                            *inputs]).returncode == 0
 
 
+@functools.cache
+def jetson() -> str:
+    """The Jetson's SSH target: NC_JETSON, from the environment or the machine's local.env."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.localenv import require
+    return require("NC_JETSON")
+
+
 def ssh(command: str) -> str:
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", JETSON, command], check=True,
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", jetson(), command], check=True,
                           capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
 
 

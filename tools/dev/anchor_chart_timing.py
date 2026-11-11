@@ -57,13 +57,13 @@ FRAMES = 150
 INTRA_PERIOD = 300
 #: Timing clips (the scoreboard's Jetson timing set) and their 150-frame copies on the Jetson.
 CLIPS = ("lowlight_city_night", "crowd_mot17_09", "bodycam_bc1")
-JETSON_WORK = pathlib.Path("/home/mark/nanocodec-data/work")
+JETSON_WORK = pathlib.Path.home() / "nanocodec-data/work"
 JETSON_CLIPS = {
     "lowlight_city_night": JETSON_WORK / "av1-cdef-joint-native15/lowlight_city_night-150f.yuv",
     "crowd_mot17_09": JETSON_WORK / "adopted-fast-reference-native/crowd_mot17_09-150f.yuv",
     "bodycam_bc1": JETSON_WORK / "adopted-fast-reference-native/bodycam_bc1-150f.yuv",
 }
-JETSON_TOOLS = pathlib.Path("/home/mark/nanocodec-data/anchors/aarch64/bin")
+JETSON_TOOLS = pathlib.Path.home() / "nanocodec-data/anchors/aarch64/bin"
 TIMING_CORE = 3
 JETSON_PLATFORM = "Jetson Orin Nano, Cortex-A78AE core 3 at 1.728 GHz, one thread"
 CORE_KHZ = "1728000"

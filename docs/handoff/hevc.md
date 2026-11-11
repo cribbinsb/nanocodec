@@ -782,14 +782,14 @@ explicit optional speed/quality tradeoff, especially costly on bodycam.
 
 ## Where things are
 
-- **Worktree:** `/home/mark/nanocodec-data/worktrees/hevc-r2` (detached; rebase on
+- **Worktree:** `~/nanocodec-data/worktrees/hevc-r2` (detached; rebase on
   `phase0-harness`, land on variance-integration with `merge --ff-only` from its worktree (see PROCEDURES)).
   The old `work/hevc-wt3` is removed.
 - **Builds:**
-  - `CARGO_TARGET_DIR=/home/mark/nanocodec-data/targets/hevc` is the measured binary
+  - `CARGO_TARGET_DIR=~/nanocodec-data/targets/hevc` is the measured binary
     (`NC_NANOCODEC_BIN=.../targets/hevc/release`).
   - `.../targets/hevc-prof` is for callgrind (`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`).
-- **Mini-eval:** `/home/mark/nanocodec-data/work/hevc-exp/mini_eval.py <label> <binary> <ip-seconds> [--flag=v] [ENV=v]`.
+- **Mini-eval:** `~/nanocodec-data/work/hevc-exp/mini_eval.py <label> <binary> <ip-seconds> [--flag=v] [ENV=v]`.
   - Covers 3 quick clips (bodycam, crowd, static) at 5 QPs and reports PSNR-YUV BD-rate against the DB's
     openh264-baseline and svtav1-m12 curves.
   - It deletes its YUVs, uses 6 workers and takes about 5 minutes; a quick decision check, not a substitute for a sweep.

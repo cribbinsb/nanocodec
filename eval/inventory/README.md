@@ -11,7 +11,7 @@ python3 eval/inventory/build_inventory.py --force      # ignore the cache
 ```
 
 The sources (`/mldata/video`, `/mldata/tracking_original`) are only read.
-Output goes to `/home/mark/nanocodec-data/inventory/` (`--out` to change):
+Output goes to `~/nanocodec-data/inventory/` (`--out` to change):
 
 | File | Contents |
 |---|---|

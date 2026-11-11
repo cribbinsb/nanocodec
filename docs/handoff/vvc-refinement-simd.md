@@ -63,7 +63,7 @@ claimed. These are instruction counts, not timing or broader stream claims.
 A3 MD5 is `08473f0cd2770585be70f16b5894d3aa`; B3 MD5 is
 `3fa81b1903fabb4ee13cf3dcd076cc66`.
 
-Records: `/home/mark/nanocodec-data/work/vvc-refinement-simd/host-check.log`,
+Records: `~/nanocodec-data/work/vvc-refinement-simd/host-check.log`,
 `compare.json`, `compare.log`, and baseline/candidate `.callgrind` plus
 `.annotated.txt` profiles. The baseline executable is
 `work/vvc-dec-conformance/nanocodec-scratch-baseline`, SHA256
@@ -92,7 +92,7 @@ clippy passed as well. Node WASI (+simd128) and native Jetson NEON each passed:
   the earlier 1,083,948 total belongs to the isolated refinement candidate.
 
 No changes were needed during the combined cross checks. Local records are
-`/home/mark/nanocodec-data/work/vvc-refinement-cross/cross-check.log` and
+`~/nanocodec-data/work/vvc-refinement-cross/cross-check.log` and
 `native-check.log`. Native source is isolated at
 `~/nanocodec-data/work/vvc-refinement-cross-8707a169/source`, with target
 `~/nanocodec-data/targets/vvc-refinement-cross-8707a169`. The release CLI is

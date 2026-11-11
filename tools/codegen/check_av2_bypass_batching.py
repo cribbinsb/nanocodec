@@ -147,7 +147,7 @@ def main():
     parser.add_argument('--source',type=Path,required=True)
     parser.add_argument('--build',type=Path,required=True)
     parser.add_argument('--chunk',type=int,choices=[8,16],default=8)
-    parser.add_argument('--target-dir',type=Path,default=Path('/home/mark/nanocodec-data/targets/vp9-av2-motion'))
+    parser.add_argument('--target-dir',type=Path,default=Path.home()/'nanocodec-data/targets/vp9-av2-motion')
     args=parser.parse_args()
     assert subprocess.check_output(['git','-C',str(args.source),'rev-parse','HEAD'],text=True).strip()==PIN
     source=(ROOT/'crates/nc-av2/src/entropy.rs').read_text()
@@ -171,6 +171,6 @@ nc-av2={{path="{ROOT}/crates/nc-av2"}}
 nc-common={{path="{ROOT}/crates/nc-common"}}
 ''')
         env=os.environ.copy();env['CARGO_TARGET_DIR']=str(args.target_dir)
-        subprocess.run(['/home/mark/.cargo/bin/cargo','test','--offline','--manifest-path',str(path/'Cargo.toml'),'-j2','--','--nocapture'],env=env,check=True)
+        subprocess.run([str(Path.home()/'.cargo/bin/cargo'),'test','--offline','--manifest-path',str(path/'Cargo.toml'),'-j2','--','--nocapture'],env=env,check=True)
 
 if __name__=='__main__':main()

@@ -47,7 +47,7 @@ also matches. All 12 encode-only timed streams match those warmups. No build or
 calibration was needed for timing. Current adaptive chroma alone is CPU-neutral.
 Earlier 360p CBR results use old R2 control and are a separate operating point.
 
-External evidence under `/home/mark/nanocodec-data/work/overnight/cdef-agent/`:
+External evidence under `~/nanocodec-data/work/overnight/cdef-agent/`:
 `fast-adaptive-train21/{summary,completion}.json`,
 `fast-adaptive-val12/report-final.json`,
 `fast-chroma24-train20/current-parity.json`, and
