@@ -34,11 +34,16 @@ class FrameInfo:
     qp: float | None = None
 
 
-def probe_frames(bitstream: Path, paths: Paths) -> list[FrameInfo]:
+def probe_frames(bitstream: Path, paths: Paths, picture_types: bool = False) -> list[FrameInfo]:
+    """Every coded frame's size and type: "I" (key) or "P" from the packets alone,
+    or with `picture_types` the decoder's picture type (I/P/B), which needs a
+    full decode (~0.4 CPU-s per 150-frame 720p stream, 2026-11-11)."""
     with bitstream.open('rb') as source:
         header = source.read(32)
         if header[:4] == b'DKIF' and header[8:12] == b'AV02':
             return _av2_frames(source, header)
+    if not picture_types:
+        return _packet_frames(bitstream, paths)
     cmd = [str(find_tool("ffprobe", paths)), "-v", "error",
            "-show_entries", "frame=pkt_size,pict_type,key_frame:packet=flags", "-of", "json",
            str(bitstream)]
@@ -51,6 +56,18 @@ def probe_frames(bitstream: Path, paths: Paths) -> list[FrameInfo]:
                    if e.get("type") == "packet"]
     return [FrameInfo(bytes=int(f["pkt_size"]), frame_type=frame_type(f, packet_keys, i))
             for i, f in enumerate(frames)]
+
+
+def _packet_frames(bitstream: Path, paths: Paths) -> list[FrameInfo]:
+    """Sizes and key flags of the packets, parsed without decoding. Our low-delay
+    streams and the anchors' carry one packet per shown frame, in display order."""
+    cmd = [str(find_tool("ffprobe", paths)), "-v", "error",
+           "-show_entries", "packet=size,flags", "-of", "json", str(bitstream)]
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          check=True)
+    return [FrameInfo(bytes=int(p["size"]),
+                      frame_type="I" if KEY_PACKET_FLAG in p.get("flags", "") else "P")
+            for p in json.loads(proc.stdout).get("packets", [])]
 
 
 #: `FrameInfo.frame_type` of an input frame with no coded frame (held or dropped).

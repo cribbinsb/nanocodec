@@ -449,7 +449,7 @@ class Sweep:
             print(f"exclude {encoder.name}/{clip.name}/q{quantizer}: "
                   f"{kbps:.0f} kbps exceeds source cap {clip.max_test_kbps:.0f}")
             return True
-        frame_info = with_held_frames(probe_frames(bitstream, self.paths), coded)
+        frame_info = with_held_frames(probe_frames(bitstream, self.paths, picture_types=True), coded)
         if len(frame_info) != frames:
             raise RuntimeError(f"ffprobe saw {len(frame_info)} frames in {bitstream}, "
                                f"expected {frames}")
@@ -501,7 +501,7 @@ class Sweep:
                 self.db.store(record, {})
                 return False
             measured = session.result(frames)
-        frame_info = with_held_frames(probe_frames(bitstream, self.paths), gate.coded)
+        frame_info = with_held_frames(probe_frames(bitstream, self.paths, picture_types=True), gate.coded)
         if len(frame_info) != frames:
             raise RuntimeError(f"ffprobe saw {len(frame_info)} frames in {bitstream}, "
                                f"expected {frames}")
