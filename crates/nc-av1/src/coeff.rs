@@ -279,40 +279,30 @@ impl CoeffCdfs {
         let n = tx.coded_size();
         let bhl = u32::from(tx.coded_log2());
         let nz_offsets = nz_map_ctx_offset(tx);
+        let base_cdfs = &mut self.base[txs][pt];
+        let range_cdfs = &mut self.br[txs.min(3)][pt];
         let mut map = LevelMap::new();
+        // Coefficients in reverse scan order. The last one (`eob - 1`) is
+        // non-zero by definition and codes `coeff_base_eob` instead.
         for c in (0..eob).rev() {
             let pos = usize::from(scan[c]);
             let level = levels[pos].abs();
             let (row, col) = (pos & (n - 1), pos >> bhl);
             let at = LevelMap::index(row, col);
-            let (base_sum, br_sum) = map.neighbour_sums(at);
             if c == eob - 1 {
-                let ctx = base_eob_context(c, n);
                 w.write_symbol(
                     (level.min(3) - 1) as usize,
-                    &mut self.base_eob[txs][pt][ctx],
+                    &mut self.base_eob[txs][pt][base_eob_context(c, n)],
                     BASE_EOB_SYMBOLS,
                 );
             } else {
-                let ctx = LevelMap::base_context(pos, base_sum, nz_offsets[pos]);
-                w.write_symbol(
-                    level.min(3) as usize,
-                    &mut self.base[txs][pt][ctx],
-                    BASE_SYMBOLS,
-                );
+                let ctx = LevelMap::base_context(pos, map.base_sum(at), nz_offsets[pos]);
+                w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
             }
             if level > NUM_BASE_LEVELS {
-                let cdf = &mut self.br[txs.min(3)][pt][LevelMap::br_context(pos, row, col, br_sum)];
-                let base_range = level - 1 - NUM_BASE_LEVELS;
-                let mut idx = 0;
-                while idx < COEFF_BASE_RANGE {
-                    let k = (base_range - idx).min(BR_CDF_SIZE - 1);
-                    w.write_symbol(k as usize, cdf, BR_CDF_SIZE as usize);
-                    if k < BR_CDF_SIZE - 1 {
-                        break;
-                    }
-                    idx += BR_CDF_SIZE - 1;
-                }
+                // Only coefficients above the base levels read the range sum.
+                let ctx = LevelMap::br_context(pos, row, col, map.range_sum(at));
+                write_range(w, &mut range_cdfs[ctx], level);
             }
             map.set(at, level);
         }
@@ -520,20 +510,32 @@ impl LevelMap {
         self.magnitudes[at] = level.unsigned_abs().min(MAX_BASE_BR_RANGE as u32) as u8;
     }
 
-    /// Sums of the context neighbours of the coefficient at map index `at`:
-    /// (`coeff_base` magnitude sum, `coeff_br` magnitude sum).
+    /// The context neighbourhood of the coefficient at map index `at`.
     #[inline]
-    fn neighbour_sums(&self, at: usize) -> (u32, u32) {
-        let near: &[u8; NEIGHBOURHOOD] = self.magnitudes[at..at + NEIGHBOURHOOD]
+    fn near(&self, at: usize) -> &[u8; NEIGHBOURHOOD] {
+        self.magnitudes[at..at + NEIGHBOURHOOD]
             .try_into()
-            .expect("coefficient inside the coded block");
-        let base_sum = SHARED_NEIGHBOURS
+            .expect("coefficient inside the coded block")
+    }
+
+    /// `coeff_base` magnitude sum of the context neighbours of the
+    /// coefficient at map index `at`.
+    #[inline]
+    fn base_sum(&self, at: usize) -> u32 {
+        let near = self.near(at);
+        SHARED_NEIGHBOURS
             .iter()
             .chain(&FAR_BASE_NEIGHBOURS)
             .map(|&i| u32::from(near[i].min(BASE_CONTEXT_LEVEL_MAX)))
-            .sum();
-        let br_sum = SHARED_NEIGHBOURS.iter().map(|&i| u32::from(near[i])).sum();
-        (base_sum, br_sum)
+            .sum()
+    }
+
+    /// `coeff_br` magnitude sum of the context neighbours of the coefficient
+    /// at map index `at`.
+    #[inline]
+    fn range_sum(&self, at: usize) -> u32 {
+        let near = self.near(at);
+        SHARED_NEIGHBOURS.iter().map(|&i| u32::from(near[i])).sum()
     }
 
     /// Context of `coeff_base` for transform class 2D (libaom
@@ -562,6 +564,21 @@ impl LevelMap {
 
 /// Exp-Golomb code of the remainder above `MAX_BASE_BR_RANGE - 1` in raw
 /// bits (AV1 §5.11.39 `read_golomb`; libaom `write_golomb`).
+/// The `coeff_br` symbols of a coefficient whose magnitude `level` exceeds
+/// the base levels (AV1 §5.11.39), up to [`COEFF_BASE_RANGE`] more.
+fn write_range<W: SymbolSink>(w: &mut W, cdf: &mut Cdf<{ BR_CDF_SIZE as usize }>, level: i32) {
+    let base_range = level - 1 - NUM_BASE_LEVELS;
+    let mut idx = 0;
+    while idx < COEFF_BASE_RANGE {
+        let k = (base_range - idx).min(BR_CDF_SIZE - 1);
+        w.write_symbol(k as usize, cdf, BR_CDF_SIZE as usize);
+        if k < BR_CDF_SIZE - 1 {
+            break;
+        }
+        idx += BR_CDF_SIZE - 1;
+    }
+}
+
 fn write_golomb<W: SymbolSink>(w: &mut W, value: u32) {
     let x = value + 1;
     let length = 32 - x.leading_zeros();

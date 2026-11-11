@@ -127,7 +127,8 @@ pub struct ContextState {
 
 impl ContextState {
     /// `(coeff_base sum, coeff_br sum)` of the coefficient at `row` on
-    /// `diagonal`, as `LevelMap::neighbour_sums`.
+    /// `diagonal`, as `LevelMap::base_sum` and
+    /// `LevelMap::range_sum`.
     fn neighbour_sums(&self, row: usize, diagonal: usize) -> (u32, u32) {
         let next = &self.magnitudes[(diagonal + 1) % STATE_DIAGONALS];
         let after = &self.magnitudes[(diagonal + 2) % STATE_DIAGONALS];
