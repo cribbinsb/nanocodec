@@ -179,6 +179,43 @@ fn check_prediction(
     );
 }
 
+/// Largest sub-block edge of [`Dsp::predict_half_step`] (blocks of up to
+/// 128 samples).
+const HALF_STEP_MAX_EDGE: usize = AV1_MAX_PREDICTION_EDGE / 2;
+/// The step of a reference half the frame's size: half a sample.
+const HALF_STEP: u32 = AV1_UNSCALED_STEP / 2;
+/// Smallest block edge whose half-size sub-blocks still use the 8-tap
+/// kernels (blocks of 4 or fewer samples filter with 4 taps).
+const HALF_STEP_MIN_EDGE: usize = 16;
+
+/// The window offset and 1/16 phase of the output samples of `parity` (0
+/// even, 1 odd) along a direction stepping half a sample.
+fn parity_start(axis: Av1McAxis, parity: usize) -> (usize, usize) {
+    let position = axis.position as usize + parity * HALF_STEP as usize;
+    (
+        position >> AV1_SCALE_SUBPEL_BITS,
+        (position & SCALE_FRACTION_MASK as usize) >> SCALE_EXTRA_BITS,
+    )
+}
+
+/// The unscaled kernel and sub-block size of a half-step prediction
+/// ([`Dsp::predict_half_step`]), if this case is one.
+fn half_step_case(
+    filters: Av1Filters,
+    (w, h): (usize, usize),
+    (x, y): (Av1McAxis, Av1McAxis),
+) -> Option<(Filter, BlockSize)> {
+    if x.step != HALF_STEP || y.step != HALF_STEP || w.min(h) < HALF_STEP_MIN_EDGE {
+        return None;
+    }
+    let (filter, size, _, _) = simd_case(
+        filters,
+        (w / 2, h / 2),
+        (Av1McAxis::unscaled(0), Av1McAxis::unscaled(0)),
+    )?;
+    Some((filter, size))
+}
+
 /// The encoder's prediction kernel for this case, if one exists: unscaled,
 /// one of the three 8-tap families in both directions, and a block both of
 /// whose edges are 4 to 64 samples (powers of two).
@@ -232,8 +269,49 @@ impl Dsp {
     ) {
         if let Some((filter, size, frac_x, frac_y)) = simd_case(filters, (w, h), (x, y)) {
             self.predict(filter, size, window, frac_x, frac_y, dst);
+        } else if let Some((filter, size)) = half_step_case(filters, (w, h), (x, y)) {
+            self.predict_half_step(filter, size, window, (x, y), dst);
         } else {
             predict_scalar(filters, window, (w, h), (x, y), dst);
+        }
+    }
+
+    /// [`Self::av1_predict`] from a reference half the frame's size in
+    /// both directions (steps of half a sample: the first frame after an
+    /// adaptive-resolution switch up). Each output sample of one of the
+    /// four parities (even/odd column, even/odd row) sits a whole number of
+    /// samples from the next of its parity at one fixed 1/16 phase, so the
+    /// block is four unscaled `size` predictions, interleaved. Exact: the
+    /// same taps and roundings as the scaled passes, as the sub-blocks keep
+    /// the 8-tap kernels (`half_step_case` requires edges of 16 or more).
+    fn predict_half_step(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        (x, y): (Av1McAxis, Av1McAxis),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        // `size` is a sub-block: half the block.
+        let (w, h) = (size.width(), size.height());
+        let mut samples = [0u8; HALF_STEP_MAX_EDGE * HALF_STEP_MAX_EDGE];
+        for parity_y in 0..2 {
+            let (top, frac_y) = parity_start(y, parity_y);
+            for parity_x in 0..2 {
+                let (left, frac_x) = parity_start(x, parity_x);
+                let sub = window
+                    .sub_view(left, top, w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1)
+                    .expect("the scaled window covers every parity's window");
+                let mut out = PlaneViewMut::new(&mut samples[..w * h], w, w, h)
+                    .expect("the scratch covers a sub-block");
+                self.predict(filter, size, &sub, frac_x, frac_y, &mut out);
+                for (r, row) in samples[..w * h].chunks_exact(w).enumerate() {
+                    let line = &mut dst.row_mut(2 * r + parity_y)[parity_x..];
+                    for (c, &v) in row.iter().enumerate() {
+                        line[2 * c] = v;
+                    }
+                }
+            }
         }
     }
 
@@ -280,6 +358,50 @@ impl Dsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half-sample steps (a reference half the frame's size) through the
+    /// interleaved unscaled kernels equal the scaled reference passes, at
+    /// every start phase, for every family and the block sizes that take
+    /// the shortcut (and those that do not).
+    #[test]
+    fn half_steps_match_the_reference_passes() {
+        let dsp = Dsp::new();
+        for (w, h) in [(16, 16), (32, 16), (16, 64), (128, 128), (8, 16), (4, 4)] {
+            for position in [0, 64, 448, 512, 576, 1023] {
+                let x = Av1McAxis {
+                    position,
+                    step: HALF_STEP,
+                };
+                let y = Av1McAxis {
+                    position: (position * 7) % 1024,
+                    step: HALF_STEP,
+                };
+                let (span_x, span_y) = (x.span(w), y.span(h));
+                let samples: Vec<u8> = (0..span_x * span_y)
+                    .map(|i| ((i * 37 + i / span_x * 11) % 251) as u8)
+                    .collect();
+                let window = PlaneView::new(&samples, span_x, span_x, span_y).unwrap();
+                for filter in [Av1Filter::Regular, Av1Filter::Smooth, Av1Filter::Sharp] {
+                    let filters = Av1Filters::both(filter);
+                    let mut fast = vec![0u8; w * h];
+                    let mut view = PlaneViewMut::new(&mut fast, w, w, h).unwrap();
+                    dsp.av1_predict(filters, &window, (w, h), (x, y), &mut view);
+                    let mut reference = vec![0u8; w * h];
+                    block_inter_prediction(
+                        filters,
+                        &window,
+                        (w, h),
+                        (x, y),
+                        INTER_ROUND1_FINAL,
+                        |r, c, v| {
+                            reference[r * w + c] = clip_pixel(v);
+                        },
+                    );
+                    assert_eq!(fast, reference, "{w}x{h} position {position} {filter:?}");
+                }
+            }
+        }
+    }
 
     /// The SIMD shortcut equals the scalar §7.11.3.4 passes it replaces.
     #[test]

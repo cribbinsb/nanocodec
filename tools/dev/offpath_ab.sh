@@ -114,7 +114,7 @@ if ((jetson)); then
   # One target dir per side: tar keeps the files' mtimes, so a shared one
   # would take the second tree as already built.
   for side in off on; do
-    (cd "$work/$side-tree" && { git ls-files; ls presets/*.toml; } | sort -u | tar -T - -c) |
+    (cd "$work/$side-tree" && { git ls-files; ls presets/*.toml; } | sort -u | tar --verbatim-files-from -T - -c) |
       ssh "$JETSON" "rm -rf ~/$remote/src && mkdir -p ~/$remote/src && tar -x -C ~/$remote/src"
     ssh "$JETSON" "cd ~/$remote/src && ~/nanocodec-data/jetson-build.sh nice -n 19 \
       ~/.cargo/bin/cargo build --release -j3 -p nc-cli --target-dir ~/$remote/tgt-$side 2>&1 | tail -1 \

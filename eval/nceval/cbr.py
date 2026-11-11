@@ -395,7 +395,7 @@ class Bench:
                                                                coded_times),
                                     stream,
                                     family.codec, spec, self.paths, self.components(spec),
-                                    **gate_arguments(point.check, family.tool))
+                                    rate_log=rate_log, **gate_arguments(point.check, family.tool))
                 gate, measured = outcome.gate, outcome.measurement
             else:
                 self.encode(point, stream)

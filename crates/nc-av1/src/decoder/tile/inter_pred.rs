@@ -21,9 +21,9 @@ use super::super::motion::MotionCell;
 use super::inter::{
     CompoundType, InterIntra, InterModes, MAX_NEIGHBOR_OBMC, MotionMode, WarpModel, wedge_used,
 };
-use super::reference::scaled_window;
 use super::{BlockPos, FrameDecoder, MI_SIZE};
 use crate::backend::Av1Mv;
+use crate::scaled_reference::scaled_window;
 use nc_common::decode::DecodeError;
 use nc_common::{Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;

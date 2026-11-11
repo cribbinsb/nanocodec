@@ -849,3 +849,115 @@ fn variance_aq_streams_roundtrip_and_differ() {
     };
     assert_ne!(packets(0.0), packets(2.0));
 }
+
+/// Superres (`av1.superres_denom`): frames coded narrower than the stream,
+/// upscaled normatively, every inter block predicted from a wider
+/// reference, decode to the encoder's (upscaled) reconstruction; also when
+/// every frame is coded twice and across a key-frame resolution change.
+#[test]
+fn superres_frames_decode_exactly() {
+    for (denom, recode) in [(16.0, false), (9.0, true), (10.0, false)] {
+        let mut cfg = config(160, 48, 150, 4);
+        cfg.intra_period = 6;
+        cfg.params.set("av1.superres_denom", denom);
+        cfg.params
+            .set("debug.recode_identity", f32::from(u8::from(recode)));
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        for (width, height) in [(160, 48), (320, 64)] {
+            encoder.set_resolution(width, height).unwrap();
+            for frame in 0..8 {
+                let packet = encoder.encode(&moving(width, height, frame));
+                let reconstruction = encoder.reconstruction();
+                assert_eq!(
+                    (reconstruction.width(), reconstruction.height()),
+                    (width, height)
+                );
+                assert_picture(&decoder.decode(&packet.data).unwrap(), reconstruction);
+            }
+        }
+    }
+}
+
+/// A denominator that would code an odd width is refused.
+#[test]
+fn superres_with_an_odd_coded_width_is_refused() {
+    // 160 * 8 / 11 rounds to 116 (even); 150 * 8 / 11 to 109 (odd).
+    let mut cfg = config(150, 48, 150, 4);
+    cfg.params.set("av1.superres_denom", 11.0);
+    assert!(Encoder::<Av1Backend>::new(cfg).is_err());
+}
+
+/// Coded-size switches without a key frame (`Encoder::set_coded_resolution`):
+/// every frame after a switch is an inter frame predicting from references
+/// of the other size (scaled, §7.11.3.3), the stream keeps its size, and
+/// each picture decodes to the encoder's reconstruction at its coded size.
+/// Covers a long-term reference still holding a picture two switches old,
+/// layered structures, re-coding, and stream sizes whose halves round up.
+#[test]
+fn coded_size_switches_without_keys_decode_exactly() {
+    type Case = (usize, usize, &'static [(&'static str, f32)]);
+    let cases: [Case; 4] = [
+        (128, 64, &[]),
+        (168, 104, &[("ltr.interval", 4.0)]),
+        (
+            128,
+            64,
+            &[("layers.adaptive", 0.0), ("debug.recode_identity", 1.0)],
+        ),
+        (136, 72, &[("av1.still_skip", 1.0)]),
+    ];
+    for (case, &(width, height, params)) in cases.iter().enumerate() {
+        let mut cfg = config(width, height, 120, 4);
+        cfg.intra_period = 1000;
+        cfg.temporal_layers = if case == 2 { 3 } else { 1 };
+        for &(name, value) in params {
+            cfg.params.set(name, value);
+        }
+        let half = (
+            width.div_ceil(2).next_multiple_of(2),
+            height.div_ceil(2).next_multiple_of(2),
+        );
+        let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+        let mut decoder = Decoder::new();
+        let mut index = 0;
+        for size in [
+            (width, height),
+            half,
+            (width, height),
+            half,
+            (width, height),
+        ] {
+            encoder.set_coded_resolution(size.0, size.1).unwrap();
+            for _ in 0..5 {
+                let packet = encoder.encode(&moving(width, height, index));
+                assert_eq!(packet.metadata.frame_type == FrameType::Key, index == 0);
+                let reconstruction = encoder.reconstruction();
+                assert_eq!((reconstruction.width(), reconstruction.height()), size);
+                assert_picture(&decoder.decode(&packet.data).unwrap(), reconstruction);
+                index += 1;
+            }
+        }
+    }
+}
+
+/// A switch the codec cannot predict across (a quarter size, past the 2x
+/// limit of §7.11.3.3) is refused and leaves the encoder working.
+#[test]
+fn coded_size_switch_past_twice_is_refused() {
+    let mut cfg = config(128, 64, 120, 4);
+    cfg.intra_period = 1000;
+    let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+    let mut decoder = Decoder::new();
+    let packet = encoder.encode(&moving(128, 64, 0));
+    assert_picture(
+        &decoder.decode(&packet.data).unwrap(),
+        encoder.reconstruction(),
+    );
+    assert!(encoder.set_coded_resolution(32, 16).is_err());
+    let packet = encoder.encode(&moving(128, 64, 1));
+    assert_picture(
+        &decoder.decode(&packet.data).unwrap(),
+        encoder.reconstruction(),
+    );
+}

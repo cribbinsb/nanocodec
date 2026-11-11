@@ -59,9 +59,10 @@ from .codecs import Codec
 from .config import Paths, find_anchor_tool, find_tool
 from .slots import cpu_slots
 from .gatepolicy import GateLevel, VerifiedStreams, file_sha256
+from .display import DisplaySink
 from .framepipe import (FileSink, FrameSink, FrameStreamError, FrameHashSink, HeldFrameSink,
                         PipeOutput, ProcessSet, shown_frames)
-from .yuv import FRAME_HASH, YuvFormat, first_mismatch, frame_hashes
+from .yuv import FRAME_HASH, SwitchedFormat, YuvFormat, first_mismatch, frame_hashes
 
 DECODE_TIMEOUT_SECONDS = 600
 # One decode thread: writing into a pipe, ffmpeg decodes a 720p 150-frame
@@ -237,7 +238,8 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
                 own_decoder: Path | None = None,
                 extra_sinks: list[FrameSink] = (), extra_threads: int = 0,
                 standard: bool = True, hold_slots: bool = True,
-                serial: bool = False) -> GateResult:
+                serial: bool = False,
+                coded_sizes: SwitchedFormat | None = None) -> GateResult:
     """Decode `bitstream` and compare every decode's per-frame hashes.
 
     Every decoder writes into a pipe that is hashed frame by frame; no
@@ -258,6 +260,14 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     them before starting the sinks' processes).
     With `expected_hashes` (one per input frame, the pictures shown), the
     decoders may output fewer frames: held ones (module docstring).
+
+    `coded_sizes` is the size of each decoded frame of a stream that codes
+    frames smaller than `fmt`, its stream (render) size (adaptive
+    resolution): decoders output frames of these sizes; their coded frames
+    must match each other, and each frame scaled to `fmt` by the player
+    model (nceval.display) is what is compared with `expected_hashes`, the
+    encoder's reconstruction as displayed, cached, and handed to
+    `extra_sinks`.
     """
     if not standard and own_decoder is None and not extra_sinks:
         return GateResult(True, level=GateLevel.UNCHECKED.value)
@@ -274,19 +284,29 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         extra_sinks = [HeldFrameSink(list(extra_sinks), expected_hashes)]
     decoders: list[tuple[str, object, list[FrameSink]]] = []
     hashes: dict[str, FrameHashSink] = {}
+    coded_hashes: dict[str, FrameHashSink] = {}
+
+    def sinks_of(name: str, shown: list[FrameSink]) -> list[FrameSink]:
+        if coded_sizes is None:
+            return shown
+        coded_hashes[name] = FrameHashSink()
+        return [coded_hashes[name], DisplaySink(coded_sizes, fmt, shown)]
+
     for index, decoder in enumerate(DECODERS[codec]):
         if run_standard or (index == 0 and extra_sinks):
             hashes[decoder.name] = FrameHashSink()
             sinks = [hashes[decoder.name], *(extra_sinks if index == 0 else ())]
-            decoders.append((decoder.name, decoder, sinks))
+            decoders.append((decoder.name, decoder, sinks_of(decoder.name, sinks)))
     if own_decoder is not None:
         hashes[OWN_DECODER_NAME] = FrameHashSink()
-        decoders.append((OWN_DECODER_NAME, own_decoder, [hashes[OWN_DECODER_NAME]]))
+        decoders.append((OWN_DECODER_NAME, own_decoder,
+                         sinks_of(OWN_DECODER_NAME, [hashes[OWN_DECODER_NAME]])))
+    output_fmt = coded_sizes if coded_sizes is not None else fmt
 
     errors = {}
     groups = [[decoder] for decoder in decoders] if serial else [decoders]
     for group in groups:
-        errors.update(_run_decoders(bitstream, codec, fmt, paths, group,
+        errors.update(_run_decoders(bitstream, codec, output_fmt, paths, group,
                                    len(group) + extra_threads if hold_slots else 0))
     decoded = {name: sink.digests for name, sink in hashes.items()}
     for name, digests in decoded.items():
@@ -296,6 +316,12 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         if len(digests) != expected_frames and not held_allowed:
             return GateResult(False, f"{name}: decoded {len(digests)} frames, "
                                      f"expected {expected_frames}")
+    coded_digests = [(name, sink.digests) for name, sink in coded_hashes.items()]
+    for (first_name, first), (name, digests) in zip(coded_digests, coded_digests[1:]):
+        mismatch = first_mismatch(first, digests)
+        if mismatch is not None:
+            return GateResult(False, f"{first_name} and {name} differ at frame {mismatch} "
+                                     f"(coded size)")
     if cached is not None:
         decoded = {"verified-cache": cached, **decoded}
     (first_name, first), *others = decoded.items()

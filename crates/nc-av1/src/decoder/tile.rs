@@ -30,13 +30,11 @@ mod intra;
 mod intrabc;
 mod lr_units;
 mod palette;
-mod reference;
 mod residual;
 
+pub(super) use crate::scaled_reference::scale_sizes;
 pub(super) use inter::InterTools;
-
 pub(super) use lr_units::LrUnitReader;
-pub(super) use reference::scale_sizes;
 
 /// The decoder's per-frame block state, reused by every frame.
 #[derive(Debug)]

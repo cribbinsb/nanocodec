@@ -32,6 +32,7 @@ mod cpu;
 mod deblock;
 mod diff;
 mod dispatch;
+pub mod display;
 mod h264_intra;
 mod hevc_intra;
 mod hevc_weight;
@@ -46,6 +47,7 @@ mod mc;
 mod pixel;
 #[allow(unsafe_code)]
 mod prefetch;
+pub mod resample;
 pub mod reversible_wht4;
 mod sample;
 mod sao;

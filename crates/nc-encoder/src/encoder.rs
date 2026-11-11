@@ -35,8 +35,8 @@ use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::RefParams;
 use crate::params::{
     AnalysisParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamOverrides,
-    PersistParams, PlannerParams, RateParams, RefreshParams, SceneParams, StillParams,
-    engine_specs,
+    PersistParams, PlannerParams, RateParams, RefreshParams, ResolutionParams, SceneParams,
+    StillParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
@@ -55,10 +55,12 @@ use crate::refinement_gain::luma_mse;
 use crate::refresh::{
     IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshSweep, RefreshWindow,
 };
+use crate::resolution::{CodedScale, ResolutionPolicy, half_size};
 use crate::reuse::{CodedFrame, ReuseFrame, ReuseTerm};
 use crate::scene::{FrameCosts, SceneDetector};
 use crate::second_reference::{SecondReference, second_reference_enabled};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
+use crate::source_scale::{SourceScaler, scale_source_picture};
 use crate::startup_lookahead::startup_camera_motion;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
@@ -118,6 +120,20 @@ const NON_REFERENCE_MEMORY: usize = 64;
 pub struct Encoder<B: CodecBackend> {
     config: EncoderConfig,
     backend: B,
+    /// Size of the pictures the engine codes ([`CodecBackend::frame_size`]):
+    /// the stream size, or smaller (AV1 superres).
+    width: usize,
+    height: usize,
+    /// Present when the pictures are coded smaller than the stream: the
+    /// stream-size input, resampled to `width` x `height` per frame.
+    scaler: Option<SourceScaler>,
+    /// Adaptive coded resolution (`resolution.adaptive`), under rate
+    /// control with a backend that scales references.
+    resolution: Option<ResolutionPolicy>,
+    /// The last frame's reconstruction, kept when a coded-size switch
+    /// (`set_coded_resolution`) resampled the pictures it lived in; cleared
+    /// by the next frame.
+    switched_recon: Option<Picture>,
     /// Coded picture size ([`CodecBackend::coded_size`]); the partition walk
     /// covers this, not just the visible picture.
     coded_width: usize,
@@ -235,20 +251,11 @@ impl<B: CodecBackend> Encoder<B> {
         let planner_params = PlannerParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
         let mut backend = B::new(&config)?;
-        if config.temporal_layers > 1
-            && !(backend.supports_inter() && backend.supports_temporal_layers())
-        {
-            return Err(ConfigError::TemporalLayers(config.temporal_layers));
-        }
+        check_temporal_layers(&config, &backend)?;
         let structure = temporal_structure(&config);
         let multiple = 1usize << backend.min_block_log2();
-        let (coded_width, coded_height) = backend.coded_size(config.width, config.height);
-        check_dimensions(&config, (coded_width, coded_height), multiple)?;
-        if config.block_log2 < backend.min_block_log2()
-            || config.block_log2 > backend.superblock_log2()
-        {
-            return Err(ConfigError::BlockSize(config.block_log2));
-        }
+        let (picture, (coded_width, coded_height)) = picture_geometry(&config, &backend)?;
+        let (width, height) = (picture.width, picture.height);
         let bad_dims = |_| ConfigError::Dimensions {
             width: config.width,
             height: config.height,
@@ -258,7 +265,9 @@ impl<B: CodecBackend> Encoder<B> {
         let second = second_reference(&config, &backend, ltr.is_some())?;
         let slots = pool_slots(&structure, &config, ltr.is_some() || second.is_some());
         let (references, padding) =
-            frame_buffers(&config, (coded_width, coded_height), slots).map_err(bad_dims)?;
+            frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
+        let scaler = SourceScaler::between((config.width, config.height), (width, height))
+            .map_err(bad_dims)?;
         let (quantizer_steps, rate_steps) = quantizer_step_tables(&backend, &config);
         let cadence = configured_cadence(&config, &backend);
         let aq = BlockAq::new(&config.params, B::BLOCK_QP_LOG2).filter(|_| B::SUPPORTS_BLOCK_QP);
@@ -268,13 +277,13 @@ impl<B: CodecBackend> Encoder<B> {
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
         let analyzer = (backend.supports_inter() && (!B::OWN_PICTURE_PIPELINE || scene.is_some()))
-            .then(|| source_analyzer(&config, slots, structure.reads_repeats()))
+            .then(|| source_analyzer(&picture, slots, structure.reads_repeats()))
             .flatten();
-        let input = if analyzer.is_none() {
-            Some(Picture::new(config.width, config.height, 0).map_err(bad_dims)?)
-        } else {
-            None
-        };
+        let input = analyzer
+            .is_none()
+            .then(|| Picture::new(width, height, 0))
+            .transpose()
+            .map_err(bad_dims)?;
         let layer_params = LayerParams::from_overrides(&config.params);
         let ladder = layer_params.fixed_ladder(config.temporal_layers);
         let rate_control_ladder = layer_params.rate_control_ladder(config.temporal_layers);
@@ -282,12 +291,18 @@ impl<B: CodecBackend> Encoder<B> {
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
+        let resolution = adaptive_resolution(&config, &backend, (width, height))?;
         enable_backend_options(&mut backend, random.as_ref(), aq.is_some());
         let encoder = Self {
             recode_identity,
             hold: FrameHold::new(&config),
             config,
             backend,
+            width,
+            height,
+            scaler,
+            resolution,
+            switched_recon: None,
             coded_width,
             coded_height,
             references: Some(references),
@@ -353,6 +368,12 @@ impl<B: CodecBackend> Encoder<B> {
     /// cropping).
     #[must_use]
     pub fn reconstruction(&self) -> &Picture {
+        if let Some(output) = self.backend.output_picture() {
+            return output;
+        }
+        if let Some(previous) = self.switched_recon.as_ref() {
+            return previous;
+        }
         match self.padding.as_ref() {
             Some(p) => &p.visible_recon,
             None => self
@@ -385,7 +406,7 @@ impl<B: CodecBackend> Encoder<B> {
                 u32::try_from(self.key_period()).unwrap_or(u32::MAX),
                 self.config.quantizer,
                 steps,
-                self.config.width * self.config.height,
+                self.width * self.height,
                 &RateParams::from_overrides(&self.config.params),
                 self.rate_control_ladder,
             )?);
@@ -422,8 +443,8 @@ impl<B: CodecBackend> Encoder<B> {
         motion: Option<&MotionAnalysis>,
         key_reuse_offset: f64,
     ) -> FramePlan {
-        let cadence_motion = motion
-            .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.config.width));
+        let cadence_motion =
+            motion.and_then(|m| cadence_motion_hint(m, references.reference.distance, self.width));
         let quantizer = if let Some(controller) = self.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
@@ -634,6 +655,125 @@ impl<B: CodecBackend> Encoder<B> {
         Ok(())
     }
 
+    /// Code the following frames at `width` x `height` (at most the stream
+    /// size) without a key frame: inter frames predict from references of
+    /// the old size by the codec's scaled prediction (AV1 §7.11.3.3), and
+    /// the stream keeps its size, which the backend signals as every
+    /// frame's render size so players display at a constant size. Rate
+    /// control, the temporal structure, the reference slots, timestamps and
+    /// key schedule carry on. The engine's own reference pictures and the
+    /// analyzer's reference sources are resampled to the new size as
+    /// proxies for its decisions; the backend keeps the exact pictures it
+    /// predicts from. Input frames stay at the stream size and are
+    /// resampled to the coded size.
+    ///
+    /// # Errors
+    ///
+    /// A backend without scaled references (`set_resolution` switches
+    /// with a key frame instead), intra refresh (its sweep is laid out for
+    /// one size), or dimensions the engine or backend rejects; the encoder
+    /// is unchanged.
+    pub fn set_coded_resolution(&mut self, width: usize, height: usize) -> Result<(), ConfigError> {
+        if (width, height) == (self.width, self.height) {
+            return Ok(());
+        }
+        if !self.backend.supports_scaled_references() {
+            return Err(ConfigError::Resolution(
+                "this codec cannot predict across picture sizes: use set_resolution",
+            ));
+        }
+        if self.refresh.is_some() {
+            return Err(ConfigError::Resolution("not with intra refresh"));
+        }
+        let multiple = 1usize << self.backend.min_block_log2();
+        let picture = EncoderConfig {
+            width,
+            height,
+            ..self.config.clone()
+        };
+        let coded = self.backend.coded_size(width, height);
+        check_dimensions(&picture, coded, multiple)?;
+        let bad_dims = |_| ConfigError::Dimensions {
+            width,
+            height,
+            multiple,
+        };
+        let pool = self
+            .references
+            .as_ref()
+            .expect("references are present between frames");
+        let resampled = pool
+            .resampled(coded.0, coded.1, RECON_BORDER)
+            .map_err(bad_dims)?;
+        let padding = padding_buffers(&picture, coded).map_err(bad_dims)?;
+        let scaler =
+            SourceScaler::between((self.config.width, self.config.height), (width, height))
+                .map_err(bad_dims)?;
+        let input = match self.input {
+            Some(_) => Some(Picture::new(width, height, 0).map_err(bad_dims)?),
+            None => None,
+        };
+        // Before the first frame no slot holds a picture.
+        let held = if self.next_index > 0 {
+            pool.slot_pictures()
+        } else {
+            [None; MAX_REFERENCE_SLOTS]
+        };
+        self.backend.set_frame_size(width, height, &held)?;
+        if self.next_index > 0 && self.switched_recon.is_none() {
+            self.switched_recon = Some(self.reconstruction().clone());
+        }
+        if let Some(analyzer) = self.analyzer.as_mut() {
+            analyzer.resize(width, height).map_err(bad_dims)?;
+        }
+        self.references = Some(resampled);
+        self.padding = padding;
+        self.scaler = scaler;
+        self.input = input;
+        (self.width, self.height) = (width, height);
+        (self.coded_width, self.coded_height) = coded;
+        if let Some(controller) = self.rate_control.as_mut() {
+            controller.set_picture_size(width * height);
+        }
+        // The reuse term's per-cell history is laid out for the old size.
+        if self.reuse.is_some() {
+            self.reuse = Some(ReuseTerm::new(B::SUPPORTS_BLOCK_QP));
+            self.reuse_last_frame = None;
+        }
+        Ok(())
+    }
+
+    /// After an inter frame under `resolution.adaptive`: hand rate
+    /// control's planned step to the policy (`resolution.rs`) and switch
+    /// the coded size for the next frame when it says so.
+    fn adapt_coded_resolution(&mut self) {
+        let (Some(policy), Some(controller)) =
+            (self.resolution.as_mut(), self.rate_control.as_ref())
+        else {
+            return;
+        };
+        // An intra-refresh sweep is laid out for the size it started at.
+        if self.refresh.is_some() {
+            return;
+        }
+        let Some(level) = controller.inter_level() else {
+            return;
+        };
+        let largest = self.quantizer_steps[max_quantizer(self.config.codec) as usize];
+        let planned = self.rate_steps[(level as usize).min(self.rate_steps.len() - 1)];
+        let Some(scale) = policy.observe(planned / largest) else {
+            return;
+        };
+        let (width, height) = match scale {
+            CodedScale::Full => (self.config.width, self.config.height),
+            CodedScale::Half => half_size(self.config.width, self.config.height),
+        };
+        // The policy only runs where switching is supported (checked at
+        // creation), and both sizes passed the dimension checks then.
+        self.set_coded_resolution(width, height)
+            .expect("adaptive resolution sizes are valid");
+    }
+
     /// Enable intra refresh (`refresh.rs`) instead of periodic key frames, or
     /// disable it (`None`); takes effect at the next frame. An adaptive
     /// temporal structure is held flat while it is on (the sweep starts with
@@ -813,6 +953,9 @@ impl<B: CodecBackend> Encoder<B> {
     /// [`Encoder::encode`] makes into the analyzer's bordered buffer (about
     /// 1% of HEVC encode time on the Jetson).
     pub fn source_mut(&mut self) -> &mut Picture {
+        if let Some(scaler) = self.scaler.as_mut() {
+            return scaler.input_mut();
+        }
         match (&mut self.analyzer, &mut self.input) {
             (Some(analyzer), _) => analyzer.next_frame_mut(),
             (None, Some(input)) => input,
@@ -874,6 +1017,11 @@ impl<B: CodecBackend> Encoder<B> {
         if self.wants_look_ahead() {
             let mut picture = Picture::new(self.config.width, self.config.height, 0)?;
             write_raw(&self.dsp, next, &mut picture);
+            if self.scaler.is_some() {
+                let mut scaled = Picture::new(self.width, self.height, 0)?;
+                scale_source_picture(&self.dsp, &picture, &mut scaled);
+                picture = scaled;
+            }
             self.lookahead = Some(picture);
         }
         Ok(())
@@ -906,14 +1054,22 @@ impl<B: CodecBackend> Encoder<B> {
     /// captured at `timestamp_us` if known.
     #[allow(clippy::too_many_lines)]
     fn encode_frame(&mut self, input: Option<&Picture>, timestamp_us: Option<i64>) -> EncodedFrame {
-        // The input goes into the analyzer's buffer first: frame hold
-        // decides from its pre-analysis.
+        // The input goes into the analyzer's buffer first (resampled when
+        // frames are coded smaller than the stream): frame hold decides
+        // from its pre-analysis.
+        let input = if self.scaler.is_some() {
+            self.scale_source(input);
+            None
+        } else {
+            input
+        };
         if let (Some(source), Some(a)) = (input, self.analyzer.as_mut()) {
             a.write_next(source);
         }
         if self.hold_due() {
             return self.hold_frame(timestamp_us);
         }
+        self.switched_recon = None;
         let index = self.next_index;
         let time = self.timeline.next(timestamp_us);
         if let Some(controller) = self.rate_control.as_mut() {
@@ -985,12 +1141,8 @@ impl<B: CodecBackend> Encoder<B> {
             && let Some(motion) = &analysis.motion
         {
             let distance = planned.reference.distance;
-            self.structure.observe(motion_signal(
-                motion,
-                Some(analysis),
-                distance,
-                self.config.width,
-            ));
+            self.structure
+                .observe(motion_signal(motion, Some(analysis), distance, self.width));
         }
         // With an analyzer the source is its copy of the frame (the same
         // visible samples as `input`).
@@ -1002,7 +1154,8 @@ impl<B: CodecBackend> Encoder<B> {
                 .expect("an input buffer without an analyzer"),
         };
         if let (Some(next), Some(controller)) = (self.lookahead.take(), self.rate_control.as_mut())
-            && let Some(peak) = startup_camera_motion(&self.config, source, &next)
+            && let Some(peak) =
+                startup_camera_motion(&self.config, (self.width, self.height), source, &next)
         {
             controller.observe_startup_motion(peak);
         }
@@ -1146,7 +1299,7 @@ impl<B: CodecBackend> Encoder<B> {
                 pre: analysis.map(|a| &a.pre),
                 still: analysis.map(|a| &a.still),
             };
-            let size = (self.config.width, self.config.height);
+            let size = (self.width, self.height);
             term.observe(&self.dsp, (coded_source, recon), size, coded);
         }
         if let Some(controller) = self.rate_control.as_mut() {
@@ -1175,6 +1328,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.references = Some(pool);
         self.padding = padding;
+        if frame_type == FrameType::Inter {
+            self.adapt_coded_resolution();
+        }
         EncodedFrame {
             data,
             metadata: FrameMetadata {
@@ -1187,6 +1343,19 @@ impl<B: CodecBackend> Encoder<B> {
                 quantizer: plan.quantizer,
             },
         }
+    }
+
+    /// Resample `input`, or the frame written into the scaler's stream-size
+    /// buffer, into the buffer [`Encoder::encode_written`] codes.
+    fn scale_source(&mut self, input: Option<&Picture>) {
+        let scaler = self.scaler.as_ref().expect("only with a source scaler");
+        let full = input.unwrap_or_else(|| scaler.input());
+        let target = match (&mut self.analyzer, &mut self.input) {
+            (Some(analyzer), _) => analyzer.next_frame_mut(),
+            (None, Some(input)) => input,
+            (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
+        };
+        scale_source_picture(&self.dsp, full, target);
     }
 
     /// Under `debug.recode_identity`, the plan of a throw-away first coding
@@ -1668,8 +1837,7 @@ impl<B: CodecBackend> Encoder<B> {
             // exactly, saving a variance pass, where its 8x8 cells hold only
             // picture samples (not replicated border).
             let (width, height) = leaf_extent::<B>(node);
-            let inside =
-                node.x + width <= self.config.width && node.y + height <= self.config.height;
+            let inside = node.x + width <= self.width && node.y + height <= self.height;
             let source_moments = frame.pre.filter(|_| inside);
             let primary = choose_inter_mode(
                 &self.dsp,
@@ -2158,6 +2326,42 @@ struct FramePictures<'a> {
     recon: &'a mut Picture,
 }
 
+/// Refuse temporal layers a backend cannot code.
+fn check_temporal_layers<B: CodecBackend>(
+    config: &EncoderConfig,
+    backend: &B,
+) -> Result<(), ConfigError> {
+    if config.temporal_layers > 1
+        && !(backend.supports_inter() && backend.supports_temporal_layers())
+    {
+        return Err(ConfigError::TemporalLayers(config.temporal_layers));
+    }
+    Ok(())
+}
+
+/// The configuration of the pictures the engine codes (the stream's, at
+/// [`CodecBackend::frame_size`]) and their coded size, both checked, as is
+/// the block size.
+fn picture_geometry<B: CodecBackend>(
+    config: &EncoderConfig,
+    backend: &B,
+) -> Result<(EncoderConfig, (usize, usize)), ConfigError> {
+    if config.block_log2 < backend.min_block_log2() || config.block_log2 > backend.superblock_log2()
+    {
+        return Err(ConfigError::BlockSize(config.block_log2));
+    }
+    let (width, height) = backend.frame_size(config.width, config.height);
+    let picture = EncoderConfig {
+        width,
+        height,
+        ..config.clone()
+    };
+    let coded = backend.coded_size(width, height);
+    check_dimensions(config, (config.width, config.height), CHROMA_SUBSAMPLING)?;
+    check_dimensions(&picture, coded, 1usize << backend.min_block_log2())?;
+    Ok((picture, coded))
+}
+
 /// Check the visible size (even for 4:2:0) and the backend's coded size
 /// (whole minimum blocks; backends pad to it, the engine replicates edges).
 fn check_dimensions(
@@ -2284,15 +2488,69 @@ fn frame_buffers(
     slots: usize,
 ) -> nc_common::Result<(ReferencePool, Option<Padding>)> {
     let references = ReferencePool::new(coded_width, coded_height, RECON_BORDER, slots)?;
-    let padding = if (coded_width, coded_height) == (config.width, config.height) {
-        None
-    } else {
-        Some(Padding {
-            source: Picture::new(coded_width, coded_height, 0)?,
-            visible_recon: Picture::new(config.width, config.height, 0)?,
-        })
-    };
+    let padding = padding_buffers(config, (coded_width, coded_height))?;
     Ok((references, padding))
+}
+
+/// The padding buffers of pictures of `config`'s size coded at
+/// `(coded_width, coded_height)`; `None` when the two are equal.
+fn padding_buffers(
+    config: &EncoderConfig,
+    (coded_width, coded_height): (usize, usize),
+) -> nc_common::Result<Option<Padding>> {
+    if (coded_width, coded_height) == (config.width, config.height) {
+        return Ok(None);
+    }
+    Ok(Some(Padding {
+        source: Picture::new(coded_width, coded_height, 0)?,
+        visible_recon: Picture::new(config.width, config.height, 0)?,
+    }))
+}
+
+/// The adaptive-resolution policy `resolution.adaptive` asks for, checked
+/// against the backend (scaled references), intra refresh and the half
+/// size's dimensions; `None` when off or when the backend codes reduced
+/// pictures already (AV1 superres).
+fn adaptive_resolution<B: CodecBackend>(
+    config: &EncoderConfig,
+    backend: &B,
+    picture: (usize, usize),
+) -> Result<Option<ResolutionPolicy>, ConfigError> {
+    let frame_rate = f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den);
+    let Some(policy) = ResolutionPolicy::new(
+        &ResolutionParams::from_overrides(&config.params),
+        frame_rate,
+    ) else {
+        return Ok(None);
+    };
+    // A backend already coding reduced pictures (AV1 superres) keeps its
+    // own scheme.
+    if picture != (config.width, config.height) {
+        return Ok(None);
+    }
+    if !backend.supports_scaled_references() {
+        return Err(ConfigError::Resolution(
+            "resolution.adaptive needs a codec with scaled references",
+        ));
+    }
+    // Intra refresh lays its sweep out for one picture size: it keeps the
+    // full size (`Encoder::adapt_coded_resolution` holds the size while a
+    // sweep runs).
+    if RefreshParams::from_overrides(&config.params).period > 0.0 {
+        return Ok(None);
+    }
+    let (width, height) = half_size(config.width, config.height);
+    let half = EncoderConfig {
+        width,
+        height,
+        ..config.clone()
+    };
+    check_dimensions(
+        &half,
+        backend.coded_size(width, height),
+        1usize << backend.min_block_log2(),
+    )?;
+    Ok(Some(policy))
 }
 
 /// The long-term reference `ltr.interval` asks for, if the configuration

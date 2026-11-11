@@ -842,6 +842,26 @@ param_group! {
 }
 
 param_group! {
+    /// Adaptive coded resolution (`resolution.rs`): half size per dimension
+    /// while rate control plans past the codec's largest quantizer, for
+    /// codecs with scaled references (AV1), switched without key frames.
+    pub struct ResolutionParams ("resolution") {
+        adaptive: 0.0, [0.0, 1.0],
+            "1 codes at half size per dimension (no key frame; players still display the stream size) while rate control's level plans past the largest quantizer, and back at full size when the rate allows; codecs with scaled references only (AV1)",
+        down_step_ratio: 1.25, [1.0, 8.0],
+            "switch down when the full-size level's planned step averages this multiple of the largest quantizer's step",
+        up_step_ratio: 0.8, [0.25, 1.0],
+            "switch up when the half-size level's step times `half_step_gain` averages below this multiple of the largest step",
+        half_step_gain: 2.0, [1.0, 8.0],
+            "ratio of the full-size to the half-size planned step at the same rate (moves the average at a switch, and maps half-size levels for switching up)",
+        window_seconds: 1.0, [0.1, 10.0],
+            "time constant of the moving average of the planned step",
+        dwell_seconds: 2.0, [0.0, 30.0],
+            "shortest time at one size before switching again",
+    }
+}
+
+param_group! {
     /// Test-only modes (`random_decisions.rs`); never set in real encodes.
     pub struct DebugParams ("debug") {
         random_decisions: 0.0, [0.0, 16_777_215.0],
@@ -869,6 +889,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         RefParams::SPECS,
         QuantParams::SPECS,
         ChromaParams::SPECS,
+        ResolutionParams::SPECS,
         DebugParams::SPECS,
     ]
 }

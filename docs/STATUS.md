@@ -1,5 +1,21 @@
 # Status (updated 2026-11-08)
 
+**AV1 adaptive coded resolution, default on (2026-11-11):** while rate
+control plans past qindex 255, AV1 codes inter frames at half size per
+dimension without a key frame (frame_size_override, scaled references,
+render_size = stream size) and switches back when the rate allows (every
+AV1 preset, Faster included; `resolution.adaptive`). Eval scores what a
+player shows: frames scaled back to the stream size (`nceval.display`).
+720p CBR 100 kbps, PSNR-Y / MS-SSIM: Crowd Run 20.40/0.622 -> 20.50/0.636,
+Park Joy 19.86/0.612 -> 20.02/0.625; VMAF v1 (near zero there) is lower
+on Park Joy (5.4 -> 2.3).
+Food Market and every 300 kbps point never switch (identical streams).
+Owner's verdict on the crop sheets: visually about equal to coding 360p and
+upscaling, perhaps a slight improvement. Screen: proxy-6 J_real +0.0%
+(nothing switches), VAL-proxy-5 -0.1% (one clip switches). Off-path
+streams identical, instructions within noise; WASM switch frames 7 / 22 ms.
+See [handoff](handoff/adaptive-resolution.md).
+
 **Conformance at landing, not in evaluation (2026-11-11, Mark):**
 evaluation (screens, boards, sweeps, charts, tune) scores our encoder's
 reconstruction and decodes nothing (`--gate off`, the default; `sample` /

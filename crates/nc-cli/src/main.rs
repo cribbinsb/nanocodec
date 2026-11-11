@@ -33,6 +33,7 @@
 
 mod colour;
 mod decode;
+mod display;
 mod extract;
 mod framing;
 mod input;
@@ -441,13 +442,15 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
     }
 }
 
-/// One `--rate-log` row: the frame's type (or `Dropped`), quantizers, size
-/// and the controller's buffer and rate statistics.
+/// One `--rate-log` row: the frame's type (or `Dropped`), quantizers, size,
+/// the controller's buffer and rate statistics, and the coded picture size
+/// (smaller than the stream while adaptive resolution codes at half size).
 fn write_rate_row(
     log: &mut impl Write,
     index: u32,
     frame: &EncodedFrame,
     stats: &RateControlStats,
+    (width, height): (usize, usize),
 ) -> std::io::Result<()> {
     let kind = if frame.metadata.dropped {
         "Dropped".to_string()
@@ -458,7 +461,7 @@ fn write_rate_row(
     };
     writeln!(
         log,
-        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{}",
+        "{index},{kind},{},{},{},{:.6},{},{},{},{},{:.0},{:.3},{},{width},{height}",
         frame.metadata.quantizer,
         stats.current_quantizer,
         frame.data.len(),
@@ -544,6 +547,8 @@ impl<'a> PendingChanges<'a> {
 struct ReconOutputs {
     coded: Option<BufWriter<File>>,
     shown: Option<BufWriter<File>>,
+    /// Shown pictures coded smaller than the stream, scaled to it.
+    display: display::Display,
 }
 
 impl ReconOutputs {
@@ -560,18 +565,29 @@ impl ReconOutputs {
         Ok(Self {
             coded: create(&args.recon)?,
             shown: create(&args.display_recon)?,
+            display: display::Display::default(),
         })
     }
 
     /// Write `picture`, the reconstruction after an input frame that was
     /// `coded` (or not: held or dropped) or `lost` (simulated loss, in no
-    /// output). An uncoded frame shows the last coded picture again.
-    fn write(&mut self, picture: &Picture, coded: bool, lost: bool) -> Result<(), String> {
-        let outputs = [(coded, &mut self.coded), (!lost, &mut self.shown)];
-        for (wanted, out) in outputs {
-            if let (true, Some(out)) = (wanted, out.as_mut()) {
-                yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
-            }
+    /// output). An uncoded frame shows the last coded picture again. A
+    /// picture coded smaller than the `stream` size (adaptive resolution)
+    /// goes to `--recon` as decoded and to `--display-recon` as a player
+    /// shows it, scaled to the stream size (`display.rs`).
+    fn write(
+        &mut self,
+        picture: &Picture,
+        stream: (usize, usize),
+        coded: bool,
+        lost: bool,
+    ) -> Result<(), String> {
+        if let (true, Some(out)) = (coded, self.coded.as_mut()) {
+            yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
+        }
+        if let (true, Some(out)) = (!lost, self.shown.as_mut()) {
+            let shown = self.display.shown(picture, stream)?;
+            yuv::write_frame(out, shown).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -606,7 +622,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     if let Some(log) = &mut rate_log {
-        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames").map_err(|error|error.to_string())?;
+        writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height").map_err(|error|error.to_string())?;
     }
     let mut input = FrameReader::new(
         BufReader::new(
@@ -668,9 +684,12 @@ fn run<B: CodecBackend, S: FrameSink>(
             let stats = encoder
                 .rate_control_stats()
                 .ok_or("rate statistics unavailable")?;
-            write_rate_row(log, index, &frame, &stats).map_err(|error| error.to_string())?;
+            let picture = encoder.reconstruction();
+            let size = (picture.width(), picture.height());
+            write_rate_row(log, index, &frame, &stats, size).map_err(|error| error.to_string())?;
         }
-        recon_out.write(encoder.reconstruction(), coded, lost)?;
+        let stream = (encoder.config().width, encoder.config().height);
+        recon_out.write(encoder.reconstruction(), stream, coded, lost)?;
     }
     if let Some(log) = &mut rate_log {
         log.flush().map_err(|error| error.to_string())?;

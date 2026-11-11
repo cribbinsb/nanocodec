@@ -9,11 +9,18 @@
 //! picture repeat the nearest edge sample (the spec's `Clip3` of reference
 //! coordinates): reconstructions carry edge-extended borders, and vectors
 //! that reach past them use a clamped copy of the window.
+//!
+//! A reference of another size than the frame (superres frames, whose
+//! references keep the upscaled width, and frame size switches) goes
+//! through [`predict_scaled`]: §7.11.3.3 scaled positions and steps.
 
 use nc_common::{Plane, PlaneView, PlaneViewMut};
+use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
+use nc_dsp::av1_mc::scale::Av1ScaleSizes;
 use nc_dsp::{BlockSize, Dsp, Filter};
 
 use crate::modeinfo::Av1Mv;
+use crate::scaled_reference::scaled_window;
 
 /// Sub-sample positions per sample (`1 << SUBPEL_BITS`).
 const SUBPEL_SHIFTS: i32 = 16;
@@ -61,4 +68,45 @@ pub fn predict(
     }
     let window = PlaneView::new(&gathered, span, span, span).expect("window covers its samples");
     dsp.predict(Filter::Av1, block, &window, frac_x, frac_y, dst);
+}
+
+/// [`predict`] from a reference scaled by `sizes` (luma sizes: the
+/// reference's upscaled size and the frame's coded size; AV1 §7.11.3.3).
+/// `reference_size` is the size of this plane of the reference: positions
+/// are clamped to it, not to the coded area beyond it.
+#[allow(clippy::too_many_arguments)] // One block: plane, position, size, motion, scale.
+pub fn predict_scaled(
+    dsp: &Dsp,
+    reference: &Plane,
+    reference_size: (usize, usize),
+    sizes: Av1ScaleSizes,
+    (x, y): (usize, usize),
+    size: usize,
+    mv: Av1Mv,
+    subsampled: bool,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    let (origin, axes) = scaled_window(sizes, (x, y), mv, (subsampled, subsampled));
+    let span = (axes.0.span(size), axes.1.span(size));
+    let filters = Av1Filters::both(Av1Filter::Regular);
+    let (last_x, last_y) = (reference_size.0 as isize - 1, reference_size.1 as isize - 1);
+    let inside = origin.0 >= 0
+        && origin.1 >= 0
+        && origin.0 + span.0 as isize - 1 <= last_x
+        && origin.1 + span.1 as isize - 1 <= last_y;
+    if inside && let Some(window) = reference.region(origin.0, origin.1, span.0, span.1) {
+        dsp.av1_predict(filters, &window, (size, size), axes, dst);
+        return;
+    }
+    let view = reference.view();
+    let mut gathered = vec![0u8; span.0 * span.1];
+    for (r, row) in gathered.chunks_exact_mut(span.0).enumerate() {
+        let src = view.row((origin.1 + r as isize).clamp(0, last_y) as usize);
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = src[(origin.0 + c as isize).clamp(0, last_x) as usize];
+        }
+    }
+    let window =
+        PlaneView::new(&gathered, span.0, span.0, span.1).expect("window covers its samples");
+    dsp.av1_predict(filters, &window, (size, size), axes, dst);
 }

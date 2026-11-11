@@ -1,7 +1,7 @@
 //! References of another size than the frame: whether one scales
 //! (`is_scaled`), and where a block reads it (AV1 §7.11.3.3 motion vector
 //! scaling; the arithmetic is nc-dsp's `av1_scale_position`).
-use crate::backend::Av1Mv;
+use crate::modeinfo::Av1Mv;
 use nc_common::decode::DecodeError;
 use nc_dsp::av1_mc::convolve::Av1McAxis;
 use nc_dsp::av1_mc::filter::AV1_FILTER_BEFORE;

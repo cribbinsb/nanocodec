@@ -19,6 +19,7 @@ the same metric sinks to the first standard decoder instead.
 
 from __future__ import annotations
 
+import csv
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,10 +28,12 @@ from typing import Callable
 from .codecs import Codec
 from .config import Paths
 from .conformance import GateResult, gate_stream
+from .framestats import UNCODED_FRAME_TYPES
 from .framepipe import FrameSink, FrameHashSink, PipeOutput, ProcessFailed, ProcessSet, Sha256Sink
 from .metrics import Measurement, MetricComponent, MetricSession, StreamSpec, gpu_slot_need
 from .slots import cpu_slots, gpu_slots
-from .yuv import YuvFormat
+from .display import switched_format
+from .yuv import SwitchedFormat, YuvFormat
 
 ENCODE_TIMEOUT_SECONDS = 3600
 
@@ -78,7 +81,7 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
               paths: Paths, metrics: list[MetricComponent] | None = None,
               own_decoder: Path | None = None,
               env: dict[str, str] | None = None, standard: bool = True,
-              serial_gate: bool = False) -> PointResult:
+              serial_gate: bool = False, rate_log: Path | None = None) -> PointResult:
     """Encode (scoring the reconstruction with `metrics`), then gate the stream.
 
     `spec.reference` is the metric reference clip, read only for its first
@@ -86,6 +89,10 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
     encoder's environment (default: inherited). `standard` False leaves the
     check to `own_decoder`, or with none to nobody (nceval.gatepolicy
     gate_arguments).
+    `rate_log` is the encoder's `--rate-log`, if it writes one: its coded
+    sizes tell the gate which frames were coded below the stream size
+    (adaptive resolution). The reconstruction, and so every metric, is
+    always at the stream size, as a player displays it (nceval.display).
     """
     recon_hashes, recon_sha = FrameHashSink(), Sha256Sink()
     measurement = None
@@ -105,5 +112,24 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
         raise ProcessFailed(f"encoder reconstructed {frames} frames, expected {spec.frames}")
     gate = gate_stream(bitstream, codec, spec.fmt, spec.frames, paths,
                        expected_hashes=recon_hashes.digests, own_decoder=own_decoder,
-                       standard=standard, serial=serial_gate)
+                       standard=standard, serial=serial_gate,
+                       coded_sizes=coded_format(rate_log, spec.fmt))
     return PointResult(gate, recon_sha.hexdigest(), measurement if gate.passed else None)
+
+
+def coded_format(rate_log: Path | None, fmt: YuvFormat) -> SwitchedFormat | None:
+    """The coded sizes of a stream that codes frames smaller than `fmt`,
+    from its `--rate-log` (`width`, `height` columns of the frames in the
+    stream: dropped and held frames leave nothing); `None` when every frame
+    has the stream size or there is no log."""
+    if rate_log is None or not rate_log.exists():
+        return None
+    with rate_log.open(newline="") as log:
+        rows = [row for row in csv.DictReader(log) if row["type"] not in UNCODED_FRAME_TYPES]
+    if not rows or "width" not in rows[0]:
+        return None
+    sizes = [(int(row["width"]), int(row["height"])) for row in rows]
+    if all(size == (fmt.width, fmt.height) for size in sizes):
+        return None
+    switched = switched_format(sizes)
+    return switched if isinstance(switched, SwitchedFormat) else SwitchedFormat(switched, ())

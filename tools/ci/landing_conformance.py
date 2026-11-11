@@ -193,7 +193,8 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     repro = " ".join(command("recon.yuv"))
     spec = StreamSpec(reference=clip, fmt=shape.fmt, frames=shape.frames, fps=FPS, paths=None)
     try:
-        result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary)
+        result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary,
+                           rate_log=rate_log)
     except ProcessFailed as err:
         return Outcome(case, False, f"encode: {err}", repro)
     with rate_log.open(newline="") as log:

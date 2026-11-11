@@ -3,7 +3,8 @@
 //! The headers describe exactly the subset this encoder produces: profile 0
 //! (8-bit 4:2:0), 64x64 superblocks, one tile, CDEF on, and every other
 //! optional tool off (filter intra, intra edge filter, loop restoration,
-//! superres, screen content, order hints; film grain only when enabled). Every field is written
+//! screen content, order hints; film grain and superres only when
+//! enabled). Every field is written
 //! explicitly with its spec name so the header can be checked line by line
 //! against §5.5 and §5.9.
 //!
@@ -22,6 +23,7 @@ use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 use crate::cdef::CdefParams;
 use crate::grain::FrameGrain;
 use crate::loopfilter::LoopFilterParams;
+use crate::superres::{SUPERRES_DENOM_BITS, SUPERRES_DENOM_MIN, SUPERRES_NUM};
 
 /// OBU types used (AV1 §6.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +81,19 @@ pub fn operating_point_idc(temporal_layers: u8, op: u8) -> u32 {
     SPATIAL_LAYER_0 | ((1 << (temporal_layers - op)) - 1)
 }
 
-/// Sequence header OBU payload (AV1 §5.5).
+/// The optional coding tools a sequence header enables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SequenceTools {
+    /// `enable_filter_intra`.
+    pub filter_intra: bool,
+    /// `film_grain_params_present`.
+    pub film_grain: bool,
+    /// `enable_superres`: frames may code `use_superres` (§5.9.8).
+    pub superres: bool,
+}
+
+/// Sequence header OBU payload (AV1 §5.5). `width` is the upscaled
+/// (stream) width.
 #[must_use]
 pub fn sequence_header(
     width: usize,
@@ -87,8 +101,7 @@ pub fn sequence_header(
     temporal_layers: u8,
     signal: StreamSignal,
     frame_rate: FrameRate,
-    filter_intra: bool,
-    film_grain: bool,
+    tools: SequenceTools,
 ) -> Vec<u8> {
     let colour = signal.colour;
     let mut w = BitWriter::new();
@@ -117,7 +130,7 @@ pub fn sequence_header(
     w.put_bits((height - 1) as u32, height_bits); // max_frame_height_minus_1
     w.put_bit(false); // frame_id_numbers_present_flag
     w.put_bit(false); // use_128x128_superblock
-    w.put_bit(filter_intra); // enable_filter_intra
+    w.put_bit(tools.filter_intra); // enable_filter_intra
     w.put_bit(false); // enable_intra_edge_filter
     w.put_bit(false); // enable_interintra_compound
     w.put_bit(false); // enable_masked_compound
@@ -127,7 +140,7 @@ pub fn sequence_header(
     w.put_bit(false); // seq_choose_screen_content_tools
     w.put_bit(false); // seq_force_screen_content_tools = 0
     // seq_force_integer_mv is not coded: screen content tools are off.
-    w.put_bit(false); // enable_superres
+    w.put_bit(tools.superres); // enable_superres
     w.put_bit(true); // enable_cdef
     w.put_bit(false); // enable_restoration
     // color_config() (§5.5.2)
@@ -142,7 +155,7 @@ pub fn sequence_header(
     w.put_bit(colour.full_range); // color_range
     w.put_bits(CHROMA_SAMPLE_POSITION_UNKNOWN, 2); // chroma_sample_position
     w.put_bit(false); // separate_uv_delta_q
-    w.put_bit(film_grain); // film_grain_params_present
+    w.put_bit(tools.film_grain); // film_grain_params_present
     w.trailing_bits();
     w.into_bytes()
 }
@@ -188,6 +201,8 @@ pub enum FrameKind {
 const PRIMARY_REF_LAST: u32 = 0;
 /// `REFS_PER_FRAME`: `LAST_FRAME` .. `ALTREF_FRAME`.
 const REFS_PER_FRAME: usize = 7;
+/// Bits of `render_width_minus_1` / `render_height_minus_1` (§5.9.6).
+const RENDER_SIZE_BITS: u32 = 16;
 /// `EIGHTTAP` (regular) interpolation filter.
 const INTERP_FILTER_EIGHTTAP: u32 = 0;
 
@@ -196,7 +211,8 @@ const INTERP_FILTER_EIGHTTAP: u32 = 0;
 pub struct FrameHeader {
     /// Key or inter frame.
     pub kind: FrameKind,
-    /// Luma width.
+    /// Luma width: `FrameWidth`, the coded (downscaled) width under
+    /// superres.
     pub width: usize,
     /// Luma height.
     pub height: usize,
@@ -225,6 +241,27 @@ pub struct FrameHeader {
     pub references: SlotUse,
     /// `film_grain_params()`, when the sequence header enables film grain.
     pub film_grain: Option<FrameGrain>,
+    /// `superres_params()` (§5.9.8) of a sequence with `enable_superres`:
+    /// `Some(SuperresDenom)`, [`SUPERRES_NUM`] meaning `use_superres` = 0.
+    /// `None` when the sequence header disables superres.
+    pub superres_denom: Option<usize>,
+    /// How the frame signals its size when it differs from the stream's.
+    pub size: FrameSizeSyntax,
+}
+
+/// The frame-size syntax of a frame (§5.9.5 – §5.9.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameSizeSyntax {
+    /// The sequence header's maximum frame size: the stream size, and the
+    /// render size of every frame, so players display at a constant size.
+    pub stream: (usize, usize),
+    /// `frame_size_override_flag`: the frame is coded at its own size
+    /// (`width` x `height`) instead of the stream's.
+    pub override_size: bool,
+    /// Inter frames with `override_size`: the reference has this frame's
+    /// size and render size, so `found_ref` copies them (§5.9.7) instead
+    /// of coding them.
+    pub found_ref: bool,
 }
 
 /// The reference slots an inter frame reads and refreshes.
@@ -253,7 +290,7 @@ impl FrameHeader {
         w.put_bit(self.disable_cdf_update); // disable_cdf_update
         // allow_screen_content_tools = seq_force_screen_content_tools (0): not
         // coded, so force_integer_mv = 0 is not coded either.
-        w.put_bit(false); // frame_size_override_flag
+        w.put_bit(self.size.override_size); // frame_size_override_flag
         // order_hint: OrderHintBits = 0.
         if inter {
             w.put_bits(PRIMARY_REF_LAST, 3); // primary_ref_frame
@@ -263,8 +300,13 @@ impl FrameHeader {
                 // ref_frame_idx[i]: every reference names the one slot.
                 w.put_bits(u32::from(self.references.reference), 3);
             }
-            // frame_size(): sizes come from the sequence header; superres off.
-            w.put_bit(false); // render_and_frame_size_different
+            if self.size.override_size {
+                // error_resilient_mode is 0.
+                self.write_frame_size_with_refs(w);
+            } else {
+                self.write_frame_size(w);
+                self.write_render_size(w);
+            }
             w.put_bit(false); // allow_high_precision_mv: quarter-sample vectors
             w.put_bit(false); // is_filter_switchable
             w.put_bits(INTERP_FILTER_EIGHTTAP, 2); // interpolation_filter
@@ -273,8 +315,8 @@ impl FrameHeader {
         } else {
             // primary_ref_frame: PRIMARY_REF_NONE implied for intra frames.
             // refresh_frame_flags = 0xFF implied for shown key frames.
-            // frame_size(): sizes come from the sequence header; superres off.
-            w.put_bit(false); // render_and_frame_size_different
+            self.write_frame_size(w);
+            self.write_render_size(w);
             // allow_intrabc: not coded without screen content tools.
         }
         // The tile's final CDFs are saved with the frame for the next one;
@@ -326,7 +368,64 @@ impl FrameHeader {
         w.byte_align_zero();
     }
 
+    /// `frame_size()` (§5.9.5): the size itself only under
+    /// `frame_size_override_flag` (otherwise the sequence header's), then
+    /// `superres_params()`.
+    fn write_frame_size(&self, w: &mut BitWriter) {
+        if self.size.override_size {
+            let (stream_width, stream_height) = self.size.stream;
+            w.put_bits((self.width - 1) as u32, bits_for(stream_width - 1)); // frame_width_minus_1
+            w.put_bits((self.height - 1) as u32, bits_for(stream_height - 1)); // frame_height_minus_1
+        }
+        self.write_superres_params(w);
+    }
+
+    /// `render_size()` (§5.9.6): every frame renders at the stream size.
+    fn write_render_size(&self, w: &mut BitWriter) {
+        let upscaled_width = if self.size.override_size {
+            self.width
+        } else {
+            self.size.stream.0
+        };
+        let (render_width, render_height) = self.size.stream;
+        let different = (upscaled_width, self.height) != (render_width, render_height);
+        w.put_bit(different); // render_and_frame_size_different
+        if different {
+            w.put_bits((render_width - 1) as u32, RENDER_SIZE_BITS); // render_width_minus_1
+            w.put_bits((render_height - 1) as u32, RENDER_SIZE_BITS); // render_height_minus_1
+        }
+    }
+
+    /// `frame_size_with_refs()` (§5.9.7): `found_ref` on the first
+    /// reference (every `ref_frame_idx` names the same slot) when it has
+    /// this frame's size, else all seven unset and the size coded.
+    fn write_frame_size_with_refs(&self, w: &mut BitWriter) {
+        if self.size.found_ref {
+            w.put_bit(true); // found_ref
+            self.write_superres_params(w);
+            return;
+        }
+        for _ in 0..REFS_PER_FRAME {
+            w.put_bit(false); // found_ref
+        }
+        self.write_frame_size(w);
+        self.write_render_size(w);
+    }
+
     /// `tile_info()` for a single uniformly spaced tile (AV1 §5.9.15).
+    /// `superres_params()` (§5.9.8), coded only when the sequence enables
+    /// superres.
+    fn write_superres_params(&self, w: &mut BitWriter) {
+        let Some(denom) = self.superres_denom else {
+            return;
+        };
+        let use_superres = denom != SUPERRES_NUM;
+        w.put_bit(use_superres); // use_superres
+        if use_superres {
+            w.put_bits((denom - SUPERRES_DENOM_MIN) as u32, SUPERRES_DENOM_BITS); // coded_denom
+        }
+    }
+
     fn write_tile_info(&self, w: &mut BitWriter) {
         let mi_cols = 2 * self.width.div_ceil(8);
         let mi_rows = 2 * self.height.div_ceil(8);

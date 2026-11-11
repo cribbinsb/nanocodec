@@ -9,6 +9,8 @@
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use nc_common::Picture;
 
+use crate::source_scale::scale_picture;
+
 /// Reconstructed pictures by reference slot.
 #[derive(Debug)]
 pub(crate) struct ReferencePool {
@@ -102,6 +104,41 @@ impl ReferencePool {
     /// The most recently finished picture.
     pub(crate) fn last(&self) -> &Picture {
         &self.pictures[self.last]
+    }
+
+    /// The picture each slot in use holds, indexed by slot (`None` for
+    /// slots past the ones in use).
+    pub(crate) fn slot_pictures(&self) -> [Option<&Picture>; MAX_REFERENCE_SLOTS] {
+        std::array::from_fn(|slot| {
+            (slot < self.slot_count).then(|| &self.pictures[self.slots[slot]])
+        })
+    }
+
+    /// This pool at `width` x `height` with `border`: every picture
+    /// resampled (`source_scale::scale_picture`) and its border extended,
+    /// the slots unchanged. The pictures are proxies of the references
+    /// for the engine's decisions after a coded-size switch.
+    ///
+    /// # Errors
+    ///
+    /// If the picture dimensions are invalid.
+    pub(crate) fn resampled(
+        &self,
+        width: usize,
+        height: usize,
+        border: usize,
+    ) -> nc_common::Result<Self> {
+        let pictures = self
+            .pictures
+            .iter()
+            .map(|old| {
+                let mut new = Picture::new(width, height, border)?;
+                scale_picture(old, &mut new);
+                new.extend_borders();
+                Ok(new)
+            })
+            .collect::<nc_common::Result<Vec<_>>>()?;
+        Ok(Self { pictures, ..*self })
     }
 }
 

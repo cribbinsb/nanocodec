@@ -16,17 +16,17 @@ use crate::params::AnalysisParams;
 /// Peak camera displacement (luma samples, `GlobalMotion::peak_displacement`)
 /// from `first` to `next`, measured by a throwaway analyzer so the
 /// encoder's own analysis state is untouched. `None` when the picture is too
-/// small for the analysis pyramid.
+/// small for the analysis pyramid. `(width, height)` is the coded picture
+/// size, which `first` and `next` have.
 pub(crate) fn startup_camera_motion(
     config: &EncoderConfig,
+    (width, height): (usize, usize),
     first: &Picture,
     next: &Picture,
 ) -> Option<f64> {
-    let mut analyzer = Analyzer::new(config.width, config.height, Dsp::new()).ok()?;
+    let mut analyzer = Analyzer::new(width, height, Dsp::new()).ok()?;
     analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
     analyzer.analyze(first);
     let motion = analyzer.analyze(next).motion.as_ref()?;
-    Some(f64::from(
-        motion.global.peak_displacement(config.width, config.height),
-    ))
+    Some(f64::from(motion.global.peak_displacement(width, height)))
 }

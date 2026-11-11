@@ -41,10 +41,15 @@ use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
-use crate::obu::{FrameHeader, FrameKind, ObuType, SlotUse, sequence_header, write_obu};
+use crate::obu::{
+    FrameHeader, FrameKind, FrameSizeSyntax, ObuType, SequenceTools, SlotUse, sequence_header,
+    write_obu,
+};
 use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
 use crate::range_coder::{LiteralSlot, SymbolWriter};
+use crate::reference_store::{HeldReference, ReferenceStore, reference_scale_allowed};
+use crate::superres::{SUPERRES_DENOM_MAX, SUPERRES_NUM, Superres, downscaled_width};
 use crate::tables::{
     AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODE_CONTEXT, INTRA_MODES, Partition,
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
@@ -175,6 +180,22 @@ struct CoeffContexts {
     left: [Vec<u8>; 3],
 }
 
+impl CoeffContexts {
+    /// Contexts for a frame `mi_cols` mode-info units wide.
+    fn new(mi_cols: usize) -> Self {
+        let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
+        Self {
+            above: [vec![0; mi_cols], vec![0; mi_cols / 2], vec![0; mi_cols / 2]],
+            left: [vec![0; sb_mi], vec![0; sb_mi / 2], vec![0; sb_mi / 2]],
+        }
+    }
+}
+
+/// One CDEF syntax slot per 64x64 filter block of a coded picture.
+fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<LiteralSlot>> {
+    vec![None; coded_width.div_ceil(64) * coded_height.div_ceil(64)]
+}
+
 /// The reference list of the block currently being decided and coded.
 #[derive(Debug, Clone, Copy)]
 struct CurrentBlock {
@@ -204,8 +225,21 @@ pub(crate) fn coded_picture_size(width: usize, height: usize) -> (usize, usize) 
 pub struct Av1Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
     lambda_scale: f32,
+    /// Coded frame size (`FrameWidth`, `FrameHeight`): under superres the
+    /// width is the reduced one the engine codes.
     width: usize,
     height: usize,
+    /// The stream size: the sequence header's maximum frame size and every
+    /// frame's render size.
+    stream_size: (usize, usize),
+    /// `av1.superres_denom` above 8: superres state.
+    superres: Option<Superres>,
+    /// Reference slots whose normative picture is not the engine's
+    /// reconstruction (superres, coded-size switches).
+    store: ReferenceStore,
+    /// This inter frame's reference is held in `store` (set per frame: the
+    /// hot paths test one flag).
+    reference_held: bool,
     steps: QuantSteps,
     /// Chroma steps (`frame_q_idx + chroma_delta_q`).
     chroma_steps: QuantSteps,
@@ -257,8 +291,7 @@ pub struct Av1Backend {
     /// A second strength and its deferred per-filter-block syntax slots.
     cdef_alternate: Option<CdefParams>,
     cdef_slots: Vec<Option<LiteralSlot>>,
-    cdef_per_sb_active: bool,
-    cdef_search_this_frame: bool,
+    cdef_frame: CdefFrameChoice,
     noise_sigma: f32,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `av1.chroma_delta_q` and its noise and key-frame adaptations.
@@ -309,6 +342,16 @@ pub struct Av1Backend {
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`).
+/// The CDEF choices made once per frame (`Av1Backend::cdef_frame_choice`).
+#[derive(Debug, Clone, Copy)]
+struct CdefFrameChoice {
+    /// Strengths are chosen per superblock (deferred `cdef_idx` slots).
+    per_superblock: bool,
+    /// The per-superblock search runs in full instead of reusing earlier
+    /// frames' selection.
+    search: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct TrellisSettings {
     /// Multiple of the mode-decision λ.
@@ -569,7 +612,39 @@ nc_encoder::param_group! {
             "1 prices the P-frame residual-drop check's coefficients with SVT's linear end-of-block estimate instead of the live CDFs: faster, coarser rate",
         cdf_update: 1.0, [0.0, 1.0],
             "1 adapts every CDF per coded symbol within the frame; 0 codes the frame with disable_cdf_update (AV1 §5.9.2): symbols are priced and coded with the CDFs the frame loaded, which it passes on unchanged (faster encode and decode, less adapted probabilities)",
+        /// Super-resolution (`superres.rs`): fewer coded samples per frame
+        /// at starved bitrates, upscaled normatively by the decoder.
+        superres_denom: 8.0, [8.0, 16.0],
+            "AV1 superres (§7.16): every frame is coded 8/denom as wide as the stream and upscaled horizontally by the decoder; 8 is off, 9..16 code narrower frames (the coded width must come out even)",
     }
+}
+
+/// The superres `av1.superres_denom` asks for (`superres.rs`, rounded to
+/// a whole denominator), if any.
+///
+/// # Errors
+/// [`ConfigError::Resolution`] when the coded width comes out odd (4:2:0
+/// coding needs even widths) or with film grain (whose synthesis would run
+/// at the upscaled size: not supported yet).
+fn configured_superres(
+    params: &Av1Params,
+    config: &EncoderConfig,
+) -> Result<Option<Superres>, ConfigError> {
+    let denom = (params.superres_denom.round() as usize).clamp(SUPERRES_NUM, SUPERRES_DENOM_MAX);
+    let Some(superres) = Superres::new(denom, config.width, config.height) else {
+        return Ok(None);
+    };
+    if !downscaled_width(config.width, denom).is_multiple_of(2) {
+        return Err(ConfigError::Resolution(
+            "av1.superres_denom gives an odd coded width for this stream width",
+        ));
+    }
+    if GrainParams::from_overrides(&config.params).enable >= 0.5 {
+        return Err(ConfigError::Resolution(
+            "av1.superres_denom with film grain is not supported",
+        ));
+    }
+    Ok(Some(superres))
 }
 
 /// `av1.base_period`, the one `av1.*` parameter with no non-base value.
@@ -684,6 +759,14 @@ impl CodecBackend for Av1Backend {
         // drift. av1-fast keeps it off (not screened at k 0.6).
         ("decision.intra_directional", 1.0),
         ("av1.inter_intra_search", 1.0),
+        // Adaptive coded resolution (`nc-encoder` `resolution.rs`): half
+        // size per dimension, no key frame, while rate control plans past
+        // qindex 255. 720p CBR 100 kbps, 300 f, scored at 720p as displayed
+        // (PSNR-Y / MS-SSIM): CrowdRun 20.40 / 0.622 -> 20.50 / 0.636,
+        // ParkJoy 19.86 / 0.612 -> 20.02 / 0.625 (VMAF v1 5.4 -> 2.3, both
+        // near zero), FoodMarket unswitched; at 300 kbps nothing switches
+        // (streams identical). docs/handoff/adaptive-resolution.md.
+        ("resolution.adaptive", 1.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -707,16 +790,23 @@ impl CodecBackend for Av1Backend {
             )));
         }
         let base_period = (params.base_period.round() as u64).max(1);
+        let superres = configured_superres(&params, config)?;
+        let width = superres
+            .as_ref()
+            .map_or(config.width, |s| downscaled_width(config.width, s.denom()));
         // The mode-info grid covers whole 8x8 luma units
         // (MiCols = 2 * ((frame_width + 7) >> 3), §7.21).
-        let (coded_width, coded_height) = coded_picture_size(config.width, config.height);
+        let (coded_width, coded_height) = coded_picture_size(width, config.height);
         let mi_cols = coded_width >> MI_LOG2;
         let mi_rows = coded_height >> MI_LOG2;
-        let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
         Ok(Self {
             lambda_scale: 1.0,
-            width: config.width,
+            width,
             height: config.height,
+            stream_size: (config.width, config.height),
+            superres,
+            store: ReferenceStore::default(),
+            reference_held: false,
             steps: QuantSteps::for_qindex(config.quantizer),
             chroma_steps: QuantSteps::for_qindex(config.quantizer),
             cdfs: Box::new(CdfContext::new(coeff_cdf_q_ctx(config.quantizer))),
@@ -743,10 +833,11 @@ impl CodecBackend for Av1Backend {
             cdef: CdefParams::default(),
             cdef_input: CdefSource::default(),
             cdef_alternate: None,
-            cdef_slots: vec![None; coded_width.div_ceil(64) * coded_height.div_ceil(64)],
-            cdef_per_sb_active: false,
-
-            cdef_search_this_frame: true,
+            cdef_slots: cdef_slots(coded_width, coded_height),
+            cdef_frame: CdefFrameChoice {
+                per_superblock: false,
+                search: true,
+            },
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             cdef_memory: CdefMemory::default(),
@@ -754,10 +845,7 @@ impl CodecBackend for Av1Backend {
             committed_kind: FrameKind::Key,
             kind: FrameKind::Key,
             mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
-            contexts: CoeffContexts {
-                above: [vec![0; mi_cols], vec![0; mi_cols / 2], vec![0; mi_cols / 2]],
-                left: [vec![0; sb_mi], vec![0; sb_mi / 2], vec![0; sb_mi / 2]],
-            },
+            contexts: CoeffContexts::new(mi_cols),
             current: None,
             writer: SymbolWriter::new(),
             dsp: Dsp::new(),
@@ -771,7 +859,7 @@ impl CodecBackend for Av1Backend {
             params,
             loop_filter: LoopFilterParams::OFF,
             tx_mode: TxMode::Largest,
-            txfm: TxfmContexts::new(2 * config.width.div_ceil(8)),
+            txfm: TxfmContexts::new(2 * width.div_ceil(8)),
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
@@ -800,6 +888,71 @@ impl CodecBackend for Av1Backend {
 
     fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
         coded_picture_size(width, height)
+    }
+
+    fn frame_size(&self, width: usize, height: usize) -> (usize, usize) {
+        match &self.superres {
+            Some(superres) => (downscaled_width(width, superres.denom()), height),
+            None => (width, height),
+        }
+    }
+
+    fn output_picture(&self) -> Option<&Picture> {
+        self.superres.as_ref().and_then(Superres::output)
+    }
+
+    fn supports_scaled_references(&self) -> bool {
+        self.superres.is_none()
+    }
+
+    /// The new size takes effect from the next frame (§5.9.5 – §5.9.7
+    /// `frame_size_override_flag`); the old pictures stay the references
+    /// until refreshed.
+    fn set_frame_size(
+        &mut self,
+        width: usize,
+        height: usize,
+        references: &[Option<&Picture>],
+    ) -> Result<(), ConfigError> {
+        if self.superres.is_some() {
+            return Err(ConfigError::Resolution(
+                "not with av1.superres_denom (references are upscaled)",
+            ));
+        }
+        if (width, height) == (self.width, self.height) {
+            return Ok(());
+        }
+        let (stream_width, stream_height) = self.stream_size;
+        if width > stream_width || height > stream_height {
+            return Err(ConfigError::Resolution(
+                "a frame cannot be larger than the sequence header's maximum",
+            ));
+        }
+        let current = (self.width, self.height);
+        let scalable = references
+            .iter()
+            .enumerate()
+            .filter(|(_, picture)| picture.is_some())
+            .map(|(slot, _)| self.store.held(slot).map_or(current, HeldReference::size))
+            .all(|reference| reference_scale_allowed(reference, (width, height)));
+        if !scalable {
+            return Err(ConfigError::Resolution(
+                "AV1 scales a reference at most 2x down and 16x up (§7.11.3.3)",
+            ));
+        }
+        self.store.hold_engine_pictures(references, current);
+        let (coded_width, coded_height) = coded_picture_size(width, height);
+        let mi_cols = coded_width >> MI_LOG2;
+        self.width = width;
+        self.height = height;
+        self.mode_info = ModeInfoGrid::new(mi_cols, coded_height >> MI_LOG2);
+        self.contexts = CoeffContexts::new(mi_cols);
+        self.txfm = TxfmContexts::new(2 * width.div_ceil(8));
+        self.cdef_slots = cdef_slots(coded_width, coded_height);
+        // The remembered per-filter-block CDEF choices index the old grid.
+        self.cdef_memory = CdefMemory::default();
+        self.committed_cdef_memory = CdefMemory::default();
+        Ok(())
     }
 
     fn supports_temporal_layers(&self) -> bool {
@@ -922,7 +1075,8 @@ impl CodecBackend for Av1Backend {
     }
 
     fn copied_reference(&self, block: &Block) -> bool {
-        self.luma_copy == Some((block.x, block.y))
+        // A held reference's prediction is not a copy of the engine's.
+        self.luma_copy == Some((block.x, block.y)) && self.held_reference().is_none()
     }
 
     /// `av1.still_skip`: a still block whose zero-vector residual would
@@ -936,7 +1090,8 @@ impl CodecBackend for Av1Backend {
         recon: &mut Picture,
         still: bool,
     ) -> bool {
-        if !still || self.params.still_skip < 0.5 {
+        // A held reference predicts scaled, not the engine's proxy.
+        if !still || self.params.still_skip < 0.5 || self.held_reference().is_some() {
             return false;
         }
         let limits = PlaneZeroLimits {
@@ -1058,6 +1213,8 @@ impl CodecBackend for Av1Backend {
             self.base_q_idx
         };
         self.references = plan.references;
+        self.reference_held = self.kind == FrameKind::Inter
+            && self.store.held(self.references.reference.slot).is_some();
         // With real temporal layers the base frames are the T0 frames.
         self.is_base_frame = if plan.references.position.is_flat() {
             plan.index.is_multiple_of(self.base_period)
@@ -1073,13 +1230,6 @@ impl CodecBackend for Av1Backend {
         } else {
             self.params.pre_tx_skip_score
         };
-        let local_period = self.params.cdef_local_search_period.round() as u64;
-        let noise_limit = self.params.cdef_local_noise_full_search_sigma;
-        self.cdef_search_this_frame = self.kind == FrameKind::Key
-            || plan.index.is_multiple_of(local_period.max(1))
-            || previous_was_key
-            || (noise_limit > 0.0 && self.noise_sigma >= noise_limit)
-            || self.cdef_memory.cached_selection.is_empty();
         self.set_rounding();
 
         self.frame_chroma_delta_q = noise_adapted_chroma_delta(
@@ -1121,19 +1271,10 @@ impl CodecBackend for Av1Backend {
                 self.cdfs.as_mut().clone_from(saved);
             }
         }
-        let model = cdef::strengths_from_q(
-            f32::from(AC_QLOOKUP[self.frame_q_idx as usize]),
-            self.kind == FrameKind::Key,
-        )
-        .0;
-        self.cdef_per_sb_active = self.random.is_some()
-            || (self.params.cdef_per_superblock >= 0.5
-                && (model != (0, 0)
-                    || (self.params.cdef_local_strong_luma >= 0.5
-                        && self.kind == FrameKind::Inter)));
+        self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
         self.cdef_alternate = None;
         self.cdef_slots.fill(None);
-        self.writer = if self.cdef_per_sb_active {
+        self.writer = if self.cdef_frame.per_superblock {
             SymbolWriter::new_deferred()
         } else {
             SymbolWriter::new()
@@ -1303,6 +1444,11 @@ impl CodecBackend for Av1Backend {
         } else {
             self.apply_cdef(source, recon);
         }
+        // Superres upscales the CDEF output, reading the coded area past
+        // the frame width as the decoder reconstructed it (§7.16).
+        if let Some(superres) = &mut self.superres {
+            superres.upscale(recon, self.width);
+        }
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
         if (recon.width(), recon.height()) != (self.width, self.height) {
@@ -1336,6 +1482,8 @@ impl CodecBackend for Av1Backend {
                 refresh: refs.refresh.0,
             },
             film_grain: self.grain.as_ref().map(GrainState::syntax),
+            superres_denom: self.superres.as_ref().map(Superres::denom),
+            size: self.frame_size_syntax(),
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -1350,13 +1498,16 @@ impl CodecBackend for Av1Backend {
                 ObuType::SequenceHeader,
                 None,
                 &sequence_header(
-                    self.width,
-                    self.height,
+                    self.stream_size.0,
+                    self.stream_size.1,
                     self.temporal_layers,
                     self.signal,
                     self.frame_rate,
-                    self.filter_intra_enabled(),
-                    self.grain.is_some(),
+                    SequenceTools {
+                        filter_intra: self.filter_intra_enabled(),
+                        film_grain: self.grain.is_some(),
+                        superres: self.superres.is_some(),
+                    },
                 ),
             );
         }
@@ -1379,6 +1530,12 @@ impl CodecBackend for Av1Backend {
             let (key, refresh) = (self.kind == FrameKind::Key, self.references.refresh);
             grain.commit(|slot| key || refresh.contains(slot));
         }
+        let upscaled = self.superres.as_mut().map(Superres::commit);
+        self.store.commit(
+            self.kind == FrameKind::Key,
+            self.references.refresh,
+            upscaled.as_ref(),
+        );
         self.committed_kind = self.kind;
     }
 }
@@ -1641,7 +1798,7 @@ impl Av1Backend {
             uv_pri: chroma.0,
             uv_sec: chroma.1,
         };
-        if self.cdef_per_sb_active {
+        if self.cdef_frame.per_superblock {
             let strong_enabled = self.params.cdef_local_strong_luma >= 0.5;
             let noise_limit = self.params.cdef_local_noise_full_search_sigma;
             // A variance minimum of 0 or less admits every frame, so the
@@ -1661,7 +1818,7 @@ impl Av1Backend {
                 luma_model
             };
             (params.y_pri, params.y_sec) = candidate;
-            let must_search = self.cdef_search_this_frame
+            let must_search = self.cdef_frame.search
                 || (strong_enabled && !strong)
                 || self.cdef_memory.previous_candidate != Some(candidate);
             self.cdef_memory.previous_candidate = Some(candidate);
@@ -1777,7 +1934,7 @@ impl Av1Backend {
 
     /// Reserve the filter index immediately after `skip_txfm` (AV1 `read_cdef`).
     fn write_cdef_index(&mut self, block: &Block, skip: bool) {
-        if self.cdef_per_sb_active && !skip {
+        if self.cdef_frame.per_superblock && !skip {
             let index = block.y / 64 * self.width.div_ceil(64) + block.x / 64;
             if self.cdef_slots[index].is_none() {
                 self.cdef_slots[index] = Some(self.writer.reserve_literal());
@@ -1827,6 +1984,34 @@ impl Av1Backend {
     /// syntax, in the range of `delta_q` (su(1+6)).
     fn chroma_delta_q(&self) -> i32 {
         self.frame_chroma_delta_q
+    }
+
+    /// This frame's CDEF choices, once its kind and qindex are set: strengths
+    /// per superblock when the model's strength is not zero (or strong luma
+    /// may apply), and a full search on keys, every local search period,
+    /// after a key, on noisy frames, or with nothing to reuse.
+    fn cdef_frame_choice(&self, index: u64, previous_was_key: bool) -> CdefFrameChoice {
+        let model = cdef::strengths_from_q(
+            f32::from(AC_QLOOKUP[self.frame_q_idx as usize]),
+            self.kind == FrameKind::Key,
+        )
+        .0;
+        let per_superblock = self.random.is_some()
+            || (self.params.cdef_per_superblock >= 0.5
+                && (model != (0, 0)
+                    || (self.params.cdef_local_strong_luma >= 0.5
+                        && self.kind == FrameKind::Inter)));
+        let local_period = self.params.cdef_local_search_period.round() as u64;
+        let noise_limit = self.params.cdef_local_noise_full_search_sigma;
+        let search = self.kind == FrameKind::Key
+            || index.is_multiple_of(local_period.max(1))
+            || previous_was_key
+            || (noise_limit > 0.0 && self.noise_sigma >= noise_limit)
+            || self.cdef_memory.cached_selection.is_empty();
+        CdefFrameChoice {
+            per_superblock,
+            search,
+        }
     }
 
     /// Fixed-QP key-frame quantiser step relative to the inter step.
@@ -2826,6 +3011,33 @@ impl Av1Backend {
         bits
     }
 
+    /// How the frame header signals this frame's size (§5.9.5 – §5.9.7):
+    /// the stream size, or under a coded-size switch its own size, copied
+    /// from the reference when that has it (`found_ref`). Superres frames
+    /// keep the stream's upscaled size.
+    fn frame_size_syntax(&self) -> FrameSizeSyntax {
+        let size = (self.width, self.height);
+        let override_size = self.superres.is_none() && size != self.stream_size;
+        let found_ref = override_size
+            && self.kind == FrameKind::Inter
+            && self.held_reference().is_none_or(|held| held.size() == size);
+        FrameSizeSyntax {
+            stream: self.stream_size,
+            override_size,
+            found_ref,
+        }
+    }
+
+    /// The normative picture of this inter frame's reference when the
+    /// backend holds it (`reference_store.rs`): blocks then predict from it
+    /// scaled instead of from the engine's reconstruction.
+    fn held_reference(&self) -> Option<&HeldReference> {
+        if !self.reference_held {
+            return None;
+        }
+        self.store.held(self.references.reference.slot)
+    }
+
     /// Statistics for the exact cached prediction, if its key matches.
     fn cached_luma_stats(
         &self,
@@ -2835,6 +3047,10 @@ impl Av1Backend {
         let Prediction::Inter { mv, .. } = prediction else {
             return None;
         };
+        // The engine ranked candidates on its proxy of a held reference.
+        if self.held_reference().is_some() {
+            return None;
+        }
         self.scratch
             .cached_luma
             .filter(|cached| {
@@ -2900,6 +3116,21 @@ impl Av1Backend {
                     .plane_mut(plane)
                     .region_mut(x as isize, y as isize, n, n)
                     .expect("blocks lie inside the picture");
+                if let Some(held) = self.held_reference() {
+                    let (reference, reference_size) = held.plane(plane);
+                    inter::predict_scaled(
+                        &self.dsp,
+                        reference,
+                        reference_size,
+                        held.scale_sizes((self.width, self.height)),
+                        (x, y),
+                        n,
+                        *mv,
+                        shift == 1,
+                        &mut dst,
+                    );
+                    return;
+                }
                 inter::predict(
                     &self.dsp,
                     reference.plane(plane),

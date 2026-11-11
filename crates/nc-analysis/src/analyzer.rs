@@ -9,6 +9,7 @@
 
 use nc_common::{Picture, PlaneIndex, Result};
 use nc_dsp::Dsp;
+use nc_dsp::resample::resample_plane;
 
 use crate::effort::MotionEffort;
 use crate::global::{self, GlobalMotion};
@@ -259,6 +260,46 @@ impl Analyzer {
             detect_repeats: false,
             pending: None,
         })
+    }
+
+    /// Continue at `width` x `height`, for an encoder that changes its
+    /// coded picture size without a key frame: the source of every
+    /// reference slot (and the most recent frame) is resampled to the new
+    /// size (`nc_dsp::resample`, once per switch) and its levels rebuilt, so
+    /// the next frame searches against it as usual. The previous frame's
+    /// vectors no longer seed the search and the stillness history
+    /// restarts; the noise estimate carries over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Analyzer::new`].
+    pub fn resize(&mut self, width: usize, height: usize) -> Result<()> {
+        let mut frames = (0..self.frames.len())
+            .map(|_| SourceFrame::new(width, height))
+            .collect::<Result<Vec<_>>>()?;
+        for (index, (old, new)) in self.frames.iter().zip(&mut frames).enumerate() {
+            if index != self.current && !self.slots.contains(&Some(index)) {
+                continue;
+            }
+            for plane in PlaneIndex::ALL {
+                resample_plane(
+                    &old.picture.plane(plane).view(),
+                    &mut new.picture.plane_mut(plane).view_mut(),
+                );
+            }
+            new.picture.extend_borders();
+            new.build_pyramid(&self.dsp);
+        }
+        self.frames = frames;
+        self.pending = None;
+        if let Some(last) = self.last.as_mut() {
+            last.motion = None;
+        }
+        self.still = StillTracker::new(
+            width.div_ceil(preanalysis::BLOCK),
+            height.div_ceil(preanalysis::BLOCK),
+        );
+        Ok(())
     }
 
     /// Set how much the motion search does (default: SVT M12's search).

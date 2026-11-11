@@ -313,6 +313,58 @@ pub trait CodecBackend {
         (width, height)
     }
 
+    /// The size of the pictures the engine codes for a stream of `width` x
+    /// `height`: the stream size, or smaller for a backend that codes
+    /// reduced pictures and has the decoder scale them back normatively
+    /// (AV1 superres, §7.16). The engine then resamples each source frame
+    /// to this size (`source_scale.rs`) and works at it throughout;
+    /// [`CodecBackend::coded_size`] pads it. The default is the stream size.
+    fn frame_size(&self, width: usize, height: usize) -> (usize, usize) {
+        (width, height)
+    }
+
+    /// The decoder's output for the last committed frame when it is not
+    /// the engine's reconstruction: the upscaled picture of a backend whose
+    /// [`CodecBackend::frame_size`] is smaller than the stream. `None` (the
+    /// default) when the reconstruction is the output.
+    fn output_picture(&self) -> Option<&Picture> {
+        None
+    }
+
+    /// Whether inter frames may predict from references of another picture
+    /// size (AV1 scaled references, §7.11.3.3), so the engine can change the
+    /// coded picture size without a key frame
+    /// ([`CodecBackend::set_frame_size`], `Encoder::set_coded_resolution`).
+    fn supports_scaled_references(&self) -> bool {
+        false
+    }
+
+    /// Code the following frames at `width` x `height` (the engine's coded
+    /// picture size; the stream size and sequence header stay), predicting
+    /// from references of the old size by scaled prediction. `references`
+    /// is the reconstruction each engine reference slot holds right now,
+    /// at the current size: the engine replaces its own copies with
+    /// resampled proxies for its decisions, so the backend keeps these (or
+    /// the normative pictures it already holds) as the references it
+    /// predicts from until each slot is refreshed. Called only between
+    /// frames and only when [`CodecBackend::supports_scaled_references`].
+    ///
+    /// # Errors
+    ///
+    /// A [`ConfigError`] when this backend or its configuration cannot
+    /// switch sizes (the default).
+    fn set_frame_size(
+        &mut self,
+        width: usize,
+        height: usize,
+        references: &[Option<&Picture>],
+    ) -> Result<(), ConfigError> {
+        let _ = (width, height, references);
+        Err(ConfigError::Resolution(
+            "this codec cannot change the picture size without a key frame",
+        ))
+    }
+
     /// Whether this backend can code [`FrameType::Inter`] frames yet. If not,
     /// the engine codes every frame as a key frame.
     fn supports_inter(&self) -> bool {
