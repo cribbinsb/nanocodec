@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval import metrics, fingerprint, report, tune
 from nceval.clips import Clip, ClipSet
@@ -170,7 +172,7 @@ def test_ms_ssim_is_explicit_not_default_sweep_work(tmp_path):
     assert kinds(metrics.profile_metrics(spec, include_xpsnr=True)) == ['PsnrMetric', 'XpsnrMetric', 'VmafV1Metric']
     assert kinds(metrics.profile_metrics(spec, metrics.DISPLAY_PROFILE)) == ['PsnrMetric', 'XpsnrMetric', 'VmafV1DisplayMetric']
     explicit = metrics.profile_metrics(spec, include_ms_ssim=True)
-    assert kinds(explicit)[-1] == 'NativeVmafMetric' and explicit[-1]._label == 'ms_ssim'
+    assert kinds(explicit)[-1] == 'MsSsimMetric'
     legacy = metrics.profile_metrics(spec, metrics.LEGACY_PROFILE)
     assert legacy[-1]._label == 'vmaf_legacy'
 
@@ -221,15 +223,15 @@ def test_real_metric_set_is_psnr_one_vmaf_pass_and_subsampled_ms_ssim(tmp_path):
     paths, model = model_paths(tmp_path)
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 150, 30, paths)
     psnr, vmaf, ms_ssim = metrics.real_metrics(spec)
-    assert isinstance(psnr, metrics.PsnrMetric)
+    assert isinstance(psnr, metrics.PsnrMetric) and isinstance(ms_ssim, metrics.MsSsimMetric)
     processes = RecordingProcesses()
     with patch.object(metrics, 'find_tool', side_effect=lambda name, _: Path('/tools') / name):
         vmaf.start(processes, tmp_path)
-        ms_ssim.start(processes, tmp_path)
-    (pass_one, _, _), (pass_two, _, _) = processes.calls
+    (pass_one, _, _), = processes.calls  # MS-SSIM runs in-process, not in libvmaf
     models = [pass_one[i + 1] for i, a in enumerate(pass_one) if a == '--model']
     assert len(models) == 1 and models[0].startswith(f'path={model}:name=vmaf_v1:')
-    assert pass_two[pass_two.index('--subsample') + 1] == str(metrics.REAL_MS_SSIM_SUBSAMPLE)
-    report = {'pooled_metrics': {'float_ms_ssim': {'mean': 0.97}},
-              'frames': [{'frameNum': 0, 'metrics': {'float_ms_ssim': 0.97}}]}
-    assert ms_ssim._parse(report).per_frame == []  # never misaligned with PSNR's rows
+    assert ms_ssim._subsample == metrics.REAL_MS_SSIM_SUBSAMPLE
+    ms_ssim._sink = SimpleNamespace(scores=[0.96, 0.98])
+    measured = ms_ssim.measurement(processes)
+    assert measured.summary == {'ms_ssim': pytest.approx(0.97)}
+    assert measured.per_frame == []  # never misaligned with PSNR's rows

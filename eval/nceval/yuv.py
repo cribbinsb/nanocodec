@@ -6,11 +6,24 @@ comparisons and metrics never depend on a decoder's output conventions.
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import xxhash
+
+#: The per-frame digest every conformance comparison uses (decodes against
+#: each other and against the encoder's reconstruction, the verified-stream
+#: cache, sweep recon files). Frames are compared, not authenticated, so a
+#: non-cryptographic 128-bit hash is enough: xxh3-128 hashes a 720p frame in
+#: ~0.09 ms where MD5 took ~1.6 ms, and a point hashes 2-4 streams of 150
+#: frames (2026-11-11). Part of every stored digest's identity.
+FRAME_HASH = "xxh3_128"
+
+
+def frame_digest(frame: bytes | memoryview | np.ndarray) -> str:
+    """The FRAME_HASH hex digest of one raw frame."""
+    return xxhash.xxh3_128_hexdigest(frame)
 
 
 @dataclass(frozen=True)
@@ -84,10 +97,10 @@ def split_planes(frame: np.ndarray, fmt: YuvFormat) -> tuple[np.ndarray, np.ndar
             frame[u_end:].reshape(ch, cw))
 
 
-def frame_md5s(path: Path, fmt: YuvFormat) -> list[str]:
-    """One MD5 per frame: lets a mismatch report *which* frame differs."""
+def frame_hashes(path: Path, fmt: YuvFormat) -> list[str]:
+    """One digest per frame: lets a mismatch report *which* frame differs."""
     frames = open_frames(path, fmt)
-    return [hashlib.md5(frames[i].tobytes()).hexdigest() for i in range(len(frames))]
+    return [frame_digest(frames[i].tobytes()) for i in range(len(frames))]
 
 
 def first_mismatch(a: list[str], b: list[str]) -> int | None:

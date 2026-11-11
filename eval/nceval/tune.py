@@ -334,7 +334,7 @@ def encode_point(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, fram
 def point_metrics(metric_profile: str):
     """The metric components a tuning point is scored with, per profile."""
     if metric_profile == SCREEN_METRIC_PROFILE:
-        return lambda spec: [metric_api.PsnrMetric(spec), metric_api.ms_ssim_metric(spec)]
+        return lambda spec: [metric_api.PsnrMetric(spec), metric_api.MsSsimMetric(spec)]
     quality_metric(metric_profile)
     return lambda spec: [metric_api.PsnrMetric(spec),
                          metric_api.VmafV1Metric(spec, VMAF_SUBSAMPLE)]

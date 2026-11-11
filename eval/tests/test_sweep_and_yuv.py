@@ -18,7 +18,7 @@ from nceval.conformance import GateResult  # noqa: E402
 from nceval.encoders.base import EncoderAdapter  # noqa: E402
 from nceval.sweep import (Sweep, SweepConfig, PROBE_SECONDS, _coarse_grid, fit_targets, payload_bytes,  # noqa: E402
                           pick_quantizers)
-from nceval.yuv import YuvFormat, first_mismatch, frame_md5s  # noqa: E402
+from nceval.yuv import YuvFormat, first_mismatch, frame_hashes  # noqa: E402
 
 
 def _synthetic_rates() -> dict[int, float]:
@@ -49,7 +49,7 @@ def test_fit_targets_respects_cap_and_floor():
     assert fit_targets(nominal, floor_kbps=400.0, cap_kbps=600.0) == []
 
 
-def test_frame_md5s_and_first_mismatch():
+def test_frame_hashes_and_first_mismatch():
     fmt = YuvFormat(16, 8)
     frames = np.zeros((3, fmt.frame_size), dtype=np.uint8)
     frames[2, 5] = 1
@@ -57,7 +57,7 @@ def test_frame_md5s_and_first_mismatch():
         a, b = Path(tmp) / "a.yuv", Path(tmp) / "b.yuv"
         frames.tofile(a)
         frames[:2].tofile(b)
-        md5_a, md5_b = frame_md5s(a, fmt), frame_md5s(b, fmt)
+        md5_a, md5_b = frame_hashes(a, fmt), frame_hashes(b, fmt)
     assert len(md5_a) == 3 and md5_a[0] == md5_a[1] != md5_a[2]
     assert first_mismatch(md5_a, md5_a) is None
     assert first_mismatch(md5_a, md5_b) == 2  # lengths differ

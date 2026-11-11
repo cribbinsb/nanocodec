@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Streamed full two-family AV2 key/P gate; one slot for a bounded tiny batch."""
 import argparse
-import hashlib
 import pathlib
 import subprocess
 import sys
@@ -11,7 +10,7 @@ from nceval.codecs import Codec
 from nceval.config import load_paths
 from nceval.conformance import gate_stream
 from nceval.slots import cpu_slots,low_priority
-from nceval.yuv import YuvFormat
+from nceval.yuv import YuvFormat, frame_digest
 parser=argparse.ArgumentParser()
 parser.add_argument('--encoder',type=pathlib.Path,required=True)
 parser.add_argument('--motion',action='store_true')
@@ -28,10 +27,10 @@ with cpu_slots(1),tempfile.TemporaryDirectory(prefix='nc-av2-forward-') as temp:
             decoded=subprocess.run(low_priority([str(args.encoder),'--decode']),input=coded,capture_output=True,check=True).stdout
             assert len(decoded)==len(source)
             if qindex==0:assert decoded==source
-            expected.extend(hashlib.md5(decoded[i:i+frame_len]).hexdigest() for i in range(0,len(decoded),frame_len))
+            expected.extend(frame_digest(decoded[i:i+frame_len]) for i in range(0,len(decoded),frame_len))
             packet.extend(coded)
         path=pathlib.Path(temp)/f'{width}-{height}.obu';path.write_bytes(packet)
-        result=gate_stream(path,Codec.AV2,YuvFormat(width,height),len(expected),load_paths(),expected_md5s=expected,serial=True,hold_slots=False)
+        result=gate_stream(path,Codec.AV2,YuvFormat(width,height),len(expected),load_paths(),expected_hashes=expected,serial=True,hold_slots=False)
         print(f'{width}x{height}: {len(expected)} frames, {len(packet)} bytes, passed={result.passed}, gate={result.level}, reason={result.reason}',flush=True)
         if not result.passed:
             failure=pathlib.Path('/tmp/nc-av2-forward-failed.obu');failure.write_bytes(packet)

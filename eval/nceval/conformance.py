@@ -29,7 +29,7 @@ check writes no decoded video at all.
 A stream passes only if:
   - both decoders exit cleanly,
   - both produce the expected number of frames,
-  - their per-frame MD5s are identical,
+  - their per-frame hashes (yuv.FRAME_HASH) are identical,
   - and, when the encoder gave us its reconstruction, it matches too.
 
 Nothing downstream (metrics, BD-rate, speed tables) may use a stream that
@@ -51,8 +51,8 @@ from .codecs import Codec
 from .config import Paths, find_anchor_tool, find_tool
 from .slots import cpu_slots
 from .gatepolicy import GateLevel, VerifiedStreams, file_sha256
-from .framepipe import FileSink, FrameSink, FrameStreamError, Md5Sink, PipeOutput, ProcessSet
-from .yuv import YuvFormat, first_mismatch, frame_md5s
+from .framepipe import FileSink, FrameSink, FrameStreamError, FrameHashSink, PipeOutput, ProcessSet
+from .yuv import FRAME_HASH, YuvFormat, first_mismatch, frame_hashes
 
 DECODE_TIMEOUT_SECONDS = 600
 # One decode thread: writing into a pipe, ffmpeg decodes a 720p 150-frame
@@ -73,7 +73,7 @@ class GateResult:
     passed: bool
     reason: str = ""
     decoded_yuv: Path | None = None  # a verified decode, for metrics
-    frame_md5s: list[str] = field(default_factory=list)
+    frame_hashes: list[str] = field(default_factory=list)
     level: str = ""  # GateLevel of a passed gate (nceval.gatepolicy)
 
 
@@ -221,7 +221,7 @@ def _ffmpeg_version(binary: Path, size: int, mtime_ns: int) -> tuple[int, int] |
 
 
 def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: int,
-                paths: Paths, *, expected_md5s: list[str] | None = None,
+                paths: Paths, *, expected_hashes: list[str] | None = None,
                 own_decoder: Path | None = None,
                 extra_sinks: list[FrameSink] = (), extra_threads: int = 0,
                 standard: bool = True, hold_slots: bool = True,
@@ -229,8 +229,8 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     """Decode `bitstream` and compare every decode's per-frame hashes.
 
     Every decoder writes into a pipe that is hashed frame by frame; no
-    decoded YUV is written. `expected_md5s` are the encoder reconstruction's
-    per-frame MD5s; `own_decoder` adds our native decoder to the comparison.
+    decoded YUV is written. `expected_hashes` are the encoder reconstruction's
+    per-frame hashes; `own_decoder` adds our native decoder to the comparison.
     `standard=False` (the sample policy, nceval.gatepolicy) skips the two
     standard decoders and requires `own_decoder`. A stream that already
     passed both standard decoders is not decoded by them again: its cached
@@ -253,14 +253,14 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
              GateLevel.CACHED if cached is not None else GateLevel.OWN_DECODER)
 
     decoders: list[tuple[str, object, list[FrameSink]]] = []
-    hashes: dict[str, Md5Sink] = {}
+    hashes: dict[str, FrameHashSink] = {}
     for index, decoder in enumerate(DECODERS[codec]):
         if run_standard or (index == 0 and extra_sinks):
-            hashes[decoder.name] = Md5Sink()
+            hashes[decoder.name] = FrameHashSink()
             sinks = [hashes[decoder.name], *(extra_sinks if index == 0 else ())]
             decoders.append((decoder.name, decoder, sinks))
     if own_decoder is not None:
-        hashes[OWN_DECODER_NAME] = Md5Sink()
+        hashes[OWN_DECODER_NAME] = FrameHashSink()
         decoders.append((OWN_DECODER_NAME, own_decoder, [hashes[OWN_DECODER_NAME]]))
 
     errors = {}
@@ -269,27 +269,27 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         errors.update(_run_decoders(bitstream, codec, fmt, paths, group,
                                    len(group) + extra_threads if hold_slots else 0))
     decoded = {name: sink.digests for name, sink in hashes.items()}
-    for name, md5s in decoded.items():
+    for name, digests in decoded.items():
         if errors.get(name):
             return GateResult(False, f"{name}: {errors[name]}")
-        if len(md5s) != expected_frames:
-            return GateResult(False, f"{name}: decoded {len(md5s)} frames, "
+        if len(digests) != expected_frames:
+            return GateResult(False, f"{name}: decoded {len(digests)} frames, "
                                      f"expected {expected_frames}")
     if cached is not None:
         decoded = {"verified-cache": cached, **decoded}
     (first_name, first), *others = decoded.items()
-    for name, md5s in others:
-        mismatch = first_mismatch(first, md5s)
+    for name, digests in others:
+        mismatch = first_mismatch(first, digests)
         if mismatch is not None:
             return GateResult(False, f"{first_name} and {name} differ at frame {mismatch}")
-    if expected_md5s is not None:
-        mismatch = first_mismatch(first, expected_md5s)
+    if expected_hashes is not None:
+        mismatch = first_mismatch(first, expected_hashes)
         if mismatch is not None:
             return GateResult(False, f"encoder reconstruction differs from decoders "
                                      f"at frame {mismatch}")
     if run_standard:
         cache.store(stream_sha, codec.value, fmt.width, fmt.height, first)
-    return GateResult(True, frame_md5s=first, level=level.value)
+    return GateResult(True, frame_hashes=first, level=level.value)
 
 
 # Hashes cached before AV1 was decoded grain-free may be of grain-applied
@@ -300,9 +300,10 @@ AV1_GRAIN_FREE_MARK = "grain=off"
 
 def _decoder_identity(codec: Codec, paths: Paths) -> str:
     """The standard decoder binaries' hashes (a new build invalidates the
-    cache), and for AV1 that they decode grain-free."""
+    cache), the per-frame hash, and for AV1 that they decode grain-free."""
     identity = [f"{decoder.name}={file_sha256(decoder.binary(paths))}"
                 for decoder in DECODERS[codec]]
+    identity.append(f"frame-hash={FRAME_HASH}")  # records of another hash never match
     if codec is Codec.AV1:
         identity.append(AV1_GRAIN_FREE_MARK)
     return ",".join(identity)
@@ -379,10 +380,10 @@ def check_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames:
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     decoded = out_dir / f"{bitstream.stem}.{DECODERS[codec][0].name}.yuv"
-    expected = frame_md5s(recon_yuv, fmt) if recon_yuv is not None else None
+    expected = frame_hashes(recon_yuv, fmt) if recon_yuv is not None else None
     with decoded.open("wb") as output:
         gate = gate_stream(bitstream, codec, fmt, expected_frames, paths,
-                           expected_md5s=expected, extra_sinks=[FileSink(output)])
+                           expected_hashes=expected, extra_sinks=[FileSink(output)])
     if not gate.passed:
         decoded.unlink(missing_ok=True)
         return gate

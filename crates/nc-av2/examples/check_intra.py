@@ -6,7 +6,6 @@ packets live in a temporary directory. Uses the repository evaluation framework.
 Usage: NC_ANCHORS=... python3 check_intra.py --encoder /path/to/intra_frame
 """
 import argparse
-import hashlib
 import pathlib
 import subprocess
 import sys
@@ -17,7 +16,7 @@ from nceval.codecs import Codec
 from nceval.config import load_paths
 from nceval.conformance import gate_stream
 from nceval.slots import cpu_slots, low_priority
-from nceval.yuv import YuvFormat
+from nceval.yuv import YuvFormat, frame_digest
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--encoder',type=pathlib.Path,required=True)
@@ -34,9 +33,9 @@ with cpu_slots(1), tempfile.TemporaryDirectory(prefix='nc-av2-picture-') as tmp:
                 reconstructed=subprocess.run(low_priority([str(args.encoder),'--decode']),input=encoded,capture_output=True,check=True).stdout
                 assert len(reconstructed)==len(pixels)
                 if qindex==0: assert reconstructed==pixels
-                hashes.append(hashlib.md5(reconstructed).hexdigest())
+                hashes.append(frame_digest(reconstructed))
                 packet.extend(encoded)
         path=pathlib.Path(tmp)/f'{width}-{height}.obu';path.write_bytes(packet)
-        gate=gate_stream(path,Codec.AV2,YuvFormat(width,height),len(hashes),load_paths(),expected_md5s=hashes,serial=True,hold_slots=False)
+        gate=gate_stream(path,Codec.AV2,YuvFormat(width,height),len(hashes),load_paths(),expected_hashes=hashes,serial=True,hold_slots=False)
         print(f'{width}x{height}: {len(hashes)} frames, {len(packet)} bytes, passed={gate.passed}, gate={gate.level}, reason={gate.reason}',flush=True)
         if not gate.passed:sys.exit(1)

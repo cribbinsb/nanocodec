@@ -49,7 +49,7 @@ from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
 from .framestats import probe_frames
-from .framepipe import Md5Sink
+from .framepipe import FrameHashSink
 from .gatepolicy import GatePolicy, combination_key, standard_decoders_needed
 from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, profile_metrics,
                       structure_for_profile)
@@ -57,7 +57,7 @@ from .point import encode_streamed
 from .results import EncodeRecord, ResultsDb
 from .slots import cpu_slots, low_priority
 from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
-from .yuv import YuvFormat
+from .yuv import FRAME_HASH, YuvFormat
 
 # Target bitrates at the primary operating point (720p30), log-spaced.
 REFERENCE_PIXELS_PER_SECOND = 1280 * 720 * 30
@@ -357,14 +357,14 @@ class Sweep:
                 frames: int, work: Path) -> tuple[Path, float]:
         """Encode one point (cached on disk); return (bitstream, kbps).
 
-        The encoder's reconstruction is streamed into per-frame MD5s, kept
-        beside the bitstream (`_recon_md5_path`) for the gate; no YUV is kept.
+        The encoder's reconstruction is streamed into per-frame hashes, kept
+        beside the bitstream (`_recon_hashes_path`) for the gate; no YUV is kept.
         """
         work.mkdir(parents=True, exist_ok=True)
         # The frame count is part of the name: a shorter encode (a rate probe,
         # an earlier --max-frames run) must never be mistaken for this one.
         bitstream = work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
-        recon_missing = encoder.verify_recon() and not _recon_md5_path(bitstream).is_file()
+        recon_missing = encoder.verify_recon() and not _recon_hashes_path(bitstream).is_file()
         if not bitstream.is_file() or recon_missing:
             # Encode to a private temporary name and rename on success, so an
             # interrupted run never leaves a truncated stream in the cache.
@@ -375,12 +375,12 @@ class Sweep:
                 encoder.check_job(job)
                 label = f"{encoder.name}/{clip.name}/q{quantizer}"
                 if encoder.verify_recon():
-                    recon = Md5Sink()
+                    recon = FrameHashSink()
                     with cpu_slots(1):
                         encode_streamed(lambda path: encoder.command(
                             replace(job, recon=Path(path)), self.paths),
                             YuvFormat(clip.width, clip.height), [recon])
-                    write_atomic(_recon_md5_path(bitstream), json.dumps(recon.digests))
+                    write_atomic(_recon_hashes_path(bitstream), json.dumps(recon.digests))
                 else:
                     with cpu_slots(1):
                         _run(encoder.command(job, self.paths), label)
@@ -393,7 +393,7 @@ class Sweep:
         """The gate; without our own decoder (anchors) both standard decoders always run."""
         own = encoder.own_decoder(self.paths)
         return gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
-                           expected_md5s=_recon_md5s(encoder, bitstream), own_decoder=own,
+                           expected_hashes=_recon_hashes(encoder, bitstream), own_decoder=own,
                            standard=standard or own is None, **options)
 
     def _measure_point(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
@@ -406,7 +406,7 @@ class Sweep:
         finally:
             # Only the bitstream stays on disk; the reconstruction hashes are
             # needed by the gate only, so a re-measure re-encodes.
-            _recon_md5_path(bitstream).unlink(missing_ok=True)
+            _recon_hashes_path(bitstream).unlink(missing_ok=True)
 
     def _check_and_measure(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                            quantizer: int, frames: int, work: Path, fingerprint: str,
@@ -478,16 +478,17 @@ def _remove_other_versions(work: Path) -> None:
                         shutil.rmtree(sibling, ignore_errors=True)
 
 
-def _recon_md5_path(bitstream: Path) -> Path:
-    """Where the per-frame MD5s of an encoder's reconstruction are kept."""
-    return bitstream.with_suffix(".recon-md5.json")
+def _recon_hashes_path(bitstream: Path) -> Path:
+    """Where the per-frame hashes of an encoder's reconstruction are kept
+    (named by yuv.FRAME_HASH: files of another hash are never compared)."""
+    return bitstream.with_suffix(f".recon-{FRAME_HASH}.json")
 
 
-def _recon_md5s(encoder: EncoderAdapter, bitstream: Path) -> list[str] | None:
+def _recon_hashes(encoder: EncoderAdapter, bitstream: Path) -> list[str] | None:
     """The reconstruction hashes the gate must match (None for anchors)."""
     if not encoder.verify_recon():
         return None
-    return json.loads(_recon_md5_path(bitstream).read_text())
+    return json.loads(_recon_hashes_path(bitstream).read_text())
 
 
 class SweepSummary:

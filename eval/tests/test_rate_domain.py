@@ -79,13 +79,13 @@ def test_sweep_overshoot_is_gated_but_has_no_quality_metrics(tmp_path):
     encoder = SimpleNamespace(name='test', codec=Codec.H264, verify_recon=lambda: True,
                               own_decoder=lambda paths: None)
     with patch('nceval.sweep.gate_stream', return_value=GateResult(True, level='full')) as verify, \
-         patch('nceval.sweep._recon_md5s', return_value=['md5']), \
+         patch('nceval.sweep._recon_hashes', return_value=['md5']), \
          patch('nceval.sweep.MetricSession') as metrics:
         result = Sweep(SimpleNamespace(), db, 'commit')._check_and_measure(
             encoder, clip, SweepConfig(10), 26, 1, tmp_path, 'fingerprint', stream, 1200)
     assert result
     verify.assert_called_once()
-    assert verify.call_args.kwargs['expected_md5s'] == ['md5']
+    assert verify.call_args.kwargs['expected_hashes'] == ['md5']
     metrics.assert_not_called()
     assert db.store.call_args.args[1] == {}
     assert db.store.call_args.args[0].passed

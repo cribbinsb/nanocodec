@@ -6,7 +6,7 @@ VMAF display copies), which saturated the shared NVMe and left decoders and
 metrics in iowait (docs/handoff/eval-throughput.md). Everything here instead
 moves frames through pipes and FIFOs one frame at a time:
 
-  - `FrameSink`s consume frames: MD5/SHA-256 hashers, the PSNR accumulator,
+  - `FrameSink`s consume frames: per-frame and SHA-256 hashers, the PSNR accumulator,
     and `ProcessSink`, which feeds another program's stdin (an upscaler or
     the xpsnr filter).
   - `pump_frames` reads whole frames from a pipe and hands each to every sink.
@@ -28,10 +28,11 @@ import threading
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+import cv2
 import numpy as np
 
 from .slots import low_priority
-from .yuv import YuvFormat, frame_format_at
+from .yuv import YuvFormat, frame_digest, frame_format_at
 
 PSNR_CAP_DB = 100.0
 _PEAK_SQUARED = 255.0 ** 2
@@ -45,14 +46,14 @@ class FrameSink(Protocol):
     def finish(self) -> None: ...
 
 
-class Md5Sink:
-    """One MD5 per frame (the conformance comparison, as yuv.frame_md5s)."""
+class FrameHashSink:
+    """One digest per frame (the conformance comparison, as yuv.frame_hashes)."""
 
     def __init__(self) -> None:
         self.digests: list[str] = []
 
     def consume(self, frame: bytes) -> None:
-        self.digests.append(hashlib.md5(frame).hexdigest())
+        self.digests.append(frame_digest(frame))
 
     def finish(self) -> None:
         pass
@@ -94,9 +95,10 @@ class ReferenceFrames:
 class PsnrSink:
     """Per-frame, per-plane MSE against the reference, accumulated while streaming.
 
-    The arithmetic is exactly that of `metrics.psnr` (int16 difference, int64
-    sum of squares per plane, divided by the plane size), so results are
-    bit-identical to scoring the same pixels from files.
+    Each plane's sum of squared differences is an exact integer: |a - b| in
+    uint8 (OpenCV's SIMD absdiff), squared in uint16 (<= 255^2 fits), summed
+    in uint64; then divided by the plane size. About half the CPU of an
+    int16 difference and int64 dot product, with identical results.
     """
 
     def __init__(self, reference: Path, fmt: YuvFormat):
@@ -106,11 +108,12 @@ class PsnrSink:
         self.mse: list[tuple[float, float, float]] = []
 
     def consume(self, frame: bytes) -> None:
-        diff = np.frombuffer(self._reference.next(), dtype=np.uint8).astype(np.int16)
-        diff -= np.frombuffer(frame, dtype=np.uint8)
-        self.mse.append(tuple(
-            float(np.einsum("i,i->", diff[lo:hi], diff[lo:hi], dtype=np.int64)) / (hi - lo)
-            for lo, hi in self._planes))
+        difference = cv2.absdiff(np.frombuffer(self._reference.next(), dtype=np.uint8),
+                                 np.frombuffer(frame, dtype=np.uint8)).ravel()
+        squares = difference.astype(np.uint16)
+        squares *= squares
+        self.mse.append(tuple(float(squares[lo:hi].sum(dtype=np.uint64)) / (hi - lo)
+                              for lo, hi in self._planes))
 
     def finish(self) -> None:
         self._reference.close()

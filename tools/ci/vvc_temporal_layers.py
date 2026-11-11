@@ -22,7 +22,7 @@ from nceval.codecs import Codec
 from nceval.config import load_paths
 from nceval.conformance import gate_stream
 from nceval.diskguard import check_disk
-from nceval.framepipe import Md5Sink
+from nceval.framepipe import FrameHashSink
 from nceval.point import encode_streamed
 from nceval.slots import cpu_slots
 from nceval.yuv import YuvFormat
@@ -76,7 +76,7 @@ def check_case(binary: Path, paths, work: Path, layers: int, shape, adaptive: bo
                    "--fps", "30", "--qp", "30", "--frames", str(frames),
                    "--intra-period", str(period), "--temporal-layers", str(layers),
                    "--param", f"layers.adaptive={int(adaptive)}", "--output", str(stream)]
-        recon = Md5Sink()
+        recon = FrameHashSink()
         with cpu_slots(1):
             count = encode_streamed(lambda output: command + ["--recon", output], fmt, [recon])
         assert count == frames, (label, count)
@@ -92,7 +92,7 @@ def check_case(binary: Path, paths, work: Path, layers: int, shape, adaptive: bo
         subprocess.run(extract + ["--max-layer", str(maximum), "--output", str(kept)], check=True)
         expected = [digest for digest, layer in zip(recon.digests, ids) if layer <= maximum]
         gate = gate_stream(kept, Codec.VVC, fmt, len(expected), paths,
-                           expected_md5s=expected, own_decoder=binary, serial=True)
+                           expected_hashes=expected, own_decoder=binary, serial=True)
         if not gate.passed:
             raise RuntimeError(f"{label}/T{maximum}: {gate.reason}")
         results.append({"maximum": maximum, "frames": len(expected), "gate": gate.level})

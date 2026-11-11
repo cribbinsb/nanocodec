@@ -602,3 +602,15 @@ Shared AVX2/NEON/SIMD128 lane implementations in
 PROF equations, with the existing scalar references and captured VVdeC
 fixtures. They use the project's existing SIMD lane framework. The same
 BSD-Clear VVdeC attribution above applies.
+
+## libvmaf — BSD+Patent
+
+Copyright 2016-2020 Netflix, Inc.
+Source: https://github.com/Netflix/vmaf (pinned v3.2.1, see
+`tools/anchors/versions.env`).
+
+Used in `eval/nceval`:
+- `msssim.py`: the float MS-SSIM of `libvmaf/src/feature/ms_ssim.c` and its
+  iqa helpers (`iqa/ssim_tools.c`, `convolve.c`, `decimate.c`): the 11-tap
+  Gaussian window, the 9x9 9/7 low-pass decimation table and the per-scale
+  exponents, reimplemented on OpenCV filters.

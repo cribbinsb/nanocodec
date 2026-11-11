@@ -81,7 +81,7 @@ def test_psnr_sink_matches_direct_computation_and_reads_only_a_prefix(tmp_path):
 def test_pipe_output_reads_what_a_child_writes_to_its_path(tmp_path):
     source = tmp_path / "frames"
     source.write_bytes(frames(4, 5))
-    sink = framepipe.Md5Sink()
+    sink = framepipe.FrameHashSink()
     output = framepipe.PipeOutput(FMT, [sink])
     child = subprocess.Popen([sys.executable, "-c", WRITE_FILE, str(source), output.path],
                              pass_fds=output.pass_fds)
@@ -125,7 +125,7 @@ def fake_decoders(tmp_path, first: bytes, second: bytes):
 
 
 def md5s(data: bytes):
-    sink = framepipe.Md5Sink()
+    sink = framepipe.FrameHashSink()
     framepipe.pump_frames(io.BytesIO(data), FMT, [sink])
     return sink.digests
 
@@ -145,9 +145,9 @@ def gate(tmp_path, first, second, stream=b"stream", **kwargs):
 
 def test_gate_passes_identical_decodes_matching_the_reconstruction(tmp_path):
     extra = Collect()
-    result = gate(tmp_path, frames(1, 2), frames(1, 2), expected_md5s=md5s(frames(1, 2)),
+    result = gate(tmp_path, frames(1, 2), frames(1, 2), expected_hashes=md5s(frames(1, 2)),
                   extra_sinks=[extra])
-    assert result.passed and result.frame_md5s == md5s(frames(1, 2))
+    assert result.passed and result.frame_hashes == md5s(frames(1, 2))
     assert extra.frames == [frames(1), frames(2)]  # metric sinks see the first decode
     assert result.decoded_yuv is None
 
@@ -160,7 +160,7 @@ def test_gate_passes_identical_decodes_matching_the_reconstruction(tmp_path):
 ])
 def test_gate_failures_name_the_cause(tmp_path, second, expected, reason):
     result = gate(tmp_path, frames(1, 2), second,
-                  expected_md5s=md5s(expected) if expected else None)
+                  expected_hashes=md5s(expected) if expected else None)
     assert not result.passed and reason in result.reason
 
 
@@ -343,13 +343,13 @@ def test_run_point_takes_slots_before_starting_metric_processes(tmp_path, monkey
 
 def test_verified_stream_skips_standard_decoders_but_still_checks_the_recon(tmp_path):
     good = md5s(frames(1, 2))
-    assert gate(tmp_path, frames(1, 2), frames(1, 2), expected_md5s=good).level == "full"
+    assert gate(tmp_path, frames(1, 2), frames(1, 2), expected_hashes=good).level == "full"
     # Same stream bytes: broken "decoders" are not run any more.
-    cached = gate(tmp_path, b"", b"", expected_md5s=good)
+    cached = gate(tmp_path, b"", b"", expected_hashes=good)
     assert cached.passed and cached.level == "cached-verified"
-    wrong = gate(tmp_path, b"", b"", expected_md5s=md5s(frames(1, 3)))
+    wrong = gate(tmp_path, b"", b"", expected_hashes=md5s(frames(1, 3)))
     assert not wrong.passed and "reconstruction differs" in wrong.reason
-    fresh = gate(tmp_path, b"", b"", stream=b"other stream", expected_md5s=good)
+    fresh = gate(tmp_path, b"", b"", stream=b"other stream", expected_hashes=good)
     assert not fresh.passed  # a different stream is decoded again
 
 
@@ -369,10 +369,10 @@ def own_decoder_writing(tmp_path, data: bytes) -> Path:
 def test_sampled_gate_uses_only_our_decoder_and_the_recon(tmp_path):
     own = own_decoder_writing(tmp_path, frames(1, 2))
     result = gate(tmp_path, b"", b"", own_decoder=own, standard=False,
-                  expected_md5s=md5s(frames(1, 2)))
+                  expected_hashes=md5s(frames(1, 2)))
     assert result.passed and result.level == "own-decoder"
     mismatch = gate(tmp_path, b"", b"", own_decoder=own, standard=False,
-                    expected_md5s=md5s(frames(1, 4)))
+                    expected_hashes=md5s(frames(1, 4)))
     assert not mismatch.passed
     with pytest.raises(ValueError, match="needs our own decoder"):
         gate(tmp_path, b"", b"", standard=False)

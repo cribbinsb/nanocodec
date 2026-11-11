@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 from pathlib import Path
 import struct
 import subprocess
@@ -16,7 +15,7 @@ from nceval.codecs import Codec
 from nceval.config import load_paths
 from nceval.conformance import gate_stream
 from nceval.slots import cpu_slots, low_priority
-from nceval.yuv import YuvFormat
+from nceval.yuv import YuvFormat, frame_digest
 
 
 def picture_types(data: bytes) -> list[int]:
@@ -88,10 +87,10 @@ def main() -> None:
                                      '--input', str(path), '--output', '/dev/stdout']),
                                      capture_output=True, check=True, timeout=120).stdout
             assert decoded == recon
-            expected = [hashlib.md5(recon[i:i + frame_bytes]).hexdigest()
+            expected = [frame_digest(recon[i:i + frame_bytes])
                         for i in range(0, len(recon), frame_bytes)]
             gate = gate_stream(path, Codec.AV2, YuvFormat(width, height), frames, load_paths(),
-                               expected_md5s=expected, serial=True, hold_slots=False)
+                               expected_hashes=expected, serial=True, hold_slots=False)
             quantizers = []
             if rate_log.exists():
                 rows = list(csv.DictReader(rate_log.open()))

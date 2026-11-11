@@ -1,7 +1,7 @@
 """Quality metrics for a verified decode (eval/README.md "Methodology").
 
 Primary:   psnr_yuv (6:1:1), vmaf_v1 (v1.0.16_3d0h at native geometry)
-Secondary: psnr_y; opt-in xpsnr_y/xpsnr_yuv (ffmpeg) and float_ms_ssim
+Secondary: psnr_y; opt-in xpsnr_y/xpsnr_yuv (ffmpeg) and ms_ssim (libvmaf's float_ms_ssim)
 
 Measurement profiles (each has its own structure namespace and fingerprint,
 so their results are never mixed):
@@ -23,15 +23,16 @@ display and legacy runs keep it on by default, as before.
 PSNR is computed here directly from the frames, so its definition is
 exact and under our control: per-frame PSNR per plane (MSE 0 is capped at
 PSNR_CAP_DB), averaged over frames (JVET convention), then combined 6:1:1.
-XPSNR comes from ffmpeg's xpsnr filter, VMAF (and legacy VMAF NEG) from libvmaf.
+XPSNR comes from ffmpeg's xpsnr filter, VMAF (and legacy VMAF NEG) from libvmaf,
+MS-SSIM from nceval.msssim (libvmaf's float_ms_ssim, recomputed faster).
 
 Every metric is a streaming component (`MetricSession`): the distorted
 frames arrive one at a time over a pipe (an encoder's reconstruction or a
-decoder's output) and are fanned out to PSNR in Python and to ffmpeg/libvmaf
-processes through pipes. The reference is read straight from the clip, only
-its first `frames` frames, so no trimmed copy, decoded YUV or 1080p 10-bit
-VMAF display copy is ever written (those cost ~2-3 GB of disk traffic per
-720p point). The file-based functions below stream their files through the
+decoder's output) and are fanned out to PSNR and MS-SSIM in Python and to
+ffmpeg/libvmaf processes through pipes. The reference is read straight from
+the clip, only its first `frames` frames, so no trimmed copy, decoded YUV or
+1080p 10-bit VMAF display copy is ever written (those cost ~2-3 GB of disk
+traffic per 720p point). The file-based functions below stream their files through the
 same components, so both routes give identical numbers.
 
 Besides the sequence values, per-frame PSNR and VMAF are returned so the
@@ -41,6 +42,7 @@ results database can explain *where* an encoder loses (eval/README.md
 
 from __future__ import annotations
 
+import contextlib
 import json
 import hashlib
 import os
@@ -54,6 +56,7 @@ from typing import Protocol
 from .config import Paths, find_tool
 from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessSet, ProcessSink, PsnrSink,
                         pump_frames)
+from .msssim import MsSsimSink
 from .yuv import YuvFormat, frame_count
 
 # Bump when a metric's definition or invocation changes: results measured
@@ -124,12 +127,13 @@ def vmaf_v1_geometry(fmt: YuvFormat) -> tuple[int, int]:
             (1080, even(fmt.height * 1080, fmt.width)))
 
 VMAF_THREADS = 2  # sweeps run ~14 points in parallel
-# Slot weight of one native libvmaf process (VMAF v1, legacy VMAF, MS-SSIM).
+# Slot weight of one native libvmaf process (VMAF v1, legacy VMAF).
 # Paced by the encoder's stream it keeps about one core busy, not
 # VMAF_THREADS: on a streamed 720p 150-frame real-use point (2026-11-11,
-# quiet machine) VMAF v1 used 3.1 CPU-s and MS-SSIM (every 4th frame) 4.7
-# CPU-s over the 4.9 s encode, beside the encoder (1-2 CPU-s) and the Python
-# PSNR/hash reader (2.9 CPU-s over the whole point).
+# quiet machine) VMAF v1 used 3.1 CPU-s and libvmaf's MS-SSIM (every 4th
+# frame; now nceval.msssim) 4.7 CPU-s over the 4.9 s encode, beside the
+# encoder (1-2 CPU-s) and the Python PSNR/hash reader (2.9 CPU-s over the
+# whole point).
 NATIVE_VMAF_SLOT_WEIGHT = 1
 # Display protocol: two single-threaded upscalers plus a 2-thread libvmaf,
 # paced by the stream: measured ~2 busy cores per streamed 720p point.
@@ -335,43 +339,55 @@ def legacy_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
     return NativeVmafMetric(spec, "vmaf_legacy", arguments, parse)
 
 
-def ms_ssim_metric(spec: StreamSpec, subsample: int = 1) -> NativeVmafMetric:
-    """Native-geometry 8-bit libvmaf float MS-SSIM, raw [0,1] scores.
+class MsSsimMetric:
+    """Float MS-SSIM (raw [0, 1] scores) of every `subsample`-th frame.
 
-    With `subsample` > 1 only every n-th frame is scored and only the sequence
-    mean is returned (no per-frame rows: they would not line up with PSNR's).
+    Computed in-process (nceval.msssim: libvmaf's float_ms_ssim to within
+    1e-6, at about a quarter of its CPU) on a worker thread beside the
+    stream. With `subsample` > 1 only the sequence mean is returned (no
+    per-frame rows: they would not line up with PSNR's).
     """
-    if subsample < 1:
-        raise ValueError("MS-SSIM subsample must be positive")
 
-    def parse(report: dict) -> Measurement:
-        frames = sorted(report["frames"], key=lambda f: f["frameNum"])
-        summary = {"ms_ssim": float(report["pooled_metrics"]["float_ms_ssim"]["mean"])}
-        if subsample > 1:
+    cpu_threads = 1  # the scoring thread
+
+    def __init__(self, spec: StreamSpec, subsample: int = 1):
+        if subsample < 1:
+            raise ValueError("MS-SSIM subsample must be positive")
+        self._spec, self._subsample = spec, subsample
+        self._sink: MsSsimSink | None = None
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
+        self._sink = MsSsimSink(self._spec.reference, self._spec.fmt, self._subsample)
+        return [self._sink]
+
+    def measurement(self, processes: ProcessSet) -> Measurement:
+        scores = self._sink.scores
+        summary = {"ms_ssim": sum(scores) / len(scores)}
+        if self._subsample > 1:
             return Measurement(summary)
-        return Measurement(summary, [{"ms_ssim": float(f["metrics"]["float_ms_ssim"])}
-                                     for f in frames])
-    sampling = ["--subsample", str(subsample)] if subsample > 1 else []
-    return NativeVmafMetric(spec, "ms_ssim", ["--no_prediction", "--feature", "float_ms_ssim",
-                                              "--threads", str(VMAF_THREADS), *sampling], parse)
+        return Measurement(summary, [{"ms_ssim": score} for score in scores])
 
 
 # The real-use metric set (nceval.realuse, J_real in docs/PROCEDURES.md):
 # PSNR and VMAF v1 per frame (worst-1% and flicker need every frame) and
-# subsampled MS-SSIM. Float MS-SSIM costs ~5x a VMAF v1 pass per frame (60
-# 720p frames: 8.5 vs 2.3 CPU-s), so it scores every REAL_MS_SSIM_SUBSAMPLE-th
-# frame: it enters J_real only as a sequence mean, never per frame.
+# subsampled MS-SSIM. libvmaf's float MS-SSIM cost ~5x a VMAF v1 pass per
+# frame (60 720p frames: 8.5 vs 2.3 CPU-s), so it scores every
+# REAL_MS_SSIM_SUBSAMPLE-th frame: it enters J_real only as a sequence mean,
+# never per frame. nceval.msssim keeps that protocol (and the cached points)
+# at about a quarter of the cost.
 REAL_MS_SSIM_SUBSAMPLE = 4
 #: Part of every real-use point's cache key (nceval.cbr). Revision 1 points
 #: also carry VMAF v0.6.1 NEG, measured in the same libvmaf pass until
 #: 2026-11-11; dropping it left their VMAF v1 values unchanged, so they stay
-#: valid and the revision was not bumped.
+#: valid and the revision was not bumped. Moving MS-SSIM from libvmaf to
+#: nceval.msssim (2026-11-11) changes per-frame scores by < 1e-6, below
+#: libvmaf's printed 6 decimals: not bumped either.
 REAL_METRICS_REVISION = 1
 
 
 def real_metrics(spec: StreamSpec) -> list[MetricComponent]:
     """PSNR (per plane, per frame), VMAF v1 (per frame), subsampled MS-SSIM."""
-    return [PsnrMetric(spec), VmafV1Metric(spec), ms_ssim_metric(spec, REAL_MS_SSIM_SUBSAMPLE)]
+    return [PsnrMetric(spec), VmafV1Metric(spec), MsSsimMetric(spec, REAL_MS_SSIM_SUBSAMPLE)]
 
 
 def default_xpsnr(profile: str) -> bool:
@@ -391,7 +407,7 @@ def profile_metrics(spec: StreamSpec, profile: str = V1_PROFILE,
     components.append({V1_PROFILE: VmafV1Metric, DISPLAY_PROFILE: VmafV1DisplayMetric,
                        LEGACY_PROFILE: legacy_vmaf_metric}[profile](spec))
     if include_ms_ssim:
-        components.append(ms_ssim_metric(spec))
+        components.append(MsSsimMetric(spec))
     return components
 
 
@@ -425,8 +441,11 @@ class MetricSession:
     def __exit__(self, *exc) -> None:
         self._processes.kill_all()
         for sink in self.sinks:
-            if isinstance(sink, PsnrSink):
-                sink.finish()  # closes the reference file if the stream was cut short
+            if isinstance(sink, (PsnrSink, MsSsimSink)):
+                # If the stream was cut short: close the reference file and
+                # stop MS-SSIM's thread (its error, if any, was already raised).
+                with contextlib.suppress(Exception):
+                    sink.finish()
         if self._scratch is not None:
             self._scratch.cleanup()
             self._scratch = None
@@ -496,7 +515,7 @@ def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
 
 
 def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
-    return score_files(reference, distorted, fmt, 0.0, paths, lambda spec: [ms_ssim_metric(spec)])
+    return score_files(reference, distorted, fmt, 0.0, paths, lambda spec: [MsSsimMetric(spec)])
 
 
 def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,

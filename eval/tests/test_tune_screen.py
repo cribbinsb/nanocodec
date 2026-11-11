@@ -45,7 +45,7 @@ class ScreeningTests(unittest.TestCase):
             spec=tune.StreamSpec(c.yuv,c.fmt,2,30,SimpleNamespace(anchors=w))
             for call in encode.calls:
                 kinds={type(m).__name__ for m in call['metrics'](spec)}
-                self.assertEqual(kinds,{'PsnrMetric','NativeVmafMetric'})
+                self.assertEqual(kinds,{'PsnrMetric','MsSsimMetric'})
             self.assertEqual(curve.quantizers,[1,2,3,4]);self.assertEqual(curve.ms_ssim,[.95]*4);self.assertEqual(curve.vmaf_v1,[])
             manifests=list((w/'retained').glob('*.json'));self.assertEqual(len(manifests),4)
             for p in manifests:

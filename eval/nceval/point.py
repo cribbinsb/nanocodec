@@ -1,9 +1,9 @@
 """One measured point, streamed end to end: encode, gate, score.
 
-    encoder --recon /dev/fd/N ──► per-frame MD5 + SHA-256 + metric sinks
-    standard decoder 1 ─────────► per-frame MD5 ┐
-    standard decoder 2 ─────────► per-frame MD5 ├─ all equal the recon MD5s?
-    our decoder (optional) ─────► per-frame MD5 ┘
+    encoder --recon /dev/fd/N ──► per-frame hash + SHA-256 + metric sinks
+    standard decoder 1 ─────────► per-frame hash ┐
+    standard decoder 2 ─────────► per-frame hash ├─ all equal the recon hashes?
+    our decoder (optional) ─────► per-frame hash ┘
 
 Metrics are computed from the encoder's reconstruction while it encodes;
 the decoders' hashes then prove the reconstruction equals every decode, so
@@ -26,7 +26,7 @@ from typing import Callable
 from .codecs import Codec
 from .config import Paths
 from .conformance import GateResult, gate_stream
-from .framepipe import FrameSink, Md5Sink, PipeOutput, ProcessFailed, ProcessSet, Sha256Sink
+from .framepipe import FrameSink, FrameHashSink, PipeOutput, ProcessFailed, ProcessSet, Sha256Sink
 from .metrics import Measurement, MetricComponent, MetricSession, StreamSpec
 from .slots import cpu_slots
 from .yuv import YuvFormat
@@ -85,21 +85,21 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
     encoder's environment (default: inherited). `standard` False is the
     sample gate policy: only `own_decoder` decodes (nceval.gatepolicy).
     """
-    recon_md5s, recon_sha = Md5Sink(), Sha256Sink()
+    recon_hashes, recon_sha = FrameHashSink(), Sha256Sink()
     measurement = None
     if metrics:
         # Slots first: an idle metric pipeline waiting for slots would hold memory.
         with cpu_slots(1 + sum(m.cpu_threads for m in metrics)), \
                 MetricSession(spec, metrics) as session:
-            frames = encode_streamed(command, spec.fmt, [recon_md5s, recon_sha, *session.sinks],
+            frames = encode_streamed(command, spec.fmt, [recon_hashes, recon_sha, *session.sinks],
                                      env=env)
             measurement = session.result(frames)
     else:
         with cpu_slots(1):
-            frames = encode_streamed(command, spec.fmt, [recon_md5s, recon_sha], env=env)
+            frames = encode_streamed(command, spec.fmt, [recon_hashes, recon_sha], env=env)
     if frames != spec.frames:
         raise ProcessFailed(f"encoder reconstructed {frames} frames, expected {spec.frames}")
     gate = gate_stream(bitstream, codec, spec.fmt, spec.frames, paths,
-                       expected_md5s=recon_md5s.digests, own_decoder=own_decoder,
+                       expected_hashes=recon_hashes.digests, own_decoder=own_decoder,
                        standard=standard, serial=serial_gate)
     return PointResult(gate, recon_sha.hexdigest(), measurement if gate.passed else None)

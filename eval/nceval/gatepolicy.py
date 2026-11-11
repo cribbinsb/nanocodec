@@ -14,7 +14,7 @@ Two policies (CLAUDE.md "Testing"):
 
 Independently of the policy, a stream whose exact bytes already passed both
 standard decoders is not decoded by them again: `VerifiedStreams` keeps the
-per-frame MD5s of every fully verified stream, keyed by the SHA-256 of the
+per-frame hashes (yuv.FRAME_HASH) of every fully verified stream, keyed by the SHA-256 of the
 bitstream, its codec and geometry, and the identity of the standard decoder
 binaries. A cache hit is compared with the reconstruction like a decode.
 
@@ -83,7 +83,7 @@ def file_sha256(path: Path) -> str:
 
 
 class VerifiedStreams:
-    """Per-frame MD5s of streams that passed both standard decoders."""
+    """Per-frame hashes of streams that passed both standard decoders."""
 
     def __init__(self, decoder_identity: str, root: Path | None = None):
         self._identity = decoder_identity
@@ -101,16 +101,16 @@ class VerifiedStreams:
             record = json.loads(self._path(stream_sha256, codec, width, height, frames).read_text())
         except (OSError, ValueError):
             return None
-        md5s = record.get("frame_md5s")
-        return md5s if isinstance(md5s, list) and len(md5s) == frames else None
+        digests = record.get("frame_hashes")
+        return digests if isinstance(digests, list) and len(digests) == frames else None
 
     def store(self, stream_sha256: str, codec: str, width: int, height: int,
-              frame_md5s: list[str]) -> None:
-        path = self._path(stream_sha256, codec, width, height, len(frame_md5s))
+              frame_hashes: list[str]) -> None:
+        path = self._path(stream_sha256, codec, width, height, len(frame_hashes))
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False,
                                          prefix=".pending-") as output:
             json.dump({"stream_sha256": stream_sha256, "codec": codec,
                        "width": width, "height": height,
-                       "decoders": self._identity, "frame_md5s": frame_md5s}, output)
+                       "decoders": self._identity, "frame_hashes": frame_hashes}, output)
         Path(output.name).replace(path)
