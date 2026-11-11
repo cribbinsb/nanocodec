@@ -8,30 +8,27 @@
 //! `frame,sse_y,sse_u,sse_v`, each the exact integer sum over its plane.
 //! The reference is raw I420 at the stream size, read from its first frame.
 
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_dsp::Dsp;
 
+use crate::stdio;
+
 /// The open reference clip and log.
 pub(crate) struct SseLog {
-    reference: BufReader<File>,
+    reference: stdio::Input,
     /// The current reference frame, sized like the last shown picture.
     frame: Option<Picture>,
-    out: BufWriter<File>,
+    out: stdio::Output,
     dsp: Dsp,
 }
 
 impl SseLog {
     pub(crate) fn create(reference: &Path, log: &Path) -> Result<Self, String> {
-        let reference = File::open(reference)
-            .map(BufReader::new)
-            .map_err(|e| format!("{}: {e}", reference.display()))?;
-        let mut out = File::create(log)
-            .map(BufWriter::new)
-            .map_err(|e| format!("{}: {e}", log.display()))?;
+        let reference = stdio::open(reference)?;
+        let mut out = stdio::create(log)?;
         writeln!(out, "frame,sse_y,sse_u,sse_v").map_err(|e| e.to_string())?;
         Ok(Self {
             reference,

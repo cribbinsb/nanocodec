@@ -11,13 +11,13 @@
 //! `temporal_id` (`nc_av2::temporal_unit_layer`). VVC uses NAL `TemporalId`
 //! (`nc_vvc::access_unit_layer`), retaining each kept picture's prefix ALF APS.
 
-use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
 use nc_encoder::{Codec, MAX_TEMPORAL_LAYERS};
 
 use crate::framing::{IVF_FRAME_COUNT_OFFSET, ivf_fourcc, read_annex_b, read_ivf};
+use crate::stdio;
 
 #[derive(Debug)]
 struct ExtractArgs {
@@ -90,11 +90,11 @@ const NO_VP9_LAYERS: &str = "VP9 temporal layer extraction is not supported";
 /// Run `nanocodec extract`.
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
-    let input = fs::read(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?;
+    let input = stdio::read_all(&args.input)?;
     match &args.action {
         Action::Keep { max_layer, output } => {
             let kept = extract(&args, *max_layer, &input)?;
-            fs::write(output, kept).map_err(|e| format!("{}: {e}", output.display()))
+            stdio::write_all(output, &kept)
         }
         Action::List => {
             for layer in layers(&args, &input)? {

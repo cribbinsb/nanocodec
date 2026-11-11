@@ -32,6 +32,8 @@
 //! `--param name=value`, later settings winning (see `params.rs`).
 //! `--film-grain [STRENGTH]` (AV1 only) turns on film grain synthesis
 //! (`grain.enable`, and `grain.strength` when given), over those.
+//! Any path option given as `-` is stdin (inputs) or stdout (outputs), one
+//! of each at most (`stdio.rs`).
 
 #![forbid(unsafe_code)]
 
@@ -46,11 +48,11 @@ mod params;
 mod rate_control;
 mod session;
 mod sse_log;
+mod stdio;
 mod timestamps;
 
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::framing::IvfWriter;
@@ -77,6 +79,19 @@ const VVC_BLOCK_LOG2: u8 = 5;
 /// Default key-frame interval in seconds when `--intra-period` is not given:
 /// the live-stream setting the evaluation uses (10 s).
 const DEFAULT_INTRA_PERIOD_SECONDS: u32 = 10;
+
+/// `encode`/`session` path options read, any one of which may be stdin (`-`).
+const ENCODE_INPUT_FLAGS: &[&str] = &["--input", "--sse-reference", "--timestamps", "--params"];
+/// `encode`/`session` path options written, any one of which may be stdout (`-`).
+const ENCODE_OUTPUT_FLAGS: &[&str] = &[
+    "--output",
+    "--recon",
+    "--display-recon",
+    "--sse-log",
+    "--rate-log",
+    "--timestamps-out",
+    "--display",
+];
 
 #[derive(Debug)]
 struct EncodeArgs {
@@ -216,6 +231,7 @@ fn main() -> ExitCode {
 }
 
 fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
+    stdio::check_streams(args, ENCODE_INPUT_FLAGS, ENCODE_OUTPUT_FLAGS)?;
     let get = |flag: &str| -> Option<String> {
         let i = args.iter().position(|a| a == flag)?;
         args.get(i + 1).cloned()
@@ -243,8 +259,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
     let rate_changes = rate_control::changes(args, rate_control)?;
     let timestamps = get("--timestamps")
         .map(|path| {
-            let file = File::open(&path).map_err(|e| format!("{path}: {e}"))?;
-            timestamps::read(BufReader::new(file)).map_err(|e| format!("{path}: {e}"))
+            timestamps::read(stdio::open(Path::new(&path))?).map_err(|e| format!("{path}: {e}"))
         })
         .transpose()?;
     let block_log2 = match get("--block").as_deref() {
@@ -450,8 +465,7 @@ fn encoder_config(args: &EncodeArgs) -> EncoderConfig {
 fn encode(args: &EncodeArgs) -> Result<(), String> {
     let config = encoder_config(args);
     let path = args.output.as_ref().ok_or("missing --output")?;
-    let output =
-        BufWriter::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
+    let output = stdio::create(path)?;
     match args.codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
             let dims =
@@ -591,8 +605,8 @@ impl<'a> PendingChanges<'a> {
 /// `--display-recon` (the picture shown at every input frame's time) and
 /// `--sse-log` (that picture's error).
 struct ReconOutputs {
-    coded: Option<BufWriter<File>>,
-    shown: Option<BufWriter<File>>,
+    coded: Option<stdio::Output>,
+    shown: Option<stdio::Output>,
     sse: Option<sse_log::SseLog>,
     /// Shown pictures coded smaller than the stream, scaled to it.
     display: display::Display,
@@ -600,15 +614,7 @@ struct ReconOutputs {
 
 impl ReconOutputs {
     fn create(args: &EncodeArgs) -> Result<Self, String> {
-        let create = |path: &Option<PathBuf>| {
-            path.as_ref()
-                .map(|path| {
-                    File::create(path)
-                        .map(BufWriter::new)
-                        .map_err(|e| format!("{}: {e}", path.display()))
-                })
-                .transpose()
-        };
+        let create = |path: &Option<PathBuf>| path.as_deref().map(stdio::create).transpose();
         Ok(Self {
             coded: create(&args.recon)?,
             shown: create(&args.display_recon)?,
@@ -671,22 +677,12 @@ fn run<B: CodecBackend, S: FrameSink>(
             .set_rate_control(rate_control)
             .map_err(|error| error.to_string())?;
     }
-    let mut rate_log = args
-        .rate_log
-        .as_ref()
-        .map(|path| {
-            File::create(path)
-                .map(BufWriter::new)
-                .map_err(|error| format!("{}: {error}", path.display()))
-        })
-        .transpose()?;
+    let mut rate_log = args.rate_log.as_deref().map(stdio::create).transpose()?;
     if let Some(log) = &mut rate_log {
         writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height").map_err(|error|error.to_string())?;
     }
     let mut input = FrameReader::new(
-        BufReader::new(
-            File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
-        ),
+        stdio::open(&args.input)?,
         args.input_format,
         args.width,
         args.height,
@@ -695,8 +691,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         .timestamps_out
         .as_ref()
         .map(|path| {
-            File::create(path)
-                .and_then(|f| timestamps::Writer::new(BufWriter::new(f)))
+            timestamps::Writer::new(stdio::create(path)?)
                 .map_err(|e| format!("{}: {e}", path.display()))
         })
         .transpose()?;

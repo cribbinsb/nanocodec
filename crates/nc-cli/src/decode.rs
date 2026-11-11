@@ -5,8 +5,7 @@
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
-use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use nc_common::{Picture, PlaneIndex, decode::DecodeError};
@@ -14,6 +13,7 @@ use nc_encoder::Codec;
 
 use crate::framing::{ivf_fourcc, read_ivf, read_nal_units};
 use crate::md5::{self, Md5};
+use crate::stdio;
 
 #[derive(Debug)]
 struct DecodeArgs {
@@ -35,6 +35,7 @@ enum FilmGrain {
 }
 
 fn parse(args: &[String]) -> Result<DecodeArgs, String> {
+    stdio::check_streams(args, &[], &["--output", "--frame-md5"])?;
     let mut codec = None;
     let mut input = None;
     let mut output = None;
@@ -90,20 +91,18 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
-    let input =
-        File::open(&args.input).map_err(|error| format!("{}: {error}", args.input.display()))?;
-    let create = |path: &PathBuf| -> Result<BufWriter<File>, String> {
+    let create = |path: &PathBuf| -> Result<stdio::Output, String> {
         if let (Ok(input), Ok(output)) = (args.input.canonicalize(), path.canonicalize())
             && input == output
+            && !stdio::is_stdio(path)
         {
             return Err("decode input and output must be different files".into());
         }
-        let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(BufWriter::new(file))
+        stdio::create(path)
     };
     let mut yuv_output = args.output.as_ref().map(create).transpose()?;
     let mut md5_output = args.frame_md5.as_ref().map(create).transpose()?;
-    let mut input = BufReader::new(input);
+    let mut input = stdio::open(&args.input)?;
     decode_stream(
         args.codec,
         args.film_grain,

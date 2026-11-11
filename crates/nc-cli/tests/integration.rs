@@ -10,3 +10,4 @@ mod frame_hold;
 mod rate_control_cli;
 mod sse_log_cli;
 mod static_recovery;
+mod stdio_cli;

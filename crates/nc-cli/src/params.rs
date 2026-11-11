@@ -64,7 +64,7 @@ pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
         apply_file_text(&mut overrides, text, &format!("preset {name}"))?;
     }
     if let Some(path) = flag_value(args, "--params") {
-        let text = std::fs::read_to_string(Path::new(&path)).map_err(|e| format!("{path}: {e}"))?;
+        let text = crate::stdio::read_text(Path::new(&path))?;
         apply_file_text(&mut overrides, &text, &path)?;
     }
     for (i, arg) in args.iter().enumerate() {

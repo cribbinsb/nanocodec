@@ -37,8 +37,7 @@
 //! picture sets): the check that those decoders refuse a missing reference.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use nc_common::decode::DecodeError;
@@ -48,6 +47,7 @@ use nc_encoder::{Codec, CodecBackend, EncodedFrame, Encoder, FrameType};
 use crate::decode::{Decoder, Shown};
 use crate::display::Display;
 use crate::input::FrameReader;
+use crate::stdio;
 use crate::{EncodeArgs, encoder_config};
 
 /// Sample value of the picture shown before anything was decoded.
@@ -75,8 +75,16 @@ pub(crate) fn run(args: &EncodeArgs, raw: &[String]) -> Result<(), String> {
     if !args.resizes.is_empty() || !args.rate_changes.is_empty() || args.timestamps.is_some() {
         return Err("session: --resize, --rate-change and --timestamps are not supported".into());
     }
-    let out =
-        BufWriter::new(File::create(&display).map_err(|e| format!("{}: {e}", display.display()))?);
+    // Commands arrive on stdin and replies leave on stdout.
+    if [&args.input, &display]
+        .into_iter()
+        .any(|path| stdio::is_stdio(path))
+    {
+        return Err(
+            "session: --input and --display cannot be '-' (stdin/stdout carry the session)".into(),
+        );
+    }
+    let out = stdio::create(&display)?;
     let receiver = Receiver::new(args.codec, mode, (args.width, args.height), out);
     match args.codec {
         Codec::Av1 => serve::<nc_av1::Av1Backend>(args, receiver),
@@ -104,9 +112,7 @@ fn serve<B: CodecBackend>(args: &EncodeArgs, mut receiver: Receiver) -> Result<(
             .map_err(|error| error.to_string())?;
     }
     let mut input = FrameReader::new(
-        BufReader::new(
-            File::open(&args.input).map_err(|e| format!("{}: {e}", args.input.display()))?,
-        ),
+        stdio::open(&args.input)?,
         args.input_format,
         args.width,
         args.height,
@@ -199,11 +205,11 @@ struct Receiver {
     shown: Option<Picture>,
     display: Display,
     stream: (usize, usize),
-    out: BufWriter<File>,
+    out: stdio::Output,
 }
 
 impl Receiver {
-    fn new(codec: Codec, mode: ReceiverMode, stream: (usize, usize), out: BufWriter<File>) -> Self {
+    fn new(codec: Codec, mode: ReceiverMode, stream: (usize, usize), out: stdio::Output) -> Self {
         let mut decoder = Decoder::new(codec);
         decoder.skip_film_grain();
         Self {

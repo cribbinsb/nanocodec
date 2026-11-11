@@ -5,3 +5,6 @@ __pycache__/
 
 /web/pkg/
 /web/node_modules/
+
+# A path argument of "-" is stdin/stdout (nc-cli src/stdio.rs); never a file.
+-
