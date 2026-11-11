@@ -40,3 +40,4 @@ quant.trellis_key = 0
 vp9.shave_gap = 8
 decision.intra_gate_variance = 64
 planner.depth_removal_min_quantizer = 0
+vp9.intra_mode_estimate = 0

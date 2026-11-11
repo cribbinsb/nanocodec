@@ -126,6 +126,13 @@ nc_encoder::param_group! {
             "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
         high_precision_qindex: 0.0, [0.0, 256.0],
             "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
+        /// 1 (Default): `J_real --clips adopt` full TRAIN -0.9% / VAL -1.2%
+        /// (both BETTER, no guard); keys alone (crowd, 4 intra frames,
+        /// qindex 130-240) BD-rate PSNR-YUV -3.3%; -0.6% instructions
+        /// (crowd 720p 20 f CBR 400). Periodic-key pulse +0.13 / +0.16 dB.
+        /// vp9-fast keeps 0 (not screened there).
+        intra_mode_estimate: 1.0, [0.0, 1.0],
+            "intra mode choice measures: 0 the first transform block's prediction SSE, 1 the whole block's prediction SATD (up to 32x32; HEVC's CU-level search)",
         intra_mode_search: 0.0, [0.0, 1.0],
             "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best",
         /// 4 with `shave_gap` 8 (HEVC's pair): J_real TRAIN proxy-6 -1.2%
@@ -1467,8 +1474,10 @@ impl Vp9Backend {
     }
 
     /// Luma and chroma modes of an intra block: of the ten modes, the one
-    /// whose prediction of the plane's first transform block has the least
-    /// SSE plus lambda-weighted mode bits (chroma conditioned on luma).
+    /// whose prediction costs least plus weighted mode bits (chroma
+    /// conditioned on luma), measured as `vp9.intra_mode_estimate` says:
+    /// on the plane's first transform block (SSE) or on the whole block
+    /// (SATD).
     fn choose_intra_modes(
         &self,
         block: &Block,
@@ -1477,23 +1486,34 @@ impl Vp9Backend {
         recon: &Picture,
     ) -> (IntraMode, IntraMode) {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let lambda = self.lambda();
+        let whole_block = self.params.intra_mode_estimate >= 0.5;
+        let (metric, bit_weight) = if whole_block {
+            (recon::IntraMetric::Satd, self.lambda().sqrt())
+        } else {
+            (recon::IntraMetric::Sse, self.lambda())
+        };
         let pruned = self.params.intra_mode_search >= 0.5;
         let pick = |plane: PlaneIndex, plane_tx: TxSize, costs: &[f32; INTRA_MODES]| {
-            let first = recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx)
+            let estimate_tx = if whole_block {
+                let side_log2 = block.log2_size() - u8::from(plane != PlaneIndex::Y);
+                TxSize::from_log2(side_log2.clamp(TxSize::Tx4.log2(), TxSize::Tx32.log2()))
+            } else {
+                plane_tx
+            };
+            let first = recon::tx_blocks(plane, block.x, block.y, block.size(), estimate_tx)
                 .next()
                 .expect("a block has transform blocks");
             let cost = |mode: IntraMode| {
-                let sse = recon::intra_prediction_sse(
+                let distortion = recon::intra_prediction_cost(
                     &self.dsp,
                     recon,
                     source,
                     &first,
-                    mode,
+                    (mode, metric),
                     row > 0,
                     col > 0,
                 );
-                (sse as f32 + lambda * costs[mode as usize], mode)
+                (distortion as f32 + bit_weight * costs[mode as usize], mode)
             };
             let best = |modes: &mut dyn Iterator<Item = IntraMode>| {
                 modes

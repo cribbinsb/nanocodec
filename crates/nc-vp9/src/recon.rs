@@ -100,14 +100,24 @@ pub(crate) fn predict_intra(
     );
 }
 
-/// SSE between `source` and the intra prediction of one transform block
-/// from `recon`'s current edges (mode decision; writes nothing).
-pub(crate) fn intra_prediction_sse(
+/// How the intra mode search measures a prediction against the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntraMetric {
+    /// Squared error (paired with lambda per bit).
+    Sse,
+    /// Hadamard SATD (paired with sqrt(lambda) per bit): tracks the coded
+    /// residual's cost better than its energy does.
+    Satd,
+}
+
+/// `metric` between `source` and the intra prediction of one transform
+/// block from `recon`'s current edges (mode decision; writes nothing).
+pub(crate) fn intra_prediction_cost(
     dsp: &nc_dsp::Dsp,
     recon: &Picture,
     source: &Picture,
     block: &TxBlock,
-    mode: IntraMode,
+    (mode, metric): (IntraMode, IntraMetric),
     top: bool,
     left: bool,
 ) -> u64 {
@@ -130,7 +140,10 @@ pub(crate) fn intra_prediction_sse(
         .expect("transform block inside the source");
     let pred = PlaneView::new(&prediction, side, side, side).expect("prediction covers the block");
     let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
-    u64::from(dsp.variance(size, &src, &pred).sse)
+    match metric {
+        IntraMetric::Sse => u64::from(dsp.variance(size, &src, &pred).sse),
+        IntraMetric::Satd => u64::from(dsp.satd(size, &src, &pred)),
+    }
 }
 
 /// Scratch of inter prediction, reused across blocks (zeroing a fresh
