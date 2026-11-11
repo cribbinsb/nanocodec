@@ -147,10 +147,19 @@ fn nz_map_ctx_offset(tx: TxSize) -> &'static [u8] {
     }
 }
 
-/// End of block: one past the last non-zero level in scan order.
+/// End of block: one past the last non-zero level in scan order, over the
+/// whole scan (the tests' reference; the encoder knows a shorter bound).
+#[cfg(test)]
 #[must_use]
 pub fn end_of_block(tx: TxSize, levels: &[i32]) -> usize {
-    scan(tx)
+    end_of_block_within(tx, levels, scan(tx).len())
+}
+
+/// [`end_of_block`] of `levels` known to be zero from scan position
+/// `scan_len` on.
+#[must_use]
+pub fn end_of_block_within(tx: TxSize, levels: &[i32], scan_len: usize) -> usize {
+    scan(tx)[..scan_len]
         .iter()
         .rposition(|&pos| levels[usize::from(pos)] != 0)
         .map_or(0, |p| p + 1)

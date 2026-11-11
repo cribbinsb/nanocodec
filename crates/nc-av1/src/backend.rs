@@ -30,7 +30,7 @@ use crate::cdf::CdfContext;
 use crate::cfl::ChromaFromLuma;
 use crate::coeff::trellis::{RateModel, TrellisQuantizer};
 use crate::coeff::{
-    CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block, entropy_context,
+    CoeffCdfs, PlaneType, TxbContext, coefficient_scan, end_of_block_within, entropy_context,
 };
 use crate::grain::{GrainParams, GrainState};
 use crate::inter;
@@ -2114,7 +2114,7 @@ impl Av1Backend {
         let original = &mut scratch.original_coefficients[..coded_area];
         forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, original);
         let nonzero = self.dsp.av1_quantize_from(original, &quantizer, levels);
-        let eob = quantized_eob(tx, levels, nonzero);
+        let eob = quantized_eob(tx, levels, nonzero, policy);
         let plane_type = if plane == PlaneIndex::Y {
             PlaneType::Luma
         } else {
@@ -2515,6 +2515,7 @@ impl Av1Backend {
                         &mut scratch.trellis,
                         leaf_trellis,
                         tx,
+                        policy,
                         &quantizer,
                         &scratch.tree_originals[offset..offset + coded_area],
                         &mut scratch.tree_levels[offset..offset + coded_area],
@@ -2537,6 +2538,7 @@ impl Av1Backend {
                         &mut scratch.trellis,
                         leaf_trellis,
                         tx,
+                        policy,
                         &quantizer,
                         original,
                         levels,
@@ -2547,7 +2549,7 @@ impl Av1Backend {
                 }
             };
             let levels = &mut scratch.tree_levels[offset..offset + coded_area];
-            let mut eob = quantized_eob(tx, levels, nonzero);
+            let mut eob = quantized_eob(tx, levels, nonzero, policy);
             if eob > 0 {
                 eob = mds3::shave_trailing_ones(
                     coefficient_scan(tx),
@@ -3279,6 +3281,7 @@ impl Av1Backend {
                     &mut scratch.trellis,
                     t,
                     tx,
+                    policy,
                     &quantizer,
                     &scratch.intra_originals[..coded_area],
                     levels,
@@ -3312,6 +3315,7 @@ impl Av1Backend {
                         &mut scratch.trellis,
                         t,
                         tx,
+                        policy,
                         &quantizer,
                         original,
                         levels,
@@ -3335,7 +3339,7 @@ impl Av1Backend {
             return uncoded;
         }
 
-        let mut eob = quantized_eob(tx, levels, nonzero);
+        let mut eob = quantized_eob(tx, levels, nonzero, policy);
         if inter && eob > 0 {
             eob = mds3::shave_trailing_ones(
                 coefficient_scan(tx),
@@ -3917,12 +3921,13 @@ fn trellis_quantize(
     trellis: &mut TrellisQuantizer,
     block: TrellisBlock,
     tx: TxSize,
+    policy: ForwardPolicy,
     quantizer: &Av1Quantizer,
     coeffs: &[i32],
     levels: &mut [i32],
 ) -> u32 {
     let nonzero = dsp.av1_quantize_from(coeffs, quantizer, levels);
-    let eob = quantized_eob(tx, levels, nonzero);
+    let eob = quantized_eob(tx, levels, nonzero, policy);
     if eob == 0 {
         return 0;
     }
@@ -3946,7 +3951,10 @@ fn trellis_quantize(
     trellis.quantize(&mut model, coeffs, quantizer, lambda, states, levels, eob)
 }
 
-fn quantized_eob(tx: TxSize, levels: &[i32], nonzero: u32) -> usize {
+/// End of block of `levels` with `nonzero` nonzero levels, quantised from
+/// a forward transform under `policy` (so zero past its
+/// [`ForwardPolicy::scan_len`]).
+fn quantized_eob(tx: TxSize, levels: &[i32], nonzero: u32, policy: ForwardPolicy) -> usize {
     if nonzero == 0 {
         0
     } else if nonzero == 1 && levels[0] != 0 {
@@ -3962,7 +3970,7 @@ fn quantized_eob(tx: TxSize, levels: &[i32], nonzero: u32) -> usize {
             .expect("quantizer count matches the coefficient levels")
             + 1
     } else {
-        end_of_block(tx, levels)
+        end_of_block_within(tx, levels, policy.scan_len(tx))
     }
 }
 
