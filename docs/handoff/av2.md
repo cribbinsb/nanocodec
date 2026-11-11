@@ -200,6 +200,33 @@ Probes (proxy-4, J_real, vs the Default at the time):
 - `chroma.policy` 1 was screened by the chroma-policy agent (proxy-6
   +2.2%, pan guard): its target is coarser than -16 at fine quantizers.
 
+### Chroma finer at coarse quantizers (branch `av2-ramp`, 2026-11-11)
+
+`av2.chroma_delta_q_coarse` adds an extra chroma qindex offset ramped in
+linearly by the frame's qindex from `_start` 120 (none) to `_end` 180 (all):
+bodycam_airport (qindex 85-120 on the ladder) keeps -16, crowd / pan /
+static (140-205) go towards -28, AV1's matched step. Default -12 (Fast pins
+0, not screened there). x86 callgrind 31 f CBR 600: crowd +0.5%, bodycam
+-0.2%, static -0.9%. Screen vs the Default at a2cb17ea (J_real k 0.1, dCPU
+0, `work/av2-ahead/screens/ad-ramp12.log`, GPU metrics):
+
+| stage | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | notes |
+|---|---|---|---|---|---|
+| proxy-6 | -1.5% | -3.1% | -2.5% | +1.8% | every clip better |
+| val-proxy-5 | -1.1% | -1.8% | -2.5% | +1.2% | airport 0.0 (ramp idle there) |
+| TRAIN 18 | -1.2% (full -1.1 / low -1.3), w1% Y guard +2.08 > 2.00 | -2.7% | -2.4% | +1.9% | worst bodycam_bc1 +1.7/+2.0 (w1% Y +8.6%) |
+| VAL 11 | **-1.2% BETTER**, no guard | -2.5% | -2.5% | +1.6% | worst static_london_bus +5.2/+5.2; pulse +0.04 dB |
+
+Adopted over the w1% Y guard (missed by 0.08) for the same reason as the
+rounding: an even luma give-back for chroma. Note for the bundle: the two
+steps together cost about +4% worst-1% Y and MS-SSIM, which J_real (PSNR-YUV
+6:1:1 and VMAF v1 both weigh chroma) pays for; bc1 is the clip to watch.
+Long GOP (one key, 600 f, Y / YUV per 200 f): long_crowd_mot20_02 Y
+-0.07/-0.08/-0.08, YUV +0.11/+0.21/+0.19; long_static_chirla Y
++0.01/+0.03/+0.11, YUV +0.09/+0.04/+0.10. No drift.
+Probe (6 clips incl. airport and bc1, 60 f): -12 over 120-180 -0.7%,
+over 140-200 -0.7%, -8 -0.6%.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate

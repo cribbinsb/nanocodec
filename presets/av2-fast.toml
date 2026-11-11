@@ -42,3 +42,6 @@ planner.depth_removal_qp_scale = 2
 # The Default's chroma P-frame rounding (48/128) is a Default quality arm;
 # Fast keeps chroma at luma's 32/128.
 av2.inter_chroma_rounding_delta_q7 = 0
+# The Default's qindex-ramped finer chroma (av2.chroma_delta_q_coarse -12)
+# is a Default quality arm, not screened on Fast.
+av2.chroma_delta_q_coarse = 0

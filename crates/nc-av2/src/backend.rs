@@ -68,6 +68,9 @@ nc_encoder::param_group! {
         keyframe_step_permille: 240.0, [100.0, 1000.0], "fixed-QP key-frame quantizer step relative to the inter step, in 1/1000 (as av1.keyframe_step_permille); rate control picks key quantizers itself",
         intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
         chroma_delta_q: -16.0, [-64.0, 63.0], "chroma qindex offset (u_ac_delta_q, shared by V and DC): negative codes chroma finer. AV2's step doubles every 24 qindex, so AV1's chroma_delta_q -32 is about -16 here at qindex 100 and -21 at 255. Default -16 (as AV1's -32), noise-attenuated by chroma_noise_scale: J_real TRAIN vs 0 -0.4% (PSNR-YUV -2.7%, NEG +1.0%, MS-SSIM +0.9%; full -0.2% / low -0.5%), no guards, periodic-key pulse -0.09 dB",
+        chroma_delta_q_coarse: 0.0, [-32.0, 0.0], "extra chroma qindex offset reached at av2.chroma_delta_q_coarse_end, ramped linearly from zero at av2.chroma_delta_q_coarse_start (0 off): coarse frames (crowd, pan, static at low rates, qindex 140-205) take finer chroma, fine-q frames (bodycam_airport at qindex 85-120) keep av2.chroma_delta_q, where a uniformly finer offset (-28) cost MS-SSIM +7..+16%. The AV2 Default takes -12 (J_real k 0.1 vs 0: TRAIN -1.2%, w1% Y guard +2.08; VAL -1.2% BETTER; x86 instructions -0.2%)",
+        chroma_delta_q_coarse_start: 120.0, [0.0, 255.0], "frame qindex at which av2.chroma_delta_q_coarse starts to apply",
+        chroma_delta_q_coarse_end: 180.0, [1.0, 255.0], "frame qindex from which the whole av2.chroma_delta_q_coarse applies",
         chroma_delta_gap_slope: 2.0, [0.0, 4.0], "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond av2.chroma_delta_gap_pivot (finer chroma above it, coarser below; at most 16 either way; 0 off). J_real TRAIN (k 0.1): 1 vs 0 -0.3% BETTER (PSNR-YUV -0.7%, NEG -0.1%, MS-SSIM -0.2%; pan -1.2%), 2 vs 1 -0.4% BETTER (full -0.4% / low -0.3%; PSNR-YUV -0.8%, NEG -0.2%, MS-SSIM -0.2%; pan -1.2%, static -1.0%, texture +0.4%), no guard, periodic-key pulse +0.05 / -0.07 dB; no extra work (the ratio is already measured for chroma_weight_adapt)",
         chroma_delta_gap_pivot: 10.0, [0.0, 30.0], "luma-chroma PSNR gap (dB) at which av2.chroma_delta_gap_slope leaves the chroma offset unchanged",
         chroma_noise_scale: 2.0, [0.0, 32.0], "attenuate chroma_delta_q linearly to zero at this analyzed noise sigma (as av1.chroma_noise_scale): 0 disables adaptation; fractional values allowed",
@@ -609,7 +612,7 @@ impl Av2Backend {
     /// `av2.chroma_delta_q` moved by the previous frame's error gap.
     fn legacy_chroma_delta(&self) -> f32 {
         nc_encoder::noise_attenuated_chroma_offset(
-            self.params.chroma_delta_q,
+            self.params.chroma_delta_q + self.coarse_chroma_extra(),
             self.noise_sigma,
             self.params.chroma_noise_scale,
         ) + chroma_weight::adaptive_offset(
@@ -617,6 +620,21 @@ impl Av2Backend {
             self.params.chroma_delta_gap_slope,
             self.params.chroma_delta_gap_pivot,
         )
+    }
+
+    /// `av2.chroma_delta_q_coarse`, ramped in by the frame's qindex. The
+    /// tuned -16 is the best single offset over all rates, but it is a
+    /// compromise: at coarse quantizers chroma is cheap to keep and AV1's
+    /// matched step is about -28, while bodycam clips coding at fine
+    /// quantizers lose MS-SSIM to finer chroma (handoff/av2.md, "Chroma
+    /// rounding and speed arms").
+    fn coarse_chroma_extra(&self) -> f32 {
+        let p = &self.params;
+        // At least one qindex wide, so an end at or below the start is a step.
+        let span = (p.chroma_delta_q_coarse_end - p.chroma_delta_q_coarse_start).max(1.0);
+        let reached =
+            ((f32::from(self.qindex) - p.chroma_delta_q_coarse_start) / span).clamp(0.0, 1.0);
+        p.chroma_delta_q_coarse * reached
     }
 
     /// The frame's chroma error weight ([`chroma_weight`]).
@@ -702,7 +720,9 @@ impl CodecBackend for Av2Backend {
     /// proxy-4 `J_real` +0.1% and +0.4%). The bundle against the Default:
     /// x86 instructions -4.1% (crowd / bodycam / static -4.9 / -5.7 /
     /// -1.7%), `J_real` TRAIN -1.8% and VAL -1.8% BETTER; see
-    /// docs/handoff/av2.md "Chroma rounding and speed arms".
+    /// docs/handoff/av2.md "Chroma rounding and speed arms". Coarse frames
+    /// then code chroma finer still (`av2.chroma_delta_q_coarse` -12,
+    /// ramped in from qindex 120 to 180): `J_real` TRAIN and VAL -1.2%.
     ///
     /// Trellis quantisation of P frames' coded blocks (`quant.*`,
     /// `docs/handoff/trellis.md`): λ×1, one survivor, chroma at 0.25, key
@@ -741,6 +761,7 @@ impl CodecBackend for Av2Backend {
         ("decision.exact_rank_margin", 1.1),
         ("decision.refine_cheap_vector", 0.0),
         ("av2.inter_chroma_rounding_delta_q7", 16.0),
+        ("av2.chroma_delta_q_coarse", -12.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),
         ("quant.trellis_states", 1.0),
