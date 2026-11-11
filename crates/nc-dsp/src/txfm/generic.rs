@@ -561,6 +561,64 @@ unsafe fn forward_64_impl<V: I32Lanes, const LOW32: bool>(
     forward_64_rows_impl::<V, LOW32>(transposed, out);
 }
 
+/// The low-frequency 64x64 forward (`txfm::low_keep`): the pruned 64-point
+/// graphs of [`forward_64_pruned`], with the column pass keeping its `KEEP`
+/// lowest outputs and the row pass running only on those and keeping its
+/// `KEEP` lowest, column-major in the coded 32x32 square; the rest of `out`
+/// is zero. Equal to [`forward_64_pruned`] with the other coefficients
+/// zeroed (each kept output is computed as the pruned forward computes it).
+/// The x86 counterpart of NEON's `forward_64_low`: the full pruned forward
+/// was 1.2-2.0 % of x86 AV1 Faster instructions (2026-11-11).
+///
+/// # Safety
+///
+/// `V`'s ISA must be available (module docs); `V::LANES` divides `KEEP`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+pub(crate) unsafe fn forward_64_low<V: I32Lanes, const KEEP: usize>(
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i32],
+) {
+    const N: usize = 64;
+    let cfg = &FORWARD_64;
+    let out = &mut out[..CODED_64 * CODED_64];
+    out.fill(0);
+    // Column `c`'s `KEEP` lowest outputs at `buf[c * KEEP..]`.
+    let mut buf = [MaybeUninit::<i32>::uninit(); N * CODED_64];
+    let mut x = [V::splat(0); N];
+    let mut y = [V::splat(0); N];
+    for c0 in (0..N).step_by(V::LANES) {
+        for (r, lane) in x.iter_mut().enumerate() {
+            *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
+        }
+        dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
+        for lane in &mut y[..KEEP] {
+            *lane = lane.round_shift(cfg.mid_shift);
+        }
+        store_pass::<V>(&y[..KEEP], c0, KEEP, &mut buf);
+    }
+    let transposed: &[i32] = {
+        let elements = buf.as_ptr().cast::<i32>();
+        // SAFETY: the loop above wrote buffer rows c0..c0 + LANES (all
+        // `KEEP` values each) for every c0: `N * KEEP` values.
+        unsafe { core::slice::from_raw_parts(elements, N * KEEP) }
+    };
+    for r0 in (0..KEEP).step_by(V::LANES) {
+        for (c, lane) in x.iter_mut().enumerate() {
+            *lane = V::load(&transposed[c * KEEP + r0..]);
+        }
+        dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
+        for (k, lane) in y[..KEEP].iter().enumerate() {
+            lane.round_shift(FORWARD_64_FINAL_SHIFT)
+                .store(&mut out[k * CODED_64 + r0..]);
+        }
+    }
+}
+
 /// Wide32-point reference row pass for the native benchmark baseline.
 #[cfg(all(target_arch = "aarch64", test))]
 #[inline(always)]

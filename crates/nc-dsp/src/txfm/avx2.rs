@@ -42,7 +42,11 @@ pub(crate) unsafe fn txfm_fns() -> TxfmFns {
             Some(forward_16_raster),
             Some(forward_32_raster),
         ],
-        forward_dct_low: [Some(forward_16_low), Some(forward_32_low), None],
+        forward_dct_low: [
+            Some(forward_16_low),
+            Some(forward_32_low),
+            Some(forward_64_low),
+        ],
         forward_dct_raster_low: [Some(forward_16_low_raster), Some(forward_32_low_raster)],
         forward_dct_raster_bounded: [forward_16_bounded, forward_32_bounded],
     }
@@ -265,6 +269,13 @@ unsafe fn forward_32_low(residual: &[i16], stride: usize, out: &mut [i32]) {
     unsafe {
         generic::forward_32_low::<I32x8, { super::low_keep(32) }, false>(residual, stride, out);
     }
+}
+
+/// The low-frequency 64x64 forward (`generic::forward_64_low`).
+#[target_feature(enable = "avx2")]
+unsafe fn forward_64_low(residual: &[i16], stride: usize, out: &mut [i32]) {
+    // SAFETY: the ISA is enabled for this function; forwarded contract.
+    unsafe { generic::forward_64_low::<I32x8, { super::low_keep(64) }>(residual, stride, out) }
 }
 
 /// The low-frequency 32-point forward (raster) (`generic::forward_32_low`).
