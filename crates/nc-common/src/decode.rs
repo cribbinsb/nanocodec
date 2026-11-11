@@ -19,6 +19,10 @@ pub enum DecodeError {
     /// be intact; the picture is not decoded and the caller keeps showing
     /// the last good one until a picture it can decode arrives.
     MissingReference,
+    /// Nothing is decodable yet: the key frame that starts the stream (and
+    /// the parameter sets it carries) was lost. Decoding starts at the next
+    /// key frame.
+    MissingKey,
 }
 
 impl fmt::Display for DecodeError {
@@ -31,6 +35,7 @@ impl fmt::Display for DecodeError {
             Self::MissingReference => {
                 f.write_str("reference picture missing (an earlier picture was lost)")
             }
+            Self::MissingKey => f.write_str("no key frame yet (the first key frame was lost)"),
         }
     }
 }

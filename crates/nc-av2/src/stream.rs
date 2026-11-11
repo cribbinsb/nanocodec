@@ -168,7 +168,8 @@ impl Decoder {
                         return Err(DecodeError::Malformed("AV2 packet has multiple pictures"));
                     }
                     let sequence =
-                        next_sequence.ok_or(DecodeError::Malformed("AV2 frame before sequence"))?;
+                        // No sequence header yet: the key frame was lost.
+                        next_sequence.ok_or(DecodeError::MissingKey)?;
                     let (decoded, models, refreshed) =
                         if unit.header.obu_type == frame_header::CLOSED_LOOP_KEY {
                             let (key, models) =
@@ -267,7 +268,7 @@ impl Decoder {
         let slot = header.reference.unwrap_or(0);
         let reference = slots[usize::from(slot)]
             .as_deref()
-            .ok_or(DecodeError::Malformed("AV2 forward frame before keyframe"))?;
+            .ok_or(DecodeError::MissingKey)?;
         let (width, height) = (sequence.max_width as usize, sequence.max_height as usize);
         if reference.width() != width || reference.height() != height {
             return Err(DecodeError::Unsupported(

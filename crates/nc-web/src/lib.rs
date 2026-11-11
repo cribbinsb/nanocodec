@@ -7,6 +7,8 @@
 mod options;
 mod pixels;
 
+use nc_common::decode::DecodeError;
+use nc_common::outcome::{FrameOutcome, ReceivedFrames};
 use nc_common::{Picture, RawFrame, ShownPicture};
 use nc_encoder::{
     Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
@@ -14,6 +16,8 @@ use nc_encoder::{
 };
 use wasm_bindgen::prelude::*;
 
+/// Largest packet the browser decoder accepts.
+const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
 /// Leaf block size of the browser encoders: 16x16.
 const BLOCK_LOG2: u8 = 4;
 /// The AV2 backend accepts only 8x8 leaves (`docs/handoff/vp9-av2.md`).
@@ -398,6 +402,62 @@ pub struct BrowserDecoder {
     /// The source frame `psnr` converts and compares against, reused
     /// across frames (no border: it is never predicted from).
     reference: Option<Picture>,
+    /// Frames decoded, for the transport's dependency signal (`decode_frame`).
+    frames: ReceivedFrames,
+}
+
+/// One packet's outcome (`nc_common::outcome::FrameOutcome`): decoded, or
+/// frozen. On a frozen packet the page keeps showing the picture it shows
+/// (the decoder may no longer hold it) and sends a loss report naming
+/// `report_index`.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Copy)]
+pub struct DecodeOutcome(FrameOutcome);
+
+#[wasm_bindgen]
+impl DecodeOutcome {
+    /// Whether a new picture was decoded.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn decoded(&self) -> bool {
+        self.0 == FrameOutcome::Decoded
+    }
+
+    /// Why the picture froze: `missing-reference` (an earlier frame was
+    /// lost or refused), `missing-key` (no key frame yet) or `corrupt`
+    /// (malformed or truncated packet); empty when decoded.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn reason(&self) -> String {
+        match self.0 {
+            FrameOutcome::Decoded => String::new(),
+            FrameOutcome::Frozen { reason, .. } => reason.name().to_owned(),
+        }
+    }
+
+    /// The coded-frame index to report lost (the missing reference when
+    /// the dependency list named it, else this frame), or -1 when decoded.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn report_index(&self) -> f64 {
+        match self.0 {
+            FrameOutcome::Frozen {
+                report: Some(index),
+                ..
+            } => index as f64,
+            _ => -1.0,
+        }
+    }
+}
+
+/// A frame index from JS (a non-negative integer below 2^53).
+fn frame_index(value: f64) -> Result<u64, JsValue> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if value.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER).contains(&value) {
+        Ok(value as u64)
+    } else {
+        Err(js_error("Frame indices are non-negative integers"))
+    }
 }
 
 #[wasm_bindgen]
@@ -422,15 +482,57 @@ impl BrowserDecoder {
             dsp: nc_dsp::Dsp::new(),
             display: Vec::new(),
             reference: None,
+            frames: ReceivedFrames::default(),
         })
     }
 
     /// Decode one packet; the picture becomes the latest decoded frame.
     /// # Errors
-    /// Rejects oversized packets and malformed or unsupported codec syntax.
+    /// Every packet that does not decode, with its freeze reason
+    /// (`missing-reference: ...`, `missing-key: ...`, `corrupt: ...`); a
+    /// player uses `decode_frame` instead.
     pub fn decode(&mut self, packet: &[u8]) -> Result<(), JsValue> {
-        if packet.len() > 16 * 1024 * 1024 {
-            return Err(js_error("Packet exceeds the16MiB browser limit"));
+        let result = self.decode_packet(packet);
+        match FrameOutcome::of(&result, None) {
+            FrameOutcome::Decoded => Ok(()),
+            FrameOutcome::Frozen { reason, .. } => Err(js_error(format!(
+                "{}: {}",
+                reason.name(),
+                result.err().map(|e| e.to_string()).unwrap_or_default()
+            ))),
+        }
+    }
+
+    /// Decode coded frame `index` and report its outcome, never throwing
+    /// for stream problems. `references` is the transport's dependency
+    /// signal (the frames it predicts from) when the page has it, else
+    /// empty: H.264, HEVC and AV1 streams then reveal a missing reference
+    /// themselves; VP9 and AV2 streams cannot (`docs/handoff/loss-resilience.md`).
+    /// # Errors
+    /// Rejects indices that are not non-negative integers.
+    pub fn decode_frame(
+        &mut self,
+        packet: &[u8],
+        index: f64,
+        references: &[f64],
+    ) -> Result<DecodeOutcome, JsValue> {
+        let index = frame_index(index)?;
+        let references = references
+            .iter()
+            .map(|&r| frame_index(r))
+            .collect::<Result<Vec<u64>, JsValue>>()?;
+        let mut frames = std::mem::take(&mut self.frames);
+        let (outcome, _) = frames.receive(index, &references, || self.decode_packet(packet));
+        self.frames = frames;
+        Ok(DecodeOutcome(outcome))
+    }
+
+    /// One packet through this codec's decoder.
+    fn decode_packet(&mut self, packet: &[u8]) -> Result<(), DecodeError> {
+        if packet.len() > MAX_PACKET_BYTES {
+            return Err(DecodeError::Unsupported(
+                "packet exceeds the 16 MiB browser limit",
+            ));
         }
         match &mut self.inner {
             DecoderKind::H264(d) => d.decode_shown(packet),
@@ -440,7 +542,6 @@ impl BrowserDecoder {
             DecoderKind::Av2(d) => d.decode_shown(packet),
             DecoderKind::Vvc(d) => d.decode_shown(packet),
         }
-        .map_err(js_error)
     }
 
     /// The latest decoded frame's visible samples.

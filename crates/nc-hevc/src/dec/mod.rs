@@ -270,7 +270,7 @@ impl Decoder {
             return Err(if self.sequence.seen_irap {
                 DecodeError::Malformed("packet has no picture")
             } else {
-                DecodeError::MissingReference
+                DecodeError::MissingKey
             });
         }
         Ok(())
@@ -343,7 +343,14 @@ impl Decoder {
                     // Reserved VCL types: ignored (§7.4.2.2).
                     return Ok(());
                 }
-                self.slice_segment(&rbsp, nal_type, temporal_id_plus1 - 1)
+                let result = self.slice_segment(&rbsp, nal_type, temporal_id_plus1 - 1);
+                if result.is_err() {
+                    // A picture with a bad slice is never finished: it
+                    // would otherwise enter the DPB with its POC, and the
+                    // pictures predicting from it would decode from garbage.
+                    self.current = None;
+                }
+                result
             }
             nal::SPS => {
                 self.finish_picture()?;

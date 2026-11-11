@@ -345,12 +345,10 @@ impl Decoder {
         }
         let pps_id = slice::parse_pps_id(rbsp)? as usize;
         // Missing parameter sets: the IDR access unit carrying them was lost.
-        let pps = self.pps[pps_id]
-            .clone()
-            .ok_or(DecodeError::MissingReference)?;
+        let pps = self.pps[pps_id].clone().ok_or(DecodeError::MissingKey)?;
         let sps = self.sps[pps.sps_id as usize]
             .clone()
-            .ok_or(DecodeError::MissingReference)?;
+            .ok_or(DecodeError::MissingKey)?;
         let mut reader = Reader::new(rbsp);
         let header = slice::parse(&mut reader, &sps, &pps, idr, nal_ref_idc)?;
         if header.first_mb == 0 {
@@ -385,10 +383,7 @@ impl Decoder {
             self.active_sps = Some(sps.clone());
         } else {
             // Before the first IDR picture: it was lost.
-            let active = self
-                .active_sps
-                .as_ref()
-                .ok_or(DecodeError::MissingReference)?;
+            let active = self.active_sps.as_ref().ok_or(DecodeError::MissingKey)?;
             if **active != **sps {
                 return Err(DecodeError::Malformed("SPS changed outside an IDR picture"));
             }

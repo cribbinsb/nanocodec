@@ -1,5 +1,5 @@
 /*
- * nanocodec: low-latency H.264 / HEVC / AV1 encoder, C API.
+ * nanocodec: low-latency H.264 / HEVC / AV1 encoder and decoder, C API.
  *
  * Link with the static or shared library built from crates/nc-capi
  * (libnanocodec.a / libnanocodec.so; the static library also needs
@@ -140,6 +140,48 @@ nc_status nc_encoder_set_frame_rate(nc_encoder *encoder, uint32_t num, uint32_t 
 
 /* Intra refresh: period >= 2 frames per sweep, 0 = off. */
 nc_status nc_encoder_set_intra_refresh(nc_encoder *encoder, uint32_t period);
+
+/*
+ * Decoder (our subset decoder for our own streams). Each packet gets one
+ * outcome: decoded, or frozen (the picture stays the last decoded one) with
+ * the reason and the frame index to pass to nc_encoder_report_loss on the
+ * sending side. A frozen packet is not an API error: the call returns NC_OK.
+ * H.264, HEVC and AV1 streams reveal a missing reference themselves
+ * (frame_num, POC, AV1 frame ids); a caller that has the transport's
+ * dependency signal (the frames a frame predicts from) passes it too.
+ */
+typedef struct nc_decoder nc_decoder;
+
+typedef enum nc_decode_outcome {
+    NC_DECODED = 0,                  /* a new picture */
+    NC_FROZEN_MISSING_REFERENCE = 1, /* an earlier frame was lost or refused */
+    NC_FROZEN_MISSING_KEY = 2,       /* no key frame decoded yet */
+    NC_FROZEN_CORRUPT = 3            /* malformed or truncated packet */
+} nc_decode_outcome;
+
+typedef struct nc_decode_result {
+    uint32_t outcome;      /* nc_decode_outcome */
+    uint64_t report_index; /* frozen: the frame to report lost (the missing
+                              reference if `references` named it, else this one) */
+} nc_decode_result;
+
+typedef struct nc_picture {
+    const uint8_t *planes[3]; /* Y, Cb, Cr (8-bit 4:2:0); valid until the next decoder call */
+    size_t strides[3];
+    uint32_t width, height;
+} nc_picture;
+
+nc_status nc_decoder_create(uint32_t codec, nc_decoder **out);
+void nc_decoder_destroy(nc_decoder *decoder);
+
+/* Decode coded frame `index` (nc_packet.index); `references` may be NULL
+ * when `reference_count` is 0. */
+nc_status nc_decoder_decode(nc_decoder *decoder, const uint8_t *data, size_t size,
+                            uint64_t index, const uint64_t *references,
+                            size_t reference_count, nc_decode_result *result);
+
+/* The picture on screen; NC_ERROR_FRAME before the first decoded one. */
+nc_status nc_decoder_picture(const nc_decoder *decoder, nc_picture *picture);
 
 #ifdef __cplusplus
 }

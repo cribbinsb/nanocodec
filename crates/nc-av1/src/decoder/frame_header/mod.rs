@@ -405,10 +405,13 @@ impl<'r> Parser<'r, '_> {
     fn show_existing(&mut self) -> Result<FrameHeader, DecodeError> {
         let index = self.r.read_bits(3)? as usize;
         self.temporal_point_info()?;
-        if self.seq.frame_ids.is_some() {
-            self.r.read_bits(self.frame_id_bits())?; // display_frame_id
-        }
         let slot = self.slot(index)?;
+        // display_frame_id must be the slot's RefFrameId (§6.8.2): another
+        // id means the frame meant for the slot was lost.
+        if self.seq.frame_ids.is_some() && self.r.read_bits(self.frame_id_bits())? != slot.frame_id
+        {
+            return Err(DecodeError::MissingReference);
+        }
         let mut h = empty_header();
         h.show_existing = Some(index);
         h.frame_type = slot.frame_type;

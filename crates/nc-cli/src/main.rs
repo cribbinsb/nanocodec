@@ -44,6 +44,8 @@ mod extract;
 mod framing;
 mod input;
 mod md5;
+#[cfg(test)]
+mod outcome_tests;
 mod params;
 mod rate_control;
 mod session;

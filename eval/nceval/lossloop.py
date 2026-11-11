@@ -166,6 +166,10 @@ class Trace:
     reports_applied: list[tuple[int, int]] = field(default_factory=list)
 
 
+#: Session statuses of a frame the receiver refused (`FreezeReason` names).
+FROZEN_STATUSES = ("missing-reference", "missing-key", "corrupt")
+
+
 def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
              feedback: Feedback) -> Trace:
     """Drive `session` for `ticks` input frames through the network models."""
@@ -213,7 +217,7 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
                 send_feedback(tick, "ack", frame.index)
             elif frame.status == "mismatch":
                 corrupt = True
-            elif frame.status == "lost" or (frame.status == "missing-reference"
+            elif frame.status == "lost" or (frame.status in FROZEN_STATUSES
                                              and lost_unrepaired is None):
                 # A refused frame the transport did not report (the decoder
                 # found the gap in the stream itself) is reported the same.
@@ -332,7 +336,7 @@ def frame_stats(trace: Trace, fps: float, intra_period: int) -> dict:
         "packets_lost": sum(f.lost_packets for f in frames),
         "statuses": statuses,
         "mismatches": statuses.get("mismatch", 0),
-        "decode_errors": statuses.get("error", 0),
+        "decode_errors": statuses.get("corrupt", 0),
         "acks_sent": trace.acks_sent,
         "reports_sent": trace.reports_sent,
         "feedback_lost": trace.feedback_lost,

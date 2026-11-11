@@ -22,11 +22,13 @@
 //!
 //! A frame is whole or lost (one lost packet loses it): no partial frames.
 //! STATUS is `good` (decoded, bit-exact with the encoder's reconstruction),
-//! `lost`, `missing-reference` (not decoded: a reference was lost; the
-//! receiver keeps showing its last good picture until a key frame or a
-//! frame whose references it holds arrives), `error` (the decoder rejected
-//! it), or `mismatch` (decoded, but not what the encoder reconstructed: a
-//! decoder that predicted from a picture it did not hold).
+//! `lost`, a freeze reason (`nc_common::outcome::FreezeReason`: not
+//! decoded, the receiver keeps showing its last good picture):
+//! `missing-reference` (a reference was lost; until a key frame or a frame
+//! whose references it holds arrives), `missing-key` (no key frame
+//! decoded yet), `corrupt` (the decoder rejected the data), or `mismatch`
+//! (decoded, but not what the encoder reconstructed: a decoder that
+//! predicted from a picture it did not hold).
 //!
 //! Receivers: `transport` (the default) decodes a frame only when it holds
 //! every frame the transport's dependency signal lists
@@ -39,11 +41,11 @@
 //! their decoders cannot tell a lost reference, and their receivers need
 //! the transport signal (`docs/handoff/loss-resilience.md`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use nc_common::decode::DecodeError;
+use nc_common::outcome::{FrameOutcome, ReceivedFrames};
 use nc_common::{Picture, PlaneIndex, yuv};
 use nc_encoder::{Codec, CodecBackend, EncodedFrame, Encoder, FrameType};
 
@@ -203,7 +205,7 @@ struct Receiver {
     decoder: Decoder,
     mode: ReceiverMode,
     /// Frames decoded bit-exactly: those later frames may predict from.
-    good: HashSet<u64>,
+    good: ReceivedFrames,
     /// The picture on screen (stream size), once one was decoded.
     shown: Option<Picture>,
     display: Display,
@@ -218,7 +220,7 @@ impl Receiver {
         Self {
             decoder,
             mode,
-            good: HashSet::new(),
+            good: ReceivedFrames::default(),
             shown: None,
             display: Display::default(),
             stream,
@@ -228,19 +230,24 @@ impl Receiver {
 
     fn decode(&mut self, frame: &EncodedFrame, recon_md5: &str) -> Result<&'static str, String> {
         let meta = &frame.metadata;
-        if self.mode == ReceiverMode::Transport
-            && !meta.references.iter().all(|r| self.good.contains(&r))
-        {
-            return Ok("missing-reference");
-        }
-        let decoded = match self.decoder.decode(&frame.data) {
-            Ok(Some(decoded)) => decoded,
-            Err(DecodeError::MissingReference) => return Ok("missing-reference"),
-            Ok(None) | Err(_) => return Ok("error"),
+        let references: Vec<u64> = match self.mode {
+            ReceiverMode::Transport => meta.references.iter().collect(),
+            ReceiverMode::Bitstream => Vec::new(),
+        };
+        let decoder = &mut self.decoder;
+        let (outcome, decoded) = self
+            .good
+            .receive(meta.index, &references, || decoder.decode(&frame.data));
+        let decoded = match (outcome, decoded) {
+            (FrameOutcome::Frozen { reason, .. }, _) => return Ok(reason.name()),
+            (FrameOutcome::Decoded, Some(Some(decoded))) => decoded,
+            // A packet that shows nothing (a VP9 hidden frame): nothing new.
+            (FrameOutcome::Decoded, _) => return Ok("corrupt"),
         };
         let exact = decoded.md5() == recon_md5;
-        if exact {
-            self.good.insert(meta.index);
+        if !exact {
+            // Not a picture later frames may predict from.
+            self.good.forget(meta.index);
         }
         // A mismatching picture is shown too: it is what the viewer sees.
         let picture = self.display.shown(&decoded.picture, self.stream)?;

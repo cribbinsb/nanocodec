@@ -25,6 +25,7 @@ pub mod colour;
 pub mod decode;
 mod error;
 pub mod nal;
+pub mod outcome;
 mod picture;
 mod plane;
 mod raw_frame;

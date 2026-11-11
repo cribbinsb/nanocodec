@@ -262,7 +262,7 @@ impl Decoder {
                         continue;
                     }
                     // No sequence header yet: the key frame carrying it was lost.
-                    let seq = self.sequence.ok_or(DecodeError::MissingReference)?;
+                    let seq = self.sequence.ok_or(DecodeError::MissingKey)?;
                     let mut r = BitReader::new(unit.payload);
                     let header =
                         frame_header::parse(&mut r, &seq, &self.slot_headers(), unit.layer)?;

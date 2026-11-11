@@ -13,9 +13,11 @@
 use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use nc_common::{NV12_CHROMA_BYTES, PlaneView, RawFrame, chroma_len};
+use nc_common::outcome::{FrameOutcome, FreezeReason};
+use nc_common::{NV12_CHROMA_BYTES, PlaneIndex, PlaneView, RawFrame, chroma_len};
 use nc_encoder::{Codec, FrameRate, FrameType, ParamOverrides, StreamSignal};
 
+use crate::receiver::Receiver;
 use crate::session::{
     Session, SessionConfig, SessionError, colour_info, default_quantizer, timing_signal,
 };
@@ -158,6 +160,63 @@ pub struct NcPacket {
     pub quantizer: u32,
 }
 
+/// `nc_decode_outcome`: decoded; the picture is new.
+pub const NC_DECODED: u32 = 0;
+/// `nc_decode_outcome`: frozen, a reference is missing (an earlier frame
+/// was lost or refused).
+pub const NC_FROZEN_MISSING_REFERENCE: u32 = 1;
+/// `nc_decode_outcome`: frozen, no key frame decoded yet.
+pub const NC_FROZEN_MISSING_KEY: u32 = 2;
+/// `nc_decode_outcome`: frozen, the packet is malformed or truncated.
+pub const NC_FROZEN_CORRUPT: u32 = 3;
+
+/// `nc_decode_result`: one packet's outcome.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NcDecodeResult {
+    /// `nc_decode_outcome`.
+    pub outcome: u32,
+    /// When frozen: the coded-frame index to pass to
+    /// `nc_encoder_report_loss` (the missing reference if the caller's
+    /// dependency list named it, else the refused frame itself).
+    pub report_index: u64,
+}
+
+impl From<FrameOutcome> for NcDecodeResult {
+    fn from(outcome: FrameOutcome) -> Self {
+        match outcome {
+            FrameOutcome::Decoded => Self::default(),
+            FrameOutcome::Frozen { reason, report } => Self {
+                outcome: match reason {
+                    FreezeReason::MissingReference => NC_FROZEN_MISSING_REFERENCE,
+                    FreezeReason::MissingKey => NC_FROZEN_MISSING_KEY,
+                    FreezeReason::Corrupt => NC_FROZEN_CORRUPT,
+                },
+                report_index: report.unwrap_or_default(),
+            },
+        }
+    }
+}
+
+/// `nc_picture`: the decoder's picture on screen, borrowed until the next
+/// call on the decoder. 8-bit 4:2:0, planes Y, Cb, Cr.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NcPicture {
+    /// Plane pointers.
+    pub planes: [*const u8; 3],
+    /// Bytes between rows of each plane.
+    pub strides: [usize; 3],
+    /// Luma width.
+    pub width: u32,
+    /// Luma height.
+    pub height: u32,
+}
+
+/// `nc_decoder`: opaque to C.
+#[derive(Debug)]
+pub struct NcDecoder(Receiver);
+
 /// `nc_encoder`: opaque to C.
 #[derive(Debug)]
 pub struct NcEncoder(Session);
@@ -252,6 +311,129 @@ pub unsafe extern "C" fn nc_encoder_create(
             Err(e) => e.into(),
         }
     })
+}
+
+/// Create a decoder for `codec` (`nc_codec`); release it with
+/// [`nc_decoder_destroy`].
+///
+/// # Safety
+///
+/// `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_create(codec: u32, out: *mut *mut NcDecoder) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees `out` is null or valid.
+        let Some(out) = (unsafe { out.as_mut() }) else {
+            return NcStatus::InvalidArgument;
+        };
+        let Some(receiver) = codec_from(codec).and_then(Receiver::new) else {
+            return NcStatus::InvalidArgument;
+        };
+        *out = Box::into_raw(Box::new(NcDecoder(receiver)));
+        NcStatus::Ok
+    })
+}
+
+/// Destroy a decoder (null is ignored).
+///
+/// # Safety
+///
+/// `decoder` must come from [`nc_decoder_create`] and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_destroy(decoder: *mut NcDecoder) {
+    if !decoder.is_null() {
+        // SAFETY: created by `Box::into_raw` in `nc_decoder_create`, and the
+        // caller hands back ownership.
+        drop(unsafe { Box::from_raw(decoder) });
+    }
+}
+
+/// Decode coded frame `index` (`nc_packet.index`) of `size` bytes into
+/// `*result`. `references` (`reference_count` entries, may be null when 0)
+/// is the transport's dependency signal when the caller has it. A frozen
+/// outcome is not an error (`NC_OK`): the picture stays the last good one.
+///
+/// # Safety
+///
+/// `decoder` and `result` must be valid; `data` must cover `size` bytes and
+/// `references` `reference_count` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_decode(
+    decoder: *mut NcDecoder,
+    data: *const u8,
+    size: usize,
+    index: u64,
+    references: *const u64,
+    reference_count: usize,
+    result: *mut NcDecodeResult,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both are null or valid.
+        let (Some(decoder), Some(result)) =
+            (unsafe { decoder.as_mut() }, unsafe { result.as_mut() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        // SAFETY: the caller guarantees each array covers its count.
+        let (Some(packet), Some(references)) = (unsafe { slice(data, size) }, unsafe {
+            slice(references, reference_count)
+        }) else {
+            return NcStatus::InvalidArgument;
+        };
+        *result = decoder.0.decode(packet, index, references).into();
+        NcStatus::Ok
+    })
+}
+
+/// The picture on screen (the last decoded one), borrowed until the next
+/// call on `decoder`; `NC_ERROR_FRAME` before the first decoded picture.
+///
+/// # Safety
+///
+/// `decoder` and `picture` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_picture(
+    decoder: *const NcDecoder,
+    picture: *mut NcPicture,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both are null or valid.
+        let (Some(decoder), Some(out)) = (unsafe { decoder.as_ref() }, unsafe { picture.as_mut() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        let Some(shown) = decoder.0.picture() else {
+            return NcStatus::Frame;
+        };
+        let view = |plane| shown.plane(plane).view();
+        let (Ok(width), Ok(height)) = (u32::try_from(shown.width()), u32::try_from(shown.height()))
+        else {
+            return NcStatus::Internal;
+        };
+        *out = NcPicture {
+            planes: PlaneIndex::ALL.map(|plane| view(plane).data().as_ptr()),
+            strides: PlaneIndex::ALL.map(|plane| view(plane).stride()),
+            width,
+            height,
+        };
+        NcStatus::Ok
+    })
+}
+
+/// `count` elements at `data` (null allowed when `count` is 0).
+///
+/// # Safety
+///
+/// A non-null `data` must cover `count` elements.
+unsafe fn slice<'a, T>(data: *const T, count: usize) -> Option<&'a [T]> {
+    if count == 0 {
+        return Some(&[]);
+    }
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: non-null and covering `count` elements (caller guarantee).
+    Some(unsafe { std::slice::from_raw_parts(data, count) })
 }
 
 /// Destroy an encoder (null is ignored).
@@ -687,4 +869,106 @@ unsafe fn raw_frame<'a>(frame: &NcFrame, width: usize, height: usize) -> Option<
     } else {
         RawFrame::yv12(y, first, second)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One packet through `nc_decoder_decode`.
+    fn decode(
+        decoder: *mut NcDecoder,
+        data: &[u8],
+        index: u64,
+        references: &[u64],
+    ) -> NcDecodeResult {
+        let mut result = NcDecodeResult::default();
+        // SAFETY: valid decoder, slices and result.
+        let status = unsafe {
+            nc_decoder_decode(
+                decoder,
+                data.as_ptr(),
+                data.len(),
+                index,
+                references.as_ptr(),
+                references.len(),
+                &raw mut result,
+            )
+        };
+        assert_eq!(status, NcStatus::Ok);
+        result
+    }
+
+    /// Through the C ABI, for every codec: a dropped key, a dropped frame
+    /// (refused from the stream alone, and named by the dependency list),
+    /// a truncated frame and garbage, each with its outcome and the frame to
+    /// report; the picture stays the last decoded one while frozen.
+    #[test]
+    fn decoder_outcomes_cross_the_abi() {
+        let (w, h) = (64, 48);
+        for code in [NC_CODEC_H264, NC_CODEC_HEVC, NC_CODEC_AV1] {
+            let codec = codec_from(code).unwrap();
+            let mut config = SessionConfig::new(codec, w, h);
+            // A flat chain: frame 3 predicts from frame 2.
+            config.params.set("layers.count", 1.0);
+            config.params.set("layers.adaptive", 0.0);
+            let mut session = Session::new(&config).unwrap();
+            let packets: Vec<Vec<u8>> = (0..6u8)
+                .map(|n| {
+                    // A moving texture: inter frames predict from the last.
+                    let frame: Vec<u8> = (0..w * h * 3 / 2)
+                        .map(|i| ((i % w + 2 * usize::from(n)) * 7 + (i / w) * 13) as u8)
+                        .collect();
+                    let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+                    session.encode(&raw, None).unwrap().data.clone()
+                })
+                .collect();
+            let mut decoder = std::ptr::null_mut();
+            // SAFETY: valid out pointer.
+            let status = unsafe { nc_decoder_create(code, &raw mut decoder) };
+            assert_eq!(status, NcStatus::Ok);
+            let mut picture = NcPicture {
+                planes: [std::ptr::null(); 3],
+                strides: [0; 3],
+                width: 0,
+                height: 0,
+            };
+            // SAFETY: valid decoder and picture.
+            let status = unsafe { nc_decoder_picture(decoder, &raw mut picture) };
+            assert_eq!(status, NcStatus::Frame, "{codec:?}: no picture yet");
+            let r = decode(decoder, &packets[1], 1, &[]);
+            assert_eq!(
+                (r.outcome, r.report_index),
+                (NC_FROZEN_MISSING_KEY, 1),
+                "{codec:?}"
+            );
+            assert_eq!(decode(decoder, &packets[0], 0, &[]).outcome, NC_DECODED);
+            assert_eq!(decode(decoder, &packets[1], 1, &[0]).outcome, NC_DECODED);
+            // Frame 2 is lost.
+            let r = decode(decoder, &packets[3], 3, &[]);
+            assert_eq!(
+                (r.outcome, r.report_index),
+                (NC_FROZEN_MISSING_REFERENCE, 3),
+                "{codec:?}"
+            );
+            let r = decode(decoder, &packets[3], 3, &[2]);
+            assert_eq!(
+                (r.outcome, r.report_index),
+                (NC_FROZEN_MISSING_REFERENCE, 2)
+            );
+            let truncated = &packets[4][..packets[4].len() / 2];
+            let r = decode(decoder, truncated, 4, &[]);
+            assert_ne!(r.outcome, NC_DECODED, "{codec:?} truncated");
+            let r = decode(decoder, &[0x5a; 97], 5, &[]);
+            assert_ne!(r.outcome, NC_DECODED, "{codec:?} garbage");
+            // SAFETY: valid decoder and picture.
+            let status = unsafe { nc_decoder_picture(decoder, &raw mut picture) };
+            assert_eq!(
+                (status, picture.width, picture.height),
+                (NcStatus::Ok, 64, 48)
+            );
+            // SAFETY: created above, not used again.
+            unsafe { nc_decoder_destroy(decoder) };
+        }
+    }
 }

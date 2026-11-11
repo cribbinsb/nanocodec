@@ -998,3 +998,32 @@ fn coded_size_switch_past_twice_is_refused() {
         encoder.reconstruction(),
     );
 }
+/// Garbage between frames is refused and changes nothing: the next frame
+/// decodes exactly.
+#[test]
+fn garbage_between_frames_changes_nothing() {
+    let mut encoder = Encoder::<Av1Backend>::new(config(64, 64, 120, 4)).unwrap();
+    let mut decoder = Decoder::new();
+    for index in 0..3 {
+        let packet = encoder.encode(&source(64, 64, index + 1));
+        if index == 2 {
+            let mut state = 3_u32;
+            let noise: Vec<u8> = (0..300)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            // These bytes parse as show_existing_frame of a slot with a
+            // display_frame_id that is not the slot's.
+            assert_eq!(
+                decoder.decode(&noise).unwrap_err(),
+                DecodeError::MissingReference
+            );
+        }
+        assert_picture(
+            &decoder.decode(&packet.data).unwrap(),
+            encoder.reconstruction(),
+        );
+    }
+}

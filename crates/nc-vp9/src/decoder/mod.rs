@@ -338,11 +338,12 @@ impl Decoder {
         if let Some(slot) = header.show_existing {
             let frame = self.slots[slot]
                 .as_ref()
-                .ok_or(DecodeError::Malformed("VP9 empty slot"))?;
+                .ok_or(DecodeError::MissingReference)?;
             return Ok((Some(Arc::clone(frame)), SHOW_EXISTING_BYTES));
         }
         if !header.is_intra() && self.last.is_none() {
-            return Err(DecodeError::Malformed("VP9 inter frame before a key frame"));
+            // The key frame was lost.
+            return Err(DecodeError::MissingKey);
         }
         let (width, height) = (header.width, header.height);
         let mi_units = width.div_ceil(MI_SIZE) * height.div_ceil(MI_SIZE);
@@ -377,7 +378,7 @@ impl Decoder {
             for (reference, &slot) in references.iter_mut().zip(&header.ref_slots) {
                 let stored = self.slots[slot]
                     .as_ref()
-                    .ok_or(DecodeError::Malformed("VP9 missing reference"))?;
+                    .ok_or(DecodeError::MissingReference)?;
                 *reference = Some(Reference::new(
                     &stored.picture,
                     (stored.width, stored.height),

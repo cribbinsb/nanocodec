@@ -160,6 +160,20 @@ pub(super) struct HeaderState {
     pub segmentation: Segmentation,
 }
 
+impl HeaderState {
+    /// Fails unless reference slot `slot` holds a picture: with no slot
+    /// filled the key frame was lost, otherwise the frame that filled it.
+    fn filled(&self, slot: usize) -> Result<()> {
+        if self.slot_sizes[slot].is_some() {
+            Ok(())
+        } else if self.slot_sizes.iter().all(Option::is_none) {
+            Err(DecodeError::MissingKey)
+        } else {
+            Err(DecodeError::MissingReference)
+        }
+    }
+}
+
 /// The fields of one uncompressed header.
 #[allow(clippy::struct_excessive_bools, reason = "the header's flags")]
 #[derive(Debug, Clone, Copy)]
@@ -238,10 +252,7 @@ impl FrameHeader {
         };
         if bits.read_bit()? {
             let slot = bits.read_bits(SLOT_BITS)? as usize;
-            expect(
-                state.slot_sizes[slot].is_some(),
-                "VP9 show-existing of an empty slot",
-            )?;
+            state.filled(slot)?;
             header.show_existing = Some(slot);
             return Ok(header);
         }
@@ -269,7 +280,7 @@ impl FrameHeader {
                 header.refresh = bits.read_bits(8)? as u8;
                 for reference in 0..REFS_PER_FRAME {
                     let slot = bits.read_bits(SLOT_BITS)? as usize;
-                    expect(state.slot_sizes[slot].is_some(), "VP9 missing reference")?;
+                    state.filled(slot)?;
                     header.ref_slots[reference] = slot;
                     header.sign_bias[reference + 1] = bits.read_bit()?;
                 }
