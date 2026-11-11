@@ -1785,6 +1785,12 @@ impl Vp9Backend {
         }
     }
 
+    /// Whether the block being coded is quantised finer than the frame (a
+    /// block-QP refinement, `nc_encoder` `reuse.rs`).
+    fn refining_block(&self) -> bool {
+        self.coding_q_idx < self.header.base_q_idx
+    }
+
     /// The segment of a block coded `offset` from the frame quantizer
     /// (the engine asked `block_qp_offset` first, so it is in use), or
     /// `None` without block quantizers; sets the block's coding qindex.
@@ -1987,7 +1993,14 @@ impl Vp9Backend {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let (top, left) = (row > 0, col > 0);
         let (plane_quantization, shave_gap) = self.quantization_controls(intra.is_some());
-        let partial_forward = self.params.partial_forward >= 0.5 && !self.lossless;
+        // A block quantised finer than the frame is being refined (the
+        // reuse term restoring detail a degraded reference lost): the high
+        // frequencies the approximation drops are what it is for. With
+        // `vp9.inter_tx_split_spread` keeping such blocks in one 32x32
+        // transform, a still region copied from a starved key stayed 8 dB
+        // short for good (`vp9-fast`, `nc-cli/tests/static_recovery.rs`).
+        let partial_forward =
+            self.params.partial_forward >= 0.5 && !self.lossless && !self.refining_block();
         self.scratch.start_trial(planes);
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
