@@ -119,7 +119,7 @@ tools/  eval/  docs/
   - **Never overfit (owner, 2026-11-11, top priority).** Adoption evidence
     comes only from the pool levels on the day's rotating draw (the default
     `nceval.screen --clips adopt`: L1 quick, L2 adopt, L3 final over the
-    whole ~200-clip pool, rotated clips and start frames, decided on a
+    whole ~190-clip graded pool, rotated clips and start frames, decided on a
     bootstrap interval of per-clip J). No agent picks its clips; fixed sets
     (`--clips train|val|names`) only rank ideas. L3 is required before any
     preset/Default change lands; run `python3 -m nceval.levels final-check`

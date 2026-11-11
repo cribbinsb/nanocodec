@@ -182,7 +182,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   only a confident loss (lower bound > +0.5 %); L3 adopts when the interval
   favours the candidate (mean < 0, upper bound ≤ +0.3 %, L2+L3 clips
   pooled), rejects when the whole interval is above 0, else AMBIGUOUS;
-  judged as a guideline, guards listed for judgement. Pool: 197 clips, 149
+  judged as a guideline, guards listed for judgement. Pool: 190 graded clips, 151
   source families (2026-11-11). `--max-level 2` ranks ideas
   without L3 (not adoption evidence). Replayed on today's 309 recorded
   screens, 59 of 199 WORSE verdicts were statistically ambiguous and 58 were
