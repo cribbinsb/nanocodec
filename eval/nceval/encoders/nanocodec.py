@@ -55,7 +55,7 @@ class Nanocodec(EncoderAdapter):
         if job.structure.temporal_layers > 1:
             cmd += ["--temporal-layers", str(job.structure.temporal_layers)]
         if job.recon:
-            cmd += ["--recon", str(job.recon)]
+            cmd += ["--display-recon", str(job.recon)]
         for name, value in sorted(self.overrides.items()):
             cmd += ["--param", f"{name}={value!r}"]
         return cmd

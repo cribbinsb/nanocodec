@@ -18,7 +18,8 @@ fn config(width: usize, height: usize, quantizer: u32) -> EncoderConfig {
         block_log2: 5,
         key_qp_offset: None,
         signal: StreamSignal::default(),
-        params: ParamOverrides::default(),
+        // Some tests code repeated pictures.
+        params: ParamOverrides::default().coding_every_frame(),
     }
 }
 fn source(w: usize, h: usize, frame: usize) -> Picture {

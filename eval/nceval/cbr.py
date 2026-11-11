@@ -58,7 +58,7 @@ from .gatepolicy import GateLevel, GatePolicy, combination_key, standard_decoder
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .fingerprint import measurement_fingerprint
-from .framestats import probe_frames
+from .framestats import probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, MetricSession, PsnrMetric, StreamSpec,
                       VmafV1Metric, real_metrics)
 from .point import run_point
@@ -152,7 +152,7 @@ class Family:
                    "--fps", f"{num}/{den}", "--frames", common["n"], "--intra-period",
                    str(intra), "--temporal-layers", str(layers), "--output", str(out), *mode,
                    *self.extra]
-            return cmd + (["--recon", str(recon)] if recon else [])
+            return cmd + (["--display-recon", str(recon)] if recon else [])
         if self.kind in ("x264", "x265"):
             return self._x26x_command(clip, frames, intra, out, kbps, qp, layers)
         if self.kind in ("vpx", "aom"):
@@ -304,9 +304,9 @@ class Bench:
                                    kbps=point.kbps, qp=point.qp, layers=self.layers)
         return cmd + (["--rate-log", str(rate_log)] if rate_log else [])
 
-    def encode(self, point: Point, out: Path) -> None:
+    def encode(self, point: Point, out: Path, rate_log: Path | None = None) -> None:
         """Encode without a reconstruction (rate probes and anchors)."""
-        cmd = self.command(point, out, None)
+        cmd = self.command(point, out, None, rate_log)
         with cpu_slots(1):
             proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -400,7 +400,7 @@ class Bench:
             if not gate.passed or measured is None:
                 raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
                                    f"{point.label}: {gate.reason}")
-            frames = probe_frames(stream, self.paths)
+            frames = with_held_frames(probe_frames(stream, self.paths), gate.coded)
             sizes = [f.bytes * 8 for f in frames]
             loan_bits = final_key_loan_bits(rate_log) if rate_log else None
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
@@ -428,6 +428,16 @@ def final_key_loan_bits(rate_log: Path) -> int:
     if not rows:
         raise RuntimeError(f"{rate_log}: empty rate log")
     return int(rows[-1]["key_loan_bits"])
+
+
+#: `--rate-log` frame types of input frames with no coded frame.
+UNCODED_FRAME_TYPES = ("Dropped", "Held")
+
+
+def coded_frames(rate_log: Path) -> list[bool]:
+    """Per input frame, whether a frame was coded (nanocodec --rate-log)."""
+    with rate_log.open(newline="") as log:
+        return [row["type"] not in UNCODED_FRAME_TYPES for row in csv.DictReader(log)]
 
 
 def add_loan_adjusted_rate(result: dict, loan_bits: int, fps: float) -> None:

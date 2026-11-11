@@ -16,8 +16,8 @@ use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, long_term_slot, reference_slots,
-    uses_long_term_slot,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, holds_frames, long_term_slot,
+    reference_slots, uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -1831,7 +1831,7 @@ impl CodecBackend for H264Backend {
                 config.temporal_layers,
                 reference_slots(config.temporal_layers),
             )
-            .with_signal(config.signal);
+            .with_signal(config.signal, holds_frames(config));
         if long_term {
             params = params.with_long_term_reference();
         }

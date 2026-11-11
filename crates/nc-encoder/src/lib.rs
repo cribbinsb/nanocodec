@@ -43,6 +43,7 @@ mod config;
 mod decision;
 mod encoder;
 mod frame_role;
+mod hold;
 mod input;
 mod intra_candidates;
 mod intra_estimate;
@@ -87,6 +88,7 @@ pub use chroma_offset::noise_attenuated_chroma_offset;
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata, validate_params};
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
+pub use hold::holds_frames;
 pub use intra_candidates::{
     IntraModeSet, directions_by_orientation, shortlist_intra, with_neighbours,
 };

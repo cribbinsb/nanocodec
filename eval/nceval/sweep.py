@@ -48,7 +48,7 @@ from .diskguard import DiskBudgetExceeded, check_disk
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
-from .framestats import probe_frames
+from .framestats import probe_frames, with_held_frames
 from .framepipe import FrameHashSink
 from .gatepolicy import GatePolicy, combination_key, standard_decoders_needed
 from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, profile_metrics,
@@ -450,7 +450,7 @@ class Sweep:
                 self.db.store(record, {})
                 return False
             measured = session.result(frames)
-        frame_info = probe_frames(bitstream, self.paths)
+        frame_info = with_held_frames(probe_frames(bitstream, self.paths), gate.coded)
         if len(frame_info) != frames:
             raise RuntimeError(f"ffprobe saw {len(frame_info)} frames in {bitstream}, "
                                f"expected {frames}")
@@ -505,7 +505,8 @@ class SweepSummary:
 
 
 def payload_bytes(bitstream: Path, codec: Codec, frames: int) -> int:
-    """Coded bytes without container overhead.
+    """Coded bytes without container overhead (`frames`: the input frames,
+    kept for callers; the IVF framing is counted from the file).
 
     AV1 streams are IVF-wrapped (32-byte file header + 12 bytes per frame);
     that framing is not part of the codec bitstream and would otherwise count
@@ -514,8 +515,21 @@ def payload_bytes(bitstream: Path, codec: Codec, frames: int) -> int:
     """
     size = bitstream.stat().st_size
     if codec in (Codec.AV1, Codec.VP9, Codec.AV2):
-        size -= IVF_FILE_HEADER_BYTES + IVF_FRAME_HEADER_BYTES * frames
+        size -= IVF_FILE_HEADER_BYTES + IVF_FRAME_HEADER_BYTES * ivf_frame_count(bitstream)
     return size
+
+
+def ivf_frame_count(bitstream: Path) -> int:
+    """Frames in an IVF file, counted from their headers: a stream of ours
+    has fewer than its input when frames were held or dropped (nothing is
+    written for them), so the input frame count would overstate the framing."""
+    count, offset, size = 0, IVF_FILE_HEADER_BYTES, bitstream.stat().st_size
+    with bitstream.open("rb") as source:
+        while offset + IVF_FRAME_HEADER_BYTES <= size:
+            source.seek(offset)
+            offset += IVF_FRAME_HEADER_BYTES + int.from_bytes(source.read(4), "little")
+            count += 1
+    return count
 
 
 def pick_quantizers(rates: dict[int, float], targets: list[float],

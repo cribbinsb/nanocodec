@@ -1,5 +1,22 @@
 # Status (updated 2026-11-08)
 
+**Frame hold, default on (2026-11-11):** an input frame that would not
+change the picture (exact or near-exact repeat of the last *coded* frame)
+is not coded and takes no place: no index, no rate-control, layer, key,
+LTR or analysis step; only its time passes. A repeated input codes byte for
+byte as the input without the repeats (all six codecs, CBR and fixed QP,
+`crates/nc-cli/tests/frame_hold.rs`). Sources repeating every other frame
+(`fit_pan_bdd_ce82`, `fit_lowlight_bdd_still2`, real-use ladder, A/B vs
+`hold.enable=0`, mean BD of PSNR-YUV/VMAF v1/MS-SSIM): H.264 -20.4% /
+-7.7%, AV1 -12.6% / -2.3%, HEVC -19.6% / -19.3%. Normal clips: VAL holds
+nothing (streams identical apart from H.264's `fixed_frame_rate_flag`);
+TRAIN proxy-6 J_real +0.6% (AMBIGUOUS): the only hold is an exact repeat
+just after the first key of `bodycam_antare_0815` (+2.5%; `bodycam_bc1`
++1.7% outside proxy-6), from the rate-control path the doubled interval
+of the next frame takes, not the held picture. Detector cost: none (it
+reads the frame's pre-analysis, which analysis reuses). See
+[realuse handoff](handoff/realuse.md#frame-hold-landed-2026-11-11-default-on).
+
 **Periodic-key collapse fixed (2026-11-10):** static regions no longer drop
 for good after a periodic key (browser demo, waterfall 360p15 300 kbps: left
 strip AV1 26.0 -> 29.6 dB, H.264 26.5 -> 32.6, VP9 26.5 -> 31.9 after an

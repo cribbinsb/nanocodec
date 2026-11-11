@@ -151,7 +151,8 @@ pub struct NcPacket {
     pub keyframe: u8,
     /// Temporal layer (0 = base).
     pub temporal_layer: u8,
-    /// Non-zero: rate control dropped the frame; send nothing.
+    /// Non-zero: no frame to send (rate control dropped it, or it would not
+    /// have changed the picture and the decoder keeps showing the last one).
     pub dropped: u8,
     /// Frame quantizer.
     pub quantizer: u32,
@@ -268,7 +269,7 @@ pub unsafe extern "C" fn nc_encoder_destroy(encoder: *mut NcEncoder) {
 }
 
 /// Encode one frame into `*packet` (borrowed until the next call on this
-/// encoder). A dropped frame gives `size` 0 and `dropped` 1.
+/// encoder). A dropped or held frame gives `size` 0 and `dropped` 1.
 ///
 /// # Safety
 ///
@@ -307,9 +308,9 @@ pub unsafe extern "C" fn nc_encoder_encode(
                     size: coded.data.len(),
                     index: m.index,
                     timestamp_us: m.timestamp_us,
-                    keyframe: u8::from(m.frame_type == FrameType::Key && !m.dropped),
+                    keyframe: u8::from(m.frame_type == FrameType::Key && !m.dropped && !m.held),
                     temporal_layer: m.temporal_layer,
-                    dropped: u8::from(m.dropped),
+                    dropped: u8::from(m.dropped || m.held),
                     quantizer: m.quantizer,
                 };
                 NcStatus::Ok

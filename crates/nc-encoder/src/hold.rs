@@ -1,0 +1,222 @@
+//! Frame hold: an input frame that would not change the picture is not
+//! coded at all; the decoder keeps showing the last frame.
+//!
+//! Cameras and pipelines repeat frames (a 15 fps source sent at 30 fps, a
+//! stalled capture, a frozen screen). Coding a repeat costs a frame header
+//! and, worse, counts as a frame everywhere: rate control budgets it,
+//! the temporal-layer pattern and key period advance on it, and in a layered
+//! structure it can take a base-layer place. A held frame takes no place:
+//! no coded unit, no frame index, and no state change except time (the
+//! next coded frame's interval covers it, `timeline.rs`), so the stream is
+//! the one the input without the repeats would give. All codecs signal it
+//! the same way, by sending nothing: a decoder shows a picture until the
+//! next one arrives (H.264/HEVC/VVC carry no timing in the elementary
+//! stream, containers carry timestamps; AV1/VP9/AV2 `show_existing_frame`
+//! would need the last frame in a reference slot, which a top-layer frame
+//! never is, and would still cost a unit).
+//!
+//! **Decision.** Holding a frame shows the last coded frame instead, so the
+//! input is compared with the last coded frame's source (not the previous
+//! input, so slow change cannot creep through a run of holds), per 8x8 luma
+//! block, from the frame's pre-analysis, which its analysis reuses: the
+//! test adds no pass over the picture.
+//!
+//! - When the frame's reference is the last coded frame (a flat chain), each
+//!   block's SAD against it must be at most `hold.change` × the current
+//!   inter step: the change's energy is at most its SAD, so no transform
+//!   coefficient of it reaches half a step (0.5) and none would be coded.
+//!   It must also be at most `hold.max_mean_abs` per sample (1): that bound
+//!   holds however coarse the step, since motion compensation fixes a small
+//!   displacement cheaply (a sample-energy bound of half a step held
+//!   `static_london_bus` frames with small moving details at H.264 QP 51:
+//!   `J_real` +4.7%). So exact and near-exact repeats are held.
+//! - Otherwise (a layered frame predicted from further back) only an exact
+//!   repeat is held: every block's sum and spread equal the last coded
+//!   frame's.
+//!
+//! A frame is held whole or not at all.
+//!
+//! **Refinement.** When the last key or high-quality frame (base layer,
+//! cadence base) was coded much coarser than the current inter level (a
+//! starved key, a rate dip), a frame is coded even if nothing moved: the
+//! reuse term (`reuse.rs`) refines still content only in coded frames, and
+//! holding would freeze the poor picture. Upper-layer and cadence frames are
+//! coarser by design and do not count.
+
+use nc_analysis::preanalysis::PreAnalysis;
+
+use crate::config::{EncoderConfig, TimingSignal};
+use crate::params::HoldParams;
+
+/// Samples of a pre-analysis block (8x8).
+const BLOCK_SAMPLES: f64 = 64.;
+
+/// Whether an encoder for `config` holds frames: `hold.enable`, unless the
+/// stream signals a constant frame rate ([`TimingSignal::Constant`]), which
+/// a frame left out would contradict. Backends whose headers otherwise
+/// claim a fixed rate (H.264 `fixed_frame_rate_flag`) read this.
+#[must_use]
+pub fn holds_frames(config: &EncoderConfig) -> bool {
+    HoldParams::from_overrides(&config.params).enable >= 0.5
+        && config.signal.timing != TimingSignal::Constant
+}
+
+/// When frames are held (`hold.*` parameters).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FrameHold {
+    /// Largest block SAD, as a fraction of the quantizer step.
+    change: f64,
+    /// Largest block SAD, whatever the step.
+    max_block_sad: f64,
+    /// Largest ratio of the last key or high-quality frame's step to the
+    /// current one.
+    coarser_ratio: f64,
+}
+
+/// What a frame is compared with: the last coded frame's pre-analysis, and
+/// whether the frame's own pre-analysis was measured against that frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LastCoded<'a> {
+    pub pre: &'a PreAnalysis,
+    pub referenced: bool,
+}
+
+impl FrameHold {
+    /// The hold policy of `config`, or `None` when it holds no frames.
+    pub fn new(config: &EncoderConfig) -> Option<Self> {
+        let params = HoldParams::from_overrides(&config.params);
+        holds_frames(config).then(|| Self {
+            change: f64::from(params.change),
+            max_block_sad: f64::from(params.max_mean_abs) * BLOCK_SAMPLES,
+            coarser_ratio: f64::from(params.refine_octaves).exp2(),
+        })
+    }
+
+    /// Whether the frame with pre-analysis `next` may be shown as the last
+    /// coded frame. `step` is the current inter level's quantizer step,
+    /// `last_step` the last key or high-quality frame's (sample units).
+    pub fn holds(
+        &self,
+        next: &PreAnalysis,
+        last: LastCoded<'_>,
+        (step, last_step): (f64, f64),
+    ) -> bool {
+        if last_step > step * self.coarser_ratio {
+            return false;
+        }
+        let (blocks, before) = (next.blocks.cells(), last.pre.blocks.cells());
+        if last.referenced {
+            let limit = (self.change * step).min(self.max_block_sad);
+            blocks
+                .iter()
+                .all(|b| b.sad_prev.is_some_and(|sad| f64::from(sad) <= limit))
+        } else {
+            blocks.len() == before.len()
+                && blocks
+                    .iter()
+                    .zip(before)
+                    .all(|(b, a)| (b.sum, b.sum_sq_dev) == (a.sum, a.sum_sq_dev))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Codec, FrameRate, StreamSignal};
+    use crate::params::ParamOverrides;
+    use nc_analysis::grid::Grid;
+    use nc_analysis::preanalysis::BlockStats;
+
+    fn config(timing: TimingSignal) -> EncoderConfig {
+        EncoderConfig {
+            codec: Codec::H264,
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 30,
+            intra_period: 30,
+            temporal_layers: 1,
+            block_log2: 4,
+            key_qp_offset: None,
+            signal: StreamSignal {
+                timing,
+                ..StreamSignal::default()
+            },
+            params: ParamOverrides::default(),
+        }
+    }
+
+    fn policy() -> FrameHold {
+        FrameHold::new(&config(TimingSignal::Nominal)).unwrap()
+    }
+
+    /// A one-row pre-analysis of blocks with these SADs and sums.
+    fn pre(blocks: &[(u32, u16)]) -> PreAnalysis {
+        let cells = blocks
+            .iter()
+            .map(|&(sad, sum)| BlockStats {
+                sad_prev: Some(sad),
+                sum,
+                ..BlockStats::default()
+            })
+            .collect();
+        PreAnalysis {
+            blocks: Grid::from_cells(blocks.len(), 1, cells),
+            static_fraction: 0.,
+            mean_luma: 0.,
+        }
+    }
+
+    #[test]
+    fn a_constant_rate_stream_holds_nothing() {
+        assert!(holds_frames(&config(TimingSignal::Variable)));
+        assert!(!holds_frames(&config(TimingSignal::Constant)));
+        let mut off = config(TimingSignal::Nominal);
+        off.params = ParamOverrides::default().coding_every_frame();
+        assert!(!holds_frames(&off));
+    }
+
+    #[test]
+    fn a_change_below_half_a_step_and_one_per_sample_holds() {
+        let last = pre(&[(0, 100), (0, 200)]);
+        let against = |next: &PreAnalysis, step: f64| {
+            let last = LastCoded {
+                pre: &last,
+                referenced: true,
+            };
+            policy().holds(next, last, (step, step))
+        };
+        assert!(against(&pre(&[(0, 100), (0, 200)]), 16.));
+        assert!(against(&pre(&[(0, 100), (8, 200)]), 16.));
+        assert!(!against(&pre(&[(0, 100), (9, 200)]), 16.));
+        // However coarse the step, no more than 1 per sample.
+        assert!(against(&pre(&[(64, 100), (0, 200)]), 1000.));
+        assert!(!against(&pre(&[(65, 100), (0, 200)]), 1000.));
+    }
+
+    #[test]
+    fn against_another_reference_only_exact_repeats_hold() {
+        let last = pre(&[(0, 100), (0, 200)]);
+        let other = |next: &PreAnalysis| {
+            let last = LastCoded {
+                pre: &last,
+                referenced: false,
+            };
+            policy().holds(next, last, (16., 16.))
+        };
+        assert!(other(&pre(&[(500, 100), (500, 200)])));
+        assert!(!other(&pre(&[(0, 100), (0, 201)])));
+    }
+
+    #[test]
+    fn a_much_coarser_last_frame_is_coded_to_be_refined() {
+        let same = pre(&[(0, 100)]);
+        let last = LastCoded {
+            pre: &same,
+            referenced: true,
+        };
+        assert!(policy().holds(&same, last, (10., 20.)));
+        assert!(!policy().holds(&same, last, (10., 20.5)));
+    }
+}

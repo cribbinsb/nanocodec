@@ -199,7 +199,7 @@ def encode_command(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, fr
            "--intra-period", str(round(clip.fps * INTRA_PERIOD_SECONDS)),
            "--output", str(stream)]
     if recon:
-        cmd += ["--recon", str(recon)]
+        cmd += ["--display-recon", str(recon)]
     for name, value in sorted(overrides.items()):
         cmd += ["--param", f"{name}={value!r}"]
     return cmd

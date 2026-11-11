@@ -115,7 +115,7 @@ mod access_unit_tests {
             block_log2: 5,
             key_qp_offset: None,
             signal: nc_encoder::StreamSignal::default(),
-            params: nc_encoder::ParamOverrides::default(),
+            params: nc_encoder::ParamOverrides::default().coding_every_frame(),
         };
         let mut encoder = Encoder::<crate::VvcBackend>::new(config).unwrap();
         let source = Picture::new(32, 32, 0).unwrap();

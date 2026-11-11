@@ -35,6 +35,9 @@ pub(crate) struct Timeline {
     /// One nominal frame duration, rounded to whole microseconds.
     nominal_us: i64,
     last_us: Option<i64>,
+    /// The time (microseconds) of the latest held frame since `last_us`
+    /// (`hold.rs`).
+    held: Option<i64>,
 }
 
 impl Timeline {
@@ -45,6 +48,7 @@ impl Timeline {
         Self {
             nominal_us,
             last_us: None,
+            held: None,
         }
     }
 
@@ -53,27 +57,40 @@ impl Timeline {
         self.nominal_us = Self::new(rate).nominal_us;
     }
 
-    /// Time the next frame: `given` is its capture time, if known.
+    /// The capture time of a held frame (`hold.rs`; `given` if known): it
+    /// is not coded, so the next coded frame's interval covers it.
+    pub fn hold(&mut self, given: Option<i64>) -> i64 {
+        let timestamp_us = given.unwrap_or_else(|| self.untimed_next());
+        self.held = Some(timestamp_us);
+        timestamp_us
+    }
+
+    /// Time the next frame: `given` is its capture time, if known. After
+    /// held frames an untimed frame follows the last of them, and its
+    /// interval covers them.
     pub fn next(&mut self, given: Option<i64>) -> FrameTime {
-        let time = match (given, self.last_us) {
-            (Some(timestamp_us), Some(last)) => {
+        let timestamp_us = given.unwrap_or_else(|| self.untimed_next());
+        let held = self.held.take().is_some();
+        let interval = match (given.is_some() || held, self.last_us) {
+            (true, Some(last)) => {
                 let seconds = (timestamp_us - last) as f64 / MICROS_PER_SECOND as f64;
-                FrameTime {
-                    timestamp_us,
-                    interval: Some(seconds.clamp(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)),
-                }
+                Some(seconds.clamp(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS))
             }
-            (Some(timestamp_us), None) => FrameTime {
-                timestamp_us,
-                interval: None,
-            },
-            (None, last) => FrameTime {
-                timestamp_us: last.map_or(0, |l| l + self.nominal_us),
-                interval: None,
-            },
+            _ => None,
         };
-        self.last_us = Some(time.timestamp_us);
-        time
+        self.last_us = Some(timestamp_us);
+        FrameTime {
+            timestamp_us,
+            interval,
+        }
+    }
+
+    /// An untimed frame's time: one nominal frame after the previous frame,
+    /// held or coded.
+    fn untimed_next(&self) -> i64 {
+        self.held
+            .or(self.last_us)
+            .map_or(0, |last| last + self.nominal_us)
     }
 }
 
@@ -106,5 +123,22 @@ mod tests {
         assert_eq!(t.next(Some(1_066_666)).interval, Some(0.001));
         assert_eq!(t.next(Some(9_000_000)).interval, Some(1.0));
         assert_eq!(t.next(None).timestamp_us, 9_033_333);
+    }
+
+    #[test]
+    fn a_held_frame_passes_its_time_to_the_next() {
+        let mut t = Timeline::new(FrameRate { num: 25, den: 1 });
+        assert_eq!(t.next(None).interval, None);
+        assert_eq!(t.hold(None), 40_000);
+        assert_eq!(
+            t.next(None),
+            FrameTime {
+                timestamp_us: 80_000,
+                interval: Some(0.08)
+            }
+        );
+        assert_eq!(t.next(None).interval, None);
+        assert_eq!(t.hold(Some(200_000)), 200_000);
+        assert_eq!(t.next(Some(240_000)).interval, Some(0.12));
     }
 }

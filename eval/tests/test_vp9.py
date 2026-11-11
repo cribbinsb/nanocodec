@@ -42,5 +42,6 @@ def test_gate_uses_independent_native_ffmpeg_decoder():
 
 def test_vp9_bitrate_excludes_ivf_container(tmp_path):
     packet = tmp_path / "packet.ivf"
-    packet.write_bytes(bytes(100))
+    frame = (22).to_bytes(4, "little") + bytes(8 + 22)
+    packet.write_bytes(bytes(32) + 2 * frame)
     assert payload_bytes(packet, Codec.VP9, 2) == 100 - 32 - 24

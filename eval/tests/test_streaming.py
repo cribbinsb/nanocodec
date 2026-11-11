@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import conformance, framepipe, metrics, point, slots
+from nceval import conformance, framepipe, framestats, metrics, point, slots
 from nceval.codecs import Codec
 from nceval.yuv import YuvFormat
 
@@ -162,6 +162,36 @@ def test_gate_failures_name_the_cause(tmp_path, second, expected, reason):
     result = gate(tmp_path, frames(1, 2), second,
                   expected_hashes=md5s(expected) if expected else None)
     assert not result.passed and reason in result.reason
+
+
+def gate_held(tmp_path, decoded, shown, **kwargs):
+    (tmp_path / "s.264").write_bytes(b"stream")
+    with fake_decoders(tmp_path, decoded, decoded):
+        return conformance.gate_stream(tmp_path / "s.264", Codec.H264, FMT, len(md5s(shown)),
+                                       None, expected_hashes=md5s(shown), **kwargs)
+
+
+def test_held_frames_are_filled_in_for_metrics_and_located(tmp_path):
+    # Input frames 1 and 3 were held: the decoders show frames 0 and 2 again.
+    extra = Collect()
+    result = gate_held(tmp_path, frames(1, 2), frames(1, 1, 2, 2), extra_sinks=[extra])
+    assert result.passed and result.coded == [True, False, True, False]
+    assert extra.frames == [frames(1), frames(1), frames(2), frames(2)]
+
+
+@pytest.mark.parametrize("decoded, shown", [
+    (frames(1, 3), frames(1, 2, 3)),  # a skipped picture that is not a repeat
+    (frames(1, 2, 3), frames(1, 2)),  # more decoded frames than shown
+])
+def test_held_frames_must_repeat_the_last_picture(tmp_path, decoded, shown):
+    assert not gate_held(tmp_path, decoded, shown).passed
+
+
+def test_held_frames_expand_the_frame_statistics():
+    info = [framestats.FrameInfo(10, "I"), framestats.FrameInfo(5, "P")]
+    expanded = framestats.with_held_frames(info, [True, False, True])
+    assert [f.bytes for f in expanded] == [10, 0, 5]
+    assert framestats.with_held_frames(info, None) is info
 
 
 def test_gate_includes_our_own_decoder(tmp_path):

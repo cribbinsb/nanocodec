@@ -123,7 +123,8 @@ fn malformed_packets_return_errors() {
 #[test]
 fn extreme_dc_and_fast_parameters_roundtrip() {
     for qp in [0, 51] {
-        let mut params = ParamOverrides::default();
+        // The last picture repeats the one before.
+        let mut params = ParamOverrides::default().coding_every_frame();
         params.set("h264.inter_zero_luma_scale", 4.0);
         params.set("h264.inter_zero_chroma_scale", 4.0);
         let mut enc = Encoder::<crate::H264Backend>::new(config(32, 32, qp, params)).unwrap();

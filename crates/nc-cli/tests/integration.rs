@@ -6,5 +6,6 @@
 //! module here, since Cargo would otherwise skip it silently.
 mod decode_cli;
 mod film_grain_cli;
+mod frame_hold;
 mod rate_control_cli;
 mod static_recovery;

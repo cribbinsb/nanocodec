@@ -26,6 +26,7 @@ use crate::decision::{
     is_still, leaf_area, leaf_extent, leaf_log2_min_side,
 };
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
+use crate::hold::{FrameHold, LastCoded};
 use crate::input::write_raw;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::layer::LayerPosition;
@@ -88,6 +89,11 @@ pub struct FrameMetadata {
     /// ([`RateControlConfig::frame_drop`]): `data` is empty and nothing
     /// must be sent; the decoder keeps showing the previous frame.
     pub dropped: bool,
+    /// The frame would not change the picture and was held (`hold.rs`):
+    /// `data` is empty, nothing must be sent, and the decoder keeps showing
+    /// the previous frame. It takes no place in the stream: `index` is the
+    /// next coded frame's.
+    pub held: bool,
     /// Requested frame quantizer in the codec's native scale. Fixed-QP keys
     /// may apply a backend quality boost; under rate control this is actual QP.
     pub quantizer: u32,
@@ -185,6 +191,11 @@ pub struct Encoder<B: CodecBackend> {
     window: Option<RefreshWindow>,
     /// Scene-cut detection (`scene.detect`), when enabled.
     scene: Option<SceneDetector>,
+    /// Frame hold (`hold.rs`), when enabled.
+    hold: Option<FrameHold>,
+    /// Quantizer of the last key or high-quality frame (`is_high_quality`):
+    /// the quality held frames build on.
+    last_quantizer: u32,
     /// Scratch list of candidate vectors, reused for every inter block.
     decision_scratch: DecisionScratch,
     /// Tunable partition-planner parameters.
@@ -223,7 +234,7 @@ impl<B: CodecBackend> Encoder<B> {
         let effort_overlay = validated_params::<B>(&config.params)?;
         let planner_params = PlannerParams::from_overrides(&config.params);
         let decision_params = DecisionParams::from_overrides(&config.params);
-        let backend = B::new(&config)?;
+        let mut backend = B::new(&config)?;
         if config.temporal_layers > 1
             && !(backend.supports_inter() && backend.supports_temporal_layers())
         {
@@ -271,10 +282,10 @@ impl<B: CodecBackend> Encoder<B> {
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
-        let mut backend = backend;
         enable_backend_options(&mut backend, random.as_ref(), aq.is_some());
         let encoder = Self {
             recode_identity,
+            hold: FrameHold::new(&config),
             config,
             backend,
             coded_width,
@@ -309,6 +320,7 @@ impl<B: CodecBackend> Encoder<B> {
             refresh: None,
             window: None,
             scene,
+            last_quantizer: 0,
             decision_scratch: DecisionScratch::default(),
             planner_params,
             decision_params,
@@ -535,7 +547,12 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .and_then(RateController::inter_level)
             .unwrap_or(self.config.quantizer);
-        let quantizer = (level as usize).min(self.quantizer_steps.len() - 1);
+        self.sample_step(level)
+    }
+
+    /// The sample-unit step of native `quantizer`.
+    fn sample_step(&self, quantizer: u32) -> f64 {
+        let quantizer = (quantizer as usize).min(self.quantizer_steps.len() - 1);
         self.quantizer_steps[quantizer] * self.backend.rate_model().sample_step_scale
     }
 
@@ -889,6 +906,14 @@ impl<B: CodecBackend> Encoder<B> {
     /// captured at `timestamp_us` if known.
     #[allow(clippy::too_many_lines)]
     fn encode_frame(&mut self, input: Option<&Picture>, timestamp_us: Option<i64>) -> EncodedFrame {
+        // The input goes into the analyzer's buffer first: frame hold
+        // decides from its pre-analysis.
+        if let (Some(source), Some(a)) = (input, self.analyzer.as_mut()) {
+            a.write_next(source);
+        }
+        if self.hold_due() {
+            return self.hold_frame(timestamp_us);
+        }
         let index = self.next_index;
         let time = self.timeline.next(timestamp_us);
         if let Some(controller) = self.rate_control.as_mut() {
@@ -916,10 +941,7 @@ impl<B: CodecBackend> Encoder<B> {
         let own_input = self.input.take();
         if let Some(a) = analyzer.as_mut() {
             self.apply_search_role(a, index, &planned, scheduled == FrameType::Key);
-            match input {
-                Some(source) => a.analyze_linked(source, planned.link()),
-                None => a.analyze_written_timed(planned.link(), &mut NoTimer),
-            };
+            a.analyze_written_timed(planned.link(), &mut NoTimer);
         }
         // A scene cut turns a scheduled inter frame into a key frame, which
         // refreshes every reference slot (the analyzer's sources too).
@@ -1109,6 +1131,11 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
+        // Frames coded coarser by design (upper layers, cadence) do not
+        // set the quality a hold compares with.
+        if key || self.is_high_quality(index, references.position) {
+            self.last_quantizer = plan.quantizer;
+        }
         if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
             self.reuse_last_frame = Some(index);
             let coded = CodedFrame {
@@ -1156,6 +1183,7 @@ impl<B: CodecBackend> Encoder<B> {
                 temporal_layer: references.position.layer,
                 timestamp_us: time.timestamp_us,
                 dropped: false,
+                held: false,
                 quantizer: plan.quantizer,
             },
         }
@@ -1392,6 +1420,61 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
+    /// Whether the next input, written into the analyzer's buffer, is held
+    /// (`hold.rs`). Never the first frame, a requested key frame or a loss
+    /// recovery, which the receiver needs.
+    fn hold_due(&mut self) -> bool {
+        let waiting = self.force_keyframe
+            || self
+                .ltr
+                .as_ref()
+                .is_some_and(LongTermReference::recovery_pending);
+        if self.hold.is_none() || waiting || self.next_index == 0 {
+            return false;
+        }
+        let link = self.structure.peek(self.next_index, false).link();
+        let steps = (
+            self.reuse_sample_step(),
+            self.sample_step(self.last_quantizer),
+        );
+        let (Some(hold), Some(analyzer)) = (self.hold.as_ref(), self.analyzer.as_mut()) else {
+            return false;
+        };
+        if analyzer.analysis().is_none() {
+            return false;
+        }
+        // The frame's analysis reuses this pre-analysis if it is coded.
+        analyzer.pre_analyze_next(link);
+        let referenced = analyzer.references_last(link);
+        match (analyzer.next_pre(), analyzer.analysis()) {
+            (Some(next), Some(last)) => {
+                let last = LastCoded {
+                    pre: &last.pre,
+                    referenced,
+                };
+                hold.holds(next, last, steps)
+            }
+            _ => false,
+        }
+    }
+
+    /// Hold the last picture instead of coding a frame: only time passes
+    /// (the next coded frame's interval covers this one).
+    fn hold_frame(&mut self, timestamp_us: Option<i64>) -> EncodedFrame {
+        EncodedFrame {
+            data: Vec::new(),
+            metadata: FrameMetadata {
+                index: self.next_index,
+                frame_type: FrameType::Inter,
+                temporal_layer: 0,
+                timestamp_us: self.timeline.hold(timestamp_us),
+                dropped: false,
+                held: true,
+                quantizer: 0,
+            },
+        }
+    }
+
     /// Whether rate control drops the next frame (see
     /// [`RateControlConfig::frame_drop`]). Key frames, periodic or
     /// requested, are never dropped, nor are frames other frames reference.
@@ -1435,6 +1518,7 @@ impl<B: CodecBackend> Encoder<B> {
                 temporal_layer: layer,
                 timestamp_us: time.timestamp_us,
                 dropped: true,
+                held: false,
                 quantizer: 0,
             },
         }
@@ -2340,6 +2424,7 @@ fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> Q
 /// The source analyzer for `config`, keeping `slots` reference sources and
 /// detecting repeated inputs if the structure reads them; `None` when the
 /// picture is too small for the analysis pyramid.
+/// The source analyzer.
 fn source_analyzer(config: &EncoderConfig, slots: usize, detect_repeats: bool) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;

@@ -76,6 +76,9 @@ pub struct StreamParams {
     pub frame_num_gaps: bool,
     /// Colour and timing signalling written in the VUI.
     pub signal: StreamSignal,
+    /// `fixed_frame_rate_flag`: not with variable-rate input, nor when the
+    /// encoder may hold frames (`nc_encoder::holds_frames`).
+    pub fixed_frame_rate: bool,
     /// `seq_parameter_set_id` and `pic_parameter_set_id` (0, or 1 after an
     /// odd number of resolution changes; see the module notes).
     pub parameter_set_id: u32,
@@ -96,6 +99,7 @@ impl StreamParams {
             max_num_ref_frames: 1,
             frame_num_gaps: false,
             signal: StreamSignal::default(),
+            fixed_frame_rate: true,
             parameter_set_id: 0,
         }
     }
@@ -122,10 +126,15 @@ impl StreamParams {
         }
     }
 
-    /// These parameters with `signal` written in the VUI.
+    /// These parameters with `signal` written in the VUI, for an encoder
+    /// that leaves out held frames if `holds_frames`.
     #[must_use]
-    pub fn with_signal(self, signal: StreamSignal) -> Self {
-        Self { signal, ..self }
+    pub fn with_signal(self, signal: StreamSignal, holds_frames: bool) -> Self {
+        Self {
+            signal,
+            fixed_frame_rate: signal.timing != TimingSignal::Variable && !holds_frames,
+            ..self
+        }
     }
 
     /// Number of macroblocks in a picture.
@@ -206,9 +215,9 @@ fn write_vui(w: &mut BitWriter, p: &StreamParams) {
     // A frame lasts two ticks (§E.2.1: frame rate = time_scale / (2 * num_units_in_tick)).
     w.put_bits(frame_rate.den, 32); // num_units_in_tick
     w.put_bits(frame_rate.num * 2, 32); // time_scale
-    // Variable-rate camera input has no fixed picture interval; the nominal
-    // rate then only defines the clock tick.
-    w.put_bit(p.signal.timing != TimingSignal::Variable); // fixed_frame_rate_flag
+    // Variable-rate camera input, or a stream missing held frames, has no
+    // fixed picture interval; the nominal rate then only defines the tick.
+    w.put_bit(p.fixed_frame_rate); // fixed_frame_rate_flag
     w.put_bit(false); // nal_hrd_parameters_present_flag
     w.put_bit(false); // vcl_hrd_parameters_present_flag
     w.put_bit(false); // pic_struct_present_flag

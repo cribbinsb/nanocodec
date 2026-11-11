@@ -148,7 +148,7 @@ def encode_command(binary: Path, case: StressCase, clip: Path, stream: Path):
                 "--width", str(case.width), "--height", str(case.height),
                 "--fps", f"{case.fps:g}", "--frames", str(FRAMES),
                 "--intra-period", str(INTRA_PERIOD), *case.encoder_flags(),
-                "--output", str(stream), "--recon", recon]
+                "--output", str(stream), "--display-recon", recon]
     return command
 
 

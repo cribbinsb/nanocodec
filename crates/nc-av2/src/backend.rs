@@ -1312,7 +1312,8 @@ mod tests {
             block_log2: 3,
             key_qp_offset: None,
             signal: nc_encoder::StreamSignal::default(),
-            params: ParamOverrides::default(),
+            // The tests code repeated pictures.
+            params: ParamOverrides::default().coding_every_frame(),
         }
     }
     fn bytes(picture: &Picture) -> Vec<u8> {
@@ -1439,7 +1440,7 @@ mod tests {
             assert!(Av2Backend::new(&config).is_ok());
             if !enabled {
                 let mut plain = config.clone();
-                plain.params = ParamOverrides::default();
+                plain.params = ParamOverrides::default().coding_every_frame();
                 plain.params.set("rate.cadence_fixed_qp", 0.0);
                 baseline = Encoder::<Av2Backend>::new(plain).unwrap();
             }

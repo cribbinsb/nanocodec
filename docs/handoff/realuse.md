@@ -107,6 +107,52 @@ reconstruction).
   `realuse_conformance.sh`; unit tests in rate control, structure and the
   HEVC decoder.
 
+## Frame hold (landed 2026-11-11, default on)
+
+- An input frame that would not change the picture is not coded at all
+  (`nc-encoder` `hold.rs`, `hold.*` parameters, default on in every preset):
+  `metadata.held`, empty `data`, nothing sent; the decoder keeps showing
+  the last picture. It takes no place: no frame index, no rate-control
+  `select`/`feedback`, no layer-pattern, key-period, LTR or analysis step.
+  Only time passes: the next coded frame's interval covers it
+  (`Timeline::hold`), so the stream equals the one for the input without
+  the repeats at the same capture times. `crates/nc-cli/tests/frame_hold.rs`
+  checks that byte for byte in all six codecs, CBR and fixed QP.
+- **Decision.** Against the last *coded* frame's source, never the
+  previous input, so slow change cannot creep through a run of holds; from
+  the frame's pre-analysis, computed ahead (`Analyzer::pre_analyze_next`)
+  and reused by its analysis, so the test adds no pass over the picture
+  (callgrind, crowd_mot17_09 720p 30 frames 600 kbps: +8.6k instructions of
+  1.73G for H.264, +9k of 4.46G for AV1, i.e. noise; streams identical
+  except the H.264 SPS flag below). Flat chain (the reference is the last
+  coded frame): every 8x8 block's SAD at most `hold.change` (0.5) × the
+  inter step (no coefficient of the change reaches half a step) and at most
+  `hold.max_mean_abs` (1) per sample, whatever the step (a sample-energy
+  bound of half a step alone held `static_london_bus` frames with small
+  moving details at H.264 QP 51: J_real +4.7%). Layered frames predicted
+  from further back: exact repeats only (every block's sum and spread
+  equal). Not held: the first frame, a requested key, a pending LTR
+  recovery, or when the last key / high-quality frame was coded more than
+  `hold.refine_octaves` (1) coarser than the inter level (a starved key must
+  be refined by coded frames, `static_recovery.rs`).
+- **Signalling.** Nothing, in every codec (simplest, and AV1/VP9/AV2
+  `show_existing_frame` would need the last frame in a slot, which a
+  top-layer frame never is). `TimingSignal::Constant` turns holds off; H.264
+  writes `fixed_frame_rate_flag` 0 when holds are on. IVF packets keep the
+  input times (CLI pts = input index or timestamp).
+- **CLI / C API.** `--recon` = coded frames (what a decoder outputs);
+  `--display-recon` = one picture per input frame (held/dropped frames
+  repeat the last). Rate log rows `Held`. C API: `dropped` = 1 for held too.
+- **Eval.** Our encoder's reconstruction is `--display-recon` everywhere
+  (cbr, tune, fastbd, sweep adapter, syntax_stress): metrics see the picture
+  shown at every input frame. The gate accepts decoders outputting fewer
+  frames when they are the shown pictures minus repeats
+  (`framepipe.shown_frames`); metrics streamed from a decoder get the
+  repeats filled in (`framepipe.HeldFrameSink`); per-frame sizes/types are
+  re-expanded (`framestats.with_held_frames`, `GateResult.coded`; the
+  buffer replay reads the rate log); IVF payload counts the file's frames.
+- Measured: see the frame-hold entry in `docs/STATUS.md`.
+
 ## Scene-cut key frames (landed)
 
 - `scene.*` params (`scene.rs`; off by default, `--param scene.detect=1`).

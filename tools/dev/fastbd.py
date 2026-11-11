@@ -99,7 +99,7 @@ def run(args):
         binary, "encode", "--codec", codec, "--input", yuv, "--width", str(c["width"]),
         "--height", str(c["height"]), "--fps", str(c["fps"]), "--qp", str(qp),
         "--frames", str(frames), "--intra-period", str(ip), "--output", str(out),
-        "--recon", recon, *param_args]
+        "--display-recon", recon, *param_args]
     spec = StreamSpec(Path(yuv), YuvFormat(c["width"], c["height"]), frames, c["fps"], PATHS)
     combination = combination_key(file_sha256(Path(binary)), dict(settings), name)
     standard = standard_decoders_needed(GATE, combination, qps.index(qp), len(qps))

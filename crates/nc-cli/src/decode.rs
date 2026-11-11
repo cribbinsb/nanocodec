@@ -456,7 +456,7 @@ mod tests {
             block_log2: 4,
             key_qp_offset: None,
             signal: nc_encoder::StreamSignal::default(),
-            params: nc_encoder::ParamOverrides::default(),
+            params: nc_encoder::ParamOverrides::default().coding_every_frame(),
         };
         let mut encoder = nc_encoder::Encoder::<nc_vp9::Vp9Backend>::new(config).unwrap();
         let picture = Picture::new(16, 16, 0).unwrap();
@@ -505,7 +505,7 @@ mod tests {
             block_log2: 5,
             key_qp_offset: None,
             signal: nc_encoder::StreamSignal::default(),
-            params: nc_encoder::ParamOverrides::default(),
+            params: nc_encoder::ParamOverrides::default().coding_every_frame(),
         };
         let mut encoder = nc_encoder::Encoder::<nc_vvc::VvcBackend>::new(config).unwrap();
         let source = Picture::new(34, 66, 0).unwrap();

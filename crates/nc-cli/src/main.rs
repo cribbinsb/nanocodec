@@ -3,8 +3,8 @@
 //! ```text
 //! nanocodec encode --codec av1|h264|hevc|vvc|vp9|av2 --input in.yuv --width W --height H
 //!                  --fps F --qp Q --frames N --output out.{ivf,264,hevc,vvc}
-//!                  [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]
-//!                  [--key-qp-offset D] [--preset NAME] [--params FILE]
+//!                  [--recon recon.yuv] [--display-recon shown.yuv]
+//!                  [--block 8|16|32|64] [--intra-period N] [--key-qp-offset D] [--preset NAME] [--params FILE]
 //!                  [--param name=value]... [--film-grain [STRENGTH]]
 //! nanocodec decode --codec av1|h264|hevc|vvc|vp9|av2 --input stream [--output decoded.yuv]
 //!                  [--frame-md5 frames.md5] [--film-grain 0|1]   (AV1: 0 shows frames grain-free)
@@ -18,6 +18,10 @@
 //! AV1 and VP9 are written as IVF, H.264 and HEVC as raw Annex-B elementary streams.
 //! `--key-qp-offset D` codes key frames D quantiser steps finer than `--qp`
 //! (HEVC; an experiment knob, the backend picks a default otherwise).
+//! `--recon` gets the reconstruction of every coded frame (what a decoder
+//! outputs); `--display-recon` one picture per input frame, what a decoder
+//! shows at that frame's time: a frame left uncoded (held as a repeat of the
+//! picture, `hold.*`, or dropped by rate control) repeats the last one.
 //! `--intra-period N` codes a key frame every N frames and inter frames in
 //! between; the default is a key frame every 10 seconds of video.
 //! Heuristic parameters: `--preset`, then `--params FILE`, then each
@@ -45,7 +49,7 @@ use std::process::ExitCode;
 use crate::framing::IvfWriter;
 use nc_av1::Av1Backend;
 use nc_av2::Av2Backend;
-use nc_common::yuv;
+use nc_common::{Picture, yuv};
 
 use crate::input::{FrameReader, InputFormat, look_ahead_second};
 use nc_encoder::{
@@ -74,6 +78,8 @@ struct EncodeArgs {
     input_format: InputFormat,
     output: PathBuf,
     recon: Option<PathBuf>,
+    /// `--display-recon`: the picture shown at every input frame's time.
+    display_recon: Option<PathBuf>,
     width: usize,
     height: usize,
     frame_rate: FrameRate,
@@ -105,7 +111,8 @@ const USAGE: &str = concat!(
     "usage: nanocodec encode --codec av1|h264|hevc|vvc|vp9|av2 --input in.yuv --width W --height H\n",
     "       [--input-format i420|yv12|nv12]\n",
     "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc,vvc}\n",
-    "       [--recon recon.yuv] [--block 8|16|32|64] [--intra-period N]\n",
+    "       [--recon recon.yuv] [--display-recon shown.yuv]\n",
+    "       [--block 8|16|32|64] [--intra-period N]\n",
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
     "       [--timestamps in.txt] [--timestamps-out out.txt]\n",
@@ -222,6 +229,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             .map_or(Ok(InputFormat::I420), |v| InputFormat::parse(&v))?,
         output: required(get("--output"), "--output")?.into(),
         recon: get("--recon").map(PathBuf::from),
+        display_recon: get("--display-recon").map(PathBuf::from),
         width: number(required(get("--width"), "--width")?, "--width")? as usize,
         height: number(required(get("--height"), "--height")?, "--height")? as usize,
         frame_rate,
@@ -443,6 +451,8 @@ fn write_rate_row(
 ) -> std::io::Result<()> {
     let kind = if frame.metadata.dropped {
         "Dropped".to_string()
+    } else if frame.metadata.held {
+        "Held".to_string()
     } else {
         format!("{:?}", frame.metadata.frame_type)
     };
@@ -529,6 +539,51 @@ impl<'a> PendingChanges<'a> {
     }
 }
 
+/// The reconstruction outputs: `--recon` (every coded frame) and
+/// `--display-recon` (the picture shown at every input frame's time).
+struct ReconOutputs {
+    coded: Option<BufWriter<File>>,
+    shown: Option<BufWriter<File>>,
+}
+
+impl ReconOutputs {
+    fn create(args: &EncodeArgs) -> Result<Self, String> {
+        let create = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .map(|path| {
+                    File::create(path)
+                        .map(BufWriter::new)
+                        .map_err(|e| format!("{}: {e}", path.display()))
+                })
+                .transpose()
+        };
+        Ok(Self {
+            coded: create(&args.recon)?,
+            shown: create(&args.display_recon)?,
+        })
+    }
+
+    /// Write `picture`, the reconstruction after an input frame that was
+    /// `coded` (or not: held or dropped) or `lost` (simulated loss, in no
+    /// output). An uncoded frame shows the last coded picture again.
+    fn write(&mut self, picture: &Picture, coded: bool, lost: bool) -> Result<(), String> {
+        let outputs = [(coded, &mut self.coded), (!lost, &mut self.shown)];
+        for (wanted, out) in outputs {
+            if let (true, Some(out)) = (wanted, out.as_mut()) {
+                yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), String> {
+        for mut out in [self.coded, self.shown].into_iter().flatten() {
+            out.flush().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 /// Encode every input frame with backend `B` into `sink`.
 fn run<B: CodecBackend, S: FrameSink>(
     args: &EncodeArgs,
@@ -570,12 +625,7 @@ fn run<B: CodecBackend, S: FrameSink>(
                 .map_err(|e| format!("{}: {e}", path.display()))
         })
         .transpose()?;
-    let mut recon_out = match &args.recon {
-        Some(path) => Some(BufWriter::new(
-            File::create(path).map_err(|e| format!("{}: {e}", path.display()))?,
-        )),
-        None => None,
-    };
+    let mut recon_out = ReconOutputs::create(args)?;
     look_ahead_second(&args.input, args.input_format, &mut encoder)?;
     let mut pending = PendingChanges::new(args);
     for index in 0..args.frames {
@@ -597,15 +647,16 @@ fn run<B: CodecBackend, S: FrameSink>(
             (Some(times), Some(t)) => u64::try_from(t - times[0]).unwrap_or(0),
             _ => u64::from(index),
         };
-        // A dropped frame (--frame-drop) and a simulated loss leave nothing
-        // in any output.
-        let lost = args.simulate_loss == Some(frame.metadata.index) && !frame.metadata.dropped;
+        // A dropped frame (--frame-drop), a held one (`hold.*`) and a
+        // simulated loss leave nothing in the stream and the reconstruction.
+        let uncoded = frame.metadata.dropped || frame.metadata.held;
+        let lost = args.simulate_loss == Some(frame.metadata.index) && !uncoded;
         if lost {
             encoder.report_loss(frame.metadata.index);
         } else if args.simulate_loss.is_some() {
             encoder.acknowledge(frame.metadata.index);
         }
-        let coded = !frame.metadata.dropped && !lost;
+        let coded = !uncoded && !lost;
         if coded {
             sink.write_frame(&frame.data, pts)?;
         }
@@ -619,13 +670,12 @@ fn run<B: CodecBackend, S: FrameSink>(
                 .ok_or("rate statistics unavailable")?;
             write_rate_row(log, index, &frame, &stats).map_err(|error| error.to_string())?;
         }
-        if let (true, Some(out)) = (coded, recon_out.as_mut()) {
-            yuv::write_frame(out, encoder.reconstruction()).map_err(|e| e.to_string())?;
-        }
+        recon_out.write(encoder.reconstruction(), coded, lost)?;
     }
     if let Some(log) = &mut rate_log {
         log.flush().map_err(|error| error.to_string())?;
     }
+    recon_out.finish()?;
     if let Some(out) = timestamps_out {
         out.finish().map_err(|e| e.to_string())?;
     }

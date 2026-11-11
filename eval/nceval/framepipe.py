@@ -144,6 +144,74 @@ class FrameStreamError(RuntimeError):
     """The stream was not a whole number of frames, or a sink failed."""
 
 
+def shown_frames(decoded: list[str], shown: list[str]) -> list[bool] | None:
+    """Which of the pictures shown at each input frame (`shown`: frame hashes of our
+    encoder's --display-recon) were decoded frames; None if `decoded` (hashes
+    of a decoder's frames) is not `shown` with held frames left out.
+
+    A frame our encoder held (or dropped) is not coded, and the decoder
+    shows the previous picture again: `shown` repeats it there. Each decoded
+    frame is matched to the next shown picture; a shown picture it does
+    not match must repeat the one before. Where a coded frame happens to
+    reconstruct exactly as the previous one, which of the equal pictures was
+    coded is ambiguous, but the pictures shown are the same either way.
+    """
+    coded, at = [], 0
+    for digest in decoded:
+        while at < len(shown) and shown[at] != digest:
+            if not coded or shown[at] != shown[at - 1]:
+                return None
+            coded.append(False)
+            at += 1
+        if at == len(shown):
+            return None
+        coded.append(True)
+        at += 1
+    rest = shown[at:]
+    # Trailing held frames repeat the last decoded picture.
+    if rest and (not coded or any(digest != shown[at - 1] for digest in rest)):
+        return None
+    return coded + [False] * len(rest)
+
+
+class HeldFrameSink:
+    """Feeds `sinks` the picture shown at every input frame, from a decoder's
+    frames: each frame our encoder held (`shown` repeats the previous
+    picture's hash there, see `shown_frames`) is filled in as a repeat of the
+    last decoded frame, so metrics see one picture per input frame."""
+
+    def __init__(self, sinks: list[FrameSink], shown: list[str]):
+        self._sinks, self._shown = sinks, shown
+        self._at = 0
+        self._last: bytes | None = None
+
+    def consume(self, frame: bytes) -> None:
+        digest = frame_digest(frame)
+        while self._at < len(self._shown) and self._shown[self._at] != digest:
+            self._repeat()
+        if self._at == len(self._shown):
+            raise FrameStreamError("decoded frames are not the encoder's shown pictures")
+        self._forward(frame)
+
+    def finish(self) -> None:
+        while self._at < len(self._shown):
+            self._repeat()
+        for sink in self._sinks:
+            sink.finish()
+
+    def _repeat(self) -> None:
+        held = self._last is not None and self._shown[self._at] == self._shown[self._at - 1]
+        if not held:
+            raise FrameStreamError("decoded frames are not the encoder's shown pictures")
+        self._forward(self._last)
+
+    def _forward(self, frame: bytes) -> None:
+        for sink in self._sinks:
+            sink.consume(frame)
+        self._last = frame
+        self._at += 1
+
+
 def pump_frames(source: BinaryIO, fmt: YuvFormat, sinks: list[FrameSink]) -> int:
     """Hand every whole frame of `source` to each sink; return the frame count.
 

@@ -111,6 +111,14 @@ impl ParamOverrides {
         self.0.insert(name.to_owned(), value);
     }
 
+    /// These overrides with every input frame coded (`hold.enable` = 0):
+    /// for tests that encode a repeated picture to exercise coding itself.
+    #[must_use]
+    pub fn coding_every_frame(mut self) -> Self {
+        self.set("hold.enable", 0.);
+        self
+    }
+
     /// The value of `spec`: its override if set, else its default.
     #[must_use]
     pub fn value(&self, spec: &ParamSpec) -> f32 {
@@ -749,6 +757,21 @@ param_group! {
 }
 
 param_group! {
+    /// Frame hold (`hold.rs`): an input frame that would not change the
+    /// picture is not coded and takes no place in the stream.
+    pub struct HoldParams ("hold") {
+        enable: 1.0, [0.0, 1.0],
+            "1 holds the last picture instead of coding a frame that would not change it (nothing is sent; rate control, layers, key period and analysis skip it); 0 codes every input frame",
+        change: 0.5, [0.0, 4.0],
+            "largest SAD of any 8x8 luma block against the last coded frame's source, as a fraction of the current quantizer step, at which a frame is held (flat chains): at 0.5 no transform coefficient of the change reaches half a step; 0 holds exact repeats only",
+        max_mean_abs: 1.0, [0.0, 16.0],
+            "largest mean absolute change per sample of any 8x8 luma block at which a frame is held, whatever the quantizer: a coarse step must not hide real motion; 1 keeps holds to exact and near-exact (recompressed) repeats",
+        refine_octaves: 1.0, [0.0, 8.0],
+            "octaves the last coded frame's step may exceed the current inter level's for a hold: a coarser last frame (a starved key) is coded so the encoder can refine it",
+    }
+}
+
+param_group! {
     /// Intra refresh (`refresh.rs`) from the parameter registry, so presets
     /// and the evaluation harness can select it; `Encoder::set_intra_refresh`
     /// changes it at run time.
@@ -840,6 +863,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         PersistParams::SPECS,
         LayerParams::SPECS,
         SceneParams::SPECS,
+        HoldParams::SPECS,
         RefreshParams::SPECS,
         LtrParams::SPECS,
         RefParams::SPECS,

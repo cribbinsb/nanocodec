@@ -81,9 +81,13 @@ def test_intra_period_rounds_up_to_whole_temporal_gops():
 def test_payload_bytes_strips_ivf_framing_only():
     with tempfile.TemporaryDirectory() as tmp:
         stream = Path(tmp) / "s.bin"
-        stream.write_bytes(b"\0" * 1000)
-        assert payload_bytes(stream, Codec.AV1, 10) == 1000 - 32 - 12 * 10
-        assert payload_bytes(stream, Codec.HEVC, 10) == 1000
+        sizes = [80] * 9 + [16]
+        stream.write_bytes(b"\0" * 32 + b"".join(
+            size.to_bytes(4, "little") + b"\0" * (8 + size) for size in sizes))
+        assert payload_bytes(stream, Codec.AV1, 10) == sum(sizes)
+        # Input frames our encoder held have no IVF frame: the file counts.
+        assert payload_bytes(stream, Codec.AV1, 12) == sum(sizes)
+        assert payload_bytes(stream, Codec.HEVC, 10) == 32 + 12 * 10 + sum(sizes)
 
 
 def _check_probe_encode_reuse(frames: int, verify_recon: bool) -> None:

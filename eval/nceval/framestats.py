@@ -1,5 +1,9 @@
 """Per-frame bitstream statistics: size and picture type of every coded frame.
 
+Our encoder codes no frame for an input frame that would not change the
+picture (frame hold) or that rate control drops; `with_held_frames` puts
+those back as empty entries, so frame i is input frame i again.
+
 Read with ffprobe, or AV2 IVF/OBU framing where ffprobe lacks codec support,
 from a bitstream that has already passed the conformance gate. Our low-delay streams have no frame reordering, so decode order equals
 display order and frame i here is frame i in the metrics.
@@ -44,6 +48,23 @@ def probe_frames(bitstream: Path, paths: Paths) -> list[FrameInfo]:
                    if e.get("type") == "packet"]
     return [FrameInfo(bytes=int(f["pkt_size"]), frame_type=frame_type(f, packet_keys, i))
             for i, f in enumerate(frames)]
+
+
+#: `FrameInfo.frame_type` of an input frame with no coded frame (held or dropped).
+HELD_FRAME_TYPE = "held"
+
+
+def with_held_frames(frames: list[FrameInfo], coded: list[bool] | None) -> list[FrameInfo]:
+    """`frames` (one per coded frame) with an empty entry at each input frame
+    that `coded` marks as not coded (nceval.conformance.GateResult.coded);
+    `frames` itself when `coded` is None."""
+    if coded is None:
+        return frames
+    if sum(coded) != len(frames):
+        raise ValueError(f"{len(frames)} coded frames, {sum(coded)} expected")
+    stream = iter(frames)
+    return [next(stream) if is_coded else FrameInfo(bytes=0, frame_type=HELD_FRAME_TYPE)
+            for is_coded in coded]
 
 
 #: ffprobe's packet flag for a random-access (key) packet.

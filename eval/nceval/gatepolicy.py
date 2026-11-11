@@ -96,17 +96,24 @@ class VerifiedStreams:
         return self._root / codec / key[:2] / f"{key}.json"
 
     def lookup(self, stream_sha256: str, codec: str, width: int, height: int,
-               frames: int) -> list[str] | None:
+               frames: int, held: bool = False) -> list[str] | None:
+        """The verified hashes of a stream of `frames` input frames; `held`:
+        frames may have been held, so fewer were decoded (nceval.conformance)."""
         try:
             record = json.loads(self._path(stream_sha256, codec, width, height, frames).read_text())
         except (OSError, ValueError):
             return None
         digests = record.get("frame_hashes")
-        return digests if isinstance(digests, list) and len(digests) == frames else None
+        if not isinstance(digests, list):
+            return None
+        return digests if len(digests) == frames or (held and len(digests) < frames) else None
 
     def store(self, stream_sha256: str, codec: str, width: int, height: int,
-              frame_hashes: list[str]) -> None:
-        path = self._path(stream_sha256, codec, width, height, len(frame_hashes))
+              frame_hashes: list[str], frames: int | None = None) -> None:
+        """Record `frame_hashes` for a stream of `frames` input frames
+        (default: one per decoded frame)."""
+        frames = len(frame_hashes) if frames is None else frames
+        path = self._path(stream_sha256, codec, width, height, frames)
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False,
                                          prefix=".pending-") as output:

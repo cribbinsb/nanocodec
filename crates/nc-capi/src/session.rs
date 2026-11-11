@@ -236,6 +236,7 @@ impl Session {
                     temporal_layer: 0,
                     timestamp_us: 0,
                     dropped: true,
+                    held: false,
                     quantizer: 0,
                 },
             },
@@ -422,6 +423,8 @@ mod tests {
         for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
             let mut config = SessionConfig::new(codec, w, h);
             config.target_kbps = 200;
+            // The frames repeat one picture.
+            config.params = nc_encoder::ParamOverrides::default().coding_every_frame();
             let mut session = Session::new(&config).unwrap();
             for _ in 0..3 {
                 session

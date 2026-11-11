@@ -662,7 +662,7 @@ mod rate_control_header_tests {
             key_qp_offset: None,
             temporal_layers: 1,
             signal: nc_encoder::StreamSignal::default(),
-            params: ParamOverrides::default(),
+            params: ParamOverrides::default().coding_every_frame(),
         };
         let mut encoder = Encoder::<Av1Backend>::new(config).unwrap();
         let mut decoder = crate::Decoder::new();

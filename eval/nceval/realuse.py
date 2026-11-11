@@ -48,12 +48,12 @@ from . import jreal
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
-                  clip_targets,
+                  clip_targets, coded_frames,
                   curve_points, overshoot)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import replay_buffer
 from .framepipe import ProcessFailed
-from .framestats import probe_frames
+from .framestats import probe_frames, with_held_frames
 from .clips import Clip, load_clipset
 from .flicker_reference import REFERENCE_WINDOW_FLICKER_DB
 from .codecs import Codec
@@ -661,9 +661,14 @@ def buffer_replay(bench: Bench, point: Point) -> dict:
     cache = bench.point_dir(point.family, point.clip) / f"buffer-{point.label}-{identity}.json"
 
     def replay() -> dict:
-        with sibling_temp(cache, point.family.codec.bitstream_suffix) as stream:
-            bench.encode(point, stream)
-            sizes = [f.bytes * 8 for f in probe_frames(stream, bench.paths)]
+        with sibling_temp(cache, point.family.codec.bitstream_suffix) as stream, \
+                sibling_temp(cache, ".rate.csv") as rate_csv:
+            # Our encoder's log says which input frames were coded (holds).
+            rate_log = rate_csv if point.family.own else None
+            bench.encode(point, stream, rate_log)
+            coded = coded_frames(rate_log) if rate_log else None
+            frames = with_held_frames(probe_frames(stream, bench.paths), coded)
+            sizes = [f.bytes * 8 for f in frames]
         bucket = replay_buffer(sizes, point.kbps * 1000.0, point.clip.fps, BUFFER_MS)
         return {"kbps": bench.rate_kbps_from_sizes(point, sizes), "overruns": bucket.overruns,
                 "max_fullness": bucket.max_fullness}

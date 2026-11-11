@@ -195,6 +195,16 @@ pub struct Analyzer {
     still_config: StillConfig,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
+    /// Pre-analysis of the written next frame, computed ahead of its
+    /// analysis ([`Analyzer::pre_analyze_next`]), which reuses it.
+    pending: Option<PendingPre>,
+}
+
+/// A next frame's pre-analysis, against the reference in `reference_slot`.
+#[derive(Debug)]
+struct PendingPre {
+    reference_slot: usize,
+    pre: PreAnalysis,
 }
 
 impl Analyzer {
@@ -247,6 +257,7 @@ impl Analyzer {
             ),
             still_config: StillConfig::default(),
             detect_repeats: false,
+            pending: None,
         })
     }
 
@@ -296,27 +307,85 @@ impl Analyzer {
         link: FrameLink,
         timer: &mut impl StageTimer,
     ) -> &FrameAnalysis {
-        let next = &mut self.frames[self.next].picture;
+        timed(timer, Stage::Ingest, || self.write_next(input));
+        self.analyze_written_timed(link, timer)
+    }
+
+    /// Copy `input` into the next frame's buffer ([`Analyzer::next_frame_mut`]).
+    ///
+    /// # Panics
+    ///
+    /// If `input` is not the size this analyzer was created for.
+    pub fn write_next(&mut self, input: &Picture) {
+        let next = self.next_frame_mut();
         assert_eq!(
             (input.width(), input.height()),
             (next.width(), next.height()),
             "frame size changed"
         );
-        timed(timer, Stage::Ingest, || {
-            for plane in PlaneIndex::ALL {
-                next.plane_mut(plane)
-                    .view_mut()
-                    .copy_from(&input.plane(plane).view());
-            }
-        });
-        self.analyze_written_timed(link, timer)
+        for plane in PlaneIndex::ALL {
+            next.plane_mut(plane)
+                .view_mut()
+                .copy_from(&input.plane(plane).view());
+        }
     }
 
     /// The buffer the next frame can be written into directly (its visible
     /// area), saving [`Analyzer::analyze`]'s copy; then call
     /// [`Analyzer::analyze_written`]. Its border is the analyzer's business.
     pub fn next_frame_mut(&mut self) -> &mut Picture {
+        // A new frame: any pre-analysis of the one before is stale.
+        self.pending = None;
         &mut self.frames[self.next].picture
+    }
+
+    /// Pre-analyse the written next frame against the reference `link`
+    /// names, before the rest of its analysis (frame hold decides from it
+    /// whether to analyse and code the frame at all; [`Analyzer::next_pre`]).
+    /// The frame's analysis against the same reference reuses it, so this
+    /// costs nothing extra.
+    pub fn pre_analyze_next(&mut self, link: FrameLink) {
+        self.pending = None;
+        let pre = self.next_frame_pre(link, &mut NoTimer);
+        self.pending = Some(PendingPre {
+            reference_slot: link.reference.slot,
+            pre,
+        });
+    }
+
+    /// The written next frame's pre-analysis against the reference `link`
+    /// names, its border extended: the one [`Analyzer::pre_analyze_next`]
+    /// left, or measured now.
+    fn next_frame_pre(&mut self, link: FrameLink, timer: &mut impl StageTimer) -> PreAnalysis {
+        if let Some(pending) = self
+            .pending
+            .take()
+            .filter(|p| p.reference_slot == link.reference.slot)
+        {
+            return pending.pre;
+        }
+        let dsp = &self.dsp;
+        let next = &mut self.frames[self.next].picture;
+        timed(timer, Stage::Ingest, || next.extend_borders());
+        let prev = self.slots[link.reference.slot].map(|i| &self.frames[i].picture);
+        let noise_hint = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
+        timed(timer, Stage::PreAnalysis, || {
+            preanalysis::analyze(dsp, &self.frames[self.next].picture, prev, noise_hint)
+        })
+    }
+
+    /// The written next frame's pre-analysis, after
+    /// [`Analyzer::pre_analyze_next`].
+    #[must_use]
+    pub fn next_pre(&self) -> Option<&PreAnalysis> {
+        self.pending.as_ref().map(|p| &p.pre)
+    }
+
+    /// Whether the reference `link` names holds the most recently analysed
+    /// frame (so a next frame's `sad_prev` is its change from that frame).
+    #[must_use]
+    pub fn references_last(&self, link: FrameLink) -> bool {
+        self.last.is_some() && self.slots[link.reference.slot] == Some(self.current)
     }
 
     /// Make the most recently analysed frame the reference source of every
@@ -373,6 +442,7 @@ impl Analyzer {
             "reference slot {} not kept",
             link.reference.slot
         );
+        let pre = self.next_frame_pre(link, timer);
         let index = self.next;
         let dsp = &self.dsp;
         // Only the HME search reads a frame's own levels, and later frames
@@ -381,7 +451,6 @@ impl Analyzer {
             && link.refresh == SlotMask::NONE
             && self.last.as_ref().is_some_and(|l| l.motion.is_some());
         let frame = &mut self.frames[index];
-        timed(timer, Stage::Ingest, || frame.picture.extend_borders());
         frame.pyramid_built = false;
         if !seeded {
             timed(timer, Stage::Pyramid, || frame.build_pyramid(dsp));
@@ -400,9 +469,6 @@ impl Analyzer {
         let prev = self.slots[link.reference.slot].map(|i| &self.frames[i]);
         let last = self.last.take();
         let noise_hint = last.as_ref().map_or(0.0, |l| l.noise_sigma);
-        let pre = timed(timer, Stage::PreAnalysis, || {
-            preanalysis::analyze(dsp, &cur.picture, prev.map(|p| &p.picture), noise_hint)
-        });
         let repeat = self.repeat_of(&pre, last.as_ref());
 
         let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);

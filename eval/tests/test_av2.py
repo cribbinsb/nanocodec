@@ -27,7 +27,8 @@ def test_final_avm_quantizers_and_low_delay():
 
 def test_av2_payload_excludes_ivf_overhead(tmp_path):
     stream = tmp_path / 'av2.ivf'
-    stream.write_bytes(bytes(100))
+    frame = (22).to_bytes(4, 'little') + bytes(8 + 22)
+    stream.write_bytes(bytes(32) + 2 * frame)
     assert payload_bytes(stream, Codec.AV2, 2) == 44
 
 

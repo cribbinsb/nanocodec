@@ -77,12 +77,12 @@ typedef struct nc_frame {
 
 typedef struct nc_packet {
     const uint8_t *data; /* valid until the next call on this encoder; NULL if size 0 */
-    size_t size;         /* 0: frame dropped, send nothing */
+    size_t size;         /* 0: frame dropped or held, send nothing */
     uint64_t index;
     int64_t timestamp_us;
     uint8_t keyframe;
     uint8_t temporal_layer;
-    uint8_t dropped;
+    uint8_t dropped;     /* rate control dropped it, or it repeats the picture */
     uint32_t quantizer;
 } nc_packet;
 

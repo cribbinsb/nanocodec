@@ -32,6 +32,14 @@ A stream passes only if:
   - their per-frame hashes (yuv.FRAME_HASH) are identical,
   - and, when the encoder gave us its reconstruction, it matches too.
 
+Our encoder codes no frame for an input frame that would not change the
+picture (frame hold) or that rate control drops, and a decoder shows the
+previous picture again there. Its reconstruction is therefore the picture
+shown at every input frame (`--display-recon`): the decoders' frames must be
+those pictures with the repeats of uncoded frames left out
+(`framepipe.shown_frames`), and metrics from a decoder see the repeats
+filled back in (`framepipe.HeldFrameSink`).
+
 Nothing downstream (metrics, BD-rate, speed tables) may use a stream that
 did not pass.
 """
@@ -51,7 +59,8 @@ from .codecs import Codec
 from .config import Paths, find_anchor_tool, find_tool
 from .slots import cpu_slots
 from .gatepolicy import GateLevel, VerifiedStreams, file_sha256
-from .framepipe import FileSink, FrameSink, FrameStreamError, FrameHashSink, PipeOutput, ProcessSet
+from .framepipe import (FileSink, FrameSink, FrameStreamError, FrameHashSink, HeldFrameSink,
+                        PipeOutput, ProcessSet, shown_frames)
 from .yuv import FRAME_HASH, YuvFormat, first_mismatch, frame_hashes
 
 DECODE_TIMEOUT_SECONDS = 600
@@ -75,6 +84,9 @@ class GateResult:
     decoded_yuv: Path | None = None  # a verified decode, for metrics
     frame_hashes: list[str] = field(default_factory=list)
     level: str = ""  # GateLevel of a passed gate (nceval.gatepolicy)
+    #: Per input frame, whether a frame was coded for it (None: every one,
+    #: or no reconstruction to tell): nceval.framestats.with_held_frames.
+    coded: list[bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -242,16 +254,21 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     packets when only one shared slot is available. All checks still run.
     `hold_slots=False` when the caller already holds them (it must acquire
     them before starting the sinks' processes).
+    With `expected_hashes` (one per input frame, the pictures shown), the
+    decoders may output fewer frames: held ones (module docstring).
     """
     if not standard and own_decoder is None:
         raise ValueError("a gate without standard decoders needs our own decoder")
     cache = VerifiedStreams(_decoder_identity(codec, paths))
     stream_sha = file_sha256(bitstream)
-    cached = cache.lookup(stream_sha, codec.value, fmt.width, fmt.height, expected_frames)
+    cached = cache.lookup(stream_sha, codec.value, fmt.width, fmt.height, expected_frames,
+                          held=expected_hashes is not None)
     run_standard = cached is None and standard
     level = (GateLevel.FULL if run_standard else
              GateLevel.CACHED if cached is not None else GateLevel.OWN_DECODER)
 
+    if expected_hashes is not None and extra_sinks:
+        extra_sinks = [HeldFrameSink(list(extra_sinks), expected_hashes)]
     decoders: list[tuple[str, object, list[FrameSink]]] = []
     hashes: dict[str, FrameHashSink] = {}
     for index, decoder in enumerate(DECODERS[codec]):
@@ -272,7 +289,8 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     for name, digests in decoded.items():
         if errors.get(name):
             return GateResult(False, f"{name}: {errors[name]}")
-        if len(digests) != expected_frames:
+        held_allowed = expected_hashes is not None and len(digests) <= expected_frames
+        if len(digests) != expected_frames and not held_allowed:
             return GateResult(False, f"{name}: decoded {len(digests)} frames, "
                                      f"expected {expected_frames}")
     if cached is not None:
@@ -282,14 +300,17 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
         mismatch = first_mismatch(first, digests)
         if mismatch is not None:
             return GateResult(False, f"{first_name} and {name} differ at frame {mismatch}")
+    coded = None
     if expected_hashes is not None:
-        mismatch = first_mismatch(first, expected_hashes)
-        if mismatch is not None:
+        coded = shown_frames(first, expected_hashes)
+        if coded is None:
+            mismatch = first_mismatch(first, expected_hashes)
             return GateResult(False, f"encoder reconstruction differs from decoders "
-                                     f"at frame {mismatch}")
+                                     f"at frame {mismatch} ({len(first)} decoded frames, "
+                                     f"{len(expected_hashes)} shown)")
     if run_standard:
-        cache.store(stream_sha, codec.value, fmt.width, fmt.height, first)
-    return GateResult(True, frame_hashes=first, level=level.value)
+        cache.store(stream_sha, codec.value, fmt.width, fmt.height, first, expected_frames)
+    return GateResult(True, frame_hashes=first, level=level.value, coded=coded)
 
 
 # Hashes cached before AV1 was decoded grain-free may be of grain-applied

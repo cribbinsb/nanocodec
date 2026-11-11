@@ -93,6 +93,12 @@ impl LongTermReference {
         self.lost = Some(self.lost.map_or(index, |l| l.min(index)));
     }
 
+    /// Whether a reported loss is not yet recovered: the receiver's picture
+    /// is broken until the next coded frame repairs it.
+    pub fn recovery_pending(&self) -> bool {
+        self.lost.is_some()
+    }
+
     /// What to do with inter frame `index`, a base-layer frame if `base`
     /// (only those are marked); `Mark` and `Recover` must be followed by
     /// [`LongTermReference::coded`] once the frame is coded.
