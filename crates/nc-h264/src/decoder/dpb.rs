@@ -13,6 +13,9 @@ use nc_common::Picture;
 
 use super::{DecodeError, Result};
 
+/// `LongTermFrameIdx` of an IDR picture with `long_term_reference_flag`.
+const IDR_LONG_TERM_FRAME_IDX: u32 = 0;
+
 /// A decoded picture with the identity the deblocking filter compares
 /// ("different reference pictures", §8.7.2.1) and its frame size.
 #[derive(Debug, Clone)]
@@ -159,6 +162,17 @@ impl Dpb {
         missing
     }
 
+    /// A `frame_num` gap ran through 0: an IDR picture may have been lost.
+    /// Our encoder keeps `LongTermFrameIdx` 0 for the IDR picture alone and
+    /// releases it at the first mark, long before `frame_num` wraps
+    /// (`references.rs`), so a long-term picture still under index 0 is
+    /// the previous IDR picture's; it goes, and a picture that names index
+    /// 0 is refused instead of predicting from it.
+    pub fn lost_idr(&mut self) {
+        self.frames
+            .retain(|f| f.long_term_idx != Some(IDR_LONG_TERM_FRAME_IDX));
+    }
+
     /// Store a "non-existing" short-term frame for a gap `frame_num`
     /// (sliding window marking, §8.2.5.2).
     pub fn insert_gap_frame(&mut self, frame_num: u32) -> Result<()> {
@@ -298,8 +312,8 @@ impl Dpb {
             Marking::NonReference => return Ok(()),
             Marking::Idr { long_term } => {
                 // §8.2.5.1: a long-term IDR sets MaxLongTermFrameIdx to 0.
-                self.max_long_term_frame_idx = long_term.then_some(0);
-                long_term_idx = long_term.then_some(0);
+                self.max_long_term_frame_idx = long_term.then_some(IDR_LONG_TERM_FRAME_IDX);
+                long_term_idx = long_term.then_some(IDR_LONG_TERM_FRAME_IDX);
             }
             Marking::SlidingWindow => self.sliding_window(frame_num)?,
             Marking::Adaptive(operations) => {

@@ -387,9 +387,13 @@ impl Decoder {
             if **active != **sps {
                 return Err(DecodeError::Malformed("SPS changed outside an IDR picture"));
             }
-            for frame_num in self.dpb.gap(header.frame_num) {
+            let missing = self.dpb.gap(header.frame_num);
+            for &frame_num in &missing {
                 self.poc.gap_frame(sps, frame_num);
                 self.dpb.insert_gap_frame(frame_num)?;
+            }
+            if missing.contains(&0) {
+                self.dpb.lost_idr();
             }
         }
         let poc = self.poc.derive(sps, header);

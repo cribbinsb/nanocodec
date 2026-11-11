@@ -25,8 +25,9 @@
 //!   the extracted streams, so one syntax serves both.
 //! - **Long-term reference** (`ltr.interval`, the engine's `ltr.rs`): the
 //!   slot after the structure's holds one long-term picture,
-//!   `max_num_ref_frames` is the structure's slots plus one and `frame_num`
-//!   gaps are allowed, so a stream with lost frames stays conforming (the
+//!   `max_num_ref_frames` is the structure's slots plus two (the long-term
+//!   picture, and room for `MaxLongTermFrameIdx` 2, which must stay below
+//!   `max_num_ref_frames`) and `frame_num` gaps are allowed, so a stream with lost frames stays conforming (the
 //!   receiver infers "non-existing" frames for the gap, §8.2.5.2, and its
 //!   DPB matches the encoder's). The IDR picture sets
 //!   `long_term_reference_flag` (§8.2.5.1: it becomes long-term frame 0
@@ -34,12 +35,16 @@
 //!   (a T0 picture) carries `adaptive_ref_pic_marking_mode_flag` 1 with
 //!   MMCO 1 for each short-term picture no slot holds any more, MMCO 2
 //!   releasing the old long-term picture, MMCO 4 allowing two indices and
-//!   MMCO 6 making the current picture long-term (§8.2.5.4). The index
-//!   alternates between 0 and 1 from mark to mark, so a receiver that lost
-//!   a mark holds no picture under the new index (the mark before released
-//!   it): a picture predicting from the new mark finds no reference and is
+//!   MMCO 6 making the current picture long-term (§8.2.5.4). Marks
+//!   alternate between indices 1 and 2, so a receiver that lost a mark
+//!   holds no picture under the new index (the mark before released it): a
+//!   picture predicting from the new mark finds no reference and is
 //!   refused, where with one index it would predict from the old long-term
-//!   picture unnoticed (`docs/handoff/loss-resilience.md`);
+//!   picture unnoticed (`docs/handoff/loss-resilience.md`). Index 0 is the
+//!   IDR picture's alone and is released at the first mark, which comes
+//!   long before `frame_num` wraps (`MAX_REFERENCE_AGE`): a receiver that
+//!   sees a `frame_num` gap through 0 lost an IDR picture, drops index 0
+//!   (`decoder/dpb.rs`) and refuses the pictures predicting from it;
 //!   every other reference picture uses the sliding window, which never
 //!   removes the long-term picture and, with one more frame than the
 //!   structure's slots, only removes pictures no slot holds. The tracker
@@ -74,11 +79,16 @@ pub const NAL_REF_IDC_MIDDLE: u8 = 1;
 pub const NAL_REF_IDC_NONE: u8 = 0;
 
 /// `LongTermFrameIdx` (and so `LongTermPicNum`, §8.2.4.1) of the IDR
-/// picture's long-term marking; marks alternate it with 1.
+/// picture's long-term marking.
 pub const IDR_LONG_TERM_FRAME_IDX: u32 = 0;
-/// `MaxLongTermFrameIdx + 1` once a picture was marked (MMCO 4): the two
-/// alternating indices.
-pub const LONG_TERM_FRAME_INDICES: u32 = 2;
+/// The two `LongTermFrameIdx` values marks alternate between.
+const MARK_LONG_TERM_FRAME_IDX: [u32; 2] = [1, 2];
+/// `MaxLongTermFrameIdx + 1` once a picture was marked (MMCO 4).
+pub const LONG_TERM_FRAME_INDICES: u32 = 3;
+/// DPB frames beside the structure's with a long-term reference: the
+/// long-term picture and one more, as `max_long_term_frame_idx_plus1`
+/// ([`LONG_TERM_FRAME_INDICES`]) may not exceed `max_num_ref_frames`.
+pub const LONG_TERM_EXTRA_FRAMES: usize = 2;
 
 /// The one `ref_pic_list_modification()` command (§7.3.3.1) that moves the
 /// reference to index 0 when it is not there initially.
@@ -158,7 +168,8 @@ pub struct ReferenceTracker {
 struct LongTermDpb {
     /// The engine slot of the long-term reference.
     slot: usize,
-    /// `max_num_ref_frames`: the structure's slots plus the long-term one.
+    /// `max_num_ref_frames`: the structure's slots plus
+    /// [`LONG_TERM_EXTRA_FRAMES`].
     max_frames: usize,
     /// Whether each slot holds the long-term picture.
     slot_long_term: [bool; MAX_REFERENCE_SLOTS],
@@ -185,7 +196,7 @@ impl ReferenceTracker {
             slot_frame_num: [0; MAX_REFERENCE_SLOTS],
             long_term: long_term_slot.map(|slot| LongTermDpb {
                 slot,
-                max_frames: structure_slots + 1,
+                max_frames: structure_slots + LONG_TERM_EXTRA_FRAMES,
                 slot_long_term: [false; MAX_REFERENCE_SLOTS],
                 short_terms: Vec::with_capacity(structure_slots + 1),
                 idx: IDR_LONG_TERM_FRAME_IDX,
@@ -317,7 +328,11 @@ impl LongTermDpb {
                 }
             }
             let replaced = self.idx;
-            self.idx = (replaced + 1) % LONG_TERM_FRAME_INDICES;
+            self.idx = if replaced == MARK_LONG_TERM_FRAME_IDX[0] {
+                MARK_LONG_TERM_FRAME_IDX[1]
+            } else {
+                MARK_LONG_TERM_FRAME_IDX[0]
+            };
             return Marking::LongTerm {
                 release: release
                     .into_iter()
@@ -481,15 +496,17 @@ mod tests {
             (p2.list_modification, p2.marking),
             (None, Marking::ShortTerm)
         );
-        // Mark frame_num 3: release frame_num 2 (difference 1) and the
-        // IDR picture's long-term index 0, go long-term under index 1.
+        // Mark frame_num 3: release the IDR picture's long-term index 0
+        // and go long-term under index 1.
         let mark = frame(false, 0, SlotMask::ALL);
-        let marking = Marking::LongTerm {
-            release: vec![0],
-            replaced: Some(0),
-            idx: 1,
-        };
-        assert_eq!(mark.marking, marking);
+        assert!(matches!(
+            mark.marking,
+            Marking::LongTerm {
+                replaced: Some(0),
+                idx: 1,
+                ..
+            }
+        ));
         let p4 = frame(false, 0, SlotMask::only(0));
         assert_eq!(p4.list_modification, None);
         // Recovery: predict from slot 1 while a short-term picture exists.
@@ -498,13 +515,13 @@ mod tests {
         assert_eq!(recovery.list_modification, long_term);
         assert_eq!(recovery.marking, Marking::ShortTerm);
         assert_eq!(recovery.frame_num, 5);
-        // The next mark goes back to index 0.
+        // Marks alternate between indices 1 and 2.
         let mark = frame(false, 0, SlotMask::ALL);
         assert!(matches!(
             mark.marking,
             Marking::LongTerm {
                 replaced: Some(1),
-                idx: 0,
+                idx: 2,
                 ..
             }
         ));

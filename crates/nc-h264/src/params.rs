@@ -12,7 +12,9 @@ use nc_common::colour::write_video_signal_type;
 use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 use crate::deblock::DeblockControl;
-use crate::references::{LONG_TERM_FRAME_INDICES, ListModification, Marking, PictureReferences};
+use crate::references::{
+    LONG_TERM_EXTRA_FRAMES, LONG_TERM_FRAME_INDICES, ListModification, Marking, PictureReferences,
+};
 use crate::tables::LEVELS;
 
 /// High profile (H.264 §A.2.4): CABAC plus 8x8 transforms.
@@ -129,7 +131,7 @@ impl StreamParams {
     #[must_use]
     pub fn with_long_term_reference(self) -> Self {
         Self {
-            max_num_ref_frames: self.max_num_ref_frames + 1,
+            max_num_ref_frames: self.max_num_ref_frames + LONG_TERM_EXTRA_FRAMES as u32,
             frame_num_gaps: true,
             ..self
         }
