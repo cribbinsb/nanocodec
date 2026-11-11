@@ -92,10 +92,19 @@ pub fn probability_cost_q9(p: u32) -> u32 {
     u32::from(COST_Q9[shift][index])
 }
 
-/// [`symbol_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded.
+/// [`symbol_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded: read
+/// from the integer table, which equals the rounded float formula for every
+/// probability (tested). The float form cost a `roundf` call per symbol,
+/// a software routine in WebAssembly, on every cache refresh.
+#[inline]
 #[must_use]
 pub fn symbol_cost_q9(icdf: &[u16], s: usize) -> u32 {
-    (symbol_bits(icdf, s) * COST_UNITS_PER_BIT as f32).round() as u32
+    let high = if s == 0 {
+        PROB_TOP
+    } else {
+        u32::from(icdf[s - 1])
+    };
+    probability_cost_q9(high - u32::from(icdf[s]))
 }
 
 /// The cached symbol costs of one adaptive CDF of up to `N` symbols. The
@@ -127,15 +136,26 @@ impl<const N: usize> SymbolCosts<N> {
 
     /// Cost of `symbol` under `icdf` (the owner's current inverse CDF) in
     /// 1/512 bit, computing every symbol's cost once per CDF state.
+    // Inlined lookup, out-of-line refill: rate estimates price a cached
+    // symbol far more often than they refill (the refill inlined into the
+    // coefficient walk pushed the lookup out of line, +0.5 % instructions).
+    #[inline]
     pub fn cost_q9(&mut self, icdf: &[u16; N], symbol: usize) -> u32 {
         if !self.valid {
-            for (s, cached) in self.costs.iter_mut().enumerate() {
-                // At most 15 bits of 512 units: fits in 16 bits.
-                *cached = symbol_cost_q9(icdf, s) as u16;
-            }
-            self.valid = true;
+            self.refill(icdf);
         }
         u32::from(self.costs[symbol])
+    }
+
+    /// Recompute every symbol's cost from `icdf`.
+    #[cold]
+    #[inline(never)]
+    fn refill(&mut self, icdf: &[u16; N]) {
+        for (s, cached) in self.costs.iter_mut().enumerate() {
+            // At most 15 bits of 512 units: fits in 16 bits.
+            *cached = symbol_cost_q9(icdf, s) as u16;
+        }
+        self.valid = true;
     }
 
     /// Drop the cached costs: the owner's probabilities changed.
@@ -226,6 +246,15 @@ mod tests {
                 (f64::from(probability_bits(p)) - exact).abs() < 0.01,
                 "p={p}"
             );
+        }
+    }
+
+    #[test]
+    fn symbol_cost_equals_the_rounded_symbol_bits() {
+        let icdf = [30000_u16, 20000, 9000, 1, 0];
+        for s in 0..icdf.len() {
+            let float = (symbol_bits(&icdf, s) * COST_UNITS_PER_BIT as f32).round() as u32;
+            assert_eq!(symbol_cost_q9(&icdf, s), float, "symbol {s}");
         }
     }
 
