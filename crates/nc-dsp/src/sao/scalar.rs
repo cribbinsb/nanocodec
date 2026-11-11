@@ -19,7 +19,10 @@ pub(crate) fn edge(plane: &[u8], i: usize, (off_a, off_b): (isize, isize)) -> i3
     (c - a).signum() + (c - b).signum()
 }
 
-/// Statistics of the samples `x0..x1` of row `y`.
+/// Statistics of the samples `x0..x1` of row `y` (inlined into the SIMD
+/// kernels' row tails, as [`apply_row`]).
+#[inline(always)]
+#[allow(clippy::inline_always)]
 pub(crate) fn stats_row(
     src: &[u8],
     src_stride: usize,
@@ -39,7 +42,12 @@ pub(crate) fn stats_row(
     }
 }
 
-/// Apply the offsets to the samples `x0..x1` of row `y`.
+/// Apply the offsets to the samples `x0..x1` of row `y`. Always inlined:
+/// the SIMD kernels finish each row's tail with it, and compiled on its own
+/// for the x86-64 baseline it was 0.4 % of x86 HEVC Faster instructions
+/// (inlined, it runs under the kernel's target features).
+#[inline(always)]
+#[allow(clippy::inline_always)]
 pub(crate) fn apply_row(
     input: &[u8],
     in_stride: usize,

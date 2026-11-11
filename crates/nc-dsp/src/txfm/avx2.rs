@@ -5,10 +5,10 @@
 
 use core::arch::x86_64::{
     _mm_cvtsi32_si128, _mm256_abs_epi32, _mm256_add_epi32, _mm256_add_epi64, _mm256_blend_epi32,
-    _mm256_castsi256_ps, _mm256_cmpeq_epi32, _mm256_loadu_si256, _mm256_min_epi32,
-    _mm256_movemask_ps, _mm256_mul_epi32, _mm256_mul_epu32, _mm256_set1_epi32, _mm256_set1_epi64x,
-    _mm256_setzero_si256, _mm256_sign_epi32, _mm256_sll_epi32, _mm256_slli_epi32,
-    _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64, _mm256_storeu_si256, _mm256_sub_epi32,
+    _mm256_cmpeq_epi32, _mm256_loadu_si256, _mm256_min_epi32, _mm256_mul_epi32, _mm256_mul_epu32,
+    _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_sign_epi32,
+    _mm256_sll_epi32, _mm256_slli_epi32, _mm256_slli_epi64, _mm256_srl_epi64, _mm256_srli_epi64,
+    _mm256_storeu_si256, _mm256_sub_epi32,
 };
 
 use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
@@ -131,6 +131,11 @@ unsafe fn quantize_levels(src: *const i32, dst: *mut i32, len: usize, q: &Av1Qua
     let offset = _mm256_set1_epi32(offset as i32);
     let max_level = _mm256_set1_epi32(q.max_level);
     let done = 1 + (len - 1) / 8 * 8;
+    // Zero levels counted per lane (each all-ones compare mask subtracts
+    // -1) and summed once at the end: the generic x86-64 baseline has no
+    // POPCNT, so a per-vector `count_ones` of the movemask cost a software
+    // popcount (~0.5 % of x86 AV1 Faster instructions, 2026-11-11).
+    let mut zeros = _mm256_setzero_si256();
     for i in (1..done).step_by(8) {
         // SAFETY: `i + 8 <= len`; loaded before the store below.
         let c = unsafe { _mm256_loadu_si256(src.add(i).cast()) };
@@ -146,12 +151,12 @@ unsafe fn quantize_levels(src: *const i32, dst: *mut i32, len: usize, q: &Av1Qua
         let signed = _mm256_sign_epi32(_mm256_min_epi32(quotient, max_level), c);
         // SAFETY: `i + 8 <= len`.
         unsafe { _mm256_storeu_si256(dst.add(i).cast(), signed) };
-        let zeros = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
-            signed,
-            _mm256_setzero_si256(),
-        )));
-        nonzero += 8 - zeros.count_ones();
+        zeros = _mm256_sub_epi32(zeros, _mm256_cmpeq_epi32(signed, _mm256_setzero_si256()));
     }
+    let mut lanes = [0_i32; 8];
+    // SAFETY: `lanes` holds eight `i32`.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), zeros) };
+    nonzero += (done - 1) as u32 - lanes.iter().sum::<i32>() as u32;
     // SAFETY: forwarded contract.
     nonzero + unsafe { quantize_tail(src, dst, done, len, q) }
 }
