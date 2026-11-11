@@ -62,6 +62,7 @@ impl Quant {
 pub(crate) const EXACT_FORWARD: HevcForwardMode = HevcForwardMode {
     staging: HevcForwardStaging::Exact,
     zero_columns: true,
+    low_frequencies: false,
 };
 
 /// The staged forward of `vvc.fast_forward` 1: HEVC Default's
@@ -70,6 +71,7 @@ pub(crate) const EXACT_FORWARD: HevcForwardMode = HevcForwardMode {
 pub(crate) const FAST_FORWARD: HevcForwardMode = HevcForwardMode {
     staging: HevcForwardStaging::Rows,
     zero_columns: true,
+    low_frequencies: false,
 };
 
 /// [`Quant::zero_bound_percent`] of an exact bound.

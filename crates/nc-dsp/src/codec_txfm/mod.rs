@@ -649,13 +649,19 @@ pub enum HevcForwardStaging {
 /// all quantise to zero, instead of computing them (`zero_columns`). The
 /// quantised levels are unchanged; the raw coefficients there (all within
 /// the zero limit) become zero, which only steers sign hiding and the
-/// trellis, so it is an encoder approximation like staging.
+/// trellis, so it is an encoder approximation like staging. With
+/// `low_frequencies`, only the low `N/2 x N/2` quarter of the coefficients
+/// is computed and the rest is zero (SVT-AV1's partial-frequency forward,
+/// AV1's `av1.partial_forward`): an encoder approximation that drops the
+/// high frequencies from coding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HevcForwardMode {
     /// Which passes run AV1's staged butterflies.
     pub staging: HevcForwardStaging,
     /// Skip proven-zero column groups of the exact column pass.
     pub zero_columns: bool,
+    /// Keep only the low-frequency quarter of the coefficients.
+    pub low_frequencies: bool,
 }
 
 impl HevcForwardMode {
@@ -668,6 +674,7 @@ impl HevcForwardMode {
         Self {
             staging,
             zero_columns: false,
+            low_frequencies: false,
         }
     }
 }

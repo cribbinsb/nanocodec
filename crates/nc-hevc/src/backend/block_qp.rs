@@ -102,6 +102,15 @@ impl HevcBackend {
         block_qp.active = Some(qp);
     }
 
+    /// Whether the current CU is quantised finer than the frame (a block-QP
+    /// refinement, `nc_encoder` `reuse.rs`).
+    pub(super) fn refining_block(&self) -> bool {
+        self.block_qp
+            .as_ref()
+            .and_then(|block_qp| block_qp.active)
+            .is_some_and(|qp| qp < self.qp)
+    }
+
     /// Put the frame's quantisation back after a CU.
     pub(super) fn end_block_qp(&mut self) {
         let Some(block_qp) = self.block_qp.as_mut() else {

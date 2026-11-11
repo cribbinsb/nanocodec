@@ -25,6 +25,7 @@ fn forward(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRe
         HevcForwardMode {
             staging: HevcForwardStaging::Rows,
             zero_columns: true,
+            low_frequencies: false,
         },
     ];
     for pattern in 0..4 {

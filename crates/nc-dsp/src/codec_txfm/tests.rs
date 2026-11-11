@@ -1042,3 +1042,64 @@ fn hevc_exact_zero_columns_match_the_exact_forward() {
         }
     }
 }
+
+/// `low_frequencies` gives the full forward's low `N/2 x N/2` quarter and
+/// zeros elsewhere, unless the bound proves that quarter zero, and the same
+/// output on every ISA, for exact and staged rows.
+#[test]
+fn hevc_low_frequencies_keep_the_low_quarter() {
+    let [scalar, best] = dsps();
+    let mut rng = Rng(0x10f9_ee4e_2026_1111);
+    for log2 in [4, 5] {
+        let n = 1usize << log2;
+        let transform = HevcTransform::dct(log2).unwrap();
+        for staging in [HevcForwardStaging::Exact, HevcForwardStaging::Rows] {
+            let full_mode = HevcForwardMode {
+                zero_columns: true,
+                ..HevcForwardMode::staged(staging)
+            };
+            let low_mode = HevcForwardMode {
+                low_frequencies: true,
+                ..full_mode
+            };
+            for amplitude in [2, 8, 40, 255] {
+                let input: Vec<i16> = (0..n * n).map(|_| rng.next(amplitude) as i16).collect();
+                for limit in [0, 7, 31, 127, 511] {
+                    let mut full = vec![0; n * n];
+                    let full_survives = if staging == HevcForwardStaging::Exact {
+                        scalar.hevc_forward_unless_zero(transform, &input, n, limit, &mut full)
+                    } else {
+                        scalar.hevc_forward_staged_unless_zero(
+                            transform, &input, n, limit, full_mode, &mut full,
+                        )
+                    };
+                    let mut outputs = Vec::new();
+                    for dsp in [&scalar, &best] {
+                        let mut got = vec![0; n * n];
+                        let survives = dsp.hevc_forward_staged_unless_zero(
+                            transform, &input, n, limit, low_mode, &mut got,
+                        );
+                        // Proving the low quarter zero is easier than
+                        // proving the whole block zero.
+                        assert!(!survives || full_survives);
+                        if survives {
+                            for (i, (&g, &f)) in got.iter().zip(&full).enumerate() {
+                                let low = i / n < n / 2 && i % n < n / 2;
+                                // Inside the quarter the full forward's
+                                // zero-column skip may have zeroed a
+                                // coefficient within the limit.
+                                assert!(if low {
+                                    g == f || (f == 0 && g.unsigned_abs() <= limit)
+                                } else {
+                                    g == 0
+                                });
+                            }
+                        }
+                        outputs.push((survives, got));
+                    }
+                    assert_eq!(outputs[0], outputs[1]);
+                }
+            }
+        }
+    }
+}

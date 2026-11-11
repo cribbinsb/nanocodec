@@ -159,19 +159,22 @@ fn column_limit(second: Pass, limit: u32) -> u64 {
 /// Whether every coefficient of the exact column pass over the row-pass
 /// output `m` provably has magnitude <= `limit` (the column dot products'
 /// bound, directly or around each column's mean). Staged columns take the
-/// same decision: they approximate those coefficients. `sums` receives
-/// each column's absolute sum (the direct bound's input).
+/// same decision: they approximate those coefficients. Only the first
+/// `columns` columns are bounded (the others are not coded,
+/// [`HevcForwardMode::low_frequencies`]). `sums` receives each bounded
+/// column's absolute sum (the direct bound's input).
 #[inline(always)]
 pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
     m: &[i32],
     second: Pass,
     limit: u32,
+    columns: usize,
     sums: &mut [i32; N],
 ) -> bool {
     let lanes = V::LANES;
     let column_limit = column_limit(second, limit);
     let mut centers = [0i32; N];
-    for c0 in (0..N).step_by(lanes) {
+    for c0 in (0..columns).step_by(lanes) {
         let mut sum = V::splat(0);
         let mut signed = V::splat(0);
         for r in 0..N {
@@ -182,7 +185,10 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
         sum.store(&mut sums[c0..]);
         signed.round_shift(N.ilog2()).store(&mut centers[c0..]);
     }
-    if sums.iter().all(|&sum| sum as u64 <= column_limit) {
+    if sums[..columns]
+        .iter()
+        .all(|&sum| sum as u64 <= column_limit)
+    {
         return true;
     }
     // Centering raises bodycam/crowd zero hits from34.0%/46.7% to
@@ -190,9 +196,12 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
     // The DC row is64 throughout: its rounded column result is the
     // rounded mean above. Other rows sum to zero, so subtracting any
     // integer center leaves their exact dot products unchanged.
-    if centers.iter().all(|&dc| dc.unsigned_abs() <= limit) {
+    if centers[..columns]
+        .iter()
+        .all(|&dc| dc.unsigned_abs() <= limit)
+    {
         let mut centered = [0i32; N];
-        for c0 in (0..N).step_by(lanes) {
+        for c0 in (0..columns).step_by(lanes) {
             let center = V::load(&centers[c0..]);
             let mut sum = V::splat(0);
             for r in 0..N {
@@ -200,7 +209,10 @@ pub(crate) fn proven_zero<V: I32Lanes, const N: usize>(
             }
             sum.store(&mut centered[c0..]);
         }
-        if centered.iter().all(|&sum| sum as u64 <= column_limit) {
+        if centered[..columns]
+            .iter()
+            .all(|&sum| sum as u64 <= column_limit)
+        {
             return true;
         }
     }
@@ -256,18 +268,8 @@ where
     }
     // SAFETY: rows r0..r0 + LANES of `m` were written for every r0.
     let m = unsafe { written(&m, N * N) };
-    let staged_columns = mode.staging == HevcForwardStaging::RowsAndColumns;
     // SAFETY: every row of m was initialized above; ISA contract forwarded.
-    unsafe {
-        columns_bounded::<V, C, N>(
-            m,
-            second,
-            out,
-            zero_limit,
-            staged_columns,
-            mode.zero_columns,
-        )
-    }
+    unsafe { columns_bounded::<V, C, N>(m, second, out, zero_limit, mode) }
 }
 
 /// Columns per proven-zero group of `HevcForwardMode::zero_columns`: a
@@ -280,9 +282,11 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
     second: Pass,
     out: &mut [i32],
     zero_limit: Option<u32>,
-    staged: bool,
-    zero_columns: bool,
+    mode: HevcForwardMode,
 ) -> bool {
+    let staged = mode.staging == HevcForwardStaging::RowsAndColumns;
+    // The columns (horizontal frequencies) and rows (vertical) computed.
+    let kept = if mode.low_frequencies { N / 2 } else { N };
     let input_scale = if staged {
         column_input_scale(&m[..N * N])
     } else {
@@ -292,14 +296,14 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
     let mut sums = [0; N];
-    if zero_limit.is_some_and(|limit| proven_zero::<V, N>(m, second, limit, &mut sums)) {
+    if zero_limit.is_some_and(|limit| proven_zero::<V, N>(m, second, limit, kept, &mut sums)) {
         return false;
     }
     // Groups proven zero by the direct bound (`HevcForwardMode::
     // zero_columns`): on lowlight 360p hevc-fast 16x16 blocks past the
     // block bound, the upper eight columns in 57-85% (QP 36-42).
     let skip_limit = match zero_limit {
-        Some(limit) if zero_columns && !staged => column_limit(second, limit),
+        Some(limit) if mode.zero_columns && !staged => column_limit(second, limit),
         _ => 0,
     };
     let mut zero_group = [false; N];
@@ -310,7 +314,7 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
         *group = skip_limit > 0 && sums.iter().all(|&sum| sum as u64 <= skip_limit);
     }
     for c0 in (0..N).step_by(lanes) {
-        if zero_group[c0 / ZERO_COLUMN_GROUP] {
+        if c0 >= kept || zero_group[c0 / ZERO_COLUMN_GROUP] {
             for v in 0..N {
                 out[v * N + c0..v * N + c0 + lanes].fill(0);
             }
@@ -326,7 +330,11 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line, const N: usize>(
             second.apply(&mut y);
         }
         for (v, lane) in y.iter().enumerate() {
-            lane.store(&mut out[v * N + c0..]);
+            if v < kept {
+                lane.store(&mut out[v * N + c0..]);
+            } else {
+                out[v * N + c0..v * N + c0 + lanes].fill(0);
+            }
         }
     }
     true
@@ -718,10 +726,7 @@ pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2:
     out: &mut [i32],
     mode: HevcForwardMode,
 ) -> bool {
-    let (staged_columns, zero_columns) = (
-        mode.staging == HevcForwardStaging::RowsAndColumns,
-        mode.zero_columns,
-    );
+    let staged_columns = mode.staging == HevcForwardStaging::RowsAndColumns;
     let mut m = [MaybeUninit::<i32>::uninit(); MAX_AREA];
     // SAFETY: checked caller slices; this function shares the NEON contract.
     unsafe { crate::txfm::neon_forward::hevc_rows::<N>(residual, stride, &mut m[..N * N]) };
@@ -736,16 +741,19 @@ pub(crate) unsafe fn hevc_forward_neon_rows<T: Line, const N: usize, const LOG2:
                 second,
                 out,
                 Some(zero_limit),
-                false,
-                zero_columns,
+                mode,
             )
         };
     }
-    if proven_zero::<crate::simd::neon::I32x4, N>(m, second, zero_limit, &mut [0; N]) {
+    let kept = if mode.low_frequencies { N / 2 } else { N };
+    if proven_zero::<crate::simd::neon::I32x4, N>(m, second, zero_limit, kept, &mut [0; N]) {
         return false;
     }
     // SAFETY: checked output; this function shares the NEON contract.
     unsafe { crate::txfm::neon_forward::hevc_columns::<N>(m, second.shift, out) };
+    if mode.low_frequencies {
+        keep_low_frequencies::<N>(out);
+    }
     true
 }
 
@@ -771,14 +779,17 @@ pub(crate) unsafe fn hevc_forward_simd128_rows<T: Line, const N: usize, const LO
     let (_, second) = hevc_forward_passes(LOG2);
     // SAFETY: initialized block, supported ISA and checked output.
     unsafe {
-        columns_bounded::<crate::simd::simd128::I32x4, T, N>(
-            m,
-            second,
-            out,
-            Some(zero_limit),
-            mode.staging == HevcForwardStaging::RowsAndColumns,
-            mode.zero_columns,
-        )
+        columns_bounded::<crate::simd::simd128::I32x4, T, N>(m, second, out, Some(zero_limit), mode)
+    }
+}
+
+/// Zeroes all but the low `N/2 x N/2` coefficients of a row-major block
+/// ([`HevcForwardMode::low_frequencies`]).
+#[cfg(target_arch = "aarch64")]
+fn keep_low_frequencies<const N: usize>(out: &mut [i32]) {
+    for (v, row) in out[..N * N].as_chunks_mut::<N>().0.iter_mut().enumerate() {
+        let from = if v < N / 2 { N / 2 } else { 0 };
+        row[from..].fill(0);
     }
 }
 

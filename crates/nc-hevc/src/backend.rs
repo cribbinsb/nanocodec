@@ -279,11 +279,15 @@ fn still_skip_limit_scale(params: &HevcParams) -> f32 {
 /// rows (`hevc.fast_forward16`, `hevc.fast_forward32`) and, on top of the
 /// 32-point rows, columns (`hevc.fast_forward32_columns`); and whether the
 /// exact column pass skips proven-zero column groups
-/// (`hevc.forward_zero_columns`, [`HevcForwardMode::zero_columns`]).
+/// (`hevc.forward_zero_columns`, [`HevcForwardMode::zero_columns`]); and
+/// which sizes keep only their low frequencies on inter residuals
+/// (`hevc.partial_forward`, [`HevcForwardMode::low_frequencies`]).
 #[derive(Debug, Clone, Copy)]
 struct FastForward {
     mode16: HevcForwardMode,
     mode32: HevcForwardMode,
+    partial16: bool,
+    partial32: bool,
 }
 
 impl FastForward {
@@ -292,6 +296,7 @@ impl FastForward {
         let mode = |staging| HevcForwardMode {
             staging,
             zero_columns,
+            low_frequencies: false,
         };
         Self {
             // No 16-point column lever: see `fast_forward32_columns`.
@@ -300,6 +305,8 @@ impl FastForward {
                 params.fast_forward32,
                 params.fast_forward32_columns,
             )),
+            partial16: params.partial_forward >= 1.5,
+            partial32: params.partial_forward >= 0.5,
         }
     }
 
@@ -312,12 +319,17 @@ impl FastForward {
         }
     }
 
-    /// The mode of an `n`-point forward.
-    fn mode(self, n: usize) -> HevcForwardMode {
-        match n {
-            16 => self.mode16,
-            32 => self.mode32,
-            _ => HevcForwardMode::EXACT,
+    /// The mode of an `n`-point forward; `partial` allows the low-frequency
+    /// one.
+    fn mode(self, n: usize, partial: bool) -> HevcForwardMode {
+        let (mode, sized_partial) = match n {
+            16 => (self.mode16, self.partial16),
+            32 => (self.mode32, self.partial32),
+            _ => return HevcForwardMode::EXACT,
+        };
+        HevcForwardMode {
+            low_frequencies: partial && sized_partial,
+            ..mode
         }
     }
 }
@@ -684,6 +696,14 @@ nc_encoder::param_group! {
         // QP 42 -1.0% Default / -1.7% Fast (x86), Jetson Fast -0.9..-1.8%.
         forward_zero_columns: 1.0, [0.0, 1.0],
             "encoder-only: zero proven-zero column groups of the staged-row forward instead of computing them",
+        // SVT-AV1's partial-frequency forward (`av1.partial_forward`) for
+        // inter residuals: only the low quarter of the coefficients is
+        // computed and coded; block-QP refinements keep every frequency
+        // (static_recovery.rs: hevc-faster's static half stayed 8 dB short
+        // after a starved key without that exception). Off in Default and
+        // Fast.
+        partial_forward: 0.0, [0.0, 2.0],
+            "inter residuals keep only their low-frequency quarter: 1 32x32 transforms, 2 also 16x16 (faster, loses fine detail)",
         // Optional0.03: three native150f paired rounds save1.52% lowlight,
         // 3.83% MEVA and5.76% crowd CPU. Same three TRAIN4-QP curves cost
         // Full21 TRAIN PSNR/V1 BD+1.525%/+1.161%; held-out+.771%/+.011%.
@@ -1844,13 +1864,17 @@ impl HevcBackend {
     fn forward_residual(
         &self,
         transform: HevcTransform,
+        intra: bool,
         residual: &[i16],
         limit: u32,
         out: &mut [i32],
     ) -> bool {
         let n = transform.side();
-        let mode = self.fast_forward.mode(n);
-        if mode.staging != HevcForwardStaging::Exact {
+        // Intra residuals and block-QP refinements (the reuse term restoring
+        // the detail a degraded reference lost) keep every frequency.
+        let partial = !intra && !self.refining_block();
+        let mode = self.fast_forward.mode(n, partial);
+        if mode.staging != HevcForwardStaging::Exact || mode.low_frequencies {
             self.dsp
                 .hevc_forward_staged_unless_zero(transform, residual, n, limit, mode, out)
         } else if n >= 16 {
@@ -1925,6 +1949,7 @@ impl HevcBackend {
             // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
             let transformed = self.forward_residual(
                 transform,
+                intra,
                 residual,
                 quantization.column_zero_limit,
                 &mut coeffs[..n * n],
