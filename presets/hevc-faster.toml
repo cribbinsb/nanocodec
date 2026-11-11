@@ -56,3 +56,11 @@ decision.subpel_quarter_needs_half_move = 1
 # Inter rounding offset 85/512 (HM's; Fast 128): -0.5 alone, -1.7 in the
 # bundle, at no measurable time.
 hevc.inter_rounding = 85
+# Round 2 (hevc-faster2 agent, 2026-11-11), against round 1 on the pool's
+# L1 draw (24 clips) / Jetson CPU (CBR 600, chart clips) / x86 instructions:
+# Luma transforms at most 16x16 (+3.9 / -4.8%, both levers together
+# -7.0%).
+hevc.max_transform_log2 = 4
+# Non-base frames of the QP cadence skip inter residuals below 4x the zero
+# bound (-0.3 / -1.9%: free).
+nonbase.hevc.pre_transform_zero_scale = 4
