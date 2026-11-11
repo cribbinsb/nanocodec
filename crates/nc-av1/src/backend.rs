@@ -1571,7 +1571,10 @@ impl Av1Backend {
 
     fn forward_policy(&self, coding: bool) -> ForwardPolicy {
         let scope = if coding { 1.5 } else { 0.5 };
-        let applies = self.params.partial_forward >= scope;
+        // A block quantised finer than the frame is being refined (the
+        // reuse term restoring detail a degraded reference lost): the
+        // high frequencies the approximation drops are what it is for.
+        let applies = self.params.partial_forward >= scope && !self.refining_block();
         ForwardPolicy {
             large: applies,
             medium: applies && self.frame_q_idx as f32 >= self.params.partial_forward16_min_q,
@@ -1612,9 +1615,13 @@ impl Av1Backend {
     }
 
     /// This frame's `TxMode`: inter frames signal transform sizes with
-    /// `av1.inter_tx_split`, and always in the syntax stress test.
+    /// `av1.inter_tx_split`, and always in the syntax stress test. Without
+    /// the split search they still do when blocks may be refined
+    /// (`delta_q_present`): a refined 64x64 block needs four 32x32
+    /// transforms (see [`Self::refined_tx_split`]).
     fn frame_tx_mode(&self) -> TxMode {
-        let select = self.params.inter_tx_split >= 0.5 || self.random.is_some();
+        let select =
+            self.params.inter_tx_split >= 0.5 || self.random.is_some() || self.delta_q.present();
         if self.kind == FrameKind::Inter && select {
             TxMode::Select
         } else {
@@ -1781,6 +1788,12 @@ impl Av1Backend {
         self.chroma_steps = QuantSteps::for_qindex(
             (q_idx as i32 + self.chroma_delta_q()).clamp(0, QINDEX_MAX as i32) as u32,
         );
+    }
+
+    /// Whether the current block is quantised finer than the frame (a
+    /// block-QP refinement, `nc_encoder` `reuse.rs`).
+    fn refining_block(&self) -> bool {
+        self.block_q_idx < self.frame_q_idx
     }
 
     /// [`Self::set_block_qindex`] where `q_idx` differs from the current
@@ -2078,6 +2091,35 @@ impl Av1Backend {
             })
     }
 
+    /// The transform split of a block when the split search is off: a
+    /// refined 64x64 block codes four 32x32 transforms, because the 64x64
+    /// transform codes only its low 32x32 frequencies (AV1 §7.13.3) and
+    /// cannot restore the detail the refinement is for (a still region
+    /// copied from a starved key stayed 9 dB short for good:
+    /// `nc-cli/tests/static_recovery.rs`).
+    fn refined_tx_split(&self, block: &Block) -> TxSplit {
+        if self.refining_block() && block.log2_size() == CEILING_SPLIT_LOG2 {
+            TxSplit {
+                split: true,
+                quadrants: [false; 4],
+            }
+        } else {
+            TxSplit::NONE
+        }
+    }
+
+    /// A split decided without the search: the stress test's draw, the
+    /// refined-block rule when the search is off, the ceiling split.
+    fn decided_tx_split(&mut self, block: &Block) -> Option<TxSplit> {
+        if let Some(random) = self.random.as_mut() {
+            return Some(random.tx_split());
+        }
+        if self.params.inter_tx_split < 0.5 {
+            return Some(self.refined_tx_split(block));
+        }
+        self.split_past_ceiling(block)
+    }
+
     fn choose_tx_split(
         &mut self,
         block: &Block,
@@ -2088,10 +2130,7 @@ impl Av1Backend {
         if self.tx_mode != TxMode::Select || block.log2_size() < MIN_TX_SPLIT_LOG2 {
             return TxSplit::NONE;
         }
-        if let Some(random) = self.random.as_mut() {
-            return random.tx_split();
-        }
-        if let Some(split) = self.split_past_ceiling(block) {
+        if let Some(split) = self.decided_tx_split(block) {
             return split;
         }
         let n = block.size();

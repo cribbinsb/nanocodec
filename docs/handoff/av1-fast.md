@@ -379,3 +379,33 @@ The CDEF search (one luma trial pass plus `Units::of`) is a small part of
 CDEF; the apply filter passes dominate and cannot be skipped without
 quality loss. Fast's remaining CDEF cost is a kernel (SIMD) problem, not a
 parameter one.
+
+## Static recovery fix (av1-faster agent, 2026-11-11)
+
+`tests/static_recovery.rs` now also runs av1-fast. Before this fix,
+av1-fast never recovered from a starved key: the static half stayed at
+32.6 dB against 41.9 steady for the rest of the stream (Default: 43.8 after
+the key). Bisecting each av1-fast line on top of Default found one cause,
+`av1.inter_tx_split` 0. Under TX_MODE_LARGEST a refined 64x64 block codes a
+64x64 transform, which keeps only the low 32x32 frequencies (AV1 §7.13.3),
+so the reuse term's finer step could not restore the detail. A second cause
+appears with `av1.partial_forward` 2 (the av1-faster lever), which drops the
+high frequencies of 32x32 and 64x64 residuals.
+
+Fix (nc-av1): a block quantised finer than the frame (`refining_block`)
+gets the full forward transform. When the split search is off, frames with
+`delta_q_present` signal TX_MODE_SELECT, and only refined 64x64 blocks split
+into four 32x32 transforms. av1-fast now recovers to 43.0 dB.
+
+Cost: Default streams are identical (crowd_mot17_09, static_cam22,
+bodycam_bc1; 150 f, CBR 600). av1-fast with nothing to refine
+(`persist.reuse` 0) gives identical streams and -0.02% x86 instructions.
+With the reuse term on, x86 instructions rise +1.6% on crowd_mot17_09,
++1.5% on static_cam22 and +2.0% on lowlight_city_night: the refinement now
+codes the detail it asks for. J_real vs before (k 0, same params):
+proxy-6, 150 f: -0.7% (PSNR-YUV -0.7, VMAF v1 -0.1, MS-SSIM -1.3,
+worst-1% PSNR-Y -0.6), no guard; VAL-proxy-5, 150 f, full gate: -2.9%
+(PSNR-YUV -3.3, VMAF v1 -1.2, MS-SSIM -4.6; bodycam_airport -14.0%,
+static_otw_homes390 +2.2%), no guard. Jetson (CBR 600, chart clips, three
+interleaved runs): av1-fast 17.96 -> 17.98 -> 17.96 ms per frame (base / fix
+/ base), and with `persist.reuse` 0, 17.38 / 17.35 / 17.39.
