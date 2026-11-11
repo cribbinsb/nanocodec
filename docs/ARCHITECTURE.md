@@ -261,9 +261,11 @@ real cost check only where it matters.
     (VP9 `delta_q_uv`) whose step is nearest the target.
   - *Status:* `chroma.policy` (engine default 0) switches it on, at
     `chroma.offset` -1 (1 QP finer than the curve above at every rate, which
-    measured better than 0 in every codec). **AV1 Default uses it**
-    (`DEFAULT_PARAMS`; TRAIN J_real -0.0%, VAL -1.4%). The other codecs keep
-    their own chroma settings for now: every one of them codes chroma finer
+    measured better than 0 in every codec). It is off in every codec: AV1
+    Default used it (TRAIN J_real -0.0%, VAL -1.4%) until it was turned off
+    2026-11-11 by owner decision (on the new score, PSNR-YUV, VMAF v1,
+    MS-SSIM in equal thirds, +1.2% to +2.4% worse with a class guard
+    tripped). The codecs keep their own chroma settings: every one of them codes chroma finer
     than its reference encoder (0.2-3 dB more chroma PSNR over luma at 720p
     CBR 600) because J_real's PSNR-YUV term (6:1:1) rewards cheap chroma, and
     moving to the policy trades PSNR-YUV (3-6 % worse) for VMAF NEG and

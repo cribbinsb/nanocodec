@@ -73,8 +73,8 @@ decision.codec_subpel_seed_lambdas = 0.1
 decision.subpel_walk = 2
 decision.subpel_walk_max_noise_sigma = 1
 av1.chroma_delta_q = -24
-# Fast keeps its own chroma offset, not the engine chroma policy the AV1
-# Default takes: policy (offset -1) vs this Fast, staged TRAIN J_real k 0.6:
+# Fast keeps its own chroma offset, not the engine chroma policy (which the
+# AV1 Default also left 2026-11-11): policy (offset -1) vs this Fast, staged TRAIN J_real k 0.6:
 # +0.3% (dCPU 0; x86 instructions +0.43% more), WORSE
 # (docs/handoff/chroma-policy.md).
 chroma.policy = 0

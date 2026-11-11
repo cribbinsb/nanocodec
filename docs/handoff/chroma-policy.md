@@ -99,6 +99,9 @@ CTC map everywhere) is better than 0 in every codec measured at both.
 ## Adopted
 
 - Engine `chroma.offset` default -1 (applies only where `chroma.policy` is 1).
+- **Turned off 2026-11-11 by owner decision** (AV1 Default back to `chroma.policy` 0, its own
+  chroma settings): on the new score (PSNR-YUV, VMAF v1, MS-SSIM, equal thirds) it is +1.2% to
+  +2.4% worse with a class guard tripped. The record of the earlier adoption follows.
 - **AV1 Default** takes the policy (`DEFAULT_PARAMS` `chroma.policy` 1): TRAIN -0.4% BETTER
   (pulse +0.11 dB), VAL (val-proxy-5, full gate) -1.8% BETTER (pulse -0.01 dB), x86
   instructions +0.84% (J about -0.3 at k 0.1). Long GOP (900 f, one key, CBR 300, full
