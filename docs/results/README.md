@@ -27,7 +27,7 @@ second at 720p). Top: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano); botto
 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF v1 and
 MS-SSIM.
 
-<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a; AV1 Faster 062ac18b; AV1 Fast, VP9 Fast, AV2, AV2 Fast 0c9c1d94)</sub>
+<sub>Updated 2026-11-11, build 730e4e16 (H.264 rows d316e2d6 = landed 14fc126b; AV1 Default 730e4e16 + 843a2d4a; AV1 Faster f56b06d5; AV1 Fast, VP9 Fast, AV2, AV2 Fast 0c9c1d94; PC fps of AV1 Faster, VP9 Fast and AV2 Fast timed on a loaded PC)</sub>
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
@@ -38,7 +38,7 @@ MS-SSIM.
 | HEVC | Fast | −44.3% | 70 | 143 | −11.4% vs x265 `superfast`; +12.6% vs HEVC Default |
 | AV1 | Default | −52.3% | 37 | 81 | −30.4% vs SVT-AV1 M12 `--rtc`; −11.4% vs SVT-AV1 M8 |
 | AV1 | Fast | −45.5% | 59 | 114 | −18.0% vs SVT-AV1 M12 `--rtc`; +17.9% vs AV1 Default |
-| AV1 | Faster | −37.9% | 70 | 154 | −4.0% vs SVT-AV1 M12 `--rtc`; +17.9% vs AV1 Fast |
+| AV1 | Faster | −41.8% | 73 | 156 | −11.4% vs SVT-AV1 M12 `--rtc`; +8.9% vs AV1 Fast |
 | VP9 | Default | −46.3% | 33 | 70 | −42.8% vs libvpx realtime (cpu-used 7) |
 | VP9 | Fast | −43.0% | 46 | 107 | −39.0% vs libvpx realtime (cpu-used 9); +7.9% vs VP9 Default |
 | AV2 | Default | −52.2% | 29 | 67 | −0.5% vs our AV1; −12.6% vs SVT-AV1 M8 |
@@ -55,7 +55,7 @@ as fast on the Jetson.
 
 **Builds (refresh of 2026-11-11, new score: PSNR-YUV, VMAF v1, MS-SSIM in equal thirds).** Frozen build 730e4e16
 for HEVC, VP9 Default and VVC; AV1 Fast, VP9 Fast, AV2 and AV2 Fast at 0c9c1d94. AV1 Default: 730e4e16 + 843a2d4a (engine chroma policy off). AV1 Faster:
-062ac18b (`--preset av1-faster`). H.264 rows (all
+f56b06d5 (`--preset av1-faster`). H.264 rows (all
 three presets) measured at d316e2d6, stream-identical to landed 14fc126b (gated temporal layers in Default, static
 recovery under layers), with its `h264-fast` / `h264-faster` presets. Reference encoders' points and timings are
 from the earlier sessions, re-scored on the new score. PC fps: our points re-timed that night, scaled to the
