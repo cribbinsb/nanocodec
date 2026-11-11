@@ -34,6 +34,7 @@ import datetime
 import hashlib
 import os
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .clips import Clip, load_clipset
@@ -67,8 +68,10 @@ def stratum(clip: Clip) -> str:
     return next(name for name, classes in STRATA.items() if clip.content_class in classes)
 
 
-def load_pool(paths: Paths) -> list[Clip]:
-    """Every pool clip (see the module docstring), by name."""
+def load_pool(paths: Paths, usable: Callable[[Clip], bool] = lambda clip: True) -> list[Clip]:
+    """Every pool clip (see the module docstring) that is `usable`, by name.
+
+    The screens pass "has enough ladder rungs under its 50% cap for a BD"."""
     sealed_families, chosen = set(), {}
     sets = {name: load_clipset(paths.clips / f"{name}.json", paths.data_root).clips
             for name in (*POOL_SETS, *SEALED_SETS) if (paths.clips / f"{name}.json").exists()}
@@ -78,7 +81,8 @@ def load_pool(paths: Paths) -> list[Clip]:
     for name in POOL_SETS:
         for clip in sets.get(name, ()):
             if clip.split == SEALED_SPLIT or clip.clean_reference is not None or \
-                    clip.family in sealed_families or not _in_strata(clip):
+                    clip.family in sealed_families or not _in_strata(clip) or \
+                    not usable(clip):
                 continue
             chosen.setdefault(clip.name, clip)
     return sorted(chosen.values(), key=lambda c: c.name)

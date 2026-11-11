@@ -31,15 +31,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import interval, jreal, pool
-from .cbr import Family
+from .cbr import Family, clip_targets
+from .clips import Clip
 from .codecs import Codec
 from .config import Paths, load_paths
 from .encoders.nanocodec import read_preset
 from .gatepolicy import EVALUATION_GATE, GatePolicy
-from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, Runner, Track, add_periodic_pulse,
+from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, LADDER_KBPS, Runner, Track, add_periodic_pulse,
                       one_per_class, param_args, run_step)
 from .stages import ALL_FOUR, OUTER_THREE, Stage
 
@@ -50,18 +52,24 @@ GPU_SLOTS_ENV = "NC_GPU_SLOTS"
 FINAL_POOLED = (pool.ADOPT, pool.FINAL)
 
 
+def usable(clip: Clip) -> bool:
+    """Enough ladder rungs under the clip's 50% cap for a BD-rate."""
+    return len(clip_targets(clip, LADDER_KBPS)) >= jreal.BD_MIN_POINTS
+
+
 def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         args: argparse.Namespace, levels: tuple[str, ...] | None = None) -> dict:
     """Run the levels in order, stopping at a confident loss; the result fields."""
     levels = levels or pool.LEVELS[:args.max_level]
     frames = int(args.frames)
-    draw = pool.draw(pool.load_pool(paths), pool.rotation_key(args.rotation), frames)
+    draw = pool.draw(pool.load_pool(paths, usable), pool.rotation_key(args.rotation), frames)
     print(f"pool draw {draw.key}: " + ", ".join(
         f"{level} {len(draw.levels[level])} clips" for level in levels), flush=True)
     stages, per_level = [], {}
     for level in levels:
         if level == pool.FINAL:
             os.environ.setdefault(GPU_SLOTS_ENV, str(FINAL_GPU_SLOTS))
+        started = time.monotonic()
         track = Track(level, draw.levels[level], None, [])
         stage = Stage(level, None, RUNGS[level], 0.0)
         run_step(runner, families, [(track, stage)], frames, True, args, early_stop=False)
@@ -78,12 +86,13 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         stats = interval.interval(rows, args.dcpu, args.k)
         result["interval"] = stats
         result["decision"] = interval.decide(stats, final=level == pool.FINAL)
+        wall = time.monotonic() - started
         per_level[level] = {"decision": result["decision"], **stats,
-                            "guards": result["verdict"]["guards"]}
+                            "guards": result["verdict"]["guards"], "wall_seconds": round(wall)}
         stages.append(result)
         print(f"{level}: {interval.describe(stats)}"
               + (" (L2+L3 pooled)" if level == pool.FINAL else "")
-              + f" -> {result['decision'].upper()}"
+              + f" -> {result['decision'].upper()} ({wall / 60:.1f} min)"
               + (f"; guards (judge): {'; '.join(result['verdict']['guards'])}"
                  if result["verdict"]["guards"] else ""), flush=True)
         if result["decision"] == interval.WORSE:

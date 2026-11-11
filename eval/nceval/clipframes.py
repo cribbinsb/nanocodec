@@ -114,7 +114,7 @@ class ClipFrames:
                 self._decode()
             else:
                 self._read_raw()
-            if len(self._frames) != self.frames:
+            if len(self._frames) != self.frames and not self._closed:  # closed: cut short
                 raise RuntimeError(f"{self.clip.name}: got {len(self._frames)} frames from "
                                    f"{self.clip.start_frame}, wanted {self.frames}")
         except BaseException as error:  # reported by close(); readers see EOF
