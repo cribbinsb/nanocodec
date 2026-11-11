@@ -562,8 +562,41 @@ k 0.6, dCPU +0.04%):**
   +0.4%, static_cam22 +0.7% (flat: the gate's own measurements); not
   measured on the Jetson.
 
-**Status:** adopted into h264-faster (2026-11-11). Not yet tried on the
-other Fast presets. Earlier lead on the key pulse (key floor from the
+**Status:** adopted into h264-faster (2026-11-11, 8390b8ae).
+
+**Other Fast presets** (same gate plus the engine disposable-frame levers,
+`decision.nonbase_disposable_only`, `nonbase.decision.subpel_half_only`,
+`nonbase.analysis.window_half_width` 1, `nonbase.decision.intra_gate_variance`
+1024, `nonbase.analysis.hme_from_seed`; H.264 also `nonbase.h264.deblock_inter`
+0 and `nonbase.h264.inter_zero_luma_scale` 3; J_real k 0.6 quality only, the
+proxy-6 clips at 150 frames, `work/layer-gate/{av1fast,hevcfast,h264fast}-p6.log`):
+
+| preset | J_real | crowd | pan | guards |
+|---|---:|---:|---:|---|
+| av1-fast | -0.4% | +3.4 | -3.5 | crowd quality, worst-1% (WORSE) |
+| hevc-fast | +2.3% | +8.2 | +3.2 | crowd, pan, worst-1% (WORSE) |
+| h264-fast | -3.5% | -5.4 | -6.2 | none (BETTER, pulse +0.11 dB) |
+
+The richer codecs lose where H.264 gains (crowd_mot20_02 +10.5% AV1,
++14.5% HEVC; pan_jaad_0117 +11% HEVC): their flat Fast streams already
+code the base well, and the coarse disposable frames cost more than the
+better-funded T0 returns. Not tried: vp9-fast, vvc-fast, av2-fast.
+
+**h264-fast, not adopted (long GOP).** Same binary, full gate, k 0.6, x86
+dCPU -0.4% (90 f CBR 600: crowd_mot17_09 -2.1%, bodycam_bc1 +0.4%,
+static_cam22 +0.5%): TRAIN 18 clips J_real -7.0% (quality only), no guard,
+pulse +0.06 dB; VAL 11 clips -5.9%, no guard, pulse -0.14 dB
+(static_otw_homes390 +3.2% the only loser; `work/layer-gate/h264fast-{train,val}.log`).
+But on 900-frame single-key runs (CBR 600, PSNR-YUV per third) it decays
+where h264-faster does not: long_crowd_mot20_02 -0.05 / -0.21 / -0.26 dB,
+long_pan_bdd_00c12bd0 -0.10 / -0.15 / -0.16 (h264-faster: +0.22 / 0.00 /
+-0.08 and +0.02 / +0.19 / 0.00). The 150-frame screens do not see the
+steady state. Lead: h264-fast's wider window and quarter-sample search
+make its flat P frames good enough that the coarse T2 frames cost more
+than the better T0 returns over time (an untested guess); next probe the
+layers alone (no disposable cuts) and the CBR step ratios on the long-GOP
+run first, before any screen. Bundle and driver:
+`work/layer-gate/gate_h264.toml`, `scr2.sh`, `longgop.py`. Earlier lead on the key pulse (key floor from the
 layer ladder's level quantizer, `RateControl::key_step_floor`) not needed
 at +0.13 dB.
 
