@@ -123,6 +123,14 @@ reconstruction).
   coded frame. At fixed QP the stream is byte for byte the one for the
   input without the repeats (`frame_hold.rs`, all six codecs); under CBR it
   differs only by that spreading (sizes within 5% in the test).
+- **Recurrence (2026-11-11, held-out fix).** A repeat is held only if
+  another came at most `hold.recur_frames` (8) inputs before it. Many clips
+  duplicate their first frame; holding that repeat after the first key
+  shifts rate control and lost AV1 J_real on five of six held-out
+  `broad_independent_v1` clips with one (`cevo_indoor_night` 6.3%,
+  `nyc_crowd` 3.8%). Repeat sources lose only their first hold
+  (`cevo_outdoor_crowd`, every 4th frame: +0.4% vs +2.8% with hold off).
+  AV1 pool levels: L1 -0.04%, L2 -0.03%, L3 -0.08% [-0.20, +0.04] BETTER.
   - History: the first version gave the next frame an interval covering
     the held one; after an exact repeat following the first key,
     `bodycam_antare_0815` coded that frame at QP 27 instead of 30. Plain

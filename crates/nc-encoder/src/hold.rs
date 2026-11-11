@@ -40,6 +40,16 @@
 //!
 //! A frame is held whole or not at all.
 //!
+//! **Recurrence.** Only a repeat source is held: a repeat counts when another
+//! came at most `hold.recur_frames` input frames before it, so the first
+//! repeat of a run is coded and an isolated one always is. Coding a repeat
+//! costs a near-empty frame; holding one shifts rate control (its interval's
+//! budget moves to the frames after it). Clips often duplicate their first
+//! frame: holding that repeat right after the first key lost 0.6-6.3%
+//! `J_real` on five of six such held-out clips (AV1, `broad_independent_v1`:
+//! `cevo_indoor_night` -6.3%, `nyc_crowd` -3.8%), while the gains on repeat
+//! sources (every 2nd or 4th frame) need every repeat after the first.
+//!
 //! **Refinement.** When the last key or high-quality frame (base layer,
 //! cadence base) was coded much coarser than the current inter level (a
 //! starved key, a rate dip), a frame is coded even if nothing moved: the
@@ -65,8 +75,9 @@ pub fn holds_frames(config: &EncoderConfig) -> bool {
         && config.signal.timing != TimingSignal::Constant
 }
 
-/// When frames are held (`hold.*` parameters).
-#[derive(Debug, Clone, Copy)]
+/// When frames are held (`hold.*` parameters), and the input frames since
+/// the last repeat.
+#[derive(Debug, Clone)]
 pub(crate) struct FrameHold {
     /// Largest block SAD, as a fraction of the quantizer step.
     change: f64,
@@ -75,6 +86,11 @@ pub(crate) struct FrameHold {
     /// Largest ratio of the last key or high-quality frame's step to the
     /// current one.
     coarser_ratio: f64,
+    /// Most input frames from one repeat to the next for the second to be
+    /// held.
+    recur_frames: u32,
+    /// Input frames since the last repeat (`None` before the first).
+    since_repeat: Option<u32>,
 }
 
 /// What a frame is compared with: the last coded frame's pre-analysis, and
@@ -93,13 +109,27 @@ impl FrameHold {
             change: f64::from(params.change),
             max_block_sad: f64::from(params.max_mean_abs) * BLOCK_SAMPLES,
             coarser_ratio: f64::from(params.refine_octaves).exp2(),
+            // The range [0, 64] makes the cast exact.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            recur_frames: params.recur_frames.round() as u32,
+            since_repeat: None,
         })
     }
 
-    /// Whether the frame with pre-analysis `next` may be shown as the last
-    /// coded frame. `step` is the current inter level's quantizer step,
-    /// `last_step` the last key or high-quality frame's (sample units).
-    pub fn holds(
+    /// Whether to hold an input frame that is (`repeat`) or is not a repeat
+    /// of the last coded picture ([`Self::repeats`]): only a repeat that
+    /// recurs (module doc, "Recurrence"). Call once per input frame.
+    pub fn holds(&mut self, repeat: bool) -> bool {
+        let since = self.since_repeat.map(|n| n.saturating_add(1));
+        self.since_repeat = if repeat { Some(0) } else { since };
+        repeat && since.is_some_and(|n| n <= self.recur_frames)
+    }
+
+    /// Whether the frame with pre-analysis `next` repeats the last coded
+    /// frame: showing that frame instead would not change the picture.
+    /// `step` is the current inter level's quantizer step, `last_step` the
+    /// last key or high-quality frame's (sample units).
+    pub fn repeats(
         &self,
         next: &PreAnalysis,
         last: LastCoded<'_>,
@@ -189,7 +219,7 @@ mod tests {
                 pre: &last,
                 referenced: true,
             };
-            policy().holds(next, last, (step, step))
+            policy().repeats(next, last, (step, step))
         };
         assert!(against(&pre(&[(0, 100), (0, 200)]), 16.));
         assert!(against(&pre(&[(0, 100), (8, 200)]), 16.));
@@ -207,10 +237,28 @@ mod tests {
                 pre: &last,
                 referenced: false,
             };
-            policy().holds(next, last, (16., 16.))
+            policy().repeats(next, last, (16., 16.))
         };
         assert!(other(&pre(&[(500, 100), (500, 200)])));
         assert!(!other(&pre(&[(0, 100), (0, 201)])));
+    }
+
+    #[test]
+    fn only_recurring_repeats_hold() {
+        let mut hold = policy();
+        // An isolated repeat (a duplicated first frame) is coded.
+        assert!(!hold.holds(true));
+        for _ in 0..8 {
+            assert!(!hold.holds(false));
+        }
+        assert!(!hold.holds(true));
+        // A repeat within `recur_frames` inputs of the last one is held.
+        for _ in 0..7 {
+            assert!(!hold.holds(false));
+        }
+        assert!(hold.holds(true));
+        assert!(!hold.holds(false));
+        assert!(hold.holds(true));
     }
 
     #[test]
@@ -220,7 +268,7 @@ mod tests {
             pre: &same,
             referenced: true,
         };
-        assert!(policy().holds(&same, last, (10., 20.)));
-        assert!(!policy().holds(&same, last, (10., 20.5)));
+        assert!(policy().repeats(&same, last, (10., 20.)));
+        assert!(!policy().repeats(&same, last, (10., 20.5)));
     }
 }

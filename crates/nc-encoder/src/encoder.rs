@@ -1610,7 +1610,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.reuse_sample_step(),
             self.sample_step(self.last_quantizer),
         );
-        let (Some(hold), Some(analyzer)) = (self.hold.as_ref(), self.analyzer.as_mut()) else {
+        let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.analyzer.as_mut()) else {
             return false;
         };
         if analyzer.analysis().is_none() {
@@ -1619,16 +1619,17 @@ impl<B: CodecBackend> Encoder<B> {
         // The frame's analysis reuses this pre-analysis if it is coded.
         analyzer.pre_analyze_next(link);
         let referenced = analyzer.references_last(link);
-        match (analyzer.next_pre(), analyzer.analysis()) {
+        let repeat = match (analyzer.next_pre(), analyzer.analysis()) {
             (Some(next), Some(last)) => {
                 let last = LastCoded {
                     pre: &last.pre,
                     referenced,
                 };
-                hold.holds(next, last, steps)
+                hold.repeats(next, last, steps)
             }
             _ => false,
-        }
+        };
+        hold.holds(repeat)
     }
 
     /// Hold the last picture instead of coding a frame: only time passes,

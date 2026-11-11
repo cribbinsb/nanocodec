@@ -775,6 +775,8 @@ param_group! {
             "largest SAD of any 8x8 luma block against the last coded frame's source, as a fraction of the current quantizer step, at which a frame is held (flat chains): at 0.5 no transform coefficient of the change reaches half a step; 0 holds exact repeats only",
         max_mean_abs: 1.0, [0.0, 16.0],
             "largest mean absolute change per sample of any 8x8 luma block at which a frame is held, whatever the quantizer: a coarse step must not hide real motion; 1 keeps holds to exact and near-exact (recompressed) repeats",
+        recur_frames: 8.0, [0.0, 64.0],
+            "a repeat is held only if another repeat came at most this many input frames before it (a repeat source); an isolated repeat (a duplicated first frame, one stall) is coded: it costs a near-empty frame, while holding it shifts rate control (held-out AV1 `J_real` -0.6..-6.3% when coded); 0 holds no frame",
         refine_octaves: 1.0, [0.0, 8.0],
             "octaves the last coded frame's step may exceed the current inter level's for a hold: a coarser last frame (a starved key) is coded so the encoder can refine it",
     }

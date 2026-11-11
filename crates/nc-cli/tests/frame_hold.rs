@@ -1,11 +1,13 @@
 //! Frame hold (`nc-encoder` `hold.rs`): repeated input frames are not coded
 //! and take no place in the stream, so at fixed QP an input with every frame
 //! repeated codes byte for byte as the input without the repeats, given the
-//! same capture times. Under CBR rate control spreads each held interval's
-//! bits over the next frames, where the input without repeats gives the
-//! whole interval to one frame, so the streams differ: there every repeat is
-//! held and both spend the same within `CBR_RATE_SPREAD`. Every codec, with
-//! the codec defaults (H.264: adaptive layers).
+//! same capture times. The first repeat is coded (only a recurring repeat is
+//! held), so both inputs give the first frame twice. Under CBR rate control
+//! spreads each held interval's bits over the next frames, where the input
+//! without repeats gives the whole interval to one frame, so the streams
+//! differ: there every later repeat is held and both spend the same within
+//! `CBR_RATE_SPREAD`. Every codec, with the codec defaults (H.264: adaptive
+//! layers).
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{
     Codec, CodecBackend, Encoder, EncoderConfig, FrameRate, ParamOverrides, RateControlConfig,
@@ -42,9 +44,10 @@ fn frame(index: usize) -> Picture {
     picture
 }
 
-/// The coded units of the source frames, each given `copies` times (1 or 2)
-/// at [`FRAME_US`] intervals, and how many inputs were held.
-fn encode<B: CodecBackend>(codec: Codec, cbr: bool, copies: usize) -> (Vec<Vec<u8>>, usize) {
+/// The coded units of the source frames, each given twice (`repeated`, and
+/// always the first) or once at [`FRAME_US`] intervals, and how many inputs
+/// were held.
+fn encode<B: CodecBackend>(codec: Codec, cbr: bool, repeated: bool) -> (Vec<Vec<u8>>, usize) {
     let quantizer = match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => 140,
         Codec::Vvc => 34,
@@ -84,6 +87,7 @@ fn encode<B: CodecBackend>(codec: Codec, cbr: bool, copies: usize) -> (Vec<Vec<u
     let (mut units, mut held) = (Vec::new(), 0);
     for index in 0..FRAMES {
         let source = frame(index);
+        let copies = if repeated || index == 0 { 2 } else { 1 };
         for copy in 0..copies {
             let time = (2 * index + copy) as i64 * FRAME_US;
             let coded = encoder.encode_at(&source, time);
@@ -100,9 +104,9 @@ fn encode<B: CodecBackend>(codec: Codec, cbr: bool, copies: usize) -> (Vec<Vec<u
 
 fn check<B: CodecBackend>(codec: Codec) {
     for cbr in [false, true] {
-        let (once, none) = encode::<B>(codec, cbr, 1);
-        let (twice, held) = encode::<B>(codec, cbr, 2);
-        assert_eq!((none, held), (0, FRAMES), "{codec:?} cbr {cbr}");
+        let (once, none) = encode::<B>(codec, cbr, false);
+        let (twice, held) = encode::<B>(codec, cbr, true);
+        assert_eq!((none, held), (0, FRAMES - 1), "{codec:?} cbr {cbr}");
         if cbr {
             let bytes = |units: &[Vec<u8>]| units.iter().map(Vec::len).sum::<usize>() as f64;
             let spread = (bytes(&twice) / bytes(&once) - 1.).abs();

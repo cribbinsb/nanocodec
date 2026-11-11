@@ -41,8 +41,11 @@ nothing; on TRAIN only `bodycam_antare_0815` and `bodycam_bc1` hold one
 exact repeat each. Their PSNR-YUV and VMAF v1 BD stay within ±1.5%; the
 screen's J_real there (+0.4..+3.3%) is the MS-SSIM subsampling trap in the
 handoff (every 4th frame, shifted against the cadence by the hold). Detector
-cost: none (it reads the frame's pre-analysis, which analysis reuses). The
-browser demo shows a held frame as a repeat. See
+cost: none (it reads the frame's pre-analysis, which analysis reuses). Only
+a *recurring* repeat is held (another within `hold.recur_frames` = 8 inputs):
+an isolated one, typically a clip's duplicated first frame, is coded, since
+holding it after the first key cost held-out AV1 up to 6% J_real
+(`cevo_indoor_night`). The browser demo shows a held frame as a repeat. See
 [realuse handoff](handoff/realuse.md#frame-hold-landed-2026-11-11-default-on).
 
 **Periodic-key collapse fixed (2026-11-10):** static regions no longer drop

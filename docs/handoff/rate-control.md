@@ -985,3 +985,20 @@ at90,peak2x/buffer1s,forcedkey125. Overall H264/HEVC/AV1 rates374.004/373.896/
 bodycam prefix looped twice, not the original browser test's input identity.
 Evidence `work/overnight/cdef-agent/realtime-ratecontrol/round3-planned-key/`
 and `dynamic-r3/`. No GPU/browser automation used for these checks.
+
+### Open: reuse-term tracking on held-out static clips (2026-11-11)
+
+d6388d23 (copies keep their error) lost AV1 Default J_real on held-out
+static clips (`broad_independent_v1`, 8 clips vs its parent: +2.8%;
+`otw_natural_noise` +9%, `meva_admin` +7.5%, `meva_bus_detail` +6%).
+Restoring the full measurement (every still cell every frame, copies
+measured; branch `heldout-fix-reuse-full`, params `persist.reuse_period`
+/ `persist.reuse_copies`) won on those clips (AV1 -2.2%, H.264 -0.9%,
+HEVC +0.2%) but not on the pool: L3 +0.22% [-0.09, +0.59] AMBIGUOUS, with
+the same source moving both ways (`meva_bus_detail` 720p -6%, 540p +10%;
+`meva_hospital_g301` +10%), for +2..3% AV1 and ~+10% h264-faster
+instructions. Copies leave their measured error by more than the spread
+in only 0.1-0.8% of cells, so the loss is not stale errors: the refinement
+dynamics (which cells get refined when, with rate control's response) are
+unstable on these clips. Not landed; the next step is understanding why a
+refinement burst helps one scale of a source and hurts another.
