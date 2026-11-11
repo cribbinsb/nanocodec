@@ -470,6 +470,12 @@ param_group! {
         // pyramid either. Measured in docs/handoff/h264-faster.md.
         hme_from_seed: 0.0, [0.0, 1.0],
             "1 centres the full-pel window on the previous frame's HME vectors rescaled to this frame's distance instead of a new HME search (frames nothing references then build no pyramid): faster, misses changes of motion",
+        // Speed lever (`nc_analysis::motion::ZeroSads`):
+        // skips re-reading both frames for the zero-vector SADs, whose
+        // values become exact instead of even-row estimates. Measured in
+        // docs/handoff/lean-preanalysis.md.
+        zero_sads_from_pre: 0.0, [0.0, 1.0],
+            "1 takes the motion search's zero-vector SADs (zz gates, static and one-position SB grids) from pre-analysis' exact 8x8 SADs instead of measuring them again: faster",
     }
 }
 
@@ -638,6 +644,11 @@ impl AnalysisParams {
             },
             mixed_motion: self.mixed_motion >= 0.5,
             hme_from_seed: self.hme_from_seed >= 0.5,
+            zero_sads: if self.zero_sads_from_pre >= 0.5 {
+                nc_analysis::motion::ZeroSads::PreAnalysis
+            } else {
+                nc_analysis::motion::ZeroSads::Measured
+            },
             gates: nc_analysis::motion::ZeroVectorGates {
                 static_per_pixel: self.static_sad_per_pixel,
                 one_position_per_pixel: self.one_position_sad_per_pixel,

@@ -37,7 +37,7 @@
 //! has no scene cuts; the zz gates cost one SAD per SB on still areas.
 
 use nc_common::{Plane, PlaneView};
-use nc_dsp::{BlockSize, Dsp, GridBest, GridRows, prefetch_block};
+use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GridBest, GridRows, prefetch_block};
 
 use crate::effort::MotionEffort;
 use crate::global::GlobalMotion;
@@ -122,8 +122,22 @@ pub struct SearchConfig {
     /// new HME search (when that vector exists). A disposable-frame lever:
     /// the frame then needs no pyramid of its own.
     pub hme_from_seed: bool,
+    /// Where the zero-vector SADs (each SB's zz SAD, and the zero-vector
+    /// grid of static and one-position SBs) come from.
+    pub zero_sads: ZeroSads,
     /// zz SAD gates choosing each SB's search path.
     pub gates: ZeroVectorGates,
+}
+
+/// Where the motion search's zero-vector SADs come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZeroSads {
+    /// Measured on even rows of both frames.
+    #[default]
+    Measured,
+    /// Pre-analysis' 8x8 SADs against the same reference: exact SADs
+    /// instead of even-row estimates, without a second read of both frames.
+    PreAnalysis,
 }
 
 impl Default for SearchConfig {
@@ -138,6 +152,7 @@ impl Default for SearchConfig {
             hme_level1_max_variance: f32::INFINITY,
             mixed_motion: true,
             hme_from_seed: false,
+            zero_sads: ZeroSads::Measured,
             gates: ZeroVectorGates::default(),
         }
     }
@@ -518,10 +533,15 @@ impl SbSearchContext<'_, '_> {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
         let src = self.full.source(x, y, SB);
         let size = BlockSize::new(SB, SB).expect("64x64 is valid");
-        let zero = self.full.position(x, y, Mv::ZERO);
-        let zz_sad = 2 * self
-            .dsp
-            .sad_even_rows_at(size, &src, &self.full.reference, zero);
+        let from_pre = self.inputs.config.zero_sads == ZeroSads::PreAnalysis;
+        let zz_sad = if from_pre {
+            self.zero_sad_from_pre()
+        } else {
+            let zero = self.full.position(x, y, Mv::ZERO);
+            2 * self
+                .dsp
+                .sad_even_rows_at(size, &src, &self.full.reference, zero)
+        };
         let per_pixel = zz_sad as f32 / (SB * SB) as f32;
 
         let gates = self.inputs.config.gates;
@@ -538,10 +558,14 @@ impl SbSearchContext<'_, '_> {
 
         let best = match search {
             SbSearch::Static | SbSearch::OnePosition => {
-                // One grid at zero: the exact SADs of the still blocks.
-                let mut best = SbBest::default();
-                self.evaluate(&src, Mv::ZERO, &self.visible(), &mut best);
-                best
+                // One grid at zero: the SADs of the still blocks.
+                if from_pre {
+                    self.zero_grid_from_pre()
+                } else {
+                    let mut best = SbBest::default();
+                    self.evaluate(&src, Mv::ZERO, &self.visible(), &mut best);
+                    best
+                }
             }
             SbSearch::WindowAtZero | SbSearch::Hierarchical => self.full_pel(&src, centre, effort),
         };
@@ -585,6 +609,59 @@ impl SbSearchContext<'_, '_> {
             &mut best.0,
             pack(mv),
         );
+    }
+
+    /// The SB's zero-vector SAD from pre-analysis' 8x8 SADs (blocks
+    /// outside the grid count as zero, as in [`Self::evaluate`]).
+    fn zero_sad_from_pre(&self) -> u32 {
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        (r0..r0 + BLOCKS_PER_SB)
+            .flat_map(|r| blocks.row_run(c0, r, BLOCKS_PER_SB))
+            .map(|block| block.sad_prev.unwrap_or(0))
+            .sum()
+    }
+
+    /// The SB's zero-vector grid from pre-analysis' 8x8 SADs (blocks outside
+    /// the grid count as zero, as in [`Self::evaluate`]); larger blocks sum
+    /// their 8x8 blocks.
+    fn zero_grid_from_pre(&self) -> SbBest {
+        let blocks = &self.inputs.pre.blocks;
+        let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
+        let mut grid = GridBest {
+            sad: [0; GRID_BLOCKS],
+            tag: [pack(Mv::ZERO); GRID_BLOCKS],
+        };
+        for (r, out) in grid.sad[..AT_16]
+            .as_chunks_mut::<BLOCKS_PER_SB>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            for (sad, block) in out
+                .iter_mut()
+                .zip(blocks.row_run(c0, r0 + r, BLOCKS_PER_SB))
+            {
+                *sad = block.sad_prev.unwrap_or(0);
+            }
+        }
+        // 16x16, 32x32 and 64x64 blocks, row-major within each size.
+        for i in 0..AT_32 - AT_16 {
+            let (c, r) = (2 * (i % 4), 2 * (i / 4));
+            grid.sad[AT_16 + i] = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)]
+                .iter()
+                .map(|&(c, r)| grid.sad[r * BLOCKS_PER_SB + c])
+                .sum();
+        }
+        for i in 0..AT_64 - AT_32 {
+            let (c, r) = (2 * (i % 2), 2 * (i / 2));
+            grid.sad[AT_32 + i] = [(c, r), (c + 1, r), (c, r + 1), (c + 1, r + 1)]
+                .iter()
+                .map(|&(c, r)| grid.sad[AT_16 + r * 4 + c])
+                .sum();
+        }
+        grid.sad[AT_64] = grid.sad[AT_32..AT_64].iter().sum();
+        SbBest(grid)
     }
 
     /// Whether pre-analysis found every 8x8 block of the SB (inside the

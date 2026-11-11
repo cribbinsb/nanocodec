@@ -58,6 +58,29 @@ lever.
 - Branch-free static test: x86 pre-analysis loop -7% instructions, Jetson
   bench -5.5 ns/MB (~0.3%); identical streams.
 
+- `analysis.zero_sads_from_pre` (on in h264-fastest): the motion
+  search's zero-vector SAD per 64x64 and the zero-vector grid of static
+  and one-position SBs come from the pre-analysis 8x8 SADs (exact) instead
+  of an even-row re-read of both frames. h264-fastest: Jetson -1.5%
+  cycles, x86 +0.1%; pool levels J_real -0.36% [-0.61, -0.09] (L2+L3
+  pooled, quality +0.2%, no guards); 900-frame single-key static run
+  within 0.1 dB per third; static_recovery passes. h264-faster: Jetson
+  -0.5%, x86 +0.4%, L1 quality +0.28%: not taken.
+
+## Even rows everywhere / decimated pyramid (owner ideas, probe)
+
+Upper bound first: a timing probe read only even rows in every
+pre-analysis stream (current and previous luma, chroma of both frames,
+and the pyramid's half level built from even rows only, i.e. decimated
+vertically). Jetson, 3 runs each, pre-analysis stages: 338 -> 285 c/MB
+(-53, ~1.7% of h264-faster, ~1.8% of Fastest); totals within run noise
+(the probe's values were not valid statistics, so coding time moved
+too). That is the ceiling of the whole family before any quality cost:
+the remaining ~285 c/MB are the per-block loop (~80), still/noise/global
+(~70) and stream latency that halving does not remove. Below the 2% bar,
+so the real kernels (an 8x4 moments kernel per ISA, decimated pyramid
+modes) were not built or screened.
+
 ## Tried and dropped (each per-stage number is ±10 c/MB sampling noise)
 
 - **Half-resolution change** (`analysis.preanalysis_scale`, branch

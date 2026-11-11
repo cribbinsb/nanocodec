@@ -52,3 +52,8 @@ h264.inter_intra_dc_only = 1
 persist.reuse = 0
 # Wider inter zero-residual bound: time -1.6%, J +0.5%.
 h264.inter_zero_luma_scale = 3
+# Zero-vector SADs from pre-analysis (lean-preanalysis, 2026-11-11):
+# Jetson -1.5% cycles, x86 +0.1% instructions; pool levels J_real -0.36%
+# [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key
+# static run within 0.1 dB per third.
+analysis.zero_sads_from_pre = 1
