@@ -562,7 +562,9 @@ k 0.6, dCPU +0.04%):**
   +0.4%, static_cam22 +0.7% (flat: the gate's own measurements); not
   measured on the Jetson.
 
-**Status:** adopted into h264-faster (2026-11-11, 8390b8ae).
+**Status:** adopted into h264-faster (2026-11-11, 8390b8ae) and h264-fast
+(below). Earlier lead on the key pulse (key floor from the layer ladder's
+level quantizer, `RateControl::key_step_floor`) not needed at +0.13 dB.
 
 **Other Fast presets** (same gate plus the engine disposable-frame levers,
 `decision.nonbase_disposable_only`, `nonbase.decision.subpel_half_only`,
@@ -575,30 +577,48 @@ proxy-6 clips at 150 frames, `work/layer-gate/{av1fast,hevcfast,h264fast}-p6.log
 |---|---:|---:|---:|---|
 | av1-fast | -0.4% | +3.4 | -3.5 | crowd quality, worst-1% (WORSE) |
 | hevc-fast | +2.3% | +8.2 | +3.2 | crowd, pan, worst-1% (WORSE) |
-| h264-fast | -3.5% | -5.4 | -6.2 | none (BETTER, pulse +0.11 dB) |
+| h264-fast (ratios 0.5 / 0.75) | -3.5% | -5.4 | -6.2 | none (BETTER, pulse +0.11 dB) |
 
 The richer codecs lose where H.264 gains (crowd_mot20_02 +10.5% AV1,
 +14.5% HEVC; pan_jaad_0117 +11% HEVC): their flat Fast streams already
 code the base well, and the coarse disposable frames cost more than the
-better-funded T0 returns. Not tried: vp9-fast, vvc-fast, av2-fast.
+better-funded T0 returns (with ratios 0.5 / 0.75; the engine's 0.35 / 0.7
+not tried there). Not tried: vp9-fast, vvc-fast, av2-fast.
 
-**h264-fast, not adopted (long GOP).** Same binary, full gate, k 0.6, x86
-dCPU -0.4% (90 f CBR 600: crowd_mot17_09 -2.1%, bodycam_bc1 +0.4%,
-static_cam22 +0.5%): TRAIN 18 clips J_real -7.0% (quality only), no guard,
-pulse +0.06 dB; VAL 11 clips -5.9%, no guard, pulse -0.14 dB
-(static_otw_homes390 +3.2% the only loser; `work/layer-gate/h264fast-{train,val}.log`).
-But on 900-frame single-key runs (CBR 600, PSNR-YUV per third) it decays
-where h264-faster does not: long_crowd_mot20_02 -0.05 / -0.21 / -0.26 dB,
-long_pan_bdd_00c12bd0 -0.10 / -0.15 / -0.16 (h264-faster: +0.22 / 0.00 /
--0.08 and +0.02 / +0.19 / 0.00). The 150-frame screens do not see the
-steady state. Lead: h264-fast's wider window and quarter-sample search
-make its flat P frames good enough that the coarse T2 frames cost more
-than the better T0 returns over time (an untested guess); next probe the
-layers alone (no disposable cuts) and the CBR step ratios on the long-GOP
-run first, before any screen. Bundle and driver:
-`work/layer-gate/gate_h264.toml`, `scr2.sh`, `longgop.py`. Earlier lead on the key pulse (key floor from the
-layer ladder's level quantizer, `RateControl::key_step_floor`) not needed
-at +0.13 dB.
+**h264-fast: the long-run drift and the fix (adopted 2026-11-11).** With
+h264-faster's CBR step ratios (T0 0.5, T1 0.75) h264-fast screened well
+(TRAIN -7.0%, VAL -5.9%) but drifted down over 900-frame single-key runs
+(CBR 600, PSNR-YUV per third vs flat): long_crowd_mot20_02 -0.05 / -0.21 /
+-0.26 dB, long_pan_bdd_00c12bd0 -0.10 / -0.15 / -0.16. Long-run probes
+(`work/layer-gate/longgop*.log`, a few minutes each) located it:
+
+| variant (h264-fast +) | crowd thirds | pan thirds |
+|---|---|---|
+| layers only, ratios 0.5 / 0.75 | -0.10 / -0.29 / -0.36 | -0.16 / -0.15 / -0.06 |
+| + `decision.nonbase_disposable_only` | identical | identical |
+| full cheap-frame bundle, T2 deblocking kept | -0.03 / -0.19 / -0.23 | -0.09 / -0.13 / -0.14 |
+| full bundle, ratios 0.85 / 0.93 | -0.75 / -1.25 / -1.44 | -0.71 / -0.54 / -0.84 |
+| full bundle, ratios 0.7 / 0.85 | -0.39 / -0.73 / -0.86 | -0.39 / -0.31 / -0.50 |
+| **full bundle, ratios 0.35 / 0.7 (engine default)** | **+0.07 / -0.03 / 0.00** | **-0.08 / -0.16 / -0.08** |
+| full bundle, ratios 0.25 / 0.6 | +0.03 / +0.03 / +0.06 | -0.19 / -0.36 / -0.18 |
+| full bundle, ratios 0.18 / 0.5 | -0.09 / -0.10 / -0.05 | -0.44 / -0.65 / -0.46 |
+
+The drift is the layering's rate split, not the cheap frames (they cost
+0.02-0.03 dB and nothing references them): with too little T0 boost the
+base layer starves in steady state. At the engine's 0.35 / 0.7 the drift is
+gone. h264-fast adopted with them: J_real vs flat h264-fast (k 0.6, x86
+dCPU -0.4%: crowd_mot17_09 -2.1%, bodycam_bc1 +0.4%, static_cam22 +0.5%,
+full gate): TRAIN 18 clips **-8.8%** (bodycam -4.8, crowd -4.6, lowlight
+-5.5, pan -6.9, static -5.5, texture -18.5 J-full), pulse +0.03 dB; VAL 11
+clips **-8.3%** (crowd -21.6, bodycam -7.7, pan -7.2, lowlight -2.3, static
++0.2), pulse 0.00 dB; no guard (`h264fastr-{train,val}.log`).
+
+**h264-faster at full length** (1500 / 1200 frames, PSNR-YUV per sixth vs
+flat): with 0.5 / 0.75 crowd +0.27 / +0.03 / -0.10 / -0.10 / -0.02 / -0.06,
+pan -0.04 / +0.33 / +0.02 / -0.05 / -0.04 / -0.06: the same trend, smaller.
+With 0.35 / 0.7: crowd +0.37 / +0.21 / +0.17 / +0.19 / +0.21 / +0.28, pan
++0.02 / +0.35 / -0.04 / -0.02 / 0.00 / -0.08.
+h264-faster with 0.35 / 0.7 is being screened (TRAIN, VAL) as a follow-up.
 
 ## Next steps
 

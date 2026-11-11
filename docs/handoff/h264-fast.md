@@ -340,3 +340,13 @@ Jetson annotate); the per-block decision glue (`code_leaf` ~5%) has no line
 above 0.2% of host instructions (largest: `holds` in the candidate dedup,
 0.19%).
 
+
+## Gated temporal layers (layer-gate agent, 2026-11-11)
+
+h264-fast layers (L1T3) wherever the adaptive layer gate allows, with
+cheap settings on the disposable T2 frames and the engine's CBR layer step
+ratios (T0 0.35, T1 0.7). J_real vs flat h264-fast, k 0.6, full gate:
+TRAIN 18 clips -8.8%, VAL 11 clips -8.3%, no guard; x86 instructions
+-0.4%; 900-frame single-key runs hold (no drift). The milder ratios
+h264-faster first used (0.5 / 0.75) drift down over long runs. Details:
+docs/handoff/hierarchical-p.md "Layer gate".

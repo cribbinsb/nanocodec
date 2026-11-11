@@ -26,3 +26,26 @@ h264.intra8x8 = 0
 # Fast keeps Default's start-up QP cadence (base boost 4) and cadence motion
 # gate: proxy-6 J_real (k 0.6) vs both off BETTER -0.4% (crowd -2.4%), no
 # guard, pulse -0.04 dB; CPU-neutral (docs/handoff/vvc.md, qp-cascade).
+# Gated temporal layers (layer-gate agent, 2026-11-11; docs/handoff/
+# hierarchical-p.md "Layer gate"): L1T3 wherever the adaptive gate allows,
+# with the cheap settings below on the frames nothing references. The CBR
+# layer step ratios stay at the engine's (T0 0.35, T1 0.7 of the top
+# layer's step): h264-faster's milder 0.5 / 0.75 drifted down over 900-frame
+# single-key runs (crowd -0.26 dB, pan -0.16 by the last third), these do
+# not (crowd +0.07 / -0.03 / 0.00, pan -0.08 / -0.16 / -0.08 PSNR-YUV). J_real
+# vs flat h264-fast (k 0.6, dCPU -0.4% x86, full gate): TRAIN 18 clips -8.8%,
+# VAL 11 clips -8.3%, no guard, pulse +0.03 / 0.00 dB.
+layers.count = 3
+layers.adaptive = 1
+layers.adaptive_max_camera_motion = 16
+layers.adaptive_max_compensable = 1
+layers.adaptive_max_repeat_share = 0.25
+layers.adaptive_max_static = 0.68
+layers.adaptive_max_camera_jitter = 2
+decision.nonbase_disposable_only = 1
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024
+nonbase.analysis.hme_from_seed = 1
+nonbase.h264.deblock_inter = 0
+nonbase.h264.inter_zero_luma_scale = 3
