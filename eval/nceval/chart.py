@@ -10,7 +10,7 @@ achieved-rate curves:
 
   - BD-J: the J_real quality composite, (CB(Q_full) + CB(Q_low)) / 2 with
     Q = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM (nceval.jreal);
-  - BD-PSNR: the same with PSNR-YUV alone;
+  - BD-PSNR, BD-VMAF v1: the same with PSNR-YUV or VMAF v1 alone;
   - spread: the interquartile range of the per-clip BD-J;
   - on clips where some curve has no reliable overlap with the anchor's
     (bdrate.MIN_OVERLAP_FRACTION), every encoder gets extra low rungs
@@ -147,6 +147,8 @@ class ChartPoint:
     ours: bool
     bd_j: float | None
     bd_psnr: float | None
+    #: BD-rate on VMAF v1 alone, the same (full + low) / 2 as bd_j and bd_psnr.
+    bd_vmaf: float | None
     iqr: tuple[float, float] | None
     scored: int
     clips: int
@@ -390,6 +392,7 @@ def chart_point(test: Family, label: str, per_clip: dict[str, dict], clips: list
         family=test.name, label=label, ours=test.own,
         bd_j=balanced_pair(rows, "quality", "quality_low"),
         bd_psnr=balanced_pair(rows, "bd_psnr_yuv", "low_psnr_yuv"),
+        bd_vmaf=balanced_pair(rows, "bd_vmaf_v1", "low_vmaf_v1"),
         iqr=interquartile(scored), scored=len(scored), clips=len(clips),
         missing_classes=tuple(sorted({c.content_class for c in clips} - scored_classes)),
         rate_invalid=len(runner.unreachable.get(test.name, ())),
@@ -489,13 +492,13 @@ def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
 
 
 def pairs_table(pairs: list[tuple[str, ChartPoint]]) -> str:
-    lines = ["| nanocodec | vs | BD-J | BD-PSNR-YUV | per-clip IQR (BD-J) | clips |",
-             "|---|---|---:|---:|---|---:|"]
+    lines = ["| nanocodec | vs | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | clips |",
+             "|---|---|---:|---:|---:|---|---:|"]
     for reference, p in pairs:
         iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
         mark = PARTIAL_MARK if p.partial else ""
         lines.append(f"| {p.label} | {reference} | {fmt(p.bd_j)}{mark} | {fmt(p.bd_psnr)} | "
-                     f"{iqr} | {p.scored}/{p.clips} |")
+                     f"{fmt(p.bd_vmaf)} | {iqr} | {p.scored}/{p.clips} |")
     return "\n".join(lines) + "\n"
 
 
@@ -566,14 +569,14 @@ def csv_text(points: list[ChartPoint], front: list[ChartPoint],
              platform: SpeedPlatform = JETSON) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(["family", "label", "ours", "bd_j_pct", "bd_psnr_yuv_pct", "iqr_low_pct",
+    writer.writerow(["family", "label", "ours", "bd_j_pct", "bd_psnr_yuv_pct", "bd_vmaf_v1_pct", "iqr_low_pct",
                      "iqr_high_pct", "clips_scored", "clips", platform.column,
                      "speed_vs_anchor", "pareto", "flagged", "rate_invalid_points",
                      "clips_chained", "bd_j_direct_pct", "chained"])
     for p in points:
         num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
         chained = ";".join(f"{c.clip}:{c.intermediate}:{c.j:.2f}" for c in p.chained)
-        writer.writerow([p.family, p.label, int(p.ours), num(p.bd_j, 2), num(p.bd_psnr, 2),
+        writer.writerow([p.family, p.label, int(p.ours), num(p.bd_j, 2), num(p.bd_psnr, 2), num(p.bd_vmaf, 2),
                          num(p.iqr and p.iqr[0], 2), num(p.iqr and p.iqr[1], 2), p.scored,
                          p.clips, num(p.fps, 2), num(p.speed, 3), int(p in front),
                          int(p.flagged), p.rate_invalid, len(p.chained),
@@ -589,9 +592,9 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
     x86_head = " fps (x86, 1 core) | x86 speed vs x264 medium |" if x86 else ""
     chains = any(p.chained for p in points)  # the direct-only column only beside chains
     lines = ["| Encoder | BD-J |" + (" BD-J direct only |" if chains else "")
-             + " BD-PSNR-YUV | per-clip IQR (BD-J) "
+             + " BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) "
              f"| fps (Jetson, 1 core) | speed vs x264 medium |{x86_head} clips | notes |",
-             "|---|---:|" + ("---:|" if chains else "") + "---:|---|---:|---:|"
+             "|---|---:|" + ("---:|" if chains else "") + "---:|---:|---|---:|---:|"
              + ("---:|---:|" if x86 else "") + "---:|---|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
         name = f"**{p.label}**" if p.ours else p.label
@@ -614,7 +617,7 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
             notes.append(f"{p.refused} pts refused")
         direct = (fmt(p.direct_bd_j) if p.chained else "") + " | " if chains else ""
         lines.append(f"| {name} | {fmt(p.bd_j)}{CHAIN_MARK if p.chained else ''} | {direct}"
-                     f"{fmt(p.bd_psnr)} | {iqr} | "
+                     f"{fmt(p.bd_psnr)} | {fmt(p.bd_vmaf)} | {iqr} | "
                      f"{fmt(p.fps, '.1f', '')} | {fmt(p.speed, '.2f', '×')} | "
                      + (f"{fmt(on_x86[p.family].fps, '.1f', '')} | "
                         f"{fmt(on_x86[p.family].speed, '.2f', '×')} | " if x86 else "")
@@ -874,7 +877,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     labels = place_labels(items, bars)
     for p, cx, cy in items:
         speed = f", {p.speed:.2f}× x264 medium" if p.speed else ""
-        out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, '
+        out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, BD-VMAF v1 {fmt(p.bd_vmaf)}, '
                    f'{p.fps:.1f} fps{speed}</title>{marker(p, cx, cy)}</g>')
         tx, ty, anchor, leader = labels[p.family]
         if leader:  # from the marker's edge to the label's near side
@@ -886,14 +889,14 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         out.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" fill="{INK}"'
                    f'{weight}>{chart_label(p)}</text>')
     legend_y = frame.top + frame.height + 62
-    keys = [(ChartPoint("nanocodec", "nanocodec (ours)", True, 0, 0, None, 0, 0, (), 0, 0),
+    keys = [(ChartPoint("nanocodec", "nanocodec (ours)", True, 0, 0, 0, None, 0, 0, (), 0, 0),
              "nanocodec (ours)"),
-            (ChartPoint("x264", "", False, 0, 0, None, 0, 0, (), 0, 0), "x264"),
-            (ChartPoint("x265", "", False, 0, 0, None, 0, 0, (), 0, 0), "x265"),
-            (ChartPoint("svtav1", "", False, 0, 0, None, 0, 0, (), 0, 0), "SVT-AV1 rtc"),
-            (ChartPoint("openh264", "", False, 0, 0, None, 0, 0, (), 0, 0), "openh264"),
-            (ChartPoint("libvpx", "", False, 0, 0, None, 0, 0, (), 0, 0), "libvpx rt"),
-            (ChartPoint("libaom", "", False, 0, 0, None, 0, 0, (), 0, 0), "libaom rt")]
+            (ChartPoint("x264", "", False, 0, 0, 0, None, 0, 0, (), 0, 0), "x264"),
+            (ChartPoint("x265", "", False, 0, 0, 0, None, 0, 0, (), 0, 0), "x265"),
+            (ChartPoint("svtav1", "", False, 0, 0, 0, None, 0, 0, (), 0, 0), "SVT-AV1 rtc"),
+            (ChartPoint("openh264", "", False, 0, 0, 0, None, 0, 0, (), 0, 0), "openh264"),
+            (ChartPoint("libvpx", "", False, 0, 0, 0, None, 0, 0, (), 0, 0), "libvpx rt"),
+            (ChartPoint("libaom", "", False, 0, 0, 0, None, 0, 0, (), 0, 0), "libaom rt")]
     x = frame.left
     for key, text in keys:
         out.append(marker(key, x + 6, legend_y - 4))
@@ -939,8 +942,8 @@ METHODOLOGY = """\
 - **Quality axis:** BD-rate on the achieved-rate curves (PCHIP, reliable-overlap rule).
   BD-J = (CB(Q_full) + CB(Q_low)) / 2, Q = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM,
   CB = mean over content classes of the class means, Q_low = the lower-rate half of
-  the overlap (the J_real quality composite, docs/PROCEDURES.md). BD-PSNR-YUV is the
-  same with PSNR-YUV alone. The bars are the interquartile
+  the overlap (the J_real quality composite, docs/PROCEDURES.md). BD-PSNR-YUV and BD-VMAF v1 are the
+  same with PSNR-YUV or VMAF v1 alone. The bars are the interquartile
   range of the per-clip BD-J. **Low rungs:** x264 medium undershoots its targets and has
   lower quality than most points at a given rate, so on some clips (static,
   bodycam_airport) their whole curves lay above its quality range, with no reliable

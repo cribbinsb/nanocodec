@@ -11,7 +11,7 @@ from nceval import cbr, chart
 
 
 def point(name, bd, fps=None, scored=11, ours=False, missing=()):
-    return chart.ChartPoint(family=name, label=name, ours=ours, bd_j=bd, bd_psnr=bd,
+    return chart.ChartPoint(family=name, label=name, ours=ours, bd_j=bd, bd_psnr=bd, bd_vmaf=bd,
                             iqr=(bd - 2, bd + 2) if bd is not None else None, scored=scored,
                             clips=11, missing_classes=missing, rate_invalid=0, refused=0,
                             fps=fps, speed=fps and fps / 10)
@@ -87,7 +87,7 @@ def test_x86_outputs_name_their_platform():
     points = [point("x264-medium", 0.0, fps=30), point("nanocodec-av1", -30, fps=20, ours=True)]
     x86 = [point("x264-medium", 0.0, fps=90), point("nanocodec-av1", -30, fps=120, ours=True)]
     assert chart.csv_text(x86, chart.pareto(x86), chart.X86).startswith(
-        "family,label,ours,bd_j_pct,bd_psnr_yuv_pct,iqr_low_pct,iqr_high_pct,clips_scored,"
+        "family,label,ours,bd_j_pct,bd_psnr_yuv_pct,bd_vmaf_v1_pct,iqr_low_pct,iqr_high_pct,clips_scored,"
         "clips,fps_x86")
     table = chart.markdown_table(points, chart.pareto(points), x86)
     assert "fps (x86, 1 core)" in table and "| 120.0 | 12.00× |" in table
