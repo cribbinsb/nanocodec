@@ -278,6 +278,7 @@ fn hevc_presets_recover() {
     for preset in [
         DEFAULT,
         include_str!("../../../presets/hevc-fast.toml"),
+        include_str!("../../../presets/hevc-faster.toml"),
         include_str!("../../../presets/hevc-better.toml"),
     ] {
         check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, preset, &FLAT_RECOVERY);
