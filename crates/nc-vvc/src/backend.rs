@@ -186,11 +186,12 @@ nc_encoder::param_group! {
             "with vvc.mts_intra or vvc.mts_inter, the mts_idx values tried: 1 DST-VII both ways only, up to 4 every DST-VII / DCT-VIII pair: more search",
         ctu_size: DEFAULT_CTU_SIZE, [32.0, 64.0],
             "CTU size, 32 or 64 (64x64 CUs code four 32x32 transform units, or one 64-point unit with vvc.tx64): larger lets static and smooth areas code as one CU with fewer split flags and SAO parameter sets",
-        /// On in Default with the planner's per-leaf cost
-        /// (`planner_leaf_bits`): real-use screen at k 0.1, TRAIN `J_real`
-        /// −0.9% (full −0.7%, low −1.2%), no guards; 720p 100 kbps `bodycam`
-        /// +0.12 dB, `FoodMarket` +0.10 dB PSNR-Y over neither.
-        tx64: 1.0, [0.0, 1.0],
+        /// Off: TRAIN gained (real-use k 0.1 `J_real` −0.9% with the
+        /// planner's leaf cost), but VAL `bodycam_airport` lost +14.5% with
+        /// three guards. That clip runs at QP 25–32 (PSNR-Y 47–51 dB), where
+        /// the approximate 64-point forward (2x2 mean, 32-point DCT) costs
+        /// 0.4–0.6 dB; it needs an exact forward at fine quantisers.
+        tx64: 0.0, [0.0, 1.0],
             "with vvc.ctu_size 64 and vvc.mtt 0, 1 codes 64x64 CUs with one 64-point DCT-II transform unit of their 32x32 lowest frequencies (sps_max_luma_transform_size_64_flag) instead of four 32x32 ones: cheaper residual for large smooth blocks, an approximate forward transform",
     }
 }

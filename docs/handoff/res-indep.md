@@ -129,6 +129,16 @@ neighbouring vectors' predictions at block edges.
 
 ## VVC 64-point transform with the planner (2026-11-11)
 
+**Update 03:00: `vvc.tx64` reverted to 0 in Default** (leaf cost kept). VAL
+`bodycam_airport` (k 0.1, 150 f): tx64 on +14.5% `J_real`, three guards
+(class quality +15.3, quality-low +13.8, worst-1% NEG +3.1). Not the
+ceiling case: airport codes at QP 25–32, PSNR-Y 47–51 dB, and the
+approximate 64-point forward (2x2 mean then 32-point DCT) loses 0.4–0.6 dB
+there (direct encodes, 150 and 400 kbps). Fix needed: an exact 64-point
+forward, at least at fine quantisers. The leaf cost alone on airport:
+−2.4% BETTER, no guards.
+
+
 `vvc.tx64` (850f8b9f) turned on in Default together with a VVC
 `planner_leaf_bits` (cheapest skipped CU: skip flag at its cheapest context
 plus `merge_idx` bin 0). With tx64 alone the planner's 64x64 share did not
