@@ -58,7 +58,7 @@ for every row (references included) with MS-SSIM on every frame (it was every 4t
 period-4 temporal layers sampled only base-layer pictures and flattered layered streams). H.264 (all three
 presets), HEVC, HEVC Fast, AV1 Default, VP9 Default, VVC and VVC Fast at 79e08b49 (their earlier builds,
 730e4e16 and d316e2d6, predate `--display-recon`); AV1 Fast, VP9 Fast, AV2 and AV2 Fast at 0c9c1d94; AV1 Faster
-at a2cb17ea (`--preset av1-faster`). Speeds were not re-timed: the 79e08b49 rows keep their earlier builds' times. Reference encoders' points and timings are
+at a2cb17ea (`--preset av1-faster`). Speeds were not re-timed: the 79e08b49 rows keep their earlier builds' times. AV1 Faster's move from −41.8% (published at 2317eb5d) to −39.2% is this protocol change, not an encoder change: the −41.8% was scored with every-4th-frame MS-SSIM, and its streams are unchanged since f56b06d5 (commits 090d1cc1 and cc3618ff said otherwise). Reference encoders' points and timings are
 from the earlier sessions, re-scored on the new score. PC fps: our points re-timed that night, scaled to the
 reference session's x264 `medium` times (the PC ran ~9% faster; [bd-vs-speed.md](bd-vs-speed.md#method)).
 
