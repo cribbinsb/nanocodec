@@ -15,10 +15,22 @@
 //! predicts from the reference slot the engine names (`ref_frame_idx`) and
 //! refreshes the slots it names (`refresh_frame_flags`; none for the
 //! droppable top layer).
+//!
+//! Frame ids (`frame_id_numbers_present_flag`, §5.5.1): every frame codes
+//! `current_frame_id` and, per reference, how many frames back the frame it
+//! predicts from is (`delta_frame_id_minus_1`). A decoder that lost a frame
+//! then finds the slot holding another frame than the one expected and
+//! refuses the frame (§7.20, §7.21; ours returns `MissingReference`, dav1d
+//! and libaom fail it) instead of predicting from the wrong picture, so a
+//! receiver without a transport dependency signal still notices a loss.
+//! Cost: `FRAME_ID_BITS` + 7 x `FRAME_ID_DELTA_BITS` = 65 bits per inter
+//! frame (2 kbit/s at 30 fps), 9 per key frame.
 
 use nc_common::colour::write_code_points;
 use nc_common::{BitWriter, leb128};
-use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
+use nc_encoder::{
+    FrameRate, MAX_REFERENCE_AGE, MAX_REFERENCE_SLOTS, SlotMask, StreamSignal, TimingSignal,
+};
 
 use crate::cdef::CdefParams;
 use crate::grain::FrameGrain;
@@ -66,6 +78,16 @@ pub fn write_obu(out: &mut Vec<u8>, obu_type: ObuType, temporal_id: Option<u8>, 
 const SEQ_LEVEL_MAX_PARAMETERS: u32 = 31;
 /// `CSP_UNKNOWN` chroma sample position.
 const CHROMA_SAMPLE_POSITION_UNKNOWN: u32 = 0;
+
+/// `delta_frame_id_length_minus_2 + 2`: a reference may be up to
+/// 2^8 = [`MAX_REFERENCE_AGE`] frames back.
+pub const FRAME_ID_DELTA_BITS: u32 = MAX_REFERENCE_AGE.trailing_zeros();
+/// `additional_frame_id_length_minus_1 + 1`: the fewest the syntax allows.
+/// `idLen` = 9 keeps successive ids within half the id range (§6.8.2) and
+/// a slot older than the delta reach invalid (`mark_ref_frames`, §7.20).
+const FRAME_ID_ADDITIONAL_BITS: u32 = 1;
+/// `idLen`: bits of `current_frame_id`.
+pub const FRAME_ID_BITS: u32 = FRAME_ID_DELTA_BITS + FRAME_ID_ADDITIONAL_BITS;
 
 /// `operating_point_idc` bit of spatial layer 0 (AV1 §6.4.1).
 const SPATIAL_LAYER_0: u32 = 1 << 8;
@@ -128,7 +150,9 @@ pub fn sequence_header(
     w.put_bits(height_bits - 1, 4); // frame_height_bits_minus_1
     w.put_bits((width - 1) as u32, width_bits); // max_frame_width_minus_1
     w.put_bits((height - 1) as u32, height_bits); // max_frame_height_minus_1
-    w.put_bit(false); // frame_id_numbers_present_flag
+    w.put_bit(true); // frame_id_numbers_present_flag
+    w.put_bits(FRAME_ID_DELTA_BITS - 2, 4); // delta_frame_id_length_minus_2
+    w.put_bits(FRAME_ID_ADDITIONAL_BITS - 1, 3); // additional_frame_id_length_minus_1
     w.put_bit(false); // use_128x128_superblock
     w.put_bit(tools.filter_intra); // enable_filter_intra
     w.put_bit(false); // enable_intra_edge_filter
@@ -247,6 +271,55 @@ pub struct FrameHeader {
     pub superres_denom: Option<usize>,
     /// How the frame signals its size when it differs from the stream's.
     pub size: FrameSizeSyntax,
+    /// `current_frame_id` and, for inter frames, the reference's distance.
+    pub frame_id: FrameId,
+}
+
+/// A frame's id syntax (§5.9.2, see the module notes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameId {
+    /// `current_frame_id` (below 2^[`FRAME_ID_BITS`]).
+    pub current: u32,
+    /// Inter frames: `DeltaFrameId`, the current id minus the reference
+    /// slot's (1..=2^[`FRAME_ID_DELTA_BITS`]).
+    pub reference_delta: u32,
+}
+
+/// The encoder's frame ids: the next frame's, and each slot's (`RefFrameId`).
+#[derive(Debug, Clone, Default)]
+pub struct FrameIds {
+    next: u32,
+    slots: [u32; MAX_REFERENCE_SLOTS],
+}
+
+impl FrameIds {
+    /// The id syntax of the next frame, predicting from `reference_slot`
+    /// unless it is a key frame.
+    #[must_use]
+    pub fn syntax(&self, kind: FrameKind, reference_slot: usize) -> FrameId {
+        let reference_delta = match kind {
+            FrameKind::Key => 0,
+            FrameKind::Inter => {
+                (self.next + (1 << FRAME_ID_BITS) - self.slots[reference_slot])
+                    % (1 << FRAME_ID_BITS)
+            }
+        };
+        FrameId {
+            current: self.next,
+            reference_delta,
+        }
+    }
+
+    /// The next frame was committed: the slots it refreshes (every slot
+    /// for a key frame) now carry its id.
+    pub fn commit(&mut self, key: bool, refresh: SlotMask) {
+        for (slot, id) in self.slots.iter_mut().enumerate() {
+            if key || refresh.contains(slot) {
+                *id = self.next;
+            }
+        }
+        self.next = (self.next + 1) % (1 << FRAME_ID_BITS);
+    }
 }
 
 /// The frame-size syntax of a frame (§5.9.5 – §5.9.7).
@@ -290,15 +363,19 @@ impl FrameHeader {
         w.put_bit(self.disable_cdf_update); // disable_cdf_update
         // allow_screen_content_tools = seq_force_screen_content_tools (0): not
         // coded, so force_integer_mv = 0 is not coded either.
+        w.put_bits(self.frame_id.current, FRAME_ID_BITS); // current_frame_id
         w.put_bit(self.size.override_size); // frame_size_override_flag
         // order_hint: OrderHintBits = 0.
         if inter {
             w.put_bits(PRIMARY_REF_LAST, 3); // primary_ref_frame
             w.put_bits(u32::from(self.references.refresh), 8); // refresh_frame_flags
             // frame_refs_short_signaling: not coded without order hints.
+            let delta = self.frame_id.reference_delta;
+            debug_assert!((1..=(1 << FRAME_ID_DELTA_BITS)).contains(&delta));
             for _ in 0..REFS_PER_FRAME {
                 // ref_frame_idx[i]: every reference names the one slot.
                 w.put_bits(u32::from(self.references.reference), 3);
+                w.put_bits(delta - 1, FRAME_ID_DELTA_BITS); // delta_frame_id_minus_1
             }
             if self.size.override_size {
                 // error_resilient_mode is 0.
@@ -480,6 +557,24 @@ mod tests {
         assert_eq!(operating_point_idc(3, 0), 0x107);
         assert_eq!(operating_point_idc(3, 1), 0x103);
         assert_eq!(operating_point_idc(3, 2), 0x101);
+    }
+
+    #[test]
+    fn frame_ids_count_frames_and_name_each_slot_by_distance() {
+        let mut ids = FrameIds::default();
+        ids.commit(true, SlotMask::ALL);
+        for _ in 0..3 {
+            ids.commit(false, SlotMask::only(0));
+        }
+        // Slot 0 holds frame 3, slot 1 the key (frame 0).
+        assert_eq!(ids.syntax(FrameKind::Inter, 0).reference_delta, 1);
+        assert_eq!(ids.syntax(FrameKind::Inter, 1).reference_delta, 4);
+        assert_eq!(ids.syntax(FrameKind::Key, 1).current, 4);
+        for _ in 0..(1 << FRAME_ID_BITS) {
+            ids.commit(false, SlotMask::only(0));
+        }
+        // The id wraps; the distance does not.
+        assert_eq!(ids.syntax(FrameKind::Inter, 0).reference_delta, 1);
     }
 
     #[test]

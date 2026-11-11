@@ -287,6 +287,21 @@ def matrix_jobs(clips: list[Clip]) -> list[tuple[RunConfig, Clip]]:
     return jobs
 
 
+#: In-band loss detection: the receiver with and without the transport's
+#: dependency signal, everything else equal (Default, flat).
+DETECT_LOSSES = ("burst5", "uniform5")
+DETECT_RECEIVERS = ("transport", "bitstream")
+
+
+def detect_jobs(clips: list[Clip]) -> list[tuple[RunConfig, Clip]]:
+    """Every codec's Default on burst5 and uniform5, both delays, LTR on and
+    off, with the transport receiver and the bitstream-only one."""
+    return [(RunConfig(codec, loss=loss, feedback_delay_ms=delay, ltr=ltr, receiver=receiver),
+             clip)
+            for codec in MATRIX_CODECS for loss in DETECT_LOSSES for delay in MATRIX_DELAYS_MS
+            for ltr in (0, 15) for receiver in DETECT_RECEIVERS for clip in clips]
+
+
 #: Startup study: loss rates, rates and the mitigations compared.
 STARTUP_LOSSES = ("burst2", "burst5", "burst10")
 #: Uniform loss is harder on many-packet keys than bursts of the same rate:
@@ -437,7 +452,8 @@ def checks_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-STUDIES = {"matrix": matrix_jobs, "startup": startup_jobs, "ltr": ltr_jobs}
+STUDIES = {"matrix": matrix_jobs, "startup": startup_jobs, "ltr": ltr_jobs,
+           "detect": detect_jobs}
 
 
 # ---------------------------------------------------------------- tables
@@ -456,17 +472,19 @@ def matrix_table(entries: list[dict]) -> str:
     for e in entries:
         c = e["config"]
         key = (c["codec"], c["preset"], c["layers"], c["loss"], c["feedback_delay_ms"], c["ltr"],
-               " ".join(c["params"]))
+               " ".join(c["params"]), c["receiver"])
         groups.setdefault(key, []).append(e)
-    lines = ["| codec | preset | layers | loss | one-way ms | LTR | params | PSNR-YUV | VMAF v1 | MS-SSIM "
+    lines = ["| codec | preset | layers | loss | one-way ms | LTR | params | receiver | PSNR-YUV "
+             "| VMAF v1 | MS-SSIM "
              "| frozen % | longest stall ms | recovery ms mean / p95 | resp. keys | recovery frames "
              "| recovery kbps | wire kbps | mismatches |",
-             "|" + "---|" * 18]
+             "|" + "---|" * 19]
     for key in sorted(groups):
         rows = groups[key]
-        codec, preset, layers, loss, delay, ltr, params = key
+        codec, preset, layers, loss, delay, ltr, params, receiver = key
         lines.append(
             f"| {codec} | {preset} | {layers} | {loss} | {delay:g} | {ltr or 'off'} | {params} "
+            f"| {receiver} "
             f"| {fmt(mean_of(rows, 'psnr_yuv'), 2)} | {fmt(mean_of(rows, 'vmaf_v1'), 2)} "
             f"| {fmt(mean_of(rows, 'ms_ssim'), 4)} | {fmt(100 * mean_of(rows, 'frozen_share'))} "
             f"| {fmt(mean_of(rows, 'longest_stall_ms'), 0)} "

@@ -31,10 +31,13 @@
 //! Receivers: `transport` (the default) decodes a frame only when it holds
 //! every frame the transport's dependency signal lists
 //! (`FrameMetadata::references`, as the AV1 RTP Dependency Descriptor
-//! carries), which every codec needs: AV1, VP9 and AV2 headers carry no
-//! frame numbers. `bitstream` hands every arrived frame to the decoder and
-//! relies on the stream alone (H.264 `frame_num` gaps, HEVC reference
-//! picture sets): the check that those decoders refuse a missing reference.
+//! carries). `bitstream` hands every arrived frame to the decoder and
+//! relies on the stream alone, as a browser receiver without that signal
+//! must: H.264 `frame_num` gaps and alternating long-term indices, HEVC
+//! reference picture sets (keys after the first are CRA pictures, so POC
+//! keeps counting), AV1 frame ids. VP9 and AV2 (AVM) have no such syntax:
+//! their decoders cannot tell a lost reference, and their receivers need
+//! the transport signal (`docs/handoff/loss-resilience.md`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};

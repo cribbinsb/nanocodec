@@ -42,8 +42,8 @@ use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{
-    FrameHeader, FrameKind, FrameSizeSyntax, ObuType, SequenceTools, SlotUse, sequence_header,
-    write_obu,
+    FrameHeader, FrameIds, FrameKind, FrameSizeSyntax, ObuType, SequenceTools, SlotUse,
+    sequence_header, write_obu,
 };
 use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
@@ -254,6 +254,8 @@ pub struct Av1Backend {
     slot_cdfs: [Option<Rc<CdfContext>>; MAX_REFERENCE_SLOTS],
     /// The current frame's place in the temporal structure.
     references: FrameReferences,
+    /// Frame ids of the next frame and of each slot (`obu.rs`).
+    frame_ids: FrameIds,
     /// Temporal layers of the stream (1: flat, no OBU extension headers).
     temporal_layers: u8,
     /// Colour and timing signalling written in the sequence header.
@@ -813,6 +815,7 @@ impl CodecBackend for Av1Backend {
             cdfs: Box::new(CdfContext::new(coeff_cdf_q_ctx(config.quantizer))),
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
+            frame_ids: FrameIds::default(),
             temporal_layers: config.temporal_layers,
             signal: config.signal,
             frame_rate: config.frame_rate,
@@ -1485,6 +1488,7 @@ impl CodecBackend for Av1Backend {
             film_grain: self.grain.as_ref().map(GrainState::syntax),
             superres_denom: self.superres.as_ref().map(Superres::denom),
             size: self.frame_size_syntax(),
+            frame_id: self.frame_ids.syntax(self.kind, refs.reference.slot),
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -1537,6 +1541,8 @@ impl CodecBackend for Av1Backend {
             self.references.refresh,
             upscaled.as_ref(),
         );
+        self.frame_ids
+            .commit(self.kind == FrameKind::Key, self.references.refresh);
         self.committed_kind = self.kind;
     }
 }

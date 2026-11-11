@@ -135,18 +135,20 @@ impl Dpb {
     }
 
     /// The `frame_num` values a picture with `frame_num` implies are missing
-    /// (§8.2.5.2), in order; empty without a gap.
+    /// (§8.2.5.2), in order; empty without a gap. A gap the SPS does not
+    /// allow is an unintentional loss (§8.2.5.2): the frames are inferred
+    /// all the same, so a picture predicting from one is refused
+    /// ([`DecodeError::MissingReference`]) and the pictures that do not
+    /// decode.
     ///
-    /// # Errors
-    ///
-    /// A gap the SPS does not allow.
-    pub fn gap(&self, frame_num: u32, gaps_allowed: bool) -> Result<Vec<u32>> {
+    /// A frame (this decoder has no fields) never repeats `PrevRefFrameNum`
+    /// (§7.4.3): one that does follows lost frames that wrapped
+    /// `frame_num`, typically a lost IDR picture after a reference with
+    /// `frame_num` 1, so every other `frame_num` is inferred missing.
+    pub fn gap(&self, frame_num: u32) -> Vec<u32> {
         let expected = (self.prev_ref_frame_num + 1) % self.max_frame_num;
-        if frame_num == self.prev_ref_frame_num || frame_num == expected {
-            return Ok(Vec::new());
-        }
-        if !gaps_allowed {
-            return Err(DecodeError::Malformed("frame_num gap"));
+        if frame_num == expected {
+            return Vec::new();
         }
         let mut missing = Vec::new();
         let mut unused = expected;
@@ -154,7 +156,7 @@ impl Dpb {
             missing.push(unused);
             unused = (unused + 1) % self.max_frame_num;
         }
-        Ok(missing)
+        missing
     }
 
     /// Store a "non-existing" short-term frame for a gap `frame_num`
@@ -186,7 +188,8 @@ impl Dpb {
     ///
     /// # Errors
     ///
-    /// A modification that names no reference frame.
+    /// [`DecodeError::MissingReference`] for a modification that names no
+    /// reference frame: the frame (or the long-term marking) was lost.
     pub fn ref_list(
         &self,
         frame_num: u32,
@@ -268,9 +271,7 @@ impl Dpb {
                 .frames
                 .iter()
                 .find(|f| is_target(f))
-                .ok_or(DecodeError::Malformed(
-                    "list modification names no reference frame",
-                ))?;
+                .ok_or(DecodeError::MissingReference)?;
             // Insert at ref_idx, then drop the later duplicate (eqs. 8-37, 8-38).
             list.copy_within(ref_idx..count, ref_idx + 1);
             list[ref_idx] = Some(frame);
@@ -502,11 +503,18 @@ mod tests {
         let mut dpb = dpb(2);
         dpb.mark(0, picture(0), &Marking::Idr { long_term: false })
             .unwrap();
-        assert_eq!(dpb.gap(3, true).unwrap(), [1, 2]);
-        assert!(dpb.gap(3, false).is_err());
+        assert_eq!(dpb.gap(3), [1, 2]);
+        // A repeated frame_num: a whole cycle was lost.
+        assert_eq!(dpb.gap(0).len(), 15);
         for n in [1, 2] {
             dpb.insert_gap_frame(n).unwrap();
         }
         assert_eq!(ids(&dpb.ref_list(3, 2, &[]).unwrap()), [None, None]);
+        // A lost long-term picture: the modification names nothing.
+        assert_eq!(
+            dpb.ref_list(3, 1, &[Modification::LongTerm(1)])
+                .unwrap_err(),
+            DecodeError::MissingReference
+        );
     }
 }

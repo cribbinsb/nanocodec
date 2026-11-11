@@ -381,6 +381,50 @@ mod round_trips {
         }
     }
 
+    /// Key frames after the first are CRA pictures and POC keeps counting:
+    /// when the key at frame 8 is lost, the pictures after it name its POC
+    /// and are refused, where with a POC restart at an IDR they would name
+    /// POC 0..7 pictures the receiver still holds. The next key decodes.
+    #[test]
+    fn frames_after_a_lost_key_are_refused() {
+        let config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 128,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 30,
+            intra_period: 8,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params: ParamOverrides::default(),
+        };
+        let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+        let mut decoder = Decoder::new();
+        for index in 0..20 {
+            let packet = encoder.encode(&panning(128, 64, index as usize));
+            assert_eq!(
+                packet.metadata.frame_type == nc_encoder::FrameType::Key,
+                index % 8 == 0
+            );
+            match index {
+                8 => {} // lost
+                9..=15 => assert_eq!(
+                    decoder.decode(&packet.data).unwrap_err(),
+                    DecodeError::MissingReference,
+                    "frame {index}"
+                ),
+                _ => {
+                    let decoded = decoder
+                        .decode(&packet.data)
+                        .unwrap_or_else(|e| panic!("frame {index}: {e}"));
+                    compare(&decoded, encoder.reconstruction());
+                }
+            }
+        }
+    }
+
     #[test]
     fn resolution_changes_decode_exactly() {
         let sizes = [(128, 64), (72, 40), (128, 64)];

@@ -12,15 +12,19 @@ use nc_common::colour::write_video_signal_type;
 use nc_encoder::{FrameRate, StreamSignal, TimingSignal};
 
 use crate::deblock::DeblockControl;
-use crate::references::{LONG_TERM_FRAME_IDX, ListModification, Marking, PictureReferences};
+use crate::references::{LONG_TERM_FRAME_INDICES, ListModification, Marking, PictureReferences};
 use crate::tables::LEVELS;
 
 /// High profile (H.264 §A.2.4): CABAC plus 8x8 transforms.
 const PROFILE_IDC_HIGH: u32 = 100;
 /// `chroma_format_idc` for 4:2:0.
 const CHROMA_FORMAT_IDC_420: u32 = 1;
-/// `log2_max_frame_num_minus4`: `frame_num` is 4 bits.
-const LOG2_MAX_FRAME_NUM_MINUS4: u32 = 0;
+/// `log2_max_frame_num_minus4`: `frame_num` is 8 bits. A receiver tells a
+/// loss by the gap in `frame_num` (§8.2.5.2); with 8 bits a gap goes
+/// unnoticed only when exactly a multiple of 256 reference frames are lost,
+/// or when an IDR picture is lost right after a picture with `frame_num` 0
+/// (1 in 256), for 4 bits more per slice than the smallest field.
+const LOG2_MAX_FRAME_NUM_MINUS4: u32 = 4;
 const FRAME_NUM_BITS: u32 = LOG2_MAX_FRAME_NUM_MINUS4 + 4;
 /// `MaxFrameNum` (eq. 7-10): `frame_num` counts modulo this.
 pub const MAX_FRAME_NUM: u32 = 1 << FRAME_NUM_BITS;
@@ -46,6 +50,11 @@ const MMCO_END: u32 = 0;
 /// `memory_management_control_operation` 1: a short-term picture becomes
 /// unused for reference.
 const MMCO_RELEASE_SHORT_TERM: u32 = 1;
+/// `memory_management_control_operation` 2: a long-term picture becomes
+/// unused for reference.
+const MMCO_RELEASE_LONG_TERM: u32 = 2;
+/// `memory_management_control_operation` 4: `max_long_term_frame_idx_plus1`.
+const MMCO_MAX_LONG_TERM_FRAME_IDX: u32 = 4;
 /// `memory_management_control_operation` 6: the current picture becomes a
 /// long-term picture.
 const MMCO_CURRENT_TO_LONG_TERM: u32 = 6;
@@ -364,14 +373,24 @@ pub fn p_slice_header(
 fn write_adaptive_marking(w: &mut BitWriter, marking: &Marking) {
     match marking {
         Marking::ShortTerm => w.put_bit(false), // adaptive_ref_pic_marking_mode_flag
-        Marking::LongTerm { release } => {
+        Marking::LongTerm {
+            release,
+            replaced,
+            idx,
+        } => {
             w.put_bit(true); // adaptive_ref_pic_marking_mode_flag
             for &difference_of_pic_nums_minus1 in release {
                 w.put_ue(MMCO_RELEASE_SHORT_TERM);
                 w.put_ue(difference_of_pic_nums_minus1);
             }
+            if let Some(long_term_pic_num) = replaced {
+                w.put_ue(MMCO_RELEASE_LONG_TERM);
+                w.put_ue(*long_term_pic_num);
+            }
+            w.put_ue(MMCO_MAX_LONG_TERM_FRAME_IDX);
+            w.put_ue(LONG_TERM_FRAME_INDICES); // max_long_term_frame_idx_plus1
             w.put_ue(MMCO_CURRENT_TO_LONG_TERM);
-            w.put_ue(LONG_TERM_FRAME_IDX);
+            w.put_ue(*idx); // long_term_frame_idx
             w.put_ue(MMCO_END);
         }
     }

@@ -34,9 +34,14 @@ pub fn long_term_slot(temporal_layers: u8) -> usize {
     reference_slots(temporal_layers)
 }
 
-/// Oldest a long-term reference may get, in frames (HEVC reference sets
-/// reach at most 2^15 pictures back, §7.4.8).
-const MAX_LTR_AGE: u64 = 1 << 15;
+/// Oldest frame any reference may name, in frames. Codecs size their
+/// reference syntax to it: AV1 `delta_frame_id_minus_1` (§5.9.2; nc-av1
+/// codes frame ids so its decoder can tell a lost reference, §7.20) and
+/// HEVC POC deltas (at most 2^15, §7.4.8). A long-term reference this old
+/// is replaced, and no longer recovers a loss. 256 frames is 8.5 s at
+/// 30 fps; the LTR sweep (`docs/handoff/loss-resilience.md`) wants marks
+/// every 1-2 s.
+pub const MAX_REFERENCE_AGE: u64 = 1 << 8;
 
 /// What the LTR policy does to the next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,15 +109,20 @@ impl LongTermReference {
     /// [`LongTermReference::coded`] once the frame is coded.
     pub fn action(&self, index: u64, base: bool) -> LtrAction {
         match (self.lost, self.held) {
-            (Some(lost), Some(held)) if self.acknowledged && held < lost => LtrAction::Recover,
+            (Some(lost), Some(held))
+                if self.acknowledged && held < lost && index - held < MAX_REFERENCE_AGE =>
+            {
+                LtrAction::Recover
+            }
             (Some(_), _) => LtrAction::Key,
             (None, _) if !base => LtrAction::None,
             (None, _) => {
                 let due = index >= self.last_mark + self.interval;
-                // Codecs bound how far back a reference may be (HEVC: a
-                // POC distance of 2^15); an unacknowledged mark that old is
-                // replaced anyway.
-                let too_old = self.held.is_some_and(|held| index - held >= MAX_LTR_AGE);
+                // Codecs bound how far back a reference may be; a mark that
+                // old is replaced, acknowledged or not.
+                let too_old = self
+                    .held
+                    .is_some_and(|held| index - held + 1 >= MAX_REFERENCE_AGE);
                 if (due && (self.held.is_none() || self.acknowledged)) || too_old {
                     LtrAction::Mark
                 } else {

@@ -25,6 +25,9 @@ pub enum NalType {
     TrailR = 1,
     /// Coded slice segment of an IDR picture without leading pictures.
     IdrWRadl = 19,
+    /// Coded slice segment of a clean random access picture: an IRAP
+    /// picture that keeps the POC count going (see `irap_slice_header`).
+    Cra = 21,
     /// Video parameter set.
     Vps = 32,
     /// Sequence parameter set.
@@ -412,10 +415,31 @@ impl SliceQp {
     }
 }
 
+/// The POC syntax of a CRA picture's slice (absent for IDR pictures).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CraPoc {
+    /// `slice_pic_order_cnt_lsb`.
+    pub lsb: u32,
+    /// `num_short_term_ref_pic_sets` of the SPS: the explicit (empty)
+    /// reference set follows them.
+    pub sps_sets: usize,
+}
+
 /// `slice_segment_header()` (HEVC §7.3.6.1) of the single I slice of an
-/// IDR picture, ending in `byte_alignment()`.
-pub fn idr_slice_header(
+/// IRAP picture, ending in `byte_alignment()`: an IDR picture (`cra`
+/// `None`), or a CRA picture with its POC and an empty reference picture
+/// set, which releases every earlier picture as an IDR does (§8.3.2).
+///
+/// A key frame after the first is a CRA picture so POC keeps counting
+/// across it: an IDR restarts POC at 0, and a receiver that lost the IDR
+/// would take the next pictures' references (POC deltas from 0) for
+/// pictures it still holds from before. With CRA the lost key's POC is
+/// missing from the receiver's DPB, and the pictures after it are refused
+/// ("no reference picture", §8.3.2). Without leading pictures a CRA starts
+/// decoding as an IDR does.
+pub fn irap_slice_header(
     w: &mut BitWriter,
+    cra: Option<CraPoc>,
     qp: SliceQp,
     sao: (bool, bool),
     deblocking: SliceDeblocking,
@@ -424,6 +448,14 @@ pub fn idr_slice_header(
     w.put_bit(false); // no_output_of_prior_pics_flag (IRAP picture)
     w.put_ue(0); // slice_pic_parameter_set_id
     w.put_ue(SLICE_TYPE_I); // slice_type
+    if let Some(cra) = cra {
+        w.put_bits(cra.lsb, POC_LSB_BITS); // slice_pic_order_cnt_lsb
+        w.put_bit(false); // short_term_ref_pic_set_sps_flag
+        write_reference_set(w, cra.sps_sets, &[]); // st_ref_pic_set(): empty
+        // No long-term syntax (long_term_ref_pics_present_flag 0); an I
+        // slice uses no temporal vectors.
+        w.put_bit(false); // slice_temporal_mvp_enabled_flag
+    }
     w.put_bit(sao.0); // slice_sao_luma_flag
     w.put_bit(sao.1); // slice_sao_chroma_flag
     qp.write(w);

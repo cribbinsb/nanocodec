@@ -344,12 +344,13 @@ impl Decoder {
             return Err(DecodeError::Malformed("IDR picture with nal_ref_idc 0"));
         }
         let pps_id = slice::parse_pps_id(rbsp)? as usize;
+        // Missing parameter sets: the IDR access unit carrying them was lost.
         let pps = self.pps[pps_id]
             .clone()
-            .ok_or(DecodeError::Malformed("slice refers to a missing PPS"))?;
+            .ok_or(DecodeError::MissingReference)?;
         let sps = self.sps[pps.sps_id as usize]
             .clone()
-            .ok_or(DecodeError::Malformed("PPS refers to a missing SPS"))?;
+            .ok_or(DecodeError::MissingReference)?;
         let mut reader = Reader::new(rbsp);
         let header = slice::parse(&mut reader, &sps, &pps, idr, nal_ref_idc)?;
         if header.first_mb == 0 {
@@ -383,16 +384,15 @@ impl Decoder {
                 .start_idr(sps.max_num_ref_frames, sps.max_frame_num());
             self.active_sps = Some(sps.clone());
         } else {
-            let active = self.active_sps.as_ref().ok_or(DecodeError::Malformed(
-                "stream does not start with an IDR picture",
-            ))?;
+            // Before the first IDR picture: it was lost.
+            let active = self
+                .active_sps
+                .as_ref()
+                .ok_or(DecodeError::MissingReference)?;
             if **active != **sps {
                 return Err(DecodeError::Malformed("SPS changed outside an IDR picture"));
             }
-            for frame_num in self
-                .dpb
-                .gap(header.frame_num, sps.gaps_in_frame_num_allowed)?
-            {
+            for frame_num in self.dpb.gap(header.frame_num) {
                 self.poc.gap_frame(sps, frame_num);
                 self.dpb.insert_gap_frame(frame_num)?;
             }

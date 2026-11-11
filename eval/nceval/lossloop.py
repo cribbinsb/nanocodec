@@ -16,7 +16,9 @@ feedback the receiver sends then reaches the encoder one round trip later
 (2 x the one-way delay). The receiver acknowledges every frame it decodes,
 reports every frame it loses, and repeats its latest loss report each
 round trip while its picture stays frozen (the report itself may be lost),
-as RTC receivers repeat picture-loss indications.
+as RTC receivers repeat picture-loss indications. A frame the decoder
+refuses for a missing reference is reported too when no loss is pending
+(a loss only the stream revealed).
 
 Retransmission (NACK + RTX, as WebRTC): the receiver asks for a frame's
 missing packets; each request costs a round trip and both it and the
@@ -211,7 +213,10 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
                 send_feedback(tick, "ack", frame.index)
             elif frame.status == "mismatch":
                 corrupt = True
-            elif frame.status == "lost":
+            elif frame.status == "lost" or (frame.status == "missing-reference"
+                                             and lost_unrepaired is None):
+                # A refused frame the transport did not report (the decoder
+                # found the gap in the stream itself) is reported the same.
                 lost_unrepaired = frame.index
                 last_report = tick
                 send_feedback(tick, "loss", frame.index)

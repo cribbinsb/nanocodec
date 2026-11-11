@@ -265,7 +265,13 @@ impl Decoder {
         self.push(packet)?;
         self.finish_picture()?;
         if self.shown.is_none() {
-            return Err(DecodeError::Malformed("packet has no picture"));
+            // Pictures before the first IRAP are not decodable (§8.1.3):
+            // the key frame that starts the stream was lost.
+            return Err(if self.sequence.seen_irap {
+                DecodeError::Malformed("packet has no picture")
+            } else {
+                DecodeError::MissingReference
+            });
         }
         Ok(())
     }

@@ -2,7 +2,9 @@
 //! (and optionally `PART_NxN` 8x8 intra CUs).
 //!
 //! Per frame: one access unit holding one slice segment that covers the
-//! picture — an `IDR_W_RADL` I slice (preceded by VPS, SPS and PPS) or a
+//! picture — an IRAP I slice (preceded by VPS, SPS and PPS: `IDR_W_RADL`
+//! for the first key frame and any that changes the SPS, otherwise `CRA_NUT`,
+//! see `headers::irap_slice_header`) or a
 //! `TRAIL_R` P slice predicted from the previous picture. Per CTU,
 //! `coding_quadtree()` (HEVC §7.3.8.4); per CU, `coding_unit()` (§7.3.8.5)
 //! with a single 2Nx2N prediction unit:
@@ -42,9 +44,9 @@ use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
-    LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING, SliceDeblocking,
-    SliceQp, SliceReferenceSet, StreamInfo, idr_slice_header, level_idc, nal_header,
-    p_slice_header, pps, sps, vps,
+    CraPoc, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING,
+    SliceDeblocking, SliceQp, SliceReferenceSet, StreamInfo, irap_slice_header, level_idc,
+    nal_header, p_slice_header, pps, sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, candidate_lists};
@@ -365,10 +367,16 @@ pub struct HevcBackend {
     slice: SliceKind,
     /// QP of the current slice.
     qp: i32,
-    /// Picture order count of the current picture (0 at each IDR).
+    /// Picture order count of the current picture (0 at each IDR; CRA
+    /// pictures keep counting).
     poc: u32,
     /// Frame index of the most recent IDR picture (POC origin).
     key_index: u64,
+    /// The VPS and SPS of the coded video sequence (the last IDR's); a key
+    /// frame with the same ones is a CRA picture.
+    sequence_sets: Option<Vec<u8>>,
+    /// Whether the current key frame is an IDR picture.
+    idr: bool,
     frame_index: u64,
     /// Intra-refresh window of the current frame (`CodecBackend::set_refresh`).
     refresh: Option<RefreshWindow>,
@@ -944,6 +952,8 @@ impl CodecBackend for HevcBackend {
             qp,
             poc: 0,
             key_index: 0,
+            sequence_sets: None,
+            idr: true,
             frame_index: 0,
             refresh: None,
             scans: Scans::new(),
@@ -1277,17 +1287,17 @@ impl CodecBackend for HevcBackend {
         match plan.frame_type {
             FrameType::Key => {
                 self.slice = SliceKind::Intra;
-                self.poc = 0;
-                self.key_index = plan.index;
+                // Recoding repeats begin_frame: the sets are committed with
+                // the frame (`commit_frame`).
+                self.idr = self.sequence_sets.as_ref() != Some(&self.sequence_set_bytes());
+                if self.idr {
+                    self.key_index = plan.index;
+                }
+                self.poc = self.picture_order_count(plan.index);
             }
             FrameType::Inter => {
-                // POC follows the frame index, not a count of coded
-                // pictures: when rate control drops a top-layer picture its
-                // POC is simply absent, and the SPS reference sets (POC
-                // deltas of the structure) stay valid.
                 self.slice = SliceKind::Predicted;
-                self.poc = u32::try_from(plan.index - self.key_index)
-                    .expect("a coded video sequence is shorter than 2^32 frames");
+                self.poc = self.picture_order_count(plan.index);
             }
         }
         self.qp = match plan.frame_type {
@@ -1457,8 +1467,16 @@ impl CodecBackend for HevcBackend {
         let mut header = BitWriter::new();
         let nal_type = match self.slice {
             SliceKind::Intra => {
-                idr_slice_header(&mut header, qp, self.slice_sao(), self.deblocking);
-                NalType::IdrWRadl
+                let cra = (!self.idr).then(|| CraPoc {
+                    lsb: self.poc & ((1 << POC_LSB_BITS) - 1),
+                    sps_sets: self.info.reference_sets().len(),
+                });
+                irap_slice_header(&mut header, cra, qp, self.slice_sao(), self.deblocking);
+                if self.idr {
+                    NalType::IdrWRadl
+                } else {
+                    NalType::Cra
+                }
             }
             SliceKind::Predicted => {
                 let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
@@ -1510,6 +1528,9 @@ impl CodecBackend for HevcBackend {
     }
 
     fn commit_frame(&mut self) {
+        if self.slice == SliceKind::Intra && self.idr {
+            self.sequence_sets = Some(self.sequence_set_bytes());
+        }
         // The picture's motion becomes the collocated motion of the slots
         // it refreshed (the grid is reset for the next picture).
         let distance = self.references.reference.distance as i32;
@@ -1524,6 +1545,20 @@ impl CodecBackend for HevcBackend {
 }
 
 impl HevcBackend {
+    /// The VPS and SPS this picture's coded video sequence needs.
+    fn sequence_set_bytes(&self) -> Vec<u8> {
+        [vps(&self.info), sps(&self.info)].concat()
+    }
+
+    /// POC of frame `index`: its distance from the last IDR picture. POC
+    /// follows the frame index, not a count of coded pictures: when rate
+    /// control drops a top-layer picture its POC is simply absent, and the
+    /// SPS reference sets (POC deltas of the structure) stay valid.
+    fn picture_order_count(&self, index: u64) -> u32 {
+        u32::try_from(index - self.key_index)
+            .expect("a coded video sequence is shorter than 2^32 frames")
+    }
+
     /// The SPS reference picture set of the current picture: its reference
     /// (used), plus slot 0's T0 picture (kept, not used) when predicting from
     /// another slot, since the next T0 predicts from it. Adaptive structures

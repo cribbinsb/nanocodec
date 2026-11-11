@@ -224,6 +224,43 @@ fn long_term_recovery(temporal_layers: u8, lost: &[u64], frames: u64) {
         encoder.acknowledge(index);
     }
 }
+/// Frame 9 is lost and its report reaches the encoder only after frame
+/// 11 was sent: frames 10 and 11 name a slot whose frame id is not the one
+/// they expect (§7.20) and are refused, so the decoder never predicts from
+/// the picture before the loss; the recovery frame from the LTR decodes
+/// exactly. Frame 13 is lost too and reported at once.
+#[test]
+fn frame_ids_refuse_frames_after_a_loss_until_recovery() {
+    let mut cfg = config(128, 64, 120, 4);
+    cfg.intra_period = 1000;
+    cfg.params.set("ltr.interval", 4.0);
+    let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
+    let mut decoder = Decoder::new();
+    for index in 0..18 {
+        if index == 12 {
+            encoder.report_loss(9);
+        }
+        let packet = encoder.encode(&source(128, 64, index as usize + 1));
+        match index {
+            9 | 13 => {} // lost
+            10 | 11 | 14 => assert_eq!(
+                decoder.decode(&packet.data).unwrap_err(),
+                DecodeError::MissingReference,
+                "frame {index}"
+            ),
+            _ => {
+                let decoded = decoder
+                    .decode(&packet.data)
+                    .unwrap_or_else(|e| panic!("frame {index}: {e}"));
+                assert_picture(&decoded, encoder.reconstruction());
+                encoder.acknowledge(index);
+            }
+        }
+        if index == 14 {
+            encoder.report_loss(13);
+        }
+    }
+}
 #[test]
 fn resolution_changes_decode_exactly() {
     let sizes = [(128, 64), (72, 40), (128, 64)];

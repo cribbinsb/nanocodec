@@ -240,7 +240,7 @@ fn independent_cabac_decodes_decisions_bypass_and_termination() {
 }
 
 #[test]
-fn continuous_gop300_reference_chain_crosses_two_frame_num_wraps() {
+fn continuous_reference_chain_crosses_two_frame_num_wraps() {
     for fast in [false, true] {
         let mut params = ParamOverrides::default();
         if fast {
@@ -248,10 +248,10 @@ fn continuous_gop300_reference_chain_crosses_two_frame_num_wraps() {
             params.set("h264.inter_zero_chroma_scale", 4.0);
         }
         let mut settings = config(64, 48, 28, params);
-        settings.intra_period = 300;
+        settings.intra_period = 1000;
         let mut encoder = Encoder::<crate::H264Backend>::new(settings).unwrap();
         let mut decoder = Decoder::new();
-        for frame in 0..40 {
+        for frame in 0..2 * crate::params::MAX_FRAME_NUM as usize + 8 {
             let mut moving = Picture::new(64, 48, 0).unwrap();
             for plane in PlaneIndex::ALL {
                 let mut view = moving.plane_mut(plane).view_mut();
@@ -264,7 +264,7 @@ fn continuous_gop300_reference_chain_crosses_two_frame_num_wraps() {
                 }
             }
             let packet = encoder.encode(&moving);
-            // No key-frame reset hides a broken reference chain at frames16/32.
+            // No key-frame reset hides a broken reference chain at the wraps.
             assert_eq!(
                 packet.metadata.frame_type == nc_encoder::FrameType::Key,
                 frame == 0
@@ -579,6 +579,56 @@ fn long_term_recovery(temporal_layers: u8, lost: &[u64], frames: u64) {
         enc.acknowledge(index);
     }
 }
+/// A receiver that loses marked frames and keys, and reports each loss
+/// three frames late, never shows a picture decoded from the wrong
+/// reference: every frame either decodes exactly or is refused
+/// (`MissingReference`). A lost mark leaves no picture under the new
+/// long-term index; a lost IDR leaves a `frame_num` gap.
+fn lost_marks_and_keys_are_refused(temporal_layers: u8, lost: &[u64]) {
+    let (width, height) = (128, 64);
+    let mut params = ParamOverrides::default();
+    params.set("ltr.interval", 4.0);
+    params.set("layers.adaptive", 0.0);
+    let cfg = EncoderConfig {
+        intra_period: 16,
+        temporal_layers,
+        ..config(width, height, 30, params)
+    };
+    let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+    let mut dec = Decoder::new();
+    let mut refused = 0;
+    let mut last_decoded = 0;
+    for index in 0..48 {
+        if let Some(&late) = lost.iter().find(|&&l| l + 3 == index) {
+            enc.report_loss(late);
+        }
+        let frame = enc.encode(&panning(width, height, index as usize));
+        if lost.contains(&index) {
+            continue;
+        }
+        match dec.decode(&frame.data) {
+            Ok(pic) => {
+                equal(&pic, enc.reconstruction());
+                enc.acknowledge(index);
+                last_decoded = index;
+            }
+            Err(DecodeError::MissingReference) => refused += 1,
+            Err(e) => panic!("frame {index}: {e}"),
+        }
+    }
+    assert!(refused > 0, "no frame depended on a lost one");
+    assert_eq!(last_decoded, 47, "the receiver recovered");
+}
+#[test]
+fn lost_marks_and_keys_are_refused_in_a_flat_chain() {
+    // 8 is a mark (every 4 frames once acknowledged), 16 a key.
+    lost_marks_and_keys_are_refused(1, &[8, 16, 29]);
+}
+#[test]
+fn lost_marks_and_keys_are_refused_with_three_layers() {
+    // 8 is a T0 mark, 16 a key, 28 a T0 frame.
+    lost_marks_and_keys_are_refused(3, &[8, 16, 28]);
+}
 /// Frame 9 is lost and its report reaches the encoder only after frame
 /// 11 was sent: the frames between arrive, predict from the "non-existing"
 /// frame the `frame_num` gap infers (§8.2.5.2) and must be refused, not
@@ -621,7 +671,7 @@ fn frames_after_a_loss_are_refused_until_recovery() {
 }
 #[test]
 fn long_term_reference_recovers_lost_frames() {
-    // Past a frame_num wrap (16), each loss after a mark was acknowledged.
+    // Each loss after a mark was acknowledged.
     long_term_recovery(1, &[9, 17], 26);
 }
 #[test]

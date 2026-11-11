@@ -226,7 +226,9 @@ struct Parser<'r, 'a> {
 
 impl<'r> Parser<'r, '_> {
     fn slot(&self, index: usize) -> Result<&'r SlotHeader, DecodeError> {
-        self.slots[index].ok_or(DecodeError::Malformed("AV1 reference to an empty slot"))
+        // An empty (or invalid, `mark_ref_frames`) slot: the frame that
+        // filled it never arrived.
+        self.slots[index].ok_or(DecodeError::MissingReference)
     }
     fn frame_id_bits(&self) -> u32 {
         self.seq.frame_ids.map_or(0, |ids| ids.id)
@@ -459,7 +461,15 @@ impl<'r> Parser<'r, '_> {
                 h.ref_frame_idx[i] = self.r.read_bits(3)? as u8;
             }
             if let Some(ids) = seq.frame_ids {
-                self.r.read_bits(ids.delta)?; // delta_frame_id_minus_1
+                let delta = self.r.read_bits(ids.delta)? + 1; // delta_frame_id_minus_1
+                // expectedFrameId (§5.9.2) must be the slot's RefFrameId
+                // (§6.8.2); another id means the slot holds an older frame
+                // because the one it should hold was lost.
+                let range = 1 << ids.id;
+                let expected = (h.current_frame_id + range - delta) % range;
+                if self.slot(usize::from(h.ref_frame_idx[i]))?.frame_id != expected {
+                    return Err(DecodeError::MissingReference);
+                }
             }
         }
         for &slot in &h.ref_frame_idx {

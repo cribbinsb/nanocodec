@@ -80,6 +80,10 @@ struct SavedFrame {
 pub struct Decoder {
     sequence: Option<Sequence>,
     slots: [Option<Rc<SavedFrame>>; NUM_REF_FRAMES],
+    /// `RefValid` (§7.20): with frame ids, a slot whose frame is further
+    /// back than a delta can name is invalid until refreshed, so a stale
+    /// slot cannot match a later id after the ids wrap.
+    ref_valid: [bool; NUM_REF_FRAMES],
     dsp: Dsp,
     /// Released pictures: replaced references and outputs the caller
     /// returns ([`Decoder::recycle`]) become later reconstructions and
@@ -140,6 +144,7 @@ impl Decoder {
         Self {
             sequence: None,
             slots: std::array::from_fn(|_| None),
+            ref_valid: [true; NUM_REF_FRAMES],
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
             maps: tile::FrameMaps::new(),
@@ -256,15 +261,17 @@ impl Decoder {
                         // A redundant copy of the header being decoded.
                         continue;
                     }
-                    let seq = self
-                        .sequence
-                        .ok_or(DecodeError::Malformed("AV1 frame before sequence header"))?;
+                    // No sequence header yet: the key frame carrying it was lost.
+                    let seq = self.sequence.ok_or(DecodeError::MissingReference)?;
                     let mut r = BitReader::new(unit.payload);
                     let header =
                         frame_header::parse(&mut r, &seq, &self.slot_headers(), unit.layer)?;
                     if let Some(index) = header.show_existing {
                         shown = Some(self.show_existing(index, &header)?);
                         continue;
+                    }
+                    if let Some(ids) = seq.frame_ids {
+                        self.mark_ref_frames(header.current_frame_id, ids);
                     }
                     let mut frame = PendingFrame {
                         header,
@@ -308,7 +315,25 @@ impl Decoder {
     }
 
     fn slot_headers(&self) -> [Option<&SlotHeader>; NUM_REF_FRAMES] {
-        std::array::from_fn(|i| self.slots[i].as_deref().map(|s| &s.header))
+        std::array::from_fn(|i| {
+            self.slots[i]
+                .as_deref()
+                .filter(|_| self.ref_valid[i])
+                .map(|s| &s.header)
+        })
+    }
+
+    /// `mark_ref_frames()` (§7.20) for a frame with `current_frame_id`
+    /// `current`: slots more than `2^delta` frames back become invalid.
+    fn mark_ref_frames(&mut self, current: u32, ids: sequence::FrameIdLengths) {
+        let range = 1 << ids.id;
+        for (valid, slot) in self.ref_valid.iter_mut().zip(&self.slots) {
+            if let Some(slot) = slot
+                && (current + range - slot.header.frame_id) % range > (1 << ids.delta)
+            {
+                *valid = false;
+            }
+        }
     }
 
     /// The inter tools of the frame of `header`, after projecting its
@@ -384,7 +409,7 @@ impl Decoder {
     fn slot(&self, index: u8) -> Result<&Rc<SavedFrame>, DecodeError> {
         self.slots[usize::from(index)]
             .as_ref()
-            .ok_or(DecodeError::Malformed("AV1 reference to an empty slot"))
+            .ok_or(DecodeError::MissingReference)
     }
 
     /// `show_existing_frame` (§7.21): output a slot; a key frame shown this
@@ -529,6 +554,9 @@ impl Decoder {
     /// holds any more are released for reuse.
     fn refresh(&mut self, saved: &Rc<SavedFrame>, refresh: u8) {
         for (slot, held) in self.slots.iter_mut().enumerate() {
+            if refresh & (1 << slot) != 0 {
+                self.ref_valid[slot] = true;
+            }
             if refresh & (1 << slot) != 0
                 && let Some(replaced) = held.replace(Rc::clone(saved))
                 && let Ok(frame) = Rc::try_unwrap(replaced)
