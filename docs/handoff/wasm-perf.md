@@ -566,6 +566,25 @@ What the profiles showed (node `--cpu-prof` against native callgrind, after thes
 - Per-function WASM instruction counts were not obtainable: V8 22's `--perf-basic-prof`,
   `--perf-prof` and `--print-wasm-code` addresses do not match the JIT code callgrind sees.
 
+## AV1 encode ratio (2026-11-11, av1-wasm)
+
+Why AV1 (and VP9/AV2) encode looked relatively slower in WASM: a benchmark bug. `bench-runner.mjs` passed
+QP 32 as every codec's quantizer, which under rate control seeds the first key frame. On the 0..255
+q-index scale of AV1/VP9/AV2 that is a very fine key (720p crowd: 123 KB against the CLI's 62 KB at its
+seed 180; the demo also uses 180, `web/codecs.js`), 1-2 s of WASM work for one frame, and the rate
+controller's repayment then made the following frames costlier too (WASM 853M against 374M instructions
+per P frame). `bench-runner.mjs` now takes the seed from `web/codecs.js`. Same-session bench (720p, relaxed, 2 rounds,
+load 22-30), WASM/native encode time before -> after: AV1 Default 2.15 -> 1.75, AV1 Fast 2.39 -> 2.05,
+VP9 2.35 -> 1.79, AV2 2.53 -> 2.05; controls H.264 1.89/2.2, HEVC 1.5-1.6/1.86 (Default/Fast).
+
+With matched streams no AV1 function is out of line with native any more (node `--cpu-prof` against
+callgrind shares, `work/av1-wasm/prof/w2-*`): `CoeffCdfs::cost` is 1.8-2.7 % of WASM against 5-6 % of
+native instructions. The remaining WASM extras are shared by every codec: the RGBA input (wasm-bindgen copy
+plus `rgba_to_i420`, 7-9 % of AV1 Fast), memory-bound plane copies (`extend_borders`, `copy_from`,
+`CdefSource::fill_from`, 5-6 %), and the SIMD128/AVX2 width gap of MC, SAD grids and variance (no AV1
+kernel falls back to scalar in WASM). The symbol cost refill lost its `roundf` (exact table; -1.0 % WASM,
+-0.9 % x86 instructions on AV1 Default).
+
 ## Next (by value)
 
 - AV2 deblocking decisions: done by av2-cpu6 (115e04c4, see `av2.md` "Exact kernel cuts"):

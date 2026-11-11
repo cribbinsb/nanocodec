@@ -22,6 +22,11 @@ crowd_mot17_09, pan_jaad_0117, static_chirla_s000c3 (one clip per content class;
 at 720p, 300 kbps at 360p (≤ 50 % of every source's bitrate). Every module's decoded I420 is hash-checked
 against the native decoder on every stream (all bit-exact).
 
+**Caution (2026-11-11):** the AV1, VP9 and AV2 encode rows below were measured with QP 32 as the
+first-key seed instead of the demo's q-index 180 (bench-runner fixed 2026-11-11); their WASM side coded a twice-larger
+first key and costlier frames after it. Re-measured ratios: [wasm-perf.md](../handoff/wasm-perf.md) "AV1
+encode ratio".
+
 **Encode** at the demo's settings: RGBA in (converted untimed beforehand; the timed call is the demo's
 `BrowserEncoder.encode`, RGBA to I420 plus encode), 15 fps, CBR 300 kbps at 360p (the demo's default) and
 600 kbps at 720p, peak 2x, 1 s buffer, 30 s keyframes, 150 frames. Fast only where the demo offers it (H.264,
