@@ -282,3 +282,27 @@ equal speed needs the exact speedups now being built (CDEF driver and
 search reuse, precomputed coefficient cost tables). Plan: when they land,
 spend the time on removing chroma skip first (-6.3% for +3.2%), then pre-tx
 100, the seed gate and the window, in that order.
+
+## av1-faster rebuilt (landed 2026-11-11)
+
+The worst-1% PSNR-Y miss of K2 (+5.3%) came from the seed gate 0.5 together
+with removing chroma skip, not from the layers (K4, the same without layers,
++5.0%). Adding P-frame rounding 32 and no noise-forced CDEF search won it
+back and much more (K7: VAL -11.3%, proxy-6 -10.5%, no guard, +1.0% Jetson
+time, but x86 lowlight +11.8% instructions). Chroma skip 7 instead of off
+buys the lowlight time back:
+
+| bundle (vs first av1-faster) | J_real VAL / proxy-6 | PSNR-YUV | VMAF v1 | MS-SSIM | w1% Y | Jetson | x86 instr |
+|---|---|---|---|---|---|---|---|
+| K7: no chroma skip + gated L1T3 + rounding 32 + noise sigma 0 | -11.3 / -10.5 | -14.3 / -13.8 | -16.2 / -10.2 | -3.0 / -9.1 | -2.1 / -2.5 | +1.0% | +4.0% |
+| K8a: K7 + seed 0.5 | -10.2 / -9.4 | -12.9 / -11.9 | -15.4 / -9.3 | -2.2 / -8.3 | -0.9 / -0.5 | +0.1% | +2.8% |
+| K9: K8a + skip-bias energy 0.25 | -8.2 / -8.4 | | | | +0.9 / +1.5 | -0.2% | |
+| **K9c = av1-faster: K9 + chroma skip 7** | **-7.5 / -7.1** | -7.4 / -8.4 | -9.8 / -7.0 | -2.0 / -6.2 | +4.0 / +1.1 | **-1.9%** | **-0.4%** |
+
+The +4.0% worst-1% PSNR-Y on VAL is one clip, bodycam_airport, at 46-51 dB
+luma, giving about 0.4 dB of luma to chroma (worst 4-frame window 46.6 vs
+46.7 dB at 600 kbps). Judged invisible and accepted. Long GOP (900 f, one
+key, PSNR-YUV per third, vs the first av1-faster): crowd +0.22 / +0.30 /
++0.26 dB, pan +0.10 / +0.09 / +0.23, static chirla (300 kbps) +0.42 / +0.36
+/ +0.34; no drift. Static recovery: the layered av1-faster recovers at the
+next base frame (`av1_layered_streams_recover_at_the_next_base_frame`).
