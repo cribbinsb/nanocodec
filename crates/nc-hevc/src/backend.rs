@@ -1940,12 +1940,39 @@ impl HevcBackend {
     ) -> PlaneResidual {
         let intra = predicted == Predicted::Intra;
         let log2 = n.trailing_zeros() as u8;
-        let plane_quantization =
-            &self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)];
-        let qp = plane_quantization.qp;
-        let quantization =
-            &plane_quantization.transforms[usize::from(intra)][usize::from(log2 - 2)];
+        let quantization = &self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)]
+            .transforms[usize::from(intra)][usize::from(log2 - 2)];
+        let size = BlockSize::new(n, n).expect("transform sizes 4..32");
         let src = source.plane(plane).view();
+        let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
+        let pred_block =
+            PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
+        // Most blocks are proven zero by the SAD bound below, so the SAD is
+        // taken first and they return before any transform set-up (scratch,
+        // quantiser, reconstruction view): the zero path runs for most
+        // transform blocks of every P frame. Exact; HEVC Faster x86
+        // instructions -1.7% (callgrind, chart clips, fixed QP 150 f).
+        //
+        // On the default exact transform path, scale1 proves no coefficient
+        // survives quantisation. Larger inter thresholds deliberately discard
+        // near-zero detail. Scale2 together with packed rows and SAO row4 saved
+        // 12.71%/8.97% native bodycam/crowd CPU at +0.81% PSNR/+0.84% V1 BD-rate
+        // over natural TRAIN; these are joint, not isolated, threshold results.
+        // See docs/handoff/overnight.md (control-fulltrain).
+        let abs_sum = self.dsp.sad(size, &src_block, &pred_block);
+        if forward_bound(log2, u64::from(abs_sum)) <= quantization.pre_transform_zero_limit {
+            if predicted != Predicted::InterInPlace {
+                let mut out = recon.plane_mut(plane).view_mut();
+                copy_square(&mut out, (x, y), n, pred, pred_stride);
+            }
+            return PlaneResidual {
+                log2,
+                scan,
+                levels: 0,
+                coded: false,
+            };
+        }
+        let qp = self.frame_quantization.planes[usize::from(plane != PlaneIndex::Y)].qp;
         let mut scratch = self.scratch.borrow_mut();
         let Scratch {
             residual,
@@ -1954,68 +1981,49 @@ impl HevcBackend {
             scaled,
             decoded,
         } = &mut *scratch;
-        let size = BlockSize::new(n, n).expect("transform sizes 4..32");
-        let src_block = src.sub_view(x, y, n, n).expect("block inside the picture");
-        let pred_block =
-            PlaneView::new(pred, pred_stride, n, n).expect("prediction covers the block");
-        // Most blocks are proven zero by the SAD bound below, so the SAD is
-        // taken first and the residual written only for the others.
-        let abs_sum = self.dsp.sad(size, &src_block, &pred_block);
         // 4x4 intra luma uses the DST (§8.6.4.2).
         let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
             .expect("transform sizes 4..32");
         let quantizer = &quantization.quantizer;
         let levels = &mut levels[..n * n];
-        // On the default exact transform path, scale1 proves no coefficient
-        // survives quantisation. Larger inter thresholds deliberately discard
-        // near-zero detail. Scale2 together with packed rows and SAO row4 saved
-        // 12.71%/8.97% native bodycam/crowd CPU at +0.81% PSNR/+0.84% V1 BD-rate
-        // over natural TRAIN; these are joint, not isolated, threshold results.
-        // See docs/handoff/overnight.md (control-fulltrain).
+        self.dsp
+            .residual(size, &src_block, &pred_block, &mut residual[..], n);
+        let residual = &residual[..n * n];
+        // A second exact bound after the row pass skips column work
+        // and quantisation on proven-zero blocks. Including the bound,
+        // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
+        let transformed = self.forward_residual(
+            transform,
+            intra,
+            residual,
+            quantization.column_zero_limit,
+            &mut coeffs[..n * n],
+        );
         let mut nonzero = 0;
-        let coded = if forward_bound(log2, u64::from(abs_sum))
-            > quantization.pre_transform_zero_limit
-        {
-            self.dsp
-                .residual(size, &src_block, &pred_block, &mut residual[..], n);
-            let residual = &residual[..n * n];
-            // A second exact bound after the row pass skips column work
-            // and quantisation on proven-zero blocks. Including the bound,
-            // bodycam/crowd P instructions fall3.44%/3.04% at QP28/39.
-            let transformed = self.forward_residual(
-                transform,
-                intra,
-                residual,
-                quantization.column_zero_limit,
-                &mut coeffs[..n * n],
-            );
-            if transformed {
-                nonzero = self
-                    .dsp
-                    .hevc_quantize_from(&coeffs[..n * n], quantizer, levels);
-                if quantization.planned_min_level > 1 {
-                    nonzero = apply_planned_dead_zone(levels, quantization.planned_min_level);
-                }
-                // A lone level is the block's first and is never shaved;
-                // skipping the shave there (most coded inter blocks: a DC)
-                // saves its search for the last level through every empty
-                // sub-block. Exact: HEVC Faster x86 instructions -0.6% (callgrind,
-                // chart clips, CBR 600).
-                let kept = nonzero > 0
-                    && (self.shave_gap == 0
-                        || nonzero == 1
-                        || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap));
-                let trellis = (quantisation == Quantisation::Final)
-                    .then(|| self.trellis_for(plane))
-                    .flatten();
-                if kept && let Some(trellis) = trellis {
-                    nonzero =
-                        self.trellis_quantize(trellis, plane, &coeffs[..n * n], log2, scan, levels);
-                }
-                nonzero > 0
-            } else {
-                false
+        let coded = if transformed {
+            nonzero = self
+                .dsp
+                .hevc_quantize_from(&coeffs[..n * n], quantizer, levels);
+            if quantization.planned_min_level > 1 {
+                nonzero = apply_planned_dead_zone(levels, quantization.planned_min_level);
             }
+            // A lone level is the block's first and is never shaved;
+            // skipping the shave there (most coded inter blocks: a DC)
+            // saves its search for the last level through every empty
+            // sub-block. Exact: HEVC Faster x86 instructions -0.6% (callgrind,
+            // chart clips, CBR 600).
+            let kept = nonzero > 0
+                && (self.shave_gap == 0
+                    || nonzero == 1
+                    || shave_isolated_ones(levels, self.scans.get(log2, scan), self.shave_gap));
+            let trellis = (quantisation == Quantisation::Final)
+                .then(|| self.trellis_for(plane))
+                .flatten();
+            if kept && let Some(trellis) = trellis {
+                nonzero =
+                    self.trellis_quantize(trellis, plane, &coeffs[..n * n], log2, scan, levels);
+            }
+            nonzero > 0
         } else {
             false
         };
