@@ -45,11 +45,11 @@ lowers PSNR and VMAF by construction, and it restores noise, not lost texture
 (foliage and spray are not noise); decoded output then differs from `--recon`, which stays
 grain-free. `decode --film-grain 0` shows AV1 frames grain-free too (as
 `aomdec --skip-film-grain`); the evaluation harness scores grain streams that
-way. Details: [AV1 film grain](../../docs/handoff/av1-grain.md).
+way.
 
 Add `--preset av1-fast` for the optional AV1 speed/quality tradeoff used by
 browser Fast. Held-out VMAF BD-rate costs 3.45% versus the current default;
-the default remains the quality choice. See [validation and timing](../../docs/handoff/av1-fast.md).
+the default remains the quality choice.
 
 Enable single-pass realtime bitrate control instead of fixed quantization:
 
@@ -101,8 +101,7 @@ deblocking and edge-offset SAO. The shared engine owns motion search, partition
 planning, intra/inter selection and rate control. It accepts even sizes up to
 4096 per axis and QP 0–63; the default maximum block is 32. Colour VUI and fixed
 QP keyframe offsets are supported. Temporal layers, LTR, intra refresh and HRD
-timing are not yet supported. Output is Annex B. See [the VVC handoff](../../docs/handoff/vvc.md) for validation
-and next steps.
+timing are not yet supported. Output is Annex B.
 
 VVC considers every angular direction using shared DSP SATD and signalling
 cost, then uses the shared engine's shortlist helper before transform RD.

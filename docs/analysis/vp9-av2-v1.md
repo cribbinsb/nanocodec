@@ -58,7 +58,7 @@ feature milestone into a speed claim.
   accompany release integration. ARM compile checks do not claim ARM runtime.
 
 Current evidence and exact remaining work live in
-[the implementation handoff](../handoff/vp9-av2.md).
+the implementation handoff (internal).
 
 ## Paper to guide AV2 tool exploration
 
@@ -99,7 +99,7 @@ experiments, but are neither additive nor measurements of nanocodec.
 ## v1 acceptance evidence
 
 Both native I/P implementations, emitted-subset decoders, CLI and browser paths
-are implemented. See the [handoff](../handoff/vp9-av2.md) for exact commits,
+are implemented. The internal handoff has exact commits,
 binaries, controls, benchmark bounds and reproduction commands.
 
 - Normative primitives and complete streams pass independent decoder checks;

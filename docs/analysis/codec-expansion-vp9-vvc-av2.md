@@ -44,7 +44,7 @@ The relevant boundaries are:
 | [`Plane`](../../crates/nc-common/src/plane.rs) and [`nc-dsp`](../../crates/nc-dsp/src/lib.rs) | Existing planes are explicitly 8-bit. Dispatch, scalar/SIMD testing and some pixel operations transfer; codec-specific interpolation, transforms, rounding and filtering require their own correctness work. |
 | [`Codec` configuration](../../crates/nc-encoder/src/config.rs) | The public choices are explicit, not dynamically registered. New codecs need configuration and capability handling. |
 | [CLI encoder](../../crates/nc-cli/src/main.rs), [decoder](../../crates/nc-cli/src/decode.rs), [WASM API](../../crates/nc-web/src/lib.rs) | Each explicitly selects existing codec implementations. Adding a crate does not automatically add CLI, browser, packet packaging or demo support. |
-| [Evaluation](../../eval/nceval/codecs.py) and [procedures](../PROCEDURES.md) | Reuse curve fingerprints, conformance gates, clip sets and metrics. Add codec adapters and independently implemented external decoder checks. |
+| [Evaluation](../../eval/nceval/codecs.py) and procedures | Reuse curve fingerprints, conformance gates, clip sets and metrics. Add codec adapters and independently implemented external decoder checks. |
 
 The current square-quadtree backend interface is a good place to start a
 restricted encoder. It is not proof that every useful VVC or AV2 partition fits

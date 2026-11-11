@@ -92,7 +92,7 @@ against our native build of the same code on the same core (the range over the t
 Decode is a stream's decode alone (fps); the demo's CPU display path adds an I420-to-RGBA hand-off of about 0.7 ms
 per 720p frame and 0.2 ms per 360p frame (WebGL: 0.15–0.3 ms at 720p). The demo has no Fast preset for VP9 and AV2.
 ² Measured with the earlier H.264 Fast settings (the Default without trellis); since 2026-11-10 Fast also
-takes the two speed levers of [h264-fast.md](../handoff/h264-fast.md), so it encodes a few percent faster.
+takes the two H.264 Fast speed levers, so it encodes a few percent faster.
 Every module's decoded output is bit-exact with the native decoder on every stream.
 
 - **Module.** The figures are for the relaxed-SIMD module, which the page loads where the browser supports relaxed
@@ -242,8 +242,6 @@ MS-SSIM), VP9 behind our HEVC (+10.5%, VMAF v1 +29.7%). Per-clip detail: the boa
 - **VVC** is young: rate control and quality work are ongoing, and its decoder is a subset decoder for our own
   streams (Main-profile conformance in progress).
 
-Current status and work in progress: [STATUS.md](../STATUS.md).
-
 ## Method
 
 **Real-use rate control.** Every encoder runs its own real-time rate control at the same targets: 150, 300, 600 and
@@ -295,8 +293,6 @@ x264 `medium` is the geometric mean of the per-clip time ratios.
   warm-up.
 
 Exact settings are in [bd-vs-speed.md](bd-vs-speed.md).
-
-Full procedures: [PROCEDURES.md](../PROCEDURES.md), "Adoption rule: J_real".
 
 ## Caveats
 

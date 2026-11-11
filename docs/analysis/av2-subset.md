@@ -280,5 +280,5 @@ and screens low-energy prediction before transform/entropy trials
 cached prediction reused when the screen fails. Setting either parameter to zero
 allows controlled ablation. Motion remains independently selectable; its measured
 settings are search lambda 0.135, early SSE/lambda 0.025 and one subpixel step.
-See [motion measurements](av2-motion-rd.md) and the [handoff](../handoff/vp9-av2.md)
+See [motion measurements](av2-motion-rd.md)
 for quality/CPU evidence and the current TX8 default decision.

@@ -425,8 +425,7 @@ decision. In short:
   PC; instruction counts (callgrind, Jetson counters) for small changes.
 
 Methodology detail: [eval/README.md](../eval/README.md) "Methodology"; the
-published results and their method: [docs/results/](results/README.md);
-procedures and adoption rules: [PROCEDURES.md](PROCEDURES.md).
+published results and their method: [docs/results/](results/README.md).
 
 ## 12. Checks and toolchain
 

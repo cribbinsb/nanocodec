@@ -2,7 +2,7 @@
 
 8 November 2026. Repository baseline: `40c910c`.
 Status: **implementation underway**; see [v1 scope](vp9-av2-v1.md) and
-[current implementation evidence](../handoff/vp9-av2.md). No benchmark result
+the current implementation evidence. No benchmark result
 is implied by a completed syntax or conformance milestone.
 Companion: [codec expansion assessment](codec-expansion-vp9-vvc-av2.md).
 

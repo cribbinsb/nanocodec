@@ -82,10 +82,8 @@ are needed: each worker has its own ordinary WASM memory.
     default strength (the CLI's `--film-grain`); the WASM decoder lays the grain over
     its output. The decoder's grain synthesis is still scalar code, so decode time
     rises (roughly doubling on textured clips; the tooltip says so), and PSNR,
-    measured on the grained output, drops by construction. See
-    [AV1 film grain](../docs/handoff/av1-grain.md).
-  - **Persistence AQ** (codecs with block QP): `persist.strength=2`
-    ([block AQ](../docs/handoff/block-aq.md)); the reuse term
+    measured on the grained output, drops by construction.
+  - **Persistence AQ** (codecs with block QP): `persist.strength=2`; the reuse term
     (`persist.reuse`) is on by default.
   - **Temporal layers** 1–3 (`layers.count`) and **Second reference**
     (`refs.second=1`, H.264; not with layers).
@@ -203,7 +201,7 @@ Both use native Rust encoders and independent emitted-subset decoders, with
 shared GOP planning and realtime bitrate controls. VP9 uses 8×8/16×16 inter
 blocks and TX8; AV2 uses 8×8 prediction blocks, TX8 luma, adaptive probabilities
 and residual skipping. Geometry must be divisible by eight, and one temporal
-layer is supported. See the [handoff](../docs/handoff/vp9-av2.md).
+layer is supported.
 
 ## VVC
 
@@ -212,8 +210,7 @@ or `--preset vvc-fast`, 32x32 leaves, CTU 64): WASM packets are byte-identical t
 native ones for the same input and settings, and the WASM decoder's output equals
 the native reconstruction, which VVdeC and FFmpeg reproduce. Any even size is
 coded (padded to 8, cropped by the conformance window). Downloads are Annex-B
-(`.vvc`). The decoder accepts our own streams only; see the
-[handoff](../docs/handoff/vvc.md).
+(`.vvc`). The decoder accepts our own streams only.
 
 After rebuilding the actual WASM module:
 

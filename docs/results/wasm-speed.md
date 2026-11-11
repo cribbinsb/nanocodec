@@ -24,8 +24,7 @@ against the native decoder on every stream (all bit-exact).
 
 **Caution (2026-11-11):** the AV1, VP9 and AV2 encode rows below were measured with QP 32 as the
 first-key seed instead of the demo's q-index 180 (bench-runner fixed 2026-11-11); their WASM side coded a twice-larger
-first key and costlier frames after it. Re-measured ratios: [wasm-perf.md](../handoff/wasm-perf.md) "AV1
-encode ratio".
+first key and costlier frames after it.
 
 **Encode** at the demo's settings: RGBA in (converted untimed beforehand; the timed call is the demo's
 `BrowserEncoder.encode`, RGBA to I420 plus encode), 15 fps, CBR 300 kbps at 360p (the demo's default) and
@@ -52,8 +51,7 @@ taskset -c 15 python3 tools/web/display-bench.py --streams <stream dir> --codecs
 ## Aggregates (frame-weighted over the three clips)
 
 "Demo path" is what the demo worker pays per frame with the CPU display path: decode plus the I420-to-RGBA
-hand-off out of WASM memory (the WebGL path hands off I420 instead, about 0.15–0.3 ms per 720p frame; see
-[wasm-perf.md](../handoff/wasm-perf.md)).
+hand-off out of WASM memory (the WebGL path hands off I420 instead, about 0.15–0.3 ms per 720p frame).
 
 | Codec | Res | Module | Decode-only fps | Demo path fps (+ RGBA hand-off) | Native fps | WASM/native time | Achieved kbps |
 |---|---|---|---:|---:|---:|---:|---:|

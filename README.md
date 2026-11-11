@@ -61,16 +61,14 @@ data: [docs/results/](docs/results/README.md#in-the-browser-webassembly).
 
 Each codec has a **Default** (quality point) and a **Fast** preset (speed point):
 `--preset h264-fast | hevc-fast | av1-fast | vp9-fast | av2-fast | vvc-fast`. H.264 Fast runs close to openh264's
-speed (109 vs 111 fps on one Jetson core) and still uses about 24% fewer bits ([details](docs/handoff/h264-fast.md)).
+speed (109 vs 111 fps on one Jetson core) and still uses about 24% fewer bits.
 H.264 also has a third, **Faster** point (`--preset h264-faster`): 1.2x Fast's speed (131 vs 109 fps on one Jetson
-core) for about 13% more bits, still 5% ahead of x264 `medium` and 37% ahead of x264 `ultrafast`
-([details](docs/handoff/h264-faster.md)). AV1 likewise has a **Faster** point
-(`--preset av1-faster`): SVT-AV1 M12 `--rtc`'s speed (76 vs 71 fps on one Jetson core) with 8% fewer bits
-([details](docs/handoff/av1-faster.md)).
+core) for about 13% more bits, still 5% ahead of x264 `medium` and 37% ahead of x264 `ultrafast`. AV1 likewise has a **Faster** point
+(`--preset av1-faster`): SVT-AV1 M12 `--rtc`'s speed (76 vs 71 fps on one Jetson core) with 8% fewer bits.
 
 AV1 adds an optional, experimental **film grain** option on top of any preset (`--film-grain [STRENGTH]`, the C
 API's `film_grain`, a checkbox in the browser demo): decoders re-synthesize the texture coding smoothed away. It is
-off by default, since it lowers PSNR and VMAF and suits stochastic texture best ([details](docs/handoff/av1-grain.md)).
+off by default, since it lowers PSNR and VMAF and suits stochastic texture best.
 
 ## Decoders
 
@@ -139,8 +137,7 @@ crates/
 eval/   evaluation harness       tools/   build, CI and dev scripts       web/   browser demo
 ```
 
-Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The story so far: [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md). Current state: [docs/STATUS.md](docs/STATUS.md). Per-area notes:
-[docs/handoff/](docs/handoff/). How to build, measure and land changes: [docs/PROCEDURES.md](docs/PROCEDURES.md).
+Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The story so far: [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md).
 
 ## Licence
 

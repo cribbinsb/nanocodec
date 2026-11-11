@@ -42,7 +42,7 @@ quality; do not repeat a rate-discount experiment based only on NEW share.
 Source-guided subpixel walk, seed refinement exits, CfL, keyframe planning,
 base-frame effort controls, and local CDEF have now been implemented as
 optional controls. Their measured tradeoffs and current validation status
-are in [the overnight handoff](../handoff/overnight.md). The ranked fixes
+are in the internal overnight notes. The ranked fixes
 below describe the original diagnosis, not a list of unimplemented features.
 
 ## Original comparison
