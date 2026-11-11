@@ -152,6 +152,29 @@ impl StaticLimits {
     }
 }
 
+/// Share of 8x8 blocks whose exact moments must equal the previous frame's
+/// for the frame to count as a repeat. Sensor noise makes equal moments
+/// rare elsewhere; the slack admits a repeat whose source refreshed a few
+/// blocks.
+pub const REPEAT_BLOCK_SHARE: f32 = 0.98;
+
+/// Whether `cur` repeats `prev` (the previous input, not the reference): a
+/// source that duplicates frames (a camera at half the stream rate, a
+/// stalled capture) shows almost every block's sum and spread unchanged.
+#[must_use]
+pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
+    let (a, b) = (cur.blocks.cells(), prev.blocks.cells());
+    if a.len() != b.len() || a.is_empty() {
+        return false;
+    }
+    let same = a
+        .iter()
+        .zip(b)
+        .filter(|(x, y)| x.sum == y.sum && x.sum_sq_dev == y.sum_sq_dev)
+        .count();
+    same as f32 >= REPEAT_BLOCK_SHARE * a.len() as f32
+}
+
 /// Analyse `cur` against `prev` (the previous source frame, if any).
 /// `noise_sigma` (the running estimate from `noise`) sets the static
 /// thresholds.
@@ -282,7 +305,7 @@ mod tests {
     use nc_common::{Picture, PlaneIndex, PlaneView};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::analyze;
+    use super::{analyze, repeats};
 
     fn textured(width: usize, height: usize, phase: usize) -> Picture {
         let mut p = Picture::new(width, height, 16).unwrap();
@@ -349,5 +372,15 @@ mod tests {
         }
         assert_eq!(pre.luma_energy(48, 16, 5), None, "past the grid");
         assert_eq!(pre.luma_energy(0, 0, 2), None, "below 8x8");
+    }
+
+    #[test]
+    fn a_duplicated_frame_repeats_and_a_moved_one_does_not() {
+        let dsp = Dsp::new();
+        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0);
+        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0);
+        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0);
+        assert!(repeats(&again, &first));
+        assert!(!repeats(&moved, &first));
     }
 }

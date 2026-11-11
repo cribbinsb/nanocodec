@@ -546,6 +546,15 @@ param_group! {
         // layer; few of their blocks are still (`still.*`).
         adaptive_min_still: 0.0, [0.0, 1.0],
             "adaptive: smallest still-block fraction (`still.*`, a running average) of a layered mini-GOP (0 = no gate): higher layers only more static scenes",
+        // Layer gate (layer-gate agent, 2026-11-11; fitted on 44 fresh
+        // clips in neither TRAIN nor VAL, docs/handoff/hierarchical-p.md
+        // "Layer gate").
+        adaptive_max_repeat_share: 1.0, [0.0, 1.0],
+            "adaptive: largest share of repeated input frames (running average) of a layered mini-GOP (1 = no gate, not detected): lower keeps sources with fewer repeats flat",
+        adaptive_max_static: 1.0, [0.0, 1.0],
+            "adaptive: largest static-block fraction (distance-1 frames, running average) of a layered mini-GOP (1 = no gate): lower keeps more static scenes flat",
+        adaptive_max_camera_jitter: 64.0, [0.0, 64.0],
+            "adaptive: largest camera jitter (change in camera motion between distance-1 frames two apart, luma samples/frame, running average) of a layered mini-GOP (64 = no gate): lower keeps more shaking cameras flat",
         // A parameter so that presets can turn layering on; the stream
         // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
         // applies only while this is not set (`Encoder::new`).
@@ -577,6 +586,9 @@ impl LayerParams {
             max_camera_motion: self.adaptive_max_camera_motion,
             max_compensable: self.adaptive_max_compensable,
             min_still: self.adaptive_min_still,
+            max_repeat_share: self.adaptive_max_repeat_share,
+            max_static: self.adaptive_max_static,
+            max_camera_jitter: self.adaptive_max_camera_jitter,
             enter_ratio: self.adaptive_enter_ratio,
         })
     }

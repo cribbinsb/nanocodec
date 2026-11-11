@@ -133,6 +133,32 @@ pub struct AdaptiveRule {
     /// Smallest still-block fraction (`nc_analysis::still`) of a layered
     /// mini-GOP; 0 disables the gate.
     pub min_still: f32,
+    /// Largest share of repeated input frames (`FrameAnalysis::repeat`) of
+    /// a layered mini-GOP; 1 disables the gate. A source that duplicates
+    /// frames codes its repeats almost free in a flat chain, while a
+    /// layer pattern out of step with the repeats predicts real changes
+    /// over longer distances: on the layer-gate fitting clips the two
+    /// sources repeating every other frame lost 18% and 46% `J_real` with
+    /// L1T3, every other clip had none (`docs/handoff/hierarchical-p.md`
+    /// "Layer gate").
+    pub max_repeat_share: f32,
+    /// Largest static-block fraction (`PreAnalysis::static_fraction`,
+    /// distance-1 frames) of a layered mini-GOP; 1 disables the gate.
+    /// Mostly unchanged scenes already code cheaply flat (static skip, the
+    /// flat QP cadence's static scaling); on the layer-gate fitting clips
+    /// layering gained on handheld, pan and busy scenes and lost on the
+    /// most static ones (fixed cameras over quiet scenes, conference).
+    pub max_static: f32,
+    /// Largest camera jitter of a layered mini-GOP: the change in camera
+    /// motion (luma samples per frame) between distance-1 frames two frames
+    /// apart, so that flat and layered streams (whose distance-1 frames
+    /// are two apart) measure it alike; at or above
+    /// [`CAMERA_JITTER_OFF`] the gate is off. A shaking camera (bodycam)
+    /// defeats the longer-distance prediction of the base layer: on the
+    /// layer-gate fitting clips layered bodycam footage gained on average
+    /// but its worst 1% of windows lost 11%; up to a jitter of 2 the gain
+    /// stayed (-6.8%) and the worst windows held (+0.6%).
+    pub max_camera_jitter: f32,
     /// A flat stream switches to layering only below this fraction of both
     /// motion limits, and above the still minimum divided by it (hysteresis): the averages of borderline scenes hover around
     /// a single threshold and would otherwise flip structure every few
@@ -151,7 +177,16 @@ pub struct MotionSignal {
     pub compensable: Option<f32>,
     /// Fraction of the frame's blocks that are still.
     pub still_fraction: f32,
+    /// Whether the input repeats the previous input frame, when detected.
+    pub repeat: Option<bool>,
+    /// Static-block fraction of a frame analysed against its immediate
+    /// predecessor (`None` over longer distances, where fewer blocks pass
+    /// as static).
+    pub static_fraction: Option<f32>,
 }
+
+/// A camera-jitter limit at or above this switches the jitter gate off.
+pub const CAMERA_JITTER_OFF: f32 = 64.0;
 
 /// Running averages of the motion signal.
 #[derive(Debug, Clone, Copy, Default)]
@@ -159,6 +194,13 @@ struct MotionTrend {
     camera_motion: f32,
     compensable: f32,
     still_fraction: f32,
+    repeat_share: f32,
+    static_fraction: f32,
+    /// `None` until two distance-1 frames two apart have been seen (the
+    /// jitter gate keeps the stream flat until then).
+    camera_jitter: Option<f32>,
+    /// Camera motion of the last two distance-1 frames, newest first.
+    adjacent_camera: [Option<f32>; 2],
     seen: bool,
 }
 
@@ -228,6 +270,14 @@ impl TemporalStructure {
             .map_or(1, |s| s + 1)
     }
 
+    /// Whether the adaptive rule reads `MotionSignal::repeat` (the analysis
+    /// detects repeats only then).
+    #[must_use]
+    pub fn reads_repeats(&self) -> bool {
+        self.adaptive
+            .is_some_and(|rule| rule.max_repeat_share < 1.0)
+    }
+
     /// Feed the motion of the frame just analysed (adaptive structures).
     pub fn observe(&mut self, signal: MotionSignal) {
         let trend = &mut self.trend;
@@ -242,6 +292,22 @@ impl TemporalStructure {
         trend.still_fraction = blend(trend.still_fraction, signal.still_fraction);
         if let Some(share) = signal.compensable {
             trend.compensable = blend(trend.compensable, share);
+            // Only distance-1 frames carry a compensable share.
+            if let Some(older) = trend.adjacent_camera[1] {
+                let jitter = (signal.camera_motion - older).abs();
+                trend.camera_jitter = Some(
+                    trend
+                        .camera_jitter
+                        .map_or(jitter, |old| old + TREND_WEIGHT * (jitter - old)),
+                );
+            }
+            trend.adjacent_camera = [Some(signal.camera_motion), trend.adjacent_camera[0]];
+        }
+        if let Some(fraction) = signal.static_fraction {
+            trend.static_fraction = blend(trend.static_fraction, fraction);
+        }
+        if let Some(repeat) = signal.repeat {
+            trend.repeat_share = blend(trend.repeat_share, if repeat { 1.0 } else { 0.0 });
         }
         trend.seen = true;
     }
@@ -258,11 +324,20 @@ impl TemporalStructure {
                 } else {
                     rule.enter_ratio
                 };
-                let still = self.trend.seen
+                // A limit of 1 on a fraction is off (no margin either).
+                let below = |value: f32, limit: f32| limit >= 1.0 || value <= limit * scale;
+                let layered = self.trend.seen
                     && self.trend.camera_motion <= rule.max_camera_motion * scale
                     && self.trend.compensable <= rule.max_compensable * scale
-                    && self.trend.still_fraction * scale >= rule.min_still;
-                if still { self.layers } else { 1 }
+                    && self.trend.still_fraction * scale >= rule.min_still
+                    && below(self.trend.repeat_share, rule.max_repeat_share)
+                    && below(self.trend.static_fraction, rule.max_static)
+                    && (rule.max_camera_jitter >= CAMERA_JITTER_OFF
+                        || self
+                            .trend
+                            .camera_jitter
+                            .is_some_and(|jitter| jitter <= rule.max_camera_jitter * scale));
+                if layered { self.layers } else { 1 }
             }
         }
     }
@@ -474,17 +549,24 @@ mod tests {
             max_camera_motion: 1.0,
             max_compensable: 0.5,
             min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
             enter_ratio: 0.9,
         };
         let still = MotionSignal {
             camera_motion: 0.0,
             compensable: Some(0.1),
             still_fraction: 0.0,
+            repeat: None,
+            static_fraction: None,
         };
         let panning = MotionSignal {
             camera_motion: 8.0,
             compensable: Some(0.9),
             still_fraction: 0.0,
+            repeat: None,
+            static_fraction: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut layers = Vec::new();
@@ -508,12 +590,17 @@ mod tests {
             max_camera_motion: 2.0,
             max_compensable: 0.68,
             min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
             enter_ratio: 0.9,
         };
         let signal = |compensable| MotionSignal {
             camera_motion: 0.0,
             compensable: Some(compensable),
             still_fraction: 0.0,
+            repeat: None,
+            static_fraction: None,
         };
         // Between the enter (0.612) and stay (0.68) limits: a flat stream
         // stays flat, a layered one stays layered.
@@ -537,6 +624,9 @@ mod tests {
             max_camera_motion: 2.0,
             max_compensable: 0.68,
             min_still: 0.5,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
             enter_ratio: 0.9,
         };
         // A fixed camera over a crowd: little compensable motion on
@@ -545,6 +635,8 @@ mod tests {
             camera_motion: 0.0,
             compensable: Some(0.3),
             still_fraction: 0.3,
+            repeat: None,
+            static_fraction: None,
         };
         let mut s = TemporalStructure::adaptive(2, rule);
         s.observe(crowd);
@@ -562,6 +654,69 @@ mod tests {
             });
         }
         assert_eq!(s.choose_pattern(), 2);
+    }
+
+    #[test]
+    fn adaptive_keeps_repeating_static_and_shaking_sources_flat() {
+        let rule = AdaptiveRule {
+            max_camera_motion: f32::INFINITY,
+            max_compensable: 1.0,
+            min_still: 0.0,
+            max_repeat_share: 0.25,
+            max_static: 0.7,
+            max_camera_jitter: 2.0,
+            enter_ratio: 0.9,
+        };
+        // A handheld camera: much compensable motion, few still blocks.
+        let handheld = MotionSignal {
+            camera_motion: 10.0,
+            compensable: Some(0.85),
+            still_fraction: 0.05,
+            repeat: Some(false),
+            static_fraction: Some(0.2),
+        };
+        let mut s = TemporalStructure::adaptive(3, rule);
+        s.observe(handheld);
+        // No jitter measured yet: flat until two distance-1 frames two
+        // apart have been seen.
+        assert_eq!(s.choose_pattern(), 1);
+        s.observe(handheld);
+        s.observe(handheld);
+        assert_eq!(s.choose_pattern(), 3);
+        // Every other input repeated: the trend settles near one half.
+        for frame in 0..40 {
+            s.observe(MotionSignal {
+                repeat: Some(frame % 2 == 0),
+                ..handheld
+            });
+        }
+        assert_eq!(s.choose_pattern(), 1);
+        // A mostly static scene stays flat too.
+        let mut s = TemporalStructure::adaptive(3, rule);
+        for _ in 0..3 {
+            s.observe(MotionSignal {
+                static_fraction: Some(0.9),
+                ..handheld
+            });
+        }
+        assert_eq!(s.choose_pattern(), 1);
+        // A shaking camera stays flat: camera motion alternating 4 and 10
+        // samples per frame between distance-1 frames two apart.
+        let mut s = TemporalStructure::adaptive(3, rule);
+        for frame in 0..40 {
+            s.observe(MotionSignal {
+                camera_motion: if frame % 4 < 2 { 4.0 } else { 10.0 },
+                ..handheld
+            });
+        }
+        assert_eq!(s.choose_pattern(), 1);
+        // Undetected (None) leaves the trend as it is.
+        s.observe(MotionSignal {
+            repeat: None,
+            static_fraction: None,
+            ..handheld
+        });
+        assert_eq!(s.choose_pattern(), 1);
     }
 
     #[test]

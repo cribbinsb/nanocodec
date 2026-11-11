@@ -456,6 +456,97 @@ is shared-engine rate-control code, so it belongs to the qp-cascade agent.
 It must pass the flicker and worst-1% guards on TRAIN or VAL, with a
 long-GOP check.
 
+## Layer gate (layer-gate agent, 2026-11-11)
+
+Question: when should a real-time stream layer, decided from past frames
+only? Protocol (Mark): fit on fresh clips in neither TRAIN, VAL nor adv12,
+then test the frozen gate on TRAIN and VAL.
+
+**Fitting set.** 44 clips of 150 frames (`~/nanocodec-data/clips/layergate_fit.json`,
+29 clips over all classes plus conference; `layergate_fit2.json`, 15
+bodycam clips from `bwc-videotext`, added when TRAIN's
+`bodycam_antare_0815` showed the first set had too little shaking
+footage). Labels: J_real (k 0, CBR ladder, sample gate) of fixed L1T2 and
+L1T3 (h264-faster plus the disposable-frame bundle, CBR ratios 0.6 and
+0.5/0.75) and of flat `refs.second` 1, each against flat h264-faster,
+per clip. Driver, features and fit scripts: `~/nanocodec-data/work/layer-gate/`
+(`labels.py`, `fitfeat.py`, `rules.py`; probe `bin/gate-probe`).
+
+**Labels (first set, class-balanced J vs flat; 0 = flat):**
+
+| arm | bodycam | crowd | lowlight | pan | static | CB |
+|---|---:|---:|---:|---:|---:|---:|
+| fixed L1T2 | -7.5 | +3.3 | +13.0 | -6.5 | +3.7 | +1.2 |
+| fixed L1T3 | -12.8 | -2.3 | +8.4 | -13.7 | +0.4 | -4.0 |
+| oracle L1T3 or flat | -12.8 | -4.1 | -2.3 | -18.3 | -2.9 | -8.1 |
+| `refs.second` 1 (flat) | -0.2 | -1.2 | -0.7 | -0.8 | -0.3 | -0.6 |
+
+- **Depth:** L1T3 beat L1T2 on 27 of 29 clips (mean -4.9 points), so the
+  gate chooses flat or the full pattern; no clip asked for L1T2.
+- **`refs.second`:** -0.6% at +11-23% CPU, and it excludes temporal
+  layers: not a gate option for a Fast preset.
+- **Moving content gains:** handheld and pan gained most (bodycam -10%,
+  pan -14..-35%), the opposite of the old motion limits (camera 2 px/frame,
+  compensable 0.68), which keep exactly that content flat.
+
+**Features** (Spearman rho with the L1T3 label, repeat clips excluded;
+positive: higher value, worse layering): static fraction +0.72, still
+fraction +0.63, distance-1 best SAD/px -0.75, zero-vector SAD/px -0.71,
+distance-2/distance-1 cost ratio +0.37, distance-4/1 +0.31, half-sample
+gain (share of the whole-sample SAD a half-sample offset removes) -0.58,
+sub-sample vector share -0.65, MV magnitude -0.54, MV jerk -0.42, camera
+motion -0.48, compensable share -0.39, noise -0.17. The interpolation
+signals point the way the blur argument predicts (more sub-sample motion,
+more gain from fewer re-filterings) but add nothing over the motion and
+static signals once those are in. A linear regression of the gain on two
+features explains at most LOO R² 0.46 (distance-1 SAD + half-sample gain);
+thresholds realise more of the oracle gain than predicting the magnitude.
+
+- **Repeated inputs** were the biggest losers (+46%, +18%): two dashcam
+  sources repeat every other frame. A first half-sample-gain gate looked
+  perfect on them, but only because a repeat has no difference to measure:
+  the artifact, not the blur. The gate detects repeats directly
+  (`preanalysis::repeats`: 98% of 8x8 blocks with unchanged sum and
+  spread against the previous input).
+- **Mostly static scenes** (static fraction > 0.68 on distance-1 frames)
+  lose or gain little: flat h264-faster already codes them cheaply.
+- **Shaking cameras:** on the 21 bodycam clips the mean gains but the worst
+  1% of 4-frame windows lose 11%. Camera jitter (change of the camera motion
+  between distance-1 frames two apart, so flat and layered streams measure
+  it alike) separates them: up to 2 the bodycam gain stays (-6.8%) and the
+  worst windows hold (+0.6%). LOO picks 2.0-3.0.
+
+**Rule (frozen before TRAIN/VAL):** layer (L1T3) unless the running
+averages show repeat share > 0.25, static fraction > 0.68 or camera jitter
+> 2 (the last needs a measurement first); camera motion stays limited to 16
+px/frame, the search reach of a distance-4 base frame with h264-faster's
+narrow window. Fitting set, class-balanced: J -6.4% (L1T3 fixed -3.5%),
+worst-1% PSNR-Y -1.7% (fixed +8.1%). Params `layers.adaptive_max_repeat_share`,
+`layers.adaptive_max_static`, `layers.adaptive_max_camera_jitter` (all off
+by default; off is byte-identical).
+
+**Test (h264-faster + gated L1T3 + disposable bundle +
+`rate.periodic_key_boost_scale` 0.75 vs h264-faster, k 0.6, quality only):**
+
+- TRAIN (staged): proxy-6 BETTER, J_real -4.2% (crowd -5.5..-8%, pan
+  -5.6/-12.5%; bodycam_antare_0815 and static_cam22 flat, 0), no guard; but
+  the periodic-key pulse +0.26 dB against the +0.25 guard (crowd_mot20_02
+  +1.48 dB, pan_jaad_0117 +0.92; the boost scale barely moves them). Without
+  the jitter gate (`gate2`) bodycam_antare_0815 layered and lost 13%.
+- VAL (staged, full gate): val-proxy-5 BETTER, J_real -3.6% (crowd_pp22_051
+  -16%; bodycam_airport and lowlight_pp22_049, the old candidate's losers,
+  stay flat), pulse +0.14 dB, no guard.
+- CPU (x86 callgrind, 90 f CBR 600): crowd -2.2%, bodycam_bc1 +0.4%,
+  static_cam22 +0.7% (both flat: the adaptive structure's own cost).
+
+**Status:** the gate landed off; the h264-faster preset change waits on the
+TRAIN periodic-key pulse (branch `layer-gate`, preset commit on top). Why
+the pulse: at the lowest rung the layered T2 frames sit at the QP ceiling
+and the key's floor (`RateControl::key_step_floor`) follows the last
+inter quantizer, so the key is coded about 8 QP finer than the T2 frames that fill
+the median of the 8 frames before it. Lead: base the key floor on the
+layer ladder's level quantizer, not the last (top-layer) frame's.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It

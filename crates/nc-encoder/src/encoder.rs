@@ -252,7 +252,7 @@ impl<B: CodecBackend> Encoder<B> {
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
         // Picture-owning codecs need shared motion costs only for opt-in cuts.
         let analyzer = (backend.supports_inter() && (!B::OWN_PICTURE_PIPELINE || scene.is_some()))
-            .then(|| source_analyzer(&config, slots))
+            .then(|| source_analyzer(&config, slots, structure.reads_repeats()))
             .flatten();
         let input = if analyzer.is_none() {
             Some(Picture::new(config.width, config.height, 0).map_err(bad_dims)?)
@@ -939,7 +939,7 @@ impl<B: CodecBackend> Encoder<B> {
             let distance = planned.reference.distance;
             self.structure.observe(motion_signal(
                 motion,
-                analysis.still.fraction,
+                Some(analysis),
                 distance,
                 self.config.width,
             ));
@@ -2063,21 +2063,25 @@ fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
 /// What the adaptive temporal structure reads from one frame's motion:
 /// camera motion per frame (global translation plus zoom at the picture
 /// edge, over the reference distance), for distance-1 frames the
-/// compensable share of the frame difference, and the still-block fraction
-/// (`still_fraction`, from the frame's analysis).
+/// compensable share of the frame difference and the static-block
+/// fraction, and from the frame's analysis (`frame`, when there is one) the
+/// still-block fraction and whether the input repeats the previous one.
 fn motion_signal(
     motion: &MotionAnalysis,
-    still_fraction: f32,
+    frame: Option<&FrameAnalysis>,
     distance: u32,
     width: usize,
 ) -> MotionSignal {
     let global = &motion.global;
     let translation = global.tx.hypot(global.ty);
     let zoom_at_edge = global.zoom.abs() * width as f32 / 2.0;
+    let adjacent = distance == 1;
     MotionSignal {
         camera_motion: (translation + zoom_at_edge) / distance.max(1) as f32,
-        compensable: (distance == 1).then(|| motion.compensable_share()),
-        still_fraction,
+        compensable: adjacent.then(|| motion.compensable_share()),
+        still_fraction: frame.map_or(0.0, |f| f.still.fraction),
+        repeat: frame.and_then(|f| f.repeat),
+        static_fraction: frame.filter(|_| adjacent).map(|f| f.pre.static_fraction),
     }
 }
 
@@ -2085,7 +2089,7 @@ fn motion_signal(
 /// analysed against its immediate predecessor (the compensable share is
 /// not comparable over longer distances).
 fn cadence_motion_hint(motion: &MotionAnalysis, distance: u32, width: usize) -> Option<MotionHint> {
-    let signal = motion_signal(motion, 0., distance, width);
+    let signal = motion_signal(motion, None, distance, width);
     signal.compensable.map(|compensable| MotionHint {
         camera_motion: f64::from(signal.camera_motion),
         compensable: f64::from(compensable),
@@ -2212,8 +2216,6 @@ fn temporal_structure(config: &EncoderConfig) -> TemporalStructure {
     }
 }
 
-/// The source analyzer for `config`, keeping `slots` reference sources;
-/// `None` when the picture is too small for the analysis pyramid.
 /// Check every setting in `params` (non-base `nonbase.*` settings too)
 /// against the engine's and `B`'s registries, exactly as [`Encoder::new`]
 /// does: front ends use it to report a bad setting before encoding.
@@ -2244,9 +2246,13 @@ fn configured_cadence<B: CodecBackend>(config: &EncoderConfig, backend: &B) -> Q
     QpCadence::from_params(&params).scaled(cadence_scale(&params, &backend.rate_model()))
 }
 
-fn source_analyzer(config: &EncoderConfig, slots: usize) -> Option<Analyzer> {
+/// The source analyzer for `config`, keeping `slots` reference sources and
+/// detecting repeated inputs if the structure reads them; `None` when the
+/// picture is too small for the analysis pyramid.
+fn source_analyzer(config: &EncoderConfig, slots: usize, detect_repeats: bool) -> Option<Analyzer> {
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
+    analyzer.set_repeat_detection(detect_repeats);
     analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     Some(analyzer)

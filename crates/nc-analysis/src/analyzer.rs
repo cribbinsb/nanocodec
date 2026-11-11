@@ -144,6 +144,9 @@ pub struct FrameAnalysis {
     /// Blocks that are reliably static (see `still`): static for several
     /// frames, with a static neighbourhood.
     pub still: StillMap,
+    /// Whether this input repeats the previous input frame (whatever the
+    /// reference), when detected ([`Analyzer::set_repeat_detection`]).
+    pub repeat: Option<bool>,
 }
 
 /// One retained source frame: full-resolution picture and its pyramid.
@@ -190,6 +193,8 @@ pub struct Analyzer {
     search: SearchConfig,
     still: StillTracker,
     still_config: StillConfig,
+    /// Detect [`FrameAnalysis::repeat`].
+    detect_repeats: bool,
 }
 
 impl Analyzer {
@@ -241,6 +246,7 @@ impl Analyzer {
                 height.div_ceil(preanalysis::BLOCK),
             ),
             still_config: StillConfig::default(),
+            detect_repeats: false,
         })
     }
 
@@ -254,6 +260,19 @@ impl Analyzer {
     /// [`StillConfig::default`]).
     pub fn set_still_config(&mut self, config: StillConfig) {
         self.still_config = config;
+    }
+
+    /// Whether to detect repeated input frames ([`FrameAnalysis::repeat`];
+    /// off by default: only the temporal-layer gate reads it).
+    pub fn set_repeat_detection(&mut self, detect: bool) {
+        self.detect_repeats = detect;
+    }
+
+    /// [`FrameAnalysis::repeat`] of a frame with pre-analysis `pre`, the
+    /// previous input's analysis being `last`.
+    fn repeat_of(&self, pre: &PreAnalysis, last: Option<&FrameAnalysis>) -> Option<bool> {
+        self.detect_repeats
+            .then(|| last.is_some_and(|l| preanalysis::repeats(pre, &l.pre)))
     }
 
     /// Analyse the next frame against the previous one.
@@ -384,6 +403,7 @@ impl Analyzer {
         let pre = timed(timer, Stage::PreAnalysis, || {
             preanalysis::analyze(dsp, &cur.picture, prev.map(|p| &p.picture), noise_hint)
         });
+        let repeat = self.repeat_of(&pre, last.as_ref());
 
         let ratio = DistanceRatio::new(link.reference.distance, self.last_distance);
         let seeds = last
@@ -453,6 +473,7 @@ impl Analyzer {
             motion,
             noise_sigma,
             still,
+            repeat,
         })
     }
 }
