@@ -3,7 +3,6 @@ import argparse
 import json
 import math
 import sys
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,13 +33,11 @@ def make_clips(tmp_path):
 class FakeMeasure:
     """Achieved rate = target * factor((family, clip) or family); PSNR rises 3 dB per doubling."""
 
-    def __init__(self, factors, flicker=None, seconds=0.0):
+    def __init__(self, factors, flicker=None):
         self.factors, self.flicker, self.calls = factors, flicker or {}, []
         self.checks = set()  # the gate checks the points asked for
-        self.seconds = seconds  # per point, so a stop can overtake the pool
 
     def __call__(self, bench, point):
-        time.sleep(self.seconds)
         self.checks.add(point.check)
         self.calls.append((point.family.name, point.clip.name, point.kbps, bench.frames,
                            bench.intra))
@@ -119,16 +116,16 @@ def test_an_explicit_full_gate_checks_every_point(world):
 
 
 def test_a_certain_class_loss_stops_the_stage_and_cancels_the_other_track(world):
-    fake = FakeMeasure({("nanocodec-h264@candidate", "bodycam_antare_0815"): 1.5}, seconds=0.02)
+    fake = FakeMeasure({("nanocodec-h264@candidate", "bodycam_antare_0815"): 1.5})
     result = run(world, fake, clips="adopt", workers=1)
     train, val = result["stages"]
     assert result["decision"] == "worse" and train["decision"] == "worse"
     assert "class bodycam" in train["stopped_early"]
     assert list(train["per_clip"]) == ["bodycam_antare_0815"]  # the first clip settles it
     assert val["decision"] == "cancelled" and val["per_clip"] == {}
-    # measured first (single-clip classes first); at most the point in flight follows
-    assert [c for _, c, *_ in fake.calls[:8]] == ["bodycam_antare_0815"] * 8
-    assert len(fake.calls) <= 9
+    # measured first (single-clip classes first); the stop is decided before
+    # the one worker starts another point, so nothing follows
+    assert [c for _, c, *_ in fake.calls] == ["bodycam_antare_0815"] * 8
 
 
 def test_all_stages_never_stops_early(world):

@@ -48,9 +48,10 @@ import datetime
 import json
 import math
 import sys
+import threading
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -208,32 +209,44 @@ class Runner:
         group). As a group's clip gets its last point, the group's callback
         sees that clip's curves; a returned reason cancels every point not
         yet started.
+
+        The bookkeeping and the callback run in the worker that measured the
+        point, before it takes the next job, and every job checks the stop
+        flag as it starts: a stop therefore lets only the points already in
+        flight on other workers finish, however late the caller's thread is
+        scheduled (with the callback on the caller's thread, a free worker
+        kept starting new points until that thread ran).
         """
         offsets = offsets or [0, len(jobs)]
         group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
         key = lambda index: (group(index), jobs[index][1].clip.name)
         open_points = Counter(key(i) for i in range(len(jobs)))
         results: list[dict | None] = [None] * len(jobs)
-        stopped = False
-        with ThreadPoolExecutor(self.workers) as pool:
-            futures = {pool.submit(self._measure_one, job): i for i, job in enumerate(jobs)}
-            for future in as_completed(futures):
-                if future.cancelled():
-                    continue
-                index = futures[future]
-                results[index] = future.result()
+        lock = threading.Lock()
+        stop = threading.Event()
+
+        def measure(index: int) -> None:
+            if stop.is_set():
+                return
+            try:
+                result = self._measure_one(jobs[index])
+            except BaseException:
+                stop.set()  # the run fails: start nothing more
+                raise
+            with lock:
+                results[index] = result
                 done = key(index)
                 open_points[done] -= 1
                 callback = callbacks[done[0]] if callbacks else None
-                if stopped or open_points[done] or callback is None:
-                    continue
+                if stop.is_set() or open_points[done] or callback is None:
+                    return
                 members = [i for i in range(len(jobs)) if key(i) == done]
-                reason = callback(done[1], self.curves([jobs[i] for i in members],
-                                                       [results[i] for i in members]))
-                if reason:
-                    stopped = True
-                    for pending in futures:
-                        pending.cancel()
+                if callback(done[1], self.curves([jobs[i] for i in members],
+                                                 [results[i] for i in members])):
+                    stop.set()
+
+        with ThreadPoolExecutor(self.workers) as pool:
+            list(pool.map(measure, range(len(jobs))))
         return results
 
     def curves(self, jobs: list[tuple[Bench, Point]], results: list[dict | None]) -> dict:
