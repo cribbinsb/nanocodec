@@ -254,6 +254,39 @@ def curve_bd_result(anchor: list[dict], test: list[dict], metric: str, low_half:
         return None
 
 
+def point_rate_delta(anchor: list[dict], point: dict, metric: str) -> float | None:
+    """BD-rate's idea at one point: percent more rate `point` spends than the anchor's
+    curve needs for the same quality (owner, 2026-11-11).
+
+    The anchor's achieved-rate curve (dominated points dropped, as in BD) is
+    interpolated linearly in log rate against quality, and extended along
+    its end segments, to the rate R_a at which it reaches the point's
+    quality; the delta is R_c / R_a - 1. A rate-control miss of the point
+    is therefore priced, not dropped. None with fewer than two anchor points.
+    """
+    transform = BD_TRANSFORMS.get(metric, lambda x: x)
+    rates, qualities = [], []
+    for p in sorted(anchor, key=lambda p: p["kbps"]):
+        quality = transform(p[metric])
+        if not qualities or quality > qualities[-1]:
+            rates.append(math.log(p["kbps"]))
+            qualities.append(quality)
+    if len(rates) < 2:
+        return None
+    target = transform(point[metric])
+    segment = min(max(int(np.searchsorted(qualities, target)) - 1, 0), len(rates) - 2)
+    q0, q1 = qualities[segment], qualities[segment + 1]
+    log_rate = rates[segment] + (target - q0) * (rates[segment + 1] - rates[segment]) / (q1 - q0)
+    return 100.0 * (point["kbps"] / math.exp(log_rate) - 1.0)
+
+
+def point_quality(anchor: list[dict], point: dict) -> float | None:
+    """The single-point J quality of one clip: the mean of the headline metrics'
+    point_rate_delta, None if any is missing."""
+    deltas = [point_rate_delta(anchor, point, metric) for metric in HEADLINE_METRICS]
+    return None if None in deltas else sum(deltas) / len(deltas)
+
+
 def curve_bd(anchor: list[dict], test: list[dict], metric: str, low_half: bool = False,
              min_points: int = BD_MIN_POINTS) -> float | None:
     """BD-rate of `metric` on achieved-rate curves; None when unusable or unreliable."""

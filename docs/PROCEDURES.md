@@ -216,9 +216,11 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
 - **Tunable parameters and tuning:** heuristic thresholds are registered
   parameters (`param_group!` in `crates/nc-encoder/src/params.rs`; listed by
   `nanocodec params`; set by `--preset`, `--params FILE`, `--param k=v`).
-  Search with `python3 -m nceval.tune search|front|write-presets` on TRAIN
-  only; freeze the selection before VAL; TEST is sealed. Method and costs:
-  `docs/handoff/search.md`, `docs/handoff/tuning.md`.
+  Search with `python3 -m nceval.tune search|front|finalists|write-presets`
+  (`eval/nceval/tune_pool.py`): J_real vs x86 CPU relative to the preset, 32
+  pool clips at one rung each, trust region, re-checks on fresh clips,
+  finalists Jetson-timed and judged on L3 of the study's draw. Nothing lands
+  automatically. `docs/handoff/tuning.md`.
 
 ### Measure speed
 

@@ -1,4 +1,22 @@
-"""Multi-objective tuning of the encoder's heuristic parameters.
+"""Parameter tuning: the CLI, shared helpers, and the legacy fixed-QP / TRAIN-proxy search.
+
+The current protocol (owner, 2026-11-11) is nceval.tune_pool, reached through
+this module's `search`, `front`, `finalists`, `write-presets` and `agree`
+subcommands: J_real (PSNR-YUV, VMAF v1, MS-SSIM every frame) vs x86
+callgrind CPU, both relative to the preset tuned, on broad pool clips at
+one rung each, Jetson-timed and L3-checked finalists. Read its docstring.
+
+Everything below describes the LEGACY search (`search-legacy`,
+`front-legacy`, `write-presets-legacy`, `stats`), kept only to read and
+resume archived studies; its fixed TRAIN proxy is what the project overfit
+to, so its results are not adoption evidence. The helpers this module also
+provides (clip references, streamed points, quantizer calibration,
+callgrind instruction cost, study storage) serve nceval.screen's cqp mode,
+the scoreboard and nceval.tune_pool.
+
+Legacy description:
+
+Multi-objective tuning of the encoder's heuristic parameters.
 
 The encoder's thresholds and multipliers interact (tuning one at a time
 misses the joint optimum), and different speed/quality trade-offs want
@@ -1717,7 +1735,9 @@ def cost(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="nceval.tune", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    s = sub.add_parser("search")
+    from . import tune_pool  # the current protocol builds on this module's helpers
+    tune_pool.add_commands(sub)
+    s = sub.add_parser("search-legacy", help="archived fixed-QP / TRAIN-proxy studies only")
     s.add_argument("--codec", required=True, choices=[c.value for c in Codec])
     s.add_argument("--binary", required=True)
     s.add_argument("--params", required=True, help="comma-separated parameter names")
@@ -1766,14 +1786,14 @@ def main() -> None:
     s.add_argument("--ladder", help="multi-fidelity rungs FRAMESxQPS,... ending at --frames x4, e.g. 30x3,60x4 "
                    "(nceval.ladder: stop clearly dominated trials early, reuse identical ones)")
     s.set_defaults(func=search)
-    f = sub.add_parser("front")
+    f = sub.add_parser("front-legacy")
     f.add_argument("--study", required=True)
     f.add_argument("--details", action="store_true", help="show full class and clean-reference noise deltas")
     f.set_defaults(func=front)
     st = sub.add_parser("stats", help="throughput, ladder stops, duplicates, surrogate hits")
     st.add_argument("--study", required=True)
     st.set_defaults(func=stats)
-    w = sub.add_parser("write-presets")
+    w = sub.add_parser("write-presets-legacy")
     w.add_argument("--codec", required=True)
     w.add_argument("--study", required=True)
     w.add_argument("--trials", required=True, help="trial[:name],... e.g. 12:fast,37:better")

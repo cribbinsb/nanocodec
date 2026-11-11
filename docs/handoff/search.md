@@ -1,5 +1,9 @@
 # Search infrastructure (multi-fidelity tuning)
 
+> **Legacy (2026-11-11).** This is the `tune search-legacy` machinery (fixed
+> TRAIN proxy, ladder rungs, surrogate, warm start). The current tuner is
+> `eval/nceval/tune_pool.py` (`tune search`); see `docs/handoff/tuning.md`.
+
 Goal (Mark, 2026-11-08): find Pareto speed/quality presets per codec quickly.
 Owner: search-infra agent; worktree `~/nanocodec-data/worktrees/search-infra`,
 target `~/nanocodec-data/targets/search-infra`, data

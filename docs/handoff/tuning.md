@@ -1,74 +1,116 @@
 # Handoff: tunable parameters and Pareto tuning
 
-## Current protocol (supersedes historical instructions below)
+## Current protocol (2026-11-11; `eval/nceval/tune_pool.py`)
 
-See `docs/PROCEDURES.md` and `docs/handoff/overnight.md` for active searches.
-Current acceptance uses full-frame pinned VMAF v1.0.16_3d0h and PSNR-YUV;
-legacy NEG/subsampled curves below remain archival. Natural-only PSNR/MS-SSIM
-screening may defer all-six clean-reference noise and V1 scoring to finalists,
-under its own frozen identity. The user authorizes measured speed/quality
-tradeoffs rather than an unconditional no-loss rule. Current HEVC search costs
-are amortized GOP300 instructions, followed by Jetson timing for finalists.
-Do not restart or delete historical studies using old resume recipes below.
+Everything a study does is in the `tune_pool` module docstring; this is the
+short version and what was measured.
 
-## Update 2026-11-07
+```sh
+cd eval
+python3 -m nceval.tune search --study av1-fast-1 --codec av1 --preset av1-fast \
+    --binary BIN --commit COMMIT --space tune_spaces/av1-fast.txt --trials 100
+python3 -m nceval.tune front --study av1-fast-1
+python3 -m nceval.tune finalists --study av1-fast-1   # search runs it after the last trial
+python3 -m nceval.tune write-presets --study av1-fast-1
+python3 -m nceval.tune agree --studies X-a,X-b        # two --half a/b studies of one preset
+```
 
-Use `docs/handoff/overnight.md` for the current study and job state. H264 v2
-completed100 trials with source-capped scored curves and instruction QPs.
-All three preselected candidates improve natural VAL BD but fail the original
-clean-reference noise guard; no preset/default was promoted. Do not resume
-that completed study under the changed tuner protocol.
+- **Objectives** (both vs the preset tuned): J_real quality (PSNR-YUV, VMAF v1,
+  MS-SSIM on every frame, GPU metrics, equal thirds, class-balanced; the same
+  Runner and points as `nceval.screen`) and x86 callgrind instructions per frame
+  (`tune.COST_CLIPS`, key + 12 P at fixed QP, amortised over 300 frames).
+  Pareto front over (J, CPU); J_real's class and buffer guards are constraints.
+- **Clips:** the train-split families of the study's pool draw L1+L2 (rotation
+  key recorded), 32 trial clips round-robin over strata, the rest re-check
+  clips (`--half a|b`: alternate clips, for two agreeing studies). L3 of the
+  same key never shares a family with them. TEST and adv12 never enter.
+- **One rung per clip** (rungs cycled over the set, fixed per study): the
+  candidate's point is priced on the anchor's cached full curve as an
+  equivalent rate delta (`jreal.point_quality`). A trial whose per-clip delta
+  trends with the rung (> 1 % over the ladder, |t| > 2.5) reshapes the curve
+  and is re-measured on the full ladder (fidelity `ladder`).
+- **Stages:** 16 clips first (callgrind runs alongside); a confident loss
+  (interval lower bound > +0.5 %) or a lower bound worse than a cheaper front
+  point stops the trial with its stage-1 values (fidelity 1); otherwise all 32.
+- **Trust region:** at most 15 parameters; each domain is the preset value
+  +-15 % of its registered range and within x/÷2 of a positive value (explicit
+  bounds in the space file win); an edge the front presses on is widened every
+  25 trials, when the front is also re-measured on 16 fresh re-check clips and
+  any point whose gain shrinks by more than half is dropped.
+- **Finalists:** top 5 of the front by J + k dCPU (`--k`, 0.6; 0.1 for
+  Default quality arms): Jetson cycles (`nceval.jetson`, jperf on the cost
+  clips under the timing lock; build shared with chart refresh), then L3 of the
+  study's draw (full ladder, J with dCPU = (2 Jetson + x86) / 3). Only BETTER
+  passes. The report gives each finalist's trial J vs L3 J (the overfit gap);
+  a study whose L3 gains are under half its trial gains is DISTRUSTED.
+- **Output:** `write-presets` writes `presets/candidates/<preset>-<study>-tN.toml`
+  for passed finalists and `$NC_DATA_ROOT/tuning/<study>/{report.md,front.png}`.
+  Nothing lands automatically.
+- **Mechanics:** Optuna TPE (multivariate, constant liar), 2 trials at once
+  sharing <= 8 workers, machine-wide CPU/GPU slots, streamed cached points (no
+  YUV), studies in `$NC_DATA_ROOT/tuning/<study>.sqlite`: rerun `search` to
+  resume. The study refuses a changed binary. Spaces: `eval/tune_spaces/`.
 
-New `--noise-guard` searches include all6 TRAIN noise clips. They are scored
-against clean originals and never enter BD-rate. Feasibility requires no
-loss in best measured quality or at baseline-covered pixel-rate-scaled
-200/400kbps, for both PSNR-YUV and VMAF-NEG. Missing candidate coverage is a
-failed trial. Natural class guards remain +3%; feasible trials are filtered
-before Pareto dominance. Clean references and report logic are fingerprinted.
-33 Python tests pass, including clean-reference selection and a trial whose
-noise loss rejects it without changing its natural BD objectives.
+### Measurements behind the design (2026-11-11)
 
-The historical registry counts and pilot measurements below are archival;
-use `nanocodec params` for the current registry and source-capped studies for
-quality claims.
+- **One rung on more clips beats the full ladder on fewer**, at equal points
+  (102 recorded screens' curves rebuilt from the point cache; 21 candidates with
+  >= 20 clips; target the full-ladder J on a disjoint half of each candidate's
+  clips, 200 splits): 8 points, single-point on 8 clips r 0.38 / sign 74 %
+  vs full ladder on 2 clips r 0.27 / 63 %; 12 points r 0.43 / 74 % vs 0.32 /
+  68 %. Per clip, the single-point estimate tracks the clip's full BD at r 0.98
+  / 0.97 / 0.93 on rungs 1 / 2 / 3 but only 0.57 at the lowest rung (the
+  curve's end is extrapolated): rung 0 points are the noisiest.
+- **Stopped trials:** returning stage-1 values vs flagging them infeasible made
+  no difference to TPE on a synthetic two-objective problem (hypervolume 2.95 +-
+  0.32 vs 2.98 +- 0.42, 12 seeds); values are kept (simpler, no false
+  constraint model).
+- **Clip subsets** (`eval/nceval/clipselect.py`): on 31 recorded candidates
+  (|J| <= 3 %) x the 29 TRAIN+VAL clips, greedy subsets chosen on training
+  candidates predicted held-out candidates' 29-clip J at r 0.945 (k 8) and
+  0.959 (k 12), sign 98-99 %, against 0.824 / 0.902 (sign 92 / 97 %) for random
+  stratified draws; CUR (pivoted QR on the top components) did no better than
+  random (0.77 / 0.87). Components: static vs moving (30 %), bodycam/static vs
+  pan (24 %), crowd/lowlight vs static/pan (14 %). The greedy subsets differ
+  from fold to fold (none in more than 38 % of folds at k 8), so rotate them.
+  The pool itself has no such data yet (3 pool runs): `tools/dev/
+  clipselect_overnight.sh BIN` measures it (H.264 Fast, then AV1 Fast, 16
+  trust-region perturbations on one clip per pool family each; resumable).
+  Until it reports, studies take the stratified draw above.
 
-## What exists
+### Verification study `tp-av1-fast-v1`
 
-- **Registry:** `crates/nc-encoder/src/params.rs` (a `pub mod`, so the exported `param_group!` macro's `$crate::params::…` paths resolve in backend crates).
-  - `param_group!` (exported macro) declares a typed group: field, default, range, and a one-line doc of what raising it trades.
-  - `ParamOverrides` lives on `EncoderConfig.params`, and `Encoder::new` validates it against the engine groups plus `CodecBackend::PARAM_SPECS`.
-  - Groups are read once per encoder into plain `f32` fields, never in hot loops.
-- **Registered so far:**
-  - `planner.*` (11, `partition_plan.rs`);
-  - `decision.*` (3, `decision.rs`);
-  - `h264.*` (7, `nc-h264/src/backend.rs`): key-frame QP offset, Intra4x4 gate, split gate, sub-pel skip variance, 3 elimination thresholds.
-  - `av1.*` (3, registered by the AV1 agent in 7424d66): `residual_rd_max_mv` (8), `skip_bias_pct` (60), `skip_bias_energy` (0.0625). Its fast check: `skip_bias_pct` 75 without the energy gate gave static −36 points but low-light +29, so class-wise results matter. The tuner reports BD per clip (`per_clip_bd` user attribute); a class-weighted or worst-class objective is a candidate extension.
-  - Every migration was byte-compared with default parameters against the previous build (AV1, HEVC, H.264).
-- **Not yet registered:** see the bottom of this file.
-- **CLI:**
-  - `nanocodec params` lists every parameter;
-  - `--preset NAME` (files in `presets/`, built in), `--params FILE` and `--param name=value`, applied in that order, later settings winning.
-- **Tuner:** `eval/nceval/tune.py` (Optuna 4.9, multivariate multi-objective TPE with a constraint). Redesigned after the pilot, on the coordinator's and Mark's instructions:
-  - **Objectives, all against the encoder's default parameters:**
-    1. BD-rate on PSNR-YUV;
-    2. BD-rate on VMAF-NEG (libvmaf, every 3rd frame);
-    3. **instructions per P frame** (callgrind: crowd_mot17_09 and bodycam_bc1, 13-frame minus 1-frame runs).
-  - **Why instructions:** CPU time varied ×0.68–×1.15 for identical settings on the loaded machine, and the pilot's "×0.61" points cost ×1.05 in instructions.
-  - **Constraint:** no content class may regress more than 3% on either metric (`MAX_CLASS_REGRESSION`). Infeasible trials can't reach the front.
-  - **Proxy:** 15 TRAIN clips, 3 per class, distinct sources, sizes that are multiples of 8; 150 frames at the 10 s intra period (one key frame, 149 P frames); 4 QPs.
-  - **Mechanics:**
-    - up to 8 trials at once; reconstructions and streams deleted per point;
-    - references cached in `tuning/refs`;
-    - studies in `~/nanocodec-data/tuning/<study>.sqlite`, resumable;
-    - `cost` subcommand: deterministic instruction cost of preset files.
-- **Validation is through the full harness.** Presets live in `presets/candidates/` until validated, and `nanocodec-<codec>@candidates/<name>` runs our encoder with them. Their values go on the command line, so result fingerprints cover them. Run `nceval sweep --split val ...` then `nceval report`: PSNR-YUV, VMAF-NEG and XPSNR, every stream gated by the two standard decoders.
+AV1 Fast, 15 parameters (`eval/tune_spaces/av1-fast.txt`), 20 trials, on
+2026-11-11 with the GPU slot queue saturated by other agents (52 waiters):
 
-## Held-out rule (from Mark, strict)
+- **Wall time:** anchor curves of the 32 trial clips about 25 min once (shared
+  with any study of the same build and preset); a trial stopped at stage 1 took
+  175-250 s (median ~190), a full trial 340-470 s; two trials in flight gave 20
+  trials in 72 min (3.6 min per trial). 14 of 20 trials stopped at stage 1,
+  saving ~180 s each (about half a full trial). A 100-trial study is about 6 h
+  on a machine this loaded, roughly half that on a quiet one, plus finalists.
+- **Sanity:** the preset itself measured J +0.00 %, CPU x1.001 (Jetson +0.0 %);
+  front: preset, #13 J -0.62 % at CPU +3.4 %, #18 J -2.79 % at +8.3 %, a
+  quality-for-CPU curve. At k 0.6 neither beats the preset, so there were no
+  finalists (L3 runs only for points with J + k dCPU < 0); at k 0.1 #18 would
+  qualify. No trial was escalated by the rung-trend guard.
+- **Start-up trials:** all 12 TPE random starts (all 15 parameters moved at
+  once) lost 2.5-7 % J, while single moves of similar size on the same clips
+  were within +-1.3 % (`av1.near_count` 2 -0.92 %, `av1.chroma_delta_q` -35
+  -1.33 %, `decision.exact_rank_margin` 1.5 -0.49 %, `av1.cdef_local_search_period`
+  3 +1.00 %: leads, not evidence). Start-up trials now move a third of the
+  parameters each (`sparse_moves`).
+- Not run to the end: L3 of a finalist (79 clips in 7 parts, ~26 min a part on
+  this load); the Jetson cost and the L3 start were exercised.
+- L1 screens still use the full ladder: switching them to single points is
+  offered, not done, since it changes every agent's screen statistics and needs
+  its own check against recorded L1 runs.
 
-- Search on the TRAIN proxy only.
-- Choose presets from the Pareto front, then report their full-length VAL BD-rate beside the train number, so overfitting shows.
-- TEST is sealed: `tune.py` refuses it. The coordinator runs it at milestones.
-- VAL is slightly contaminated: `bodycam_airport` is in the quick suite and hand-tuning has looked at it. Treat VAL as optimistic.
+## Archive: the legacy protocol (`tune search-legacy`)
+
+Kept to read archived studies only (`front-legacy`, `write-presets-legacy`,
+`stats`). Its fixed TRAIN proxy, VMAF NEG and subsampled metrics are what the
+project overfit to; nothing below is adoption evidence.
 
 ## Pilot (HEVC, engine parameters) — study `pilot-hevc`
 
@@ -138,18 +180,9 @@ quality claims.
   3. report train vs VAL side by side;
   4. adopt as `presets/h264-*.toml` and register it in `crates/nc-cli/src/params.rs` `PRESETS` only if it holds.
 
-## Caveats / gotchas
+## Legacy caveats
 
 - **The cost axis is now instructions per P frame** (callgrind on two clips, about 1 minute per trial). Wall time on a quiet machine is still worth a final check.
 - **The proxy is 150 frames with one key frame**, against 300 in the real 10 s clips, so key-frame parameters (`h264.keyframe_qp_offset`) are still somewhat over-weighted.
 - **BD-rate is against our defaults, not an external anchor.** Absolute positions come from the harness with `nanocodec-<codec>@<preset>`.
 - **An earlier run hit a thread race** in the core pool (two trials on one core, truncated reconstructions). It's fixed with a per-call context manager, and failed trials are caught and recorded.
-
-## Next steps
-
-1. Register the remaining heuristics:
-   - nc-av1: `RESIDUAL_RD_MAX_MV` and others (the AV1 agent has the recipe);
-   - nc-hevc: SAO, key-QP offset, intra shortlist sizes;
-   - loop-filter search effort.
-2. (Done: the adapters take `@<preset>`.)
-3. Run per-codec searches with backend parameters included, choose fast/default/better presets, validate on VAL, register them in `PRESETS` (`crates/nc-cli/src/params.rs`).
