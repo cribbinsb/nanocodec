@@ -126,3 +126,6 @@ CTC map everywhere) is better than 0 in every codec measured at both.
 - **VP9**: its Default (-8 qindex) already sits at the policy's step; the policy only changes
   the residual-drop chroma weight (4 -> about 1.5): neutral.
 - Visual check (FoodMarket, Tango, BarScene crops, CBR 600): no visible colour loss.
+- Off means free (`tools/dev/offpath_ab.sh --jetson` on the mechanism commit, 31 f crowd CBR
+  600): every codec's Default and Fast streams SAME; x86 instructions -0.10..+0.06%, Jetson
+  instructions -0.01..+0.02%, cycles within spread (-0.5..+0.3%).
