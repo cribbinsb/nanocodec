@@ -29,9 +29,10 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut, nal};
 use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcQuantizer, HevcTransform};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
-    FrameType, LtrParams, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
-    RefreshWindow, ZeroLimits, copy_zero_vector_prediction, long_term_slot, reference_slots,
+    Block, BlockDecision, CodecBackend, ConfigError, EarlySkipTest, EncoderConfig, FramePlan,
+    FrameReferences, FrameType, LtrParams, MAX_REFERENCE_SLOTS, MIN_STILL_SKIP_SIZE, Mv,
+    PlaneZeroLimits, PredictionMode, QuantParams, RefreshWindow, ZeroLimits,
+    copy_zero_vector_prediction, long_term_slot, reference_slots, residual_quantises_to_zero,
     zero_vector_residual_is_zero,
 };
 
@@ -75,6 +76,9 @@ use stress::RandomSyntax;
 /// Side of the minimum (4x4) luma transform block: the unit of z-scan
 /// availability (§6.4.1).
 const MIN_TB_SIDE: usize = 4;
+/// The early skip's zero-test AC allowance: exactly the squared limits (the
+/// limits themselves carry `early_skip.bound_scale`).
+const ZERO_TEXTURE_SCALE: f32 = 1.0;
 /// `max_transform_hierarchy_depth_inter` when inter CUs may split their
 /// transforms: two levels keep every CU within `syntax::MAX_TUS` units.
 const MAX_INTER_TRANSFORM_DEPTH: u8 = 2;
@@ -1166,21 +1170,59 @@ impl CodecBackend for HevcBackend {
         if !still || self.still_skip_limit_scale <= 0.0 || self.random.is_some() {
             return false;
         }
-        let [luma, chroma] = self
-            .frame_quantization
-            .planes
-            .each_ref()
-            .map(|plane| ZeroLimits {
-                dc: plane.inter_zero_limit,
-                ac: plane.inter_zero_limit,
-            });
-        let limits = PlaneZeroLimits { luma, chroma }.scaled(self.still_skip_limit_scale);
+        let limits = self.inter_zero_limits().scaled(self.still_skip_limit_scale);
         let accepted = zero_vector_residual_is_zero(&self.dsp, block, source, reference, limits);
         if accepted {
             copy_zero_vector_prediction(block, reference, recon);
             self.still_skipped = Some((block.x, block.y));
         }
         accepted
+    }
+
+    /// Merge skip with candidate 0 when its residual would quantise to zero
+    /// in every plane (`nc_encoder::early_skip`).
+    fn try_early_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: &EarlySkipTest,
+    ) -> Option<Mv> {
+        if self.slice != SliceKind::Predicted
+            || self.random.is_some()
+            || block.size() < MIN_STILL_SKIP_SIZE
+        {
+            return None;
+        }
+        let predictors = self.predictors(block);
+        self.current = Some(predictors);
+        let mv = predictors.merge[0];
+        if !test.agrees(mv) {
+            return None;
+        }
+        let limits = self.inter_zero_limits().scaled(test.limit_scale);
+        // Plane by plane, so a failing luma test (the usual rejection) costs
+        // no chroma interpolation.
+        let accepted = PlaneIndex::ALL.into_iter().all(|plane| {
+            let pred = &mut self.inter_pred[plane as usize];
+            predict_cu_plane(&self.dsp, block, mv, reference, plane, pred);
+            let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
+            let src = source.plane(plane).view();
+            let src = src.sub_view(x, y, n, n).expect("CU inside picture");
+            let pred = PlaneView::new(pred, n, n, n).expect("CU prediction");
+            let limits = if plane == PlaneIndex::Y {
+                limits.luma
+            } else {
+                limits.chroma
+            };
+            residual_quantises_to_zero(&self.dsp, n, &src, &pred, limits, ZERO_TEXTURE_SCALE)
+        });
+        accepted.then(|| {
+            self.place_prediction(block, recon);
+            self.still_skipped = Some((block.x, block.y));
+            mv
+        })
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
@@ -1518,6 +1560,19 @@ impl HevcBackend {
         sets.iter()
             .position(|set| *set == wanted.as_slice())
             .expect("the SPS lists every reference set the structure produces")
+    }
+
+    /// The zero limits of the frame's inter quantisers, luma and chroma.
+    fn inter_zero_limits(&self) -> PlaneZeroLimits {
+        let [luma, chroma] = self
+            .frame_quantization
+            .planes
+            .each_ref()
+            .map(|plane| ZeroLimits {
+                dc: plane.inter_zero_limit,
+                ac: plane.inter_zero_limit,
+            });
+        PlaneZeroLimits { luma, chroma }
     }
 
     fn predictors(&self, block: &Block) -> Predictors {
@@ -2317,30 +2372,39 @@ fn predict_cu(
     planes: &mut [Vec<u8>; 3],
     reuse_luma: bool,
 ) {
-    for (plane, pred) in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V]
-        .into_iter()
-        .zip(planes)
-    {
+    for (plane, pred) in PlaneIndex::ALL.into_iter().zip(planes) {
         if plane == PlaneIndex::Y && reuse_luma {
             continue;
         }
-        let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
-        let predict = if plane == PlaneIndex::Y {
-            predict_luma
-        } else {
-            predict_chroma
-        };
-        predict(
-            dsp,
-            reference.plane(plane),
-            x,
-            y,
-            n,
-            n,
-            mv,
-            &mut pred[..n * n],
-        );
+        predict_cu_plane(dsp, block, mv, reference, plane, pred);
     }
+}
+
+/// The inter prediction of `plane` of `block` at `mv`, into `pred`.
+fn predict_cu_plane(
+    dsp: &Dsp,
+    block: &Block,
+    mv: Mv,
+    reference: &Picture,
+    plane: PlaneIndex,
+    pred: &mut [u8],
+) {
+    let (x, y, n) = plane_rect(plane, block.x, block.y, block.log2_size());
+    let predict = if plane == PlaneIndex::Y {
+        predict_luma
+    } else {
+        predict_chroma
+    };
+    predict(
+        dsp,
+        reference.plane(plane),
+        x,
+        y,
+        n,
+        n,
+        mv,
+        &mut pred[..n * n],
+    );
 }
 
 /// The parameter-set contents of a stream for `config` with `params`.

@@ -766,6 +766,22 @@ param_group! {
 }
 
 param_group! {
+    /// Early skip (`early_skip.rs`): an inter leaf whose codec skip
+    /// candidate predicts it with a residual that would quantise to zero is
+    /// coded as skip before any mode decision.
+    pub struct EarlySkipParams ("early_skip") {
+        enable: 0.0, [0.0, 1.0],
+            "1 tests each inter leaf's codec skip candidate (H.264 skip with the predicted vector, HEVC merge candidate 0) before mode decision and codes skip when its residual would quantise to zero: faster on low-motion and low-rate content",
+        bound_scale: 1.0, [0.25, 4.0],
+            "multiple of the quantiser's zero limits the skip residual must stay within: 1 is (nearly) a proof of an all-zero residual, higher skips residuals the codec would code with a few small levels (faster, loses detail)",
+        max_log2: 6.0, [3.0, 7.0],
+            "log2 of the largest leaf side the test is offered at: lower keeps large blocks on the full decision",
+        max_search_deviation: 1.0, [0.0, 64.0],
+            "largest distance in samples (per component) of the skip vector from the block's motion-search vector at which the test runs: lower keeps the full decision wherever the search found a different motion (safer), higher skips more",
+    }
+}
+
+param_group! {
     /// Frame hold (`hold.rs`): an input frame that would not change the
     /// picture is not coded and takes no place in the stream.
     pub struct HoldParams ("hold") {
@@ -895,6 +911,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         LayerParams::SPECS,
         SceneParams::SPECS,
         HoldParams::SPECS,
+        EarlySkipParams::SPECS,
         RefreshParams::SPECS,
         LtrParams::SPECS,
         RefParams::SPECS,

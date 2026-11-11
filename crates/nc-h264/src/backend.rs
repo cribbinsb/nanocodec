@@ -15,9 +15,9 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
-    Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType, Mv,
-    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, holds_frames, long_term_slot,
-    reference_slots, uses_long_term_slot,
+    Block, BlockDecision, CodecBackend, ConfigError, EarlySkipTest, EncoderConfig, FramePlan,
+    FrameType, Mv, PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, holds_frames,
+    long_term_slot, reference_slots, uses_long_term_slot,
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
@@ -1665,6 +1665,48 @@ impl H264Backend {
             .sum()
     }
 
+    /// Code `block` as `P_Skip` when the residual of its skip prediction
+    /// would quantise to zero in every plane, against the inter zero limits
+    /// times `(luma, chroma)` scales: write the prediction into `recon` and
+    /// mark the macroblock for `code_macroblock`.
+    #[inline]
+    fn skip_if_zero_residual(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        (luma_scale, chroma_scale): (f32, f32),
+    ) -> bool {
+        let pos = (block.x, block.y);
+        let skip = self.static_skip_mv(block);
+        let limits = self
+            .quantizers
+            .inter_zero_limits_scaled(luma_scale, chroma_scale);
+        // A whole-sample skip vector (nearly always zero on still content)
+        // is tested and copied straight from the reference: no prediction
+        // buffer, one copy instead of two.
+        let accepted = if let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip) {
+            let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
+            if zero.all() {
+                write_prediction_views(recon, pos, &luma, &chroma);
+            }
+            zero.all()
+        } else {
+            let pred = &mut self.static_pred;
+            predict_inter(&self.mc, reference, pos.0, pos.1, &[skip; 4], pred);
+            let zero = residual_skip_within(&self.dsp, source, pred, pos.0, pos.1, limits);
+            if zero.all() {
+                write_prediction(recon, pred, pos.0, pos.1);
+            }
+            zero.all()
+        };
+        if accepted {
+            self.static_skip = Some(Self::mb_index(block));
+        }
+        accepted
+    }
+
     /// The `P_Skip` vector of a static candidate, leaving the 16x16
     /// prediction uncomputed unless the skip vector is that prediction:
     /// accepted static skips never need it (-0.6M instructions per static
@@ -2130,34 +2172,27 @@ impl CodecBackend for H264Backend {
         if self.tuning.static_skip < 0.5 {
             return false;
         }
-        let pos = (block.x, block.y);
-        let skip = self.static_skip_mv(block);
-        let limits = self.quantizers.inter_zero_limits_scaled(
+        let scales = (
             self.tuning.static_skip_luma_scale,
             self.tuning.static_skip_chroma_scale,
         );
-        // A whole-sample skip vector (nearly always zero on still content)
-        // is tested and copied straight from the reference: no prediction
-        // buffer, one copy instead of two.
-        let accepted = if let Some((luma, chroma)) = whole_sample_macroblock(reference, pos, skip) {
-            let zero = residual_skip_views(&self.dsp, source, pos, &luma, &chroma, limits);
-            if zero.all() {
-                write_prediction_views(recon, pos, &luma, &chroma);
-            }
-            zero.all()
-        } else {
-            let pred = &mut self.static_pred;
-            predict_inter(&self.mc, reference, pos.0, pos.1, &[skip; 4], pred);
-            let zero = residual_skip_within(&self.dsp, source, pred, pos.0, pos.1, limits);
-            if zero.all() {
-                write_prediction(recon, pred, pos.0, pos.1);
-            }
-            zero.all()
-        };
-        if accepted {
-            self.static_skip = Some(Self::mb_index(block));
-        }
-        accepted
+        self.skip_if_zero_residual(block, source, reference, recon, scales)
+    }
+
+    /// `P_Skip` with its predicted vector when its residual would quantise
+    /// to zero (`nc_encoder::early_skip`).
+    fn try_early_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: &EarlySkipTest,
+    ) -> Option<Mv> {
+        let skip = self.static_skip_mv(block);
+        let scales = (test.limit_scale, test.limit_scale);
+        (test.agrees(skip) && self.skip_if_zero_residual(block, source, reference, recon, scales))
+            .then_some(skip)
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

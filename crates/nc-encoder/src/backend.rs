@@ -32,6 +32,7 @@
 use nc_common::Picture;
 
 use crate::config::{ConfigError, EncoderConfig};
+use crate::early_skip::EarlySkipTest;
 use crate::mv::Mv;
 use crate::partition::Block;
 use crate::refresh::RefreshWindow;
@@ -622,6 +623,29 @@ pub trait CodecBackend {
     ) -> bool {
         let _ = (block, source, reference, recon, still);
         false
+    }
+
+    /// Early skip (`early_skip.rs`): offered for inter leaves before any
+    /// mode decision when the static skip did not take them. Predict
+    /// `block` from `reference` with the codec's skip candidate (the vector
+    /// its skip mode signals at no cost) if `test` agrees with that vector
+    /// ([`EarlySkipTest::agrees`]) and, when the residual of every plane
+    /// would quantise to zero against the codec's zero limits times
+    /// `test.limit_scale`, write that prediction into `recon` and return
+    /// the vector: the engine then passes it to
+    /// [`CodecBackend::encode_block`], which codes the block in skip mode.
+    /// `None` (the default) leaves the normal decision; a declining backend
+    /// may have written `recon`.
+    fn try_early_skip(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        reference: &Picture,
+        recon: &mut Picture,
+        test: &EarlySkipTest,
+    ) -> Option<Mv> {
+        let _ = (block, source, reference, recon, test);
+        None
     }
 
     /// The motion search's whole-sample vectors of the 8x8 sub-blocks of an

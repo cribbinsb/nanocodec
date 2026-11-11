@@ -25,6 +25,7 @@ use crate::decision::{
     Choice, DecisionScratch, choose_inter_mode, choose_secondary_mode, is_square_leaf, is_static,
     is_still, leaf_area, leaf_extent, leaf_log2_min_side,
 };
+use crate::early_skip::EarlySkip;
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
@@ -230,6 +231,8 @@ pub struct Encoder<B: CodecBackend> {
     /// `debug.random_decisions`: random legal decisions replace the normal
     /// ones (syntax-coverage stress test). `None` in every real encode.
     random: Option<RandomDecisions>,
+    /// Early skip (`early_skip.*`), when enabled.
+    early_skip: Option<EarlySkip>,
 }
 
 /// Buffers needed when the codec codes a padded picture.
@@ -293,12 +296,12 @@ impl<B: CodecBackend> Encoder<B> {
         let timeline = Timeline::new(config.frame_rate);
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
-        let recode_identity = debug.recode_identity >= 0.5;
         let resolution = adaptive_resolution(&config, &backend, (width, height))?;
         enable_backend_options(&mut backend, random.as_ref(), aq.is_some());
         let encoder = Self {
-            recode_identity,
+            recode_identity: debug.recode_identity >= 0.5,
             hold: FrameHold::new(&config),
+            early_skip: EarlySkip::new(&config.params),
             config,
             backend,
             width,
@@ -1805,27 +1808,9 @@ impl<B: CodecBackend> Encoder<B> {
             self.window = window;
             return Some((mode, ReferenceChoice::Primary));
         }
-        // The static skip proves a zero residual at the frame quantizer; a
-        // block coded finer than the frame (`refined`) may well code one.
-        let skip_allowed = !refined
-            && refresh.is_none_or(|w| {
-                self.backend
-                    .static_skip_vector(node)
-                    .is_some_and(|mv| w.allows(node, mv))
-            });
-        let mode = if skip_allowed
-            && frame.pre.is_some_and(|pre| is_static::<B>(pre, node))
-            && self.backend.try_static_skip(
-                node,
-                source,
-                reference,
-                recon,
-                frame.still.is_some_and(|still| is_still::<B>(still, node)),
-            ) {
-            let skip = self
-                .backend
-                .static_skip_vector(node)
-                .expect("a backend accepting static skips has a skip vector");
+        let skip =
+            self.skip_before_decision(node, frame, (source, reference), recon, refined, refresh);
+        let mode = if let Some(skip) = skip {
             self.code_static_skip(node, skip, (source, reference), recon);
             None
         } else if self.frame_decision_params.static_zero_vector >= 0.5
@@ -2185,6 +2170,72 @@ impl<B: CodecBackend> Encoder<B> {
 }
 
 impl<B: CodecBackend> Encoder<B> {
+    /// The skip vector of inter leaf `node` when the static skip or the
+    /// early skip codes it before any mode decision, having written its
+    /// reconstruction; `None` leaves the normal decision. `refined`: the
+    /// block is coded finer than the frame quantizer.
+    fn skip_before_decision(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Picture, &Picture),
+        recon: &mut Picture,
+        refined: bool,
+        refresh: Option<&RefreshWindow>,
+    ) -> Option<Mv> {
+        // The static skip proves a zero residual at the frame quantizer; a
+        // block coded finer than the frame (`refined`) may well code one.
+        let skip_allowed = !refined
+            && refresh.is_none_or(|w| {
+                self.backend
+                    .static_skip_vector(node)
+                    .is_some_and(|mv| w.allows(node, mv))
+            });
+        let static_skip = skip_allowed
+            && frame.pre.is_some_and(|pre| is_static::<B>(pre, node))
+            && self.backend.try_static_skip(
+                node,
+                source,
+                reference,
+                recon,
+                frame.still.is_some_and(|still| is_still::<B>(still, node)),
+            );
+        if static_skip {
+            Some(
+                self.backend
+                    .static_skip_vector(node)
+                    .expect("a backend accepting static skips has a skip vector"),
+            )
+        } else {
+            self.try_early_skip(
+                node,
+                frame,
+                (source, reference),
+                recon,
+                refined || refresh.is_some(),
+            )
+        }
+    }
+
+    /// The skip vector of `node` when early skip (`early_skip.rs`) accepts
+    /// it, having written its reconstruction. `excluded`: the block is coded
+    /// finer than the frame quantizer or under an intra-refresh window.
+    fn try_early_skip(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Picture, &Picture),
+        recon: &mut Picture,
+        excluded: bool,
+    ) -> Option<Mv> {
+        let early = self.early_skip.filter(|e| {
+            !excluded && e.offers(node) && node.is_inside(self.coded_width, self.coded_height)
+        })?;
+        let test = early.test(search_vector::<B>(frame.motion, node));
+        self.backend
+            .try_early_skip(node, source, reference, recon, &test)
+    }
+
     /// Code the static skip of `node` at vector `skip`, and report it to the
     /// reuse term (a copy of the reference at the zero vector).
     fn code_static_skip(
