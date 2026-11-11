@@ -168,13 +168,16 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   rotated start frame for every clip longer than the screen. Anchor and
   candidate share the draw; the result JSON records it (`--rotation KEY`
   reproduces a run, nothing else picks clips). Levels, in one command:
-  L1 quick (12 clips, outer 3 rungs), L2 adopt (24 more, full ladder), L3
-  final (every other family, full ladder, in parts under 30 min, NC_GPU_SLOTS
-  raised to 8). Each level reports the class-balanced J, a 90 % bootstrap
-  interval over clips (resampled within strata) and n. L1/L2 stop only a
-  confident loss (lower bound > +0.5 %); L3 adopts when the interval favours
-  the candidate (mean < 0, upper bound ≤ +0.3 %, L2+L3 clips pooled), judged
-  as a guideline, guards listed for judgement. `--max-level 2` ranks ideas
+  L1 quick (24 clips, outer 3 rungs, ~2 min), L2 adopt (48 more, full
+  ladder, ~9 min), L3 final (the other ~75 families, full ladder, in parts
+  under 30 min, NC_GPU_SLOTS raised to 8, ~17 min; measured on a loaded
+  machine, 2026-11-11). Each level reports the class-balanced J, a 90 %
+  bootstrap interval over clips (resampled within strata) and n. L1/L2 stop
+  only a confident loss (lower bound > +0.5 %); L3 adopts when the interval
+  favours the candidate (mean < 0, upper bound ≤ +0.3 %, L2+L3 clips
+  pooled), rejects when the whole interval is above 0, else AMBIGUOUS;
+  judged as a guideline, guards listed for judgement. Pool: 197 clips, 149
+  source families (2026-11-11). `--max-level 2` ranks ideas
   without L3 (not adoption evidence). Replayed on today's 309 recorded
   screens, 59 of 199 WORSE verdicts were statistically ambiguous and 58 were
   guard stops with J ≤ 0; 82 stay confidently worse.

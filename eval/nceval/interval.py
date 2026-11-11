@@ -10,7 +10,8 @@ Decision (owner, 2026-11-11; judged as a guideline):
   - L1 / L2 stop a candidate only when it is confidently worse: the whole
     interval above +STOP_LOWER_PCT. Anything else goes on to the next level.
   - L3 adopts when the interval favours the candidate: mean < 0 and the
-    upper bound at most +ADOPT_UPPER_PCT.
+    upper bound at most +ADOPT_UPPER_PCT; it rejects (WORSE) when the
+    whole interval is above 0; otherwise AMBIGUOUS (not adopted).
 Every level reports mean, interval and n, so "ambiguous at n=12" never
 reads as a false WORSE.
 """
@@ -96,7 +97,10 @@ def decide(stats: dict, final: bool) -> str:
         return WORSE
     if not final:
         return CONTINUE
-    return BETTER if stats["mean"] < 0 and stats["hi"] <= ADOPT_UPPER_PCT else AMBIGUOUS
+    if stats["mean"] < 0 and stats["hi"] <= ADOPT_UPPER_PCT:
+        return BETTER
+    # At L3 a loss the interval is sure of is a loss, however small.
+    return WORSE if stats["lo"] > 0 else AMBIGUOUS
 
 
 def describe(stats: dict) -> str:

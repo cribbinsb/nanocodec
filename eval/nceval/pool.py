@@ -17,7 +17,7 @@ is in at most one level of a day.
 Levels (nceval.realuse runs them in order; docs/PROCEDURES.md):
 
   L1 quick   LEVEL_SIZES["quick"] families, every stratum, 3 rungs: kills
-             clear losers in ~5 min.
+             clear losers in a few minutes.
   L2 adopt   a disjoint draw of LEVEL_SIZES["adopt"], full ladder.
   L3 final   every other family of the pool (one clip each), full ladder,
              in parts under 30 min: required before a preset/Default change
@@ -52,9 +52,12 @@ STRATA = {"crowd": ("crowd",), "lowlight": ("lowlight",), "pan": ("pan",),
           "static": ("static",), "bodycam": ("bodycam",), "other": ("texture", "drone")}
 QUICK, ADOPT, FINAL = "quick", "adopt", "final"
 LEVELS = (QUICK, ADOPT, FINAL)
-#: Families per level (None: the rest of the pool). Sized for wall time on
-#: an otherwise quiet machine (2026-11-11): see docs/PROCEDURES.md.
-LEVEL_SIZES = {QUICK: 12, ADOPT: 24, FINAL: None}
+#: Families per level (None: the rest of the pool). Measured 2026-11-11 on a
+#: loaded machine (H.264, 8 workers): 12 / 24 / 111 clips took 1.1 / 4.6 /
+#: 24.5 min. The pool (~150 families) is the limit, so L1 and L2 are doubled
+#: (~2 and ~9 min) to stop losers sooner, and L3 keeps the other ~75
+#: (~17 min); a bigger pool (eval/clipset/pool.json) lengthens L3 towards 30.
+LEVEL_SIZES = {QUICK: 24, ADOPT: 48, FINAL: None}
 ROTATION_ENV = "NC_POOL_ROTATION"
 
 

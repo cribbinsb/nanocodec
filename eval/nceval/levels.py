@@ -3,10 +3,10 @@
 `nceval.screen` (real mode, `--clips adopt`, the default) runs the levels of
 nceval.pool's draw in order, candidate vs anchor in CBR on the ladder:
 
-    level   clips                                   rungs        about
-    quick   12 families, every stratum              outer three  5 min
-    adopt   24 more, disjoint                       all four     15 min
-    final   every other pool family (one clip each) all four     30 min, in parts
+    level   clips                                   rungs        measured (loaded machine)
+    quick   24 families, every stratum              outer three  ~2 min
+    adopt   48 more, disjoint                       all four     ~9 min
+    final   every other pool family (one clip each) all four     ~17 min, in parts
 
 Each level is decided on its per-clip J deltas (nceval.interval): L1 and L2
 stop only a confidently worse candidate; L3 adopts when the interval
@@ -69,6 +69,9 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     for level in levels:
         if level == pool.FINAL:
             os.environ.setdefault(GPU_SLOTS_ENV, str(FINAL_GPU_SLOTS))
+        if not draw.levels[level]:
+            print(f"{level}: no pool families left for this level", flush=True)
+            continue
         started = time.monotonic()
         track = Track(level, draw.levels[level], None, [])
         stage = Stage(level, None, RUNGS[level], 0.0)

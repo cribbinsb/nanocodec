@@ -102,10 +102,10 @@ POOL_CLASSES = ("bodycam", "crowd", "lowlight", "pan", "static", "texture")
 
 @pytest.fixture
 def pool_world(world):
-    """A 60-clip pool (ten per stratum) behind `--clips adopt`."""
+    """A 90-clip pool (15 per stratum) behind `--clips adopt`."""
     clips = []
     for cls in POOL_CLASSES:
-        for index in range(10):
+        for index in range(15):
             yuv = world / f"pool_{cls}{index}.yuv"
             yuv.write_bytes(b"x")
             clips.append(Clip(f"pool_{cls}{index}", yuv, 1280, 720, 30.0, 300, 10000.0, cls,
@@ -124,12 +124,12 @@ def test_adopt_runs_the_three_levels_on_disjoint_draws_without_decoding(pool_wor
     result = run(world, fake, clips="adopt")
     assert [s["stage"] for s in result["stages"]] == ["quick", "adopt", "final"]
     assert result["decision"] == "better"
-    assert result["levels"]["final"]["hi"] < 0 and result["levels"]["quick"]["n"] == 12
+    assert result["levels"]["final"]["hi"] < 0 and result["levels"]["quick"]["n"] == 24
     assert result["draw"]["rotation"] == "test-day"
     measured = {c for _, c, *_ in main_calls(fake)}
     assert measured == {c.name for level in draw.levels.values() for c in level}
     quick = {c.name for c in draw.levels["quick"]}
-    assert len([c for c in main_calls(fake) if c[1] in quick]) == 12 * 3 * 2  # outer 3 rungs
+    assert len([c for c in main_calls(fake) if c[1] in quick]) == 24 * 3 * 2  # outer 3 rungs
     # evaluation decodes nothing (conformance is checked when a change lands)
     assert result["gate"] == "off" and fake.checks == {PointCheck.NONE}
 

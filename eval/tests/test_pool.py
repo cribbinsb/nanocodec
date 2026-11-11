@@ -22,7 +22,7 @@ def clip(name, cls, family=None, frames=300):
 def fake_pool():
     clips = []
     for cls in ("crowd", "lowlight", "pan", "static", "bodycam", "texture", "drone"):
-        for i in range(12):
+        for i in range(20):
             clips.append(clip(f"{cls}{i}", cls))
     # two forms of one source: never in one draw or two levels together
     clips.append(clip("crowd0_360p", "crowd", family="crowd0"))
@@ -35,7 +35,7 @@ def test_draw_is_stratified_disjoint_and_reproducible():
     assert first == pool.draw(clips, "2026-11-11", 150)
     assert first.levels != pool.draw(clips, "2026-11-12", 150).levels
     sizes = {level: len(c) for level, c in first.levels.items()}
-    assert sizes[pool.QUICK] == 12 and sizes[pool.ADOPT] == 24
+    assert sizes[pool.QUICK] == 24 and sizes[pool.ADOPT] == 48
     families = [c.family for level in first.levels.values() for c in level]
     assert len(families) == len(set(families)) == len({c.family for c in clips})
     for level in (pool.QUICK, pool.ADOPT):
@@ -86,6 +86,10 @@ def test_interval_stops_only_confident_losses():
                              None, 0.6)
     assert interval.decide(gain, final=True) == interval.BETTER
     assert interval.decide(stats, final=True) == interval.AMBIGUOUS
+    small = interval.interval(rows([(c, j) for c in ("crowd", "pan") for j in (0.2, 0.4)]),
+                              None, 0.6)
+    assert interval.decide(small, final=False) == interval.CONTINUE
+    assert interval.decide(small, final=True) == interval.WORSE
 
 
 def test_one_clip_per_class_is_not_a_zero_width_interval():
