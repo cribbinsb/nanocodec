@@ -2604,6 +2604,7 @@ fn long_term_reference<B: CodecBackend>(
     Ok(Some(LongTermReference::new(
         interval,
         long_term_slot(config.temporal_layers),
+        config.intra_period,
     )))
 }
 

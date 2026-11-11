@@ -39,6 +39,11 @@ fn source(frame: usize) -> Picture {
 /// `FRAMES` coded frames (one key frame, then inter frames) and the MD5 of
 /// each reconstruction.
 fn stream<B: CodecBackend>(codec: Codec) -> Vec<(EncodedFrame, String)> {
+    let mut params = ParamOverrides::default();
+    if codec == Codec::Av1 {
+        // In-band loss detection needs frame ids, off by default.
+        params.set(nc_av1::FRAME_IDS_PARAM, 1.0);
+    }
     let config = EncoderConfig {
         codec,
         width: WIDTH,
@@ -53,7 +58,7 @@ fn stream<B: CodecBackend>(codec: Codec) -> Vec<(EncodedFrame, String)> {
         key_qp_offset: None,
         temporal_layers: 1,
         signal: StreamSignal::default(),
-        params: ParamOverrides::default(),
+        params,
     };
     let mut encoder = Encoder::<B>::new(config).unwrap();
     (0..FRAMES)

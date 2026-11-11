@@ -999,10 +999,13 @@ fn coded_size_switch_past_twice_is_refused() {
     );
 }
 /// Garbage between frames is refused and changes nothing: the next frame
-/// decodes exactly.
+/// decodes exactly. With frame ids (without them these bytes are a valid
+/// `show_existing_frame`).
 #[test]
 fn garbage_between_frames_changes_nothing() {
-    let mut encoder = Encoder::<Av1Backend>::new(config(64, 64, 120, 4)).unwrap();
+    let mut cfg = config(64, 64, 120, 4);
+    cfg.params.set(crate::FRAME_IDS_PARAM, 1.0);
+    let mut encoder = Encoder::<Av1Backend>::new(cfg).unwrap();
     let mut decoder = Decoder::new();
     for index in 0..3 {
         let packet = encoder.encode(&source(64, 64, index + 1));

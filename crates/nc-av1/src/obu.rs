@@ -16,21 +16,23 @@
 //! refreshes the slots it names (`refresh_frame_flags`; none for the
 //! droppable top layer).
 //!
-//! Frame ids (`frame_id_numbers_present_flag`, §5.5.1): every frame codes
-//! `current_frame_id` and, per reference, how many frames back the frame it
-//! predicts from is (`delta_frame_id_minus_1`). A decoder that lost a frame
-//! then finds the slot holding another frame than the one expected and
-//! refuses the frame (§7.20, §7.21; ours returns `MissingReference`, dav1d
-//! and libaom fail it) instead of predicting from the wrong picture, so a
-//! receiver without a transport dependency signal still notices a loss.
-//! Cost: `FRAME_ID_BITS` + 7 x `FRAME_ID_DELTA_BITS` = 65 bits per inter
-//! frame (2 kbit/s at 30 fps), 9 per key frame.
+//! Frame ids (`frame_id_numbers_present_flag`, §5.5.1), when loss
+//! resilience asks for them (`backend.rs`, `av1.frame_ids`): every frame
+//! codes `current_frame_id` and, per reference, how many frames back the
+//! frame it predicts from is (`delta_frame_id_minus_1`). A decoder that lost
+//! a frame then finds the slot holding another frame than the one expected
+//! and refuses the frame (§7.20, §7.21; ours returns `MissingReference`,
+//! dav1d and libaom fail it) instead of predicting from the wrong picture,
+//! so a receiver without a transport dependency signal still notices a
+//! loss. The delta field is as short as the stream's farthest reference
+//! allows ([`FrameIdLengths`]): `idLen` (9) + 7 x the delta length bits per
+//! inter frame (a flat or layered stream: 9 + 7 x 2 = 23; with a long-term
+//! reference and keys every 60 frames: 9 + 7 x 6 = 51; at most
+//! 9 + 7 x 8 = 65), `idLen` per key frame.
 
 use nc_common::colour::write_code_points;
 use nc_common::{BitWriter, leb128};
-use nc_encoder::{
-    FrameRate, MAX_REFERENCE_AGE, MAX_REFERENCE_SLOTS, SlotMask, StreamSignal, TimingSignal,
-};
+use nc_encoder::{FrameRate, MAX_REFERENCE_SLOTS, SlotMask, StreamSignal, TimingSignal};
 
 use crate::cdef::CdefParams;
 use crate::grain::FrameGrain;
@@ -79,15 +81,22 @@ const SEQ_LEVEL_MAX_PARAMETERS: u32 = 31;
 /// `CSP_UNKNOWN` chroma sample position.
 const CHROMA_SAMPLE_POSITION_UNKNOWN: u32 = 0;
 
-/// `delta_frame_id_length_minus_2 + 2`: a reference may be up to
-/// 2^8 = [`MAX_REFERENCE_AGE`] frames back.
-pub const FRAME_ID_DELTA_BITS: u32 = MAX_REFERENCE_AGE.trailing_zeros();
-/// `additional_frame_id_length_minus_1 + 1`: the fewest the syntax allows.
-/// `idLen` = 9 keeps successive ids within half the id range (§6.8.2) and
-/// a slot older than the delta reach invalid (`mark_ref_frames`, §7.20).
-const FRAME_ID_ADDITIONAL_BITS: u32 = 1;
-/// `idLen`: bits of `current_frame_id`.
-pub const FRAME_ID_BITS: u32 = FRAME_ID_DELTA_BITS + FRAME_ID_ADDITIONAL_BITS;
+/// Shortest `delta_frame_id_length_minus_2 + 2` the syntax allows.
+const MIN_FRAME_ID_DELTA_BITS: u32 = 2;
+/// Longest delta length that keeps `idLen` within the 16 bits §6.8.2
+/// allows (and `additional_frame_id_length_minus_1` within its 3 bits).
+const MAX_FRAME_ID_DELTA_BITS: u32 = 15;
+/// Least `idLen`. A receiver that misses frames (lost, or refused while
+/// it waits for a repair) compares the slot's id with the expected one
+/// modulo 2^`idLen`, so a gap of a multiple of 2^`idLen` frames goes
+/// unnoticed: 9 bits leave that to gaps of 512 frames (17 s at 30 fps),
+/// long after a loss report has brought a key. With `idLen` one more than
+/// the delta length (3 bits for a flat stream) gaps of 8 frames slipped
+/// through: 4 and 12 mismatching frames in the losssim `detect` study's
+/// AV1 rows without a long-term reference at 100 ms one way. The delta
+/// length, coded seven times per frame, stays as short as the references
+/// allow.
+const MIN_FRAME_ID_BITS: u32 = 9;
 
 /// `operating_point_idc` bit of spatial layer 0 (AV1 §6.4.1).
 const SPATIAL_LAYER_0: u32 = 1 << 8;
@@ -112,6 +121,8 @@ pub struct SequenceTools {
     pub film_grain: bool,
     /// `enable_superres`: frames may code `use_superres` (§5.9.8).
     pub superres: bool,
+    /// `frame_id_numbers_present_flag` and the id lengths, when set.
+    pub frame_ids: Option<FrameIdLengths>,
 }
 
 /// Sequence header OBU payload (AV1 §5.5). `width` is the upscaled
@@ -150,9 +161,12 @@ pub fn sequence_header(
     w.put_bits(height_bits - 1, 4); // frame_height_bits_minus_1
     w.put_bits((width - 1) as u32, width_bits); // max_frame_width_minus_1
     w.put_bits((height - 1) as u32, height_bits); // max_frame_height_minus_1
-    w.put_bit(true); // frame_id_numbers_present_flag
-    w.put_bits(FRAME_ID_DELTA_BITS - 2, 4); // delta_frame_id_length_minus_2
-    w.put_bits(FRAME_ID_ADDITIONAL_BITS - 1, 3); // additional_frame_id_length_minus_1
+    w.put_bit(tools.frame_ids.is_some()); // frame_id_numbers_present_flag
+    if let Some(lengths) = tools.frame_ids {
+        w.put_bits(lengths.delta_bits - MIN_FRAME_ID_DELTA_BITS, 4); // delta_frame_id_length_minus_2
+        // additional_frame_id_length_minus_1: idLen beyond the delta length.
+        w.put_bits(lengths.id_bits() - lengths.delta_bits - 1, 3);
+    }
     w.put_bit(false); // use_128x128_superblock
     w.put_bit(tools.filter_intra); // enable_filter_intra
     w.put_bit(false); // enable_intra_edge_filter
@@ -271,40 +285,105 @@ pub struct FrameHeader {
     pub superres_denom: Option<usize>,
     /// How the frame signals its size when it differs from the stream's.
     pub size: FrameSizeSyntax,
-    /// `current_frame_id` and, for inter frames, the reference's distance.
-    pub frame_id: FrameId,
+    /// `current_frame_id` and, for inter frames, the reference's distance,
+    /// when the sequence header sets `frame_id_numbers_present_flag`.
+    pub frame_id: Option<FrameId>,
+}
+
+/// The frame-id field lengths of a stream (§5.5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameIdLengths {
+    /// `delta_frame_id_length_minus_2 + 2`: a reference may be up to
+    /// 2^`delta_bits` frames back.
+    delta_bits: u32,
+}
+
+impl FrameIdLengths {
+    /// The shortest lengths for a stream whose references reach at most
+    /// `reach` frames back (`nc_encoder::reference_reach`).
+    ///
+    /// # Panics
+    ///
+    /// If `reach` needs a delta longer than `idLen`'s 16 bits leave room
+    /// for (the engine bounds it to `nc_encoder::MAX_REFERENCE_AGE`).
+    #[must_use]
+    pub fn for_reach(reach: u64) -> Self {
+        let delta_bits = reach
+            .next_power_of_two()
+            .trailing_zeros()
+            .max(MIN_FRAME_ID_DELTA_BITS);
+        assert!(
+            delta_bits <= MAX_FRAME_ID_DELTA_BITS,
+            "reference reach {reach}"
+        );
+        Self { delta_bits }
+    }
+
+    /// `idLen`: bits of `current_frame_id`.
+    #[must_use]
+    pub fn id_bits(self) -> u32 {
+        // At least one more than the delta length: successive ids stay
+        // within half the id range (§6.8.2), and a slot older than the delta
+        // reach turns invalid (`mark_ref_frames`, §7.20) before its id could
+        // come round again.
+        (self.delta_bits + 1).max(MIN_FRAME_ID_BITS)
+    }
+
+    /// Bits of `delta_frame_id_minus_1`.
+    #[must_use]
+    pub fn delta_bits(self) -> u32 {
+        self.delta_bits
+    }
 }
 
 /// A frame's id syntax (§5.9.2, see the module notes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameId {
-    /// `current_frame_id` (below 2^[`FRAME_ID_BITS`]).
+    /// The stream's field lengths.
+    pub lengths: FrameIdLengths,
+    /// `current_frame_id` (below 2^`idLen`).
     pub current: u32,
     /// Inter frames: `DeltaFrameId`, the current id minus the reference
-    /// slot's (1..=2^[`FRAME_ID_DELTA_BITS`]).
+    /// slot's (1..=2^ the delta length).
     pub reference_delta: u32,
 }
 
 /// The encoder's frame ids: the next frame's, and each slot's (`RefFrameId`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct FrameIds {
+    lengths: FrameIdLengths,
     next: u32,
     slots: [u32; MAX_REFERENCE_SLOTS],
 }
 
 impl FrameIds {
+    /// Ids of a stream with `lengths`, starting at 0.
+    #[must_use]
+    pub fn new(lengths: FrameIdLengths) -> Self {
+        Self {
+            lengths,
+            next: 0,
+            slots: [0; MAX_REFERENCE_SLOTS],
+        }
+    }
+
+    /// The stream's field lengths.
+    #[must_use]
+    pub fn lengths(&self) -> FrameIdLengths {
+        self.lengths
+    }
+
     /// The id syntax of the next frame, predicting from `reference_slot`
     /// unless it is a key frame.
     #[must_use]
     pub fn syntax(&self, kind: FrameKind, reference_slot: usize) -> FrameId {
+        let range = 1 << self.lengths.id_bits();
         let reference_delta = match kind {
             FrameKind::Key => 0,
-            FrameKind::Inter => {
-                (self.next + (1 << FRAME_ID_BITS) - self.slots[reference_slot])
-                    % (1 << FRAME_ID_BITS)
-            }
+            FrameKind::Inter => (self.next + range - self.slots[reference_slot]) % range,
         };
         FrameId {
+            lengths: self.lengths,
             current: self.next,
             reference_delta,
         }
@@ -318,7 +397,7 @@ impl FrameIds {
                 *id = self.next;
             }
         }
-        self.next = (self.next + 1) % (1 << FRAME_ID_BITS);
+        self.next = (self.next + 1) % (1 << self.lengths.id_bits());
     }
 }
 
@@ -363,19 +442,31 @@ impl FrameHeader {
         w.put_bit(self.disable_cdf_update); // disable_cdf_update
         // allow_screen_content_tools = seq_force_screen_content_tools (0): not
         // coded, so force_integer_mv = 0 is not coded either.
-        w.put_bits(self.frame_id.current, FRAME_ID_BITS); // current_frame_id
+        if let Some(id) = self.frame_id {
+            w.put_bits(id.current, id.lengths.id_bits()); // current_frame_id
+        }
         w.put_bit(self.size.override_size); // frame_size_override_flag
         // order_hint: OrderHintBits = 0.
         if inter {
             w.put_bits(PRIMARY_REF_LAST, 3); // primary_ref_frame
             w.put_bits(u32::from(self.references.refresh), 8); // refresh_frame_flags
             // frame_refs_short_signaling: not coded without order hints.
-            let delta = self.frame_id.reference_delta;
-            debug_assert!((1..=(1 << FRAME_ID_DELTA_BITS)).contains(&delta));
+            if let Some(id) = self.frame_id {
+                // The engine bounds every reference to the reach the
+                // lengths were sized for (`nc_encoder::reference_reach`).
+                debug_assert!(
+                    (1..=(1 << id.lengths.delta_bits())).contains(&id.reference_delta),
+                    "reference {} frames back",
+                    id.reference_delta
+                );
+            }
             for _ in 0..REFS_PER_FRAME {
                 // ref_frame_idx[i]: every reference names the one slot.
                 w.put_bits(u32::from(self.references.reference), 3);
-                w.put_bits(delta - 1, FRAME_ID_DELTA_BITS); // delta_frame_id_minus_1
+                if let Some(id) = self.frame_id {
+                    let delta_bits = id.lengths.delta_bits();
+                    w.put_bits(id.reference_delta - 1, delta_bits); // delta_frame_id_minus_1
+                }
             }
             if self.size.override_size {
                 // error_resilient_mode is 0.
@@ -561,7 +652,8 @@ mod tests {
 
     #[test]
     fn frame_ids_count_frames_and_name_each_slot_by_distance() {
-        let mut ids = FrameIds::default();
+        let lengths = FrameIdLengths::for_reach(4);
+        let mut ids = FrameIds::new(lengths);
         ids.commit(true, SlotMask::ALL);
         for _ in 0..3 {
             ids.commit(false, SlotMask::only(0));
@@ -570,11 +662,23 @@ mod tests {
         assert_eq!(ids.syntax(FrameKind::Inter, 0).reference_delta, 1);
         assert_eq!(ids.syntax(FrameKind::Inter, 1).reference_delta, 4);
         assert_eq!(ids.syntax(FrameKind::Key, 1).current, 4);
-        for _ in 0..(1 << FRAME_ID_BITS) {
+        for _ in 0..(1 << lengths.id_bits()) {
             ids.commit(false, SlotMask::only(0));
         }
         // The id wraps; the distance does not.
         assert_eq!(ids.syntax(FrameKind::Inter, 0).reference_delta, 1);
+    }
+
+    #[test]
+    fn frame_id_lengths_are_the_shortest_the_reach_allows() {
+        let delta_bits = |reach| FrameIdLengths::for_reach(reach).delta_bits();
+        assert_eq!(delta_bits(1), MIN_FRAME_ID_DELTA_BITS);
+        assert_eq!(delta_bits(4), 2);
+        assert_eq!(delta_bits(5), 3);
+        assert_eq!(delta_bits(60), 6);
+        assert_eq!(delta_bits(nc_encoder::MAX_REFERENCE_AGE - 1), 8);
+        assert_eq!(FrameIdLengths::for_reach(4).id_bits(), MIN_FRAME_ID_BITS);
+        assert_eq!(FrameIdLengths::for_reach(255).id_bits(), MIN_FRAME_ID_BITS);
     }
 
     #[test]

@@ -240,8 +240,21 @@ impl Decoder {
         }
     }
 
-    /// The frame one temporal unit shows.
+    /// The frame one temporal unit shows. A failed unit keeps the slots'
+    /// `RefValid` as they were: its frame header may have marked them
+    /// (§7.20) from a `current_frame_id` that garbage or a damaged frame
+    /// carried, and the next good frame would then be refused.
     fn decode_unit(&mut self, temporal_unit: &[u8]) -> Result<Rc<SavedFrame>, DecodeError> {
+        let ref_valid = self.ref_valid;
+        let shown = self.decode_frames(temporal_unit);
+        if shown.is_err() {
+            self.ref_valid = ref_valid;
+        }
+        shown
+    }
+
+    /// [`Decoder::decode_unit`] without the rollback.
+    fn decode_frames(&mut self, temporal_unit: &[u8]) -> Result<Rc<SavedFrame>, DecodeError> {
         if temporal_unit.len() > MAX_TEMPORAL_UNIT_BYTES {
             return Err(DecodeError::Unsupported("AV1 temporal unit size limit"));
         }

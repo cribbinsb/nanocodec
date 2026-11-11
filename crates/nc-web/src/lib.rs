@@ -505,9 +505,11 @@ impl BrowserDecoder {
 
     /// Decode coded frame `index` and report its outcome, never throwing
     /// for stream problems. `references` is the transport's dependency
-    /// signal (the frames it predicts from) when the page has it, else
-    /// empty: H.264, HEVC and AV1 streams then reveal a missing reference
-    /// themselves; VP9 and AV2 streams cannot (`docs/handoff/loss-resilience.md`).
+    /// signal (the frames it predicts from; over RTP, the AV1 dependency
+    /// descriptor), which RTP receivers should pass; else empty: H.264 and
+    /// HEVC streams, and AV1 streams with frame ids (`av1.frame_ids`, or a
+    /// long-term reference), then reveal a missing reference themselves; VP9
+    /// and AV2 streams cannot (`docs/handoff/loss-resilience.md`).
     /// # Errors
     /// Rejects indices that are not non-negative integers.
     pub fn decode_frame(

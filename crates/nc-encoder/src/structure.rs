@@ -115,6 +115,15 @@ pub fn reference_slots(temporal_layers: u8) -> usize {
     TemporalStructure::new(temporal_layers).slot_count()
 }
 
+/// Farthest back, in frames, any frame of a structure of `temporal_layers`
+/// layers references: its period, the distance from one T0 frame to the
+/// next (an adaptive structure switches patterns at T0 frames only, and a
+/// restart refreshes every slot).
+#[must_use]
+pub fn longest_reference_distance(temporal_layers: u8) -> u64 {
+    PATTERNS[usize::from(temporal_layers - 1)].len() as u64
+}
+
 /// When an adaptive structure layers a mini-GOP (`LayerParams::adaptive*`).
 ///
 /// Layering pays where the longer reference distance costs little: a still
@@ -558,6 +567,17 @@ mod tests {
         assert!(refs[1].refresh.is_empty() && refs[3].refresh.is_empty());
         assert!(refs[3].position.is_top_layer() && !refs[2].position.is_top_layer());
         assert_eq!(TemporalStructure::new(3).slot_count(), 2);
+    }
+
+    #[test]
+    fn no_reference_reaches_past_the_longest_distance() {
+        for layers in 1..=MAX_TEMPORAL_LAYERS {
+            let longest = run(layers, &[0, 7], 20)[1..]
+                .iter()
+                .map(|r| u64::from(r.reference.distance))
+                .max();
+            assert_eq!(longest, Some(longest_reference_distance(layers)));
+        }
     }
 
     #[test]

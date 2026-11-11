@@ -98,7 +98,7 @@ pub use intra_candidates::{
 };
 pub use key_qp::{KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset};
 pub use layer::LayerPosition;
-pub use ltr::{MAX_REFERENCE_AGE, long_term_slot};
+pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
 pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};

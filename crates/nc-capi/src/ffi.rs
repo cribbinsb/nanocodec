@@ -912,6 +912,10 @@ mod tests {
             // A flat chain: frame 3 predicts from frame 2.
             config.params.set("layers.count", 1.0);
             config.params.set("layers.adaptive", 0.0);
+            if codec == Codec::Av1 {
+                // AV1 detects a loss in band only with frame ids.
+                config.params.set(nc_av1::FRAME_IDS_PARAM, 1.0);
+            }
             let mut session = Session::new(&config).unwrap();
             let packets: Vec<Vec<u8>> = (0..6u8)
                 .map(|n| {

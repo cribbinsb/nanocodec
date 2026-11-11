@@ -56,7 +56,8 @@ impl Receiver {
     /// Decode coded frame `index` (`nc_packet.index`) from `packet`.
     /// `references` is the transport's dependency signal (the frames it
     /// predicts from) when the caller has one, else empty: H.264, HEVC and
-    /// AV1 streams then reveal a missing reference themselves.
+    /// AV1 streams with frame ids (`av1.frame_ids`, or a long-term
+    /// reference) then reveal a missing reference themselves.
     pub fn decode(&mut self, packet: &[u8], index: u64, references: &[u64]) -> FrameOutcome {
         let decoder = &mut self.decoder;
         let (outcome, picture) = self

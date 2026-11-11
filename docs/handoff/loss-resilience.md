@@ -136,8 +136,9 @@ mismatching frames (lost IDR), H.264 9 / 2 (lost LTR mark, lost IDR), AV1
 Branch `loss-detect`. Each decoder refuses (`MissingReference`) a frame
 whose reference it does not hold, from standard syntax only:
 
-- **AV1:** the sequence header sets `frame_id_numbers_present_flag`
-  (`delta_frame_id_length` 8, `idLen` 9). Every frame codes
+- **AV1:** with loss resilience the sequence header sets
+  `frame_id_numbers_present_flag` (when, and the field lengths: "AV1
+  frame-id cost" below). Every frame codes
   `current_frame_id`, every reference `delta_frame_id_minus_1`; the
   decoder checks the expected id against the slot's `RefFrameId` (§5.9.2,
   §6.8.2), keeps `RefValid` (`mark_ref_frames`, §7.20) and checks
@@ -168,13 +169,64 @@ whose reference it does not hold, from standard syntax only:
   report is pending (`lossloop.py`), so feedback works without the
   transport signal.
 
-Signalling cost, fixed QP, crowd 720p, 150 frames, keys every 2 s: AV1
+Signalling cost at c3262fe8 (AV1 since reduced and made conditional,
+below), fixed QP, crowd 720p, 150 frames, keys every 2 s: AV1
 +62 bits per frame (65 per inter frame: `idLen` + 7 x 8-bit deltas; +0.07%
 at 2.9 Mbit/s, about +1.5 kbit/s or 0.25% at 600 kbit/s 24 fps); H.264 +6
 bytes in total (the 4 extra `frame_num` bits mostly fall into the CABAC
 alignment); HEVC +3 bytes (CRA POC and empty RPS). Streams decode
 bit-exactly with dav1d, aomdec and ffmpeg (and the landing conformance
 check: JM, HM).
+
+### AV1 frame-id cost (2026-11-11, branch `av1-frameid`)
+
+The ids cost 65 bits per inter frame, ~1.3% at 150 kbit/s (AV1 Faster
+chart BD-J −39.1 → −38.4). Now:
+
+- **Conditional** (`nc-av1` `configured_frame_ids`): on with a long-term
+  reference (`ltr.interval` > 0), with `av1.frame_ids` 1 (C API / CLI
+  `--param`, stream-fixed: no `nonbase.` value), and in `nanocodec
+  session` (it returns loss feedback; `--param av1.frame_ids=0` turns them
+  off). Otherwise off: default AV1 streams are byte-identical to c3262fe8^
+  (checked: c3262fe8 + this change vs c3262fe8^, 2 clips x Default / Fast /
+  Faster CBR, fixed QP flat and L1T3, 90 frames, all 10 identical).
+  A C API caller that sends loss feedback without an LTR and has no RTP
+  dependency descriptor sets `av1.frame_ids`.
+- **Shortest delta length** (`obu.rs` `FrameIdLengths::for_reach`):
+  `delta_frame_id_length` = ceil(log2(reach)), at least 2. The reach is
+  `nc_encoder::reference_reach`: the structure's longest distance (its
+  period: 1, 2, 4 frames) and, with an LTR, its age limit, now
+  `min(MAX_REFERENCE_AGE, intra_period + 1)` per stream (`ltr.rs`
+  `long_term_age_limit`, enforced by the policy's re-mark / recovery
+  checks). Periodic keys refresh the LTR slot first, so the policy behaves
+  exactly as before; only the field shrinks.
+- **`idLen` stays 9** (`MIN_FRAME_ID_BITS`), not the legal minimum (delta
+  length + 1): a receiver compares ids modulo 2^`idLen`, so a gap (lost
+  plus refused frames) of a multiple of 2^`idLen` frames goes unnoticed.
+  With 3-bit ids (flat stream) the AV1 `detect` rows without LTR at 100 ms
+  one way showed 4 and 12 mismatching frames (burst5, uniform5); 9 bits
+  push that to 512-frame gaps.
+- **Bits per inter frame** (`idLen` + 7 x delta; key frames 9): flat or
+  layered without LTR 9 + 7 x 2 = **23**; LTR with keys every 60 frames
+  9 + 7 x 6 = **51**, every 64-127 frames 58, 128+ frames (the CLI default
+  10 s) **65**. Without loss resilience: **0**. Seven deltas are
+  unavoidable: the syntax codes one per `ref_frame_idx`, and short
+  signalling needs order hints.
+- Streams with ids decode bit-exactly in ours, dav1d and aomdec (flat with
+  `av1.frame_ids`, CBR with LTR 15 / keys 60).
+- **Decoder fix:** a failed AV1 unit now also restores `RefValid`
+  (`decode_unit`): garbage whose header carried a random
+  `current_frame_id` had marked every slot invalid (§7.20) before failing,
+  so the next good frame was refused (`outcome_tests` AV1 garbage seed 7
+  once the header layout changed).
+- **`detect` study, AV1 rows** (16 configurations x 3 clips,
+  `work/losssim/detect-av1-frameid.jsonl`): bitstream receiver equal to
+  the transport receiver in every statistic, 0 mismatching frames, LTR on
+  and off.
+- **RTP receivers** should use the AV1 dependency descriptor (the
+  transport signal, `FrameMetadata::references`) instead: it works for
+  every codec and costs the stream nothing (`web/README.md`, `nc-web`
+  `decode_frame`).
 
 **Bitstream receiver vs transport receiver** (`python3 -m nceval.losssim
 detect`, `work/losssim/detect.jsonl`; H.264 rows from the final binary,

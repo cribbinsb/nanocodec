@@ -25,7 +25,9 @@
 
 use nc_analysis::link::{ReferenceLink, SlotMask};
 
-use crate::structure::{FrameReferences, reference_slots};
+use crate::config::EncoderConfig;
+use crate::params::LtrParams;
+use crate::structure::{FrameReferences, longest_reference_distance, reference_slots};
 
 /// The reference slot holding the long-term reference in a structure of
 /// `temporal_layers` layers: the first one its pattern does not use.
@@ -42,6 +44,37 @@ pub fn long_term_slot(temporal_layers: u8) -> usize {
 /// 30 fps; the LTR sweep (`docs/handoff/loss-resilience.md`) wants marks
 /// every 1-2 s.
 pub const MAX_REFERENCE_AGE: u64 = 1 << 8;
+
+/// Age, in frames, at which the long-term reference of a stream keyed
+/// every `intra_period` frames is too old: [`MAX_REFERENCE_AGE`], or
+/// `intra_period + 1` when keys come sooner. A periodic key refreshes the
+/// long-term slot, so the LTR is at most `intra_period - 1` frames old and
+/// this limit never fires before the key: it only bounds the age for codecs
+/// that size their reference syntax to it ([`reference_reach`]).
+fn long_term_age_limit(intra_period: u32) -> u64 {
+    (u64::from(intra_period) + 1).min(MAX_REFERENCE_AGE)
+}
+
+/// Whether `config` asks for a long-term reference (`ltr.interval` > 0).
+#[must_use]
+pub fn long_term_requested(config: &EncoderConfig) -> bool {
+    LtrParams::from_overrides(&config.params).interval.round() as u32 > 0
+}
+
+/// Farthest back, in coded frames, the reference of any frame
+/// (`FrameReferences::reference`) of a stream configured by `config`
+/// reaches: the structure's longest distance and, with a long-term
+/// reference, the oldest it may get. Codecs that code reference distances
+/// size that syntax to it (AV1 `delta_frame_id_length`, nc-av1 `obu.rs`).
+#[must_use]
+pub fn reference_reach(config: &EncoderConfig) -> u64 {
+    let short_term = longest_reference_distance(config.temporal_layers);
+    if long_term_requested(config) {
+        short_term.max(long_term_age_limit(config.intra_period) - 1)
+    } else {
+        short_term
+    }
+}
 
 /// What the LTR policy does to the next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +96,9 @@ pub(crate) struct LongTermReference {
     slot: usize,
     /// Frames between LTR marks.
     interval: u64,
+    /// Age at which the LTR is replaced and no longer recovers a loss
+    /// ([`long_term_age_limit`]).
+    age_limit: u64,
     /// Index of the frame in the LTR slot, if any.
     held: Option<u64>,
     /// Whether the receiver acknowledged `held`.
@@ -74,11 +110,13 @@ pub(crate) struct LongTermReference {
 }
 
 impl LongTermReference {
-    /// LTR marks every `interval` frames (at least 1) in slot `slot`.
-    pub fn new(interval: u32, slot: usize) -> Self {
+    /// LTR marks every `interval` frames (at least 1) in slot `slot`, in a
+    /// stream keyed every `intra_period` frames.
+    pub fn new(interval: u32, slot: usize, intra_period: u32) -> Self {
         Self {
             slot,
             interval: u64::from(interval.max(1)),
+            age_limit: long_term_age_limit(intra_period),
             held: None,
             acknowledged: false,
             last_mark: 0,
@@ -110,7 +148,7 @@ impl LongTermReference {
     pub fn action(&self, index: u64, base: bool) -> LtrAction {
         match (self.lost, self.held) {
             (Some(lost), Some(held))
-                if self.acknowledged && held < lost && index - held < MAX_REFERENCE_AGE =>
+                if self.acknowledged && held < lost && index - held < self.age_limit =>
             {
                 LtrAction::Recover
             }
@@ -122,7 +160,7 @@ impl LongTermReference {
                 // old is replaced, acknowledged or not.
                 let too_old = self
                     .held
-                    .is_some_and(|held| index - held + 1 >= MAX_REFERENCE_AGE);
+                    .is_some_and(|held| index - held + 1 >= self.age_limit);
                 if (due && (self.held.is_none() || self.acknowledged)) || too_old {
                     LtrAction::Mark
                 } else {
@@ -184,14 +222,18 @@ impl LongTermReference {
 
 #[cfg(test)]
 mod tests {
-    use super::{LongTermReference, LtrAction, long_term_slot};
+    use super::{LongTermReference, LtrAction, MAX_REFERENCE_AGE, long_term_slot, reference_reach};
+    use crate::config::{Codec, EncoderConfig, FrameRate, StreamSignal};
+    use crate::params::ParamOverrides;
     use crate::structure::FrameReferences;
 
     const FLAT_SLOT: usize = 1;
+    /// Key frames rarely enough not to matter to the policy tests.
+    const INTRA_PERIOD: u32 = 300;
 
     #[test]
     fn marks_waits_for_acknowledgement_and_recovers() {
-        let mut ltr = LongTermReference::new(4, FLAT_SLOT);
+        let mut ltr = LongTermReference::new(4, FLAT_SLOT, INTRA_PERIOD);
         ltr.coded(0, true, LtrAction::None); // key frame: the first LTR
         assert_eq!(
             ltr.action(4, true),
@@ -216,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_loss_without_an_acknowledged_older_ltr_needs_a_key() {
-        let mut ltr = LongTermReference::new(4, FLAT_SLOT);
+        let mut ltr = LongTermReference::new(4, FLAT_SLOT, INTRA_PERIOD);
         ltr.coded(0, true, LtrAction::None);
         ltr.report_loss(2);
         assert_eq!(ltr.action(3, true), LtrAction::Key);
@@ -231,7 +273,7 @@ mod tests {
     fn layered_streams_mark_only_base_frames() {
         assert_eq!(long_term_slot(1), FLAT_SLOT);
         assert_eq!(long_term_slot(2), FLAT_SLOT);
-        let mut ltr = LongTermReference::new(2, FLAT_SLOT);
+        let mut ltr = LongTermReference::new(2, FLAT_SLOT, INTRA_PERIOD);
         ltr.coded(0, true, LtrAction::None);
         ltr.acknowledge(0);
         assert_eq!(
@@ -241,5 +283,43 @@ mod tests {
         );
         assert_eq!(ltr.action(4, true), LtrAction::Mark);
         assert!(ltr.protects(3));
+    }
+
+    #[test]
+    fn an_unacknowledged_mark_is_replaced_at_the_age_limit() {
+        let mut ltr = LongTermReference::new(4, FLAT_SLOT, INTRA_PERIOD);
+        ltr.coded(0, true, LtrAction::None);
+        // The key's acknowledgement was lost: no new mark until it is old.
+        assert_eq!(ltr.action(MAX_REFERENCE_AGE - 2, true), LtrAction::None);
+        assert_eq!(ltr.action(MAX_REFERENCE_AGE - 1, true), LtrAction::Mark);
+        ltr.acknowledge(0);
+        ltr.report_loss(MAX_REFERENCE_AGE - 1);
+        assert_eq!(
+            ltr.action(MAX_REFERENCE_AGE, true),
+            LtrAction::Key,
+            "the LTR is too old to recover from"
+        );
+    }
+
+    #[test]
+    fn reach_covers_the_structure_and_the_ltr_within_the_key_period() {
+        let mut config = EncoderConfig {
+            codec: Codec::Av1,
+            width: 64,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 180,
+            intra_period: 60,
+            temporal_layers: 3,
+            block_log2: 4,
+            key_qp_offset: None,
+            signal: StreamSignal::default(),
+            params: ParamOverrides::default(),
+        };
+        assert_eq!(reference_reach(&config), 4);
+        config.params.set("ltr.interval", 15.0);
+        assert_eq!(reference_reach(&config), 60);
+        config.intra_period = 3000;
+        assert_eq!(reference_reach(&config), MAX_REFERENCE_AGE - 1);
     }
 }

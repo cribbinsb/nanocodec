@@ -179,6 +179,20 @@ magnifier and "hold to view original" (an RGBA texture) work on either path.
 `BrowserDecoder.decoded_i420` exposes raw decoded samples for conformance tests.
 No WebCodecs implementation or reference decoder is used in this path.
 
+## Receiving over a lossy network
+
+The demo is loss-free and uses `BrowserDecoder.decode`. A receiver that can
+lose frames uses `BrowserDecoder.decode_frame(packet, index, references)`,
+which reports each frame as decoded or frozen (missing reference, missing key,
+corrupt) with the frame to name in a loss report. Over RTP, pass the frames the
+packet depends on from the **AV1 dependency descriptor** RTP header extension
+(WebRTC's practice for AV1 and VP9; any codec here) as `references`: the
+transport then decides, for every codec, and costs the stream nothing.
+Detecting losses from the stream alone works for H.264 and HEVC, and for AV1
+only when the encoder codes frame ids (`av1.frame_ids`, on with a long-term
+reference; 23-65 bits per inter frame, off by default); VP9 and AV2 cannot
+(`docs/handoff/loss-resilience.md`).
+
 ## Checks
 
 ```sh

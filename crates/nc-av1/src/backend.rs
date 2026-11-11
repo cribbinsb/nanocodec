@@ -42,8 +42,8 @@ use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{MvStack, find_mv_stack};
 use crate::obu::{
-    FrameHeader, FrameIds, FrameKind, FrameSizeSyntax, ObuType, SequenceTools, SlotUse,
-    sequence_header, write_obu,
+    FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, ObuType, SequenceTools,
+    SlotUse, sequence_header, write_obu,
 };
 use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
@@ -265,8 +265,9 @@ pub struct Av1Backend {
     slot_cdfs: [Option<Rc<CdfContext>>; MAX_REFERENCE_SLOTS],
     /// The current frame's place in the temporal structure.
     references: FrameReferences,
-    /// Frame ids of the next frame and of each slot (`obu.rs`).
-    frame_ids: FrameIds,
+    /// Frame ids of the next frame and of each slot (`obu.rs`), when the
+    /// stream codes them.
+    frame_ids: Option<FrameIds>,
     /// Temporal layers of the stream (1: flat, no OBU extension headers).
     temporal_layers: u8,
     /// Colour and timing signalling written in the sequence header.
@@ -626,6 +627,11 @@ nc_encoder::param_group! {
             "1 prices the P-frame residual-drop check's coefficients with SVT's linear end-of-block estimate instead of the live CDFs: faster, coarser rate",
         cdf_update: 1.0, [0.0, 1.0],
             "1 adapts every CDF per coded symbol within the frame; 0 codes the frame with disable_cdf_update (AV1 §5.9.2): symbols are priced and coded with the CDFs the frame loaded, which it passes on unchanged (faster encode and decode, less adapted probabilities)",
+        /// Frame ids (`obu.rs`): off by default, so streams without loss
+        /// resilience pay nothing; [`configured_frame_ids`] also turns them
+        /// on with a long-term reference.
+        frame_ids: 0.0, [0.0, 1.0],
+            "1 codes frame ids (frame_id_numbers_present_flag, AV1 §5.9.2) so a decoder can tell a lost reference from the stream alone (receivers without the RTP dependency descriptor); on anyway with ltr.interval; costs idLen + 7 delta lengths per inter frame (23 bits flat or layered, up to 65 with a long-term reference)",
         /// Super-resolution (`superres.rs`): fewer coded samples per frame
         /// at starved bitrates, upscaled normatively by the decoder.
         superres_denom: 8.0, [8.0, 16.0],
@@ -661,8 +667,25 @@ fn configured_superres(
     Ok(Some(superres))
 }
 
-/// `av1.base_period`, the one `av1.*` parameter with no non-base value.
+/// `av1.base_period`, checked by `new`: the base cadence decides which
+/// frames are base frames.
 const BASE_PERIOD_PARAM: &str = "av1.base_period";
+
+/// `av1.frame_ids`: code frame ids without a long-term reference (a
+/// receiver that sends loss feedback but has no RTP dependency descriptor).
+pub const FRAME_IDS_PARAM: &str = "av1.frame_ids";
+
+/// The frame ids of a stream with `config`: when `av1.frame_ids` asks for
+/// them or a long-term reference is in use (loss resilience, where a
+/// browser receiver must tell a lost reference from the stream), with
+/// fields as short as the stream's farthest reference allows.
+fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<FrameIds> {
+    (params.frame_ids >= 0.5 || nc_encoder::long_term_requested(config)).then(|| {
+        FrameIds::new(FrameIdLengths::for_reach(nc_encoder::reference_reach(
+            config,
+        )))
+    })
+}
 
 impl CodecBackend for Av1Backend {
     // λ, the zero-residual limits and the luma residual RD check follow the
@@ -675,8 +698,11 @@ impl CodecBackend for Av1Backend {
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
         &[Av1Params::SPECS, GrainParams::SPECS];
     /// Every `av1.*` parameter is read per frame (`set_frame_params`) except
-    /// `av1.base_period`, which `new` rejects as a non-base setting.
+    /// `av1.base_period`, which `new` rejects as a non-base setting, and
+    /// the stream-fixed ones below.
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
+    /// Frame ids are sequence-header syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[FRAME_IDS_PARAM];
     /// `begin_frame` starts from committed state (slot CDFs, CDEF memory,
     /// the previous frame's kind); `commit_frame` advances it.
     const RECODE: bool = true;
@@ -826,7 +852,7 @@ impl CodecBackend for Av1Backend {
             cdfs: Box::new(CdfContext::new(coeff_cdf_q_ctx(config.quantizer))),
             slot_cdfs: std::array::from_fn(|_| None),
             references: FrameReferences::FLAT,
-            frame_ids: FrameIds::default(),
+            frame_ids: configured_frame_ids(&params, config),
             temporal_layers: config.temporal_layers,
             signal: config.signal,
             frame_rate: config.frame_rate,
@@ -1499,7 +1525,10 @@ impl CodecBackend for Av1Backend {
             film_grain: self.grain.as_ref().map(GrainState::syntax),
             superres_denom: self.superres.as_ref().map(Superres::denom),
             size: self.frame_size_syntax(),
-            frame_id: self.frame_ids.syntax(self.kind, refs.reference.slot),
+            frame_id: self
+                .frame_ids
+                .as_ref()
+                .map(|ids| ids.syntax(self.kind, refs.reference.slot)),
         }
         .write(&mut frame);
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
@@ -1523,6 +1552,7 @@ impl CodecBackend for Av1Backend {
                         filter_intra: self.filter_intra_enabled(),
                         film_grain: self.grain.is_some(),
                         superres: self.superres.is_some(),
+                        frame_ids: self.frame_ids.as_ref().map(FrameIds::lengths),
                     },
                 ),
             );
@@ -1552,8 +1582,9 @@ impl CodecBackend for Av1Backend {
             self.references.refresh,
             upscaled.as_ref(),
         );
-        self.frame_ids
-            .commit(self.kind == FrameKind::Key, self.references.refresh);
+        if let Some(ids) = &mut self.frame_ids {
+            ids.commit(self.kind == FrameKind::Key, self.references.refresh);
+        }
         self.committed_kind = self.kind;
     }
 }

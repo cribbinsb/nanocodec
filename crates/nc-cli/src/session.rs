@@ -37,9 +37,10 @@
 //! relies on the stream alone, as a browser receiver without that signal
 //! must: H.264 `frame_num` gaps and alternating long-term indices, HEVC
 //! reference picture sets (keys after the first are CRA pictures, so POC
-//! keeps counting), AV1 frame ids. VP9 and AV2 (AVM) have no such syntax:
-//! their decoders cannot tell a lost reference, and their receivers need
-//! the transport signal (`docs/handoff/loss-resilience.md`).
+//! keeps counting), AV1 frame ids (which a session turns on). VP9 and AV2
+//! (AVM) have no such syntax: their decoders cannot tell a lost reference,
+//! and their receivers need the transport signal
+//! (`docs/handoff/loss-resilience.md`).
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -110,7 +111,16 @@ struct Sent {
 
 /// Answer commands until stdin ends.
 fn serve<B: CodecBackend>(args: &EncodeArgs, mut receiver: Receiver) -> Result<(), String> {
-    let mut encoder = Encoder::<B>::new(encoder_config(args)).map_err(|e| e.to_string())?;
+    let mut config = encoder_config(args);
+    if args.codec == Codec::Av1 {
+        // A session returns loss feedback, so AV1 codes frame ids (unless
+        // `--param av1.frame_ids=0`) and a bitstream receiver can tell a lost
+        // reference without a long-term reference too.
+        config.params = config
+            .params
+            .layered_over(&[(nc_av1::FRAME_IDS_PARAM, 1.0)]);
+    }
+    let mut encoder = Encoder::<B>::new(config).map_err(|e| e.to_string())?;
     if let Some(rate_control) = args.rate_control {
         encoder
             .set_rate_control(rate_control)
