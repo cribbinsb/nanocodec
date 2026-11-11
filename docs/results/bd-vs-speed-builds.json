@@ -1,27 +1,26 @@
 {
  "base": "730e4e16",
  "families": {
-  "nanocodec-h264": "1a7b9b9c",
-  "nanocodec-h264@h264-fast": "1a7b9b9c",
-  "nanocodec-h264@h264-faster": "1a7b9b9c",
-  "nanocodec-hevc": "1a7b9b9c",
-  "nanocodec-hevc@hevc-fast": "1a7b9b9c",
-  "nanocodec-av1": "1a7b9b9c",
-  "nanocodec-av1@av1-fast": "1a7b9b9c",
-  "nanocodec-vp9": "1a7b9b9c",
-  "nanocodec-vp9@vp9-fast": "1a7b9b9c",
-  "nanocodec-av2": "1a7b9b9c",
-  "nanocodec-av2@av2-fast": "1a7b9b9c",
-  "nanocodec-vvc": "1a7b9b9c",
-  "nanocodec-vvc@vvc-fast": "1a7b9b9c",
-  "nanocodec-av1@av1-faster": "e2a145f0",
-  "nanocodec-hevc@hevc-faster": "e2a145f0",
-  "nanocodec-h264@h264-fastest": "1a7b9b9c"
+  "nanocodec-h264": "4ff6a3c1",
+  "nanocodec-h264@h264-fast": "4ff6a3c1",
+  "nanocodec-h264@h264-faster": "4ff6a3c1",
+  "nanocodec-hevc": "4ff6a3c1",
+  "nanocodec-hevc@hevc-fast": "4ff6a3c1",
+  "nanocodec-av1": "4ff6a3c1",
+  "nanocodec-av1@av1-fast": "4ff6a3c1",
+  "nanocodec-vp9": "4ff6a3c1",
+  "nanocodec-vp9@vp9-fast": "4ff6a3c1",
+  "nanocodec-av2": "4ff6a3c1",
+  "nanocodec-av2@av2-fast": "4ff6a3c1",
+  "nanocodec-vvc": "4ff6a3c1",
+  "nanocodec-vvc@vvc-fast": "4ff6a3c1",
+  "nanocodec-av1@av1-faster": "4ff6a3c1",
+  "nanocodec-hevc@hevc-faster": "4ff6a3c1",
+  "nanocodec-h264@h264-fastest": "4ff6a3c1"
  },
  "builds": {
   "730e4e16": "730e4e16",
-  "1a7b9b9c": "1a7b9b9c",
-  "e2a145f0": "e2a145f0"
+  "4ff6a3c1": "4ff6a3c1"
  },
  "tools": {
   "x264": "0.165",
