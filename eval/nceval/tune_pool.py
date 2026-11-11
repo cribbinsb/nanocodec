@@ -43,6 +43,19 @@ Overfitting is the main risk of tuning on a fixed clip set (owner,
     re-checks on the other's); `agree` proposes only the parameter moves
     both studies' best points make in the same direction, after its own L3.
 
+Study design (owner, 2026-11-11): presets were tuned one lever at a time,
+so they are unlikely to be a local optimum.
+
+  - Sensitivity first (`sensitivity`): each of ~30 candidate parameters at
+    two values each side of the preset (half-way to and at its trust-region
+    edges), one at a time, single-point J on the first STAGE_1_CLIPS trial
+    clips plus x86 CPU. Live parameters (J clear of 0 by LIVE_J_PCT, or CPU
+    by LIVE_CPU) go to a study space file, ranges widened WIDE_FACTOR times
+    where the swept edge did not lose more than UNSAFE_J_PCT.
+  - CPU as a constraint (`--cpu-max`): maximise J subject to x86 CPU <= a
+    ratio to the preset (1.01: equal speed; 0.90: a faster point), which
+    finds equal-speed gains a k-weighted score hides; 150-200 trials.
+
 Clips. From the pool draw of the study's rotation key (nceval.pool,
 default today): the train-split families of its L1 and L2 levels, taken
 round-robin over strata; the first TRIAL_CLIPS are the trial set, the rest
@@ -120,7 +133,7 @@ TRIAL_CLIPS = 32
 STAGE_1_CLIPS = 16
 RECHECK_CLIPS = 16
 LADDER_CLIPS = 12
-MAX_PARAMS = 15
+MAX_PARAMS = 20
 TRUST_FRACTION = 0.15
 TRUST_FACTOR = 2.0
 #: A domain edge the front comes within this share of the domain's width of
@@ -140,6 +153,14 @@ JETSON_WEIGHT = 2.0
 TPE_STARTUP_TRIALS = 10
 #: Share of the parameters each start-up trial moves (sparse_moves).
 SPARSE_SHARE = 1 / 3
+#: Sensitivity sweep: candidates per sweep, what counts as live, the widening of
+#: the study range and the study size it feeds.
+SENSITIVITY_MAX_PARAMS = 40
+LIVE_J_PCT = 0.5
+LIVE_CPU = 0.005
+UNSAFE_J_PCT = 2.0
+WIDE_FACTOR = 2.0
+STUDY_PARAMS = 20
 FIDELITY_ATTR = "fidelity"
 CONSTRAINT_ATTR = "constraint"
 FULL, LADDER, STOPPED = 2, "ladder", 1
@@ -148,7 +169,7 @@ FULL, LADDER, STOPPED = 2, "ladder", 1
 # --- search space -------------------------------------------------------------------
 
 def read_space(text: str, specs: dict[str, tuple[float, float, float]],
-               preset: dict[str, float]) -> dict[str, dict]:
+               preset: dict[str, float], max_params: int = MAX_PARAMS) -> dict[str, dict]:
     """Domains from `name [low high] [int|log]` lines; without bounds, the trust
     region around the preset value."""
     domains = {}
@@ -174,8 +195,8 @@ def read_space(text: str, specs: dict[str, tuple[float, float, float]],
             raise SystemExit(f"space line {number}: a log domain needs low > 0")
         domains[name] = {"low": low, "high": high, "kind": kind,
                          "limits": [reg_low, reg_high]}
-    if len(domains) > MAX_PARAMS:
-        raise SystemExit(f"{len(domains)} parameters: at most {MAX_PARAMS} per study")
+    if len(domains) > max_params:
+        raise SystemExit(f"{len(domains)} parameters: at most {max_params} here")
     return domains
 
 
@@ -337,6 +358,8 @@ class Study:
         self.anchor_cost: float = attrs["anchor_cost"]
         self.k: float = attrs["k"]
         self.workers: int = attrs["workers"]
+        #: CPU-capped study: maximise J subject to x86 CPU <= cpu_max (a ratio).
+        self.cpu_max: float | None = attrs.get("cpu_max")
         self.anchor = family(self.codec, self.binary, self.preset, f"nanocodec-{self.codec.value}")
         self.lock = threading.Lock()
 
@@ -355,9 +378,9 @@ class Study:
 
     def dominated(self, stats: dict, cpu: float) -> bool:
         return stats["lo"] is not None and any(
-            t.values[1] <= cpu and t.values[0] < stats["lo"] for t in self.front())
+            trial_cpu(t) <= cpu and trial_j(t) < stats["lo"] for t in self.front())
 
-    def objective(self, trial: optuna.Trial) -> tuple[float, float]:
+    def objective(self, trial: optuna.Trial) -> float | tuple[float, float]:
         with self.lock:
             domains = self.domains
         values = {**self.preset, **suggest(trial, domains)}
@@ -374,21 +397,25 @@ class Study:
         trial.set_user_attr("stage_1", {"j": stats["mean"], "lo": stats["lo"],
                                         "hi": stats["hi"], "n": stats["n"],
                                         "seconds": round(time.monotonic() - started)})
+        over_cap = self.cpu_max is not None and cpu > self.cpu_max
         fidelity = STOPPED if ((stats["lo"] is not None and stats["lo"] > interval.STOP_LOWER_PCT)
-                               or self.dominated(stats, cpu)) else FULL
+                               or over_cap or self.dominated(stats, cpu)) else FULL
         if fidelity == FULL:
             rows |= single_points(runner, self.anchor, test, stage_2, self.rungs)
         j = balanced_j(rows)
         if j is None:
             raise ValueError("no J_real quality on any clip")
         constraint = class_constraints(rows)
+        cap = [] if self.cpu_max is None else [cpu - self.cpu_max]
         change, t_value = rung_trend(rows)
         trial.set_user_attr("rung_trend", [change, t_value])
         if fidelity == FULL and abs(change) > RESHAPE_PCT and abs(t_value) > RESHAPE_T:
             fidelity = LADDER
             j, constraint = self.ladder_j(runner, test)
+        constraint = constraint + cap
         trial.set_user_attr(FIDELITY_ATTR, fidelity)
         trial.set_user_attr(CONSTRAINT_ATTR, constraint)
+        trial.set_user_attr("cpu", cpu)
         trial.set_user_attr("seconds", round(time.monotonic() - started))
         refused = sorted(runner.refused.get(test.name, ()))
         if refused:
@@ -396,7 +423,7 @@ class Study:
         print(f"trial {trial.number}: fidelity {fidelity}, J {j:+.2f}%, CPU x{cpu:.3f}, "
               f"rung trend {change:+.2f}% (t {t_value:+.1f}), "
               f"{time.monotonic() - started:.0f} s", flush=True)
-        return j, cpu
+        return j if self.cpu_max is not None else (j, cpu)
 
     def ladder_j(self, runner: realuse.Runner, test: Family) -> tuple[float, list[float]]:
         """Full-ladder J_real and guards on the first LADDER_CLIPS trial clips."""
@@ -424,16 +451,16 @@ class Study:
         rungs = assign_rungs(fresh, checkpoint)
         runner = self.runner(self.workers)
         for trial in front:
-            if str(trial.number) in attrs or trial.values[0] >= 0:
+            if str(trial.number) in attrs or trial_j(trial) >= 0:
                 continue
             values = {**self.preset, **trial.params}
             test = family(self.codec, self.binary, values,
                           f"nanocodec-{self.codec.value}@{settings_label(values)}")
             j = balanced_j(single_points(runner, self.anchor, test, fresh, rungs))
-            dropped = j is None or j > trial.values[0] * (1 - RECHECK_SHRINK)
-            attrs[str(trial.number)] = {"j_trial": trial.values[0], "j_fresh": j,
+            dropped = j is None or j > trial_j(trial) * (1 - RECHECK_SHRINK)
+            attrs[str(trial.number)] = {"j_trial": trial_j(trial), "j_fresh": j,
                                         "clips": len(fresh), "dropped": dropped}
-            print(f"re-check #{trial.number}: J {trial.values[0]:+.2f}% -> fresh "
+            print(f"re-check #{trial.number}: J {trial_j(trial):+.2f}% -> fresh "
                   f"{'n/a' if j is None else f'{j:+.2f}%'}"
                   + (" DROPPED" if dropped else ""), flush=True)
         self.study.set_user_attr("rechecks", attrs)
@@ -449,19 +476,34 @@ class Study:
             self.recheck(done)
 
 
+def trial_j(trial: optuna.trial.FrozenTrial) -> float:
+    return trial.values[0]
+
+
+def trial_cpu(trial: optuna.trial.FrozenTrial) -> float:
+    """x86 CPU ratio: the second objective, or (CPU-capped studies) a user attribute."""
+    return trial.user_attrs["cpu"] if len(trial.values) == 1 else trial.values[1]
+
+
 def pareto_front(trials: list[optuna.trial.FrozenTrial]) -> list[optuna.trial.FrozenTrial]:
     """Nondominated full-fidelity trials that meet the constraints."""
     done = [t for t in trials if t.state == optuna.trial.TrialState.COMPLETE
             and t.user_attrs.get(FIDELITY_ATTR) in (FULL, LADDER)
             and max(t.user_attrs.get(CONSTRAINT_ATTR, [0.0])) <= 0]
+    point = lambda t: (trial_j(t), trial_cpu(t))
+    if any(len(t.values) == 1 for t in done):
+        return sorted(done, key=trial_j)  # CPU-capped: every feasible point, best J first
     return [t for t in done if not any(
-        all(a <= b for a, b in zip(o.values, t.values)) and o.values != t.values
+        all(a <= b for a, b in zip(point(o), point(t))) and point(o) != point(t)
         for o in done)]
 
 
-def score(values: list[float], k: float) -> float:
-    """J + k * dCPU (percent): the order finalists are taken in."""
-    return values[0] + k * 100 * (values[1] - 1)
+def score(trial: optuna.trial.FrozenTrial, k: float) -> float:
+    """J + k * dCPU (percent): the order finalists are taken in (CPU-capped studies:
+    J alone, the cap being the CPU term)."""
+    if len(trial.values) == 1:
+        return trial_j(trial)
+    return trial_j(trial) + k * 100 * (trial_cpu(trial) - 1)
 
 
 def constraints_of(trial: optuna.trial.FrozenTrial) -> list[float]:
@@ -506,7 +548,8 @@ def create(args: argparse.Namespace) -> optuna.Study:
     runner.measure("tune anchor curves", [anchor], clips, FRAMES, None, budgeted=False)
     anchor_cost = cpu_cost(binary, codec, preset)
     study = optuna.create_study(study_name=args.study, storage=study_storage(args.study),
-                                directions=["minimize", "minimize"], sampler=sampler(args.seed))
+                                directions=["minimize"] if args.cpu_max else ["minimize", "minimize"],
+                                sampler=sampler(args.seed))
     attrs = {"protocol": PROTOCOL, "codec": codec.value, "preset": args.preset,
              "preset_values": preset, "binary": str(binary),
              "binary_sha256": file_sha256(binary), "commit": commit or args.commit or "",
@@ -514,6 +557,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
              "clips": clip_record(clips), "recheck_clips": clip_record(recheck),
              "rungs": assign_rungs(clips), "frames": FRAMES, "k": args.k,
              "workers": workers, "measurement": measurement_fingerprint(),
+             "cpu_max": args.cpu_max,
              "anchor_cost": anchor_cost}
     for name, value in attrs.items():
         study.set_user_attr(name, value)
@@ -543,6 +587,130 @@ def search(args: argparse.Namespace) -> None:
     done = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
     if args.finalists and done >= args.trials:
         run_finalists(study, args.finalists, args.workers)
+
+
+# --- sensitivity sweep --------------------------------------------------------------
+
+def sweep_values(centre: float, domain: dict) -> list[float]:
+    """Two values each side of `centre`: half-way to and at the trust region's
+    edges (a 0/1 switch: the other state); integers rounded, duplicates dropped."""
+    low, high = domain["low"], domain["high"]
+    if domain["limits"] == [0.0, 1.0] and domain["kind"] == "int":
+        return [1.0 - centre]
+    values = [low, (low + centre) / 2, (centre + high) / 2, high]
+    if domain["kind"] == "int":
+        values = [float(round(v)) for v in values]
+    return sorted({v for v in values if v != centre})
+
+
+def live(results: list[dict]) -> bool:
+    """A parameter moves J (interval clear of 0 by LIVE_J_PCT) or CPU (LIVE_CPU)."""
+    return any((r["lo"] is not None and (r["lo"] >= LIVE_J_PCT or r["hi"] <= -LIVE_J_PCT))
+               or abs(r["cpu"] - 1) >= LIVE_CPU for r in results)
+
+
+def effect(results: list[dict]) -> float:
+    """The largest J or CPU change (percent) over a parameter's values."""
+    return max(max(abs(r["j"] or 0.0), 100 * abs(r["cpu"] - 1)) for r in results)
+
+
+def widened_bounds(centre: float, domain: dict, results: list[dict]) -> tuple[float, float]:
+    """The study range: each side WIDE_FACTOR times the trust region unless its
+    outermost swept value lost more than UNSAFE_J_PCT, then the trust region."""
+    reg_low, reg_high = domain["limits"]
+    by_value = {r["value"]: r for r in results}
+    low, high = domain["low"], domain["high"]
+    unsafe = lambda v: v in by_value and (by_value[v]["j"] or 0.0) > UNSAFE_J_PCT
+    if not unsafe(min(by_value)):
+        low = max(reg_low, centre - WIDE_FACTOR * (centre - low))
+    if not unsafe(max(by_value)):
+        high = min(reg_high, centre + WIDE_FACTOR * (high - centre))
+    return low, high
+
+
+def sensitivity(args: argparse.Namespace) -> None:
+    """One-at-a-time sweep of a space file's parameters on the first STAGE_1_CLIPS
+    trial clips (single-point J, x86 CPU); writes the table, the live parameters'
+    study space file and the raw results (resumable)."""
+    codec = Codec(args.codec)
+    binary, _ = levels.build(args.binary, load_paths(), "tune")
+    specs = specs_of(binary, codec)
+    presets = binary.parent / "presets"
+    presets = presets if presets.is_dir() else REPO_ROOT / "presets"
+    preset = read_preset(presets / f"{args.preset}.toml") if args.preset != "default" else {}
+    domains = read_space(Path(args.space).read_text(), specs, preset, SENSITIVITY_MAX_PARAMS)
+    key = pool.rotation_key(args.rotation)
+    clips = draw_sets(key, "none")[0][:STAGE_1_CLIPS]
+    rungs = assign_rungs(clips)
+    out = TUNING_DIR / f"sens-{codec.value}-{args.preset}-{key}"
+    out.mkdir(parents=True, exist_ok=True)
+    store = out / "results.json"
+    done = json.loads(store.read_text()) if store.exists() else {}
+    anchor = family(codec, binary, preset, f"nanocodec-{codec.value}")
+    anchor_cost = done.get("_anchor_cost") or cpu_cost(binary, codec, preset)
+    done["_anchor_cost"] = anchor_cost
+    jobs = [(name, value) for name, d in domains.items()
+            for value in sweep_values(preset.get(name, specs[name][0]), d)
+            if f"{name}={value!r}" not in done]
+    print(f"sensitivity {codec.value} {args.preset}: {len(domains)} parameters, "
+          f"{len(jobs)} values to measure on {len(clips)} clips (rotation {key})", flush=True)
+    lock = threading.Lock()
+
+    def measure(job: tuple[str, float]) -> None:
+        name, value = job
+        values = {**preset, name: value}
+        test = family(codec, binary, values, f"nanocodec-{codec.value}@{settings_label(values)}")
+        runner = realuse.Runner(load_paths(), EVALUATION_GATE,
+                                max(1, args.workers // PARALLEL_TRIALS), over_budget=False)
+        with ThreadPoolExecutor(1) as background:
+            cost = background.submit(cpu_cost, binary, codec, values)
+            stats = interval.interval(single_points(runner, anchor, test, clips, rungs), None, 0.0)
+            cpu = cost.result() / anchor_cost
+        result = {"name": name, "value": value, "j": stats["mean"], "lo": stats["lo"],
+                  "hi": stats["hi"], "n": stats["n"], "cpu": cpu}
+        with lock:
+            done[f"{name}={value!r}"] = result
+            store.write_text(json.dumps(done, indent=1) + "\n")
+        print(f"{name} = {value:g}: J {stats['mean']:+.2f}% [{stats['lo']:+.2f}, "
+              f"{stats['hi']:+.2f}], CPU x{cpu:.3f}", flush=True)
+    with ThreadPoolExecutor(PARALLEL_TRIALS) as executor:
+        list(executor.map(measure, jobs))
+    write_sensitivity(out, domains, preset, specs, done, args)
+
+
+def write_sensitivity(out: Path, domains: dict[str, dict], preset: dict[str, float],
+                      specs: dict[str, tuple[float, float, float]], done: dict,
+                      args: argparse.Namespace) -> None:
+    by_name: dict[str, list[dict]] = {}
+    for key, result in done.items():
+        if not key.startswith("_"):
+            by_name.setdefault(result["name"], []).append(result)
+    ranked = sorted((n for n in domains if n in by_name), key=lambda n: -effect(by_name[n]))
+    pct = lambda v: "n/a" if v is None else f"{v:+.2f}"
+    lines = [f"# Sensitivity: {args.codec} {args.preset}", "",
+             f"One parameter at a time vs the preset, single-point J (%, 90 % interval) on "
+             f"{STAGE_1_CLIPS} trial clips and x86 CPU ratio; live: J clear of 0 by "
+             f"{LIVE_J_PCT} % or CPU by {100 * LIVE_CPU:g} %.", "",
+             "| parameter | preset | value | J | CPU | live |", "|---|---|---|---|---|---|"]
+    space = [f"# Live parameters of the {args.preset} sensitivity sweep, widened where safe",
+             "# (nceval.tune_pool sensitivity; ranked by effect)."]
+    for name in ranked:
+        results = sorted(by_name[name], key=lambda r: r["value"])
+        centre = preset.get(name, specs[name][0])
+        is_live = live(results)
+        for r in results:
+            lines.append(f"| {name} | {centre:g} | {r['value']:g} | {pct(r['j'])} "
+                         f"[{pct(r['lo'])}, {pct(r['hi'])}] | x{r['cpu']:.3f} | "
+                         f"{'yes' if is_live else ''} |")
+        if is_live and len(space) - 2 < STUDY_PARAMS:
+            low, high = widened_bounds(centre, domains[name], results)
+            kind = domains[name]["kind"]
+            space.append(f"{name} {low:g} {high:g}" + (f" {kind}" if kind != "float" else ""))
+    (out / "sensitivity.md").write_text("\n".join(lines) + "\n")
+    (out / "space.txt").write_text("\n".join(space) + "\n")
+    print("\n".join(lines), flush=True)
+    print(f"wrote {out / 'sensitivity.md'} and {out / 'space.txt'} "
+          f"({len(space) - 2} live parameters)", flush=True)
 
 
 # --- finalists, L3 and agreement ----------------------------------------------------
@@ -589,8 +757,8 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     setting.check_binary()
     setting.k = setting.k if k is None else k
     # Only points that beat the preset on J + k dCPU are worth an L3.
-    better = [t for t in setting.front() if score(t.values, setting.k) < 0]
-    picks = sorted(better, key=lambda t: score(t.values, setting.k))[:count]
+    better = [t for t in setting.front() if score(t, setting.k) < 0]
+    picks = sorted(better, key=lambda t: score(t, setting.k))[:count]
     if not picks:
         print(f"no front point beats the preset at k {setting.k:g}: no finalists", flush=True)
     results: dict = dict(study.user_attrs.get("finalists", {}))
@@ -599,9 +767,9 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     jetson_cpu = jetson_ratios(study.user_attrs["commit"], setting.codec, setting.preset,
                                values) if todo else {}
     for number, trial in todo.items():
-        result = l3_check(setting, values[number], f"t{number}", trial.values[1],
+        result = l3_check(setting, values[number], f"t{number}", trial_cpu(trial),
                           jetson_cpu.get(number), workers)
-        results[number] = {"j": trial.values[0], **result}
+        results[number] = {"j": trial_j(trial), **result}
         study.set_user_attr("finalists", results)
     print_finalists(results)
     return results
@@ -618,7 +786,7 @@ def best_point(study: optuna.Study) -> optuna.trial.FrozenTrial:
     candidates = [t for t in setting.front() if t.number in passed] or setting.front()
     if not candidates:
         raise SystemExit(f"{study.study_name} has no front yet")
-    return min(candidates, key=lambda t: score(t.values, setting.k))
+    return min(candidates, key=lambda t: score(t, setting.k))
 
 
 def agreed_moves(preset: dict[str, float], domains: dict[str, dict],
@@ -684,9 +852,9 @@ def print_front(study: optuna.Study) -> None:
           f"{len(complete)} trials ({count(STOPPED)} stopped at stage 1, {count(LADDER)} "
           f"escalated to the full ladder), median {np.median(seconds) if seconds else 0:.0f} s; "
           f"front (J vs preset, x86 CPU ratio, score J + {k:g} dCPU):")
-    for t in sorted(Study(study).front(), key=lambda t: t.values[1]):
-        print(f"  #{t.number:3d}  J {t.values[0]:+6.2f}%  CPU x{t.values[1]:.3f}  "
-              f"score {score(t.values, k):+6.2f}  "
+    for t in sorted(Study(study).front(), key=trial_cpu):
+        print(f"  #{t.number:3d}  J {trial_j(t):+6.2f}%  CPU x{trial_cpu(t):.3f}  "
+              f"score {score(t, k):+6.2f}  "
               + ", ".join(f"{n}={v:.4g}" for n, v in sorted(t.params.items())))
 
 
@@ -739,8 +907,8 @@ def write_presets(args: argparse.Namespace) -> None:
         path = out / f"{attrs['preset']}-{study.study_name}-t{number}.toml"
         header = [f"# Candidate for {attrs['preset']} from tuning study {study.study_name}, "
                   f"trial {number} ({PROTOCOL}, rotation {attrs['rotation']}).",
-                  f"# Trial clips vs {attrs['preset']}: J {trial.values[0]:+.2f}%, "
-                  f"x86 CPU x{trial.values[1]:.3f}."]
+                  f"# Trial clips vs {attrs['preset']}: J {trial_j(trial):+.2f}%, "
+                  f"x86 CPU x{trial_cpu(trial):.3f}."]
         if result and result["l3"]:
             l3 = result["l3"]
             header.append(f"# L3: {l3['decision']}, J {l3['mean']:+.2f}% "
@@ -777,14 +945,14 @@ def plot_front(study: optuna.Study, path: Path, chosen: list[int]) -> Path:
                                     (LADDER, "#c98f5a", "escalated to the full ladder")):
         points = [t for t in trials if t.user_attrs.get(FIDELITY_ATTR) == fidelity]
         if points:
-            ax.scatter([t.values[1] for t in points], [t.values[0] for t in points], s=14,
+            ax.scatter([trial_cpu(t) for t in points], [trial_j(t) for t in points], s=14,
                        color=colour, label=label)
-    front_points = sorted(Study(study).front(), key=lambda t: t.values[1])
-    ax.plot([t.values[1] for t in front_points], [t.values[0] for t in front_points],
+    front_points = sorted(Study(study).front(), key=trial_cpu)
+    ax.plot([trial_cpu(t) for t in front_points], [trial_j(t) for t in front_points],
             "-o", color="#1f5fa8", markersize=5, label="front")
     for t in front_points:
         if t.number in chosen:
-            ax.annotate(f"#{t.number}", (t.values[1], t.values[0]), textcoords="offset points",
+            ax.annotate(f"#{t.number}", (trial_cpu(t), trial_j(t)), textcoords="offset points",
                         xytext=(4, 4), fontsize=8)
     ax.axhline(0, color="#888", linewidth=0.6)
     ax.axvline(1, color="#888", linewidth=0.6)
@@ -814,6 +982,9 @@ def add_commands(sub) -> None:
     s.add_argument("--trials", type=int, default=100)
     s.add_argument("--workers", type=int, default=MAX_WORKERS)
     s.add_argument("--rotation", help="pool rotation key (default: today, UTC)")
+    s.add_argument("--cpu-max", type=float,
+                   help="maximise J subject to x86 CPU <= this ratio to the preset (e.g. "
+                        "1.01 equal speed, 0.90 a faster point) instead of the (J, CPU) front")
     s.add_argument("--k", type=float, default=jreal.K_CPU,
                    help="CPU weight for finalist order and L3's J (0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
@@ -835,6 +1006,14 @@ def add_commands(sub) -> None:
     w.add_argument("--trials", help="comma-separated trial numbers (default: passed finalists)")
     w.add_argument("--out", help="directory (default: presets/candidates)")
     w.set_defaults(func=write_presets)
+    v = sub.add_parser("sensitivity", help="one-at-a-time sweep: live parameters, safe ranges")
+    v.add_argument("--codec", required=True, choices=[c.value for c in Codec])
+    v.add_argument("--preset", default="default")
+    v.add_argument("--binary", required=True)
+    v.add_argument("--space", required=True, help="candidate parameters (space file)")
+    v.add_argument("--rotation", help="pool rotation key (default: today, UTC)")
+    v.add_argument("--workers", type=int, default=MAX_WORKERS)
+    v.set_defaults(func=sensitivity)
     a = sub.add_parser("agree", help="L3-check the moves two studies agree on")
     a.add_argument("--studies", required=True, help="comma-separated, e.g. X-a,X-b")
     a.add_argument("--workers", type=int, default=MAX_WORKERS)

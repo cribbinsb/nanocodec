@@ -61,5 +61,22 @@ class Estimates(unittest.TestCase):
         self.assertEqual(moves, {"a.x": 6.0})
 
 
+
+class Sensitivity(unittest.TestCase):
+    domain = {"low": 1.0, "high": 3.0, "kind": "float", "limits": [0.0, 8.0]}
+
+    def test_two_values_each_side_and_switches_flip(self):
+        self.assertEqual(tune_pool.sweep_values(2.0, self.domain), [1.0, 1.5, 2.5, 3.0])
+        switch = {"low": 0.0, "high": 1.0, "kind": "int", "limits": [0.0, 1.0]}
+        self.assertEqual(tune_pool.sweep_values(0.0, switch), [1.0])
+
+    def test_live_and_widened_only_on_the_safe_side(self):
+        results = [{"value": 1.0, "j": 3.0, "lo": 2.0, "hi": 4.0, "cpu": 1.0},
+                   {"value": 3.0, "j": 0.1, "lo": -0.5, "hi": 0.6, "cpu": 1.0}]
+        self.assertTrue(tune_pool.live(results))
+        self.assertFalse(tune_pool.live(results[1:]))
+        self.assertEqual(tune_pool.widened_bounds(2.0, self.domain, results), (1.0, 4.0))
+
+
 if __name__ == "__main__":
     unittest.main()

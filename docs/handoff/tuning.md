@@ -32,7 +32,7 @@ python3 -m nceval.tune agree --studies X-a,X-b        # two --half a/b studies o
 - **Stages:** 16 clips first (callgrind runs alongside); a confident loss
   (interval lower bound > +0.5 %) or a lower bound worse than a cheaper front
   point stops the trial with its stage-1 values (fidelity 1); otherwise all 32.
-- **Trust region:** at most 15 parameters; each domain is the preset value
+- **Trust region:** at most 20 parameters; each domain is the preset value
   +-15 % of its registered range and within x/÷2 of a positive value (explicit
   bounds in the space file win); an edge the front presses on is widened every
   25 trials, when the front is also re-measured on 16 fresh re-check clips and
@@ -52,6 +52,26 @@ python3 -m nceval.tune agree --studies X-a,X-b        # two --half a/b studies o
   sharing <= 8 workers, machine-wide CPU/GPU slots, streamed cached points (no
   YUV), studies in `$NC_DATA_ROOT/tuning/<study>.sqlite`: rerun `search` to
   resume. The study refuses a changed binary. Spaces: `eval/tune_spaces/`.
+
+### Study design: sensitivity first, CPU as a constraint (owner, 2026-11-11)
+
+The presets were tuned one lever at a time, so they are unlikely to be a
+local optimum, and 40 trials over 15 guessed parameters settle nothing:
+
+1. `tune sensitivity --space tune_spaces/<preset>-sensitivity.txt`: ~30
+   candidates, two values each side of the preset, one at a time, single-point
+   J on the first 16 trial clips plus x86 CPU. Writes
+   `$NC_DATA_ROOT/tuning/sens-<codec>-<preset>-<rotation>/{sensitivity.md,
+   space.txt}`: the table, and the live parameters (at most 20, by effect)
+   with ranges widened 2x where the swept edge lost no more than 2 % J.
+2. `tune search --space .../space.txt --cpu-max 1.01` (maximise J at equal
+   speed) and `--cpu-max 0.90` (a faster point), 150 trials each, multivariate
+   TPE; finalists (J < 0, feasible) through single-point L3 with the overfit gap.
+3. `tools/dev/tune_overnight.sh COMMIT [ROTATION [TRIALS]]` runs 1-2 for AV1
+   Fast, H.264 Default (k 0.1) and HEVC Faster in turn, unattended and
+   resumable; log `$NC_DATA_ROOT/tuning/overnight-<rotation>.log`. At today's
+   load a sensitivity sweep is ~2-3 h and a 150-trial study ~9 h, so one night
+   covers AV1 Fast's sweep and its equal-speed study; the rest follows.
 
 ### Measurements behind the design (2026-11-11)
 
