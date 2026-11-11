@@ -416,7 +416,7 @@ decision. In short:
   x265, SVT-AV1 M12 `--rtc`, libvpx and libaom, pinned in
   `tools/anchors/versions.env`.
 - **Objective:** every encoder in its own real-time CBR at a common rate
-  ladder; J_real is the class-balanced BD-rate over PSNR-YUV, VMAF NEG and
+  ladder; J_real is the class-balanced mean BD-rate over PSNR-YUV, VMAF v1 and
   MS-SSIM (full range and the low-rate half) plus a CPU term, with guards on
   every class, worst frames, flicker and buffer compliance.
 - **Speed:** single-core CPU per frame at matched rate on the Jetson and the

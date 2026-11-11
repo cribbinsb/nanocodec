@@ -215,7 +215,7 @@ class RealUseGuards(unittest.TestCase):
         objective.flicker_objective = False
         summary = {"quality": {"classes": {"pan": 4.0, "static": -1.0}},
                    "quality_low": {"classes": {"pan": 1.0}},
-                   "bd_worst_psnr_y": {"balanced": 2.5}, "bd_worst_vmaf_neg": {"balanced": None},
+                   "bd_worst_psnr_y": {"balanced": 2.5}, "bd_worst_vmaf_v1": {"balanced": None},
                    "d_flicker_psnr_y": {"balanced": 0.01},
                    "compliance": {"test_noncompliant": 2, "anchor_noncompliant": 1}}
         self.assertEqual([round(v, 6) for v in objective.constraints(summary)],
@@ -230,7 +230,7 @@ class RealUseOptions(unittest.TestCase):
         objective = tune_realuse.RealUseObjective.__new__(tune_realuse.RealUseObjective)
         objective.class_guard, objective.flicker_objective = 3.0, True
         summary = {"quality": {"classes": {"pan": 1.0}}, "quality_low": {"classes": {"pan": 1.0}},
-                   "bd_worst_psnr_y": {"balanced": 0.0}, "bd_worst_vmaf_neg": {"balanced": 0.0},
+                   "bd_worst_psnr_y": {"balanced": 0.0}, "bd_worst_vmaf_v1": {"balanced": 0.0},
                    "d_flicker_psnr_y": {"balanced": 9.0},
                    "compliance": {"test_noncompliant": 0, "anchor_noncompliant": 0}}
         self.assertEqual(len(objective.constraints(summary)), 5)

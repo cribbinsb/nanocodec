@@ -45,8 +45,8 @@ class FakeMeasure:
         psnr_y = [q + 5] + [q + (step if (i // jreal.FLICKER_WINDOW) % 2 else 0)
                             for i in range(bench.frames - 1)]
         return {"kbps": kbps, "target_kbps": point.kbps, "rate_error": 0.0, "overruns": 0, "max_fullness": 0.8, "psnr_yuv": q, "vmaf_v1": 2 * q,
-                "vmaf_neg": 2 * q - 5, "ms_ssim": 1 - 10 ** (-q / 20),
-                "frame_psnr_y": psnr_y, "frame_vmaf_neg": [2 * q - 5] * bench.frames,
+                "ms_ssim": 1 - 10 ** (-q / 20),
+                "frame_psnr_y": psnr_y, "frame_vmaf_v1": [2 * q] * bench.frames,
                 "frame_key": [i % bench.intra == 0 for i in range(bench.frames)]}
 
 
@@ -204,6 +204,14 @@ def test_board_row_compares_with_bar_and_context_and_renders_a_page(world):
     text = page.read_text()
     assert "x264-veryfast (context)" in text and "Biggest weaknesses" in text
     assert "d_flicker_psnr_y" in text and "non-compliant points (ours / anchor)" in text
+    assert "Stale rows" not in text
+    # a row stored under the old J_real metrics (VMAF NEG) is listed, not shown
+    old = dict(record, encoder="nanocodec-hevc", codec="hevc")
+    del old["headline_metrics"]
+    (realuse.board_dir(realuse.load_paths()) / "nanocodec-hevc.json").write_text(json.dumps(old))
+    text = realuse.render_board(realuse.load_paths()).read_text()
+    assert "Stale rows (stored under the old J_real metrics; re-run them): nanocodec-hevc." in text
+    assert "| hevc |" not in text
 
 
 def test_an_encoder_refusal_is_recorded_not_fatal(world):

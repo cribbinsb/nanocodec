@@ -6,7 +6,7 @@ The definitions and thresholds are the ones in docs/PROCEDURES.md
 
 Per point (one CBR encode), from per-frame quality and the key-frame flags:
 
-  worst_psnr_y, worst_vmaf_neg  the lowest WORST_FRACTION of WORST_WINDOW-frame
+  worst_psnr_y, worst_vmaf_v1   the lowest WORST_FRACTION of WORST_WINDOW-frame
                                 window means, windows counted from each key as
                                 for flicker (the guarded form; coordinator,
                                 2026-11-10): the designed coarse frames of a
@@ -14,7 +14,7 @@ Per point (one CBR encode), from per-frame quality and the key-frame flags:
                                 cadence are not visible bad frames at 30 fps,
                                 a run of bad frames is (149 P frames: the
                                 worst of 37 windows)
-  worst_frame_psnr_y, worst_frame_vmaf_neg   the previous per-frame form,
+  worst_frame_psnr_y, worst_frame_vmaf_v1    the previous per-frame form,
                                 reported alongside: mean of the lowest
                                 WORST_FRACTION of P frames (the worst one)
   flicker_psnr_y                pumping: mean |difference| of the mean PSNR-Y of
@@ -46,8 +46,8 @@ dropped from that metric's curve):
 
   bd_<m>, low_<m>      BD-rate on metric m over the full overlap and over its
                        lower-rate half (bdrate.bd_rate low_half), for PSNR-YUV,
-                       VMAF NEG, MS-SSIM (as -10 log10(1 - x)) and VMAF v1
-  bd_worst_psnr_y, bd_worst_vmaf_neg   BD-rate on the worst-1% curves
+                       VMAF v1 and MS-SSIM (as -10 log10(1 - x))
+  bd_worst_psnr_y, bd_worst_vmaf_v1    BD-rate on the worst-1% curves
                        (bd_worst_frame_* on the per-frame form, report only)
   d_flicker_psnr_y     test minus anchor flicker (dB; d_flicker_frame_psnr_y
                        the frame-to-frame form, report only); the guard judges
@@ -57,7 +57,8 @@ dropped from that metric's curve):
   d_first_pulse_psnr_y, d_periodic_pulse_psnr_y   test minus anchor |first-key|
                        and |periodic-key| pulse (dB); all three deltas are
                        interpolated in log rate and averaged over the overlap
-  quality, quality_low the mean of the HEADLINE_METRICS BD-rates (full / low)
+  quality, quality_low the mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM
+                       (HEADLINE_METRICS; full / low)
 
 Buffer compliance is reported next to the BD terms, never inside them
 (coordinator, 2026-11-08: openh264 wins static clips' first key by ignoring
@@ -107,13 +108,13 @@ import numpy as np
 
 from .bdrate import BdResult, bd_rate
 
-#: The metrics J_real averages; plain VMAF v1 is reported beside them only
-#: (sharpening can buy it; NEG exists to stop that).
-HEADLINE_METRICS = ("psnr_yuv", "vmaf_neg", "ms_ssim")
-REPORTED_METRICS = HEADLINE_METRICS + ("vmaf_v1",)
-WORST_METRICS = ("worst_psnr_y", "worst_vmaf_neg")
+#: The metrics J_real averages, in equal thirds (Mark, 2026-11-11). VMAF v1
+#: (3d0h) needs no NEG variant: its ADM already caps the enhancement gain
+#: (adm_enhn_gain_limit 1.0) and it has no VIF.
+HEADLINE_METRICS = ("psnr_yuv", "vmaf_v1", "ms_ssim")
+WORST_METRICS = ("worst_psnr_y", "worst_vmaf_v1")
 #: The per-frame worst-1% metrics, reported only.
-WORST_FRAME_METRICS = ("worst_frame_psnr_y", "worst_frame_vmaf_neg")
+WORST_FRAME_METRICS = ("worst_frame_psnr_y", "worst_frame_vmaf_v1")
 WORST_FRACTION = 0.01
 #: Quality per 1% CPU, as in the fixed-QP rule (Mark, 2026-11-08).
 K_CPU = 0.6
@@ -156,10 +157,10 @@ def worst_mean(values: Sequence[float], fraction: float = WORST_FRACTION) -> flo
     return sum(ordered[:count]) / count
 
 
-def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
+def temporal_stats(psnr_y: Sequence[float], vmaf_v1: Sequence[float],
                    keys: Sequence[bool]) -> dict[str, float]:
     """Worst-1%, flicker and key pulse of one point (see the module docstring)."""
-    if not len(psnr_y) == len(vmaf_neg) == len(keys):
+    if not len(psnr_y) == len(vmaf_v1) == len(keys):
         raise ValueError("per-frame series differ in length")
     steady = [i for i, key in enumerate(keys) if not key]
     if not steady:
@@ -170,10 +171,10 @@ def temporal_stats(psnr_y: Sequence[float], vmaf_neg: Sequence[float],
     return {
         "worst_psnr_y": worst_mean(window_means(psnr_y, keys, WORST_WINDOW)
                                    or [psnr_y[i] for i in steady]),
-        "worst_vmaf_neg": worst_mean(window_means(vmaf_neg, keys, WORST_WINDOW)
-                                     or [vmaf_neg[i] for i in steady]),
+        "worst_vmaf_v1": worst_mean(window_means(vmaf_v1, keys, WORST_WINDOW)
+                                    or [vmaf_v1[i] for i in steady]),
         "worst_frame_psnr_y": worst_mean([psnr_y[i] for i in steady]),
-        "worst_frame_vmaf_neg": worst_mean([vmaf_neg[i] for i in steady]),
+        "worst_frame_vmaf_v1": worst_mean([vmaf_v1[i] for i in steady]),
         "flicker_psnr_y": window_flicker(psnr_y, keys),
         "flicker_frame_psnr_y": (sum(abs(psnr_y[i] - psnr_y[i - 1]) for i in pairs) / len(pairs)
                                  if pairs else 0.0),
@@ -292,7 +293,7 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
     flicker (nceval.flicker_reference); the guarded flicker delta is reduced
     by how far the anchor lies below it."""
     terms: dict[str, float | None] = {}
-    for metric in REPORTED_METRICS:
+    for metric in HEADLINE_METRICS:
         terms[f"bd_{metric}"] = curve_bd(anchor, test, metric, min_points=min_points)
         terms[f"low_{metric}"] = curve_bd(anchor, test, metric, True, min_points)
     for metric in WORST_METRICS:
@@ -359,7 +360,7 @@ def compliance(per_clip: dict[str, dict]) -> dict:
 
 
 TERMS = ("quality", "quality_low",
-         *(f"bd_{m}" for m in REPORTED_METRICS), *(f"low_{m}" for m in REPORTED_METRICS),
+         *(f"bd_{m}" for m in HEADLINE_METRICS), *(f"low_{m}" for m in HEADLINE_METRICS),
          *(f"bd_{m}" for m in WORST_METRICS + WORST_FRAME_METRICS),
          "d_flicker_psnr_y", "d_flicker_guard_psnr_y", "d_flicker_frame_psnr_y",
          "d_first_pulse_psnr_y", "d_periodic_pulse_psnr_y")

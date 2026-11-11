@@ -263,8 +263,8 @@ class Bench:
     #: The metric protocol's fingerprint (nceval.fingerprint), part of every
     #: scored point's identity.
     measurement: str = field(default_factory=measurement_fingerprint)
-    #: "classic" (PSNR + VMAF v1) or "real" (nceval.realuse: + VMAF NEG,
-    #: MS-SSIM and the per-frame series J_real's temporal terms need).
+    #: "classic" (PSNR + VMAF v1) or "real" (nceval.realuse: + MS-SSIM and
+    #: the per-frame series J_real's temporal terms need).
     metric_set: str = "classic"
 
     def tool_hash(self, family: Family) -> str:
@@ -465,12 +465,12 @@ def metric_components(spec: StreamSpec) -> list:
 
 
 def add_real_series(result: dict, measured, keys: list[bool]) -> None:
-    """The real-use metrics (nceval.realuse): NEG, MS-SSIM, per-frame Y and NEG, keys."""
+    """The real-use metrics (nceval.realuse): MS-SSIM, per-frame PSNR-Y, keys
+    (per-frame VMAF v1 is in every result: summarize)."""
     if len(keys) != len(measured.per_frame):
         raise RuntimeError(f"{len(keys)} frame types for {len(measured.per_frame)} frames")
-    result.update(vmaf_neg=measured.summary["vmaf_neg"], ms_ssim=measured.summary["ms_ssim"],
-                  frame_psnr_y=[f["psnr_y"] for f in measured.per_frame],
-                  frame_vmaf_neg=[f["vmaf_neg"] for f in measured.per_frame], frame_key=keys)
+    result.update(ms_ssim=measured.summary["ms_ssim"],
+                  frame_psnr_y=[f["psnr_y"] for f in measured.per_frame], frame_key=keys)
 
 
 def summarize(point: Point, kbps: float, sizes: list[int], psnr_yuv: float,

@@ -28,5 +28,5 @@ for anchor, test in itertools.permutations(families, 2):
     summary = jreal.summarise(realuse.compare(curves, anchor.name, test.name, clips))
     cell = lambda term: realuse.pct(summary[term]["balanced"])
     print(f"{test.name:18s} vs {anchor.name:18s}  w1%Y window {cell('bd_worst_psnr_y'):>7s} "
-          f"frame {cell('bd_worst_frame_psnr_y'):>7s}  w1%NEG window {cell('bd_worst_vmaf_neg'):>7s} "
-          f"frame {cell('bd_worst_frame_vmaf_neg'):>7s}  PSNR {cell('bd_psnr_yuv'):>7s}")
+          f"frame {cell('bd_worst_frame_psnr_y'):>7s}  w1%VMAF window {cell('bd_worst_vmaf_v1'):>7s} "
+          f"frame {cell('bd_worst_frame_vmaf_v1'):>7s}  PSNR {cell('bd_psnr_yuv'):>7s}")

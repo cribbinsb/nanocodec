@@ -11,7 +11,7 @@ not and has no flicker, worst-frame or key-pulse terms:
   - the default configuration is the anchor, measured once and cached by
     nceval.cbr like every point;
   - objectives (all minimised): class-balanced Q_full and Q_low (mean BD of
-    PSNR-YUV, VMAF NEG and MS-SSIM over the whole overlap and its lower-rate
+    PSNR-YUV, VMAF v1 and MS-SSIM over the whole overlap and its lower-rate
     half) and the CPU ratio of the fixed-QP instruction probe;
   - constraints (<= 0 when met; Optuna's): every J_real guard: each class's
     Q_full and Q_low within the class guard, worst-1 % BD within
@@ -49,7 +49,7 @@ from .gatepolicy import GatePolicy
 
 #: Which J_real summary terms become constraints, with their limits.
 GUARDS = (("bd_worst_psnr_y", jreal.WORST_GUARD_PCT),
-          ("bd_worst_vmaf_neg", jreal.WORST_GUARD_PCT),
+          ("bd_worst_vmaf_v1", jreal.WORST_GUARD_PCT),
           ("d_flicker_psnr_y", jreal.FLICKER_GUARD_DB))
 
 

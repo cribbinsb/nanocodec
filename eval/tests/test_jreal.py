@@ -15,9 +15,9 @@ def curve(scale=1.0, quality_shift=0.0, flicker=0.3, pulse=1.0, worst_drop=1.0, 
     points = []
     for i, rate in enumerate(RATES):
         psnr = 32.0 + 3 * i + quality_shift
-        points.append({"kbps": rate * scale, "psnr_yuv": psnr, "vmaf_neg": 50.0 + 10 * i,
+        points.append({"kbps": rate * scale, "psnr_yuv": psnr,
                        "vmaf_v1": 55.0 + 10 * i, "ms_ssim": 1 - 0.05 / (i + 1),
-                       "worst_psnr_y": psnr - worst_drop, "worst_vmaf_neg": 45.0 + 10 * i,
+                       "worst_psnr_y": psnr - worst_drop, "worst_vmaf_v1": 50.0 + 10 * i,
                        "flicker_psnr_y": flicker, "first_key_pulse_psnr_y": pulse,
                        "periodic_key_pulse_psnr_y": periodic})
     return points
@@ -31,9 +31,9 @@ def test_temporal_stats_exclude_the_key_frame():
     # the 4-frame cadence averages out in every window; the last window
     # holds the one bad VMAF frame
     assert stats["worst_psnr_y"] == pytest.approx(39.5)
-    assert stats["worst_vmaf_neg"] == pytest.approx((3 * 80.0 + 10.0) / 4)
+    assert stats["worst_vmaf_v1"] == pytest.approx((3 * 80.0 + 10.0) / 4)
     assert stats["worst_frame_psnr_y"] == 38.0  # 1% of 100 P frames: the single worst
-    assert stats["worst_frame_vmaf_neg"] == 10.0
+    assert stats["worst_frame_vmaf_v1"] == 10.0
     assert stats["first_key_pulse_psnr_y"] == pytest.approx(45.0 - 39.5)
     assert stats["periodic_key_pulse_psnr_y"] is None  # one key: no periodic data
     # the pair (0, 1) touches the key frame and is skipped; the cadence steps
@@ -70,7 +70,7 @@ def test_worst_windows_see_a_run_of_bad_frames_not_a_layer_sawtooth():
 
 def test_compare_clip_reports_every_term():
     terms = jreal.compare_clip(curve(), curve(scale=0.9, flicker=0.5, pulse=-3.0))
-    for metric in jreal.REPORTED_METRICS:
+    for metric in jreal.HEADLINE_METRICS:
         assert terms[f"bd_{metric}"] == pytest.approx(-10.0, abs=0.1)
         assert terms[f"low_{metric}"] == pytest.approx(-10.0, abs=0.1)
     assert terms["quality"] == pytest.approx(-10.0, abs=0.1)

@@ -90,10 +90,10 @@ Direct BD-rate of our encoders against the reference encoders and against each o
   gate (both standard decoders; ours also bit-exact with its reconstruction and our
   decoder).
 - **Quality axis:** BD-rate on the achieved-rate curves (PCHIP, reliable-overlap rule).
-  BD-J = (CB(Q_full) + CB(Q_low)) / 2, Q = mean BD of PSNR-YUV, VMAF NEG and MS-SSIM,
+  BD-J = (CB(Q_full) + CB(Q_low)) / 2, Q = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM,
   CB = mean over content classes of the class means, Q_low = the lower-rate half of
   the overlap (the J_real quality composite, docs/PROCEDURES.md). BD-PSNR-YUV is the
-  same with PSNR-YUV alone. Plain VMAF v1 is not used. The bars are the interquartile
+  same with PSNR-YUV alone. The bars are the interquartile
   range of the per-clip BD-J. **Low rungs:** x264 medium undershoots its targets and has
   lower quality than most points at a given rate, so on some clips (static,
   bodycam_airport) their whole curves lay above its quality range, with no reliable

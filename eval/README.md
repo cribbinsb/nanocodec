@@ -11,7 +11,7 @@ eval/
   nceval/         the harness (python3 -m nceval ...)
     encoders/     one adapter per anchor configuration; ANCHORS registry
     conformance   two standard decoders per codec, bit-exact or the run fails
-    metrics       PSNR-YUV 6:1:1 (own), XPSNR (ffmpeg), VMAF/VMAF-NEG/MS-SSIM (libvmaf)
+    metrics       PSNR-YUV 6:1:1 (own), XPSNR (ffmpeg), VMAF v1/MS-SSIM (libvmaf)
     sweep         fixed-QP RD sweeps with per-clip quantiser picking
     bdrate        PCHIP BD-rate with overlap checks
     report        BD-rate tables per clip / content class / overall
@@ -77,8 +77,9 @@ the anchor supports them. Each configuration is pinned explicitly in
 - **BD-rate** (`nceval/bdrate.py`): PCHIP over the overlapping range only,
   reported per clip, per content class and overall, because an overall
   number alone hides class-dependent results.
-- **Metrics:** adoption decisions use J_real's set (PSNR-YUV 6:1:1, VMAF
-  NEG, MS-SSIM); `nceval/metrics.py` documents the others and the
+- **Metrics:** adoption decisions use J_real's set: mean BD-rate over
+  PSNR-YUV (6:1:1), VMAF v1 and MS-SSIM, in equal thirds (VMAF v0.6.1 NEG is
+  no longer used); `nceval/metrics.py` documents the others and the
   measurement profiles. No metric is computed on a stream that failed the
   conformance gate.
 
@@ -182,7 +183,7 @@ All commands run from `eval/`.
    computed. A conformance failure makes the command exit non-zero.
 5. **Report**:
    `python3 -m nceval report --clipset ... --anchor openh264-baseline
-   --metric psnr_yuv,vmaf_neg,xpsnr_y [--per-clip]`
+   --metric psnr_yuv,vmaf_v1,xpsnr_y [--per-clip]`
 6. **Speed** (after a sweep, so each encoder is timed at a matching bitrate):
    `python3 -m nceval speed --clipset ... --clip NAME --encoders a,b
    [--core 2] [--runs 5]`

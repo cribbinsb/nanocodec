@@ -15,7 +15,7 @@ floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p pans).
 
 Every point is streamed through cbr.Bench (no YUV written; bitstream deleted
 after its packet sizes are read) with the real-use metric set
-(metrics.real_metrics: PSNR, VMAF v1 + NEG per frame, MS-SSIM subsampled)
+(metrics.real_metrics: PSNR and VMAF v1 per frame, MS-SSIM subsampled)
 and cached by binary, flags, clip, target and metric protocol, so anchor
 curves are measured once per anchor build. The terms and the objective are
 nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.
@@ -67,12 +67,12 @@ from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_ST
 #: Target ladder at 720p30 (kbps): the low-bitrate region we are built for.
 LADDER_KBPS = (150, 300, 600, 1200)
 #: CPU of a real-use point relative to budget.point_cpu_seconds (a VMAF v1
-#: point). The metrics alone add ~40% (VMAF NEG ~2, MS-SSIM at 1/4 frames ~2
-#: CPU-s per 60 720p frames on top of ~10), but the first board seeding
-#: (2026-11-08, load ~35 on 32 threads: 84 full-gate anchor points, 150
-#: frames, ~50 min where 22 were estimated) ran ~2.3x the model: anchors
-#: decode in two standard decoders on every point, and the slot estimate
-#: was optimistic under that load.
+#: point). MS-SSIM at 1/4 frames alone adds ~20% (~2 CPU-s per 60 720p
+#: frames on top of ~10; VMAF NEG added as much until 2026-11-11), but the
+#: first board seeding (2026-11-08, load ~35 on 32 threads: 84 full-gate
+#: anchor points, 150 frames, ~50 min where 22 were estimated) ran ~2.3x the
+#: model: anchors decode in two standard decoders on every point, and the
+#: slot estimate was optimistic under that load.
 REAL_COST_FACTOR = 3.0
 WORK_SUBDIR = "realuse"
 DEFAULT_FRAMES = 150
@@ -200,10 +200,10 @@ def rate_valid(result: dict, window_seconds: float) -> bool:
 
 def point_terms(result: dict, window_seconds: float) -> dict:
     """One CBR point as J_real sees it: achieved rate, sequence and temporal quality."""
-    terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "vmaf_neg", "ms_ssim",
+    terms = {key: result[key] for key in ("kbps", "psnr_yuv", "vmaf_v1", "ms_ssim",
                                           "overruns", "max_fullness", "target_kbps")}
     terms["rate_valid"] = rate_valid(result, window_seconds)
-    terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_neg"],
+    terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_v1"],
                                       result["frame_key"]))
     return terms
 
@@ -405,8 +405,8 @@ def pct(value: float | None, unit: str = "%") -> str:
 
 
 CLIP_COLUMNS = (("quality", "J-full"), ("quality_low", "J-low"), ("bd_psnr_yuv", "PSNR"),
-                ("bd_vmaf_neg", "NEG"), ("bd_ms_ssim", "MSSSIM"), ("bd_vmaf_v1", "VMAFv1"),
-                ("bd_worst_psnr_y", "w1%Y"), ("bd_worst_vmaf_neg", "w1%NEG"),
+                ("bd_vmaf_v1", "VMAFv1"), ("bd_ms_ssim", "MSSSIM"),
+                ("bd_worst_psnr_y", "w1%Y"), ("bd_worst_vmaf_v1", "w1%VMAF"),
                 ("bd_worst_frame_psnr_y", "w1%Y1"))
 
 
@@ -490,7 +490,8 @@ def board_row(args: argparse.Namespace, row: Row, paths: Paths, runner: Runner,
     record = {"codec": row.codec.value, "preset": row.preset, "encoder": row.encoder,
               "binary": str(args.binary),
               "binary_commit": getattr(args, "binary_commit", None), "frames": args.frames, "ladder_kbps": LADDER_KBPS,
-              "date": datetime.datetime.now().isoformat(timespec="minutes"), "anchors": {},
+              "date": datetime.datetime.now().isoformat(timespec="minutes"),
+              "headline_metrics": list(jreal.HEADLINE_METRICS), "anchors": {},
               "unreachable": {f.name: sorted(runner.unreachable.get(f.name, ()))
                               for f in (ours, bar, *context)},
               "refused": {f.name: sorted(runner.refused.get(f.name, ()))
@@ -553,9 +554,9 @@ def buffer_cells(summary: dict) -> str:
 
 
 BOARD_COLUMNS = (("quality", "J full", "%"), ("quality_low", "J low", "%"),
-                 ("bd_psnr_yuv", "PSNR-YUV", "%"), ("bd_vmaf_neg", "VMAF NEG", "%"),
-                 ("bd_ms_ssim", "MS-SSIM", "%"), ("bd_vmaf_v1", "VMAF v1", "%"),
-                 ("bd_worst_psnr_y", "worst-1% Y", "%"), ("bd_worst_vmaf_neg", "worst-1% NEG", "%"),
+                 ("bd_psnr_yuv", "PSNR-YUV", "%"), ("bd_vmaf_v1", "VMAF v1", "%"),
+                 ("bd_ms_ssim", "MS-SSIM", "%"),
+                 ("bd_worst_psnr_y", "worst-1% Y", "%"), ("bd_worst_vmaf_v1", "worst-1% VMAF v1", "%"),
                  ("d_flicker_psnr_y", "Δflicker", "dB"), ("d_first_pulse_psnr_y", "Δ|first key| (report)", "dB"),
                  ("d_periodic_pulse_psnr_y", "Δ|periodic key|", "dB"))
 
@@ -564,6 +565,11 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
     """reports/realboard-<date>.md from every stored row (one-row runs accumulate)."""
     records = [json.loads(p.read_text())
                for p in sorted(board_dir(paths, clipset).glob("*.json"))]
+    # Rows stored before J_real's metrics changed (2026-11-11: VMAF NEG ->
+    # VMAF v1) are not comparable; they are listed for a re-run, not shown.
+    stale = [r["encoder"] for r in records
+             if r.get("headline_metrics") != list(jreal.HEADLINE_METRICS)]
+    records = [r for r in records if r["encoder"] not in stale]
     order = {r.encoder: i for i, r in enumerate(ROWS)}
     records.sort(key=lambda r: order.get(r["encoder"], len(order)))
     now = datetime.datetime.now()
@@ -571,7 +577,7 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
     lines = [f"## J_real scoreboard ({now:%Y-%m-%d %H:%M}; {clips_label}, 150 frames, CBR ladder "
              f"{'/'.join(map(str, LADDER_KBPS))} kbps at 720p30, full gate)", "",
              "Class-balanced BD-rate on achieved-rate curves (negative = fewer bits than the "
-             "anchor), median clip in brackets. J = mean of PSNR-YUV, VMAF NEG and MS-SSIM BD; "
+             "anchor), median clip in brackets. J = mean of PSNR-YUV, VMAF v1 and MS-SSIM BD; "
              "J_real = (J full + J low) / 2. Worst-1%: lowest 1% of P frames. Δflicker / "
              "Δ|key pulse|: ours minus anchor, PSNR-Y dB; first key (report only) from the "
              "main pass, periodic keys (guarded) from a 2 s key-period pass on one clip per "
@@ -587,6 +593,8 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
              "docs/PROCEDURES.md.", "",
              "Binaries: " + "; ".join(f"{r['encoder']} {r.get('binary_commit') or 'commit unrecorded'}"
                                       f" ({r['date']})" for r in records) + ".", "",
+             *([f"Stale rows (stored under the old J_real metrics; re-run them): "
+                f"{', '.join(stale)}.", ""] if stale else []),
              "| Codec | Preset | Anchor | J_real | " + " | ".join(h for _, h, _ in BOARD_COLUMNS)
              + " | worse clips (J full) | guards | rate-invalid points (ours / anchor) "
              "| buffer overrun frames (ours / anchor) | non-compliant points (ours / anchor) |",

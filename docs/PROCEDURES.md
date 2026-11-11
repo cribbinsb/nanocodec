@@ -195,8 +195,10 @@ comparison with SVT M12: `tools/dev/compare_av1_svt.py`
 
 - **Quality metrics:** PSNR-YUV, VMAF v1 at native geometry (profile
   `vmaf-v1`; internal and relative, not comparable with published 1080p
-  VMAF; `--vmaf-display` gives the 1080p 10-bit display protocol), VMAF NEG,
-  MS-SSIM; XPSNR opt-in. Never mix metric protocols or frame counts in one
+  VMAF; `--vmaf-display` gives the 1080p 10-bit display protocol) and
+  MS-SSIM, at equal thirds in J_real (Mark, 2026-11-11; VMAF v0.6.1 NEG is
+  no longer used or measured: v1's ADM already caps the enhancement gain and
+  it has no VIF); XPSNR opt-in. Never mix metric protocols or frame counts in one
   comparison (`eval/nceval/metrics.py` fingerprints them).
 - **CPU:** single-core instruction change (%), geometric mean over
   `tune.COST_CLIPS`, weighted 2:1 Jetson:host when both are measured; at
@@ -228,7 +230,7 @@ together).
   either arm is invalid is dropped from both and counted as a compliance win
   or loss. Against external anchors invalid points stay on the curve.
 - **Point terms:** worst-1 % (the lowest 1 % of 4-frame window means of
-  PSNR-Y and VMAF NEG, windows counted from each key: the designed coarse
+  PSNR-Y and VMAF v1, windows counted from each key: the designed coarse
   frames of an L1T2/L1T3 layer period or a 2-4 frame cadence are not visible
   bad frames at 30 fps, a run of them is; coordinator, 2026-11-10. The old
   per-frame form is reported alongside as `w1%Y1`, not guarded. Calibrated
@@ -244,8 +246,9 @@ together).
   (report only).
 - **Clip terms** vs the anchor (PCHIP BD on achieved rate, ≥ 3 points):
   `bd_m` (full overlap) and `low_m` (lower-rate half) for m in PSNR-YUV, VMAF
-  NEG, MS-SSIM; BD on the worst-1 % curves; Δflicker and Δpulse averaged over
-  the rate overlap. Q_full = mean of the three `bd_m`; Q_low likewise.
+  v1, MS-SSIM; BD on the worst-1 % curves; Δflicker and Δpulse averaged over
+  the rate overlap. Q_full = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM
+  (the three `bd_m`); Q_low likewise.
 - **Aggregation:** the class-balanced mean (CB: mean over content classes of
   the per-class mean) is the headline; median and per-class are reported.
 - **Objective:** J_real = (CB(Q_full) + CB(Q_low)) / 2 + k · dCPU, with

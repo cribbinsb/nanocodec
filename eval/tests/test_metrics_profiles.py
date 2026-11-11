@@ -219,8 +219,6 @@ def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path)
 
 def test_real_metric_set_is_psnr_one_vmaf_pass_and_subsampled_ms_ssim(tmp_path):
     paths, model = model_paths(tmp_path)
-    neg = paths.anchors / metrics.VMAF_NEG_MODEL
-    neg.write_text('{}')
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 150, 30, paths)
     psnr, vmaf, ms_ssim = metrics.real_metrics(spec)
     assert isinstance(psnr, metrics.PsnrMetric)
@@ -230,7 +228,7 @@ def test_real_metric_set_is_psnr_one_vmaf_pass_and_subsampled_ms_ssim(tmp_path):
         ms_ssim.start(processes, tmp_path)
     (pass_one, _, _), (pass_two, _, _) = processes.calls
     models = [pass_one[i + 1] for i, a in enumerate(pass_one) if a == '--model']
-    assert models[0].startswith(f'path={model}:name=vmaf_v1:') and models[1] == f'path={neg}:name=vmaf_neg'
+    assert len(models) == 1 and models[0].startswith(f'path={model}:name=vmaf_v1:')
     assert pass_two[pass_two.index('--subsample') + 1] == str(metrics.REAL_MS_SSIM_SUBSAMPLE)
     report = {'pooled_metrics': {'float_ms_ssim': {'mean': 0.97}},
               'frames': [{'frameNum': 0, 'metrics': {'float_ms_ssim': 0.97}}]}
