@@ -334,20 +334,14 @@ pub fn split_flag_present(grid: &Grid, node: &Block) -> bool {
 #[must_use]
 pub fn split_ctx_inc(grid: &Grid, node: &Block) -> usize {
     let depth = LOG2_CTB as u8 - node.log2_size();
-    let deeper = |xn: isize, yn: isize| {
-        grid.available(node.x, node.y, xn, yn)
-            .is_some_and(|c| c.depth > depth)
-    };
+    let deeper = |xn: isize, yn: isize| grid.left_or_above(xn, yn).is_some_and(|c| c.depth > depth);
     let (x, y) = (node.x as isize, node.y as isize);
     usize::from(deeper(x - 1, y)) + usize::from(deeper(x, y - 1))
 }
 
 /// `ctxInc` of `cu_skip_flag` (§9.3.4.2.2): skipped available neighbours.
 fn skip_ctx_inc(grid: &Grid, block: &Block) -> usize {
-    let skipped = |xn: isize, yn: isize| {
-        grid.available(block.x, block.y, xn, yn)
-            .is_some_and(|c| c.skip)
-    };
+    let skipped = |xn: isize, yn: isize| grid.left_or_above(xn, yn).is_some_and(|c| c.skip);
     let (x, y) = (block.x as isize, block.y as isize);
     usize::from(skipped(x - 1, y)) + usize::from(skipped(x, y - 1))
 }

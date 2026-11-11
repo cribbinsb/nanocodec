@@ -205,6 +205,18 @@ impl Grid {
         (self.zscan(xn, yn) < self.zscan(x, y)).then(|| self.at(xn, yn))
     }
 
+    /// The cell at `(xn, yn)` when it is the left neighbour `(x - 1, y)`
+    /// or the above neighbour `(x, y - 1)` of a block's top-left sample
+    /// `(x, y)`: those precede the block in z-scan order whenever they lie
+    /// inside the picture (one slice, no tiles; HEVC §6.4.1), so the same
+    /// answer as [`Grid::available`] without its two z-scan addresses (the
+    /// context derivations call it for every coded CU and split flag).
+    #[must_use]
+    pub fn left_or_above(&self, xn: isize, yn: isize) -> Option<&Cell> {
+        let (xn, yn) = (usize::try_from(xn).ok()?, usize::try_from(yn).ok()?);
+        (xn < self.width && yn < self.height).then(|| self.at(xn, yn))
+    }
+
     /// Availability of the intra reference samples of the aligned
     /// `side`x`side` luma block at `(x, y)`, with one z-scan test per
     /// neighbouring region instead of one per 4x4 unit.
@@ -279,7 +291,7 @@ impl Grid {
     #[must_use]
     pub fn neighbour_intra_modes(&self, x: usize, y: usize) -> (Option<u8>, Option<u8>) {
         let mode = |xn: usize, yn: usize| {
-            self.available(x, y, xn as isize, yn as isize)
+            self.left_or_above(xn as isize, yn as isize)
                 .filter(|c| c.intra)
                 .map(|c| c.intra_mode_at(xn, yn))
         };
@@ -366,6 +378,26 @@ mod tests {
                         );
                         let cell = g.reference_cell(&fast, xn as isize, yn as isize);
                         assert_eq!(cell.is_some(), slow);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn left_or_above_matches_availability() {
+        let (width, height) = (200, 136);
+        let g = Grid::new(width, height);
+        for log2 in LOG2_MIN_TB..=LOG2_CTB as usize {
+            let side = 1 << log2;
+            for y in (0..height).step_by(side) {
+                for x in (0..width).step_by(side) {
+                    for (xn, yn) in [(x as isize - 1, y as isize), (x as isize, y as isize - 1)] {
+                        assert_eq!(
+                            g.left_or_above(xn, yn).is_some(),
+                            g.available(x, y, xn, yn).is_some(),
+                            "block ({x},{y}) side {side}, neighbour ({xn},{yn})"
+                        );
                     }
                 }
             }
