@@ -80,7 +80,7 @@ the split bias and SVT weighting were tuned on the raw scale).
 ### Per-leaf cost for the planner, then the gate again (2026-11-11)
 
 AV2 reported no per-leaf cost to the planner (as AV1 before 6e20dae5).
-Built (patch `work/av2-gap/wip-av2-leaf-bits.patch`, not landed):
+Built and **landed alone in 36765963** (the gate stays 0; TRAIN -0.5%, VAL +0.0% with no guard, -0.5% instructions; AV2 Fast takes it too):
 `BlockCoder::cheapest_leaf_bits` = `is_inter` 1 + `skip_txfm` 1 (non-skip-
 mode contexts) + `mv_refs::cheapest_reuse_bits` (GLOBALMV, or NEARMV with
 DRL 0), each at its cheapest context under the live CDFs, returned by
