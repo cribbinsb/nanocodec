@@ -1,6 +1,6 @@
 # Bitrate vs encode speed
 
-<sub>Updated 2026-11-11, build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, VP9, VVC, VVC Fast: 79e08b49; AV1 Faster: a2cb17ea)</sub>
+<sub>Updated 2026-11-11, build 730e4e16 (AV1 Fast, VP9 Fast, AV2 Fast: 0c9c1d94; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, VVC, VVC Fast: 79e08b49; VP9, AV2: 9974717c; AV1 Faster: a2cb17ea)</sub>
 
 ![bitrate vs speed](bd-vs-speed.svg)
 
@@ -11,10 +11,10 @@ The same on x86 (one Ryzen 9 5950X core):
 | Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | fps (Jetson, 1 core) | speed vs x264 medium | fps (x86, 1 core) | x86 speed vs x264 medium | clips | notes |
 |---|---:|---:|---:|---|---:|---:|---:|---:|---:|---|
 | **VVC** | -53.4% | -53.9% | -59.4% | -59.3 … -45.4 | 25.2 | 0.94× | 56.3 | 0.83× | 11/11 | Pareto; Pareto x86 |
-| **AV2** | -51.4% | -54.4% | -55.1% | -55.1 … -43.8 | 29.2 | 1.09× | 67.3 | 1.00× | 11/11 | Pareto; Pareto x86 |
+| **AV2** | -53.0% | -56.9% | -58.7% | -57.0 … -45.0 | 30.7 | 1.15× | 70.0 | 1.04× | 11/11 | Pareto; Pareto x86 |
 | **AV1** | -50.3% | -54.5% | -54.2% | -52.4 … -42.7 | 37.5 | 1.40× | 81.1 | 1.20× | 11/11 | Pareto; Pareto x86 |
 | **HEVC** | -48.3% | -49.0% | -54.7% | -53.9 … -41.6 | 47.7 | 1.78× | 102.4 | 1.52× | 11/11 | Pareto; Pareto x86 |
-| **VP9** | -47.6% | -50.9% | -50.5% | -52.0 … -40.0 | 33.0 | 1.23× | 70.3 | 1.04× | 11/11 |  |
+| **VP9** | -47.6% | -50.9% | -50.5% | -52.0 … -40.0 | 33.3 | 1.25× | 60.0 | 0.89× | 11/11 |  |
 | **VVC Fast** | -46.4% | -45.7% | -53.2% | -52.2 … -38.6 | 44.6 | 1.67× | 99.5 | 1.47× | 11/11 |  |
 | SVT-AV1 M8 | -45.5% | -49.4% | -44.5% | -48.3 … -40.1 | 14.3 | 0.53× | 45.2 | 0.62× | 11/11 | 2 rate-invalid pts |
 | **AV2 Fast** | -45.5% | -48.6% | -50.0% | -51.7 … -37.3 | 41.1 | 1.54× | 81.6 | 1.21× | 11/11 |  |
@@ -72,9 +72,9 @@ Direct BD-rate of our encoders against the reference encoders and against each o
 | VP9 | libvpx VP9 rt 7 | -44.4% | -47.9% | -43.1% | -57.9 … -38.0 | 11/11 |
 | VP9 Fast | libvpx VP9 rt 9 | -38.0% | -43.4% | -39.5% | -46.9 … -30.7 | 11/11 |
 | VP9 Fast | VP9 | +13.6% | +15.5% | +7.9% | +8.1 … +17.6 | 11/11 |
-| AV2 | SVT-AV1 M8 | -11.5% | -9.2% | -20.9% | -19.8 … -5.8 | 11/11 |
-| AV2 | AV1 | -2.5% | -0.1% | -1.8% | -6.8 … -1.1 | 11/11 |
-| AV2 Fast | AV2 | +18.6% | +17.5% | +12.9% | +7.8 … +23.2 | 11/11 |
+| AV2 | SVT-AV1 M8 | -14.5% | -13.8% | -28.0% | -24.4 … -7.9 | 11/11 |
+| AV2 | AV1 | -6.3% | -5.5% | -10.3% | -11.0 … -3.2 | 11/11 |
+| AV2 Fast | AV2 | +23.7% | +24.4% | +24.5% | +15.5 … +26.8 | 11/11 |
 | VVC | x265 medium | -25.4% | -25.9% | -33.4% | -39.0 … -13.2 | 11/11 |
 | VVC | HEVC | -12.2% | -11.7% | -11.7% | -14.6 … -9.3 | 11/11 |
 | VVC Fast | VVC | +19.3% | +22.1% | +17.8% | +16.0 … +22.1 | 11/11 |
@@ -85,7 +85,7 @@ Direct BD-rate of our encoders against the reference encoders and against each o
   --rc-lookahead 0 --no-scenecut --threads 1`, ABR with a 1 s VBV at each target.
   BD 0 % and speed 1× by definition.
 - **Points:** every encoder in its own real-time rate control at the same targets:
-  ours in CBR (`--bitrate`, 1 s buffer; build 730e4e16 (AV1 Fast, VP9 Fast, AV2, AV2 Fast: 0c9c1d94; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, VP9, VVC, VVC Fast: 79e08b49; AV1 Faster: a2cb17ea), its presets), openh264
+  ours in CBR (`--bitrate`, 1 s buffer; build 730e4e16 (AV1 Fast, VP9 Fast, AV2 Fast: 0c9c1d94; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, VVC, VVC Fast: 79e08b49; VP9, AV2: 9974717c; AV1 Faster: a2cb17ea), its presets), openh264
   realtime (medium complexity, CAVLC), SVT-AV1 v4.3.0 `--rtc --rc 2` (CBR, 1 s buffer),
   x264 / x265 4.2 as the anchor (zero latency, no B-frames, one thread / no pools),
   libvpx v1.16.0 VP9 and libaom v3.15.3 AV1 in realtime CBR (`--rt --end-usage=cbr

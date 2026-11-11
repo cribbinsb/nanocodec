@@ -27,7 +27,7 @@ second at 720p). Top: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano); botto
 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF v1 and
 MS-SSIM.
 
-<sub>Updated 2026-11-11, quality of every row re-scored with MS-SSIM on every frame; builds 79e08b49 (H.264, HEVC, AV1 Default, VP9 Default, VVC), a2cb17ea (AV1 Faster), 0c9c1d94 (AV1 Fast, VP9 Fast, AV2, AV2 Fast); speeds not re-timed (those of the 79e08b49 rows are their previous builds'); PC fps of AV1 Faster, VP9 Fast and AV2 Fast timed on a loaded PC</sub>
+<sub>Updated 2026-11-11, quality of every row re-scored with MS-SSIM on every frame; builds 79e08b49 (H.264, HEVC, AV1 Default, VVC), 9974717c (VP9 Default, AV2 Default), a2cb17ea (AV1 Faster), 0c9c1d94 (AV1 Fast, VP9 Fast, AV2 Fast); the 79e08b49 rows keep their previous builds' speeds; PC fps of AV1 Faster, VP9, VP9 Fast, AV2 and AV2 Fast timed on a loaded PC</sub>
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
@@ -39,10 +39,10 @@ MS-SSIM.
 | AV1 | Default | −50.3% | 37 | 81 | −28.3% vs SVT-AV1 M12 `--rtc`; −8.3% vs SVT-AV1 M8 |
 | AV1 | Fast | −44.5% | 59 | 114 | −17.6% vs SVT-AV1 M12 `--rtc`; +16.1% vs AV1 Default |
 | AV1 | Faster | −39.2% | 73 | 129 | −8.1% vs SVT-AV1 M12 `--rtc`; +12.0% vs AV1 Fast |
-| VP9 | Default | −47.6% | 33 | 70 | −44.4% vs libvpx realtime (cpu-used 7) |
+| VP9 | Default | −47.6% | 33 | 60 | −44.4% vs libvpx realtime (cpu-used 7) |
 | VP9 | Fast | −42.0% | 46 | 107 | −38.0% vs libvpx realtime (cpu-used 9); +13.6% vs VP9 Default |
-| AV2 | Default | −51.4% | 29 | 67 | −2.5% vs our AV1; −11.5% vs SVT-AV1 M8 |
-| AV2 | Fast | −45.5% | 41 | 82 | +18.6% vs AV2 Default |
+| AV2 | Default | −53.0% | 31 | 70 | −6.3% vs our AV1; −14.5% vs SVT-AV1 M8 |
+| AV2 | Fast | −45.5% | 41 | 82 | +23.7% vs AV2 Default |
 | VVC | Default | −53.4% | 25 | 56 | −12.2% vs our HEVC; −25.4% vs x265 `medium` |
 | VVC | Fast | −46.4% | 45 | 100 | +19.3% vs VVC Default |
 
@@ -56,8 +56,8 @@ as fast on the Jetson.
 **Builds (refresh of 2026-11-11, new score: PSNR-YUV, VMAF v1, MS-SSIM in equal thirds).** Quality re-scored
 for every row (references included) with MS-SSIM on every frame (it was every 4th frame, which with
 period-4 temporal layers sampled only base-layer pictures and flattered layered streams). H.264 (all three
-presets), HEVC, HEVC Fast, AV1 Default, VP9 Default, VVC and VVC Fast at 79e08b49 (their earlier builds,
-730e4e16 and d316e2d6, predate `--display-recon`); AV1 Fast, VP9 Fast, AV2 and AV2 Fast at 0c9c1d94; AV1 Faster
+presets), HEVC, HEVC Fast, AV1 Default, VVC and VVC Fast at 79e08b49 (their earlier builds,
+730e4e16 and d316e2d6, predate `--display-recon`); VP9 Default and AV2 Default at 9974717c (re-timed); AV1 Fast, VP9 Fast and AV2 Fast at 0c9c1d94; AV1 Faster
 at a2cb17ea (`--preset av1-faster`). Speeds were not re-timed: the 79e08b49 rows keep their earlier builds' times. AV1 Faster's move from −41.8% (published at 2317eb5d) to −39.2% is this protocol change, not an encoder change: the −41.8% was scored with every-4th-frame MS-SSIM, and its streams are unchanged since f56b06d5 (commits 090d1cc1 and cc3618ff said otherwise). Reference encoders' points and timings are
 from the earlier sessions, re-scored on the new score. PC fps: our points re-timed that night, scaled to the
 reference session's x264 `medium` times (the PC ran ~9% faster; [bd-vs-speed.md](bd-vs-speed.md#method)).
