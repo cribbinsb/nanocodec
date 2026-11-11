@@ -39,7 +39,7 @@ tune_preset() { # codec preset k
     --binary "$commit" --space "tune_spaces/$codec-sensitivity.txt" --rotation "$rotation" \
     --workers "$workers" >> "$lane_log" 2>&1 || { echo "!! $codec $preset: sensitivity failed" >> "$log"; return; }
   echo "== $codec $preset: study at CPU <= 1.01 ($(date -u +%T))" >> "$log"
-  scoped python3 -m nceval.tune search --study "$codec-$preset-eq-$rotation" --codec "$codec" \
+  scoped python3 -m nceval.tune search --study "$codec-$preset-eq2-$rotation" --codec "$codec" \
     --preset "$preset" --binary "$commit" --space "$data/tuning/sens-$codec-$preset-$rotation/space.txt" \
     --rotation "$rotation" --cpu-max 1.01 --k "$k" --trials "$trials" --workers "$workers" \
     >> "$lane_log" 2>&1 || echo "!! $codec $preset: study failed" >> "$log"

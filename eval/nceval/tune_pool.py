@@ -153,6 +153,8 @@ JETSON_WEIGHT = 2.0
 TPE_STARTUP_TRIALS = 10
 #: Share of the parameters each start-up trial moves (sparse_moves).
 SPARSE_SHARE = 1 / 3
+#: Sizes of the sensitivity seeds: the best 1, 2, 3, 5 and 8 single moves combined.
+SEED_SIZES = (1, 2, 3, 5, 8)
 #: Sensitivity sweep: candidates per sweep, what counts as live, the widening of
 #: the study range and the study size it feeds.
 SENSITIVITY_MAX_PARAMS = 40
@@ -563,9 +565,40 @@ def create(args: argparse.Namespace) -> optuna.Study:
         study.set_user_attr(name, value)
     start = warm_start_point(domains, preset, specs)
     study.enqueue_trial(start, user_attrs={"warm_start": "preset"})
-    for moves in sparse_moves(domains, TPE_STARTUP_TRIALS - 1, args.seed):
+    sweep = Path(args.space).with_name("results.json") if args.space else None
+    seeds = sensitivity_seeds(json.loads(sweep.read_text()), domains, args.cpu_max) \
+        if sweep and sweep.exists() else []
+    for moves in seeds:
+        study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "sensitivity"})
+    for moves in sparse_moves(domains, max(0, TPE_STARTUP_TRIALS - 1 - len(seeds)), args.seed):
         study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "sparse"})
     return study
+
+
+def sensitivity_seeds(results: dict, domains: dict[str, dict],
+                      cpu_max: float | None) -> list[dict[str, float]]:
+    """Start-up points from a sensitivity sweep's single moves (owner, 2026-11-11).
+
+    Each parameter's best swept value that gained J (within the CPU cap, if
+    any) is a single move; the seeds combine the best SEED_SIZES of them.
+    Random joint moves of all parameters lose (they sum many small losses:
+    tp-av1-fast-v1, and 111 of 120 trials of the first equal-CPU AV1 Fast
+    study fell outside the cap or the class guard), so TPE starts from the
+    measured improvements instead.
+    """
+    best: dict[str, dict] = {}
+    for key, r in results.items():
+        if key.startswith("_") or r["name"] not in domains or r["j"] is None or r["j"] >= 0:
+            continue
+        if cpu_max is not None and r["cpu"] > cpu_max:
+            continue
+        d = domains[r["name"]]
+        if d["low"] <= r["value"] <= d["high"] and (
+                r["name"] not in best or r["j"] < best[r["name"]]["j"]):
+            best[r["name"]] = r
+    ranked = sorted(best.values(), key=lambda r: r["j"])
+    sizes = sorted({min(n, len(ranked)) for n in SEED_SIZES if ranked})
+    return [{r["name"]: r["value"] for r in ranked[:n]} for n in sizes]
 
 
 def search(args: argparse.Namespace) -> None:

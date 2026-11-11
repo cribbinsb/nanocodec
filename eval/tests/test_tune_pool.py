@@ -78,5 +78,17 @@ class Sensitivity(unittest.TestCase):
         self.assertEqual(tune_pool.widened_bounds(2.0, self.domain, results), (1.0, 4.0))
 
 
+    def test_seeds_combine_the_best_single_moves_within_the_cap(self):
+        domains = {n: {"low": 0.0, "high": 10.0, "kind": "float"} for n in "abc"}
+        results = {"_anchor_cost": 1.0,
+                   "a=1": {"name": "a", "value": 1.0, "j": -2.0, "cpu": 1.0},
+                   "a=2": {"name": "a", "value": 2.0, "j": -1.0, "cpu": 1.0},
+                   "b=1": {"name": "b", "value": 1.0, "j": -3.0, "cpu": 1.2},
+                   "c=1": {"name": "c", "value": 1.0, "j": +1.0, "cpu": 0.9}}
+        self.assertEqual(tune_pool.sensitivity_seeds(results, domains, 1.01), [{"a": 1.0}])
+        self.assertEqual(tune_pool.sensitivity_seeds(results, domains, None),
+                         [{"b": 1.0}, {"b": 1.0, "a": 1.0}])
+
+
 if __name__ == "__main__":
     unittest.main()

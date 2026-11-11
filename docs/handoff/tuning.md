@@ -67,6 +67,12 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
 2. `tune search --space .../space.txt --cpu-max 1.01` (maximise J at equal
    speed) and `--cpu-max 0.90` (a faster point), 150 trials each, multivariate
    TPE; finalists (J < 0, feasible) through single-point L3 with the overfit gap.
+   The first AV1 Fast equal-CPU study (`av1-av1-fast-eq-2026-11-11`, 120
+   trials over the 20 widened live parameters) found nothing: 94 trials broke
+   the CPU cap, most of the rest the class guard, only the preset was
+   feasible. Joint moves of every parameter sum many small losses, so a new
+   study now starts from the sweep's own improvements: the best 1, 2, 3, 5
+   and 8 single moves within the cap combined (`sensitivity_seeds`), then TPE.
 3. `tools/dev/tune_overnight.sh COMMIT [ROTATION [TRIALS]]` runs 1-2 (equal CPU
    only, 120 trials) unattended for a queue of presets, two at a time:
    AV1 Fast, HEVC Faster, H.264 Default, AV1 Default, HEVC Default, AV1
