@@ -1265,12 +1265,104 @@ impl Dsp {
 
     /// [`Dsp::cdef_filter`] on every block of `blocks`, which share `size`,
     /// the secondary strength and the damping: one call per plane, so the
-    /// argument checks and strength set-up are paid once.
+    /// argument checks and strength set-up are paid once. Where the ISA has
+    /// a two-block 4x4 kernel, interior 4x4 blocks of equal primary strength
+    /// are filtered two at a time (each block is independent: it reads only
+    /// `src` and writes only its own samples).
     ///
     /// # Panics
     ///
     /// As [`Dsp::cdef_filter`], for any block.
     pub fn cdef_filter_blocks(
+        &self,
+        size: usize,
+        src: &CdefSource,
+        blocks: &[CdefBlock],
+        sec: u8,
+        damping: u8,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        match self.cdef.block4_interior_pair {
+            Some(pair) if size == 4 => {
+                self.cdef_filter_block_pairs(pair, src, blocks, sec, damping, dst);
+            }
+            _ => self.cdef_filter_each_block(size, src, blocks, sec, damping, dst),
+        }
+    }
+
+    /// [`Dsp::cdef_filter_blocks`] of 4x4 blocks with the two-block kernel
+    /// `pair`: consecutive interior blocks of equal primary strength go
+    /// through it; edge blocks and any left without a partner go one at a
+    /// time.
+    fn cdef_filter_block_pairs(
+        &self,
+        pair: cdef::CdefPairFn8,
+        src: &CdefSource,
+        blocks: &[CdefBlock],
+        sec: u8,
+        damping: u8,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        const SIZE: usize = 4;
+        assert!(matches!(sec, 0 | 1 | 2 | 4), "CDEF strength out of range");
+        assert!(
+            dst.width() >= src.width() && dst.height() >= src.height(),
+            "CDEF destination smaller than the plane"
+        );
+        let reach = crate::CDEF_PADDING;
+        let (width, height) = (src.width(), src.height());
+        let dst_stride = dst.stride();
+        let mut by_strength: [Option<CdefArgs>; 16] = [None; 16];
+        let mut singles = Vec::new();
+        let mut waiting: Option<CdefBlock> = None;
+        let dst_data = dst.data_mut();
+        for &block in blocks {
+            let (x, y) = (block.x, block.y);
+            let interior =
+                x >= reach && y >= reach && x + SIZE + reach <= width && y + SIZE + reach <= height;
+            if !interior {
+                singles.push(block);
+                continue;
+            }
+            match waiting.take() {
+                Some(first) if first.pri == block.pri => {
+                    assert!(block.pri <= 15, "CDEF strength out of range");
+                    assert!(
+                        first.y.max(y) + SIZE + reach <= src.filled_rows(),
+                        "CDEF block reads source rows not copied yet"
+                    );
+                    let args = by_strength[usize::from(block.pri)]
+                        .get_or_insert_with(|| CdefArgs::new(block.pri, sec, 0, damping));
+                    // SAFETY: the table matches this CPU (built after
+                    // `is_supported`); both blocks are interior, so every
+                    // tap lies inside the plane rows `src.samples()` holds
+                    // (checked above), and the kernel checks both
+                    // destination blocks against `dst_data`.
+                    unsafe {
+                        pair(
+                            src.samples(),
+                            width,
+                            [first.y * width + first.x, y * width + x],
+                            args,
+                            [usize::from(first.dir), usize::from(block.dir)],
+                            dst_data,
+                            [first.y * dst_stride + first.x, y * dst_stride + x],
+                            dst_stride,
+                        );
+                    }
+                }
+                unpaired => {
+                    singles.extend(unpaired);
+                    waiting = Some(block);
+                }
+            }
+        }
+        singles.extend(waiting);
+        self.cdef_filter_each_block(SIZE, src, &singles, sec, damping, dst);
+    }
+
+    /// [`Dsp::cdef_filter_blocks`] one block at a time.
+    fn cdef_filter_each_block(
         &self,
         size: usize,
         src: &CdefSource,

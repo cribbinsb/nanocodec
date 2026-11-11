@@ -8,12 +8,15 @@
 //! padding is unavailable, are exercised on every side) with random
 //! strengths, direction and damping, and compare the whole output plane. SAO
 //! cases use random rectangles (any width, so the scalar row tails run too)
-//! and random classes and offsets.
+//! and random classes and offsets. Block lists (`cdef_filter_blocks`) mix
+//! interior and edge blocks with per-block directions and a few primary
+//! strengths, so ISAs that filter two 4x4 blocks at once pair blocks of
+//! different directions, and leave some unpaired.
 
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{
-    AV2_EDGE_LINES, Av2EdgeFilter, CDEF_PADDING, CdefSource, Dsp, H264EdgeParams, H264MbEdges,
-    SAO_EO_NEIGHBOURS,
+    AV2_EDGE_LINES, Av2EdgeFilter, CDEF_PADDING, CdefBlock, CdefSource, Dsp, H264EdgeParams,
+    H264MbEdges, SAO_EO_NEIGHBOURS,
 };
 
 use crate::check::CheckReport;
@@ -33,6 +36,7 @@ pub(crate) fn check_filters(
 ) {
     for _ in 0..iterations * 8 {
         check_cdef(candidate, reference, rng, report);
+        check_cdef_blocks(candidate, reference, rng, report);
         check_cdef_direction(candidate, reference, rng, report);
         check_sao(candidate, reference, rng, report);
         check_h264_deblock(candidate, reference, rng, report);
@@ -110,6 +114,43 @@ fn check_cdef(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut Chec
             format!("cdef interior {size}x{size} pri {pri} sec {sec} dir {dir} damping {damping}")
         });
     }
+}
+
+fn check_cdef_blocks(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let mut samples = vec![0u8; PLANE_W * PLANE_H];
+    rng.fill(&mut samples);
+    let view = PlaneView::new(&samples, PLANE_W, PLANE_W, PLANE_H).expect("plane");
+    let mut source = CdefSource::new();
+    source.fill_from(&view);
+    let size = if rng.below(2) == 0 { 8 } else { 4 };
+    // Two primaries (one may be 0) so that neighbouring blocks sometimes
+    // share a strength and sometimes not.
+    let primaries = [rng.below(16) as u8, rng.below(16) as u8];
+    let sec = [0u8, 1, 2, 4][rng.below(4)];
+    let damping = 2 + rng.below(5) as u8;
+    let mut blocks = Vec::new();
+    for y in (0..PLANE_H).step_by(size) {
+        for x in (0..PLANE_W).step_by(size) {
+            if rng.below(4) != 0 {
+                blocks.push(CdefBlock {
+                    x,
+                    y,
+                    pri: primaries[rng.below(2)],
+                    dir: rng.below(8) as u8,
+                });
+            }
+        }
+    }
+    let mut outputs = [samples.clone(), samples.clone()];
+    for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+        let mut dst = PlaneViewMut::new(out, PLANE_W, PLANE_W, PLANE_H).expect("plane");
+        dsp.cdef_filter_blocks(size, &source, &blocks, sec, damping, &mut dst);
+    }
+    record(report, candidate.isa(), outputs[0] == outputs[1], || {
+        format!(
+            "cdef blocks {size}x{size} primaries {primaries:?} sec {sec} damping {damping} blocks {blocks:?}"
+        )
+    });
 }
 
 /// Direction-search planes: room for an 8x8 block at any offset 0..8.

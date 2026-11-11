@@ -17,6 +17,7 @@ pub(crate) unsafe fn cdef_fns() -> CdefFns {
         block4,
         block8_interior: super::avx2_interior::block::<8>,
         block4_interior: super::avx2_interior::block::<4>,
+        block4_interior_pair: Some(super::avx2_interior::block4_pair),
     }
 }
 

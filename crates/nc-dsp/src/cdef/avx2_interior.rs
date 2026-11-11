@@ -4,16 +4,21 @@
 //! constraints are combined in bytes, then `pmaddubsw` applies the tap weights.
 //! Each contribution is at most 15*4, and the total magnitude is at most
 //! 12*15 + 12*4 = 228, so all signed-word accumulators are exact.
+//!
+//! A vector holds four rows of an 8x8 block, or four rows of each of two
+//! 4x4 blocks ([`block4_pair`]): every lane's arithmetic depends only on its
+//! own samples and the shared strengths, so two chroma blocks with different
+//! directions fill the vector that one would leave half idle.
 
 use super::{CDEF_PADDING, CdefArgs, DIRECTIONS, SEC_TAPS};
 use core::arch::x86_64::{
-    __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_cvtsi128_si64, _mm_extract_epi32,
+    __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_cvtsi128_si64, _mm_extract_epi32,
     _mm_extract_epi64, _mm_set_epi32, _mm256_add_epi8, _mm256_add_epi16, _mm256_and_si256,
     _mm256_broadcastsi128_si256, _mm256_castsi256_si128, _mm256_extracti128_si256,
     _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8, _mm256_or_si256, _mm256_packus_epi16,
-    _mm256_set_epi64x, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setzero_si256,
-    _mm256_srai_epi16, _mm256_srl_epi16, _mm256_sub_epi8, _mm256_subs_epu8, _mm256_unpackhi_epi8,
-    _mm256_unpacklo_epi8,
+    _mm256_set_epi64x, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setr_epi32,
+    _mm256_setzero_si256, _mm256_srai_epi16, _mm256_srl_epi16, _mm256_sub_epi8, _mm256_subs_epu8,
+    _mm256_unpackhi_epi8, _mm256_unpacklo_epi8,
 };
 
 const VECTOR_BYTES: usize = 32;
@@ -65,17 +70,27 @@ unsafe fn store<const N: usize>(value: __m256i, dst: *mut u8, stride: usize) {
                 .cast::<i64>()
                 .write_unaligned(_mm_extract_epi64::<1>(hi));
         } else {
-            dst.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(lo));
-            dst.add(stride)
-                .cast::<i32>()
-                .write_unaligned(_mm_extract_epi32::<1>(lo));
-            dst.add(2 * stride)
-                .cast::<i32>()
-                .write_unaligned(_mm_extract_epi32::<2>(lo));
-            dst.add(3 * stride)
-                .cast::<i32>()
-                .write_unaligned(_mm_extract_epi32::<3>(lo));
+            store_4x4(lo, dst, stride);
         }
+    }
+}
+
+/// Store the four 4-sample rows of `rows` (row 0 in the low lane).
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn store_4x4(rows: __m128i, dst: *mut u8, stride: usize) {
+    // SAFETY: the caller checked four complete 4-sample destination rows.
+    unsafe {
+        dst.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(rows));
+        dst.add(stride)
+            .cast::<i32>()
+            .write_unaligned(_mm_extract_epi32::<1>(rows));
+        dst.add(2 * stride)
+            .cast::<i32>()
+            .write_unaligned(_mm_extract_epi32::<2>(rows));
+        dst.add(3 * stride)
+            .cast::<i32>()
+            .write_unaligned(_mm_extract_epi32::<3>(rows));
     }
 }
 
@@ -108,25 +123,18 @@ fn constrain(pixel: __m256i, centre: __m256i, strength: i16, shift: u32) -> __m2
     )
 }
 
+/// Combine the two taps `a` and `b` of one offset pair: their constrained
+/// differences from the centre, summed, and (with `clip`) the running
+/// minimum and maximum.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn pair<const N: usize>(
+fn pair(
     state: &mut State,
-    base: *const u8,
-    stride: usize,
-    offset: (isize, isize),
+    (a, b): (__m256i, __m256i),
     strength: i16,
     shift: u32,
     clip: bool,
 ) -> __m256i {
-    let delta = offset.0 * stride as isize + offset.1;
-    // SAFETY: both taps and all four packed rows lie in the checked window.
-    let (a, b) = unsafe {
-        (
-            load::<N>(base.offset(delta), stride),
-            load::<N>(base.offset(-delta), stride),
-        )
-    };
     if clip {
         state.low = _mm256_min_epu8(state.low, _mm256_min_epu8(a, b));
         state.high = _mm256_max_epu8(state.high, _mm256_max_epu8(a, b));
@@ -135,6 +143,173 @@ unsafe fn pair<const N: usize>(
         constrain(a, state.centre, strength, shift),
         constrain(b, state.centre, strength, shift),
     )
+}
+
+/// The samples one vector of output rows reads: its centre rows and, for
+/// each tap, the rows at the tap's offset and at its negation.
+trait Window {
+    /// The output rows' own samples.
+    unsafe fn centre(&self) -> __m256i;
+    /// The rows at offset `k` (0 or 1) along the direction `turn` steps
+    /// (0, 2 or 6) past the block's own, and at its negation.
+    unsafe fn taps(&self, turn: usize, k: usize) -> (__m256i, __m256i);
+}
+
+/// Four rows of one block whose direction is the constant `DIR`.
+struct BlockRows<const N: usize, const DIR: usize> {
+    base: *const u8,
+    stride: usize,
+}
+
+impl<const N: usize, const DIR: usize> Window for BlockRows<N, DIR> {
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn centre(&self) -> __m256i {
+        // SAFETY: the caller checked the block's window (`filter`).
+        unsafe { load::<N>(self.base, self.stride) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn taps(&self, turn: usize, k: usize) -> (__m256i, __m256i) {
+        let (dy, dx) = DIRECTIONS[(DIR + turn) & 7][k];
+        let delta = dy * self.stride as isize + dx;
+        // SAFETY: both taps lie in the checked window.
+        unsafe {
+            (
+                load::<N>(self.base.offset(delta), self.stride),
+                load::<N>(self.base.offset(-delta), self.stride),
+            )
+        }
+    }
+}
+
+/// The four rows of each of two 4x4 blocks, the first in the low lanes,
+/// each with its own direction.
+struct PairRows {
+    bases: [*const u8; 2],
+    dirs: [usize; 2],
+    stride: usize,
+}
+
+impl PairRows {
+    /// Rows 0..4 of each block, `deltas` samples from its top-left sample.
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn load(&self, deltas: [isize; 2]) -> __m256i {
+        let row = |block: usize, r: usize| -> i32 {
+            // SAFETY: the caller checked both blocks' windows (`block4_pair`).
+            unsafe {
+                self.bases[block]
+                    .offset(deltas[block] + (r * self.stride) as isize)
+                    .cast::<i32>()
+                    .read_unaligned()
+            }
+        };
+        _mm256_setr_epi32(
+            row(0, 0),
+            row(0, 1),
+            row(0, 2),
+            row(0, 3),
+            row(1, 0),
+            row(1, 1),
+            row(1, 2),
+            row(1, 3),
+        )
+    }
+}
+
+impl Window for PairRows {
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn centre(&self) -> __m256i {
+        // SAFETY: as `load`.
+        unsafe { self.load([0, 0]) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn taps(&self, turn: usize, k: usize) -> (__m256i, __m256i) {
+        let deltas = self.dirs.map(|dir| {
+            let (dy, dx) = DIRECTIONS[(dir + turn) & 7][k];
+            dy * self.stride as isize + dx
+        });
+        // SAFETY: as `load`; both taps lie in each block's checked window.
+        unsafe { (self.load(deltas), self.load(deltas.map(|d| -d))) }
+    }
+}
+
+/// Primary taps lie along the block's direction; secondary taps two
+/// directions either side of it (AV1 §7.15.2).
+const PRIMARY_TURN: usize = 0;
+const SECONDARY_TURNS: [usize; 2] = [2, 6];
+
+/// Filter the rows of one vector: the CDEF output for every lane.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn filter_rows<W: Window>(window: &W, args: &CdefArgs) -> __m256i {
+    let clip = args.pri != 0 && args.sec != 0;
+    // SAFETY: the window's loads lie in the caller's checked windows.
+    unsafe {
+        let centre = window.centre();
+        let mut state = State {
+            centre,
+            low: centre,
+            high: centre,
+            sum: [_mm256_setzero_si256(); 2],
+        };
+        if args.pri != 0 {
+            let first = pair(
+                &mut state,
+                window.taps(PRIMARY_TURN, 0),
+                args.pri,
+                args.pri_shift,
+                clip,
+            );
+            let second = pair(
+                &mut state,
+                window.taps(PRIMARY_TURN, 1),
+                args.pri,
+                args.pri_shift,
+                clip,
+            );
+            accumulate(&mut state, [first, second], args.pri_taps);
+        }
+        if args.sec != 0 {
+            let mut values = [_mm256_setzero_si256(); 2];
+            for (k, value) in values.iter_mut().enumerate() {
+                let [first, second] = SECONDARY_TURNS.map(|turn| {
+                    pair(
+                        &mut state,
+                        window.taps(turn, k),
+                        args.sec,
+                        args.sec_shift,
+                        clip,
+                    )
+                });
+                *value = _mm256_add_epi8(first, second);
+            }
+            accumulate(&mut state, values, SEC_TAPS);
+        }
+        let zero = _mm256_setzero_si256();
+        let centres = [
+            _mm256_unpacklo_epi8(centre, zero),
+            _mm256_unpackhi_epi8(centre, zero),
+        ];
+        for (sum, centre) in state.sum.iter_mut().zip(centres) {
+            let rounded = _mm256_add_epi16(
+                _mm256_add_epi16(*sum, _mm256_srai_epi16::<15>(*sum)),
+                _mm256_set1_epi16(ROUND),
+            );
+            *sum = _mm256_add_epi16(centre, _mm256_srai_epi16::<ROUND_SHIFT>(rounded));
+        }
+        let result = _mm256_packus_epi16(state.sum[0], state.sum[1]);
+        if clip {
+            _mm256_max_epu8(state.low, _mm256_min_epu8(state.high, result))
+        } else {
+            result
+        }
+    }
 }
 
 #[target_feature(enable = "avx2")]
@@ -170,7 +345,6 @@ unsafe fn filter<const N: usize, const DIR: usize>(
     let side = N + 2 * CDEF_PADDING;
     let window = &src[top..][..(side - 1) * stride + side];
     let dst = &mut dst[..(N - 1) * dst_stride + N];
-    let clip = args.pri != 0 && args.sec != 0;
     let rows = if N == 8 { VECTOR_BYTES / N } else { N };
     for row in (0..N).step_by(rows) {
         // SAFETY: the checked window includes both padding rows/columns, and
@@ -179,77 +353,67 @@ unsafe fn filter<const N: usize, const DIR: usize>(
             let base = window
                 .as_ptr()
                 .add((row + CDEF_PADDING) * stride + CDEF_PADDING);
-            let centre = load::<N>(base, stride);
-            let mut state = State {
-                centre,
-                low: centre,
-                high: centre,
-                sum: [_mm256_setzero_si256(); 2],
-            };
-            if args.pri != 0 {
-                let first = pair::<N>(
-                    &mut state,
-                    base,
-                    stride,
-                    DIRECTIONS[DIR][0],
-                    args.pri,
-                    args.pri_shift,
-                    clip,
-                );
-                let second = pair::<N>(
-                    &mut state,
-                    base,
-                    stride,
-                    DIRECTIONS[DIR][1],
-                    args.pri,
-                    args.pri_shift,
-                    clip,
-                );
-                accumulate(&mut state, [first, second], args.pri_taps);
-            }
-            if args.sec != 0 {
-                let mut values = [_mm256_setzero_si256(); 2];
-                for (k, value) in values.iter_mut().enumerate() {
-                    let first = pair::<N>(
-                        &mut state,
-                        base,
-                        stride,
-                        DIRECTIONS[(DIR + 2) & 7][k],
-                        args.sec,
-                        args.sec_shift,
-                        clip,
-                    );
-                    let second = pair::<N>(
-                        &mut state,
-                        base,
-                        stride,
-                        DIRECTIONS[(DIR + 6) & 7][k],
-                        args.sec,
-                        args.sec_shift,
-                        clip,
-                    );
-                    *value = _mm256_add_epi8(first, second);
-                }
-                accumulate(&mut state, values, SEC_TAPS);
-            }
-            let zero = _mm256_setzero_si256();
-            let centres = [
-                _mm256_unpacklo_epi8(centre, zero),
-                _mm256_unpackhi_epi8(centre, zero),
-            ];
-            for (sum, centre) in state.sum.iter_mut().zip(centres) {
-                let rounded = _mm256_add_epi16(
-                    _mm256_add_epi16(*sum, _mm256_srai_epi16::<15>(*sum)),
-                    _mm256_set1_epi16(ROUND),
-                );
-                *sum = _mm256_add_epi16(centre, _mm256_srai_epi16::<ROUND_SHIFT>(rounded));
-            }
-            let mut result = _mm256_packus_epi16(state.sum[0], state.sum[1]);
-            if clip {
-                result = _mm256_max_epu8(state.low, _mm256_min_epu8(state.high, result));
-            }
+            let rows = BlockRows::<N, DIR> { base, stride };
+            let result = filter_rows(&rows, args);
             store::<N>(result, dst.as_mut_ptr().add(row * dst_stride), dst_stride);
         }
+    }
+}
+
+/// The top-left sample of the 4x4 block at `origin` of `src`, after checking
+/// that its window (the block plus [`CDEF_PADDING`] on every side) lies in
+/// `src`.
+fn checked_block4(src: &[u8], stride: usize, origin: usize) -> *const u8 {
+    const SIDE: usize = 4 + 2 * CDEF_PADDING;
+    let top = origin
+        .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
+        .expect("interior source");
+    let window = &src[top..][..(SIDE - 1) * stride + SIDE];
+    window[CDEF_PADDING * stride + CDEF_PADDING..].as_ptr()
+}
+
+/// Two interior 4x4 blocks with shared strengths and damping (`args`; its
+/// direction is unused) and their own directions `dirs`: block `i` reads
+/// `src` at `origins[i]` and writes `dst` at `dst_origins[i]`, exactly as
+/// [`block::<4>`] would.
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn block4_pair(
+    src: &[u8],
+    stride: usize,
+    origins: [usize; 2],
+    args: &CdefArgs,
+    dirs: [usize; 2],
+    dst: &mut [u8],
+    dst_origins: [usize; 2],
+    dst_stride: usize,
+) {
+    const N: usize = 4;
+    for at in dst_origins {
+        assert!(
+            at + (N - 1) * dst_stride + N <= dst.len(),
+            "CDEF block outside the destination"
+        );
+    }
+    let rows = PairRows {
+        bases: origins.map(|origin| checked_block4(src, stride, origin)),
+        dirs: dirs.map(|dir| dir & 7),
+        stride,
+    };
+    // SAFETY: both windows and both destination blocks were checked above.
+    unsafe {
+        let result = filter_rows(&rows, args);
+        let base = dst.as_mut_ptr();
+        store_4x4(
+            _mm256_castsi256_si128(result),
+            base.add(dst_origins[0]),
+            dst_stride,
+        );
+        store_4x4(
+            _mm256_extracti128_si256::<1>(result),
+            base.add(dst_origins[1]),
+            dst_stride,
+        );
     }
 }
 

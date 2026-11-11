@@ -166,6 +166,22 @@ pub(crate) type CdefFn8 = unsafe fn(
     dst_stride: usize,
 );
 
+/// An 8-bit kernel filtering two 4x4 blocks in one pass ([`CdefFn8`] for
+/// each): shared strengths and damping (`args`, whose direction is unused),
+/// block `i` read at `src[origins[i]]` with direction `dirs[i]` and written
+/// at `dst[dst_origins[i]]`. Only ISAs whose vectors hold more than one 4x4
+/// block have one.
+pub(crate) type CdefPairFn8 = unsafe fn(
+    src: &[u8],
+    stride: usize,
+    origins: [usize; 2],
+    args: &CdefArgs,
+    dirs: [usize; 2],
+    dst: &mut [u8],
+    dst_origins: [usize; 2],
+    dst_stride: usize,
+);
+
 /// A direction-search kernel: libaom `cdef_find_dir` on the 8x8 block of
 /// 8-bit samples at the start of `src` (row stride `stride`), giving the
 /// direction (0..=7) and the directional contrast (`var`).
@@ -184,6 +200,8 @@ pub(crate) struct CdefFns {
     pub block8_interior: CdefFn8,
     /// 4x4 blocks away from the plane's edges, read from 8-bit samples.
     pub block4_interior: CdefFn8,
+    /// Two such 4x4 blocks at once, where the vectors are wide enough.
+    pub block4_interior_pair: Option<CdefPairFn8>,
 }
 
 /// Samples in the largest padded window [`CdefSource::padded_window`]
