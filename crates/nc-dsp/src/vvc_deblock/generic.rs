@@ -243,11 +243,21 @@ pub(super) unsafe fn chroma<V: I32Lanes>(
 }
 macro_rules! kernels {
     ($(#[$attr:meta])*; $lanes:ty, $edge_lanes:ty) => {
-        pub(super) fn kernels() -> super::Kernels { super::Kernels { luma, luma_edge, chroma, chroma_edge } }
+        pub(super) fn kernels() -> super::Kernels { super::Kernels { luma, luma_edge, luma_segment, luma_extended, chroma, chroma_edge } }
         $(#[$attr])*
         unsafe fn luma_edge(plane: &mut [u8], edge: &super::VvcLumaEdge) {
             // SAFETY: target feature enabled; the kernel bounds-checks every index.
-            unsafe { super::inplace::luma::<$edge_lanes>(plane, edge); }
+            unsafe { super::inplace::luma::<$edge_lanes, 8, false>(plane, edge); }
+        }
+        $(#[$attr])*
+        unsafe fn luma_segment(plane: &mut [u8], edge: &super::VvcLumaEdge) {
+            // SAFETY: target feature enabled; the API checked four complete lines.
+            unsafe { super::inplace::luma::<$edge_lanes, 4, true>(plane, edge); }
+        }
+        $(#[$attr])*
+        unsafe fn luma_extended(plane: &mut [u8], edge: &super::VvcLumaEdge) {
+            // SAFETY: target feature enabled; the API checked eight complete lines.
+            unsafe { super::inplace::luma::<$edge_lanes, 8, true>(plane, edge); }
         }
         $(#[$attr])*
         unsafe fn luma(edge: &mut [[u8;16];4], beta: i32, tc: i32, lengths: [usize;2]) {

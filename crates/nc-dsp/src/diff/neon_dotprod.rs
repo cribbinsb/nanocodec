@@ -48,9 +48,34 @@ pub(super) unsafe fn variance<const W: usize>(
     assert!(matches!(W, 16 | 32 | 64));
     assert!(super::generic::covers(src.len(), src_stride, h, W));
     assert!(super::generic::covers(pred.len(), pred_stride, h, W));
-    // SAFETY: both exact-width windows are checked above. H=false/V=false
-    // reads no neighboring samples; every16-byte load ends within its row.
-    unsafe { block::<W, false, false>(pred, pred_stride, 0, 0, src, src_stride, h) }
+    // Keep independent sums for the 16-byte columns and walk rows once.
+    // W is constant, so the inner loop unrolls without a candidate-order
+    // change (only exact integer sums are reassociated).
+    let mut squares = [vdupq_n_u32(0); 4];
+    let mut source_sum = squares;
+    let mut pred_sum = squares;
+    let ones = vdupq_n_u8(1);
+    // SAFETY: the checked windows cover every exact-width row; all partial
+    // sums are bounded by the full 64x64 sum, below 2^32.
+    unsafe {
+        for r in 0..h {
+            for c in 0..W / 16 {
+                let source = vld1q_u8(src.as_ptr().add(r * src_stride + c * 16));
+                let prediction = vld1q_u8(pred.as_ptr().add(r * pred_stride + c * 16));
+                let difference = vabdq_u8(source, prediction);
+                squares[c] = dot(squares[c], difference, difference);
+                source_sum[c] = dot(source_sum[c], source, ones);
+                pred_sum[c] = dot(pred_sum[c], prediction, ones);
+            }
+        }
+    }
+    let total = |values: [core::arch::aarch64::uint32x4_t; 4]| {
+        values[..W / 16].iter().map(|&v| vaddvq_u32(v)).sum::<u32>()
+    };
+    Variance {
+        sse: total(squares),
+        sum: total(source_sum) as i32 - total(pred_sum) as i32,
+    }
 }
 
 /// Whole-pel [`VarianceEnergy`]: [`variance`]'s three dot-product sums

@@ -427,7 +427,12 @@ macro_rules! dct_low {
             const N: usize = $n;
             let cfg = &$cfg;
             let out = &mut out[..N * N];
-            out.fill(0);
+            // Only discarded coefficients need zeroing; the kept square
+            // is completely overwritten below in either output layout.
+            for row in out[..KEEP * N].chunks_exact_mut(N) {
+                row[KEEP..].fill(0);
+            }
+            out[KEEP * N..].fill(0);
             // Column `c`'s `KEEP` lowest outputs at `buf[c * KEEP..]`.
             let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
             let mut x = [V::splat(0); N];
@@ -467,7 +472,7 @@ macro_rules! dct_low {
 }
 
 dct_low!(forward_16_low, 16, fdct16, FORWARD_16);
-dct_low!(forward_32_low, 32, fdct32, FORWARD_32);
+dct_low!(forward_32_low, 32, fdct32_low16, FORWARD_32);
 
 /// 64x64 forward configuration (libaom `fwd_shift_64x64` = {0, -2, -2},
 /// `av1_fwd_cos_bit_col/row` = 13 / 10).

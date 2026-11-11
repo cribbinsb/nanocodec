@@ -411,3 +411,114 @@ Checkasm passes 1,220,084 cases each on AVX2, NEON, SIMD128 and
 SIMD128 with relaxed SIMD. The relaxed lookup's in-range precondition is
 covered by the AV2 scalar comparisons. Full standard-decoder conformance
 and the native/browser gates run through `tools/dev/land.sh` when landing.
+
+## Follow-up kernel audit (astra-kernels-next, 2026-11-11)
+
+The retained changes use the shared DSP and existing codec entry points:
+
+- VVC's in-place luma filter now accepts four-line segments, narrow reaches
+  1/2, and affine reach 5, as well as the existing eight-line 3/7-reach edges.
+  Four-line access reuses HEVC's partial-line sample helpers. Separate dispatch
+  entries keep the common eight-line kernel specialised, with its original
+  full-width access. The filter equations remain shared across AVX2, NEON
+  and SIMD128, with the gathered scalar implementation as the reference.
+- The general VVC decoder calls the in-place luma/chroma kernels for interior
+  segments. The clamped gather fallback remains for narrow ISP edges and
+  partial segments whose full tap window extends outside the visible picture.
+- Shared HEVC/VVC sample addressing was independently improved upstream in
+  `d399843d` while this work was measured. The landing preserves that upstream
+  implementation (one range check per edge) in full, superseding this branch
+  originally changing only the signed index arithmetic.
+  Public entry points reject overflowing coordinates before calculating offsets;
+  a release-profile regression test checks rejection without modifying pixels.
+- NEON dot-product variance walks rows once, with independent accumulators
+  for each 16-byte column. Its integer sums and outputs are unchanged.
+- The shared AV1/VP9 32-point low-frequency transform explicitly prunes the
+  graph to its 16 retained outputs on AVX2 and SIMD128. Both 16- and 32-point
+  low-frequency drivers zero only discarded coefficients. The scalar oracle
+  still computes the full transform and masks its outputs. The generator
+  supports both 32- and 64-point pruning and reproduces `dct.rs` exactly from
+  the pinned libaom source. NEON retains its existing narrow graph: explicitly
+  pruning it was 2.6% slower in the probe and was rejected.
+
+### Measurements
+
+Baseline: `1a7b9b9c`. Five alternating, locked Jetson runs of the profiling
+build's `nc-checkasm --example kernel_cost`, 100,000 calls per run, pinned to
+core 2. Medians below are per-call nanoseconds, including the probe's small
+plane reset for edge filters. These are kernel measurements, not whole-codec
+speed claims.
+
+| Probe | Baseline ns | Candidate ns | Change |
+| --- | ---: | ---: | ---: |
+| VVC four-line vertical, long filter | 861.663 | 219.438 | -74.53% |
+| VVC four-line horizontal, long filter | 897.790 | 233.793 | -73.96% |
+| VVC eight-line vertical, long filter | 214.462 | 215.354 | +0.42% |
+| VVC eight-line horizontal, long filter | 198.883 | 198.973 | +0.05% |
+| Variance, 64x32 | 164.523 | 157.808 | -4.08% |
+| HEVC luma deblock, vertical | 136.499 | 126.638 | -7.22% |
+| HEVC luma deblock, horizontal | 136.960 | 130.167 | -4.96% |
+
+The first VVC prototype regressed eight-line filtering; partial-line access
+and extended-reach handling are now specialised separately. The final kernel
+measurements above are in `jetson-final.log`, from the final source including
+coordinate guards and with the full-transform experiment removed, before
+rebasing onto the upstream sample-access improvement. The HEVC deblock row
+therefore describes the original experiment, not an additional gain attributable
+to this landing beyond `d399843d`. The combined VVC helper is rechecked on NEON
+and WASM after resolving that overlap.
+`jetson-probe.log` and `jetson-v2.log` record the rejected stages.
+
+### Other requested areas
+
+- Full HEVC/VVC 16/32-point transforms: grouped by-element multiply-accumulates
+  gave small, mixed results (roughly -1% to +0.5% Jetson time; x86 instruction
+  changes -0.7% to +1.4%). Reverted. A worthwhile next experiment would use
+  packed input/butterfly storage, with explicit range proofs; replacing the
+  already-vectorised multiply loop alone did not deliver a clear gain.
+- `sad_quads_8x8_row`: deliberately left to the pre-analysis owner. SATD
+  already uses the last-stage absolute-max shortcut; no new SATD change here.
+- HEVC motion compensation already has horizontal dot products and a sliding
+  vertical window. No additional MC implementation was adopted in this pass.
+- HEVC quantisation already fuses its nonzero count. Its public contract permits
+  signed-16-bit inputs, despite i32 storage, but products and output storage
+  remain 32-bit; packing/widening has to earn its cost. Sign hiding also needs
+  scan-dependent information. No quantisation change was adopted.
+- H.264, HEVC, AV1, VP9, AV2 and VVC's normal subset decoder already recycle
+  released pictures through the shared `PictureRecycler`. VVC's general
+  conformance path still allocates in `decoder_blocks/reconstruct.rs` and
+  drops released pictures in `decoder_dpb.rs`. That remaining path needs a
+  stale-sample audit (partial trees, monochrome and padding) before recycling.
+
+Evidence and bounded probes live under
+`~/nanocodec-data/work/astra-kernels-next`. Worktrees and target directories
+use the same name, with `-base` for the baseline. The probe accepts `tx16`,
+`tx32`, `tx16rows`, `tx32rows`, `low32`, `variance`, `edge4v`, `edge4h`,
+`edge8v`, `edge8h`, `hevcv` and `hevch`, followed by a round count.
+
+### Exactness checks
+
+- AVX2, native Jetson NEON, SIMD128 and relaxed SIMD128 each passed
+  1,263,284 scalar-comparison cases. Extended VVC cases include both orientations,
+  four/eight lines, every legal reach combination, and untouched plane padding.
+- Official VVC Main 8-bit conformance remains 9/9 (313 pictures).
+- Host, AArch64 and WASM all-target clippy passed; the coordinate-overflow
+  regression passed with release overflow checks disabled.
+- All 24 paired encode checks (six codecs, Default/Fast, two clips, eight
+  720p frames) matched bitstream SHA and every reconstruction frame hash.
+  Four existing VVC streams also matched decoded bytes exactly.
+- Final x86 profiling-build callgrind: low32 instructions fell 19.11%;
+  four-line VVC vertical/horizontal fell 47.69%/46.40%. Eight-line vertical
+  rose 8.96%, while horizontal fell 0.24%. On two existing eight-frame crowd
+  VVC streams, whole-decode gate-build instructions rose 0.42% (Default)
+  and 0.61% (Fast). This is a small retained common-path cost, not a whole-codec
+  speedup; the large gain targets the general decoder's four-line segments.
+  Evidence: `counts.json`, `identity.json`, `decode-counts.json`.
+
+After rebasing onto `9ae86a7e` and retaining upstream `d399843d` sample access,
+native NEON, SIMD128 and relaxed SIMD128 again passed 1,263,284 cases each.
+The locked `jetson-rebase.log` probe versus the same original baseline measured
+four-line VVC vertical/horizontal at 196.894/192.907 ns (-77.19%/-78.56%);
+eight-line at 214.834/198.704 ns (-0.15%/-0.25%); variance at 158.384 ns
+(-4.26%). These combined results include upstream work. HEVC deblock measured
+-4.48%/-3.11%; its helper change belongs to the upstream commit, not this patch.

@@ -110,28 +110,90 @@ pub(crate) fn apply(
                         >> 2;
                     if channel == 0 {
                         let lengths = luma_lengths(p, q, perpendicular, horizontal, boundary);
-                        let mut edge = gather::<4, 16>(picture, plane, (x, y), horizontal);
-                        if lengths[0] < 3 {
-                            nc_dsp::vvc_deblock_luma(&mut edge, beta, tc, lengths);
-                        } else {
-                            dsp.vvc_deblock_luma(&mut edge, beta, tc, lengths);
-                        }
-                        store(picture, plane, (x, y), horizontal, &edge);
+                        filter_luma(picture, dsp, (x, y), horizontal, beta, tc, lengths);
                     } else {
-                        let position = (x / 2, y / 2);
-                        let mut edge = gather::<2, 8>(picture, plane, position, horizontal);
-                        dsp.vvc_deblock_chroma(
-                            &mut edge,
+                        filter_chroma(
+                            picture,
+                            dsp,
+                            plane,
+                            (x / 2, y / 2),
+                            horizontal,
                             beta,
                             tc,
                             sizes.iter().all(|&size| size >= 16),
                             boundary,
                         );
-                        store(picture, plane, position, horizontal, &edge);
                     }
                 }
             }
         }
+    }
+}
+
+/// Interior segments use the shared in-place SIMD kernel. Narrow ISP
+/// boundaries retain clamped access for taps outside the visible picture.
+fn filter_luma(
+    picture: &mut Picture,
+    dsp: &Dsp,
+    at: (usize, usize),
+    horizontal: bool,
+    beta: i32,
+    tc: i32,
+    lengths: [usize; 2],
+) {
+    const REACH: usize = 8;
+    const LINES: usize = 4;
+    let (x, y) = at;
+    let (width, height) = (picture.width(), picture.height());
+    let inside = if horizontal {
+        y >= REACH && y + REACH <= height && x + LINES <= width
+    } else {
+        x >= REACH && x + REACH <= width && y + LINES <= height
+    };
+    if inside {
+        dsp.vvc_deblock_luma_segment(
+            &mut picture.plane_mut(PlaneIndex::Y).view_mut(),
+            at,
+            !horizontal,
+            beta,
+            tc,
+            lengths,
+        );
+    } else {
+        let mut edge = gather::<4, 16>(picture, PlaneIndex::Y, at, horizontal);
+        dsp.vvc_deblock_luma(&mut edge, beta, tc, lengths);
+        store(picture, PlaneIndex::Y, at, horizontal, &edge);
+    }
+}
+
+/// Chroma uses the same partial-line plane access as HEVC; two lines
+/// correspond to one four-line luma segment in 4:2:0.
+fn filter_chroma(
+    picture: &mut Picture,
+    dsp: &Dsp,
+    plane: PlaneIndex,
+    at: (usize, usize),
+    horizontal: bool,
+    beta: i32,
+    tc: i32,
+    large: bool,
+    boundary: bool,
+) {
+    const REACH: usize = 4;
+    const LINES: usize = 2;
+    let (x, y) = at;
+    let mut view = picture.plane_mut(plane).view_mut();
+    let inside = if horizontal {
+        y >= REACH && y + REACH <= view.height() && x + LINES <= view.width()
+    } else {
+        x >= REACH && x + REACH <= view.width() && y + LINES <= view.height()
+    };
+    if inside {
+        dsp.vvc_deblock_chroma_edge(&mut view, at, !horizontal, LINES, beta, tc, large, boundary);
+    } else {
+        let mut edge = gather::<LINES, { 2 * REACH }>(picture, plane, at, horizontal);
+        dsp.vvc_deblock_chroma(&mut edge, beta, tc, large, boundary);
+        store(picture, plane, at, horizontal, &edge);
     }
 }
 

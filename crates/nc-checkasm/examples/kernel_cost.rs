@@ -1,0 +1,66 @@
+//! Bounded probes for full forward transforms, variance and in-place VVC edges.
+use nc_common::{PlaneView, PlaneViewMut};
+use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcTransform};
+use std::{hint::black_box, time::Instant};
+
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    let mode = args.get(1).map_or("tx32", String::as_str);
+    let rounds: usize = args.get(2).map_or(Ok(100_000), |s| s.parse()).unwrap();
+    let dsp = Dsp::new();
+    let source: Vec<u8> = (0..4096).map(|i| (i * 73 + i / 17) as u8).collect();
+    let residual: Vec<i16> = source.iter().map(|&x| i16::from(x) - 128).collect();
+    let mut out = [0i32; 1024];
+    let edge: Vec<u8> = (0..32 * 24).map(|i| (100 + i % 32 / 8) as u8).collect();
+    let mut pixels = edge.clone();
+    let start = Instant::now();
+    let mut sum = 0u64;
+    for _ in 0..rounds {
+        if mode == "low32" {
+            dsp.av1_forward_dct_raster_low(32, black_box(&residual), 32, &mut out);
+            sum = sum.wrapping_add(black_box(out[1]) as u64);
+        } else if mode.starts_with("tx") {
+            let tx = if mode.contains("16") {
+                HevcTransform::Dct16
+            } else {
+                HevcTransform::Dct32
+            };
+            if mode.ends_with("rows") {
+                dsp.hevc_forward_staged_unless_zero(
+                    tx,
+                    black_box(&residual),
+                    tx.side(),
+                    0,
+                    HevcForwardMode::staged(HevcForwardStaging::Rows),
+                    &mut out,
+                );
+            } else {
+                dsp.hevc_forward_unless_zero(tx, black_box(&residual), tx.side(), 0, &mut out);
+            }
+            sum = sum.wrapping_add(black_box(out[1]) as u64);
+        } else if mode == "variance" {
+            let a = PlaneView::new(&source, 64, 64, 64).unwrap();
+            let b = PlaneView::new(&source[3..], 64, 64, 63).unwrap();
+            sum += u64::from(
+                dsp.variance(BlockSize::new(64, 32).unwrap(), black_box(&a), &b)
+                    .sse,
+            );
+        } else {
+            pixels.copy_from_slice(black_box(&edge));
+            let mut view = PlaneViewMut::new(&mut pixels, 32, 24, 24).unwrap();
+            let vertical = mode.ends_with('v');
+            if mode.starts_with("hevc") {
+                dsp.hevc_deblock_luma_edge(&mut view, (8, 8), vertical, [16, 16], 64);
+            } else if mode.starts_with("edge8") {
+                dsp.vvc_deblock_luma_edge(&mut view, (8, 8), vertical, 88, 16, [7, 7]);
+            } else {
+                dsp.vvc_deblock_luma_segment(&mut view, (8, 8), vertical, 88, 16, [7, 7]);
+            }
+            sum += u64::from(black_box(pixels[8 * 32 + 8]));
+        }
+    }
+    println!(
+        "{mode} rounds={rounds} ns={:.3} sum={sum}",
+        start.elapsed().as_nanos() as f64 / rounds as f64
+    );
+}

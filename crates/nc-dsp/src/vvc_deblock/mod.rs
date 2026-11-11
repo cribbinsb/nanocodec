@@ -285,6 +285,40 @@ pub fn vvc_deblock_chroma(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Validate coordinates before unsigned kernel addressing, including in
+    /// release builds where unchecked coordinate addition would wrap.
+    #[test]
+    fn deblocking_rejects_overflowing_coordinates_without_writes() {
+        let dsp = crate::Dsp::new();
+        for at in [
+            (usize::MAX, 8),
+            (8, usize::MAX),
+            (usize::MAX - 3, 8),
+            (8, usize::MAX - 3),
+        ] {
+            for vertical in [false, true] {
+                for kernel in 0..4 {
+                    let mut pixels = [127u8; 32 * 32];
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut view =
+                            nc_common::PlaneViewMut::new(&mut pixels, 32, 32, 32).unwrap();
+                        match kernel {
+                            0 => dsp.hevc_deblock_luma_edge(&mut view, at, vertical, [16; 2], 64),
+                            1 => dsp.vvc_deblock_luma_edge(&mut view, at, vertical, 88, 16, [7; 2]),
+                            2 => dsp
+                                .vvc_deblock_luma_segment(&mut view, at, vertical, 88, 16, [5; 2]),
+                            _ => dsp.vvc_deblock_chroma_edge(
+                                &mut view, at, vertical, 2, 88, 16, true, false,
+                            ),
+                        }
+                    }));
+                    assert!(result.is_err());
+                    assert_eq!(pixels, [127; 32 * 32]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn flat_fields_and_zero_threshold_are_unchanged() {
         for value in [0, 64, 128, 255] {
@@ -315,13 +349,15 @@ mod inplace;
 pub(crate) struct VvcLumaEdge {
     /// Index of q0 of the first line.
     pub base: usize,
+    /// Number of lines: one or two four-line segments.
+    pub lines: usize,
     /// Index step across the edge (p0 to q0).
     pub across: usize,
     /// Index step from one line to the next.
     pub along: usize,
     pub beta: i32,
     pub tc: i32,
-    /// Largest P and Q reach (3 or 7 samples).
+    /// Largest P and Q reach: 3, 5 or 7, or matching narrow reaches 1/2.
     pub lengths: [usize; 2],
 }
 /// Lines of a [`VvcLumaEdge`].
@@ -332,7 +368,7 @@ pub(crate) const LUMA_REACH: usize = 8;
 /// Scalar reference of the in-place edge: each segment gathered, filtered
 /// by [`vvc_deblock_luma`] and written back.
 fn luma_edge(plane: &mut [u8], e: &VvcLumaEdge) {
-    for segment in 0..EDGE_LINES / 4 {
+    for segment in 0..e.lines / 4 {
         let at = |line: usize, pos: usize| {
             (e.base + (4 * segment + line) * e.along + pos * e.across) - LUMA_REACH * e.across
         };
@@ -355,6 +391,8 @@ pub(crate) type ChromaFn = unsafe fn(&mut [[u8; 8]; 2], i32, i32, bool, bool);
 pub(crate) struct Kernels {
     pub luma: LumaFn,
     pub luma_edge: LumaEdgeFn,
+    pub luma_segment: LumaEdgeFn,
+    pub luma_extended: LumaEdgeFn,
     pub chroma: ChromaFn,
     pub chroma_edge: ChromaEdgeFn,
 }
@@ -363,6 +401,8 @@ pub(crate) fn kernels(isa: crate::Isa) -> Kernels {
         crate::Isa::Scalar => Kernels {
             luma: vvc_deblock_luma,
             luma_edge,
+            luma_segment: luma_edge,
+            luma_extended: luma_edge,
             chroma: vvc_deblock_chroma,
             chroma_edge: chroma_edge::scalar,
         },

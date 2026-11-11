@@ -1,7 +1,6 @@
-//! H.266 luma deblocking of 8 lines in place, written once over
+//! H.266 luma deblocking of four or eight lines in place, written once over
 //! [`I16x8Shuffles`]: one lane per line across the edge, two 4-line
-//! segments per call. Both segments lie between the same two coded blocks
-//! (CUs are at least 8x8), so they share `β`, `tC` and the filter lengths;
+//! segments per full call. Both segments share `β`, `tC` and filter lengths;
 //! each still decides its own filter from its lines 0 and 3 (§8.8.3.6.2:
 //! the per-line terms on lanes, then the scalar [`super::decide`]). Every value fits 16 bits: the largest
 //! intermediate is a long-filter blend, `64 * 255`.
@@ -12,7 +11,8 @@
 #![allow(unsafe_code, clippy::inline_always)]
 
 use super::{EDGE_LINES, LUMA_REACH, LumaFilter, VvcLumaEdge};
-use crate::deblock::hevc::transpose;
+use crate::deblock::samples;
+use crate::deblock::samples::transpose;
 use crate::simd::{I16FilterLanes, I16x8Shuffles};
 
 /// Lines per call, one per lane.
@@ -21,6 +21,48 @@ const LANES: usize = 8;
 const POSITIONS: usize = 16;
 /// Lines per segment (each decides its own filter).
 const SEGMENT: usize = 4;
+
+/// Positions read on either side: the long filter needs p7..q7;
+/// the short filters need only p3..q3.
+#[inline(always)]
+fn reach(e: &VvcLumaEdge) -> usize {
+    if e.lengths.iter().any(|&n| n > 3) {
+        LUMA_REACH
+    } else {
+        SEGMENT
+    }
+}
+
+/// Reuse HEVC's partial-line access and transpose for each eight-position
+/// slab. Four-line calls touch only four lines, including at picture edges.
+#[inline(always)]
+fn slab(e: &VvcLumaEdge, start: usize) -> samples::Edge {
+    samples::Edge {
+        base: e.base + start * e.across - samples::REACH * e.across,
+        across: e.across,
+        along: e.along,
+        lines: SEGMENT,
+    }
+}
+
+#[inline(always)]
+fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge) -> [V; POSITIONS] {
+    let mut out = [V::splat(0); POSITIONS];
+    for start in (LUMA_REACH - reach(e)..LUMA_REACH + reach(e)).step_by(LANES) {
+        out[start..start + LANES].copy_from_slice(&samples::load::<V>(plane, &slab(e, start)));
+    }
+    out
+}
+
+#[inline(always)]
+fn store<V: I16x8Shuffles>(plane: &mut [u8], e: &VvcLumaEdge, values: &[V; POSITIONS]) {
+    for start in (LUMA_REACH - reach(e)..LUMA_REACH + reach(e)).step_by(LANES) {
+        let block = values[start..start + LANES]
+            .try_into()
+            .expect("eight positions");
+        samples::store(plane, &slab(e, start), block, (0, LANES));
+    }
+}
 
 /// Index of position `k` (p7 = 0 … q7 = 15) of line `line`, from the
 /// first line's p7 (`origin`): plain arithmetic, the range was checked once
@@ -40,23 +82,10 @@ fn checked_origin(plane: &[u8], e: &VvcLumaEdge) -> usize {
     origin
 }
 
-/// Positions each side of the edge that a call reads and may write: p7..q7
-/// when either side takes the long filter, else p3..q3 (the short filters'
-/// decisions read p3..q3 and they write at most p2..q2), which halves the
-/// loads, stores and transposes of an edge between two small blocks.
-#[inline(always)]
-fn reach(e: &VvcLumaEdge) -> usize {
-    if e.lengths.iter().any(|&n| n > 3) {
-        POSITIONS / 2
-    } else {
-        SEGMENT
-    }
-}
-
 /// Positions p7..q7 of the 8 lines, one vector per position (index `k` is
 /// position `k − 8`); positions beyond [`reach`] stay zero.
 #[inline(always)]
-fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge, origin: usize) -> [V; POSITIONS] {
+fn load_full<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge, origin: usize) -> [V; POSITIONS] {
     let mut out = [V::splat(0); POSITIONS];
     let reach = reach(e);
     let centre = POSITIONS / 2;
@@ -79,7 +108,7 @@ fn load<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge, origin: usize) -> [V; P
 /// Store positions p7..q7 (clamped to 8 bits) of the 8 lines, within
 /// [`reach`].
 #[inline(always)]
-fn store<V: I16x8Shuffles>(
+fn store_full<V: I16x8Shuffles>(
     plane: &mut [u8],
     e: &VvcLumaEdge,
     origin: usize,
@@ -119,10 +148,13 @@ fn mean<V: I16FilterLanes>(a: V, b: V) -> V {
 
 /// A side's flatness (`|s3 − s0|`, out to s7 on a side longer than 3).
 #[inline(always)]
-fn spread<V: I16FilterLanes>(side: &[V; 8], long: bool) -> V {
+fn spread<V: I16FilterLanes, const EXTENDED: bool>(side: &[V; 8], length: usize) -> V {
     let near = side[3].sub(side[0]).abs();
-    if !long {
+    if length <= 3 {
         return near;
+    }
+    if EXTENDED && length == 5 {
+        return mean(near, side[3].sub(side[5]).abs());
     }
     let far = side[4].sub(side[5]).sub(side[6]).add(side[7]).abs();
     mean(near.add(far), side[3].sub(side[7]).abs())
@@ -130,7 +162,7 @@ fn spread<V: I16FilterLanes>(side: &[V; 8], long: bool) -> V {
 
 /// Each segment's filter: [`super::LineTerms`] of every line on lanes,
 /// then the scalar [`super::decide`] on each segment's lines 0 and 3.
-fn decide<V: I16x8Shuffles + I16FilterLanes>(
+fn decide<V: I16x8Shuffles + I16FilterLanes, const LINES: usize, const EXTENDED: bool>(
     p: &[V; 8],
     q: &[V; 8],
     e: &VvcLumaEdge,
@@ -150,8 +182,8 @@ fn decide<V: I16x8Shuffles + I16FilterLanes>(
         dq,
         long_derivative(p, dp, long[0]).add(long_derivative(q, dq, long[1])),
         p[0].sub(q[0]).abs(),
-        spread(p, false).add(spread(q, false)),
-        spread(p, long[0]).add(spread(q, long[1])),
+        spread::<V, EXTENDED>(p, 3).add(spread::<V, EXTENDED>(q, 3)),
+        spread::<V, EXTENDED>(p, e.lengths[0]).add(spread::<V, EXTENDED>(q, e.lengths[1])),
     ]
     .map(|v| {
         let mut lanes = [0i16; LANES];
@@ -160,6 +192,9 @@ fn decide<V: I16x8Shuffles + I16FilterLanes>(
     });
     let [dp, dq, long_activity, step, spread, long_spread] = terms;
     std::array::from_fn(|segment| {
+        if segment * SEGMENT >= LINES {
+            return LumaFilter::None;
+        }
         let line = |offset: usize| {
             let l = segment * SEGMENT + offset;
             super::LineTerms {
@@ -211,12 +246,22 @@ fn times<V: I16FilterLanes>(v: V, k: i16) -> V {
 /// # Safety
 /// V's ISA is enabled (dispatch contract); every index is bounds checked.
 #[inline(always)]
-pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &VvcLumaEdge) {
-    let origin = checked_origin(plane, e);
-    let values = load::<V>(plane, e, origin);
+pub(super) unsafe fn luma<
+    V: I16x8Shuffles + I16FilterLanes,
+    const LINES: usize,
+    const EXTENDED: bool,
+>(
+    plane: &mut [u8],
+    e: &VvcLumaEdge,
+) {
+    let values = if LINES == LANES {
+        load_full::<V>(plane, e, checked_origin(plane, e))
+    } else {
+        load::<V>(plane, e)
+    };
     let p: [V; 8] = std::array::from_fn(|i| values[7 - i]);
     let q: [V; 8] = std::array::from_fn(|i| values[8 + i]);
-    let filters = decide(&p, &q, e);
+    let filters = decide::<V, LINES, EXTENDED>(&p, &q, e);
     if filters.iter().all(|f| matches!(f, LumaFilter::None)) {
         return;
     }
@@ -228,7 +273,7 @@ pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e
     };
     if filters.iter().any(|f| matches!(f, LumaFilter::Long)) {
         apply(
-            long(&p, &q, &values, e.tc, e.lengths),
+            long::<V, EXTENDED>(&p, &q, &values, e.tc, e.lengths),
             mask(&filters, |f| matches!(f, LumaFilter::Long)),
         );
     }
@@ -260,36 +305,61 @@ pub(super) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e
             }),
         );
     }
-    store(plane, e, origin, &out);
+    if LINES == LANES {
+        store_full(plane, e, checked_origin(plane, e), &out);
+    } else {
+        store(plane, e, &out);
+    }
 }
 
-/// §8.8.3.6.7: the long filter of `lengths` (3 or 7 per side).
+/// §8.8.3.6.7: the long filter of `lengths` (3, 5 or 7 per side).
 #[inline(always)]
-fn long<V: I16FilterLanes>(
+fn long<V: I16FilterLanes, const EXTENDED: bool>(
     p: &[V; 8],
     q: &[V; 8],
     values: &[V; POSITIONS],
     tc: i32,
     lengths: [usize; 2],
 ) -> [V; POSITIONS] {
-    let middle = if lengths == [7, 7] {
-        round(
+    let pair = if EXTENDED {
+        (lengths[0].max(lengths[1]), lengths[0].min(lengths[1]))
+    } else {
+        (lengths[0], lengths[1])
+    };
+    let middle = match pair {
+        (7, 7) => round(
             times(p[0].add(q[0]), 2)
                 .add(sum(&p[1..7]))
                 .add(sum(&q[1..7])),
             4,
-        )
-    } else {
-        let (large, small) = if lengths[0] == 7 { (p, q) } else { (q, p) };
-        round(
-            times(large[0].add(small[0]), 2)
-                .add(small[0])
-                .add(times(small[1].add(small[2]), 2))
-                .add(large[1])
-                .add(small[1])
-                .add(sum(&large[2..7])),
+        ),
+        (5, 5) if EXTENDED => round(
+            times(sum(&p[..3]).add(sum(&q[..3])), 2)
+                .add(p[3])
+                .add(q[3])
+                .add(p[4])
+                .add(q[4]),
             4,
-        )
+        ),
+        (7, 5) if EXTENDED => round(
+            times(sum(&p[..2]).add(sum(&q[..2])), 2)
+                .add(sum(&p[2..6]))
+                .add(sum(&q[2..6])),
+            4,
+        ),
+        (5, 3) if EXTENDED => round(sum(&p[..4]).add(sum(&q[..4])), 3),
+        _ => {
+            let (large, small) = if lengths[0] == 7 { (p, q) } else { (q, p) };
+            round(
+                times(large[0].add(small[0]), 2)
+                    .add(small[0])
+                    .add(times(small[1].add(small[2]), 2))
+                    .add(large[1])
+                    .add(small[1])
+                    .add(sum(&large[2..7])),
+                4,
+            )
+        }
     };
     let mut out = *values;
     for (which, side) in [p, q].into_iter().enumerate() {
@@ -297,6 +367,8 @@ fn long<V: I16FilterLanes>(
         let far = round(side[length - 1].add(side[length]), 1);
         let (weights, limits): (&[i16], &[i32]) = if length == 7 {
             (&[59, 50, 41, 32, 23, 14, 5], &[6, 5, 4, 3, 2, 1, 1])
+        } else if EXTENDED && length == 5 {
+            (&[58, 45, 32, 19, 6], &[6, 5, 4, 3, 2])
         } else {
             (&[53, 32, 11], &[6, 4, 2])
         };

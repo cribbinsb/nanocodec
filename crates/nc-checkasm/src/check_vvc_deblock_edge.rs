@@ -48,20 +48,42 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         }
                     }
                     let at = if vertical { (EDGE, 4) } else { (4, EDGE) };
-                    for lengths in [[3, 3], [3, 7], [7, 3], [7, 7]] {
-                        let run = |dsp: &Dsp| {
-                            let mut out = plane.clone();
-                            let mut view = PlaneViewMut::new(&mut out, STRIDE, WIDTH, HEIGHT)
-                                .expect("check plane");
-                            dsp.vvc_deblock_luma_edge(&mut view, at, vertical, beta, tc, lengths);
-                            out
-                        };
-                        report.cases += 1;
-                        if run(candidate) != run(reference) {
-                            report.failures.push(format!(
-                                "{} vvc_deblock_luma_edge beta={beta} tc={tc} lengths={lengths:?} shapes={shapes:?} vertical={vertical}",
+                    for lengths in [
+                        [1, 1],
+                        [2, 2],
+                        [3, 3],
+                        [3, 5],
+                        [3, 7],
+                        [5, 3],
+                        [5, 5],
+                        [5, 7],
+                        [7, 3],
+                        [7, 5],
+                        [7, 7],
+                    ] {
+                        for lines in [4, 8] {
+                            let run = |dsp: &Dsp| {
+                                let mut out = plane.clone();
+                                let mut view = PlaneViewMut::new(&mut out, STRIDE, WIDTH, HEIGHT)
+                                    .expect("check plane");
+                                if lines == 8 {
+                                    dsp.vvc_deblock_luma_edge(
+                                        &mut view, at, vertical, beta, tc, lengths,
+                                    );
+                                } else {
+                                    dsp.vvc_deblock_luma_segment(
+                                        &mut view, at, vertical, beta, tc, lengths,
+                                    );
+                                }
+                                out
+                            };
+                            report.cases += 1;
+                            if run(candidate) != run(reference) {
+                                report.failures.push(format!(
+                                "{} vvc_deblock_luma_edge beta={beta} tc={tc} lengths={lengths:?} shapes={shapes:?} vertical={vertical} lines={lines}",
                                 candidate.isa()
                             ));
+                            }
                         }
                     }
                 }

@@ -188,15 +188,16 @@ def translate(lines: list[str], rust_name: str, size: int, nonzero: int | None =
     return "\n".join(head + body + ["}"])
 
 
-def forward64_low32_specialization(full: str) -> str:
+def forward_low_half_specialization(full: str, size: int) -> str:
     """Share the full graph, explicitly pruning dependencies of discarded outputs.
 
     LLVM does not reliably remove these operations from aliased scratch arrays.
     Reverse liveness must track each assignment, not merely each array slot:
     output/step alternate roles between stages.
     """
+    keep = size // 2
     assignments = list(re.finditer(r"((?:output|step)\[\d+\])\s*=\s*(.*?);", full, re.S))
-    live = {f"output[{i}]" for i in range(32)}
+    live = {f"output[{i}]" for i in range(keep)}
     dead = []
     for match in reversed(assignments):
         if match[1] in live:
@@ -213,23 +214,25 @@ def forward64_low32_specialization(full: str) -> str:
             groups.append((start, end))
     for start, end in reversed(groups):
         statements = full[start:end].replace("\n", "\n    ")
-        full = full[:start] + "if !LOW32 {\n        " + statements + "\n    }" + full[end:]
-    full = full.replace("pub(crate) fn fdct64<V: super::forward_lanes::ForwardLanes>(",
-                        "fn fdct64_impl<V: super::forward_lanes::ForwardLanes, const LOW32: bool>(", 1)
+        full = full[:start] + f"if !LOW{keep} {{\n        " + statements + "\n    }" + full[end:]
+    full = full.replace(f"pub(crate) fn fdct{size}<V: super::forward_lanes::ForwardLanes>(",
+                        f"fn fdct{size}_impl<V: super::forward_lanes::ForwardLanes, const LOW{keep}: bool>(", 1)
     wrappers = []
     for name, low, description in [
-        ("fdct64", "false", "Full 64-point graph retained as the scalar/reference implementation."),
-        ("fdct64_low32", "true", "Exact low32 outputs; entries32..63 are scratch and must not be consumed."),
+        (f"fdct{size}", "false", f"Full {size}-point graph retained as the scalar/reference implementation."),
+        (f"fdct{size}_low{keep}", "true", f"Exact low{keep} outputs; entries{keep}..{size-1} are scratch and must not be consumed."),
     ]:
+        if size == 32 and low == "true":
+            wrappers.append('#[cfg(any(target_arch = "x86_64", all(target_arch = "wasm32", target_feature = "simd128")))]')
         wrappers.append(f"""/// {description}
 #[inline(always)]
 pub(crate) fn {name}<V: super::forward_lanes::ForwardLanes>(
-    input: &[V; 64],
-    output: &mut [V; 64],
+    input: &[V; {size}],
+    output: &mut [V; {size}],
     cospi: &[i32; 64],
     cos_bit: u32,
 ) {{
-    fdct64_impl::<V, {low}>(input, output, cospi, cos_bit);
+    fdct{size}_impl::<V, {low}>(input, output, cospi, cos_bit);
 }}
 """)
     return "\n".join(wrappers) + "\n" + full
@@ -253,8 +256,8 @@ def main() -> None:
     for source, c_name, rust_name, size in FUNCTIONS:
         text = (libaom / source).read_text()
         translated = translate(function_body(text, c_name), rust_name, size)
-        if rust_name == "fdct64":
-            translated = forward64_low32_specialization(translated)
+        if rust_name in ("fdct32", "fdct64"):
+            translated = forward_low_half_specialization(translated, size)
         parts.append(translated)
         parts.append("")
     inverse = (libaom / "av1/common/av1_inv_txfm1d.c").read_text()
