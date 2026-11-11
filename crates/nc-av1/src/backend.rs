@@ -683,10 +683,12 @@ impl CodecBackend for Av1Backend {
         ("av1.inter_intra_search", 1.0),
         // The engine chroma policy (`chroma_policy.rs`, at `chroma.offset`
         // -1) in place of `av1.chroma_delta_q` -32 and its noise / key
-        // adaptations. J_real (k 0.1, dCPU 0) staged TRAIN BETTER -0.4%
-        // (PSNR-YUV +2.9%, NEG -2.1%, MS-SSIM -1.9%), no guard, pulse +0.11
-        // dB; VAL BETTER -1.8% at val-proxy-5, pulse -0.01 dB; x86
-        // instructions +0.84% (crowd 720p CBR 600). Long GOP (900 f, one
+        // adaptations. J_real (k 0.1, dCPU 0.84 = x86 instructions, crowd
+        // 720p CBR 600), on this Default with the P-frame intra search:
+        // staged TRAIN BETTER -0.0% (quality -0.2% full / -0.1% low), no
+        // guard, pulse +0.09 dB; VAL BETTER -1.4% at val-proxy-5. Before the
+        // P-frame intra search (dCPU 0): TRAIN -0.4% (PSNR-YUV +2.9%, NEG
+        // -2.1%, MS-SSIM -1.9%), VAL -1.8%. Long GOP (900 f, one
         // key, CBR 300): chirla Y 37.58 -> 37.79 (every third +0.21),
         // pan_bdd 30.98 -> 31.01; chroma 0.5-1 dB lower.
         ("chroma.policy", 1.0),

@@ -262,7 +262,7 @@ real cost check only where it matters.
   - *Status:* `chroma.policy` (engine default 0) switches it on, at
     `chroma.offset` -1 (1 QP finer than the curve above at every rate, which
     measured better than 0 in every codec). **AV1 Default uses it**
-    (`DEFAULT_PARAMS`; TRAIN J_real -0.4%, VAL -1.8%). The other codecs keep
+    (`DEFAULT_PARAMS`; TRAIN J_real -0.0%, VAL -1.4%). The other codecs keep
     their own chroma settings for now: every one of them codes chroma finer
     than its reference encoder (0.2-3 dB more chroma PSNR over luma at 720p
     CBR 600) because J_real's PSNR-YUV term (6:1:1) rewards cheap chroma, and
