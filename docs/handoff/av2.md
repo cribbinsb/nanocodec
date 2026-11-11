@@ -227,6 +227,39 @@ Long GOP (one key, 600 f, Y / YUV per 200 f): long_crowd_mot20_02 Y
 Probe (6 clips incl. airport and bc1, 60 f): -12 over 120-180 -0.7%,
 over 140-200 -0.7%, -8 -0.6%.
 
+### Luma give-back (2026-11-11)
+
+Where AV2 Default stood at 136afa50 (paired J_real vs our AV1 Default,
+quality only, GPU metrics, `work/av2-ahead/vsav1.py`): proxy-6 -4.0%,
+val-proxy-5 -5.5%, the 11 adopt clips -4.7% (pan_bdd_00cef86b the only
+loss, +0.8). Jetson jperf cycles of the two chroma steps together (61 f,
+CBR 300): crowd -5.2%, bodycam_bc1 -7.0%, static_cam22 -1.6%.
+
+The chroma steps cost luma (MS-SSIM, worst-1% Y). The AV2 Default now
+also takes P-frame luma rounding 36/128 (`av2.inter_rounding_q7`; chroma
+delta 12 keeps chroma at 48) and `av2.lambda_per_step_squared` 0.125
+(was 0.135); Fast pins both back. Screen vs head 136afa50 (J_real k 0.1,
+`screens/ad-lamrnd.log`):
+
+| stage | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | w1% Y | notes |
+|---|---|---|---|---|---|---|
+| proxy-6 | -0.3% | -0.1% | +0.0% | -0.8% | -0.3% | |
+| val-proxy-5 | +0.1%, static guard +4.3 / +3.2 | +0.7% | +0.1% | -0.5% | -0.7% | homes390 only |
+| TRAIN 18 | **-0.7% BETTER** | -0.4% | -0.3% | -1.0% | -1.0% | no guard |
+| VAL 11 | **-0.2% BETTER** | +0.2% | -0.1% | -0.6% | -0.4% | no guard; homes390 +4.3, pan_jaad_0101 +2.1 |
+
+static_otw_homes390 (the guard at val-proxy-5) checked frame by frame
+(`work/av2-ahead/worstframes.py`, 150 f, CBR 150 / 300): its worst frames
+are the frames right after the key and are identical (28.25-28.50 dB at
+150, 30.71-31.05 at 300); 30-frame means move -0.2..+0.3 dB. Nothing
+visibly wrong. The loss is rate: on this nearly static clip the finer
+rounding makes the tiny P frames bigger (luma rounding 36 alone overshot
+the 150 kbps rung by 10%, 180 vs 163 kbps). x86 callgrind 31 f CBR 600:
+crowd -0.3%, bodycam +0.1%, static +0.5%. Long GOP (one key, 600 f, Y per
+200 f): long_crowd_mot20_02 +0.06/+0.06/+0.07; long_static_chirla
+-0.16/-0.04/-0.10 at 1.3% fewer bits (153 vs 155 kbps). No drift.
+Probes (6 clips, 60 f): `av2.chroma_weight_adapt` 0.5 +0.2%.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate

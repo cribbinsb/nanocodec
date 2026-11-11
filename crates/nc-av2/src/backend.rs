@@ -723,6 +723,10 @@ impl CodecBackend for Av2Backend {
     /// docs/handoff/av2.md "Chroma rounding and speed arms". Coarse frames
     /// then code chroma finer still (`av2.chroma_delta_q_coarse` -12,
     /// ramped in from qindex 120 to 180): `J_real` TRAIN and VAL -1.2%.
+    /// Luma then takes some of it back: P-frame luma rounding 36/128
+    /// (chroma stays at 48: delta 12) and λ 0.125 per squared step (was
+    /// 0.135): TRAIN -0.7%, VAL -0.2% (MS-SSIM -1.0% / -0.6%), x86
+    /// instructions about +0.1% (docs/handoff/av2.md "Luma give-back").
     ///
     /// Trellis quantisation of P frames' coded blocks (`quant.*`,
     /// `docs/handoff/trellis.md`): λ×1, one survivor, chroma at 0.25, key
@@ -760,7 +764,9 @@ impl CodecBackend for Av2Backend {
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         ("decision.exact_rank_margin", 1.1),
         ("decision.refine_cheap_vector", 0.0),
-        ("av2.inter_chroma_rounding_delta_q7", 16.0),
+        ("av2.inter_rounding_q7", 36.0),
+        ("av2.inter_chroma_rounding_delta_q7", 12.0),
+        ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),

@@ -45,3 +45,7 @@ av2.inter_chroma_rounding_delta_q7 = 0
 # The Default's qindex-ramped finer chroma (av2.chroma_delta_q_coarse -12)
 # is a Default quality arm, not screened on Fast.
 av2.chroma_delta_q_coarse = 0
+# The Default's luma give-back (P rounding 36/128, lambda 0.125 per squared
+# step) is a Default quality arm, not screened on Fast.
+av2.inter_rounding_q7 = 32
+av2.lambda_per_step_squared = 0.135
