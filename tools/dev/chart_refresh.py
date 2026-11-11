@@ -245,14 +245,22 @@ class Refresh:
         parts = 1 if self.args.dry_run else self.measure_parts()  # needs the build
         for index in range(1, parts + 1):
             part = ["--part", f"{index}/{parts}"] if parts > 1 else []
+            # The parts are already sized to the budget (measure_parts); measure's own
+            # 30-minute check prices at the slots free at that instant, so it would refuse a
+            # part whenever the machine got busier after sizing. It guards hand-run jobs.
             self.run(["python3", "-m", "nceval.chart", "measure", *self.chart_args(),
                       "--points", ",".join(self.targets), "--workers", str(self.args.workers),
-                      *part], "measure.log", REPO / "eval", scope=True)
+                      "--over-budget", *part], "measure.log", REPO / "eval", scope=True)
 
     def measure_parts(self) -> int:
-        """How many class-balanced clip parts keep each measure under the budget."""
+        """How many class-balanced clip parts keep each measure under the budget.
+
+        Priced at this process's slot share (what one measure process may hold), not at
+        the slots free at this instant, so the part count does not swing with the
+        machine's momentary load."""
         sys.path.insert(0, str(REPO / "eval"))
         from nceval.budget import MAX_MINUTES, estimate_minutes
+        from nceval.slots import owner_share
         from nceval.chart import chart_clips, chart_families
         from nceval.config import load_paths
         from nceval.gatepolicy import GatePolicy
@@ -265,7 +273,8 @@ class Refresh:
                                   binaries, presets)
         runner = Runner(load_paths(), GatePolicy.FULL, self.args.workers, over_budget=True)
         minutes = estimate_minutes(runner.price(runner.points(families, chart_clips(None),
-                                                              DEFAULT_FRAMES, None)))
+                                                              DEFAULT_FRAMES, None)),
+                                   slots=owner_share())
         return max(1, math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
 
     def time_x86(self) -> None:
