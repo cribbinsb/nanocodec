@@ -23,6 +23,9 @@ vvc.pre_transform_zero_scale = 3
 # Key frames: full RD for the 2 cheapest directions by the proxy (third
 # round below); chroma derived from luma (no chroma direction RD).
 vvc.rd_candidates = 2
+# The Default's key-picture chroma search (vvc.chroma_search 1, inter 0)
+# stays off: staged J_real (k 0.6) TRAIN WORSE, +0.1% (quality -0.3% /
+# -0.4%; x86 +0.8%, key +17%; Jetson instructions +1.9% / +1.0%).
 vvc.chroma_search = 0
 # HEVC Fast's sub-pel seed gate. Its move biases (1.1) fail the pan class
 # guard (with the refinement off: proxy-6 pan_jaad_0223 +5.8%) and stay at
@@ -38,8 +41,10 @@ vvc.sao_search_interval = 8
 # Trellis quantisation is a Default quality arm (87ae906c); Fast keeps the
 # plain quantiser, as HEVC and VP9 Fast (and as screened above).
 quant.trellis = 0
-# Intra sub-partitions are a Default quality arm (key pictures +26.6% x86
-# instructions); not screened for Fast.
+# Intra sub-partitions (8x8 to 32x32) are a Default quality arm: on Fast's
+# cheaper key search they double key-picture instructions (x86 tune cost
+# +5.1%; Jetson +3.7% / +2.9%) for J_real quality -1.0% (proxy-6, k 0.6:
+# J +2.1%, stopped).
 vvc.isp = 0
 # The adaptive loop filter is a Default quality arm (APS filters, +16.5%
 # weighted CPU); not screened for Fast.
@@ -67,9 +72,13 @@ decision.exact_rank_margin = 1.0
 # Fast keeps Default's start-up QP cadence and cadence motion gate: proxy-6
 # J_real (k 0.6) vs both off BETTER -3.4% (crowd -5.1%, static -5.8%, pan
 # -2.8%, bodycam -0.5%), no guard, pulse -0.13 dB; CPU-neutral (coarser leaves).
-# The Default's directional P-frame intra estimate stays off (not screened
-# at k 0.6; docs/handoff/vvc.md).
+# The Default's directional P-frame intra estimate stays off: Fast codes
+# P-picture intra CUs DC only, so the fallback takes inter (proxy-4 J_real
+# quality 0.0% at +0.1% CPU; docs/handoff/vvc.md).
 decision.intra_directional = 0
-# 64-point transform units stay off in Fast until their CPU is measured
-# against the Fast bars (Default turned them on, 2026-11-11, res-indep).
+# 64-point transform units (the Default's vvc.tx64 1) stay off: staged
+# J_real (k 0.6, dCPU -3.0%: x86 tune cost -3.0%; Jetson instructions -5.4%
+# / -7.9% crowd / bodycam, CBR 300) TRAIN BETTER, -2.4% (full -0.4%, low
+# -0.8%), but VAL proxy-5 (full gate) WORSE, +1.7%: bodycam_airport +18.3% /
+# +19.3% (class guard). The Default loses the same clip (+15.3% / +13.8%).
 vvc.tx64 = 0

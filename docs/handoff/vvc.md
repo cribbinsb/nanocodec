@@ -5,6 +5,25 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## fast-catchup (2026-11-11): tonight's Default arms screened for vvc-fast
+
+Each lever alone on top of `vvc-fast`, staged J_real at k 0.6 (worktree
+`fast-catchup`, logs `~/nanocodec-data/work/fast-catchup/logs`; x86 tune cost,
+Jetson jperf instructions crowd_mot17_09 / bodycam_bc1 720p CBR 300 150 f):
+
+| lever | x86 | Jetson | J_real | result |
+|---|---:|---:|---|---|
+| `vvc.tx64` 1 | -3.0% | -5.4% / -7.9% | TRAIN BETTER -2.4% (quality -0.4% / -0.8%); VAL proxy-5 WORSE +1.7%, bodycam_airport +18.3% / +19.3% (guard) | off |
+| `vvc.isp` 1 (8x8-32x32) | +5.1% (key +104%) | +3.7% / +2.9% | proxy-6 +2.1% (quality -1.0%) | off |
+| `vvc.chroma_search` 1, inter 0 | +0.8% (key +17%) | +1.9% / +1.0% | TRAIN WORSE +0.1% (quality -0.3% / -0.4%) | off |
+| `decision.intra_directional` 1 | +0.1% | +0.5% / +1.7% | proxy-4 +0.1%, quality 0.0% (DC-only P intra) | off |
+
+**The Default's tx64 has the same hole:** Default tx64 1 vs 0 on bodycam_airport alone (k 0.1,
+full gate): J_real +14.5% (full +15.3%, low +13.8%; PSNR-YUV +20.2%, VMAF v1 +15.0%, worst-1%
+NEG +3.1%), three guards. The Default adoption (res-indep) was screened on TRAIN only. Likely
+the AV1 story (deebb63a): a 64-point transform cannot follow rate control's coarse steps on a
+starved high-motion clip; worth a ceiling split like AV1's before tx64 goes anywhere else.
+
 ## vvc-tx64 (2026-11-10): 64-point transform units (`vvc.tx64`, landed off)
 
 Worktree `~/nanocodec-data/worktrees/vvc-tx64`, evidence `~/nanocodec-data/work/vvc-tx64/`

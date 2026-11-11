@@ -105,6 +105,13 @@ planner has separate the two. The remaining lead is what the planner does
 not price: four children reuse no vector of their parent, so each would pay
 a NEWMV in real coding, while the leaf cost assumes the cheapest reuse.
 
+On AV2 Fast (fast-catchup, k 0.6, 36765963 vs its parent, both `av2-fast`):
+staged TRAIN **WORSE, J_real +0.3%** (quality -0.1% full / -0.3% low, no
+guard); the cost is CPU, not quality: x86 tune cost +0.8% (fixed QP; the
+-0.5% above was CBR 600), Jetson instructions +1.1% / +1.9%, cycles +0.5% /
++1.0% (crowd / bodycam, CBR 300). A marginal loss, so it stays on (one
+backend path); if AV2 Fast needs the CPU back, gate it per preset.
+
 ## Diagnosis (2026-11-08)
 
 Mark reported AV2 "comically bad" in the demo. There was no drift and no rate
