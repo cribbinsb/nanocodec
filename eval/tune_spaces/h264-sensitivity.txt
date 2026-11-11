@@ -1,4 +1,4 @@
-# H.264 Default sensitivity candidates (nceval.tune_pool sensitivity).
+# H.264 sensitivity candidates (every H.264 preset) (nceval.tune_pool sensitivity).
 decision.intra_gate_variance
 decision.subpel_move_bias
 decision.exact_rank_margin

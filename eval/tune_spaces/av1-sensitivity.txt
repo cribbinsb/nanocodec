@@ -1,4 +1,4 @@
-# AV1 Fast sensitivity candidates (nceval.tune_pool sensitivity): the 15 levers
+# AV1 sensitivity candidates (nceval.tune_pool sensitivity; every AV1 preset): the 15 levers
 # of av1-fast.txt and 15 more that today's screens or the preset touch.
 decision.codec_subpel_seed_lambdas
 decision.exact_rank_margin
@@ -20,7 +20,7 @@ av1.pre_tx_skip_score
 av1.transform_rd_gain_scale
 av1.transform_rd_rate_scale
 av1.lambda_per_step_squared
-av1.intra_rate_scale
+rate.cadence_scale
 av1.skip_bias_pct
 av1.skip_bias_energy
 av1.chroma_skip_sad_num int

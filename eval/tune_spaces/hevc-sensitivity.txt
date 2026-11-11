@@ -1,4 +1,4 @@
-# HEVC Faster sensitivity candidates (nceval.tune_pool sensitivity).
+# HEVC sensitivity candidates (every HEVC preset) (nceval.tune_pool sensitivity).
 decision.codec_subpel_seed_lambdas
 decision.exact_rank_margin
 decision.subpel_move_bias

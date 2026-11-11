@@ -58,7 +58,7 @@ python3 -m nceval.tune agree --studies X-a,X-b        # two --half a/b studies o
 The presets were tuned one lever at a time, so they are unlikely to be a
 local optimum, and 40 trials over 15 guessed parameters settle nothing:
 
-1. `tune sensitivity --space tune_spaces/<preset>-sensitivity.txt`: ~30
+1. `tune sensitivity --space tune_spaces/<codec>-sensitivity.txt`: ~30
    candidates, two values each side of the preset, one at a time, single-point
    J on the first 16 trial clips plus x86 CPU. Writes
    `$NC_DATA_ROOT/tuning/sens-<codec>-<preset>-<rotation>/{sensitivity.md,
@@ -67,11 +67,15 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
 2. `tune search --space .../space.txt --cpu-max 1.01` (maximise J at equal
    speed) and `--cpu-max 0.90` (a faster point), 150 trials each, multivariate
    TPE; finalists (J < 0, feasible) through single-point L3 with the overfit gap.
-3. `tools/dev/tune_overnight.sh COMMIT [ROTATION [TRIALS]]` runs 1-2 for AV1
-   Fast, H.264 Default (k 0.1) and HEVC Faster in turn, unattended and
-   resumable; log `$NC_DATA_ROOT/tuning/overnight-<rotation>.log`. At today's
-   load a sensitivity sweep is ~2-3 h and a 150-trial study ~9 h, so one night
-   covers AV1 Fast's sweep and its equal-speed study; the rest follows.
+3. `tools/dev/tune_overnight.sh COMMIT [ROTATION [TRIALS]]` runs 1-2 (equal CPU
+   only, 120 trials) unattended for a queue of presets, two at a time:
+   AV1 Fast, HEVC Faster, H.264 Default, AV1 Default, HEVC Default, AV1
+   Faster, H.264 Faster, AV2 Default, VP9 Default (owner's order,
+   2026-11-11). Every codec's space includes `rate.cadence_scale` (layer
+   cadence was just re-tuned). Resumable; logs
+   `$NC_DATA_ROOT/tuning/overnight-<rotation>*.log`. Finalists that pass L3
+   with a clear gain are landed by hand (guards as guidance), the overfit gap
+   in the commit.
 
 ### Measurements behind the design (2026-11-11)
 
