@@ -6,6 +6,8 @@ next steps, gotchas, and where its worktree/build dir is.
 
 Latest continuation and experiment state: [overnight.md](overnight.md).
 
+Quality under packet loss (closed-loop simulator `nceval.losssim`, `nanocodec session`, LTR / key recovery, start-up through loss): [loss-resilience.md](loss-resilience.md).
+
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
 
 H.264 Fastest preset (CAVLC writer, 16x16-only and DC-only P-intra levers, bundles against x264 ultrafast): [h264-fastest.md](h264-fastest.md).

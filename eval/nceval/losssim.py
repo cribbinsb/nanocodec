@@ -291,7 +291,7 @@ def matrix_jobs(clips: list[Clip]) -> list[tuple[RunConfig, Clip]]:
 STARTUP_LOSSES = ("burst2", "burst5", "burst10")
 STARTUP_KBPS = (350, 1000)
 STARTUP_CODECS = ("h264", "hevc", "av1")
-STARTUP_SEEDS = (1, 2, 3, 4)
+STARTUP_SEEDS = (1, 2, 3)
 STARTUP_FRAMES = 60
 #: Mitigation (a), a smaller key: every key (the first and those answering
 #: a loss) at most this share of the 1 s buffer, and the first key without
@@ -495,6 +495,8 @@ def startup_table(entries: list[dict]) -> str:
     groups: dict[tuple, list[dict]] = {}
     for e in entries:
         c = e["config"]
+        if c["seed"] not in STARTUP_SEEDS:
+            continue
         arm = next((name for name, (params, rtx) in STARTUP_ARMS.items()
                     if tuple(params) == tuple(c["params"]) and rtx == c["rtx"]), "?")
         groups.setdefault((c["codec"], c["kbps"], c["loss"], arm), []).append(e)

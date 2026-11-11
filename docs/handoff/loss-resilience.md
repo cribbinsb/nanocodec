@@ -1,0 +1,254 @@
+# Loss resilience: closed-loop packet-loss simulator (2026-11-11)
+
+Owner request: measure quality under packet loss with our encoder, our
+decoder and receiver feedback in a closed loop; check the resilience
+mechanisms (`docs/ARCHITECTURE.md` §6: no slices, a frame arrives whole or
+not at all, temporal layers, LTR + feedback, key on request) and fix what
+is broken. Worktree `~/nanocodec-data/worktrees/loss-sim`, target dir
+`~/nanocodec-data/targets/loss-sim`, results
+`~/nanocodec-data/work/losssim/{matrix,ltr,startup}.jsonl`.
+
+## The simulator
+
+```
+python3 -m nceval.losssim run --codec h264 [--preset default|fast] [--clips a,b]
+    [--kbps 600] [--loss burst5] [--feedback-delay-ms 50] [--feedback-loss same]
+    [--ltr 15] [--layers 1|2|3] [--rtx 3] [--seed 1] [--frames 150]
+    [--receiver transport|bitstream] [--param name=value]... [--no-metrics]
+python3 -m nceval.losssim matrix | ltr | startup     (studies, resumable)
+python3 -m nceval.losssim table matrix|ltr|startup   (Markdown tables)
+```
+
+- **`nanocodec session`** (`crates/nc-cli/src/session.rs`): the encoder and
+  our decoder in one process, stepped over stdin/stdout (`ack N`, `loss N`,
+  `encode`, `receive N 0|1`, `show`). The receiver's screen (one picture per
+  input frame: the last good picture while frozen) streams through a pipe
+  into the GPU metrics (PSNR-YUV, VMAF v1, MS-SSIM on every frame). No YUV
+  file is written.
+- **Network** (`eval/nceval/lossnet.py`): ≤ 1200-byte RTP payloads, 48
+  header bytes per packet counted in the wire rate (RTP 12, dependency
+  descriptor 8, UDP 8, IPv4 20); a frame with any lost packet is lost (whole
+  frames only, no partial concealment: Mark, most inter frames are one
+  packet). Loss models, seeded: `bernoulli:R`, Gilbert-Elliott `ge:R:B`
+  (mean rate R, mean burst B packets; Bad loses all, Good none, the
+  simplified Gilbert model of ITU-T G.1050 / 3GPP MTSI test conditions),
+  `trace:FILE`; presets `burst2/5/10` = `ge:0.02:2`, `ge:0.05:3`,
+  `ge:0.10:4`, `uniform2/5/10`.
+- **Loop** (`eval/nceval/lossloop.py`): feedback travels one round trip
+  (2 × one-way delay) and is lost by its own model (default: the forward
+  one). The receiver acknowledges every good frame, reports every lost
+  frame, and repeats its newest loss report every round trip while frozen.
+  Optional NACK + RTX: each round costs an RTT, request and resent packets
+  can be lost again, the jitter buffer holds later frames meanwhile, and a
+  frame is given up (and reported) after `--rtx` rounds.
+- **Receiver**: `transport` (default) decodes a frame only if it holds
+  every frame it references (`FrameMetadata::references`, the dependency
+  signal a transport carries, like the AV1 RTP Dependency Descriptor);
+  `bitstream` hands every arrived frame to the decoder. Every decoded frame
+  is hash-checked against the encoder's reconstruction (`good` /
+  `mismatch`).
+- Statistics per run: frozen frames, stalls (longest, mean, p95), recovery
+  time per loss event, time to first picture and to first good-quality
+  picture (VMAF within 6 points, or PSNR-Y within 2 dB for PSNR-only
+  runs, of the run's settled median), keys sent in
+  response, recovery frames, recovery kbps (their bytes above a median
+  inter frame), packets per frame (inter vs key), payload / wire kbps.
+
+## What was broken, and the fixes
+
+1. **HEVC decoder decoded garbage after a loss.** A missing reference of
+   the slice's RPS was replaced by a generated mid-grey picture (§8.3.3,
+   which is only for the skipped leading pictures of a CRA/BLA) and the
+   picture decoded from it. Now `DecodeError::MissingReference` (new,
+   `nc-common`): the RPS marking still applies, nothing is output, the
+   caller keeps the last good picture. Test
+   `frames_after_a_loss_are_refused_until_recovery` (nc-hevc, nc-h264).
+2. **H.264** already inferred "non-existing" frames for `frame_num` gaps;
+   predicting from one now returns `MissingReference` (was a generic
+   `Malformed`), so a player can tell a loss from a corrupt stream.
+3. **Key-frame storms with delayed / repeated feedback.**
+   `Encoder::report_loss` acted on every report: a burst of N lost frames,
+   or a receiver repeating its report while the repair was in flight, cost
+   N keys (or N recovery frames). Now a report of a frame older than the
+   last key or recovery frame is ignored (that frame already repairs it;
+   `feedback.rs`, C API test `stale_loss_reports_need_no_second_key`).
+4. **No dependency signal.** AV1, VP9 and AV2 headers carry no frame
+   numbers (`frame_id_numbers_present_flag` 0), so their decoders cannot
+   know a reference was lost and decode garbage. New
+   `FrameMetadata::references`: the coded frames each frame predicts from,
+   what a transport carries as its dependency descriptor (WebRTC's AV1 /
+   VP9 practice). The session's `transport` receiver uses it for every
+   codec; with it no codec ever showed a mismatching frame (below).
+
+Not fixed (receivers must use the dependency signal; possible encoder
+work, measured below):
+
+- **Bitstream-only detection is incomplete even for H.264/HEVC.** A lost
+  IDR: the next P picture restarts `frame_num` / POC and can name the
+  previous IDR's picture, which the receiver still holds. H.264 with LTR:
+  a lost long-term mark (MMCO 6) leaves the old long-term picture under
+  `LongTermFrameIdx` 0, and frames that predict from the new mark through
+  it decode from the old one. Fix would be deferred marking (keep the mark
+  short-term, convert it with MMCO 3 at the next T0 frame), so a lost mark
+  becomes a "non-existing" frame.
+- **One LTR slot.** A new mark replaces the acknowledged LTR, so for one
+  round trip after every mark a loss can only be repaired by a key (see
+  the LTR-interval sweep). Two alternating LTR slots would remove that
+  window (flat and L1T2 have a spare slot; L1T3 does not).
+
+## Mechanism checks (`python3 -m nceval.losssim checks`)
+
+Per codec (H.264, HEVC, AV1, VP9, AV2; Default; 3 clips, 150 frames,
+600 kbps at 720p30, burst5), four scenarios: LTR 15 + 50 ms one-way; key
+only; L1T3 fixed + LTR + 25 ms; LTR + 150 ms one-way with 20% feedback
+loss. Results `work/losssim/checks.json`. All pass:
+
+- (a) LTR recovery frames follow reported losses (H.264 11, HEVC 11, AV1
+  9, VP9 10, AV2 9 in the LTR scenario) and every one that arrived decoded
+  bit-exactly from the acknowledged LTR.
+- (b) Without LTR every repair is a key frame (0 inter recoveries).
+- (c) With three layers, 5-9 top-layer losses per codec were reported and
+  none caused a key or recovery frame.
+- (d) 0 mismatching frames anywhere with the transport receiver (also 0 in
+  all 450 matrix runs and 108 key-cap runs).
+- (e) 1.2-1.9 repairs per loss event (a repair can itself be lost); the
+  longest freeze stayed within 2 round trips + 3 frames except where the
+  repair key was lost too (375 ms at 100 ms RTT). With 300 ms RTT and 20%
+  feedback loss: 709 ms worst, no storms.
+
+Bitstream-only receiver (`--receiver bitstream`, burst5, 3 clips, LTR on /
+off): HEVC 0 / 2 mismatching frames (lost IDR), H.264 9 / 2 (lost LTR
+mark, lost IDR), AV1 14 / 9, VP9 8 / 5, AV2 4 / 10 (no frame numbers; the
+rest of their undecodable frames errored). So the dependency signal is
+required for every codec; the browser player must carry it too.
+
+## Matrix (`python3 -m nceval.losssim matrix`, 450 runs)
+
+Every codec's Default and Fast, flat; loss none / burst2 / burst5 /
+uniform5; one-way delay 25 / 100 ms (RTT 50 / 200); LTR 15 vs off; plus
+L1T3 on burst5 / 25 ms. 3 pool clips (external_nyc_crowd_720p,
+fit_pan_jaad_0127, fit_lowlight_police), 150 frames, 600 kbps (720p30
+reference rate), seed 1, feedback lost at the forward model's rate.
+Full tables: `python3 -m nceval.losssim table matrix`.
+
+All codecs and both presets pooled (30 runs per row):
+
+| loss | RTT ms | LTR | PSNR-YUV | VMAF v1 | MS-SSIM | frozen % | recovery ms | longest stall ms | resp. keys | recovery frames | recovery kbps |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 50 | off | 34.55 | 76.5 | 0.9581 | 0.0 | – | 0 | 0.0 | 0.0 | 0 |
+| burst2 | 50 | off | 33.32 | 71.6 | 0.9470 | 3.2 | 127 | 157 | 2.4 | 0.0 | 64 |
+| burst2 | 50 | 15 | 33.80 | 73.7 | 0.9520 | 3.0 | 107 | 122 | 0.7 | 1.6 | 30 |
+| burst2 | 200 | off | 33.29 | 71.9 | 0.9482 | 6.4 | 249 | 299 | 1.8 | 0.0 | 51 |
+| burst2 | 200 | 15 | 33.60 | 72.9 | 0.9504 | 6.0 | 245 | 290 | 1.1 | 0.6 | 37 |
+| burst5 | 50 | off | 32.51 | 65.6 | 0.9281 | 9.5 | 154 | 273 | 6.0 | 0.0 | 116 |
+| burst5 | 50 | 15 | 33.28 | 69.6 | 0.9408 | 9.5 | 131 | 214 | 2.2 | 3.7 | 65 |
+| burst5 | 200 | off | 32.16 | 64.2 | 0.9152 | 19.2 | 360 | 576 | 5.0 | 0.0 | 115 |
+| burst5 | 200 | 15 | 32.62 | 66.5 | 0.9193 | 18.4 | 317 | 538 | 2.7 | 1.9 | 83 |
+| uniform5 | 50 | off | 30.16 | 53.2 | 0.8933 | 24.3 | 153 | 346 | 17.0 | 0.0 | 271 |
+| uniform5 | 50 | 15 | 30.56 | 56.3 | 0.9000 | 24.5 | 107 | 296 | 5.7 | 9.6 | 139 |
+| uniform5 | 200 | off | 28.48 | 46.4 | 0.8320 | 47.3 | 393 | 870 | 12.9 | 0.0 | 248 |
+| uniform5 | 200 | 15 | 28.78 | 47.7 | 0.8405 | 45.1 | 281 | 601 | 6.5 | 5.7 | 162 |
+
+Per codec, burst5 (3 runs per cell, one seed: ±1 key is noise):
+
+| codec | preset | RTT ms | LTR | PSNR-YUV | VMAF v1 | frozen % | resp. keys | recovery frames | recovery kbps |
+|---|---|---|---|---|---|---|---|---|---|
+| h264 | default | 50 | off | 31.77 | 63.4 | 10.0 | 5.7 | 0.0 | 143 |
+| h264 | default | 50 | 15 | 32.96 | 69.0 | 11.1 | 1.3 | 5.7 | 77 |
+| h264 | default | 200 | off | 31.58 | 62.4 | 16.7 | 4.7 | 0.0 | 120 |
+| h264 | default | 200 | 15 | 31.58 | 62.9 | 20.7 | 1.7 | 2.0 | 84 |
+| h264 | fast | 50 | off | 31.36 | 60.5 | 8.4 | 5.0 | 0.0 | 108 |
+| h264 | fast | 50 | 15 | 32.57 | 67.9 | 10.9 | 1.3 | 4.3 | 70 |
+| h264 | fast | 200 | off | 30.79 | 60.0 | 21.1 | 5.0 | 0.0 | 137 |
+| h264 | fast | 200 | 15 | 31.48 | 63.3 | 17.1 | 3.0 | 2.0 | 101 |
+| hevc | default | 50 | off | 32.46 | 66.4 | 10.0 | 6.0 | 0.0 | 95 |
+| hevc | default | 50 | 15 | 33.48 | 71.1 | 10.4 | 2.0 | 4.0 | 64 |
+| hevc | default | 200 | off | 32.10 | 64.0 | 20.0 | 4.7 | 0.0 | 89 |
+| hevc | default | 200 | 15 | 32.73 | 66.8 | 18.9 | 1.7 | 2.7 | 39 |
+| hevc | fast | 50 | off | 32.39 | 66.3 | 9.3 | 6.3 | 0.0 | 98 |
+| hevc | fast | 50 | 15 | 33.20 | 70.3 | 8.7 | 2.0 | 3.7 | 61 |
+| hevc | fast | 200 | off | 32.00 | 63.4 | 19.3 | 5.3 | 0.0 | 105 |
+| hevc | fast | 200 | 15 | 32.56 | 66.4 | 17.1 | 2.3 | 2.3 | 57 |
+| av1 | default | 50 | off | 33.18 | 68.1 | 10.9 | 6.7 | 0.0 | 117 |
+| av1 | default | 50 | 15 | 34.41 | 73.7 | 9.6 | 2.0 | 4.3 | 53 |
+| av1 | default | 200 | off | 32.98 | 67.2 | 18.2 | 5.0 | 0.0 | 113 |
+| av1 | default | 200 | 15 | 33.41 | 69.4 | 17.1 | 3.3 | 1.3 | 100 |
+| av1 | fast | 50 | off | 32.57 | 67.5 | 8.9 | 5.7 | 0.0 | 112 |
+| av1 | fast | 50 | 15 | 32.82 | 69.2 | 7.6 | 3.0 | 2.0 | 60 |
+| av1 | fast | 200 | off | 32.11 | 64.7 | 18.2 | 5.0 | 0.0 | 121 |
+| av1 | fast | 200 | 15 | 32.61 | 67.7 | 18.2 | 3.3 | 1.7 | 107 |
+| vp9 | default | 50 | off | 32.78 | 65.8 | 8.4 | 6.3 | 0.0 | 118 |
+| vp9 | default | 50 | 15 | 33.24 | 67.9 | 10.7 | 3.0 | 4.0 | 84 |
+| vp9 | default | 200 | off | 32.23 | 63.5 | 19.3 | 5.3 | 0.0 | 112 |
+| vp9 | default | 200 | 15 | 32.89 | 66.9 | 17.1 | 3.3 | 1.3 | 97 |
+| vp9 | fast | 50 | off | 32.31 | 64.0 | 9.6 | 6.0 | 0.0 | 121 |
+| vp9 | fast | 50 | 15 | 32.69 | 67.0 | 8.0 | 2.0 | 3.3 | 56 |
+| vp9 | fast | 200 | off | 32.08 | 64.0 | 18.2 | 5.0 | 0.0 | 116 |
+| vp9 | fast | 200 | 15 | 32.72 | 67.0 | 17.1 | 3.3 | 1.3 | 105 |
+| av2 | default | 50 | off | 33.44 | 69.4 | 8.0 | 6.0 | 0.0 | 122 |
+| av2 | default | 50 | 15 | 34.16 | 73.1 | 8.2 | 2.3 | 3.3 | 60 |
+| av2 | default | 200 | off | 33.08 | 67.8 | 19.3 | 5.3 | 0.0 | 117 |
+| av2 | default | 200 | 15 | 33.39 | 69.0 | 19.8 | 3.3 | 1.7 | 89 |
+| av2 | fast | 50 | off | 32.80 | 64.3 | 11.8 | 6.3 | 0.0 | 126 |
+| av2 | fast | 50 | 15 | 33.26 | 66.6 | 10.2 | 3.0 | 2.7 | 68 |
+| av2 | fast | 200 | off | 32.61 | 64.7 | 21.1 | 5.0 | 0.0 | 119 |
+| av2 | fast | 200 | 15 | 32.88 | 65.9 | 21.1 | 2.0 | 3.0 | 55 |
+
+L1T3 (burst5, 25 ms, all codecs): LTR off 32.86 dB / VMAF 67.0 / 9.2%
+frozen / 5.9 keys; LTR on 33.20 / 68.9 / 9.8% / 2.4 keys + 4.1 recovery
+frames. Flat at the same settings: 32.51 / 65.6 / 9.5% and 33.28 / 69.6 /
+9.5%.
+
+Packets per frame at 600 kbps 720p (matrix): inter frames 2.2-2.3 packets
+on average (p95 5-6, max 22-47), keys 20-24 (max 36-53); first keys 36-44
+kB. Start-up study rates below.
+
+What it says:
+
+- **LTR pays in quality and bits, not in freeze time.** At burst5 / 50 ms
+  RTT: +0.8 dB PSNR-YUV, +4 VMAF, responses 6 keys → 2.2 keys + 3.7
+  recovery frames, recovery spend 116 → 65 kbps. The freeze is the same
+  (9.5%): it is set by detection + one round trip, whatever repairs it.
+  At 200 ms RTT the gain halves (the one-slot LTR is unacknowledged for
+  longer, more repairs fall back to keys; see the LTR sweep).
+- **Freeze time ≈ loss events × (RTT + a frame or two).** 5% uniform loss
+  at 200 ms RTT freezes 45-47% of the time with either repair; only fewer
+  loss events (FEC, smaller frames) or not freezing (concealment) would
+  change that. Temporal layers did not reduce freezes here: at 600 kbps
+  the T0 frames are the big ones and most lost packets belong to them.
+- Default vs Fast behave alike; codecs differ by their clean quality, not
+  in resilience.
+
+## LTR interval (`python3 -m nceval.losssim ltr`, 144 runs)
+
+H.264, HEVC, AV1 Default, burst5, 3 clips × 2 seeds, interval 0 (off) /
+15 / 30 / 60 frames:
+
+| RTT ms | LTR | PSNR-YUV | VMAF v1 | MS-SSIM | frozen % | resp. keys | recovery frames | recovery frame kB | recovery kbps |
+|---|---|---|---|---|---|---|---|---|---|
+| 50 | off | 32.53 | 66.9 | 0.9312 | 9.1 | 5.9 | 0 | – | 128 |
+| 50 | 15 | 33.23 | 70.4 | 0.9424 | 10.7 | 1.9 | 4.3 | 3.8 | 64 |
+| 50 | 30 | 33.41 | 71.1 | 0.9433 | 10.7 | 0.6 | 6.1 | 4.4 | 48 |
+| 50 | 60 | 33.47 | 71.2 | 0.9435 | 10.4 | 0.5 | 5.8 | 4.8 | 43 |
+| 200 | off | 32.01 | 64.5 | 0.9208 | 20.9 | 4.6 | 0 | – | 105 |
+| 200 | 15 | 32.36 | 66.2 | 0.9216 | 21.3 | 2.4 | 2.0 | 3.4 | 74 |
+| 200 | 30 | 32.65 | 67.4 | 0.9284 | 20.2 | 1.3 | 3.0 | 4.3 | 55 |
+| 200 | 60 | 32.65 | 67.3 | 0.9282 | 20.7 | 1.0 | 3.4 | 5.2 | 51 |
+
+The one-slot window shows: at 15 frames a third to half of the repairs
+are still keys (the newest mark unacknowledged), at 30-60 frames few are,
+while a recovery frame from a 2 s old LTR costs only ~1 kB more. **Use
+`ltr.interval` ≈ 1 s (30 at 30 fps) or more**, at least several RTTs;
+two LTR slots would get the remaining keys too.
+
+## Requested-key cap (tried, not landed)
+
+A cap on keys sent in response to a loss (`rate.requested_key_cap_buffer`,
+0.1 / 0.2 of the 1 s buffer; H.264, HEVC, AV1; burst5 and uniform5 at
+200 ms RTT; LTR on and off; 108 runs). Keys shrank from 15-20 kB to 6-7
+kB and mean recovery time fell 10-40%, but frozen time did not change and
+quality fell: at 0.1, PSNR-YUV −0.2..−0.6 dB, VMAF −1.7..−4.1 (the viewer
+watches the coarse key and its refinement); at 0.2 about half that. It
+saves 15-35 kbps, which nothing spent. Removed again.
+
+RESULTS
