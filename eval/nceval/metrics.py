@@ -1,7 +1,7 @@
 """Quality metrics for a verified decode (eval/README.md "Methodology").
 
 Primary:   psnr_yuv (6:1:1), vmaf_v1 (v1.0.16_3d0h at native geometry)
-Secondary: psnr_y; opt-in xpsnr_y/xpsnr_yuv (ffmpeg) and ms_ssim (libvmaf's float_ms_ssim)
+Secondary: psnr_y; opt-in xpsnr_y/xpsnr_yuv (ffmpeg) and ms_ssim (float_ms_ssim)
 
 Measurement profiles (each has its own structure namespace and fingerprint,
 so their results are never mixed):
@@ -23,8 +23,10 @@ display and legacy runs keep it on by default, as before.
 PSNR is computed here directly from the frames, so its definition is
 exact and under our control: per-frame PSNR per plane (MSE 0 is capped at
 PSNR_CAP_DB), averaged over frames (JVET convention), then combined 6:1:1.
-XPSNR comes from ffmpeg's xpsnr filter, VMAF (and legacy VMAF NEG) from libvmaf,
-MS-SSIM from nceval.msssim (libvmaf's float_ms_ssim, recomputed faster).
+XPSNR comes from ffmpeg's xpsnr filter. Native VMAF v1 and MS-SSIM come from
+VMAFx on CUDA in one process per point by default, or (NC_METRICS_BACKEND=
+libvmaf-cpu) from libvmaf and nceval.msssim (libvmaf's float_ms_ssim,
+recomputed faster); display and legacy VMAF always from libvmaf.
 
 Every metric is a streaming component (`MetricSession`): the distorted
 frames arrive one at a time over a pipe (an encoder's reconstruction or a
@@ -43,8 +45,10 @@ results database can explain *where* an encoder loses (eval/README.md
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -57,6 +61,7 @@ from .config import Paths, find_tool
 from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessSet, ProcessSink, PsnrSink,
                         pump_frames)
 from .msssim import MsSsimSink
+from .slots import gpu_slots
 from .yuv import YuvFormat, frame_count
 
 # Bump when a metric's definition or invocation changes: results measured
@@ -73,6 +78,101 @@ PROFILES = (V1_PROFILE, DISPLAY_PROFILE, LEGACY_PROFILE)
 _STRUCTURE_SUFFIX = {V1_PROFILE: "-vmaf-v1n", DISPLAY_PROFILE: "-vmaf-v1", LEGACY_PROFILE: ""}
 VMAF_V1_MODEL = Path("share/vmaf/model/vmaf_v1.0.16/vmaf_v1.0.16_3d0h.json")
 VMAF_V1_PREPROCESS_REVISION = 1
+
+# Which program scores native VMAF v1 and MS-SSIM (NC_METRICS_BACKEND).
+# Default: VMAFx on CUDA (Mark, 2026-11-11). VMAFx (github.com/VMAFx/vmafx,
+# a libvmaf fork; EUPL-1.2, so it is only ever run as an external program
+# built outside this repository, never copied in; build recipe in
+# docs/handoff/eval-throughput.md "GPU VMAF") has CUDA versions of the
+# model's four features and of float_ms_ssim. On 24 encoder reconstructions
+# (H.264/HEVC/AV1/VP9, six 720p clips, two rates; 2026-11-11) every
+# per-frame VMAF v1 value was identical to libvmaf v3.2.1 at its printed 6
+# decimals and MS-SSIM within 2.2e-6 of it. A 720p 150-frame point costs
+# ~2.2 CPU-s for VMAF v1 + MS-SSIM (every frame) in one pass there,
+# against ~4 CPU-s (libvmaf VMAF v1) + ~7 CPU-s (nceval.msssim, every
+# frame) on the CPU.
+# `libvmaf-cpu` (libvmaf + nceval.msssim) stays selectable, e.g. where there
+# is no GPU. There is no silent fallback: a missing tool or GPU is an error.
+# The backend is deliberately not part of any fingerprint or cache key: the
+# stored values agree to their stored precision (REAL_METRICS_REVISION).
+METRICS_BACKEND_ENV = "NC_METRICS_BACKEND"
+LIBVMAF_CPU_BACKEND = "libvmaf-cpu"
+VMAFX_CUDA_BACKEND = "vmafx-cuda"
+METRICS_BACKENDS = (LIBVMAF_CPU_BACKEND, VMAFX_CUDA_BACKEND)
+DEFAULT_METRICS_BACKEND = VMAFX_CUDA_BACKEND
+#: The VMAFx `vmaf` tool; default: its CUDA build under $NC_DATA_ROOT/ext.
+VMAFX_ENV = "NC_VMAFX"
+VMAFX_DEFAULT = Path("ext/vmafx/build-cuda/tools/vmaf")
+_NO_GPU_HINT = (f"see docs/handoff/eval-throughput.md \"GPU VMAF\", or set "
+                f"{METRICS_BACKEND_ENV}={LIBVMAF_CPU_BACKEND} to score on the CPU")
+
+
+def metrics_backend() -> str:
+    backend = os.environ.get(METRICS_BACKEND_ENV, DEFAULT_METRICS_BACKEND)
+    if backend not in METRICS_BACKENDS:
+        raise ValueError(f"{METRICS_BACKEND_ENV}={backend!r}: expected one of {METRICS_BACKENDS}")
+    return backend
+
+
+def vmafx_tool(paths: Paths) -> Path:
+    """The VMAFx tool, once it has passed `_vmafx_self_check` in this process."""
+    tool = Path(os.environ.get(VMAFX_ENV, paths.data_root / VMAFX_DEFAULT))
+    if not (tool.is_file() and os.access(tool, os.X_OK)):
+        raise FileNotFoundError(f"VMAFx tool not found at {tool} (set {VMAFX_ENV}); {_NO_GPU_HINT}")
+    _vmafx_self_check(tool, paths.anchors / VMAF_V1_MODEL)
+    return tool
+
+
+# Self-check input: big enough for every VMAF v1 feature's pyramid.
+_SELF_CHECK_FORMAT = YuvFormat(320, 240)
+_SELF_CHECK_FRAMES = 2
+_SELF_CHECK_SECONDS = 60
+
+
+@functools.lru_cache(maxsize=None)
+def _vmafx_self_check(tool: Path, model: Path) -> None:
+    """Score two tiny frames the way a point is scored, before any point runs.
+
+    A missing GPU, driver or CUDA extractor then fails once, with one clear
+    message, instead of point by point (or, worse, as CPU-speed scoring).
+    """
+    fmt = _SELF_CHECK_FORMAT
+    pattern = bytes(range(256)) * (fmt.frame_size * _SELF_CHECK_FRAMES // 256 + 1)
+    with tempfile.TemporaryDirectory(prefix="nc-vmafx-check-") as scratch:
+        reference = Path(scratch) / "reference.yuv"
+        reference.write_bytes(pattern[:fmt.frame_size * _SELF_CHECK_FRAMES])
+        report = Path(scratch) / "report.json"
+        cmd = [str(tool), "-r", str(reference), "-d", "/dev/stdin", "-w", str(fmt.width),
+               "-h", str(fmt.height), "-p", "420", "-b", "8",
+               "--model", f"path={model}:name=vmaf_v1", "--feature", "float_ms_ssim",
+               "--backend", "cuda", "--precision", "max", "--json", "-o", str(report), "-q"]
+        try:
+            run = subprocess.run(cmd, input=pattern[1:fmt.frame_size * _SELF_CHECK_FRAMES + 1],
+                                 capture_output=True, timeout=_SELF_CHECK_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"VMAFx self-check could not run {tool}: {error}; "
+                               f"{_NO_GPU_HINT}") from error
+        if run.returncode != 0 or not report.is_file():
+            tail = run.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+            raise RuntimeError(f"VMAFx self-check failed (exit {run.returncode}: {tail[0]}); "
+                               f"{_NO_GPU_HINT}")
+        check_vmafx_report(json.loads(report.read_text()), _SELF_CHECK_FRAMES, ms_ssim=True)
+
+
+def check_vmafx_report(report: dict, frames: int, ms_ssim: bool) -> None:
+    """Every extractor ran on CUDA (and MS-SSIM's did); `frames` rows of finite scores."""
+    extractors = {entry["extractor"]: entry["backend"]
+                  for entry in report.get("feature_backends", [])}
+    if (not extractors or any(backend != "cuda" for backend in extractors.values())
+            or (ms_ssim and VMAFX_MS_SSIM_EXTRACTOR not in extractors)):
+        raise RuntimeError(f"VMAFx did not score on CUDA (extractors: {extractors}); "
+                           f"{_NO_GPU_HINT}")
+    rows = report.get("frames", [])
+    if len(rows) != frames:
+        raise RuntimeError(f"VMAFx scored {len(rows)} frames, expected {frames}")
+    for row in rows:
+        if not all(math.isfinite(float(value)) for value in row["metrics"].values()):
+            raise RuntimeError(f"VMAFx frame {row['frameNum']}: non-finite score {row['metrics']}")
 
 
 def structure_for_profile(tag: str, profile: str) -> str:
@@ -135,6 +235,12 @@ VMAF_THREADS = 2  # sweeps run ~14 points in parallel
 # encoder (1-2 CPU-s) and the Python PSNR/hash reader (2.9 CPU-s over the
 # whole point).
 NATIVE_VMAF_SLOT_WEIGHT = 1
+# A VMAFx CUDA process keeps no core busy (~1-2 CPU-s per 720p 150-frame
+# point, mostly CUDA context creation and driver calls, beside a 1-2 CPU-s
+# encode), like PSNR on the reader thread; nceval.slots.gpu_slots bounds it.
+GPU_METRIC_SLOT_WEIGHT = 0
+# VMAFx's CUDA MS-SSIM extractor: its presence proves MS-SSIM ran on the GPU.
+VMAFX_MS_SSIM_EXTRACTOR = "float_ms_ssim_cuda"
 # Display protocol: two single-threaded upscalers plus a 2-thread libvmaf,
 # paced by the stream: measured ~2 busy cores per streamed 720p point.
 VMAF_V1_DISPLAY_SLOT_WEIGHT = 2
@@ -167,10 +273,12 @@ class StreamSpec:
 class MetricComponent(Protocol):
     """One metric: sinks for the distorted frames, then its Measurement.
 
-    `cpu_threads` is its CPU-slot weight (nceval.slots) while streaming.
+    `cpu_threads` is its CPU-slot weight (nceval.slots) while streaming;
+    `uses_gpu` says whether it runs a GPU process (nceval.slots.gpu_slots).
     """
 
     cpu_threads: int
+    uses_gpu: bool
 
     def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]: ...
 
@@ -181,6 +289,7 @@ class PsnrMetric:
     """PSNR per plane per frame, computed in Python from the streamed frames."""
 
     cpu_threads = 0  # runs on the stream's reader thread
+    uses_gpu = False
 
     def __init__(self, spec: StreamSpec):
         self._spec = spec
@@ -204,6 +313,7 @@ class XpsnrMetric:
     """ffmpeg's xpsnr filter; the distorted frames arrive on its stdin."""
 
     cpu_threads = 1
+    uses_gpu = False
 
     def __init__(self, spec: StreamSpec):
         self._spec = spec
@@ -240,6 +350,7 @@ class VmafV1DisplayMetric:
     """
 
     cpu_threads = VMAF_V1_DISPLAY_SLOT_WEIGHT
+    uses_gpu = False
 
     def __init__(self, spec: StreamSpec, subsample: int = 1):
         if subsample < 1:
@@ -283,15 +394,20 @@ class NativeVmafMetric:
     """
 
     cpu_threads = NATIVE_VMAF_SLOT_WEIGHT
+    uses_gpu = False
 
-    def __init__(self, spec: StreamSpec, label: str, arguments: list[str], parse):
+    def __init__(self, spec: StreamSpec, label: str, arguments: list[str], parse,
+                 tool: Path | None = None):
+        """`tool`: the scoring program; None is the pinned libvmaf."""
         self._spec, self._label, self._arguments, self._parse = spec, label, arguments, parse
+        self._tool = tool
         self._json: Path | None = None
 
     def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
         spec = self._spec
         self._json = scratch / f"{self._label}.json"
-        cmd = [str(find_tool("vmaf", spec.paths)), "-r", str(spec.reference), "-d", "/dev/stdin",
+        tool = self._tool or find_tool("vmaf", spec.paths)
+        cmd = [str(tool), "-r", str(spec.reference), "-d", "/dev/stdin",
                "-w", str(spec.fmt.width), "-h", str(spec.fmt.height), "-p", "420", "-b", "8",
                "--frame_cnt", str(spec.frames), *self._arguments,
                "--json", "-o", str(self._json), "-q"]
@@ -301,26 +417,93 @@ class NativeVmafMetric:
         return self._parse(json.loads(self._json.read_text()))
 
 
+def _vmaf_v1_model_argument(spec: StreamSpec) -> str:
+    """The pinned model with CAMBI's native encode-side options, stated explicitly."""
+    model = spec.paths.anchors / VMAF_V1_MODEL
+    if not model.is_file():
+        raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
+    return (f"path={model}:name=vmaf_v1:cambi.enc_width={spec.fmt.width}"
+            f":cambi.enc_height={spec.fmt.height}:cambi.enc_bitdepth=8")
+
+
 class VmafV1Metric(NativeVmafMetric):
-    """VMAF v1.0.16_3d0h at the clip's own 8-bit geometry (the default profile).
+    """VMAF v1.0.16_3d0h at the clip's own 8-bit geometry, by libvmaf on the CPU.
 
     libvmaf reads the reference prefix from the clip and the distorted frames
-    from its stdin; nothing is rescaled. CAMBI's encode-side options are the
-    native ones, stated explicitly.
+    from its stdin; nothing is rescaled.
     """
 
     def __init__(self, spec: StreamSpec, subsample: int = 1):
         if subsample < 1:
             raise ValueError("VMAF subsample must be positive")
-        model = spec.paths.anchors / VMAF_V1_MODEL
-        if not model.is_file():
-            raise FileNotFoundError(f"pinned VMAF v1 model missing: {model}")
         self._subsample = subsample
-        fmt = spec.fmt
-        super().__init__(spec, "vmaf_v1", [
-            "--model", f"path={model}:name=vmaf_v1:cambi.enc_width={fmt.width}"
-                       f":cambi.enc_height={fmt.height}:cambi.enc_bitdepth=8",
-            "--threads", str(VMAF_THREADS), "--subsample", str(subsample)], _parse_vmaf_v1_report)
+        super().__init__(spec, "vmaf_v1", ["--model", _vmaf_v1_model_argument(spec),
+                                           "--subsample", str(subsample),
+                                           "--threads", str(VMAF_THREADS)],
+                         _parse_vmaf_v1_report)
+
+
+class VmafxMetric(NativeVmafMetric):
+    """VMAF v1 and/or MS-SSIM in ONE VMAFx CUDA process.
+
+    One process per point, never one per metric: creating the CUDA context
+    costs ~0.45 s wall and CPU per process, 30-60% of a 150-frame screen
+    point's metric time (coordinator, 2026-11-11). Scores are printed at
+    full precision (--precision max) and VMAF v1 is rounded here to
+    libvmaf's printed 6 decimals, so stored VMAF v1 values equal the CPU
+    backend's (24/24 parity points). PSNR stays in numpy (exact, our own
+    MSE-0 cap). Every feature must report a CUDA extractor: a feature that
+    silently fell back to the CPU would cost seconds per point.
+    """
+
+    cpu_threads = GPU_METRIC_SLOT_WEIGHT
+    uses_gpu = True
+
+    def __init__(self, spec: StreamSpec, vmaf_v1: bool = True, ms_ssim: bool = False,
+                 vmaf_subsample: int = 1):
+        if not (vmaf_v1 or ms_ssim):
+            raise ValueError("VMAFx pass with no metric")
+        if vmaf_subsample < 1:
+            raise ValueError("VMAF subsample must be positive")
+        if ms_ssim and vmaf_subsample != 1:
+            raise ValueError("MS-SSIM is scored on every frame: no VMAF subsample beside it")
+        self._vmaf_v1, self._ms_ssim, self._subsample = vmaf_v1, ms_ssim, vmaf_subsample
+        arguments = (["--model", _vmaf_v1_model_argument(spec),
+                      "--subsample", str(vmaf_subsample)] if vmaf_v1 else ["--no_prediction"])
+        if ms_ssim:
+            arguments += ["--feature", "float_ms_ssim"]
+        super().__init__(spec, "vmafx", [*arguments, "--backend", "cuda", "--precision", "max"],
+                         self._parse_report, vmafx_tool(spec.paths))
+
+    def _parse_report(self, report: dict) -> Measurement:
+        check_vmafx_report(report, -(-self._spec.frames // self._subsample), self._ms_ssim)
+        frames = sorted(report["frames"], key=lambda f: f["frameNum"])
+        summary: dict[str, float] = {}
+        rows: list[dict[str, float]] = [{} for _ in frames]
+        if self._vmaf_v1:
+            summary["vmaf_v1"] = _libvmaf_printed(report["pooled_metrics"]["vmaf_v1"]["mean"])
+            for row, frame in zip(rows, frames):
+                row["vmaf_v1"] = _libvmaf_printed(frame["metrics"]["vmaf_v1"])
+        if self._ms_ssim:
+            scores = [float(frame["metrics"]["float_ms_ssim"]) for frame in frames]
+            summary["ms_ssim"] = sum(scores) / len(scores)
+            for row, score in zip(rows, scores):
+                row["ms_ssim"] = score
+        return Measurement(summary, rows)
+
+
+def _libvmaf_printed(score: float) -> float:
+    """A score as libvmaf's default %.6f JSON prints it."""
+    return float(f"{float(score):.6f}")
+
+
+def vmaf_v1_and_ms_ssim(spec: StreamSpec, vmaf_v1: bool = True, ms_ssim: bool = False,
+                        vmaf_subsample: int = 1) -> list[MetricComponent]:
+    """The components scoring native VMAF v1 and/or MS-SSIM on `metrics_backend`."""
+    if metrics_backend() == VMAFX_CUDA_BACKEND:
+        return [VmafxMetric(spec, vmaf_v1, ms_ssim, vmaf_subsample)]
+    return ([VmafV1Metric(spec, vmaf_subsample)] if vmaf_v1 else []) + \
+        ([MsSsimMetric(spec)] if ms_ssim else [])
 
 
 def legacy_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
@@ -340,54 +523,52 @@ def legacy_vmaf_metric(spec: StreamSpec) -> NativeVmafMetric:
 
 
 class MsSsimMetric:
-    """Float MS-SSIM (raw [0, 1] scores) of every `subsample`-th frame.
+    """Float MS-SSIM (raw [0, 1] scores) of every frame, on the CPU.
 
     Computed in-process (nceval.msssim: libvmaf's float_ms_ssim to within
     1e-6, at about a quarter of its CPU) on a worker thread beside the
-    stream. With `subsample` > 1 only the sequence mean is returned (no
-    per-frame rows: they would not line up with PSNR's).
+    stream; the GPU backend scores it in `VmafxMetric` instead.
     """
 
     cpu_threads = 1  # the scoring thread
+    uses_gpu = False
 
-    def __init__(self, spec: StreamSpec, subsample: int = 1):
-        if subsample < 1:
-            raise ValueError("MS-SSIM subsample must be positive")
-        self._spec, self._subsample = spec, subsample
+    def __init__(self, spec: StreamSpec):
+        self._spec = spec
         self._sink: MsSsimSink | None = None
 
     def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
-        self._sink = MsSsimSink(self._spec.reference, self._spec.fmt, self._subsample)
+        self._sink = MsSsimSink(self._spec.reference, self._spec.fmt)
         return [self._sink]
 
     def measurement(self, processes: ProcessSet) -> Measurement:
         scores = self._sink.scores
-        summary = {"ms_ssim": sum(scores) / len(scores)}
-        if self._subsample > 1:
-            return Measurement(summary)
-        return Measurement(summary, [{"ms_ssim": score} for score in scores])
+        return Measurement({"ms_ssim": sum(scores) / len(scores)},
+                           [{"ms_ssim": score} for score in scores])
 
 
 # The real-use metric set (nceval.realuse, J_real in docs/PROCEDURES.md):
-# PSNR and VMAF v1 per frame (worst-1% and flicker need every frame) and
-# subsampled MS-SSIM. libvmaf's float MS-SSIM cost ~5x a VMAF v1 pass per
-# frame (60 720p frames: 8.5 vs 2.3 CPU-s), so it scores every
-# REAL_MS_SSIM_SUBSAMPLE-th frame: it enters J_real only as a sequence mean,
-# never per frame. nceval.msssim keeps that protocol (and the cached points)
-# at about a quarter of the cost.
-REAL_MS_SSIM_SUBSAMPLE = 4
-#: Part of every real-use point's cache key (nceval.cbr). Revision 1 points
-#: also carry VMAF v0.6.1 NEG, measured in the same libvmaf pass until
-#: 2026-11-11; dropping it left their VMAF v1 values unchanged, so they stay
-#: valid and the revision was not bumped. Moving MS-SSIM from libvmaf to
-#: nceval.msssim (2026-11-11) changes per-frame scores by < 1e-6, below
-#: libvmaf's printed 6 decimals: not bumped either.
+# PSNR, VMAF v1 and MS-SSIM, each on every frame. MS-SSIM was scored on
+# every 4th frame until 2026-11-11 (libvmaf's MS-SSIM cost ~5x a VMAF v1
+# pass); that biased J_real against anything that shifts the QP cadence
+# (docs/handoff/realuse.md "Measurement trap"). On the GPU every frame is
+# cheap, so the owner moved it to every frame (Mark, 2026-11-11).
+#: Part of every real-use point's cache key (nceval.cbr). Not bumped for the
+#: earlier scorer moves (dropping VMAF v0.6.1 NEG, libvmaf -> nceval.msssim,
+#: -> VMAFx CUDA): stored PSNR and VMAF v1 were unchanged at their stored
+#: precision (VmafxMetric rounds VMAF v1 to libvmaf's 6 decimals; 24/24
+#: parity reconstructions identical) and MS-SSIM moved by < 2.2e-6.
 REAL_METRICS_REVISION = 1
+#: The MS-SSIM protocol of a real-use result, stored IN the result (not its
+#: key) so that cached PSNR/VMAF v1 entries stay valid: a cached result with
+#: another value is re-measured when it is next used (nceval.cbr), never in
+#: bulk (Mark, 2026-11-11). 1 (absent): every 4th frame; 2: every frame.
+REAL_MS_SSIM_REVISION = 2
 
 
 def real_metrics(spec: StreamSpec) -> list[MetricComponent]:
-    """PSNR (per plane, per frame), VMAF v1 (per frame), subsampled MS-SSIM."""
-    return [PsnrMetric(spec), VmafV1Metric(spec), MsSsimMetric(spec, REAL_MS_SSIM_SUBSAMPLE)]
+    """PSNR (per plane), VMAF v1 and MS-SSIM, each on every frame."""
+    return [PsnrMetric(spec), *vmaf_v1_and_ms_ssim(spec, ms_ssim=True)]
 
 
 def default_xpsnr(profile: str) -> bool:
@@ -404,11 +585,19 @@ def profile_metrics(spec: StreamSpec, profile: str = V1_PROFILE,
     components: list[MetricComponent] = [PsnrMetric(spec)]
     if default_xpsnr(profile) if include_xpsnr is None else include_xpsnr:
         components.append(XpsnrMetric(spec))
-    components.append({V1_PROFILE: VmafV1Metric, DISPLAY_PROFILE: VmafV1DisplayMetric,
+    if profile == V1_PROFILE:
+        return components + vmaf_v1_and_ms_ssim(spec, ms_ssim=include_ms_ssim)
+    components.append({DISPLAY_PROFILE: VmafV1DisplayMetric,
                        LEGACY_PROFILE: legacy_vmaf_metric}[profile](spec))
     if include_ms_ssim:
-        components.append(MsSsimMetric(spec))
+        components += vmaf_v1_and_ms_ssim(spec, vmaf_v1=False, ms_ssim=True)
     return components
+
+
+def gpu_slot_need(components: list[MetricComponent]) -> int:
+    """GPU slots (nceval.slots.gpu_slots) a point scored by `components` holds:
+    one per point, however many GPU processes it runs."""
+    return int(any(component.uses_gpu for component in components))
 
 
 class MetricSession:
@@ -454,12 +643,38 @@ class MetricSession:
     def cpu_threads(self) -> int:
         return sum(component.cpu_threads for component in self._components)
 
+    @property
+    def gpu_slots(self) -> int:
+        return gpu_slot_need(self._components)
+
     def result(self, frames_streamed: int) -> Measurement:
         """Wait for the helpers and combine every component's Measurement."""
         if frames_streamed != self._spec.frames:
             raise ValueError(f"streamed {frames_streamed} frames, expected {self._spec.frames}")
         self._processes.wait_all(METRIC_TIMEOUT_SECONDS)
-        return combine([c.measurement(self._processes) for c in self._components])
+        measurement = combine([c.measurement(self._processes) for c in self._components])
+        # Point sets start with PSNR, which has a row for every frame.
+        whole = bool(self._components) and isinstance(self._components[0], PsnrMetric)
+        check_measurement(measurement, self._spec.frames if whole else None)
+        return measurement
+
+
+#: Scores that must always be finite (XPSNR may legitimately be inf).
+FINITE_METRICS = ("psnr_y", "psnr_u", "psnr_v", "psnr_yuv", "vmaf_v1", "ms_ssim")
+
+
+def check_measurement(measurement: Measurement, frames: int | None) -> None:
+    """A point's scores: `frames` per-frame rows (None: unchecked), every
+    FINITE_METRICS value finite. A NaN or a short row list never reaches a
+    result file."""
+    if frames is not None and len(measurement.per_frame) != frames:
+        raise RuntimeError(f"{len(measurement.per_frame)} per-frame metric rows, expected {frames}")
+    for where, values in [("summary", measurement.summary),
+                          *((f"frame {i}", row) for i, row in enumerate(measurement.per_frame))]:
+        bad = {key: values[key] for key in FINITE_METRICS
+               if key in values and not math.isfinite(values[key])}
+        if bad:
+            raise RuntimeError(f"non-finite metric scores in {where}: {bad}")
 
 
 def combine(parts: list[Measurement]) -> Measurement:
@@ -487,7 +702,9 @@ def score_files(reference: Path, distorted: Path, fmt: YuvFormat, fps: float, pa
         raise ValueError(f"frame counts differ or are empty: "
                          f"{frame_count(reference, fmt)} vs {frames}")
     spec = StreamSpec(reference, fmt, frames, fps, paths)
-    with MetricSession(spec, components(spec)) as session, distorted.open("rb") as source:
+    parts = components(spec)
+    with gpu_slots(gpu_slot_need(parts)), MetricSession(spec, parts) as session, \
+            distorted.open("rb") as source:
         return session.result(pump_frames(source, fmt, session.sinks))
 
 
@@ -509,13 +726,16 @@ def vmaf_v1(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths,
             subsample: int = 1, display: bool = False) -> Measurement:
     """The pinned v1.0.16_3d0h model at native geometry, or with `display` on
     Netflix's 1080p 10-bit bicubic display protocol (models_v1.md)."""
-    metric = VmafV1DisplayMetric if display else VmafV1Metric
+    if display:
+        return score_files(reference, distorted, fmt, 0.0, paths,
+                           lambda spec: [VmafV1DisplayMetric(spec, subsample)])
     return score_files(reference, distorted, fmt, 0.0, paths,
-                       lambda spec: [metric(spec, subsample)])
+                       lambda spec: vmaf_v1_and_ms_ssim(spec, vmaf_subsample=subsample))
 
 
 def ms_ssim(reference: Path, distorted: Path, fmt: YuvFormat, paths: Paths) -> Measurement:
-    return score_files(reference, distorted, fmt, 0.0, paths, lambda spec: [MsSsimMetric(spec)])
+    return score_files(reference, distorted, fmt, 0.0, paths,
+                       lambda spec: vmaf_v1_and_ms_ssim(spec, vmaf_v1=False, ms_ssim=True))
 
 
 def all_metrics(reference: Path, distorted: Path, fmt: YuvFormat, fps: float,
@@ -564,7 +784,7 @@ def vmaf_v1_display_copy(source: Path, fmt: YuvFormat, dest: Path, paths: Paths)
     """The v1 display-geometry 10-bit copy of `source`, as a file.
 
     Only for callers that still keep display files (nceval.cbr); the point
-    pipeline pipes the same command instead (`VmafV1Metric`).
+    pipeline pipes the same command instead (`VmafV1DisplayMetric`).
     """
     subprocess.run(_display_upscale_command(str(source), fmt, paths, str(dest)),
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)

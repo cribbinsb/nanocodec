@@ -232,6 +232,13 @@ comparison with SVT M12: `tools/dev/compare_av1_svt.py`
   no longer used or measured: v1's ADM already caps the enhancement gain and
   it has no VIF); XPSNR opt-in. Never mix metric protocols or frame counts in one
   comparison (`eval/nceval/metrics.py` fingerprints them).
+- **Metric tools:** VMAF v1 and MS-SSIM are scored on the GPU by VMAFx in
+  one process per point (default; `NC_METRICS_BACKEND=libvmaf-cpu` selects
+  pinned libvmaf + `nceval.msssim`), PSNR in numpy. A missing VMAFx tool or
+  GPU stops the run; there is no silent fallback. Both backends give the same
+  stored values (VMAF v1 at 6 decimals, MS-SSIM within 2.2e-6), so cached
+  points stay valid across them. Build and numbers:
+  `docs/handoff/eval-throughput.md` "GPU VMAF".
 - **CPU:** single-core instruction change (%), geometric mean over
   `tune.COST_CLIPS`, weighted 2:1 Jetson:host when both are measured; at
   matched rate when comparing encoders.

@@ -137,3 +137,20 @@ def test_identity_cached_recomputes_a_stale_entry_once(tmp_path):
     assert cachefile.identity_cached(entry, {"v": (1, 2)}, lambda: "old") == "old"
     assert cachefile.identity_cached(entry, {"v": [1, 2]}, lambda: "unused") == "old"
     assert cachefile.identity_cached(entry, {"v": 3}, lambda: "new") == "new"
+
+
+def test_real_use_result_of_the_old_ms_ssim_protocol_is_remeasured_when_used(tmp_path):
+    from nceval.gatepolicy import PointCheck
+    from nceval.metrics import REAL_MS_SSIM_REVISION
+    bench = cbr.Bench(paths=None, frames=FRAMES, intra=300, work=tmp_path, measurement="m",
+                      metric_set="real")
+    point = SimpleNamespace(check=PointCheck.NONE)
+    stored = tmp_path / "point.json"
+    stored.write_text(json.dumps({"gate_level": "full", "ms_ssim": 0.9}))  # every 4th frame
+    assert bench._reusable(point, stored) is None
+    stored.write_text(json.dumps({"gate_level": "full", "ms_ssim": 0.9,
+                                  "ms_ssim_revision": REAL_MS_SSIM_REVISION}))
+    assert bench._reusable(point, stored) is not None
+    bench.metric_set = "classic"  # no MS-SSIM: unaffected
+    stored.write_text(json.dumps({"gate_level": "full"}))
+    assert bench._reusable(point, stored) is not None

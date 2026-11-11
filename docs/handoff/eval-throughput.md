@@ -40,14 +40,50 @@ ffmpeg decode is 0.35 CPU-s per point; `-threads 0` was 46 s wall under I/O.
 
 ## GPU VMAF
 
-`anchors/x86_64/bin/vmaf-cuda` (libvmaf f85a853, CUDA 13.3, sm_120; build
-dir `anchors/x86_64/build/vmaf-cuda-v3.2.1`, symlinks `src`/`include` because
-its meson CUDA rules assume an in-tree build dir; needs nv-codec-headers in
-`anchors/x86_64/src/nv-codec-headers`). It cannot run v1.0.16_3d0h: CUDA mode
-requires every model feature to have a CUDA extractor and cambi/speed_chroma
-have none. Streamed, the model features cost ~3 CPU-s and the two bicubic
-upscales ~6 CPU-s per point; scale_cuda is not bit-identical. Not worth a
-re-baseline.
+**Default since 2026-11-11 (Mark): VMAFx on CUDA scores VMAF v1 and
+MS-SSIM** (`NC_METRICS_BACKEND`, default `vmafx-cuda`;
+`libvmaf-cpu` = pinned libvmaf + `nceval.msssim`). One VMAFx process per point
+computes both (`metrics.VmafxMetric`): CUDA context creation costs ~0.45 s
+per process. PSNR stays in numpy (exact; VMAFx's psnr caps at 60 dB, ours at
+100 dB). There is no fallback: a missing tool, GPU or CUDA extractor fails
+the run with one message (`metrics._vmafx_self_check`, run once per process
+on two synthetic frames; every report is checked for CUDA extractors, frame
+count and finite scores). Concurrent GPU points are capped machine-wide by
+`slots.gpu_slots` (NC_GPU_SLOTS, default 4 points). The backend is in no
+fingerprint or cache key: stored values agree to their stored precision.
+Real-use MS-SSIM is on every frame since 2026-11-11 (was every 4th); a
+cached real-use result carries `ms_ssim_revision` and one from the old
+protocol is re-measured when next used (`cbr.Bench._reusable`), never in
+bulk; its key, and so every PSNR/VMAF v1 entry, is unchanged.
+
+Parity (24 recons: H.264/HEVC/AV1/VP9, six 720p clips, two rates, 150
+frames): VMAF v1 identical to libvmaf 3.2.1 at its printed 6 decimals
+(24/24), float_ms_ssim within 2.2e-6 per frame, PSNR identical. Speed (720p
+150 frames, loaded machine): libvmaf VMAF v1 1.97 s / 3.96 CPU-s; libvmaf
+MS-SSIM every frame 26.5 CPU-s (nceval.msssim ~1/4 of that); VMAFx VMAF v1 +
+MS-SSIM in one pass 1.86 s / 2.21 CPU-s. The GPU (RTX 5090) saturates at
+~300 frames/s (~2 points/s) from ~4 processes; CPU per pass grows with
+contention (1.0 / 1.5 / 2.8 / 4.0 CPU-s at 1 / 4 / 8 / 16 processes); VRAM
+~300 MB per process.
+
+Build (outside the repo: VMAFx is EUPL-1.2, run only as an external tool,
+none of its code is in our tree; THIRD_PARTY.md):
+
+```
+git clone --depth 1 https://github.com/VMAFx/vmafx ~/nanocodec-data/ext/vmafx
+# nv-codec-headers (MIT) installed into ~/nanocodec-data/ext/prefix
+# meson from the venv ~/nanocodec-data/ext/mesonvenv
+cd ~/nanocodec-data/ext/vmafx
+CFLAGS=-I$HOME/nanocodec-data/ext/prefix/include CXXFLAGS=-I$HOME/nanocodec-data/ext/prefix/include \
+  meson setup build-cuda core -Denable_cuda=true -Denable_sycl=false -Denable_zimg=false \
+  -Denable_tests=false -Denable_docs=false -Denable_dnn=disabled --buildtype=release
+meson compile -C build-cuda -j 8  # ~1 min; tool: build-cuda/tools/vmaf (NC_VMAFX overrides)
+```
+
+Built at VMAFx commit 1068c699 (1.0.0-rc.3), CUDA driver 13.3.
+
+History: the libvmaf CUDA build (`anchors/x86_64/bin/vmaf-cuda`, f85a853)
+cannot run v1.0.16_3d0h (no CUDA cambi/speed_chroma); VMAFx has them.
 
 ## Later landings
 

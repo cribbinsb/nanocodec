@@ -11,7 +11,7 @@ eval/
   nceval/         the harness (python3 -m nceval ...)
     encoders/     one adapter per anchor configuration; ANCHORS registry
     conformance   two standard decoders per codec, bit-exact or the run fails
-    metrics       PSNR-YUV 6:1:1 (own), XPSNR (ffmpeg), VMAF v1/MS-SSIM (libvmaf)
+    metrics       PSNR-YUV 6:1:1 (own), XPSNR (ffmpeg), VMAF v1/MS-SSIM (VMAFx CUDA; libvmaf)
     sweep         fixed-QP RD sweeps with per-clip quantiser picking
     bdrate        PCHIP BD-rate with overlap checks
     report        BD-rate tables per clip / content class / overall

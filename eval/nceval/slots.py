@@ -25,6 +25,15 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     (point.py), so one screen runs 4 points at once. (pool/4, 6 slots, let a
     screen run only ONE point at a time once MS-SSIM made a point claim 5:
     proxy-6 took 13-20 min instead of ~2.)
+  - GPU slots (`gpu_slots`): a separate machine-wide pool of
+    NC_GPU_SLOTS (default `DEFAULT_GPU_SLOTS`) in NC_SLOT_DIR/gpu, same
+    locking and FIFO queue, one slot per point that scores on the GPU
+    (VMAFx, nceval.metrics). The GPU saturates at ~300 720p frames/s (~2
+    real-use points/s) from about 4 VMAFx processes; beyond that each
+    process's CPU time grows with contention (1.0 / 1.5 / 2.8 / 4.0 CPU-s
+    per 150-frame pass at 1 / 4 / 8 / 16 processes, 2026-11-11), so more
+    concurrent points only burn CPU. Take GPU slots BEFORE CPU slots (never
+    the reverse), so holders of both never wait on each other.
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
     trips under real memory pressure.
@@ -48,6 +57,9 @@ from pathlib import Path
 from typing import Iterator
 
 DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the desktop stays responsive
+# Concurrent GPU-scored points machine-wide: a real-use point runs two VMAFx
+# processes (VMAF v1, MS-SSIM), so 4 points keep about 8 on the GPU.
+DEFAULT_GPU_SLOTS = 4
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19
@@ -72,6 +84,13 @@ def slot_count() -> int:
 def slot_directory() -> Path:
     default = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data")) / "run" / "slots"
     return Path(os.environ.get("NC_SLOT_DIR", default))
+
+
+def gpu_slot_count() -> int:
+    count = int(os.environ.get("NC_GPU_SLOTS", DEFAULT_GPU_SLOTS))
+    if count < 1:
+        raise ValueError("NC_GPU_SLOTS must be positive")
+    return count
 
 
 def available_memory() -> int | None:
@@ -167,6 +186,24 @@ def cpu_slots(count: int = 1) -> Iterator[None]:
     with _OWNER.reserve(wanted, cap):
         with _machine_slots(directory, wanted, total):
             yield
+
+
+@contextmanager
+def gpu_slots(count: int = 1) -> Iterator[None]:
+    """Hold `count` machine-wide GPU slots while inside (0 holds nothing).
+
+    Enter before `cpu_slots`, never inside it (see the module docstring).
+    """
+    if count < 0:
+        raise ValueError("slot count must not be negative")
+    if count == 0:
+        yield
+        return
+    total = gpu_slot_count()
+    directory = slot_directory() / "gpu"
+    directory.mkdir(parents=True, exist_ok=True)
+    with _machine_slots(directory, min(count, total), total):
+        yield
 
 
 @contextmanager

@@ -56,11 +56,11 @@ from .framestats import coded_at_times, probe_frames, with_held_frames
 from .framepipe import FrameHashSink
 from .gatepolicy import (EVALUATION_GATE, GateLevel, GatePolicy, PointCheck, combination_key,
                          gate_arguments, point_check, uniform_check)
-from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, profile_metrics,
-                      structure_for_profile)
+from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, gpu_slot_need,
+                      profile_metrics, structure_for_profile)
 from .point import encode_streamed, run_point
 from .results import EncodeRecord, ResultsDb
-from .slots import cpu_slots, low_priority
+from .slots import cpu_slots, gpu_slots, low_priority
 from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
 from .yuv import FRAME_HASH, YuvFormat
 
@@ -487,10 +487,11 @@ class Sweep:
         components = profile_metrics(spec, cfg.measurement_profile,
                                      include_xpsnr=cfg.xpsnr)
         # The decoders + the metrics. Slots first: an idle metric pipeline
-        # waiting for slots would hold memory.
+        # waiting for slots would hold memory. GPU slots before CPU slots.
         decoders = 1 if check is PointCheck.NONE else len(DECODERS[encoder.codec]) + 1
         slots = decoders + sum(c.cpu_threads for c in components)
-        with cpu_slots(slots), MetricSession(spec, components) as session:
+        with gpu_slots(gpu_slot_need(components)), cpu_slots(slots), \
+                MetricSession(spec, components) as session:
             gate = self._gate(encoder, bitstream, fmt, frames, check,
                               extra_sinks=session.sinks, hold_slots=False)
             record = replace(record, passed=gate.passed, reason=gate.reason,

@@ -28,8 +28,8 @@ from .codecs import Codec
 from .config import Paths
 from .conformance import GateResult, gate_stream
 from .framepipe import FrameSink, FrameHashSink, PipeOutput, ProcessFailed, ProcessSet, Sha256Sink
-from .metrics import Measurement, MetricComponent, MetricSession, StreamSpec
-from .slots import cpu_slots
+from .metrics import Measurement, MetricComponent, MetricSession, StreamSpec, gpu_slot_need
+from .slots import cpu_slots, gpu_slots
 from .yuv import YuvFormat
 
 ENCODE_TIMEOUT_SECONDS = 3600
@@ -90,8 +90,10 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
     recon_hashes, recon_sha = FrameHashSink(), Sha256Sink()
     measurement = None
     if metrics:
-        # Slots first: an idle metric pipeline waiting for slots would hold memory.
-        with cpu_slots(1 + sum(m.cpu_threads for m in metrics)), \
+        # Slots first: an idle metric pipeline waiting for slots would hold
+        # memory. GPU slots before CPU slots (nceval.slots).
+        with gpu_slots(gpu_slot_need(metrics)), \
+                cpu_slots(1 + sum(m.cpu_threads for m in metrics)), \
                 MetricSession(spec, metrics) as session:
             frames = encode_streamed(command, spec.fmt, [recon_hashes, recon_sha, *session.sinks],
                                      env=env)

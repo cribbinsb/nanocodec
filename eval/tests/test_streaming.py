@@ -356,7 +356,7 @@ def test_run_point_takes_slots_before_starting_metric_processes(tmp_path, monkey
     order = []
 
     class Recorder:
-        cpu_threads = 2
+        cpu_threads, uses_gpu = 2, False
 
         def start(self, processes, scratch):
             order.append("metrics started")

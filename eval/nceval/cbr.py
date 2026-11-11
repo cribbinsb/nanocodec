@@ -60,10 +60,10 @@ from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .fingerprint import measurement_fingerprint
 from .framestats import coded_at_times, probe_frames, with_held_frames
-from .metrics import (REAL_METRICS_REVISION, MetricSession, PsnrMetric, StreamSpec,
-                      VmafV1Metric, real_metrics)
+from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, MetricSession, PsnrMetric, StreamSpec,
+                      gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
 from .point import run_point
-from .slots import cpu_slots
+from .slots import cpu_slots, gpu_slots
 from .stages import STAGES, decide
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
 from .yuv import YuvFormat
@@ -336,8 +336,8 @@ class Bench:
             f"{point.label}-{self.identity(point.family, point.clip, point.label)}.json"
 
     def cached(self, point: Point) -> bool:
-        """Whether `point` is already measured (for pricing a run)."""
-        return self.result_path(point).is_file()
+        """Whether `point` is already measured and reusable (for pricing a run)."""
+        return self._reusable(point, self.result_path(point)) is not None
 
     def components(self, spec: StreamSpec) -> list:
         return real_metrics(spec) if self.metric_set == "real" else metric_components(spec)
@@ -365,11 +365,17 @@ class Bench:
             write_atomic(result_path, json.dumps(result, indent=1))
             return result
 
-    @staticmethod
-    def _reusable(point: Point, result_path: Path) -> dict | None:
-        """The cached result, unless missing or this run needs a stronger gate."""
+    def _reusable(self, point: Point, result_path: Path) -> dict | None:
+        """The cached result, unless missing, this run needs a stronger gate,
+        or (real-use set) its MS-SSIM is of an older protocol: such a point
+        is re-measured lazily, when used (metrics.REAL_MS_SSIM_REVISION).
+        The reconstruction is not kept, so MS-SSIM cannot be re-scored
+        alone; the deterministic re-encode reproduces PSNR and VMAF v1."""
         cached = read_json(result_path)
         if cached is None or not level_satisfies(cached.get("gate_level", ""), point.check):
+            return None
+        if self.metric_set == "real" and \
+                cached.get("ms_ssim_revision", 1) != REAL_MS_SSIM_REVISION:
             return None
         return cached
 
@@ -393,7 +399,10 @@ class Bench:
                 gate, measured = outcome.gate, outcome.measurement
             else:
                 self.encode(point, stream)
-                with MetricSession(spec, self.components(spec)) as session:
+                components = self.components(spec)
+                # GPU slots before the gate's CPU slots (nceval.slots).
+                with gpu_slots(gpu_slot_need(components)), \
+                        MetricSession(spec, components) as session:
                     gate = gate_stream(stream, family.codec, fmt, self.frames, self.paths,
                                        extra_sinks=session.sinks,
                                        extra_threads=session.cpu_threads,
@@ -464,7 +473,7 @@ def overshoot(point: dict) -> float:
 
 def metric_components(spec: StreamSpec) -> list:
     """Per-frame PSNR and every-frame VMAF v1 (worst-1% needs every frame)."""
-    return [PsnrMetric(spec), VmafV1Metric(spec)]
+    return [PsnrMetric(spec), *vmaf_v1_and_ms_ssim(spec)]
 
 
 def add_real_series(result: dict, measured, keys: list[bool]) -> None:
@@ -472,7 +481,7 @@ def add_real_series(result: dict, measured, keys: list[bool]) -> None:
     (per-frame VMAF v1 is in every result: summarize)."""
     if len(keys) != len(measured.per_frame):
         raise RuntimeError(f"{len(keys)} frame types for {len(measured.per_frame)} frames")
-    result.update(ms_ssim=measured.summary["ms_ssim"],
+    result.update(ms_ssim=measured.summary["ms_ssim"], ms_ssim_revision=REAL_MS_SSIM_REVISION,
                   frame_psnr_y=[f["psnr_y"] for f in measured.per_frame], frame_key=keys)
 
 

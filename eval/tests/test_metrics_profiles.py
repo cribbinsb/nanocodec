@@ -219,7 +219,7 @@ def test_preprocessing_ffmpeg_binary_and_library_build_change_protocol(tmp_path)
         assert metrics.vmaf_v1_protocol(paths, display=True) != second
 
 
-def test_real_metric_set_is_psnr_one_vmaf_pass_and_subsampled_ms_ssim(tmp_path):
+def test_real_metric_set_is_psnr_one_vmaf_pass_and_every_frame_ms_ssim(tmp_path):
     paths, model = model_paths(tmp_path)
     spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 150, 30, paths)
     psnr, vmaf, ms_ssim = metrics.real_metrics(spec)
@@ -230,8 +230,89 @@ def test_real_metric_set_is_psnr_one_vmaf_pass_and_subsampled_ms_ssim(tmp_path):
     (pass_one, _, _), = processes.calls  # MS-SSIM runs in-process, not in libvmaf
     models = [pass_one[i + 1] for i, a in enumerate(pass_one) if a == '--model']
     assert len(models) == 1 and models[0].startswith(f'path={model}:name=vmaf_v1:')
-    assert ms_ssim._subsample == metrics.REAL_MS_SSIM_SUBSAMPLE
     ms_ssim._sink = SimpleNamespace(scores=[0.96, 0.98])
     measured = ms_ssim.measurement(processes)
     assert measured.summary == {'ms_ssim': pytest.approx(0.97)}
-    assert measured.per_frame == []  # never misaligned with PSNR's rows
+    assert measured.per_frame == [{'ms_ssim': 0.96}, {'ms_ssim': 0.98}]
+
+
+def fake_vmafx(tmp_path, monkeypatch):
+    """Select the VMAFx backend with a dummy tool and no GPU self-check."""
+    vmafx = tmp_path / 'vmafx'
+    vmafx.write_text('#!/bin/sh\n')
+    vmafx.chmod(0o755)
+    monkeypatch.setenv(metrics.METRICS_BACKEND_ENV, metrics.VMAFX_CUDA_BACKEND)
+    monkeypatch.setenv(metrics.VMAFX_ENV, str(vmafx))
+    monkeypatch.setattr(metrics, '_vmafx_self_check', lambda tool, model: None)
+    return vmafx
+
+
+def vmafx_report(frames, backends=('adm_cuda', 'float_ms_ssim_cuda'), score=93.1234567):
+    return {'feature_backends': [{'extractor': name, 'backend': name.rsplit('_', 1)[-1]
+                                  if name.endswith('_cpu') else 'cuda'} for name in backends],
+            'pooled_metrics': {'vmaf_v1': {'mean': score}},
+            'frames': [{'frameNum': i, 'metrics': {'vmaf_v1': score, 'float_ms_ssim': 0.9 + i / 100}}
+                       for i in range(frames)]}
+
+
+def test_vmafx_backend_scores_v1_and_ms_ssim_in_one_gpu_process(tmp_path, monkeypatch):
+    paths, model = model_paths(tmp_path)
+    vmafx = fake_vmafx(tmp_path, monkeypatch)
+    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 6, 30, paths)
+    psnr, gpu = metrics.real_metrics(spec)
+    assert isinstance(gpu, metrics.VmafxMetric)
+    assert gpu.cpu_threads == metrics.GPU_METRIC_SLOT_WEIGHT and gpu.uses_gpu
+    assert metrics.gpu_slot_need([psnr, gpu]) == 1 and metrics.gpu_slot_need([psnr]) == 0
+    processes = RecordingProcesses()
+    gpu.start(processes, tmp_path)
+    (cmd, _, _), = processes.calls
+    assert cmd[0] == str(vmafx)
+    assert cmd[cmd.index('--backend') + 1] == 'cuda' and cmd[cmd.index('--precision') + 1] == 'max'
+    assert cmd[cmd.index('--model') + 1].startswith(f'path={model}:name=vmaf_v1:')
+    assert cmd[cmd.index('--feature') + 1] == 'float_ms_ssim' and '--threads' not in cmd
+    measured = gpu._parse_report(vmafx_report(6))
+    # VMAF at libvmaf's %.6f; MS-SSIM on every frame.
+    assert measured.summary == {'vmaf_v1': 93.123457, 'ms_ssim': pytest.approx(0.925)}
+    assert measured.per_frame[1] == {'vmaf_v1': 93.123457, 'ms_ssim': pytest.approx(0.91)}
+
+
+def test_vmafx_report_must_be_cuda_complete_and_finite(tmp_path, monkeypatch):
+    paths, _ = model_paths(tmp_path)
+    fake_vmafx(tmp_path, monkeypatch)
+    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(640, 360), 3, 30, paths)
+    gpu = metrics.VmafxMetric(spec, ms_ssim=True)
+    for bad in (vmafx_report(2),  # a frame short
+                vmafx_report(3, backends=('adm_cuda',)),  # MS-SSIM not on CUDA
+                vmafx_report(3, backends=('adm_cuda', 'float_ms_ssim_cuda', 'cambi_cpu')),
+                vmafx_report(3, score=float('nan'))):
+        with pytest.raises(RuntimeError):
+            gpu._parse_report(bad)
+
+
+def test_point_measurement_rejects_short_or_non_finite_rows():
+    good = metrics.Measurement({'vmaf_v1': 90.0}, [{'vmaf_v1': 90.0}] * 2)
+    metrics.check_measurement(good, 2)
+    with pytest.raises(RuntimeError):
+        metrics.check_measurement(good, 3)
+    with pytest.raises(RuntimeError):
+        metrics.check_measurement(metrics.Measurement({'ms_ssim': float('nan')}), None)
+    metrics.check_measurement(metrics.Measurement({'xpsnr_y': float('inf')}), None)
+
+
+def test_metrics_backend_defaults_to_vmafx_and_fails_loudly(tmp_path, monkeypatch):
+    monkeypatch.delenv(metrics.METRICS_BACKEND_ENV, raising=False)
+    assert metrics.metrics_backend() == metrics.VMAFX_CUDA_BACKEND
+    monkeypatch.setenv(metrics.METRICS_BACKEND_ENV, 'opencl')
+    with pytest.raises(ValueError):
+        metrics.metrics_backend()
+    monkeypatch.setenv(metrics.METRICS_BACKEND_ENV, metrics.VMAFX_CUDA_BACKEND)
+    monkeypatch.setenv(metrics.VMAFX_ENV, str(tmp_path / 'missing'))
+    paths, _ = model_paths(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        metrics.real_metrics(metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(64, 64), 1, 30, paths))
+    broken = tmp_path / 'broken'
+    broken.write_text('#!/bin/sh\nexit 3\n')
+    broken.chmod(0o755)
+    monkeypatch.setenv(metrics.VMAFX_ENV, str(broken))
+    with pytest.raises(RuntimeError, match='self-check'):
+        metrics.real_metrics(metrics.StreamSpec(tmp_path / 'clip.yuv', YuvFormat(64, 64), 1, 30, paths))

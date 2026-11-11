@@ -15,7 +15,7 @@ floor (openh264 RC and our H.264 cannot reach 150 kbps on fast 720p pans).
 
 Every point is streamed through cbr.Bench (no YUV written; bitstream deleted
 after its packet sizes are read) with the real-use metric set
-(metrics.real_metrics: PSNR and VMAF v1 per frame, MS-SSIM subsampled)
+(metrics.real_metrics: PSNR, VMAF v1 and MS-SSIM on every frame)
 and cached by binary, flags, clip, target and metric protocol, so anchor
 curves are measured once per anchor build. The terms and the objective are
 nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.

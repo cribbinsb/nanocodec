@@ -128,8 +128,9 @@ reconstruction).
     `bodycam_antare_0815` coded that frame at QP 27 instead of 30. Plain
     buffer smoothing instead (the held interval credited to the debt)
     underspent repeat sources by 18-29%: the correction is capped at 2x.
-  - **Measurement trap:** J_real's MS-SSIM scores every 4th input frame
-    (`metrics.REAL_MS_SSIM_SUBSAMPLE`). A hold shifts the QP cadence by one
+  - **Measurement trap (fixed 2026-11-11: MS-SSIM on every frame,
+    `metrics.REAL_MS_SSIM_REVISION` 2):** J_real's MS-SSIM scored every 4th
+    input frame. A hold shifts the QP cadence by one
     frame against the input, moving the sampled frames off the finer
     cadence frames: on `bodycam_antare_0815` (one hold, right after the
     first key) H.264 211 kbps MS-SSIM every 4th frame 0.8951 -> 0.8854,

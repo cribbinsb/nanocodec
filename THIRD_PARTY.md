@@ -603,6 +603,15 @@ PROF equations, with the existing scalar references and captured VVdeC
 fixtures. They use the project's existing SIMD lane framework. The same
 BSD-Clear VVdeC attribution above applies.
 
+## VMAFx — EUPL-1.2 (external tool only, not vendored)
+
+Source: https://github.com/VMAFx/vmafx (a libvmaf fork with CUDA feature
+extractors). The eval harness runs its `vmaf` command-line tool as a separate
+program (`eval/nceval/metrics.py`, `NC_VMAFX`), built outside this
+repository (`docs/handoff/eval-throughput.md` "GPU VMAF"). No VMAFx code is
+copied, linked or reimplemented here, and it is not part of any shipped
+artifact.
+
 ## libvmaf — BSD+Patent
 
 Copyright 2016-2020 Netflix, Inc.
