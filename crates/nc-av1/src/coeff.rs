@@ -292,28 +292,24 @@ impl CoeffCdfs {
         let range_cdfs = &mut self.br[txs.min(3)][pt];
         let mut map = LevelMap::new();
         // Coefficients in reverse scan order. The last one (`eob - 1`) is
-        // non-zero by definition and codes `coeff_base_eob` instead.
-        for c in (0..eob).rev() {
+        // non-zero by definition and codes `coeff_base_eob` instead of
+        // `coeff_base`.
+        let last = eob - 1;
+        let pos = usize::from(scan[last]);
+        let level = levels[pos].abs();
+        w.write_symbol(
+            (level.min(3) - 1) as usize,
+            &mut self.base_eob[txs][pt][base_eob_context(last, n)],
+            BASE_EOB_SYMBOLS,
+        );
+        map.code_level(w, range_cdfs, pos, LevelMap::index(pos, bhl), level);
+        for c in (0..last).rev() {
             let pos = usize::from(scan[c]);
+            let at = LevelMap::index(pos, bhl);
             let level = levels[pos].abs();
-            let (row, col) = (pos & (n - 1), pos >> bhl);
-            let at = LevelMap::index(row, col);
-            if c == eob - 1 {
-                w.write_symbol(
-                    (level.min(3) - 1) as usize,
-                    &mut self.base_eob[txs][pt][base_eob_context(c, n)],
-                    BASE_EOB_SYMBOLS,
-                );
-            } else {
-                let ctx = LevelMap::base_context(pos, map.base_sum(at), nz_offsets[pos]);
-                w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
-            }
-            if level > NUM_BASE_LEVELS {
-                // Only coefficients above the base levels read the range sum.
-                let ctx = LevelMap::br_context(pos, row, col, map.range_sum(at));
-                write_range(w, &mut range_cdfs[ctx], level);
-            }
-            map.set(at, level);
+            let ctx = LevelMap::base_context(pos, map.base_sum(at), nz_offsets[pos]);
+            w.write_symbol(level.min(3) as usize, &mut base_cdfs[ctx], BASE_SYMBOLS);
+            map.code_level(w, range_cdfs, pos, at, level);
         }
 
         for (c, &p) in scan[..eob].iter().enumerate() {
@@ -509,13 +505,33 @@ impl LevelMap {
         }
     }
 
-    /// Map index of the coefficient at `row`, `col`.
-    fn index(row: usize, col: usize) -> usize {
-        col * MAP_STRIDE + row
+    /// Map index of coefficient `pos` (libaom layout) of a block of coded
+    /// side `1 << log2`: its column times the map stride plus its row.
+    fn index(pos: usize, log2: u32) -> usize {
+        pos + (pos >> log2) * (MAP_STRIDE - (1 << log2))
     }
 
-    /// Record the magnitude of the coefficient at map index `at`.
-    fn set(&mut self, at: usize, level: i32) {
+    /// Code the `coeff_br` symbols of coefficient `pos` (map index `at`)
+    /// when its magnitude `level` exceeds the base levels (only those read
+    /// the range sum), then record the magnitude.
+    #[allow(
+        clippy::inline_always,
+        reason = "called per coefficient from two sites; as a call it cost +0.8..+1.0 % av1-faster instructions"
+    )]
+    #[inline(always)]
+    fn code_level<W: SymbolSink>(
+        &mut self,
+        w: &mut W,
+        range_cdfs: &mut [Cdf<{ BR_CDF_SIZE as usize }>; LEVEL_CONTEXTS],
+        pos: usize,
+        at: usize,
+        level: i32,
+    ) {
+        if level > NUM_BASE_LEVELS {
+            let (row, col) = (at % MAP_STRIDE, at / MAP_STRIDE);
+            let ctx = Self::br_context(pos, row, col, self.range_sum(at));
+            write_range(w, &mut range_cdfs[ctx], level);
+        }
         self.magnitudes[at] = level.unsigned_abs().min(MAX_BASE_BR_RANGE as u32) as u8;
     }
 
