@@ -120,9 +120,14 @@ class PsnrSink:
 
     def per_plane_psnr(self) -> np.ndarray:
         """(frames, 3) PSNR in dB, MSE 0 capped at PSNR_CAP_DB."""
-        mse = np.array(self.mse, dtype=np.float64).reshape(-1, 3)
-        with np.errstate(divide="ignore"):
-            return np.minimum(PSNR_CAP_DB, 10.0 * np.log10(_PEAK_SQUARED / mse))
+        return psnr_from_mse(self.mse)
+
+
+def psnr_from_mse(mse: list[tuple[float, float, float]]) -> np.ndarray:
+    """(frames, 3) PSNR in dB of per-frame, per-plane MSE; MSE 0 is capped at PSNR_CAP_DB."""
+    mse = np.array(mse, dtype=np.float64).reshape(-1, 3)
+    with np.errstate(divide="ignore"):
+        return np.minimum(PSNR_CAP_DB, 10.0 * np.log10(_PEAK_SQUARED / mse))
 
 
 class ProcessSink:
@@ -135,6 +140,11 @@ class ProcessSink:
 
     def consume(self, frame: bytes) -> None:
         self._stdin.write(frame)
+
+    def fileno(self) -> int:
+        """The process's stdin, for a producer that writes to it directly
+        (nceval.point); `finish` then just drops our copy."""
+        return self._stdin.fileno()
 
     def finish(self) -> None:
         self._stdin.close()

@@ -22,6 +22,8 @@
 //! outputs); `--display-recon` one picture per input frame, what a decoder
 //! shows at that frame's time: a frame left uncoded (held as a repeat of the
 //! picture, `hold.*`, or dropped by rate control) repeats the last one.
+//! `--sse-log frames.csv --sse-reference ref.yuv` logs every shown
+//! picture's per-plane squared error against the reference (`sse_log.rs`).
 //! `--intra-period N` codes a key frame every N frames and inter frames in
 //! between; the default is a key frame every 10 seconds of video.
 //! Heuristic parameters: `--preset`, then `--params FILE`, then each
@@ -40,6 +42,7 @@ mod input;
 mod md5;
 mod params;
 mod rate_control;
+mod sse_log;
 mod timestamps;
 
 use std::fs::File;
@@ -81,6 +84,8 @@ struct EncodeArgs {
     recon: Option<PathBuf>,
     /// `--display-recon`: the picture shown at every input frame's time.
     display_recon: Option<PathBuf>,
+    /// `--sse-log` and its `--sse-reference`: the shown pictures' errors.
+    sse_log: Option<(PathBuf, PathBuf)>,
     width: usize,
     height: usize,
     frame_rate: FrameRate,
@@ -113,6 +118,7 @@ const USAGE: &str = concat!(
     "       [--input-format i420|yv12|nv12]\n",
     "       --fps F (--qp Q | --bitrate kbps) --frames N --output out.{ivf,264,hevc,vvc}\n",
     "       [--recon recon.yuv] [--display-recon shown.yuv]\n",
+    "       [--sse-log frames.csv --sse-reference ref.yuv]\n",
     "       [--block 8|16|32|64] [--intra-period N]\n",
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
@@ -231,6 +237,11 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         output: required(get("--output"), "--output")?.into(),
         recon: get("--recon").map(PathBuf::from),
         display_recon: get("--display-recon").map(PathBuf::from),
+        sse_log: match (get("--sse-log"), get("--sse-reference")) {
+            (Some(log), Some(reference)) => Some((log.into(), reference.into())),
+            (None, None) => None,
+            _ => return Err("--sse-log and --sse-reference go together".into()),
+        },
         width: number(required(get("--width"), "--width")?, "--width")? as usize,
         height: number(required(get("--height"), "--height")?, "--height")? as usize,
         frame_rate,
@@ -542,11 +553,13 @@ impl<'a> PendingChanges<'a> {
     }
 }
 
-/// The reconstruction outputs: `--recon` (every coded frame) and
-/// `--display-recon` (the picture shown at every input frame's time).
+/// The reconstruction outputs: `--recon` (every coded frame),
+/// `--display-recon` (the picture shown at every input frame's time) and
+/// `--sse-log` (that picture's error).
 struct ReconOutputs {
     coded: Option<BufWriter<File>>,
     shown: Option<BufWriter<File>>,
+    sse: Option<sse_log::SseLog>,
     /// Shown pictures coded smaller than the stream, scaled to it.
     display: display::Display,
 }
@@ -565,11 +578,16 @@ impl ReconOutputs {
         Ok(Self {
             coded: create(&args.recon)?,
             shown: create(&args.display_recon)?,
+            sse: args
+                .sse_log
+                .as_ref()
+                .map(|(log, reference)| sse_log::SseLog::create(reference, log))
+                .transpose()?,
             display: display::Display::default(),
         })
     }
 
-    /// Write `picture`, the reconstruction after an input frame that was
+    /// Write `picture`, the reconstruction after input frame `index`, which was
     /// `coded` (or not: held or dropped) or `lost` (simulated loss, in no
     /// output). An uncoded frame shows the last coded picture again. A
     /// picture coded smaller than the `stream` size (adaptive resolution)
@@ -577,6 +595,7 @@ impl ReconOutputs {
     /// shows it, scaled to the stream size (`display.rs`).
     fn write(
         &mut self,
+        index: u32,
         picture: &Picture,
         stream: (usize, usize),
         coded: bool,
@@ -585,9 +604,15 @@ impl ReconOutputs {
         if let (true, Some(out)) = (coded, self.coded.as_mut()) {
             yuv::write_frame(out, picture).map_err(|e| e.to_string())?;
         }
-        if let (true, Some(out)) = (!lost, self.shown.as_mut()) {
-            let shown = self.display.shown(picture, stream)?;
+        if lost || (self.shown.is_none() && self.sse.is_none()) {
+            return Ok(());
+        }
+        let shown = self.display.shown(picture, stream)?;
+        if let Some(out) = self.shown.as_mut() {
             yuv::write_frame(out, shown).map_err(|e| e.to_string())?;
+        }
+        if let Some(sse) = self.sse.as_mut() {
+            sse.write(index, shown)?;
         }
         Ok(())
     }
@@ -596,7 +621,7 @@ impl ReconOutputs {
         for mut out in [self.coded, self.shown].into_iter().flatten() {
             out.flush().map_err(|e| e.to_string())?;
         }
-        Ok(())
+        self.sse.map_or(Ok(()), sse_log::SseLog::finish)
     }
 }
 
@@ -689,7 +714,7 @@ fn run<B: CodecBackend, S: FrameSink>(
             write_rate_row(log, index, &frame, &stats, size).map_err(|error| error.to_string())?;
         }
         let stream = (encoder.config().width, encoder.config().height);
-        recon_out.write(encoder.reconstruction(), stream, coded, lost)?;
+        recon_out.write(index, encoder.reconstruction(), stream, coded, lost)?;
     }
     if let Some(log) = &mut rate_log {
         log.flush().map_err(|error| error.to_string())?;

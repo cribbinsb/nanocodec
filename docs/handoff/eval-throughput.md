@@ -109,6 +109,13 @@ cannot run v1.0.16_3d0h (no CUDA cambi/speed_chroma); VMAFx has them.
   skips a locked one. Rule: take an entry lock before CPU slots, never two
   in one thread. The results DB was already safe (WAL, busy timeout,
   transactions); the verified-stream cache already wrote unique temporaries.
+- Ungated points of our encoder never touch pixels in Python
+  (`point.score_ungated`): the CLI logs per-plane SSE against the reference
+  (`--sse-log`, `--sse-reference`; `EncoderPsnrMetric`, bit-identical PSNR)
+  and writes `--display-recon` straight into VMAFx's stdin; no frame hashes
+  without a gate. Python reader 0.5 -> 0.01 CPU-s per 720p 150-frame point.
+  Gated points, Python-side metrics and pre-`--sse-log` builds keep the old
+  fan-out.
 
 ## Next
 

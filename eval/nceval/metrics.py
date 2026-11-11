@@ -20,9 +20,13 @@ so their results are never mixed):
 XPSNR (ffmpeg's xpsnr filter) is opt-in for vmaf-v1 runs (shortlists);
 display and legacy runs keep it on by default, as before.
 
-PSNR is computed here directly from the frames, so its definition is
-exact and under our control: per-frame PSNR per plane (MSE 0 is capped at
+PSNR is computed from exact per-plane squared-error sums, so its definition
+is under our control: per-frame PSNR per plane (MSE 0 is capped at
 PSNR_CAP_DB), averaged over frames (JVET convention), then combined 6:1:1.
+The sums come from the streamed frames (`PsnrMetric`) or, on our own
+encoder's ungated points, from the encoder itself (`EncoderPsnrMetric`,
+nceval.point), which then sends its reconstruction straight to VMAF: Python
+never touches the pixels. Both give identical numbers.
 XPSNR comes from ffmpeg's xpsnr filter. Native VMAF v1 and MS-SSIM come from
 VMAFx on CUDA in one process per point by default, or (NC_METRICS_BACKEND=
 libvmaf-cpu) from libvmaf and nceval.msssim (libvmaf's float_ms_ssim,
@@ -45,6 +49,7 @@ results database can explain *where* an encoder loses (eval/README.md
 from __future__ import annotations
 
 import contextlib
+import csv
 import functools
 import json
 import hashlib
@@ -59,7 +64,7 @@ from typing import Protocol
 
 from .config import Paths, find_tool
 from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessSet, ProcessSink, PsnrSink,
-                        pump_frames)
+                        psnr_from_mse, pump_frames)
 from .msssim import MsSsimSink
 from .slots import gpu_slots
 from .yuv import YuvFormat, frame_count
@@ -232,12 +237,12 @@ VMAF_THREADS = 2  # sweeps run ~14 points in parallel
 # VMAF_THREADS: on a streamed 720p 150-frame real-use point (2026-11-11,
 # quiet machine) VMAF v1 used 3.1 CPU-s and libvmaf's MS-SSIM (every 4th
 # frame; now nceval.msssim) 4.7 CPU-s over the 4.9 s encode, beside the
-# encoder (1-2 CPU-s) and the Python PSNR/hash reader (2.9 CPU-s over the
-# whole point).
+# encoder (1-2 CPU-s) and the Python PSNR/hash reader (0.5 CPU-s; none
+# since ungated points score PSNR in the encoder, nceval.point).
 NATIVE_VMAF_SLOT_WEIGHT = 1
 # A VMAFx CUDA process keeps no core busy (~1-2 CPU-s per 720p 150-frame
 # point, mostly CUDA context creation and driver calls, beside a 1-2 CPU-s
-# encode), like PSNR on the reader thread; nceval.slots.gpu_slots bounds it.
+# encode); nceval.slots.gpu_slots bounds it.
 GPU_METRIC_SLOT_WEIGHT = 0
 # VMAFx's CUDA MS-SSIM extractor: its presence proves MS-SSIM ran on the GPU.
 VMAFX_MS_SSIM_EXTRACTOR = "float_ms_ssim_cuda"
@@ -300,13 +305,46 @@ class PsnrMetric:
         return [self._sink]
 
     def measurement(self, processes: ProcessSet) -> Measurement:
-        per_plane = self._sink.per_plane_psnr()
-        y, u, v = per_plane.mean(axis=0)
-        summary = {"psnr_y": float(y), "psnr_u": float(u), "psnr_v": float(v),
-                   "psnr_yuv": weighted_yuv(y, u, v)}
-        per_frame = [{"psnr_y": float(r[0]), "psnr_u": float(r[1]), "psnr_v": float(r[2])}
-                     for r in per_plane]
-        return Measurement(summary, per_frame)
+        return psnr_measurement(self._sink.per_plane_psnr())
+
+
+class EncoderPsnrMetric(PsnrMetric):
+    """PSNR from the per-frame, per-plane squared errors our encoder logs
+    against the reference while it encodes (`--sse-log`, nc-cli sse_log.rs).
+
+    Same definition as `PsnrMetric` (an exact integer sum per plane, divided
+    by the plane size), but no frame passes through Python.
+    """
+
+    def __init__(self, spec: StreamSpec, log: Path):
+        super().__init__(spec)
+        self.log = log
+
+    def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
+        return []
+
+    def encoder_arguments(self) -> list[str]:
+        return ["--sse-log", str(self.log), "--sse-reference", str(self._spec.reference)]
+
+    def measurement(self, processes: ProcessSet) -> Measurement:
+        fmt = self._spec.fmt
+        sizes = (fmt.luma_size, fmt.chroma_size, fmt.chroma_size)
+        with self.log.open(newline="") as log:
+            mse = [tuple(int(row[f"sse_{plane}"]) / size for plane, size in zip("yuv", sizes))
+                   for row in csv.DictReader(log)]
+        if len(mse) != self._spec.frames:
+            raise RuntimeError(f"--sse-log has {len(mse)} frames, expected {self._spec.frames}")
+        return psnr_measurement(psnr_from_mse(mse))
+
+
+def psnr_measurement(per_plane) -> Measurement:
+    """Sequence and per-frame PSNR from (frames, 3) per-plane PSNR."""
+    y, u, v = per_plane.mean(axis=0)
+    summary = {"psnr_y": float(y), "psnr_u": float(u), "psnr_v": float(v),
+               "psnr_yuv": weighted_yuv(y, u, v)}
+    per_frame = [{"psnr_y": float(r[0]), "psnr_u": float(r[1]), "psnr_v": float(r[2])}
+                 for r in per_plane]
+    return Measurement(summary, per_frame)
 
 
 class XpsnrMetric:
@@ -451,8 +489,8 @@ class VmafxMetric(NativeVmafMetric):
     point's metric time (coordinator, 2026-11-11). Scores are printed at
     full precision (--precision max) and VMAF v1 is rounded here to
     libvmaf's printed 6 decimals, so stored VMAF v1 values equal the CPU
-    backend's (24/24 parity points). PSNR stays in numpy (exact, our own
-    MSE-0 cap). Every feature must report a CUDA extractor: a feature that
+    backend's (24/24 parity points). PSNR is ours (exact, our own MSE-0
+    cap). Every feature must report a CUDA extractor: a feature that
     silently fell back to the CPU would cost seconds per point.
     """
 
