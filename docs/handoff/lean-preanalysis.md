@@ -34,6 +34,15 @@ the per-block loop alone 2.9% (~65 instructions per 8x8 block).
   Default -0.2%, hevc-faster +0.1%; x86 +0.4%. It only pays if the half
   level comes out of the moments pass (one read of the luma) — a fused
   moments + downscale kernel, worth ~1% at best. Not screened.
+- **Even rows** (`analysis.preanalysis_rows`, branch
+  `lean-preanalysis-evenrows`, owner idea): the luma change check reads
+  only even rows of both frames (one quadrant-SAD call per two-block-row
+  strip at doubled stride; halves doubled, static limits unchanged).
+  Jetson, three runs each: the change SADs fell only ~12 c/MB (not half),
+  total cycles h264-faster +1.2%, h264-fastest -1.6%; x86 +1.2%
+  instructions (coding work follows the changed static decisions). Below
+  the 3% bar, so not screened, and even-row moments (now ~40 c/MB, at most
+  ~0.7%) were not built.
 - udot quadrant SADs: no gain (the change pass is memory-bound on the
   previous frame). Software prefetch of the next strip: no gain.
 - A flatter per-block loop (per-row chroma maxima): no Jetson gain, +18%
