@@ -111,6 +111,17 @@ tools/  eval/  docs/
 
 ## Testing
 
+- **Speed and common sense (owner, 2026-11-11).** Check the one thing that
+  covers this change's risk, first, then stop:
+  - Adoption decisions come from the short screen stages (proxy-6, then
+    VAL-proxy-5). Run full TRAIN/VAL only when a result is marginal.
+  - Anything that changes frame structure, references or rate control: run
+    `crates/nc-cli/tests/static_recovery.rs` and a long single-key run
+    *before* screening.
+  - The score is PSNR-YUV, VMAF v1 and MS-SSIM in equal thirds
+    (`eval/nceval/jreal.py`). Before quoting what any tool measures, read
+    the code that computes it.
+
 - **Bounded disk usage (hard rule).** Never fill the disk.
   - The eval harness enforces a 100 GiB budget on `~/nanocodec-data/work` and
     stops a sweep if fewer than 200 GiB are free (`eval/nceval/diskguard.py`).

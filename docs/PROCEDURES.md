@@ -11,6 +11,11 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - A quick direct probe that kills a weak idea beats a long pipeline that
   confirms it slowly. Size every run to its decision; no run may take more
   than 30 minutes of wall time (aim for under 10): cut or split it instead.
+- Adoption decisions come from the short screen stages (proxy-6, then
+  VAL-proxy-5); full TRAIN/VAL only when a result is marginal. Checks that
+  cover a known risk run first: anything touching frame structure,
+  references or rate control runs `static_recovery` and a long single-key
+  run before any screen.
 - Exact changes (refactors, byte-identical speedups) need proof they are
   exact (identical streams, instruction counts), not quality screens.
 - The checks in section 4 each catch a specific kind of mistake. Run the ones
