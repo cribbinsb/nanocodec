@@ -618,7 +618,10 @@ flat): with 0.5 / 0.75 crowd +0.27 / +0.03 / -0.10 / -0.10 / -0.02 / -0.06,
 pan -0.04 / +0.33 / +0.02 / -0.05 / -0.04 / -0.06: the same trend, smaller.
 With 0.35 / 0.7: crowd +0.37 / +0.21 / +0.17 / +0.19 / +0.21 / +0.28, pan
 +0.02 / +0.35 / -0.04 / -0.02 / 0.00 / -0.08.
-h264-faster with 0.35 / 0.7 is being screened (TRAIN, VAL) as a follow-up.
+h264-faster adopted the engine ratios too (2026-11-11): J_real vs 0.5 /
+0.75 (k 0.6, full gate, `fasterr-{train,val}.log`): TRAIN 18 clips -2.1%
+(every class but static +0.7 better), VAL 11 clips -2.1% (crowd -7.0),
+no guard, pulse +0.01 dB TRAIN, -0.03 dB VAL.
 
 ## Next steps
 

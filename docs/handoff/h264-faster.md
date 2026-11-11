@@ -242,7 +242,7 @@ camera jitter > 2, camera motion > 16 px/frame) stays flat: those clips
 measure identical to the old preset. J_real vs flat h264-faster, k 0.6, same binary,
 full gate (`~/nanocodec-data/work/layer-gate/gate5-{train,val}.log`):
 
-- TRAIN 18 clips: **-8.0%**, no guard, pulse +0.13 dB; seven clips flat
+- TRAIN 18 clips: **-8.0%** (CBR step ratios 0.5 / 0.75; the engine's 0.35 / 0.7, adopted after, another -2.1% TRAIN and VAL), no guard, pulse +0.13 dB; seven clips flat
   (both TRAIN bodycams among them); losers crowd_mot17_09 +4.4%,
   lowlight_bdd_00c497ae +10.1%.
 - VAL 11 clips: **-7.0%**, no guard, no clip worse (pan_jaad_0101 -24.8%,
