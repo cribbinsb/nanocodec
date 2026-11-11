@@ -494,11 +494,12 @@ class StageWatch:
 
 def run_step(runner: Runner, families: tuple[Family, Family], steps: list[tuple[Track, Stage]],
              frames_arg: int, staged: bool, args: argparse.Namespace,
-             early_stop: bool = True) -> None:
+             early_stop: bool = True, announce: bool = True) -> None:
     """Measure one stage of each track side by side and decide each.
 
-    `early_stop` False: no point-estimate stop inside the stage (the pool
-    levels decide on their bootstrap interval, nceval.interval)."""
+    `early_stop` False: no point-estimate stop inside the stage; `announce`
+    False: the caller prints the stage (the pool levels decide on their
+    bootstrap interval, nceval.interval, not on the stage verdict)."""
     watches, requests = [], []
     for track, stage in steps:
         chosen = [c for c in track.clips if stage.clips is None or c.name in stage.clips]
@@ -526,7 +527,8 @@ def run_step(runner: Runner, families: tuple[Family, Family], steps: list[tuple[
         if not complete:
             stage["stopped_early"] = watch.reason or f"cancelled ({stopper})"
         track.stages.append(stage)
-        print(format_stage(stage), flush=True)
+        if announce:
+            print(format_stage(stage), flush=True)
 
 
 def combined_decision(decisions: list[str]) -> str:
@@ -671,7 +673,7 @@ def format_stage(stage: dict) -> str:
                  f"{'not given' if verdict['dcpu_pct'] is None else pct(verdict['dcpu_pct'])}"
                  f" at k {verdict['k_cpu']:g})"
                  f"; guards: {'; '.join(verdict['guards']) or 'none'}")
-    lines.append(f"decision: {verdict['decision'].upper()}")
+    lines.append(f"decision: {stage['decision'].upper()}")
     return "\n".join(lines)
 
 

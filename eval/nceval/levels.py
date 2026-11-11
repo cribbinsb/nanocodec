@@ -41,8 +41,8 @@ from .codecs import Codec
 from .config import Paths, load_paths
 from .encoders.nanocodec import read_preset
 from .gatepolicy import EVALUATION_GATE, GatePolicy
-from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, LADDER_KBPS, Runner, Track, add_periodic_pulse,
-                      one_per_class, param_args, run_step)
+from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, LADDER_KBPS, Runner, Track,
+                      add_periodic_pulse, format_stage, one_per_class, param_args, run_step)
 from .stages import ALL_FOUR, OUTER_THREE, Stage
 
 RUNGS = {pool.QUICK: OUTER_THREE, pool.ADOPT: ALL_FOUR, pool.FINAL: ALL_FOUR}
@@ -72,7 +72,8 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         started = time.monotonic()
         track = Track(level, draw.levels[level], None, [])
         stage = Stage(level, None, RUNGS[level], 0.0)
-        run_step(runner, families, [(track, stage)], frames, True, args, early_stop=False)
+        run_step(runner, families, [(track, stage)], frames, True, args, early_stop=False,
+                 announce=False)
         result = track.stages[-1]
         rows = result["per_clip"]
         if level == pool.FINAL:
@@ -90,6 +91,7 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         per_level[level] = {"decision": result["decision"], **stats,
                             "guards": result["verdict"]["guards"], "wall_seconds": round(wall)}
         stages.append(result)
+        print(format_stage(result), flush=True)
         print(f"{level}: {interval.describe(stats)}"
               + (" (L2+L3 pooled)" if level == pool.FINAL else "")
               + f" -> {result['decision'].upper()} ({wall / 60:.1f} min)"
