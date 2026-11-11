@@ -16,7 +16,7 @@ use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::{
-    self, AggregatedField, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
+    self, AggregatedField, BLOCK, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
 };
 use crate::mv::Mv;
 use crate::noise;
@@ -120,6 +120,16 @@ impl MotionAnalysis {
 }
 
 impl MotionAnalysis {
+    /// Mean best-match SAD per luma sample over the 8x8 field: the frame
+    /// difference that motion compensation leaves (temporal noise in a
+    /// still scene). Hierarchical-P structure choice reads it.
+    #[must_use]
+    pub fn residual_per_sample(&self) -> f32 {
+        let cells = self.fine.cells();
+        let total: u64 = cells.iter().map(|block| u64::from(block.sad)).sum();
+        total as f32 / (cells.len().max(1) * BLOCK * BLOCK) as f32
+    }
+
     /// Mean over superblocks of the summed best 8x8 SADs (SVT's
     /// `norm_me_dist`, `initial_rc_process.c`): how well motion search
     /// predicts the frame.

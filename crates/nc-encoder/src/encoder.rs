@@ -2448,8 +2448,8 @@ fn validate_stream(config: &EncoderConfig) -> Result<(), ConfigError> {
 /// What the adaptive temporal structure reads from one frame's motion:
 /// camera motion per frame (global translation plus zoom at the picture
 /// edge, over the reference distance), for distance-1 frames the
-/// compensable share of the frame difference and the static-block
-/// fraction, and from the frame's analysis (`frame`, when there is one) the
+/// compensable share of the frame difference, the static-block fraction
+/// and the motion-compensated residual, and from the frame's analysis (`frame`, when there is one) the
 /// still-block fraction and whether the input repeats the previous one.
 fn motion_signal(
     motion: &MotionAnalysis,
@@ -2467,6 +2467,7 @@ fn motion_signal(
         still_fraction: frame.map_or(0.0, |f| f.still.fraction),
         repeat: frame.and_then(|f| f.repeat),
         static_fraction: frame.filter(|_| adjacent).map(|f| f.pre.static_fraction),
+        residual: adjacent.then(|| motion.residual_per_sample()),
     }
 }
 

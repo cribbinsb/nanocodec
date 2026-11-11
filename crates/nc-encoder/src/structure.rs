@@ -159,6 +159,22 @@ pub struct AdaptiveRule {
     /// but its worst 1% of windows lost 11%; up to a jitter of 2 the gain
     /// stayed (-6.8%) and the worst windows held (+0.6%).
     pub max_camera_jitter: f32,
+    /// Largest motion-compensated residual (`MotionSignal::residual`, SAD
+    /// per luma sample, running average) of a layered mini-GOP whose
+    /// compensable share is below [`AdaptiveRule::noise_compensable`]; at
+    /// or above [`NOISE_RESIDUAL_OFF`] the gate is off. Such a scene is
+    /// still but its frame difference is large temporal noise that no
+    /// reference predicts, so the better-funded base layer passes nothing
+    /// on to the frames above it, which only lose: `static_otw_homes390`
+    /// (residual 2.3-2.5, compensable 0.08) lost 1-10% `J_real` with L1T3
+    /// in every gated preset, while the quieter `fit_static_otw399` (1.3-1.5,
+    /// same compensable share) gained 5-15% (`docs/handoff/hierarchical-p.md`
+    /// "Layer gate re-fit").
+    pub max_noise_residual: f32,
+    /// Compensable share below which the residual gate applies: moving
+    /// content (compensable share 0.35 and above on the fitting clips)
+    /// has a large residual too, and gains from layering.
+    pub noise_compensable: f32,
     /// A flat stream switches to layering only below this fraction of both
     /// motion limits, and above the still minimum divided by it (hysteresis): the averages of borderline scenes hover around
     /// a single threshold and would otherwise flip structure every few
@@ -183,10 +199,17 @@ pub struct MotionSignal {
     /// predecessor (`None` over longer distances, where fewer blocks pass
     /// as static).
     pub static_fraction: Option<f32>,
+    /// Mean best-match SAD per luma sample of a frame analysed against its
+    /// immediate predecessor (`MotionAnalysis::residual_per_sample`; `None`
+    /// over longer distances, where it is not comparable).
+    pub residual: Option<f32>,
 }
 
 /// A camera-jitter limit at or above this switches the jitter gate off.
 pub const CAMERA_JITTER_OFF: f32 = 64.0;
+
+/// A noise-residual limit at or above this switches the residual gate off.
+pub const NOISE_RESIDUAL_OFF: f32 = 64.0;
 
 /// Running averages of the motion signal.
 #[derive(Debug, Clone, Copy, Default)]
@@ -196,6 +219,7 @@ struct MotionTrend {
     still_fraction: f32,
     repeat_share: f32,
     static_fraction: f32,
+    residual: f32,
     /// `None` until two distance-1 frames two apart have been seen (the
     /// jitter gate keeps the stream flat until then).
     camera_jitter: Option<f32>,
@@ -323,6 +347,9 @@ impl TemporalStructure {
         if let Some(fraction) = signal.static_fraction {
             trend.static_fraction = blend(trend.static_fraction, fraction);
         }
+        if let Some(residual) = signal.residual {
+            trend.residual = blend(trend.residual, residual);
+        }
         if let Some(repeat) = signal.repeat {
             trend.repeat_share = blend(trend.repeat_share, if repeat { 1.0 } else { 0.0 });
         }
@@ -344,6 +371,9 @@ impl TemporalStructure {
                 };
                 // A limit of 1 on a fraction is off (no margin either).
                 let below = |value: f32, limit: f32| limit >= 1.0 || value <= limit * scale;
+                let noisy_still = rule.max_noise_residual < NOISE_RESIDUAL_OFF
+                    && self.trend.compensable < rule.noise_compensable
+                    && self.trend.residual > rule.max_noise_residual * scale;
                 let layered = self.trend.seen
                     && self.trend.camera_motion <= rule.max_camera_motion * scale
                     && self.trend.compensable <= rule.max_compensable * scale
@@ -354,7 +384,8 @@ impl TemporalStructure {
                         || self
                             .trend
                             .camera_jitter
-                            .is_some_and(|jitter| jitter <= rule.max_camera_jitter * scale));
+                            .is_some_and(|jitter| jitter <= rule.max_camera_jitter * scale))
+                    && !noisy_still;
                 if layered { self.layers } else { 1 }
             }
         }
@@ -570,6 +601,8 @@ mod tests {
             max_repeat_share: 1.0,
             max_static: 1.0,
             max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            noise_compensable: 0.0,
             enter_ratio: 0.9,
         };
         let still = MotionSignal {
@@ -578,6 +611,7 @@ mod tests {
             still_fraction: 0.0,
             repeat: None,
             static_fraction: None,
+            residual: None,
         };
         let panning = MotionSignal {
             camera_motion: 8.0,
@@ -585,6 +619,7 @@ mod tests {
             still_fraction: 0.0,
             repeat: None,
             static_fraction: None,
+            residual: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut layers = Vec::new();
@@ -603,6 +638,42 @@ mod tests {
     }
 
     #[test]
+    fn noisy_still_scenes_stay_flat() {
+        let rule = AdaptiveRule {
+            max_camera_motion: 16.0,
+            max_compensable: 1.0,
+            min_still: 0.0,
+            max_repeat_share: 1.0,
+            max_static: 1.0,
+            max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: 1.8,
+            noise_compensable: 0.2,
+            enter_ratio: 0.9,
+        };
+        let layered_after = |compensable: f32, residual: f32| {
+            let mut s = TemporalStructure::adaptive(3, rule);
+            let mut layers = Vec::new();
+            for i in 0..12u64 {
+                layers.push(s.next(i, i == 0).position.layer);
+                s.observe(MotionSignal {
+                    camera_motion: 0.0,
+                    compensable: Some(compensable),
+                    still_fraction: 0.0,
+                    repeat: None,
+                    static_fraction: Some(0.3),
+                    residual: Some(residual),
+                });
+            }
+            layers[8..].iter().any(|&l| l > 0)
+        };
+        // Large uncompensable residual: temporal noise, kept flat.
+        assert!(!layered_after(0.05, 2.5));
+        // A quieter still scene, and moving content with the same residual.
+        assert!(layered_after(0.05, 1.3));
+        assert!(layered_after(0.6, 2.5));
+    }
+
+    #[test]
     fn held_adaptive_structure_turns_flat_after_its_mini_gop() {
         let rule = AdaptiveRule {
             max_camera_motion: 1.0,
@@ -611,6 +682,8 @@ mod tests {
             max_repeat_share: 1.0,
             max_static: 1.0,
             max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            noise_compensable: 0.0,
             enter_ratio: 0.9,
         };
         let still = MotionSignal {
@@ -619,6 +692,7 @@ mod tests {
             still_fraction: 0.0,
             repeat: None,
             static_fraction: None,
+            residual: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         let mut flat = Vec::new();
@@ -646,6 +720,8 @@ mod tests {
             max_repeat_share: 1.0,
             max_static: 1.0,
             max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            noise_compensable: 0.0,
             enter_ratio: 0.9,
         };
         let signal = |compensable| MotionSignal {
@@ -654,6 +730,7 @@ mod tests {
             still_fraction: 0.0,
             repeat: None,
             static_fraction: None,
+            residual: None,
         };
         // Between the enter (0.612) and stay (0.68) limits: a flat stream
         // stays flat, a layered one stays layered.
@@ -680,6 +757,8 @@ mod tests {
             max_repeat_share: 1.0,
             max_static: 1.0,
             max_camera_jitter: CAMERA_JITTER_OFF,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            noise_compensable: 0.0,
             enter_ratio: 0.9,
         };
         // A fixed camera over a crowd: little compensable motion on
@@ -690,6 +769,7 @@ mod tests {
             still_fraction: 0.3,
             repeat: None,
             static_fraction: None,
+            residual: None,
         };
         let mut s = TemporalStructure::adaptive(2, rule);
         s.observe(crowd);
@@ -718,6 +798,8 @@ mod tests {
             max_repeat_share: 0.25,
             max_static: 0.7,
             max_camera_jitter: 2.0,
+            max_noise_residual: NOISE_RESIDUAL_OFF,
+            noise_compensable: 0.0,
             enter_ratio: 0.9,
         };
         // A handheld camera: much compensable motion, few still blocks.
@@ -727,6 +809,7 @@ mod tests {
             still_fraction: 0.05,
             repeat: Some(false),
             static_fraction: Some(0.2),
+            residual: None,
         };
         let mut s = TemporalStructure::adaptive(3, rule);
         s.observe(handheld);

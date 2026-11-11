@@ -1802,6 +1802,10 @@ impl CodecBackend for H264Backend {
         // within -0.09..+0.03 dB per third (no drift); x86 instructions
         // +0.5%. The disposable-frame cuts of h264-fast stay out (pan
         // -0.32 dB in the long run's middle third).
+        // Noisy-still gate (re-fit, 2026-11-11): a still scene whose frame
+        // difference is large uncompensable noise stays flat
+        // (static_otw_homes390 -5.6% J_real; TRAIN identical, VAL -0.3%,
+        // docs/handoff/hierarchical-p.md "Layer gate re-fit").
         ("layers.count", 3.0),
         ("layers.adaptive", 1.0),
         ("layers.adaptive_max_camera_motion", 16.0),
@@ -1809,6 +1813,7 @@ impl CodecBackend for H264Backend {
         ("layers.adaptive_max_repeat_share", 0.25),
         ("layers.adaptive_max_static", 0.68),
         ("layers.adaptive_max_camera_jitter", 2.0),
+        ("layers.adaptive_max_noise_residual", 1.8),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {

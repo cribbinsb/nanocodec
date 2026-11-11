@@ -572,6 +572,13 @@ param_group! {
             "adaptive: largest static-block fraction (distance-1 frames, running average) of a layered mini-GOP (1 = no gate): lower keeps more static scenes flat",
         adaptive_max_camera_jitter: 64.0, [0.0, 64.0],
             "adaptive: largest camera jitter (change in camera motion between distance-1 frames two apart, luma samples/frame, running average) of a layered mini-GOP (64 = no gate): lower keeps more shaking cameras flat",
+        // Noisy-still gate (layer-gate re-fit, 2026-11-11): a still scene
+        // whose frame difference is large uncompensable temporal noise
+        // (`static_otw_homes390`) loses with layering in every gated preset.
+        adaptive_max_noise_residual: 64.0, [0.0, 64.0],
+            "adaptive: largest motion-compensated residual (distance-1 best-match SAD per luma sample, running average) of a layered mini-GOP whose compensable share is below `adaptive_noise_compensable` (64 = no gate): lower keeps more noisy still scenes flat",
+        adaptive_noise_compensable: 0.2, [0.0, 1.0],
+            "adaptive: compensable share (running average) below which `adaptive_max_noise_residual` applies: higher treats more moving content as noisy still",
         // A parameter so that presets can turn layering on; the stream
         // setting (`EncoderConfig::temporal_layers`, `--temporal-layers`)
         // applies only while this is not set (`Encoder::new`).
@@ -606,6 +613,8 @@ impl LayerParams {
             max_repeat_share: self.adaptive_max_repeat_share,
             max_static: self.adaptive_max_static,
             max_camera_jitter: self.adaptive_max_camera_jitter,
+            max_noise_residual: self.adaptive_max_noise_residual,
+            noise_compensable: self.adaptive_noise_compensable,
             enter_ratio: self.adaptive_enter_ratio,
         })
     }

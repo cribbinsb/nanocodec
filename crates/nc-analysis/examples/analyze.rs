@@ -81,9 +81,7 @@ fn summary_line(index: usize, a: &FrameAnalysis) -> String {
         a.noise_sigma
     );
     if let Some(m) = &a.motion {
-        let cells = m.fine.cells();
-        let mean_sad =
-            cells.iter().map(|b| f64::from(b.sad)).sum::<f64>() / cells.len() as f64 / 64.0;
+        let mean_sad = m.residual_per_sample();
         let _ = write!(
             line,
             "  sad/px {mean_sad:5.2}  compensable {:4.2}  global ({:+6.1},{:+6.1}) zoom {:+.4} inliers {:3.0}%  \

@@ -684,6 +684,52 @@ layer position for +2% bits; the fix moves it by under 0.05 dB
 on that one clip (+4.87); the full VAL, with its two flat static siblings,
 does not.
 
+### Layer gate re-fit (layer-gate2 agent, 2026-11-11)
+
+Fixed L1T3 vs flat, relabelled under the current score (PSNR-YUV, VMAF v1,
+MS-SSIM thirds; VMAFx CUDA; J = mean of full and low BD), per gated preset;
+h264-faster on all 44 fitting clips, the others on the 30 clips the
+static and jitter thresholds can move (static > 0.6 or jitter 1-4) plus
+homes390. Scripts and data: `~/nanocodec-data/work/layer-gate2/`
+(`labels2.py`, `fit2.py`, `hold.py`; jitter = camera-motion change between
+frames two apart).
+
+| preset | always L1T3 | oracle | current rule | best re-fit (in-sample) | LOO |
+|---|---:|---:|---:|---:|---:|
+| h264-faster (44) | -5.4 | -8.0 | -6.3 | -7.4 (static off, jitter 2) | -7.4 |
+| H.264 Default (31) | -0.1 | -2.1 | -0.3 | -1.2 (static off, jitter 2, compensable >= 0.2) | -0.4 |
+| h264-fast (31) | +2.1 | -2.3 | -0.5 | -1.6 (static off, jitter 1.5) | -1.1 |
+| av1-faster (31) | +3.9 | -1.4 | +0.2 | -1.2 (static off, jitter 1, compensable >= 0.2) | -0.4 |
+
+- **Static gate off does not transfer.** On the fitting clips the static
+  ones gain with layering under the new score (otw283 -8..-13%,
+  meva_school330 -5..-12%), so every fit drops the static limit. On the
+  adopt screen it loses: TRAIN static class +3.3..+3.5% (static_cam22 +3.3,
+  static_meva_hospital +8.7 on h264-faster), lowlight_city_night +4.9,
+  periodic-key pulse +0.66..+0.94 dB; av1-faster's bodycam_airport (static
+  0.93) +45.6%. Not adopted: keep `adaptive_max_static` 0.68.
+- **av1-faster jitter:** the fit wants jitter <= 1 (bodycam with jitter
+  1.5-2 loses 5-15% under AV1); screened only together with the static
+  change (above), so untested alone.
+- **static_otw_homes390** loses with L1T3 in every preset (+1.2 faster,
+  +2.5 fast, +3.3 Default, +10.0 av1-faster). Its features: static 0.34,
+  camera still, compensable share 0.08, but the largest motion-compensated
+  residual of all 81 probed clips (best-match SAD 2.3-2.5 per sample; next
+  1.35, fit_static_otw399, which gains 5-15% with the same compensable
+  share). The difference image is dense temporal noise over grass: no
+  reference predicts it, so the boosted base passes nothing on and the
+  coarse upper layers only lose. Fix: the noisy-still gate,
+  `layers.adaptive_max_noise_residual` (residual limit, running average,
+  distance-1 frames; 64 = off) applied while the compensable share is
+  below `layers.adaptive_noise_compensable` (0.2); set at 1.8, midway
+  between the two clips. Off is byte-identical (H.264, AV1).
+- **H.264 Default with the noise gate** (adopted; k 0.1): adopt screen
+  BETTER: TRAIN 18 clips 0.0% (identical streams), VAL 11 clips -0.3%
+  (homes390 -5.6%: PSNR -8.4, VMAF -3.3, MS-SSIM -4.9), pulse 0.00 dB, no
+  guard. Held-out (broad_independent_v1, 14 clips, every class; 12
+  scored): +0.001%, every clip within 0.01% (none is a noisy still scene). h264-faster's val-proxy-5 gave -0.6% (homes390) before the run was
+  stopped; h264-fast and av1-faster not screened with it yet.
+
 ## Next steps
 
 - **Overall default:** layering as the overall default is Mark's call. It
