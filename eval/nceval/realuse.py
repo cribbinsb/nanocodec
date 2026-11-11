@@ -415,8 +415,10 @@ def clipset_clips(spec: str, paths: Paths) -> list[Clip]:
 
 
 #: Clip sets whose clips a screen may also name in --clips (the pristine
-#: robustness set: conference clips such as adv_johnny_720p).
-EXTRA_SCREEN_CLIPSETS = ("adv12",)
+#: robustness set: conference clips such as adv_johnny_720p; the held-out
+#: broad set every preset or Default change is confirmed on, owner
+#: 2026-11-11).
+EXTRA_SCREEN_CLIPSETS = ("adv12", "broad_independent_v1")
 
 
 def screen_clips(spec: str, paths: Paths) -> list[Clip]:
