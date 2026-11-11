@@ -244,7 +244,6 @@ pub fn choose_superblocks(
     let dsp = Dsp::new();
     let unfiltered = recon.plane(PlaneIndex::Y).view();
     let (width, height) = (unfiltered.width(), unfiltered.height());
-    let sb_cols = width.div_ceil(FILTER_BLOCK_SIZE);
     let units = Units::of(
         &dsp,
         &unfiltered,
@@ -252,40 +251,32 @@ pub fn choose_superblocks(
         params.y_pri != 0 || params.uv_pri != 0,
     );
     if units.list.is_empty() {
-        return vec![false; sb_cols * height.div_ceil(FILTER_BLOCK_SIZE)];
+        return vec![false; width.div_ceil(FILTER_BLOCK_SIZE) * height.div_ceil(FILTER_BLOCK_SIZE)];
     }
-    let input = &mut *storage;
-    input.fill_from(&unfiltered);
-    let mut filtered = Vec::with_capacity(width * height);
-    for row in unfiltered.rows() {
-        filtered.extend_from_slice(row);
-    }
-    let mut trial =
-        PlaneViewMut::new(&mut filtered, width, width, height).expect("a luma-sized buffer");
-    filter_plane(&dsp, input, &mut trial, &units.list, params, PlaneIndex::Y);
-    let selected = local_luma_choices(
-        &source.plane(PlaneIndex::Y).view(),
-        &unfiltered,
-        &filtered,
-        &units.list,
-        row_step,
-    );
+    // The luma is filtered with the model in place; `storage` keeps the
+    // unfiltered samples, which the choice compares against and which are
+    // put back in the filter blocks that keep luma off. That costs no
+    // whole-plane copy beyond the filter's own input.
+    let selected = {
+        let mut luma = recon.plane_mut(PlaneIndex::Y).view_mut();
+        storage.fill_from(&luma.as_view());
+        filter_plane(&dsp, storage, &mut luma, &units.list, params, PlaneIndex::Y);
+        let selected = local_luma_choices(
+            &source.plane(PlaneIndex::Y).view(),
+            &storage.view(),
+            &luma.as_view(),
+            &units.list,
+            row_step,
+        );
+        restore_unselected(&storage.view(), &mut luma, &units.list, &selected);
+        selected
+    };
     // Chroma shares one modeled strength, and uses the same unfiltered-luma
     // directions irrespective of which luma option won in a filter block.
     if !params.chroma_off() {
         for plane in [PlaneIndex::U, PlaneIndex::V] {
             let mut out = recon.plane_mut(plane).view_mut();
             filter_plane_in_place(&dsp, storage, &mut out, &units.list, params, plane);
-        }
-    }
-    let mut out = recon.plane_mut(PlaneIndex::Y).view_mut();
-    for y in 0..height {
-        for left in (0..width).step_by(FILTER_BLOCK_SIZE) {
-            if selected[y / FILTER_BLOCK_SIZE * sb_cols + left / FILTER_BLOCK_SIZE] {
-                let right = (left + FILTER_BLOCK_SIZE).min(width);
-                out.row_mut(y)[left..right]
-                    .copy_from_slice(&filtered[y * width + left..y * width + right]);
-            }
         }
     }
     selected
@@ -338,7 +329,7 @@ pub fn apply_selected_with_source(
 fn local_luma_choices(
     source: &PlaneView<'_>,
     unfiltered: &PlaneView<'_>,
-    filtered: &[u8],
+    filtered: &PlaneView<'_>,
     units: &[Unit],
     row_step: usize,
 ) -> Vec<bool> {
@@ -346,23 +337,49 @@ fn local_luma_choices(
     let columns = width.div_ceil(FILTER_BLOCK_SIZE);
     let mut improvements = vec![0_i64; columns * height.div_ceil(FILTER_BLOCK_SIZE)];
     for unit in units {
-        let index = unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE;
         let phase = (unit.y % FILTER_BLOCK_SIZE) % row_step;
         let first = unit.y + (row_step - phase) % row_step;
         let right = (unit.x + FILTER_UNIT_SIZE).min(width);
+        // One unit's gain is at most 64 * 255^2 in magnitude: exact in i32.
+        let mut gain = 0_i32;
         for y in (first..(unit.y + FILTER_UNIT_SIZE).min(height)).step_by(row_step) {
-            for ((&original, &off), &model) in source.row(y)[unit.x..right]
+            gain += source.row(y)[unit.x..right]
                 .iter()
                 .zip(&unfiltered.row(y)[unit.x..right])
-                .zip(&filtered[y * width + unit.x..y * width + right])
-            {
-                let off_error = i32::from(original) - i32::from(off);
-                let model_error = i32::from(original) - i32::from(model);
-                improvements[index] += i64::from(off_error * off_error - model_error * model_error);
-            }
+                .zip(&filtered.row(y)[unit.x..right])
+                .map(|((&original, &off), &model)| {
+                    let off_error = i32::from(original) - i32::from(off);
+                    let model_error = i32::from(original) - i32::from(model);
+                    off_error * off_error - model_error * model_error
+                })
+                .sum::<i32>();
         }
+        improvements[unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE] +=
+            i64::from(gain);
     }
     improvements.into_iter().map(|gain| gain > 0).collect()
+}
+
+/// Put the `unfiltered` samples back into the units of `luma` whose 64x64
+/// filter block keeps luma off (`selected` false). Only listed units were
+/// filtered, so the rest of the plane already holds them.
+fn restore_unselected(
+    unfiltered: &PlaneView<'_>,
+    luma: &mut PlaneViewMut<'_>,
+    units: &[Unit],
+    selected: &[bool],
+) {
+    let (width, height) = (luma.width(), luma.height());
+    let columns = width.div_ceil(FILTER_BLOCK_SIZE);
+    for unit in units {
+        if selected[unit.y / FILTER_BLOCK_SIZE * columns + unit.x / FILTER_BLOCK_SIZE] {
+            continue;
+        }
+        let right = (unit.x + FILTER_UNIT_SIZE).min(width);
+        for y in unit.y..(unit.y + FILTER_UNIT_SIZE).min(height) {
+            luma.row_mut(y)[unit.x..right].copy_from_slice(&unfiltered.row(y)[unit.x..right]);
+        }
+    }
 }
 
 /// Apply CDEF to `recon` in place (AV1 §7.15). `search` is this frame's
@@ -984,9 +1001,15 @@ mod tests {
             .copied()
             .collect();
         let units = Units::of(&Dsp::new(), &unfiltered, &grid, true);
+        let filtered_view = PlaneView::new(&filtered, width, width, height).unwrap();
         for row_step in 1..=8 {
-            let sparse =
-                local_luma_choices(&original, &unfiltered, &filtered, &units.list, row_step);
+            let sparse = local_luma_choices(
+                &original,
+                &unfiltered,
+                &filtered_view,
+                &units.list,
+                row_step,
+            );
             let mut dense = Vec::new();
             for top in (0..height).step_by(FILTER_BLOCK_SIZE) {
                 for left in (0..width).step_by(FILTER_BLOCK_SIZE) {

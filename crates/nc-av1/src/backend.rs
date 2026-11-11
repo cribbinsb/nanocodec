@@ -1644,11 +1644,17 @@ impl Av1Backend {
         if self.cdef_per_sb_active {
             let strong_enabled = self.params.cdef_local_strong_luma >= 0.5;
             let noise_limit = self.params.cdef_local_noise_full_search_sigma;
+            // A variance minimum of 0 or less admits every frame, so the
+            // picture variance (a pass over the source luma) is only
+            // measured when it can decide.
+            let variance_min = self.params.cdef_local_strong_variance_min;
             let strong = strong_enabled
                 && self.kind == FrameKind::Inter
                 && (noise_limit <= 0.0 || self.noise_sigma < noise_limit)
-                && cdef::picture_variance(&self.dsp, &source.plane(PlaneIndex::Y).view()) as f32
-                    >= self.params.cdef_local_strong_variance_min;
+                && (variance_min <= 0.0
+                    || cdef::picture_variance(&self.dsp, &source.plane(PlaneIndex::Y).view())
+                        as f32
+                        >= variance_min);
             let candidate = if strong {
                 self.strong_luma_candidate(luma_model)
             } else {

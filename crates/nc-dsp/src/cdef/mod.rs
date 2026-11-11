@@ -271,6 +271,14 @@ impl CdefSource {
         self.data[y * self.width + x]
     }
 
+    /// The rows copied so far, as a plane view (all of the plane after
+    /// [`Self::fill_from`]).
+    #[must_use]
+    pub fn view(&self) -> nc_common::PlaneView<'_> {
+        nc_common::PlaneView::new(&self.data, self.width, self.width, self.filled_rows())
+            .expect("whole rows of the plane's width")
+    }
+
     /// The samples, row after row (stride = width).
     pub(crate) fn samples(&self) -> &[u8] {
         &self.data
