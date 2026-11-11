@@ -240,3 +240,45 @@ vs M12. Next steps are in the section below.
   platforms; the per-superblock search filters every unit once per searched
   frame, and CBR changes the luma candidate nearly every frame, which forces
   a search whatever `cdef_local_search_period` says).
+
+## After landing: what each av1-faster lever costs on VAL (2026-11-11)
+
+av1-faster minus one lever vs av1-faster, VAL-proxy-5 + lowlight_bdd_00ce95b0,
+150 f, J_real k 0 (negative: removing the lever helps), and Jetson time of
+the removal (`jcbr.py`, chart clips):
+
+| lever removed | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | crowd / lowlight | Jetson |
+|---|---|---|---|---|---|---|
+| chroma skip 10 | -6.3 | -11.6 | -14.5 | +3.5 | -10.7 / -7.5 | +3.2% |
+| pre-tx energy 100 | -3.3 | -2.4 | -4.7 | -1.6 | -6.4 / -4.7 | +3.1% |
+| seed gate 0.3 | -3.1 | -3.1 | -4.1 | -1.3 | -7.2 / -3.6 | +2.5% |
+| window 2x0 | -2.9 | -2.1 | -3.6 | -2.0 | -3.5 / -4.7 | +1.9% |
+| CDEF period 4 | -2.3 | -2.5 | -2.2 | -3.2 | -2.6 / -3.1 | +1.0% |
+| rank margin 0.9 | -0.6 | -0.4 | -0.8 | -0.1 | | -0.5% |
+| near 1 | -0.5 | -0.4 | -0.4 | -0.6 | | 0.0% |
+| CDEF rows 8 | -0.5 | -0.7 | -0.6 | -0.3 | | -0.4% |
+| linear rate | -0.4 | -0.1 | -0.8 | +0.1 | | +0.1% |
+| window exit 2 | -0.3 | 0.0 | -1.1 | -0.1 | | -0.7% |
+
+Chroma skip is the expensive cut: it explains most of the PSNR-YUV and
+VMAF v1 deficit against M12 (both include chroma; MS-SSIM is luma only and
+moves the other way). The small levers save nothing inside the bundle
+(within noise one by one), but removing all of them together costs +8.2%
+time (H0): they interact.
+
+Rebuilds (vs av1-faster, same VAL set; Jetson time):
+
+| bundle | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | worst-1% Y | Jetson |
+|---|---|---|---|---|---|---|
+| K0: without chroma skip | | | | | | +3.4% |
+| K2: K0 + gated L1T3 + cheap disposable frames + seed 0.5 | -4.6 | -7.0 | -9.8 | +0.1 | +5.3 | +1.0% |
+| K3: K2 + skip-bias energy 0.25 | -3.3 | -5.9 | -10.7 | +5.1 | +3.3 | +0.8% |
+| H0: core only (partial forward, pre-tx 100, seed 0.3, window 2x0) | -10.7 | -16.9 | -17.8 | -1.7 | -5.1 | +8.2% |
+| H1: H0 + gated layers + cheap frames | -8.8 | -13.6 | -14.5 | -4.0 | -2.6 | +7.0% |
+
+With preset levers alone, quality and Jetson time trade at about 1-1.5%
+J_real per 1% of time around this point, so a clear 8-10% lead over M12 at
+equal speed needs the exact speedups now being built (CDEF driver and
+search reuse, precomputed coefficient cost tables). Plan: when they land,
+spend the time on removing chroma skip first (-6.3% for +3.2%), then pre-tx
+100, the seed gate and the window, in that order.
