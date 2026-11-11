@@ -312,7 +312,9 @@ and decision cycles rose ~100-180 per MB (refined still cells). That is
 bigger than everything this round saved; any preset that does not need it
 should be able to switch it off. Since halved (2026-11-11): Jetson
 h264-fast 98.6 -> 100.9 fps, h264-faster 117.6 -> 120.8 (reuse off 108.2 /
-131.1); see `rate-control.md`, "Cheaper reuse term".
+131.1); round 2 (copy reports, rows in turn): 104.9 / 126.4 fps, +2.9 /
++3.3% time against reuse off. See `rate-control.md`, "Cheaper reuse
+term".
 
 **Tried and dropped:** next-superblock prefetch of source, reference (at
 the search vector) and recon (`prfm`): Jetson -5% fps (slower). Reusing

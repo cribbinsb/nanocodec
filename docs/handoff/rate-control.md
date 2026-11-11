@@ -335,8 +335,62 @@ before / key / next / +30..+120), base -> new: H.264 key 375 30.9 / 35.0 /
 28.5. Screens (`nceval.screen`, k 0.1, staged real mode, against bfe460c2;
 the screened build's streams are identical to the landed build's on 22
 codec / preset / clip checks): H.264 J_real -0.1% (TRAIN 18, no guard, periodic-key pulse
--0.03 dB: BETTER); AV1 -0.2% (no guard, pulse -0.07 dB: BETTER). HEVC and
-VP9 screens were still running at landing.
+-0.03 dB: BETTER); AV1 -0.2% (no guard, pulse -0.07 dB: BETTER); HEVC
+-0.0% (pulse -0.01 dB: BETTER); VP9 -0.2% (pulse -0.09 dB: BETTER).
+
+Round 2 (2026-11-11): the Jetson still paid ~8% (h264-faster) against
+`persist.reuse=0`. Changes, in order of what they bought:
+- **Engine copy reports instead of the XOR pass.** The engine marks every
+  inter block it codes dirty unless it is a copy of the frame before at
+  the zero vector: a static skip, or a block the backend reports as one
+  (`CodecBackend::copied_reference`; H.264: an inter macroblock with zero
+  vectors, reference 0 and no luma residual). No pass reads the pictures
+  to find copies.
+- **Rows in turn, still cells only.** Each inter frame tracks one row of
+  cells in four (`MEASURE_PERIOD`): resets moved cells, measures still
+  cells that are dirty, unknown or moved since their measurement (the
+  frame of each cell's last measurement against `StillMap::static_runs`).
+  Refined cells are measured in the frame that refines them; the plan
+  looks at the rows just tracked, and at all rows after a key (so a
+  starved key is still refined the frame after it). Measuring every
+  static cell each frame (crowd: ~2.4k cells per quarter of the rows,
+  most of them unknown after flickering stillness) was the largest cost
+  left.
+- **SSE kernel** `Dsp::sse_8x8_row` (scalar, AVX2 four cells per row
+  load, NEON two, SIMD128; checkasm): ~25 instructions per cell against
+  `Dsp::variance`'s 128 plus checks.
+- **Sparse block AQ** for reuse-only frames: only offset squares are
+  pooled and weighted; the frame's total bit weight comes from rate
+  control's complexity pass (the same sum); rate control's realised
+  offset sums only the leaves coded off the frame quantizer
+  (`effective_block_offset(total, offsets)`); a leaf inside one quantizer
+  square reads its square's offset. Not exact (summation order).
+- A `MEASURE_PERIOD` of 8 instead of 4 bought only 1.1% Jetson cycles more
+  (kept at 4: half the delay).
+
+Jetson (jfps, 3 chart clips, CBR 600, 150 f, 5 rounds, one session):
+
+| | landed round 1 | round 2 | reuse off | round 2 vs off |
+|---|---:|---:|---:|---:|
+| h264-fast | 100.3 fps | 104.9 | 108.0 | +2.9% time |
+| h264-faster | 120.2 fps | 126.4 | 130.5 | +3.3% time |
+
+jperf `crowd_mot17_09` h264-faster: cycles -6.7% against round 1, +4.5%
+against off (the same binary with `persist.reuse=0`). perf against off:
+measurement and planning ~1.5% (`Dsp::sse_8x8_row` on cold cells 0.7%,
+tracking and plan 1.2%, block AQ 0.3%), the refined blocks' own coding
+~1.5%. x86 callgrind (20 f) h264-faster: crowd +2.2%, static +3.2%
+against off (+11.1 / +18.3% before round 1).
+
+Behaviour: `static_recovery.rs` passes; waterfall demo left strip, round 1
+-> round 2: H.264 key 375 30.8 / 35.3 / 33.9 / 32.7 -> 30.9 / 35.3 / 33.5 /
+32.7, key 450 30.4 / 28.9 / 29.5 / 29.2 -> 30.4 / 28.9 / 29.4 / 28.9; AV1
+key 375 unchanged (29.5 after), key 450 28.5 -> 28.6 after. Screens (k 0.1, staged real mode, against round 1 at
+the same upstream): H.264 J_real -0.0% (TRAIN 18, no guard, pulse -0.04 dB:
+BETTER); AV1 -0.6% (TRAIN 18, no guard, pulse -0.06 dB: BETTER). HEVC and
+VP9 were still running at landing. x86 callgrind round 2 vs round 1:
+H.264 -1.9..-4.8%, HEVC -1.3..-2.3%, VP9 -1.0..-1.3%, AV2 -0.7..-1.0%,
+AV1 -0.9..-1.6%, VVC -0.5..-1.1% (VVC streams identical: no block QP).
 
 ### Start-up lookahead sizes the first key (2026-11-09, landed)
 

@@ -18,11 +18,16 @@ terms are off by default; the reuse term (`persist.reuse`, below) is on.
   `persist.strength * (log2 error - frame mean)`. Past frames only; key
   frames keep the history.
 - `nc-encoder/src/reuse.rs`: the reuse term (on). The encoder tracks the
-  reconstruction MSE of the 8x8 cells: a key measures every cell; an inter
-  frame forgets cells pre-analysis saw move, keeps the error of cells whose
-  reconstruction equals the previous frame's (copies; one XOR pass over the
-  luma, only when the frame predicts from the frame before) and measures
-  the rest (cells actually re-coded: ~1-2k of 14400 at 720p). A still cell is *degraded* when a coding made
+  reconstruction MSE of the 8x8 cells: a key measures every cell; the
+  engine marks every inter block it coded *dirty* unless it was a copy of
+  the frame before at the zero vector (a static skip, or a block the
+  backend reports as one: `CodecBackend::copied_reference`, H.264 only so
+  far); each inter frame then tracks one row of cells in four
+  (`MEASURE_PERIOD`): a cell that moved forgets its history, a still cell
+  that is dirty, unknown or moved since its measurement is measured
+  (`Dsp::sse_8x8_row`), a clean copy keeps its error; refined cells are
+  measured in the frame that refines them. The planner looks at the rows
+  just tracked (all rows after a key) through an f32 bound per cell. A still cell is *degraded* when a coding made
   its error jump beyond the 3-sigma spread of a 64-sample MSE plus its
   source's own frame-to-frame change (`π/2·(SAD/64)²`, the noise no copy
   removes); it is then owed its earlier error until restored or its source
@@ -34,7 +39,11 @@ terms are off by default; the reuse term (`persist.reuse`, below) is on.
   offset; block AQ averages offsets over the codec's quantizer square. Keys
   give every still cell the step that keeps its current error, within its
   price; codecs without block QP (VVC) give a key the cells' mean offset.
-  Frames with no offset skip block AQ entirely (`BlockAq::active`). The
+  Frames with no offset skip block AQ entirely (`BlockAq::active`); frames
+  with only reuse offsets pool and weigh just the offset squares, take the
+  frame's total bit weight from rate control's complexity pass, and rate
+  control sums only the blocks coded off the frame quantizer
+  (`RateController::effective_block_offset(total, offsets)`). The
   static skip is not taken on a block coded finer than the frame (it proves
   a zero residual only at the frame quantizer). `persist.still_boost` (a
   hand-set still offset) is gone. Regression test:
