@@ -36,35 +36,50 @@ pub(crate) fn inverse(
 ) {
     assert!([2, 4, 8, 16, 32].contains(&width) && [2, 4, 8, 16, 32].contains(&height));
     assert!(qp <= 63 && levels.len() >= width * height && out.len() >= width * height);
+    // Scratch sized to the transform's square: zeroing 32x32 buffers for
+    // every small block was 4.5 % of VVC Default's x86 instructions.
+    match width.max(height).max(4) {
+        4 => inverse_sized::<16>(dsp, (width, height), levels, (qp, dependent), out),
+        8 => inverse_sized::<64>(dsp, (width, height), levels, (qp, dependent), out),
+        16 => inverse_sized::<256>(dsp, (width, height), levels, (qp, dependent), out),
+        _ => inverse_sized::<1024>(dsp, (width, height), levels, (qp, dependent), out),
+    }
+}
+
+/// [`inverse`] of a block whose enclosing square transform has `AREA`
+/// samples.
+fn inverse_sized<const AREA: usize>(
+    dsp: &Dsp,
+    (width, height): (usize, usize),
+    levels: &[i32],
+    (qp, dependent): (u8, bool),
+    out: &mut [i32],
+) {
     let scaling = scaling((width, height), qp, dependent);
-    let mut scaled = [0; 1024];
+    let mut scaled = [0; AREA];
     dsp.hevc_dequantize(
         &levels[..width * height],
         &scaling,
         &mut scaled[..width * height],
     );
-    let side = width.max(height).max(4);
+    let side = AREA.isqrt();
     let transform = HevcTransform::dct(side.ilog2() as u8).unwrap();
     if width == height && width >= 4 {
-        dsp.hevc_inverse(transform, &scaled[..side * side], out);
+        dsp.hevc_inverse(transform, &scaled, out);
         return;
     }
     // DCT-II bases nest: row k of the W-point basis is row k*N/W
     // of the N-point basis, restricted to its first W samples. Inserting
     // zero frequencies preserves both normative rounding/clipping stages.
     // The square/own-stream path never pays this rectangular adapter cost.
-    let mut embedded = [0; 1024];
+    let mut embedded = [0; AREA];
     for y in 0..height {
         for x in 0..width {
             embedded[(y * side / height) * side + x * side / width] = scaled[y * width + x];
         }
     }
-    let mut square = [0; 1024];
-    dsp.hevc_inverse(
-        transform,
-        &embedded[..side * side],
-        &mut square[..side * side],
-    );
+    let mut square = [0; AREA];
+    dsp.hevc_inverse(transform, &embedded, &mut square);
     for y in 0..height {
         out[y * width..(y + 1) * width].copy_from_slice(&square[y * side..y * side + width]);
     }

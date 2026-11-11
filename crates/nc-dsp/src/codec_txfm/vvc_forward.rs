@@ -28,7 +28,24 @@ pub(crate) fn forward(width: usize, height: usize, residual: &[i16], out: &mut [
     assert!(side(width) && side(height) && width * height >= MIN_SAMPLES);
     let area = width * height;
     assert!(residual.len() >= area && out.len() >= area);
-    let mut rows = [0i32; MAX_SIDE * MAX_SIDE];
+    // Row-pass scratch sized to the block: zeroing a 32x32 buffer for
+    // every small block was 2.5 % of VVC Default's x86 instructions.
+    match area {
+        ..=16 => forward_sized::<16>((width, height), residual, out),
+        17..=64 => forward_sized::<64>((width, height), residual, out),
+        65..=256 => forward_sized::<256>((width, height), residual, out),
+        _ => forward_sized::<{ MAX_SIDE * MAX_SIDE }>((width, height), residual, out),
+    }
+}
+
+/// [`forward`] of a block of at most `AREA` samples.
+fn forward_sized<const AREA: usize>(
+    (width, height): (usize, usize),
+    residual: &[i16],
+    out: &mut [i32],
+) {
+    let area = width * height;
+    let mut rows = [0i32; AREA];
     for (y, samples) in residual[..area].chunks_exact(width).enumerate() {
         for k in 0..width {
             rows[k * height + y] = if width == 1 {
