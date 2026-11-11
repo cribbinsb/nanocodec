@@ -256,14 +256,14 @@
   },
   "nanocodec-av1@av1-faster": {
    "budget_fraction": {
-    "lowlight_city_night": 0.9959480519480519,
-    "crowd_mot17_09": 0.996464,
-    "bodycam_bc1": 0.9999493839493839
+    "lowlight_city_night": 0.9991288711288712,
+    "crowd_mot17_09": 0.999648,
+    "bodycam_bc1": 1.0031302031302032
    },
    "ms_per_frame": {
-    "lowlight_city_night": 6.777294373166911,
-    "crowd_mot17_09": 5.793126250883503,
-    "bodycam_bc1": 7.639681201205215
+    "lowlight_city_night": 6.294798419328729,
+    "crowd_mot17_09": 6.6149795918503465,
+    "bodycam_bc1": 6.739759324796217
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -271,9 +271,9 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 10.688466666666667,
-    "crowd_mot17_09": 9.48472,
-    "bodycam_bc1": 11.710086666666665
+    "lowlight_city_night": 9.634073333333333,
+    "crowd_mot17_09": 9.528513333333335,
+    "bodycam_bc1": 8.732146666666667
    }
   },
   "nanocodec-av1@av1-fast": {
@@ -564,14 +564,14 @@
   },
   "nanocodec-hevc@hevc-faster": {
    "budget_fraction": {
-    "lowlight_city_night": 1.040111888111888,
-    "crowd_mot17_09": 0.9732746666666666,
-    "bodycam_bc1": 1.0106426906426906
+    "lowlight_city_night": 1.0277082917082918,
+    "crowd_mot17_09": 0.9499226666666667,
+    "bodycam_bc1": 0.990004662004662
    },
    "ms_per_frame": {
-    "lowlight_city_night": 6.124508350700253,
-    "crowd_mot17_09": 6.919547402450708,
-    "bodycam_bc1": 8.330012052310089
+    "lowlight_city_night": 6.060965076641863,
+    "crowd_mot17_09": 5.975365379463245,
+    "bodycam_bc1": 7.163144015933282
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -579,9 +579,9 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 9.649526666666667,
-    "crowd_mot17_09": 10.98207333333333,
-    "bodycam_bc1": 12.81822
+    "lowlight_city_night": 8.961179999999999,
+    "crowd_mot17_09": 9.13792,
+    "bodycam_bc1": 10.279893333333332
    }
   },
   "nanocodec-h264@h264-fastest": {
