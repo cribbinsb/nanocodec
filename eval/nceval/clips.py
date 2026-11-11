@@ -1,7 +1,10 @@
 """Clip sets: the raw YUV test material and its metadata.
 
-A clip set is a JSON file listing clips that have already been extracted to
-raw 8-bit 4:2:0 YUV (see eval/clipset/). Each clip carries the metadata the
+A clip set is a JSON file listing clips stored either as raw 8-bit 4:2:0 YUV
+(see eval/clipset/extract.py) or as a high-bitrate encode (the rotating clip
+pool, eval/clipset/build_pool.py) that the harness decodes on the fly
+(nceval.clipframes). Either way the file is the clip's source: its bitrate is
+the source bitrate the 50% rule applies to. Each clip carries the metadata the
 harness needs to enforce the test rules, in particular the source bitrate:
 no test point may exceed 50% of it (eval/README.md "Methodology: Clips").
 
@@ -16,7 +19,10 @@ Example clip set file:
       ]
     }
 
-Relative "yuv" paths are resolved against the data root.
+Relative "yuv" paths are resolved against the data root. "family" names the
+source a clip was cut from (default: its "source", else its name): the pool
+draws never put two clips of one family in one draw, nor one family in two
+levels of a day.
 """
 
 from __future__ import annotations
@@ -33,10 +39,14 @@ CONTENT_CLASSES = ("static", "pan", "bodycam", "drone", "crowd", "lowlight", "te
 SPLITS = ("train", "val", "test")
 
 
+#: File suffix of a clip stored as raw I420; anything else is an encoded file.
+RAW_SUFFIX = ".yuv"
+
+
 @dataclass(frozen=True)
 class Clip:
     name: str
-    yuv: Path
+    yuv: Path  # the stored clip: raw I420 (.yuv) or an encoded file (nceval.clipframes)
     width: int
     height: int
     fps: float
@@ -45,6 +55,19 @@ class Clip:
     content_class: str
     split: str
     clean_reference: Path | None = None  # synthetic-noise clips: score against this
+    #: First frame a measurement uses (the pool rotates it daily, nceval.pool).
+    start_frame: int = 0
+    family: str = ""
+
+    @property
+    def encoded(self) -> bool:
+        """Stored as an encoded file, decoded on the fly (nceval.clipframes)."""
+        return self.yuv.suffix != RAW_SUFFIX
+
+    @property
+    def direct(self) -> bool:
+        """Its frames can be read from the file itself (raw, from frame 0)."""
+        return not self.encoded and self.start_frame == 0
 
     @property
     def frame_bytes(self) -> int:
@@ -105,6 +128,7 @@ def _parse_clip(entry: dict, data_root: Path) -> Clip:
         content_class=entry["content_class"],
         split=entry["split"],
         clean_reference=resolve(entry.get("clean_reference")),
+        family=entry.get("family") or entry.get("source") or entry["name"],
     )
     if clip.content_class not in CONTENT_CLASSES:
         raise ValueError(f"clip {clip.name}: unknown content class {clip.content_class!r}")

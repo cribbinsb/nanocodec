@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import cbr, jreal, realuse, screen, stages, tune  # noqa: E402
+from nceval import cbr, jreal, pool, realuse, screen, stages, tune  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import Paths  # noqa: E402
 from nceval.gatepolicy import PointCheck  # noqa: E402
@@ -73,7 +73,8 @@ def run(tmp_path, measure, **changes):
     binary.write_bytes(b"encoder")
     args = dict(codec="h264", binary=str(binary), param=["decision.lambda_scale=1.2"],
                 anchor_binary=None, anchor_param=[], clips="train", staged=True, frames="150",
-                gate=None, workers=2, over_budget=False, all_stages=False, dcpu=None, k=jreal.K_CPU)
+                gate=None, workers=2, over_budget=False, all_stages=False, dcpu=None, k=jreal.K_CPU,
+                max_level=3, rotation="test-day")
     args.update(changes)
     with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure):
         return realuse.screen(argparse.Namespace(**args))
@@ -96,44 +97,68 @@ def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
     assert result["stages"][0]["verdict"]["j_real"] == pytest.approx(-15.0, abs=0.5)
 
 
-def test_adopt_screens_proxy_6_and_val_proxy_5_together_without_decoding(world):
+POOL_CLASSES = ("bodycam", "crowd", "lowlight", "pan", "static", "texture")
+
+
+@pytest.fixture
+def pool_world(world):
+    """A 60-clip pool (ten per stratum) behind `--clips adopt`."""
+    clips = []
+    for cls in POOL_CLASSES:
+        for index in range(10):
+            yuv = world / f"pool_{cls}{index}.yuv"
+            yuv.write_bytes(b"x")
+            clips.append(Clip(f"pool_{cls}{index}", yuv, 1280, 720, 30.0, 300, 10000.0, cls,
+                              "train", family=f"{cls}{index}"))
+    with patch.object(pool, "load_pool", return_value=clips):
+        yield world, pool.draw(clips, "test-day", 150)
+
+
+def main_calls(fake):
+    return [c for c in fake.calls if c[4] == cbr.DEFAULT_INTRA_PERIOD]
+
+
+def test_adopt_runs_the_three_levels_on_disjoint_draws_without_decoding(pool_world):
+    world, draw = pool_world
     fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
     result = run(world, fake, clips="adopt")
-    assert [(s["track"], s["stage"]) for s in result["stages"]] == [("train", "proxy-6"),
-                                                                     ("val", "val-proxy-5")]
-    assert result["tracks"] == {"train": "better", "val": "better"}
+    assert [s["stage"] for s in result["stages"]] == ["quick", "adopt", "final"]
     assert result["decision"] == "better"
-    main = {c for _, c, _, _, intra in fake.calls if intra == cbr.DEFAULT_INTRA_PERIOD}
-    assert main == set(stages.PROXY_6) | set(stages.VAL_PROXY)
+    assert result["levels"]["final"]["hi"] < 0 and result["levels"]["quick"]["n"] == 12
+    assert result["draw"]["rotation"] == "test-day"
+    measured = {c for _, c, *_ in main_calls(fake)}
+    assert measured == {c.name for level in draw.levels.values() for c in level}
+    quick = {c.name for c in draw.levels["quick"]}
+    assert len([c for c in main_calls(fake) if c[1] in quick]) == 12 * 3 * 2  # outer 3 rungs
     # evaluation decodes nothing (conformance is checked when a change lands)
     assert result["gate"] == "off" and fake.checks == {PointCheck.NONE}
 
 
-def test_an_explicit_full_gate_checks_every_point(world):
+def test_an_explicit_full_gate_checks_every_point(pool_world):
+    world, _ = pool_world
     fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
-    result = run(world, fake, clips="adopt", gate="full")
-    assert result["decision"] == "better" and fake.checks == {PointCheck.STANDARD}
+    result = run(world, fake, clips="adopt", gate="full", max_level=1)
+    assert fake.checks == {PointCheck.STANDARD}
+    assert result["decision"].startswith("not adopted")
 
 
-def test_a_certain_class_loss_stops_the_stage_and_cancels_the_other_track(world):
-    fake = FakeMeasure({("nanocodec-h264@candidate", "bodycam_antare_0815"): 1.5})
-    result = run(world, fake, clips="adopt", workers=1)
-    train, val = result["stages"]
-    assert result["decision"] == "worse" and train["decision"] == "worse"
-    assert "class bodycam" in train["stopped_early"]
-    assert list(train["per_clip"]) == ["bodycam_antare_0815"]  # the first clip settles it
-    assert val["decision"] == "cancelled" and val["per_clip"] == {}
-    # measured first (single-clip classes first); the stop is decided before
-    # the one worker starts another point, so nothing follows
-    assert [c for _, c, *_ in fake.calls] == ["bodycam_antare_0815"] * 8
+def test_a_confident_loss_stops_at_the_quick_level(pool_world):
+    world, draw = pool_world
+    fake = FakeMeasure({"nanocodec-h264@candidate": 1.3})
+    result = run(world, fake, clips="adopt")
+    assert [s["stage"] for s in result["stages"]] == ["quick"]
+    assert result["decision"] == "worse" and result["levels"]["quick"]["lo"] > 0.5
+    assert {c for _, c, *_ in main_calls(fake)} == {c.name for c in draw.levels["quick"]}
 
 
-def test_all_stages_never_stops_early(world):
-    fake = FakeMeasure({("nanocodec-h264@candidate", "bodycam_antare_0815"): 1.5})
-    result = run(world, fake, clips="adopt", workers=1, all_stages=True)
-    assert [(s["track"], s["stage"]) for s in result["stages"]] == [
-        ("train", "proxy-6"), ("train", "train"), ("val", "val-proxy-5"), ("val", "val")]
-    assert not any("stopped_early" in s for s in result["stages"])
+def test_one_bad_clip_is_ambiguous_not_worse(pool_world):
+    world, draw = pool_world
+    bad = draw.levels["quick"][0].name
+    fake = FakeMeasure({("nanocodec-h264@candidate", bad): 1.5})
+    result = run(world, fake, clips="adopt", max_level=2)
+    assert [s["stage"] for s in result["stages"]] == ["quick", "adopt"]
+    assert result["levels"]["quick"]["mean"] > 0 and result["levels"]["quick"]["lo"] <= 0.5
+    assert result["decision"] == "not adopted (stopped after adopt)"
 
 
 def test_mean_gain_with_more_flicker_is_rejected_on_the_whole_set(world):

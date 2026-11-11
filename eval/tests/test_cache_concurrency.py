@@ -44,7 +44,7 @@ class _FakeSession:
 
 def _fake_tools(monkeypatch, encodes: Path, final_stream: Path) -> None:
     """Encodes log themselves to `encodes`; the gate fails on a clobbered stream."""
-    def encode(bench, point, out):
+    def encode(bench, point, out, source=None):
         assert out != final_stream and not out.exists(), "stream path is not private"
         payload = f"{out.name}\n".encode()
         out.write_bytes(payload)
@@ -81,7 +81,8 @@ def test_two_processes_measure_one_anchor_point_with_one_encode(tmp_path, monkey
     clip_yuv = tmp_path / "clip.yuv"
     clip_yuv.write_bytes(b"\0" * 96)
     clip = SimpleNamespace(name="clip", yuv=clip_yuv, metric_reference=clip_yuv,
-                           width=8, height=8, fps=30.0)
+                           width=8, height=8, fps=30.0, start_frame=0, direct=True,
+                           clean_reference=None)
     family = cbr.Family("x264-veryfast", cbr.Codec.H264, tool, kind="x264")
     bench = cbr.Bench(paths=SimpleNamespace(work=tmp_path / "cache"), frames=FRAMES, intra=300, work=tmp_path / "cache")
     point = cbr.Point(family, clip, kbps=600)

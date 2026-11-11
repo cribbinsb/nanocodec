@@ -11,9 +11,9 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - A quick direct probe that kills a weak idea beats a long pipeline that
   confirms it slowly. Size every run to its decision; no run may take more
   than 30 minutes of wall time (aim for under 10): cut or split it instead.
-- Adoption decisions come from the short screen stages (proxy-6 and
-  VAL-proxy-5, which the default screen runs side by side); full TRAIN/VAL
-  only when a result is marginal. Checks that
+- **Never overfit.** Adoption decisions come only from the pool levels on
+  the day's rotating draw (the default screen, below); fixed clip sets only
+  rank ideas. Checks that
   cover a known risk run first: anything touching frame structure,
   references or rate control runs `static_recovery` and a long single-key
   run before any screen.
@@ -64,10 +64,13 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 | Data root | `~/nanocodec-data` (clips, work, results, targets, anchors) |
 | Anchor tools | `~/nanocodec-data/anchors/<arch>/bin` (`tools/anchors/build_anchors.sh`) |
 | Results DB | `~/nanocodec-data/results/results.sqlite` |
-| Clip sets | `~/nanocodec-data/clips/{quick,main,long,quick360,hires,adv12}.json` |
+| Clip sets | `~/nanocodec-data/clips/{quick,main,long,quick360,hires,adv12}.json`; the screen pool: `eval/nceval/pool.py` (POOL_SETS, incl. `pool.json`) |
 | Jetson | `ssh $NC_JETSON`: the SSH target lives in the machine's `~/nanocodec-data/local.env` (`export NC_JETSON=user@host`, never in the repo), which the tools read; `source` it in a shell. Repo copy `~/nanocodec-tools/src/nanocodec`, same data layout. Always `cd` explicitly; leave the port 8077 service alone. |
 
-New clips: `eval/clipset/extract.py` (enforces the ≤ 50 % source-bitrate rule).
+New clips: `eval/clipset/extract.py` (raw YUV; enforces the ≤ 50 % source-bitrate
+rule) or, for the pool, `eval/clipset/build_pool.py clipset/pool.json` (whole
+20-60 s clips stored as high-bitrate H.264 with 1 s keys, decoded on the fly by
+`nceval/clipframes.py`; the stored rate is the source kbps).
 
 ### Build and check
 
@@ -139,7 +142,10 @@ splits or refuses runs over 30 minutes (`--over-budget` forces, and is logged).
 ```sh
 # A/B screen of a candidate vs an anchor build (default: same binary, default params)
 python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 [--anchor-binary BIN0] \
-    [--clips adopt|train|val|a,b] [--mode real|cqp] [--frames 150|full] [--dcpu PCT] [--k K] [--json OUT]
+    [--clips adopt|train|val|a,b] [--max-level 1|2|3] [--mode real|cqp] [--frames 150|full] \
+    [--dcpu PCT] [--k K] [--json OUT]
+# Two builds (commits or binaries) on the day's L3: after every preset bundle, and daily
+python3 -m nceval.levels final-check --old COMMIT --new COMMIT --codecs h264,av1 [--preset NAME]
 # Fingerprinted sweep and BD report against anchors
 python3 -m nceval sweep  --clipset ~/nanocodec-data/clips/quick.json \
     --encoders nanocodec-av1,svtav1-m12,openh264-baseline --intra-period-seconds 10 --workers 8
@@ -153,22 +159,30 @@ python3 -m nceval scoreboard [--rows nanocodec-av1]      # milestone scoreboard 
 python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source DB:STRUCTURE  # after a metric change
 ```
 
-- **Screens** (`eval/nceval/screen.py`, `realuse.py`) are staged and stop
-  when the answer is clear. The default, `--clips adopt`, runs a TRAIN and a
-  VAL track side by side in one worker pool: proxy-6 and val-proxy-5, each
-  going on to its whole set (the 18-clip TRAIN proxy, all natural VAL clips,
-  150 frames) only when ambiguous. `--clips train` runs proxy-4 (4 clips × 60
-  frames) → proxy-6 → TRAIN alone (a cheap first kill); `--clips val` the VAL
-  track alone. A stage says BETTER/WORSE when the result clears 2 sigma of
-  that stage's measured error, otherwise it moves on. Within a stage, clips
-  are measured in an order that settles classes first, and the stage stops
-  as soon as WORSE is certain (`eval/nceval/earlystop.py`: a fully measured
-  class over its guard, a count guard the open rungs cannot rescue, or a
-  J_real lower bound over the margin); a WORSE track stops the other.
-  Replayed on 898 stored stages, no early stop disagreed with the stage's
-  full verdict (`tools/dev/earlystop_replay.py`). `--all-stages` measures
-  everything (sigma calibration). `--mode real` (default) judges by J_real;
-  `--mode cqp` (fixed-QP proxy) ranks ideas, it is not adoption evidence.
+- **Screens: the pool levels** (`eval/nceval/levels.py`, `pool.py`,
+  `interval.py`). The default, `--clips adopt`, draws from the pool (every
+  natural non-TEST clip of the main, broad, layer-gate and long sets plus
+  `pool.json`; sealed families excluded) by a rotation key that is the UTC
+  date, stratified over crowd / lowlight / pan / static / bodycam / other,
+  one clip per source family, families disjoint across levels, and a
+  rotated start frame for every clip longer than the screen. Anchor and
+  candidate share the draw; the result JSON records it (`--rotation KEY`
+  reproduces a run, nothing else picks clips). Levels, in one command:
+  L1 quick (12 clips, outer 3 rungs), L2 adopt (24 more, full ladder), L3
+  final (every other family, full ladder, in parts under 30 min, NC_GPU_SLOTS
+  raised to 8). Each level reports the class-balanced J, a 90 % bootstrap
+  interval over clips (resampled within strata) and n. L1/L2 stop only a
+  confident loss (lower bound > +0.5 %); L3 adopts when the interval favours
+  the candidate (mean < 0, upper bound ≤ +0.3 %, L2+L3 clips pooled), judged
+  as a guideline, guards listed for judgement. `--max-level 2` ranks ideas
+  without L3 (not adoption evidence). Replayed on today's 309 recorded
+  screens, 59 of 199 WORSE verdicts were statistically ambiguous and 58 were
+  guard stops with J ≤ 0; 82 stay confidently worse.
+- **Fixed sets** (`--clips train|val|names`): the old staged proxies
+  (proxy-4 → proxy-6 → TRAIN; val-proxy-5 → VAL), 2-sigma stage decisions
+  and in-stage early stops (`eval/nceval/earlystop.py`). They are what the
+  project overfit to: use them to rank ideas only. `--mode cqp` (fixed-QP
+  proxy) likewise ranks ideas only.
 - **Gate level** (`eval/nceval/gatepolicy.py`): evaluation decodes nothing
   by default (`--gate off`; anchors, which have no reconstruction, are
   decoded once for their metrics). `--gate sample` (our decoder on every

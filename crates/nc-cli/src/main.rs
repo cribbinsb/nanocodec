@@ -55,7 +55,7 @@ use nc_av1::Av1Backend;
 use nc_av2::Av2Backend;
 use nc_common::{Picture, yuv};
 
-use crate::input::{FrameReader, InputFormat, look_ahead_second};
+use crate::input::{FrameReader, InputFormat};
 use nc_encoder::{
     Codec, CodecBackend, EncodedFrame, Encoder, EncoderConfig, FrameRate, MICROS_PER_SECOND,
     ParamOverrides, RateControlConfig, RateControlStats, StreamSignal, TimingSignal,
@@ -667,7 +667,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         })
         .transpose()?;
     let mut recon_out = ReconOutputs::create(args)?;
-    look_ahead_second(&args.input, args.input_format, &mut encoder)?;
+    input.look_ahead_second(&mut encoder)?;
     let mut pending = PendingChanges::new(args);
     for index in 0..args.frames {
         pending.apply(index, &mut encoder, &mut input)?;

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import contextlib
 import hashlib
 import json
 import math
@@ -44,12 +45,13 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .bdrate import bd_rate
 from .cachefile import entry_lock, get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_quality
+from .clipframes import ClipFrames
 from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
@@ -289,6 +291,8 @@ class Bench:
         """
         parts = [self.tool_hash(family), family.extra, clip.name, clip.yuv.stat().st_size,
                  self.frames, self.intra, label, BUFFER_MS, SVT_BUFFER_LEVEL_MS]
+        if clip.start_frame:  # clips measured from frame 0 keep their identities
+            parts.append(f"start={clip.start_frame}")
         if self.layers != 1:  # flat points keep their existing identities
             parts.append(f"layers={self.layers}")
         if family.preset and family.preset != DEFAULT_ANCHOR_PRESETS.get(family.kind):
@@ -304,18 +308,32 @@ class Bench:
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 
+    def frames_of(self, clip: Clip) -> ClipFrames:
+        """The point's input frames (nceval.clipframes: one decode, any readers)."""
+        return ClipFrames(clip, self.frames, self.work / "frames")
+
     def command(self, point: Point, out: Path, recon: str | None,
-                rate_log: Path | None = None, coded_times: Path | None = None) -> list[str]:
-        cmd = point.family.command(point.clip, self.frames, self.intra, out, recon,
+                rate_log: Path | None = None, coded_times: Path | None = None,
+                source: ClipFrames | None = None) -> list[str]:
+        """The encode command; `source` serves its input (else the clip's own file)."""
+        clip = replace(point.clip, yuv=source.reader()) if source else point.clip
+        cmd = point.family.command(clip, self.frames, self.intra, out, recon,
                                    kbps=point.kbps, qp=point.qp, layers=self.layers)
         return (cmd + (["--rate-log", str(rate_log)] if rate_log else [])
                 + (["--timestamps-out", str(coded_times)] if coded_times else []))
 
-    def encode(self, point: Point, out: Path, rate_log: Path | None = None) -> None:
-        """Encode without a reconstruction (rate probes and anchors)."""
-        cmd = self.command(point, out, None, rate_log)
-        with cpu_slots(1):
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    def encode(self, point: Point, out: Path, rate_log: Path | None = None,
+               source: ClipFrames | None = None) -> None:
+        """Encode without a reconstruction (rate probes and anchors).
+
+        `source`: the point's frames when the caller also scores them."""
+        with contextlib.ExitStack() as stack:
+            if source is None:
+                source = stack.enter_context(self.frames_of(point.clip))
+            cmd = self.command(point, out, None, rate_log, source=source)
+            with cpu_slots(1):
+                proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                      text=True)
         if proc.returncode != 0:
             tail = " | ".join((proc.stderr or proc.stdout).strip().splitlines()[-3:])
             raise RuntimeError(f"{point.family.name} {point.clip.name} {point.label}: {tail}")
@@ -389,22 +407,26 @@ class Bench:
         family, clip = point.family, point.clip
         check_disk(self.paths.work)
         fmt = YuvFormat(clip.width, clip.height)
-        spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
+        if clip.clean_reference and not clip.direct:
+            raise ValueError(f"{clip.name}: a clean reference needs a raw clip from frame 0")
         # Our encoder says which input frames it coded (holds, drops) and, in
         # CBR, logs the key loan still outstanding at the end.
-        with sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
+        with self.frames_of(clip) as source, \
+                sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
                 sibling_temp(result_path, ".rate.csv") as rate_csv, \
                 sibling_temp(result_path, ".times.txt") as coded_times:
+            spec = StreamSpec(clip.clean_reference or source, fmt, self.frames, clip.fps,
+                              self.paths)
             rate_log = rate_csv if family.own and point.kbps else None
             if family.own:
                 outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log,
-                                                               coded_times),
+                                                               coded_times, source),
                                     stream,
                                     family.codec, spec, self.paths, self.components(spec),
                                     rate_log=rate_log, **gate_arguments(point.check, family.tool))
                 gate, measured = outcome.gate, outcome.measurement
             else:
-                self.encode(point, stream)
+                self.encode(point, stream, source=source)
                 components = self.components(spec)
                 # GPU slots before the gate's CPU slots (nceval.slots).
                 with gpu_slots(gpu_slot_need(components)), \

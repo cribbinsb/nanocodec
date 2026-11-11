@@ -116,8 +116,14 @@ tools/  eval/  docs/
 
 - **Speed and common sense (owner, 2026-11-11).** Check the one thing that
   covers this change's risk, first, then stop:
-  - Adoption decisions come from the short screen stages (proxy-6, then
-    VAL-proxy-5). Run full TRAIN/VAL only when a result is marginal.
+  - **Never overfit (owner, 2026-11-11, top priority).** Adoption evidence
+    comes only from the pool levels on the day's rotating draw (the default
+    `nceval.screen --clips adopt`: L1 quick, L2 adopt, L3 final over the
+    whole ~200-clip pool, rotated clips and start frames, decided on a
+    bootstrap interval of per-clip J). No agent picks its clips; fixed sets
+    (`--clips train|val|names`) only rank ideas. L3 is required before any
+    preset/Default change lands; run `python3 -m nceval.levels final-check`
+    after every preset bundle. TEST and adv12 stay sealed for milestones.
   - Anything that changes frame structure, references or rate control: run
     `crates/nc-cli/tests/static_recovery.rs` and a long single-key run
     *before* screening.

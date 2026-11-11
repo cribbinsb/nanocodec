@@ -33,7 +33,7 @@ def test_default_presets_keep_their_cache_identity(tmp_path):
     tool = tmp_path / "x264"
     tool.write_bytes(b"x264")
     bench = cbr.Bench(paths=None, frames=150, intra=300, work=tmp_path)
-    clip = type("Clip", (), {"name": "c", "yuv": clip_file})()
+    clip = type("Clip", (), {"name": "c", "yuv": clip_file, "start_frame": 0})()
     legacy = cbr.Family("x264-veryfast", cbr.Codec.H264, tool, kind="x264")
     named = cbr.Family("x264-veryfast", cbr.Codec.H264, tool, kind="x264", preset="veryfast")
     medium = cbr.Family("x264-medium", cbr.Codec.H264, tool, kind="x264", preset="medium")

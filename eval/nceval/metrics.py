@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from .clipframes import ClipFrames
 from .config import Paths, find_tool
 from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessSet, ProcessSink, PsnrSink,
                         psnr_from_mse, pump_frames)
@@ -268,11 +269,19 @@ def weighted_yuv(y: float, u: float, v: float) -> float:
 @dataclass(frozen=True)
 class StreamSpec:
     """What every metric of one point needs: the reference clip prefix."""
-    reference: Path  # the clip itself; only its first `frames` frames are read
+    #: The clip itself (only its first `frames` frames are read), or its
+    #: measured frames served by nceval.clipframes (pool clips, rotated starts).
+    reference: Path | ClipFrames
     fmt: YuvFormat
     frames: int
     fps: float
     paths: Paths | None  # None only for PSNR, which runs no tool
+
+    def reference_path(self) -> Path:
+        """A path one metric reads the reference from (a fresh one per call)."""
+        if isinstance(self.reference, ClipFrames):
+            return self.reference.reader()
+        return self.reference
 
 
 class MetricComponent(Protocol):
@@ -301,7 +310,7 @@ class PsnrMetric:
         self._sink: PsnrSink | None = None
 
     def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
-        self._sink = PsnrSink(self._spec.reference, self._spec.fmt)
+        self._sink = PsnrSink(self._spec.reference_path(), self._spec.fmt)
         return [self._sink]
 
     def measurement(self, processes: ProcessSet) -> Measurement:
@@ -324,7 +333,7 @@ class EncoderPsnrMetric(PsnrMetric):
         return []
 
     def encoder_arguments(self) -> list[str]:
-        return ["--sse-log", str(self.log), "--sse-reference", str(self._spec.reference)]
+        return ["--sse-log", str(self.log), "--sse-reference", str(self._spec.reference_path())]
 
     def measurement(self, processes: ProcessSet) -> Measurement:
         fmt = self._spec.fmt
@@ -366,7 +375,7 @@ class XpsnrMetric:
         # encoded prefix of the clip, so no trimmed copy is needed.
         graph = f"[0:v]trim=end_frame={spec.frames}[ref];[ref][1:v]xpsnr"
         cmd = [str(find_tool("ffmpeg", spec.paths)), "-hide_banner", "-nostdin",
-               *raw, "-i", str(spec.reference), *raw, "-i", "pipe:0",
+               *raw, "-i", str(spec.reference_path()), *raw, "-i", "pipe:0",
                "-lavfi", graph, "-f", "null", "-"]
         self._process = processes.spawn(cmd, "xpsnr", stdin=subprocess.PIPE)
         return [ProcessSink(self._process)]
@@ -405,7 +414,7 @@ class VmafV1DisplayMetric:
         ref_read, ref_write = os.pipe()
         dist_read, dist_write = os.pipe()
         try:
-            processes.spawn(_display_upscale_command(str(spec.reference), spec.fmt, spec.paths,
+            processes.spawn(_display_upscale_command(str(spec.reference_path()), spec.fmt, spec.paths,
                                                      "pipe:1", frames=spec.frames),
                             "vmaf_v1 reference upscale", stdout=ref_write)
             upscaler = processes.spawn(_display_upscale_command("pipe:0", spec.fmt, spec.paths,
@@ -445,7 +454,7 @@ class NativeVmafMetric:
         spec = self._spec
         self._json = scratch / f"{self._label}.json"
         tool = self._tool or find_tool("vmaf", spec.paths)
-        cmd = [str(tool), "-r", str(spec.reference), "-d", "/dev/stdin",
+        cmd = [str(tool), "-r", str(spec.reference_path()), "-d", "/dev/stdin",
                "-w", str(spec.fmt.width), "-h", str(spec.fmt.height), "-p", "420", "-b", "8",
                "--frame_cnt", str(spec.frames), *self._arguments,
                "--json", "-o", str(self._json), "-q"]
@@ -576,7 +585,7 @@ class MsSsimMetric:
         self._sink: MsSsimSink | None = None
 
     def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
-        self._sink = MsSsimSink(self._spec.reference, self._spec.fmt)
+        self._sink = MsSsimSink(self._spec.reference_path(), self._spec.fmt)
         return [self._sink]
 
     def measurement(self, processes: ProcessSet) -> Measurement:

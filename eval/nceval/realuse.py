@@ -26,16 +26,13 @@ nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.
     # the J_real scoreboard: one row per run keeps each run under 30 min
     python3 -m nceval.realuse board --binary BIN --rows nanocodec-h264 [--phase anchors]
 
-Staging is nceval.screen's (proxy-4 at 60 frames on the outer three
-targets, proxy-6, the 18-clip TRAIN proxy; VAL: val-proxy-5, then all
-natural VAL clips). The default screen, `--clips adopt`, runs a TRAIN and a
-VAL track side by side (proxy-6 and val-proxy-5 in one worker pool, each
-going on to its whole set only when ambiguous); a stage stops as soon as
-WORSE is certain (nceval.earlystop) and a WORSE track stops the other. Its
-sigmas are the fixed-QP ones, PROVISIONAL for J_real until `--all-stages`
-screens in screen-cache/history-real.jsonl re-derive them
-(nceval.screen.calibrated_plan). Any run over budget splits into
-class-balanced parts; only uncached points are priced.
+The default screen, `--clips adopt`, runs the pool levels on the day's
+rotating draw (nceval.levels: L1 quick, L2 adopt, L3 final; nceval.pool,
+nceval.interval). `--clips train` / `val` keep the old fixed staging
+(proxy-4 at 60 frames on the outer three targets, proxy-6, the 18-clip
+TRAIN proxy; val-proxy-5, then all natural VAL clips), whose stages stop as
+soon as WORSE is certain (nceval.earlystop): ranking only. Any run over
+budget splits into class-balanced parts; only uncached points are priced.
 
 Screens, boards and charts decode nothing by default (nceval.gatepolicy:
 conformance is checked when a change lands, tools/ci/landing_conformance.py).
@@ -439,13 +436,11 @@ def screen_clips(spec: str, paths: Paths) -> list[Clip]:
 
 # --- the screen (candidate vs baseline) -----------------------------------------------
 
-#: `--clips adopt` (the default): the adoption stages (PROCEDURES: proxy-6,
-#: then VAL-proxy-5) as two tracks measured side by side, each going on to
-#: its whole set (the 18-clip TRAIN proxy, all natural VAL clips) only if its
-#: proxy is ambiguous. `--clips train` / `val` run one track, `train` from
-#: the 60-frame proxy-4.
+#: `--clips adopt` (the default): the pool levels L1 quick, L2 adopt, L3
+#: final on the day's rotating draw (nceval.levels, nceval.pool).
+#: `--clips train` / `val` run the old fixed tracks (`train` from the 60-frame
+#: proxy-4): ranking only, never adoption evidence (they are overfit).
 TRACK_PLANS = {"train": STAGES, "val": VAL_STAGES}
-ADOPT_PLANS = {"train": tuple(s for s in STAGES if s.name != "proxy-4"), "val": VAL_STAGES}
 ADOPT = "adopt"
 UNSTAGED = Stage("all", None, ALL_FOUR, 0.0)
 
@@ -464,11 +459,6 @@ class Track:
 
 
 def screen_tracks(spec: str, paths: Paths, staged: bool) -> list[Track]:
-    if spec == ADOPT:
-        if not staged:
-            raise SystemExit("--clips adopt is staged; give train or val with --no-staged")
-        return [Track(name, screen_clips(name, paths), plan, [])
-                for name, plan in ADOPT_PLANS.items()]
     plan = TRACK_PLANS.get(spec) if staged else None
     return [Track(spec, screen_clips(spec, paths), plan, [])]
 
@@ -503,15 +493,19 @@ class StageWatch:
 
 
 def run_step(runner: Runner, families: tuple[Family, Family], steps: list[tuple[Track, Stage]],
-             frames_arg: int, staged: bool, args: argparse.Namespace) -> None:
-    """Measure one stage of each track side by side and decide each."""
+             frames_arg: int, staged: bool, args: argparse.Namespace,
+             early_stop: bool = True) -> None:
+    """Measure one stage of each track side by side and decide each.
+
+    `early_stop` False: no point-estimate stop inside the stage (the pool
+    levels decide on their bootstrap interval, nceval.interval)."""
     watches, requests = [], []
     for track, stage in steps:
         chosen = [c for c in track.clips if stage.clips is None or c.name in stage.clips]
         frames = min(frames_arg, stage.frames or frames_arg)
         indices = stage.qp_indices if staged else None
         watch = StageWatch(stage, chosen, indices, families, (args.dcpu, args.k),
-                           early_stop=not args.all_stages)
+                           early_stop=early_stop and not args.all_stages)
         watches.append((track, watch, frames))
         requests.append(StageRequest(f"real-use {track.name} stage {stage.name}",
                                      watch.ordered_clips(), frames, indices, watch.on_clip))
@@ -566,6 +560,13 @@ def screen(args: argparse.Namespace) -> dict:
         raise SystemExit("real-use screens take a frame count (e.g. --frames 150)")
     gate = GatePolicy(args.gate or EVALUATION_GATE.value)
     runner = Runner(paths, gate, args.workers, args.over_budget)
+    if args.clips == ADOPT:
+        from . import levels  # the pool levels build on this module's runner
+        return {"mode": "real", "codec": codec.value, "binary": str(binary),
+                "params": args.param, "anchor_binary": str(anchor_binary),
+                "anchor_params": args.anchor_param, "frames": args.frames,
+                "gate": gate.value, "ladder_kbps": LADDER_KBPS,
+                **levels.run(runner, (anchor, test), paths, args)}
     tracks = screen_tracks(args.clips, paths, args.staged)
     for track in tracks:
         if track.plan:

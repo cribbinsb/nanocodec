@@ -4,10 +4,12 @@
 //! I420 is read straight into the encoder's source buffer. The other
 //! layouts are read one packed frame at a time and handed to
 //! [`Encoder::encode_raw`], the same path a camera capture loop uses.
+//!
+//! The input is only ever read in order, so it may be a pipe or FIFO (the
+//! evaluation harness streams decoded clips through one): the look-ahead
+//! frame is read ahead and replayed, never fetched by seeking.
 
-use std::fs::File;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{Cursor, ErrorKind, Read};
 
 use nc_common::{RawFrame, chroma_len, yuv};
 use nc_encoder::{CodecBackend, EncodedFrame, Encoder};
@@ -39,7 +41,7 @@ impl InputFormat {
 
 /// Reads frames of one layout and encodes them.
 pub struct FrameReader<R: Read> {
-    input: R,
+    input: Replayed<R>,
     format: InputFormat,
     /// One packed frame, for layouts that are not read in place.
     packed: Vec<u8>,
@@ -49,7 +51,10 @@ impl<R: Read> FrameReader<R> {
     /// A reader of `width` x `height` frames of `format` from `input`.
     pub fn new(input: R, format: InputFormat, width: usize, height: usize) -> Self {
         Self {
-            input,
+            input: Replayed {
+                replay: Cursor::new(Vec::new()),
+                input,
+            },
             format,
             packed: packed_buffer(format, width, height),
         }
@@ -94,40 +99,57 @@ impl<R: Read> FrameReader<R> {
             .map(Some)
             .map_err(|e| e.to_string())
     }
+
+    /// Hand the second frame to `encoder` before the first is encoded
+    /// ([`Encoder::look_ahead`]), if it wants one. Both frames are read
+    /// ahead in order and replayed by [`FrameReader::encode_next`]; an input
+    /// of one frame hands nothing over.
+    pub fn look_ahead_second<B: CodecBackend>(
+        &mut self,
+        encoder: &mut Encoder<B>,
+    ) -> Result<(), String> {
+        if !encoder.wants_look_ahead() {
+            return Ok(());
+        }
+        let (width, height) = (encoder.config().width, encoder.config().height);
+        let frame_bytes = width * height + 2 * chroma_len(width) * chroma_len(height);
+        let mut ahead = Vec::with_capacity(2 * frame_bytes);
+        (&mut self.input)
+            .take(2 * frame_bytes as u64)
+            .read_to_end(&mut ahead)
+            .map_err(|e| e.to_string())?;
+        let handed = if ahead.len() == 2 * frame_bytes {
+            let packed = &ahead[frame_bytes..];
+            let frame = match self.format {
+                InputFormat::I420 => RawFrame::packed_i420(packed, width, height),
+                InputFormat::Nv12 => RawFrame::packed_nv12(packed, width, height),
+                InputFormat::Yv12 => packed_yv12(packed, width, height),
+            }
+            .map_err(|e| e.to_string())?;
+            encoder.look_ahead(&frame).map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        };
+        self.input.replay = Cursor::new(ahead);
+        handed
+    }
 }
 
-/// Hand the second frame of the input at `path` to `encoder` before the
-/// first is encoded ([`Encoder::look_ahead`]), if it wants one. The frame
-/// is read through a second handle, so the in-order reader is untouched;
-/// an input of one frame hands nothing over.
-pub fn look_ahead_second<B: CodecBackend>(
-    path: &Path,
-    format: InputFormat,
-    encoder: &mut Encoder<B>,
-) -> Result<(), String> {
-    if !encoder.wants_look_ahead() {
-        return Ok(());
-    }
-    let (width, height) = (encoder.config().width, encoder.config().height);
-    let mut packed = vec![0; width * height + 2 * chroma_len(width) * chroma_len(height)];
-    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    file.seek(SeekFrom::Start(packed.len() as u64))
-        .map_err(|e| e.to_string())?;
-    match file.read_exact(&mut packed) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
-        Err(e) => return Err(e.to_string()),
-    }
-    let frame = match format {
-        InputFormat::I420 => RawFrame::packed_i420(&packed, width, height),
-        InputFormat::Nv12 => RawFrame::packed_nv12(&packed, width, height),
-        InputFormat::Yv12 => packed_yv12(&packed, width, height),
-    }
-    .map_err(|e| e.to_string())?;
-    encoder.look_ahead(&frame).map_err(|e| e.to_string())
+/// The input, after any bytes read ahead and handed back for replay.
+struct Replayed<R: Read> {
+    replay: Cursor<Vec<u8>>,
+    input: R,
 }
 
-/// A tightly packed YV12 frame (Y, then Cr, then Cb).
+impl<R: Read> Read for Replayed<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.replay.read(buf)? {
+            0 => self.input.read(buf),
+            read => Ok(read),
+        }
+    }
+}
+
 /// The buffer one packed `width` x `height` frame of `format` is read into
 /// (I420 is read in place).
 fn packed_buffer(format: InputFormat, width: usize, height: usize) -> Vec<u8> {
@@ -139,6 +161,7 @@ fn packed_buffer(format: InputFormat, width: usize, height: usize) -> Vec<u8> {
     }
 }
 
+/// A tightly packed YV12 frame (Y, then Cr, then Cb).
 fn packed_yv12(data: &[u8], width: usize, height: usize) -> nc_common::Result<RawFrame<'_>> {
     // Read it as I420 and swap the chroma planes back.
     match RawFrame::packed_i420(data, width, height)? {

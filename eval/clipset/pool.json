@@ -1,0 +1,322 @@
+{
+ "name": "pool",
+ "_comment": "Selection for eval/clipset/build_pool.py (the rotating clip pool, nceval.pool). Camera entries: a 'seconds'-long cut from 'start' of a /mldata source, stored once at <=720p as a camera-like H.264. Pristine entries (lossless excerpts; adv12 sequences excluded: CrowdRun, ParkJoy, FourPeople, Johnny, DinnerScene): stored as camera-like 720p and 360p and near-lossless 720p.",
+ "clips": [
+  {
+   "name": "pool_lowlight_bdd100_bdd_00db9030_5102ed41",
+   "source": "/mldata/tracking_original/bdd100k_mot/video/bdd_00db9030-5102ed41.mp4",
+   "start": 2.0,
+   "seconds": 37.7,
+   "content_class": "lowlight"
+  },
+  {
+   "name": "pool_lowlight_bwcvi_video351",
+   "source": "/mldata/tracking_original/bwc-videotext/video/video351.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "lowlight"
+  },
+  {
+   "name": "pool_lowlight_cevo_inof_md_indoor_night_ohcam_0",
+   "source": "/mldata/tracking_original/cevo/video/INof_MD_Indoor_Night_OHcam_002.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "lowlight"
+  },
+  {
+   "name": "pool_crowd_person_uid_vid_00224",
+   "source": "/mldata/tracking_original/personpath22/video/uid_vid_00224.mp4",
+   "start": 0.0,
+   "seconds": 14.7,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_lowlight_bdd100_bdd_00cee0e0_5e25daa7",
+   "source": "/mldata/tracking_original/bdd100k_mot/video/bdd_00cee0e0-5e25daa7.mp4",
+   "start": 2.0,
+   "seconds": 37.5,
+   "content_class": "lowlight"
+  },
+  {
+   "name": "pool_lowlight_bwcvi_video44",
+   "source": "/mldata/tracking_original/bwc-videotext/video/video44.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "lowlight"
+  },
+  {
+   "name": "pool_crowd_person_uid_vid_00222",
+   "source": "/mldata/tracking_original/personpath22/video/uid_vid_00222.mp4",
+   "start": 0.0,
+   "seconds": 13.5,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_pan_bdd100_bdd_00ce8219_d0b5582e",
+   "source": "/mldata/tracking_original/bdd100k_mot/video/bdd_00ce8219-d0b5582e.mp4",
+   "start": 2.0,
+   "seconds": 37.6,
+   "content_class": "pan"
+  },
+  {
+   "name": "pool_pan_jaad_video_0194",
+   "source": "/mldata/tracking_original/jaad/video/video_0194.mp4",
+   "start": 0.0,
+   "seconds": 17.5,
+   "content_class": "pan"
+  },
+  {
+   "name": "pool_lowlight_bdd100_bdd_00d8d95a_47d98291",
+   "source": "/mldata/tracking_original/bdd100k_mot/video/bdd_00d8d95a-47d98291.mp4",
+   "start": 2.0,
+   "seconds": 37.8,
+   "content_class": "lowlight"
+  },
+  {
+   "name": "pool_pan_jaad_video_0199",
+   "source": "/mldata/tracking_original/jaad/video/video_0199.mp4",
+   "start": 2.0,
+   "seconds": 28.5,
+   "content_class": "pan"
+  },
+  {
+   "name": "pool_pan_bdd100_bdd_00d7268f_fd4487be",
+   "source": "/mldata/tracking_original/bdd100k_mot/video/bdd_00d7268f-fd4487be.mp4",
+   "start": 2.0,
+   "seconds": 37.8,
+   "content_class": "pan"
+  },
+  {
+   "name": "pool_pan_jaad_video_0128",
+   "source": "/mldata/tracking_original/jaad/video/video_0128.mp4",
+   "start": 0.0,
+   "seconds": 11.5,
+   "content_class": "pan"
+  },
+  {
+   "name": "pool_crowd_cevo_ukof_hd_indoor_light_ohcam_0",
+   "source": "/mldata/tracking_original/cevo/video/UKof_HD_Indoor_Light_OHcam_002.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_crowd_mot_mot17_04",
+   "source": "/mldata/tracking_original/mot/video/MOT17-04.mp4",
+   "start": 2.0,
+   "seconds": 32.5,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_static_otw_homes_00323",
+   "source": "/mldata/tracking_original/otw/video/homes_00323.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_crowd_person_uid_vid_00210",
+   "source": "/mldata/tracking_original/personpath22/video/uid_vid_00210.mp4",
+   "start": 0.0,
+   "seconds": 19.2,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_crowd_MOT20_mot20_08",
+   "source": "/mldata/video/MOT20-08.mp4",
+   "start": 2.0,
+   "seconds": 29.7,
+   "content_class": "crowd"
+  },
+  {
+   "name": "pool_static_antare_cart_shouting_fixed_10",
+   "source": "/mldata/tracking_original/antare_bwc/video/cart-shouting-fixed-10.mp4",
+   "start": 2.0,
+   "seconds": 32.8,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_static_bdd100_bdd_00dc5030_237e7f71",
+   "source": "/mldata/tracking_original/bdd100k_mot/video/bdd_00dc5030-237e7f71.mp4",
+   "start": 2.0,
+   "seconds": 17.9,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_static_cevo_ukof_ld_indoor_light_ohcam_0",
+   "source": "/mldata/tracking_original/cevo/video/UKof_LD_Indoor_Light_OHcam_002.mp4",
+   "start": 2.0,
+   "seconds": 20.7,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_static_chirla_chirla_seq_024_camera_7_2023",
+   "source": "/mldata/tracking_original/chirla/video/chirla_seq_024_camera_7_2023-12-01-11-05-52.mp4",
+   "start": 60.0,
+   "seconds": 40.0,
+   "content_class": "static"
+  },
+  {
+   "name": "pool_bodycam_antare_pub_garden",
+   "source": "/mldata/tracking_original/antare_bwc/video/pub-garden.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_bodycam_bwcvi_video81",
+   "source": "/mldata/tracking_original/bwc-videotext/video/video81.mp4",
+   "start": 2.0,
+   "seconds": 40.0,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_bodycam_antare_antare_test",
+   "source": "/mldata/video/antare/antare_test.mp4",
+   "start": 60.0,
+   "seconds": 40.0,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_bodycam_antare_refused_entry_bwc_02",
+   "source": "/mldata/tracking_original/antare_bwc/video/refused-entry-bwc-02.mp4",
+   "start": 2.0,
+   "seconds": 31.8,
+   "content_class": "bodycam"
+  },
+  {
+   "name": "pool_drone_rounda_roundabouthd_c004",
+   "source": "/mldata/tracking_original/roundabouthd/video/roundabouthd_c004.mp4",
+   "start": 60.0,
+   "seconds": 40.0,
+   "content_class": "drone"
+  },
+  {
+   "name": "pool_drone_rounda_roundabouthd_c002",
+   "source": "/mldata/tracking_original/roundabouthd/video/roundabouthd_c002.mp4",
+   "start": 60.0,
+   "seconds": 40.0,
+   "content_class": "drone"
+  },
+  {
+   "name": "pool_drone_rounda_roundabouthd_c001",
+   "source": "/mldata/tracking_original/roundabouthd/video/roundabouthd_c001.mp4",
+   "start": 60.0,
+   "seconds": 40.0,
+   "content_class": "drone"
+  },
+  {
+   "name": "pool_ducks_take_off",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/ducks-take-off.mkv",
+   "content_class": "texture",
+   "pristine": true
+  },
+  {
+   "name": "pool_in_to_tree",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/in-to-tree.mkv",
+   "content_class": "pan",
+   "pristine": true
+  },
+  {
+   "name": "pool_old_town_cross",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/old-town-cross.mkv",
+   "content_class": "pan",
+   "pristine": true
+  },
+  {
+   "name": "pool_kristen_sara",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/kristen-sara.mkv",
+   "content_class": "static",
+   "pristine": true
+  },
+  {
+   "name": "pool_vidyo1",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/vidyo1.mkv",
+   "content_class": "static",
+   "pristine": true
+  },
+  {
+   "name": "pool_vidyo3",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/vidyo3.mkv",
+   "content_class": "static",
+   "pristine": true
+  },
+  {
+   "name": "pool_vidyo4",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/vidyo4.mkv",
+   "content_class": "static",
+   "pristine": true
+  },
+  {
+   "name": "pool_midnight_sun",
+   "source": "~/nanocodec-data/clips/svt/excerpts/midnight_sun.mkv",
+   "content_class": "texture",
+   "pristine": true
+  },
+  {
+   "name": "pool_smoke_sauna",
+   "source": "~/nanocodec-data/clips/svt/excerpts/smoke_sauna.mkv",
+   "content_class": "lowlight",
+   "pristine": true
+  },
+  {
+   "name": "pool_waterfall",
+   "source": "~/nanocodec-data/clips/svt/excerpts/waterfall.mkv",
+   "content_class": "texture",
+   "pristine": true
+  },
+  {
+   "name": "pool_barscene",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/BarScene.mkv",
+   "content_class": "lowlight",
+   "pristine": true,
+   "seconds": 4.8,
+   "cut_note": "camera cut at 5.0 s (scdet)"
+  },
+  {
+   "name": "pool_boxingpractice",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/BoxingPractice.mkv",
+   "content_class": "crowd",
+   "pristine": true
+  },
+  {
+   "name": "pool_crosswalk",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/Crosswalk.mkv",
+   "content_class": "crowd",
+   "pristine": true
+  },
+  {
+   "name": "pool_dancers",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/Dancers.mkv",
+   "content_class": "lowlight",
+   "pristine": true
+  },
+  {
+   "name": "pool_foodmarket",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/FoodMarket.mkv",
+   "content_class": "crowd",
+   "pristine": true
+  },
+  {
+   "name": "pool_narrator",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/Narrator.mkv",
+   "content_class": "pan",
+   "pristine": true
+  },
+  {
+   "name": "pool_tango",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/Tango.mkv",
+   "content_class": "crowd",
+   "pristine": true
+  },
+  {
+   "name": "pool_toddlerfountain",
+   "source": "~/nanocodec-data/clips/xiph/excerpts/netflix/ToddlerFountain.mkv",
+   "content_class": "texture",
+   "pristine": true,
+   "family": "/home/mark/nanocodec-data/clips/pristine/toddlerfountain_1080p.y4m",
+   "seconds": 5.8,
+   "cut_note": "camera cut at 6.0 s (scdet)"
+  }
+ ]
+}

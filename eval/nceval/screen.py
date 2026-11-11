@@ -5,8 +5,9 @@ Two modes (`--mode`):
   real  (default) real-use rate control: both builds in CBR on a target
         ladder, achieved-rate curves, decided by J_real (nceval.realuse,
         nceval.jreal; docs/PROCEDURES.md "Adoption rule: J_real"). Its
-        default `--clips adopt` measures proxy-6 and val-proxy-5 side by
-        side and stops a stage once WORSE is certain (nceval.earlystop).
+        default `--clips adopt` runs the pool levels on the day's rotating
+        draw (nceval.levels: L1 quick, L2 adopt, L3 final), each decided on
+        a bootstrap interval of the per-clip J deltas (nceval.interval).
   cqp   the FIXED-QP PROXY described below: fast, but it credits temporal
         QP cadence that real rate control does not, measures only PSNR-YUV
         and VMAF v1, and the full curve rather than the low-rate region.
@@ -400,9 +401,15 @@ def main() -> None:
     p.add_argument("--anchor-binary", help="anchor binary (default: the candidate binary)")
     p.add_argument("--anchor-param", action="append", default=[], help="anchor name=value")
     p.add_argument("--clips",
-                   help="adopt (real mode's default: proxy-6 and val-proxy-5 side by side), "
-                        "train (class-balanced proxy; cqp mode's default), val, or "
-                        "comma-separated TRAIN/VAL names")
+                   help="adopt (real mode's default: the pool levels on the day's draw, "
+                        "nceval.levels), train (fixed class-balanced proxy; cqp mode's "
+                        "default), val, or comma-separated TRAIN/VAL names (ranking only)")
+    p.add_argument("--max-level", type=int, choices=(1, 2, 3), default=3,
+                   help="--clips adopt: stop after this level (3, the default, is adoption "
+                        "evidence; 1-2 rank ideas)")
+    p.add_argument("--rotation",
+                   help="--clips adopt: the pool rotation key (default: today's UTC date); "
+                        "only to reproduce a recorded run")
     p.add_argument("--no-staged", dest="staged", action="store_false",
                    help="measure every clip at once instead of the staged TRAIN/VAL screen")
     p.add_argument("--all-stages", action="store_true",
