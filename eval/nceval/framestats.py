@@ -4,8 +4,10 @@ Our encoder codes no frame for an input frame that would not change the
 picture (frame hold) or that rate control drops; `with_held_frames` puts
 those back as empty entries, so frame i is input frame i again.
 
-Read with ffprobe, or AV2 IVF/OBU framing where ffprobe lacks codec support,
-from a bitstream that has already passed the conformance gate. Our low-delay streams have no frame reordering, so decode order equals
+Read with ffprobe, or AV2 IVF/OBU framing where ffprobe lacks codec support.
+Which input frames our encoder coded comes from its own output
+(`coded_at_times`: `--timestamps-out`, any rate mode; `coded_frames`: the CBR
+rate log), so no decode is needed to place the held ones. Our low-delay streams have no frame reordering, so decode order equals
 display order and frame i here is frame i in the metrics.
 
 QP and temporal id are not exposed by ffprobe for these codecs, so they are
@@ -14,6 +16,7 @@ recorded as NULL for anchors (our own encoder will report them directly).
 
 from __future__ import annotations
 
+import csv
 import json
 import struct
 import subprocess
@@ -52,6 +55,30 @@ def probe_frames(bitstream: Path, paths: Paths) -> list[FrameInfo]:
 
 #: `FrameInfo.frame_type` of an input frame with no coded frame (held or dropped).
 HELD_FRAME_TYPE = "held"
+
+
+#: `--rate-log` frame types of input frames with no coded frame.
+UNCODED_FRAME_TYPES = ("Dropped", "Held")
+
+
+def coded_frames(rate_log: Path) -> list[bool]:
+    """Per input frame, whether a frame was coded (nanocodec --rate-log; one row per input frame)."""
+    with rate_log.open(newline="") as log:
+        return [row["type"] not in UNCODED_FRAME_TYPES for row in csv.DictReader(log)]
+
+
+#: `--timestamps-out` times are milliseconds (the mkvmerge v2 format).
+MS_PER_SECOND = 1000.0
+
+
+def coded_at_times(timestamps: Path, fps: float, frames: int) -> list[bool]:
+    """Per input frame, whether a frame was coded, from nanocodec
+    `--timestamps-out` (the time of every coded frame) at nominal timing."""
+    coded = [False] * frames
+    for line in timestamps.read_text().splitlines():
+        if line and not line.startswith("#"):
+            coded[round(float(line) * fps / MS_PER_SECOND)] = True
+    return coded
 
 
 def with_held_frames(frames: list[FrameInfo], coded: list[bool] | None) -> list[FrameInfo]:

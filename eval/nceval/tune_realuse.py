@@ -45,7 +45,7 @@ from . import jreal, realuse
 from .cbr import Family, anchor_families
 from .codecs import Codec
 from .config import load_paths
-from .gatepolicy import GatePolicy
+from .gatepolicy import EVALUATION_GATE
 
 #: Which J_real summary terms become constraints, with their limits.
 GUARDS = (("bd_worst_psnr_y", jreal.WORST_GUARD_PCT),
@@ -105,7 +105,7 @@ class RealUseObjective:
         self.clips = [clips[name] for name in clip_names]
         self.codec, self.binary, self.class_guard = codec, binary, class_guard
         self.flicker_objective = flicker_objective
-        self.runner = realuse.Runner(paths, GatePolicy.SAMPLE, workers, over_budget=False)
+        self.runner = realuse.Runner(paths, EVALUATION_GATE, workers, over_budget=False)
         self.anchor = self.family({})
         self.external = None
         if flicker_anchor:

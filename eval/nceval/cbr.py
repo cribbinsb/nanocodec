@@ -14,8 +14,8 @@ Each CBR point also reports its rate error, strict-CBR buffer overruns,
 worst-1% frame quality and frame-to-frame quality flicker (cbr_stats.py).
 
 Every point is streamed (nceval.point): metrics are computed from the
-encoder's reconstruction (or, for anchors, the first standard decoder) while
-both standard decoders and our own decoder are hash-checked against it.
+encoder's reconstruction (or, for anchors, the first standard decoder); an
+explicit --gate also hash-checks decoders against it (nceval.gatepolicy).
 No video is written; each bitstream is deleted once its packet sizes are
 read, and only per-point JSON results are kept.
 
@@ -54,11 +54,12 @@ from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .conformance import gate_stream
-from .gatepolicy import GateLevel, GatePolicy, combination_key, standard_decoders_needed
+from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
+                         gate_arguments, level_satisfies, point_check)
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .fingerprint import measurement_fingerprint
-from .framestats import probe_frames, with_held_frames
+from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, MetricSession, PsnrMetric, StreamSpec,
                       VmafV1Metric, real_metrics)
 from .point import run_point
@@ -241,9 +242,8 @@ class Point:
     clip: Clip
     kbps: int | None = None  # CBR target
     qp: int | None = None  # fixed quantizer
-    #: Whether the standard decoders run on this point (always for anchors;
-    #: for our encoder per the gate policy, nceval.gatepolicy).
-    standard: bool = True
+    #: The decoders that check this point (nceval.gatepolicy).
+    check: PointCheck = PointCheck.STANDARD
 
     @property
     def label(self) -> str:
@@ -299,10 +299,11 @@ class Bench:
         return directory
 
     def command(self, point: Point, out: Path, recon: str | None,
-                rate_log: Path | None = None) -> list[str]:
+                rate_log: Path | None = None, coded_times: Path | None = None) -> list[str]:
         cmd = point.family.command(point.clip, self.frames, self.intra, out, recon,
                                    kbps=point.kbps, qp=point.qp, layers=self.layers)
-        return cmd + (["--rate-log", str(rate_log)] if rate_log else [])
+        return (cmd + (["--rate-log", str(rate_log)] if rate_log else [])
+                + (["--timestamps-out", str(coded_times)] if coded_times else []))
 
     def encode(self, point: Point, out: Path, rate_log: Path | None = None) -> None:
         """Encode without a reconstruction (rate probes and anchors)."""
@@ -345,9 +346,9 @@ class Bench:
         """Encode, gate, score and summarize one point (cached by identity).
 
         Streamed (nceval.point): our encoder's reconstruction is scored while
-        it encodes and hash-checked against both standard decoders and our
-        own decoder; anchors, which output no reconstruction, are scored from
-        the first standard decoder during the gate. Only the bitstream is
+        it encodes and checked by the decoders `point.check` asks for;
+        anchors, which output no reconstruction, are scored from the first
+        standard decoder (the gate, when it runs). Only the bitstream is
         written, to a private temporary name, and it is deleted once its
         packet sizes are read. Concurrent requests for one point (two
         agents' screens sharing an anchor) encode it once (nceval.cachefile).
@@ -368,9 +369,7 @@ class Bench:
     def _reusable(point: Point, result_path: Path) -> dict | None:
         """The cached result, unless missing or this run needs a stronger gate."""
         cached = read_json(result_path)
-        # A sample-gated point is re-gated when this run needs the standard decoders.
-        if cached is None or (point.standard
-                              and cached.get("gate_level") == GateLevel.OWN_DECODER):
+        if cached is None or not level_satisfies(cached.get("gate_level", ""), point.check):
             return None
         return cached
 
@@ -379,28 +378,32 @@ class Bench:
         check_disk(self.paths.work)
         fmt = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.metric_reference, fmt, self.frames, clip.fps, self.paths)
-        # Our CBR encodes log the key loan still outstanding at the end.
-        log_rate = family.own and bool(point.kbps)
+        # Our encoder says which input frames it coded (holds, drops) and, in
+        # CBR, logs the key loan still outstanding at the end.
         with sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
-                sibling_temp(result_path, ".rate.csv") as rate_csv:
-            rate_log = rate_csv if log_rate else None
+                sibling_temp(result_path, ".rate.csv") as rate_csv, \
+                sibling_temp(result_path, ".times.txt") as coded_times:
+            rate_log = rate_csv if family.own and point.kbps else None
             if family.own:
-                outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log),
+                outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log,
+                                                               coded_times),
                                     stream,
                                     family.codec, spec, self.paths, self.components(spec),
-                                    own_decoder=family.tool, standard=point.standard)
+                                    **gate_arguments(point.check, family.tool))
                 gate, measured = outcome.gate, outcome.measurement
             else:
                 self.encode(point, stream)
                 with MetricSession(spec, self.components(spec)) as session:
                     gate = gate_stream(stream, family.codec, fmt, self.frames, self.paths,
                                        extra_sinks=session.sinks,
-                                       extra_threads=session.cpu_threads)
+                                       extra_threads=session.cpu_threads,
+                                       standard=point.check is PointCheck.STANDARD)
                     measured = session.result(self.frames) if gate.passed else None
             if not gate.passed or measured is None:
                 raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
                                    f"{point.label}: {gate.reason}")
-            frames = with_held_frames(probe_frames(stream, self.paths), gate.coded)
+            coded = coded_at_times(coded_times, clip.fps, self.frames) if family.own else None
+            frames = with_held_frames(probe_frames(stream, self.paths), coded)
             sizes = [f.bytes * 8 for f in frames]
             loan_bits = final_key_loan_bits(rate_log) if rate_log else None
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
@@ -413,43 +416,6 @@ class Bench:
             add_real_series(result, measured, [f.frame_type == "I" for f in frames])
         result["gate_level"] = gate.level
         return result
-
-    def confirm(self, point: Point) -> None:
-        """Give a sample-gated point of our encoder the full gate, without re-scoring it.
-
-        The adoption confirmation of a screen (nceval.realuse.screen): the
-        point is encoded again, its reconstruction hashed, and the stream
-        decoded by both standard decoders and ours; its packet sizes must
-        equal the measured stream's (our encoder is deterministic), so the
-        decodes check the stream that was scored. Its stored gate level
-        becomes `full`. About a third of a measurement's CPU: no metrics.
-        """
-        result_path = self.result_path(point)
-        with entry_lock(result_path):
-            stored = read_json(result_path)
-            if stored is None:
-                raise RuntimeError(f"{point.clip.name} {point.label}: not measured")
-            if stored.get("gate_level") != GateLevel.OWN_DECODER:
-                return
-            check_disk(self.paths.work)
-            family, clip = point.family, point.clip
-            spec = StreamSpec(clip.metric_reference, YuvFormat(clip.width, clip.height),
-                              self.frames, clip.fps, self.paths)
-            with sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
-                    sibling_temp(result_path, ".rate.csv") as rate_csv:
-                rate_log = rate_csv if point.kbps else None  # the measured command line
-                outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log),
-                                    stream, family.codec, spec, self.paths,
-                                    own_decoder=family.tool, standard=True)
-                if not outcome.gate.passed:
-                    raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
-                                       f"{point.label}: {outcome.gate.reason}")
-                sizes = [f.bytes * 8 for f in probe_frames(stream, self.paths)]
-            if sizes != stored["frame_bits"]:
-                raise RuntimeError(f"{family.name} {clip.name} {point.label}: the re-encode "
-                                   "differs from the measured stream (non-deterministic encoder)")
-            stored["gate_level"] = outcome.gate.level
-            write_atomic(result_path, json.dumps(stored, indent=1))
 
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
         if len(sizes) != self.frames:
@@ -465,16 +431,6 @@ def final_key_loan_bits(rate_log: Path) -> int:
     if not rows:
         raise RuntimeError(f"{rate_log}: empty rate log")
     return int(rows[-1]["key_loan_bits"])
-
-
-#: `--rate-log` frame types of input frames with no coded frame.
-UNCODED_FRAME_TYPES = ("Dropped", "Held")
-
-
-def coded_frames(rate_log: Path) -> list[bool]:
-    """Per input frame, whether a frame was coded (nanocodec --rate-log)."""
-    with rate_log.open(newline="") as log:
-        return [row["type"] not in UNCODED_FRAME_TYPES for row in csv.DictReader(log)]
 
 
 def add_loan_adjusted_rate(result: dict, loan_bits: int, fps: float) -> None:
@@ -618,15 +574,16 @@ def preset_anchor(name: str, paths: Paths, cqp: bool = False) -> Family:
 
 def curve_points(bench: Bench, family: Family, clip: Clip, policy: GatePolicy, *,
                  targets: list[int] = (), quantizers: list[int] = ()) -> list[Point]:
-    """One curve's points, with the gate policy's standard-decoder sample."""
+    """One curve's points, each with the check the gate policy gives it."""
     count = len(targets) + len(quantizers)
     combination = combination_key(bench.tool_hash(family), {"args": " ".join(family.extra)},
                                   clip.name)
 
-    def standard(index: int) -> bool:
-        return not family.own or standard_decoders_needed(policy, combination, index, count)
-    return ([Point(family, clip, kbps=t, standard=standard(i)) for i, t in enumerate(targets)]
-            + [Point(family, clip, qp=q, standard=standard(len(targets) + i))
+    def check(index: int) -> PointCheck:
+        return (point_check(policy, combination, index, count) if family.own
+                else anchor_check(policy))
+    return ([Point(family, clip, kbps=t, check=check(i)) for i, t in enumerate(targets)]
+            + [Point(family, clip, qp=q, check=check(len(targets) + i))
                for i, q in enumerate(quantizers)])
 
 
@@ -850,9 +807,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--extra-anchors", default="",
                         help="comma-separated: x264-veryfast, x265-superfast")
     parser.add_argument("--clipset", help="clip set JSON (default: the main set)")
-    parser.add_argument("--gate", choices=[g.value for g in GatePolicy], default="sample",
-                        help="standard decoders on every point (full: adoption runs) or a "
-                             "sample (screens); our decoder checks every point either way")
+    parser.add_argument("--gate", choices=[g.value for g in GatePolicy],
+                        default=EVALUATION_GATE.value,
+                        help="decoders on the measured points (nceval.gatepolicy; default off: "
+                             "conformance is checked when a change lands)")
     parser.add_argument("--cqp", action=argparse.BooleanOptionalAction, default=True,
                         help="measure our encoder's fixed-QP curves (controller cost)")
     parser.add_argument("--anchor-cqp", action=argparse.BooleanOptionalAction, default=False,

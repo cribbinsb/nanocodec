@@ -15,7 +15,11 @@ Steps per (encoder, clip):
      clips, short clips dominated by the intra frame).
   3. Interpolate log(bitrate) against quantiser and pick the integer
      quantiser nearest each target.
-  4. For each picked quantiser: conformance gate, then metrics, then store.
+  4. For each picked quantiser: metrics, then store. Our encoder's points
+     are scored from its reconstruction while it encodes and, by default,
+     decoded by nothing (nceval.gatepolicy: conformance is checked when a
+     change lands); anchors are scored from the first standard decoder. An
+     explicit gate decodes first, as the policy says.
 
 Curves already measured with the current fingerprint (nceval.fingerprint)
 are skipped, so a sweep can be re-run at any time and only does what changed.
@@ -48,12 +52,13 @@ from .diskguard import DiskBudgetExceeded, check_disk
 from .config import Paths
 from .encoders.base import CodingStructure, EncodeJob, EncoderAdapter
 from .fingerprint import curve_fingerprint, encoder_fingerprint
-from .framestats import probe_frames, with_held_frames
+from .framestats import coded_at_times, probe_frames, with_held_frames
 from .framepipe import FrameHashSink
-from .gatepolicy import GatePolicy, combination_key, standard_decoders_needed
+from .gatepolicy import (EVALUATION_GATE, GateLevel, GatePolicy, PointCheck, combination_key,
+                         gate_arguments, point_check, uniform_check)
 from .metrics import (MetricSession, StreamSpec, V1_PROFILE, default_xpsnr, profile_metrics,
                       structure_for_profile)
-from .point import encode_streamed
+from .point import encode_streamed, run_point
 from .results import EncodeRecord, ResultsDb
 from .slots import cpu_slots, low_priority
 from .budget import MAX_MINUTES, check as check_budget, estimate_minutes, point_cpu_seconds
@@ -112,9 +117,8 @@ class SweepConfig:
     points_per_curve: int = len(REFERENCE_TARGETS_KBPS)
     # XPSNR on/off; None takes the profile's default (metrics.default_xpsnr).
     include_xpsnr: bool | None = None
-    # Standard decoders on every point (adoption, reporting) or a sample
-    # with our own decoder on every point (nceval.gatepolicy).
-    gate: GatePolicy = GatePolicy.FULL
+    # Decoders on the measured points (nceval.gatepolicy; default none).
+    gate: GatePolicy = EVALUATION_GATE
     # Run even if estimated over the wall-time limit (nceval.budget; logged).
     over_budget: bool = False
 
@@ -301,7 +305,7 @@ class Sweep:
             combination = combination_key(fingerprint, {}, clip.name)
             passed = all([self._measure_point(
                 encoder, clip, cfg, q, frames, work, fingerprint,
-                standard_decoders_needed(cfg.gate, combination, index, len(quantizers)))
+                point_check(cfg.gate, combination, index, len(quantizers)))
                 for index, q in enumerate(quantizers)])
         finally:
             # Older harness versions left YUV temporaries here; points now stream.
@@ -344,10 +348,10 @@ class Sweep:
 
     def _rate_probe(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                     quantizer: int, frames: int, work: Path) -> float:
-        """Rate calibration streams also require both standard decoders."""
+        """Rate calibration streams, checked per the gate policy's uniform check."""
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
         gate = self._gate(encoder, bitstream, YuvFormat(clip.width, clip.height), frames,
-                          cfg.gate is GatePolicy.FULL)
+                          uniform_check(cfg.gate))
         if not gate.passed:
             raise RuntimeError(f"rate probe {encoder.name}/{clip.name}/q{quantizer}: "
                                f"conformance failed: {gate.reason}")
@@ -361,9 +365,7 @@ class Sweep:
         beside the bitstream (`_recon_hashes_path`) for the gate; no YUV is kept.
         """
         work.mkdir(parents=True, exist_ok=True)
-        # The frame count is part of the name: a shorter encode (a rate probe,
-        # an earlier --max-frames run) must never be mistaken for this one.
-        bitstream = work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
+        bitstream = _stream_path(encoder, work, quantizer, frames)
         recon_missing = encoder.verify_recon() and not _recon_hashes_path(bitstream).is_file()
         if not bitstream.is_file() or recon_missing:
             # Encode to a private temporary name and rename on success, so an
@@ -389,28 +391,75 @@ class Sweep:
         return bitstream, kbps
 
     def _gate(self, encoder: EncoderAdapter, bitstream: Path, fmt: YuvFormat, frames: int,
-              standard: bool, **options) -> GateResult:
-        """The gate; without our own decoder (anchors) both standard decoders always run."""
+              check: PointCheck, **options) -> GateResult:
+        """The gate; an anchor (no decoder of ours) checked at all gets both
+        standard decoders."""
         own = encoder.own_decoder(self.paths)
+        if own is None and check is not PointCheck.NONE:
+            check = PointCheck.STANDARD
         return gate_stream(bitstream, encoder.codec, fmt, frames, self.paths,
-                           expected_hashes=_recon_hashes(encoder, bitstream), own_decoder=own,
-                           standard=standard or own is None, **options)
+                           expected_hashes=_recon_hashes(encoder, bitstream),
+                           **gate_arguments(check, own), **options)
 
     def _measure_point(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                        quantizer: int, frames: int, work: Path, fingerprint: str,
-                       standard: bool = True) -> bool:
+                       check: PointCheck = PointCheck.STANDARD) -> bool:
+        if encoder.verify_recon() and check is PointCheck.NONE:
+            return self._score_reconstruction(encoder, clip, cfg, quantizer, frames, work,
+                                              fingerprint)
         bitstream, kbps = self._encode(encoder, clip, cfg, quantizer, frames, work)
         try:
             return self._check_and_measure(encoder, clip, cfg, quantizer, frames, work,
-                                           fingerprint, bitstream, kbps, standard)
+                                           fingerprint, bitstream, kbps, check)
         finally:
             # Only the bitstream stays on disk; the reconstruction hashes are
             # needed by the gate only, so a re-measure re-encodes.
             _recon_hashes_path(bitstream).unlink(missing_ok=True)
 
+    def _score_reconstruction(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
+                              quantizer: int, frames: int, work: Path, fingerprint: str) -> bool:
+        """An undecoded point of our encoder: encode it (again, if a rate probe
+        cached the stream), scoring the reconstruction as it encodes; the
+        times of its coded frames place the held ones."""
+        fmt = YuvFormat(clip.width, clip.height)
+        spec = StreamSpec(clip.metric_reference, fmt, frames, clip.fps, self.paths)
+        components = profile_metrics(spec, cfg.measurement_profile, include_xpsnr=cfg.xpsnr)
+        bitstream = _stream_path(encoder, work, quantizer, frames)
+        work.mkdir(parents=True, exist_ok=True)
+        with sibling_temp(bitstream, encoder.codec.bitstream_suffix) as partial, \
+                sibling_temp(bitstream, ".times.txt") as coded_times:
+            job = EncodeJob(clip=clip, quantizer=quantizer, structure=cfg.structure_for(clip),
+                            frames=frames, bitstream=partial, coded_times=coded_times)
+            encoder.check_job(job)
+            point = run_point(lambda recon: encoder.command(replace(job, recon=Path(recon)),
+                                                            self.paths),
+                              partial, encoder.codec, spec, self.paths,
+                              components, standard=False)
+            coded = coded_at_times(coded_times, clip.fps, frames)
+            publish(partial, bitstream)
+        kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
+        record = EncodeRecord(
+            encoder=encoder.name, structure=cfg.structure_tag, clip=clip.name,
+            quantizer=quantizer, frames=frames,
+            bytes=payload_bytes(bitstream, encoder.codec, frames), kbps=kbps,
+            passed=True, reason="", platform=self.platform, fingerprint=fingerprint,
+            harness_commit=self.harness_commit, gate_level=GateLevel.UNCHECKED.value)
+        if not clip.allows_kbps(kbps):
+            self.db.store(record, {})
+            print(f"exclude {encoder.name}/{clip.name}/q{quantizer}: "
+                  f"{kbps:.0f} kbps exceeds source cap {clip.max_test_kbps:.0f}")
+            return True
+        frame_info = with_held_frames(probe_frames(bitstream, self.paths), coded)
+        if len(frame_info) != frames:
+            raise RuntimeError(f"ffprobe saw {len(frame_info)} frames in {bitstream}, "
+                               f"expected {frames}")
+        self.db.store(record, point.measurement.summary, frame_info, point.measurement.per_frame)
+        return True
+
     def _check_and_measure(self, encoder: EncoderAdapter, clip: Clip, cfg: SweepConfig,
                            quantizer: int, frames: int, work: Path, fingerprint: str,
-                           bitstream: Path, kbps: float, standard: bool = True) -> bool:
+                           bitstream: Path, kbps: float,
+                           check: PointCheck = PointCheck.STANDARD) -> bool:
         fmt = YuvFormat(clip.width, clip.height)
         record = EncodeRecord(
             encoder=encoder.name, structure=cfg.structure_tag, clip=clip.name,
@@ -421,7 +470,7 @@ class Sweep:
         if not clip.allows_kbps(kbps):
             # An estimated target can overshoot. Verify the stream, but do not
             # score or report quality outside the required operating domain.
-            gate = self._gate(encoder, bitstream, fmt, frames, standard)
+            gate = self._gate(encoder, bitstream, fmt, frames, check)
             record = replace(record, passed=gate.passed, reason=gate.reason,
                              gate_level=gate.level)
             self.db.store(record, {})
@@ -432,16 +481,17 @@ class Sweep:
                   f"{kbps:.0f} kbps exceeds source cap {clip.max_test_kbps:.0f}")
             return True
         # Metrics stream from the first standard decoder while the gate runs;
-        # the gate proves that decode equals every other decode (and the
-        # reconstruction), and a failing gate discards them.
+        # a gate that checks proves that decode equals every other decode (and
+        # the reconstruction), and a failing gate discards them.
         spec = StreamSpec(clip.metric_reference, fmt, frames, clip.fps, self.paths)
         components = profile_metrics(spec, cfg.measurement_profile,
                                      include_xpsnr=cfg.xpsnr)
-        # Standard decoders + our own + the metrics. Slots first: an idle
-        # metric pipeline waiting for slots would hold memory.
-        slots = len(DECODERS[encoder.codec]) + 1 + sum(c.cpu_threads for c in components)
+        # The decoders + the metrics. Slots first: an idle metric pipeline
+        # waiting for slots would hold memory.
+        decoders = 1 if check is PointCheck.NONE else len(DECODERS[encoder.codec]) + 1
+        slots = decoders + sum(c.cpu_threads for c in components)
         with cpu_slots(slots), MetricSession(spec, components) as session:
-            gate = self._gate(encoder, bitstream, fmt, frames, standard,
+            gate = self._gate(encoder, bitstream, fmt, frames, check,
                               extra_sinks=session.sinks, hold_slots=False)
             record = replace(record, passed=gate.passed, reason=gate.reason,
                              gate_level=gate.level)
@@ -476,6 +526,12 @@ def _remove_other_versions(work: Path) -> None:
                 with entry_lock_if_free(sibling) as free:
                     if free:
                         shutil.rmtree(sibling, ignore_errors=True)
+
+
+def _stream_path(encoder: EncoderAdapter, work: Path, quantizer: int, frames: int) -> Path:
+    # The frame count is part of the name: a shorter encode (a rate probe,
+    # an earlier --max-frames run) must never be mistaken for this one.
+    return work / f"q{quantizer:03d}-{frames}f{encoder.codec.bitstream_suffix}"
 
 
 def _recon_hashes_path(bitstream: Path) -> Path:

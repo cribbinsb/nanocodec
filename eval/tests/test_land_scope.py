@@ -54,6 +54,23 @@ def test_a_codec_change_reaches_its_front_ends_only(graph):
     assert land_scope.closure({"nc-vvc"}, dependents) == {"nc-vvc", "nc-cli", "nc-web"}
 
 
+@pytest.mark.parametrize("crate", ["nc-dsp", "nc-encoder", "nc-hevc", "nc-cli"])
+def test_a_change_that_can_alter_a_stream_runs_the_conformance_check(graph, crate):
+    _, dependents, _ = graph
+    affected = land_scope.closure({crate}, dependents)
+    assert land_scope.needs_conformance([f"crates/{crate}/src/lib.rs"], affected, False)
+
+
+def test_eval_web_and_docs_changes_skip_the_conformance_check(graph):
+    _, dependents, _ = graph
+    assert not land_scope.needs_conformance(["eval/nceval/tune.py", "docs/STATUS.md"],
+                                            set(), False)
+    assert not land_scope.needs_conformance(["crates/nc-web/src/lib.rs"],
+                                            land_scope.closure({"nc-web"}, dependents), False)
+    assert land_scope.needs_conformance(["eval/nceval/conformance.py"], set(), False)
+    assert land_scope.needs_conformance(["Cargo.lock"], set(), True)
+
+
 def test_a_kernel_change_reaches_every_crate_but_nc_common(graph):
     dirs, dependents, _ = graph
     assert land_scope.closure({"nc-dsp"}, dependents) == set(dirs) - {"nc-common"}

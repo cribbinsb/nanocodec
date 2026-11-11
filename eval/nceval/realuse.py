@@ -37,12 +37,8 @@ screens in screen-cache/history-real.jsonl re-derive them
 (nceval.screen.calibrated_plan). Any run over budget splits into
 class-balanced parts; only uncached points are priced.
 
-Screens gate by sample (nceval.gatepolicy: our decoder on every point, the
-standard decoders on two rungs of each curve); a candidate a screen passes
-(BETTER or NEUTRAL) is then confirmed under the full gate (cbr.Bench.confirm:
-every remaining point re-encoded and decoded by both standard decoders), so
-adoption evidence has passed them on every stream. Boards and charts gate
-every point in full.
+Screens, boards and charts decode nothing by default (nceval.gatepolicy:
+conformance is checked when a change lands, tools/ci/landing_conformance.py).
 """
 
 from __future__ import annotations
@@ -55,26 +51,25 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import jreal
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
-                  clip_targets, coded_frames,
-                  curve_points, overshoot)
+                  clip_targets, curve_points, overshoot)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import replay_buffer
 from .earlystop import StageScope, certain_worse
 from .framepipe import ProcessFailed
-from .framestats import probe_frames, with_held_frames
+from .framestats import coded_frames, probe_frames, with_held_frames
 from .clips import Clip, load_clipset
 from .flicker_reference import REFERENCE_WINDOW_FLICKER_DB
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .encoders.nanocodec import PRESETS_DIR, read_preset
-from .gatepolicy import GatePolicy
+from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .rows import ROWS, Row
 from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_STAGES, Stage,
                      balanced_parts, calibrated_plan, cache_root)
@@ -114,8 +109,6 @@ class Runner:
         #: a width that is not a multiple of 8), per family: listed on the
         #: board, never silently dropped. Conformance failures still stop the run.
         self.refused: dict[str, set[str]] = {}
-        #: Every point measured (or found cached) so far, for `confirm`.
-        self.measured: list[tuple[Bench, Point]] = []
 
     def bench(self, frames: int, intra: int = DEFAULT_INTRA_PERIOD) -> Bench:
         if (frames, intra) not in self._benches:
@@ -256,20 +249,6 @@ class Runner:
                     f"{point.clip.name}@{point.kbps}")
         return curves
 
-    def confirm(self, family: Family) -> int:
-        """Give every sample-gated point of `family` measured so far the full gate.
-
-        The adoption confirmation (CLAUDE.md "Testing": adopted changes pass
-        both standard decoders on every stream): cbr.Bench.confirm re-encodes
-        and decodes each point the sample gate left to our own decoder.
-        Returns how many points it confirmed.
-        """
-        jobs = [(bench, replace(point, standard=True)) for bench, point in self.measured
-                if point.family == family and not point.standard]
-        with ThreadPoolExecutor(self.workers) as pool:
-            list(pool.map(lambda job: job[0].confirm(job[1]), jobs))
-        return len(jobs)
-
     def _measure_one(self, job: tuple[Bench, Point]) -> dict | None:
         bench, point = job
         try:
@@ -281,7 +260,6 @@ class Runner:
             self.refused.setdefault(point.family.name, set()).add(
                 f"{point.clip.name}@{point.kbps}: {reason}")
             return None
-        self.measured.append(job)
         return result
 
 
@@ -551,11 +529,8 @@ def screen(args: argparse.Namespace) -> dict:
 
     Tracks (`--clips adopt`: TRAIN and VAL) run their stages side by side; a
     stage stops as soon as its WORSE verdict is certain (nceval.earlystop),
-    and a WORSE track stops the others. Points are sample-gated
-    (nceval.gatepolicy) unless --gate full; a candidate the screen passes
-    (BETTER or NEUTRAL) then gets the full gate on every point it was judged
-    on (Runner.confirm), so adoption evidence always passed both standard
-    decoders.
+    and a WORSE track stops the others. Points are not decoded unless
+    --gate asks (nceval.gatepolicy).
     """
     paths = load_paths()
     codec = Codec(args.codec)
@@ -569,7 +544,7 @@ def screen(args: argparse.Namespace) -> dict:
         raise SystemExit("candidate and anchor are identical")
     if args.frames == "full":
         raise SystemExit("real-use screens take a frame count (e.g. --frames 150)")
-    gate = GatePolicy(args.gate or GatePolicy.SAMPLE.value)
+    gate = GatePolicy(args.gate or EVALUATION_GATE.value)
     runner = Runner(paths, gate, args.workers, args.over_budget)
     tracks = screen_tracks(args.clips, paths, args.staged)
     for track in tracks:
@@ -595,11 +570,6 @@ def screen(args: argparse.Namespace) -> dict:
             recheck_with_periodic_keys(runner, anchor, test, track.clips, int(args.frames),
                                        track.stages[-1], (args.dcpu, args.k))
     decision = combined_decision([t.decision for t in tracks])
-    confirmed = 0
-    if decision in ("better", "neutral") and gate is GatePolicy.SAMPLE:
-        confirmed = runner.confirm(test)
-        print(f"full gate: {confirmed} sample-gated candidate points re-encoded and decoded "
-              "by both standard decoders: all bit-exact", flush=True)
     for track in tracks:
         complete = [s for s in track.stages if "stopped_early" not in s]
         if track.plan and complete:
@@ -610,7 +580,7 @@ def screen(args: argparse.Namespace) -> dict:
     return {"mode": "real", "codec": codec.value, "binary": str(binary), "params": args.param,
             "anchor_binary": str(anchor_binary), "anchor_params": args.anchor_param,
             "clips": args.clips, "frames": args.frames, "gate": gate.value,
-            "confirmed_points": confirmed, "ladder_kbps": LADDER_KBPS,
+            "ladder_kbps": LADDER_KBPS,
             "staged": any(t.plan for t in tracks), "decision": decision,
             "tracks": {t.name: t.decision for t in tracks},
             "stages": [s for t in tracks for s in t.stages]}
@@ -779,7 +749,7 @@ def board(args: argparse.Namespace) -> Path | None:
     paths = load_paths()
     wanted = set(args.rows.split(",")) if args.rows else None
     rows = [r for r in ROWS if wanted is None or r.encoder in wanted]
-    runner = Runner(paths, GatePolicy.FULL, args.workers, args.over_budget)
+    runner = Runner(paths, EVALUATION_GATE, args.workers, args.over_budget)
     clipset = getattr(args, "clipset", None)
     clips = clipset_clips(clipset, paths) if clipset else natural_val(paths)
     name = clipset_path(clipset, paths).stem if clipset else None
@@ -820,7 +790,7 @@ def render_board(paths: Paths, clipset: str | None = None) -> Path:
     now = datetime.datetime.now()
     clips_label = f"clip set {clipset}" if clipset else "VAL natural"
     lines = [f"## J_real scoreboard ({now:%Y-%m-%d %H:%M}; {clips_label}, 150 frames, CBR ladder "
-             f"{'/'.join(map(str, LADDER_KBPS))} kbps at 720p30, full gate)", "",
+             f"{'/'.join(map(str, LADDER_KBPS))} kbps at 720p30)", "",
              "Class-balanced BD-rate on achieved-rate curves (negative = fewer bits than the "
              "anchor), median clip in brackets. J = mean of PSNR-YUV, VMAF v1 and MS-SSIM BD; "
              "J_real = (J full + J low) / 2. Worst-1%: lowest 1% of P frames. Δflicker / "
@@ -929,7 +899,7 @@ def compliance_check(args: argparse.Namespace) -> dict:
     (an encoder that cannot get down to the target) or controller bursts?
     """
     paths = load_paths()
-    runner = Runner(paths, GatePolicy.SAMPLE, args.workers, args.over_budget)
+    runner = Runner(paths, EVALUATION_GATE, args.workers, args.over_budget)
     clips = natural_val(paths)
     bench = runner.bench(args.frames)
     label = "@" + args.label if args.label else ""

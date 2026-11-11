@@ -137,10 +137,10 @@ def val_world(world):
         yield tmp_path
 
 
-def test_val_150_is_staged_full_gated_outer_three(val_world):
+def test_val_150_is_staged_undecoded_outer_three(val_world):
     result, fake = run(val_world, 0.8, clips="val", gate=None)
-    assert result["gate"] == "full" and [s["stage"] for s in result["stages"]] == ["val-proxy-5"]
-    assert len(fake.calls) == 5 * 3 * 2 and all(standard for *_, standard in fake.calls)
+    assert result["gate"] == "off" and [s["stage"] for s in result["stages"]] == ["val-proxy-5"]
+    assert len(fake.calls) == 5 * 3 * 2 and not any(standard for *_, standard in fake.calls)
     result, fake = run(val_world, 0.995, clips="val", gate=None,
                        param=["decision.lambda_scale=1.1"])
     assert [s["stage"] for s in result["stages"]] == ["val-proxy-5", "val"]

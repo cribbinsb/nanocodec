@@ -17,7 +17,10 @@
 #      --quick, limited to the changed crates and their dependents, for Rust;
 #      the eval pytest suite for eval/ and presets/; cheap link, parse and
 #      syntax checks for docs and scripts; the full gate for build or gate
-#      files and anything unclassified;
+#      files and anything unclassified; and, for any change that can alter a
+#      stream, the landing conformance check (tools/ci/landing_conformance.py:
+#      every shipped preset's streams, bit-exact in the standard decoders and
+#      ours; evaluation never decodes, so this is where conformance is proved);
 #   3. fast-forward the integration worktree to that commit. If the
 #      integration branch moved anyway (a landing outside this script),
 #      rebase again (MAX_ATTEMPTS). When the commits that arrived since the
@@ -106,7 +109,7 @@ run_checks() {
     local -A plan=()
     local key values root=$lander
     while read -r key values; do plan[$key]=$values; done <<<"$1"
-    if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1; fi
+    if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1 plan[conformance]=1; fi
 
     [[ -z "${plan[docs]}" ]] || { printf '== docs: links and parses\n'; python3 "$root/tools/dev/check_docs.py" ${plan[docs]}; } || return 1
     [[ -z "${plan[python]}" ]] || { printf '== python: byte-compile\n'; python3 -m py_compile ${plan[python]}; } || return 1
@@ -129,6 +132,12 @@ run_checks() {
     if [[ "${plan[web]}" == 1 && "${plan[rust]}" != all && " ${plan[rust]} " != *" nc-web "* ]]; then
         printf '== browser module and product smoke (web/ changed)\n'
         "$root/tools/ci/browser_smoke.sh" || return 1
+    fi
+    if [[ "${plan[conformance]}" == 1 ]]; then
+        # The gate profile: release code generation, incremental, no LTO (same streams).
+        printf '== landing conformance (every shipped preset vs the standard decoders and ours)\n'
+        cargo build --profile gate --quiet -p nc-cli || return 1
+        NC_NANOCODEC_BIN="$CARGO_TARGET_DIR/gate" python3 "$root/tools/ci/landing_conformance.py" || return 1
     fi
     if [[ "${plan[eval]}" == 1 ]]; then
         printf '== eval tests (%s)\n' "${pytest_parallel[*]:-serial}"

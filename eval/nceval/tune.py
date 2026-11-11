@@ -94,11 +94,11 @@ from .cachefile import write_atomic
 from .clips import MAX_FRACTION_OF_SOURCE_BITRATE
 from .codecs import Codec
 from .config import find_tool, load_paths
-from .conformance import gate_stream
 from .diskguard import check_disk
 from .fingerprint import clip_fingerprint, measurement_fingerprint
 from .framestats import probe_frames
-from .gatepolicy import GatePolicy, combination_key, file_sha256, standard_decoders_needed
+from .gatepolicy import (EVALUATION_GATE, GatePolicy, combination_key, file_sha256,
+                         gate_arguments, point_check, uniform_check)
 from . import jreal, ladder, surrogate, tune_realuse
 from . import metrics as metric_api
 from .metrics import StreamSpec
@@ -303,22 +303,16 @@ def curve_record(curve: Curve, metric_profile: str = V1_METRIC_PROFILE) -> dict:
     return record
 
 
-def verify_stream(stream: Path, codec: Codec, clip: ClipRef, frames: int) -> None:
-    """Require two decoders to agree before using a cost point (no reconstruction)."""
-    gate = gate_stream(stream, codec, clip.fmt, frames, load_paths())
-    if not gate.passed:
-        raise RuntimeError(f"{clip.name}: conformance failed: {gate.reason}")
-
-
 def encode_point(binary: Path, codec: Codec, clip: ClipRef, quantizer: int, frames: int,
                  overrides: dict[str, float], stream: Path, metrics=None,
                  own_decoder: Path | None = None, standard: bool = True) -> PointResult:
     """Encode one point, streaming its reconstruction into `metrics(spec)`, and gate it.
 
-    The reconstruction never touches disk: the gate compares its per-frame
-    hashes with both standard decoders (and `own_decoder`), and metrics are
-    scored against the clip's clean reference while it encodes. `standard`
-    False (sample policy) leaves the check to `own_decoder` plus the hashes.
+    The reconstruction never touches disk: metrics are scored against the
+    clip's clean reference while it encodes, and the gate compares its
+    per-frame hashes with both standard decoders (and `own_decoder`).
+    `standard` False leaves the check to `own_decoder`, or with none to
+    nobody (nceval.gatepolicy.gate_arguments).
     """
     metric_clip = replace(clip, yuv=clip.clean_reference) if clip.clean_reference else clip
     spec = StreamSpec(metric_clip.yuv, clip.fmt, frames, clip.fps, load_paths())
@@ -350,12 +344,12 @@ def quantizer_bounds(codec: Codec) -> tuple[int, int]:
 
 def calibrate_quantizers(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                          overrides: dict[str, float], work: Path,
-                         gate: GatePolicy = GatePolicy.FULL) -> list[int]:
-    """Find this clip's usable rate range; every rate probe is decoder-gated.
+                         gate: GatePolicy = EVALUATION_GATE) -> list[int]:
+    """Find this clip's usable rate range from rate probes.
 
-    Under the sample policy probes are checked by our own decoder (this
-    binary) against the reconstruction; standard decoders are sampled on the
-    curve's points instead.
+    Probes are checked per `gate.uniform_check`: not decoded (off), by our
+    own decoder (this binary) against the reconstruction (sample), or by
+    every decoder (full).
     """
     rates = {}
     def rate_at(q):
@@ -365,7 +359,7 @@ def calibrate_quantizers(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         stream = work / f"probe_{clip.name}_{q}{SUFFIX[codec]}"
         try:
             encode_point(binary, codec, clip, q, frames, overrides, stream,
-                         own_decoder=binary, standard=gate is GatePolicy.FULL)
+                         **gate_arguments(uniform_check(gate), binary))
             rates[q] = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             return rates[q]
         finally:
@@ -403,7 +397,7 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
                   keep_streams: bool = False,
                   fixed_grid: bool = False,
                   own_decoder: Path | None = None,
-                  gate: GatePolicy = GatePolicy.SAMPLE) -> Curve:
+                  gate: GatePolicy = EVALUATION_GATE) -> Curve:
     """Score legal points; optionally extend noise coverage without extrapolation.
 
     Keep every original QP and append only coarser points, so existing point
@@ -418,9 +412,9 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     under excluded/, with no quality scores; legal points stay under retained/.
     It returns the legal subset (which may be too small for BD-rate), and fails
     if none are legal. Noise-range extension is incompatible with a fixed grid.
-    gate selects which points get the standard decoders (nceval.gatepolicy);
-    every point is still checked by our own decoder (`own_decoder`, else this
-    binary). Retained streams (keep_streams) are certificates: always full.
+    gate selects which decoders check each point (nceval.gatepolicy; our own
+    decoder is `own_decoder`, else this binary). Retained streams
+    (keep_streams) are certificates: always full.
     """
     if fixed_grid and (not quantizers or extend_noise_range):
         raise ValueError("fixed_grid requires explicit nonempty quantizers and no noise extension")
@@ -490,11 +484,11 @@ def measure_curve(binary: Path, codec: Codec, clip: ClipRef, frames: int,
             continue
         seen.add(q)
         stream = work / f"{clip.name}_q{q}{SUFFIX[codec]}"
-        standard = standard_decoders_needed(gate, combination, len(seen) - 1,
-                                            max(planned, len(seen)))
+        check = point_check(gate, combination, len(seen) - 1, max(planned, len(seen)))
         try:
             point = encode_point(binary, codec, clip, q, frames, overrides, stream,
-                                 point_metrics(metric_profile), own_decoder, standard)
+                                 point_metrics(metric_profile),
+                                 **gate_arguments(check, own_decoder))
             kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
             if kbps > clip.max_test_kbps:
                 if keep_streams:
@@ -662,7 +656,7 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
     certificate = None
     try:
         if enforce_rate_cap:
-            encode_point(binary, codec, clip, q, frames, overrides, stream)
+            encode_point(binary, codec, clip, q, frames, overrides, stream, standard=False)
             # The key frame is an amortized cost component, not an RD point:
             # over a short probe it would dominate the rate (1 key + 6 P frames
             # exceeded bodycam_bc1's cap at the curve's own QP), so the cap
@@ -676,10 +670,8 @@ def instructions(binary: Path, codec: Codec, clip: ClipRef, frames: int,
         run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", *dump,
              *encode_command(binary, codec, clip, quantizer if quantizer is not None else QUANTIZERS[codec][2], frames, overrides,
                              stream, None)])
-        if certificate is None:
-            verify_stream(stream, codec, clip, frames)
-        elif hashlib.sha256(stream.read_bytes()).hexdigest() != certificate:
-            raise ValueError("profiled stream differs from independently gated reconstruction certificate")
+        if certificate is not None and hashlib.sha256(stream.read_bytes()).hexdigest() != certificate:
+            raise ValueError("profiled stream differs from the rate-checked probe's")
         if per_frame:
             return [_callgrind_total(out.with_name(f"{out.name}.{i}")) for i in range(1, frames + 1)]
         return _callgrind_total(out)
@@ -770,7 +762,7 @@ def checkpointed_curve(binary: Path, codec: Codec, clip: ClipRef,
                        metric_profile: str = V1_METRIC_PROFILE,
                        keep_streams: bool = False,
                        identity: dict | None = None,
-                       gate: GatePolicy = GatePolicy.SAMPLE,
+                       gate: GatePolicy = EVALUATION_GATE,
                        frames: int = PROXY_FRAMES,
                        fixed_grid: bool = False) -> Curve:
     """Existing curve measurement with an atomic, independently reusable checkpoint.
@@ -811,7 +803,7 @@ def evaluate(binary: Path, codec: Codec, overrides: dict[str, float],
              metric_profile: str = V1_METRIC_PROFILE,
              keep_streams: bool = False,
              cost_p_frames: int | None = None,
-             gate: GatePolicy = GatePolicy.SAMPLE,
+             gate: GatePolicy = EVALUATION_GATE,
              frames: int = PROXY_FRAMES,
              fixed_grid: bool = False,
              cost: InstructionCost | None = None,
@@ -1164,7 +1156,7 @@ def search(args: argparse.Namespace) -> None:
             raise SystemExit("quantizer grid must supply at least four distinct legal integer QPs for every selected clip")
         grid = {c.name: grid[c.name] for c in clips}
     evaluation_options = ({"metric_profile": metric_profile, "keep_streams": keep_streams,
-                           "gate": GatePolicy(getattr(args, "gate", GatePolicy.SAMPLE.value))}
+                           "gate": GatePolicy(getattr(args, "gate", EVALUATION_GATE.value))}
                           if metric_profile != V1_METRIC_PROFILE or keep_streams else {})
     if cost_p_frames != COST_P_FRAMES:
         evaluation_options["cost_p_frames"] = cost_p_frames
@@ -1316,7 +1308,7 @@ def search(args: argparse.Namespace) -> None:
         directions=["minimize", "minimize", "minimize"], sampler=sampler))
     study.set_user_attr("rate_domain", "source-capped-v1")
     study.set_user_attr("metric_profile", metric_profile)
-    study.set_user_attr("gate_policy", getattr(args, "gate", GatePolicy.SAMPLE.value))
+    study.set_user_attr("gate_policy", getattr(args, "gate", EVALUATION_GATE.value))
     study.set_user_attr("secondary_metric", secondary_metric)
     study.set_user_attr("vmaf_metric", PRIMARY_VMAF_METRIC if metric_profile == V1_METRIC_PROFILE else None)
     study.set_user_attr("vmaf_protocol", identity["vmaf_protocol"])
@@ -1744,8 +1736,8 @@ def main() -> None:
     s.add_argument("--quantizer-grid", help="JSON {clip:[QP,...]} frozen legal baseline grids; no recalibration")
     s.add_argument("--cost-p-frames", type=int, default=COST_P_FRAMES,
                    help="P frames in the separate I/P instruction probe;48 means49 total frames")
-    s.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.SAMPLE.value,
-                   help="standard decoders on every point (full) or a per-curve sample, with our own decoder on every point (sample; default for screens)")
+    s.add_argument("--gate", choices=[p.value for p in GatePolicy], default=EVALUATION_GATE.value,
+                   help="decoders on the measured points (nceval.gatepolicy): off (default; conformance is checked when a change lands), sample or full")
     s.add_argument("--keep-streams", action="store_true", help="retain gated compressed streams and hash manifests for shortlist rescoring, never raw reconstructions")
     s.add_argument("--search-space", help="JSON domains for exactly --params: {low,high,log?} or {choices:[...]}")
     s.add_argument("--frames", type=int,

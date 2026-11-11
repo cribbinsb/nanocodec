@@ -32,12 +32,20 @@ exactly what landing would change. Each changed path falls in one class
                outside crates/, LICENSE, .gitignore         resolve; SVG/JSON parse
     unknown    anything else                                full gate (the safe default)
 
+Independently of the class, the landing conformance check
+(tools/ci/landing_conformance.py: every shipped preset's streams against
+the standard decoders and ours) runs when a change can alter a stream or
+the check itself: the candidate reaches nc-cli (any encoder, codec, DSP or
+embedded-preset change), changes a CONFORMANCE_FILES file, or needs the
+full gate.
+
 It prints that table for the candidate's files on stderr and the plan on
 stdout, one `key value...` line per key, which land.sh reads:
 
     rust   all | none | <crate>...   clippy/test selection (dependents included)
     eval   0 | 1                     run the eval pytest suite
     web    0 | 1                     run the browser module smoke tests
+    conformance 0 | 1                run the landing conformance check
     docs   <file>...                 files for tools/dev/check_docs.py
     python <file>...                 files to byte-compile
     shell  <file>...                 files for bash -n
@@ -64,6 +72,15 @@ GATE_PATTERNS = (
     "tools/dev/land.sh", "tools/dev/land_scope.py", "tools/dev/land_guard.py",
     "tools/dev/check_docs.py",
 )
+# The landing conformance check and the harness code it decodes with.
+CONFORMANCE_FILES = (
+    "tools/ci/landing_conformance.py", "eval/nceval/conformance.py",
+    "eval/nceval/gatepolicy.py", "eval/nceval/point.py", "eval/nceval/framepipe.py",
+    "eval/nceval/framestats.py", "eval/nceval/yuv.py", "eval/nceval/jm_split.py",
+    "eval/nceval/dav2d_crop.py",
+)
+# The crate every stream is encoded by: a change it depends on can alter streams.
+ENCODER_CRATE = "nc-cli"
 DOC_SUFFIXES = {".md", ".svg", ".json", ".csv", ".txt", ".png", ".jpg", ".webp"}
 DOC_NAMES = {"LICENSE", ".gitignore"}
 INCLUDE_RE = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)')
@@ -150,6 +167,11 @@ def classify(path, root, dirs, embedded):
     return "unknown", set()
 
 
+def needs_conformance(changed, affected, full):
+    """Whether the landing conformance check runs (module docstring)."""
+    return full or ENCODER_CRATE in affected or any(p in CONFORMANCE_FILES for p in changed)
+
+
 def plan(root, base):
     changed = [line for line in git("diff", "--name-only", "--no-renames", base, "HEAD").splitlines() if line]
     present = {p for p in changed if (root / p).exists()}
@@ -195,7 +217,9 @@ def plan(root, base):
 
     for kind, path in rows:
         print(f"  {kind:<9} {path}", file=sys.stderr)
-    out = [("rust", rust), ("eval", [str(int(eval_tests))]), ("web", [str(int(web))])]
+    conformance = needs_conformance(changed, affected, full)
+    out = [("rust", rust), ("eval", [str(int(eval_tests))]), ("web", [str(int(web))]),
+           ("conformance", [str(int(conformance))])]
     out += [(key, files) for key, files in lists.items()]
     return "\n".join(" ".join([key, *values]) for key, values in out)
 

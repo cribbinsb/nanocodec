@@ -1,7 +1,7 @@
 """Quick BD-rate (PSNR-YUV) of a nanocodec build vs anchor points already in
 the main results DB, from our encoder's own reconstruction, quick clips,
-10 s IP. Every encoded point passes the harness's two-decoder conformance
-gate, including a bit-exact comparison with that reconstruction. Points are
+10 s IP. Points are not decoded unless FASTBD_GATE asks
+(nceval.gatepolicy: conformance is checked when a change lands). Points are
 streamed (nceval.point): the reconstruction is scored while it encodes and
 no video file is written.
 
@@ -9,9 +9,9 @@ Both PSNR-YUV and VMAF-NEG come from the same encodes (one run, two tables).
 Cost knobs (environment): FASTBD_FRAMES caps frames per clip (default: whole
 clip; 150 keeps P frames dominant at 10 s IP), FASTBD_WORKERS (default 6),
 FASTBD_VMAF_SUBSAMPLE scores every Nth frame for VMAF (default 3), FASTBD_QPS
-overrides the quantiser grid, FASTBD_GATE=full|sample (default sample) how many
-points get the standard decoders; our own decoder (BINARY) checks every point
-(nceval.gatepolicy). Each point records its gate level.
+overrides the quantiser grid, FASTBD_GATE=off|sample|full (default off) which
+decoders check the points (nceval.gatepolicy; our own decoder is BINARY).
+Each point records its gate level.
 FASTBD_JSON saves the measured points for later comparison. ANCHOR may be
 that JSON file to compare two builds over matching clip lengths instead
 of comparing shortened encodes against full-clip database anchors.
@@ -33,7 +33,8 @@ from nceval.clips import load_clipset
 from nceval.fingerprint import clip_fingerprint, measurement_fingerprint
 from nceval.sweep import payload_bytes
 from nceval.metrics import Measurement, NativeVmafMetric, PsnrMetric, StreamSpec
-from nceval.gatepolicy import GatePolicy, combination_key, file_sha256, standard_decoders_needed
+from nceval.gatepolicy import (EVALUATION_GATE, GatePolicy, combination_key, file_sha256,
+                               gate_arguments, point_check)
 from nceval.point import run_point
 from nceval.yuv import YuvFormat
 
@@ -53,7 +54,7 @@ qps = ([int(q) for q in os.environ["FASTBD_QPS"].split(",")] if os.environ.get("
 FRAMES = int(os.environ.get("FASTBD_FRAMES", "0"))
 WORKERS = int(os.environ.get("FASTBD_WORKERS", "6"))
 VMAF_SUBSAMPLE = int(os.environ.get("FASTBD_VMAF_SUBSAMPLE", "3"))
-GATE = GatePolicy(os.environ.get("FASTBD_GATE", GatePolicy.SAMPLE.value))
+GATE = GatePolicy(os.environ.get("FASTBD_GATE", EVALUATION_GATE.value))
 PATHS = load_paths()
 if not 1 <= WORKERS <= 8:
     raise ValueError("FASTBD_WORKERS must be between 1 and 8")
@@ -102,18 +103,18 @@ def run(args):
         "--display-recon", recon, *param_args]
     spec = StreamSpec(Path(yuv), YuvFormat(c["width"], c["height"]), frames, c["fps"], PATHS)
     combination = combination_key(file_sha256(Path(binary)), dict(settings), name)
-    standard = standard_decoders_needed(GATE, combination, qps.index(qp), len(qps))
+    check = point_check(GATE, combination, qps.index(qp), len(qps))
     try:
         point = run_point(command, out, Codec(codec), spec, PATHS,
                           [PsnrMetric(spec), vmaf_neg_metric(spec)],
-                          own_decoder=Path(binary), env=env, standard=standard)
+                          env=env, **gate_arguments(check, Path(binary)))
         if not point.gate.passed:
             raise RuntimeError(f"{name} qp={qp}: conformance failed: {point.gate.reason}")
         kbps = payload_bytes(out, Codec(codec), frames) * 8 / 1000 / (frames / c["fps"])
     finally:
         out.unlink(missing_ok=True)
     if not clip_specs[name].allows_kbps(kbps):
-        return None  # Rate probes are gated, but never scored above the source cap.
+        return None  # Never scored above the source cap.
     summary = point.measurement.summary
     return name, kbps, {"psnr_yuv": summary["psnr_yuv"], "vmaf_neg": summary["vmaf_neg"],
                         "gate_level": point.gate.level}

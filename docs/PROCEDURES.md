@@ -35,12 +35,13 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `variance-integration`.
-- **Conformance:** every stream we report or adopt decodes bit-exact (per-frame
-  hashes against our reconstruction) in both standard decoders and our own.
-  Screens gate by sample and then confirm a candidate they pass under the
-  full gate (below); boards, sweeps and charts gate every point in full.
-  Never report or adopt numbers from a sample-gated run that was not
-  confirmed.
+- **Conformance is checked at landing, not in evaluation.** `land.sh` runs
+  `tools/ci/landing_conformance.py` for every change that can alter a stream:
+  short streams of every shipped preset of every codec must decode bit-exact
+  (per-frame hashes against our reconstruction) in both standard decoders
+  and our own. Evaluation (screens, boards, sweeps, charts, tune) never
+  decodes our streams; it scores the reconstruction. Report or adopt numbers
+  only from builds that passed the landing check (any landed build).
 - **Disk:** the work directory has a 100 GiB budget and 200 GiB must stay free
   (enforced by `eval/nceval/diskguard.py`). Keep only bitstreams; never write
   decoded/recon YUV files (measure through `nceval.point`, which streams);
@@ -74,6 +75,7 @@ New clips: `eval/clipset/extract.py` (enforces the ≤ 50 % source-bitrate rule)
 export PATH=$HOME/.cargo/bin:$PATH
 cargo build --release
 tools/ci/check.sh [--quick]                # fmt, clippy -D warnings (x86/aarch64/wasm32), tests, checkasm, layering
+tools/ci/landing_conformance.py            # every shipped preset, all codecs, vs the standard decoders and ours (~10 s; land.sh runs it)
 tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomdec/dav1d/ffmpeg
 tools/ci/hevc_conformance.sh               # HEVC decoder: 136 Main conformance streams vs HM
 tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating point, all decoders
@@ -107,7 +109,7 @@ a candidate runs the union):
 
 | class | paths | checks |
 |---|---|---|
-| gate | `Cargo.toml`, `Cargo.lock`, toolchain/fmt/clippy config, `.cargo/`, `tools/ci/check.sh` and its helper scripts, `tools/web/**`, the land scripts, `check_docs.py` | everything |
+| gate | `Cargo.toml`, `Cargo.lock`, toolchain/fmt/clippy config, `.cargo/`, `tools/ci/check.sh` and its helper scripts, `tools/web/**`, the land scripts, `check_docs.py` | everything (and the conformance check) |
 | crate | `crates/<c>/**` | `check.sh --quick --crates`: fmt, clippy and tests of `<c>` and its dependents; checkasm / browser module (node WASM smokes and the Chromium product smoke) if nc-web is reached; layering |
 | included / presets | `presets/*.toml` (embedded by crates) / other `presets/**` | as crate for the embedding crates / TOML parse; both the eval suite |
 | eval | `eval/**` | the eval suite |
@@ -115,6 +117,12 @@ a candidate runs the union):
 | fuzz / python / shell | `fuzz/**` / other `*.py` / other `*.sh` | `rustfmt --check` / byte-compile (+ eval suite if a test names it) / `bash -n` |
 | docs | `*.md`, `*.svg`, `*.json`, `*.csv`, `*.txt`, images outside `crates/` | `tools/dev/check_docs.py` (links resolve, SVG/JSON parse) |
 | unknown | anything else | everything |
+
+Independently of the class, any change that reaches `nc-cli` (every
+encoder, codec, DSP and embedded-preset change) or touches the check or the
+harness code it decodes with runs the landing conformance check
+(`tools/ci/landing_conformance.py`, gate-profile build): about 10 s cold,
+6 s when the verified-stream cache already holds unchanged streams.
 
 The revert guard refuses a candidate only when it undoes at least half of a
 recent upstream commit's surviving hunks (the signature of a stale tree).
@@ -161,16 +169,13 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   full verdict (`tools/dev/earlystop_replay.py`). `--all-stages` measures
   everything (sigma calibration). `--mode real` (default) judges by J_real;
   `--mode cqp` (fixed-QP proxy) ranks ideas, it is not adoption evidence.
-- **Gate level** (`eval/nceval/gatepolicy.py`): `--gate full` (default for
-  sweeps, boards and charts) decodes every stream with both standard
-  decoders and ours; `--gate sample` (default for screens, tune and fastbd)
-  has our decoder check every point and the standard decoders two rungs per
-  (binary, params, clip) curve. A real-use screen that passes its candidate
-  (BETTER or NEUTRAL) then confirms it under the full gate before it
-  reports: every candidate point the sample left to our decoder is
-  re-encoded and decoded by both standard decoders (no re-scoring;
-  `cbr.Bench.confirm`), so the adoption evidence has passed them on every
-  stream.
+- **Gate level** (`eval/nceval/gatepolicy.py`): evaluation decodes nothing
+  by default (`--gate off`; anchors, which have no reconstruction, are
+  decoded once for their metrics). `--gate sample` (our decoder on every
+  point, the standard decoders on two rungs per curve) and `--gate full`
+  remain for explicit diagnosis; conformance itself is the landing check
+  (section 2). A run reuses a cached point measured under any gate at least
+  as strong as its own.
 - **Fixed QP grids:** `tune.measure_curve(..., fixed_grid=True)` measures
   exactly the given quantizers; `tune.measure_fixed_grid` validates a frozen
   candidate on explicit per-clip grids (see the docstrings).

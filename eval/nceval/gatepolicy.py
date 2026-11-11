@@ -1,18 +1,21 @@
-"""How much decoding a point's conformance gate does, and the verified-stream cache.
+"""How much decoding a measured point does, and the verified-stream cache.
 
-Two policies (CLAUDE.md "Testing"):
+Correctness and evaluation are separate tasks (CLAUDE.md "Testing"):
+conformance of our streams is checked when a change lands, by
+tools/ci/landing_conformance.py (standard decoders and ours, bit-exact per
+frame against the encoder's reconstruction). Evaluation (screens, boards,
+sweeps, charts, tune) is our encoder plus the quality metrics on its
+reconstruction, and decodes nothing by default. Three policies:
 
-  full    every stream goes through both standard decoders (plus our own
-          decoder when given). Required for reporting runs: `nceval sweep`,
-          boards, charts, presets; a screen passing a candidate confirms it
-          under this gate (nceval.realuse.screen, cbr.Bench.confirm).
-  sample  screens, TRAIN and VAL. Our own decoder hash-checks every point
-          against the encoder's reconstruction; the standard decoders run
-          on a sample: the first point of each curve and one rotating
-          quantizer, chosen per (binary, parameters, clip). A new
-          parameter set is a new combination, so any parameter that changes
-          which syntax is used is standard-decoded on its first point of
-          every curve.
+  off     the evaluation default (EVALUATION_GATE): no decoder runs on our
+          streams. An anchor, which outputs no reconstruction, is still
+          decoded once by the first standard decoder, for its metrics only.
+  sample  explicit only. Our own decoder hash-checks every point against
+          the encoder's reconstruction; the standard decoders run on the
+          first point of each curve and one rotating quantizer, chosen per
+          (binary, parameters, clip).
+  full    explicit only: every stream goes through both standard decoders
+          (plus our own decoder when given).
 
 Independently of the policy, a stream whose exact bytes already passed both
 standard decoders is not decoded by them again: `VerifiedStreams` keeps the
@@ -21,7 +24,9 @@ the SHA-256 of the bitstream, its codec and geometry, and the identity of the
 standard decoder binaries. A cache hit is compared with the reconstruction like a decode.
 
 Every GateResult records its `level`, stored with the point's results:
-`full`, `cached-verified` or `own-decoder` (standard decoders sampled out).
+`full`, `cached-verified`, `own-decoder` (standard decoders sampled out) or
+`unchecked` (not decoded). A cached point is reused by any run whose policy
+asks for no more checking than it had (`level_satisfies`).
 """
 
 from __future__ import annotations
@@ -30,20 +35,74 @@ import hashlib
 import json
 import os
 import tempfile
-from enum import Enum
+from enum import Enum, IntEnum
 from functools import lru_cache
 from pathlib import Path
 
 
 class GatePolicy(str, Enum):
-    FULL = "full"
+    OFF = "off"
     SAMPLE = "sample"
+    FULL = "full"
+
+
+#: The policy of every evaluation tool unless asked otherwise (module docstring).
+EVALUATION_GATE = GatePolicy.OFF
 
 
 class GateLevel(str, Enum):
     FULL = "full"
     CACHED = "cached-verified"
     OWN_DECODER = "own-decoder"
+    UNCHECKED = "unchecked"
+
+
+class PointCheck(IntEnum):
+    """What one point's gate runs, weakest first."""
+    NONE = 0  # no decoder
+    OWN = 1  # our own decoder against the reconstruction
+    STANDARD = 2  # both standard decoders (and ours, when given)
+
+
+#: The check each stored level stands for. A level not listed (results
+#: stored before levels were recorded) passed both standard decoders.
+_LEVEL_CHECK = {GateLevel.FULL: PointCheck.STANDARD, GateLevel.CACHED: PointCheck.STANDARD,
+                GateLevel.OWN_DECODER: PointCheck.OWN, GateLevel.UNCHECKED: PointCheck.NONE}
+
+
+def level_satisfies(level: str, check: PointCheck) -> bool:
+    """Whether a point stored with gate `level` had at least `check`."""
+    try:
+        had = _LEVEL_CHECK[GateLevel(level)]
+    except ValueError:
+        had = PointCheck.STANDARD
+    return had >= check
+
+
+def point_check(policy: GatePolicy, combination: str, index: int, count: int) -> PointCheck:
+    """The check point `index` of a `count`-point curve of our encoder gets."""
+    if policy is GatePolicy.OFF:
+        return PointCheck.NONE
+    return (PointCheck.STANDARD if standard_decoders_needed(policy, combination, index, count)
+            else PointCheck.OWN)
+
+
+def uniform_check(policy: GatePolicy) -> PointCheck:
+    """The check of a point outside any curve's sample (e.g. a rate probe)."""
+    return {GatePolicy.OFF: PointCheck.NONE, GatePolicy.SAMPLE: PointCheck.OWN,
+            GatePolicy.FULL: PointCheck.STANDARD}[policy]
+
+
+def anchor_check(policy: GatePolicy) -> PointCheck:
+    """An anchor's check: it has no reconstruction and no decoder of ours, so
+    it is either decoded for its metrics only (off) or fully gated."""
+    return PointCheck.NONE if policy is GatePolicy.OFF else PointCheck.STANDARD
+
+
+def gate_arguments(check: PointCheck, own_decoder: Path | None) -> dict:
+    """`own_decoder` and `standard` for nceval.point.run_point / gate_stream."""
+    return {"own_decoder": own_decoder if check >= PointCheck.OWN else None,
+            "standard": check is PointCheck.STANDARD}
 
 
 def standard_decoders_needed(policy: GatePolicy, combination: str, index: int,
@@ -54,6 +113,8 @@ def standard_decoders_needed(policy: GatePolicy, combination: str, index: int,
     rotating extra point is a hash of it, so successive curves and parameter
     sets exercise different quantizers without any shared state.
     """
+    if policy is GatePolicy.OFF:
+        return False
     if policy is GatePolicy.FULL or index == 0 or count <= 1:
         return True
     rotating = 1 + int(hashlib.sha256(combination.encode()).hexdigest()[:8], 16) % (count - 1)

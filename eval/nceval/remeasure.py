@@ -7,12 +7,12 @@ profile's namespace from curves already stored elsewhere:
 
   anchors (no reconstruction: SVT, openh264, ...)
       their kept bitstreams are not re-encoded: each is decoded once more
-      through the gate (cheap; usually served by the verified-stream cache)
-      with the new metrics attached to the decode;
+      with the new metrics attached to the decode (under an explicit gate,
+      by both standard decoders);
   our encoders (nanocodec-*)
       the binary may have changed, so each point is re-encoded, but on the
       clip's stored QP grid: no rate probes and no calibration encode.
-      Points above the source-rate cap are gated and excluded, as in a sweep.
+      Points above the source-rate cap are excluded, as in a sweep.
 
 Sources are (results DB, structure) pairs, searched in order per encoder and
 clip; a preset (`nanocodec-av1@x`) with no stored grid of its own uses its
@@ -21,7 +21,7 @@ base encoder's. Kept streams are found under the source DB's data root
 
     python3 -m nceval remeasure --clipset main.json --split val \\
         --encoders svtav1-m12,nanocodec-av1 --source DB:ip10s-tl1 [--source ...] \\
-        [--gate sample|full] [--workers 2]
+        [--gate off|sample|full] [--workers 2]
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from pathlib import Path
 from .cachefile import entry_lock
 from .clips import Clip
 from .encoders.base import EncoderAdapter
-from .gatepolicy import combination_key, standard_decoders_needed
+from .gatepolicy import anchor_check, combination_key, point_check
 import math
 from concurrent.futures import ThreadPoolExecutor
 
@@ -157,10 +157,9 @@ class Remeasure:
                 continue
             bitstream = matches[0]
             kbps = payload_bytes(bitstream, encoder.codec, frames) * 8 / 1000 / (frames / clip.fps)
-            # Full gate: anchors have no own decoder; the cache usually serves it.
             passed &= self.sweep._check_and_measure(encoder, clip, self.cfg, quantizer, frames,
                                                    bitstream.parent, fingerprint, bitstream,
-                                                   kbps, standard=True)
+                                                   kbps, anchor_check(self.cfg.gate))
         return passed
 
     def _reencode(self, encoder: EncoderAdapter, clip: Clip, quantizers: list[int], frames: int,
@@ -168,5 +167,5 @@ class Remeasure:
         combination = combination_key(fingerprint, {}, clip.name)
         return all([self.sweep._measure_point(
             encoder, clip, self.cfg, q, frames, work, fingerprint,
-            standard_decoders_needed(self.cfg.gate, combination, index, len(quantizers)))
+            point_check(self.cfg.gate, combination, index, len(quantizers)))
             for index, q in enumerate(quantizers)])

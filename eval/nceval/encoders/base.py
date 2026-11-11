@@ -41,6 +41,8 @@ class EncodeJob:
     frames: int
     bitstream: Path
     recon: Path | None = None  # ask for the encoder's reconstruction, if supported
+    #: Ask for the times of the coded frames (which input frames were coded), if supported.
+    coded_times: Path | None = None
 
 
 class EncoderAdapter(ABC):

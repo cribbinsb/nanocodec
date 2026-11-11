@@ -6,8 +6,7 @@ Two modes (`--mode`):
         ladder, achieved-rate curves, decided by J_real (nceval.realuse,
         nceval.jreal; docs/PROCEDURES.md "Adoption rule: J_real"). Its
         default `--clips adopt` measures proxy-6 and val-proxy-5 side by
-        side, stops a stage once WORSE is certain (nceval.earlystop), and
-        confirms a passing candidate under the full gate.
+        side and stops a stage once WORSE is certain (nceval.earlystop).
   cqp   the FIXED-QP PROXY described below: fast, but it credits temporal
         QP cadence that real rate control does not, measures only PSNR-YUV
         and VMAF v1, and the full curve rather than the low-rate region.
@@ -21,7 +20,7 @@ loop, gates, caching and BD code. This is the one runner:
 
     python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 \\
         [--anchor-binary BIN0] [--anchor-param ...] [--clips train|val|a,b,c] \\
-        [--no-staged] [--frames 150|full] [--qps 40,65,...] [--gate sample|full] [--json OUT]
+        [--no-staged] [--frames 150|full] [--qps 40,65,...] [--gate off|sample|full] [--json OUT]
 
 Staged (the default for `--clips train` and `--clips val`): the BD-rate over
 the whole set is estimated hierarchically, stopping as soon as the answer is
@@ -44,15 +43,16 @@ outer three of four QPs costs nothing measurable on the 4-clip set (RMSE
 1.39 vs 1.35 % in-sample). Stages are nested, and every point is cached, so
 moving to the next stage only encodes what is new.
 
-VAL-150 (confirmation, full gate by default: both standard decoders on every
-point, all of which enter the verdict): val-proxy-5 (one clip per class, outer
+VAL-150 (confirmation, every point enters the verdict): val-proxy-5 (one clip per class, outer
 3 QPs, provisional sigma 2.3 %) -> all natural VAL clips (outer 3 QPs, exact).
 Full-length VAL sweeps are for milestones only.
 
 Points: each (binary, params, clip, frames, QP, gate) point is encoded once
-through the streamed engine (tune.encode_point: our own decoder on every
-point; standard decoders on the first QP of each curve under the sample
-gate, every point under full) and cached in ~/nanocodec-data/screen-cache.
+through the streamed engine (tune.encode_point; no decoder by default,
+nceval.gatepolicy; under an explicit sample gate our own decoder on every
+point and the standard decoders on the first QP of each curve, every point
+under full) and cached in ~/nanocodec-data/screen-cache. An undecoded run
+reuses a point measured under any gate.
 The QP grid is calibrated once per (anchor, clip, frames) to four legal
 points (tune.calibrate_quantizers), unless --qps gives a fixed grid.
 
@@ -60,8 +60,8 @@ Besides BD-rate, each clip reports the paired matched-QP signal: Delta-bits
 and Delta-PSNR / Delta-VMAF at the two middle measured QPs, which often
 shows a clear win or loss on its own.
 
-Screens decide what to try; reported or adopted numbers come from
-`nceval sweep --gate full` on VAL (docs/PROCEDURES.md).
+Screens decide what to try; real-use screens (nceval.realuse) are the
+adoption evidence (docs/PROCEDURES.md).
 """
 
 from __future__ import annotations
@@ -82,8 +82,9 @@ from .config import load_paths
 from .fingerprint import measurement_fingerprint
 from .budget import (MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes,
                      point_cpu_seconds)
-from .cachefile import identity_cached
-from .gatepolicy import GatePolicy, file_sha256
+from .cachefile import identity_cached, read_json
+from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, file_sha256, gate_arguments,
+                         uniform_check)
 from .jreal import K_CPU
 from .stages import (ALL_FOUR, MARGIN_SIGMAS, METRICS, PART_FILL, STAGES, VAL_STAGES, Stage,
                      balanced_parts, cache_root, calibrated_plan, decide, history_path)
@@ -104,11 +105,21 @@ class Side:
         return [file_sha256(self.binary), sorted(self.overrides.items())]
 
 
+def _cache_path(kind: str, codec: Codec, clip: tune.ClipRef, identity: dict) -> Path:
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return cache_root() / codec.value / f"{kind}-{clip.name}-{key[:20]}.json"
+
+
 def _cached(kind: str, codec: Codec, clip: tune.ClipRef, identity: dict, compute):
     """A small JSON result cached by its identity, computed once however many ask."""
-    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    path = cache_root() / codec.value / f"{kind}-{clip.name}-{key[:20]}.json"
-    return identity_cached(path, identity, compute)
+    return identity_cached(_cache_path(kind, codec, clip, identity), identity, compute)
+
+
+def _stored(kind: str, codec: Codec, clip: tune.ClipRef, identity: dict):
+    """The cached result of `identity`, or None (never computes)."""
+    record = read_json(_cache_path(kind, codec, clip, identity))
+    expected = json.loads(json.dumps(identity, sort_keys=True))
+    return record["value"] if record is not None and record["identity"] == expected else None
 
 
 def _clip_identity(clip: tune.ClipRef, frames: int) -> dict:
@@ -135,7 +146,7 @@ def calibrated_grid(side: Side, codec: Codec, clip: tune.ClipRef, frames: int,
 
 
 def cached_point(side: Side, codec: Codec, clip: tune.ClipRef, frames: int, quantizer: int,
-                 standard: bool) -> dict:
+                 check: PointCheck) -> dict:
     """One gated, scored point: {"q", "kbps", "psnr", "vmaf_v1", "gate"} or excluded."""
     def measure():
         with _scratch() as work:
@@ -143,7 +154,7 @@ def cached_point(side: Side, codec: Codec, clip: tune.ClipRef, frames: int, quan
             point = tune.encode_point(side.binary, codec, clip, quantizer, frames,
                                       side.overrides, stream,
                                       tune.point_metrics(tune.V1_METRIC_PROFILE),
-                                      own_decoder=side.binary, standard=standard)
+                                      **gate_arguments(check, side.binary))
             kbps = payload_bytes(stream, codec, frames) * 8 / 1000 / (frames / clip.fps)
         if kbps > clip.max_test_kbps:
             return {"q": quantizer, "kbps": kbps, "excluded": True, "gate": point.gate.level}
@@ -151,8 +162,15 @@ def cached_point(side: Side, codec: Codec, clip: tune.ClipRef, frames: int, quan
         return {"q": quantizer, "kbps": kbps, "psnr": summary["psnr_yuv"],
                 "vmaf_v1": summary["vmaf_v1"], "gate": point.gate.level}
     identity = {"side": side.key(), "codec": codec.value, "q": quantizer,
-                "standard_decoders": standard, "measurement": measurement_fingerprint(),
-                **_clip_identity(clip, frames)}
+                "standard_decoders": check is PointCheck.STANDARD,
+                "measurement": measurement_fingerprint(), **_clip_identity(clip, frames)}
+    if check is PointCheck.NONE:
+        # Any gate measured the same numbers: reuse a decoded point first.
+        for standard in (True, False):
+            stored = _stored("point", codec, clip, {**identity, "standard_decoders": standard})
+            if stored is not None:
+                return stored
+        identity["decoded"] = False  # never taken for a decoded point
     return _cached("point", codec, clip, identity, measure)
 
 
@@ -246,8 +264,9 @@ class Screen:
                 grid = grids[clip.name]
                 chosen = grid if qp_indices is None or len(grid) != 4 else [grid[i] for i in qp_indices]
                 for index, q in enumerate(chosen):
-                    standard = self.gate is GatePolicy.FULL or index == 0
-                    jobs += [(side, clip, q, standard) for side in ("anchor", "test")]
+                    check = (PointCheck.STANDARD if index == 0 and self.gate is GatePolicy.SAMPLE
+                             else uniform_check(self.gate))
+                    jobs += [(side, clip, q, check) for side in ("anchor", "test")]
             points = list(pool.map(
                 lambda j: cached_point(getattr(self, j[0]), self.codec, j[1],
                                        self.frames_of(j[1], frames_cap), j[2], j[3]), jobs))
@@ -325,8 +344,7 @@ def screen(args: argparse.Namespace) -> dict:
     if (test.binary, test.overrides) == (anchor.binary, anchor.overrides):
         raise SystemExit("candidate and anchor are identical")
     fixed = tuple(int(q) for q in args.qps.split(",")) if args.qps else None
-    gate = GatePolicy(args.gate or (GatePolicy.FULL.value if args.clips == "val"
-                                    else GatePolicy.SAMPLE.value))
+    gate = GatePolicy(args.gate or EVALUATION_GATE.value)
     runner = Screen(codec, anchor, test, args.frames, fixed, gate, args.workers)
     clips = select_clips(args.clips)
     plan = {"train": STAGES, "val": VAL_STAGES}.get(args.clips) if args.staged else None
@@ -392,9 +410,8 @@ def main() -> None:
     p.add_argument("--frames", default=str(tune.PROXY_FRAMES), help="frames per clip, or 'full'")
     p.add_argument("--qps", help="fixed quantizer grid (default: 4 QPs calibrated per clip)")
     p.add_argument("--gate", choices=[g.value for g in GatePolicy],
-                   help="real mode: sample (default; a passing candidate is then confirmed "
-                        "under the full gate) or full; cqp mode: full for --clips val, "
-                        "sample otherwise")
+                   help="decoders on the measured points (nceval.gatepolicy): off (default; "
+                        "conformance is checked when a change lands), sample or full")
     p.add_argument("--workers", type=int, default=MAX_WORKERS)
     p.add_argument("--over-budget", action="store_true",
                    help="run even if estimated over the 30-min limit (logged)")

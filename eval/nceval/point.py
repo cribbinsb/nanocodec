@@ -5,11 +5,12 @@
     standard decoder 2 ─────────► per-frame hash ├─ all equal the recon hashes?
     our decoder (optional) ─────► per-frame hash ┘
 
-Metrics are computed from the encoder's reconstruction while it encodes;
-the decoders' hashes then prove the reconstruction equals every decode, so
-no decode is ever needed for metrics, and no video is written: the only
-file a point leaves is its bitstream. A point whose gate fails returns no
-measurement (CLAUDE.md "Testing": nothing downstream may use it).
+Metrics are computed from the encoder's reconstruction while it encodes,
+so no decode is ever needed for metrics, and no video is written: the only
+file a point leaves is its bitstream. Evaluation runs no decoder by default
+(nceval.gatepolicy: conformance is checked when a change lands); with an
+explicit gate, the decoders' hashes prove the reconstruction equals every
+decode, and a point whose gate fails returns no measurement.
 
 Used by nceval.tune, nceval.screen and tools/dev/fastbd.py; nceval.sweep
 measures anchor encoders (which have no reconstruction output) by attaching
@@ -82,8 +83,9 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
 
     `spec.reference` is the metric reference clip, read only for its first
     `spec.frames` frames. `command` must write `bitstream`; `env` is the
-    encoder's environment (default: inherited). `standard` False is the
-    sample gate policy: only `own_decoder` decodes (nceval.gatepolicy).
+    encoder's environment (default: inherited). `standard` False leaves the
+    check to `own_decoder`, or with none to nobody (nceval.gatepolicy
+    gate_arguments).
     """
     recon_hashes, recon_sha = FrameHashSink(), Sha256Sink()
     measurement = None

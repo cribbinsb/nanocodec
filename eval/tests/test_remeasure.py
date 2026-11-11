@@ -10,7 +10,7 @@ from nceval.clips import Clip
 from nceval.codecs import Codec
 from nceval.remeasure import Remeasure, Source, stored_points
 from nceval.results import EncodeRecord, ResultsDb
-from nceval.gatepolicy import GatePolicy
+from nceval.gatepolicy import GatePolicy, PointCheck
 from nceval.sweep import SweepConfig
 
 
@@ -53,7 +53,7 @@ def test_anchor_streams_are_rescored_never_reencoded(tmp_path):
     sweep._measure_point.assert_not_called()
     (call,) = sweep._check_and_measure.call_args_list
     assert call.args[3] == 30 and call.args[7] == kept / "q030-30f.ivf"
-    assert call.kwargs["standard"] is True
+    assert call.args[9] is PointCheck.NONE  # decoded once, for the metrics only
 
 
 def test_our_encoders_reencode_the_stored_grid_with_sampled_standard_decodes(tmp_path):
@@ -67,6 +67,8 @@ def test_our_encoders_reencode_the_stored_grid_with_sampled_standard_decodes(tmp
     clip = Clip("clip", tmp_path / "clip.yuv", 16, 16, 30, 30, 2000, "static", "val")
     Remeasure(sweep, SweepConfig(10, gate=GatePolicy.SAMPLE), [source]).curve(encoder, clip)
     quantizers = [c.args[3] for c in sweep._measure_point.call_args_list]
-    standard = [c.args[7] for c in sweep._measure_point.call_args_list]
+    checks = [c.args[7] for c in sweep._measure_point.call_args_list]
     assert quantizers == [26, 30, 34, 38]
-    assert standard[0] and sum(standard) == 2  # first point + one rotating QP
+    # first point + one rotating QP get the standard decoders, our decoder the rest
+    assert checks[0] is PointCheck.STANDARD and checks.count(PointCheck.STANDARD) == 2
+    assert checks.count(PointCheck.OWN) == 2

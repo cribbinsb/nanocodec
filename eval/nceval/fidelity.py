@@ -30,9 +30,7 @@ first entry must be the default configuration (empty overrides): every BD
 is against it, as in a tune study. Points are cached under
 `$NC_DATA_ROOT/work/search-infra/fidelity/<codec>/` by binary, codec, clip,
 resolution, quantizer and overrides; reruns only measure what is missing.
-Every point is checked by our own decoder against the reconstruction
-hashes, and the first quantizer of each curve by both standard decoders
-(the screen gate, nceval.gatepolicy).
+Like every evaluation, points are not decoded (nceval.gatepolicy).
 """
 
 from __future__ import annotations
@@ -143,8 +141,8 @@ def _key(identity: dict) -> str:
 
 
 def measure_point(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, frames: int,
-                  overrides: dict, standard: bool) -> dict:
-    """Per-frame bytes, PSNR per plane and VMAF v1 of one gated point (cached)."""
+                  overrides: dict) -> dict:
+    """Per-frame bytes, PSNR per plane and VMAF v1 of one point (cached)."""
     identity = {"binary": file_sha256(binary), "codec": codec.value,
                 "clip": clip_fingerprint(clip), "frames": frames, "q": q,
                 "overrides": sorted(overrides.items()), "measurement": measurement_fingerprint()}
@@ -157,7 +155,7 @@ def measure_point(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, frames
         try:
             point = tune.encode_point(binary, codec, clip, q, frames, overrides, stream,
                                       tune.point_metrics(tune.V1_METRIC_PROFILE),
-                                      own_decoder=binary, standard=standard)
+                                      standard=False)
             sizes = [f.bytes for f in probe_frames(stream, load_paths())]
             if len(sizes) != frames:
                 raise RuntimeError(f"{clip.name}: {len(sizes)} packets for {frames} frames")
@@ -184,7 +182,7 @@ def anchor_grid(binary: Path, codec: Codec, clip: tune.ClipRef, frames: int,
     # Keyed like the entry: two binaries calibrating one clip never share it.
     work = study_root(codec) / "tmp" / f"grid-{clip.name}-{_key(identity)}"
     return identity_cached(path, identity, lambda: tune.calibrate_quantizers(
-        binary, codec, clip, frames, {}, work, tune.GatePolicy.SAMPLE))
+        binary, codec, clip, frames, {}, work))
 
 
 def calibrated_grids(binary: Path, codec: Codec, clips: list[tune.ClipRef],
@@ -199,7 +197,7 @@ def frame_instructions(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, f
     """Instructions of each coded frame, from one callgrind run (cached).
 
     The first entry includes the encoder's start-up, as tune.instructions'
-    one-frame key cost does. The stream is checked by both standard decoders.
+    one-frame key cost does.
     """
     identity = {"binary": file_sha256(binary), "codec": codec.value,
                 "clip": clip_fingerprint(clip), "frames": frames, "q": q,
@@ -217,7 +215,6 @@ def frame_instructions(binary: Path, codec: Codec, clip: tune.ClipRef, q: int, f
                     "valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
                     f"--dump-after={FRAME_SYMBOL}",
                     *tune.encode_command(binary, codec, clip, q, frames, overrides, stream, None)]))
-            tune.verify_stream(stream, codec, clip, frames)
             counts = []
             for index in range(1, frames + 1):
                 text = (work / f"cg.out.{index}").read_text()
@@ -251,8 +248,8 @@ def measure(args: argparse.Namespace) -> None:
                  cpu, "use more --part slices", args.over_budget)
 
     def one(job):
-        config, clip, index, q = job
-        measure_point(binary, codec, clip, q, FULL_FRAMES, config.overrides, standard=index == 0)
+        config, clip, _, q = job
+        measure_point(binary, codec, clip, q, FULL_FRAMES, config.overrides)
         return config.name, clip.name, q
     with ThreadPoolExecutor(min(args.workers, MAX_WORKERS)) as pool:
         for done, (name, clip, q) in enumerate(pool.map(one, pending), 1):

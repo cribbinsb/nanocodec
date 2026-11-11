@@ -1,5 +1,16 @@
 # Status (updated 2026-11-08)
 
+**Conformance at landing, not in evaluation (2026-11-11, Mark):**
+evaluation (screens, boards, sweeps, charts, tune) scores our encoder's
+reconstruction and decodes nothing (`--gate off`, the default; `sample` /
+`full` stay for explicit use; screens no longer re-encode passing
+candidates). Conformance is `tools/ci/landing_conformance.py`, run by
+`land.sh` for every change that can alter a stream: 76 short streams over
+every shipped preset of all six codecs (layers, frame holds, intra refresh,
+starved keys, 720-line frames) bit-exact in both standard decoders and ours,
+~10 s. Published numbers come from landed builds. See
+[PROCEDURES](PROCEDURES.md) section 2.
+
 **Frame hold, default on (2026-11-11):** an input frame that would not
 change the picture (exact or near-exact repeat of the last *coded* frame)
 is not coded and takes no place: no index, no layer, key, LTR or analysis

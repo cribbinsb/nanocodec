@@ -9,7 +9,7 @@ and BD <= 0 against those rows). For each row:
 
   - BD-rate on PSNR-YUV and native VMAF v1, per content class and overall, on
     VAL-150 (the natural VAL clips, first 150 frames, 10 s intra period),
-    against the anchors' native curves; full conformance gate;
+    against the anchors' native curves (no decoding: nceval.gatepolicy);
   - host instructions per P frame and per key frame (callgrind, the
     geometric mean over tune.COST_CLIPS), the deterministic CPU measure;
   - the latest Jetson native-time ratio vs the anchor, read from
@@ -58,7 +58,7 @@ from .codecs import Codec
 from .config import Paths, find_tool
 from .encoders import resolve_encoder
 from .encoders.base import EncodeJob
-from .gatepolicy import GatePolicy, file_sha256
+from .gatepolicy import EVALUATION_GATE, file_sha256
 from .results import ResultsDb
 from .rows import ROWS, Row
 from .slots import cpu_slots, low_priority
@@ -240,7 +240,7 @@ def measure(paths: Paths, db: ResultsDb, clips: ClipSet, commit: str, over_budge
     curve measured before (an older binary) is re-encoded on its stored QP
     grid; only a curve never measured is swept with rate probes.
     """
-    cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=GatePolicy.FULL,
+    cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=EVALUATION_GATE,
                       over_budget=over_budget)
     sweep = Sweep(paths, db, commit)
     # External anchors are swept here; our own encoders used as anchors (VP9
@@ -286,7 +286,7 @@ def curve_fingerprints(paths: Paths, db: ResultsDb, commit: str):
     sweeps of the same encoder name live beside them in the shared database
     and are never read by the scoreboard.
     """
-    cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=GatePolicy.FULL)
+    cfg = SweepConfig(intra_period_seconds=10, max_frames=VAL_FRAMES, gate=EVALUATION_GATE)
     sweep = Sweep(paths, db, commit)
     states, encoders = {}, {}
 
@@ -425,7 +425,7 @@ def worst_clip(entry: dict) -> str:
 def render(tables: dict, costs: dict, jetson: dict, classes: list[str], when: str,
            pending: dict[str, str] | None = None) -> str:
     pct = lambda v: "n/a" if v is None else f"{v:+.1f}%"
-    lines = [f"## Scoreboard ({when}; VAL-150, native VMAF v1, full gate)", "",
+    lines = [f"## Scoreboard ({when}; VAL-150, native VMAF v1)", "",
              "| Codec | Preset | Anchor | PSNR | VMAF | " + " | ".join(classes) +
              " | P / key instr. (M) | Jetson ratio | Worst clip |",
              "|" + "---|" * (8 + len(classes))]

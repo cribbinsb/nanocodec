@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval import cbr, jreal, realuse, screen, stages, tune  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import Paths  # noqa: E402
+from nceval.gatepolicy import PointCheck  # noqa: E402
 
 CLASSES = ("bodycam", "crowd", "lowlight", "pan", "static")
 
@@ -35,10 +36,12 @@ class FakeMeasure:
 
     def __init__(self, factors, flicker=None, seconds=0.0):
         self.factors, self.flicker, self.calls = factors, flicker or {}, []
+        self.checks = set()  # the gate checks the points asked for
         self.seconds = seconds  # per point, so a stop can overtake the pool
 
     def __call__(self, bench, point):
         time.sleep(self.seconds)
+        self.checks.add(point.check)
         self.calls.append((point.family.name, point.clip.name, point.kbps, bench.frames,
                            bench.intra))
         kbps = point.kbps * self.factors.get((point.family.name, point.clip.name),
@@ -73,14 +76,10 @@ def run(tmp_path, measure, **changes):
     binary.write_bytes(b"encoder")
     args = dict(codec="h264", binary=str(binary), param=["decision.lambda_scale=1.2"],
                 anchor_binary=None, anchor_param=[], clips="train", staged=True, frames="150",
-                gate="sample", workers=2, over_budget=False, all_stages=False, dcpu=None, k=jreal.K_CPU)
+                gate=None, workers=2, over_budget=False, all_stages=False, dcpu=None, k=jreal.K_CPU)
     args.update(changes)
-    with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure), \
-         patch.object(cbr.Bench, "confirm", autospec=True) as confirm:
-        result = realuse.screen(argparse.Namespace(**args))
-    measure.confirmed = [(c.args[1].family.name, c.args[1].clip.name, c.args[1].kbps,
-                          c.args[1].standard) for c in confirm.call_args_list]
-    return result
+    with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure):
+        return realuse.screen(argparse.Namespace(**args))
 
 
 def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
@@ -100,7 +99,7 @@ def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
     assert result["stages"][0]["verdict"]["j_real"] == pytest.approx(-15.0, abs=0.5)
 
 
-def test_adopt_screens_proxy_6_and_val_proxy_5_together_and_confirms_a_win(world):
+def test_adopt_screens_proxy_6_and_val_proxy_5_together_without_decoding(world):
     fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
     result = run(world, fake, clips="adopt")
     assert [(s["track"], s["stage"]) for s in result["stages"]] == [("train", "proxy-6"),
@@ -109,17 +108,14 @@ def test_adopt_screens_proxy_6_and_val_proxy_5_together_and_confirms_a_win(world
     assert result["decision"] == "better"
     main = {c for _, c, _, _, intra in fake.calls if intra == cbr.DEFAULT_INTRA_PERIOD}
     assert main == set(stages.PROXY_6) | set(stages.VAL_PROXY)
-    # every candidate point the sample gate left to our decoder gets the full gate
-    assert fake.confirmed and len(set(fake.confirmed)) == len(fake.confirmed)
-    assert {(f, standard) for f, _, _, standard in fake.confirmed} == {
-        ("nanocodec-h264@candidate", True)}
-    assert result["confirmed_points"] == len(fake.confirmed)
+    # evaluation decodes nothing (conformance is checked when a change lands)
+    assert result["gate"] == "off" and fake.checks == {PointCheck.NONE}
 
 
-def test_a_full_gate_screen_needs_no_confirmation(world):
+def test_an_explicit_full_gate_checks_every_point(world):
     fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
     result = run(world, fake, clips="adopt", gate="full")
-    assert result["decision"] == "better" and fake.confirmed == []
+    assert result["decision"] == "better" and fake.checks == {PointCheck.STANDARD}
 
 
 def test_a_certain_class_loss_stops_the_stage_and_cancels_the_other_track(world):
@@ -133,7 +129,6 @@ def test_a_certain_class_loss_stops_the_stage_and_cancels_the_other_track(world)
     # measured first (single-clip classes first); at most the point in flight follows
     assert [c for _, c, *_ in fake.calls[:8]] == ["bodycam_antare_0815"] * 8
     assert len(fake.calls) <= 9
-    assert fake.confirmed == []
 
 
 def test_all_stages_never_stops_early(world):

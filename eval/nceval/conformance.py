@@ -243,8 +243,10 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     Every decoder writes into a pipe that is hashed frame by frame; no
     decoded YUV is written. `expected_hashes` are the encoder reconstruction's
     per-frame hashes; `own_decoder` adds our native decoder to the comparison.
-    `standard=False` (the sample policy, nceval.gatepolicy) skips the two
-    standard decoders and requires `own_decoder`. A stream that already
+    `standard=False` skips the two standard decoders (the sample policy,
+    nceval.gatepolicy); with no `own_decoder` either (the off policy) only
+    `extra_sinks`' decoder runs, for an anchor's metrics, or, without them,
+    nothing is decoded (level `unchecked`). A stream that already
     passed both standard decoders is not decoded by them again: its cached
     hashes take their place (level `cached-verified`).
     `extra_sinks` (e.g. a MetricSession's) receive the frames of the first
@@ -257,15 +259,16 @@ def gate_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames: 
     With `expected_hashes` (one per input frame, the pictures shown), the
     decoders may output fewer frames: held ones (module docstring).
     """
-    if not standard and own_decoder is None:
-        raise ValueError("a gate without standard decoders needs our own decoder")
+    if not standard and own_decoder is None and not extra_sinks:
+        return GateResult(True, level=GateLevel.UNCHECKED.value)
     cache = VerifiedStreams(_decoder_identity(codec, paths))
     stream_sha = file_sha256(bitstream)
     cached = cache.lookup(stream_sha, codec.value, fmt.width, fmt.height, expected_frames,
                           held=expected_hashes is not None)
     run_standard = cached is None and standard
     level = (GateLevel.FULL if run_standard else
-             GateLevel.CACHED if cached is not None else GateLevel.OWN_DECODER)
+             GateLevel.CACHED if cached is not None else
+             GateLevel.OWN_DECODER if own_decoder is not None else GateLevel.UNCHECKED)
 
     if expected_hashes is not None and extra_sinks:
         extra_sinks = [HeldFrameSink(list(extra_sinks), expected_hashes)]

@@ -194,6 +194,12 @@ def test_held_frames_expand_the_frame_statistics():
     assert framestats.with_held_frames(info, None) is info
 
 
+def test_coded_frames_come_from_the_encoders_coded_frame_times(tmp_path):
+    times = tmp_path / "times.txt"  # nanocodec --timestamps-out at 30000/1001 fps
+    times.write_text("# timestamp format v2\n0.000\n33.367\n133.468\n")
+    assert framestats.coded_at_times(times, 30000 / 1001, 5) == [True, True, False, False, True]
+
+
 def test_gate_includes_our_own_decoder(tmp_path):
     own = tmp_path / "own-decoder"
     own.write_text(f"#!{sys.executable}\nimport sys\n"
@@ -404,8 +410,28 @@ def test_sampled_gate_uses_only_our_decoder_and_the_recon(tmp_path):
     mismatch = gate(tmp_path, b"", b"", own_decoder=own, standard=False,
                     expected_hashes=md5s(frames(1, 4)))
     assert not mismatch.passed
-    with pytest.raises(ValueError, match="needs our own decoder"):
-        gate(tmp_path, b"", b"", standard=False)
+
+
+def test_an_off_gate_decodes_nothing(tmp_path):
+    result = gate(tmp_path, b"", b"", standard=False)  # the decoders would fail
+    assert result.passed and result.level == "unchecked"
+
+
+def test_an_off_gate_decodes_an_anchor_once_for_its_metrics(tmp_path):
+    extra = Collect()
+    result = gate(tmp_path, frames(1, 2), b"", standard=False, extra_sinks=[extra])
+    assert result.passed and result.level == "unchecked"  # the second decoder never ran
+    assert extra.frames == [frames(1), frames(2)]
+
+
+def test_levels_satisfy_the_checks_they_had():
+    from nceval.gatepolicy import PointCheck, level_satisfies
+    assert level_satisfies("unchecked", PointCheck.NONE)
+    assert not level_satisfies("unchecked", PointCheck.OWN)
+    assert level_satisfies("own-decoder", PointCheck.OWN)
+    assert not level_satisfies("own-decoder", PointCheck.STANDARD)
+    assert level_satisfies("cached-verified", PointCheck.STANDARD)
+    assert level_satisfies("", PointCheck.STANDARD)  # stored before levels: fully gated
 
 
 def test_sample_policy_picks_first_and_one_rotating_point():

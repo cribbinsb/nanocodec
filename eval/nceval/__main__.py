@@ -36,7 +36,7 @@ from .sanity.config import DEFAULT_CONFIG as SANITY_CONFIG
 from .results import ResultsDb
 from .sweep import Sweep, SweepConfig, nominal_targets
 from .remeasure import Remeasure, Source
-from .gatepolicy import GatePolicy
+from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .metrics import DISPLAY_PROFILE, LEGACY_PROFILE, V1_PROFILE
 
 PRIMARY_METRICS = ("psnr_yuv", "vmaf_v1")  # xpsnr_y is opt-in (metrics.default_xpsnr)
@@ -153,7 +153,7 @@ def _setup(args):
                       single_keyframe=args.single_keyframe,
                       workers=getattr(args, "workers", 1),
                       retry_failed=getattr(args, "retry_failed", False),
-                      gate=GatePolicy(getattr(args, "gate", GatePolicy.FULL.value)),
+                      gate=GatePolicy(getattr(args, "gate", EVALUATION_GATE.value)),
                       over_budget=getattr(args, "over_budget", False),
                       measurement_profile=_profile(args))
     return paths, db, clipset, cfg
@@ -233,13 +233,14 @@ def _parser() -> argparse.ArgumentParser:
                         help="VMAF v1 on Netflix's 1080p display protocol (ffmpeg upscale), for "
                              "external comparison; default is native geometry (internal)")
 
-    sweep = sub.add_parser("sweep", help="fixed-QP RD sweep + conformance + metrics")
+    sweep = sub.add_parser("sweep", help="fixed-QP RD sweep + metrics")
     common(sweep)
     sweep.add_argument("--encoders", required=True, help="comma-separated anchor names")
     sweep.add_argument("--workers", type=int, default=8)
-    sweep.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.FULL.value,
-                       help="standard decoders on every point (full, default: adoption and "
-                            "reporting) or sampled with our own decoder on every point")
+    sweep.add_argument("--gate", choices=[p.value for p in GatePolicy],
+                       default=EVALUATION_GATE.value,
+                       help="decoders on the measured points (nceval.gatepolicy; default off: "
+                            "conformance is checked when a change lands)")
     sweep.add_argument("--over-budget", action="store_true",
                        help="run even if estimated over the 30-min limit (logged)")
     sweep.add_argument("--retry-failed", action="store_true",
@@ -257,9 +258,9 @@ def _parser() -> argparse.ArgumentParser:
     rem.add_argument("--workers", type=int, default=2)
     rem.add_argument("--over-budget", action="store_true",
                      help="run even if estimated over the 30-min limit (logged)")
-    rem.add_argument("--gate", choices=[p.value for p in GatePolicy], default=GatePolicy.SAMPLE.value,
-                     help="for our re-encoded points (anchors' kept streams always get both "
-                          "standard decoders)")
+    rem.add_argument("--gate", choices=[p.value for p in GatePolicy],
+                     default=EVALUATION_GATE.value,
+                     help="decoders on the measured points (nceval.gatepolicy; default off)")
     rem.set_defaults(handler=_cmd_remeasure)
 
     board = sub.add_parser("scoreboard", help="one page: every codec/preset vs its bar "

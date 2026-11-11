@@ -136,7 +136,8 @@ class FixedGridMeasurements(unittest.TestCase):
                     patch.object(tune, "run_point", side_effect=point) as run_point:
                 with self.assertRaisesRegex(RuntimeError, "conformance failed.*differ"):
                     tune.measure_curve(Path("/encoder"), tune.Codec.AV1, clip, 1, {},
-                        root, [100], fixed_grid=True, own_decoder=Path("/own"))
+                        root, [100], fixed_grid=True, own_decoder=Path("/own"),
+                        gate=tune.GatePolicy.FULL)
             self.assertEqual(run_point.call_args.args[-1], Path("/own"))
             self.assertEqual(list(root.iterdir()), [])
 

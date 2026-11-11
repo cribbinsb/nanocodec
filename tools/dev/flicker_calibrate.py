@@ -12,7 +12,7 @@ from nceval import jreal, realuse
 from nceval.cbr import Family
 from nceval.codecs import Codec
 from nceval.config import load_paths
-from nceval.gatepolicy import GatePolicy
+from nceval.gatepolicy import EVALUATION_GATE
 
 CANDIDATE = ("rate.cadence_startup_period=8", "rate.cadence_startup_base_boost=6",
              "rate.cadence_motion_gate=1")
@@ -27,7 +27,7 @@ for codec in (Codec.VVC, Codec.HEVC):
     families.append(Family(f"nanocodec-{codec.value}@candidate", codec, Path(binary),
                            realuse.param_args(list(CANDIDATE)), own=True, cqp=False))
 clips = realuse.screen_clips(clip_spec, paths)
-runner = realuse.Runner(paths, GatePolicy.SAMPLE, 4, False)
+runner = realuse.Runner(paths, EVALUATION_GATE, 4, False)
 curves = runner.measure("flicker calibration", families, clips, int(frames))
 rows = {}
 print(f"{'clip':26s} {'arm':28s} {'kbps':>14s} {'wflk':>6s} {'fflk':>6s} {'d_wflk vs svt':>13s}")

@@ -198,7 +198,7 @@ def format_gate_levels(db: ResultsDb, clips: list[str] | None = None) -> str:
 def format_failures(db: ResultsDb, clips: list[str] | None = None) -> str:
     failures = db.failures(clips)
     if not failures:
-        return "Conformance: all streams passed."
+        return "Conformance: no stream failed (unchecked streams are checked when a change lands)."
     lines = [f"Conformance FAILURES ({len(failures)}):"]
     lines += [f"  {enc} / {structure} / {clip} / q{q}: {reason}"
               for enc, structure, clip, q, reason in failures]

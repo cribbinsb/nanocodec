@@ -1,7 +1,8 @@
 """Adapter for our own encoder: the `nanocodec` CLI from crates/nc-cli.
 
-Unlike the anchors, nanocodec's reconstruction is always checked by the
-conformance gate: it must be bit-exact with both standard decoders.
+Unlike the anchors, nanocodec outputs its reconstruction, so evaluation
+scores it directly and decodes nothing (nceval.gatepolicy); an explicit gate
+checks it against the decoders.
 """
 
 from __future__ import annotations
@@ -56,6 +57,8 @@ class Nanocodec(EncoderAdapter):
             cmd += ["--temporal-layers", str(job.structure.temporal_layers)]
         if job.recon:
             cmd += ["--display-recon", str(job.recon)]
+        if job.coded_times:
+            cmd += ["--timestamps-out", str(job.coded_times)]
         for name, value in sorted(self.overrides.items()):
             cmd += ["--param", f"{name}={value!r}"]
         return cmd

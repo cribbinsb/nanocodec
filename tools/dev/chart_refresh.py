@@ -198,10 +198,10 @@ class Refresh:
         sys.path.insert(0, str(REPO / "eval"))
         from nceval.chart import chart_clips, low_ladder
         from nceval.config import load_paths
-        from nceval.gatepolicy import GatePolicy
+        from nceval.gatepolicy import EVALUATION_GATE
         from nceval.realuse import DEFAULT_FRAMES, Runner, own_family
 
-        runner = Runner(load_paths(), GatePolicy.FULL, 1, over_budget=True)
+        runner = Runner(load_paths(), EVALUATION_GATE, 1, over_budget=True)
         clips = chart_clips(None)
         for family in self.stale:
             old = self.build_dir(self.record["families"][family])
@@ -263,7 +263,7 @@ class Refresh:
         from nceval.slots import owner_share
         from nceval.chart import chart_clips, chart_families
         from nceval.config import load_paths
-        from nceval.gatepolicy import GatePolicy
+        from nceval.gatepolicy import EVALUATION_GATE
         from nceval.realuse import DEFAULT_FRAMES, Runner
         from nceval.stages import PART_FILL
 
@@ -271,7 +271,7 @@ class Refresh:
         base = self.build_dir(self.record["base"])
         families = chart_families(base / "nanocodec", base / "presets", self.targets,
                                   binaries, presets)
-        runner = Runner(load_paths(), GatePolicy.FULL, self.args.workers, over_budget=True)
+        runner = Runner(load_paths(), EVALUATION_GATE, self.args.workers, over_budget=True)
         minutes = estimate_minutes(runner.price(runner.points(families, chart_clips(None),
                                                               DEFAULT_FRAMES, None)),
                                    slots=owner_share())

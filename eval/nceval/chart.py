@@ -3,8 +3,8 @@
 An AOM/MSU-style chart. Every encoder (our codecs and presets, openh264,
 SVT-AV1, x264, x265) runs its own real-time rate control on the real-use CBR
 ladder (nceval.realuse: 150/300/600/1200 kbps at 720p30, pixel-rate scaled,
-1 s buffer, one key frame, 150 frames, natural VAL clips, full conformance
-gate). Each is compared with ONE neutral anchor, x264 `--preset medium
+1 s buffer, one key frame, 150 frames, natural VAL clips; our streams scored
+on the reconstruction of a build that passed the landing conformance check). Each is compared with ONE neutral anchor, x264 `--preset medium
 --tune zerolatency` without B-frames, by class-balanced BD-rate on the
 achieved-rate curves:
 
@@ -59,7 +59,7 @@ from .clips import Clip
 from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import PRESETS_DIR
-from .gatepolicy import GatePolicy
+from .gatepolicy import EVALUATION_GATE
 from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, LADDER_KBPS, OPENH264_HARNESS, Runner,
                       clipset_clips, compare, natural_val, own_family)
 from .stages import balanced_parts
@@ -241,7 +241,7 @@ def measure(args: argparse.Namespace) -> None:
     if args.part:
         index, count = (int(x) for x in args.part.split("/"))
         clips = balanced_parts(clips, count)[index - 1]
-    runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
+    runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget)
     jobs = runner.points(families, clips, args.frames, None)
     minutes = estimate_minutes(runner.price(jobs))
     print(f"chart measure: {len(clips)} clips, {len(families)} families, {len(jobs)} points, "
@@ -956,9 +956,9 @@ METHODOLOGY = """\
   1 s buffer are counted as rate-invalid in the table but stay on their curve.
 - **Ladder and clips:** 150 / 300 / 600 / 1200 kbps at 720p30, scaled by pixel rate and
   capped at half the source bitrate; {clips} natural VAL clips in {classes} content
-  classes, {frames} frames, one key frame. Every stream passed the full conformance
-  gate (both standard decoders; ours also bit-exact with its reconstruction and our
-  decoder).
+  classes, {frames} frames, one key frame. Metrics are scored on our encoder's
+  reconstruction; the build passed the landing conformance check (standard decoders
+  and ours bit-exact with the reconstruction on every shipped preset).
 - **Quality axis:** BD-rate on the achieved-rate curves (PCHIP, reliable-overlap rule).
   BD-J = (CB(Q_full) + CB(Q_low)) / 2, Q = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM,
   CB = mean over content classes of the class means, Q_low = the lower-rate half of
@@ -1003,7 +1003,7 @@ def render(args: argparse.Namespace) -> None:
                               binaries=binary_overrides(args.binary_for),
                               presets_for=binary_overrides(args.presets_for))
     clips = chart_clips(args.clipset)
-    runner = Runner(load_paths(), GatePolicy.FULL, args.workers, args.over_budget)
+    runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget)
     quality = quality_points(runner, families, clips, args.frames)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
     untimed = points
