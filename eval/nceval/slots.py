@@ -57,9 +57,12 @@ from pathlib import Path
 from typing import Iterator
 
 DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the desktop stays responsive
-# Concurrent GPU-scored points machine-wide: a real-use point runs two VMAFx
-# processes (VMAF v1, MS-SSIM), so 4 points keep about 8 on the GPU.
-DEFAULT_GPU_SLOTS = 4
+# Concurrent GPU-scored points machine-wide. A slot is held for the whole
+# streamed encode, so at 4 the card sat ~50-60% busy while points queued for
+# slots; the whole-chart re-score ran clean at 10 and L3 already used 8
+# (FINAL_GPU_SLOTS). 8 keeps the card busy without the CPU-per-point growth
+# seen at 16.
+DEFAULT_GPU_SLOTS = 8
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19
