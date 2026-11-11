@@ -9,6 +9,7 @@
 //! nanocodec decode --codec av1|h264|hevc|vvc|vp9|av2 --input stream [--output decoded.yuv]
 //!                  [--frame-md5 frames.md5] [--film-grain 0|1]   (AV1: 0 shows frames grain-free)
 //! nanocodec params      # list tunable parameters, defaults, ranges
+//! nanocodec --version   # version and the commit it was built from (-dirty: local changes)
 //! ```
 //!
 //! `--bitrate kbps` enables realtime rate control; otherwise `--qp` is required.
@@ -137,8 +138,22 @@ const USAGE: &str = concat!(
     "       nanocodec params [--codec av1|h264|hevc|vvc|vp9|av2]"
 );
 
+/// `nanocodec --version`: the package version and the commit the binary was
+/// built from (`build.rs`; "-dirty": crates/ or presets/ had local changes).
+const VERSION: &str = concat!(
+    "nanocodec ",
+    env!("CARGO_PKG_VERSION"),
+    " ",
+    env!("NC_GIT_COMMIT"),
+    env!("NC_GIT_DIRTY")
+);
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
+        println!("{VERSION}");
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) == Some("params") {
         let codec = args
             .iter()

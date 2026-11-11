@@ -89,6 +89,7 @@ from statistics import geometric_mean
 
 import optuna
 
+from . import buildinfo
 from .bdrate import bd_rate
 from .cachefile import write_atomic
 from .clips import MAX_FRACTION_OF_SOURCE_BITRATE
@@ -1307,6 +1308,7 @@ def search(args: argparse.Namespace) -> None:
     study = serialize_trial_acquisition(optuna.create_study(
         study_name=study_name, storage=study_storage(study_name), load_if_exists=True,
         directions=["minimize", "minimize", "minimize"], sampler=sampler))
+    study.set_user_attr("binary_build", getattr(args, "build_info", None))
     study.set_user_attr("rate_domain", "source-capped-v1")
     study.set_user_attr("metric_profile", metric_profile)
     study.set_user_attr("gate_policy", getattr(args, "gate", EVALUATION_GATE.value))
@@ -1781,9 +1783,15 @@ def main() -> None:
     c.add_argument("--binary", required=True)
     c.add_argument("--preset-files", required=True)
     c.set_defaults(func=cost)
+    for command in (s, c):
+        command.add_argument("--expect-commit",
+                             help="fail at once unless --binary was built from this commit "
+                                  f"(also ${buildinfo.EXPECT_ENV})")
     args = parser.parse_args()
     if getattr(args, "workers", 1) > MAX_WORKERS:
         raise SystemExit(f"at most {MAX_WORKERS} workers (project rule)")
+    if getattr(args, "binary", None):
+        args.build_info = buildinfo.check(Path(args.binary), "binary", args.expect_commit)
     args.func(args)
 
 

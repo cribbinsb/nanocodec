@@ -52,7 +52,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import jreal
+from . import buildinfo, jreal
 from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import Family, anchor_families, clip_targets
 from .clips import Clip
@@ -1114,7 +1114,15 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--date", help="the date in the outputs' Updated line (default: today)")
     r.add_argument("--meta", help="JSON with the methodology note's build facts "
                                   "(commit, x264, x265, svt versions)")
+    m.add_argument("--expect-commit",
+                   help="fail at once unless --binary was built from this commit "
+                        f"(also ${buildinfo.EXPECT_ENV})")
     args = parser.parse_args(argv)
+    if args.command == "measure":
+        buildinfo.check(Path(args.binary), "binary", args.expect_commit)
+        for pair in args.binary_for:
+            family, _, path = pair.partition("=")
+            buildinfo.check(Path(path), f"binary for {family}", measured=False)
     measure(args) if args.command == "measure" else render(args)
 
 

@@ -1,0 +1,111 @@
+"""Which commit a nanocodec binary was built from, and refusing a stale one.
+
+Agents kept measuring old builds (a VP9 final check reused one, 2026-11-11).
+`nanocodec --version` names the commit it was built from (nc-cli build.rs;
+"-dirty": crates/ or presets/ had local changes). Every screen, level run,
+tune study and chart run prints it at start and records it in its results
+(`build_info`); `--expect-commit SHA` or NC_EXPECT_COMMIT makes the run fail
+at once when the binary is anything else, and a binary whose commit is
+behind this worktree's HEAD in crates/ or presets/ gets a loud warning.
+Leaf module: imports nothing of nceval.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+EXPECT_ENV = "NC_EXPECT_COMMIT"
+REPO = Path(__file__).resolve().parents[2]
+WATCHED = ("crates", "presets")
+DIRTY_SUFFIX = "-dirty"
+UNKNOWN = "unknown"
+
+
+@functools.lru_cache(maxsize=None)
+def build_info(binary: Path, mtime_ns: int | None = None) -> dict:
+    """{"binary", "commit", "dirty", "version"}; commit None if the binary does not say.
+
+    `mtime_ns` keys the cache, so a rebuilt binary is asked again."""
+    try:
+        line = subprocess.run([str(binary), "--version"], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        line = ""
+    word = line.split()[-1] if line.startswith("nanocodec ") else ""
+    dirty = word.endswith(DIRTY_SUFFIX)
+    commit = word.removesuffix(DIRTY_SUFFIX) or None
+    return {"binary": str(binary), "commit": None if commit == UNKNOWN else commit,
+            "dirty": dirty, "version": line or None}
+
+
+def info_of(binary: Path) -> dict:
+    binary = Path(binary).resolve()
+    try:
+        stamp = binary.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    return build_info(binary, stamp)
+
+
+def check(binary: Path, role: str = "binary", expect: str | None = None,
+          measured: bool = True) -> dict:
+    """Print the binary's commit and return its build_info.
+
+    For the build under test (`measured`): fail on a mismatch with `expect`
+    (or NC_EXPECT_COMMIT), and warn loudly if it is behind HEAD in crates/
+    or presets/. An anchor build is old on purpose: only printed."""
+    info = info_of(binary)
+    commit = info["commit"]
+    shown = (commit[:12] if commit else "UNKNOWN (built before --version existed?)") + \
+        (DIRTY_SUFFIX if info["dirty"] else "")
+    print(f"{role}: {info['binary']} built from {shown}", flush=True)
+    if not measured:
+        return info
+    expect = expect or os.environ.get(EXPECT_ENV)
+    if expect:
+        wanted = _resolve(expect) or expect
+        if not commit or not (commit.startswith(wanted) or wanted.startswith(commit)):
+            raise SystemExit(f"{role} {info['binary']} was built from {shown}, "
+                             f"expected {expect}: refusing to measure a different build")
+        if info["dirty"]:
+            raise SystemExit(f"{role} {info['binary']} was built from a dirty tree "
+                             f"({shown}), expected exactly {expect}")
+    warning = staleness(commit)
+    if warning:
+        print(f"\n!!! WARNING: {role} {info['binary']}: {warning}\n", file=sys.stderr,
+              flush=True)
+    return info
+
+
+def staleness(commit: str | None) -> str | None:
+    """Why `commit` is not this worktree's code in crates/ or presets/ (None: it is)."""
+    head = _git("rev-parse", "HEAD")
+    if head is None or commit is None:
+        return None if head is None else "its commit is unknown; it may be stale"
+    if commit == head:
+        return None
+    if _git("cat-file", "-e", f"{commit}^{{commit}}") is None:
+        return f"built from {commit[:12]}, which this repository does not have"
+    changed = _git("diff", "--name-only", commit, head, "--", *WATCHED)
+    if changed:
+        files = changed.splitlines()
+        return (f"built from {commit[:12]}, but HEAD {head[:12]} changes {len(files)} "
+                f"file(s) under crates/ or presets/ (e.g. {files[0]}): it is STALE")
+    return None
+
+
+def _resolve(revision: str) -> str | None:
+    return _git("rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
+
+
+def _git(*args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True,
+                              timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None

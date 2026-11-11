@@ -34,7 +34,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import interval, jreal, pool
+from . import buildinfo, interval, jreal, pool
 from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
@@ -130,7 +130,8 @@ def build(spec: str, paths: Paths) -> tuple[Path, str]:
         subprocess.run(["tar", "-x", "-C", str(source)], input=archive, check=True)
         target = paths.data_root / "targets" / "final-check"
         subprocess.run(["cargo", "build", "--release", "-j8", "-p", "nc-cli"], cwd=source,
-                       env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True)
+                       env={**os.environ, "CARGO_TARGET_DIR": str(target),
+                            "NC_BUILD_COMMIT": commit}, check=True)
         presets = binary.parent / "presets"
         binary.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source / "presets", presets, dirs_exist_ok=True)
@@ -155,7 +156,9 @@ def final_check(args: argparse.Namespace) -> dict:
     paths = load_paths()
     (old, old_commit), (new, new_commit) = build(args.old, paths), build(args.new, paths)
     report = {"old": args.old, "old_commit": old_commit, "new": args.new,
-              "new_commit": new_commit, "preset": args.preset, "codecs": {}}
+              "new_commit": new_commit, "preset": args.preset, "codecs": {},
+              "build_info": {"old": buildinfo.check(old, "old", measured=False),
+                             "new": buildinfo.check(new, "new", measured=False)}}
     for name in args.codecs.split(","):
         codec = Codec(name)
         anchor = Family(f"nanocodec-{codec.value}", codec, old,

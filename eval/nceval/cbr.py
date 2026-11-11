@@ -49,6 +49,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .bdrate import bd_rate
+from .buildinfo import info_of
 from .cachefile import entry_lock, get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_quality
 from .clipframes import ClipFrames
@@ -452,6 +453,8 @@ class Bench:
         if self.metric_set == "real":
             add_real_series(result, measured, [f.frame_type == "I" for f in frames])
         result["gate_level"] = gate.level
+        if family.own:  # which build this point measured (nceval.buildinfo)
+            result["binary_commit"] = info_of(family.tool)["commit"]
         return result
 
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:

@@ -76,7 +76,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import tune
+from . import buildinfo, tune
 from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
@@ -432,7 +432,13 @@ def main() -> None:
                    help=f"real mode: the CPU weight k of J_real (default {K_CPU}, Fast and "
                         "engine changes; 0.1 for Default quality arms, PROCEDURES "
                         "\"Preset roles\")")
+    p.add_argument("--expect-commit",
+                   help="fail at once unless --binary was built from this commit "
+                        f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     args = p.parse_args()
+    builds = {"candidate": buildinfo.check(Path(args.binary), "candidate", args.expect_commit)}
+    if args.anchor_binary:
+        builds["anchor"] = buildinfo.check(Path(args.anchor_binary), "anchor", measured=False)
     write = lambda result: (Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
                             if args.json else None)
     # The JSON is always written, so a waiter keyed on it never hangs.
@@ -451,7 +457,7 @@ def main() -> None:
     except BaseException as error:
         write({"status": "error", "reason": f"{type(error).__name__}: {error}"})
         raise
-    write({"status": "done", **result})
+    write({"status": "done", **result, "build_info": builds})
 
 
 if __name__ == "__main__":

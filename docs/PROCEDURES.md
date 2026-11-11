@@ -192,6 +192,11 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   and in-stage early stops (`eval/nceval/earlystop.py`). They are what the
   project overfit to: use them to rank ideas only. `--mode cqp` (fixed-QP
   proxy) likewise ranks ideas only.
+- **Which build:** `nanocodec --version` names the commit it was built from
+  (`-dirty`: local changes); screens, levels, tune and chart print it, record
+  it (`build_info`, `binary_commit`), warn loudly when it is behind HEAD in
+  crates/ or presets/, and `--expect-commit SHA` (or `NC_EXPECT_COMMIT`)
+  refuses any other build.
 - **Gate level** (`eval/nceval/gatepolicy.py`): evaluation decodes nothing
   by default (`--gate off`; anchors, which have no reconstruction, are
   decoded once for their metrics). `--gate sample` (our decoder on every
