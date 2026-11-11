@@ -229,6 +229,9 @@ mod tests {
         // directional estimate and its intra search.
         expected.set("decision.intra_directional", 0.0);
         expected.set("av1.inter_intra_search", 0.0);
+        // Fast keeps its own chroma offset when the Default adopted the
+        // engine chroma policy.
+        expected.set("chroma.policy", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

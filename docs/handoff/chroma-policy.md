@@ -60,3 +60,69 @@ Against the reference of the same codec ours keeps 0.2 (H.264), 1.1 (HEVC), 2.3 
 +3 matches VVenC's gap). The colour clips (FoodMarket, Tango, BarScene, 1280x672, CBR 600,
 frame 60, H.264 / AV1 / VVC, policy off vs on) show no visible colour loss: saturated reds
 and skin keep their hue and edges; the differences are luma texture.
+
+## Screens: the policy vs each Default (staged TRAIN J_real, k 0.1, dCPU 0)
+
+`chroma.policy=1` (and `chroma.offset`), frozen `bins/pol1`, `logs/pol[-1]-<codec>.log`.
+Last stage reached; train-stage BD of the J terms where it got there (+ is worse).
+
+| Codec | offset 0 | offset -1 | TRAIN PSNR-YUV / NEG / MS-SSIM (offset -1) |
+|---|---|---|---|
+| AV1 | TRAIN **-0.3% BETTER**, pulse +0.12 dB | TRAIN **-0.4% BETTER**, pulse +0.11 dB | +2.9 / -2.1 / -1.9 |
+| H.264 | TRAIN +0.1%, static guard +3.95 (WORSE) | TRAIN -0.2%, static guard quality_low +3.05 (WORSE) | +4.0 / -2.5 / -2.2 |
+| VP9 | TRAIN +0.2% (WORSE) | TRAIN +0.1% (WORSE) | +0.0 / +0.1 / +0.4 |
+| VVC | TRAIN +0.3%, pan guard +3.54 (WORSE); `vvc.chroma_qp_offset` 3: +0.2%, pan +3.00 | TRAIN +0.1%, no guard (WORSE) | +3.0 / -1.6 / -1.1 |
+| HEVC | proxy-4 +2.3%, pan +8.6 (WORSE) | proxy-4 +1.4%, pan +7.0 (WORSE) | |
+| AV2 | proxy-4 +2.7%, pan +5.6 (WORSE) | proxy-6 +2.2%, pan +5.5 (WORSE) | |
+
+At offset 0 the pattern is the same in every codec: PSNR-YUV 4.6-5.8% worse, VMAF NEG
+2.2-3.2% and MS-SSIM 2.0-2.8% better, VMAF v1 (which has a chroma feature here) ~5% worse;
+J_real lands within ±0.3% for AV1, H.264, VP9 and VVC, and pan/static (clean, saturated
+chroma that is cheap to keep) trip the class guards. Offset -1 (chroma 1 QP finer than the
+CTC map everywhere) is better than 0 in every codec measured at both.
+
+- **HEVC** loses most because its Default moves furthest: `pps_cb_qp_offset` -3 put chroma
+  4-8 QP finer; the policy is 1-4.
+- **AV2** loses its adaptive chroma levers under the policy (`chroma_delta_gap_slope`, worth
+  -0.7%, and `chroma_weight_adapt`, -0.4%, both on TRAIN), and AV2 also rounds P-frame
+  coefficients at 32/128 for every plane where AV1 rounds chroma at 48/128. The AV2 gap agent
+  (`work/av2-gap/res/`) finds AV2's PSNR-YUV loss to AV1 is almost all chroma allocation:
+  `av2.chroma_delta_q` -16 leaves AV2 chroma 1.0-1.3 dB below AV1 at -32 (step-equivalent
+  would be about -28), and `inter_rounding_q7` 48 gives YUV -2.5% / Y +2.0% at fixed QP.
+  The policy fixes the first part by construction (AV1 and AV2 both target the same sample
+  step through their own tables), not the rounding; AV2 should take AV1's chroma rounding
+  before it is screened on the policy again.
+- **CPU** (x86 callgrind, crowd 720p CBR 600, 31 f): AV1 Default +1.40% / Fast +0.74% at
+  offset 0, +0.84% / +0.43% at -1 (luma takes the bits, more luma levels are coded). The
+  policy itself is a per-frame table lookup.
+
+## Adopted
+
+- Engine `chroma.offset` default -1 (applies only where `chroma.policy` is 1).
+- **AV1 Default** takes the policy (`DEFAULT_PARAMS` `chroma.policy` 1): TRAIN -0.4% BETTER
+  (pulse +0.11 dB), VAL (val-proxy-5, full gate) -1.8% BETTER (pulse -0.01 dB), x86
+  instructions +0.84% (J about -0.3 at k 0.1). Long GOP (900 f, one key, CBR 300, full
+  gate), Y by thirds Default -> policy: chirla 36.81/38.18/37.74 -> 37.02/38.39/37.95
+  (U/V 44.94/47.38 -> 43.90/46.46), pan_bdd 33.23/28.18/31.54 -> 33.27/28.20/31.57 (U/V
+  45.16/44.60 -> 44.65/44.09): no drift.
+- **AV1 Fast** keeps `av1.chroma_delta_q` -24 (`presets/av1-fast.toml` pins `chroma.policy`
+  0): policy vs Fast TRAIN (k 0.6) +0.3%, WORSE, and +0.43% instructions.
+- Every other codec's Default and Fast streams are byte-identical (checked, 15 f crowd CBR
+  600, both presets).
+
+## Next
+
+- **J_real's chroma weight is the real decision.** With PSNR-YUV at 6:1:1 as a third of the
+  headline, every codec's tuned chroma offset drifted finer than its reference encoder, and
+  the policy is J-neutral at best outside AV1. If chroma should match industry norms, either
+  accept about +0.1-0.2% J on H.264/VP9/VVC and switch them on (one line in each
+  `DEFAULT_PARAMS`), or change the J_real metric mix (e.g. PSNR-Y or a 14:1:1 weighting).
+- **H.264** at offset -1: TRAIN -0.2% but static `quality_low` +3.05 (limit 3.00): retry with
+  a VAL check before deciding; `logs/pol-1-h264.log`.
+- **HEVC** moves furthest (Default `pps_cb_qp_offset` -3 put chroma 4-8 QP finer); try
+  offset -2 or -3 for HEVC alone only if a per-codec exception is acceptable.
+- **AV2**: give AV2 AV1's chroma rounding (48/128) first (AV2 gap agent), then re-screen the
+  policy; the policy already makes AV2's chroma step equal AV1's for the same luma step.
+- **VP9**: its Default (-8 qindex) already sits at the policy's step; the policy only changes
+  the residual-drop chroma weight (4 -> about 1.5): neutral.
+- Visual check (FoodMarket, Tango, BarScene crops, CBR 600): no visible colour loss.

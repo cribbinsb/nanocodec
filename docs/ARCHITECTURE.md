@@ -259,14 +259,17 @@ real cost check only where it matters.
     the PPS offset alone, §8.7.2.5.5); VVC signals the policy curve as its
     SPS chroma QP table; AV1, AV2 and VP9 pick each frame's `delta_q_u/v`
     (VP9 `delta_q_uv`) whose step is nearest the target.
-  - *Status:* `chroma.policy` (default 0) switches it on. Every codec
-    already codes chroma finer than its reference encoder (0.2-3 dB more
-    chroma PSNR over luma at 720p CBR 600), because J_real's PSNR-YUV term
-    (6:1:1) rewards cheap chroma. The policy trades that for luma (VMAF NEG
-    and MS-SSIM about 2 % better, PSNR-YUV 5-8 % worse); under J_real it is
-    neutral to slightly worse and trips the pan class guard, so no codec has
-    adopted it yet (evidence: `docs/handoff/chroma-policy.md`). Adopting it
-    is a decision about J_real's chroma weight, not about the codecs.
+  - *Status:* `chroma.policy` (engine default 0) switches it on, at
+    `chroma.offset` -1 (1 QP finer than the curve above at every rate, which
+    measured better than 0 in every codec). **AV1 Default uses it**
+    (`DEFAULT_PARAMS`; TRAIN J_real -0.4%, VAL -1.8%). The other codecs keep
+    their own chroma settings for now: every one of them codes chroma finer
+    than its reference encoder (0.2-3 dB more chroma PSNR over luma at 720p
+    CBR 600) because J_real's PSNR-YUV term (6:1:1) rewards cheap chroma, and
+    moving to the policy trades PSNR-YUV (3-6 % worse) for VMAF NEG and
+    MS-SSIM (about 2 % better): neutral for H.264, VP9 and VVC (TRAIN within
+    +-0.2 %, H.264 tripping the static guard by 0.05), worse for HEVC and AV2
+    (pan guard). Evidence and next steps: `docs/handoff/chroma-policy.md`.
 - `symbol_cost`: table-driven bit estimates, so ranking never trial-encodes.
 
 ### 6.5 Loop-filter decisions

@@ -17,7 +17,9 @@
 //!   real-time defaults: SVT-AV1, libaom, libvpx and AVM code chroma at the
 //!   luma qindex (0 finer); `VVenC` with its default QPA about 0-2 finer;
 //!   x265 (HEVC Table 8-10, offset 0) 3-6 finer and x264 (Table 8-15,
-//!   offset 0) 4-8 finer at QP 37-45.
+//!   offset 0) 4-8 finer at QP 37-45. The registered `chroma.offset`
+//!   shifts the curve; its default -1 (1 QP finer at every rate, so 1-4
+//!   finer from QP 36 on) measured better than 0 in every codec screened.
 //! - **Distortion weight** ([`distortion_weight`]): chroma squared error
 //!   counts (`step_Y` / `step_C`)² times luma's against bits, so a finer
 //!   chroma step is not traded away again by chroma's own decisions (HM,
