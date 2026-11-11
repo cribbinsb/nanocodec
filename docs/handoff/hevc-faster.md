@@ -132,7 +132,12 @@ early-merge and half-sample levers that would reach -15% cost 1.5-3x that.
 - Jetson (`jcbr.py`, CBR 600, chart clips): 13.27 vs 15.20 ms, -12.7%.
 - Expected chart point (from the screens: BD-J of Fast x 1.104, Fast's fps
   over the CBR time change): about -37% BD-J, ~80 fps Jetson, ~170 fps x86.
-  The chart refresh has the measured point: CHART_RESULT.
+  Measured on the chart (refresh at 545ce34f): **BD-J -38.8%, Jetson 81.2 fps,
+  x86 160.0 fps** (M13 -33.2% / 79.2 / 170.6; HEVC Faster vs M13 BD-J
+  -10.6%). Jetson lowlight / crowd / bodycam 10.30 / 11.57 / 15.70 ms
+  (Fast 12.01 / 13.49 / 17.76); x86 5.56 / 6.53 / 6.72 ms (Fast 5.86 /
+  6.88 / 8.54): x86 lowlight and crowd gained only 5% against the -16%
+  callgrind predicted, so x86 wall time stays 6% short of M13.
 
 ## Next steps
 

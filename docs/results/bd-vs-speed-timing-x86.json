@@ -561,6 +561,28 @@
     "crowd_mot17_09": 8.288566666666668,
     "bodycam_bc1": 8.551246666666668
    }
+  },
+  "nanocodec-hevc@hevc-faster": {
+   "budget_fraction": {
+    "lowlight_city_night": 1.040111888111888,
+    "crowd_mot17_09": 0.9732746666666666,
+    "bodycam_bc1": 1.0120333000333
+   },
+   "ms_per_frame": {
+    "lowlight_city_night": 5.56074425303279,
+    "crowd_mot17_09": 6.534712898603021,
+    "bodycam_bc1": 6.7171171492081045
+   },
+   "anchor_ms_per_frame": {
+    "lowlight_city_night": 11.77076962962963,
+    "crowd_mot17_09": 15.029842962962963,
+    "bodycam_bc1": 18.31204765432099
+   },
+   "raw_ms_per_frame": {
+    "lowlight_city_night": 7.056546666666667,
+    "crowd_mot17_09": 7.930053333333333,
+    "bodycam_bc1": 7.3488
+   }
   }
  },
  "note": "our points scaled to the reference session's x264 medium times (per clip: ms x anchor_ref / anchor_paired); raw times in raw_ms_per_frame"

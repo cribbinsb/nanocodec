@@ -14,14 +14,16 @@
   "nanocodec-av2@av2-fast": "0c9c1d94",
   "nanocodec-vvc": "79e08b49",
   "nanocodec-vvc@vvc-fast": "79e08b49",
-  "nanocodec-av1@av1-faster": "1a94b271"
+  "nanocodec-av1@av1-faster": "1a94b271",
+  "nanocodec-hevc@hevc-faster": "545ce34f"
  },
  "builds": {
   "730e4e16": "730e4e16",
   "0c9c1d94": "0c9c1d94",
   "79e08b49": "79e08b49",
   "9974717c": "9974717c",
-  "1a94b271": "1a94b271"
+  "1a94b271": "1a94b271",
+  "545ce34f": "545ce34f"
  },
  "tools": {
   "x264": "0.165",
