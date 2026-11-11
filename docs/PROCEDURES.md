@@ -202,8 +202,21 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   Instructions are exact run to run: use them for small changes and
   bisecting. Cycles (min of 3+ rounds, ~0.5 % spread) add cache and branch
   effects. Wall time (~1 % noise, quiet machine only) is for absolute,
-  rate-matched comparisons: `python3 -m nceval speed --clip C --encoders ...
-  --core 6 --runs 5` (Jetson: `--core 3`).
+  rate-matched comparisons: `tools/dev/host-timed.sh python3 -m nceval speed
+  --clip C --encoders ... --core 14 --runs 5` (Jetson: `--core 3` under
+  `jetson-timed.sh`).
+- **PC timing cores:** logical CPUs 14,15 and their SMT siblings 30,31 are
+  reserved for timing (cgroup cpusets: the user's app/session/background
+  slices and system.slice run on 0,2-13,16,18-29; CPUs 1 and 17 are faulty
+  and stay offline). Every x86 wall-time or fps measurement runs under
+  `tools/dev/host-timed.sh CMD` (one timing job at a time, in
+  `timing.slice`), pinned to 14 or 15; the chart's time-x86 step and
+  `tools/web/bench.py --cpu 14` do this. Setup, if a reboot or new account
+  loses it: root drop-in `/etc/systemd/system/user@.service.d/delegate.conf`
+  (`Delegate=cpu cpuset io memory pids`), `systemctl set-property
+  system.slice AllowedCPUs=0,2-13,16,18-29`; as the user, `systemctl --user
+  set-property {app,session,background}.slice AllowedCPUs=0,2-13,16,18-29`
+  and `~/.config/systemd/user/timing.slice` with `AllowedCPUs=14,15,30,31`.
 - **Jetson profile** (where the time goes; perf is unavailable there):
   `tools/dev/pcsample.py` samples the program counter by ptrace.
 

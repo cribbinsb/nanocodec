@@ -2,7 +2,7 @@
 """Refresh the bitrate-vs-speed charts for the families one commit changes.
 
     python3 tools/dev/chart_refresh.py COMMIT --families nanocodec-h264,nanocodec-h264@h264-fast \\
-        [--rescore] [--from STEP] [--workers 8] [--cpus 9,11,13] [--dry-run]
+        [--rescore] [--from STEP] [--workers 8] [--cpus 14,15] [--dry-run]
 
 Run it from your own worktree: it writes that tree's docs/results (the
 charts, their plan, timing and build record), which you then commit and land.
@@ -32,7 +32,8 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
                (anchor_chart_timing.py scan) in docs/results/bd-vs-speed-plan.json.
   measure      nceval.chart measure of the refreshed families, in parts that fit the
                30-minute budget; the last part adds the low rungs.
-  time-x86     anchor_chart_timing.py time-host on pinned CPUs, merged into
+  time-x86     anchor_chart_timing.py time-host under tools/dev/host-timed.sh, on
+               the PC's reserved timing CPUs (one per physical core), merged into
                bd-vs-speed-timing-x86.json on the stored session's footing: each
                per-clip time is scaled by the stored x264-medium time over the one
                paired with it (the shared PC's speed drifts between sessions; the
@@ -119,6 +120,8 @@ BUILD_INPUTS = (*BINARY_INPUTS, "presets")
 #: Written last into a finished build directory (on both machines).
 COMPLETE_MARKER = "COMMIT"
 STEPS = ("build", "delete", "scan", "measure", "time-x86", "time-jetson", "render")
+#: Runs a command on the PC's reserved timing cores, one timing job at a time.
+HOST_TIMED = REPO / "tools/dev/host-timed.sh"
 MEMORY_SCOPE = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
                 "-p", "MemorySwapMax=0"]
 ANCHOR = "x264-medium"
@@ -426,20 +429,17 @@ class Refresh:
         build = self.build_dir(self.commit)
         if not self.args.dry_run and not (build / TIMED_BINARY).is_file():
             raise SystemExit(f"no release build of {self.commit}: resume with --from build")
-        load = os.getloadavg()[0]
         out = WORK / f"host-{self.commit}"
         if out.exists() and not self.args.dry_run:
             shutil.rmtree(out)  # a re-run times afresh
-        self.run(["python3", "../tools/dev/anchor_chart_timing.py", "time-host",
+        self.run([str(HOST_TIMED), "python3", "../tools/dev/anchor_chart_timing.py", "time-host",
                   "--plan", str(REPO / PLAN_FILE), "--binary", str(build / TIMED_BINARY),
                   "--presets-dir", str(build / "presets"), "--points", ",".join(self.targets),
                   "--cpus", self.args.cpus, "--out-dir", str(out)],
-                 "time-x86.log", REPO / "eval", scope=True, env={"PYTHONPATH": "."})
+                 "time-x86.log", REPO / "eval", env={"PYTHONPATH": "."})
         if not self.args.dry_run:
             merge_timing(REPO / TIMING_X86_FILE, sorted(out.glob("t-*.json")), rescale=True)
             shutil.rmtree(out)
-        self.say(f"  time-x86: 1-min load {load:.0f} at start, {os.getloadavg()[0]:.0f} at end "
-                 f"(flag the PC fps as loaded above ~10)")
 
     def time_jetson(self) -> None:
         if not self.targets:
@@ -645,8 +645,8 @@ def main() -> None:
                    help="resume at this step")
     p.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
                    help="measure workers (at most 8)")
-    p.add_argument("--cpus", default="9,11,13",
-                   help="logical CPUs for x86 timing, one per physical core")
+    p.add_argument("--cpus", default="14,15",
+                   help="reserved timing CPUs for x86 timing, one per physical core")
     p.add_argument("--dry-run", action="store_true", help="print the steps' commands only")
     args = p.parse_args()
     if not (args.families or args.rescore):

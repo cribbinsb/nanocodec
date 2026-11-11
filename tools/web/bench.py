@@ -19,13 +19,14 @@ it) against the native CLI at the same settings.
 Every timing is single-threaded wall time. Each round (`--rounds`) runs every
 job once per module and natively, interleaved, each run the best of
 `--repeat` passes; the best over rounds is reported. `--cpu N` pins every timed
-process to one core. On a loaded host compare ratios, not absolute fps.
+process to one core: for absolute fps run the script under
+tools/dev/host-timed.sh with `--cpu 14` (a reserved timing core).
 Streams live under the work directory (bitstreams only, keyed by the encoder
 binary); no YUV is written.
 
-    python3 tools/web/bench.py --bin $CARGO_TARGET_DIR/release [--pkg web/pkg] \
+    tools/dev/host-timed.sh python3 tools/web/bench.py --bin $CARGO_TARGET_DIR/release [--pkg web/pkg] \
         [--codecs h264,hevc,av1,vp9,av2,vvc] [--targets 720p=600,360p=300] \
-        [--rounds 3] [--cpu 7] [--skip-encode] [--json out.json] [--csv out.csv]
+        [--rounds 3] [--cpu 14] [--skip-encode] [--json out.json] [--csv out.csv]
 """
 
 from __future__ import annotations
@@ -314,7 +315,7 @@ def main() -> None:
     parser.add_argument("--presets", default="default", help="comma list of default, fast")
     parser.add_argument("--repeat", type=int, default=3, help="passes per timed process")
     parser.add_argument("--rounds", type=int, default=1, help="interleaved rounds (best over rounds)")
-    parser.add_argument("--cpu", type=int, help="pin timed processes to this core")
+    parser.add_argument("--cpu", type=int, help="pin timed processes to this core (14 under host-timed.sh)")
     parser.add_argument("--workers", type=int, default=8, help="parallel stream encodes (timing is serial)")
     parser.add_argument("--skip-decode", action="store_true")
     parser.add_argument("--skip-encode", action="store_true")

@@ -17,12 +17,13 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
         (x264 medium) per clip, then three rounds in rotated order; encode CPU
         time (rusage) per frame, median per clip. `--anchor-from t-X.json`
         reuses that file's anchor times instead of re-timing the anchor.
-  time-host (PC, from eval/ with PYTHONPATH=.): the same streams on this
-        machine (x86), which is shared, so each run is pinned to one logical
-        CPU (one per physical core, `--cpus`), every point is paired with the
-        anchor on the same CPU and clip in interleaved rounds (shared-machine
-        load hits both), and each takes the minimum of HOST_ROUNDS runs per
-        clip. The (point, clip) pairs share the CPUs, so a single point's
+  time-host (PC, from eval/ with PYTHONPATH=., under tools/dev/host-timed.sh):
+        the same streams on this machine (x86) on its reserved timing cores.
+        Each run is pinned to one logical CPU (one per physical core, `--cpus`,
+        e.g. 14,15), every point is paired with the anchor on the same CPU and
+        clip in interleaved rounds (the shared L3 and memory still feel the
+        rest of the machine), and each takes the minimum of HOST_ROUNDS runs
+        per clip. The (point, clip) pairs share the CPUs, so a single point's
         clips are timed side by side.
   merge (either): collect the per-point timing files into one timing.json for
         `nceval.chart render --timing`.
@@ -30,8 +31,9 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
     python3 tools/dev/anchor_chart_timing.py scan --binary BIN --presets-dir DIR --plan plan.json
     jetson-timed.sh python3 anchor_chart_timing.py time --plan plan.json --point x265-medium \
         --nanocodec BIN --out t-x265-medium.json
-    PYTHONPATH=. python3 ../tools/dev/anchor_chart_timing.py time-host --plan plan.json \
-        --binary BIN --presets-dir DIR --points a,b --cpus 9,11 --out-dir host/
+    PYTHONPATH=. ../tools/dev/host-timed.sh python3 ../tools/dev/anchor_chart_timing.py \
+        time-host --plan plan.json --binary BIN --presets-dir DIR --points a,b --cpus 14,15 \
+        --out-dir host/
     python3 tools/dev/anchor_chart_timing.py merge --out timing.json t-*.json
 """
 
@@ -301,7 +303,6 @@ def time_host(args: argparse.Namespace) -> None:
     from nceval.chart import chart_families
     from nceval.config import load_paths
     from nceval.realuse import main_clips
-    from nceval.slots import cpu_slots
 
     plan = json.loads(pathlib.Path(args.plan).read_text())
     names = args.points.split(",")
@@ -334,8 +335,8 @@ def time_host(args: argparse.Namespace) -> None:
                 if len(timed[name]) == len(CLIPS):
                     write_host_record(out_dir, plan, name, timed[name])
 
-    # two slots per CPU: its SMT sibling is left idle as far as the slots reach
-    with cpu_slots(2 * len(cpus)), ThreadPoolExecutor(len(cpus)) as pool:
+    # the reserved cores are this job's alone (host-timed.sh), so it takes no shared CPU slots
+    with ThreadPoolExecutor(len(cpus)) as pool:
         for job in [pool.submit(worker, cpu) for cpu in cpus]:
             job.result()
 
@@ -396,7 +397,8 @@ def main(argv: list[str]) -> None:
     h.add_argument("--binary", required=True, help="our x86 build (the scan's)")
     h.add_argument("--presets-dir", required=True)
     h.add_argument("--points", required=True, help="comma-separated families")
-    h.add_argument("--cpus", required=True, help="logical CPUs, one per physical core")
+    h.add_argument("--cpus", required=True,
+                   help="reserved timing CPUs (host-timed.sh), one per physical core")
     h.add_argument("--out-dir", required=True)
     m = sub.add_parser("merge")
     m.add_argument("--out", required=True)
