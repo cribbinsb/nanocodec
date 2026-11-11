@@ -11,8 +11,9 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - A quick direct probe that kills a weak idea beats a long pipeline that
   confirms it slowly. Size every run to its decision; no run may take more
   than 30 minutes of wall time (aim for under 10): cut or split it instead.
-- Adoption decisions come from the short screen stages (proxy-6, then
-  VAL-proxy-5); full TRAIN/VAL only when a result is marginal. Checks that
+- Adoption decisions come from the short screen stages (proxy-6 and
+  VAL-proxy-5, which the default screen runs side by side); full TRAIN/VAL
+  only when a result is marginal. Checks that
   cover a known risk run first: anything touching frame structure,
   references or rate control runs `static_recovery` and a long single-key
   run before any screen.
@@ -36,7 +37,10 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   `variance-integration`.
 - **Conformance:** every stream we report or adopt decodes bit-exact (per-frame
   hashes against our reconstruction) in both standard decoders and our own.
-  Never report or adopt numbers from a `--gate sample` run.
+  Screens gate by sample and then confirm a candidate they pass under the
+  full gate (below); boards, sweeps and charts gate every point in full.
+  Never report or adopt numbers from a sample-gated run that was not
+  confirmed.
 - **Disk:** the work directory has a 100 GiB budget and 200 GiB must stay free
   (enforced by `eval/nceval/diskguard.py`). Keep only bitstreams; never write
   decoded/recon YUV files (measure through `nceval.point`, which streams);
@@ -127,7 +131,7 @@ splits or refuses runs over 30 minutes (`--over-budget` forces, and is logged).
 ```sh
 # A/B screen of a candidate vs an anchor build (default: same binary, default params)
 python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 [--anchor-binary BIN0] \
-    [--clips train|val|a,b] [--mode real|cqp] [--frames 150|full] [--dcpu PCT] [--k K] [--json OUT]
+    [--clips adopt|train|val|a,b] [--mode real|cqp] [--frames 150|full] [--dcpu PCT] [--k K] [--json OUT]
 # Fingerprinted sweep and BD report against anchors
 python3 -m nceval sweep  --clipset ~/nanocodec-data/clips/quick.json \
     --encoders nanocodec-av1,svtav1-m12,openh264-baseline --intra-period-seconds 10 --workers 8
@@ -141,17 +145,32 @@ python3 -m nceval scoreboard [--rows nanocodec-av1]      # milestone scoreboard 
 python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source DB:STRUCTURE  # after a metric change
 ```
 
-- **Screens** (`eval/nceval/screen.py`) are staged and stop when the answer is
-  clear: proxy-4 (4 clips × 60 frames) → proxy-6 → the 18-clip TRAIN proxy;
-  `--clips val` runs val-proxy-5 → all natural VAL clips at 150 frames, full
-  gate. A stage says BETTER/WORSE when the result clears 2 sigma of that
-  stage's measured error, otherwise it moves on. `--mode real` (default)
-  judges by J_real; `--mode cqp` (fixed-QP proxy) ranks ideas, it is not
-  adoption evidence.
+- **Screens** (`eval/nceval/screen.py`, `realuse.py`) are staged and stop
+  when the answer is clear. The default, `--clips adopt`, runs a TRAIN and a
+  VAL track side by side in one worker pool: proxy-6 and val-proxy-5, each
+  going on to its whole set (the 18-clip TRAIN proxy, all natural VAL clips,
+  150 frames) only when ambiguous. `--clips train` runs proxy-4 (4 clips × 60
+  frames) → proxy-6 → TRAIN alone (a cheap first kill); `--clips val` the VAL
+  track alone. A stage says BETTER/WORSE when the result clears 2 sigma of
+  that stage's measured error, otherwise it moves on. Within a stage, clips
+  are measured in an order that settles classes first, and the stage stops
+  as soon as WORSE is certain (`eval/nceval/earlystop.py`: a fully measured
+  class over its guard, a count guard the open rungs cannot rescue, or a
+  J_real lower bound over the margin); a WORSE track stops the other.
+  Replayed on 898 stored stages, no early stop disagreed with the stage's
+  full verdict (`tools/dev/earlystop_replay.py`). `--all-stages` measures
+  everything (sigma calibration). `--mode real` (default) judges by J_real;
+  `--mode cqp` (fixed-QP proxy) ranks ideas, it is not adoption evidence.
 - **Gate level** (`eval/nceval/gatepolicy.py`): `--gate full` (default for
-  sweeps, VAL, boards) decodes every stream with both standard decoders and
-  ours; `--gate sample` (default for tune and fastbd) has our decoder check
-  every point and the standard decoders a sample per (binary, params, clip).
+  sweeps, boards and charts) decodes every stream with both standard
+  decoders and ours; `--gate sample` (default for screens, tune and fastbd)
+  has our decoder check every point and the standard decoders two rungs per
+  (binary, params, clip) curve. A real-use screen that passes its candidate
+  (BETTER or NEUTRAL) then confirms it under the full gate before it
+  reports: every candidate point the sample left to our decoder is
+  re-encoded and decoded by both standard decoders (no re-scoring;
+  `cbr.Bench.confirm`), so the adoption evidence has passed them on every
+  stream.
 - **Fixed QP grids:** `tune.measure_curve(..., fixed_grid=True)` measures
   exactly the given quantizers; `tune.measure_fixed_grid` validates a frozen
   candidate on explicit per-clip grids (see the docstrings).

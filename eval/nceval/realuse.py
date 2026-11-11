@@ -21,16 +21,28 @@ curves are measured once per anchor build. The terms and the objective are
 nceval.jreal; docs/PROCEDURES.md ("Adoption rule: J_real") is the spec.
 
     # candidate vs baseline (nceval.screen's default mode calls this)
-    python3 -m nceval.screen --codec h264 --binary BIN --param a.b=1 [--dcpu PCT]
+    python3 -m nceval.screen --codec h264 --binary BIN --param a.b=1 [--dcpu PCT] \
+        [--clips adopt|train|val|a,b]
     # the J_real scoreboard: one row per run keeps each run under 30 min
     python3 -m nceval.realuse board --binary BIN --rows nanocodec-h264 [--phase anchors]
 
 Staging is nceval.screen's (proxy-4 at 60 frames on the outer three
 targets, proxy-6, the 18-clip TRAIN proxy; VAL: val-proxy-5, then all
-natural VAL clips). Its sigmas are the fixed-QP ones, PROVISIONAL for J_real
-until `--all-stages` screens in screen-cache/history-real.jsonl re-derive
-them (nceval.screen.calibrated_plan). Any run over budget splits into
+natural VAL clips). The default screen, `--clips adopt`, runs a TRAIN and a
+VAL track side by side (proxy-6 and val-proxy-5 in one worker pool, each
+going on to its whole set only when ambiguous); a stage stops as soon as
+WORSE is certain (nceval.earlystop) and a WORSE track stops the other. Its
+sigmas are the fixed-QP ones, PROVISIONAL for J_real until `--all-stages`
+screens in screen-cache/history-real.jsonl re-derive them
+(nceval.screen.calibrated_plan). Any run over budget splits into
 class-balanced parts; only uncached points are priced.
+
+Screens gate by sample (nceval.gatepolicy: our decoder on every point, the
+standard decoders on two rungs of each curve); a candidate a screen passes
+(BETTER or NEUTRAL) is then confirmed under the full gate (cbr.Bench.confirm:
+every remaining point re-encoded and decoded by both standard decoders), so
+adoption evidence has passed them on every stream. Boards and charts gate
+every point in full.
 """
 
 from __future__ import annotations
@@ -40,8 +52,10 @@ import datetime
 import json
 import math
 import sys
+from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import jreal
@@ -52,6 +66,7 @@ from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_
                   curve_points, overshoot)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import replay_buffer
+from .earlystop import StageScope, certain_worse
 from .framepipe import ProcessFailed
 from .framestats import probe_frames, with_held_frames
 from .clips import Clip, load_clipset
@@ -99,6 +114,8 @@ class Runner:
         #: a width that is not a multiple of 8), per family: listed on the
         #: board, never silently dropped. Conformance failures still stop the run.
         self.refused: dict[str, set[str]] = {}
+        #: Every point measured (or found cached) so far, for `confirm`.
+        self.measured: list[tuple[Bench, Point]] = []
 
     def bench(self, frames: int, intra: int = DEFAULT_INTRA_PERIOD) -> Bench:
         if (frames, intra) not in self._benches:
@@ -131,29 +148,104 @@ class Runner:
     def measure(self, label: str, families: list[Family], clips: list[Clip], frames: int,
                 indices: tuple[int, ...] | None = None,
                 key_seconds: float | None = None, budgeted: bool = True,
-                ladder: Callable[[Clip], list[int]] | None = None) -> dict:
+                ladder: Callable[[Clip], list[int]] | None = None,
+                on_clip: ClipCallback | None = None) -> dict:
         """{(family, clip): [point terms]}, run in class-balanced parts if over budget.
 
         `key_seconds` sets a key period (default: one key, DEFAULT_INTRA_PERIOD).
         `budgeted` False skips the wall-time check and split: a tune trial is
         one unit of a study whose slices are bounded by `tune --timeout`.
+        `on_clip(clip, curves)` is called as each clip's last point arrives
+        (clips are measured in the order given); a reason it returns cancels
+        the points not yet started, which are then missing from the curves.
         """
         jobs = self.points(families, clips, frames, indices, key_seconds, ladder)
         minutes = estimate_minutes(self.price(jobs)) if budgeted else 0.0
         if len(clips) > 1 and minutes > MAX_MINUTES:
             count = min(len(clips), math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
             curves: dict = {}
+            stopped = None
+
+            def note_stop(clip: str, clip_curves: dict) -> str | None:
+                nonlocal stopped
+                stopped = on_clip(clip, clip_curves) if on_clip else None
+                return stopped
             for index, part in enumerate(balanced_parts(clips, count), 1):
+                if stopped:
+                    break
                 print(f"{label}: part {index}/{count} ({len(part)} clips)", flush=True)
                 curves.update(self.measure(label, families, part, frames, indices,
-                                           key_seconds, ladder=ladder))
+                                           key_seconds, ladder=ladder, on_clip=note_stop))
             return curves
         if budgeted:
             check_budget(f"{label} ({len(clips)} clips, {len(jobs)} points)", self.price(jobs),
                          "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+        return self.curves(jobs, self.run_jobs(jobs, [on_clip] if on_clip else None))
+
+    def measure_together(self, families: list[Family],
+                         requests: list[StageRequest]) -> list[dict]:
+        """Several stages' curves (as `measure`), measured concurrently in one pool.
+
+        A screen's TRAIN and VAL stages are independent: measured side by side
+        the workers stay busy across both, rather than idling at the tail of
+        the first. A reason from any request's `on_clip` cancels every
+        request's points not yet started. If all of them together do not fit
+        the budget, they run one after another (each splitting into parts).
+        """
+        jobs = [self.points(families, r.clips, r.frames, r.indices) for r in requests]
+        flat = [job for request_jobs in jobs for job in request_jobs]
+        cost = self.price(flat)
+        if estimate_minutes(cost) > MAX_MINUTES:
+            return [self.measure(r.label, families, r.clips, r.frames, r.indices,
+                                 on_clip=r.on_clip) for r in requests]
+        labels = " + ".join(r.label for r in requests)
+        check_budget(f"{labels} ({len(flat)} points)", cost,
+                     "fewer --clips, --frames 60, or the staged screen", self.over_budget)
+        offsets = [sum(len(j) for j in jobs[:i]) for i in range(len(jobs) + 1)]
+        results = self.run_jobs(flat, [r.on_clip for r in requests], offsets)
+        return [self.curves(jobs[i], results[offsets[i]:offsets[i + 1]])
+                for i in range(len(requests))]
+
+    def run_jobs(self, jobs: list[tuple[Bench, Point]],
+                 callbacks: list[ClipCallback | None] | None = None,
+                 offsets: list[int] | None = None) -> list[dict | None]:
+        """Measure `jobs` in the pool; results in job order (None: refused or cancelled).
+
+        `offsets` cut `jobs` into groups (one per callback; default one
+        group). As a group's clip gets its last point, the group's callback
+        sees that clip's curves; a returned reason cancels every point not
+        yet started.
+        """
+        offsets = offsets or [0, len(jobs)]
+        group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
+        key = lambda index: (group(index), jobs[index][1].clip.name)
+        open_points = Counter(key(i) for i in range(len(jobs)))
+        results: list[dict | None] = [None] * len(jobs)
+        stopped = False
         with ThreadPoolExecutor(self.workers) as pool:
-            results = list(pool.map(self._measure_one, jobs))
-        curves = {(f.name, c.name): [] for f in families for c in clips}
+            futures = {pool.submit(self._measure_one, job): i for i, job in enumerate(jobs)}
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue
+                index = futures[future]
+                results[index] = future.result()
+                done = key(index)
+                open_points[done] -= 1
+                callback = callbacks[done[0]] if callbacks else None
+                if stopped or open_points[done] or callback is None:
+                    continue
+                members = [i for i in range(len(jobs)) if key(i) == done]
+                reason = callback(done[1], self.curves([jobs[i] for i in members],
+                                                       [results[i] for i in members]))
+                if reason:
+                    stopped = True
+                    for pending in futures:
+                        pending.cancel()
+        return results
+
+    def curves(self, jobs: list[tuple[Bench, Point]], results: list[dict | None]) -> dict:
+        """{(family, clip): [point terms in job order]}; missing points are left out."""
+        curves: dict = {(p.family.name, p.clip.name): [] for _, p in jobs}
         for (_, point), result in zip(jobs, results):
             if result is None:
                 continue
@@ -164,11 +256,24 @@ class Runner:
                     f"{point.clip.name}@{point.kbps}")
         return curves
 
+    def confirm(self, family: Family) -> int:
+        """Give every sample-gated point of `family` measured so far the full gate.
+
+        The adoption confirmation (CLAUDE.md "Testing": adopted changes pass
+        both standard decoders on every stream): cbr.Bench.confirm re-encodes
+        and decodes each point the sample gate left to our own decoder.
+        Returns how many points it confirmed.
+        """
+        jobs = [(bench, replace(point, standard=True)) for bench, point in self.measured
+                if point.family == family and not point.standard]
+        with ThreadPoolExecutor(self.workers) as pool:
+            list(pool.map(lambda job: job[0].confirm(job[1]), jobs))
+        return len(jobs)
 
     def _measure_one(self, job: tuple[Bench, Point]) -> dict | None:
         bench, point = job
         try:
-            return bench.measure(point)
+            result = bench.measure(point)
         except ProcessFailed as refusal:
             if not point.family.own:
                 raise
@@ -176,6 +281,23 @@ class Runner:
             self.refused.setdefault(point.family.name, set()).add(
                 f"{point.clip.name}@{point.kbps}: {reason}")
             return None
+        self.measured.append(job)
+        return result
+
+
+#: Called as a clip's last point arrives: (clip name, its curves) -> a reason
+#: to stop measuring, or None.
+ClipCallback = Callable[[str, dict], "str | None"]
+
+
+@dataclass(frozen=True)
+class StageRequest:
+    """One stage to measure alongside others (Runner.measure_together)."""
+    label: str
+    clips: list[Clip]  # measured in this order
+    frames: int
+    indices: tuple[int, ...] | None
+    on_clip: ClipCallback | None = None
 
 
 #: Average-rate overshoot every window may show, before the buffer allowance.
@@ -319,8 +441,122 @@ def screen_clips(spec: str, paths: Paths) -> list[Clip]:
 
 # --- the screen (candidate vs baseline) -----------------------------------------------
 
+#: `--clips adopt` (the default): the adoption stages (PROCEDURES: proxy-6,
+#: then VAL-proxy-5) as two tracks measured side by side, each going on to
+#: its whole set (the 18-clip TRAIN proxy, all natural VAL clips) only if its
+#: proxy is ambiguous. `--clips train` / `val` run one track, `train` from
+#: the 60-frame proxy-4.
+TRACK_PLANS = {"train": STAGES, "val": VAL_STAGES}
+ADOPT_PLANS = {"train": tuple(s for s in STAGES if s.name != "proxy-4"), "val": VAL_STAGES}
+ADOPT = "adopt"
+UNSTAGED = Stage("all", None, ALL_FOUR, 0.0)
+
+
+@dataclass
+class Track:
+    """One clip set of a screen and its stages (None: one unstaged stage)."""
+    name: str
+    clips: list[Clip]
+    plan: tuple[Stage, ...] | None
+    stages: list[dict]
+
+    @property
+    def decision(self) -> str | None:
+        return self.stages[-1]["decision"] if self.stages else None
+
+
+def screen_tracks(spec: str, paths: Paths, staged: bool) -> list[Track]:
+    if spec == ADOPT:
+        if not staged:
+            raise SystemExit("--clips adopt is staged; give train or val with --no-staged")
+        return [Track(name, screen_clips(name, paths), plan, [])
+                for name, plan in ADOPT_PLANS.items()]
+    plan = TRACK_PLANS.get(spec) if staged else None
+    return [Track(spec, screen_clips(spec, paths), plan, [])]
+
+
+class StageWatch:
+    """A stage's per-clip comparison, filled as each clip completes, and its
+    early stop (nceval.earlystop: a WORSE verdict already certain)."""
+
+    def __init__(self, stage: Stage, clips: list[Clip], indices: tuple[int, ...] | None,
+                 families: tuple[Family, Family], cpu: tuple[float | None, float],
+                 early_stop: bool):
+        self.stage, self.families, self.cpu = stage, families, cpu
+        self.clips = {c.name: c for c in clips}
+        self.scope = StageScope({c.name: c.content_class for c in clips},
+                                {c.name: len(clip_targets(c, LADDER_KBPS, indices))
+                                 for c in clips})
+        self.early_stop = early_stop
+        self.rows: dict[str, dict] = {}
+        self.reason: str | None = None
+
+    def ordered_clips(self) -> list[Clip]:
+        return [self.clips[name] for name in self.scope.order()]
+
+    def on_clip(self, clip: str, curves: dict) -> str | None:
+        anchor, test = self.families
+        self.rows.update(compare(curves, anchor.name, test.name, [self.clips[clip]],
+                                 paired=True))
+        if self.early_stop and self.reason is None and len(self.rows) < len(self.clips):
+            dcpu, k_cpu = self.cpu
+            self.reason = certain_worse(self.rows, self.scope, self.stage.sigma, dcpu, k_cpu)
+        return self.reason
+
+
+def run_step(runner: Runner, families: tuple[Family, Family], steps: list[tuple[Track, Stage]],
+             frames_arg: int, staged: bool, args: argparse.Namespace) -> None:
+    """Measure one stage of each track side by side and decide each."""
+    watches, requests = [], []
+    for track, stage in steps:
+        chosen = [c for c in track.clips if stage.clips is None or c.name in stage.clips]
+        frames = min(frames_arg, stage.frames or frames_arg)
+        indices = stage.qp_indices if staged else None
+        watch = StageWatch(stage, chosen, indices, families, (args.dcpu, args.k),
+                           early_stop=not args.all_stages)
+        watches.append((track, watch, frames))
+        requests.append(StageRequest(f"real-use {track.name} stage {stage.name}",
+                                     watch.ordered_clips(), frames, indices, watch.on_clip))
+    runner.measure_together(list(families), requests)
+    stopper = next((f"{track.name} {w.stage.name}: {w.reason}"
+                    for track, w, _ in watches if w.reason), None)
+    for track, watch, frames in watches:
+        summary = jreal.summarise(watch.rows)
+        verdict = jreal.objective(summary, args.dcpu, watch.stage.sigma, args.k)
+        complete = len(watch.rows) == len(watch.clips)
+        if watch.reason:
+            verdict["decision"] = "worse"
+        elif not complete:
+            verdict["decision"] = "cancelled"  # another track's stage was decided WORSE
+        stage = {"stage": watch.stage.name, "track": track.name, "sigma": watch.stage.sigma,
+                 "frames": frames, "decision": verdict["decision"], "verdict": verdict,
+                 "per_clip": watch.rows, "summary": summary}
+        if not complete:
+            stage["stopped_early"] = watch.reason or f"cancelled ({stopper})"
+        track.stages.append(stage)
+        print(format_stage(stage), flush=True)
+
+
+def combined_decision(decisions: list[str]) -> str:
+    """One verdict over the tracks: any WORSE rejects; BETTER needs every track."""
+    if "worse" in decisions:
+        return "worse"
+    if all(d == "better" for d in decisions):
+        return "better"
+    return "ambiguous" if "ambiguous" in decisions else "neutral"
+
+
 def screen(args: argparse.Namespace) -> dict:
-    """Candidate vs anchor build, both in CBR on the ladder, staged, decided by J_real."""
+    """Candidate vs anchor build, both in CBR on the ladder, staged, decided by J_real.
+
+    Tracks (`--clips adopt`: TRAIN and VAL) run their stages side by side; a
+    stage stops as soon as its WORSE verdict is certain (nceval.earlystop),
+    and a WORSE track stops the others. Points are sample-gated
+    (nceval.gatepolicy) unless --gate full; a candidate the screen passes
+    (BETTER or NEUTRAL) then gets the full gate on every point it was judged
+    on (Runner.confirm), so adoption evidence always passed both standard
+    decoders.
+    """
     paths = load_paths()
     codec = Codec(args.codec)
     binary = Path(args.binary).resolve()
@@ -333,40 +569,51 @@ def screen(args: argparse.Namespace) -> dict:
         raise SystemExit("candidate and anchor are identical")
     if args.frames == "full":
         raise SystemExit("real-use screens take a frame count (e.g. --frames 150)")
-    gate = GatePolicy(args.gate or (GatePolicy.FULL.value if args.clips == "val"
-                                    else GatePolicy.SAMPLE.value))
+    gate = GatePolicy(args.gate or GatePolicy.SAMPLE.value)
     runner = Runner(paths, gate, args.workers, args.over_budget)
-    clips = screen_clips(args.clips, paths)
-    plan = {"train": STAGES, "val": VAL_STAGES}.get(args.clips) if args.staged else None
-    if plan:
-        plan, note = calibrated_plan(args.clips, plan, history_path(), STAGE_TERMS)
-        print(f"stages (real-use CBR ladder, J_real): {note}", flush=True)
-    stages = []
-    for stage in plan or (Stage("all", None, ALL_FOUR, 0.0),):
-        chosen = [c for c in clips if stage.clips is None or c.name in stage.clips]
-        frames = min(int(args.frames), stage.frames or int(args.frames))
-        indices = stage.qp_indices if plan else None
-        curves = runner.measure(f"real-use stage {stage.name}", [anchor, test], chosen, frames,
-                                indices)
-        per_clip = compare(curves, anchor.name, test.name, chosen, paired=True)
-        summary = jreal.summarise(per_clip)
-        verdict = jreal.objective(summary, args.dcpu, stage.sigma, args.k)
-        stages.append({"stage": stage.name, "sigma": stage.sigma, "frames": frames,
-                       "decision": verdict["decision"], "verdict": verdict,
-                       "per_clip": per_clip, "summary": summary})
-        print(format_stage(stages[-1]), flush=True)
-        if verdict["decision"] in ("better", "worse") and not args.all_stages:
+    tracks = screen_tracks(args.clips, paths, args.staged)
+    for track in tracks:
+        if track.plan:
+            track.plan, note = calibrated_plan(track.name, track.plan, history_path(),
+                                               STAGE_TERMS)
+            print(f"{track.name} stages (real-use CBR ladder, J_real): {note}", flush=True)
+    step = 0
+    while True:
+        # A track goes on while its proxy is ambiguous (with --all-stages: always).
+        open_tracks = [t for t in tracks if step < len(t.plan or (None,)) and
+                       (args.all_stages or t.decision in (None, "ambiguous"))]
+        if not open_tracks:
             break
-    if stages[-1]["decision"] in ("better", "neutral"):
-        recheck_with_periodic_keys(runner, anchor, test, clips, int(args.frames), stages[-1],
-                                   (args.dcpu, args.k))
-    if plan:
-        record_history(args.clips, codec, stages)
+        run_step(runner, (anchor, test),
+                 [(t, (t.plan or (UNSTAGED,))[step]) for t in open_tracks],
+                 int(args.frames), args.staged, args)
+        step += 1
+        if any(t.decision == "worse" for t in tracks) and not args.all_stages:
+            break
+    for track in tracks:
+        if track.decision in ("better", "neutral"):
+            recheck_with_periodic_keys(runner, anchor, test, track.clips, int(args.frames),
+                                       track.stages[-1], (args.dcpu, args.k))
+    decision = combined_decision([t.decision for t in tracks])
+    confirmed = 0
+    if decision in ("better", "neutral") and gate is GatePolicy.SAMPLE:
+        confirmed = runner.confirm(test)
+        print(f"full gate: {confirmed} sample-gated candidate points re-encoded and decoded "
+              "by both standard decoders: all bit-exact", flush=True)
+    for track in tracks:
+        complete = [s for s in track.stages if "stopped_early" not in s]
+        if track.plan and complete:
+            record_history(track.name, codec, complete)
+    if len(tracks) > 1:
+        print("tracks: " + ", ".join(f"{t.name} {t.decision.upper()}" for t in tracks)
+              + f" -> decision {decision.upper()}", flush=True)
     return {"mode": "real", "codec": codec.value, "binary": str(binary), "params": args.param,
             "anchor_binary": str(anchor_binary), "anchor_params": args.anchor_param,
             "clips": args.clips, "frames": args.frames, "gate": gate.value,
-            "ladder_kbps": LADDER_KBPS, "staged": plan is not None,
-            "decision": stages[-1]["decision"], "stages": stages}
+            "confirmed_points": confirmed, "ladder_kbps": LADDER_KBPS,
+            "staged": any(t.plan for t in tracks), "decision": decision,
+            "tracks": {t.name: t.decision for t in tracks},
+            "stages": [s for t in tracks for s in t.stages]}
 
 
 def recheck_with_periodic_keys(runner: Runner, anchor: Family, test: Family,

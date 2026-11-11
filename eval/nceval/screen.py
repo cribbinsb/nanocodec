@@ -4,7 +4,10 @@ Two modes (`--mode`):
 
   real  (default) real-use rate control: both builds in CBR on a target
         ladder, achieved-rate curves, decided by J_real (nceval.realuse,
-        nceval.jreal; docs/PROCEDURES.md "Adoption rule: J_real").
+        nceval.jreal; docs/PROCEDURES.md "Adoption rule: J_real"). Its
+        default `--clips adopt` measures proxy-6 and val-proxy-5 side by
+        side, stops a stage once WORSE is certain (nceval.earlystop), and
+        confirms a passing candidate under the full gate.
   cqp   the FIXED-QP PROXY described below: fast, but it credits temporal
         QP cadence that real rate control does not, measures only PSNR-YUV
         and VMAF v1, and the full curve rather than the low-rate region.
@@ -378,8 +381,10 @@ def main() -> None:
     p.add_argument("--param", action="append", default=[], help="candidate name=value")
     p.add_argument("--anchor-binary", help="anchor binary (default: the candidate binary)")
     p.add_argument("--anchor-param", action="append", default=[], help="anchor name=value")
-    p.add_argument("--clips", default="train",
-                   help="train (class-balanced proxy), val, or comma-separated TRAIN/VAL names")
+    p.add_argument("--clips",
+                   help="adopt (real mode's default: proxy-6 and val-proxy-5 side by side), "
+                        "train (class-balanced proxy; cqp mode's default), val, or "
+                        "comma-separated TRAIN/VAL names")
     p.add_argument("--no-staged", dest="staged", action="store_false",
                    help="measure every clip at once instead of the staged TRAIN/VAL screen")
     p.add_argument("--all-stages", action="store_true",
@@ -387,7 +392,9 @@ def main() -> None:
     p.add_argument("--frames", default=str(tune.PROXY_FRAMES), help="frames per clip, or 'full'")
     p.add_argument("--qps", help="fixed quantizer grid (default: 4 QPs calibrated per clip)")
     p.add_argument("--gate", choices=[g.value for g in GatePolicy],
-                   help="default: full for --clips val (confirmation), sample otherwise")
+                   help="real mode: sample (default; a passing candidate is then confirmed "
+                        "under the full gate) or full; cqp mode: full for --clips val, "
+                        "sample otherwise")
     p.add_argument("--workers", type=int, default=MAX_WORKERS)
     p.add_argument("--over-budget", action="store_true",
                    help="run even if estimated over the 30-min limit (logged)")
@@ -408,9 +415,11 @@ def main() -> None:
     try:
         if args.mode == "real":
             from . import realuse  # realuse builds on this module's stages
+            args.clips = args.clips or realuse.ADOPT
             result = realuse.screen(args)
         else:
             print("mode: FIXED-QP PROXY (not adoption evidence; see --mode real)", flush=True)
+            args.clips = args.clips or "train"
             result = {"mode": "cqp-proxy", **screen(args)}
     except OverBudget as refusal:
         write({"status": "refused", "reason": str(refusal)})

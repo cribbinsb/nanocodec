@@ -3,20 +3,22 @@
 Two policies (CLAUDE.md "Testing"):
 
   full    every stream goes through both standard decoders (plus our own
-          decoder when given). Required for adoption and reporting runs:
-          `nceval sweep`, VAL, presets.
-  sample  screens. Our own decoder hash-checks every point against the
-          encoder's reconstruction; the standard decoders run on a sample:
-          the first point of each curve and one rotating quantizer, chosen
-          per (binary, parameters, clip). A new parameter set is a new
-          combination, so any parameter that changes which syntax is used
-          is standard-decoded on its first point of every curve.
+          decoder when given). Required for reporting runs: `nceval sweep`,
+          boards, charts, presets; a screen passing a candidate confirms it
+          under this gate (nceval.realuse.screen, cbr.Bench.confirm).
+  sample  screens, TRAIN and VAL. Our own decoder hash-checks every point
+          against the encoder's reconstruction; the standard decoders run
+          on a sample: the first point of each curve and one rotating
+          quantizer, chosen per (binary, parameters, clip). A new
+          parameter set is a new combination, so any parameter that changes
+          which syntax is used is standard-decoded on its first point of
+          every curve.
 
 Independently of the policy, a stream whose exact bytes already passed both
 standard decoders is not decoded by them again: `VerifiedStreams` keeps the
-per-frame hashes (yuv.FRAME_HASH) of every fully verified stream, keyed by the SHA-256 of the
-bitstream, its codec and geometry, and the identity of the standard decoder
-binaries. A cache hit is compared with the reconstruction like a decode.
+per-frame hashes (yuv.FRAME_HASH) of every fully verified stream, keyed by
+the SHA-256 of the bitstream, its codec and geometry, and the identity of the
+standard decoder binaries. A cache hit is compared with the reconstruction like a decode.
 
 Every GateResult records its `level`, stored with the point's results:
 `full`, `cached-verified` or `own-decoder` (standard decoders sampled out).

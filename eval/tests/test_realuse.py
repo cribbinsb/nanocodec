@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,15 +31,18 @@ def make_clips(tmp_path):
 
 
 class FakeMeasure:
-    """Achieved rate = target * factor(family); PSNR rises 3 dB per doubling."""
+    """Achieved rate = target * factor((family, clip) or family); PSNR rises 3 dB per doubling."""
 
-    def __init__(self, factors, flicker=None):
+    def __init__(self, factors, flicker=None, seconds=0.0):
         self.factors, self.flicker, self.calls = factors, flicker or {}, []
+        self.seconds = seconds  # per point, so a stop can overtake the pool
 
     def __call__(self, bench, point):
+        time.sleep(self.seconds)
         self.calls.append((point.family.name, point.clip.name, point.kbps, bench.frames,
                            bench.intra))
-        kbps = point.kbps * self.factors.get(point.family.name, 1.0)
+        kbps = point.kbps * self.factors.get((point.family.name, point.clip.name),
+                                             self.factors.get(point.family.name, 1.0))
         q = 30 + 3 * math.log2(point.kbps / 100)
         step = self.flicker.get(point.family.name, 0.3)
         # slow pumping: alternate flicker windows `step` dB apart
@@ -71,8 +75,12 @@ def run(tmp_path, measure, **changes):
                 anchor_binary=None, anchor_param=[], clips="train", staged=True, frames="150",
                 gate="sample", workers=2, over_budget=False, all_stages=False, dcpu=None, k=jreal.K_CPU)
     args.update(changes)
-    with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure):
-        return realuse.screen(argparse.Namespace(**args))
+    with patch.object(cbr.Bench, "measure", autospec=True, side_effect=measure), \
+         patch.object(cbr.Bench, "confirm", autospec=True) as confirm:
+        result = realuse.screen(argparse.Namespace(**args))
+    measure.confirmed = [(c.args[1].family.name, c.args[1].clip.name, c.args[1].kbps,
+                          c.args[1].standard) for c in confirm.call_args_list]
+    return result
 
 
 def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
@@ -90,6 +98,50 @@ def test_clear_win_stops_at_proxy_4_on_three_targets_and_60_frames(world):
     assert {i for *_, i in periodic} == {60} and len(periodic) == 3 * 2 * 2  # 3 classes
     assert result["stages"][0]["summary"]["d_periodic_pulse_psnr_y"]["scored"] == 3
     assert result["stages"][0]["verdict"]["j_real"] == pytest.approx(-15.0, abs=0.5)
+
+
+def test_adopt_screens_proxy_6_and_val_proxy_5_together_and_confirms_a_win(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
+    result = run(world, fake, clips="adopt")
+    assert [(s["track"], s["stage"]) for s in result["stages"]] == [("train", "proxy-6"),
+                                                                     ("val", "val-proxy-5")]
+    assert result["tracks"] == {"train": "better", "val": "better"}
+    assert result["decision"] == "better"
+    main = {c for _, c, _, _, intra in fake.calls if intra == cbr.DEFAULT_INTRA_PERIOD}
+    assert main == set(stages.PROXY_6) | set(stages.VAL_PROXY)
+    # every candidate point the sample gate left to our decoder gets the full gate
+    assert fake.confirmed and len(set(fake.confirmed)) == len(fake.confirmed)
+    assert {(f, standard) for f, _, _, standard in fake.confirmed} == {
+        ("nanocodec-h264@candidate", True)}
+    assert result["confirmed_points"] == len(fake.confirmed)
+
+
+def test_a_full_gate_screen_needs_no_confirmation(world):
+    fake = FakeMeasure({"nanocodec-h264@candidate": 0.85})
+    result = run(world, fake, clips="adopt", gate="full")
+    assert result["decision"] == "better" and fake.confirmed == []
+
+
+def test_a_certain_class_loss_stops_the_stage_and_cancels_the_other_track(world):
+    fake = FakeMeasure({("nanocodec-h264@candidate", "bodycam_antare_0815"): 1.5}, seconds=0.02)
+    result = run(world, fake, clips="adopt", workers=1)
+    train, val = result["stages"]
+    assert result["decision"] == "worse" and train["decision"] == "worse"
+    assert "class bodycam" in train["stopped_early"]
+    assert list(train["per_clip"]) == ["bodycam_antare_0815"]  # the first clip settles it
+    assert val["decision"] == "cancelled" and val["per_clip"] == {}
+    # measured first (single-clip classes first); at most the point in flight follows
+    assert [c for _, c, *_ in fake.calls[:8]] == ["bodycam_antare_0815"] * 8
+    assert len(fake.calls) <= 9
+    assert fake.confirmed == []
+
+
+def test_all_stages_never_stops_early(world):
+    fake = FakeMeasure({("nanocodec-h264@candidate", "bodycam_antare_0815"): 1.5})
+    result = run(world, fake, clips="adopt", workers=1, all_stages=True)
+    assert [(s["track"], s["stage"]) for s in result["stages"]] == [
+        ("train", "proxy-6"), ("train", "train"), ("val", "val-proxy-5"), ("val", "val")]
+    assert not any("stopped_early" in s for s in result["stages"])
 
 
 def test_mean_gain_with_more_flicker_is_rejected_on_the_whole_set(world):

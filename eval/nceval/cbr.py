@@ -414,6 +414,43 @@ class Bench:
         result["gate_level"] = gate.level
         return result
 
+    def confirm(self, point: Point) -> None:
+        """Give a sample-gated point of our encoder the full gate, without re-scoring it.
+
+        The adoption confirmation of a screen (nceval.realuse.screen): the
+        point is encoded again, its reconstruction hashed, and the stream
+        decoded by both standard decoders and ours; its packet sizes must
+        equal the measured stream's (our encoder is deterministic), so the
+        decodes check the stream that was scored. Its stored gate level
+        becomes `full`. About a third of a measurement's CPU: no metrics.
+        """
+        result_path = self.result_path(point)
+        with entry_lock(result_path):
+            stored = read_json(result_path)
+            if stored is None:
+                raise RuntimeError(f"{point.clip.name} {point.label}: not measured")
+            if stored.get("gate_level") != GateLevel.OWN_DECODER:
+                return
+            check_disk(self.paths.work)
+            family, clip = point.family, point.clip
+            spec = StreamSpec(clip.metric_reference, YuvFormat(clip.width, clip.height),
+                              self.frames, clip.fps, self.paths)
+            with sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
+                    sibling_temp(result_path, ".rate.csv") as rate_csv:
+                rate_log = rate_csv if point.kbps else None  # the measured command line
+                outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log),
+                                    stream, family.codec, spec, self.paths,
+                                    own_decoder=family.tool, standard=True)
+                if not outcome.gate.passed:
+                    raise RuntimeError(f"conformance failed: {family.name} {clip.name} "
+                                       f"{point.label}: {outcome.gate.reason}")
+                sizes = [f.bytes * 8 for f in probe_frames(stream, self.paths)]
+            if sizes != stored["frame_bits"]:
+                raise RuntimeError(f"{family.name} {clip.name} {point.label}: the re-encode "
+                                   "differs from the measured stream (non-deterministic encoder)")
+            stored["gate_level"] = outcome.gate.level
+            write_atomic(result_path, json.dumps(stored, indent=1))
+
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
         if len(sizes) != self.frames:
             raise RuntimeError(f"{point.family.name} {point.clip.name}: ffprobe saw "
