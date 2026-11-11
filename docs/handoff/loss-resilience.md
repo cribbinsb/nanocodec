@@ -6,7 +6,9 @@ mechanisms (`docs/ARCHITECTURE.md` §6: no slices, a frame arrives whole or
 not at all, temporal layers, LTR + feedback, key on request) and fix what
 is broken. Worktree `~/nanocodec-data/worktrees/loss-sim`, target dir
 `~/nanocodec-data/targets/loss-sim`, results
-`~/nanocodec-data/work/losssim/{matrix,ltr,startup}.jsonl`.
+`~/nanocodec-data/work/losssim/{matrix,ltr,startup,keycap}.jsonl` and
+`checks.json` (binaries: matrix `targets/loss-sim`, the rest
+`work/losssim/bin-dev`; both at this branch's code).
 
 ## The simulator
 
@@ -16,6 +18,7 @@ python3 -m nceval.losssim run --codec h264 [--preset default|fast] [--clips a,b]
     [--ltr 15] [--layers 1|2|3] [--rtx 3] [--seed 1] [--frames 150]
     [--receiver transport|bitstream] [--param name=value]... [--no-metrics]
 python3 -m nceval.losssim matrix | ltr | startup     (studies, resumable)
+python3 -m nceval.losssim checks [--codecs a,b]      (mechanism checks (a)-(e))
 python3 -m nceval.losssim table matrix|ltr|startup   (Markdown tables)
 ```
 
@@ -199,9 +202,25 @@ frozen / 5.9 keys; LTR on 33.20 / 68.9 / 9.8% / 2.4 keys + 4.1 recovery
 frames. Flat at the same settings: 32.51 / 65.6 / 9.5% and 33.28 / 69.6 /
 9.5%.
 
-Packets per frame at 600 kbps 720p (matrix): inter frames 2.2-2.3 packets
-on average (p95 5-6, max 22-47), keys 20-24 (max 36-53); first keys 36-44
-kB. Start-up study rates below.
+Packets per frame (Default, uncapped keys; 720p30 reference rates scaled
+to each clip; matrix and start-up runs):
+
+| codec | kbps | inter mean / median / p95 / max | key mean / max | first key kB |
+|---|---|---|---|---|
+| h264 | 350 | 1.66 / 1.0 / 4.2 / 27 | 18.6 / 31 | 22.8 |
+| h264 | 600 | 2.27 / 1.3 / 6.1 / 33 | 24.4 / 44 | 37.3 |
+| h264 | 1000 | 3.44 / 1.8 / 10.7 / 52 | 41.9 / 79 | 56.9 |
+| hevc | 350 | 1.72 / 1.0 / 4.6 / 31 | 18.3 / 31 | 22.6 |
+| hevc | 600 | 2.32 / 1.6 / 5.9 / 47 | 20.4 / 35 | 36.1 |
+| hevc | 1000 | 3.78 / 2.4 / 11.8 / 71 | 41.8 / 54 | 55.6 |
+| av1 | 350 | 1.63 / 1.3 / 3.5 / 21 | 19.4 / 28 | 24.6 |
+| av1 | 600 | 2.27 / 1.7 / 5.1 / 34 | 23.1 / 42 | 39.8 |
+| av1 | 1000 | 3.72 / 2.8 / 10.5 / 30 | 46.2 / 64 | 61.8 |
+| vp9 | 600 | 2.25 / 1.7 / 5.2 / 27 | 22.5 / 45 | 41.9 |
+| av2 | 600 | 2.23 / 1.6 / 5.6 / 44 | 23.7 / 48 | 43.9 |
+
+At 350 kbps the median inter frame is one packet; at 1 Mbps two to three.
+Keys are 10-20x an inter frame: 20 packets at 350 kbps, 40-50 at 1 Mbps.
 
 What it says:
 
@@ -251,4 +270,111 @@ quality fell: at 0.1, PSNR-YUV −0.2..−0.6 dB, VMAF −1.7..−4.1 (the viewe
 watches the coarse key and its refinement); at 0.2 about half that. It
 saves 15-35 kbps, which nothing spent. Removed again.
 
-RESULTS
+## Start-up through loss (`python3 -m nceval.losssim startup`, 1368 runs)
+
+The first key must arrive whole, and every retry is another big key. H.264,
+HEVC, AV1 Default; 3 clips × 4 seeds per row (36 runs); 60 frames (2.5 s
+at 24 fps); 50 ms one-way delay (RTT 100 ms), feedback lost at the forward
+rate; LTR 15 (no acknowledged LTR at start, so every repair is a key);
+PSNR-only scoring. "First good picture": PSNR-Y within 2 dB of the run's
+settled level. Arms (all standard, no custom syntax):
+
+- **baseline**: today's start (first key with its 2.5x boost);
+- **keycap0.25 / keycap0.1** (a): every key, the first and those answering
+  a loss, at most 0.25 / 0.1 of the 1 s buffer (`rate.key_cap_buffer`,
+  `rate.first_key_boost_scale=1`); quality then rises through the P
+  frames (the startup cadence);
+- **rtx** (c): NACK + RTX in the transport, up to 3 rounds of one RTT;
+- **keycap0.1+rtx**.
+
+| kbps | loss | start | key packets | first picture ms mean / p90 / max | first good picture ms mean / p90 | keys sent before it | PSNR-YUV, first 2.5 s |
+|---|---|---|---|---|---|---|---|
+| 350 | burst2 | baseline | 20 | 0 / 0 / 0 | 15 / 0 | 1.00 | 32.51 |
+| 350 | burst2 | keycap0.25 | 9 | 0 / 0 / 0 | 114 / 334 | 1.00 | 31.82 |
+| 350 | burst2 | keycap0.1 | 4 | 0 / 0 / 0 | 115 / 334 | 1.00 | 31.44 |
+| 350 | burst2 | rtx | 20 | 0 / 0 / 0 | 10 / 0 | 1.00 | 32.62 |
+| 350 | burst2 | keycap0.1+rtx | 4 | 0 / 0 / 0 | 115 / 334 | 1.00 | 31.51 |
+| 350 | burst5 | baseline | 20 | 21 / 125 / 125 | 36 / 125 | 1.17 | 31.64 |
+| 350 | burst5 | keycap0.25 | 9 | 21 / 125 / 125 | 112 / 334 | 1.17 | 31.21 |
+| 350 | burst5 | keycap0.1 | 4 | 10 / 0 / 125 | 100 / 334 | 1.08 | 30.65 |
+| 350 | burst5 | rtx | 20 | 21 / 125 / 125 | 27 / 125 | 1.00 | 32.02 |
+| 350 | burst5 | keycap0.1+rtx | 4 | 10 / 0 / 125 | 125 / 334 | 1.00 | 31.02 |
+| 350 | burst10 | baseline | 20 | 109 / 125 / 1210 | 118 / 125 | 1.56 | 30.10 |
+| 350 | burst10 | keycap0.25 | 9 | 49 / 125 / 250 | 142 / 375 | 1.39 | 30.35 |
+| 350 | burst10 | keycap0.1 | 4 | 10 / 0 / 125 | 89 / 334 | 1.08 | 29.72 |
+| 350 | burst10 | rtx | 20 | 105 / 167 / 1293 | 120 / 167 | 1.06 | 30.39 |
+| 350 | burst10 | keycap0.1+rtx | 4 | 14 / 0 / 250 | 133 / 459 | 1.00 | 29.94 |
+| 1000 | burst2 | baseline | 49 | 18 / 100 / 200 | 18 / 100 | 1.17 | 35.24 |
+| 1000 | burst2 | keycap0.25 | 22 | 14 / 0 / 200 | 107 / 334 | 1.14 | 34.90 |
+| 1000 | burst2 | keycap0.1 | 10 | 0 / 0 / 0 | 126 / 334 | 1.00 | 34.40 |
+| 1000 | burst2 | rtx | 49 | 17 / 125 / 133 | 17 / 125 | 1.00 | 35.70 |
+| 1000 | burst2 | keycap0.1+rtx | 10 | 0 / 0 / 0 | 139 / 459 | 1.00 | 34.96 |
+| 1000 | burst5 | baseline | 49 | 92 / 250 / 501 | 113 / 250 | 1.78 | 33.40 |
+| 1000 | burst5 | keycap0.25 | 22 | 35 / 125 / 200 | 79 / 209 | 1.31 | 33.65 |
+| 1000 | burst5 | keycap0.1 | 10 | 21 / 125 / 125 | 110 / 250 | 1.17 | 33.01 |
+| 1000 | burst5 | rtx | 49 | 69 / 200 / 250 | 69 / 200 | 1.00 | 34.36 |
+| 1000 | burst5 | keycap0.1+rtx | 10 | 24 / 125 / 250 | 227 / 584 | 1.00 | 33.74 |
+| 1000 | burst10 | baseline | 49 | 291 / 501 / 1502 | 303 / 834 | 2.75 | 30.58 |
+| 1000 | burst10 | keycap0.25 | 22 | 111 / 250 / 834 | 186 / 375 | 1.81 | 31.72 |
+| 1000 | burst10 | keycap0.1 | 10 | 49 / 125 / 250 | 163 / 667 | 1.39 | 31.63 |
+| 1000 | burst10 | rtx | 49 | 187 / 333 / 792 | 218 / 333 | 1.06 | 31.84 |
+| 1000 | burst10 | keycap0.1+rtx | 10 | 81 / 417 / 417 | 236 / 667 | 1.00 | 31.42 |
+| 1000 | uniform5 | baseline | 49 | 326 / 501 / 1042 | 378 / 834 | 3.47 | 29.00 |
+| 1000 | uniform5 | keycap0.25 | 22 | 162 / 300 / 1251 | 177 / 300 | 2.39 | 29.96 |
+| 1000 | uniform5 | keycap0.1 | 10 | 82 / 250 / 300 | 158 / 300 | 1.72 | 30.18 |
+| 1000 | uniform5 | rtx | 49 | 182 / 333 / 708 | 182 / 333 | 1.00 | 31.80 |
+| 1000 | uniform10 | baseline | 49 | 859 / 1333 / 2500 | 923 / 1460 | 8.19 | 23.85 |
+| 1000 | uniform10 | keycap0.25 | 22 | 906 / 1502 / 2294 | 911 / 1502 | 8.25 | 23.96 |
+| 1000 | uniform10 | keycap0.1 | 10 | 155 / 375 / 751 | 161 / 400 | 2.33 | 27.75 |
+| 1000 | uniform10 | rtx | 49 | 432 / 709 / 1251 | 537 / 1000 | 1.00 | 29.03 |
+
+(b), a gradual-refresh start, was not built: HEVC, AV1, VP9 and AV2
+decoders (ours, browsers', the reference ones) start decoding only at an
+IRAP / key frame, and an H.264 recovery-point start is not something
+WebCodecs or our decoder accept. The keycap0.1 arm is the conformant
+equivalent in bits: one ~4-10 packet key, the picture refined by the next
+frames.
+
+What it says:
+
+- **At ≤ 5% burst loss the start is not a problem**: ≤ 0.1 s mean, ≤ 0.25
+  s p90 to the first picture with today's keys, 1.0-1.8 keys sent. Capping
+  the key only makes the first *good* picture later (+0.1 s); keycap0.1
+  costs 0.4-1.1 dB over the first 2.5 s.
+- **Large keys on bad links storm**: 1 Mbps (49-packet keys) at 10% burst:
+  2.75 keys sent, first picture 0.29 s mean, 1.5 s worst; at 5% uniform
+  3.5 keys, 0.33 s / 1.0 s; at 10% uniform 8.2 keys, 0.86 s mean, 2.5 s
+  worst, 3% of starts with no picture in 2.5 s.
+- **RTX fixes the storm** (always 1.0-1.06 keys) and gives the best first
+  good picture up to 5% loss; it costs round trips on the worst links
+  (10% uniform: 0.43 s mean, 1.25 s worst).
+- **A capped key starts fastest on bad links**: keycap0.1 at 10% uniform:
+  first picture 0.16 s mean, 0.75 s worst, 2.3 keys, and +3.9 dB over the
+  first 2.5 s (the baseline spent them re-sending keys). keycap0.25 did not
+  help at 10% uniform (22 packets is still too many).
+- Combining cap and RTX was not better than either alone here.
+
+**Recommendation.** Encoder default unchanged: a smaller first key loses
+at the loss rates we expect and costs clean-start quality (an all-keys cap
+also lost 2-11% BD on crowd in the earlier rate-control screens). Run NACK
++ RTX in the transport by default (WebRTC does): it removes key storms at
+every loss rate and is free when nothing is lost. Where the link is known
+to be bad (≥ 10% loss, or ≥ 5% uniform with keys of ~50 packets), the
+application should set `rate.key_cap_buffer` 0.1 with
+`rate.first_key_boost_scale` 1. An encoder-side version of that (a key cap
+driven by the loss rate the receiver reports) is the natural next step.
+
+## Summary and next steps
+
+- Works: closed loop for all five codecs, Default and Fast, LTR and
+  key-only recovery, temporal layers, delayed and lost feedback, RTX; no
+  decoded frame ever differed from the encoder's reconstruction with the
+  transport receiver (2,100+ runs).
+- Fixed: HEVC decoding from a grey stand-in after a loss; key storms from
+  repeated / late loss reports; no dependency signal for AV1/VP9/AV2.
+- Use LTR with an interval ≥ 1 s; it buys +0.5-1.2 dB and halves recovery
+  bits at 2-5% loss. Freeze time is RTT-bound either way.
+- Next (by value): two LTR slots (removes the keys left in the
+  one-RTT-after-mark window); expose `FrameMetadata::references` in the C
+  API / WASM player and use it there; deferred H.264 LTR marking (MMCO 3)
+  so H.264 decoders alone can detect a lost mark; a loss-driven key cap.

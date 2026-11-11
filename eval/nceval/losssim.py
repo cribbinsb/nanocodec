@@ -289,9 +289,14 @@ def matrix_jobs(clips: list[Clip]) -> list[tuple[RunConfig, Clip]]:
 
 #: Startup study: loss rates, rates and the mitigations compared.
 STARTUP_LOSSES = ("burst2", "burst5", "burst10")
+#: Uniform loss is harder on many-packet keys than bursts of the same rate:
+#: it is run at the higher rate (its keys take ~50 packets), without the
+#: combined arm.
+STARTUP_UNIFORM = ("uniform5", "uniform10")
+STARTUP_UNIFORM_KBPS = 1000
 STARTUP_KBPS = (350, 1000)
 STARTUP_CODECS = ("h264", "hevc", "av1")
-STARTUP_SEEDS = (1, 2, 3)
+STARTUP_SEEDS = (1, 2, 3, 4)
 STARTUP_FRAMES = 60
 #: Mitigation (a), a smaller key: every key (the first and those answering
 #: a loss) at most this share of the 1 s buffer, and the first key without
@@ -327,8 +332,11 @@ def startup_jobs(clips: list[Clip]) -> list[tuple[RunConfig, Clip]]:
     jobs = []
     for codec in STARTUP_CODECS:
         for kbps in STARTUP_KBPS:
-            for loss in STARTUP_LOSSES:
+            losses = STARTUP_LOSSES + (STARTUP_UNIFORM if kbps == STARTUP_UNIFORM_KBPS else ())
+            for loss in losses:
                 for arm, (params, rtx) in STARTUP_ARMS.items():
+                    if loss in STARTUP_UNIFORM and params and rtx:
+                        continue
                     for seed in STARTUP_SEEDS:
                         cfg = RunConfig(codec, "default", kbps=kbps, loss=loss,
                                         feedback_delay_ms=50.0, ltr=15, rtx=rtx, seed=seed,
