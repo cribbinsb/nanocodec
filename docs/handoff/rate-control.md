@@ -387,8 +387,10 @@ Behaviour: `static_recovery.rs` passes; waterfall demo left strip, round 1
 32.7, key 450 30.4 / 28.9 / 29.5 / 29.2 -> 30.4 / 28.9 / 29.4 / 28.9; AV1
 key 375 unchanged (29.5 after), key 450 28.5 -> 28.6 after. Screens (k 0.1, staged real mode, against round 1 at
 the same upstream): H.264 J_real -0.0% (TRAIN 18, no guard, pulse -0.04 dB:
-BETTER); AV1 -0.6% (TRAIN 18, no guard, pulse -0.06 dB: BETTER). HEVC and
-VP9 were still running at landing. x86 callgrind round 2 vs round 1:
+BETTER); AV1 -0.6% (TRAIN 18, no guard, pulse -0.06 dB: BETTER); VP9
+-0.4% (no guard, pulse -0.04 dB: BETTER); HEVC +0.1% without CPU credit
+(WORSE, no guard; pan +0.4%), -0.1% with its x86 dCPU -1.8% (BETTER, pulse
+-0.01 dB). x86 callgrind round 2 vs round 1:
 H.264 -1.9..-4.8%, HEVC -1.3..-2.3%, VP9 -1.0..-1.3%, AV2 -0.7..-1.0%,
 AV1 -0.9..-1.6%, VVC -0.5..-1.1% (VVC streams identical: no block QP).
 
