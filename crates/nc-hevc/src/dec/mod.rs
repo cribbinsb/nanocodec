@@ -32,8 +32,10 @@ mod tests;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+#[cfg(test)]
+use nc_common::PlaneIndex;
 use nc_common::decode::{DecodeError, annex_b_units, unescape_rbsp};
-use nc_common::{ColourInfo, Picture, PictureRecycler, PlaneIndex, ShownPicture};
+use nc_common::{ColourInfo, Picture, PictureRecycler, ShownPicture};
 use nc_dsp::Dsp;
 
 use crate::scan::Scans;
@@ -42,9 +44,6 @@ use mvpred::Collocated;
 use params::{MAX_PPS, MAX_SPS, Pps, Sps};
 use picture::{Layout, Motion, PictureState, Pool, RefPic, SliceInfo};
 use slice::{SliceHeader, SliceType, nal};
-
-/// Mid-grey of generated reference pictures (§8.3.3.2, `1 << (BitDepth − 1)`).
-const MISSING_SAMPLE: u8 = 128;
 
 /// How a DPB picture is used for reference (§8.3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -579,9 +578,17 @@ impl Decoder {
         msb + lsb
     }
 
-    /// Mark the DPB from the slice's reference picture set and generate the
-    /// missing current references (§8.3.2, §8.3.3). Returns the sets by
-    /// picture id.
+    /// Mark the DPB from the slice's reference picture set (§8.3.2).
+    /// Returns the sets by picture id.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::MissingReference`] when a reference the picture uses
+    /// is not in the DPB: "no reference picture", an unintentional picture
+    /// loss (§8.3.2 NOTE). The marking still applies, so the DPB matches
+    /// the encoder's for the pictures that follow; stand-ins (§8.3.3) are
+    /// only for the skipped leading pictures of a CRA or BLA, which this
+    /// decoder never decodes.
     fn reference_set(
         &mut self,
         sps: &Sps,
@@ -591,6 +598,7 @@ impl Decoder {
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
         let mut set = IdSet::default();
         let mut keep: Vec<u64> = Vec::new();
+        let mut missing = false;
         // Long-term entries first: any reference picture may become one.
         let mut long_term = Vec::new();
         for lt in &header.long_term {
@@ -606,10 +614,9 @@ impl Decoder {
                         None => f.poc & (max_lsb - 1) == lt.poc,
                     }
             });
-            let index = match found {
-                Some(i) => i,
-                None if lt.used => self.generate(sps, full.unwrap_or(lt.poc), Marking::LongTerm)?,
-                None => continue,
+            let Some(index) = found else {
+                missing |= lt.used;
+                continue;
             };
             long_term.push(self.dpb[index].id);
             keep.push(self.dpb[index].id);
@@ -632,10 +639,9 @@ impl Decoder {
                     .dpb
                     .iter()
                     .position(|f| f.marking == Marking::ShortTerm && f.poc == p);
-                let index = match found {
-                    Some(i) => i,
-                    None if used => self.generate(sps, p, Marking::ShortTerm)?,
-                    None => continue,
+                let Some(index) = found else {
+                    missing |= used;
+                    continue;
                 };
                 keep.push(self.dpb[index].id);
                 if used {
@@ -648,28 +654,10 @@ impl Decoder {
                 f.marking = Marking::Unused;
             }
         }
-        Ok(set)
-    }
-
-    /// A generated stand-in for a missing reference picture (§8.3.3.2).
-    fn generate(&mut self, sps: &Sps, poc: i32, marking: Marking) -> Result<usize, DecodeError> {
-        let mut samples = Picture::new(sps.width, sps.height, picture::BORDER)?;
-        for plane in PlaneIndex::ALL {
-            samples.plane_mut(plane).view_mut().fill(MISSING_SAMPLE);
+        if missing {
+            return Err(DecodeError::MissingReference);
         }
-        samples.extend_borders();
-        let id = self.next_id;
-        self.next_id += 1;
-        self.dpb.push(Frame {
-            id,
-            poc,
-            samples,
-            motion: Motion::default(),
-            marking,
-            needed_for_output: false,
-            crop: sps.crop,
-        });
-        Ok(self.dpb.len() - 1)
+        Ok(set)
     }
 
     /// Pictures waiting for output.

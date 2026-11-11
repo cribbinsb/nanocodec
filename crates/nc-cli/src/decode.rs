@@ -128,15 +128,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 
 /// A decoded picture and its visible size (odd sizes crop the even
 /// picture; 4:2:0 chroma covers `(size + 1) / 2`).
-struct Shown {
+pub(crate) struct Shown {
     planes: usize,
-    picture: Picture,
+    pub(crate) picture: Picture,
     width: usize,
     height: usize,
 }
 
 impl Shown {
-    fn whole(picture: Picture) -> Self {
+    pub(crate) fn whole(picture: Picture) -> Self {
         Self {
             planes: 3,
             width: picture.width(),
@@ -158,7 +158,7 @@ impl Shown {
         Ok(())
     }
 
-    fn md5(&self) -> String {
+    pub(crate) fn md5(&self) -> String {
         let mut hasher = Md5::new();
         self.visit_rows::<()>(|row| {
             hasher.update(row);
@@ -169,7 +169,7 @@ impl Shown {
     }
 }
 
-enum Decoder {
+pub(crate) enum Decoder {
     Av1(Box<nc_av1::Decoder>),
     Vp9(Box<nc_vp9::stream::Decoder>),
     Av2(Box<nc_av2::Decoder>),
@@ -178,7 +178,7 @@ enum Decoder {
     Vvc(Box<nc_vvc::Decoder>),
 }
 impl Decoder {
-    fn new(codec: Codec) -> Self {
+    pub(crate) fn new(codec: Codec) -> Self {
         match codec {
             Codec::Av1 => Self::Av1(Box::default()),
             Codec::Vp9 => Self::Vp9(Box::default()),
@@ -197,8 +197,8 @@ impl Decoder {
     }
     /// The picture a packet shows, if any (VP9 packets may hold only
     /// hidden frames).
-    fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown>, String> {
-        let result = match self {
+    pub(crate) fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown>, DecodeError> {
+        match self {
             Self::Av1(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Vp9(decoder) => decoder.decode_packet(packet).map(|frame| {
                 frame.map(|f| Shown {
@@ -212,8 +212,14 @@ impl Decoder {
             Self::H264(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Hevc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Vvc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
-        };
-        result.map_err(|error: DecodeError| error.to_string())
+        }
+    }
+
+    /// Show AV1 frames grain-free, as the reconstruction is.
+    pub(crate) fn skip_film_grain(&mut self) {
+        if let Self::Av1(decoder) = self {
+            decoder.set_film_grain(false);
+        }
     }
 }
 
@@ -236,7 +242,7 @@ fn decode_stream<R: BufRead>(
             // The IVF header carries the first picture size only: a stream
             // may change size at a key frame (`--resize`), each picture is
             // written at its own size.
-            if let Some(frame) = decoder.decode(frame.packet)? {
+            if let Some(frame) = decoder.decode(frame.packet).map_err(|e| e.to_string())? {
                 shown += 1;
                 output(&frame)?;
                 // The written buffer serves a later picture.

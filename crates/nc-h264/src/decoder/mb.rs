@@ -316,14 +316,16 @@ fn predicted_intra_mode(
     }
 }
 
-/// The identity of the picture of list entry `ref_idx`.
+/// The identity of the picture of list entry `ref_idx`. An entry without a
+/// picture is "no reference picture" (§8.2.4.2) or a "non-existing" frame
+/// of a `frame_num` gap (§8.2.5.2): a conforming stream never predicts from
+/// either, so the picture it would have held was lost.
 fn reference_id(params: &SliceParams<'_>, ref_idx: usize) -> Result<u32> {
-    params
-        .ref_ids
-        .get(ref_idx)
-        .copied()
-        .flatten()
-        .ok_or(DecodeError::Malformed("reference index names no picture"))
+    match params.ref_ids.get(ref_idx) {
+        Some(Some(id)) => Ok(*id),
+        Some(None) => Err(DecodeError::MissingReference),
+        None => Err(DecodeError::Malformed("reference index outside the list")),
+    }
 }
 
 /// The prediction part of a P macroblock (`mb_pred` / `sub_mb_pred`, §7.3.5.1,

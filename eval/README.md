@@ -197,6 +197,10 @@ P-frame chains).
 7. **Sanity report** (before adoption decisions; docs/PROCEDURES.md):
    `python3 -m nceval sanity [--only measure|checks]`, configured by
    `eval/configs/sanity.json`.
+8. **Quality under packet loss**: `python3 -m nceval.losssim run|matrix|ltr|startup|checks|table`
+   drives `nanocodec session` (encoder + our decoder) through a lossy RTP
+   network with receiver feedback and scores what the viewer saw
+   (docs/handoff/loss-resilience.md).
 
 ## Rules the harness enforces
 

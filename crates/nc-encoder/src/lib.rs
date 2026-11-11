@@ -42,6 +42,7 @@ pub mod chroma_policy;
 mod config;
 mod decision;
 mod encoder;
+mod feedback;
 mod frame_role;
 mod hold;
 mod input;
@@ -89,6 +90,7 @@ pub use cdef_search::{StrengthSelection, select_strength_sets};
 pub use chroma_offset::noise_attenuated_chroma_offset;
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{EncodedFrame, Encoder, FrameMetadata, validate_params};
+pub use feedback::ReferencedFrames;
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
 pub use hold::holds_frames;
 pub use intra_candidates::{

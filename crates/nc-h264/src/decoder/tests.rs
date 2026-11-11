@@ -579,6 +579,46 @@ fn long_term_recovery(temporal_layers: u8, lost: &[u64], frames: u64) {
         enc.acknowledge(index);
     }
 }
+/// Frame 9 is lost and its report reaches the encoder only after frame
+/// 11 was sent: the frames between arrive, predict from the "non-existing"
+/// frame the `frame_num` gap infers (§8.2.5.2) and must be refused, not
+/// decoded from the wrong picture; the recovery frame then decodes exactly.
+#[test]
+fn frames_after_a_loss_are_refused_until_recovery() {
+    let (width, height) = (128, 64);
+    let mut params = ParamOverrides::default();
+    params.set("ltr.interval", 4.0);
+    params.set("layers.adaptive", 0.0);
+    // A flat chain: frame 9 is referenced (the backend default is layered).
+    params.set("layers.count", 1.0);
+    let cfg = EncoderConfig {
+        intra_period: 1000,
+        ..config(width, height, 30, params)
+    };
+    let mut enc = Encoder::<crate::H264Backend>::new(cfg).unwrap();
+    let mut dec = Decoder::new();
+    for index in 0..14 {
+        if index == 12 {
+            enc.report_loss(9);
+        }
+        let frame = enc.encode(&panning(width, height, index as usize));
+        match index {
+            9 => {} // lost
+            10 | 11 => assert_eq!(
+                dec.decode(&frame.data).unwrap_err(),
+                DecodeError::MissingReference,
+                "frame {index}"
+            ),
+            _ => {
+                let pic = dec
+                    .decode(&frame.data)
+                    .unwrap_or_else(|e| panic!("frame {index}: {e}"));
+                equal(&pic, enc.reconstruction());
+                enc.acknowledge(index);
+            }
+        }
+    }
+}
 #[test]
 fn long_term_reference_recovers_lost_frames() {
     // Past a frame_num wrap (16), each loss after a mark was acknowledged.

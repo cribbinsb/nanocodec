@@ -238,6 +238,7 @@ impl Session {
                     dropped: true,
                     held: false,
                     quantizer: 0,
+                    references: nc_encoder::ReferencedFrames::NONE,
                 },
             },
         })
@@ -479,6 +480,33 @@ mod tests {
                 Err(e) => assert_ne!(codec, Codec::Av1, "{e:?}"),
             }
         }
+    }
+
+    /// Without a long-term reference a loss costs one key frame; repeated
+    /// or late reports of frames before it cost nothing more.
+    #[test]
+    fn stale_loss_reports_need_no_second_key() {
+        let (w, h) = (64, 48);
+        let mut session = Session::new(&SessionConfig::new(Codec::Av1, w, h)).unwrap();
+        // Every frame differs, so none is held (`hold.rs`) and frame n has
+        // index n.
+        let encode = |session: &mut Session, n: u8| {
+            let frame = vec![40 + 30 * n; w * h * 3 / 2];
+            let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+            session.encode(&raw, None).unwrap().metadata
+        };
+        for n in 0..3 {
+            assert_eq!(encode(&mut session, n).index, u64::from(n));
+        }
+        session.report_loss(2);
+        let key = encode(&mut session, 3);
+        assert_eq!(key.frame_type, nc_encoder::FrameType::Key);
+        assert_eq!(key.references.iter().count(), 0);
+        session.report_loss(2);
+        session.report_loss(1);
+        let next = encode(&mut session, 4);
+        assert_eq!(next.frame_type, nc_encoder::FrameType::Inter);
+        assert_eq!(next.references.iter().collect::<Vec<_>>(), [3]);
     }
 
     #[test]

@@ -335,6 +335,52 @@ mod round_trips {
         }
     }
 
+    /// Frame 9 is lost and its report reaches the encoder only after frame
+    /// 11 was sent: the frames between name it in their reference picture
+    /// sets and must be refused ("no reference picture", §8.2.3), not
+    /// predicted from a stand-in; the recovery frame then decodes exactly.
+    #[test]
+    fn frames_after_a_loss_are_refused_until_recovery() {
+        let mut params = ParamOverrides::default();
+        params.set("ltr.interval", 4.0);
+        let config = EncoderConfig {
+            codec: Codec::Hevc,
+            width: 128,
+            height: 64,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 30,
+            intra_period: 1000,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 1,
+            signal: nc_encoder::StreamSignal::default(),
+            params,
+        };
+        let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
+        let mut decoder = Decoder::new();
+        for index in 0..14 {
+            if index == 12 {
+                encoder.report_loss(9);
+            }
+            let packet = encoder.encode(&panning(128, 64, index as usize));
+            match index {
+                9 => {} // lost
+                10 | 11 => assert_eq!(
+                    decoder.decode(&packet.data).unwrap_err(),
+                    DecodeError::MissingReference,
+                    "frame {index}"
+                ),
+                _ => {
+                    let decoded = decoder
+                        .decode(&packet.data)
+                        .unwrap_or_else(|e| panic!("frame {index}: {e}"));
+                    compare(&decoded, encoder.reconstruction());
+                    encoder.acknowledge(index);
+                }
+            }
+        }
+    }
+
     #[test]
     fn resolution_changes_decode_exactly() {
         let sizes = [(128, 64), (72, 40), (128, 64)];

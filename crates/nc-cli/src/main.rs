@@ -10,6 +10,7 @@
 //!                  [--frame-md5 frames.md5] [--film-grain 0|1]   (AV1: 0 shows frames grain-free)
 //! nanocodec params      # list tunable parameters, defaults, ranges
 //! nanocodec --version   # version and the commit it was built from (-dirty: local changes)
+//! nanocodec session <encode options> --display shown.yuv [--receiver transport|bitstream]
 //! ```
 //!
 //! `--bitrate kbps` enables realtime rate control; otherwise `--qp` is required.
@@ -43,6 +44,7 @@ mod input;
 mod md5;
 mod params;
 mod rate_control;
+mod session;
 mod sse_log;
 mod timestamps;
 
@@ -81,7 +83,8 @@ struct EncodeArgs {
     codec: Codec,
     input: PathBuf,
     input_format: InputFormat,
-    output: PathBuf,
+    /// `--output`: required by `encode`, unused by `session`.
+    output: Option<PathBuf>,
     recon: Option<PathBuf>,
     /// `--display-recon`: the picture shown at every input frame's time.
     display_recon: Option<PathBuf>,
@@ -135,7 +138,9 @@ const USAGE: &str = concat!(
     "                 [--frame-md5 frames.md5] [--film-grain 0|1]   (AV1: 0 = grain-free)\n",
     "       nanocodec extract --codec av1|av2|h264|hevc|vvc --temporal-layers N --max-layer M\n",
     "                 --input stream (--output substream | --list)\n",
-    "       nanocodec params [--codec av1|h264|hevc|vvc|vp9|av2]"
+    "       nanocodec params [--codec av1|h264|hevc|vvc|vp9|av2]\n",
+    "       nanocodec session <encode options, no --output> --display shown.yuv\n",
+    "                 [--receiver transport|bitstream]   (commands on stdin, session.rs)"
 );
 
 /// `nanocodec --version`: the package version and the commit the binary was
@@ -181,6 +186,15 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("extract") {
         return match extract::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("nanocodec: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("session") {
+        return match parse_encode(&args[1..]).and_then(|a| session::run(&a, &args[1..])) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("nanocodec: {message}");
@@ -249,7 +263,7 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         input: required(get("--input"), "--input")?.into(),
         input_format: get("--input-format")
             .map_or(Ok(InputFormat::I420), |v| InputFormat::parse(&v))?,
-        output: required(get("--output"), "--output")?.into(),
+        output: get("--output").map(PathBuf::from),
         recon: get("--recon").map(PathBuf::from),
         display_recon: get("--display-recon").map(PathBuf::from),
         sse_log: match (get("--sse-log"), get("--sse-reference")) {
@@ -416,8 +430,9 @@ fn parse_fps(text: &str) -> Result<FrameRate, String> {
     })
 }
 
-fn encode(args: &EncodeArgs) -> Result<(), String> {
-    let config = EncoderConfig {
+/// The encoder configuration `args` ask for.
+fn encoder_config(args: &EncodeArgs) -> EncoderConfig {
+    EncoderConfig {
         codec: args.codec,
         width: args.width,
         height: args.height,
@@ -429,10 +444,14 @@ fn encode(args: &EncodeArgs) -> Result<(), String> {
         temporal_layers: args.temporal_layers,
         signal: args.signal,
         params: args.params.clone(),
-    };
-    let output = BufWriter::new(
-        File::create(&args.output).map_err(|e| format!("{}: {e}", args.output.display()))?,
-    );
+    }
+}
+
+fn encode(args: &EncodeArgs) -> Result<(), String> {
+    let config = encoder_config(args);
+    let path = args.output.as_ref().ok_or("missing --output")?;
+    let output =
+        BufWriter::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
     match args.codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
             let dims =

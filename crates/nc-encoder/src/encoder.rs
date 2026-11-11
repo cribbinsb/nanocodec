@@ -9,7 +9,6 @@
 //! refreshes.
 
 use std::cell::OnceCell;
-use std::collections::VecDeque;
 
 use nc_analysis::preanalysis::PreAnalysis;
 use nc_analysis::still::StillMap;
@@ -26,6 +25,7 @@ use crate::decision::{
     Choice, DecisionScratch, choose_inter_mode, choose_secondary_mode, is_square_leaf, is_static,
     is_still, leaf_area, leaf_extent, leaf_log2_min_side,
 };
+use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
 use crate::input::write_raw;
@@ -100,6 +100,13 @@ pub struct FrameMetadata {
     /// Requested frame quantizer in the codec's native scale. Fixed-QP keys
     /// may apply a backend quality boost; under rate control this is actual QP.
     pub quantizer: u32,
+    /// The coded frames this one predicts from (none for key frames and
+    /// frames that are not coded). A transport carries them as its
+    /// dependency signal (as the AV1 RTP Dependency Descriptor's frame
+    /// diffs do) so a receiver that lost one of them knows not to decode
+    /// this frame: AV1, VP9 and AV2 streams carry no frame numbers that
+    /// would tell their decoders.
+    pub references: ReferencedFrames,
 }
 
 /// One coded frame.
@@ -110,11 +117,6 @@ pub struct EncodedFrame {
     /// Per-frame metadata for transports and diagnostics.
     pub metadata: FrameMetadata,
 }
-
-/// Recent non-reference frames remembered for loss reports
-/// ([`Encoder::report_loss`]); reports come within a round trip, and an
-/// unknown (older) frame is treated as a referenced one.
-const NON_REFERENCE_MEMORY: usize = 64;
 
 /// The encoder: configuration, a codec backend and the reconstructions.
 #[derive(Debug)]
@@ -199,9 +201,8 @@ pub struct Encoder<B: CodecBackend> {
     ltr: Option<LongTermReference>,
     /// The last high-quality frame as a second reference (`refs.second`).
     second: Option<SecondReference>,
-    /// The most recent coded frames no frame references (top temporal
-    /// layer): losing one needs no recovery.
-    non_reference: VecDeque<u64>,
+    /// Receiver feedback: slot contents and repairs (`feedback.rs`).
+    feedback: LossFeedback,
     /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
     refresh: Option<RefreshSweep>,
     /// The refresh window of the frame being coded.
@@ -333,7 +334,7 @@ impl<B: CodecBackend> Encoder<B> {
             force_keyframe: false,
             ltr,
             second,
-            non_reference: VecDeque::with_capacity(NON_REFERENCE_MEMORY),
+            feedback: LossFeedback::default(),
             refresh: None,
             window: None,
             scene,
@@ -1128,12 +1129,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.second.as_mut() {
             second.coded(index, &references);
         }
-        if references.refresh.is_empty() {
-            if self.non_reference.len() == NON_REFERENCE_MEMORY {
-                self.non_reference.pop_front();
-            }
-            self.non_reference.push_back(index);
-        }
+        let referenced = self.feedback.coded(index, (key, recovery), &references);
         if let (true, Some(a)) = (cut, analyzer.as_mut()) {
             a.refresh_current(references.refresh);
         }
@@ -1343,6 +1339,7 @@ impl<B: CodecBackend> Encoder<B> {
                 dropped: false,
                 held: false,
                 quantizer: plan.quantizer,
+                references: referenced,
             },
         }
     }
@@ -1581,9 +1578,13 @@ impl<B: CodecBackend> Encoder<B> {
     /// The receiver is missing frame `index`: the next frame predicts from
     /// the acknowledged long-term reference, or is a key frame when there is
     /// none (or LTR is off). A lost top-layer frame, which no frame
-    /// references, needs nothing.
+    /// references, needs nothing, nor does a frame older than the last key
+    /// or recovery frame: that frame already repairs it. Receivers repeat
+    /// reports while their picture stays frozen (the report itself may be
+    /// lost), so without this every repeat that arrives while the repair is
+    /// in flight would cost another key frame.
     pub fn report_loss(&mut self, index: u64) {
-        if self.non_reference.contains(&index) {
+        if !self.feedback.needs_repair(index) {
             return;
         }
         match self.ltr.as_mut() {
@@ -1648,6 +1649,7 @@ impl<B: CodecBackend> Encoder<B> {
                 dropped: false,
                 held: true,
                 quantizer: 0,
+                references: ReferencedFrames::NONE,
             },
         }
     }
@@ -1697,6 +1699,7 @@ impl<B: CodecBackend> Encoder<B> {
                 dropped: true,
                 held: false,
                 quantizer: 0,
+                references: ReferencedFrames::NONE,
             },
         }
     }

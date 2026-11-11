@@ -13,6 +13,12 @@ pub enum DecodeError {
     Unsupported(&'static str),
     /// A detailed allocation or configuration error.
     InvalidData(String),
+    /// The picture predicts from a reference picture the decoder does not
+    /// hold: an earlier picture was lost (H.264 §8.2.5.2 "non-existing"
+    /// frames, HEVC §8.3.2 "no reference picture"). The stream itself may
+    /// be intact; the picture is not decoded and the caller keeps showing
+    /// the last good one until a picture it can decode arrives.
+    MissingReference,
 }
 
 impl fmt::Display for DecodeError {
@@ -22,6 +28,9 @@ impl fmt::Display for DecodeError {
             Self::Malformed(message) => write!(f, "malformed bitstream: {message}"),
             Self::Unsupported(message) => write!(f, "unsupported bitstream: {message}"),
             Self::InvalidData(message) => f.write_str(message),
+            Self::MissingReference => {
+                f.write_str("reference picture missing (an earlier picture was lost)")
+            }
         }
     }
 }
