@@ -113,16 +113,27 @@ const MAX_EDGE: usize = 2 * MAX_SIDE;
 /// general one (`Dsp::vvc_intra_predict_rect`); directions are searched on
 /// blocks up to this side ([`choose`]).
 const SQUARE_KERNEL_MAX_SIDE: usize = 32;
+/// The edge length of [`References`]: blocks up to 32x32. Edges sized for
+/// 64x64 blocks everywhere, copied with every reference set, cost 0.5% of a
+/// crowd encode's instructions without 64-point transforms (x86 callgrind).
+const SMALL_EDGE: usize = 2 * SQUARE_KERNEL_MAX_SIDE;
 /// Samples of the largest searched block: the direction search's buffers
 /// (zeroing 64x64 ones for every candidate cost 3.4% of a crowd encode's
 /// instructions, x86 callgrind).
 const SEARCH_SAMPLES: usize = SQUARE_KERNEL_MAX_SIDE * SQUARE_KERNEL_MAX_SIDE;
 /// The value of every reference sample when none is available (8-bit).
 const SUBSTITUTE: i32 = 128;
-/// Availability runs of one reference chain: a cell's worth of samples on
-/// each edge (at most 2n / unit = 16 per edge, a chroma cell being half a
-/// luma one) and the corner.
-const MAX_RUNS: usize = 2 * (MAX_EDGE / crate::motion::GRID_SIZE) + 1;
+/// The samples of a reference chain with edges of `edge` samples (both
+/// edges and the corner).
+const fn chain_len(edge: usize) -> usize {
+    2 * edge + 1
+}
+/// Availability runs of a reference chain with edges of `edge` samples: a
+/// cell's worth of samples on each edge (at most `edge` / chroma cell, a
+/// chroma cell being half a luma one) and the corner.
+const fn runs_len(edge: usize) -> usize {
+    2 * (edge / (crate::motion::GRID_SIZE / 2)) + 1
+}
 
 /// Samples `start..start + len` of a reference chain, all available or not.
 #[derive(Clone, Copy, Default)]
@@ -133,21 +144,21 @@ struct Run {
 }
 
 #[derive(Clone)]
-struct Edges {
-    top: [i32; MAX_EDGE],
-    left: [i32; MAX_EDGE],
+struct Edges<const EDGE: usize> {
+    top: [i32; EDGE],
+    left: [i32; EDGE],
     corner: i32,
 }
 
-impl Edges {
+impl<const EDGE: usize> Edges<EDGE> {
     /// The edges of an `n`-sample block from its reference `chain`
     /// (bottom-left to top-right); past 2n each edge repeats its last
     /// sample.
-    fn of(chain: &[i32; 2 * MAX_EDGE + 1], n: usize) -> Self {
-        let mut top = [0; MAX_EDGE];
+    fn of(chain: &[i32], n: usize) -> Self {
+        let mut top = [0; EDGE];
         top[..2 * n].copy_from_slice(&chain[2 * n + 1..=4 * n]);
         top[2 * n..].fill(chain[4 * n]);
-        let mut left = [0; MAX_EDGE];
+        let mut left = [0; EDGE];
         for (sample, &value) in left.iter_mut().zip(chain[..2 * n].iter().rev()) {
             *sample = value;
         }
@@ -160,14 +171,24 @@ impl Edges {
     }
 }
 
-pub(crate) struct References {
-    raw: Edges,
+/// A block's intra reference samples, with edges of `EDGE` samples: blocks
+/// up to `EDGE / 2` a side. `CHAIN` and `RUNS` size the working memory of
+/// [`Self::new`] ([`chain_len`], [`runs_len`] of `EDGE`).
+pub(crate) struct EdgeReferences<const EDGE: usize, const CHAIN: usize, const RUNS: usize> {
+    raw: Edges<EDGE>,
     /// The [1, 2, 1]-filtered edges (§8.4.5.2.8), for luma from 8x8.
-    smooth: Option<Edges>,
+    smooth: Option<Edges<EDGE>>,
     side: usize,
     luma: bool,
 }
-impl References {
+
+/// The references of blocks up to 32x32 (every searched block).
+pub(crate) type References =
+    EdgeReferences<SMALL_EDGE, { chain_len(SMALL_EDGE) }, { runs_len(SMALL_EDGE) }>;
+/// The references of a 64x64 block (`vvc.tx64`).
+type LargeReferences = EdgeReferences<MAX_EDGE, { chain_len(MAX_EDGE) }, { runs_len(MAX_EDGE) }>;
+
+impl<const EDGE: usize, const CHAIN: usize, const RUNS: usize> EdgeReferences<EDGE, CHAIN, RUNS> {
     /// The references of transform unit `tu` (luma coordinates) of coding
     /// unit `cu` in `plane`: samples of coded CUs (`grid`; `None`: every
     /// sample in the picture, for source-based estimates) and of the TUs
@@ -181,6 +202,8 @@ impl References {
     ) -> Self {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (tu.x >> shift, tu.y >> shift, tu.size() >> shift);
+        debug_assert!(CHAIN == chain_len(EDGE) && RUNS == runs_len(EDGE));
+        assert!(2 * n <= EDGE, "a {n}-sample block needs longer edges");
         let view = picture.plane(plane).view();
         let available = |px: isize, py: isize| {
             let (luma_x, luma_y) = ((px as usize) << shift, (py as usize) << shift);
@@ -202,8 +225,8 @@ impl References {
         // The reference chain from bottom-left (index 0) up the left
         // column, through the corner (2n) and along the top row (4n), as
         // runs of samples whose availability is decided together.
-        let mut chain = [0; 2 * MAX_EDGE + 1];
-        let mut runs = [Run::default(); MAX_RUNS];
+        let mut chain = [0; CHAIN];
+        let mut runs = [Run::default(); RUNS];
         let mut run_count = 0;
         let mut push = |start: usize, len: usize, (px, py): (isize, isize)| {
             let available = available(px, py);
@@ -276,7 +299,9 @@ impl References {
 
     pub(crate) fn predict(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) {
         let (mode, edges) = self.mode(selected);
-        if self.side > SQUARE_KERNEL_MAX_SIDE {
+        // Only large references hold blocks past the square kernel's sides
+        // (decided at compile time for the others).
+        if EDGE > SMALL_EDGE && self.side > SQUARE_KERNEL_MAX_SIDE {
             let size = (self.side, self.side);
             dsp.vvc_intra_predict_rect(size, mode, &edges.top, &edges.left, edges.corner, out);
         } else {
@@ -288,7 +313,7 @@ impl References {
     /// `out` holds the block transposed (horizontal directions), for
     /// transpose-invariant costs such as SATD.
     fn predict_oriented(&self, dsp: &Dsp, selected: u8, out: &mut [u8]) -> bool {
-        if self.side > SQUARE_KERNEL_MAX_SIDE {
+        if EDGE > SMALL_EDGE && self.side > SQUARE_KERNEL_MAX_SIDE {
             self.predict(dsp, selected, out);
             return false;
         }
@@ -297,7 +322,7 @@ impl References {
     }
 
     /// The DSP mode of direction `selected` and the references it reads.
-    fn mode(&self, selected: u8) -> (nc_dsp::VvcIntraMode, &Edges) {
+    fn mode(&self, selected: u8) -> (nc_dsp::VvcIntraMode, &Edges<EDGE>) {
         // Square-block integer diagonals exceed the normative filter threshold
         // from 8x8 upward. Fractional luma interpolation is handled by DSP.
         let filtered = self.luma && self.side >= 8 && matches!(selected, PLANAR | 2 | 34 | 66);
@@ -329,9 +354,13 @@ pub(crate) fn prediction(
     (tu, cu): (&Block, &Block),
     mode: u8,
 ) -> Vec<u8> {
-    let references = References::new(picture, grid, plane, tu, cu);
-    let mut out = vec![0; references.side * references.side];
-    references.predict(dsp, mode, &mut out);
+    let side = tu.size() >> usize::from(plane != PlaneIndex::Y);
+    let mut out = vec![0; side * side];
+    if side > SQUARE_KERNEL_MAX_SIDE {
+        LargeReferences::new(picture, grid, plane, tu, cu).predict(dsp, mode, &mut out);
+    } else {
+        References::new(picture, grid, plane, tu, cu).predict(dsp, mode, &mut out);
+    }
     out
 }
 
@@ -471,36 +500,33 @@ pub(crate) fn leaf_cost(
     mode(&mut bits, &mut snapshot, mpm(PLANAR, PLANAR), DC, false).expect("valid intra mode");
     let distortion: u64 = transform_tree::units(block, max_tb_log2)
         .map(|tu| {
-            let references = References::new(source, None, PlaneIndex::Y, &tu, block);
-            luma_cost(
-                dsp,
-                source,
-                &references,
-                &tu,
-                DC,
-                quant,
-                &mut bits,
-                &mut snapshot,
-                scratch,
-            )
+            let pricing = (DC, quant, &mut bits, &mut snapshot, &mut *scratch);
+            if tu.size() > SQUARE_KERNEL_MAX_SIDE {
+                let references = LargeReferences::new(source, None, PlaneIndex::Y, &tu, block);
+                luma_cost(dsp, source, &references, &tu, pricing)
+            } else {
+                let references = References::new(source, None, PlaneIndex::Y, &tu, block);
+                luma_cost(dsp, source, &references, &tu, pricing)
+            }
         })
         .sum();
     distortion as f32 + lambda * bits.0
 }
 
-/// Luma reconstruction SSE of `block` predicted in direction `selected`;
-/// adds its coefficient bits to `bits` (adapting `contexts`).
-#[allow(clippy::too_many_arguments)]
-fn luma_cost(
+/// Luma reconstruction SSE of `block` predicted in direction `selected`
+/// at `quant`; adds its coefficient bits to `bits` (adapting `contexts`).
+fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
     dsp: &Dsp,
     source: &Picture,
-    references: &References,
+    references: &EdgeReferences<EDGE, CHAIN, RUNS>,
     block: &Block,
-    selected: u8,
-    quant: recon::Quant,
-    bits: &mut BitCost,
-    contexts: &mut Contexts,
-    scratch: &mut recon::QuantScratch,
+    (selected, quant, bits, contexts, scratch): (
+        u8,
+        recon::Quant,
+        &mut BitCost,
+        &mut Contexts,
+        &mut recon::QuantScratch,
+    ),
 ) -> u64 {
     let (x, y, n) = (block.x, block.y, block.size());
     // A 64x64 block (the key-frame planner's leaf cost with `vvc.tx64`)
@@ -669,17 +695,9 @@ pub(crate) fn choose(
             let mut snapshot = contexts.clone();
             let mut bits = BitCost::default();
             mode(&mut bits, &mut snapshot, candidates, selected, false).expect("valid intra mode");
-            let distortion = luma_cost(
-                dsp,
-                source,
-                &references,
-                block,
-                selected,
-                quantizers.plane(PlaneIndex::Y, true),
-                &mut bits,
-                &mut snapshot,
-                scratch,
-            );
+            let quant = quantizers.plane(PlaneIndex::Y, true);
+            let pricing = (selected, quant, &mut bits, &mut snapshot, &mut *scratch);
+            let distortion = luma_cost(dsp, source, &references, block, pricing);
             (selected, distortion as f32 + lambda * bits.0)
         })
         .collect();

@@ -450,14 +450,15 @@ pub(crate) fn code_rect(
     size: (usize, usize),
     ch: usize,
 ) -> Result<Vec<i32>> {
-    let coded = (coded_side(size.0), coded_side(size.1));
-    // Squares walk on a grid of their own size; rectangles on the largest.
+    // Squares walk on a grid of their own size; rectangles and 64-point
+    // blocks on the largest coded region's.
     let block = (ch, size);
-    match coded {
-        (4, 4) => walk::<{ padded_area(4) }>(io, c, source, coded, block).map(|v| v.to_vec()),
-        (8, 8) => walk::<{ padded_area(8) }>(io, c, source, coded, block).map(|v| v.to_vec()),
-        (16, 16) => walk::<{ padded_area(16) }>(io, c, source, coded, block).map(|v| v.to_vec()),
-        (w, h) if is_coded_size(w, h) && is_coded_size(size.0, size.1) => {
+    match size {
+        (4, 4) => walk::<{ padded_area(4) }>(io, c, source, size, block).map(|v| v.to_vec()),
+        (8, 8) => walk::<{ padded_area(8) }>(io, c, source, size, block).map(|v| v.to_vec()),
+        (16, 16) => walk::<{ padded_area(16) }>(io, c, source, size, block).map(|v| v.to_vec()),
+        (w, h) if is_coded_size(w, h) => {
+            let coded = (coded_side(w), coded_side(h));
             walk::<{ padded_area(MAX_SIDE) }>(io, c, source, coded, block).map(|v| v.to_vec())
         }
         _ => Err(DecodeError::Unsupported("VVC transform size")),
@@ -484,13 +485,13 @@ pub(crate) fn emit_rect(
     size: (usize, usize),
     ch: usize,
 ) {
-    let coded = (coded_side(size.0), coded_side(size.1));
     let block = (ch, size);
-    let walked = match coded {
-        (4, 4) => walk::<{ padded_area(4) }>(io, c, levels, coded, block).map(drop),
-        (8, 8) => walk::<{ padded_area(8) }>(io, c, levels, coded, block).map(drop),
-        (16, 16) => walk::<{ padded_area(16) }>(io, c, levels, coded, block).map(drop),
-        (w, h) if is_coded_size(w, h) && is_coded_size(size.0, size.1) => {
+    let walked = match size {
+        (4, 4) => walk::<{ padded_area(4) }>(io, c, levels, size, block).map(drop),
+        (8, 8) => walk::<{ padded_area(8) }>(io, c, levels, size, block).map(drop),
+        (16, 16) => walk::<{ padded_area(16) }>(io, c, levels, size, block).map(drop),
+        (w, h) if is_coded_size(w, h) => {
+            let coded = (coded_side(w), coded_side(h));
             walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, coded, block).map(drop)
         }
         _ => Err(DecodeError::Unsupported("VVC transform size")),

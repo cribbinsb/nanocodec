@@ -62,11 +62,14 @@ columns, i16 out.
   the four children; probed, not landed) gave PSNR-YUV -2.1% but NEG +1.5% with tx64 and
   +0.9% / +0.9% without.
 
-**Off path** (`tx64` 0, streams identical to the parent, 31 f crowd CBR 600, x86
-callgrind): +0.56% instructions (first version +3.8%, Jetson +0.9%, from zeroing 64x64
-search buffers, now 32x32 again). The rest is the intra edge arrays sized for 64x64 blocks
-(`intra::MAX_EDGE`, copied per `References`) and the trellis' last-position pricing: size
-the edges per block to remove it.
+**Off path** (`tx64` 0, streams identical, 31 f crowd CBR 600, `offpath_ab.sh`): the
+landed commit cost +0.56% x86 instructions (first version +3.8%: zeroed 64x64 search
+buffers). The follow-up (intra reference edges sized per block, `intra::EdgeReferences`:
+64x64 ones only for 64-point blocks) took -0.54% / -0.67% x86 (Default / Fast) and -0.67%
+Jetson instructions, -1.2% cycles. Left against the tree before tx64: x86 +0.18% / +0.22%,
+Jetson +0.18% instructions, mostly the trellis' last-position pricing and the coded-region
+bookkeeping per transform block. Checkasm of the new averaging kernel: AVX2, NEON (Jetson),
+SIMD128 and SIMD128 + relaxed SIMD all pass.
 
 **Next.** Make the planner transform-aware at 64 (res-indep's area); SIMD or a partial-
 butterfly inverse and a vector 64x64 intra predictor to remove the remaining CPU; Jetson
