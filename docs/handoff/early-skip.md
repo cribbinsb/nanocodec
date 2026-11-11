@@ -65,6 +65,38 @@ presets.
   gate, so no lowlight trap); doubling them buys time only on lowlight
   (-4.3%) and starts a small static decay.
 
+## Exact probe (coordinator / owner follow-up, 2026-11-11)
+
+H.264 now decides in two stages: the 4x4 SAD bounds at unit scale (a proof
+of an all-zero residual; the preset's `h264.inter_zero_*_scale` widening,
+3 in Fastest, is undone, which was most of the earlier quality loss)
+accept at once; above `early_skip.filter_scale` times those bounds the
+candidate is rejected; in between the exact test (transform, quantise and
+sparse elimination at the macroblock's quantisers) decides. Accepted
+blocks code nothing at the skip vector, so the remaining cost is only the
+vector choice (`max_search_deviation` 1).
+
+x86 instructions vs the preset (lowlight / crowd / bodycam):
+
+| preset | filter 1 (proof only) | filter 2 | filter 4 (exact for 96% of attempts) |
+|---|---|---|---|
+| h264-fastest | +3.0 / -2.5 / +3.0% | +11.3 / +0.8 / +5.8% | +20 / +29 / +32% (transform for every candidate) |
+| h264-faster | +1.7 / -3.2 / +1.9% | +8.2 / -0.3 / +4.3% | +16 / +16 / +9% |
+| default | -1.0 / -5.1 / -0.5% | -2.3 / -6.3 / -4.0% | -13 / +2.4 / -0.9% |
+
+The exact transform costs about 5.5k instructions a macroblock (a third of
+an H.264 Faster macroblock's whole budget), and a SAD filter loose enough to
+send it the blocks the proof misses passes nearly all of them. Fastest and
+Faster already take `P_Skip` cheaply after the 16x16 decision with widened
+bounds, so a strict early test skips fewer blocks than their normal path.
+Quality is near-neutral: Fastest (deviation 1, filter 4) long runs -0.0 to
+-0.1 dB; Default (filter 2) crowd -0.11 / -0.06 / -0.06, pan -0.09 / -0.07
+/ -0.07, chirla 0 / -0.03 / +0.07 dB. Pool L1 (2026-11-11, 24 clips, k 0.1,
+dCPU -4.2%): Default filter 2 `J_real` +0.79% [+0.08, +1.64], crowd guard
++4.0%: a confident loss. Closed: no preset adopts early skip. HEVC's gate
+(coordinator's point 2) was not built: its cheap merge path already takes
+these blocks, and Default HEVC was neutral.
+
 ## Not done
 
 AV1 / VP9 / AV2 / VVC hooks (the H.264 and HEVC results gave no reason to

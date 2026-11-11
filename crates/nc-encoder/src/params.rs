@@ -774,6 +774,8 @@ param_group! {
             "1 tests each inter leaf's codec skip candidate (H.264 skip with the predicted vector, HEVC merge candidate 0) before mode decision and codes skip when its residual would quantise to zero: faster on low-motion and low-rate content",
         bound_scale: 1.0, [0.25, 4.0],
             "multiple of the quantiser's zero limits the skip residual must stay within: 1 is (nearly) a proof of an all-zero residual, higher skips residuals the codec would code with a few small levels (faster, loses detail)",
+        filter_scale: 4.0, [1.0, 16.0],
+            "H.264: multiple of the zero-proof SAD bounds above which the skip candidate is rejected before the exact transform-and-quantise test; sets speed only (higher sends more macroblocks to the exact test), never what is accepted",
         max_log2: 6.0, [3.0, 7.0],
             "log2 of the largest leaf side the test is offered at: lower keeps large blocks on the full decision",
         max_search_deviation: 1.0, [0.0, 64.0],

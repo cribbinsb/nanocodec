@@ -42,7 +42,13 @@
 //! Default -2 / -8 / -4% without the vector check. HEVC Faster +3 to +7%
 //! instructions (merge list, interpolation and zero test per attempt cost
 //! more than the already cheap merge path saves), HEVC Default ±0.5%. So
-//! it ships off in every preset (`docs/handoff/early-skip.md`).
+//! H.264 now accepts only proven or exactly-zero residuals (two stages,
+//! `early_skip.filter_scale`): Fastest / Faster -3..+3% instructions at
+//! filter 1, slower above (the exact transform costs 5.5k instructions a
+//! macroblock); Default filter 2 -2.3 / -6.3 / -4.0% but L1 `J_real`
+//! +0.79% [+0.08, +1.64] at k 0.1 (crowd +4.0%: the skip vector, not the
+//! residual, costs the quality). So it ships off in every preset
+//! (`docs/handoff/early-skip.md`).
 
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::{EarlySkipParams, ParamOverrides};
@@ -53,6 +59,8 @@ use crate::partition::Block;
 pub(crate) struct EarlySkip {
     /// Multiple of the zero limits the skip residual must stay within.
     bound_scale: f32,
+    /// Exact-test backends' filter bound ([`EarlySkipTest::filter_scale`]).
+    filter_scale: f32,
     /// log2 of the largest leaf side offered the test.
     max_log2: u8,
     /// Largest per-component distance of the skip vector from the motion
@@ -64,8 +72,13 @@ pub(crate) struct EarlySkip {
 /// checks its skip candidate against.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EarlySkipTest {
-    /// Multiple of the codec's zero limits the residual must stay within.
+    /// Multiple of the codec's zero limits the residual must stay within
+    /// (backends whose test is a bound, HEVC).
     pub limit_scale: f32,
+    /// Multiple of the codec's zero-proof bounds above which a cheap filter
+    /// rejects the candidate before an exact test (H.264): it only sets how
+    /// many candidates reach the exact test, never what is accepted.
+    pub filter_scale: f32,
     /// The motion search's whole-sample vector for the block.
     search_mv: Mv,
     /// Largest per-component distance of the skip vector from `search_mv`.
@@ -93,6 +106,7 @@ impl EarlySkip {
         let p = EarlySkipParams::from_overrides(params);
         (p.enable >= 0.5).then(|| Self {
             bound_scale: p.bound_scale,
+            filter_scale: p.filter_scale,
             max_log2: p.max_log2.round() as u8,
             max_deviation: (p.max_search_deviation * MV_UNITS_PER_SAMPLE as f32).round() as i32,
         })
@@ -107,6 +121,7 @@ impl EarlySkip {
     pub(crate) fn test(&self, search_mv: Mv) -> EarlySkipTest {
         EarlySkipTest {
             limit_scale: self.bound_scale,
+            filter_scale: self.filter_scale,
             search_mv,
             max_deviation: self.max_deviation,
         }
