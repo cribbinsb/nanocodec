@@ -195,8 +195,8 @@ settle after the first third.
   rate: the layer QP cascade is a gain at 600 kbps (for the qp-cascade
   agent). The cheap top layer on top of it (`decision.nonbase_disposable_only`
   1, `nonbase.decision.subpel_stages` 1, deblocking off there) costs
-  -0.02..-0.14 dB more. A preset cannot set the layer count (it is
-  `--temporal-layers`, not a parameter), so h264-faster stays flat.
+  -0.02..-0.14 dB more. (Superseded: `layers.count` is now a parameter,
+  and h264-faster layers where the gate allows; see "Gated L1T3" below.)
 ## Off-path check (tools/dev/offpath_ab.sh 41378c6e): +0.000% instructions, streams identical, every codec's Default and Fast.
 
 ### Start-up QP cadence + motion gate on h264-faster (adopted, 2026-11-10)
@@ -231,6 +231,27 @@ The L1T2 + cheap disposable frames h264-faster candidate built on them
 failed VAL (layering loses bodycam_airport +9.2% and lowlight_pp22_049
 +12.4%); it and its measurements stay on branch `h264-faster3`
 (handoff section "Temporal layers with cheap disposable frames").
+
+## Gated L1T3 with cheap disposable frames (adopted, layer-gate agent, 2026-11-11)
+
+h264-faster now sets `layers.count` 3 with the adaptive layer gate
+(docs/handoff/hierarchical-p.md "Layer gate", fitted on 44 fresh clips in
+neither TRAIN nor VAL) and runs the disposable-frame levers above on the T2
+frames. Content the gate rejects (repeated inputs, static fraction > 0.68,
+camera jitter > 2, camera motion > 16 px/frame) stays flat: those clips
+measure identical to the old preset. J_real vs flat h264-faster, k 0.6, same binary,
+full gate (`~/nanocodec-data/work/layer-gate/gate5-{train,val}.log`):
+
+- TRAIN 18 clips: **-8.0%**, no guard, pulse +0.13 dB; seven clips flat
+  (both TRAIN bodycams among them); losers crowd_mot17_09 +4.4%,
+  lowlight_bdd_00c497ae +10.1%.
+- VAL 11 clips: **-7.0%**, no guard, no clip worse (pan_jaad_0101 -24.8%,
+  crowd -14%; bodycam_airport, lowlight_pp22_049, pan_bdd_00cef86b and two
+  static clips flat), pulse +0.13 dB.
+- Long GOP (900 f, one key): per third within -0.08..+0.22 dB PSNR-YUV.
+- x86 instructions (90 f, CBR 600): crowd_mot17_09 -1.0%, flat clips
+  +0.4..+0.7% (the gate's own measurements). Jetson fps not re-measured:
+  the chart refresh will show it.
 
 ## Fixed per-macroblock costs (h264-speed agent, 2026-11-10)
 

@@ -539,13 +539,33 @@ by default; off is byte-identical).
 - CPU (x86 callgrind, 90 f CBR 600): crowd -2.2%, bodycam_bc1 +0.4%,
   static_cam22 +0.7% (both flat: the adaptive structure's own cost).
 
-**Status:** the gate landed off; the h264-faster preset change waits on the
-TRAIN periodic-key pulse (branch `layer-gate`, preset commit on top). Why
-the pulse: at the lowest rung the layered T2 frames sit at the QP ceiling
-and the key's floor (`RateControl::key_step_floor`) follows the last
-inter quantizer, so the key is coded about 8 QP finer than the T2 frames that fill
-the median of the 8 frames before it. Lead: base the key floor on the
-layer ladder's level quantizer, not the last (top-layer) frame's.
+**Frozen candidate (2026-11-11, no boost scale; rebased onto 8c370f0a,
+which already moved the periodic key; same binary both arms, full gate,
+k 0.6, dCPU +0.04%):**
+
+- TRAIN, all 18 clips: BETTER, J_real **-8.0%** (full -7.2%, low -8.8%),
+  no guard, periodic-key pulse +0.13 dB. Per class J-full: bodycam -4.2,
+  crowd -2.2, lowlight -2.7, pan -7.8, static -8.5, texture -18.1. Seven
+  clips stay flat (both bodycam_antare_0815 and bodycam_bc1,
+  lowlight_city_night, static_cam22, static_otw_homes432,
+  texture_tunnelflag_720p); losers crowd_mot17_09 +4.4% and
+  lowlight_bdd_00c497ae +10.1%, within their classes' guards.
+- VAL, all 11 clips: BETTER, J_real **-7.0%** (full -6.5%, low -7.4%), no
+  guard, no clip worse, pulse +0.13 dB. Per class J-full: bodycam -1.6,
+  crowd -14.1, lowlight -4.4, pan -12.4, static -0.2; bodycam_airport,
+  lowlight_pp22_049, pan_bdd_00cef86b, static_cam29 and static_london_bus
+  flat.
+- Long GOP (900 f, one key, PSNR-YUV per third): long_crowd_mot20_02
+  (CBR 600) +0.22 / 0.00 / -0.08 dB, long_pan_bdd_00c12bd0 (600)
+  +0.02 / +0.19 / 0.00, long_static_chirla_s024c2 (300) identical (flat).
+- CPU (x86 callgrind, 90 f CBR 600): crowd_mot17_09 -1.0%, bodycam_bc1
+  +0.4%, static_cam22 +0.7% (flat: the gate's own measurements); not
+  measured on the Jetson.
+
+**Status:** adopted into h264-faster (2026-11-11). Not yet tried on the
+other Fast presets. Earlier lead on the key pulse (key floor from the
+layer ladder's level quantizer, `RateControl::key_step_floor`) not needed
+at +0.13 dB.
 
 ## Next steps
 

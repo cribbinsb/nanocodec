@@ -43,3 +43,33 @@ h264.intra8x8 = 0
 # +0.07 dB), no guard; long GOP (900 f, one key, CBR 300) chirla Y thirds
 # +0.07 / +0.02 / +0.02 dB, pan_bdd +0.03 / +0.01 / +0.00; x86 instructions
 # -1.7 / -0.1 / +0.2% (static_cam22 / crowd / bodycam).
+# Gated temporal layers (layer-gate agent, 2026-11-10;
+# docs/handoff/hierarchical-p.md "Layer gate"). L1T3 wherever the gate
+# allows: the frames nothing references (T2, every other frame) run the
+# cheap settings below, the bits they save go to the referenced frames.
+# Gate fitted on 44 fresh clips (neither TRAIN nor VAL; 21 handheld): fixed
+# L1T3 gained on handheld, pan and busy content and lost on sources
+# repeating every other frame and on the most static scenes; on shaking
+# cameras the mean gained but the worst windows lost. So the motion limits
+# are off up to the search reach (16 px/frame: the T0 at distance 4 needs
+# vectors past the narrow window), and repeated inputs, a static-block
+# fraction above 0.68 or a camera jitter above 2 keep the stream flat.
+# J_real vs flat h264-faster (k 0.6, dCPU +0.04% x86, full gate): TRAIN 18
+# clips -8.0%, VAL 11 clips -7.0%, no guard, no VAL clip worse; long GOP
+# (900 f, one key) per third within -0.08..+0.22 dB.
+layers.count = 3
+layers.adaptive = 1
+layers.adaptive_max_camera_motion = 16
+layers.adaptive_max_compensable = 1
+layers.adaptive_max_repeat_share = 0.25
+layers.adaptive_max_static = 0.68
+layers.adaptive_max_camera_jitter = 2
+layers.cbr_base_step_ratio = 0.5
+layers.cbr_middle_step_ratio = 0.75
+decision.nonbase_disposable_only = 1
+nonbase.h264.deblock_inter = 0
+nonbase.decision.subpel_half_only = 1
+nonbase.analysis.window_half_width = 1
+nonbase.decision.intra_gate_variance = 1024
+nonbase.h264.inter_zero_luma_scale = 3
+nonbase.analysis.hme_from_seed = 1
