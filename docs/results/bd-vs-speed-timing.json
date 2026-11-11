@@ -261,9 +261,9 @@
     "bodycam_bc1": 0.9965767565767566
    },
    "ms_per_frame": {
-    "lowlight_city_night": 12.377993333333329,
-    "crowd_mot17_09": 13.456506666666664,
-    "bodycam_bc1": 15.634113333333323
+    "lowlight_city_night": 12.311113333333335,
+    "crowd_mot17_09": 13.471313333333347,
+    "bodycam_bc1": 15.607799999999989
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 29.26032839506173,
