@@ -897,6 +897,54 @@ impl Dsp {
         unsafe { (self.sample.moments_8x8_row)(src.data(), src.stride(), out) }
     }
 
+    /// Sum and sum of squares of each 8-wide, 4-tall block along a row of
+    /// `src` (block i covers columns 8i..8i+8 of the top 4 rows): with a
+    /// view at twice the plane's stride, the even rows of 8x8 blocks.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is smaller than 4 rows of `8 * out.len()` samples.
+    pub fn moments_8x4_row(&self, src: &PlaneView<'_>, out: &mut [Moments]) {
+        assert!(
+            src.width() >= 8 * out.len() && src.height() >= 4,
+            "moments_8x4_row source smaller than its blocks"
+        );
+        // SAFETY: the view covers the row of blocks (checked above) and the
+        // table matches a supported ISA (checked in `with_isa`).
+        unsafe { (self.sample.moments_8x4_row)(src.data(), src.stride(), out) }
+    }
+
+    /// Fill all of `dst` from horizontal pairs of the same row of `src`
+    /// (row y of `dst` from row y of `src`): each output the pair's rounded
+    /// mean, or with `pick` its left sample. With a view of every other
+    /// row, a 2x decimation.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is narrower than twice `dst` or shorter than it.
+    pub fn pairs_2x(&self, src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>, pick: bool) {
+        let (w, h) = (dst.width(), dst.height());
+        assert!(
+            src.width() >= 2 * w && src.height() >= h,
+            "pairs_2x source {}x{} does not cover the {w}x{h} destination",
+            src.width(),
+            src.height()
+        );
+        if w == 0 || h == 0 {
+            return;
+        }
+        let dst_stride = dst.stride();
+        let kernel = if pick {
+            self.sample.pair_pick_2x
+        } else {
+            self.sample.pair_mean_2x
+        };
+        // SAFETY: the views cover the source and destination regions
+        // (checked above and by the view constructors) and the table matches
+        // a supported ISA.
+        unsafe { kernel(src.data(), src.stride(), dst.data_mut(), dst_stride, w, h) };
+    }
+
     /// Fill all of `dst` with the 2x downscale of the top-left
     /// `2 * dst.width()` x `2 * dst.height()` region of `src`: each output is
     /// the rounded mean of a 2x2 box.

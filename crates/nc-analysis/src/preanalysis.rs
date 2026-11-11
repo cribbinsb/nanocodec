@@ -19,12 +19,28 @@
 //!
 //! The noise level comes from the caller (see `noise`).
 //!
+//! **Even rows.** With [`StatRows::Even`] every statistic reads even rows
+//! only: the pass is memory-bound on the Cortex-A78 (each frame stream
+//! ~55 cycles per macroblock), and rows are separate cache lines. Moments
+//! come from each block's four even rows, doubled (so mean and variance keep
+//! their scale). The luma change is one quadrant-SAD call on the even rows
+//! of a two-block-row strip, which gives each block's left and right
+//! 4-column halves over its four even rows; doubled, their sum estimates
+//! the block SAD and their larger one a fully changed 4x4 quarter (8 of its
+//! 16 samples, so twice the half's SAD). Chroma likewise, a call per two
+//! chroma strips: each chroma column half over both quadrants' even rows
+//! (16 samples, doubled) stands for the quadrant. The estimates are
+//! unbiased, but noisier, so the quarter limit is widened
+//! ([`EVEN_ROW_SUB_BLOCK_RATIO`]) to keep the static share.
+//!
 //! **Mean luma.** The frame's mean luma is reported so the encoder can spot
 //! global lighting or exposure jumps (IR day/night switching, auto-exposure)
 //! by comparing consecutive frames. Live camera input has no scene cuts.
 
 use nc_common::{Picture, Plane, PlaneIndex, PlaneView};
 use nc_dsp::{Dsp, Moments};
+
+use crate::pyramid::Downsample;
 
 use crate::grid::Grid;
 use crate::noise::MEAN_ABS_DIFF_PER_SIGMA;
@@ -51,6 +67,26 @@ const STATIC_MAX_SAD_PER_PIXEL: f32 = 10.0;
 /// A 4x4 quarter (or chroma block) may be this much busier per pixel than
 /// the 8x8 limit before the block stops being static. Provisional.
 const STATIC_SUB_BLOCK_FACTOR: f32 = 2.0;
+
+/// Which rows pre-analysis' statistics read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatRows {
+    /// Every row.
+    #[default]
+    All,
+    /// Even rows only, scaled to every row's (module docs).
+    Even,
+}
+
+/// Statistics read on every other row count each sample twice.
+const EVEN_ROW_SCALE: u32 = 2;
+/// The quarter (4x4 luma, chroma quadrant) static limit on even-row
+/// statistics relative to every row's. Calibrated so the static share
+/// matches every-row detection (60 frames each of six TRAIN clips: crowd,
+/// static, lowlight, bodycam, pan, noisy crowd: within -0.7..+0.4 points;
+/// 1.0 made 1-15 points fewer blocks static, the noisy crowd most). SADs
+/// and variances are unbiased (ratio 0.98-1.00).
+const EVEN_ROW_SUB_BLOCK_RATIO: f32 = 1.5;
 
 /// Statistics of one 8x8 luma block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,6 +178,16 @@ struct StaticLimits {
 }
 
 impl StaticLimits {
+    /// The limits for statistics read on even rows (module docs): the
+    /// quarter estimates sum half the samples, so noise spreads them wider
+    /// and the quarter limit widens to keep the static share.
+    fn for_even_rows(self) -> Self {
+        Self {
+            block: self.block,
+            sub_block: (self.sub_block as f32 * EVEN_ROW_SUB_BLOCK_RATIO) as u32,
+        }
+    }
+
     fn for_noise(noise_sigma: f32) -> Self {
         let per_pixel = (STATIC_NOISE_MARGIN * MEAN_ABS_DIFF_PER_SIGMA * noise_sigma)
             .clamp(STATIC_MIN_SAD_PER_PIXEL, STATIC_MAX_SAD_PER_PIXEL);
@@ -177,9 +223,10 @@ pub fn repeats(cur: &PreAnalysis, prev: &PreAnalysis) -> bool {
 
 /// Analyse `cur` against `prev` (the previous source frame, if any).
 /// `noise_sigma` (the running estimate from `noise`) sets the static
-/// thresholds. With `half_level` (the frame's half-resolution pyramid level),
-/// each luma block row is also downscaled into it right after its moments,
-/// while it is in cache: on the Cortex-A78 a separate pass re-read the
+/// thresholds; `stat_rows` which rows the statistics read. With
+/// `half_level` (the frame's half-resolution pyramid level and how it is
+/// made), each luma block row is also downscaled into it right after its
+/// moments, while it is in cache: on the Cortex-A78 a separate pass re-read the
 /// whole luma plane from memory (Jetson bench, crowd 720p: moments plus
 /// downscale 74 -> 47 ns per macroblock).
 ///
@@ -197,11 +244,15 @@ pub fn analyze(
     cur: &Picture,
     prev: Option<&Picture>,
     noise_sigma: f32,
-    mut half_level: Option<&mut Plane>,
+    mut half_level: Option<(&mut Plane, Downsample)>,
+    stat_rows: StatRows,
 ) -> PreAnalysis {
     let cols = cur.width().div_ceil(BLOCK);
     let rows = cur.height().div_ceil(BLOCK);
-    let limits = StaticLimits::for_noise(noise_sigma);
+    let limits = match stat_rows {
+        StatRows::All => StaticLimits::for_noise(noise_sigma),
+        StatRows::Even => StaticLimits::for_noise(noise_sigma).for_even_rows(),
+    };
     let mut blocks = vec![BlockStats::default(); cols * rows];
     // Kernels work on a whole row of blocks per call.
     let mut moments = vec![Moments::default(); cols];
@@ -210,17 +261,56 @@ pub fn analyze(
         vec![[0u32; 4]; cols.div_ceil(CHROMA_PAIR)],
         vec![[0u32; 4]; cols.div_ceil(CHROMA_PAIR)],
     ];
+    // Even rows: a strip's luma halves, and the chroma halves of a strip
+    // pair (U, V), measured on its first strip.
+    let mut luma_halves = vec![[0u32; 4]; cols];
+    let mut chroma_halves = [
+        vec![[0u32; 4]; cols.div_ceil(CHROMA_PAIR)],
+        vec![[0u32; 4]; cols.div_ceil(CHROMA_PAIR)],
+    ];
     let (mut static_count, mut luma_sum) = (0usize, 0u64);
+    let strips = rows.div_ceil(CHROMA_PAIR);
     for (strip, out_rows) in blocks.chunks_mut(CHROMA_PAIR * cols).enumerate() {
         if let Some(prev) = prev {
-            chroma_strip_sads(dsp, cur, prev, strip, &mut chroma);
+            match stat_rows {
+                StatRows::All => chroma_strip_sads(dsp, cur, prev, strip, &mut chroma),
+                StatRows::Even => {
+                    if strip + 1 == strips && strip % CHROMA_PAIR == 0 {
+                        // A last strip without a partner: its even rows
+                        // would read past the chroma border, so all rows.
+                        chroma_strip_sads(dsp, cur, prev, strip, &mut chroma);
+                    } else {
+                        if strip % CHROMA_PAIR == 0 {
+                            chroma_pair_halves(dsp, cur, prev, strip, &mut chroma_halves);
+                        }
+                        spread_chroma_halves(&chroma_halves, strip % CHROMA_PAIR, &mut chroma);
+                    }
+                    dsp.sad_quads_8x8_row(
+                        &even_rows(cur, PlaneIndex::Y, strip, cols * BLOCK),
+                        &even_rows(prev, PlaneIndex::Y, strip, cols * BLOCK),
+                        &mut luma_halves,
+                    );
+                }
+            }
         }
         for (half, out) in out_rows.chunks_exact_mut(cols).enumerate() {
             let row = CHROMA_PAIR * strip + half;
             let luma = luma_row(cur, row, cols);
-            dsp.moments_8x8_row(&luma, &mut moments);
-            if let Some(level) = half_level.as_deref_mut() {
-                downscale_block_row(dsp, &luma, row, level);
+            match stat_rows {
+                StatRows::All => dsp.moments_8x8_row(&luma, &mut moments),
+                StatRows::Even => {
+                    let even =
+                        PlaneView::new(luma.data(), 2 * luma.stride(), luma.width(), BLOCK / 2)
+                            .expect("a block row holds its even rows");
+                    dsp.moments_8x4_row(&even, &mut moments);
+                    for m in &mut moments {
+                        m.sum *= EVEN_ROW_SCALE;
+                        m.sum_sq *= EVEN_ROW_SCALE;
+                    }
+                }
+            }
+            if let Some((level, downsample)) = half_level.as_mut() {
+                downscale_block_row(dsp, &luma, row, level, *downsample);
             }
             let Some(prev) = prev else {
                 for (stats, m) in out.iter_mut().zip(&moments) {
@@ -229,7 +319,12 @@ pub fn analyze(
                 }
                 continue;
             };
-            dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
+            match stat_rows {
+                StatRows::All => {
+                    dsp.sad_quads_8x8_row(&luma, &luma_row(prev, row, cols), &mut quads);
+                }
+                StatRows::Even => spread_luma_halves(&luma_halves, half, &mut quads),
+            }
             // Each chroma 8x8 block covers a pair of luma blocks per row: its
             // top quadrant pair belongs to the strip's first luma row, the
             // bottom pair to the second, one quadrant per luma block.
@@ -290,21 +385,82 @@ fn luma_row(picture: &Picture, row: usize, cols: usize) -> PlaneView<'_> {
 
 /// Downscale luma block row `row` (`luma`, its 8 rows) into its 4 rows of
 /// the half-resolution level `half` (fewer at the level's bottom edge).
-fn downscale_block_row(dsp: &Dsp, luma: &PlaneView<'_>, row: usize, half: &mut Plane) {
+fn downscale_block_row(
+    dsp: &Dsp,
+    luma: &PlaneView<'_>,
+    row: usize,
+    half: &mut Plane,
+    downsample: Downsample,
+) {
     let top = row * BLOCK / 2;
     let rows = (BLOCK / 2).min(half.height().saturating_sub(top));
     if rows == 0 {
         return;
     }
     let width = half.width();
-    let source = luma
-        .sub_view(0, 0, 2 * width, 2 * rows)
-        .expect("a block row covers its half-resolution rows");
     let mut view = half.view_mut();
     let mut out = view
         .sub_view_mut(0, top, width, rows)
         .expect("rows inside the half level");
-    dsp.downscale_2x(&source, &mut out);
+    downsample.fill(dsp, luma, &mut out);
+}
+
+/// The even rows of `plane`'s rows `16 * strip ..` (luma: a two-block-row
+/// strip; chroma: a pair of chroma strips) as an 8-row view of `width`.
+fn even_rows(picture: &Picture, plane: PlaneIndex, strip: usize, width: usize) -> PlaneView<'_> {
+    let rows = picture
+        .plane(plane)
+        .region(0, (strip * 2 * BLOCK) as isize, width, 2 * BLOCK)
+        .expect("strip inside padded plane");
+    PlaneView::new(rows.data(), 2 * rows.stride(), width, BLOCK).expect("even rows of the strip")
+}
+
+/// Luma row `half` of a strip as quadrant inputs from its even-row halves
+/// (`[left, right]` of the first block row, then of the second): each half
+/// doubled as two quadrants, the other two empty, so their sum is the block
+/// SAD estimate and their maximum the quarter estimate (module docs).
+fn spread_luma_halves(halves: &[[u32; 4]], half: usize, quads: &mut [[u32; 4]]) {
+    for (out, h) in quads.iter_mut().zip(halves) {
+        let (left, right) = (h[CHROMA_PAIR * half], h[CHROMA_PAIR * half + 1]);
+        *out = [EVEN_ROW_SCALE * left, EVEN_ROW_SCALE * right, 0, 0];
+    }
+}
+
+/// The even-row chroma halves of chroma strips `strip` and `strip + 1`
+/// (U into `out[0]`, V into `out[1]`): per 8x8 chroma block `[left, right]`
+/// of the first strip, then of the second.
+fn chroma_pair_halves(
+    dsp: &Dsp,
+    cur: &Picture,
+    prev: &Picture,
+    strip: usize,
+    out: &mut [Vec<[u32; 4]>; 2],
+) {
+    // The pair's first strip index in units of strip pairs.
+    let pair = strip / CHROMA_PAIR;
+    for (plane, halves) in [PlaneIndex::U, PlaneIndex::V].into_iter().zip(out) {
+        let width = halves.len() * BLOCK;
+        dsp.sad_quads_8x8_row(
+            &even_rows(cur, plane, pair, width),
+            &even_rows(prev, plane, pair, width),
+            halves,
+        );
+    }
+}
+
+/// Chroma strip `which` (0 or 1) of a pair as quadrant SADs from its
+/// even-row halves: each column half, doubled, stands for both quadrants
+/// it covers (module docs).
+fn spread_chroma_halves(halves: &[Vec<[u32; 4]>; 2], which: usize, out: &mut [Vec<[u32; 4]>; 2]) {
+    for (halves, quads) in halves.iter().zip(out.iter_mut()) {
+        for (h, q) in halves.iter().zip(quads.iter_mut()) {
+            let (left, right) = (
+                EVEN_ROW_SCALE * h[CHROMA_PAIR * which],
+                EVEN_ROW_SCALE * h[CHROMA_PAIR * which + 1],
+            );
+            *q = [left, right, left, right];
+        }
+    }
 }
 
 /// The 4x4 quadrant SADs (U into `out[0]`, V into `out[1]`) of every 8x8
@@ -340,7 +496,7 @@ mod tests {
     use nc_common::{Picture, PlaneIndex, PlaneView};
     use nc_dsp::{BlockSize, Dsp};
 
-    use super::{analyze, repeats};
+    use super::{StatRows, analyze, repeats};
 
     fn textured(width: usize, height: usize, phase: usize) -> Picture {
         let mut p = Picture::new(width, height, 16).unwrap();
@@ -368,7 +524,7 @@ mod tests {
                 v.row_mut(y)[16..20].fill(255);
             }
         }
-        let first = analyze(&dsp, &a, None, 0.0, None);
+        let first = analyze(&dsp, &a, None, 0.0, None, StatRows::All);
         assert!(
             first
                 .blocks
@@ -377,20 +533,56 @@ mod tests {
                 .all(|s| s.sad_prev.is_none() && !s.is_static)
         );
 
-        let same = analyze(&dsp, &a, Some(&a), 0.0, None);
+        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::All);
         assert!(same.blocks.cells().iter().all(|s| s.is_static));
         assert!((same.static_fraction - 1.0).abs() < f32::EPSILON);
 
-        let changed = analyze(&dsp, &b, Some(&a), 0.0, None);
+        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::All);
         assert!(!changed.blocks.get(2, 1).is_static);
         assert!(changed.blocks.get(3, 1).is_static);
+    }
+
+    #[test]
+    fn even_rows_keep_static_decisions_and_scale() {
+        let dsp = Dsp::new();
+        let a = textured(64, 32, 0);
+        let mut b = a.clone();
+        // Change one 4x4 corner of block (2, 1) only.
+        {
+            let mut v = b.plane_mut(PlaneIndex::Y).view_mut();
+            for y in 8..12 {
+                v.row_mut(y)[16..20].fill(255);
+            }
+        }
+        let same = analyze(&dsp, &a, Some(&a), 0.0, None, StatRows::Even);
+        assert!(same.blocks.cells().iter().all(|s| s.is_static));
+        // An odd number of chroma strips (the last has no partner).
+        let odd = textured(64, 40, 0);
+        let odd_same = analyze(&dsp, &odd, Some(&odd), 0.0, None, StatRows::Even);
+        assert!(odd_same.blocks.cells().iter().all(|s| s.is_static));
+        let changed = analyze(&dsp, &b, Some(&a), 0.0, None, StatRows::Even);
+        assert!(!changed.blocks.get(2, 1).is_static);
+        assert!(changed.blocks.get(3, 1).is_static);
+        // A vertically constant picture has the same moments either way.
+        let mut flat_rows = a.clone();
+        {
+            let mut v = flat_rows.plane_mut(PlaneIndex::Y).view_mut();
+            let first = v.row_mut(0).to_vec();
+            for y in 1..32 {
+                v.row_mut(y).copy_from_slice(&first);
+            }
+        }
+        flat_rows.extend_borders();
+        let all = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::All);
+        let even = analyze(&dsp, &flat_rows, None, 0.0, None, StatRows::Even);
+        assert_eq!(all.blocks, even.blocks);
     }
 
     #[test]
     fn luma_energy_matches_the_variance_kernel() {
         let dsp = Dsp::new();
         let picture = textured(64, 32, 5);
-        let pre = analyze(&dsp, &picture, None, 0.0, None);
+        let pre = analyze(&dsp, &picture, None, 0.0, None, StatRows::All);
         let zeros = [0u8; 32 * 32];
         for (x, y, log2_size) in [(0, 0, 3), (8, 16, 3), (16, 0, 4), (32, 0, 5)] {
             let n = 1usize << log2_size;
@@ -412,9 +604,9 @@ mod tests {
     #[test]
     fn a_duplicated_frame_repeats_and_a_moved_one_does_not() {
         let dsp = Dsp::new();
-        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None);
-        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None);
-        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None);
+        let first = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None, StatRows::All);
+        let again = analyze(&dsp, &textured(64, 48, 0), None, 0.0, None, StatRows::All);
+        let moved = analyze(&dsp, &textured(64, 48, 1), None, 0.0, None, StatRows::All);
         assert!(repeats(&again, &first));
         assert!(!repeats(&moved, &first));
     }

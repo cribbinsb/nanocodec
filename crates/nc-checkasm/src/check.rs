@@ -79,6 +79,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     for pattern in PATTERNS {
         for _ in 0..iterations {
             check_moments(&candidate, &reference, pattern, &mut rng, &mut report);
+            check_pairs(&candidate, &reference, pattern, &mut rng, &mut report);
             check_sse_8x8_row(&candidate, &reference, pattern, &mut rng, &mut report);
             check_downscale(&candidate, &reference, pattern, &mut rng, &mut report);
             check_deinterleave(&candidate, &reference, pattern, &mut rng, &mut report);
@@ -269,6 +270,49 @@ fn check_moments(
                 candidate.isa(),
                 block.stride
             ));
+        }
+        candidate.moments_8x4_row(&view, &mut got);
+        reference.moments_8x4_row(&view, &mut want);
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} moments_8x4_row x{blocks} {pattern:?} stride={}: got {got:?}, want {want:?}",
+                candidate.isa(),
+                block.stride
+            ));
+        }
+    }
+}
+
+/// Widest output row the pairs check tries: two of the widest SIMD steps
+/// and a tail.
+const MAX_PAIRS_WIDTH: usize = 75;
+
+fn check_pairs(
+    candidate: &Dsp,
+    reference: &Dsp,
+    pattern: Pattern,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for w in [1, 15, 16, 17, 31, 32, 33, MAX_PAIRS_WIDTH] {
+        let block = TestBlock::new(2 * w, 3, 1, rng);
+        let other = TestBlock::new(2 * w, 3, 1, rng);
+        let (data, _) = fill(pattern, &block, &other, rng);
+        let view = block.view(&data, 0);
+        for pick in [false, true] {
+            let (mut got, mut want) = (vec![0u8; w * 3], vec![0u8; w * 3]);
+            let mut got_view = PlaneViewMut::new(&mut got, w, w, 3).expect("covers");
+            candidate.pairs_2x(&view, &mut got_view, pick);
+            let mut want_view = PlaneViewMut::new(&mut want, w, w, 3).expect("covers");
+            reference.pairs_2x(&view, &mut want_view, pick);
+            report.cases += 1;
+            if got != want {
+                report.failures.push(format!(
+                    "{} pairs_2x w={w} pick={pick} {pattern:?}: got {got:?}, want {want:?}",
+                    candidate.isa()
+                ));
+            }
         }
     }
 }

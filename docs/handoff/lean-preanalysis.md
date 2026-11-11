@@ -67,7 +67,22 @@ lever.
   within 0.1 dB per third; static_recovery passes. h264-faster: Jetson
   -0.5%, x86 +0.4%, L1 quality +0.28%: not taken.
 
-## Even rows everywhere / decimated pyramid (owner ideas, probe)
+## Even rows everywhere / decimated pyramid (landed in h264-faster)
+
+`analysis.preanalysis_rows` 1: moments (`moments_8x4_row` on even rows,
+doubled), the luma change and chroma change all read even rows only; the
+quarter static limit x1.5 (`EVEN_ROW_SUB_BLOCK_RATIO`) keeps the static
+share (uncalibrated, the noisy crowd lost 15 points of static blocks and
+x86 coding work rose 2%). `analysis.pyramid_downsample` 1 / 2: the half
+search level from even rows only, horizontal pair means / decimated
+(`pairs_2x` kernels). Jetson (3 runs, total cycles): rows + decimated
+h264-faster -1.8%, Fastest -0.6%, Fast 0; rows + pair means -0.7 / -0.4%.
+x86 rows + decimated: faster -0.3%, fastest -0.8%. h264-faster, rows +
+decimated: pool levels J_real -0.88% [-1.11, -0.67] (quality 0.0%), no
+guards; single-key static run within 0.2 dB per third. Fastest not yet
+screened (smaller gain).
+
+### Earlier probe
 
 Upper bound first: a timing probe read only even rows in every
 pre-analysis stream (current and previous luma, chroma of both frames,

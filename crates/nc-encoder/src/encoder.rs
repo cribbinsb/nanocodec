@@ -2717,7 +2717,9 @@ fn source_analyzer(config: &EncoderConfig, slots: usize, detect_repeats: bool) -
     let mut analyzer =
         Analyzer::with_reference_slots(config.width, config.height, Dsp::new(), slots).ok()?;
     analyzer.set_repeat_detection(detect_repeats);
-    analyzer.set_search_config(AnalysisParams::from_overrides(&config.params).search_config());
+    let analysis = AnalysisParams::from_overrides(&config.params);
+    analyzer.set_search_config(analysis.search_config());
+    analyzer.set_sampling(analysis.stat_rows(), analysis.downsample());
     analyzer.set_still_config(StillParams::from_overrides(&config.params).still_config());
     Some(analyzer)
 }

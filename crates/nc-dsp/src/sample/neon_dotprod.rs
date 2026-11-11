@@ -17,9 +17,14 @@ use core::arch::aarch64::{
 use super::{Moments, neon};
 use crate::simd::neon_dot::udot;
 
-/// [`neon`]'s moments row, two blocks per 16-byte load.
+/// [`neon`]'s moments row (8-wide, `ROWS`-tall blocks), two blocks per
+/// 16-byte load.
 #[target_feature(enable = "neon,dotprod")]
-pub(super) unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
+pub(super) unsafe fn moments_row<const ROWS: usize>(
+    src: &[u8],
+    src_stride: usize,
+    out: &mut [Moments],
+) {
     let pairs = out.len() / 2;
     for (p, pair) in out[..2 * pairs]
         .as_chunks_mut::<2>()
@@ -28,28 +33,29 @@ pub(super) unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [M
         .enumerate()
     {
         // SAFETY: blocks 2p and 2p + 1 lie inside the row (kernel contract).
-        *pair = unsafe { moments_8x8_pair(&src[16 * p..], src_stride) };
+        *pair = unsafe { moments_pair::<ROWS>(&src[16 * p..], src_stride) };
     }
     if out.len() % 2 == 1 {
         let last = out.len() - 1;
         // SAFETY: forwarded from the caller (the last block lies inside
         // the row).
-        unsafe { neon::moments_8x8_row(&src[8 * last..], src_stride, &mut out[last..]) };
+        unsafe { neon::moments_row::<ROWS>(&src[8 * last..], src_stride, &mut out[last..]) };
     }
 }
 
-/// Moments of two horizontally adjacent 8x8 blocks; even and odd rows
+/// Moments of two horizontally adjacent 8-wide, `ROWS`-tall blocks; even
+/// and odd rows
 /// accumulate apart, so four independent chains cover the latency.
 ///
 /// # Safety
 ///
 /// Kernel contract for a 16-sample-wide block.
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn moments_8x8_pair(src: &[u8], src_stride: usize) -> [Moments; 2] {
+unsafe fn moments_pair<const ROWS: usize>(src: &[u8], src_stride: usize) -> [Moments; 2] {
     let ones = vdupq_n_u8(1);
     let mut sum = [vdupq_n_u32(0); 2];
     let mut sum_sq = [vdupq_n_u32(0); 2];
-    for y in 0..8 {
+    for y in 0..ROWS {
         // SAFETY: row y (16 bytes) is inside the two blocks.
         let v = unsafe { vld1q_u8(src.as_ptr().add(y * src_stride)) };
         sum[y % 2] = udot(sum[y % 2], v, ones);

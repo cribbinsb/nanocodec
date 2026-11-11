@@ -80,3 +80,10 @@ nonbase.analysis.hme_from_seed = 1
 # The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
 # windows (held-out / VAL); Fast keeps the engine's.
 rate.cadence_scale = 1
+# Even-row pre-analysis statistics and a decimated half-resolution search
+# level (lean-preanalysis, 2026-11-11): Jetson -1.8% cycles, x86 -0.3%
+# instructions; pool levels J_real -0.88% [-1.11, -0.67] (L2+L3 pooled,
+# quality 0.0%), no guards; 900-frame single-key static run within 0.2 dB
+# per third.
+analysis.preanalysis_rows = 1
+analysis.pyramid_downsample = 2

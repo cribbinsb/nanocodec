@@ -21,7 +21,7 @@ use crate::motion::{
 use crate::mv::Mv;
 use crate::noise;
 use crate::preanalysis::{self, PreAnalysis};
-use crate::pyramid::Pyramid;
+use crate::pyramid::{Downsample, Pyramid};
 use crate::still::{StillConfig, StillMap, StillTracker};
 
 /// Luma border of the internal frame copies: the fine search reach plus the
@@ -201,6 +201,8 @@ pub struct Analyzer {
     search: SearchConfig,
     still: StillTracker,
     still_config: StillConfig,
+    /// Which rows pre-analysis' statistics read.
+    stat_rows: preanalysis::StatRows,
     /// Detect [`FrameAnalysis::repeat`].
     detect_repeats: bool,
     /// Pre-analysis of the written next frame, computed ahead of its
@@ -264,6 +266,7 @@ impl Analyzer {
                 height.div_ceil(preanalysis::BLOCK),
             ),
             still_config: StillConfig::default(),
+            stat_rows: preanalysis::StatRows::All,
             detect_repeats: false,
             pending: None,
         })
@@ -284,7 +287,9 @@ impl Analyzer {
         let mut frames = (0..self.frames.len())
             .map(|_| SourceFrame::new(width, height))
             .collect::<Result<Vec<_>>>()?;
+        let downsample = self.frames[0].pyramid.downsample();
         for (index, (old, new)) in self.frames.iter().zip(&mut frames).enumerate() {
+            new.pyramid.set_downsample(downsample);
             if index != self.current && !self.slots.contains(&Some(index)) {
                 continue;
             }
@@ -313,6 +318,15 @@ impl Analyzer {
     /// Out-of-range window sizes are clamped.
     pub fn set_search_config(&mut self, config: SearchConfig) {
         self.search = config.clamped();
+    }
+
+    /// Which rows pre-analysis' statistics read and how the pyramid's half
+    /// level is made (default: every row, filtered).
+    pub fn set_sampling(&mut self, stat_rows: preanalysis::StatRows, downsample: Downsample) {
+        self.stat_rows = stat_rows;
+        for frame in &mut self.frames {
+            frame.pyramid.set_downsample(downsample);
+        }
     }
 
     /// Set how strict the stillness test is (default
@@ -418,6 +432,7 @@ impl Analyzer {
             return pending.pre;
         }
         let builds_pyramid = !self.reuses_hme_seeds(link);
+        let stat_rows = self.stat_rows;
         let noise_hint = self.last.as_ref().map_or(0.0, |l| l.noise_sigma);
         let dsp = &self.dsp;
         let reference = self.slots[link.reference.slot];
@@ -433,9 +448,10 @@ impl Analyzer {
             None => (&mut self.frames[self.next], None),
         };
         timed(timer, Stage::Ingest, || next.picture.extend_borders());
-        let half = builds_pyramid.then(|| next.pyramid.half_to_fill());
+        let downsample = next.pyramid.downsample();
+        let half = builds_pyramid.then(|| (next.pyramid.half_to_fill(), downsample));
         timed(timer, Stage::PreAnalysis, || {
-            preanalysis::analyze(dsp, &next.picture, prev, noise_hint, half)
+            preanalysis::analyze(dsp, &next.picture, prev, noise_hint, half, stat_rows)
         })
     }
 

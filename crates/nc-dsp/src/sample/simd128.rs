@@ -19,18 +19,23 @@ const DOWNSCALE_STEP: usize = 16;
 
 /// The SIMD128 kernel table (SIMD128 is a compile-time feature).
 pub(crate) fn sample_fns() -> SampleFns {
+    // The pair kernels stay scalar here: only the encoder's speed presets
+    // use them, and the browser module decodes.
     SampleFns {
-        moments_8x8_row,
+        moments_8x8_row: moments_row::<8>,
+        moments_8x4_row: moments_row::<4>,
         downscale_2x,
+        pair_mean_2x: scalar::pairs_2x::<false>,
+        pair_pick_2x: scalar::pairs_2x::<true>,
     }
 }
 
-/// [`moments_8x8`] for each block along a row.
+/// [`moments_block`] for each 8-wide, `ROWS`-tall block along a row.
 #[target_feature(enable = "simd128")]
-unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
+unsafe fn moments_row<const ROWS: usize>(src: &[u8], src_stride: usize, out: &mut [Moments]) {
     for (i, m) in out.iter_mut().enumerate() {
         // SAFETY: block i lies inside the row (kernel contract).
-        *m = unsafe { moments_8x8(&src[8 * i..], src_stride) };
+        *m = unsafe { moments_block::<ROWS>(&src[8 * i..], src_stride) };
     }
 }
 
@@ -38,10 +43,10 @@ unsafe fn moments_8x8_row(src: &[u8], src_stride: usize, out: &mut [Moments]) {
 ///
 /// Kernel contract (`sample` module docs).
 #[target_feature(enable = "simd128")]
-unsafe fn moments_8x8(src: &[u8], src_stride: usize) -> Moments {
+unsafe fn moments_block<const ROWS: usize>(src: &[u8], src_stride: usize) -> Moments {
     let mut sum = u16x8_splat(0);
     let mut sum_sq = u32x4_splat(0);
-    for y in (0..8).step_by(2) {
+    for y in (0..ROWS).step_by(2) {
         // SAFETY: rows y and y + 1 (8 bytes each) are inside the block.
         let v = unsafe {
             let p = src.as_ptr();

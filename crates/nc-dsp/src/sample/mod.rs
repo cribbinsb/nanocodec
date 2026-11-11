@@ -5,18 +5,26 @@
 //!   of blocks, from which callers derive mean and variance. Exact
 //!   integers, so every ISA agrees. A whole row per call keeps the per-block
 //!   cost to the arithmetic.
+//! - **Moments 8x4:** the same over 4-row blocks, for statistics taken on
+//!   every other row (the caller passes a view at twice the stride).
 //! - **Downscale 2x:** each output sample is the rounded mean of a 2x2 input
 //!   box, `(a + b + c + d + 2) >> 2`.
+//! - **Pairs 2x:** each output sample comes from a horizontal pair of the
+//!   same input row: their rounded mean `(a + b + 1) >> 1`, or the left one.
+//!   With a view of every other row this decimates a plane 2x vertically
+//!   and averages (or decimates) 2x horizontally.
 //!
 //! # Kernel contract
 //!
 //! As for the pixel kernels (`pixel` module docs): every kernel is an
 //! `unsafe fn`, called only from [`crate::Dsp`], which guarantees
 //!
-//! 1. `moments_8x8_row`: `src` covers 8 rows of `8 * out.len()` samples at
-//!    `src_stride`;
+//! 1. `moments_8x8_row` (`moments_8x4_row`): `src` covers 8 (4) rows of
+//!    `8 * out.len()` samples at `src_stride`;
 //! 2. `downscale_2x`: `src` covers `2 * h` rows of `2 * w` samples and `dst`
 //!    covers `h` rows of `w` samples, at their strides, with `w, h >= 1`;
+//!    `pair_mean_2x` / `pair_pick_2x`: as `downscale_2x` with `h` source
+//!    rows;
 //! 3. the CPU supports the kernel's ISA.
 
 pub(crate) mod scalar;
@@ -69,6 +77,10 @@ impl Moments {
 /// Moments of each 8x8 block along a row: block i covers columns 8i..8i+8.
 pub(crate) type Moments8x8RowFn = unsafe fn(src: &[u8], src_stride: usize, out: &mut [Moments]);
 
+/// Horizontal pairs of a `2w` x `h` source into a `w` x `h` destination.
+pub(crate) type Pairs2xFn =
+    unsafe fn(src: &[u8], src_stride: usize, dst: &mut [u8], dst_stride: usize, w: usize, h: usize);
+
 /// 2x downscale of a `2w` x `2h` source into a `w` x `h` destination.
 pub(crate) type Downscale2xFn =
     unsafe fn(src: &[u8], src_stride: usize, dst: &mut [u8], dst_stride: usize, w: usize, h: usize);
@@ -77,7 +89,17 @@ pub(crate) type Downscale2xFn =
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SampleFns {
     pub moments_8x8_row: Moments8x8RowFn,
+    pub moments_8x4_row: Moments8x8RowFn,
     pub downscale_2x: Downscale2xFn,
+    pub pair_mean_2x: Pairs2xFn,
+    pub pair_pick_2x: Pairs2xFn,
+}
+
+/// The rounded mean of a horizontal pair: the reference definition every
+/// ISA matches.
+#[inline]
+pub(crate) const fn pair_mean(a: u8, b: u8) -> u8 {
+    ((a as u16 + b as u16 + 1) >> 1) as u8
 }
 
 /// The rounded mean of a 2x2 box: the reference definition every ISA matches.
