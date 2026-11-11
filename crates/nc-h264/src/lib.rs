@@ -30,6 +30,7 @@
 
 mod backend;
 mod cabac;
+mod cavlc;
 mod chroma_offsets;
 mod deblock;
 mod decoder;

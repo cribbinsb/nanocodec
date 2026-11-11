@@ -41,6 +41,7 @@ export const layerCount = count => (count > 1 ? [`layers.count=${count}`] : []);
 export function cliPreset(codec, preset) {
   if (preset === 'fast') return `${codec}-fast`;
   if (preset === 'faster') return `${codec}-faster`;
+  if (preset === 'fastest') return `${codec}-fastest`;
   return null;
 }
 

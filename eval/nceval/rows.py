@@ -22,6 +22,7 @@ class Row:
 ROWS = (Row(Codec.H264, "Default", "nanocodec-h264", "openh264-baseline"),
         Row(Codec.H264, "Fast", "nanocodec-h264@h264-fast", "openh264-baseline"),
         Row(Codec.H264, "Faster", "nanocodec-h264@h264-faster", "openh264-baseline"),
+        Row(Codec.H264, "Fastest", "nanocodec-h264@h264-fastest", "openh264-baseline"),
         Row(Codec.HEVC, "Default", "nanocodec-hevc", "svtav1-m12"),
         Row(Codec.HEVC, "Fast", "nanocodec-hevc@hevc-fast", "svtav1-m12"),
         Row(Codec.HEVC, "Faster", "nanocodec-hevc@hevc-faster", "svtav1-m12"),

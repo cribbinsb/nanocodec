@@ -233,6 +233,24 @@ impl<'a, 't> CavlcSyntax<'a, 't> {
     }
 }
 
+/// One `residual_block_cavlc()` of `max_coeffs` coefficients with context
+/// `nc` read from `bytes`, as levels in scan order: the encoder's tests
+/// check its CAVLC writer against this parser.
+#[cfg(test)]
+pub(crate) fn block_for_tests(bytes: &[u8], nc: i32, max_coeffs: usize) -> Vec<i32> {
+    let tables = CavlcTables::new();
+    let mut syntax = CavlcSyntax::new(Reader::new(bytes), &tables);
+    let mut coeffs = Coeffs::new();
+    syntax
+        .residual(nc, max_coeffs, &mut coeffs)
+        .expect("a well-formed block");
+    let mut levels = vec![0; max_coeffs];
+    for (scan, level) in coeffs.iter() {
+        levels[scan] = level;
+    }
+    levels
+}
+
 /// `nC` from the neighbouring blocks' counts (§9.2.1).
 fn predicted_nc(left: Option<u8>, above: Option<u8>) -> i32 {
     match (left, above) {

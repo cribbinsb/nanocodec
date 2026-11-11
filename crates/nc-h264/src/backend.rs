@@ -11,7 +11,7 @@
 use core::cell::Cell;
 
 use nc_common::nal::write_nal_unit;
-use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::{BlockSize, Dsp};
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
@@ -21,6 +21,7 @@ use nc_encoder::{
 };
 
 use crate::cabac::{BinCosts, BinSink, CabacEncoder, MbPart, SliceKind};
+use crate::cavlc::CavlcEncoder;
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
@@ -37,7 +38,8 @@ use crate::mbqp::QpTracker;
 use crate::mc::{McKernels, whole_sample_macroblock};
 use crate::mvpred::{predict_16x16, skip_mv_from};
 use crate::params::{
-    StreamParams, idr_slice_header, p_slice_header, picture_parameter_set, sequence_parameter_set,
+    Entropy, StreamParams, idr_slice_header, p_slice_header, picture_parameter_set,
+    sequence_parameter_set,
 };
 use crate::partition::{SplitSearch, choose_partition, mvd_bits};
 use crate::predict::ChromaMode;
@@ -105,6 +107,16 @@ nc_encoder::param_group! {
         /// +0.49% VMAF-NEG, VAL +0.36% / +0.28%.
         split_refine_mv16: 0.0, [0.0, 1.0],
             "1 also refines quadrants whose best vector is the (already refined) 16x16 one; 0 skips them: faster",
+        /// A speed lever (h264-fastest): 0 codes every inter macroblock as
+        /// `P_L0_16x16` (or `P_Skip`), with no split search and no 8x8
+        /// motion vectors gathered for it.
+        partition_search: 1.0, [0.0, 1.0],
+            "1 searches 16x8/8x16/8x8 partitions above the split gate; 0 codes every inter macroblock as 16x16: faster",
+        /// A speed lever (h264-fastest): intra macroblocks of P slices
+        /// predict `Intra_16x16` and chroma from DC only (`Intra_4x4` keeps
+        /// its own gate), sparing three luma and six chroma SATDs per trial.
+        inter_intra_dc_only: 0.0, [0.0, 1.0],
+            "1 tries only the DC Intra_16x16 and chroma modes for intra macroblocks in P slices: faster, coarser intra in P frames",
         subpel_skip_variance: 24.0, [0.0, 64.0],
             "no sub-pel refinement below this residual variance/sample: higher is faster",
         /// A fixed variance gate skips refinement on the same blocks at every
@@ -212,6 +224,12 @@ nc_encoder::param_group! {
         /// -0.64 / -0.69 / -0.70 with the filter on).
         deblock_inter: 1.0, [0.0, 1.0],
             "0 switches the deblocking filter off in P slices (key frames stay filtered): faster, blockier at low rates",
+        /// A speed lever (h264-fastest): CAVLC slice data
+        /// (`entropy_coding_mode_flag` 0, `cavlc.rs`) instead of CABAC. Mode
+        /// decision and the rate-distortion tools keep pricing with the
+        /// CABAC model (its contexts at their slice-initial state).
+        cavlc: 0.0, [0.0, 1.0],
+            "1 codes the slice data with CAVLC instead of CABAC: faster entropy coding, more bits",
     }
 }
 
@@ -298,7 +316,11 @@ pub struct H264Backend {
     selected_ref: u8,
     /// `idr_pic_id`, alternating so consecutive IDR pictures differ (§7.4.3).
     idr_pic_id: u32,
+    /// The slice's CABAC encoder: its writer, and in CAVLC streams only
+    /// the rate model decisions price with (never written).
     cabac: Option<CabacEncoder>,
+    /// The slice's CAVLC writer in CAVLC streams (`h264.cavlc`).
+    cavlc: Option<CavlcEncoder>,
     /// CABAC bin costs by probability state, for pricing macroblocks.
     bin_costs: BinCosts,
     access_unit: Vec<u8>,
@@ -535,7 +557,8 @@ impl H264Backend {
         pred: &mut Prediction,
     ) -> (MbChoice, f32) {
         let (x, y) = (col * MB_SIZE, row * MB_SIZE);
-        let modes = predict_intra(&self.dsp, source, recon, (x, y), pred);
+        let dc_only = self.slice == SliceKind::P && self.tuning.inter_intra_dc_only >= 0.5;
+        let modes = predict_intra(&self.dsp, source, recon, (x, y), pred, dc_only);
         // Lambda is in the squared-error domain, SATD is not.
         // I_NxN is only searched where Intra_16x16 predicts poorly (a gate
         // per block size): a
@@ -954,6 +977,9 @@ impl H264Backend {
         if zero16.all() && Some(mv) == predicted.skip {
             return (unsplit, zero16);
         }
+        if self.tuning.partition_search < 0.5 {
+            return (unsplit, zero16);
+        }
         let sub_vectors = sub_vectors.unwrap_or([mv; 4]);
         let (partition, mvs) = choose_partition(
             &self.dsp,
@@ -1149,18 +1175,29 @@ impl H264Backend {
             reconstruct_macroblock(&self.dsp, recon, &pred, x, y, residual, &self.quantizers);
         }
 
-        write_coded(
-            (
-                self.cabac.as_mut().expect("encode_block outside a frame"),
-                &self.dsp,
-            ),
-            self.slice,
-            &coded,
-            &mut self.mbs,
-            &self.params,
-            (&mut self.qp_tracker, self.mb_qp),
-            (col, row),
-        );
+        if let Some(cavlc) = self.cavlc.as_mut() {
+            write_coded_cavlc(
+                cavlc,
+                &coded,
+                &mut self.mbs,
+                &self.params,
+                (&mut self.qp_tracker, self.mb_qp),
+                (col, row),
+            );
+        } else {
+            write_coded(
+                (
+                    self.cabac.as_mut().expect("encode_block outside a frame"),
+                    &self.dsp,
+                ),
+                self.slice,
+                &coded,
+                &mut self.mbs,
+                &self.params,
+                (&mut self.qp_tracker, self.mb_qp),
+                (col, row),
+            );
+        }
         self.predicted.set(None);
         self.mb_pred = Some(pred);
     }
@@ -1515,18 +1552,29 @@ impl H264Backend {
     }
 
     fn write_coded(&mut self, coded: &CodedMb<'_>, pos: (usize, usize)) {
-        write_coded(
-            (
-                self.cabac.as_mut().expect("encode_block outside a frame"),
-                &self.dsp,
-            ),
-            self.slice,
-            coded,
-            &mut self.mbs,
-            &self.params,
-            (&mut self.qp_tracker, self.mb_qp),
-            pos,
-        );
+        if let Some(cavlc) = self.cavlc.as_mut() {
+            write_coded_cavlc(
+                cavlc,
+                coded,
+                &mut self.mbs,
+                &self.params,
+                (&mut self.qp_tracker, self.mb_qp),
+                pos,
+            );
+        } else {
+            write_coded(
+                (
+                    self.cabac.as_mut().expect("encode_block outside a frame"),
+                    &self.dsp,
+                ),
+                self.slice,
+                coded,
+                &mut self.mbs,
+                &self.params,
+                (&mut self.qp_tracker, self.mb_qp),
+                pos,
+            );
+        }
         self.predicted.set(None);
     }
 
@@ -1592,6 +1640,13 @@ impl H264Backend {
     fn ref_idx_bits(&self, block: &Block) -> f32 {
         if self.active_references <= 1 {
             return 0.0;
+        }
+        if self.cavlc.is_some() {
+            // te(v) (§9.1): one bit for two references, else ue(v).
+            return match self.active_references {
+                2 => 1.0,
+                _ => BitWriter::ue_len(u32::from(self.selected_ref)) as f32,
+            };
         }
         let cabac = self.cabac.as_ref().expect("mode decision outside a frame");
         let counter = cabac.bit_counter(&self.bin_costs);
@@ -1664,6 +1719,15 @@ impl H264Backend {
 }
 
 impl H264Params {
+    /// The slice data's entropy coder (`h264.cavlc`).
+    fn entropy(&self) -> Entropy {
+        if self.cavlc >= 0.5 {
+            Entropy::Cavlc
+        } else {
+            Entropy::Cabac
+        }
+    }
+
     /// The PPS `chroma_qp_index_offset`, rounded to a whole QP step.
     fn chroma_qp_offset(&self) -> i8 {
         self.chroma_qp_offset.round() as i8
@@ -1702,6 +1766,7 @@ impl CodecBackend for H264Backend {
         "h264.chroma_qp_offset",
         "h264.trellis_i16x16",
         "h264.trellis_i4x4",
+        "h264.cavlc",
     ];
 
     /// The shared decision values of the same joint-search set as the
@@ -1892,6 +1957,7 @@ impl CodecBackend for H264Backend {
             selected_ref: 0,
             idr_pic_id: 0,
             cabac: None,
+            cavlc: None,
             bin_costs: BinCosts::new(),
             access_unit: Vec::new(),
             sub_vectors: None,
@@ -2108,6 +2174,10 @@ impl CodecBackend for H264Backend {
         self.sub_vectors = vectors.try_into().ok();
     }
 
+    fn wants_sub_block_motion(&self) -> bool {
+        self.tuning.partition_search >= 0.5
+    }
+
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         match *mode {
             PredictionMode::IntraDc => INTRA_16X16_BITS,
@@ -2168,6 +2238,7 @@ impl CodecBackend for H264Backend {
             self.cabac_init_idc = random.cabac_init_idc();
             self.deblock = random.deblock_control();
         }
+        let entropy = self.tuning.entropy();
         let header = match plan.frame_type {
             FrameType::Key => {
                 write_nal_unit(
@@ -2186,23 +2257,43 @@ impl CodecBackend for H264Backend {
                             pps_id(self.params.parameter_set_id, index),
                             self.params.parameter_set_id,
                             offset,
+                            entropy,
                         ),
                         &mut self.access_unit,
                     );
                 }
-                let header =
-                    idr_slice_header(pps, self.idr_pic_id, &refs.marking, self.qp, self.deblock);
+                let header = idr_slice_header(
+                    pps,
+                    self.idr_pic_id,
+                    &refs.marking,
+                    self.qp,
+                    self.deblock,
+                    entropy,
+                );
                 self.slice = SliceKind::I;
                 header
             }
             FrameType::Inter => {
-                let header = p_slice_header(pps, &refs, self.qp, self.cabac_init_idc, self.deblock);
+                let init_idc = (entropy == Entropy::Cabac).then_some(self.cabac_init_idc);
+                let header = p_slice_header(pps, &refs, self.qp, init_idc, self.deblock);
                 self.slice = SliceKind::P;
                 header
             }
         };
+        let cabac_out = match entropy {
+            Entropy::Cabac => header,
+            Entropy::Cavlc => {
+                self.cavlc = Some(CavlcEncoder::new(
+                    header,
+                    self.slice,
+                    self.active_references,
+                    (self.params.mb_count(), self.params.mb_cols),
+                ));
+                BitWriter::new()
+            }
+        };
         self.cabac = Some(CabacEncoder::new(
-            header,
+            cabac_out,
             self.slice,
             self.cabac_init_idc,
             self.qp,
@@ -2247,13 +2338,17 @@ impl CodecBackend for H264Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         let cabac = self.cabac.take().expect("end_frame without begin_frame");
+        let slice_data = match self.cavlc.take() {
+            Some(cavlc) => cavlc.finish(),
+            None => cabac.finish(),
+        };
         let nal_type = if self.slice == SliceKind::I {
             NAL_TYPE_IDR_SLICE
         } else {
             NAL_TYPE_NON_IDR_SLICE
         };
         let nal = (self.nal_ref_idc << NAL_REF_IDC_SHIFT) | nal_type;
-        write_nal_unit(&[nal], &cabac.finish(), &mut self.access_unit);
+        write_nal_unit(&[nal], &slice_data, &mut self.access_unit);
         std::mem::take(&mut self.access_unit)
     }
 
@@ -2287,6 +2382,24 @@ fn write_coded(
         writer.encode_terminate(index + 1 == params.mb_count());
         info
     });
+    mbs[index] = Some(info);
+}
+
+/// [`write_coded`] for a CAVLC stream (`h264.cavlc`). Out of line, so the
+/// CABAC path inlines as it did before CAVLC existed (+0.5% instructions
+/// at the Default otherwise).
+#[inline(never)]
+fn write_coded_cavlc(
+    cavlc: &mut CavlcEncoder,
+    coded: &CodedMb<'_>,
+    mbs: &mut [Option<MbInfo>],
+    params: &StreamParams,
+    qp: (&mut QpTracker, u8),
+    (col, row): (usize, usize),
+) {
+    let index = row * params.mb_cols + col;
+    let nb = Neighbours::of(mbs, params.mb_cols, col, row);
+    let info = cavlc.write(coded, &nb, qp, index);
     mbs[index] = Some(info);
 }
 

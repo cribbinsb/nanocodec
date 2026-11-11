@@ -64,12 +64,14 @@ pub struct IntraModes {
 /// mode, DC first. Each mode is predicted on the stack and copied into
 /// `pred` only when it wins so far (moving every candidate through an
 /// iterator minimum cost about five 256-byte copies per macroblock).
+/// With `dc_only` only the DC modes are predicted (no chroma SATD at all).
 pub fn predict_intra(
     dsp: &Dsp,
     source: &Picture,
     recon: &Picture,
     (x, y): (usize, usize),
     pred: &mut Prediction,
+    dc_only: bool,
 ) -> IntraModes {
     let avail = Availability::at(x, y);
     let luma_edges = Edges::gather(&recon.plane(PlaneIndex::Y).view(), x, y);
@@ -80,6 +82,9 @@ pub fn predict_intra(
     let size_16 = BlockSize::new(MB, MB).expect("16x16 is a kernel size");
     let mut best_luma: Option<(Intra16x16Mode, u32)> = None;
     for mode in Intra16x16Mode::usable(avail) {
+        if dc_only && mode != Intra16x16Mode::Dc {
+            continue;
+        }
         let candidate = luma_16x16(&luma_edges, mode);
         let view =
             PlaneView::new(&candidate, MB, MB, MB).expect("prediction covers the macroblock");
@@ -101,6 +106,14 @@ pub fn predict_intra(
             .region(cx as isize, cy as isize, MB_CHROMA, MB_CHROMA)
             .expect("macroblock inside the picture")
     });
+    if dc_only {
+        pred.chroma = chroma_edges.map(|edges| chroma_8x8(&edges, ChromaMode::Dc));
+        return IntraModes {
+            luma: luma_mode,
+            chroma: ChromaMode::Dc,
+            luma_satd,
+        };
+    }
     let mut best_chroma: Option<(ChromaMode, u32)> = None;
     for mode in ChromaMode::usable(avail) {
         let candidate = chroma_edges.map(|edges| chroma_8x8(&edges, mode));

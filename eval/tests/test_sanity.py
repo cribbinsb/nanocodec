@@ -309,6 +309,8 @@ def test_stress_matrix_seeds_cover_every_combination():
     assert any(f.filter_intra for f in combinations(Codec.AV1))
     assert not any(f.filter_intra for f in combinations(Codec.HEVC))
     assert not any(f.loop_filter for f in combinations(Codec.H264))
+    assert any(f.cavlc for f in combinations(Codec.H264))
+    assert not any(f.cavlc for f in combinations(Codec.HEVC))
 
 
 def test_stress_case_flags_and_lost_frame():

@@ -68,7 +68,8 @@ from .stages import balanced_parts
 ANCHOR = "x264-medium"
 #: Our points: (family, chart label).
 OURS = (("nanocodec-h264", "H.264"), ("nanocodec-h264@h264-fast", "H.264 Fast"),
-        ("nanocodec-h264@h264-faster", "H.264 Faster"), ("nanocodec-hevc", "HEVC"),
+        ("nanocodec-h264@h264-faster", "H.264 Faster"),
+        ("nanocodec-h264@h264-fastest", "H.264 Fastest"), ("nanocodec-hevc", "HEVC"),
         ("nanocodec-hevc@hevc-fast", "HEVC Fast"), ("nanocodec-hevc@hevc-faster", "HEVC Faster"),
         ("nanocodec-av1", "AV1"),
         ("nanocodec-av1@av1-fast", "AV1 Fast"), ("nanocodec-av1@av1-faster", "AV1 Faster"),
@@ -120,6 +121,8 @@ SELECTED_PAIRS = (
     ("nanocodec-h264", "x264-medium"), ("nanocodec-h264@h264-fast", "x264-veryfast"),
     ("nanocodec-h264@h264-fast", "openh264-baseline"), ("nanocodec-h264@h264-fast", "nanocodec-h264"),
     ("nanocodec-h264@h264-faster", "x264-ultrafast"), ("nanocodec-h264@h264-faster", "nanocodec-h264@h264-fast"),
+    ("nanocodec-h264@h264-fastest", "x264-ultrafast"),
+    ("nanocodec-h264@h264-fastest", "nanocodec-h264@h264-faster"),
     ("nanocodec-hevc", "x265-medium"), ("nanocodec-hevc@hevc-fast", "x265-superfast"),
     ("nanocodec-hevc", "svtav1-m12"), ("nanocodec-hevc@hevc-fast", "nanocodec-hevc"),
     ("nanocodec-av1", "openh264-baseline"), ("nanocodec-av1@av1-fast", "openh264-baseline"),

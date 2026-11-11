@@ -59,6 +59,8 @@ use nc_dsp::Dsp;
 
 use cabac::Cabac;
 use cabac_syntax::CabacSyntax;
+#[cfg(test)]
+pub(crate) use cavlc::block_for_tests as cavlc_block_for_tests;
 use cavlc::{CavlcSyntax, CavlcTables};
 use deblock::SliceFilter;
 use dpb::{Dpb, RefPicture};

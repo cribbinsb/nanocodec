@@ -1864,7 +1864,10 @@ impl<B: CodecBackend> Encoder<B> {
                 source_moments,
                 refresh,
             );
-            if is_square_leaf::<B>(node) && node.log2_size() > SUB_BLOCK_LOG2 {
+            if self.backend.wants_sub_block_motion()
+                && is_square_leaf::<B>(node)
+                && node.log2_size() > SUB_BLOCK_LOG2
+            {
                 let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
                 // The motion search measured the primary reference only.
                 let count = if chosen == ReferenceChoice::Primary {
@@ -2269,6 +2272,9 @@ const MAX_SUB_BLOCKS: usize = 64;
 /// The fine (8x8) search vectors of the sub-blocks of `block`, raster order,
 /// written to the front of `out`; returns how many. Zero where no search
 /// result exists.
+// Out of line: inlined into `code_leaf` (once its call became conditional)
+// it moved other inlining there, +0.5% H.264 Default instructions.
+#[inline(never)]
 fn sub_block_vectors(motion: Option<&MotionAnalysis>, block: &Block, out: &mut [Mv]) -> usize {
     let per_side = block.size() >> SUB_BLOCK_LOG2;
     let (col0, row0) = (block.x >> SUB_BLOCK_LOG2, block.y >> SUB_BLOCK_LOG2);

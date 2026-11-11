@@ -120,7 +120,7 @@ pub fn write_macroblock(
 
 /// Whether a written macroblock coded `mb_qp_delta` (§7.3.5: `I_16x16`, or
 /// any other non-skipped macroblock with coded residual).
-fn carries_qp_delta(info: &MbInfo) -> bool {
+pub(crate) fn carries_qp_delta(info: &MbInfo) -> bool {
     match info.kind {
         MbKind::Skip => false,
         MbKind::Intra16x16 => true,
@@ -161,22 +161,7 @@ fn write_macroblock_layer(
         );
     }
     match *mb {
-        CodedMb::Skip(mv) => MbInfo {
-            kind: MbKind::Skip,
-            cbp_luma: 0,
-            cbp_chroma: 0,
-            luma_dc_coded: false,
-            luma_coded: 0,
-            chroma_dc_coded: [false; 2],
-            chroma_ac_coded: [0; 2],
-            mvs: [mv; 4],
-            abs_mvd: [[0; 2]; 4],
-            transform_8x8: false,
-            chroma_pred_mode: ChromaMode::Dc,
-            intra_modes: [2; 16],
-            qp: 0,
-            ref_idx: 0,
-        },
+        CodedMb::Skip(mv) => skip_info(mv),
         CodedMb::Intra4x4 {
             luma_modes,
             chroma,
@@ -304,7 +289,34 @@ fn write_intra_nxn<S: BinSink>(
     info
 }
 
-fn new_info(kind: MbKind, mvs: [Mv; 4], abs_mvd: [[u16; 2]; 4], res: &Residual) -> MbInfo {
+/// The [`MbInfo`] of a `P_Skip` macroblock with vector `mv`.
+pub(crate) fn skip_info(mv: Mv) -> MbInfo {
+    MbInfo {
+        kind: MbKind::Skip,
+        cbp_luma: 0,
+        cbp_chroma: 0,
+        luma_dc_coded: false,
+        luma_coded: 0,
+        chroma_dc_coded: [false; 2],
+        chroma_ac_coded: [0; 2],
+        mvs: [mv; 4],
+        abs_mvd: [[0; 2]; 4],
+        transform_8x8: false,
+        chroma_pred_mode: ChromaMode::Dc,
+        intra_modes: [2; 16],
+        qp: 0,
+        ref_idx: 0,
+    }
+}
+
+/// The [`MbInfo`] of a coded macroblock before its syntax fills in the
+/// coded-block flags, modes and `QP_Y`.
+pub(crate) fn new_info(
+    kind: MbKind,
+    mvs: [Mv; 4],
+    abs_mvd: [[u16; 2]; 4],
+    res: &Residual,
+) -> MbInfo {
     MbInfo {
         kind,
         cbp_luma: res.cbp_luma,

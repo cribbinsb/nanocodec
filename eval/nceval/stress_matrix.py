@@ -18,6 +18,7 @@ combination has to be decoded by the standard decoders too:
   filter intra AV1 only: av1.keyframe_filter_intra 0 or 1 (the sequence
               header tool; random decisions then code filter intra on DC
               blocks up to 32x32, in key and inter frames)
+  entropy     H.264 only: CABAC or CAVLC slice data (h264.cavlc 0 or 1)
 
 VP9 runs every structure but intra refresh (every rate mode; fixed QP from
 0, lossless, to 255).
@@ -57,6 +58,7 @@ RATES = ("cqp", "cbr-low", "cbr-high", "cbr-step")
 RATE_STEP_FRAME = FRAMES // 2
 LOOP_FILTER = {Codec.AV1: (0, 1)}
 FILTER_INTRA = {Codec.AV1: (0, 1)}
+CAVLC = {Codec.H264: (0, 1)}
 QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.VVC: (18, 58), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
 # VP9 codes no intra refresh yet (layers and LTR recovery use
 # error-resilient frames).
@@ -70,16 +72,17 @@ class Features:
     rate: str
     loop_filter: int
     filter_intra: int = 0
+    cavlc: int = 0
 
     def label(self) -> str:
         return (f"{self.structure}-{self.rate}" + ("-lf" if self.loop_filter else "")
-                + ("-fi" if self.filter_intra else ""))
+                + ("-fi" if self.filter_intra else "") + ("-cavlc" if self.cavlc else ""))
 
 
 def combinations(codec: Codec) -> list[Features]:
-    return [Features(s, r, lf, fi) for s, r, lf, fi in
+    return [Features(s, r, lf, fi, vlc) for s, r, lf, fi, vlc in
             product(CODEC_STRUCTURES.get(codec, STRUCTURES), RATES, LOOP_FILTER.get(codec, (0,)),
-                    FILTER_INTRA.get(codec, (0,)))]
+                    FILTER_INTRA.get(codec, (0,)), CAVLC.get(codec, (0,)))]
 
 
 def features_for(codec: Codec, seed: int) -> Features:
@@ -162,4 +165,6 @@ class StressCase:
             # Explicit both ways: the AV1 Default filters (av1.loop_filter = 1).
             flags += ["--param", f"av1.loop_filter={int(f.loop_filter)}"]
             flags += ["--param", f"av1.keyframe_filter_intra={int(f.filter_intra)}"]
+        if self.codec == Codec.H264:
+            flags += ["--param", f"h264.cavlc={int(f.cavlc)}"]
         return flags

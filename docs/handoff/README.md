@@ -8,6 +8,8 @@ Latest continuation and experiment state: [overnight.md](overnight.md).
 
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
 
+H.264 Fastest preset (CAVLC writer, 16x16-only and DC-only P-intra levers, bundles against x264 ultrafast): [h264-fastest.md](h264-fastest.md).
+
 HEVC Faster preset (levers, bundles, stage profile against SVT-AV1 M13): [hevc-faster.md](hevc-faster.md).
 
 Chroma policy (one luma/chroma balance for every codec; reference-encoder survey, gaps, screens): [chroma-policy.md](chroma-policy.md).

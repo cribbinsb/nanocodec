@@ -238,11 +238,12 @@ pub fn picture_parameter_set(
     pic_parameter_set_id: u32,
     seq_parameter_set_id: u32,
     chroma_qp_offset: i8,
+    entropy: Entropy,
 ) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put_ue(pic_parameter_set_id); // pic_parameter_set_id
     w.put_ue(seq_parameter_set_id); // seq_parameter_set_id
-    w.put_bit(true); // entropy_coding_mode_flag: CABAC
+    w.put_bit(entropy == Entropy::Cabac); // entropy_coding_mode_flag
     w.put_bit(false); // bottom_field_pic_order_in_frame_present_flag
     w.put_ue(0); // num_slice_groups_minus1
     w.put_ue(0); // num_ref_idx_l0_default_active_minus1
@@ -262,16 +263,28 @@ pub fn picture_parameter_set(
     w.into_bytes()
 }
 
-/// `slice_header()` (§7.3.3) of the single I slice of an IDR picture,
-/// followed by `cabac_alignment_one_bit`s (§7.3.4). The returned writer is
-/// byte aligned, ready for CABAC slice data. A [`Marking::LongTerm`] IDR
-/// picture becomes the long-term reference.
+/// The entropy coder of the slice data (`entropy_coding_mode_flag`,
+/// §7.4.2.2); one per stream, as the encoder writes one PPS per chroma
+/// offset and never switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entropy {
+    /// Exp-Golomb and CAVLC codes (§9.1, §9.2).
+    Cavlc,
+    /// CABAC (§9.3).
+    Cabac,
+}
+
+/// `slice_header()` (§7.3.3) of the single I slice of an IDR picture. For
+/// CABAC it is followed by `cabac_alignment_one_bit`s (§7.3.4), leaving the
+/// writer byte aligned; CAVLC slice data follows the header directly. A
+/// [`Marking::LongTerm`] IDR picture becomes the long-term reference.
 pub fn idr_slice_header(
     parameter_set_id: u32,
     idr_pic_id: u32,
     marking: &Marking,
     slice_qp: u8,
     deblock: DeblockControl,
+    entropy: Entropy,
 ) -> BitWriter {
     let mut w = BitWriter::new();
     w.put_ue(0); // first_mb_in_slice
@@ -284,20 +297,22 @@ pub fn idr_slice_header(
     w.put_bit(matches!(marking, Marking::LongTerm { .. })); // long_term_reference_flag
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
     write_deblocking_control(&mut w, deblock);
-    align_for_cabac(&mut w);
+    if entropy == Entropy::Cabac {
+        align_for_cabac(&mut w);
+    }
     w
 }
 
 /// `slice_header()` of the single P slice of a picture with one active
 /// reference (the PPS default), moved to index 0 by a list modification if
 /// needed (see `references.rs`); sliding-window marking for reference
-/// pictures unless they become long-term; the given `cabac_init_idc` and
-/// deblocking control.
+/// pictures unless they become long-term; the deblocking control, and with
+/// CABAC (`cabac_init_idc` given) the init index and the alignment bits.
 pub fn p_slice_header(
     parameter_set_id: u32,
     refs: &PictureReferences,
     slice_qp: u8,
-    cabac_init_idc: u8,
+    cabac_init_idc: Option<u8>,
     deblock: DeblockControl,
 ) -> BitWriter {
     debug_assert!(refs.frame_num < MAX_FRAME_NUM);
@@ -332,10 +347,14 @@ pub fn p_slice_header(
     if refs.is_reference() {
         write_adaptive_marking(&mut w, &refs.marking);
     }
-    w.put_ue(u32::from(cabac_init_idc));
+    if let Some(init_idc) = cabac_init_idc {
+        w.put_ue(u32::from(init_idc));
+    }
     w.put_se(i32::from(slice_qp) - PIC_INIT_QP); // slice_qp_delta
     write_deblocking_control(&mut w, deblock);
-    align_for_cabac(&mut w);
+    if cabac_init_idc.is_some() {
+        align_for_cabac(&mut w);
+    }
     w
 }
 

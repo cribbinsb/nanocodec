@@ -142,7 +142,7 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
 }
 
 /// The demo's encoder presets: "default" (no overrides), "fast" (each
-/// codec's Fast file, where one exists) and "faster" (H.264, HEVC and AV1), the same
+/// codec's Fast file, where one exists), "faster" (H.264, HEVC and AV1) and "fastest" (H.264), the same
 /// files as the CLI's `--preset`.
 fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
     let mut params = ParamOverrides::default();
@@ -150,6 +150,7 @@ fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
         ("default", _) => return Ok(params),
         ("fast", Codec::H264) => include_str!("../../../presets/h264-fast.toml"),
         ("faster", Codec::H264) => include_str!("../../../presets/h264-faster.toml"),
+        ("fastest", Codec::H264) => include_str!("../../../presets/h264-fastest.toml"),
         ("fast", Codec::Hevc) => include_str!("../../../presets/hevc-fast.toml"),
         ("faster", Codec::Hevc) => include_str!("../../../presets/hevc-faster.toml"),
         ("fast", Codec::Av1) => include_str!("../../../presets/av1-fast.toml"),
@@ -199,7 +200,8 @@ fn encoder_params(
 #[wasm_bindgen]
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
-    /// `preset_name` is "default", "fast" or (H.264, HEVC and AV1) "faster";
+    /// `preset_name` is "default", "fast", (H.264, HEVC and AV1) "faster" or
+    /// (H.264) "fastest";
     /// `overrides` (optional) holds `name=value` lines applied over the
     /// preset ([`check_parameters`] reports bad ones); `film_grain` (AV1 only)
     /// turns on film grain synthesis, which the decoder applies to its
@@ -656,6 +658,8 @@ mod preset_tests {
     fn h264_has_fast_and_faster_presets() {
         assert!(!preset(Codec::H264, "fast").unwrap().is_empty());
         assert!(!preset(Codec::H264, "faster").unwrap().is_empty());
+        assert!(!preset(Codec::H264, "fastest").unwrap().is_empty());
+        assert!(preset(Codec::Hevc, "fastest").is_err());
         assert!(!preset(Codec::Hevc, "faster").unwrap().is_empty());
         assert!(preset(Codec::Vp9, "faster").is_err());
     }

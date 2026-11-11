@@ -17,7 +17,7 @@
 //!       write_partition for every node (write_shape instead for a node
 //!       coded as rectangular leaves), then either recurse or, per leaf:
 //!         (inter frames) mv_candidates, mode_bits for each candidate mode,
-//!                        sub_block_motion
+//!                        sub_block_motion (if wants_sub_block_motion)
 //!         encode_block
 //! loop_filter_frame
 //! end_frame
@@ -634,6 +634,13 @@ pub trait CodecBackend {
     /// ignores them.
     fn sub_block_motion(&mut self, block: &Block, vectors: &[Mv]) {
         let _ = (block, vectors);
+    }
+
+    /// Whether [`CodecBackend::sub_block_motion`] is worth calling: gathering
+    /// the vectors walks the motion field per leaf (about 1% of H.264 P-frame
+    /// instructions), so the engine skips it for codecs that ignore them.
+    fn wants_sub_block_motion(&self) -> bool {
+        false
     }
 
     /// The inter vector `mv` (on the primary reference) that intra beat in

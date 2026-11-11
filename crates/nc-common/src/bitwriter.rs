@@ -54,35 +54,62 @@ impl BitWriter {
     }
 
     /// Write the low `n` bits of `value`, most significant first (`n` ≤ 32).
+    /// Whole runs of bits go into the partial byte at once: H.264 CAVLC
+    /// slice data is written through here, a few hundred bits per coded
+    /// macroblock.
     pub fn put_bits(&mut self, value: u32, n: u32) {
         debug_assert!(n <= 32);
         debug_assert!(
             n == 32 || value < (1u32 << n),
             "value {value} does not fit {n} bits"
         );
-        for i in (0..n).rev() {
-            self.put_bit((value >> i) & 1 != 0);
+        let mut remaining = n;
+        while remaining > 0 {
+            let free = 8 - self.used;
+            let take = free.min(remaining);
+            remaining -= take;
+            let chunk = (u64::from(value) >> remaining) & ((1u64 << take) - 1);
+            self.cur |= (chunk as u8) << (free - take);
+            self.used += take;
+            if self.used == 8 {
+                self.bytes.push(self.cur);
+                self.cur = 0;
+                self.used = 0;
+            }
         }
     }
 
-    /// Unsigned exp-Golomb `ue(v)` (H.264 §9.1, HEVC §9.2).
+    /// Unsigned exp-Golomb `ue(v)` (H.264 §9.1, HEVC §9.2): `len - 1` zeros,
+    /// then the `len` bits of `value + 1`.
     pub fn put_ue(&mut self, value: u32) {
         let code = u64::from(value) + 1;
         let len = 64 - code.leading_zeros(); // bits in `code`
         self.put_bits(0, len - 1);
-        for i in (0..len).rev() {
-            self.put_bit((code >> i) & 1 != 0);
+        if len <= 32 {
+            self.put_bits(code as u32, len);
+        } else {
+            // Only `u32::MAX` itself: a leading one, then 32 zero bits.
+            self.put_bit(true);
+            self.put_bits(0, 32);
         }
+    }
+
+    /// The number of bits [`Self::put_ue`] writes for `value`.
+    #[must_use]
+    pub fn ue_len(value: u32) -> u32 {
+        let code = u64::from(value) + 1;
+        2 * (64 - code.leading_zeros()) - 1
+    }
+
+    /// The number of bits [`Self::put_se`] writes for `value`.
+    #[must_use]
+    pub fn se_len(value: i32) -> u32 {
+        Self::ue_len(se_code_num(value))
     }
 
     /// Signed exp-Golomb `se(v)`: 0, 1, −1, 2, −2, … map to 0, 1, 2, 3, 4, ….
     pub fn put_se(&mut self, value: i32) {
-        let mapped = if value > 0 {
-            (value as u32) * 2 - 1
-        } else {
-            value.unsigned_abs() * 2
-        };
-        self.put_ue(mapped);
+        self.put_ue(se_code_num(value));
     }
 
     /// AV1 `uvlc()` (AV1 §4.10.3): `leadingZeros` zero bits, a one, then the
@@ -117,6 +144,15 @@ impl BitWriter {
     pub fn into_bytes(self) -> Vec<u8> {
         assert!(self.is_byte_aligned(), "into_bytes requires byte alignment");
         self.bytes
+    }
+}
+
+/// The `codeNum` of signed exp-Golomb `value` (H.264 Table 9-3).
+fn se_code_num(value: i32) -> u32 {
+    if value > 0 {
+        (value as u32) * 2 - 1
+    } else {
+        value.unsigned_abs() * 2
     }
 }
 
@@ -169,6 +205,43 @@ mod tests {
         a.byte_align_zero();
         b.byte_align_zero();
         assert_eq!(a.into_bytes(), b.into_bytes());
+    }
+
+    #[test]
+    fn multi_bit_fields_match_single_bits() {
+        let fields = [
+            (0x2b, 6),
+            (1, 1),
+            (0xdead_beef, 32),
+            (0, 3),
+            (0x1ffff, 17),
+            (5, 3),
+        ];
+        let mut fast = BitWriter::new();
+        let mut slow = BitWriter::new();
+        for (value, n) in fields {
+            fast.put_bits(value, n);
+            for i in (0..n).rev() {
+                slow.put_bit((value >> i) & 1 != 0);
+            }
+        }
+        fast.byte_align_zero();
+        slow.byte_align_zero();
+        assert_eq!(fast.into_bytes(), slow.into_bytes());
+    }
+
+    #[test]
+    fn exp_golomb_lengths() {
+        for value in [0, 1, 2, 3, 6, 7, 254, 65_535, u32::MAX] {
+            let mut w = BitWriter::new();
+            w.put_ue(value);
+            assert_eq!(w.bit_len() as u32, BitWriter::ue_len(value));
+        }
+        for value in [0, 1, -1, 2, -7, 300] {
+            let mut w = BitWriter::new();
+            w.put_se(value);
+            assert_eq!(w.bit_len() as u32, BitWriter::se_len(value));
+        }
     }
 
     #[test]

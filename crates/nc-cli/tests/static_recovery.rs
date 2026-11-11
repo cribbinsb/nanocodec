@@ -10,7 +10,7 @@
 //! (as a periodic key on a waterfall did in the browser demo), and checks
 //! that the static half returns to the quality of an undisturbed stream
 //! (and that without the term it does not). H.264 runs flat and with the
-//! Default's adaptive layers and the h264-fast / h264-faster presets: in a
+//! Default's adaptive layers and the h264-fast / h264-faster / h264-fastest presets: in a
 //! layered stream the static half recovers at the next base-layer frame,
 //! where the reuse term refines (`nc-encoder` `on_reuse_chain`). Every
 //! shipped preset of every codec runs too: a preset's speed shortcut can
@@ -252,6 +252,7 @@ fn h264_layered_streams_recover_at_the_next_base_frame() {
         DEFAULT,
         include_str!("../../../presets/h264-fast.toml"),
         include_str!("../../../presets/h264-faster.toml"),
+        include_str!("../../../presets/h264-fastest.toml"),
     ] {
         check::<nc_h264::H264Backend>(Codec::H264, preset, &LAYERED_RECOVERY);
     }
