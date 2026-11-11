@@ -113,6 +113,30 @@ AV1 Fast, 15 parameters (`eval/tune_spaces/av1-fast.txt`), 20 trials, on
   --matrix ... --k 8,12,16 --l1-out eval/clipset/l1_sets.json` (it writes sets
   only if greedy beats random draws' p90) and land the file.
 
+### `tp-av1-fast-v1` resumed to 40 trials (single-point L3 finalists)
+
+- Trials 20-39 were all full fidelity (TPE had left the losing region), 180-340
+  s each; median over the 40 trials 250 s, 14 stopped at stage 1, none
+  escalated by the rung-trend guard.
+- Re-check at 25 trials on 16 fresh clips: every front point held its gain
+  (#13 -0.62 -> -1.63 %, #20 -2.32 -> -2.35, #21 -2.83 -> -3.09, #22 -3.45 ->
+  -2.84); none dropped.
+- Front: a quality arm, J -2.3 % at CPU +6 %, -4.0 % at +9 % (#26), -5.5 % at
+  +21 % (#33). At Fast's k 0.6 nothing beats the preset (best score +1.3), so
+  `search` proposed no finalist. The common moves: `av1.near_count` 2, lower
+  `planner.depth_removal_qp_scale`, more chroma (`chroma_delta_q` about -33,
+  `chroma_noise_scale` about 4), higher `exact_rank_margin`, lower
+  `codec_subpel_seed_lambdas`. Re-ranked as a quality arm (`finalists --k 0.1`)
+  the best point was #33 (J -5.46 %, x86 +21.4 %, Jetson cycles +12.2 %). Its
+  single-point L3 (79 disjoint clips, one rung each, dCPU (2 x 12.2 + 21.4) / 3,
+  k 0.1): J -3.11 % [-5.50, -0.23], BETTER; overfit gap +2.35 points (L3 keeps
+  57 % of the trial gain: not distrusted). Wall 43 min, of which 33 for the
+  anchor's 306 curve points (once per anchor build; later finalists reuse them),
+  5 for the 79 candidate points and 7 for the periodic-key pass, on a loaded
+  machine. Candidate file and report: `$NC_DATA_ROOT/tuning/tp-av1-fast-v1/`
+  (not landed: it is slower than Fast, so it belongs to a Default / between
+  preset decision).
+
 ## Archive: the legacy protocol (`tune search-legacy`)
 
 Kept to read archived studies only (`front-legacy`, `write-presets-legacy`,

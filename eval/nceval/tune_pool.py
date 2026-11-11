@@ -582,10 +582,12 @@ def l3_check(setting: Study, values: dict[str, float], label: str, x86_ratio: fl
             "passed": bool(level) and level["decision"] == interval.BETTER}
 
 
-def run_finalists(study: optuna.Study, count: int, workers: int) -> dict:
-    """Jetson cost, then L3, for the best `count` front points (resumable)."""
+def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None = None) -> dict:
+    """Jetson cost, then L3, for the best `count` front points (resumable); `k`
+    re-weights CPU for another role (e.g. 0.1: a quality arm for Default)."""
     setting = Study(study)
     setting.check_binary()
+    setting.k = setting.k if k is None else k
     # Only points that beat the preset on J + k dCPU are worth an L3.
     better = [t for t in setting.front() if score(t.values, setting.k) < 0]
     picks = sorted(better, key=lambda t: score(t.values, setting.k))[:count]
@@ -606,7 +608,7 @@ def run_finalists(study: optuna.Study, count: int, workers: int) -> dict:
 
 
 def finalists(args: argparse.Namespace) -> None:
-    run_finalists(load(args.study), args.count, args.workers)
+    run_finalists(load(args.study), args.count, args.workers, args.k)
 
 
 def best_point(study: optuna.Study) -> optuna.trial.FrozenTrial:
@@ -825,6 +827,7 @@ def add_commands(sub) -> None:
     n = sub.add_parser("finalists", help="Jetson cost and L3 for the front's best points")
     n.add_argument("--study", required=True)
     n.add_argument("--count", type=int, default=FINALISTS)
+    n.add_argument("--k", type=float, help="CPU weight for this run (default: the study's)")
     n.add_argument("--workers", type=int, default=MAX_WORKERS)
     n.set_defaults(func=finalists)
     w = sub.add_parser("write-presets", help="candidate preset files and the study report")
