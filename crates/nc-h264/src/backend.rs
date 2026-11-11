@@ -1719,6 +1719,19 @@ impl CodecBackend for H264Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 4.0),
         ("rate.cadence_motion_gate", 1.0),
+        // QP cadence 1.4x the engine's (base -4.2 QP, leaves +1.4, start-up
+        // base -5.6), re-tuned once MS-SSIM was scored on every frame
+        // instead of every 4th (mostly base frames). J_real (k 0.1) vs 1:
+        // TRAIN -0.5%, VAL -0.8%, held-out `broad_independent_v1` (13
+        // clips, every class) -1.0%. The held-out guard misses are tenths
+        // (worst-1% Y +2.19, VMAF +2.06, flicker +0.06 dB): per-frame
+        // checks show a start-up transient on a 60 fps pan (uvg_campus at
+        // 1200 kbps: 6 frames ~1 dB lower after a +2 dB base frame, mean
+        // +0.16 dB) and noise-level worst windows on a 10 fps bodycam
+        // (within 0.26 dB). 900-frame single-key runs within 0.00..+0.14
+        // dB Y per third. h264-fast and h264-faster keep 1 (held-out
+        // worst-1% VMAF +6.6%; VAL worst-1% +4%).
+        ("rate.cadence_scale", 1.4),
         ("decision.skip_no_refine_lambdas", 0.209_950_97),
         ("decision.subpel_move_bias", 1.201_243_3),
         ("decision.subpel_move_bias_nonzero", 1.066_726),
