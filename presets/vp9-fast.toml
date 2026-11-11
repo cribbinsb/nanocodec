@@ -41,3 +41,6 @@ vp9.shave_gap = 8
 decision.intra_gate_variance = 64
 planner.depth_removal_min_quantizer = 0
 vp9.intra_mode_estimate = 0
+# QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
+# (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
+rate.cadence_scale = 1.4

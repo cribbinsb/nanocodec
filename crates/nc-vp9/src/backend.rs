@@ -67,7 +67,16 @@ const CODED_INTRA_MODES: [IntraMode; 10] = [
 /// under camera motion. `J_real` TRAIN, 150 f, vs off: -0.2% (pan -0.9%,
 /// lowlight -0.9%, bodycam -0.5%, texture +0.3%, worst-1% Y -1.2%; crowd
 /// and static byte-identical, no guard tripped).
+///
+/// QP cadence 1.2x the engine's, re-tuned once MS-SSIM was scored on every
+/// frame instead of every 4th (mostly base frames). `J_real` (k 0.1) vs 1:
+/// TRAIN -1.3%, VAL -0.6%, held-out `broad_independent_v1` (13 clips, every
+/// class) -1.5%; worst-1% VMAF +2.6% there (a 60 fps pan's start-up
+/// transient). 1.4 gains more (TRAIN -2.0%, VAL -1.4%, held-out -2.1%) but
+/// its held-out worst-1% VMAF is +3.8% (the same pan +44%). `vp9-fast`
+/// takes 1.4 (TRAIN -1.9%, VAL -1.7%, no guard).
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    cadence_scale: 1.2,
     first_key_lookahead: 0.3,
     ..nc_encoder::RateModel::AC_LOOKUP_QINDEX
 };
