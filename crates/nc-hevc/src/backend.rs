@@ -87,7 +87,21 @@ const MAX_BLOCK_LOG2: u8 = LOG2_CTB as u8;
 /// under camera motion, looser than H.264's 0.3. `J_real` TRAIN, 150 f, vs
 /// off: 0.5 -0.1% (pan -0.6%, worst-1% Y -0.5%, no clip worse); 0.3 -0.1%
 /// with 5 of 18 clips worse at low rate (texture +0.2%).
+///
+/// QP cadence 1.2x the engine's, re-tuned once MS-SSIM was scored on every
+/// frame instead of every 4th (which saw mostly base frames). `J_real`
+/// (k 0.1) vs 1.0: TRAIN 18 clips -1.9%, VAL 11 clips -1.1%, held-out
+/// (`broad_independent_v1`, 13 clips, every class) -0.3%, no guard; 1.4
+/// gains more on the mean but trips worst-1% VMAF (+8% proxy-6:
+/// `static_cam22` +27%), 0.5 WORSE (+6%). hevc-fast (k 0.6): TRAIN -1.3%,
+/// VAL -1.1%; hevc-better: TRAIN -0.1%, VAL -0.6%. Both VALs sit on the
+/// worst-1% VMAF guard (+2.0 / +2.1%): the stronger cadence's coarser leaf
+/// windows (`lowlight_pp22_049`, `pan_bdd_00cef86b` +7%), with 8 of 11 clips
+/// better on the mean and no flicker or pulse change; adopted. Long GOP
+/// (900 f, one key): chirla, crowd and pan within -0.01..+0.21 dB Y per
+/// third.
 const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
+    cadence_scale: 1.2,
     first_key_lookahead: 0.5,
     ..nc_encoder::RateModel::QP
 };
