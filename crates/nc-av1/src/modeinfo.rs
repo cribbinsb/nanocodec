@@ -73,8 +73,8 @@ pub struct ModeInfo {
     pub mode: BlockMode,
     /// Intra blocks: the luma intra mode symbol. Inter blocks: their
     /// reference frames ([`InterRefs::code`]). One byte serves both so a
-    /// cell holds 9 bytes of data whatever the stream uses; read it through
-    /// [`Self::intra_mode`] and [`Self::refs`].
+    /// cell holds 9 bytes of data whatever the stream uses. Inter blocks read
+    /// it through [`Self::refs`].
     pub mode_detail: u8,
     /// The block's vector (inter blocks only; list 0 for compound blocks).
     pub mv: Av1Mv,
@@ -122,12 +122,6 @@ impl ModeInfo {
     #[must_use]
     pub fn is_inter(&self) -> bool {
         self.mode != BlockMode::Intra
-    }
-
-    /// The luma intra mode symbol (`DC_PRED`, 0, on inter blocks).
-    #[must_use]
-    pub fn intra_mode(&self) -> u8 {
-        if self.is_inter() { 0 } else { self.mode_detail }
     }
 
     /// The reference frames of an inter block; `None` on intra blocks.

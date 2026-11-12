@@ -41,7 +41,9 @@ use crate::intra::{
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, MI_LOG2, ModeInfo, ModeInfoGrid};
-use crate::mvref::{CompoundMvStack, MvStack, find_compound_mv_stack, find_mv_stack};
+use crate::mvref::{
+    CompoundMvStack, LastOnly, MvStack, SingleRef, find_compound_mv_stack, find_mv_stack,
+};
 use crate::obu::{
     FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, IntraRefresh, ObuType,
     SequenceTools, SlotUse, sequence_header, spatial_sequence_header, write_obu, write_obu_layer,
@@ -1384,14 +1386,8 @@ impl CodecBackend for Av1Backend {
                     .map_or_else(
                         || {
                             (
-                                find_mv_stack(
-                                    &self.grids.mode_info,
-                                    block.x,
-                                    block.y,
-                                    block.log2_size(),
-                                    secondary_ref,
-                                ),
-                                self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
+                                self.single_ref_stack(block, secondary_ref),
+                                self.cdfs.intra_inter[intra_inter].bits(1)
                                     + self.single_ref_bits(above, left, secondary_ref),
                             )
                         },
@@ -1602,18 +1598,20 @@ impl CodecBackend for Av1Backend {
         secondary_ref: &Picture,
         recon: &mut Picture,
     ) {
-        self.active_ref = ReferenceChoice::Compound;
+        self.active_ref = decision.reference;
         let block_q_idx = self
             .delta_q
             .block_qindex(self.frame_q_idx, decision.qp_offset);
         self.use_block_qindex(block_q_idx);
-        let PredictionMode::Inter(primary_mv) = decision.mode else {
-            unreachable!("compound blocks always carry an inter decision");
+        let (PredictionMode::Inter(primary_mv), ReferenceChoice::Compound { secondary_mv }) =
+            (decision.mode, decision.reference)
+        else {
+            unreachable!("compound blocks carry an inter decision and a compound reference");
         };
         let compound = CompoundPrediction {
             primary: primary_ref,
             secondary: secondary_ref,
-            mvs: [to_av1_mv(primary_mv), to_av1_mv(decision.secondary_mv)],
+            mvs: [to_av1_mv(primary_mv), to_av1_mv(secondary_mv)],
         };
         let coded = CodedPrediction::Compound(&compound);
         self.code_block(block, block_q_idx, &coded, source, recon);
@@ -1898,6 +1896,8 @@ impl Av1Backend {
 
     /// The mode syntax of a block coded with `coded` (intra modes, or its
     /// references and vectors), recording the inter choice in `info`.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn write_block_mode(
         &mut self,
         block: &Block,
@@ -1953,6 +1953,8 @@ impl Av1Backend {
         }
     }
 
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn choose_block_prediction<'a>(
         &mut self,
         block: &Block,
@@ -2487,7 +2489,7 @@ impl Av1Backend {
     }
 
     fn is_secondary(&self) -> bool {
-        self.active_ref == ReferenceChoice::Secondary
+        matches!(self.active_ref, ReferenceChoice::Secondary)
     }
 
     /// Whether this frame enables per-block compound single/dual-reference
@@ -2532,6 +2534,28 @@ impl Av1Backend {
         }
         let (near_ctx, p4_ctx, _) = ref_count_contexts(above, left);
         (near_ctx, p4_ctx)
+    }
+
+    /// The single-reference list of `block` for `LAST2_FRAME` when
+    /// `secondary_ref`, else `LAST_FRAME`. A frame without `LAST2_FRAME`
+    /// scans as it did before spatial SVC ([`LastOnly`]).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn single_ref_stack(&self, block: &Block, secondary_ref: bool) -> MvStack {
+        let (grid, x, y, log2) = (&self.grids.mode_info, block.x, block.y, block.log2_size());
+        if self.references.secondary.is_none() {
+            find_mv_stack(grid, x, y, log2, LastOnly)
+        } else {
+            find_mv_stack(
+                grid,
+                x,
+                y,
+                log2,
+                SingleRef {
+                    last2: secondary_ref,
+                },
+            )
+        }
     }
 
     fn active_slot(&self) -> usize {
@@ -2603,13 +2627,7 @@ impl Av1Backend {
         {
             return c.stack;
         }
-        let stack = find_mv_stack(
-            &self.grids.mode_info,
-            block.x,
-            block.y,
-            block.log2_size(),
-            secondary_ref,
-        );
+        let stack = self.single_ref_stack(block, secondary_ref);
         let (above, left) = self.neighbours(block);
         let inter_base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
             + self.single_ref_bits(above, left, secondary_ref);
@@ -2637,9 +2655,10 @@ impl Av1Backend {
     /// actual luma modes (AV1 `Intra_Mode_Context`).
     fn key_mode_context(&self, block: &Block) -> (usize, usize) {
         let (above, left) = self.neighbours(block);
+        // Every block of a key frame is intra: the detail byte is the mode.
         let context = |info: Option<ModeInfo>| {
             info.map_or(0, |info| {
-                usize::from(INTRA_MODE_CONTEXT[usize::from(info.intra_mode())])
+                usize::from(INTRA_MODE_CONTEXT[usize::from(info.mode_detail)])
             })
         };
         (context(above), context(left))
@@ -3684,7 +3703,8 @@ impl Av1Backend {
     }
 
     /// Statistics for the exact cached prediction, if its key matches.
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn cached_luma_stats(
         &self,
         block: &Block,
@@ -3711,6 +3731,26 @@ impl Av1Backend {
 
     /// Write the prediction, reusing exact luma pixels when available.
     fn predict_plane(
+        &self,
+        block: &Block,
+        plane: PlaneIndex,
+        prediction: &Prediction<'_>,
+        recon: &mut Picture,
+    ) {
+        if let Prediction::Compound(compound) = prediction {
+            let shift = usize::from(plane != PlaneIndex::Y);
+            let (x, y) = (block.x >> shift, block.y >> shift);
+            let n = 1usize << (block.log2_size() - shift as u8);
+            self.predict_compound_plane(plane, (x, y, n, shift), compound, recon);
+            return;
+        }
+        self.predict_single_plane(block, plane, prediction, recon);
+    }
+
+    /// [`Self::predict_plane`] for every prediction but compound.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn predict_single_plane(
         &self,
         block: &Block,
         plane: PlaneIndex,
@@ -3792,9 +3832,7 @@ impl Av1Backend {
                     &mut dst,
                 );
             }
-            Prediction::Compound(compound) => {
-                self.predict_compound_plane(plane, (x, y, n, shift), compound, recon);
-            }
+            Prediction::Compound(_) => unreachable!("dispatched by predict_plane"),
         }
     }
 

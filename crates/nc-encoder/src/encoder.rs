@@ -2004,8 +2004,8 @@ impl<B: CodecBackend> Encoder<B> {
             .fold(ShapeSet::EMPTY, ShapeSet::with)
     }
 
-    /// The mode of inter-frame leaf `node`, the reference it predicts from,
-    /// and the secondary vector when [`ReferenceChoice::Compound`] wins, or
+    /// The mode of inter-frame leaf `node` and the reference it predicts
+    /// from, or
     /// `None` when the backend accepted it as a static skip and has already
     /// coded it. `clean`: the node is in the intra-refresh clean region,
     /// whose vectors the window constrains.
@@ -2017,7 +2017,7 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         clean: bool,
         refined: bool,
-    ) -> Option<(PredictionMode, ReferenceChoice, Mv)> {
+    ) -> Option<(PredictionMode, ReferenceChoice)> {
         let FramePictures {
             source,
             reference,
@@ -2026,13 +2026,12 @@ impl<B: CodecBackend> Encoder<B> {
         } = pictures;
         let window = self.window.take();
         let refresh = window.as_ref().filter(|_| clean);
-        let spatial_inter_layer = self
-            .spatial
-            .as_ref()
-            .is_some_and(|s| s.coding_inter_layer_s1);
         if self.random.is_some() {
-            let mode =
-                self.random_leaf_choice(node, spatial_inter_layer && secondary.is_some(), refresh);
+            let inter_layer = self
+                .spatial
+                .as_ref()
+                .is_some_and(|s| s.coding_inter_layer_s1);
+            let mode = self.random_leaf_choice(node, inter_layer && secondary.is_some(), refresh);
             self.window = window;
             return Some(mode);
         }
@@ -2066,11 +2065,7 @@ impl<B: CodecBackend> Encoder<B> {
             // A reliably still block (static for several frames, away from
             // motion; `still.*`): the zero vector, with no candidate or
             // intra trials.
-            Some((
-                PredictionMode::Inter(Mv::ZERO),
-                ReferenceChoice::Primary,
-                Mv::ZERO,
-            ))
+            Some((PredictionMode::Inter(Mv::ZERO), ReferenceChoice::Primary))
         } else {
             let skip_vector = self.backend.skip_vector(node);
             let search_mv =
@@ -2095,7 +2090,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &self.frame_decision_params,
                 refresh,
             );
-            let (choice, chosen, secondary_mv) = self.with_secondary(
+            let (choice, chosen) = self.with_secondary(
                 node,
                 source,
                 reference,
@@ -2104,54 +2099,47 @@ impl<B: CodecBackend> Encoder<B> {
                 source_moments,
                 refresh,
             );
-            self.send_sub_block_motion(node, frame, chosen, refresh);
+            if self.backend.wants_sub_block_motion()
+                && is_square_leaf::<B>(node)
+                && node.log2_size() > SUB_BLOCK_LOG2
+            {
+                let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
+                // The motion search measured the primary reference only.
+                let count = if chosen == ReferenceChoice::Primary {
+                    sub_block_vectors(frame.motion, node, &mut vectors)
+                } else {
+                    0
+                };
+                if let Some(window) = refresh {
+                    forbid_sub_block_vectors(window, node, &mut vectors[..count]);
+                }
+                self.backend.sub_block_motion(node, &vectors[..count]);
+            }
             if let Some(mv) = choice.mode.intra_fallback() {
                 self.backend.intra_fallback(node, mv);
             }
-            Some((choice.mode.prediction(), chosen, secondary_mv))
+            Some((choice.mode.prediction(), chosen))
         };
-        if spatial_inter_layer {
-            self.observe_spatial_leaf_choice(leaf_area::<B>(node), mode);
-        }
         self.window = window;
         mode
     }
 
-    fn send_sub_block_motion(
-        &mut self,
-        node: &Block,
-        frame: &FrameInputs<'_>,
-        chosen: ReferenceChoice,
-        refresh: Option<&RefreshWindow>,
-    ) {
-        if self.backend.wants_sub_block_motion()
-            && is_square_leaf::<B>(node)
-            && node.log2_size() > SUB_BLOCK_LOG2
-        {
-            let mut vectors = [Mv::ZERO; MAX_SUB_BLOCKS];
-            // The motion search measured the primary reference only.
-            let count = if chosen == ReferenceChoice::Primary {
-                sub_block_vectors(frame.motion, node, &mut vectors)
-            } else {
-                0
-            };
-            if let Some(window) = refresh {
-                forbid_sub_block_vectors(window, node, &mut vectors[..count]);
-            }
-            self.backend.sub_block_motion(node, &vectors[..count]);
-        }
-    }
-
+    /// The syntax stress test's random leaf choice (`debug.random_decisions`):
+    /// out of line, away from every real encode's leaf decision.
+    #[cold]
+    #[inline(never)]
     fn random_leaf_choice(
         &mut self,
         node: &Block,
         allow_secondary: bool,
         refresh: Option<&RefreshWindow>,
-    ) -> (PredictionMode, ReferenceChoice, Mv) {
+    ) -> (PredictionMode, ReferenceChoice) {
         let allow_compound = allow_secondary && self.backend.supports_compound_reference();
         let random = self.random.as_mut().expect("random mode checked");
         let mut chosen = if allow_compound && random.compound_reference() {
-            ReferenceChoice::Compound
+            ReferenceChoice::Compound {
+                secondary_mv: Mv::ZERO,
+            }
         } else if allow_secondary && random.secondary_reference() {
             ReferenceChoice::Secondary
         } else {
@@ -2167,24 +2155,24 @@ impl<B: CodecBackend> Encoder<B> {
             self.decision_scratch.candidates_mut(),
             refresh,
         );
-        let mut secondary_mv = Mv::ZERO;
-        if chosen == ReferenceChoice::Compound {
-            if matches!(mode, PredictionMode::IntraDc) {
-                chosen = ReferenceChoice::Primary;
+        if let ReferenceChoice::Compound { .. } = chosen {
+            chosen = if matches!(mode, PredictionMode::IntraDc) {
+                ReferenceChoice::Primary
             } else {
                 let candidate = self.random.as_mut().expect("random mode checked").vector();
-                secondary_mv = if refresh.is_none_or(|w| w.allows(node, candidate)) {
+                let secondary_mv = if refresh.is_none_or(|w| w.allows(node, candidate)) {
                     candidate
                 } else {
                     Mv::ZERO
                 };
-            }
+                ReferenceChoice::Compound { secondary_mv }
+            };
         } else if chosen == ReferenceChoice::Secondary && matches!(mode, PredictionMode::IntraDc) {
             self.backend
                 .select_reference(node, ReferenceChoice::Primary);
             chosen = ReferenceChoice::Primary;
         }
-        (mode, chosen, secondary_mv)
+        (mode, chosen)
     }
 
     /// `primary`, the choice of `node` against the primary reference, the
@@ -2202,9 +2190,9 @@ impl<B: CodecBackend> Encoder<B> {
         (search_mv, primary): (Mv, Choice),
         source_moments: Option<&PreAnalysis>,
         refresh: Option<&RefreshWindow>,
-    ) -> (Choice, ReferenceChoice, Mv) {
+    ) -> (Choice, ReferenceChoice) {
         let Some((secondary, ratio)) = secondary else {
-            return (primary, ReferenceChoice::Primary, Mv::ZERO);
+            return (primary, ReferenceChoice::Primary);
         };
         // Against an older temporal secondary reference (`ratio > 0`), an
         // intra primary choice already beat the closer primary inter reference
@@ -2217,7 +2205,7 @@ impl<B: CodecBackend> Encoder<B> {
         if (!primary.mode.is_inter() && ratio > 0.0)
             || !self.secondary_worth_trying(node, primary.cost)
         {
-            return (primary, ReferenceChoice::Primary, Mv::ZERO);
+            return (primary, ReferenceChoice::Primary);
         }
         let seed = scaled_vector(search_mv, ratio);
         let include_dc = !primary.mode.is_inter();
@@ -2231,7 +2219,7 @@ impl<B: CodecBackend> Encoder<B> {
         ) else {
             self.backend
                 .select_reference(node, ReferenceChoice::Primary);
-            return (primary, ReferenceChoice::Primary, Mv::ZERO);
+            return (primary, ReferenceChoice::Primary);
         };
         let (best, chosen) = if second.cost < primary.cost {
             (second, ReferenceChoice::Secondary)
@@ -2268,11 +2256,11 @@ impl<B: CodecBackend> Encoder<B> {
                 )
                 && compound.cost < best.cost
             {
-                return (compound, ReferenceChoice::Compound, secondary_mv);
+                return (compound, ReferenceChoice::Compound { secondary_mv });
             }
             self.backend.select_reference(node, chosen);
         }
-        (best, chosen, Mv::ZERO)
+        (best, chosen)
     }
 
     /// Whether leaf `node`, whose primary choice cost `primary_cost`, tries
@@ -2429,17 +2417,11 @@ impl<B: CodecBackend> Encoder<B> {
             .as_ref()
             .map_or(RefreshRegion::Dirty, |w| w.region(&node));
         let qp_offset = self.leaf_qp_offset(&node);
-        let (mode, chosen, secondary_mv, selected_ref) = match inter {
-            None => (
-                PredictionMode::IntraDc,
-                ReferenceChoice::Primary,
-                Mv::ZERO,
-                None,
-            ),
+        let (mode, chosen, selected_ref) = match inter {
+            None => (PredictionMode::IntraDc, ReferenceChoice::Primary, None),
             Some(_) if region == RefreshRegion::Intra => (
                 PredictionMode::IntraDc,
                 ReferenceChoice::Primary,
-                Mv::ZERO,
                 Some(reference),
             ),
             Some(frame) => {
@@ -2462,18 +2444,21 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 let decided =
                     self.decide_inter_leaf(&node, planned, frame, pictures, clean, qp_offset < 0);
+                if self.spatial.is_some() {
+                    self.observe_spatial_leaf_choice(leaf_area::<B>(&node), decided);
+                }
                 self.frame_decision_params.lambda_scale = frame_lambda_scale;
-                let Some((mode, chosen, secondary_mv)) = decided else {
+                let Some((mode, chosen)) = decided else {
                     // A static skip: coded at the frame quantizer.
                     return;
                 };
                 let picture = match chosen {
-                    ReferenceChoice::Primary | ReferenceChoice::Compound => reference,
+                    ReferenceChoice::Primary | ReferenceChoice::Compound { .. } => reference,
                     ReferenceChoice::Secondary => {
                         secondary.expect("only frames with a secondary reference choose it")
                     }
                 };
-                (mode, chosen, secondary_mv, Some(picture))
+                (mode, chosen, Some(picture))
             }
         };
         // Rate control's realised offset needs only the leaves coded off the
@@ -2489,10 +2474,9 @@ impl<B: CodecBackend> Encoder<B> {
         let decision = BlockDecision {
             mode,
             reference: chosen,
-            secondary_mv,
             qp_offset,
         };
-        if chosen == ReferenceChoice::Compound {
+        if let ReferenceChoice::Compound { .. } = chosen {
             self.backend.encode_compound_block(
                 &node,
                 &decision,

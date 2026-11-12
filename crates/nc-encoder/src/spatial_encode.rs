@@ -26,7 +26,6 @@ use crate::encoder::{
 };
 use crate::feedback::ReferencedFrames;
 use crate::hold::LastCoded;
-use crate::mv::Mv;
 use crate::params::{LayerParams, RateParams, RefParams};
 use crate::rate_control::{
     LayerShare, MAX_RECODES, RECODE_FIRST_EXPONENT, RateControlConfig, RateControlError,
@@ -565,26 +564,25 @@ impl<B: CodecBackend> Encoder<B> {
     pub(super) fn observe_spatial_leaf_choice(
         &mut self,
         area: usize,
-        mode: Option<(PredictionMode, ReferenceChoice, Mv)>,
+        mode: Option<(PredictionMode, ReferenceChoice)>,
     ) {
         let Some(spatial) = self.spatial.as_mut().filter(|s| s.coding_inter_layer_s1) else {
             return;
         };
         let area = area as u64;
         match mode {
-            None | Some((PredictionMode::Inter(_), ReferenceChoice::Primary, _)) => {
+            None | Some((PredictionMode::Inter(_), ReferenceChoice::Primary)) => {
                 spatial.ref_stats.temporal_blocks += 1;
                 spatial.ref_stats.temporal_area += area;
             }
             Some((
                 PredictionMode::Inter(_),
-                ReferenceChoice::Secondary | ReferenceChoice::Compound,
-                _,
+                ReferenceChoice::Secondary | ReferenceChoice::Compound { .. },
             )) => {
                 spatial.ref_stats.inter_layer_blocks += 1;
                 spatial.ref_stats.inter_layer_area += area;
             }
-            Some((PredictionMode::IntraDc, _, _)) => {
+            Some((PredictionMode::IntraDc, _)) => {
                 spatial.ref_stats.intra_blocks += 1;
                 spatial.ref_stats.intra_area += area;
             }

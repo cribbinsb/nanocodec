@@ -1,17 +1,22 @@
-//! The reference motion-vector list ("ref MV stack") of a single-reference
-//! block (AV1 §7.10.2 `find_mv_stack`).
+//! The reference motion-vector list ("ref MV stack") of a block (AV1
+//! §7.10.2 `find_mv_stack`): single-reference (`LAST_FRAME` or
+//! `LAST2_FRAME`) and compound `[LAST_FRAME, LAST2_FRAME]`.
 //!
 //! Ported from libaom `setup_ref_mv_list` (`av1/common/mvref_common.c`,
 //! BSD-2-Clause, Alliance for Open Media) for the subset this encoder
 //! produces, where it is exactly equivalent:
-//! - one reference frame (`LAST_FRAME`), no compound prediction;
+//! - references `LAST_FRAME` and (spatial SVC, compound) `LAST2_FRAME`,
+//!   both with the same sign bias;
 //! - no temporal candidates (`use_ref_frame_mvs = 0`);
 //! - identity global motion for every reference (`GLOBALMV` = zero);
 //! - square blocks of at least 8x8, one tile, 64x64 superblocks.
 //!
 //! The list decides which vectors `NEARESTMV` / `NEARMV` denote, the
 //! predictor `NEWMV` is coded against, and the contexts of the inter-mode
-//! symbols, so the encoder must build it exactly as a decoder does.
+//! symbols, so the encoder must build it exactly as a decoder does. One
+//! neighbour scan serves every list kind ([`Collect`]); each kind gets its own
+//! monomorphised copy, so a frame with `LAST_FRAME` only runs the scan it
+//! ran before compound prediction existed.
 
 #[cfg(test)]
 use crate::modeinfo::BlockMode;
@@ -111,40 +116,120 @@ struct Target {
     size: i32,
 }
 
+/// Which references a list is built for: what a neighbour contributes.
+pub trait Collect {
+    /// One list entry: a vector, or a compound pair.
+    type Entry: Copy + PartialEq;
+    /// The entry past the candidates found (the global, zero, vector).
+    const ZERO: Self::Entry;
+    /// The frame may hold compound neighbours (it has `LAST2_FRAME`).
+    const LAYERED: bool;
+    /// The entry neighbour `cand` at (`r`, `c`) contributes, if it predicts
+    /// from this list's references (libaom `add_ref_mv_candidate`).
+    fn entry(&self, grid: &ModeInfoGrid, at: (usize, usize), cand: ModeInfo)
+    -> Option<Self::Entry>;
+}
+
+/// A single-reference `LAST_FRAME` list in a frame that has no other
+/// reference: every inter neighbour counts.
+pub struct LastOnly;
+
+impl Collect for LastOnly {
+    type Entry = Av1Mv;
+    const ZERO: Av1Mv = Av1Mv::ZERO;
+    const LAYERED: bool = false;
+
+    #[inline]
+    fn entry(&self, _: &ModeInfoGrid, _: (usize, usize), cand: ModeInfo) -> Option<Av1Mv> {
+        cand.is_inter().then_some(cand.mv)
+    }
+}
+
+/// A single-reference list in a frame with `LAST_FRAME` and `LAST2_FRAME`:
+/// for `LAST2_FRAME` when `last2`, else `LAST_FRAME`.
+pub struct SingleRef {
+    /// The list is for `LAST2_FRAME`.
+    pub last2: bool,
+}
+
+impl Collect for SingleRef {
+    type Entry = Av1Mv;
+    const ZERO: Av1Mv = Av1Mv::ZERO;
+    const LAYERED: bool = true;
+
+    #[inline]
+    fn entry(&self, grid: &ModeInfoGrid, (r, c): (usize, usize), cand: ModeInfo) -> Option<Av1Mv> {
+        match (self.last2, cand.refs()?) {
+            (false, InterRefs::Last | InterRefs::LastLast2) | (true, InterRefs::Last2) => {
+                Some(cand.mv)
+            }
+            (true, InterRefs::LastLast2) => Some(grid.mv2_at(r, c)),
+            (false, InterRefs::Last2) | (true, InterRefs::Last) => None,
+        }
+    }
+}
+
+/// A compound `[LAST_FRAME, LAST2_FRAME]` list: only compound neighbours
+/// with the same reference pair count.
+pub struct CompoundPair;
+
+impl Collect for CompoundPair {
+    type Entry = [Av1Mv; 2];
+    const ZERO: [Av1Mv; 2] = [Av1Mv::ZERO; 2];
+    const LAYERED: bool = true;
+
+    #[inline]
+    fn entry(
+        &self,
+        grid: &ModeInfoGrid,
+        (r, c): (usize, usize),
+        cand: ModeInfo,
+    ) -> Option<[Av1Mv; 2]> {
+        cand.is_compound().then(|| [cand.mv, grid.mv2_at(r, c)])
+    }
+}
+
+/// Candidates of one list, in scan order until sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Candidates<E> {
+    entries: [E; MAX_REF_MV_STACK_SIZE],
+    weights: [u16; MAX_REF_MV_STACK_SIZE],
+    count: usize,
+}
+
 /// Running state of the scan (libaom's `refmv_count`, match counts, etc.).
-struct Scan<'a> {
+struct Scan<'a, C: Collect> {
     grid: &'a ModeInfoGrid,
     target: Target,
-    secondary_ref: bool,
-    stack: MvStack,
+    collect: C,
+    list: Candidates<C::Entry>,
     newmv_count: u32,
 }
 
-/// Build the reference MV list of the square block whose top-left luma
-/// sample is (`x`, `y`) and side is `1 << log2_size` samples, predicting
-/// from `LAST2_FRAME` when `secondary_ref` is true or `LAST_FRAME` otherwise.
-#[must_use]
-pub fn find_mv_stack(
+/// What the neighbour scan leaves for the list's extension.
+struct Scanned<E> {
+    list: Candidates<E>,
+    mode_context: u16,
+    /// Furthest row and column above / left of the block that may be scanned.
+    max_offsets: (i32, i32),
+}
+
+/// Scan the neighbours of `target` for `collect`'s list (AV1 §7.10.2.1 to
+/// §7.10.2.9): nearest row, column and top-right, then the outer area; sort
+/// both groups by weight.
+fn scan_neighbours<C: Collect>(
     grid: &ModeInfoGrid,
-    x: usize,
-    y: usize,
-    log2_size: u8,
-    secondary_ref: bool,
-) -> MvStack {
-    let target = Target {
-        mi_row: (y >> MI_LOG2) as i32,
-        mi_col: (x >> MI_LOG2) as i32,
-        size: 1 << (usize::from(log2_size) - MI_LOG2),
-    };
+    target: Target,
+    collect: C,
+) -> Scanned<C::Entry> {
     let mut scan = Scan {
         grid,
         target,
-        secondary_ref,
-        stack: MvStack {
-            mvs: [Av1Mv::ZERO; MAX_REF_MV_STACK_SIZE],
+        collect,
+        list: Candidates {
+            entries: [C::ZERO; MAX_REF_MV_STACK_SIZE],
             weights: [0; MAX_REF_MV_STACK_SIZE],
             count: 0,
-            mode_context: 0,
         },
         newmv_count: 0,
     };
@@ -183,8 +268,8 @@ pub fn find_mv_stack(
         row_matches += scan.single(-1, size, true);
     }
     let nearest_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
-    let nearest_count = scan.stack.count;
-    for weight in &mut scan.stack.weights[..nearest_count] {
+    let nearest_count = scan.list.count;
+    for weight in &mut scan.list.weights[..nearest_count] {
         *weight += REF_CAT_LEVEL;
     }
 
@@ -201,19 +286,54 @@ pub fn find_mv_stack(
     }
     let ref_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
 
-    let mut stack = scan.stack;
-    stack.mode_context = mode_context(nearest_match, ref_match, scan.newmv_count);
-    sort_by_weight(&mut stack, 0, nearest_count);
-    let count = stack.count;
-    sort_by_weight(&mut stack, nearest_count, count);
-    extend_single(grid, target, max_row_offset, max_col_offset, &mut stack);
+    let mut list = scan.list;
+    sort_by_weight(&mut list, 0, nearest_count);
+    let count = list.count;
+    sort_by_weight(&mut list, nearest_count, count);
+    Scanned {
+        list,
+        mode_context: mode_context(nearest_match, ref_match, scan.newmv_count),
+        max_offsets: (max_row_offset, max_col_offset),
+    }
+}
+
+/// The scan target of the square block whose top-left luma sample is
+/// (`x`, `y`) and side is `1 << log2_size` samples.
+fn target_of(x: usize, y: usize, log2_size: u8) -> Target {
+    Target {
+        mi_row: (y >> MI_LOG2) as i32,
+        mi_col: (x >> MI_LOG2) as i32,
+        size: 1 << (usize::from(log2_size) - MI_LOG2),
+    }
+}
+
+/// Build the reference MV list of the square block whose top-left luma
+/// sample is (`x`, `y`) and side is `1 << log2_size` samples, for the
+/// single reference `collect` names ([`LastOnly`] or [`SingleRef`]).
+#[must_use]
+pub fn find_mv_stack<C: Collect<Entry = Av1Mv>>(
+    grid: &ModeInfoGrid,
+    x: usize,
+    y: usize,
+    log2_size: u8,
+    collect: C,
+) -> MvStack {
+    let target = target_of(x, y, log2_size);
+    let scanned = scan_neighbours(grid, target, collect);
+    let mut stack = MvStack {
+        mvs: scanned.list.entries,
+        weights: scanned.list.weights,
+        count: scanned.list.count,
+        mode_context: scanned.mode_context,
+    };
+    extend_single::<C>(grid, target, scanned.max_offsets, &mut stack);
     for mv in &mut stack.mvs[..stack.count] {
         *mv = clamp_mv_ref(*mv, target, grid);
     }
     stack
 }
 
-impl Scan<'_> {
+impl<C: Collect> Scan<'_, C> {
     /// Scan the row `row_offset` above the block (libaom `scan_row_mbmi`).
     /// Returns the number of matching candidates. `count_new` adds NEWMV
     /// candidates to the `new_mv` context count (nearest row only).
@@ -318,25 +438,20 @@ impl Scan<'_> {
         self.add((r, c), cand, (2 * MI_8X8) as u16, count_new)
     }
 
-    /// Add one neighbour's vector with `weight` (libaom
-    /// `add_ref_mv_candidate`). Returns 1 if it matched the reference.
-    fn add(&mut self, (r, c): (usize, usize), cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
-        if !cand.is_inter() {
+    /// Add one neighbour's entry with `weight` (libaom
+    /// `add_ref_mv_candidate`). Returns 1 if it matched the references.
+    #[inline]
+    fn add(&mut self, at: (usize, usize), cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
+        let Some(entry) = self.collect.entry(self.grid, at, cand) else {
             return 0;
-        }
-        let cand_mv = match (self.secondary_ref, cand.refs()) {
-            (false, Some(InterRefs::Last | InterRefs::LastLast2))
-            | (true, Some(InterRefs::Last2)) => cand.mv,
-            (true, Some(InterRefs::LastLast2)) => self.grid.mv2_at(r, c),
-            _ => return 0,
         };
-        let stack = &mut self.stack;
-        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == cand_mv) {
-            stack.weights[i] += weight;
-        } else if stack.count < MAX_REF_MV_STACK_SIZE {
-            stack.mvs[stack.count] = cand_mv;
-            stack.weights[stack.count] = weight;
-            stack.count += 1;
+        let list = &mut self.list;
+        if let Some(i) = list.entries[..list.count].iter().position(|&e| e == entry) {
+            list.weights[i] += weight;
+        } else if list.count < MAX_REF_MV_STACK_SIZE {
+            list.entries[list.count] = entry;
+            list.weights[list.count] = weight;
+            list.count += 1;
         }
         if cand.is_new_mv() && count_new {
             self.newmv_count += 1;
@@ -403,14 +518,14 @@ fn mode_context(nearest_match: u32, ref_match: u32, newmv_count: u32) -> u16 {
 
 /// Bubble-sort entries `[start, end)` by descending weight, exactly as
 /// libaom does (the order of equal weights matters).
-fn sort_by_weight(stack: &mut MvStack, start: usize, end: usize) {
+fn sort_by_weight<E>(list: &mut Candidates<E>, start: usize, end: usize) {
     let mut len = end;
     while len > start {
         let mut last_swap = start;
         for idx in start + 1..len {
-            if stack.weights[idx - 1] < stack.weights[idx] {
-                stack.weights.swap(idx - 1, idx);
-                stack.mvs.swap(idx - 1, idx);
+            if list.weights[idx - 1] < list.weights[idx] {
+                list.weights.swap(idx - 1, idx);
+                list.entries.swap(idx - 1, idx);
                 last_swap = idx;
             }
         }
@@ -421,11 +536,10 @@ fn sort_by_weight(stack: &mut MvStack, start: usize, end: usize) {
 /// With fewer than two candidates, take vectors of any inter neighbour in the
 /// nearest row and column (libaom's single-reference extension; every
 /// reference here has the same sign bias, so vectors are used as they are).
-fn extend_single(
+fn extend_single<C: Collect>(
     grid: &ModeInfoGrid,
     target: Target,
-    max_row_offset: i32,
-    max_col_offset: i32,
+    (max_row_offset, max_col_offset): (i32, i32),
     stack: &mut MvStack,
 ) {
     let Target {
@@ -445,7 +559,7 @@ fn extend_single(
     let push = |(r, c): (usize, usize), cand: ModeInfo, stack: &mut MvStack| {
         if cand.is_inter() {
             push_mv(cand.mv, stack);
-            if cand.is_compound() {
+            if C::LAYERED && cand.is_compound() {
                 push_mv(grid.mv2_at(r, c), stack);
             }
         }
@@ -531,13 +645,6 @@ impl CompoundMvStack {
     }
 }
 
-struct CompoundScan<'a> {
-    grid: &'a ModeInfoGrid,
-    target: Target,
-    stack: CompoundMvStack,
-    newmv_count: u32,
-}
-
 /// Build the compound reference MV list (`[LAST_FRAME, LAST2_FRAME]`) of the
 /// square block whose top-left luma sample is (`x`, `y`) and side is
 /// `1 << log2_size` samples (`AV1 §7.10.2`).
@@ -548,216 +655,22 @@ pub fn find_compound_mv_stack(
     y: usize,
     log2_size: u8,
 ) -> CompoundMvStack {
-    let target = Target {
-        mi_row: (y >> MI_LOG2) as i32,
-        mi_col: (x >> MI_LOG2) as i32,
-        size: 1 << (usize::from(log2_size) - MI_LOG2),
+    let target = target_of(x, y, log2_size);
+    let scanned = scan_neighbours(grid, target, CompoundPair);
+    let mut stack = CompoundMvStack {
+        mvs: scanned.list.entries,
+        weights: scanned.list.weights,
+        count: scanned.list.count,
+        mode_context: scanned.mode_context,
     };
-    let mut scan = CompoundScan {
-        grid,
-        target,
-        stack: CompoundMvStack {
-            mvs: [[Av1Mv::ZERO; 2]; MAX_REF_MV_STACK_SIZE],
-            weights: [0; MAX_REF_MV_STACK_SIZE],
-            count: 0,
-            mode_context: 0,
-        },
-        newmv_count: 0,
-    };
-    let Target {
-        mi_row,
-        mi_col,
-        size,
-    } = target;
-    let (mi_rows, mi_cols) = (grid.mi_rows as i32, grid.mi_cols as i32);
-
-    let max_row_offset = if mi_row > 0 {
-        (-(MVREF_ROW_COLS << 1)).clamp(-mi_row, mi_rows - mi_row - 1)
-    } else {
-        0
-    };
-    let max_col_offset = if mi_col > 0 {
-        (-(MVREF_ROW_COLS << 1)).clamp(-mi_col, mi_cols - mi_col - 1)
-    } else {
-        0
-    };
-    let mut processed_rows = 0;
-    let mut processed_cols = 0;
-    let mut row_matches = 0u32;
-    let mut col_matches = 0u32;
-
-    if max_row_offset.abs() >= 1 {
-        row_matches += scan.row(-1, max_row_offset, &mut processed_rows, true);
-    }
-    if max_col_offset.abs() >= 1 {
-        col_matches += scan.col(-1, max_col_offset, &mut processed_cols, true);
-    }
-    if has_top_right(mi_row, mi_col, size) {
-        row_matches += scan.single(-1, size, true);
-    }
-    let nearest_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
-    let nearest_count = scan.stack.count;
-    for weight in &mut scan.stack.weights[..nearest_count] {
-        *weight += REF_CAT_LEVEL;
-    }
-
-    row_matches += scan.single(-1, -1, false);
-    for idx in 2..=MVREF_ROW_COLS {
-        let offset = -(idx << 1) + 1;
-        if offset.abs() <= max_row_offset.abs() && offset.abs() > processed_rows {
-            row_matches += scan.row(offset, max_row_offset, &mut processed_rows, false);
-        }
-        if offset.abs() <= max_col_offset.abs() && offset.abs() > processed_cols {
-            col_matches += scan.col(offset, max_col_offset, &mut processed_cols, false);
-        }
-    }
-    let ref_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
-
-    let mut stack = scan.stack;
-    stack.mode_context = mode_context(nearest_match, ref_match, scan.newmv_count);
-    sort_compound_by_weight(&mut stack, 0, nearest_count);
-    let count = stack.count;
-    sort_compound_by_weight(&mut stack, nearest_count, count);
     if stack.count < MAX_MV_REF_CANDIDATES {
-        extend_compound(grid, target, max_row_offset, max_col_offset, &mut stack);
+        extend_compound(grid, target, scanned.max_offsets, &mut stack);
     }
     for pair in &mut stack.mvs[..stack.count] {
         pair[0] = clamp_mv_ref(pair[0], target, grid);
         pair[1] = clamp_mv_ref(pair[1], target, grid);
     }
     stack
-}
-
-impl CompoundScan<'_> {
-    fn row(
-        &mut self,
-        row_offset: i32,
-        max_row_offset: i32,
-        processed_rows: &mut i32,
-        count_new: bool,
-    ) -> u32 {
-        let Target {
-            mi_row,
-            mi_col,
-            size,
-        } = self.target;
-        let end = size.min(self.grid.mi_cols as i32 - mi_col).min(SB_MI);
-        let col_offset = i32::from(row_offset.abs() > 1);
-        let use_step_16 = size >= STEP_16_MIN_MI;
-        let mut matches = 0;
-        let mut i = 0;
-        while i < end {
-            let (r, c) = (
-                (mi_row + row_offset) as usize,
-                (mi_col + col_offset + i) as usize,
-            );
-            let cand = *self.grid.at(r, c);
-            let cand_size = cand.size_mi() as i32;
-            let mut len = size.min(cand_size);
-            if use_step_16 {
-                len = len.max(MI_16X16);
-            } else if row_offset.abs() > 1 {
-                len = len.max(MI_8X8);
-            }
-            let mut weight = 2;
-            if size >= MI_8X8 && size <= cand_size {
-                let inc = (-max_row_offset + row_offset + 1).min(cand_size);
-                weight = weight.max(inc);
-                *processed_rows = inc - row_offset - 1;
-            }
-            matches += self.add((r, c), cand, (len * weight) as u16, count_new);
-            i += len;
-        }
-        matches
-    }
-
-    fn col(
-        &mut self,
-        col_offset: i32,
-        max_col_offset: i32,
-        processed_cols: &mut i32,
-        count_new: bool,
-    ) -> u32 {
-        let Target {
-            mi_row,
-            mi_col,
-            size,
-        } = self.target;
-        let end = size.min(self.grid.mi_rows as i32 - mi_row).min(SB_MI);
-        let row_offset = i32::from(col_offset.abs() > 1);
-        let use_step_16 = size >= STEP_16_MIN_MI;
-        let mut matches = 0;
-        let mut i = 0;
-        while i < end {
-            let (r, c) = (
-                (mi_row + row_offset + i) as usize,
-                (mi_col + col_offset) as usize,
-            );
-            let cand = *self.grid.at(r, c);
-            let cand_size = cand.size_mi() as i32;
-            let mut len = size.min(cand_size);
-            if use_step_16 {
-                len = len.max(MI_16X16);
-            } else if col_offset.abs() > 1 {
-                len = len.max(MI_8X8);
-            }
-            let mut weight = 2;
-            if size >= MI_8X8 && size <= cand_size {
-                let inc = (-max_col_offset + col_offset + 1).min(cand_size);
-                weight = weight.max(inc);
-                *processed_cols = inc - col_offset - 1;
-            }
-            matches += self.add((r, c), cand, (len * weight) as u16, count_new);
-            i += len;
-        }
-        matches
-    }
-
-    fn single(&mut self, row_offset: i32, col_offset: i32, count_new: bool) -> u32 {
-        let row = self.target.mi_row + row_offset;
-        let col = self.target.mi_col + col_offset;
-        if row < 0 || col < 0 || row >= self.grid.mi_rows as i32 || col >= self.grid.mi_cols as i32
-        {
-            return 0;
-        }
-        let (r, c) = (row as usize, col as usize);
-        let cand = *self.grid.at(r, c);
-        self.add((r, c), cand, (2 * MI_8X8) as u16, count_new)
-    }
-
-    fn add(&mut self, (r, c): (usize, usize), cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
-        if !cand.is_compound() {
-            return 0;
-        }
-        let pair = [cand.mv, self.grid.mv2_at(r, c)];
-        let stack = &mut self.stack;
-        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == pair) {
-            stack.weights[i] += weight;
-        } else if stack.count < MAX_REF_MV_STACK_SIZE {
-            stack.mvs[stack.count] = pair;
-            stack.weights[stack.count] = weight;
-            stack.count += 1;
-        }
-        if cand.is_new_mv() && count_new {
-            self.newmv_count += 1;
-        }
-        1
-    }
-}
-
-fn sort_compound_by_weight(stack: &mut CompoundMvStack, start: usize, end: usize) {
-    let mut len = end;
-    while len > start {
-        let mut last_swap = start;
-        for idx in start + 1..len {
-            if stack.weights[idx - 1] < stack.weights[idx] {
-                stack.weights.swap(idx - 1, idx);
-                stack.mvs.swap(idx - 1, idx);
-                last_swap = idx;
-            }
-        }
-        len = last_swap;
-    }
 }
 
 /// Compound extension (`AV1 §7.10.2.10` `extra_search` for compound blocks):
@@ -767,8 +680,7 @@ fn sort_compound_by_weight(stack: &mut CompoundMvStack, start: usize, end: usize
 fn extend_compound(
     grid: &ModeInfoGrid,
     target: Target,
-    max_row_offset: i32,
-    max_col_offset: i32,
+    (max_row_offset, max_col_offset): (i32, i32),
     stack: &mut CompoundMvStack,
 ) {
     let Target {
@@ -870,7 +782,10 @@ fn extend_compound(
 }
 
 /// Clamp a candidate so the block it points at stays within `MV_BORDER` of
-/// the frame (libaom `clamp_mv_ref`).
+/// the frame (libaom `clamp_mv_ref`). Always inlined: single and compound
+/// lists both call it, and the single-reference list must not pay a call.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn clamp_mv_ref(mv: Av1Mv, target: Target, grid: &ModeInfoGrid) -> Av1Mv {
     let px = |mi: i32| mi * (1 << MI_LOG2) * 8;
     let to_left = -px(target.mi_col);
@@ -917,7 +832,7 @@ mod tests {
     #[test]
     fn top_left_block_has_an_empty_list() {
         let grid = ModeInfoGrid::new(32, 32);
-        let stack = find_mv_stack(&grid, 0, 0, 4, false);
+        let stack = find_mv_stack(&grid, 0, 0, 4, LastOnly);
         assert_eq!(stack.count, 0);
         assert_eq!(stack.vector(0), Av1Mv::ZERO);
         assert_eq!(stack.new_mv_context(), 0);
@@ -932,7 +847,7 @@ mod tests {
         for (r, c) in [(0, 0), (0, 4), (0, 8), (4, 0)] {
             grid.fill(r, c, inter(2, 8, -16, true));
         }
-        let stack = find_mv_stack(&grid, 16, 16, 4, false);
+        let stack = find_mv_stack(&grid, 16, 16, 4, LastOnly);
         assert_eq!(stack.count, 1);
         assert_eq!(stack.mvs[0], Av1Mv { row: 8, col: -16 });
         assert!(stack.weights[0] >= REF_CAT_LEVEL);
@@ -953,7 +868,7 @@ mod tests {
         for i in 0..4 {
             grid.fill(6, 2 * i, inter(1, 8 * (i as i16 + 1), 0, false));
         }
-        let stack = find_mv_stack(&grid, 0, 32, 5, false);
+        let stack = find_mv_stack(&grid, 0, 32, 5, LastOnly);
         assert_eq!(stack.count, 4);
         let mut found: Vec<i16> = stack.mvs[..stack.count].iter().map(|m| m.row).collect();
         found.sort_unstable();
@@ -968,12 +883,12 @@ mod tests {
         grid.fill(0, 4, secondary);
         grid.fill(4, 0, inter(2, 16, -8, true));
 
-        let primary_stack = find_mv_stack(&grid, 16, 16, 4, false);
+        let primary_stack = find_mv_stack(&grid, 16, 16, 4, SingleRef { last2: false });
         assert_eq!(primary_stack.mvs[0], Av1Mv { row: 16, col: -8 });
         // `extend_single` (§7.10.2.10) appends the other reference's vector.
         assert_eq!(primary_stack.mvs[1], Av1Mv { row: -12, col: 24 });
 
-        let secondary_stack = find_mv_stack(&grid, 16, 16, 4, true);
+        let secondary_stack = find_mv_stack(&grid, 16, 16, 4, SingleRef { last2: true });
         assert_eq!(secondary_stack.mvs[0], Av1Mv { row: -12, col: 24 });
         assert_eq!(secondary_stack.mvs[1], Av1Mv { row: 16, col: -8 });
     }

@@ -100,8 +100,11 @@ pub enum ReferenceChoice {
     Secondary,
     /// Equal-weight compound average of [`ReferenceChoice::Primary`] (with
     /// [`PredictionMode::Inter`]'s vector) and [`ReferenceChoice::Secondary`]
-    /// (with [`BlockDecision::secondary_mv`]; `AV1 §7.11.3.15`).
-    Compound,
+    /// (with `secondary_mv`; `AV1 §7.11.3.15`).
+    Compound {
+        /// The vector into the secondary reference.
+        secondary_mv: Mv,
+    },
 }
 
 /// Everything the engine decided about one leaf block.
@@ -112,9 +115,6 @@ pub struct BlockDecision {
     /// The reference an inter mode predicts from (always
     /// [`ReferenceChoice::Primary`] unless the frame has a secondary one).
     pub reference: ReferenceChoice,
-    /// Secondary reference motion vector when [`BlockDecision::reference`] is
-    /// [`ReferenceChoice::Compound`] (zero otherwise).
-    pub secondary_mv: Mv,
     /// Quantizer offset of this block from the frame quantizer, in the
     /// codec's native units (QP; AV1 qindex). Backends signal it with their
     /// block-level syntax (H.264 `mb_qp_delta`); 0 codes at frame QP.
@@ -128,7 +128,6 @@ impl BlockDecision {
         Self {
             mode,
             reference: ReferenceChoice::Primary,
-            secondary_mv: Mv::ZERO,
             qp_offset: 0,
         }
     }
@@ -791,9 +790,9 @@ pub trait CodecBackend {
         recon: &mut Picture,
     );
 
-    /// Code one compound-predicted leaf block (`decision.reference == ReferenceChoice::Compound`),
-    /// averaging `primary_reference` (at `decision.mode`) and `secondary_reference`
-    /// (at `decision.secondary_mv`). Only called when
+    /// Code one compound-predicted leaf block (`decision.reference` is
+    /// [`ReferenceChoice::Compound`]), averaging `primary_reference` (at
+    /// `decision.mode`) and `secondary_reference` (at its `secondary_mv`). Only called when
     /// [`CodecBackend::supports_compound_reference`] is true.
     fn encode_compound_block(
         &mut self,
