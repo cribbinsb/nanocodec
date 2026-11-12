@@ -1203,11 +1203,38 @@ input; no new caller or boundary semantics. Existing stats kernels are unchanged
 Both operations will have scalar references, byte-exact all-ISA checkasm, and
 compare instruction counts against the current implementation before adoption.
 
-The VP9 line API passes 1,303,608 checks on AVX2, SIMD128 and relaxed SIMD,
-including partial tails and exact-size storage. Paired kernel timing finds
-about 8–32% savings under Node across the twelve tested patterns; native
-mixed narrow filters are neutral, while equal and masked runs improve.
-These compare against individual descriptor calls. The existing VP9 decoder
-already merges equal runs, so these are **not incremental decoder speedups**;
-measure the eventual caller or grid integration before making that claim.
-Evidence: `work/decoder-cdef/vp9-line-{validation,bench-native,bench-wasm}.log`.
+### VP9 masked edge-line DSP candidate (2026-11-12)
+
+Source `932f6b0f` adds
+`Dsp::vp9_loop_filter_line(dst: &mut PlaneViewMut, (x, y), vertical, segments)`.
+Each `Option<Vp9EdgeFilter>` describes eight lines, with named `width` and
+`limits` fields; `None` masks the entry. This uses AV1's shared
+`deblock::line::Descriptors` traversal and VP9's existing per-ISA arithmetic.
+The scalar reference handles every active entry separately. The final entry
+clips to the picture's along-edge extent, preserving scalar tails of 1–7
+pixels. Empty input and trailing masks need no picture storage.
+
+**Caller contract:** every active entry must have its full across-edge
+footprint (4 samples on each side for widths Four/Eight, 8 for Sixteen).
+Unlike the legacy raw-slice per-edge API, this checked PlaneView entry does
+not rely on lazy outer-tap access when that full footprint is absent. The
+structural caller must use its appropriate padded view or valid filter
+widths at frame borders. No decoder caller changed.
+
+Native AVX2, Node SIMD128 and relaxed SIMD128 each passed 1,303,608 cases,
+including exact storage, every tail size, gaps, mixed widths and threshold
+extremes. Two coordinate/tail safety tests and strict native/AArch64 clippy
+passed. Actual NEON execution remains part of combined validation.
+
+Paired 64-line checkasm workloads used the host timing lock, timing.slice
+and CPU14, with fresh input each call. Both narrow and flat 16-tap content
+were measured. AVX2 repeated/masked narrow cases reduce time by 12–39%;
+mixed narrow is effectively neutral (+1.1% horizontal, −2.0% vertical).
+Flat cases reduce AVX2 time by 4–15%. SIMD128 improves every measured case
+by 8–32%. These are kernel timings, not decoder speedups. The decoder
+already groups some equal units into runs, so actual incremental benefit
+requires a caller benchmark and may be smaller.
+
+Artifacts: `~/nanocodec-data/work/decoder-cdef/vp9-line-validation.log` and
+`vp9-line-bench-{native,wasm}.log`. Initial native timing-lock acquisition
+expired without running; the bounded retry and both sweeps succeeded.
