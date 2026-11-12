@@ -196,6 +196,14 @@ fn fast_uni(
     let (Some(ws), Some(hs)) = (pieces(w), pieces(h)) else {
         return false;
     };
+    if ws[1] == 0 && hs[1] == 0 {
+        // One kernel-sized piece: the common case, without the piece loop.
+        let mut view = dst
+            .region_mut(x as isize, y as isize, w, h)
+            .expect("prediction block inside the picture");
+        crate::inter::predict_into(dsp, reference, (x, y), mv, chroma, &mut view);
+        return true;
+    }
     let mut oy = 0;
     for ph in hs.into_iter().filter(|&n| n > 0) {
         let mut ox = 0;
