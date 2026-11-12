@@ -25,8 +25,9 @@ use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
 pub const PROB_TOP: u16 = 1 << 15;
 /// The adaptation counter saturates here (AV1 §8.2.6).
 const COUNT_MAX: u8 = 32;
-/// Counter values above which adaptation slows by one more step.
-const COUNT_SLOW: u8 = 15;
+/// The counter's two slow-down steps (above 15, and at 32) are its value
+/// shifted right by this: the counter never exceeds [`COUNT_MAX`].
+const COUNT_STEP_SHIFT: u32 = 4;
 /// Adaptation rate before the counter and alphabet-size terms.
 const RATE_BASE: u32 = 3;
 /// Cap on the alphabet-size term of the rate (`Min(FloorLog2(N), 2)`).
@@ -110,10 +111,8 @@ pub(crate) fn adapt(icdf: &mut [u16], count: &mut u8, symbol: usize, nsyms: usiz
 /// alphabet (AV1 §8.2.6: `3 + (count > 15) + (count > 31) + Min(FloorLog2(N), 2)`).
 #[inline]
 pub(crate) fn adaptation_rate(count: u8, nsyms: usize) -> u32 {
-    RATE_BASE
-        + u32::from(count > COUNT_SLOW)
-        + u32::from(count >= COUNT_MAX)
-        + nsyms.ilog2().min(RATE_ALPHABET_MAX)
+    debug_assert!(count <= COUNT_MAX);
+    RATE_BASE + (u32::from(count) >> COUNT_STEP_SHIFT) + nsyms.ilog2().min(RATE_ALPHABET_MAX)
 }
 
 /// Count one more adaptation, saturating at the counter's maximum.

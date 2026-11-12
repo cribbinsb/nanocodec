@@ -1370,3 +1370,15 @@ the test module and changes its fixed-eight iterators to `as_chunks`; the
 buffered inverse algorithm and measured architecture selection are retained.
 The guard classified the move plus iterator edit as a revert. This is an
 explicitly reviewed helper relocation, not removal of that optimization.
+### AV1 MC claimed by av1-dec-speed (2026-11-12)
+
+AV1 single-reference prediction (`put`) belongs to av1-dec-speed. It is built on top of Astra's
+landed MC changes:
+- dav1d `put_8tap` structure (h, v and hv paths; 16-bit intermediates);
+- AVX2 `pmaddubsw`, NEON dot products, SIMD128;
+- a scalar reference, with checkasm through the existing `Filter::Av1*` cases.
+
+Astra keeps the HEVC/VVC prep and the compound adapters. The AV1 deblocking grid (above) is on
+hold. On real streams most units carry no edge, so the dense grid kernel measured +11.5%
+(crowd720) / +7.9% (1080p) decoder instructions against per-run edge calls. Next is either a
+sparse-aware kernel or a run-list interface.

@@ -67,6 +67,10 @@ pub(crate) mod avx2;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+mod av1_avx2;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 pub(crate) mod avx512;
 
 #[cfg(target_arch = "aarch64")]

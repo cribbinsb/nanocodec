@@ -53,18 +53,18 @@ macro_rules! put {
         }
     };
 }
-put!(av164, 64, Av1, super::avx2::av1_w64::<super::Regular>);
+put!(av164, 64, Av1, super::av1_avx2::put::<super::Regular, 64>);
 put!(
     av1_smooth64,
     64,
     Av1Smooth,
-    super::avx2::av1_w64::<super::Smooth>
+    super::av1_avx2::put::<super::Smooth, 64>
 );
 put!(
     av1_sharp64,
     64,
     Av1Sharp,
-    super::avx2::av1_w64::<super::Sharp>
+    super::av1_avx2::put::<super::Sharp, 64>
 );
 put!(
     hevc_luma64,

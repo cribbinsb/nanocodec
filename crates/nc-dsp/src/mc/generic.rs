@@ -63,6 +63,8 @@ unsafe fn store_words<V: I16Lanes>(value: V, dst: *mut i16) {
 /// # Safety
 ///
 /// `V`'s ISA must be available.
+// x86-64 runs `av1_avx2` instead.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) unsafe fn av1_convolve<V: I16Lanes, F: Av1Family>(
     src: &[u8],
@@ -85,6 +87,7 @@ pub(crate) unsafe fn av1_convolve<V: I16Lanes, F: Av1Family>(
 
 /// [`av1_convolve`] over the central `N` taps of each filter (`N` is 6 or
 /// 8): the window's first `(8 - N) / 2` rows and columns are skipped.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     src: &[u8],

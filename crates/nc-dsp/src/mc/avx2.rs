@@ -35,9 +35,9 @@ pub(crate) unsafe fn mc_fns() -> McFns {
                 hevc_prep_family::<HevcChromaTaps, 4>(),
             ],
         },
-        av1: av1_family::<Regular>(),
-        av1_smooth: av1_family::<Smooth>(),
-        av1_sharp: av1_family::<Sharp>(),
+        av1: super::av1_avx2::family::<Regular>(),
+        av1_smooth: super::av1_avx2::family::<Smooth>(),
+        av1_sharp: super::av1_avx2::family::<Sharp>(),
         hevc_luma: separable_family::<HevcLumaTaps, 8>(),
         hevc_chroma: separable_family::<HevcChromaTaps, 4>(),
         h264_luma: [
@@ -68,17 +68,6 @@ fn separable_family<T: SeparableTaps<N>, const N: usize>() -> [ConvolveFn; 5] {
         separable_w16::<T, N>,
         separable_w32::<T, N>,
         separable_w64::<T, N>,
-    ]
-}
-
-/// The AV1 kernels of filter family `F` by width class.
-fn av1_family<F: Av1Family>() -> [ConvolveFn; 5] {
-    [
-        av1_w4::<F>,
-        av1_w8::<F>,
-        av1_w16::<F>,
-        av1_w32::<F>,
-        av1_w64::<F>,
     ]
 }
 
@@ -152,24 +141,11 @@ compound_kernels!(I16x16, 16, prep_w16, average_w16, hevc_prep_w16);
 compound_kernels!(I16x16, 32, prep_w32, average_w32, hevc_prep_w32);
 compound_kernels!(I16x16, 64, prep_w64, average_w64, hevc_prep_w64);
 
-/// Defines the five prediction kernels of one width on one lane type.
+/// Defines the HEVC/VVC and H.264 prediction kernels of one width on one
+/// lane type (AV1's are `av1_avx2`).
 macro_rules! width_kernels {
-    ($lanes:ty, $width:literal, $av1:ident, $separable:ident,
+    ($lanes:ty, $width:literal, $separable:ident,
      $h264_luma:ident, $h264_chroma:ident) => {
-        #[target_feature(enable = "avx2")]
-        pub(super) unsafe fn $av1<F: Av1Family>(
-            src: &[u8],
-            ss: usize,
-            dst: &mut [u8],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            // SAFETY: AVX2 is enabled for this function.
-            unsafe { generic::av1_convolve::<$lanes, F>(src, ss, dst, ds, $width, h, fx, fy) }
-        }
-
         #[target_feature(enable = "avx2")]
         pub(super) unsafe fn $separable<T: SeparableTaps<N>, const N: usize>(
             src: &[u8],
@@ -215,29 +191,8 @@ macro_rules! width_kernels {
     };
 }
 
-width_kernels!(I16x4, 4, av1_w4, separable_w4, h264_luma_w4, h264_chroma_w4);
-width_kernels!(I16x8, 8, av1_w8, separable_w8, h264_luma_w8, h264_chroma_w8);
-width_kernels!(
-    I16x16,
-    16,
-    av1_w16,
-    separable_w16,
-    h264_luma_w16,
-    h264_chroma_w16
-);
-width_kernels!(
-    I16x16,
-    32,
-    av1_w32,
-    separable_w32,
-    h264_luma_w32,
-    h264_chroma_w32
-);
-width_kernels!(
-    I16x16,
-    64,
-    av1_w64,
-    separable_w64,
-    h264_luma_w64,
-    h264_chroma_w64
-);
+width_kernels!(I16x4, 4, separable_w4, h264_luma_w4, h264_chroma_w4);
+width_kernels!(I16x8, 8, separable_w8, h264_luma_w8, h264_chroma_w8);
+width_kernels!(I16x16, 16, separable_w16, h264_luma_w16, h264_chroma_w16);
+width_kernels!(I16x16, 32, separable_w32, h264_luma_w32, h264_chroma_w32);
+width_kernels!(I16x16, 64, separable_w64, h264_luma_w64, h264_chroma_w64);
