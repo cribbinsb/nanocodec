@@ -187,13 +187,14 @@ impl<'a> Analysis<'a> {
         let view = picture.plane(PlaneIndex::Y).view();
         let (width, height) = (view.width(), view.height());
         let stride = width + 2 * PAD;
-        let mut samples = vec![0; stride * (height + 2 * PAD)];
-        for (y, row) in samples.chunks_exact_mut(stride).enumerate() {
+        // Built row by row: every sample is written, so none is zeroed first.
+        let mut samples = Vec::with_capacity(stride * (height + 2 * PAD));
+        for y in 0..height + 2 * PAD {
             let source = view.row(y.saturating_sub(PAD).min(height - 1));
-            row[PAD..PAD + width].copy_from_slice(source);
             let (first, last) = (source[0], source[width - 1]);
-            row[..PAD].fill(first);
-            row[PAD + width..].fill(last);
+            samples.extend_from_slice(&[first; PAD]);
+            samples.extend_from_slice(source);
+            samples.extend_from_slice(&[last; PAD]);
         }
         let block_columns = width.div_ceil(BLOCK);
         let mut analysis = Self {

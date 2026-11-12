@@ -236,12 +236,18 @@ pub(crate) struct EdgeMap {
 
 impl EdgeMap {
     /// Size the (clear) map for `lines` edge lines of `segments` segments.
+    /// Storage only grows: a chroma plane's smaller map followed by the
+    /// next picture's luma map would otherwise zero it again.
     fn reset(&mut self, lines: usize, segments: usize) {
         debug_assert!(self.active.iter().all(|&active| !active));
         self.lines = lines;
         self.segments = segments;
-        self.filters.resize(lines * segments, None);
-        self.active.resize(lines, false);
+        if self.filters.len() < lines * segments {
+            self.filters.resize(lines * segments, None);
+        }
+        if self.active.len() < lines {
+            self.active.resize(lines, false);
+        }
     }
 
     fn row(&self, line: usize) -> &[Option<Av2EdgeFilter>] {

@@ -246,17 +246,17 @@ fn split(v: i32, frac_bits: u32) -> (i32, usize) {
 }
 
 /// The `w`x`h` reference window at `(x, y)` with coordinates clamped to the
-/// coded picture edges (H.266 §8.5.6.3.2).
+/// coded picture edges (H.266 §8.5.6.3.2), through the shared
+/// [`nc_dsp::emulate_edges`].
 fn gather(reference: &Plane, x: i32, y: i32, w: usize, h: usize) -> Vec<u8> {
     let view = reference.view();
-    let max_x = reference.width() as i32 - 1;
-    let max_y = reference.height() as i32 - 1;
     let mut window = vec![0u8; w * h];
-    for (r, dst) in window.chunks_exact_mut(w).enumerate() {
-        let row = view.row((y + r as i32).clamp(0, max_y) as usize);
-        for (c, d) in dst.iter_mut().enumerate() {
-            *d = row[(x + c as i32).clamp(0, max_x) as usize];
-        }
-    }
+    nc_dsp::emulate_edges(
+        (view.data(), view.stride()),
+        (reference.width(), reference.height()),
+        (x as isize, y as isize),
+        (w, h),
+        (&mut window, w),
+    );
     window
 }

@@ -281,25 +281,25 @@ fn extended_window<const AREA: usize>(
 ) {
     let span = size.width() + kernel.taps() - 1;
     let mut scratch = [0_u8; AREA];
-    let source = reference.view();
-    let width = reference.width() as i32;
-    let last_row = reference.height() as i32 - 1;
-    // Window columns `inside` lie in the picture; those before and after
-    // repeat a row's first and last samples (the same in every row).
-    let column = |sample: i32| (sample - x).clamp(0, span as i32) as usize;
-    let inside = column(0)..column(width).max(column(0));
-    let first = (x + inside.start as i32).clamp(0, width) as usize;
-    for (row, line) in scratch.chunks_exact_mut(span).take(span).enumerate() {
-        let samples = source.row((y + row as i32).clamp(0, last_row) as usize);
-        let (before, rest) = line.split_at_mut(inside.start);
-        let (middle, after) = rest.split_at_mut(inside.len());
-        before.fill(samples[0]);
-        middle.copy_from_slice(&samples[first..first + middle.len()]);
-        after.fill(samples[samples.len() - 1]);
-    }
+    emulate_window(reference, (x, y), span, &mut scratch);
     let window = PlaneView::new(&scratch[..span * span], span, span, span)
         .expect("reference window fits the scratch");
     dsp.predict(kernel, size, &window, frac_x, frac_y, destination);
+}
+
+/// The `span`-square window of `reference` at (`x`, `y`), which may reach
+/// outside the picture, into `window` (rows `span` apart): every sample
+/// outside repeats the nearest visible one (AVM `extend_mc_border`),
+/// through the shared [`nc_dsp::emulate_edges`].
+fn emulate_window(reference: &Plane, (x, y): (i32, i32), span: usize, window: &mut [u8]) {
+    let view = reference.view();
+    nc_dsp::emulate_edges(
+        (view.data(), view.stride()),
+        (reference.width(), reference.height()),
+        (x as isize, y as isize),
+        (span, span),
+        (window, span),
+    );
 }
 
 /// AV1 compound phases per sample (1/16), which every plane position here
@@ -403,14 +403,7 @@ pub fn predict_compound_into(
         // AVM `extend_mc_border`: positions outside the picture repeat its
         // nearest sample.
         window.resize(span * span, 0);
-        let source = reference.view();
-        let (last_col, last_row) = (reference.width() as i32 - 1, reference.height() as i32 - 1);
-        for (r, line) in window.chunks_exact_mut(span).enumerate() {
-            let samples = source.row((start_y + r as i32).clamp(0, last_row) as usize);
-            for (c, sample) in line.iter_mut().enumerate() {
-                *sample = samples[(start_x + c as i32).clamp(0, last_col) as usize];
-            }
-        }
+        emulate_window(reference, (start_x, start_y), span, window);
         let view = PlaneView::new(window, span, span, span).expect("compound window");
         dsp.av1_predict_compound(filters, &view, (side, side), axes, prediction, side);
     }

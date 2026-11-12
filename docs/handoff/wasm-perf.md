@@ -1557,3 +1557,51 @@ the 12-wide padded 16-bit block, primary and secondary taps in one pass, and dav
 rules, as a shared nc-dsp piece the AV2 CDEF can call too. Others: please do not edit these
 files; the AV2 CDEF caller (`nc-av2/src/cdef.rs`) and the AV1 encoder (`nc-av1/src/cdef.rs`)
 keep their current `Dsp` API working until they move over.
+
+## VVC and AV2 decoder speed (vvc-av2-dec-speed, 2026-11-12)
+
+Worktree `~/nanocodec-data/worktrees/vvc-av2-dec-speed`, evidence `~/nanocodec-data/work/vvc-av2-dec-speed/`
+(`prof/*.cg` callgrind with cache and branch simulation, `scripts/identity.sh` decoded per-frame MD5s,
+`scripts/enc_identity.sh` VVC/AV2 Default+Fast encodes, `scripts/wasm_ab.py` interleaved WASM A/B).
+Streams: our 720p CBR 600k encodes of crowd_mot17_09 and pan_jaad_0117 (`work/wasm-bench/5b7cbd469b375c27`).
+
+Profile before any change (x86 callgrind, crowd 720p 600k, 150 frames):
+
+| Stage | VVC (7.17G Ir) | AV2 (5.40G Ir) |
+|---|---:|---:|
+| Deblocking (kernels / control) | 1.63G (1.1G / 0.35G + chroma 0.19G) | 0.98G (kernel 0.46G) |
+| Coefficient parsing | 1.31G (0.4G of it Vec growth) | 0.49G |
+| Prediction copies + residual add (`recon::store`, `extract`) | 0.85G + 0.29G | 0.22G (`store`) |
+| Inter prediction | 0.70G | 0.56G |
+| memset / calloc / memcpy (all callers) | 0.75G / 0.39G / 0.33G | 0.57G / 0.22G / 0.35G |
+| CLI output copy | 0.25G (and pool drained: 0.15G calloc) | 0.44G (`Picture` clone) |
+| SAO / ALF / CDEF | 0.29G / 0.50G / - | - / - / 0.92G |
+
+Landed (all bit-exact: our per-frame MD5s, VVC/AV2 encodes unchanged, landing conformance against
+VVdeC + FFmpeg and avmdec + dav2d, VVC 8-bit Main official 9/9):
+
+| Commit | Change | VVC Ir | AV2 Ir |
+|---|---|---:|---:|
+| 1d6c121b | CLI writes the decoder's shown window (`push_nal_shown`, AV2 `decode_shown`); VVC pool recycles again | -3.5 % | -8.2 % |
+| 14d1f75b | VVC inter CUs predicted straight into the picture (`inter::predict_cu_view`), residual added in place; coefficient grids sized to the block, levels collected in one allocation | -18.5 % | |
+| 971a9180 | VVC SAO by CTU row band (band copy, row above from the band before) instead of a whole-picture clone | -3.2 % (D1 -14 %) | |
+| 0042ac6c | VVC DC-only blocks add a constant (tested against the inverse); dependent-quant indices sized to the block | -2.1 % (D1 -15 %) | |
+| a9614d08 | AV2 inter prediction into the picture (`predict_into`); deblocking map kept in the workspace; window scratch sized to the block | | -4.9 %, -3.2 % |
+| (this) | AV2 edge map only grows; VVC ALF padded copy without zeroing; both codecs' out-of-picture windows through the shared `nc_dsp::emulate_edges` | -1.2 % | -1.4 % |
+
+Totals: VVC 7.17G -> 5.28G Ir (-26 %), I1 misses 55.9M -> 43.8M, D1 misses 88.5M -> 50.4M; AV2 5.40G ->
+4.50G (-17 %), I1 27.7M -> 27.4M, D1 64.7M -> 46.2M. WASM decode (node, SIMD128, core 14, best of 5
+interleaved rounds, ms/frame decode only): VVC crowd 5.72 -> 4.61, pan 5.77 -> 4.74 (-18 to -19 %); AV2
+crowd 4.14 -> 3.99, pan 4.30 -> 4.13 (-4 %; AV2's biggest step, the output copy, was CLI-only: the
+browser already used `decode_shown`). WASM I420 hashes equal the native decoder's.
+
+Tried and dropped: AV2 vertical edges in 64-row bands (every edge column of a band before the next):
++1.2 % Ir for more kernel calls, deblock D1 read misses -17 % but write misses up, net -0.6 % D1. Not landed.
+
+Remaining (by share, after the above): VVC deblocking 1.63G (31 %: luma in-place kernel 1.1G is nc-dsp,
+for Astra; control 0.35G should move to the shared `EdgeRun` API so the kernels batch runs), coefficient
+parsing 0.8G (port the 64-bit-window CABAC and VVdeC's context derivation), ALF 0.5G, inter 0.5G. AV2:
+deblock 0.96G and CDEF 0.92G (row bands just behind decode, and the AV1 grid/`EdgeRun` drivers), per-TU
+coefficient zeroing 81M (needs `read_typed` to return the eob and zero only what it wrote), `BlockState`
+per picture 35M. Kernel requests for Astra: an in-place i32 residual add (`Residual32` onto the picture,
+so AV2 inter transforms need not copy their prediction out first); VVC luma deblocking cost per edge.
