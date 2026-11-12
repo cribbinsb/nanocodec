@@ -108,6 +108,7 @@ pub use sample::Moments;
 pub use sao::{SAO_EO_NEIGHBOURS, SaoStats};
 pub use txfm::low_keep as av1_low_keep;
 pub use txfm::{Av1Quantizer, DctSize};
+pub use vp9_loop_filter::{VP9_EDGE_LINES, Vp9EdgeFilter};
 
 /// Shared basic intra prediction kernels and reconstructed edges.
 pub mod intra_prediction;

@@ -68,6 +68,7 @@ pub struct Dsp {
     vp9_inverse: crate::vp9_inverse::Kernel,
     av1_inverse: crate::av1_inverse::Av1InverseFns,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
+    vp9_line: crate::vp9_loop_filter::LineFn,
     av2_intra: crate::av2_intra::Av2IntraFns,
     av1_filter_intra: crate::av1_intra::FilterPatchesFn,
     av1_directional: crate::av1_intra::DirectionalFn,
@@ -201,6 +202,7 @@ impl Dsp {
             deblock,
             convert,
             vp9_filter: crate::vp9_loop_filter::kernel(isa),
+            vp9_line: crate::vp9_loop_filter::line_kernel(isa),
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
@@ -420,6 +422,70 @@ impl Dsp {
         // SAFETY: construction checked the ISA; the checks above cover every tap.
         unsafe {
             (self.vp9_filter)(data, edge, step, along, lines, width, limits);
+        }
+    }
+
+    /// Filter masked eight-line VP9 segments along one edge (VP9 §8.8).
+    /// The final active segment clips to the picture's along-edge extent;
+    /// empty and entirely masked lines do nothing. The codec schedules edges.
+    ///
+    /// # Panics
+    /// If an active segment starts outside the picture or its across-edge
+    /// footprint leaves the picture.
+    pub fn vp9_loop_filter_line(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        segments: &[Option<crate::Vp9EdgeFilter>],
+    ) {
+        let mut reach = 0;
+        let mut end = 0;
+        for (i, filter) in segments.iter().enumerate() {
+            if let Some(filter) = filter {
+                reach = reach.max(if filter.width == crate::Vp9FilterWidth::Sixteen {
+                    8
+                } else {
+                    4
+                });
+                end = i + 1;
+            }
+        }
+        if end == 0 {
+            return;
+        }
+        let span = end
+            .checked_mul(crate::VP9_EDGE_LINES)
+            .expect("VP9 edge length");
+        let (across_pos, across_len, along_pos, along_len) = if vertical {
+            (x, dst.width(), y, dst.height())
+        } else {
+            (y, dst.height(), x, dst.width())
+        };
+        assert!(
+            across_pos >= reach
+                && across_pos
+                    .checked_add(reach)
+                    .is_some_and(|v| v <= across_len)
+                && along_pos
+                    .checked_add(span - crate::VP9_EDGE_LINES)
+                    .is_some_and(|v| v < along_len),
+            "VP9 loop filter line reads outside the plane"
+        );
+        let lines = span.min(along_len - along_pos);
+        let stride = dst.stride();
+        let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+        // SAFETY: all active starts and their across-edge reach are validated;
+        // the clipped line count bounds the final tail. The table enables its ISA.
+        unsafe {
+            (self.vp9_line)(
+                dst.data_mut(),
+                y * stride + x,
+                across,
+                along,
+                lines,
+                &segments[..end],
+            );
         }
     }
 

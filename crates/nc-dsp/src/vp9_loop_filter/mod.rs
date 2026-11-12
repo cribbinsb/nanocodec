@@ -6,6 +6,21 @@
 
 use crate::{Isa, Vp9FilterLimits, Vp9FilterWidth};
 
+mod line;
+pub(crate) use line::{LineFn, kernel as line_kernel};
+
+/// Filter settings for one eight-line VP9 edge segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Vp9EdgeFilter {
+    /// Maximum smoothing width permitted by the transform layout.
+    pub width: Vp9FilterWidth,
+    /// Thresholds derived by the codec from level and sharpness.
+    pub limits: Vp9FilterLimits,
+}
+
+/// Number of lines described by one VP9 edge descriptor.
+pub const VP9_EDGE_LINES: usize = 8;
+
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",

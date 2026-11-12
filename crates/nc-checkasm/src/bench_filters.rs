@@ -17,6 +17,7 @@ pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, Block
     bench_vvc_alf(dsp, push);
     bench_av1_lines(dsp, push);
     crate::bench_av1_grid::bench(dsp, push);
+    crate::bench_vp9_line::bench(dsp, push);
     // A shallow edge plus low noise keeps both narrow and strong filters active.
     let input: [u8; AREA] =
         core::array::from_fn(|i| 120 + u8::from(i % SIDE >= EDGE.0) * 4 + (i % 3) as u8);
