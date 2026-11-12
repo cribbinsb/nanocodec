@@ -1039,3 +1039,33 @@ including input reset/copy; they are not end-to-end decoder measurements:
 Artifacts: `~/nanocodec-data/work/decoder-cdef/grid-validation.log` and
 `grid-bench-{native,wasm}.log`. Structural mask-builder integration and its
 end-to-end correctness/performance validation remain separate work.
+
+### Combined browser/NEON checks before integration (2026-11-12)
+
+The combined candidate (`08742a87`, unchanged decoder sources versus
+`461ae318`) passes 1,559,714 native AVX2 and actual Jetson NEON comparisons,
+including centered HEVC prep plus the independent i32 overshoot oracle.
+The final single-graph AV1 inverse keeps full square-DCT timings at baseline:
+4x4 61.94/61.92 ns, 8x8 228.70/228.70 ns, 16x16 530.42/525.22 ns
+(before/after). Small generic transforms cost about 1–2 ns more; larger
+full generic cases checked are within 0.5–1.4%. The temporary doubled
+full/sparse graph was rejected for approximately 800 KiB of extra native
+code; the adopted candidate keeps one graph and skips trailing row loads.
+
+Actual NEON grid batch/individual ns (64x64, with the benchmark's reset):
+equal horizontal 4192.94/12388.29, vertical 5818.00/13781.22;
+masked horizontal 3477.86/8354.43, vertical 4810.81/9267.58;
+mixed horizontal 8059.50/11730.72, vertical 9892.15/13498.82.
+These are kernel gains, pending the structural grid caller.
+
+The same 150-frame 1080p crowd stream was tested with gate-profile browser
+modules, using `tools/web/bench.py::bench_decode` on reserved core 14 under
+the host timing lock. Three interleaved rounds, each best of two passes:
+median decode-only SIMD128 time 15.600 → 14.749 ms/frame (-5.46%);
+relaxed SIMD 15.322 → 14.685 ms/frame (-4.16%). There is visible round-to-round
+noise (the first relaxed pair regressed), so these are provisional single-stream
+observations, not general browser-speed claims. Both modules match native
+I420 hashes, and baseline/candidate native hashes match each other. The grid
+API has no decoder caller in these builds. Artifacts:
+`~/nanocodec-data/work/decoder-kernels/web-ab.{json,log}` and
+`jetson-grid-centered-bench.log`. Landing conformance remains required.
