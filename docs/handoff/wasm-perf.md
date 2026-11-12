@@ -1297,6 +1297,8 @@ eager compilation and a larger WASM linear stack did not fix it.
 workaround without changing the WASM SIMD kernels or skipping tests. All
 trace edits were removed. Evidence under `work/decoder-kernels/`:
 `wasm-gdb.log`, `wasm-border-trace.log`, `wasm-no-fast-api.log`.
+`tools/ci/wasi-run.mjs` now re-runs itself with `--no-turbo-fast-api-calls`, so
+every caller (check.sh, land.sh, by hand) gets the workaround.
 
 Ownership update (owner request, 2026-11-12): Astra is landing the ready
 kernel stack immediately to unblock the AV1 grid driver. The **full AV1 MC
