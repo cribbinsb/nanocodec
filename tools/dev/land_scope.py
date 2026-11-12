@@ -29,7 +29,8 @@ exactly what landing would change. Each changed path falls in one class
                                                             an eval test names the file
     shell      other *.sh                                   bash -n
     docs       *.md, *.svg, *.json, *.csv, *.txt, *.png     relative links/images
-               outside crates/, LICENSE, .gitignore         resolve; SVG/JSON parse
+               outside crates/, LICENSE, .gitignore,        resolve; SVG/JSON parse
+               .gitattributes
     unknown    anything else                                full gate (the safe default)
 
 Independently of the class, the landing conformance check
@@ -83,7 +84,7 @@ CONFORMANCE_FILES = (
 # The crate every stream is encoded by: a change it depends on can alter streams.
 ENCODER_CRATE = "nc-cli"
 DOC_SUFFIXES = {".md", ".svg", ".json", ".csv", ".txt", ".png", ".jpg", ".webp"}
-DOC_NAMES = {"LICENSE", ".gitignore"}
+DOC_NAMES = {"LICENSE", ".gitignore", ".gitattributes"}
 INCLUDE_RE = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)')
 
 

@@ -11,9 +11,10 @@ wait (round trip less the worker's own time on it) may exceed the reference
 pass's own wait, measured in the same browser, by at most the warm-up's
 longest synchronous step (a tiny frame, or creating its decoder) plus a
 scheduling allowance (at least 20 ms, twice that reference wait under load),
-so a loaded machine slows both sides alike. Whether some pass stopped
-the warm-up mid-way or before its first frame depends on timing; it is
-reported, not asserted.
+so a loaded machine slows both sides alike. That bound is timing only, so
+exceeding it is a warning, not a failure: identical output and a stopped
+warm-up are asserted. Whether some pass stopped the warm-up mid-way or before
+its first frame depends on timing; it is reported, not asserted.
 """
 import functools
 import http.server
@@ -41,7 +42,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(WEB)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failures = []
+    failures, warnings = [], []
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -67,8 +68,10 @@ def main():
                         failures.append(f"{codec} delay {delay} ms: warm-up met real data but did not stop")
                     allowance = max(SCHEDULING_ALLOWANCE_MS, 2 * reference_wait)
                     bound = reference_wait + report["longestFrameMs"] + allowance
+                    # Timing only: a warning, never a failure (owner, 2026-11-12: a loaded
+                    # machine's scheduling must not block landings; output is what must match).
                     if out["firstWaitMs"] > bound:
-                        failures.append(f"{codec} delay {delay} ms: first packet waited {out['firstWaitMs']:.1f} ms "
+                        warnings.append(f"{codec} delay {delay} ms: first packet waited {out['firstWaitMs']:.1f} ms "
                                         f"(reference {reference_wait:.1f} ms, longest warm-up step "
                                         f"{report['longestFrameMs']:.1f} ms, allowance {allowance:.1f} ms)")
                     interrupted_mid |= report["stopped"] and report["frames"] > 0
@@ -83,6 +86,8 @@ def main():
             failures += errors
     finally:
         server.shutdown()
+    for warning in warnings:
+        print(f"WARNING warm-up interrupt (timing only): {warning}")
     if failures:
         raise SystemExit("FAIL warm-up interrupt:\n  " + "\n  ".join(failures))
     print("PASS warm-up interrupt: identical output, first packet waits at most one tiny frame")

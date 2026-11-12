@@ -2,7 +2,12 @@
 # Land an agent's branch on variance-integration: the ONLY landing route
 # (docs/PROCEDURES.md "Landing").
 #
-#   tools/dev/land.sh [branch]      run from the agent's own worktree
+#   tools/dev/land.sh [branch] [--with BRANCH...]   run from the agent's own worktree
+#
+# --with queues other branches into the same train, after this one (their
+# commits as their refs stand; their worktrees are not touched). It is for
+# the coordinator waving a backlog through as one train; their owners then
+# rebase, which drops the landed commits.
 #
 # Twice a branch rebased after it was built broke the integration branch (a
 # red test, a commit that did not compile). This script therefore checks
@@ -89,7 +94,14 @@ main() {
     lock=${NC_LAND_LOCK:-$data_root/run/land.lock}
     queue=${NC_LAND_QUEUE:-$data_root/run/land-queue}
     train_max=${NC_LAND_TRAIN_MAX:-$DEFAULT_TRAIN_MAX}
-    branch=${1:-$(git rev-parse --abbrev-ref HEAD)}
+    branch=$(git rev-parse --abbrev-ref HEAD)
+    if [[ $# -gt 0 && "$1" != --with ]]; then branch=$1; shift; fi
+    local -a with=()
+    if [[ $# -gt 0 ]]; then
+        [[ "$1" == --with ]] || die "usage: land.sh [branch] [--with BRANCH...]"
+        shift
+        with=("$@")
+    fi
     # Agents' own CARGO_TARGET_DIR is deliberately ignored: the warm lander
     # target is the point.
     export CARGO_TARGET_DIR=${NC_LAND_TARGET_DIR:-$data_root/targets/lander}
@@ -116,6 +128,12 @@ main() {
     prune_logs
     ticket=$queue/$(date +%s%N)-$$
     printf '%s %s %d\n' "$branch" "$sha" $$ >"$ticket.ticket"
+    local other index=0
+    for other in "${with[@]}"; do  # after ours in the queue: the same name, a later suffix
+        index=$((index + 1))
+        printf '%s %s %d\n' "$other" "$(git rev-parse --verify "$other^{commit}")" $$ \
+            >"$ticket.w$(printf %03d $index).ticket"
+    done
 
     # One lander at a time. flock(1) releases the lock when this script exits,
     # however it exits, so a crashed lander never blocks the next one.
@@ -132,10 +150,10 @@ main() {
 
     checked_base="" checked_train=""  # the last fully checked train and its base
     for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-        [[ ! -e "$ticket.result" ]] || finish
+        ! done_here || finish
         lead_train "$attempt"
     done
-    [[ ! -e "$ticket.result" ]] || finish
+    ! done_here || finish
     die "$target kept moving: gave up after $MAX_ATTEMPTS attempts"
 }
 
@@ -145,7 +163,7 @@ main() {
 # behind agents' builds for the shared slots, but are memory-capped like them.
 cargo_shim() {
     shim_dir=$(mktemp -d)
-    trap 'rm -rf -- "$shim_dir"; [[ -z "${ticket:-}" ]] || rm -f "$ticket.ticket"' EXIT
+    trap 'rm -rf -- "$shim_dir"; [[ -z "${ticket:-}" ]] || rm -f "$ticket.ticket" "$ticket".w*' EXIT
     ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-capped.sh" "$shim_dir/cargo"
     export PATH="$shim_dir:$PATH" NC_BUILD_RESERVED=1
 }
@@ -154,8 +172,23 @@ die() { printf 'land: %s\n' "$*" >&2; exit 1; }
 
 # The ticket's result ("landed <sha> <log>", "refused <log>" or "conflict"):
 # report it, move a landed branch onto the integration branch, and exit.
+# Whether this lander's own ticket and every --with ticket have a result.
+done_here() {
+    local other
+    [[ -e "$ticket.result" ]] || return 1
+    for other in "$ticket".w*.ticket; do
+        [[ ! -e "$other" || -e "${other%.ticket}.result" ]] || return 1
+    done
+}
+
 finish() {
-    local verdict landed log
+    local verdict landed log other name
+    for other in "$ticket".w*.ticket; do
+        [[ -e "$other" ]] || continue
+        read -r name _ <"$other"
+        printf '== --with %s: %s\n' "$name" "$(cat "${other%.ticket}.result")"
+        rm -f "$other" "${other%.ticket}.result"
+    done
     read -r verdict landed log <"$ticket.result"
     rm -f "$ticket.result"
     case $verdict in

@@ -143,7 +143,13 @@ after it form the next train. A branch that conflicts with an earlier one in
 the train waits for the next train. A lander running an older land.sh (no
 queue) that is blocked on the lock is adopted into the train (its branch and
 HEAD read from its worktree); when it gets the lock its own rebase finds its
-commits landed and it ends with an empty landing. Every lander then reads its own result:
+commits landed and it ends with an empty landing. `land.sh --with BRANCH...`
+queues other branches into the same train (as their refs stand), to wave a
+backlog through at once; their owners then rebase. `.gitattributes` merges
+`docs/handoff/*.md` and `docs/results/*.md` with `merge=union`, so concurrent
+doc edits keep both sides instead of conflicting. Timing-only browser checks
+(the warm-up interrupt's latency bound) warn instead of failing; differing
+output still fails. Every lander then reads its own result:
 landed (its branch is moved onto `variance-integration`, exit 0) or refused
 (the end of the failing log, exit 1); a train's logs are kept 3 days in
 `land-queue/logs/`. What is verified is unchanged: each landed commit
