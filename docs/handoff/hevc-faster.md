@@ -342,14 +342,20 @@ Per-function last-level traffic of a P frame (callgrind, 4 MiB LL, lowlight,
 frames 3-32; `cgself.py`, memcpy/memset charged to callers), lines per
 frame, ours / M13: total 190 k / 166 k. Ours: planner variance reads 24 k
 (source + recon reference), input copy 21.6 k, reconstruction first writes
-(`place_prediction`) 21.5 k, motion search grid SADs 21.3 k (the source and
-previous source, already read by pre-analysis but evicted between the
-passes), border stores 32.7 k (now streamed), grid 8.7 k, downscale 4.5 k.
+(`place_prediction`) 21.5 k, pre-analysis' even-row SADs (`sad_quads_8x8_row`)
+21.3 k, border stores 32.7 k (now streamed), grid 8.7 k, downscale 4.5 k.
 M13: input and picture copies 66.5 k, variance 19.5 k, padding 15.7 k,
-ME SADs 8.2 k. The next structural item is the separate pre-analysis and
-motion-search passes over the same two pictures (fusing them per SB row
-would save ~14 k lines per frame); the grid `Cell` (24 B) needs 32-bit CU
-and TU ids only for deblocking's edge tests.
+ME SADs 8.2 k. Correction to a first reading: `sad_quads_8x8_row` is
+pre-analysis (the first read of the previous source this frame), not the
+motion search, whose SAD kernels miss little (~1 k lines each): the two do
+not stream the same frames twice, so fusing them would gain little.
+Cachegrind also models the non-temporal border stores as cached, so its
+misses of the source right after ingest overstate the real ones. The grid
+`Cell` (24 B) needs 32-bit CU and TU ids only for deblocking's edge tests.
+
+Tried, not landed: `stnp` border stores on the Jetson (NEON, checkasm
+passes): paired 0.999 (lowlight 1.002, crowd 0.992, bodycam 1.003; the idle
+Jetson is not bandwidth bound), so aarch64 keeps ordinary stores.
 
 Tried, not landed: reading input frames with vectored reads straight into
 the picture (25,000 8 KiB `read` calls per 150 frames became ~300): paired
