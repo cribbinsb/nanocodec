@@ -67,7 +67,7 @@ pub(crate) type WeightFn = unsafe fn(
 pub(crate) fn kernel(isa: Isa) -> WeightFn {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => avx2::WEIGHT,
+        Isa::Avx2 | Isa::Avx512 => avx2::WEIGHT,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::WEIGHT,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
