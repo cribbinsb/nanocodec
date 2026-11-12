@@ -857,3 +857,33 @@ should reuse that design, take row-major i16 coefficients and write the
 clipped u8 prediction directly. Avoid adding another decoder-private
 transform path. Exact API and call-site integration remain to coordinate
 with `hevc-wasm-speed`; no HEVC decoder files are changed here.
+
+### MC kernel handoff (decoder-mc, 2026-11-12)
+
+The HEVC agent's agreed `CompoundFns::hevc_prep` interface now has AVX2,
+NEON and SIMD128 implementations at widths 4/8/16/32/64. These share the
+existing rolling i16 horizontal / i32 vertical driver; they allocate no
+scratch. Full-pel outputs are `pixel << 6`, h/v outputs are signed tap sums,
+and 2-D outputs shift by six **without rounding**. AV1 compound retains its
+`+32` rounding. The decoder owner handles narrower/non-power-of-two widths
+through its agreed rounded kernel width; no decoder files were changed here.
+AVX-512 instances inherit AVX2 prep and now also AVX2 weighted prediction
+(the latter previously fell back to scalar).
+
+AV1 put/prep/average and the common 2-D interpolation driver validate their
+complete source/destination footprint before raw lane accesses, replacing
+repeated inner-loop slice checks. The horizontal row helper must stay
+`#[inline(always)]`: an ordinary closure was outlined across the ISA boundary
+and called individual intrinsic helpers in the initial probe. This was
+corrected before integration. No tap coefficients or rounding changed.
+
+Checkasm adds all 80 HEVC luma/chroma phase pairs at every dispatched width,
+using tight buffers and sentinel row gaps (400 deterministic cases per ISA),
+in addition to the interface owner's randomized tests. Native AVX2 and WASM
+SIMD128 full suites passed 1,308,501 cases before the final helper inlining
+change; repeat final checks, relaxed-SIMD and NEON checks in the combined
+kernel gate. Native DSP/checkasm all-target clippy passed. Bench entries now
+cover every HEVC prep phase path and AV1 2-D prep. Native instruction probe
+artifacts are in `~/nanocodec-data/work/decoder-mc/`; the initial scalar vs
+AVX2 prep probe was 435.4M vs 38.3M instructions (before the inline-helper
+fix), not an end-to-end decode-speed claim.
