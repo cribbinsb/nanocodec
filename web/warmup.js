@@ -35,8 +35,9 @@ const yieldToEvents = () => new Promise(resolve => setTimeout(resolve, 0));
 /**
  * Decode `codec`'s warm-up stream with a throwaway decoder of `module` unless
  * `stop()` turns true. Resolves to `{ ms, frames, longestFrameMs, stopped }`:
- * the time spent, the tiny frames decoded, the longest of them (the most a real
- * packet can wait) and whether real data stopped it. A stream that cannot be
+ * the time spent, the tiny frames decoded, the longest synchronous step (a
+ * frame, or creating the throwaway decoder: the most a real packet can wait)
+ * and whether real data stopped it. A stream that cannot be
  * fetched counts as stopped with no frames: warm-up is only an optimisation.
  */
 export async function warmUp(module, codec, stop) {
@@ -51,8 +52,10 @@ export async function warmUp(module, codec, stop) {
   }
   if (!response.ok || stop()) return result(0, 0, true);
   const packets = ivfPackets(new Uint8Array(await response.arrayBuffer()));
+  if (stop()) return result(0, 0, true);
+  const created = performance.now();
   const decoder = new module.BrowserDecoder(codec);
-  let frames = 0, longestFrameMs = 0;
+  let frames = 0, longestFrameMs = performance.now() - created;
   try {
     let source = null;
     for (const packet of packets) {
