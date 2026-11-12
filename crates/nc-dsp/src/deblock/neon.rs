@@ -17,6 +17,7 @@ pub(crate) fn deblock_fns() -> DeblockFns {
         av2_ramps,
         av1_edge,
         av1_line: super::av1_line::neon,
+        av1_grid: super::av1_grid::neon,
         av2_chunk,
     }
 }

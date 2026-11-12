@@ -1898,6 +1898,38 @@ impl Dsp {
         }
     }
 
+    /// Filter a row-major grid of AV1 four-line edge descriptors.
+    /// Entry `segments[y4 * stride + x4]` describes the left (vertical) or
+    /// top (horizontal) edge of the corresponding four-pixel unit. `rows`
+    /// selects unit rows; padding entries beyond the plane width are ignored.
+    /// Final units clip to the picture. Distinct edges retain increasing
+    /// across-edge order; the codec schedules vertical/horizontal passes.
+    ///
+    /// # Panics
+    /// If the selected grid rows, descriptor storage or any active filter
+    /// footprint are invalid. Validation finishes before any picture writes.
+    pub fn av1_loop_filter_grid(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        vertical: bool,
+        rows: core::ops::Range<usize>,
+        segments: &[Option<Av1EdgeFilter>],
+        stride: usize,
+    ) {
+        let grid = deblock::av1_grid::Grid::new(
+            dst.width(),
+            dst.height(),
+            dst.stride(),
+            vertical,
+            rows,
+            segments,
+            stride,
+        );
+        // SAFETY: Grid::new validates descriptor storage and every active
+        // picture footprint, including clipped final units; ISA is supported.
+        unsafe { (self.deblock.av1_grid)(dst.data_mut(), &grid) };
+    }
+
     /// Filter one AV2 deblocking edge segment (AVM
     /// `avm_lpf_{vertical,horizontal}_generic`): the [`AV2_EDGE_LINES`]
     /// lines across the edge whose first q0 sample is (`x`, `y`) of `dst`.

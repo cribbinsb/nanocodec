@@ -44,30 +44,68 @@ unsafe fn packed<B: crate::lpf_bytes::Bytes>(
     along: usize,
     segments: &[Option<Av1EdgeFilter>],
 ) {
-    let mut first = 0;
-    while first < segments.len() {
-        let Some(filter) = segments[first] else {
-            first += 1;
-            continue;
-        };
-        let mut end = first + 1;
-        while end < segments.len() && segments[end] == Some(filter) {
-            end += 1;
+    // SAFETY: the line entry validated all complete four-line descriptors.
+    unsafe {
+        packed_descriptors::<B>(
+            plane,
+            q0,
+            across,
+            along,
+            segments.len() * AV1_EDGE_LINES,
+            super::line::Descriptors {
+                entries: segments,
+                stride: 1,
+                count: segments.len(),
+            },
+        );
+    }
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(super) unsafe fn packed_descriptors<B: crate::lpf_bytes::Bytes>(
+    plane: &mut [u8],
+    q0: usize,
+    across: usize,
+    along: usize,
+    lines: usize,
+    descriptors: super::line::Descriptors<'_, Av1EdgeFilter>,
+) {
+    for (first, count, filter) in descriptors.runs() {
+        let start = first * AV1_EDGE_LINES;
+        let count = (count * AV1_EDGE_LINES).min(lines - start);
+        let full = count / AV1_EDGE_LINES * AV1_EDGE_LINES;
+        if full != 0 {
+            // SAFETY: validated active footprints, complete four-line groups,
+            // and the caller enabled B's ISA. Along-edge lines are independent.
+            unsafe {
+                super::av1_packed::filter_edge::<B>(
+                    plane,
+                    q0 + start * along,
+                    across,
+                    along,
+                    full,
+                    filter,
+                );
+            }
         }
-        // SAFETY: every active segment was validated by dispatch, and the
-        // caller enabled B's ISA. Lines on this edge are independent, so
-        // grouping equal descriptors preserves all decisions and ordering.
-        unsafe {
-            super::av1_packed::filter_edge::<B>(
+        if full != count {
+            // The last picture unit may have 1–3 lines. The scalar kernel
+            // reads only those lines; packed kernels require complete groups.
+            super::av1::filter_edge(
                 plane,
-                q0 + first * AV1_EDGE_LINES * along,
+                q0 + (start + full) * along,
                 across,
                 along,
-                (end - first) * AV1_EDGE_LINES,
+                count - full,
                 filter,
             );
         }
-        first = end;
     }
 }
 

@@ -19,6 +19,7 @@ pub(crate) unsafe fn deblock_fns() -> DeblockFns {
         av2_ramps,
         av1_edge,
         av1_line: super::av1_line::avx2,
+        av1_grid: super::av1_grid::avx2,
         av2_chunk,
     }
 }

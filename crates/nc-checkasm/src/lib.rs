@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bench;
+mod bench_av1_grid;
 mod bench_av1_intra;
 mod bench_av2_intra;
 mod bench_extra;
@@ -23,6 +24,7 @@ mod bench_vp9_mc;
 pub mod check;
 mod check_av1_deblock;
 mod check_av1_grain;
+mod check_av1_grid;
 mod check_av1_intra;
 mod check_av1_inverse;
 mod check_av1_symbol;

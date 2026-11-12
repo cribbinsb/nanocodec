@@ -25,6 +25,8 @@
 
 pub(crate) mod av1;
 #[allow(unsafe_code)]
+pub(crate) mod av1_grid;
+#[allow(unsafe_code)]
 pub(crate) mod av1_line;
 #[cfg(any(
     target_arch = "x86_64",
@@ -50,6 +52,12 @@ pub(crate) mod h264_bytes;
 pub(crate) mod h264_mb;
 #[allow(unsafe_code)]
 pub(crate) mod hevc;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+pub(crate) mod line;
 #[allow(unsafe_code)]
 pub(crate) mod samples;
 pub(crate) mod scalar;
@@ -174,6 +182,8 @@ pub(crate) struct DeblockFns {
     pub av1_edge: Av1EdgeFn,
     /// AV1 four-line descriptors along one edge.
     pub av1_line: av1_line::LineFn,
+    /// Row-major AV1 edge descriptors.
+    pub av1_grid: av1_grid::GridFn,
     /// AV2 decisions and ramps of a chunk of segments of one edge line.
     pub av2_chunk: av2::Av2ChunkFn,
 }
