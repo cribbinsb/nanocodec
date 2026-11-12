@@ -69,18 +69,60 @@ impl Levels {
     }
 }
 
-/// Edges of one unit in one direction.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-struct UnitEdges {
-    /// Filter at the unit's left/top edge.
-    edge: Option<Width>,
-    /// 4-wide filter 4 samples in (4x4 transforms).
-    internal: bool,
+/// The edges of one 8x8 unit along one direction in one plane type,
+/// packed in a byte: the filter at its left/top edge (none, 4, 8 or 16
+/// wide) and whether a 4-wide edge runs 4 samples in (4x4 transforms).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct EdgeCode(u8);
+
+impl EdgeCode {
+    const WIDTH_MASK: u8 = 0b11;
+    const INTERNAL: u8 = 0b100;
+
+    fn new(edge: Option<Width>, internal: bool) -> Self {
+        let width = match edge {
+            None => 0,
+            Some(Width::Four) => 1,
+            Some(Width::Eight) => 2,
+            Some(Width::Sixteen) => 3,
+        };
+        Self(width | if internal { Self::INTERNAL } else { 0 })
+    }
+
+    fn edge(self) -> Option<Width> {
+        match self.0 & Self::WIDTH_MASK {
+            0 => None,
+            1 => Some(Width::Four),
+            2 => Some(Width::Eight),
+            _ => Some(Width::Sixteen),
+        }
+    }
+
+    fn internal(self) -> bool {
+        self.0 & Self::INTERNAL != 0
+    }
 }
 
-/// What the filter needs of each 8x8 unit, recorded as blocks decode.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Unit {
+/// Edge codes of a unit: luma vertical, luma horizontal, chroma vertical,
+/// chroma horizontal (indexed by [`code_index`]).
+const CODES: usize = 4;
+
+fn code_index(chroma: bool, vertical: bool) -> usize {
+    2 * usize::from(chroma) + usize::from(!vertical)
+}
+
+/// What the filter needs of each 8x8 unit, recorded as blocks decode: the
+/// filter level and the unit's edges, decided once per block
+/// (`vp9_filter_block_plane_non420` mask building). Chroma codes exist
+/// at even units only (one per 4:2:0 chroma unit).
+#[derive(Debug, Clone, Copy, Default)]
+struct Unit {
+    level: u8,
+    codes: [EdgeCode; CODES],
+}
+
+/// What a block contributes to its units' filtering.
+pub(super) struct BlockEdges {
     level: u8,
     tx: TxSize,
     uv_tx: TxSize,
@@ -88,30 +130,17 @@ pub(super) struct Unit {
     skip_inter: bool,
     /// Sub-8x8 blocks start a block at every unit.
     sub8x8: bool,
-    /// The block's top-left 8x8 unit.
-    origin: (u32, u32),
 }
 
-impl Unit {
-    /// The unit record of a block at `(mi_row, mi_col)`.
-    pub(super) fn of(info: &BlockInfo, levels: &Levels, (mi_row, mi_col): (usize, usize)) -> Self {
+impl BlockEdges {
+    pub(super) fn of(info: &BlockInfo, levels: &Levels) -> Self {
         Self {
             level: levels.of(info),
             tx: info.tx_size,
             uv_tx: info.size.uv_tx(info.tx_size),
             skip_inter: info.skip && info.is_inter(),
             sub8x8: info.size.is_sub8x8(),
-            origin: (mi_row as u32, mi_col as u32),
         }
-    }
-
-    /// The unit at `(row, col)` starts its block horizontally / vertically.
-    fn block_left(&self, col: usize) -> bool {
-        self.sub8x8 || col == self.origin.1 as usize
-    }
-
-    fn block_top(&self, row: usize) -> bool {
-        self.sub8x8 || row == self.origin.0 as usize
     }
 }
 
@@ -125,31 +154,69 @@ pub(super) struct Units {
 impl Units {
     /// Units of a frame of `cols` x `rows` 8x8 units, before any block.
     pub(super) fn new(cols: usize, rows: usize) -> Self {
-        let unfiltered = Unit {
-            level: 0,
-            tx: TxSize::Tx4,
-            uv_tx: TxSize::Tx4,
-            skip_inter: false,
-            sub8x8: false,
-            origin: (0, 0),
-        };
         Self {
             cols,
             rows,
-            cells: vec![unfiltered; cols * rows],
+            cells: vec![Unit::default(); cols * rows],
         }
     }
 
-    /// Record `unit` over the 8x8 units of rows `rows` and columns `cols`.
-    pub(super) fn fill(
+    /// Record a block covering the 8x8 units of rows `rows` and columns
+    /// `cols`.
+    pub(super) fn record(
         &mut self,
         rows: std::ops::Range<usize>,
         cols: std::ops::Range<usize>,
-        unit: Unit,
+        block: &BlockEdges,
     ) {
-        for row in rows {
-            let start = row * self.cols;
-            self.cells[start + cols.start..start + cols.end].fill(unit);
+        if block.level == 0 {
+            // Units start unfiltered; a level of 0 filters no edge.
+            for row in rows {
+                let start = row * self.cols;
+                self.cells[start + cols.start..start + cols.end].fill(Unit::default());
+            }
+            return;
+        }
+        for row in rows.clone() {
+            let block_top = block.sub8x8 || row == rows.start;
+            for col in cols.clone() {
+                let block_left = block.sub8x8 || col == cols.start;
+                self.cells[row * self.cols + col] =
+                    self.unit(block, (row, col), (block_top, block_left));
+            }
+        }
+    }
+
+    /// The codes of the unit at `(row, col)` of a block.
+    fn unit(
+        &self,
+        block: &BlockEdges,
+        (row, col): (usize, usize),
+        (block_top, block_left): (bool, bool),
+    ) -> Unit {
+        let mut codes = [EdgeCode::default(); CODES];
+        // 4:2:0 chroma reads the units at even positions only.
+        let chroma_unit = row % 2 == 0 && col % 2 == 0;
+        for chroma in [false, true].into_iter().take(1 + usize::from(chroma_unit)) {
+            let ss = usize::from(chroma);
+            let tx = if chroma { block.uv_tx } else { block.tx };
+            let border_col = chroma && col == self.cols - 1;
+            let border_row = chroma && row == self.rows - 1;
+            // Position in plane 8x8 units within the superblock.
+            let (index_x, index_y) = ((col % SB_MI) >> ss, (row % SB_MI) >> ss);
+            let (edge_v, internal_v) =
+                unit_edges(block.skip_inter, tx, index_x, block_left, border_col);
+            let (edge_h, _) = unit_edges(block.skip_inter, tx, index_y, block_top, border_row);
+            // `mask_4x4_int` follows the column border; the horizontal
+            // pass also drops it on the last chroma row.
+            let internal_v = internal_v && !border_col;
+            let internal_h = internal_v && !border_row;
+            codes[code_index(chroma, true)] = EdgeCode::new(edge_v, internal_v);
+            codes[code_index(chroma, false)] = EdgeCode::new(edge_h, internal_h);
+        }
+        Unit {
+            level: block.level,
+            codes,
         }
     }
 
@@ -211,7 +278,8 @@ impl Deblocker {
 }
 
 /// The edges of a unit along one direction (`vp9_filter_block_plane_non420`
-/// mask building). `index` is the unit's position along the direction in
+/// mask building): the filter at its left/top edge and whether it has an
+/// internal 4x4 edge. `index` is the unit's position along the direction in
 /// plane 8x8 units, `block_edge` whether the unit starts its block,
 /// `border` whether a chroma unit is the frame's last mode-info unit.
 fn unit_edges(
@@ -220,7 +288,7 @@ fn unit_edges(
     index: usize,
     block_edge: bool,
     border: bool,
-) -> UnitEdges {
+) -> (Option<Width>, bool) {
     let edge = if skip_inter && !block_edge {
         None
     } else {
@@ -241,10 +309,7 @@ fn unit_edges(
             }),
         }
     };
-    UnitEdges {
-        edge,
-        internal: !skip_inter && tx == TxSize::Tx4,
-    }
+    (edge, !skip_inter && tx == TxSize::Tx4)
 }
 
 /// The plane's unit offsets (every `step`-th 8x8 unit) of a superblock at
@@ -289,10 +354,10 @@ fn filter_edge(
     );
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "mask building and both passes of one superblock plane"
-)]
+/// Deblock one plane of the superblock at 8x8 unit `(sb_row, sb_col)`:
+/// every vertical edge, then every horizontal one. Runs of units with the
+/// same edges and level along an edge are one kernel call (the same
+/// per-line order: an 8-line stripe is touched only by its own edges).
 fn filter_superblock(
     dsp: &nc_dsp::Dsp,
     plane: &mut Plane,
@@ -306,76 +371,65 @@ fn filter_superblock(
     let (row_units, row_count) = units_inside(sb_row, frame.rows, step);
     let (col_units, col_count) = units_inside(sb_col, frame.cols, step);
     let (rows, cols) = (&row_units[..row_count], &col_units[..col_count]);
-    let mut vertical = [[UnitEdges::default(); SB_MI]; SB_MI];
-    let mut horizontal = vertical;
-    let mut level = [[0u8; SB_MI]; SB_MI];
-    for &r in rows {
-        for &c in cols {
-            let (row, col) = (sb_row + r, sb_col + c);
-            let unit = frame.at(row, col);
-            level[r][c] = unit.level;
-            if unit.level == 0 {
-                continue;
-            }
-            let tx = if chroma { unit.uv_tx } else { unit.tx };
-            let border_col = chroma && col == frame.cols - 1;
-            let border_row = chroma && row == frame.rows - 1;
-            vertical[r][c] = unit_edges(
-                unit.skip_inter,
-                tx,
-                c >> ss,
-                unit.block_left(col),
-                border_col,
-            );
-            horizontal[r][c] = unit_edges(
-                unit.skip_inter,
-                tx,
-                r >> ss,
-                unit.block_top(row),
-                border_row,
-            );
-            // `mask_4x4_int` follows the column border; the horizontal
-            // pass also drops it on the last chroma row.
-            vertical[r][c].internal &= !border_col;
-            horizontal[r][c].internal = vertical[r][c].internal && !border_row;
+    // Each unit's edges and level as one comparable key.
+    let key = |unit: &Unit, vertical: bool| {
+        u16::from(unit.level) << 8 | u16::from(unit.codes[code_index(chroma, vertical)].0)
+    };
+    let mut vertical = [[0u16; SB_MI]; SB_MI];
+    let mut horizontal = [[0u16; SB_MI]; SB_MI];
+    for (i, &r) in rows.iter().enumerate() {
+        for (j, &c) in cols.iter().enumerate() {
+            let unit = frame.at(sb_row + r, sb_col + c);
+            vertical[j][i] = key(unit, true);
+            horizontal[i][j] = key(unit, false);
         }
     }
     let to_plane = |units: usize| (units * MI_SIZE) >> ss;
-    // A run of equal edges along the other axis is one kernel call, in the
-    // same per-line order: an 8-line stripe is touched only by its own edges.
-    let key = |edges: &[[UnitEdges; SB_MI]; SB_MI], r: usize, c: usize| (edges[r][c], level[r][c]);
-    for &c in cols {
+    for (j, &c) in cols.iter().enumerate() {
         let x = to_plane(sb_col + c);
-        for run in rows.chunk_by(|&a, &b| key(&vertical, a, c) == key(&vertical, b, c)) {
-            let (r, units) = (run[0], run.len());
-            let y = to_plane(sb_row + r);
-            let edges = vertical[r][c];
-            let limits = limits[usize::from(level[r][c])];
-            if let Some(width) = edges.edge
-                && x != 0
-            {
-                filter_edge(dsp, plane, (x, y), (true, units), width, limits);
-            }
-            if edges.internal {
-                filter_edge(dsp, plane, (x + 4, y), (true, units), Width::Four, limits);
-            }
+        let mut i = 0;
+        for run in vertical[j][..rows.len()].chunk_by(|a, b| a == b) {
+            let y = to_plane(sb_row + rows[i]);
+            filter_run(dsp, plane, (x, y), (true, run.len()), run[0], limits);
+            i += run.len();
         }
     }
-    for &r in rows {
+    for (i, &r) in rows.iter().enumerate() {
         let y = to_plane(sb_row + r);
-        for run in cols.chunk_by(|&a, &b| key(&horizontal, r, a) == key(&horizontal, r, b)) {
-            let (c, units) = (run[0], run.len());
-            let x = to_plane(sb_col + c);
-            let edges = horizontal[r][c];
-            let limits = limits[usize::from(level[r][c])];
-            if let Some(width) = edges.edge
-                && y != 0
-            {
-                filter_edge(dsp, plane, (x, y), (false, units), width, limits);
-            }
-            if edges.internal {
-                filter_edge(dsp, plane, (x, y + 4), (false, units), Width::Four, limits);
-            }
+        let mut j = 0;
+        for run in horizontal[i][..cols.len()].chunk_by(|a, b| a == b) {
+            let x = to_plane(sb_col + cols[j]);
+            filter_run(dsp, plane, (x, y), (false, run.len()), run[0], limits);
+            j += run.len();
         }
+    }
+}
+
+/// Filter a run of `units` units with edge key `key` starting at plane
+/// sample `(x, y)`: the outer edge (none at the frame's left or top) and
+/// the internal 4x4 edge.
+fn filter_run(
+    dsp: &nc_dsp::Dsp,
+    plane: &mut Plane,
+    (x, y): (usize, usize),
+    (vertical, units): (bool, usize),
+    key: u16,
+    limits: &[Limits],
+) {
+    let level = key >> 8;
+    if level == 0 {
+        return;
+    }
+    let code = EdgeCode(key as u8);
+    let limits = limits[usize::from(level)];
+    let at_frame_edge = if vertical { x == 0 } else { y == 0 };
+    if let Some(width) = code.edge()
+        && !at_frame_edge
+    {
+        filter_edge(dsp, plane, (x, y), (vertical, units), width, limits);
+    }
+    if code.internal() {
+        let inner = if vertical { (x + 4, y) } else { (x, y + 4) };
+        filter_edge(dsp, plane, inner, (vertical, units), Width::Four, limits);
     }
 }

@@ -7,8 +7,6 @@
 //! context (0..=2 nonzero neighbours). The encoder dequantizes; the
 //! decoder's [`read`] dequantizes as it reads, as libvpx does.
 
-use nc_common::decode::{DecodeError, Result};
-
 use crate::bool_coder::{BitSink, BoolReader};
 use crate::probs::{BandCounts, Counts, EOB_MODEL_TOKEN, FrameContext};
 use crate::recorder::{TileRecorder, coef_slot};
@@ -503,52 +501,55 @@ pub(crate) fn read(
     model: Model,
     coder: &mut Coder<'_>,
     (initial, dequantizer): (usize, Dequantizer),
-) -> Result<usize> {
+) -> usize {
     let order = scan_order(model.tx, model.ty);
+    let bands: &[u8] = if model.tx == TxSize::Tx4 {
+        &tables::BANDS_4X4
+    } else {
+        &tables::BANDS_8X8_PLUS
+    };
     let cache = &mut cache.0;
     let mut needs_eob = true;
-    let mut eob = 0;
-    for (c, &position) in order.scan.iter().enumerate() {
-        let (b, ctx) = (
-            band(model.tx, c),
-            context(cache, c, initial, order.neighbors),
-        );
-        let probs = &coder.probs[b][ctx];
-        let counts = &mut coder.counts[b][ctx];
+    let mut step = dequantizer.dc;
+    let mut ctx = initial;
+    for (c, (&position, &band)) in order.scan.iter().zip(bands).enumerate() {
+        if c > 0 {
+            // `get_coef_context`: the two already-coded neighbours.
+            let a = cache[usize::from(order.neighbors[2 * c])];
+            let b = cache[usize::from(order.neighbors[2 * c + 1])];
+            ctx = usize::from((1 + a + b) >> 1);
+        }
+        let band = usize::from(band);
+        let probs = &coder.probs[band][ctx];
+        let counts = &mut coder.counts[band][ctx];
         if needs_eob {
             counts.eob_branch += 1;
             if !reader.read(probs[0]) {
                 counts.tokens[EOB_MODEL_TOKEN] += 1;
-                break;
+                return c;
             }
         }
         needs_eob = reader.read(probs[1]);
-        eob = c + 1;
+        let position = usize::from(position);
         if needs_eob {
             let more = reader.read(probs[2]);
             counts.tokens[1 + usize::from(more)] += 1;
+            // At most `MAX_LEVEL`: the largest category's 14 extra bits.
             let magnitude = if more {
                 read_magnitude(reader, probs[2])
             } else {
                 1
             };
-            if magnitude > MAX_LEVEL {
-                return Err(DecodeError::Malformed("VP9 coefficient magnitude"));
-            }
-            let step = if c == 0 {
-                dequantizer.dc
-            } else {
-                dequantizer.ac
-            };
             let value = (magnitude * step) >> dequantizer.shift;
-            coefficients[usize::from(position)] = if reader.read(128) { -value } else { value };
-            cache[usize::from(position)] = energy(magnitude);
+            coefficients[position] = if reader.read(128) { -value } else { value };
+            cache[position] = energy(magnitude);
         } else {
             counts.tokens[0] += 1;
-            cache[usize::from(position)] = 0;
+            cache[position] = 0;
         }
+        step = dequantizer.ac;
     }
-    Ok(eob)
+    order.scan.len()
 }
 
 /// Zero the coefficients [`read`] may have set for an end of block `eob`.
@@ -646,8 +647,7 @@ mod tests {
                                             shift: 0
                                         }
                                     )
-                                )
-                                .unwrap(),
+                                ),
                                 eob
                             );
                             assert_eq!(&decoded, levels);

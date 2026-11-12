@@ -413,7 +413,7 @@ impl FrameDecoder<'_> {
         tile: &mut Tile,
         info: &BlockInfo,
         position: &BlockPosition,
-    ) -> Result<()> {
+    ) {
         for (plane, &index) in PLANES.iter().enumerate() {
             let ss = usize::from(plane > 0);
             let tx = Self::plane_tx(info, plane);
@@ -440,12 +440,11 @@ impl FrameDecoder<'_> {
                             tx,
                             self.inputs.header.quantizer.lossless(),
                         );
-                        self.residual(reader, tile, info, position, (plane, col, row), tx, ty)?;
+                        self.residual(reader, tile, info, position, (plane, col, row), tx, ty);
                     }
                 }
             }
         }
-        Ok(())
     }
 
     /// Residuals of an inter block; returns whether any coefficient was coded.
@@ -455,7 +454,7 @@ impl FrameDecoder<'_> {
         tile: &mut Tile,
         info: &BlockInfo,
         position: &BlockPosition,
-    ) -> Result<bool> {
+    ) -> bool {
         let mut coded = false;
         for (plane, &index) in PLANES.iter().enumerate() {
             let ss = usize::from(plane > 0);
@@ -465,12 +464,11 @@ impl FrameDecoder<'_> {
             for row in (0..max_h).step_by(step) {
                 for col in (0..max_w).step_by(step) {
                     let ty = tx_type(index, None, tx, self.inputs.header.quantizer.lossless());
-                    coded |=
-                        self.residual(reader, tile, info, position, (plane, col, row), tx, ty)?;
+                    coded |= self.residual(reader, tile, info, position, (plane, col, row), tx, ty);
                 }
             }
         }
-        Ok(coded)
+        coded
     }
 
     /// `vp9_decode_block_tokens` and the inverse transform of the
@@ -488,7 +486,7 @@ impl FrameDecoder<'_> {
         (plane, col, row): (usize, usize, usize),
         tx: TxSize,
         ty: crate::transform::TxType,
-    ) -> Result<bool> {
+    ) -> bool {
         let steps = self.steps(info.segment_id, plane);
         let dequantizer = Dequantizer {
             dc: steps.dc,
@@ -522,7 +520,7 @@ impl FrameDecoder<'_> {
             model,
             &mut coder,
             (ctx, dequantizer),
-        )?;
+        );
         // `get_ctx_shift`: units beyond the frame edge stay zero.
         let nonzero = u8::from(eob > 0);
         for (i, v) in above.iter_mut().enumerate() {
@@ -552,7 +550,7 @@ impl FrameDecoder<'_> {
             );
             coeff::clear(&mut self.coefficients[..], model, eob);
         }
-        Ok(eob > 0)
+        eob > 0
     }
 
     /// `build_intra_predictors` of the transform block at 4x4 offset

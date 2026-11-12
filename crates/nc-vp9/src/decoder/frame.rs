@@ -13,7 +13,7 @@ use nc_common::{Picture, PictureRecycler};
 
 use super::block::{BlockInfo, BlockSize, MvRef, Partition, REFS_PER_FRAME};
 use super::header::{CompressedHeader, FrameHeader};
-use super::loopfilter::{Deblocker, Levels, Unit, Units};
+use super::loopfilter::{BlockEdges, Deblocker, Levels, Units};
 use super::recon::{InterScratch, REFERENCE_BORDER, Reference};
 use crate::bool_coder::BoolReader;
 use crate::coeff::TokenCache;
@@ -320,9 +320,9 @@ impl<'a> FrameDecoder<'a> {
         }
         let coded = if info.is_inter() {
             self.predict_inter_block(&info, &position)?;
-            !info.skip && self.reconstruct_inter(reader, tile, &info, &position)?
+            !info.skip && self.reconstruct_inter(reader, tile, &info, &position)
         } else {
-            self.reconstruct_intra(reader, tile, &info, &position)?;
+            self.reconstruct_intra(reader, tile, &info, &position);
             true
         };
         // `decode_block`: an inter block of 8x8 or more without
@@ -339,15 +339,10 @@ impl<'a> FrameDecoder<'a> {
     fn store_block(&mut self, info: BlockInfo, position: &BlockPosition) {
         let index = self.blocks.len() as u32;
         self.blocks.push(info);
-        let unit = Unit::of(
-            &info,
-            &self.filter_levels,
-            (position.mi_row, position.mi_col),
-        );
-        self.filter_units.fill(
+        self.filter_units.record(
             position.mi_row..position.mi_row + position.y_mis,
             position.mi_col..position.mi_col + position.x_mis,
-            unit,
+            &BlockEdges::of(&info, &self.filter_levels),
         );
         let mv = MvRef {
             ref_frame: info.ref_frame,
