@@ -1,5 +1,6 @@
 //! AVX2 transform kernels: the generic 2-D DCT drivers on 8 lanes (4 for
-//! 4x4), and quantisation by exact reciprocal multiplication.
+//! 4x4), the guarded 16-bit inverses (`avx2_inverse`) for 8x8 and larger,
+//! and quantisation by exact reciprocal multiplication.
 //!
 //! Kernel contract: see the `txfm` module docs.
 
@@ -11,7 +12,7 @@ use core::arch::x86_64::{
     _mm256_storeu_si256, _mm256_sub_epi32,
 };
 
-use super::{Av1Quantizer, Reciprocal, TxfmFns, generic, quant_terms, quantize_one};
+use super::{Av1Quantizer, Reciprocal, TxfmFns, avx2_inverse, generic, quant_terms, quantize_one};
 use crate::simd::avx2::{I32x4, I32x8};
 
 /// The AVX2 transform table.
@@ -22,10 +23,18 @@ use crate::simd::avx2::{I32x4, I32x8};
 pub(crate) unsafe fn txfm_fns() -> TxfmFns {
     TxfmFns {
         forward_dct: [forward_4, forward_8, forward_16, forward_32],
-        inverse_dct_add: [inverse_4, inverse_8, inverse_16, inverse_32],
+        inverse_dct_add: [
+            inverse_4,
+            avx2_inverse::inverse_8,
+            avx2_inverse::inverse_16,
+            avx2_inverse::inverse_32,
+        ],
         forward_dct_64: forward_64,
-        inverse_dct_add_64: inverse_64,
-        inverse_dct_add_sparse: [inverse_32_sparse, inverse_64_sparse],
+        inverse_dct_add_64: avx2_inverse::inverse_64,
+        inverse_dct_add_sparse: [
+            avx2_inverse::inverse_32_sparse,
+            avx2_inverse::inverse_64_sparse,
+        ],
         coefficient_gain,
         quantize,
         quantize_from,
@@ -57,14 +66,19 @@ unsafe fn transpose<V: crate::simd::I32Lanes, const N: usize>(src: &[i32], dst: 
     generic::transpose::<V, N>(src, dst);
 }
 
-macro_rules! avx2_sizes {
-    ($($forward:ident, $inverse:ident, $lanes:ty);*) => {$(
+macro_rules! avx2_forward {
+    ($($forward:ident, $lanes:ty);*) => {$(
         #[target_feature(enable = "avx2")]
         unsafe fn $forward(residual: &[i16], stride: usize, out: &mut [i32]) {
             // SAFETY: AVX2 is enabled for this function.
             unsafe { generic::$forward::<$lanes>(residual, stride, out) }
         }
+    )*};
+}
 
+/// The 32-bit 4x4 inverse (below the 16-bit drivers' eight lanes).
+macro_rules! avx2_inverse {
+    ($($inverse:ident, $lanes:ty);*) => {$(
         #[target_feature(enable = "avx2")]
         unsafe fn $inverse(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
             // SAFETY: AVX2 is enabled for this function.
@@ -87,19 +101,13 @@ macro_rules! avx2_raster {
 avx2_raster!(forward_8_raster, forward_8_layout; forward_16_raster, forward_16_layout;
              forward_32_raster, forward_32_layout);
 
-avx2_sizes!(forward_4, inverse_4, I32x4; forward_8, inverse_8, I32x8;
-            forward_16, inverse_16, I32x8; forward_32, inverse_32, I32x8);
+avx2_forward!(forward_4, I32x4; forward_8, I32x8; forward_16, I32x8; forward_32, I32x8);
+avx2_inverse!(inverse_4, I32x4);
 
 #[target_feature(enable = "avx2")]
 unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: AVX2 is enabled for this function.
     unsafe { generic::forward_64_pruned::<I32x8>(residual, stride, out) }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], dst_stride: usize) {
-    // SAFETY: AVX2 is enabled for this function.
-    unsafe { generic::inverse_64::<I32x8>(coeffs, dst, dst_stride) }
 }
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
@@ -207,18 +215,6 @@ unsafe fn quantize_tail(
 pub(super) unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
     // SAFETY: AVX2 is enabled for this function.
     unsafe { generic::dequantize::<I32x8>(levels, q, out) }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn inverse_32_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
-    // SAFETY: this table is installed only when its ISA is supported.
-    unsafe { generic::inverse_32_sparse::<I32x8>(coeffs, dst, stride, limit) }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn inverse_64_sparse(coeffs: &[i32], dst: &mut [u8], stride: usize, limit: usize) {
-    // SAFETY: this table is installed only when its ISA is supported.
-    unsafe { generic::inverse_64_sparse::<I32x8>(coeffs, dst, stride, limit) }
 }
 
 /// Same bounded factoring as NEON, with signed widening products for even

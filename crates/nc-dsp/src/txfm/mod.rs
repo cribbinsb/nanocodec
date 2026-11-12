@@ -85,7 +85,12 @@ pub(crate) mod neon_forward;
 #[allow(unsafe_code)]
 pub(crate) mod neon_inverse;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_inverse;
+
 #[cfg(any(
+    target_arch = "x86_64",
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]

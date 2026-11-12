@@ -29,6 +29,8 @@ mod block_copy;
 mod border_store;
 mod cdef;
 mod codec_txfm;
+#[allow(unsafe_code)]
+mod constant_add;
 mod convert;
 mod cpu;
 mod deblock;

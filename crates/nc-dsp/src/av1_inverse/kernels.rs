@@ -7,7 +7,7 @@ use super::Av1InverseFns;
 /// Defines `inverse_fns()`, the table of one ISA: `$small` lanes serve sizes
 /// with a 4-sample side, `$wide` lanes the rest.
 macro_rules! inverse_fns {
-    ($(#[$isa:meta])*; $small:ty, $wide:ty) => {
+    ($(#[$isa:meta])*; $small:ty, $wide:ty, $constant:path) => {
         $(#[$isa])*
         unsafe fn add<V: crate::simd::I32Lanes, const W: usize, const H: usize>(
             vertical: super::super::Kernel1d,
@@ -29,15 +29,10 @@ macro_rules! inverse_fns {
 
         $(#[$isa])*
         unsafe fn dc(tx: super::super::Av1TxSize, coefficient: i32, dst: &mut [u8], stride: usize) {
-            // SAFETY: the table is installed only for a supported ISA; the chosen
-            // lane count divides the width, and Dsp validated the destination.
-            unsafe {
-                if tx.width() == 4 {
-                    super::super::generic::dc_add::<$small>(tx, coefficient, dst, stride);
-                } else {
-                    super::super::generic::dc_add::<$wide>(tx, coefficient, dst, stride);
-                }
-            }
+            let residual = super::super::generic::dc_residual(tx, coefficient);
+            // SAFETY: the table is installed only for a supported ISA, and
+            // Dsp validated the destination.
+            unsafe { $constant(residual, tx.width(), tx.height(), dst, stride) }
         }
 
         /// This ISA's inverses, indexed like `Av1TxSize::ALL`.
@@ -73,25 +68,36 @@ macro_rules! inverse_fns {
 /// The scalar reference: the same driver on one `i32` lane, whose
 /// `half_btf` and rounding compute in 64 bits as libaom does.
 pub(crate) mod scalar {
-    inverse_fns!(; i32, i32);
+    inverse_fns!(; i32, i32, constant_add);
+
+    /// The scalar constant add, with the SIMD entry points' signature.
+    unsafe fn constant_add(
+        residual: i32,
+        width: usize,
+        height: usize,
+        dst: &mut [u8],
+        stride: usize,
+    ) {
+        crate::constant_add::scalar(residual, width, height, dst, stride);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2 {
     use crate::simd::avx2::{I32x4, I32x8};
-    inverse_fns!(#[target_feature(enable = "avx2")]; I32x4, I32x8);
+    inverse_fns!(#[target_feature(enable = "avx2")]; I32x4, I32x8, crate::constant_add::avx2::add);
 }
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon {
     use crate::simd::neon::I32x4;
-    inverse_fns!(; I32x4, I32x4);
+    inverse_fns!(; I32x4, I32x4, crate::constant_add::neon::add);
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) mod simd128 {
     use crate::simd::simd128::I32x4;
-    inverse_fns!(; I32x4, I32x4);
+    inverse_fns!(; I32x4, I32x4, crate::constant_add::simd128::add);
 }
 
 /// The table of `isa`, which must be compiled in.

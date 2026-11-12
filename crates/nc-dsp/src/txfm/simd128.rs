@@ -1,5 +1,5 @@
 //! WebAssembly SIMD128 transform kernels: the generic 2-D DCT drivers on 4
-//! lanes, the guarded 16-bit inverses (`simd128_inverse`) for 16x16 and
+//! lanes, the guarded 16-bit inverses (`simd128_inverse`) for 8x8 and
 //! larger, and quantisation by exact reciprocal multiplication.
 //!
 //! Kernel contract: see the `txfm` module docs. This module only exists in
@@ -23,7 +23,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         forward_dct: [forward_4, forward_8, forward_16, forward_32],
         inverse_dct_add: [
             inverse_4,
-            inverse_8,
+            simd128_inverse::inverse_8,
             simd128_inverse::inverse_16,
             simd128_inverse::inverse_32,
         ],
@@ -124,7 +124,7 @@ macro_rules! simd128_raster {
 simd128_raster!(forward_8_raster, forward_8_layout; forward_16_raster, forward_16_layout;
                 forward_32_raster, forward_32_layout);
 
-simd128_sizes!(forward_4, inverse_4; forward_8, inverse_8);
+simd128_sizes!(forward_4, inverse_4);
 
 /// Forward DCTs of the sizes whose inverses run on 16-bit lanes
 /// (`simd128_inverse`).
@@ -137,7 +137,7 @@ macro_rules! simd128_forward {
     )*};
 }
 
-simd128_forward!(forward_16, forward_32);
+simd128_forward!(forward_8, forward_16, forward_32);
 
 unsafe fn forward_64(residual: &[i16], stride: usize, out: &mut [i32]) {
     // SAFETY: SIMD128 is enabled for the whole build.

@@ -288,7 +288,8 @@ the two halves of a 256-bit register, mirrored line pairs squared by one
 and dav1d authors; Copyright © 2018 Two Orioles, LLC.
 
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
-NEON and SIMD128 lanes) keeps 8-bit
+AVX2, NEON and SIMD128 lanes; the AVX2 lanes follow the `pmaddwd` /
+`pmulhrsw` choices of `src/x86/itx_avx2.asm`) keeps 8-bit
 AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's
 `itx` assembly does. nanocodec adds a proved L1 guard with an exact 32-bit
 fallback instead of relying on the conformance range.
@@ -306,6 +307,10 @@ byte/word/dword transpose stages. The Rust adapter retains nanocodec's
 shared AV1 filter arithmetic. These BSD-2-Clause sources credit
 VideoLAN/dav1d authors (2018), Martin Storsjo (2015 in `util.S`, 2019 in
 `loopfilter.S`), and Janne Grunau (2015 in `util.S`).
+
+Ideas only, no code: `crates/nc-dsp/src/constant_add/` adds a DC-only
+residual to 8-bit samples as a saturating byte add and subtract, as the DC
+paths of dav1d 1.5.4's `src/x86/itx_avx2.asm` do.
 
 ## libyuv — BSD-3-Clause
 

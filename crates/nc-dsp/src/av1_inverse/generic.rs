@@ -160,20 +160,13 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
     }
 }
 
-/// `DCT_DCT` with only DC present. The two cosine rotations and intervening
-/// row shift equal the full graph for every 16-bit input. Keep our Q12
-/// constants and rounding (rather than dav1d's equivalent Q8 spelling).
-/// The design follows dav1d's BSD-2 `itx_tmpl.c` DC shortcut; no code copied.
-///
-/// # Safety
-/// V's ISA must be enabled and its lane count divide the transform width.
+/// The residual of a `DCT_DCT` with only DC present, the same at every
+/// position. The two cosine rotations and intervening row shift equal the
+/// full graph for every 16-bit input. Keep our Q12 constants and rounding
+/// (rather than dav1d's equivalent Q8 spelling). The design follows dav1d's
+/// BSD-2 `itx_tmpl.c` DC shortcut; no code copied.
 #[inline(always)]
-pub(super) unsafe fn dc_add<V: I32Lanes>(
-    tx: Av1TxSize,
-    coefficient: i32,
-    dst: &mut [u8],
-    stride: usize,
-) {
+pub(super) fn dc_residual(tx: Av1TxSize, coefficient: i32) -> i32 {
     let round = |v: i32, shift: u32| {
         if shift == 0 {
             v
@@ -186,11 +179,5 @@ pub(super) unsafe fn dc_add<V: I32Lanes>(
         dc = round(dc * INV_SQRT2, SQRT2_BITS);
     }
     dc = round(round(dc * COSPI_12[32], COS_BIT), tx.row_shift());
-    dc = round(round(dc * COSPI_12[32], COS_BIT), COLUMN_SHIFT);
-    let residual = V::splat(dc);
-    for row in dst.chunks_mut(stride).take(tx.height()) {
-        for x in (0..tx.width()).step_by(V::LANES) {
-            residual.add_to_u8(&mut row[x..]);
-        }
-    }
+    round(round(dc * COSPI_12[32], COS_BIT), COLUMN_SHIFT)
 }

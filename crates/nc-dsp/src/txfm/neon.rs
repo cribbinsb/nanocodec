@@ -1,7 +1,7 @@
-//! NEON transform kernels: the generic 2-D DCT drivers on 4 lanes up to
-//! 16x16, guarded 16-bit forward (`neon_forward`) and inverse
-//! (`neon_inverse`) drivers for 32x32 and 64x64, and quantisation by exact
-//! reciprocal multiplication.
+//! NEON transform kernels: the generic 2-D DCT drivers on 4 lanes for 4x4,
+//! guarded 16-bit forward (`neon_forward`) and inverse (`neon_inverse`)
+//! drivers for 8x8 and larger, and quantisation by exact reciprocal
+//! multiplication.
 //!
 //! Kernel contract: see the `txfm` module docs.
 
@@ -29,7 +29,7 @@ pub(crate) fn txfm_fns() -> TxfmFns {
         ],
         inverse_dct_add: [
             inverse_4,
-            inverse_8,
+            super::neon_inverse::inverse_8,
             super::neon_inverse::inverse_16,
             super::neon_inverse::inverse_32,
         ],
@@ -94,12 +94,6 @@ macro_rules! neon_sizes {
 }
 
 neon_sizes!(forward_4, inverse_4);
-
-#[target_feature(enable = "neon")]
-unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    // SAFETY: NEON is enabled for this function.
-    unsafe { generic::inverse_8::<I32x4>(coeffs, dst, stride) }
-}
 
 /// Quantise: the reference division on coefficient 0 and on ragged tails,
 /// and an exact multiply-and-shift division (`Reciprocal`) on 8 AC

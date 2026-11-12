@@ -2021,3 +2021,60 @@ No VVC intermediate-format conversion is part of this change.
   decoder): same unit selection, the band driver instead of whole-plane copies and per-plane
   passes. Identical AV2 streams (Default, av2-fast) and decodes; x86 callgrind AV2 crowd 720p
   600k: CDEF 849M -> 755M, decode 4.974G -> 4.859G (-2.3 %).
+
+### Shared inverse transforms (AV1, VP9, AV2): shared-itx (2026-11-12, coordinator)
+
+shared-itx (worktree `~/nanocodec-data/worktrees/shared-itx`, evidence `work/shared-itx/`:
+`cg.sh` callgrind decode runner, `fnsum.py` per-function totals) takes over speed-audit's claim above
+and owns the shared inverse-transform kernels of AV1, VP9 and AV2 in nc-dsp (`txfm/*inverse*`,
+`av1_inverse/`, `vp9_inverse/`, `av2_txfm/` inverse paths, `constant_add/`). VP9 decoder plumbing
+stays with the VP9 owner (vp9-dec-speed2), which also has the VP9 eob classes (the `(rows, columns)`
+extent API and `txfm::sparse_lanes`) in flight in its worktree: those land from there; this agent
+does not duplicate them.
+
+Predecessor's plan and code map (speed-audit, 21:15):
+
+- **Where the time is** (x86 callgrind, 1080p): the AV1 inverse kernels take 3.5–5.5 % of decode;
+  the Jetson's "transform_block 11–15 %" is mostly the coefficient reader inlined into it. VP9's
+  residual path is 566M instructions against libvpx's 272M, mostly inverse plus add.
+- **Code map:** AV1 square `DCT_DCT` in `txfm/` (`dct.rs` generated graphs, `narrow_inverse.rs`
+  16-bit drivers); other AV1 sizes and types in `av1_inverse/generic.rs` (32-bit `I32Lanes`; ADST
+  and identity in `one_d.rs`); VP9 in `vp9_inverse/packed/` with the oracle `vp9_txfm.rs` (libvpx
+  `WRAPLOW` stage wrapping, not AV1's clamps: a shared core takes the stage rule as a parameter);
+  AV2 in `av2_txfm/` (integer-matrix DCTs, `typed*.rs`, `avx2_paired.rs`).
+- **Plan:** (1) VP9 eob classes on the packed kernels; (2) a dav1d-style 16-bit-lane core
+  (`pmaddwd` pairs + rounding shift by 12, per-codec stage rule, 8 lanes SSE/NEON/SIMD128, 16
+  AVX2) for every 1-D size and type; (3) AV1 2-D drivers on it (zero regions from
+  `av1_inverse_nonzero_rows` plus a column bound, fused add), replacing `generic.rs`'s 32-bit path;
+  (4) AV2 on the same core, keeping its typed and secondary-transform layers.
+- **Validation:** `cargo-capped test --release -p nc-checkasm --test integration av1_inverse`
+  (libaom golden); `NANOCODEC=<target>/release/nanocodec tools/ci/av1_conformance.sh` (176);
+  checkasm on every ISA (WASM via `tools/ci/wasi-run.mjs`, NEON on the Jetson);
+  `tools/ci/vp9_conformance.sh` (303); callgrind decode instructions; Jetson `jdec.py`.
+- **Landing:** re-applied deferred inverse work names both deferrals in `Reverts:` (3248194e,
+  8b0abb24).
+
+**Landed here (step A, with speed-audit's step 1):**
+
+- `txfm/narrow_inverse.rs` is generic over the lane count (`NarrowLanes::LANES`, 8 or 16; shuffles
+  stay inside 8-lane groups) and also serves 8x8 (`idct8`, row shift 1; `range_probe` now proves
+  `idct8` too). New `txfm/avx2_inverse.rs`: AVX2 16-bit lanes, `Narrow16` (256-bit, sixteen
+  transforms per batch) for 16x16/32x32/64x64 and their EOB-sparse forms, `Narrow` (128-bit) for
+  8x8. NEON and SIMD128 now run 8x8 on their 16-bit lanes too. The L1 guard and the exact 32-bit
+  fallback are unchanged, so every input matches libaom.
+- `constant_add/`: the DC-only residual add as saturating byte add/subtract (16 samples per
+  instruction; AVX2, NEON, SIMD128, scalar). AV1's DC-only path uses it. VP9 (`nc-vp9` `recon.rs`
+  `add_constant`, scalar), H.264/HEVC (`codec_txfm::generic::add_constant`, widening) and AV2
+  (`block_coder::add_constant_residual`) have the same shape: their owners can switch to it
+  (it is `pub(crate)` in nc-dsp; a `Dsp` entry point is a one-line wrapper when a decoder wants it).
+
+Measured (callgrind, `crowd1080.3000k` 150 frames, x86; decode instructions excluding the CLI's
+`--frame-md5` hashing; decoded frames identical): AV1 inverse kernels on our stream 436M -> 247M
+(3.8 % -> 2.2 % of decode; 16x16 204M -> 88M, 8x8 114M -> 99M, DC-only 68M -> 34M), on SVT-AV1's
+stream 535M -> 274M (7.7 % -> 4.1 %; 32x32 sparse 285M -> 127M); whole decode -1.6 % / -3.5 %.
+NEON lib tests and checkasm pass on the Jetson.
+
+**Next:** AV1 non-square and non-DCT types (`av1_inverse/generic.rs`, 32-bit) onto the 16-bit
+drivers (ADST4/8/16 and identity need their own range proofs; SVT streams use them); AV2's
+matrix DCT is a different arithmetic (HEVC-like partial butterflies, already `pmaddwd`-paired on
+AVX2), so "AV2 on the same core" means the shared 16-bit lane types and drivers, not the graphs.

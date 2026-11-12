@@ -18,7 +18,7 @@ use core::arch::wasm32::{
 
 use super::generic::INVERSE_COS_BIT;
 use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
-use super::narrow_inverse::{self, LANES, NarrowLanes};
+use super::narrow_inverse::{self, GROUP, NarrowLanes};
 use crate::simd::simd128::{I32x4, relaxed::q15_mul_round};
 
 /// `q15_mul_round` computes `(a * b + 2^14) >> 15`; a weight scaled by
@@ -112,6 +112,7 @@ impl InverseLanes for Narrow {
 }
 
 impl NarrowLanes for Narrow {
+    const LANES: usize = GROUP;
     type Norm = v128;
     type Wide = I32x4;
 
@@ -132,8 +133,9 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn load_i32_saturating(src: &[i32; LANES]) -> Self {
-        // SAFETY: two 16-byte loads of an eight-element array.
+    fn load_i32_saturating(src: &[i32]) -> Self {
+        let src = &src[..GROUP];
+        // SAFETY: two 16-byte loads of an eight-element slice.
         let (low, high) = unsafe {
             (
                 v128_load(src.as_ptr().cast()),
@@ -145,15 +147,16 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn load_i16(src: &[i16; LANES]) -> Self {
-        // SAFETY: a 16-byte load of an eight-element array.
+    fn load_i16(src: &[i16]) -> Self {
+        let src = &src[..GROUP];
+        // SAFETY: a 16-byte load of an eight-element slice.
         Self(unsafe { v128_load(src.as_ptr().cast()) })
     }
 
     #[inline(always)]
-    fn store_i16(self, dst: &mut [i16; LANES]) {
-        // SAFETY: a 16-byte store to an eight-element array.
-        unsafe { v128_store(dst.as_mut_ptr().cast(), self.0) }
+    unsafe fn store_groups(self, dst: *mut i16, _group_stride: usize) {
+        // SAFETY: a 16-byte store to the caller's eight writable values.
+        unsafe { v128_store(dst.cast(), self.0) }
     }
 
     #[inline(always)]
@@ -165,12 +168,13 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn transpose(rows: [Self; LANES]) -> [Self; LANES] {
+    fn transpose(rows: [Self; GROUP]) -> [Self; GROUP] {
         transpose8(rows.map(|row| row.0)).map(Self)
     }
 
     #[inline(always)]
-    fn add_to_pixels(self, pixels: &mut [u8; LANES]) {
+    fn add_to_pixels(self, pixels: &mut [u8]) {
+        let pixels = &mut pixels[..GROUP];
         // SAFETY: an eight-byte load and store of an eight-byte array.
         unsafe {
             let prediction = u16x8_extend_low_u8x16(v128_load64_zero(pixels.as_ptr().cast()));
@@ -180,6 +184,10 @@ impl NarrowLanes for Narrow {
             v128_store64_lane::<0>(u8x16_narrow_i16x8(sum, sum), pixels.as_mut_ptr().cast());
         }
     }
+}
+
+pub(super) unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    narrow_inverse::inverse::<Narrow, 8>(coeffs, dst, stride, 8);
 }
 
 pub(super) unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
@@ -216,8 +224,8 @@ pub(super) unsafe fn inverse_64_sparse(
 /// 16-bit lane, then by 32-bit pairs, then by 64-bit halves (standard
 /// unpacks, one instruction each under V8).
 #[inline(always)]
-pub(super) fn transpose8(rows: [v128; LANES]) -> [v128; LANES] {
-    let lanes: [v128; LANES] = core::array::from_fn(|k| {
+pub(super) fn transpose8(rows: [v128; GROUP]) -> [v128; GROUP] {
+    let lanes: [v128; GROUP] = core::array::from_fn(|k| {
         let (x, y) = (rows[k & !1], rows[k | 1]);
         if k % 2 == 0 {
             i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(x, y)
@@ -226,7 +234,7 @@ pub(super) fn transpose8(rows: [v128; LANES]) -> [v128; LANES] {
         }
     });
     // `quads[4 * h + q]`: columns 2q and 2q + 1 of rows 4h..4h + 4.
-    let quads: [v128; LANES] = core::array::from_fn(|k| {
+    let quads: [v128; GROUP] = core::array::from_fn(|k| {
         let (block, pair) = (k / 4 * 4, k % 4);
         let (x, y) = (lanes[block + pair / 2], lanes[block + 2 + pair / 2]);
         if pair % 2 == 0 {

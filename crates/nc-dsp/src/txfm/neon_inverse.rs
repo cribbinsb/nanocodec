@@ -17,7 +17,7 @@ use core::arch::aarch64::{
 
 use super::generic::INVERSE_COS_BIT;
 use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
-use super::narrow_inverse::{self, COLUMN_SHIFT, LANES, NarrowLanes, ROW_SHIFT};
+use super::narrow_inverse::{self, COLUMN_SHIFT, GROUP, NarrowLanes, ROW_SHIFT, ROW_SHIFT_8};
 use super::neon_forward::transpose;
 use crate::simd::neon::I32x4;
 
@@ -117,6 +117,7 @@ impl InverseLanes for Narrow {
 }
 
 impl NarrowLanes for Narrow {
+    const LANES: usize = GROUP;
     type Norm = uint16x8_t;
     type Wide = I32x4;
 
@@ -139,9 +140,10 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn load_i32_saturating(src: &[i32; LANES]) -> Self {
+    fn load_i32_saturating(src: &[i32]) -> Self {
+        let src = &src[..GROUP];
         // SAFETY: NEON kernels only; two four-element loads of an
-        // eight-element array. Saturating narrowing is the clamp.
+        // eight-element slice. Saturating narrowing is the clamp.
         unsafe {
             Self(vqmovn_high_s32(
                 vqmovn_s32(vld1q_s32(src.as_ptr())),
@@ -151,15 +153,16 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn load_i16(src: &[i16; LANES]) -> Self {
-        // SAFETY: NEON kernels only; an eight-element array.
+    fn load_i16(src: &[i16]) -> Self {
+        let src = &src[..GROUP];
+        // SAFETY: NEON kernels only; an eight-element slice.
         unsafe { Self(vld1q_s16(src.as_ptr())) }
     }
 
     #[inline(always)]
-    fn store_i16(self, dst: &mut [i16; LANES]) {
-        // SAFETY: NEON kernels only; an eight-element array.
-        unsafe { vst1q_s16(dst.as_mut_ptr(), self.0) }
+    unsafe fn store_groups(self, dst: *mut i16, _group_stride: usize) {
+        // SAFETY: NEON kernels only; the caller's eight writable values.
+        unsafe { vst1q_s16(dst, self.0) }
     }
 
     #[inline(always)]
@@ -168,6 +171,7 @@ impl NarrowLanes for Narrow {
         unsafe {
             Self(match SHIFT {
                 ROW_SHIFT => vrshrq_n_s16::<{ ROW_SHIFT as i32 }>(self.0),
+                ROW_SHIFT_8 => vrshrq_n_s16::<{ ROW_SHIFT_8 as i32 }>(self.0),
                 COLUMN_SHIFT => vrshrq_n_s16::<{ COLUMN_SHIFT as i32 }>(self.0),
                 _ => unreachable!("inverse shifts are the row and column shifts"),
             })
@@ -175,13 +179,14 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn transpose(rows: [Self; LANES]) -> [Self; LANES] {
+    fn transpose(rows: [Self; GROUP]) -> [Self; GROUP] {
         // SAFETY: NEON kernels only; register-only transpose.
         unsafe { transpose(rows.map(|row| row.0)) }.map(Self)
     }
 
     #[inline(always)]
-    fn add_to_pixels(self, pixels: &mut [u8; LANES]) {
+    fn add_to_pixels(self, pixels: &mut [u8]) {
+        let pixels = &mut pixels[..GROUP];
         // SAFETY: NEON kernels only; an eight-byte array. The residual and
         // pixel sum is within i16, so the wrapping unsigned add is exact; the
         // unsigned saturating narrow is the 8-bit clip.
@@ -190,6 +195,11 @@ impl NarrowLanes for Narrow {
             vst1_u8(pixels.as_mut_ptr(), vqmovun_s16(vreinterpretq_s16_u16(sum)));
         }
     }
+}
+
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    narrow_inverse::inverse::<Narrow, 8>(coeffs, dst, stride, 8);
 }
 
 #[target_feature(enable = "neon")]
