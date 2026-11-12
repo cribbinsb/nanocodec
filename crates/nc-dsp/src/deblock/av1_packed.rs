@@ -256,7 +256,9 @@ const fn tile_reach(length: Av1FilterLength) -> usize {
 ///
 /// # Safety
 ///
-/// The ISA of `B` must be enabled (the entry points below do so).
+/// The ISA of `B` must be enabled (the entry points below do so), `lines`
+/// must be a multiple of four, and the normative filter footprint must be
+/// valid (the public dispatcher checks it; wider tile loads are checked here).
 #[inline(always)]
 pub(crate) unsafe fn filter_edge<B: Bytes>(
     plane: &mut [u8],
