@@ -744,9 +744,14 @@ def time_points(args: argparse.Namespace) -> None:
     paths = load_paths()
     bench = SvcBench(paths, Path(args.binary).resolve(), Path(args.presets_dir))
     clips = main_clips(paths)
-    names = [ANCHOR, SINGLE_LAYER, *(p.name for p in POINTS)]
+    names = args.points.split(",") if args.points else \
+        [ANCHOR, SINGLE_LAYER, *(p.name for p in POINTS)]
     jobs = [(n, clips[c]) for c in TIMING_CLIPS for n in names]
-    counts: dict[str, dict[str, float]] = {}
+    out = Path(args.out) / TIMING_FILE
+    # Points not re-counted keep their stored counts (their binary did not change).
+    stored = json.loads(out.read_text()) if out.exists() else {}
+    counts: dict[str, dict[str, float]] = {
+        n: c for n, c in stored.get("instructions_per_frame", {}).items() if n not in names}
     lock = threading.Lock()
 
     def one(job):
@@ -768,8 +773,7 @@ def time_points(args: argparse.Namespace) -> None:
               "rung_kbps": TIMING_RUNG_KBPS, "frames": FRAMES, "clips": list(TIMING_CLIPS),
               "binary_commit": buildinfo.info_of(bench.binary)["commit"],
               "date": datetime.date.today().isoformat(),
-              "instructions_per_frame": {n: counts[n] for n in names}}
-    out = Path(args.out) / TIMING_FILE
+              "instructions_per_frame": dict(sorted(counts.items()))}
     out.write_text(json.dumps(record, indent=1) + "\n")
     print(f"wrote {out}")
 
@@ -982,6 +986,9 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--part", help="I/N: the I-th of N class-balanced clip parts")
             p.add_argument("--no-lines", action="store_true",
                            help="skip x264 medium and single-layer AV1 (and the low rungs)")
+        if name == "time":
+            p.add_argument("--points", help="comma-separated points to count (default: all; "
+                           "the others keep their stored counts)")
     args = parser.parse_args(argv)
     {"measure": measure, "time": time_points, "render": render}[args.command](args)
 
