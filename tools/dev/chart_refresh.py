@@ -43,6 +43,10 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
                under jetson-timed.sh, which retries until the board is quiet),
                merged into bd-vs-speed-timing.json.
   render       nceval.chart render of both charts, every family on its build.
+  check        tools/dev/chart_sanity.py on the refreshed families' codecs: flags a
+               preset whose x86/Jetson fps ratio is off its codec's other presets, or
+               whose x86 speed contradicts its callgrind instruction count. Warnings,
+               not failures: re-time a flagged point (`--from time-x86 --x86-rounds 11`).
 
 Independent steps overlap, so the wall time is the measure (or the Jetson's
 lock wait), not the sum:
@@ -50,7 +54,7 @@ lock wait), not the sum:
   x86 scoring build -> delete -> measure -> time-x86 -------.
                               `-> scan ----'                |-> render
   x86 release build (background) -----'                     |
-  Jetson build (background) -> (after scan) time-jetson ----'
+  Jetson build (background) -> (after scan) time-jetson ----'   render -> check
 
 time-x86 waits for measure: our own measure beside it skewed even the
 anchor-paired x86 times. It times a point's clips side by side on the --cpus;
@@ -86,6 +90,11 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+
+# The sibling tools in tools/dev, also when this file is loaded by path (eval/tests).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import chart_sanity  # noqa: E402
+from anchor_chart_timing import HOST_ROUNDS  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
@@ -125,7 +134,7 @@ BINARY_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".
 BUILD_INPUTS = (*BINARY_INPUTS, "presets")
 #: Written last into a finished build directory (on both machines).
 COMPLETE_MARKER = "COMMIT"
-STEPS = ("build", "delete", "scan", "measure", "time-x86", "time-jetson", "render")
+STEPS = ("build", "delete", "scan", "measure", "time-x86", "time-jetson", "render", "check")
 #: Runs a command on the PC's reserved timing cores, one timing job at a time.
 HOST_TIMED = REPO / "tools/dev/host-timed.sh"
 MEMORY_SCOPE = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
@@ -458,7 +467,8 @@ class Refresh:
         self.run([str(HOST_TIMED), "python3", "../tools/dev/anchor_chart_timing.py", "time-host",
                   "--plan", str(REPO / PLAN_FILE), "--binary", str(build / TIMED_BINARY),
                   "--presets-dir", str(build / "presets"), "--points", ",".join(self.targets),
-                  "--cpus", self.args.cpus, "--out-dir", str(out)],
+                  "--cpus", self.args.cpus, "--rounds", str(self.args.x86_rounds),
+                  "--out-dir", str(out)],
                  "time-x86.log", REPO / "eval", env={"PYTHONPATH": "."})
         if not self.args.dry_run:
             merge_timing(REPO / TIMING_X86_FILE, sorted(out.glob("t-*.json")), rescale=True)
@@ -508,6 +518,17 @@ class Refresh:
                   "--meta", str(meta), "--out", str(REPO / RESULTS),
                   "--workers", str(self.args.workers)], "render.log", REPO / "eval", scope=True)
 
+    def check(self) -> None:
+        """chart_sanity.py on the refreshed families' codecs: flags printed, never fatal."""
+        if not self.targets or self.args.dry_run:
+            return
+        codecs = {chart_sanity.codec_of(f) for f in self.targets}
+        flags = chart_sanity.check(codecs, instructions=not self.args.metrics_only)
+        for flag in flags:
+            self.say(f"  FLAG {flag}")
+        if flags:
+            self.say("  check the flagged points; re-time with --from time-x86 --x86-rounds N")
+
     # --- schedule --------------------------------------------------------------------
 
     def execute(self, start: str) -> None:
@@ -533,10 +554,11 @@ class Refresh:
             time_x86 = launch("time-x86", scan, timed_build, measure)
             time_jetson = launch("time-jetson", scan, jetson_build)
             render = launch("render", measure, time_x86, time_jetson)
+            check = launch("check", render)
             steps = {"build": x86_build, "build-jetson": jetson_build,
                      "build-timed": timed_build, "delete": delete,
                      "measure": measure, "scan": scan, "time-x86": time_x86,
-                     "time-jetson": time_jetson, "render": render}
+                     "time-jetson": time_jetson, "render": render, "check": check}
             failed = [name for name, job in steps.items() if job.exception() is not None]
         if failed:
             first = min(STEPS.index("build" if f.startswith("build") else f) for f in failed)
@@ -677,6 +699,9 @@ def main() -> None:
                    help="measure workers (at most 8)")
     p.add_argument("--cpus", default="14,15",
                    help="reserved timing CPUs for x86 timing, one per physical core")
+    p.add_argument("--x86-rounds", type=int, default=HOST_ROUNDS,
+                   help=f"interleaved x86 timing rounds per clip (default {HOST_ROUNDS}; "
+                        "more on a loaded PC)")
     p.add_argument("--dry-run", action="store_true", help="print the steps' commands only")
     args = p.parse_args()
     if not (args.families or args.rescore):

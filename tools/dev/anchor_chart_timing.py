@@ -23,7 +23,7 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
         e.g. 14,15), every point is paired with the anchor on the same CPU and
         clip in interleaved rounds (the shared L3 and memory still feel the
         rest of the machine), and each takes the minimum of HOST_ROUNDS runs
-        per clip. The (point, clip) pairs share the CPUs, so a single point's
+        per clip (`--rounds`). The (point, clip) pairs share the CPUs, so a single point's
         clips are timed side by side.
   merge (either): collect the per-point timing files into one timing.json for
         `nceval.chart render --timing`.
@@ -268,8 +268,8 @@ def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int) -> float:
 
 
 def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clips: dict,
-                   cpu: int) -> dict:
-    """One point and the anchor on one clip and one CPU: warm-up, then HOST_ROUNDS
+                   cpu: int, rounds: int) -> dict:
+    """One point and the anchor on one clip and one CPU: warm-up, then `rounds`
     interleaved rounds, minimum per role."""
     labels = {"point": name, "anchor": plan["anchor"]}
     with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
@@ -287,7 +287,7 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clip
                 raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
                                  f"planned {planned}")
         samples: dict[str, list[float]] = {role: [] for role in cmds}
-        for round_index in range(HOST_ROUNDS):
+        for round_index in range(rounds):
             order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
             for role in order:
                 samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu))
@@ -329,7 +329,7 @@ def time_host(args: argparse.Namespace) -> None:
                 name, clip = pending.get_nowait()
             except queue.Empty:
                 return
-            entry = host_time_clip(plan, name, clip, tools, clips, cpu)
+            entry = host_time_clip(plan, name, clip, tools, clips, cpu, args.rounds)
             with lock:
                 timed[name][clip] = entry
                 if len(timed[name]) == len(CLIPS):
@@ -400,6 +400,9 @@ def main(argv: list[str]) -> None:
     h.add_argument("--cpus", required=True,
                    help="reserved timing CPUs (host-timed.sh), one per physical core")
     h.add_argument("--out-dir", required=True)
+    h.add_argument("--rounds", type=int, default=HOST_ROUNDS,
+                   help=f"interleaved rounds per clip, minimum taken (default {HOST_ROUNDS}; "
+                        "more on a loaded PC)")
     m = sub.add_parser("merge")
     m.add_argument("--out", required=True)
     m.add_argument("files", nargs="+")

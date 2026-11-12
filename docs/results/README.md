@@ -27,7 +27,7 @@ second at 720p). Top: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano); botto
 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF v1 and
 MS-SSIM.
 
-<sub>Updated 2026-11-11, every nanocodec row (all 16 presets) measured and timed at build 4ff6a3c1 (AV1 rows and H.264 Faster/Fastest at 31d1a480; PC timing on the profile-guided build), MS-SSIM on every frame; reference encoders keep their stored results; PC fps timed on the reserved cores, interleaved with the anchor, while the PC was loaded (load ~35, never below 15 in the 2 h waited): treat PC fps as noisy</sub>
+<sub>Updated 2026-11-11, every nanocodec row (all 16 presets) measured and timed at build 4ff6a3c1 (AV1 rows and H.264 Faster/Fastest at 31d1a480, AV1 Fast/Faster PC fps re-timed in 11 interleaved rounds; PC timing on the profile-guided build), MS-SSIM on every frame; reference encoders keep their stored results; PC fps timed on the reserved cores, interleaved with the anchor, while the PC was loaded (load ~35, never below 15 in the 2 h waited): treat PC fps as noisy</sub>
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
@@ -39,8 +39,8 @@ MS-SSIM.
 | HEVC | Fast | −43.4% | 73 | 131 | −9.7% vs x265 `superfast`; +13.5% vs HEVC Default |
 | HEVC | Faster | −36.0% | 90 | 156 | −4.4% vs SVT-AV1 M13 `--rtc`; +17.1% vs HEVC Fast |
 | AV1 | Default | −50.9% | 40 | 99 | −28.9% vs SVT-AV1 M12 `--rtc`; −9.2% vs SVT-AV1 M8 |
-| AV1 | Fast | −45.2% | 63 | 154 | −18.9% vs SVT-AV1 M12 `--rtc`; +14.7% vs AV1 Default |
-| AV1 | Faster | −38.8% | 78 | 154 | −7.4% vs SVT-AV1 M12 `--rtc`; +15.5% vs AV1 Fast |
+| AV1 | Fast | −45.2% | 63 | 130 | −18.9% vs SVT-AV1 M12 `--rtc`; +14.7% vs AV1 Default |
+| AV1 | Faster | −38.8% | 79 | 166 | −7.4% vs SVT-AV1 M12 `--rtc`; +15.5% vs AV1 Fast |
 | VP9 | Default | −47.9% | 34 | 89 | −44.7% vs libvpx realtime (cpu-used 7) |
 | VP9 | Fast | −42.5% | 47 | 109 | −38.7% vs libvpx realtime (cpu-used 9); +13.3% vs VP9 Default |
 | AV2 | Default | −53.5% | 32 | 86 | −6.6% vs our AV1; −15.6% vs SVT-AV1 M8 |
