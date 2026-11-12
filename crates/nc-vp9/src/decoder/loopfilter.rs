@@ -11,7 +11,7 @@
 //! otherwise, plus the internal edge of 4x4 transforms. Skipped inter
 //! blocks filter only their outer edges; a unit of level 0 filters none.
 
-use nc_common::{Picture, Plane, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneViewMut};
 use nc_dsp::{Vp9FilterLimits as Limits, Vp9FilterWidth as Width};
 
 use super::block::{BlockInfo, INTRA_FRAME, PredMode};
@@ -145,6 +145,7 @@ impl BlockEdges {
 }
 
 /// [`Unit`]s of every 8x8 unit of the frame.
+#[derive(Default)]
 pub(super) struct Units {
     cols: usize,
     rows: usize,
@@ -152,13 +153,13 @@ pub(super) struct Units {
 }
 
 impl Units {
-    /// Units of a frame of `cols` x `rows` 8x8 units, before any block.
-    pub(super) fn new(cols: usize, rows: usize) -> Self {
-        Self {
-            cols,
-            rows,
-            cells: vec![Unit::default(); cols * rows],
-        }
+    /// These units resized for a frame of `cols` x `rows` 8x8 units. Every
+    /// unit inside the frame is recorded by the block covering it before the
+    /// filter reads it, so recycled cells need no clearing.
+    pub(super) fn reuse(mut self, cols: usize, rows: usize) -> Self {
+        self.cells.resize(cols * rows, Unit::default());
+        (self.cols, self.rows) = (cols, rows);
+        self
     }
 
     /// Record a block covering the 8x8 units of rows `rows` and columns
@@ -279,11 +280,13 @@ impl Deblocker {
         if self.limits.is_empty() {
             return;
         }
-        for sb_col in (0..units.cols).step_by(SB_MI) {
-            for plane in PlaneIndex::ALL {
+        // Planes are independent: one view per plane and row, not per edge.
+        for plane in PlaneIndex::ALL {
+            let mut view = recon.plane_mut(plane).view_mut();
+            for sb_col in (0..units.cols).step_by(SB_MI) {
                 filter_superblock(
                     dsp,
-                    recon.plane_mut(plane),
+                    &mut view,
                     plane != PlaneIndex::Y,
                     units,
                     (sb_row, sb_col),
@@ -345,14 +348,13 @@ fn units_inside(start: usize, limit: usize, step: usize) -> ([usize; SB_MI], usi
 /// lines beyond the plane are skipped.
 fn filter_edge(
     dsp: &nc_dsp::Dsp,
-    plane: &mut Plane,
+    view: &mut PlaneViewMut<'_>,
     (x, y): (usize, usize),
     (vertical, units): (bool, usize),
     width: Width,
     limits: Limits,
 ) {
-    let (plane_w, plane_h) = (plane.width(), plane.height());
-    let mut view = plane.view_mut();
+    let (plane_w, plane_h) = (view.width(), view.height());
     let stride = view.stride();
     let span = units * MI_SIZE;
     let (step, along, lines) = if vertical {
@@ -377,7 +379,7 @@ fn filter_edge(
 /// per-line order: an 8-line stripe is touched only by its own edges).
 fn filter_superblock(
     dsp: &nc_dsp::Dsp,
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     chroma: bool,
     frame: &Units,
     (sb_row, sb_col): (usize, usize),
@@ -427,7 +429,7 @@ fn filter_superblock(
 /// the internal 4x4 edge.
 fn filter_run(
     dsp: &nc_dsp::Dsp,
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     (x, y): (usize, usize),
     (vertical, units): (bool, usize),
     key: u16,

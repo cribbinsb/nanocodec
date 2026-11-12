@@ -27,7 +27,7 @@ use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PictureRecycler, PlaneIndex, ShownPicture};
 
 use self::block::{MvRef, REFS_PER_FRAME};
-use self::frame::{BlockScratch, FrameDecoder, FrameInputs};
+use self::frame::{BlockScratch, FrameDecoder, FrameInputs, FrameOutput};
 use self::header::{
     FRAME_CONTEXTS, FrameHeader, HeaderState, LoopFilter, SLOTS, Segmentation, TxMode,
     read_compressed,
@@ -435,17 +435,15 @@ impl Decoder {
         };
         let mut frame = FrameDecoder::new(inputs, &mut self.pictures, scratch)?;
         frame.decode_tiles(&data[compressed_end..])?;
-        let FrameDecoder {
-            mut recon,
-            mvs,
-            segment_map,
-            counts,
-            mut scratch,
-            blocks,
-            grid,
-            ..
-        } = frame;
-        (scratch.blocks, scratch.grid) = (blocks, grid);
+        let (
+            FrameOutput {
+                mut recon,
+                mvs,
+                segment_map,
+                counts,
+            },
+            scratch,
+        ) = frame.finish();
         self.scratch = Some(scratch);
         if header.refresh != 0 {
             extend_reference(&mut recon, (width, height));

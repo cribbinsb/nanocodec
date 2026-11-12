@@ -87,6 +87,7 @@ pub(super) struct BlockScratch {
     pub blocks: Vec<BlockInfo>,
     pub grid: Vec<u32>,
     pub mvs: Vec<MvRef>,
+    pub filter_units: Units,
     /// Dequantized coefficients of one transform block, zero between
     /// blocks (and so between frames).
     pub coefficients: [i32; 32 * 32],
@@ -110,6 +111,7 @@ impl BlockScratch {
             blocks: Vec::new(),
             grid: Vec::new(),
             mvs: Vec::new(),
+            filter_units: Units::default(),
             coefficients: [0; 32 * 32],
             token_cache: TokenCache::new(),
             buffers: ResidualBuffers::new(dsp),
@@ -117,6 +119,14 @@ impl BlockScratch {
             intra: [0; 32 * 32],
         })
     }
+}
+
+/// What a decoded frame leaves for later frames.
+pub(super) struct FrameOutput {
+    pub recon: Picture,
+    pub mvs: Vec<MvRef>,
+    pub segment_map: Vec<u8>,
+    pub counts: Counts,
 }
 
 /// Unit index of a new grid cell (never read: neighbours are decoded).
@@ -150,6 +160,7 @@ impl<'a> FrameDecoder<'a> {
         blocks.clear();
         let mut grid = std::mem::take(&mut scratch.grid);
         grid.resize(mi_cols * mi_rows, NO_BLOCK);
+        let filter_units = std::mem::take(&mut scratch.filter_units).reuse(mi_cols, mi_rows);
         let mut mvs = std::mem::take(&mut scratch.mvs);
         mvs.resize(mi_cols * mi_rows, MvRef::default());
         if header.is_intra() {
@@ -173,8 +184,23 @@ impl<'a> FrameDecoder<'a> {
             above_partition: vec![0; sb_cols * SB_MI],
             scratch,
             filter_levels: Levels::new(&header.loop_filter, &header.segmentation),
-            filter_units: Units::new(mi_cols, mi_rows),
+            filter_units,
         })
+    }
+
+    /// The frame's output, and its working memory (block list, grids and
+    /// deblocking units back in the scratch) for the next frame.
+    pub(super) fn finish(self) -> (FrameOutput, Box<BlockScratch>) {
+        let mut scratch = self.scratch;
+        (scratch.blocks, scratch.grid) = (self.blocks, self.grid);
+        scratch.filter_units = self.filter_units;
+        let output = FrameOutput {
+            recon: self.recon,
+            mvs: self.mvs,
+            segment_map: self.segment_map,
+            counts: self.counts,
+        };
+        (output, scratch)
     }
 
     /// Decode every tile of `data` (the bytes after the compressed header).

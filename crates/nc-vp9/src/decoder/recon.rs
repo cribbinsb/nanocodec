@@ -668,9 +668,28 @@ impl FrameDecoder<'_> {
             prediction,
         );
         let mut view = self.recon.plane_mut(PLANES[plane]).view_mut();
-        for (dy, line) in prediction.chunks_exact(side).enumerate() {
-            view.row_mut(y + dy)[x..x + side].copy_from_slice(line);
+        let stride = view.stride();
+        let block = &mut view.data_mut()[y * stride + x..];
+        match side {
+            4 => store_rows::<4>(prediction, block, stride),
+            8 => store_rows::<8>(prediction, block, stride),
+            16 => store_rows::<16>(prediction, block, stride),
+            _ => store_rows::<32>(prediction, block, stride),
         }
+    }
+}
+
+/// Copy packed `S`-wide rows into the block at the start of `block` (rows
+/// `stride` apart). A constant width keeps each row inline vector moves (a
+/// runtime width became a `memcpy` call per row).
+fn store_rows<const S: usize>(packed: &[u8], block: &mut [u8], stride: usize) {
+    for (line, row) in packed
+        .as_chunks::<S>()
+        .0
+        .iter()
+        .zip(block.chunks_mut(stride))
+    {
+        row[..S].copy_from_slice(line);
     }
 }
 
