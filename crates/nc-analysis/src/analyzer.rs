@@ -447,7 +447,9 @@ impl Analyzer {
             }
             None => (&mut self.frames[self.next], None),
         };
-        timed(timer, Stage::Ingest, || next.picture.extend_borders());
+        timed(timer, Stage::Ingest, || {
+            next.picture.extend_borders_with(dsp);
+        });
         let downsample = next.pyramid.downsample();
         let half = builds_pyramid.then(|| (next.pyramid.half_to_fill(), downsample));
         timed(timer, Stage::PreAnalysis, || {
@@ -546,7 +548,7 @@ impl Analyzer {
             let prev = self.slots[link.reference.slot];
             for i in [Some(index), prev].into_iter().flatten() {
                 if self.frames[i].pyramid.is_built() {
-                    self.frames[i].pyramid.ensure_half_border();
+                    self.frames[i].pyramid.ensure_half_border(&self.dsp);
                 }
             }
         }

@@ -1320,7 +1320,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.analyzer = analyzer;
         self.input = own_input;
-        pool.finish(references.refresh);
+        pool.finish(references.refresh, &self.dsp);
         if let Some(p) = padding.as_mut() {
             copy_visible(pool.last(), &mut p.visible_recon);
         }

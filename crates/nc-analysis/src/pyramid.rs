@@ -143,15 +143,15 @@ impl Pyramid {
             self.half_border = false;
         }
         dsp.downscale_2x(&self.half.view(), &mut self.quarter.view_mut());
-        self.quarter.extend_borders();
+        self.quarter.extend_borders_with(dsp);
         self.built = Levels::Both;
     }
 
     /// Extend the half level's border, if this build has not yet: before a
     /// search reads the half level ([`Self::half`]).
-    pub fn ensure_half_border(&mut self) {
+    pub fn ensure_half_border(&mut self, dsp: &Dsp) {
         if !self.half_border {
-            self.half.extend_borders();
+            self.half.extend_borders_with(dsp);
             self.half_border = true;
         }
     }

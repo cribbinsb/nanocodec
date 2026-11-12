@@ -25,6 +25,7 @@ mod av2_intra;
 mod av2_txfm;
 mod block;
 mod block_copy;
+mod border_store;
 mod cdef;
 mod codec_txfm;
 mod convert;

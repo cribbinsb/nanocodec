@@ -38,7 +38,7 @@ pub use bitwriter::{BitWriter, leb128};
 pub use colour::{ColourDescription, ColourInfo};
 pub use error::{Error, Result};
 pub use picture::{ChromaFormat, Picture, PlaneIndex};
-pub use plane::{Plane, ROW_ALIGNMENT};
+pub use plane::{BorderStores, CachedStores, Plane, ROW_ALIGNMENT};
 pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, chroma_len};
 pub use recycle::PictureRecycler;
 pub use shown::ShownPicture;

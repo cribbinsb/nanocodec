@@ -1,7 +1,7 @@
 //! A picture: the three planes of one 8-bit 4:2:0 (I420) frame.
 
 use crate::error::{Error, Result};
-use crate::plane::Plane;
+use crate::plane::{BorderStores, Plane};
 
 /// Chroma subsampling. Only 4:2:0 is supported (`docs/ARCHITECTURE.md` §1: 8-bit 4:2:0 only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +116,13 @@ impl Picture {
     pub fn extend_borders(&mut self) {
         for plane in &mut self.planes {
             plane.extend_borders();
+        }
+    }
+
+    /// [`Self::extend_borders`], writing the borders through `stores`.
+    pub fn extend_borders_with(&mut self, stores: &impl BorderStores) {
+        for plane in &mut self.planes {
+            plane.extend_borders_with(stores);
         }
     }
 

@@ -53,6 +53,7 @@ pub struct Dsp {
     mc: McFns,
     diff: DiffFns,
     reconstruct: crate::reconstruct::Kernel,
+    border_store: crate::border_store::BorderStoreFns,
     cdef: CdefFns,
     sao: SaoFns,
     deblock: DeblockFns,
@@ -167,6 +168,7 @@ impl Dsp {
             mc,
             diff,
             reconstruct: crate::reconstruct::kernel(isa),
+            border_store: crate::border_store::border_store_fns(isa),
             cdef,
             sao,
             deblock,
@@ -4779,5 +4781,25 @@ impl Dsp {
 impl Dsp {
     pub(crate) fn vvc_refinement_kernels(&self) -> crate::vvc_refinement::Kernels {
         self.vvc_refinement
+    }
+}
+
+/// Border extension through the ISA's border stores
+/// (`crate::border_store`: non-temporal on x86).
+impl nc_common::BorderStores for Dsp {
+    fn fill(&self, dst: &mut [u8], value: u8) {
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`).
+        unsafe { (self.border_store.fill)(dst, value) }
+    }
+
+    fn copy(&self, dst: &mut [u8], src: &[u8]) {
+        assert_eq!(dst.len(), src.len(), "border copy lengths differ");
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`).
+        unsafe { (self.border_store.copy)(dst, src) }
+    }
+
+    fn finish(&self) {
+        // SAFETY: the table matches a supported ISA (checked in `with_isa`).
+        unsafe { (self.border_store.fence)() }
     }
 }

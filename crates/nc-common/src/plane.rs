@@ -38,6 +38,33 @@ const MAX_DIMENSION: usize = 1 << 16;
 /// 32-bit targets (wasm32).
 const MAX_AREA: usize = 1 << 28;
 
+/// How [`Plane::extend_borders_with`] stores the border samples. The
+/// samples are the same whatever the stores; only how they reach memory
+/// differs (`nc_dsp::Dsp` streams them past the cache where that pays).
+pub trait BorderStores {
+    /// Set every byte of `dst` to `value`.
+    fn fill(&self, dst: &mut [u8], value: u8);
+    /// Copy `src` into `dst` (both the same length).
+    fn copy(&self, dst: &mut [u8], src: &[u8]);
+    /// Called once after the last store of an extension (e.g. to order
+    /// weakly ordered stores before the plane is shared).
+    fn finish(&self) {}
+}
+
+/// Ordinary stores, through the cache.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CachedStores;
+
+impl BorderStores for CachedStores {
+    fn fill(&self, dst: &mut [u8], value: u8) {
+        dst.fill(value);
+    }
+
+    fn copy(&self, dst: &mut [u8], src: &[u8]) {
+        dst.copy_from_slice(src);
+    }
+}
+
 /// An owned plane of 8-bit samples. See the module documentation for layout.
 #[derive(Debug, Clone)]
 pub struct Plane {
@@ -206,6 +233,11 @@ impl Plane {
     /// Call after the visible area changes (e.g. after reconstructing a
     /// reference frame) and before motion compensation reads from it.
     pub fn extend_borders(&mut self) {
+        self.extend_borders_with(&CachedStores);
+    }
+
+    /// [`Self::extend_borders`], writing the border through `stores`.
+    pub fn extend_borders_with(&mut self, stores: &impl BorderStores) {
         let (stride, pad_x, pad_y) = (self.stride, self.pad_x, self.pad_y);
         let (width, height) = (self.width, self.height);
         let data = self.buf.as_mut_slice();
@@ -213,22 +245,23 @@ impl Plane {
         for y in pad_y..pad_y + height {
             let row = &mut data[y * stride..(y + 1) * stride];
             let (left_value, right_value) = (row[pad_x], row[pad_x + width - 1]);
-            row[..pad_x].fill(left_value);
-            row[pad_x + width..].fill(right_value);
+            stores.fill(&mut row[..pad_x], left_value);
+            stores.fill(&mut row[pad_x + width..], right_value);
         }
 
         let (above, rest) = data.split_at_mut(pad_y * stride);
         let first_row = &rest[..stride];
         for row in above.chunks_exact_mut(stride) {
-            row.copy_from_slice(first_row);
+            stores.copy(row, first_row);
         }
 
         let last_visible = (pad_y + height - 1) * stride;
         let (upper, below) = data.split_at_mut(last_visible + stride);
         let last_row = &upper[last_visible..];
         for row in below.chunks_exact_mut(stride) {
-            row.copy_from_slice(last_row);
+            stores.copy(row, last_row);
         }
+        stores.finish();
     }
 
     /// Byte offset of visible coordinate (`x`, `y`), if a `width` x `height`
