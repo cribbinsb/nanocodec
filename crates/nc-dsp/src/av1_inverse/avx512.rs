@@ -24,10 +24,29 @@ unsafe fn add<const W: usize, const H: usize>(
     dst: &mut [u8],
     stride: usize,
 ) {
-    // SAFETY: Dsp validates the buffers and ISA; sixteen lanes divide both
-    // dimensions of every table entry installed above.
+    // SAFETY: supported ISA and checked buffers; sixteen lanes divide both sides.
     unsafe {
-        super::generic::inverse_add::<I32x16, W, H>(
+        if H > 16 && nonzero_rows.div_ceil(16) * 16 < H.min(32) {
+            add_impl::<W, H, true>(vertical, horizontal, coeffs, nonzero_rows, dst, stride);
+        } else {
+            add_impl::<W, H, false>(vertical, horizontal, coeffs, nonzero_rows, dst, stride);
+        }
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+#[inline(never)]
+unsafe fn add_impl<const W: usize, const H: usize, const SPARSE: bool>(
+    vertical: Kernel1d,
+    horizontal: Kernel1d,
+    coeffs: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    // SAFETY: forwarded supported ISA and buffer contract.
+    unsafe {
+        super::generic::inverse_add::<I32x16, W, H, SPARSE>(
             vertical,
             horizontal,
             coeffs,

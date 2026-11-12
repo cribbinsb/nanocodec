@@ -84,7 +84,12 @@ fn transform_1d<V: I32Lanes, const N: usize>(kind: Kernel1d, x: &[V; N], y: &mut
 ///
 /// `V`'s ISA must be available, and `V::LANES` must divide `W` and `H`.
 #[inline(always)]
-pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
+pub(super) unsafe fn inverse_add<
+    V: I32Lanes,
+    const W: usize,
+    const H: usize,
+    const SPARSE: bool,
+>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
@@ -94,7 +99,14 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
 ) {
     let size = sides::<W, H>();
     let (coded_w, coded_h) = (size.coded_width(), size.coded_height());
-    let active_h = nonzero_rows.div_ceil(V::LANES) * V::LANES;
+    // A distinct full-height monomorph keeps the original constant-bound
+    // loops. Making every call dynamically bounded regressed full transforms
+    // on NEON; sparse inputs alone should pay for the variable extent.
+    let active_h = if SPARSE {
+        nonzero_rows.div_ceil(V::LANES) * V::LANES
+    } else {
+        coded_h
+    };
     debug_assert!(active_h <= coded_h);
     let row_shift = const { sides::<W, H>().row_shift() };
     let scale_rows = size.is_two_to_one();
