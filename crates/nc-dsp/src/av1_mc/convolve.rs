@@ -13,7 +13,7 @@ use nc_common::{PlaneView, PlaneViewMut};
 
 use super::filter::{AV1_FILTER_TAPS, AV1_SUBPEL_POSITIONS, Av1Filter, Av1Filters};
 use super::{INTER_ROUND0, INTER_ROUND1_COMPOUND, INTER_ROUND1_FINAL, clip_pixel, round2};
-use crate::{BlockSize, Dsp, Filter};
+use crate::{BlockSize, Dsp, Filter, Isa};
 
 /// `SCALE_SUBPEL_BITS`: positions and steps are in 1/1024 samples.
 pub const AV1_SCALE_SUBPEL_BITS: u32 = 10;
@@ -244,6 +244,22 @@ fn simd_case(
     Some((filter, size, x.unscaled_phase()?, y.unscaled_phase()?))
 }
 
+/// Reuse the existing kernel-sized tiles for 128-sample block edges. The
+/// unchanged narrow edge is essential: four samples select the 4-tap table.
+#[inline]
+fn wide_simd_case(
+    filters: Av1Filters,
+    (w, h): (usize, usize),
+    axes: (Av1McAxis, Av1McAxis),
+) -> Option<(Filter, BlockSize, usize, usize)> {
+    const KERNEL_EDGE: usize = 64;
+    if w != AV1_MAX_PREDICTION_EDGE && h != AV1_MAX_PREDICTION_EDGE {
+        return None;
+    }
+    let case = simd_case(filters, (w.min(KERNEL_EDGE), h.min(KERNEL_EDGE)), axes)?;
+    (w.is_multiple_of(case.1.width()) && h.is_multiple_of(case.1.height())).then_some(case)
+}
+
 impl Dsp {
     /// Predict a `w`x`h` block from `window` into `dst` at final 8-bit
     /// precision (AV1 §7.11.3.4 with `InterRound1` = 11, then `Clip1`):
@@ -251,8 +267,9 @@ impl Dsp {
     ///
     /// `window` starts 3 samples up and left of the block's integer
     /// reference position and covers [`Av1McAxis::span`] samples in each
-    /// direction. Unscaled single-family blocks of 4 to 64 samples run the
-    /// SIMD prediction kernels; everything else the scalar reference.
+    /// direction. Unscaled single-family blocks of 4 to 128 samples run the
+    /// SIMD prediction kernels (128 edges tile the shared 64 kernels);
+    /// everything else uses the scalar reference.
     ///
     /// # Panics
     ///
@@ -269,10 +286,50 @@ impl Dsp {
     ) {
         if let Some((filter, size, frac_x, frac_y)) = simd_case(filters, (w, h), (x, y)) {
             self.predict(filter, size, window, frac_x, frac_y, dst);
+        } else if self.isa() != Isa::Scalar
+            && let Some((filter, size, frac_x, frac_y)) = wide_simd_case(filters, (w, h), (x, y))
+        {
+            // Keep the scalar full-block equation as an independent oracle.
+            check_prediction(window, (w, h), (x, y));
+            assert!(
+                dst.width() >= w && dst.height() >= h,
+                "AV1 prediction destination too small"
+            );
+            self.predict_tiled(filter, size, window, (w, h), (frac_x, frac_y), dst);
         } else if let Some((filter, size)) = half_step_case(filters, (w, h), (x, y)) {
             self.predict_half_step(filter, size, window, (x, y), dst);
         } else {
             predict_scalar(filters, window, (w, h), (x, y), dst);
+        }
+    }
+
+    /// Tile only dimensions larger than the shared kernel family supports.
+    /// Window origins move by whole samples; fractional phases are unchanged.
+    fn predict_tiled(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        (w, h): (usize, usize),
+        (frac_x, frac_y): (usize, usize),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let (tw, th) = (size.width(), size.height());
+        for top in (0..h).step_by(th) {
+            for left in (0..w).step_by(tw) {
+                let source = window
+                    .sub_view(
+                        left,
+                        top,
+                        tw + AV1_FILTER_TAPS - 1,
+                        th + AV1_FILTER_TAPS - 1,
+                    )
+                    .expect("checked full window covers every tile");
+                let mut target = dst
+                    .sub_view_mut(left, top, tw, th)
+                    .expect("checked output covers every tile");
+                self.predict(filter, size, &source, frac_x, frac_y, &mut target);
+            }
         }
     }
 

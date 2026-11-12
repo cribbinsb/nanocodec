@@ -133,6 +133,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         });
         results.push(bench_deinterleave(&dsp, isa, &src));
         bench_codec(&dsp, isa, &src, &rf, &mut results);
+        bench_av1_wide(&dsp, &mut results);
         crate::check_vp9_inverse::bench(&dsp, &mut results);
         crate::check_av1_inverse::bench(&dsp, &mut results);
         crate::bench_rows::bench_rows(&dsp, &mut results);
@@ -881,6 +882,46 @@ fn bench_vp9_intra(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, Bl
                     u32::from(out[side * side - 1])
                 }),
             );
+        }
+    }
+}
+
+/// 128-sample prediction uses the shared 64-sample kernel family directly.
+fn bench_av1_wide(dsp: &Dsp, results: &mut Vec<BenchResult>) {
+    use nc_dsp::av1_mc::{
+        convolve::Av1McAxis,
+        filter::{Av1Filter, Av1Filters},
+    };
+    for (w, h) in [(128, 128), (128, 4), (4, 128)] {
+        let ss = w + 7;
+        let source: Vec<u8> = (0..ss * (h + 7))
+            .map(|i| (i * 37 + i / ss * 17) as u8)
+            .collect();
+        let window = PlaneView::new(&source, ss, w + 7, h + 7).expect("window");
+        let ds = w + 13;
+        let mut output = vec![0; (h - 1) * ds + w];
+        for (kernel, fx, fy) in [
+            ("av1_wide_copy", 0, 0),
+            ("av1_wide_h", 7, 0),
+            ("av1_wide_v", 0, 9),
+            ("av1_wide_2d", 7, 9),
+        ] {
+            results.push(BenchResult {
+                kernel,
+                size: (w, h),
+                isa: dsp.isa(),
+                ns_per_call: time(|| {
+                    let mut view = PlaneViewMut::new(&mut output, ds, w, h).expect("output");
+                    dsp.av1_predict(
+                        Av1Filters::both(Av1Filter::Regular),
+                        &window,
+                        (w, h),
+                        (Av1McAxis::unscaled(fx), Av1McAxis::unscaled(fy)),
+                        &mut view,
+                    );
+                    u32::from(output[0])
+                }),
+            });
         }
     }
 }

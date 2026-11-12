@@ -69,6 +69,7 @@ pub(crate) fn check_codec_kernels(
             check_residuals(candidate, reference, size, rng, report);
         }
     }
+    check_av1_wide_prediction(candidate, reference, rng, report);
     check_inverse_16_boundaries(candidate, reference, rng, report);
     for size in DctSize::ALL {
         for _ in 0..iterations {
@@ -762,5 +763,75 @@ fn check_forward_bounded(
         record(report, isa, same, || {
             format!("av1_forward_dct_raster_unless_zero {size:?} mode={mode} limit={zero_limit}")
         });
+    }
+}
+
+/// Wide tiles retain the full block's tap selection and source origin. The
+/// scalar Dsp deliberately uses the independent full-block equation here.
+fn check_av1_wide_prediction(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    use nc_dsp::av1_mc::{
+        convolve::Av1McAxis,
+        filter::{Av1Filter, Av1Filters},
+    };
+    for (w, h) in [
+        (128, 128),
+        (128, 64),
+        (64, 128),
+        (128, 4),
+        (4, 128),
+        (128, 8),
+        (8, 128),
+        (128, 32),
+        (32, 128),
+        (128, 96),
+        (2, 128),
+    ] {
+        let ss = w + 12;
+        let mut src = vec![0u8; (h + 6) * ss + w + 7];
+        for impulse in [false, true] {
+            if impulse {
+                src.fill(0);
+                src[(h / 2 + 3) * ss + w / 2 + 3] = 255;
+            } else {
+                rng.fill(&mut src);
+            }
+            let window = PlaneView::new(&src, ss, w + 7, h + 7).expect("window");
+            for filter in [Av1Filter::Regular, Av1Filter::Smooth, Av1Filter::Sharp] {
+                for (fx, fy) in [(0, 0), (1, 0), (0, 15), (7, 8), (15, 1)] {
+                    let mut x = Av1McAxis::unscaled(fx);
+                    let mut y = Av1McAxis::unscaled(fy);
+                    x.position += 31;
+                    y.position += 17;
+                    let ds = w + 13;
+                    let run = |dsp: &Dsp| {
+                        let mut out = vec![0xA5u8; (h - 1) * ds + w];
+                        let mut view = PlaneViewMut::new(&mut out, ds, w, h).expect("output");
+                        dsp.av1_predict(
+                            Av1Filters::both(filter),
+                            &window,
+                            (w, h),
+                            (x, y),
+                            &mut view,
+                        );
+                        out
+                    };
+                    record(
+                        report,
+                        candidate.isa(),
+                        run(candidate) == run(reference),
+                        || {
+                            format!(
+                                "AV1 wide put {w}x{h} {filter:?} phase=({fx},{fy}) impulse={impulse}"
+                            )
+                        },
+                    );
+                }
+            }
+        }
     }
 }

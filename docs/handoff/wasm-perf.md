@@ -1146,3 +1146,20 @@ the original probe (the added stride selection in the probe), and the old
 Native AVX2 checks pass 487,354 cases; scalar checks pass 446,564 cases.
 Cross-ISA validation and real decoder integration remain with the combined
 kernel batch/HEVC owner.
+### AV1 128-sample put coverage (decoder-mc, 2026-11-12)
+
+The existing `Dsp::av1_predict` API now tiles unscaled regular/smooth/sharp
+blocks with a 128-sample edge into the existing 64-sample kernels, writing
+straight to destination subviews. No global `BlockSize` expansion, decoder
+caller change, packed final scratch or new dispatch family is needed.
+Whole-sample tile offsets shift the source window; fractional phases remain
+unchanged. Narrow four-sample dimensions remain four samples, retaining the
+normative short filter table. Unsupported shapes, mixed filters and scaled
+references retain their existing paths. Scalar dispatch deliberately keeps
+the independent full-block equation as the checkasm oracle.
+
+Wide checkasm covers 330 cases: 128x128, transposed rectangular/narrow blocks,
+random input, impulses on tile boundaries, all three families and copy/h/v/2-D
+phases, with fractional low bits and tight strided outputs. Non-power-of-two
+and two-sample shapes also verify scalar fallback. Benchmark entries cover
+128x128, 128x4 and 4x128. Validation is pending the next scheduled build slot.

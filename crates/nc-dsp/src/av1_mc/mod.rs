@@ -24,8 +24,9 @@
 //!
 //! The scalar code is the reference, written as the spec states it. The
 //! common case of our own streams (one reference, unscaled, one filter
-//! family, power-of-two blocks from 4 to 64) goes through the existing SIMD
-//! prediction kernels ([`crate::Dsp::predict`]), which are bit-identical.
+//! family, power-of-two blocks from 4 to 128) goes through the existing SIMD
+//! prediction kernels ([`crate::Dsp::predict`]), tiling 128-sample edges into
+//! existing 64-sample kernels. The scalar full-block equation remains the oracle.
 //!
 //! Filter, mask and warp tables: libaom v3.15.3 `av1/common/filter.h`,
 //! `reconinter.c`, `warped_motion.c` and `tools/gen_wedge_masks_data.py`
