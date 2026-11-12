@@ -1336,3 +1336,16 @@ this existing contract with independent i32 equations, plus every fraction and
 width. The fully centered prep/weighting fix remains prepared separately and
 still requires the HEVC owner's one-line caller switch. VVC's existing
 unbiased weighting API remains unchanged.
+
+HEVC prep compatibility validation on actual Jetson: `nc-checkasm --isa neon
+--iterations 20` passed 1,034,978 cases, including every fractional phase and
+the adversarial cast/weighting oracle. Timing under `jetson-timed.sh`, pinned
+to core 3, 5,000 calls per shape/path and three alternating scalar/NEON runs:
+all 40 cases improved against the current optimized scalar table. Median
+16x16 luma copy/horizontal/vertical/2-D: 81.44/1057.75/3641.91/2261.50 ns
+scalar versus 37.42/175.58/178.82/661.60 ns NEON. At 64x64 the 2-D gains are
+smaller: luma 10833.31→9299.19 ns (-14.2%), chroma 5914.73→5019.38 ns
+(-15.1%). These are kernel timings, not an end-to-end decoder claim. Source,
+build/check log and raw timings are under `nanocodec-data/work/decoder-mc/`:
+`prep-probe.rs`, `prep-compat-neon.log`, `prep-compat-neon-bench.log`.
+Native AVX2 and browser checks remain pending the host landing gate.
