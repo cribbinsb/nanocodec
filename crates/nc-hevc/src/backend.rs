@@ -61,7 +61,7 @@ use crate::sao::{self, PictureSao, SEARCH_INTERVAL};
 use crate::scan::{ScanKind, Scans};
 use crate::syntax::{
     CuKind, CuRecord, Item, MAX_TUS, MVD_EG_ORDER, PlaneResidual, TransformSyntax, TransformUnit,
-    TransformUnits, split_ctx_inc, split_flag_present, write_slice_data,
+    TransformUnits, TuRange, split_ctx_inc, split_flag_present, write_slice_data,
 };
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
@@ -449,6 +449,9 @@ pub struct HevcBackend {
     /// coded block and read back by the slice writer a frame's coding later,
     /// so its size is memory traffic.
     level_store: RefCell<Vec<i16>>,
+    /// Transform units of every recorded CU of the picture, in coding order
+    /// (each CU's [`TuRange`] points here; cleared per picture).
+    tu_store: Vec<TransformUnit>,
     /// The current slice's deblocking control ([`SliceDeblocking::Fixed`]
     /// unless `hevc.deblock_inter` is 0 or in the syntax stress test).
     deblocking: SliceDeblocking,
@@ -1022,6 +1025,7 @@ impl CodecBackend for HevcBackend {
             still_skipped: None,
             scratch: RefCell::default(),
             level_store: RefCell::default(),
+            tu_store: Vec::new(),
             deblocking: SliceDeblocking::Fixed,
             deblock_inter: params.deblock_inter >= 0.5,
             random: None,
@@ -1301,6 +1305,7 @@ impl CodecBackend for HevcBackend {
         self.contexts = Contexts::for_slice(self.slice, self.qp);
         self.items.clear();
         self.level_store.get_mut().clear();
+        self.tu_store.clear();
         self.sao = None;
         self.grid.reset();
         self.next_cu = 0;
@@ -1421,7 +1426,7 @@ impl CodecBackend for HevcBackend {
     fn end_frame(&mut self) -> Vec<u8> {
         let data = write_slice_data(
             &self.items,
-            self.level_store.get_mut(),
+            (self.level_store.get_mut(), &self.tu_store),
             self.slice,
             self.qp,
             self.info.block_qp,
@@ -1668,7 +1673,7 @@ impl HevcBackend {
             // `try_static_skip` wrote the reconstruction (the co-located
             // reference samples); only the syntax remains.
             let tus = self.uncoded_transform_units(block);
-            self.record_inter_cu(block, mv, &predictors, tus);
+            self.record_inter_cu(block, mv, &predictors, &tus);
             return;
         }
         self.predict_inter_cu(block, mv, reference);
@@ -1693,11 +1698,7 @@ impl HevcBackend {
                 },
                 &[],
             );
-            self.items.push(Item::Cu(CuRecord {
-                block: *block,
-                kind: CuKind::Skip { merge_idx: 0 },
-                tus: TransformUnits::default(),
-            }));
+            self.push_cu(block, CuKind::Skip { merge_idx: 0 }, &[]);
             return;
         }
         let tus = if self.tools.inter_tu_split {
@@ -1714,7 +1715,7 @@ impl HevcBackend {
             }
             tus
         };
-        self.record_inter_cu(block, mv, &predictors, tus);
+        self.record_inter_cu(block, mv, &predictors, &tus);
     }
 
     /// The transform units of an inter CU coded with no residual (as the
@@ -1741,7 +1742,7 @@ impl HevcBackend {
         block: &Block,
         mv: Mv,
         predictors: &Predictors,
-        tus: TransformUnits,
+        tus: &TransformUnits,
     ) {
         let residual = tus.as_slice().iter().any(TransformUnit::coded);
         let merge_idx = predictors.merge.iter().position(|&m| m == mv);
@@ -1767,11 +1768,7 @@ impl HevcBackend {
             ..Cell::default()
         };
         self.record_cu(block, cell, tus.as_slice());
-        self.items.push(Item::Cu(CuRecord {
-            block: *block,
-            kind,
-            tus,
-        }));
+        self.push_cu(block, kind, tus.as_slice());
     }
 
     /// Copy the inter prediction of `block` (all planes) into `recon`.
@@ -2170,6 +2167,18 @@ impl HevcBackend {
     }
 
     /// Store what later CUs and the deblocking filter need about a CU.
+    /// Record CU `block` coded as `kind` with transform units `tus` for the
+    /// slice writer.
+    fn push_cu(&mut self, block: &Block, kind: CuKind, tus: &[TransformUnit]) {
+        let range = TuRange::new(self.tu_store.len(), tus.len());
+        self.tu_store.extend_from_slice(tus);
+        self.items.push(Item::Cu(CuRecord {
+            block: *block,
+            kind,
+            tus: range,
+        }));
+    }
+
     fn record_cu(&mut self, block: &Block, mut cell: Cell, tus: &[TransformUnit]) {
         cell.qp = self.cu_qp(tus.iter().any(TransformUnit::coded));
         cell.depth = LOG2_CTB as u8 - block.log2_size();
@@ -3009,10 +3018,10 @@ mod early_merge_tests {
                 panic!("CU recorded")
             };
             if chroma_changed {
-                assert!(cu.tus.as_slice().iter().any(|t| t.cb.coded));
+                assert!(cu.tus.units(&backend.tu_store).iter().any(|t| t.cb.coded));
                 assert!(!matches!(cu.kind, CuKind::Skip { .. }));
             } else {
-                assert!(cu.tus.as_slice().is_empty());
+                assert!(cu.tus.units(&backend.tu_store).is_empty());
                 assert!(matches!(cu.kind, CuKind::Skip { merge_idx: 0 }));
                 assert_eq!(recon.plane(PlaneIndex::Y).view().row(0)[0], 128);
             }

@@ -217,6 +217,33 @@ impl TransformUnits {
     }
 }
 
+/// A CU's transform units in the picture's unit store: the recorded
+/// units live in one per-picture list (as the levels do in the level
+/// store), so an item stays small whatever its CU holds.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TuRange {
+    start: u32,
+    len: u32,
+}
+
+impl TuRange {
+    /// The `len` units from `start` of the store.
+    #[must_use]
+    pub fn new(start: usize, len: usize) -> Self {
+        Self {
+            start: u32::try_from(start).expect("unit store under 4 Gi entries"),
+            len: u32::try_from(len).expect("at most MAX_TUS units"),
+        }
+    }
+
+    /// The units in `store`.
+    #[must_use]
+    pub fn units(self, store: &[TransformUnit]) -> &[TransformUnit] {
+        let start = self.start as usize;
+        &store[start..start + self.len as usize]
+    }
+}
+
 /// One recorded CU.
 #[derive(Debug)]
 pub struct CuRecord {
@@ -225,14 +252,12 @@ pub struct CuRecord {
     /// Its coding mode.
     pub kind: CuKind,
     /// Its transform units in coding order.
-    pub tus: TransformUnits,
+    pub tus: TuRange,
 }
 
-/// One element of the slice data, in coding order.
-// The CU variant carries its transform units inline; the item list is reused
-// from picture to picture, so the wasted space of the small variants costs
-// no allocation, while boxing the CU would allocate once per CU.
-#[allow(clippy::large_enum_variant)]
+/// One element of the slice data, in coding order. Items are written per
+/// CU and read back by the slice writer at the end of the frame, so their
+/// size is memory traffic: the transform units live in their own store.
 #[derive(Debug)]
 pub enum Item {
     /// Start of the CTU with top-left luma sample `(x, y)`.
@@ -261,7 +286,7 @@ pub enum Item {
 #[allow(clippy::too_many_arguments)]
 pub fn write_slice_data(
     items: &[Item],
-    levels: &[i16],
+    (levels, units): (&[i16], &[TransformUnit]),
     slice: SliceKind,
     qp: i32,
     block_qp: bool,
@@ -269,7 +294,11 @@ pub fn write_slice_data(
     transform: TransformSyntax<'_>,
     sao: Option<(&PictureSao, sao::Components)>,
 ) -> BitWriter {
-    let tables = Tables { transform, levels };
+    let tables = Tables {
+        transform,
+        levels,
+        units,
+    };
     let mut w = CabacWriter::new();
     // Contexts are initialised at the start of every slice (§9.3.2.2).
     let mut ctx = Contexts::for_slice(slice, qp);
@@ -309,7 +338,7 @@ pub fn write_slice_data(
                 });
                 write_cu(&mut w, &mut ctx, grid, &tables, slice, cu, &mut qp);
                 if let Some(CuQp { group, qp }) = qp {
-                    let residual = cu.tus.as_slice().iter().any(TransformUnit::coded);
+                    let residual = cu.tus.units(tables.units).iter().any(TransformUnit::coded);
                     let coded = group.finish_cu(qp, residual);
                     debug_assert_eq!(coded, qp, "recorded QpY disagrees with the deltas");
                 }
@@ -370,6 +399,8 @@ struct Tables<'a> {
     transform: TransformSyntax<'a>,
     /// The picture's level store.
     levels: &'a [i16],
+    /// The picture's transform unit store.
+    units: &'a [TransformUnit],
 }
 
 fn write_cu(
@@ -405,7 +436,7 @@ fn write_cu(
             let tree = TreeKind::Intra {
                 split: luma.split(),
             };
-            write_transform_tree(w, ctx, tables, block, cu.tus.as_slice(), tree, qp);
+            write_transform_tree(w, ctx, tables, block, cu.tus.units(tables.units), tree, qp);
         }
         CuKind::Merge { merge_idx } => {
             w.encode_bin(&mut ctx.pred_mode_flag, false); // MODE_INTER
@@ -418,7 +449,7 @@ fn write_cu(
                 ctx,
                 tables,
                 block,
-                cu.tus.as_slice(),
+                cu.tus.units(tables.units),
                 TreeKind::Inter,
                 qp,
             );
@@ -429,7 +460,7 @@ fn write_cu(
             w.encode_bin(&mut ctx.merge_flag, false);
             write_mvd(w, ctx, mv, pred);
             w.encode_bin(&mut ctx.mvp_flag, mvp_idx == 1);
-            let residual = cu.tus.as_slice().iter().any(TransformUnit::coded);
+            let residual = cu.tus.units(tables.units).iter().any(TransformUnit::coded);
             w.encode_bin(&mut ctx.rqt_root_cbf, residual);
             if residual {
                 write_transform_tree(
@@ -437,7 +468,7 @@ fn write_cu(
                     ctx,
                     tables,
                     block,
-                    cu.tus.as_slice(),
+                    cu.tus.units(tables.units),
                     TreeKind::Inter,
                     qp,
                 );

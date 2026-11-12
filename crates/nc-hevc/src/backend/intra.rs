@@ -35,8 +35,8 @@ use crate::headers::{LOG2_MIN_CB, LOG2_MIN_TB};
 use crate::predict::{self, ModeCode};
 use crate::scan::ScanKind;
 use crate::syntax::{
-    CuKind, CuRecord, IntraLuma, Item, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits,
-    min_transform_log2, split_transform_flag_present,
+    CuKind, IntraLuma, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits, min_transform_log2,
+    split_transform_flag_present,
 };
 use crate::transform::MAX_COEFFS;
 
@@ -309,14 +309,14 @@ impl HevcBackend {
             },
             tus.as_slice(),
         );
-        self.items.push(Item::Cu(CuRecord {
-            block: *block,
-            kind: CuKind::Intra {
+        self.push_cu(
+            block,
+            CuKind::Intra {
                 luma: choice.luma,
                 chroma: predict::CHROMA_DM,
             },
-            tus,
-        }));
+            tus.as_slice(),
+        );
     }
 
     /// Predict (mode `mode`) and code one intra block of `plane`, `(x, y, n)`

@@ -33,9 +33,7 @@ use crate::headers::{LOG2_CTB, LOG2_MIN_CB, LOG2_MIN_TB, SliceDeblocking};
 use crate::predict::{self, CHROMA_DM, ModeCode};
 use crate::sao::{self, BANDS, ComponentSao, CtbSao, MAX_OFFSET, PictureSao, SaoKind, Signal};
 use crate::scan::ScanKind;
-use crate::syntax::{
-    CuKind, CuRecord, IntraLuma, Item, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits,
-};
+use crate::syntax::{CuKind, IntraLuma, MAX_TUS, PlaneResidual, TransformUnit, TransformUnits};
 
 /// `max_transform_hierarchy_depth_inter` / `_intra` of stress streams: the
 /// largest the subset decodes (TUs down to 8x8 in a 32x32 CU, 16 per CU at
@@ -336,11 +334,7 @@ impl HevcBackend {
         } else {
             IntraLuma::Whole(codes[0])
         };
-        self.items.push(Item::Cu(CuRecord {
-            block: *block,
-            kind: CuKind::Intra { luma, chroma },
-            tus,
-        }));
+        self.push_cu(block, CuKind::Intra { luma, chroma }, tus.as_slice());
     }
 
     /// Predict and code one intra block of `plane` (`(x, y, n)` in plane
@@ -457,11 +451,7 @@ impl HevcBackend {
             },
             tus.as_slice(),
         );
-        self.items.push(Item::Cu(CuRecord {
-            block: *block,
-            kind,
-            tus,
-        }));
+        self.push_cu(block, kind, tus.as_slice());
     }
 
     /// Drop a coded block's residual at random: the reconstruction becomes
