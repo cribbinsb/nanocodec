@@ -21,6 +21,8 @@ pub(super) struct SliceDecoder<'a> {
     pub planes: Planes<'a>,
     /// Deblocking control of the picture's slices so far.
     pub slices: &'a [SliceFilter],
+    /// `MbState::slice` of the picture's first slice.
+    pub first_slice: u32,
     /// Filters macroblock rows a row behind decoding.
     pub deblocker: &'a mut RowDeblocker,
     pub mbs: &'a mut [MbState],
@@ -48,7 +50,7 @@ impl SliceDecoder<'_> {
         if addr >= self.mbs.len() {
             return Err(DecodeError::Malformed("slice runs past the picture"));
         }
-        if self.mbs[addr].slice != 0 {
+        if self.mbs[addr].slice >= self.first_slice {
             return Err(DecodeError::Malformed("macroblock decoded twice"));
         }
         // Decoded in place: every neighbour precedes `addr`.
@@ -87,6 +89,7 @@ impl SliceDecoder<'_> {
                 dsp: self.recon.dsp,
                 mbs: self.mbs,
                 width_mbs: self.width_mbs,
+                first_slice: self.first_slice,
                 slices: self.slices,
                 monochrome: self.recon.monochrome,
             };

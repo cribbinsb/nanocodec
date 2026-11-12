@@ -123,7 +123,9 @@ struct CurrentPicture {
     poc: FramePoc,
     id: u32,
     picture: Picture,
-    /// Deblocking control of each slice, by `MbState::slice - 1`.
+    /// Serial number (`MbState::slice`) of the picture's first slice.
+    first_slice: u32,
+    /// Deblocking control of each slice, by `MbState::slice - first_slice`.
     slices: Vec<SliceFilter>,
     /// The macroblock rows filtered so far.
     deblocker: RowDeblocker,
@@ -177,8 +179,11 @@ pub struct Decoder {
     pool: PicturePool,
     poc: PocState,
     current: Option<CurrentPicture>,
-    /// Per-macroblock state of the current picture (reused).
+    /// Per-macroblock state of the current picture (reused, not reset:
+    /// see `MbState::slice`).
     mbs: Vec<MbState>,
+    /// Serial number of the last slice started.
+    slice_serial: u32,
     residual: Box<Residual>,
     extra: Box<MbExtra>,
     dsp: Dsp,
@@ -213,6 +218,7 @@ impl Decoder {
             poc: PocState::default(),
             current: None,
             mbs: Vec::new(),
+            slice_serial: 0,
             residual: Box::new(Residual::new()),
             extra: Box::new(MbExtra::new()),
             dsp,
@@ -424,8 +430,16 @@ impl Decoder {
                 picture.plane_mut(plane).view_mut().fill(MONOCHROME_CHROMA);
             }
         }
-        self.mbs.clear();
-        self.mbs.resize(sps.mbs(), MbState::EMPTY);
+        // A picture has at most one slice per macroblock: reset the states
+        // (and the serials) only for a new size or before serials could
+        // wrap. Otherwise a 2 MB rewrite per 1080p picture, which also
+        // evicted the reference blocks from the caches.
+        let picture_slices = u32::try_from(sps.mbs()).unwrap_or(u32::MAX);
+        if self.mbs.len() != sps.mbs() || self.slice_serial > u32::MAX - picture_slices {
+            self.mbs.clear();
+            self.mbs.resize(sps.mbs(), MbState::EMPTY);
+            self.slice_serial = 0;
+        }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.current = Some(CurrentPicture {
@@ -434,6 +448,7 @@ impl Decoder {
             poc,
             id,
             picture,
+            first_slice: self.slice_serial + 1,
             slices: Vec::new(),
             deblocker: RowDeblocker::default(),
             decoded: 0,
@@ -450,11 +465,16 @@ impl Decoder {
     ) -> Result<()> {
         let current = self.current.as_mut().expect("picture in progress");
         let sps = current.sps.clone();
-        current.slices.push(SliceFilter {
-            control: header.deblock,
-            chroma_qp_offset: pps.chroma_qp_offset,
-        });
-        let slice_no = current.slices.len() as u32;
+        current
+            .slices
+            .push(SliceFilter::new(header.deblock, pps.chroma_qp_offset));
+        // Within the picture's budget (`start_picture`) unless the stream
+        // has more slices than macroblocks.
+        if current.slices.len() > current.sps.mbs() {
+            return Err(DecodeError::Malformed("more slices than macroblocks"));
+        }
+        self.slice_serial += 1;
+        let slice_no = self.slice_serial;
         let refs = match header.slice_type {
             SliceType::P => self.dpb.ref_list(
                 header.frame_num,
@@ -502,6 +522,7 @@ impl Decoder {
             recon,
             planes: planes(&mut current.picture),
             slices: &current.slices,
+            first_slice: current.first_slice,
             deblocker: &mut current.deblocker,
             mbs: &mut self.mbs,
             width_mbs: sps.width_mbs,
@@ -534,6 +555,7 @@ impl Decoder {
             poc,
             id,
             mut picture,
+            first_slice,
             slices,
             mut deblocker,
             ..
@@ -542,6 +564,7 @@ impl Decoder {
             dsp: &self.dsp,
             mbs: &self.mbs,
             width_mbs: sps.width_mbs,
+            first_slice,
             slices: &slices,
             monochrome: sps.monochrome,
         };

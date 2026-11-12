@@ -28,16 +28,36 @@ const CHROMA_EDGE_MASK: u8 = 0b0101;
 const MV_THRESHOLD: i32 = 4;
 /// Largest `indexA` / `indexB` (eqs. 8-461, 8-462).
 const MAX_INDEX: i32 = 51;
+/// QPs (luma and chroma) 0..=51, and so their averages.
+const QP_COUNT: usize = 52;
 /// `bS` of macroblock edges and internal edges next to intra samples.
 const BS_INTRA_MB_EDGE: u8 = 4;
 const BS_INTRA: u8 = 3;
 const BS_COEFFICIENTS: u8 = 2;
 
 /// The deblocking parameters of one slice.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct SliceFilter {
     pub control: DeblockControl,
     pub chroma_qp_offset: [i8; 2],
+    /// The thresholds at each average QP, under `control`'s offsets.
+    thresholds: [Thresholds; QP_COUNT],
+}
+
+impl SliceFilter {
+    pub fn new(control: DeblockControl, chroma_qp_offset: [i8; 2]) -> Self {
+        Self {
+            control,
+            chroma_qp_offset,
+            thresholds: core::array::from_fn(|average| Thresholds::at_average(average, control)),
+        }
+    }
+
+    /// The thresholds of an edge between QPs `qp_p` and `qp_q` (eq.
+    /// 8-460: their rounded average), by table.
+    fn thresholds(&self, qp_p: u8, qp_q: u8) -> Thresholds {
+        self.thresholds[(usize::from(qp_p) + usize::from(qp_q) + 1) >> 1]
+    }
 }
 
 /// Boundary strengths of one macroblock: per direction (vertical edges,
@@ -53,9 +73,9 @@ struct Thresholds {
 }
 
 impl Thresholds {
-    /// The thresholds at the average of `qp_p` and `qp_q` (eqs. 8-460..8-462).
-    fn at(qp_p: u8, qp_q: u8, control: DeblockControl) -> Self {
-        let average = (i32::from(qp_p) + i32::from(qp_q) + 1) >> 1;
+    /// The thresholds at the average QP `average` (eqs. 8-461, 8-462).
+    fn at_average(average: usize, control: DeblockControl) -> Self {
+        let average = average as i32;
         let index =
             |offset_div2: i8| (average + 2 * i32::from(offset_div2)).clamp(0, MAX_INDEX) as usize;
         let index_a = index(control.alpha_offset_div2);
@@ -119,6 +139,8 @@ pub(super) struct DeblockContext<'a> {
     pub dsp: &'a Dsp,
     pub mbs: &'a [MbState],
     pub width_mbs: usize,
+    /// `MbState::slice` of `slices[0]`.
+    pub first_slice: u32,
     pub slices: &'a [SliceFilter],
     pub monochrome: bool,
 }
@@ -129,6 +151,7 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
         dsp,
         mbs,
         width_mbs,
+        first_slice,
         slices,
         monochrome,
     } = *ctx;
@@ -137,18 +160,18 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
     }
     let [luma, cb, cr] = planes;
     for addr in rows.start * width_mbs..rows.end * width_mbs {
-        let Some(bs) = strengths(mbs, width_mbs, slices, addr) else {
+        let Some(bs) = strengths(mbs, width_mbs, (first_slice, slices), addr) else {
             continue;
         };
         let mb = &mbs[addr];
-        let filter = slices[mb.slice as usize - 1];
+        let filter = &slices[(mb.slice - first_slice) as usize];
         let (mx, my) = (addr % width_mbs, addr / width_mbs);
         let neighbours = [addr.wrapping_sub(1), addr.wrapping_sub(width_mbs)];
         for (dir, (edges, &neighbour)) in bs.iter().zip(&neighbours).enumerate() {
             let vertical = dir == 0;
             // Luma: edge 0 averages with the neighbour, the internal
             // edges use the macroblock's own QP.
-            let internal = Thresholds::at(filter_qp(mb), filter_qp(mb), filter.control);
+            let internal = filter.thresholds(filter_qp(mb), filter_qp(mb));
             // The edges with a strength, as a mask walked bit by bit: one
             // loop exit to predict instead of a branch per edge.
             let filtered = edges.iter().enumerate().fold(0u8, |mask, (edge, bs)| {
@@ -160,7 +183,7 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
                 remaining &= remaining - 1;
                 let edge_bs = edges[edge];
                 let t = if edge == 0 {
-                    Thresholds::at(filter_qp(&mbs[neighbour]), filter_qp(mb), filter.control)
+                    filter.thresholds(filter_qp(&mbs[neighbour]), filter_qp(mb))
                 } else {
                     internal
                 };
@@ -197,10 +220,9 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
                     // exists) reads the neighbour's QP, edge 1 the
                     // macroblock's own: selected, not branched on.
                     let p = [mbs.get(neighbour).unwrap_or(mb), mb][chroma_edge];
-                    let t = Thresholds::at(
+                    let t = filter.thresholds(
                         chroma_qp(filter_qp(p), offset),
                         chroma_qp(filter_qp(mb), offset),
-                        filter.control,
                     );
                     let along = chroma_edge * 4;
                     let pos = if vertical {
@@ -232,11 +254,11 @@ fn filter_qp(mb: &MbState) -> u8 {
 fn strengths(
     mbs: &[MbState],
     width_mbs: usize,
-    slices: &[SliceFilter],
+    (first_slice, slices): (u32, &[SliceFilter]),
     addr: usize,
 ) -> Option<Strengths> {
     let mb = &mbs[addr];
-    let control = slices[mb.slice as usize - 1].control;
+    let control = slices[(mb.slice - first_slice) as usize].control;
     if !control.filters() {
         return None;
     }

@@ -81,7 +81,10 @@ pub(super) enum MbKind {
 /// The state of one decoded macroblock.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MbState {
-    /// 1 + the index of its slice in the picture; 0 before it is decoded.
+    /// Serial number of its slice: decoder-wide and increasing, so a
+    /// macroblock is decoded in the current picture when this is at least
+    /// the picture's first serial (stale states of earlier pictures need no
+    /// reset); 0 never decoded.
     pub slice: u32,
     pub kind: MbKind,
     pub transform_8x8: bool,
