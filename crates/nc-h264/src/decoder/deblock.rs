@@ -22,6 +22,8 @@ use super::mbstate::{MbKind, MbState};
 use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DeblockControl};
 use crate::tables::{DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0, chroma_qp};
 
+/// The luma edges (bits 0 and 2) that 4:2:0 chroma edges lie on.
+const CHROMA_EDGE_MASK: u8 = 0b0101;
 /// Vector difference (quarter samples) from which `bS` is 1 (§8.7.2.1).
 const MV_THRESHOLD: i32 = 4;
 /// Largest `indexA` / `indexB` (eqs. 8-461, 8-462).
@@ -64,12 +66,11 @@ impl Thresholds {
         }
     }
 
-    /// `tC0` of each segment's bS (unused for 0 and 4).
+    /// `tC0` of each segment's bS (unused for 0 and 4): a lookup by bS,
+    /// not a branch per segment.
     fn tc0s(self, bs: [u8; 4]) -> [u8; 4] {
-        bs.map(|b| match b {
-            1..=3 => self.tc0[usize::from(b) - 1],
-            _ => 0,
-        })
+        let by_bs = [0, self.tc0[0], self.tc0[1], self.tc0[2], 0];
+        bs.map(|b| by_bs[usize::from(b)])
     }
 }
 
@@ -148,10 +149,16 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
             // Luma: edge 0 averages with the neighbour, the internal
             // edges use the macroblock's own QP.
             let internal = Thresholds::at(filter_qp(mb), filter_qp(mb), filter.control);
-            for (edge, &edge_bs) in edges.iter().enumerate() {
-                if edge_bs == [0; 4] {
-                    continue;
-                }
+            // The edges with a strength, as a mask walked bit by bit: one
+            // loop exit to predict instead of a branch per edge.
+            let filtered = edges.iter().enumerate().fold(0u8, |mask, (edge, bs)| {
+                mask | (u8::from(u32::from_ne_bytes(*bs) != 0) << edge)
+            });
+            let mut remaining = filtered;
+            while remaining != 0 {
+                let edge = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                let edge_bs = edges[edge];
                 let t = if edge == 0 {
                     Thresholds::at(filter_qp(&mbs[neighbour]), filter_qp(mb), filter.control)
                 } else {
@@ -179,11 +186,13 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
             // 0 and 2 and take their bS.
             for (comp, plane) in [&mut *cb, &mut *cr].into_iter().enumerate() {
                 let offset = filter.chroma_qp_offset[comp];
-                for chroma_edge in 0..2 {
-                    let edge_bs = edges[2 * chroma_edge];
-                    if edge_bs == [0; 4] {
-                        continue;
-                    }
+                // Chroma edges lie on luma edges 0 and 2.
+                let mut remaining = filtered & CHROMA_EDGE_MASK;
+                while remaining != 0 {
+                    let luma_edge = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    let chroma_edge = luma_edge / 2;
+                    let edge_bs = edges[luma_edge];
                     let p = if chroma_edge == 0 {
                         &mbs[neighbour]
                     } else {
