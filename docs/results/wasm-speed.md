@@ -412,3 +412,26 @@ Jetson Orin Nano (Cortex-A78AE, NEON; core 3 under `jetson-timed.sh`, best of 3,
 | crowd 720p 600k (ours) | 3.73 | 2.72 | 3.16 | 1.18x | 1.37x |
 | crowd 1080p 3M (ours) | 13.5 | 10.6 | 11.4 | 1.18x | 1.27x |
 | crowd 1080p 3M (vpxenc) | 14.1 | 11.6 | 12.4 | 1.14x | 1.21x |
+
+### Round 2 (2026-11-12, vp9-dec-speed2)
+
+After a74d5cb8 (libvpx eob-class inverse + add, sliding AVX2 vertical MC, no per-frame zeroing)
+and its follow-up "deblocking views per plane row, recycled deblocking units, inline intra stores".
+CPU time (user + sys, `getrusage`) of one decode, best of 5 (Jetson) or 5 (x86, core 14 under
+`host-timed.sh`, machine load ~40 elsewhere, so x86 ratios carry a few percent of noise);
+"before" is this work's base 11fcb4e3 on the Jetson and the older 461ae318 on x86.
+Script: `~/nanocodec-data/work/vp9-dec-speed2/tools/cputime.py`.
+
+| Stream | Jetson before / ffmpeg | Jetson after / ffmpeg | x86 after / ffmpeg |
+|---|---:|---:|---:|
+| crowd 720p 600k (ours) | 1.18x | 1.10x | 1.09x |
+| pan 720p 600k (ours) | 1.17x | 1.12x | 1.09x |
+| static 360p 300k (ours) | 1.23x | 1.13x | 1.00x |
+| crowd 1080p 3M (ours) | 1.17x | 1.13x | 1.11x |
+| crowd 1080p 3M (vpxenc) | 1.14x | 1.09x | 1.18x |
+
+Instructions (callgrind, crowd 720p): 2.72G -> 2.41G (libvpx 1.84G); inverse + add 214M -> 75M,
+MC 409M -> 327M. WASM decode-only (relaxed module, node, core 14, ms/frame, previous agent's
+module -> this one): crowd 720p 2.45 -> 2.24, pan 2.87 -> 2.94, static 0.63 -> 0.63, crowd 1080p
+9.39 -> 9.98, vpxenc 1080p 13.4 -> 12.6 (within the loaded host's noise except crowd 720p): the
+gains are AVX2-side; SIMD128 MC is unchanged (see `docs/handoff/wasm-perf.md`, "VP9 MC kernels").

@@ -922,6 +922,19 @@ decoder passes how many coefficient rows can be nonzero (from the token position
 the first pass skips the 8-row groups beyond it, and the second pass adds straight into the
 picture with rounding and an unsigned saturating narrow.
 
+**Round 2 status and next steps (vp9-dec-speed2, 2026-11-12).** Results in
+`docs/results/wasm-speed.md` ("Round 2"): Jetson 1.09-1.13x ffmpeg, x86 ~1.0-1.1x. Remaining gap
+by stage (x86 callgrind crowd 720p, ours / libvpx): loop filter ~0.9G / 0.88G, of which the driver
+(edge keys, runs, `Units::record` per block) ~0.25G against libvpx's ~0.15G masks; residual 0.43G
+(coefficient reading ~0.19G is at parity; ~100 instructions of per-transform-block setup);
+MC 0.33G / ~0.29G with ~250 instructions of per-plane setup per prediction (`predict_inter_block`);
+mode info 0.15G / 0.11G. On the Jetson MC is ~40 % of the vpxenc 1080p decode: the NEON kernel
+is bound by multiply throughput, not loads (two sliding-window variants cut instructions 2-4 %
+but cost 1-3 % cycles, tried twice); a dot-product formulation with libvpx's multi-row transposed
+vertical pass is the remaining NEON lever. Tools: `work/vp9-dec-speed2/tools/` (`identity.sh`
+against vpxdec MD5s, `jet.sh` Jetson build + identity + jperf, `hotinstr.py` per-basic-block
+callgrind costs with disassembly, `cputime.py` CPU time against ffmpeg).
+
 **Interface for the shared itx owner (vp9-dec-speed2, 2026-11-12).** The shared AV1/VP9/AV2
 inverse kernels now belong to the itx agent; VP9 keeps the dispatch and plumbing. The decoder
 calls `Dsp::vp9_inverse_add(log2, (columns, rows), coefficients, (nonzero_rows,
