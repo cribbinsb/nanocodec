@@ -684,27 +684,6 @@ impl I16Pairs for I16x8 {
 }
 
 impl I16x8Shuffles for I16x8 {
-    #[inline(always)]
-    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
-        // SAFETY: `pattern` holds 16 bytes. `swizzle` zeroes the bytes whose
-        // index is out of range.
-        Self(i8x16_swizzle(self.0, unsafe {
-            v128_load(pattern.as_ptr().cast())
-        }))
-    }
-
-    #[inline(always)]
-    fn zip_lo(self, other: Self) -> Self {
-        Self(i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(self.0, other.0))
-    }
-
-    #[inline(always)]
-    fn zip_hi(self, other: Self) -> Self {
-        Self(i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(self.0, other.0))
-    }
-}
-
-impl super::DirectionLanes for I16x8 {
     type Wide = I32x4;
 
     #[inline(always)]
@@ -739,6 +718,25 @@ impl super::DirectionLanes for I16x8 {
             7 => concat_bytes!(self.0, zero, 14),
             _ => zero,
         })
+    }
+
+    #[inline(always)]
+    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
+        // SAFETY: `pattern` holds 16 bytes. `swizzle` zeroes the bytes whose
+        // index is out of range.
+        Self(i8x16_swizzle(self.0, unsafe {
+            v128_load(pattern.as_ptr().cast())
+        }))
+    }
+
+    #[inline(always)]
+    fn zip_lo(self, other: Self) -> Self {
+        Self(i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(self.0, other.0))
+    }
+
+    #[inline(always)]
+    fn zip_hi(self, other: Self) -> Self {
+        Self(i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(self.0, other.0))
     }
 
     #[inline(always)]

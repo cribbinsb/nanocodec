@@ -313,43 +313,41 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     fn blend(self, if_set: Self, if_clear: Self) -> Self;
 }
 
-/// Byte-shuffle pattern entry that yields a zero byte.
+/// Byte-shuffle pattern entry that yields a zero byte (the CDEF direction
+/// search's patterns; AVX2 has its own search).
 #[cfg(any(
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 pub(crate) const ZERO_BYTE: u8 = 0x80;
 
-/// Lane rearrangements on eight 16-bit lanes: byte shuffles and
-/// interleaving two vectors.
+/// Lane rearrangements on eight 16-bit lanes, and a pairwise multiply-add
+/// into four 32-bit lanes: what the CDEF direction search needs.
 pub(crate) trait I16x8Shuffles: I16Lanes {
+    /// Four 32-bit lanes.
+    type Wide: I32Lanes;
+
     /// Byte `i` of the result is byte `pattern[i]` of `self`, or zero where
-    /// `pattern[i]` is `ZERO_BYTE` (0x80; every entry is below 16 or
-    /// that).
+    /// `pattern[i]` is 0x80 (every entry is below 16 or 0x80).
     fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self;
+    /// Lane `i + n` of the result is lane `i` of `self`; lanes below `n`
+    /// are zero (`n <= 8`). For the 128-bit CDEF direction search.
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    fn lanes_up(self, n: usize) -> Self;
+    /// Lane `i` of the result is lane `i + n` of `self`; lanes from `8 − n`
+    /// are zero (`n <= 8`).
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    fn lanes_down(self, n: usize) -> Self;
     /// Lanes `0..4` of `self` and `other`, interleaved: `s0 o0 s1 o1 ..`.
     fn zip_lo(self, other: Self) -> Self;
     /// Lanes `4..8` of `self` and `other`, interleaved.
     fn zip_hi(self, other: Self) -> Self;
-}
-
-/// What the 128-bit CDEF direction search needs beyond
-/// [`I16x8Shuffles`]: lane shifts and a pairwise
-/// multiply-add into four 32-bit lanes. AVX2 has its own search.
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-pub(crate) trait DirectionLanes: I16x8Shuffles {
-    /// Four 32-bit lanes.
-    type Wide: I32Lanes;
-
-    /// Lane `i + n` of the result is lane `i` of `self`; lanes below `n`
-    /// are zero (`n <= 8`).
-    fn lanes_up(self, n: usize) -> Self;
-    /// Lane `i` of the result is lane `i + n` of `self`; lanes from `8 − n`
-    /// are zero (`n <= 8`).
-    fn lanes_down(self, n: usize) -> Self;
     /// `self[2k] * other[2k] + self[2k + 1] * other[2k + 1]` in 32-bit lane
     /// `k` (the products must not overflow their sum).
     fn madd(self, other: Self) -> Self::Wide;
