@@ -56,9 +56,10 @@ Clips: pool_aboda_video11, pool_barscene_pristine, pool_bodycam_antare_antare_te
   backend matches VMAFx at its stored precision; one point checked here showed
   MS-SSIM 2.4e-8 apart and VMAF and PSNR identical.
 - **The 34 low-rung points of `pool_ducks_take_off_pristine`:** scored on the
-  local GPU (VMAFx). The CPU MS-SSIM raises "math domain error" on x265
-  ultrafast's 35 kbps point there: a negative structure term, for which VMAFx
-  returns 0.244. That clip is left out of every point's BD anyway.
+  local GPU (VMAFx). The CPU MS-SSIM then raised "math domain error" on x265
+  ultrafast's 35 kbps point there (a negative structure mean); since 2026-11-12
+  it takes each term's magnitude like VMAFx and gives 0.244345 (VMAFx 0.244345,
+  5.7e-7 apart). That clip is left out of every point's BD anyway.
 - **Caveat:** the held-out clips are the pool's stored high-rate encodes
   (graded clean sources), not raw captures. The H.264 family's smaller-than-
   common shift may partly reflect H.264-coded sources.

@@ -20,7 +20,8 @@ ms_ssim.c, iqa/ssim_tools.c, iqa/convolve.c, iqa/decimate.c, v3.2.1):
     negative covariance on a flat window counts as 0 (libvmaf's fix for
     identical flat regions);
   - the score is the product over scales of mean(c)^beta * mean(s)^gamma,
-    times mean(l)^alpha at the coarsest scale.
+    times mean(l)^alpha at the coarsest scale, each mean taken by magnitude
+    (`_power`).
 
 Only the floating-point summation order differs (float32 SIMD instead of
 double scalar sums): per-frame scores agree with libvmaf within 1e-6
@@ -91,12 +92,25 @@ def ms_ssim(reference: np.ndarray, distorted: np.ndarray) -> float:
     score = 1.0
     for scale in range(SCALES):
         luminance, contrast, structure = _ssim_terms(x, y)
-        # math.pow raises where libvmaf's pow would return NaN (a negative mean).
-        score *= (math.pow(luminance, ALPHAS[scale]) * math.pow(contrast, BETAS[scale])
-                  * math.pow(structure, GAMMAS[scale]))
+        score *= (_power(luminance, ALPHAS[scale]) * _power(contrast, BETAS[scale])
+                  * _power(structure, GAMMAS[scale]))
         if scale + 1 < SCALES:
             x, y = _decimate(x), _decimate(y)
     return score
+
+
+def _power(mean: float, exponent: float) -> float:
+    """|mean| ** exponent, as VMAFx's float_ms_ssim and its CUDA extractor (the
+    default metrics backend) take each scale's term.
+
+    A structure mean can be negative: at a coarse scale of a starved stream the
+    decoded detail anti-correlates with the source (an x265 ultrafast 35 kbps
+    frame: -0.12 at scale 2). Upstream libvmaf's Wang path then multiplies in
+    pow(negative, fractional) = NaN, and math.pow raised; libvmaf's own
+    reduction (the Rouse path) and VMAFx take the magnitude, so both backends
+    agree and the frame keeps a finite score.
+    """
+    return math.pow(abs(mean), exponent)
 
 
 def _decimate(plane: np.ndarray) -> np.ndarray:

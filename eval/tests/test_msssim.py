@@ -91,3 +91,25 @@ def test_sink_reraises_a_scoring_error_at_the_end_of_the_stream(tmp_path):
     sink.consume(bytes(small.frame_size))
     with pytest.raises(ValueError, match="too small"):
         sink.finish()
+
+
+#: Luma 224x224 at (608, 192) of frame 6 of x265 ultrafast at 35 kbps on the
+#: held-out clip pool_ducks_take_off_pristine (2026-11-12 held-out chart): its
+#: structure mean is negative at three scales, which made math.pow raise.
+NEGATIVE_STRUCTURE = Path(__file__).parent / "data" / "msssim_negative_structure.npz"
+#: VMAFx's CUDA float_ms_ssim on that pair (the default metrics backend).
+NEGATIVE_STRUCTURE_GPU_SCORE = 0.32084621079643527
+#: CPU and GPU MS-SSIM must agree within this.
+BACKEND_TOLERANCE = 1e-5
+
+
+def test_a_negative_structure_mean_is_taken_by_magnitude_like_the_gpu_backend():
+    pair = np.load(NEGATIVE_STRUCTURE)
+    x, y = pair["reference"].astype(np.float32), pair["distorted"].astype(np.float32)
+    structures = []
+    for scale in range(msssim.SCALES):
+        structures.append(msssim._ssim_terms(x, y)[2])
+        x, y = msssim._decimate(x), msssim._decimate(y)
+    assert min(structures) < 0
+    score = msssim.ms_ssim(pair["reference"], pair["distorted"])
+    assert score == pytest.approx(NEGATIVE_STRUCTURE_GPU_SCORE, abs=BACKEND_TOLERANCE)
