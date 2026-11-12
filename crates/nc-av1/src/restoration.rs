@@ -183,11 +183,12 @@ impl FrameRestoration {
         self.params
     }
 
-    /// Filter `recon` (after CDEF, the visible `size`) as the decoder
-    /// does, reading `boundaries` (kept after deblocking) across stripe
-    /// edges.
+    /// Filter `recon` (after CDEF, the visible `size`) in place as the
+    /// decoder does, reading `boundaries` (kept after deblocking) across
+    /// stripe edges.
     pub(crate) fn apply(
         &self,
+        dsp: &Dsp,
         recon: &mut Picture,
         boundaries: &[Av1StripeBoundaries; 3],
         size: (usize, usize),
@@ -198,13 +199,7 @@ impl FrameRestoration {
             }
             let units = &self.planes[index];
             let (w, h) = plane_size(plane, size);
-            // The filters read CDEF output around each unit: filter from a copy.
-            let mut cdef = Vec::with_capacity(w * h);
-            for row in visible(recon, plane, size).rows() {
-                cdef.extend_from_slice(&row[..w]);
-            }
-            let cdef = PlaneView::new(&cdef, w, w, h).expect("copy covers its samples");
-            let mut dst = recon
+            let mut view = recon
                 .plane_mut(plane)
                 .region_mut(0, 0, w, h)
                 .expect("picture covers its frame");
@@ -214,7 +209,7 @@ impl FrameRestoration {
                 rows: units.rows,
                 filters: &units.filters,
             }
-            .apply(&cdef, &boundaries[index], subsampled(plane), &mut dst);
+            .apply(dsp, &mut view, &boundaries[index], subsampled(plane));
         }
     }
 
@@ -1014,7 +1009,7 @@ mod tests {
             .expect("noise is worth filtering");
             let boundaries = stripe_boundaries(&recon, size);
             let mut restored = recon.clone();
-            frame.apply(&mut restored, &boundaries, size);
+            frame.apply(&dsp, &mut restored, &boundaries, size);
             for plane in PlaneIndex::ALL {
                 let sse = |p: &Picture| -> u64 {
                     let (a, b) = (visible(&source, plane, size), visible(p, plane, size));

@@ -34,13 +34,13 @@ MS-SSIM detail; J does not improve. Long single-key run (chirla static,
 segment vs off (first segment +0.07 dB Y). Fixed QP 30 f (crowd, bodycam,
 static, q120/q200): Y +0.04..+0.28 dB, chroma mixed, bytes +0..+6.5%.
 
-Cost (callgrind, crowd_mot17_09 720p, 800 kbps, 15 f; Default encode 196M
-Ir/frame, our decode 36M Ir/frame): the cheap config adds +20% encode
-(search ~6%, the rest the still-scalar `Av1LoopRestoration::apply`); the
-full config (7-tap, chroma, size search, refine 1, row step 2) +105%. Our
-decoder +112..128% with today's scalar restoration; dav1d's LR is ~35x
-cheaper than ours (av1-lr-speed's profile, `wasm-perf.md`), so with their
-port it would be a few % native and 1.5-2.3x that in WASM. SVT-AV1 RTC
+Cost (callgrind, crowd_mot17_09 720p, 800 kbps, 15 f, x86; Default encode
+197M Ir/frame, our decode 31M Ir/frame): with av1-lr-speed's SIMD
+restoration kernels the cheap config adds +9.0% encode (search ~6%, filter
+~3%) and +13.2% to our native decode (WASM decode runs 1.5-2.3x native, so
+roughly the same share there); with the earlier scalar filter it was +20% /
++112%. The full config (7-tap, chroma, size search, refine 1, row step 2)
+added +105% encode (scalar filter). SVT-AV1 RTC
 (`svt_aom_get_wn_filter_level_rtc`, `..._sg_filter_level_rtc`) turns
 restoration off entirely, consistent with this result.
 

@@ -798,8 +798,8 @@ nc_encoder::param_group! {
         /// skips the search on those frames. Off: on the 2026-11-12 pool
         /// levels (5-tap luma, chroma, 256 units, row step 4, no refine)
         /// J +0.37% [-0.48, +1.25] at L3 (PSNR-YUV better, VMAF v1 and
-        /// MS-SSIM worse) for +20% encode instructions with today's scalar
-        /// filter (`docs/handoff/av1.md`, loop restoration).
+        /// MS-SSIM worse) for +9% encode and +13% decode instructions
+        /// (`docs/handoff/av1.md`, loop restoration).
         restoration: 0.0, [0.0, 1.0],
             "AV1 loop restoration (§7.17): 1 fits a least-squares Wiener filter per restoration unit after CDEF and codes it where its error saving pays for its bits",
         restoration_luma_taps: 7.0, [3.0, 7.0],
@@ -2373,7 +2373,7 @@ impl Av1Backend {
         ) else {
             return;
         };
-        chosen.apply(recon, boundaries, size);
+        chosen.apply(&self.dsp, recon, boundaries, size);
         let mut references = WienerReferences::default();
         for &(slot, position) in &self.restoration.spans {
             chosen.write_superblock(
