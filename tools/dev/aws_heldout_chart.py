@@ -51,6 +51,7 @@ import io
 import json
 import os
 import shlex
+import statistics
 import subprocess
 import sys
 import time
@@ -62,7 +63,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import say  # noqa: E402
 from nceval.cbr import Bench, Point  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
-from nceval.chart import (chart_families, low_ladder, low_rung_clips,  # noqa: E402
+from nceval.chart import (ANCHOR, chart_families, low_ladder, low_rung_clips,  # noqa: E402
                           quality_points)
 from nceval.clipframes import decode_command  # noqa: E402
 from nceval.clips import Clip, load_clipset  # noqa: E402
@@ -595,18 +596,25 @@ def page(args: argparse.Namespace) -> None:
     held_rank = ranks({n: p.bd_j for n, p in held.items()})
     chart_rank = ranks({n: float(chart[n]["bd_j_pct"]) if n in chart and chart[n]["bd_j_pct"]
                         else None for n in held})
+    before = {n: float(chart[n]["bd_j_pct"]) if n in chart and chart[n]["bd_j_pct"] else None
+              for n in held}
+    gaps = {n: p.bd_j - before[n] for n, p in held.items()
+            if p.bd_j is not None and before[n] is not None and n != ANCHOR}
+    # every BD is against x264 medium, so a clip set on which the anchor does
+    # better moves every gap alike; the overfitting signal is a move apart from it
+    common = statistics.median(gaps.values())
     rows = []
     for name, point in held.items():
-        before = chart.get(name, {}).get("bd_j_pct")
-        before = float(before) if before else None
-        gap = point.bd_j - before if point.bd_j is not None and before is not None else None
+        gap = gaps.get(name)
+        relative = gap - common if gap is not None else None
         moved = (held_rank.get(name, 0) - chart_rank[name]) if name in chart_rank and \
             name in held_rank else None
-        flag = (gap is not None and abs(gap) > FLAG_POINTS) or \
+        flag = (relative is not None and abs(relative) > FLAG_POINTS) or \
             (moved is not None and abs(moved) > FLAG_RANKS)
         rows.append({"family": name, "label": point.label, "ours": int(point.ours),
-                     "bd_j_heldout_pct": fmt(point.bd_j), "bd_j_chart_pct": fmt(before),
-                     "delta_pts": fmt(gap), "rank_heldout": held_rank.get(name, ""),
+                     "bd_j_heldout_pct": fmt(point.bd_j), "bd_j_chart_pct": fmt(before[name]),
+                     "delta_pts": fmt(gap), "delta_vs_median_pts": fmt(relative),
+                     "rank_heldout": held_rank.get(name, ""),
                      "rank_chart": chart_rank.get(name, ""), "rank_move": moved if moved
                      is not None else "", "bd_psnr_heldout_pct": fmt(point.bd_psnr),
                      "bd_vmaf_heldout_pct": fmt(point.bd_vmaf),
@@ -619,7 +627,7 @@ def page(args: argparse.Namespace) -> None:
     writer.writeheader()
     writer.writerows(rows)
     out.with_suffix(".csv").write_text(buffer.getvalue())
-    out.with_suffix(".md").write_text(page_text(rows, clips, quality, args))
+    out.with_suffix(".md").write_text(page_text(rows, clips, quality, args, common))
     print(out.with_suffix(".md").read_text())
 
 
@@ -627,7 +635,14 @@ def fmt(value: float | None) -> str:
     return f"{value:+.2f}" if value is not None else ""
 
 
-def page_text(rows: list[dict], clips: list[Clip], quality, args) -> str:
+def shift_summary(rows: list[dict], ours: bool) -> str:
+    moves = [float(r["delta_vs_median_pts"]) for r in rows
+             if r["ours"] == int(ours) and r["delta_vs_median_pts"]]
+    return (f"median {statistics.median(moves):+.2f} (range {min(moves):+.2f} to "
+            f"{max(moves):+.2f})")
+
+
+def page_text(rows: list[dict], clips: list[Clip], quality, args, common: float) -> str:
     classes: dict[str, int] = {}
     for clip in clips:
         classes[clip.content_class] = classes.get(clip.content_class, 0) + 1
@@ -644,16 +659,23 @@ def page_text(rows: list[dict], clips: list[Clip], quality, args) -> str:
         "in no raw clip set (TRAIN, VAL, TEST, the chart's VAL clips, adv12), one per "
         f"family, {len({c.dataset for c in clips})} datasets; by class "
         + ", ".join(f"{k} {v}" for k, v in sorted(classes.items())) + ".", "",
-        f"Flag: BD-J moved by more than {FLAG_POINTS:g} points or rank by more than "
-        f"{FLAG_RANKS} places. Flagged: "
-        + (", ".join(f"{r['label']} ({r['delta_pts']} pts, rank {r['rank_chart']} -> "
-                     f"{r['rank_heldout']})" for r in flagged) or "none") + ".", "",
-        "| Family | BD-J held-out | BD-J chart | Δ pts | rank held-out | rank chart | "
-        "BD-PSNR | BD-VMAF | clips | flag |",
-        "|---|---|---|---|---|---|---|---|---|---|"]
+        f"Every family's BD-J vs x264 medium moved by a median of {common:+.2f} points: "
+        "on these clips the anchor itself does relatively better, which moves every gap "
+        "alike. The overfitting signal is a move apart from that common shift (\"vs "
+        f"median\"): ours {shift_summary(rows, True)}, the reference encoders "
+        f"{shift_summary(rows, False)}.", "",
+        f"Flag: a move more than {FLAG_POINTS:g} points from the common shift, or a rank "
+        f"move of more than {FLAG_RANKS} places. Flagged: "
+        + (", ".join(f"{r['label']} ({r['delta_vs_median_pts']} pts vs median, rank "
+                     f"{r['rank_chart']} -> {r['rank_heldout']})" for r in flagged)
+           or "none") + ".", "",
+        "| Family | BD-J held-out | BD-J chart | Δ pts | Δ vs median | rank held-out | "
+        "rank chart | BD-PSNR | BD-VMAF | clips | flag |",
+        "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         lines.append(f"| {r['label']} | {r['bd_j_heldout_pct']} | {r['bd_j_chart_pct']} | "
-                     f"{r['delta_pts']} | {r['rank_heldout']} | {r['rank_chart']} | "
+                     f"{r['delta_pts']} | {r['delta_vs_median_pts']} | "
+                     f"{r['rank_heldout']} | {r['rank_chart']} | "
                      f"{r['bd_psnr_heldout_pct']} | {r['bd_vmaf_heldout_pct']} | "
                      f"{r['clips_scored']}/{r['clips']} | {r['flag']} |")
     if quality.excluded:
