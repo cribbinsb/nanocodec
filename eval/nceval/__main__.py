@@ -14,6 +14,7 @@ The individual steps are also available for ad-hoc work:
     python3 -m nceval sanity [--only measure|checks]   (docs/PROCEDURES.md)
     python3 -m nceval remeasure --clipset FILE --encoders a,b --source DB:STRUCTURE
     python3 -m nceval scoreboard   (after each milestone landing)
+    python3 -m nceval gpu-status   (VMAFx scoring servers: memory, load, idle time)
 
 See eval/README.md for the full workflow.
 """
@@ -58,6 +59,12 @@ def _cmd_reference(args) -> int:
     if unknown:
         raise SystemExit(f"unknown step(s) {unknown}; steps are {', '.join(STEPS)}")
     runner.run(steps, args.platform_remote, args.force_speed)
+    return 0
+
+
+def _cmd_gpu_status(args) -> int:
+    from . import gpuserve
+    print(gpuserve.format_status(gpuserve.servers()))
     return 0
 
 
@@ -298,6 +305,9 @@ def _parser() -> argparse.ArgumentParser:
     spd.add_argument("--quantizers", help="explicit 'enc=q:kbps,...' instead of the database")
     spd.add_argument("--json", action="store_true", help="print results as JSON, store nothing")
     spd.set_defaults(handler=_cmd_speed)
+    gpu = sub.add_parser("gpu-status", help="VMAFx scoring servers: state, GPU memory, idle time "
+                         "(nceval.gpuserve)")
+    gpu.set_defaults(handler=_cmd_gpu_status)
     san = sub.add_parser("sanity", help="automatic sanity report (ordering, outliers, tools, "
                                          "decay, harness)")
     san.add_argument("--config", default=str(SANITY_CONFIG))

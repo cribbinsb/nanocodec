@@ -15,6 +15,7 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | 0005 | CLI: raw .yuv read straight into the picture | one host copy per input frame less (user CPU 0.90 → 0.52 s per 300 frames) |
 | 0006 | ADM scale-0 CM launch sized by SM count (2 rows per thread at 720p) | 0.41 → 0.10 ms per frame, exact |
 | 0007 | CAMBI c-values: 2048 items per SM, 8-row chunks | 0.73 → 0.36 ms per frame, exact |
+| 0008 | bounded server: ≤ 6 runs, memory gate, cache trim, drain/retire, status file | pool memory bounded (see "Server pool") |
 
 ## Deployed builds (never rebuild one in place)
 
@@ -23,7 +24,8 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | `ext/vmafx` | upstream 1068c699, unpatched | nothing (kept for comparison) |
 | `ext/vmafx-fix` | + 0001 (branch `nc-fix-init-race`) | default from 90ac3a80 |
 | `ext/vmafx-serve` | + 0001-0004 (detached at 1766d5e) | default from c405d7ec |
-| `ext/vmafx-serve2` | + 0001-0007 (detached at 7633a58) | default from this landing (`VMAFX_DEFAULT`) |
+| `ext/vmafx-serve2` | + 0001-0007 (detached at 7633a58) | default from fddcf433 |
+| `ext/vmafx-serve3` | + 0001-0008 (detached at f649cfa) | default from this landing (`VMAFX_DEFAULT`) |
 | `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
 
 A new build goes into a new directory. Then `VMAFX_DEFAULT` in
@@ -58,6 +60,55 @@ server's input pipe, with no extra copy.
 - **Paths must be absolute.** Arguments must be absolute paths: the server
   does not share the client's working directory. nceval only passes absolute
   paths.
+
+## Server pool: lifecycle, memory, failures (2026-11-12, after two GPU-full incidents)
+
+Two incidents filled the card (32 of 32.6 GB). In both, orphaned or
+long-lived servers of serve / serve2 held 4-6 GB each, because their
+resource cache kept every geometry's buffers for good. Separately, metric
+failures had been turning into silently missing points. The rules now
+(`eval/nceval/gpuserve.py`, patch 0008):
+
+**Pool.** One pool per build per user, `NC_VMAFX_SERVERS` servers (default
+3). Concurrent points beyond what the pool runs at once wait in the
+servers, so no more servers start.
+
+**A server's limits.**
+- At most 6 runs at once.
+- A run starts only while the card has 1.5 GB free. Otherwise it waits (up
+  to 10 min, then fails with exit 87).
+- Unused cached device and pinned buffers are capped at 1 GiB each; past
+  that, all of them go back to the driver.
+- It exits after 60 s idle.
+- Its footprint is ~0.5 GB plus ~0.2 GB per live 720p run (~0.4 GB at
+  1080p), plus the cache cap: at most ~4 GB per server, ≤ 12 GB for the
+  pool.
+
+**Switching builds.** The first point of a process that uses the default
+build drains every server of another build (`vmaf --drain-server`). A
+drained server finishes its runs, refuses new ones (exit 86, "retired: a
+newer VMAFx build is the default") and re-executes into a stub without CUDA
+that keeps the name for 6 h. Old clients therefore fail loudly instead of
+restarting the old server. Builds before 0008 (serve, serve2) ignore the
+drain request: they stop after their idle time, or are killed by hand
+(check `nceval gpu-status` first).
+
+**Loud failures.**
+- Every metric failure is `metrics.MetricFailed`, never a `ProcessFailed`:
+  a failing metric process, an out-of-memory or refused run, a broken
+  report.
+- A failure that shows up as the encoder dying on a broken pipe into the
+  metric is converted too (`point.raise_metric_failure`).
+- Before this, `realuse` counted such a point as the encoder refusing it,
+  and the point went missing without an error. That is what made a block of
+  tuning results inconclusive. The run that wanted the point now fails with
+  the metric's message.
+- Test: `test_a_metric_dying_under_the_encoder_fails_the_point_loudly`.
+
+**Status.** `python3 -m nceval gpu-status` lists every server (any build),
+with its state, runs, waits, done/failed counts, GPU MiB and idle time.
+Each server publishes `/tmp/vmaf-serve-NAME.status`, and logs to
+`/tmp/vmaf-serve-NAME.log`.
 
 ## Results are unchanged
 

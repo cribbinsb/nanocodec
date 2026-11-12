@@ -121,8 +121,12 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
         with gpu_slots(gpu_slot_need(metrics)), \
                 cpu_slots(1 + sum(m.cpu_threads for m in metrics)), \
                 MetricSession(spec, metrics) as session:
-            frames = encode_streamed(command, spec.fmt, [recon_hashes, recon_sha, *session.sinks],
-                                     env=env)
+            try:
+                frames = encode_streamed(command, spec.fmt,
+                                         [recon_hashes, recon_sha, *session.sinks], env=env)
+            except (ProcessFailed, BrokenPipeError) as error:
+                raise_metric_failure(session, error)
+                raise
             measurement = session.result(frames)
     else:
         with cpu_slots(1):
@@ -160,14 +164,28 @@ def score_ungated(command: EncodeCommand, spec: StreamSpec, metrics: list[Metric
 
         with MetricSession(spec, metrics) as session:
             sinks = session.sinks
-            if len(sinks) > 1 or (sinks and not isinstance(sinks[0], ProcessSink)):
-                return session.result(encode_streamed(encode, spec.fmt, sinks, env=env))
-            if not sinks:
-                run_encoder(encode(os.devnull), (), env)
-            else:
-                fd = sinks[0].fileno()
-                run_encoder(encode(f"/dev/fd/{fd}"), (fd,), env, on_start=sinks[0].finish)
+            try:
+                if len(sinks) > 1 or (sinks and not isinstance(sinks[0], ProcessSink)):
+                    return session.result(encode_streamed(encode, spec.fmt, sinks, env=env))
+                if not sinks:
+                    run_encoder(encode(os.devnull), (), env)
+                else:
+                    fd = sinks[0].fileno()
+                    run_encoder(encode(f"/dev/fd/{fd}"), (fd,), env, on_start=sinks[0].finish)
+            except (ProcessFailed, BrokenPipeError) as error:
+                raise_metric_failure(session, error)
+                raise
             return session.result(spec.frames)
+
+
+def raise_metric_failure(session: MetricSession, error: BaseException) -> None:
+    """When the encoder (or the frame fan-out) failed because a metric died
+    under it, raise that as MetricFailed: an encoder failure here is otherwise
+    taken for the encoder refusing the point (nceval.realuse), which would
+    turn a failed metric into a silently missing point."""
+    failure = session.failure_behind(error)
+    if failure is not None:
+        raise failure from error
 
 
 def encode_unscored(command: EncodeCommand, env: dict[str, str] | None) -> None:

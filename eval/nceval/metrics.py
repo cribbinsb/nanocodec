@@ -64,8 +64,9 @@ from pathlib import Path
 from typing import Protocol
 
 from .clipframes import ClipFrames
+from . import gpuserve
 from .config import Paths, find_tool
-from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessSet, ProcessSink, PsnrSink,
+from .framepipe import (PSNR_CAP_DB, FrameSink, ProcessFailed, ProcessSet, ProcessSink, PsnrSink,
                         psnr_from_mse, pump_frames)
 from .msssim import MsSsimSink
 from .slots import gpu_slots
@@ -108,20 +109,14 @@ VMAFX_CUDA_BACKEND = "vmafx-cuda"
 METRICS_BACKENDS = (LIBVMAF_CPU_BACKEND, VMAFX_CUDA_BACKEND)
 DEFAULT_METRICS_BACKEND = VMAFX_CUDA_BACKEND
 #: The VMAFx `vmaf` tool; default: our patched CUDA build under $NC_DATA_ROOT/ext,
-#: VMAFx 1068c699 plus ext/vmafx-patches 0001-0007 (frame-0 fix, MS-SSIM sums
-#: on the GPU, shared scoring server, direct reads, wider ADM/CAMBI launches;
-#: docs/handoff/vmafx-gpu.md). A frozen
-#: build directory: a new build goes into a new one and this default moves.
+#: VMAFx 1068c699 plus ext/vmafx-patches 0001-0008 (frame-0 fix, MS-SSIM sums
+#: on the GPU, scoring servers with a bounded pool, direct reads, wider
+#: ADM/CAMBI launches; docs/handoff/vmafx-gpu.md). A frozen build directory:
+#: a new build goes into a new one and this default moves.
 VMAFX_ENV = "NC_VMAFX"
-VMAFX_DEFAULT = Path("ext/vmafx-serve2/build-cuda/tools/vmaf")
-#: "0" scores each point in its own VMAFx process instead of the shared servers.
+VMAFX_DEFAULT = Path("ext/vmafx-serve3/build-cuda/tools/vmaf")
+#: "0" scores each point in its own VMAFx process instead of the server pool.
 VMAFX_SERVER_ENV = "NC_VMAFX_SERVER"
-#: Scoring server processes per build (NC_VMAFX_SERVERS). Each runs up to 8
-#: points at once in one CUDA context (the server's own cap, which bounds its
-#: device memory at a few GB); several servers spread the driver's
-#: per-context launch lock, the limit of one server (docs/handoff/vmafx-gpu.md).
-VMAFX_SERVERS_ENV = "NC_VMAFX_SERVERS"
-DEFAULT_VMAFX_SERVERS = 4
 _NO_GPU_HINT = (f"see docs/handoff/eval-throughput.md \"GPU VMAF\", or set "
                 f"{METRICS_BACKEND_ENV}={LIBVMAF_CPU_BACKEND} to score on the CPU")
 
@@ -133,37 +128,35 @@ def metrics_backend() -> str:
     return backend
 
 
+class MetricFailed(RuntimeError):
+    """A metric could not score a point: its process failed, its GPU had no
+    memory, or its server refused the run. The point has no measurement and
+    the run that wanted it fails; this is never an encoder's refusal (which
+    nceval.realuse records as a missing point), so it is not a ProcessFailed."""
+
+
 def vmafx_command(paths: Paths) -> list[str]:
     """How to start one VMAFx scoring run, once it has passed
     `_vmafx_self_check` in this process: the tool, by default as a client of
-    the shared scoring server (`vmafx_server_name`)."""
+    a server of its pool (nceval.gpuserve)."""
     tool = Path(os.environ.get(VMAFX_ENV, paths.data_root / VMAFX_DEFAULT))
     if not (tool.is_file() and os.access(tool, os.X_OK)):
         raise FileNotFoundError(f"VMAFx tool not found at {tool} (set {VMAFX_ENV}); {_NO_GPU_HINT}")
     command = [str(tool)]
     if os.environ.get(VMAFX_SERVER_ENV, "1") != "0":
-        servers = int(os.environ.get(VMAFX_SERVERS_ENV, DEFAULT_VMAFX_SERVERS))
-        if servers < 1:
-            raise ValueError(f"{VMAFX_SERVERS_ENV} must be positive")
-        # Any server will do: points spread over them at random.
-        command += ["--via-server", vmafx_server_name(tool, random.randrange(servers))]
+        if VMAFX_ENV not in os.environ:
+            _retire_other_pools(tool)
+        # Any server of the pool will do: points spread over them at random.
+        index = random.randrange(gpuserve.pool_size())
+        command += ["--via-server", gpuserve.server_name(tool, index)]
     _vmafx_self_check(tuple(command), paths.anchors / VMAF_V1_MODEL)
     return command
 
 
-def vmafx_server_name(tool: Path, index: int) -> str:
-    """Scoring server `index` of this build of `tool` for this user.
-
-    `vmaf --via-server NAME` hands its run (arguments and stdin) to the one
-    `vmaf --serve NAME` process, starting it if none listens; the server
-    exits after two idle minutes. All runs then share one CUDA context: no
-    ~1 s context start-up and teardown per point, and the runs' kernels
-    overlap on the GPU instead of time-slicing between per-process contexts
-    (docs/handoff/vmafx-gpu.md). The name follows the binary's identity, so
-    a rebuilt tool never hands its runs to a server of the old build.
-    """
-    stat = tool.resolve().stat()
-    return f"nc-vmafx-{os.getuid()}-{stat.st_dev:x}-{stat.st_ino:x}-{stat.st_mtime_ns:x}-{index}"
+@functools.lru_cache(maxsize=None)
+def _retire_other_pools(tool: Path) -> None:
+    """Once per process: the default build drains the servers of any other."""
+    gpuserve.drain_other_builds(tool)
 
 
 # Self-check input: big enough for every VMAF v1 feature's pyramid.
@@ -196,6 +189,9 @@ def _vmafx_self_check(command: tuple[str, ...], model: Path) -> None:
             raise RuntimeError(f"VMAFx self-check could not run {command[0]}: {error}; "
                                f"{_NO_GPU_HINT}") from error
         if run.returncode != 0 or not report.is_file():
+            if run.returncode == gpuserve.STATUS_RETIRED:
+                raise MetricFailed(f"VMAFx server of {command[0]} is retired: restart on the "
+                                   f"current nceval")
             tail = run.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
             raise RuntimeError(f"VMAFx self-check failed (exit {run.returncode}: {tail[0]}); "
                                f"{_NO_GPU_HINT}")
@@ -684,6 +680,19 @@ def gpu_slot_need(components: list[MetricComponent]) -> int:
     return int(any(component.uses_gpu for component in components))
 
 
+#: How long a metric process that broke its input pipe may take to exit.
+BROKEN_PIPE_WAIT_SECONDS = 30
+
+
+def _is_broken_pipe(error: BaseException) -> bool:
+    """Whether `error` is a frame producer's failure to write into a closed
+    pipe (Python's BrokenPipeError, or a process that died of it)."""
+    if isinstance(error, BrokenPipeError):
+        return True
+    text = str(error)
+    return "Broken pipe" in text or "os error 32" in text or "failed (-13)" in text
+
+
 class MetricSession:
     """Scores one stream of distorted frames with a set of metric components.
 
@@ -731,11 +740,26 @@ class MetricSession:
     def gpu_slots(self) -> int:
         return gpu_slot_need(self._components)
 
+    def failure_behind(self, error: BaseException) -> MetricFailed | None:
+        """The metric failure that caused `error` (the producer of the frames
+        failing on a broken pipe into a metric process), or None when the
+        producer failed on its own."""
+        if not _is_broken_pipe(error):
+            return None
+        try:
+            self._processes.wait_all(BROKEN_PIPE_WAIT_SECONDS)
+        except ProcessFailed as failure:
+            return MetricFailed(f"metric failed: {failure}")
+        return MetricFailed(f"a metric process stopped reading its frames: {error}")
+
     def result(self, frames_streamed: int) -> Measurement:
         """Wait for the helpers and combine every component's Measurement."""
         if frames_streamed != self._spec.frames:
             raise ValueError(f"streamed {frames_streamed} frames, expected {self._spec.frames}")
-        self._processes.wait_all(METRIC_TIMEOUT_SECONDS)
+        try:
+            self._processes.wait_all(METRIC_TIMEOUT_SECONDS)
+        except ProcessFailed as failure:
+            raise MetricFailed(f"metric failed: {failure}") from failure
         measurement = combine([c.measurement(self._processes) for c in self._components])
         # Point sets start with PSNR, which has a row for every frame.
         whole = bool(self._components) and isinstance(self._components[0], PsnrMetric)

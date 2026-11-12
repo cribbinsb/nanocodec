@@ -3,6 +3,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nceval import metrics, fingerprint, report, tune
+from nceval import gpuserve, metrics, fingerprint, report, tune
 from nceval.clips import Clip, ClipSet
 from nceval.config import Paths
 from nceval.framestats import FrameInfo
@@ -280,19 +281,63 @@ def test_vmafx_backend_scores_v1_and_ms_ssim_in_one_gpu_process(tmp_path, monkey
 def test_vmafx_runs_go_to_a_scoring_server_of_this_build(tmp_path, monkeypatch):
     paths, _ = model_paths(tmp_path)
     vmafx = fake_vmafx(tmp_path, monkeypatch)
-    monkeypatch.setenv(metrics.VMAFX_SERVERS_ENV, '3')
+    monkeypatch.setenv(gpuserve.POOL_SIZE_ENV, '3')
     names = set()
     for _ in range(60):
         command = metrics.vmafx_command(paths)
         assert command[:2] == [str(vmafx), '--via-server']
         names.add(command[2])
-    assert names == {metrics.vmafx_server_name(vmafx, i) for i in range(3)}
+    assert names == {gpuserve.server_name(vmafx, i) for i in range(3)}
     # A rebuilt tool never reaches a server of the old build.
     stat = vmafx.stat()
     os.utime(vmafx, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1))
-    assert metrics.vmafx_server_name(vmafx, 0) not in names
+    assert gpuserve.server_name(vmafx, 0) not in names
     monkeypatch.setenv(metrics.VMAFX_SERVER_ENV, '0')
     assert metrics.vmafx_command(paths) == [str(vmafx)]
+
+
+def test_a_metric_dying_under_the_encoder_fails_the_point_loudly(tmp_path):
+    """A VMAFx server that dies mid-run (OOM, crash) breaks the pipe the
+    encoder writes its reconstruction into. That must surface as
+    MetricFailed, not as the encoder failing (which nceval.realuse records
+    as a refused, i.e. silently missing, point)."""
+    from nceval import point
+    from nceval.framepipe import ProcessFailed
+    fmt = YuvFormat(64, 64)
+    spec = metrics.StreamSpec(tmp_path / 'clip.yuv', fmt, 50, 30, None)
+    dying = tmp_path / 'dying-metric'
+    dying.write_text('#!/bin/sh\nhead -c 100 > /dev/null\necho "server ended during the job" >&2\n'
+                     'exit 1\n')
+    dying.chmod(0o755)
+
+    class DyingMetric:
+        cpu_threads = 0
+        uses_gpu = False
+
+        def start(self, processes, scratch):
+            return [metrics.ProcessSink(processes.spawn([str(dying)], 'vmafx',
+                                                        stdin=subprocess.PIPE))]
+
+        def measurement(self, processes):
+            raise AssertionError('never reached')
+
+    writer = tmp_path / 'encoder.py'
+    writer.write_text('import sys\nout = open(sys.argv[1], "wb", buffering=0)\n'
+                      f'for _ in range(50): out.write(bytes({fmt.frame_size}))\n')
+    with pytest.raises(metrics.MetricFailed, match='server ended during the job'):
+        point.score_ungated(lambda recon: [sys.executable, str(writer), recon], spec,
+                            [DyingMetric()], None)
+    # An encoder that fails on its own stays an encoder failure.
+    failing = tmp_path / 'refusing.py'
+    failing.write_text('import sys\nsys.exit("unsupported configuration")\n')
+
+    class QuietMetric(DyingMetric):
+        def start(self, processes, scratch):
+            return [metrics.ProcessSink(processes.spawn(['cat'], 'vmafx', stdin=subprocess.PIPE,
+                                                        stdout=subprocess.DEVNULL))]
+    with pytest.raises(ProcessFailed, match='unsupported configuration'):
+        point.score_ungated(lambda recon: [sys.executable, str(failing), recon], spec,
+                            [QuietMetric()], None)
 
 
 def test_vmafx_report_must_be_cuda_complete_and_finite(tmp_path, monkeypatch):
