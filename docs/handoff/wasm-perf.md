@@ -1248,3 +1248,14 @@ kernel probe including common harness overhead, not whole-decoder speed.
 Source and logs: `work/decoder-mc/wide-probe.rs`, `wide-scalar.callgrind`,
 `wide-avx2.callgrind` under nanocodec-data. The preceding all-ISA and golden
 validation remains the correctness evidence; no decoder caller was changed.
+
+The NEON HEVC inverse/add regression above is resolved by retaining the
+existing bounded inverse plus an eight-pixel reconstruction step for 16/32,
+while keeping the shared public API and DC shortcut. A locked Jetson rerun
+measures picture-stride 16x16 low4/low8/full at 499/623/1020 ns versus
+501/637/1016 ns split; 32x32 at 1876/2293/6139 versus 1937/2323/6194 ns.
+The 0.4% dense-16 difference is within timing noise; the material regression
+is removed. Combined NEON correctness passes 1,034,557 cases at 20 iterations,
+including new VP9 line/average and wide AV1 cases. Evidence:
+`work/decoder-kernels/ready-final-neon-bench.log` and the Jetson
+`work/decoder-kernels-astra/ready-final-check.log`.
