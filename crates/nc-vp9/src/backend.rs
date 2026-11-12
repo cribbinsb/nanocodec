@@ -480,6 +480,15 @@ impl CodecBackend for Vp9Backend {
     /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. vp9-fast keeps
     /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Tuned jointly (eval/nceval/tune_pool.py, study
+        // vp9-default-eq2-2026-11-11, equal x86 CPU): planner lambda 2 ->
+        // 3.16 (fewer splits). Study clips J -1.97%, L3 of the study's draw
+        // -0.87% [-1.31, -0.43] (overfit gap +1.09); re-checked at head
+        // cd9ea802 on the study's rotation: disjoint L3 (79 clips,
+        // single-point) J -0.74% [-1.18, -0.30], L2 (ladder) -1.21% [-1.58,
+        // -0.83], no guard. CPU x86 -1.5%, Jetson cycles -1.1%. vp9-fast pins
+        // the previous value.
+        ("planner.lambda_scale", 3.162_5),
         // Start-up QP cadence (period 8, base frames 4 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,

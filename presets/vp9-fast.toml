@@ -44,3 +44,6 @@ vp9.intra_mode_estimate = 0
 # QP cadence 1.4x the engine's (the Default takes 1.2; 2026-11-11): J_real
 # (k 0.6) vs 1, TRAIN -1.9%, VAL -1.7%, no guard.
 rate.cadence_scale = 1.4
+# The Default's jointly tuned planner lambda (2026-11-12) is not screened for
+# this preset: it keeps the previous value.
+planner.lambda_scale = 2
