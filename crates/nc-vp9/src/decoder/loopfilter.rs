@@ -177,47 +177,64 @@ impl Units {
             }
             return;
         }
-        for row in rows.clone() {
+        // Vertical edges vary only along the block's columns and
+        // horizontal ones only along its rows: decide each line once.
+        let mut vertical = [[EdgeCode::default(); 2]; SB_MI];
+        for (code, col) in vertical.iter_mut().zip(cols.clone()) {
+            let block_left = block.sub8x8 || col == cols.start;
+            *code = Self::line_codes(block, col, col == self.cols - 1, block_left);
+        }
+        let mut horizontal = [[EdgeCode::default(); 2]; SB_MI];
+        for (code, row) in horizontal.iter_mut().zip(rows.clone()) {
             let block_top = block.sub8x8 || row == rows.start;
-            for col in cols.clone() {
-                let block_left = block.sub8x8 || col == cols.start;
-                self.cells[row * self.cols + col] =
-                    self.unit(block, (row, col), (block_top, block_left));
+            *code = Self::line_codes(block, row, row == self.rows - 1, block_top);
+        }
+        for (row, horizontal) in rows.zip(horizontal) {
+            let start = row * self.cols;
+            for ((cell, col), vertical) in self.cells[start + cols.start..start + cols.end]
+                .iter_mut()
+                .zip(cols.clone())
+                .zip(vertical)
+            {
+                // `mask_4x4_int` follows the column border; the horizontal
+                // pass also drops it on the last chroma row.
+                let mut chroma_horizontal = horizontal[1];
+                if col == self.cols - 1 {
+                    chroma_horizontal.0 &= !EdgeCode::INTERNAL;
+                }
+                let mut codes = [EdgeCode::default(); CODES];
+                codes[code_index(false, true)] = vertical[0];
+                codes[code_index(false, false)] = horizontal[0];
+                codes[code_index(true, true)] = vertical[1];
+                codes[code_index(true, false)] = chroma_horizontal;
+                *cell = Unit {
+                    level: block.level,
+                    codes,
+                };
             }
         }
     }
 
-    /// The codes of the unit at `(row, col)` of a block.
-    fn unit(
-        &self,
-        block: &BlockEdges,
-        (row, col): (usize, usize),
-        (block_top, block_left): (bool, bool),
-    ) -> Unit {
-        let mut codes = [EdgeCode::default(); CODES];
-        // 4:2:0 chroma reads the units at even positions only.
-        let chroma_unit = row % 2 == 0 && col % 2 == 0;
-        for chroma in [false, true].into_iter().take(1 + usize::from(chroma_unit)) {
+    /// The luma and chroma codes of a block's edges at unit `index` (a
+    /// column for vertical edges, a row for horizontal ones): `last` if
+    /// it is the frame's last unit, `block_edge` if it starts the block.
+    /// The chroma code applies at even units (4:2:0 chroma reads only
+    /// those).
+    fn line_codes(block: &BlockEdges, index: usize, last: bool, block_edge: bool) -> [EdgeCode; 2] {
+        [false, true].map(|chroma| {
             let ss = usize::from(chroma);
             let tx = if chroma { block.uv_tx } else { block.tx };
-            let border_col = chroma && col == self.cols - 1;
-            let border_row = chroma && row == self.rows - 1;
+            let border = chroma && last;
             // Position in plane 8x8 units within the superblock.
-            let (index_x, index_y) = ((col % SB_MI) >> ss, (row % SB_MI) >> ss);
-            let (edge_v, internal_v) =
-                unit_edges(block.skip_inter, tx, index_x, block_left, border_col);
-            let (edge_h, _) = unit_edges(block.skip_inter, tx, index_y, block_top, border_row);
-            // `mask_4x4_int` follows the column border; the horizontal
-            // pass also drops it on the last chroma row.
-            let internal_v = internal_v && !border_col;
-            let internal_h = internal_v && !border_row;
-            codes[code_index(chroma, true)] = EdgeCode::new(edge_v, internal_v);
-            codes[code_index(chroma, false)] = EdgeCode::new(edge_h, internal_h);
-        }
-        Unit {
-            level: block.level,
-            codes,
-        }
+            let (edge, internal) = unit_edges(
+                block.skip_inter,
+                tx,
+                (index % SB_MI) >> ss,
+                block_edge,
+                border,
+            );
+            EdgeCode::new(edge, internal && !border)
+        })
     }
 
     fn at(&self, row: usize, col: usize) -> &Unit {
