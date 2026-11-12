@@ -110,4 +110,14 @@ Checks run: L1 pool screens only (L2/L3 skipped: the bundles are moves
 along the speed line; the chart is the placement), long GOP,
 static_recovery, identity of every shipped preset (levers off).
 
-CHART_PLACEHOLDER
+## Status (paused 2026-11-12, coordinator: decoder speed first)
+
+Landed: 9f212c25 (levers, exact speedups, both presets, all wiring).
+Not done: the chart refresh. `bd-vs-speed-builds.json` registers both
+families at 9f212c25 (this WIP commit); the run was stopped in its
+`measure` step (Jetson build interrupted too). Next: from this worktree,
+`python3 tools/dev/chart_refresh.py 9f212c25 --families
+nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest` (log
+`work/vp9-faster/chart1.log`), fill the chart point here, land docs/results.
+After that: the structural VP9 block-path work in the verdict below (rate
+estimate for residual RD, per-transform-block passes) to reach 1.5x / 3x.
