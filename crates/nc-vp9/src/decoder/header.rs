@@ -551,28 +551,19 @@ pub(super) struct CompressedHeader {
     pub comp_var_ref: [RefFrame; 2],
 }
 
-fn read_literal(reader: &mut BoolReader<'_>, bits: u32) -> Result<u32> {
-    let mut value = 0;
-    for _ in 0..bits {
-        value = (value << 1) | u32::from(reader.read(128)?);
+fn update_all(reader: &mut BoolReader<'_>, probs: &mut [u8]) {
+    for prob in probs {
+        read_update(reader, prob);
     }
-    Ok(value)
-}
-
-fn update_all(reader: &mut BoolReader<'_>, probs: &mut [u8]) -> Result<()> {
-    probs
-        .iter_mut()
-        .try_for_each(|prob| read_update(reader, prob))
 }
 
 /// `update_mv_probs`.
-fn update_mv(reader: &mut BoolReader<'_>, probs: &mut [u8]) -> Result<()> {
+fn update_mv(reader: &mut BoolReader<'_>, probs: &mut [u8]) {
     for prob in probs {
-        if reader.read(MV_UPDATE_PROB)? {
-            *prob = ((read_literal(reader, MV_PROB_BITS)? << 1) | 1) as u8;
+        if reader.read(MV_UPDATE_PROB) {
+            *prob = ((reader.read_literal(MV_PROB_BITS) << 1) | 1) as u8;
         }
     }
-    Ok(())
 }
 
 /// Parse the compressed header, applying its forward updates to `fc`
@@ -586,9 +577,9 @@ pub(super) fn read_compressed(
     let tx_mode = if header.quantizer.lossless() {
         TxMode::Only4x4
     } else {
-        let mut mode = read_literal(&mut reader, 2)?;
+        let mut mode = reader.read_literal(2);
         if mode == TxMode::Allow32x32 as u32 {
-            mode += read_literal(&mut reader, 1)?;
+            mode += reader.read_literal(1);
         }
         [
             TxMode::Only4x4,
@@ -600,31 +591,31 @@ pub(super) fn read_compressed(
     };
     if tx_mode == TxMode::Select {
         for probs in &mut fc.tx8 {
-            update_all(&mut reader, probs)?;
+            update_all(&mut reader, probs);
         }
         for probs in &mut fc.tx16 {
-            update_all(&mut reader, probs)?;
+            update_all(&mut reader, probs);
         }
         for probs in &mut fc.tx32 {
-            update_all(&mut reader, probs)?;
+            update_all(&mut reader, probs);
         }
     }
     // `read_coef_probs`: up to the largest transform the mode allows.
     for table in fc.coef.iter_mut().take(tx_mode.largest() as usize + 1) {
-        if read_literal(&mut reader, 1)? != 0 {
+        if reader.read_literal(1) != 0 {
             for planes in table.iter_mut() {
                 for references in planes.iter_mut() {
                     for (band, contexts) in references.iter_mut().enumerate() {
                         let count = if band == 0 { 3 } else { 6 };
                         for probs in contexts.iter_mut().take(count) {
-                            update_all(&mut reader, probs)?;
+                            update_all(&mut reader, probs);
                         }
                     }
                 }
             }
         }
     }
-    update_all(&mut reader, &mut fc.skip)?;
+    update_all(&mut reader, &mut fc.skip);
     let mut compressed = CompressedHeader {
         tx_mode,
         reference_mode: ReferenceMode::Single,
@@ -632,56 +623,58 @@ pub(super) fn read_compressed(
         comp_var_ref: [LAST_FRAME, GOLDEN_FRAME],
     };
     if header.is_intra() {
+        reader.finish()?;
         return Ok(compressed);
     }
     for probs in &mut fc.inter_mode {
-        update_all(&mut reader, probs)?;
+        update_all(&mut reader, probs);
     }
     if header.filter.is_none() {
         for probs in &mut fc.switchable_interp {
-            update_all(&mut reader, probs)?;
+            update_all(&mut reader, probs);
         }
     }
-    update_all(&mut reader, &mut fc.intra_inter)?;
-    compressed.reference_mode = read_reference_mode(&mut reader, header)?;
+    update_all(&mut reader, &mut fc.intra_inter);
+    compressed.reference_mode = read_reference_mode(&mut reader, header);
     if compressed.reference_mode != ReferenceMode::Single {
         (compressed.comp_fixed_ref, compressed.comp_var_ref) = compound_references(header);
     }
     if compressed.reference_mode == ReferenceMode::Select {
-        update_all(&mut reader, &mut fc.comp_inter)?;
+        update_all(&mut reader, &mut fc.comp_inter);
     }
     if compressed.reference_mode != ReferenceMode::Compound {
         for probs in &mut fc.single_ref {
-            update_all(&mut reader, probs)?;
+            update_all(&mut reader, probs);
         }
     }
     if compressed.reference_mode != ReferenceMode::Single {
-        update_all(&mut reader, &mut fc.comp_ref)?;
+        update_all(&mut reader, &mut fc.comp_ref);
     }
     for probs in &mut fc.y_mode {
-        update_all(&mut reader, probs)?;
+        update_all(&mut reader, probs);
     }
     for probs in &mut fc.partition {
-        update_all(&mut reader, probs)?;
+        update_all(&mut reader, probs);
     }
-    read_mv_probs(&mut reader, fc, header.allow_hp)?;
+    read_mv_probs(&mut reader, fc, header.allow_hp);
+    reader.finish()?;
     Ok(compressed)
 }
 
 /// `read_frame_reference_mode`: compound prediction needs references
 /// of both sign biases (`vp9_compound_reference_allowed`).
-fn read_reference_mode(reader: &mut BoolReader<'_>, header: &FrameHeader) -> Result<ReferenceMode> {
+fn read_reference_mode(reader: &mut BoolReader<'_>, header: &FrameHeader) -> ReferenceMode {
     let bias = &header.sign_bias;
     let allowed = bias[GOLDEN_FRAME as usize] != bias[LAST_FRAME as usize]
         || bias[ALTREF_FRAME as usize] != bias[LAST_FRAME as usize];
-    if !allowed || read_literal(reader, 1)? == 0 {
-        return Ok(ReferenceMode::Single);
+    if !allowed || reader.read_literal(1) == 0 {
+        return ReferenceMode::Single;
     }
-    Ok(if read_literal(reader, 1)? != 0 {
+    if reader.read_literal(1) != 0 {
         ReferenceMode::Select
     } else {
         ReferenceMode::Compound
-    })
+    }
 }
 
 /// `vp9_setup_compound_reference_mode`: the reference whose sign bias
@@ -698,27 +691,26 @@ fn compound_references(header: &FrameHeader) -> (RefFrame, [RefFrame; 2]) {
 }
 
 /// `read_mv_probs`.
-fn read_mv_probs(reader: &mut BoolReader<'_>, fc: &mut FrameContext, allow_hp: bool) -> Result<()> {
-    update_mv(reader, &mut fc.mv_joints)?;
+fn read_mv_probs(reader: &mut BoolReader<'_>, fc: &mut FrameContext, allow_hp: bool) {
+    update_mv(reader, &mut fc.mv_joints);
     for component in &mut fc.mv {
-        update_mv(reader, std::slice::from_mut(&mut component.sign))?;
-        update_mv(reader, &mut component.classes)?;
-        update_mv(reader, &mut component.class0)?;
-        update_mv(reader, &mut component.bits)?;
+        update_mv(reader, std::slice::from_mut(&mut component.sign));
+        update_mv(reader, &mut component.classes);
+        update_mv(reader, &mut component.class0);
+        update_mv(reader, &mut component.bits);
     }
     for component in &mut fc.mv {
         for probs in &mut component.class0_fp {
-            update_mv(reader, probs)?;
+            update_mv(reader, probs);
         }
-        update_mv(reader, &mut component.fp)?;
+        update_mv(reader, &mut component.fp);
     }
     if allow_hp {
         for component in &mut fc.mv {
-            update_mv(reader, std::slice::from_mut(&mut component.class0_hp))?;
-            update_mv(reader, std::slice::from_mut(&mut component.hp))?;
+            update_mv(reader, std::slice::from_mut(&mut component.class0_hp));
+            update_mv(reader, std::slice::from_mut(&mut component.hp));
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -3,8 +3,6 @@
 //! code (VP9 §6.3.2-6.3.5; libvpx `vp9_dsubexp.c` / `vp9_subexp.c`,
 //! BSD-3-Clause, see `THIRD_PARTY.md`).
 
-use nc_common::decode::Result;
-
 use crate::bool_coder::{BoolReader, BoolWriter};
 
 /// Probability of the "update" flag of every diff-updated probability.
@@ -82,14 +80,6 @@ fn write_literal(writer: &mut BoolWriter, value: u32, bits: u32) {
     }
 }
 
-fn read_literal(reader: &mut BoolReader<'_>, bits: u32) -> Result<u32> {
-    let mut value = 0;
-    for _ in 0..bits {
-        value = (value << 1) | u32::from(reader.read(128)?);
-    }
-    Ok(value)
-}
-
 /// `encode_term_subexp`.
 fn write_subexp(writer: &mut BoolWriter, delta: usize) {
     let delta = delta as u32;
@@ -130,23 +120,23 @@ fn write_subexp(writer: &mut BoolWriter, delta: usize) {
 }
 
 /// `decode_term_subexp`.
-fn read_subexp(reader: &mut BoolReader<'_>) -> Result<usize> {
-    if !reader.read(128)? {
-        return Ok(read_literal(reader, 4)? as usize);
+fn read_subexp(reader: &mut BoolReader<'_>) -> usize {
+    if !reader.read(128) {
+        return reader.read_literal(4) as usize;
     }
-    if !reader.read(128)? {
-        return Ok(read_literal(reader, 4)? as usize + 16);
+    if !reader.read(128) {
+        return reader.read_literal(4) as usize + 16;
     }
-    if !reader.read(128)? {
-        return Ok(read_literal(reader, 5)? as usize + 32);
+    if !reader.read(128) {
+        return reader.read_literal(5) as usize + 32;
     }
-    let v = read_literal(reader, UNIFORM_BITS - 1)? as i32;
+    let v = reader.read_literal(UNIFORM_BITS - 1) as i32;
     let v = if v < UNIFORM_SHORT {
         v
     } else {
-        (v << 1) - UNIFORM_SHORT + i32::from(reader.read(128)?)
+        (v << 1) - UNIFORM_SHORT + i32::from(reader.read(128))
     };
-    Ok(v as usize + 64)
+    v as usize + 64
 }
 
 /// Write one diff-update: the flag, and the new probability if it differs.
@@ -158,12 +148,11 @@ pub(crate) fn write_update(writer: &mut BoolWriter, old: u8, new: u8) {
 }
 
 /// `vp9_diff_update_prob`.
-pub(crate) fn read_update(reader: &mut BoolReader<'_>, prob: &mut u8) -> Result<()> {
-    if reader.read(DIFF_UPDATE_PROB)? {
-        let delta = read_subexp(reader)?;
+pub(crate) fn read_update(reader: &mut BoolReader<'_>, prob: &mut u8) {
+    if reader.read(DIFF_UPDATE_PROB) {
+        let delta = read_subexp(reader);
         *prob = inv_remap(delta.min(INV_MAP.len() - 1), *prob);
     }
-    Ok(())
 }
 
 /// Bits of updating `old` to `new` beyond not updating it.
@@ -190,7 +179,7 @@ mod tests {
         let mut reader = BoolReader::new(&packet).unwrap();
         for &(old, new) in &pairs {
             let mut prob = old;
-            read_update(&mut reader, &mut prob).unwrap();
+            read_update(&mut reader, &mut prob);
             assert_eq!(prob, new, "{old} -> {new}");
         }
     }

@@ -17,7 +17,7 @@ use super::block::BlockInfo;
 use super::frame::{BlockPosition, FrameDecoder, Tile};
 use super::header::valid_reference_size;
 use crate::bool_coder::BoolReader;
-use crate::coeff::{self, Coder, Model, PlaneType};
+use crate::coeff::{self, Coder, Dequantizer, Model, PlaneType};
 use crate::recon::{TxBlock, tx_type};
 use crate::transform::{Steps, TxSize};
 use crate::types::{IntraMode, MI_SIZE, Mv};
@@ -422,6 +422,12 @@ impl FrameDecoder<'_> {
         tx: TxSize,
         ty: crate::transform::TxType,
     ) -> Result<bool> {
+        let steps = self.steps(info.segment_id, plane);
+        let dequantizer = Dequantizer {
+            dc: steps.dc,
+            ac: steps.ac,
+            shift: tx.dequant_shift(),
+        };
         let ss = usize::from(plane > 0);
         let (bx, by) = position.plane_4x4(ss);
         let (max_w, max_h) = position.plane_limits_4x4(ss);
@@ -444,11 +450,11 @@ impl FrameDecoder<'_> {
         let mut coder = Coder::new(model, self.inputs.context, &mut self.counts);
         let eob = coeff::read(
             reader,
-            &mut self.levels[..],
+            &mut self.coefficients[..],
             &mut self.token_cache,
             model,
             &mut coder,
-            ctx,
+            (ctx, dequantizer),
         )?;
         // `get_ctx_shift`: units beyond the frame edge stay zero.
         let nonzero = u8::from(eob > 0);
@@ -468,17 +474,16 @@ impl FrameDecoder<'_> {
                 offset_y: 0,
                 block_side: 0,
             };
-            let steps = self.steps(info.segment_id, plane);
             let lossless = self.inputs.header.quantizer.lossless();
-            self.buffers.add_residual(
+            self.buffers.add_coefficients(
                 &mut self.recon,
                 &block,
                 ty,
                 lossless,
-                &self.levels[..],
-                steps,
+                &self.coefficients[..],
+                eob,
             );
-            coeff::clear(&mut self.levels[..], model, eob);
+            coeff::clear(&mut self.coefficients[..], model, eob);
         }
         Ok(eob > 0)
     }

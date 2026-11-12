@@ -292,20 +292,20 @@ fn read_component(
     probs: &MvComponentProbs,
     usehp: bool,
 ) -> Result<i32> {
-    let negative = reader.read(probs.sign)?;
-    let class = tree::read(reader, MV_CLASS, &probs.classes)?;
+    let negative = reader.read(probs.sign);
+    let class = tree::read(reader, MV_CLASS, &probs.classes);
     let (integer, fraction) = if class == 0 {
-        let integer = tree::read(reader, MV_CLASS0, &probs.class0)?;
+        let integer = tree::read(reader, MV_CLASS0, &probs.class0);
         (
             integer,
-            tree::read(reader, MV_FP, &probs.class0_fp[integer])?,
+            tree::read(reader, MV_FP, &probs.class0_fp[integer]),
         )
     } else {
         let mut integer = 0;
         for i in 0..class + CLASS0_BITS - 1 {
-            integer |= usize::from(reader.read(probs.bits[i])?) << i;
+            integer |= usize::from(reader.read(probs.bits[i])) << i;
         }
-        (integer, tree::read(reader, MV_FP, &probs.fp)?)
+        (integer, tree::read(reader, MV_FP, &probs.fp))
     };
     // The 1/8 bit defaults to 1 when not coded.
     let high = if usehp {
@@ -314,7 +314,7 @@ fn read_component(
         } else {
             probs.hp
         };
-        usize::from(reader.read(prob)?)
+        usize::from(reader.read(prob))
     } else {
         1
     };
@@ -343,7 +343,7 @@ pub(crate) fn decode(
     counts: &mut Counts,
     usehp: bool,
 ) -> Result<(i32, i32)> {
-    let joint = tree::read(reader, MV_JOINT, &context.mv_joints)?;
+    let joint = tree::read(reader, MV_JOINT, &context.mv_joints);
     let row = if joint & 2 != 0 {
         read_component(reader, &context.mv[0], usehp)?
     } else {

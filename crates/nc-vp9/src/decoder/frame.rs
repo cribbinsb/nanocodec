@@ -69,8 +69,9 @@ pub(super) struct FrameDecoder<'a> {
     /// Above coefficient contexts per plane (4x4 units, superblock-aligned).
     pub above_nonzero: [Vec<u8>; 3],
     pub above_partition: Vec<u8>,
-    /// Coefficient levels of one transform block, zero between blocks.
-    pub levels: Box<[i32; 32 * 32]>,
+    /// Dequantized coefficients of one transform block, zero between
+    /// blocks.
+    pub coefficients: Box<[i32; 32 * 32]>,
     pub token_cache: Box<TokenCache>,
     pub buffers: Box<ResidualBuffers>,
     pub inter: InterScratch,
@@ -117,7 +118,7 @@ impl<'a> FrameDecoder<'a> {
             },
             above_nonzero: [vec![0; units], vec![0; units / 2], vec![0; units / 2]],
             above_partition: vec![0; sb_cols * SB_MI],
-            levels: Box::new([0; 32 * 32]),
+            coefficients: Box::new([0; 32 * 32]),
             token_cache: Box::new(TokenCache::new()),
             buffers: ResidualBuffers::new(dsp),
             inter: InterScratch::new(),
@@ -163,6 +164,7 @@ impl<'a> FrameDecoder<'a> {
                         self.decode_partition(&mut reader, &mut tile, mi_row, mi_col, 3)?;
                     }
                 }
+                reader.finish()?;
             }
         }
         Ok(())
@@ -192,7 +194,7 @@ impl<'a> FrameDecoder<'a> {
             (mi_row, mi_col),
             (has_rows, has_cols),
             log2_8x8,
-        )?;
+        );
         let subsize = bsize.subsize(partition);
         if half == 0 {
             self.decode_block(reader, tile, mi_row, mi_col, subsize)?;
@@ -245,7 +247,7 @@ impl<'a> FrameDecoder<'a> {
         (mi_row, mi_col): (usize, usize),
         (has_rows, has_cols): (bool, bool),
         log2_8x8: u8,
-    ) -> Result<Partition> {
+    ) -> Partition {
         let above = (self.above_partition[mi_col] >> log2_8x8) & 1;
         let left = (tile.left_partition[mi_row & (SB_MI - 1)] >> log2_8x8) & 1;
         let ctx = usize::from(left * 2 + above) + usize::from(log2_8x8) * 4;
@@ -255,16 +257,16 @@ impl<'a> FrameDecoder<'a> {
             &self.inputs.context.partition[ctx]
         };
         let partition = match (has_rows, has_cols) {
-            (true, true) => Partition::from_index(tree::read(reader, tree::PARTITION, probs)?),
+            (true, true) => Partition::from_index(tree::read(reader, tree::PARTITION, probs)),
             (false, true) => {
-                if reader.read(probs[1])? {
+                if reader.read(probs[1]) {
                     Partition::Split
                 } else {
                     Partition::Horizontal
                 }
             }
             (true, false) => {
-                if reader.read(probs[2])? {
+                if reader.read(probs[2]) {
                     Partition::Split
                 } else {
                     Partition::Vertical
@@ -273,7 +275,7 @@ impl<'a> FrameDecoder<'a> {
             (false, false) => Partition::Split,
         };
         self.counts.partition[ctx][partition as usize] += 1;
-        Ok(partition)
+        partition
     }
 
     /// `decode_block`: mode info, prediction and residual of one block.

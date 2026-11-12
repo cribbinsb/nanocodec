@@ -292,34 +292,79 @@ impl ResidualBuffers {
         levels: &[i32],
         steps: Steps,
     ) {
-        let side = block.tx.side();
         let area = block.tx.area();
         // Exact shortcut: a DC-only DCT block adds one constant (most coded
         // blocks at low rates), without dequantizing and inverting the
         // whole block.
-        if ty == TxType::DctDct
-            && !lossless
-            && block.tx != TxSize::Tx4
+        if dc_only_applies(block.tx, ty, lossless)
             && levels[1..area].iter().all(|&level| level == 0)
         {
             let dc = transform::dequantize_level(block.tx, 0, levels[0], steps);
-            let value = transform::dc_only_residual(block.tx, dc);
-            let mut view = recon.plane_mut(block.plane).view_mut();
-            for dy in 0..side {
-                let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
-                for sample in samples {
-                    *sample = (i32::from(*sample) + value).clamp(0, 255) as u8;
-                }
-            }
+            add_constant(recon, block, transform::dc_only_residual(block.tx, dc));
             return;
         }
-        let residual = self.residual_of(block.tx, ty, lossless, levels, steps);
-        let mut view = recon.plane_mut(block.plane).view_mut();
-        for (dy, row) in residual.chunks_exact(side).enumerate() {
-            let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
-            for (sample, &r) in samples.iter_mut().zip(row) {
-                *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
-            }
+        self.residual_of(block.tx, ty, lossless, levels, steps);
+        add_block(recon, block, &self.residual[..area]);
+    }
+
+    /// The decoder's [`Self::add_residual`]: `coefficients` are already
+    /// dequantized and `eob` (at least 1) bounds them in scan order. Scan
+    /// position 0 is DC in every scan, so `eob == 1` is a DC-only block.
+    pub(crate) fn add_coefficients(
+        &mut self,
+        recon: &mut Picture,
+        block: &TxBlock,
+        ty: TxType,
+        lossless: bool,
+        coefficients: &[i32],
+        eob: usize,
+    ) {
+        if eob == 1 && dc_only_applies(block.tx, ty, lossless) {
+            add_constant(
+                recon,
+                block,
+                transform::dc_only_residual(block.tx, coefficients[0]),
+            );
+            return;
+        }
+        let area = block.tx.area();
+        transform::inverse(
+            &self.dsp,
+            block.tx,
+            ty,
+            lossless,
+            &coefficients[..area],
+            &mut self.residual,
+        );
+        add_block(recon, block, &self.residual[..area]);
+    }
+}
+
+/// Whether a DC-only block reconstructs as one constant
+/// ([`transform::dc_only_residual`]): 8x8 and larger DCT blocks.
+fn dc_only_applies(tx: TxSize, ty: TxType, lossless: bool) -> bool {
+    ty == TxType::DctDct && !lossless && tx != TxSize::Tx4
+}
+
+/// Add `value` to the prediction under `block`, clipping to 8 bits.
+fn add_constant(recon: &mut Picture, block: &TxBlock, value: i32) {
+    let side = block.tx.side();
+    let mut view = recon.plane_mut(block.plane).view_mut();
+    for dy in 0..side {
+        for sample in &mut view.row_mut(block.y + dy)[block.x..block.x + side] {
+            *sample = (i32::from(*sample) + value).clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// Add a raster `residual` to the prediction under `block`, clipping.
+fn add_block(recon: &mut Picture, block: &TxBlock, residual: &[i32]) {
+    let side = block.tx.side();
+    let mut view = recon.plane_mut(block.plane).view_mut();
+    for (dy, row) in residual.chunks_exact(side).enumerate() {
+        let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
+        for (sample, &r) in samples.iter_mut().zip(row) {
+            *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
         }
     }
 }

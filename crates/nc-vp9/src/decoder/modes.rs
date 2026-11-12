@@ -25,12 +25,8 @@ const MV_LIMIT: i32 = 1 << 14;
 /// (`INVALID_CASE` entries cannot occur).
 const COUNTER_TO_CONTEXT: [usize; 19] = [2, 3, 4, 1, 3, 0, 0, 0, 0, 5, 5, 0, 5, 0, 0, 0, 0, 0, 6];
 
-fn read_intra_mode(reader: &mut BoolReader<'_>, probs: &[u8]) -> Result<IntraMode> {
-    Ok(IntraMode::from_index(tree::read(
-        reader,
-        tree::INTRA_MODE,
-        probs,
-    )?))
+fn read_intra_mode(reader: &mut BoolReader<'_>, probs: &[u8]) -> IntraMode {
+    IntraMode::from_index(tree::read(reader, tree::INTRA_MODE, probs))
 }
 
 impl FrameDecoder<'_> {
@@ -53,7 +49,7 @@ impl FrameDecoder<'_> {
             ..BlockInfo::default()
         };
         if self.inputs.header.is_intra() {
-            self.read_intra_frame_mode_info(reader, position, &mut info)?;
+            self.read_intra_frame_mode_info(reader, position, &mut info);
         } else {
             self.read_inter_frame_mode_info(reader, position, &mut info)?;
         }
@@ -94,10 +90,10 @@ impl FrameDecoder<'_> {
         position: &BlockPosition,
         info: &mut BlockInfo,
         inter_frame: bool,
-    ) -> Result<()> {
+    ) {
         let seg = &self.inputs.header.segmentation;
         if !seg.enabled {
-            return Ok(());
+            return;
         }
         let predicted = if inter_frame {
             self.predicted_segment(position)
@@ -107,7 +103,7 @@ impl FrameDecoder<'_> {
         if !seg.update_map {
             self.write_segment_map(position, None);
             info.segment_id = predicted;
-            return Ok(());
+            return;
         }
         let (tree_probs, pred_probs) = (seg.tree_probs, seg.pred_probs);
         let id = if inter_frame && seg.temporal_update {
@@ -115,18 +111,17 @@ impl FrameDecoder<'_> {
                 self.above_info(position)
                     .is_some_and(|b| b.seg_id_predicted),
             ) + usize::from(self.left_info(position).is_some_and(|b| b.seg_id_predicted));
-            info.seg_id_predicted = reader.read(pred_probs[ctx])?;
+            info.seg_id_predicted = reader.read(pred_probs[ctx]);
             if info.seg_id_predicted {
                 predicted
             } else {
-                tree::read(reader, SEGMENT_TREE, &tree_probs)? as u8
+                tree::read(reader, SEGMENT_TREE, &tree_probs) as u8
             }
         } else {
-            tree::read(reader, SEGMENT_TREE, &tree_probs)? as u8
+            tree::read(reader, SEGMENT_TREE, &tree_probs) as u8
         };
         self.write_segment_map(position, Some(id));
         info.segment_id = id;
-        Ok(())
     }
 
     /// `read_skip`.
@@ -135,7 +130,7 @@ impl FrameDecoder<'_> {
         reader: &mut BoolReader<'_>,
         position: &BlockPosition,
         segment: u8,
-    ) -> Result<bool> {
+    ) -> bool {
         if self
             .inputs
             .header
@@ -143,13 +138,13 @@ impl FrameDecoder<'_> {
             .feature(segment, SegFeature::Skip)
             .is_some()
         {
-            return Ok(true);
+            return true;
         }
         let ctx = usize::from(self.above_info(position).is_some_and(|b| b.skip))
             + usize::from(self.left_info(position).is_some_and(|b| b.skip));
-        let skip = reader.read(self.inputs.context.skip[ctx])?;
+        let skip = reader.read(self.inputs.context.skip[ctx]);
         self.counts.skip[ctx][usize::from(skip)] += 1;
-        Ok(skip)
+        skip
     }
 
     /// `read_tx_size`: coded per block with `TX_MODE_SELECT` (when
@@ -159,11 +154,11 @@ impl FrameDecoder<'_> {
         reader: &mut BoolReader<'_>,
         position: &BlockPosition,
         allow_select: bool,
-    ) -> Result<TxSize> {
+    ) -> TxSize {
         let max = position.size.max_tx();
         let tx_mode = self.inputs.compressed.tx_mode;
         if !(allow_select && tx_mode == TxMode::Select && !position.size.is_sub8x8()) {
-            return Ok(max.min(tx_mode.largest()));
+            return max.min(tx_mode.largest());
         }
         // `get_tx_size_context`.
         let neighbour = |b: Option<&BlockInfo>| {
@@ -189,16 +184,16 @@ impl FrameDecoder<'_> {
             above.unwrap_or(max as usize) + left.unwrap_or(max as usize) > max as usize,
         );
         let probs = self.inputs.context.tx_probs(max, ctx);
-        let mut size = usize::from(reader.read(probs[0])?);
+        let mut size = usize::from(reader.read(probs[0]));
         if size != 0 && max >= TxSize::Tx16 {
-            size += usize::from(reader.read(probs[1])?);
+            size += usize::from(reader.read(probs[1]));
             if size != 1 && max >= TxSize::Tx32 {
-                size += usize::from(reader.read(probs[2])?);
+                size += usize::from(reader.read(probs[2]));
             }
         }
         let tx = TxSize::from_log2(size as u8 + 2);
         self.counts.count_tx(max, ctx, tx);
-        Ok(tx)
+        tx
     }
 
     /// `read_intra_frame_mode_info` (key and intra-only frames).
@@ -207,16 +202,16 @@ impl FrameDecoder<'_> {
         reader: &mut BoolReader<'_>,
         position: &BlockPosition,
         info: &mut BlockInfo,
-    ) -> Result<()> {
-        self.read_segment_id(reader, position, info, false)?;
-        info.skip = self.read_skip(reader, position, info.segment_id)?;
-        info.tx_size = self.read_tx_size(reader, position, true)?;
+    ) {
+        self.read_segment_id(reader, position, info, false);
+        info.skip = self.read_skip(reader, position, info.segment_id);
+        info.tx_size = self.read_tx_size(reader, position, true);
         info.ref_frame = [INTRA_FRAME, NO_REF];
         let above = self.above_info(position).copied();
         let left = self.left_info(position).copied();
         // `get_y_mode_probs`: neighbouring 4x4 modes, from this block's
         // own sub-blocks inside it (`vp9_above_block_mode`, `_left_`).
-        let read = |reader: &mut BoolReader<'_>, info: &BlockInfo, b: usize| -> Result<IntraMode> {
+        let read = |reader: &mut BoolReader<'_>, info: &BlockInfo, b: usize| -> IntraMode {
             let above_mode = if b < 2 {
                 above
                     .filter(|a| !a.is_inter())
@@ -238,33 +233,32 @@ impl FrameDecoder<'_> {
         let y_mode = match position.size {
             BlockSize::B4x4 => {
                 for b in 0..4 {
-                    info.sub_modes[b] = PredMode::Intra(read(reader, info, b)?);
+                    info.sub_modes[b] = PredMode::Intra(read(reader, info, b));
                 }
                 info.sub_modes[3]
             }
             BlockSize::B4x8 => {
-                let first = PredMode::Intra(read(reader, info, 0)?);
+                let first = PredMode::Intra(read(reader, info, 0));
                 info.sub_modes[0] = first;
                 info.sub_modes[2] = first;
-                let second = PredMode::Intra(read(reader, info, 1)?);
+                let second = PredMode::Intra(read(reader, info, 1));
                 info.sub_modes[1] = second;
                 info.sub_modes[3] = second;
                 second
             }
             BlockSize::B8x4 => {
-                let first = PredMode::Intra(read(reader, info, 0)?);
+                let first = PredMode::Intra(read(reader, info, 0));
                 info.sub_modes[0] = first;
                 info.sub_modes[1] = first;
-                let second = PredMode::Intra(read(reader, info, 2)?);
+                let second = PredMode::Intra(read(reader, info, 2));
                 info.sub_modes[2] = second;
                 info.sub_modes[3] = second;
                 second
             }
-            _ => PredMode::Intra(read(reader, info, 0)?),
+            _ => PredMode::Intra(read(reader, info, 0)),
         };
         info.mode = y_mode;
-        info.uv_mode = read_intra_mode(reader, &tables::KF_UV_MODE[y_mode.intra() as usize])?;
-        Ok(())
+        info.uv_mode = read_intra_mode(reader, &tables::KF_UV_MODE[y_mode.intra() as usize]);
     }
 
     /// `read_inter_frame_mode_info`.
@@ -274,10 +268,10 @@ impl FrameDecoder<'_> {
         position: &BlockPosition,
         info: &mut BlockInfo,
     ) -> Result<()> {
-        self.read_segment_id(reader, position, info, true)?;
-        info.skip = self.read_skip(reader, position, info.segment_id)?;
-        let inter = self.read_is_inter(reader, position, info.segment_id)?;
-        info.tx_size = self.read_tx_size(reader, position, !info.skip || !inter)?;
+        self.read_segment_id(reader, position, info, true);
+        info.skip = self.read_skip(reader, position, info.segment_id);
+        let inter = self.read_is_inter(reader, position, info.segment_id);
+        info.tx_size = self.read_tx_size(reader, position, !info.skip || !inter);
         if inter {
             self.read_inter_block_mode_info(reader, position, info)
         } else {
@@ -291,14 +285,14 @@ impl FrameDecoder<'_> {
         reader: &mut BoolReader<'_>,
         position: &BlockPosition,
         segment: u8,
-    ) -> Result<bool> {
+    ) -> bool {
         if let Some(frame) = self
             .inputs
             .header
             .segmentation
             .feature(segment, SegFeature::RefFrame)
         {
-            return Ok(frame != i16::from(INTRA_FRAME));
+            return frame != i16::from(INTRA_FRAME);
         }
         let (above, left) = (self.above_info(position), self.left_info(position));
         let ctx = match (above, left) {
@@ -309,9 +303,9 @@ impl FrameDecoder<'_> {
             (Some(e), None) | (None, Some(e)) => 2 * usize::from(!e.is_inter()),
             (None, None) => 0,
         };
-        let inter = reader.read(self.inputs.context.intra_inter[ctx])?;
+        let inter = reader.read(self.inputs.context.intra_inter[ctx]);
         self.counts.intra_inter[ctx][usize::from(inter)] += 1;
-        Ok(inter)
+        inter
     }
 
     /// `read_intra_block_mode_info` (intra blocks of inter frames).
@@ -323,7 +317,7 @@ impl FrameDecoder<'_> {
     ) -> Result<()> {
         let fc = self.inputs.context;
         let mut read_y = |group: usize, counts: &mut crate::probs::Counts| -> Result<PredMode> {
-            let mode = read_intra_mode(reader, &fc.y_mode[group])?;
+            let mode = read_intra_mode(reader, &fc.y_mode[group]);
             counts.y_mode[group][mode as usize] += 1;
             Ok(PredMode::Intra(mode))
         };
@@ -350,7 +344,7 @@ impl FrameDecoder<'_> {
             size => read_y(size.size_group(), counts)?,
         };
         let y = info.mode.intra() as usize;
-        info.uv_mode = read_intra_mode(reader, &fc.uv_mode[y])?;
+        info.uv_mode = read_intra_mode(reader, &fc.uv_mode[y]);
         self.counts.uv_mode[y][info.uv_mode as usize] += 1;
         info.filter = NO_SWITCHABLE_FILTER;
         info.ref_frame = [INTRA_FRAME, NO_REF];
@@ -363,14 +357,14 @@ impl FrameDecoder<'_> {
         reader: &mut BoolReader<'_>,
         position: &BlockPosition,
         segment: u8,
-    ) -> Result<[RefFrame; 2]> {
+    ) -> [RefFrame; 2] {
         if let Some(frame) = self
             .inputs
             .header
             .segmentation
             .feature(segment, SegFeature::RefFrame)
         {
-            return Ok([frame as RefFrame, NO_REF]);
+            return [frame as RefFrame, NO_REF];
         }
         let compressed = self.inputs.compressed;
         let compound = match compressed.reference_mode {
@@ -378,7 +372,7 @@ impl FrameDecoder<'_> {
             ReferenceMode::Compound => true,
             ReferenceMode::Select => {
                 let ctx = self.reference_mode_context(position);
-                let bit = reader.read(self.inputs.context.comp_inter[ctx])?;
+                let bit = reader.read(self.inputs.context.comp_inter[ctx]);
                 self.counts.comp_inter[ctx][usize::from(bit)] += 1;
                 bit
             }
@@ -387,25 +381,25 @@ impl FrameDecoder<'_> {
             let fixed = compressed.comp_fixed_ref;
             let index = usize::from(self.inputs.header.sign_bias[fixed as usize]);
             let ctx = self.comp_ref_context(position);
-            let bit = reader.read(self.inputs.context.comp_ref[ctx])?;
+            let bit = reader.read(self.inputs.context.comp_ref[ctx]);
             self.counts.comp_ref[ctx][usize::from(bit)] += 1;
             let mut frames = [NO_REF; 2];
             frames[index] = fixed;
             frames[1 - index] = compressed.comp_var_ref[usize::from(bit)];
-            Ok(frames)
+            frames
         } else {
             let ctx0 = self.single_ref_p1_context(position);
-            let bit0 = reader.read(self.inputs.context.single_ref[ctx0][0])?;
+            let bit0 = reader.read(self.inputs.context.single_ref[ctx0][0]);
             self.counts.single_ref[ctx0][0][usize::from(bit0)] += 1;
             let frame = if bit0 {
                 let ctx1 = self.single_ref_p2_context(position);
-                let bit1 = reader.read(self.inputs.context.single_ref[ctx1][1])?;
+                let bit1 = reader.read(self.inputs.context.single_ref[ctx1][1]);
                 self.counts.single_ref[ctx1][1][usize::from(bit1)] += 1;
                 if bit1 { ALTREF_FRAME } else { GOLDEN_FRAME }
             } else {
                 LAST_FRAME
             };
-            Ok([frame, NO_REF])
+            [frame, NO_REF]
         }
     }
 
@@ -417,7 +411,7 @@ impl FrameDecoder<'_> {
         info: &mut BlockInfo,
     ) -> Result<()> {
         let allow_hp = self.inputs.header.allow_hp;
-        info.ref_frame = self.read_ref_frames(reader, position, info.segment_id)?;
+        info.ref_frame = self.read_ref_frames(reader, position, info.segment_id);
         let refs = 1 + usize::from(info.is_compound());
         let mode_ctx = self.mode_context(position);
         let size = position.size;
@@ -435,11 +429,11 @@ impl FrameDecoder<'_> {
                 ));
             }
         } else if !size.is_sub8x8() {
-            info.mode = self.read_inter_mode(reader, mode_ctx)?;
+            info.mode = self.read_inter_mode(reader, mode_ctx);
         }
         info.filter = match self.inputs.header.filter {
             Some(filter) => filter,
-            None => self.read_switchable_filter(reader, position)?,
+            None => self.read_switchable_filter(reader, position),
         };
         if size.is_sub8x8() {
             return self.read_sub8x8_vectors(reader, position, info, mode_ctx);
@@ -472,7 +466,7 @@ impl FrameDecoder<'_> {
         for idy in (0..2).step_by(h) {
             for idx in (0..2).step_by(w) {
                 let block = idy * 2 + idx;
-                mode = self.read_inter_mode(reader, mode_ctx)?;
+                mode = self.read_inter_mode(reader, mode_ctx);
                 let mut best_sub = [Mv::ZERO; 2];
                 match mode {
                     PredMode::NearestMv | PredMode::NearMv => {
@@ -546,14 +540,14 @@ impl FrameDecoder<'_> {
         }
     }
 
-    fn read_inter_mode(&mut self, reader: &mut BoolReader<'_>, ctx: usize) -> Result<PredMode> {
+    fn read_inter_mode(&mut self, reader: &mut BoolReader<'_>, ctx: usize) -> PredMode {
         let index = tree::read(
             reader,
             tree::INTER_MODE,
             &self.inputs.context.inter_mode[ctx],
-        )?;
+        );
         self.counts.inter_mode[ctx][index] += 1;
-        Ok(PredMode::inter(index))
+        PredMode::inter(index)
     }
 
     /// `read_switchable_interp_filter` with
@@ -562,7 +556,7 @@ impl FrameDecoder<'_> {
         &mut self,
         reader: &mut BoolReader<'_>,
         position: &BlockPosition,
-    ) -> Result<u8> {
+    ) -> u8 {
         let left = self
             .left_info(position)
             .map_or(NO_SWITCHABLE_FILTER, |b| b.filter);
@@ -582,9 +576,9 @@ impl FrameDecoder<'_> {
             reader,
             tree::SWITCHABLE_INTERP,
             &self.inputs.context.switchable_interp[ctx],
-        )?;
+        );
         self.counts.switchable_interp[ctx][filter] += 1;
-        Ok(filter as u8)
+        filter as u8
     }
 
     /// `get_mode_context`: from the modes of the first two candidates.

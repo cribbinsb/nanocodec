@@ -2,10 +2,9 @@
 //!
 //! The byte-emission algorithm is reimplemented from libvpx v1.16.0,
 //! `vpx_dsp/bitwriter.{h,c}` (`WebM` Project, BSD-3-Clause). See `THIRD_PARTY.md`.
-//! The bounded decoder follows the specification with an eight-bit window;
-//! it deliberately favors an auditable scalar reference over word-wide refill.
+//! The decoder keeps the specification's arithmetic in a word-wide window.
 
-use nc_common::decode::{BitReader, DecodeError, Result};
+use nc_common::decode::{DecodeError, Result};
 
 /// Boolean arithmetic encoder with VP9's initial zero marker and final padding.
 #[derive(Debug, Clone)]
@@ -97,50 +96,133 @@ impl BitSink for BoolWriter {
     }
 }
 
-/// Bounded VP9 boolean decoder. Each instance reads exactly one partition slice.
+/// Bits of the decoder window ([`BoolReader::value`]).
+const WINDOW_BITS: i32 = u64::BITS as i32;
+/// Bits of the active arithmetic-decoder value at the top of the window.
+const ACTIVE_BITS: i32 = 8;
+
+/// Bounded VP9 boolean decoder. Each instance reads exactly one partition
+/// slice.
+///
+/// The arithmetic is §9.2's, kept in a 64-bit window so that one refill
+/// serves several symbols (the layout of libvpx `vpx_dsp/bitreader.{h,c}`,
+/// BSD-3-Clause, see `THIRD_PARTY.md`): the top [`ACTIVE_BITS`] are the
+/// specification's `BoolValue`, the `buffered` bits below them are the next
+/// partition bits, and a normalization shifts both together. Past the end
+/// of the partition the window fills with zero bits; whether a read needed
+/// one of them (the specification's failure) is reported once, by
+/// [`BoolReader::finish`], so that reads need no error path.
 #[derive(Debug, Clone)]
 pub struct BoolReader<'a> {
-    bits: BitReader<'a>,
-    value: u32,
+    data: &'a [u8],
+    /// The next unread byte of `data`.
+    position: usize,
+    value: u64,
+    /// Valid bits below the active ones (negative between a normalization
+    /// and the refill the next read makes).
+    buffered: i32,
     range: u32,
+    /// Zero bits the window took in beyond the end of `data`.
+    padding: i32,
 }
 
 impl<'a> BoolReader<'a> {
     /// Initialize and consume the required zero marker.
     /// # Errors
-    /// Rejects truncated input or a nonzero marker.
+    /// Rejects an empty partition or a nonzero marker.
     pub fn new(data: &'a [u8]) -> Result<Self> {
-        let mut bits = BitReader::new(data);
-        let value = bits.read_bits(8)?;
+        if data.is_empty() {
+            return Err(DecodeError::Truncated);
+        }
         let mut reader = Self {
-            bits,
-            value,
+            data,
+            position: 0,
+            value: 0,
+            buffered: -ACTIVE_BITS,
             range: 255,
+            padding: 0,
         };
-        if reader.read(128)? {
+        reader.refill();
+        if reader.read(128) {
             return Err(DecodeError::Malformed("VP9 boolean marker must be zero"));
         }
         Ok(reader)
     }
 
+    /// Top the window up with whole bytes (zero bytes past the end).
+    #[inline(never)]
+    fn refill(&mut self) {
+        // Bit offset (from the bottom) of the first free window bit.
+        let mut free = WINDOW_BITS - ACTIVE_BITS - (self.buffered + ACTIVE_BITS);
+        if let Some(bytes) = self.data.get(self.position..self.position + 8) {
+            let next = u64::from_be_bytes(bytes.try_into().expect("eight bytes"));
+            // Whole bytes that fit: the free bits rounded down, plus the
+            // byte that straddles into the active bits' vacated space.
+            let bits = (free & !7) + 8;
+            self.value |= (next >> (WINDOW_BITS - bits)) << (free & 7);
+            self.buffered += bits;
+            self.position += (bits >> 3) as usize;
+            return;
+        }
+        while free >= 0 {
+            match self.data.get(self.position) {
+                Some(&byte) => {
+                    self.value |= u64::from(byte) << free;
+                    self.position += 1;
+                }
+                None => self.padding += 8,
+            }
+            self.buffered += 8;
+            free -= 8;
+        }
+    }
+
     /// Decode a bit with an eight-bit probability of zero.
-    /// # Errors
-    /// Returns `Truncated` if normalization requires bits beyond the partition.
-    /// The reader must be discarded after any error.
-    pub fn read(&mut self, probability: u8) -> Result<bool> {
+    #[inline]
+    pub fn read(&mut self, probability: u8) -> bool {
+        if self.buffered < 0 {
+            self.refill();
+        }
         let split = 1 + (((self.range - 1) * u32::from(probability)) >> 8);
-        let bit = self.value >= split;
-        if bit {
-            self.value -= split;
-            self.range -= split;
+        let big_split = u64::from(split) << (WINDOW_BITS - ACTIVE_BITS);
+        let bit = self.value >= big_split;
+        let (range, value) = if bit {
+            (self.range - split, self.value - big_split)
         } else {
-            self.range = split;
+            (split, self.value)
+        };
+        // `range` is 1..=255: shift its top bit to bit 7.
+        let shift = range.leading_zeros() - (u32::BITS - ACTIVE_BITS as u32);
+        self.range = range << shift;
+        self.value = value << shift;
+        self.buffered -= shift as i32;
+        bit
+    }
+
+    /// Decode an unsigned `bits`-bit literal, most significant bit first.
+    #[inline]
+    pub fn read_literal(&mut self, bits: u32) -> u32 {
+        (0..bits).fold(0, |value, _| (value << 1) | u32::from(self.read(128)))
+    }
+
+    /// Whether any read needed a bit beyond the partition.
+    #[must_use]
+    pub fn overran(&self) -> bool {
+        // The window holds `buffered + ACTIVE_BITS` unconsumed bits; the
+        // active ones have been read. A read went past the data when more
+        // padding bits entered than remain unread below the active bits.
+        self.padding > 0 && self.padding > self.buffered
+    }
+
+    /// End reading the partition.
+    /// # Errors
+    /// `Truncated` if a read needed bits beyond the partition.
+    pub fn finish(&self) -> Result<()> {
+        if self.overran() {
+            Err(DecodeError::Truncated)
+        } else {
+            Ok(())
         }
-        while self.range < 128 {
-            self.range <<= 1;
-            self.value = (self.value << 1) | u32::from(self.bits.read_bit()?);
-        }
-        Ok(bit)
     }
 }
 
@@ -170,8 +252,9 @@ mod tests {
         );
         let mut reader = BoolReader::new(&encoded).unwrap();
         for (bit, probability) in symbols {
-            assert_eq!(reader.read(probability).unwrap(), bit);
+            assert_eq!(reader.read(probability), bit);
         }
+        assert!(reader.finish().is_ok());
     }
 
     #[test]
@@ -179,6 +262,13 @@ mod tests {
         assert!(BoolReader::new(&[]).is_err());
         assert!(BoolReader::new(&[0xff, 0xff]).is_err());
         let mut reader = BoolReader::new(&[0, 0]).unwrap();
-        assert!((0..32).any(|_| reader.read(128).is_err()));
+        for _ in 0..8 {
+            reader.read(128);
+        }
+        assert!(reader.finish().is_ok(), "eight bits of the second byte");
+        for _ in 0..24 {
+            reader.read(128);
+        }
+        assert!(reader.finish().is_err());
     }
 }

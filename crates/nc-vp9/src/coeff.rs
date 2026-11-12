@@ -4,7 +4,8 @@
 //! see `THIRD_PARTY.md`).
 //!
 //! Levels are passed in raster order; the caller supplies the entropy
-//! context (0..=2 nonzero neighbours) and dequantizes.
+//! context (0..=2 nonzero neighbours). The encoder dequantizes; the
+//! decoder's [`read`] dequantizes as it reads, as libvpx does.
 
 use nc_common::decode::{DecodeError, Result};
 
@@ -292,11 +293,11 @@ fn write_magnitude(emit: &mut impl FnMut(bool, u8), value: i32, pivot: u8) {
     }
 }
 
-fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
+fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> i32 {
     let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
     let token = loop {
-        let bit = reader.read(probs[node])?;
+        let bit = reader.read(probs[node]);
         let child = TAIL_TREE[node][usize::from(bit)];
         if child < 0 {
             break (-child - 1) as usize;
@@ -305,9 +306,9 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> Result<i32> {
     };
     let mut offset = 0;
     for &probability in EXTRA[token] {
-        offset = (offset << 1) | i32::from(reader.read(probability)?);
+        offset = (offset << 1) | i32::from(reader.read(probability));
     }
-    Ok(BASE[token] + offset)
+    BASE[token] + offset
 }
 
 /// Emit the token bits of raster-order `levels` with neighbour context
@@ -483,16 +484,25 @@ impl TokenCache {
     }
 }
 
-/// Read raster-order levels into `levels`, which must be zero on entry
-/// (the caller clears what it read with [`clear`]); returns the end of
-/// block.
+/// The decoder's dequantizer of one transform block (`dqv`, `dq_shift`):
+/// a coefficient is `(|level| * step) >> shift` with the level's sign.
+#[derive(Clone, Copy)]
+pub(crate) struct Dequantizer {
+    pub dc: i32,
+    pub ac: i32,
+    pub shift: u32,
+}
+
+/// Read a block's levels and store them dequantized, in raster order,
+/// into `coefficients`, which must be zero on entry (the caller clears
+/// what it read with [`clear`]); returns the end of block.
 pub(crate) fn read(
     reader: &mut BoolReader<'_>,
-    levels: &mut [i32],
+    coefficients: &mut [i32],
     cache: &mut TokenCache,
     model: Model,
     coder: &mut Coder<'_>,
-    initial: usize,
+    (initial, dequantizer): (usize, Dequantizer),
 ) -> Result<usize> {
     let order = scan_order(model.tx, model.ty);
     let cache = &mut cache.0;
@@ -507,29 +517,31 @@ pub(crate) fn read(
         let counts = &mut coder.counts[b][ctx];
         if needs_eob {
             counts.eob_branch += 1;
-            if !reader.read(probs[0])? {
+            if !reader.read(probs[0]) {
                 counts.tokens[EOB_MODEL_TOKEN] += 1;
                 break;
             }
         }
-        needs_eob = reader.read(probs[1])?;
+        needs_eob = reader.read(probs[1]);
         eob = c + 1;
         if needs_eob {
-            let more = reader.read(probs[2])?;
+            let more = reader.read(probs[2]);
             counts.tokens[1 + usize::from(more)] += 1;
             let magnitude = if more {
-                read_magnitude(reader, probs[2])?
+                read_magnitude(reader, probs[2])
             } else {
                 1
             };
             if magnitude > MAX_LEVEL {
                 return Err(DecodeError::Malformed("VP9 coefficient magnitude"));
             }
-            levels[usize::from(position)] = if reader.read(128)? {
-                -magnitude
+            let step = if c == 0 {
+                dequantizer.dc
             } else {
-                magnitude
+                dequantizer.ac
             };
+            let value = (magnitude * step) >> dequantizer.shift;
+            coefficients[usize::from(position)] = if reader.read(128) { -value } else { value };
             cache[usize::from(position)] = energy(magnitude);
         } else {
             counts.tokens[0] += 1;
@@ -539,10 +551,10 @@ pub(crate) fn read(
     Ok(eob)
 }
 
-/// Zero the levels [`read`] may have set for an end of block `eob`.
-pub(crate) fn clear(levels: &mut [i32], model: Model, eob: usize) {
+/// Zero the coefficients [`read`] may have set for an end of block `eob`.
+pub(crate) fn clear(coefficients: &mut [i32], model: Model, eob: usize) {
     for &position in &scan_order(model.tx, model.ty).scan[..eob] {
-        levels[usize::from(position)] = 0;
+        coefficients[usize::from(position)] = 0;
     }
 }
 
@@ -626,7 +638,14 @@ mod tests {
                                     &mut cache,
                                     model,
                                     &mut coder,
-                                    initial
+                                    (
+                                        initial,
+                                        Dequantizer {
+                                            dc: 1,
+                                            ac: 1,
+                                            shift: 0
+                                        }
+                                    )
                                 )
                                 .unwrap(),
                                 eob

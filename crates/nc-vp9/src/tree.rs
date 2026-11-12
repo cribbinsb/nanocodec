@@ -7,8 +7,6 @@
 //! pair, zero or negative is the leaf `-entry`. Node `n` reads probability
 //! `probs[n]`.
 
-use nc_common::decode::{DecodeError, Result};
-
 #[cfg(test)]
 use crate::bool_coder::BoolWriter;
 use crate::bool_coder::{BitSink, BoolReader};
@@ -69,15 +67,14 @@ pub(crate) fn write(writer: &mut impl BitSink, tree: &Tree, probs: &[u8], value:
 }
 
 /// Read a symbol.
-pub(crate) fn read(reader: &mut BoolReader<'_>, tree: &Tree, probs: &[u8]) -> Result<usize> {
+pub(crate) fn read(reader: &mut BoolReader<'_>, tree: &Tree, probs: &[u8]) -> usize {
     let mut index = 0;
     loop {
-        let bit = reader.read(probs[index >> 1])?;
-        let entry = *tree
-            .get(index + usize::from(bit))
-            .ok_or(DecodeError::Malformed("VP9 tree index"))?;
+        // The trees are the specification's constants: every entry is a
+        // leaf or a node inside the tree.
+        let entry = tree[index + usize::from(reader.read(probs[index >> 1]))];
         if entry <= 0 {
-            return Ok((-entry) as usize);
+            return (-entry) as usize;
         }
         index = entry as usize;
     }
@@ -119,7 +116,7 @@ mod tests {
             let packet = writer.finish();
             let mut reader = BoolReader::new(&packet).unwrap();
             for value in 0..symbols {
-                assert_eq!(read(&mut reader, tree, &probs).unwrap(), value);
+                assert_eq!(read(&mut reader, tree, &probs), value);
             }
             let total: f32 = (0..symbols)
                 .map(|v| 2f32.powf(-cost(tree, &probs, v)))
