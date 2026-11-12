@@ -170,6 +170,7 @@ impl MvCdfs {
 
     /// Cost in bits of coding `mv - pred` with the CDFs as they stand.
     #[must_use]
+    #[inline]
     pub fn bits(&self, mv: Av1Mv, pred: Av1Mv) -> f32 {
         let diff = difference(mv, pred);
         let mut bits = self.joint.bits(joint(diff));

@@ -1586,98 +1586,11 @@ impl CodecBackend for Av1Backend {
         self.use_block_qindex(block_q_idx);
         let (inter, intra_mode) =
             self.choose_block_prediction(block, decision, source, reference, recon);
-        let prediction = match inter {
-            None => Prediction::Intra(intra_mode),
-            Some((mv, reference)) => Prediction::Inter { reference, mv },
+        let coded = match inter {
+            None => CodedPrediction::Intra(intra_mode),
+            Some((mv, reference)) => CodedPrediction::Single { reference, mv },
         };
-        let still_skipped =
-            inter.is_some() && self.still_skipped.take() == Some((block.x, block.y));
-        // CfL depends on reconstructed luma, so choose it after coding Y.
-        let (luma, tx_split, luma_leaves) = if still_skipped {
-            let luma = self.predict_without_residual(block, PlaneIndex::Y, &prediction, recon);
-            (luma, TxSplit::NONE, Vec::new())
-        } else {
-            self.code_luma(block, &prediction, inter.is_some(), source, recon)
-        };
-        let cfl = self.choose_cfl(block, intra_mode.mode, inter.is_none(), source, recon);
-        let chroma_prediction = cfl.as_ref().map_or_else(
-            || match inter {
-                None => Prediction::Intra(intra_mode),
-                Some((mv, reference)) => Prediction::Inter { reference, mv },
-            },
-            Prediction::ChromaFromLuma,
-        );
-        let skip_chroma = still_skipped || self.bypass_uv_residual(&luma);
-        let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
-        let mut residuals = [luma, u, v];
-        if !tx_split.split {
-            self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
-        }
-        if self.random.is_some() {
-            let predictions = [&prediction, &chroma_prediction, &chroma_prediction];
-            // Luma stays when chroma is CfL (predicted from it) or when it
-            // is a transform tree (each leaf has its own residual).
-            let keep_luma = cfl.is_some() || tx_split.split;
-            self.random_residual_drops(block, predictions, &mut residuals, keep_luma, recon);
-        }
-        let skip = residuals.iter().all(|r| r.eob == 0);
-
-        let (above, left) = self.neighbours(block);
-        self.writer
-            .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
-        self.write_cdef_index(block, skip);
-        self.write_delta_qindex(block, block_q_idx, skip);
-        let mut info = ModeInfo {
-            size_log2_mi: block.log2_size() - MI_LOG2 as u8,
-            skip,
-            mode_detail: intra_mode.mode.symbol() as u8,
-            tx_log2: block.log2_size(),
-            ..ModeInfo::default()
-        };
-        match (self.kind, inter) {
-            (FrameKind::Key, _) => {
-                self.write_key_frame_intra_modes(block, intra_mode, cfl.as_ref());
-            }
-            (FrameKind::Inter, None) => {
-                self.writer.write_bool(
-                    false,
-                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
-                );
-                self.write_intra_modes(block, intra_mode, cfl.as_ref());
-            }
-            (FrameKind::Inter, Some((mv, _))) => {
-                self.writer.write_bool(
-                    true,
-                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
-                );
-                let secondary_ref = self.is_secondary();
-                self.write_ref_frame(above, left, secondary_ref);
-                let stack = self.stack_for(block);
-                let mode = self.choose_inter_mode(&stack, mv);
-                self.write_inter_mode(&stack, mv, mode);
-                info.mv = mv;
-                info.mode = mode.block_mode();
-                info.mode_detail = InterRefs::single(secondary_ref).code();
-            }
-        }
-
-        // A skipped block codes no tree: its transform is the block.
-        let (tx_split, luma_leaves) = if skip {
-            (TxSplit::NONE, Vec::new())
-        } else {
-            (tx_split, luma_leaves)
-        };
-        if self.tx_mode == TxMode::Select {
-            self.write_tx_size(block, inter.is_some(), skip, tx_split, above, left);
-        }
-        self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
-        self.luma_copy = (!info.is_last2_only())
-            .then(|| luma_copy_at(block, inter.map(|i| i.0), &residuals[0], &luma_leaves))
-            .flatten();
-        self.record_block(block, info, tx_split);
-        self.current = None;
-        self.active_ref = ReferenceChoice::Primary;
-        self.use_block_qindex(self.frame_q_idx);
+        self.code_block(block, block_q_idx, &coded, source, recon);
     }
 
     fn encode_compound_block(
@@ -1697,68 +1610,13 @@ impl CodecBackend for Av1Backend {
         let PredictionMode::Inter(primary_mv) = decision.mode else {
             unreachable!("compound blocks always carry an inter decision");
         };
-        let mvs = [to_av1_mv(primary_mv), to_av1_mv(decision.secondary_mv)];
-        let prediction = Prediction::Compound {
+        let compound = CompoundPrediction {
             primary: primary_ref,
             secondary: secondary_ref,
-            mvs,
+            mvs: [to_av1_mv(primary_mv), to_av1_mv(decision.secondary_mv)],
         };
-        let (luma, tx_split, luma_leaves) = self.code_luma(block, &prediction, true, source, recon);
-        let skip_chroma = self.bypass_uv_residual(&luma);
-        let [u, v] = self.code_chroma(block, &prediction, source, recon, skip_chroma);
-        let mut residuals = [luma, u, v];
-        if !tx_split.split {
-            self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
-        }
-        if self.random.is_some() {
-            let predictions = [&prediction, &prediction, &prediction];
-            self.random_residual_drops(block, predictions, &mut residuals, tx_split.split, recon);
-        }
-        let skip = residuals.iter().all(|r| r.eob == 0);
-
-        let (above, left) = self.neighbours(block);
-        self.writer
-            .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
-        self.write_cdef_index(block, skip);
-        self.write_delta_qindex(block, block_q_idx, skip);
-        self.writer.write_bool(
-            true,
-            &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
-        );
-        self.write_comp_ref_frame(above, left);
-        let stack =
-            find_compound_mv_stack(&self.grids.mode_info, block.x, block.y, block.log2_size());
-        let mode = self.choose_compound_inter_mode(&stack, mvs);
-        self.write_compound_inter_mode(&stack, mvs, mode);
-        let info = ModeInfo {
-            mv: mvs[0],
-            mode: mode.block_mode(),
-            size_log2_mi: block.log2_size() - MI_LOG2 as u8,
-            skip,
-            mode_detail: InterRefs::LastLast2.code(),
-            tx_log2: block.log2_size(),
-        };
-
-        let (tx_split, luma_leaves) = if skip {
-            (TxSplit::NONE, Vec::new())
-        } else {
-            (tx_split, luma_leaves)
-        };
-        if self.tx_mode == TxMode::Select {
-            self.write_tx_size(block, true, skip, tx_split, above, left);
-        }
-        self.write_residuals(block, &residuals, skip, &luma_leaves, &info, LumaIntra::DC);
-        self.luma_copy = None;
-        self.grids.mode_info.fill_mv2(
-            block.y >> MI_LOG2,
-            block.x >> MI_LOG2,
-            info.size_mi(),
-            mvs[1],
-        );
-        self.record_block(block, info, tx_split);
-        self.current = None;
-        self.active_ref = ReferenceChoice::Primary;
-        self.use_block_qindex(self.frame_q_idx);
+        let coded = CodedPrediction::Compound(&compound);
+        self.code_block(block, block_q_idx, &coded, source, recon);
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -1922,6 +1780,179 @@ impl CodecBackend for Av1Backend {
 }
 
 impl Av1Backend {
+    /// Code `block` at `block_q_idx` with its chosen prediction: residuals,
+    /// mode syntax and mode info. Every block goes through here, so each
+    /// coding step has this one caller.
+    fn code_block(
+        &mut self,
+        block: &Block,
+        block_q_idx: u32,
+        coded: &CodedPrediction<'_>,
+        source: &Picture,
+        recon: &mut Picture,
+    ) {
+        let (prediction, intra_mode, single) = match *coded {
+            CodedPrediction::Intra(intra_mode) => (Prediction::Intra(intra_mode), intra_mode, None),
+            CodedPrediction::Single { reference, mv } => (
+                Prediction::Inter { reference, mv },
+                LumaIntra::DC,
+                Some((mv, reference)),
+            ),
+            CodedPrediction::Compound(compound) => {
+                (Prediction::Compound(compound), LumaIntra::DC, None)
+            }
+        };
+        let compound = match *coded {
+            CodedPrediction::Compound(compound) => Some(compound),
+            _ => None,
+        };
+        let is_inter = single.is_some() || compound.is_some();
+        let still_skipped =
+            single.is_some() && self.still_skipped.take() == Some((block.x, block.y));
+        // CfL depends on reconstructed luma, so choose it after coding Y.
+        let (luma, tx_split, luma_leaves) = if still_skipped {
+            let luma = self.predict_without_residual(block, PlaneIndex::Y, &prediction, recon);
+            (luma, TxSplit::NONE, Vec::new())
+        } else {
+            self.code_luma(block, &prediction, is_inter, source, recon)
+        };
+        let cfl = if compound.is_some() {
+            None
+        } else {
+            self.choose_cfl(block, intra_mode.mode, !is_inter, source, recon)
+        };
+        let chroma_prediction = cfl.as_ref().map_or_else(
+            || match *coded {
+                CodedPrediction::Intra(intra_mode) => Prediction::Intra(intra_mode),
+                CodedPrediction::Single { reference, mv } => Prediction::Inter { reference, mv },
+                CodedPrediction::Compound(compound) => Prediction::Compound(compound),
+            },
+            Prediction::ChromaFromLuma,
+        );
+        let skip_chroma = still_skipped || self.bypass_uv_residual(&luma);
+        let [u, v] = self.code_chroma(block, &chroma_prediction, source, recon, skip_chroma);
+        let mut residuals = [luma, u, v];
+        if !tx_split.split {
+            self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
+        }
+        if self.random.is_some() {
+            let predictions = [&prediction, &chroma_prediction, &chroma_prediction];
+            // Luma stays when chroma is CfL (predicted from it) or when it
+            // is a transform tree (each leaf has its own residual).
+            let keep_luma = cfl.is_some() || tx_split.split;
+            self.random_residual_drops(block, predictions, &mut residuals, keep_luma, recon);
+        }
+        let skip = residuals.iter().all(|r| r.eob == 0);
+
+        let (above, left) = self.neighbours(block);
+        self.writer
+            .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
+        self.write_cdef_index(block, skip);
+        self.write_delta_qindex(block, block_q_idx, skip);
+        let mut info = ModeInfo {
+            size_log2_mi: block.log2_size() - MI_LOG2 as u8,
+            skip,
+            mode_detail: intra_mode.mode.symbol() as u8,
+            tx_log2: block.log2_size(),
+            ..ModeInfo::default()
+        };
+        self.write_block_mode(
+            block,
+            coded,
+            intra_mode,
+            cfl.as_ref(),
+            (above, left),
+            &mut info,
+        );
+
+        // A skipped block codes no tree: its transform is the block.
+        let (tx_split, luma_leaves) = if skip {
+            (TxSplit::NONE, Vec::new())
+        } else {
+            (tx_split, luma_leaves)
+        };
+        if self.tx_mode == TxMode::Select {
+            self.write_tx_size(block, is_inter, skip, tx_split, above, left);
+        }
+        self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
+        self.luma_copy = match *coded {
+            CodedPrediction::Single { mv, .. } if !info.is_last2_only() => {
+                luma_copy_at(block, Some(mv), &residuals[0], &luma_leaves)
+            }
+            CodedPrediction::Intra(_) => luma_copy_at(block, None, &residuals[0], &luma_leaves),
+            CodedPrediction::Single { .. } | CodedPrediction::Compound(_) => None,
+        };
+        if let Some(compound) = compound {
+            self.grids.mode_info.fill_mv2(
+                block.y >> MI_LOG2,
+                block.x >> MI_LOG2,
+                info.size_mi(),
+                compound.mvs[1],
+            );
+        }
+        self.record_block(block, info, tx_split);
+        self.current = None;
+        self.active_ref = ReferenceChoice::Primary;
+        self.use_block_qindex(self.frame_q_idx);
+    }
+
+    /// The mode syntax of a block coded with `coded` (intra modes, or its
+    /// references and vectors), recording the inter choice in `info`.
+    fn write_block_mode(
+        &mut self,
+        block: &Block,
+        coded: &CodedPrediction<'_>,
+        intra_mode: LumaIntra,
+        cfl: Option<&ChromaFromLuma>,
+        (above, left): (Option<ModeInfo>, Option<ModeInfo>),
+        info: &mut ModeInfo,
+    ) {
+        match (self.kind, *coded) {
+            (FrameKind::Key, _) => {
+                self.write_key_frame_intra_modes(block, intra_mode, cfl);
+            }
+            (FrameKind::Inter, CodedPrediction::Intra(_)) => {
+                self.writer.write_bool(
+                    false,
+                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
+                );
+                self.write_intra_modes(block, intra_mode, cfl);
+            }
+            (FrameKind::Inter, CodedPrediction::Single { mv, .. }) => {
+                self.writer.write_bool(
+                    true,
+                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
+                );
+                let secondary_ref = self.is_secondary();
+                self.write_ref_frame(above, left, secondary_ref);
+                let stack = self.stack_for(block);
+                let mode = self.choose_inter_mode(&stack, mv);
+                self.write_inter_mode(&stack, mv, mode);
+                info.mv = mv;
+                info.mode = mode.block_mode();
+                info.mode_detail = InterRefs::single(secondary_ref).code();
+            }
+            (FrameKind::Inter, CodedPrediction::Compound(compound)) => {
+                self.writer.write_bool(
+                    true,
+                    &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
+                );
+                self.write_comp_ref_frame(above, left);
+                let stack = find_compound_mv_stack(
+                    &self.grids.mode_info,
+                    block.x,
+                    block.y,
+                    block.log2_size(),
+                );
+                let mode = self.choose_compound_inter_mode(&stack, compound.mvs);
+                self.write_compound_inter_mode(&stack, compound.mvs, mode);
+                info.mv = compound.mvs[0];
+                info.mode = mode.block_mode();
+                info.mode_detail = InterRefs::LastLast2.code();
+            }
+        }
+    }
+
     fn choose_block_prediction<'a>(
         &mut self,
         block: &Block,
@@ -1972,11 +2003,29 @@ enum Prediction<'a> {
         reference: &'a Picture,
         mv: Av1Mv,
     },
-    Compound {
-        primary: &'a Picture,
-        secondary: &'a Picture,
-        mvs: [Av1Mv; 2],
+    /// Behind a reference so the enum stays as small as the
+    /// single-reference variants every other block uses.
+    Compound(&'a CompoundPrediction<'a>),
+}
+
+/// The two references and vectors of a compound block (`LAST_FRAME`,
+/// `LAST2_FRAME`; AV1 §7.11.3.15).
+struct CompoundPrediction<'a> {
+    primary: &'a Picture,
+    secondary: &'a Picture,
+    mvs: [Av1Mv; 2],
+}
+
+/// The prediction a block is coded with ([`Av1Backend::code_block`]).
+#[derive(Clone, Copy)]
+enum CodedPrediction<'a> {
+    Intra(LumaIntra),
+    /// One reference (`LAST_FRAME` or `LAST2_FRAME`, [`Av1Backend::active_ref`]).
+    Single {
+        reference: &'a Picture,
+        mv: Av1Mv,
     },
+    Compound(&'a CompoundPrediction<'a>),
 }
 
 /// One plane's quantised residual for a block (levels in `Scratch`).
@@ -2444,8 +2493,8 @@ impl Av1Backend {
     /// Whether this frame enables per-block compound single/dual-reference
     /// selection (`reference_select = 1` in the frame header, AV1 §5.9.23).
     fn frame_reference_select(&self) -> bool {
-        self.kind == FrameKind::Inter
-            && self.references.secondary.is_some()
+        self.references.secondary.is_some()
+            && self.kind == FrameKind::Inter
             && self.params.compound >= 0.5
     }
 
@@ -2460,7 +2509,29 @@ impl Av1Backend {
         } else {
             0.0
         };
-        comp_flag + ref_frame_bits(&self.cdfs, above, left, secondary_ref)
+        comp_flag
+            + ref_frame_bits(
+                &self.cdfs,
+                self.single_ref_contexts(above, left),
+                secondary_ref,
+            )
+    }
+
+    /// `(near, p4)` contexts of the single-reference symbols. Without a
+    /// `LAST2_FRAME` reference this frame every inter neighbour uses
+    /// `LAST_FRAME`, and libaom's contexts reduce to one (the single-layer
+    /// path does no counting).
+    fn single_ref_contexts(
+        &self,
+        above: Option<ModeInfo>,
+        left: Option<ModeInfo>,
+    ) -> (usize, usize) {
+        if self.references.secondary.is_none() {
+            let ctx = last_only_ref_context(above, left);
+            return (ctx, ctx);
+        }
+        let (near_ctx, p4_ctx, _) = ref_count_contexts(above, left);
+        (near_ctx, p4_ctx)
     }
 
     fn active_slot(&self) -> usize {
@@ -3613,6 +3684,7 @@ impl Av1Backend {
     }
 
     /// Statistics for the exact cached prediction, if its key matches.
+    #[inline]
     fn cached_luma_stats(
         &self,
         block: &Block,
@@ -3720,18 +3792,8 @@ impl Av1Backend {
                     &mut dst,
                 );
             }
-            Prediction::Compound {
-                primary,
-                secondary,
-                mvs,
-            } => {
-                self.predict_compound_plane(
-                    plane,
-                    (x, y, n, shift),
-                    (*primary, *secondary),
-                    *mvs,
-                    recon,
-                );
+            Prediction::Compound(compound) => {
+                self.predict_compound_plane(plane, (x, y, n, shift), compound, recon);
             }
         }
     }
@@ -3744,10 +3806,14 @@ impl Av1Backend {
         &self,
         plane: PlaneIndex,
         (x, y, n, shift): (usize, usize, usize, usize),
-        (primary, secondary): (&Picture, &Picture),
-        mvs: [Av1Mv; 2],
+        compound: &CompoundPrediction<'_>,
         recon: &mut Picture,
     ) {
+        let CompoundPrediction {
+            primary,
+            secondary,
+            mvs,
+        } = *compound;
         let mut comp0 = [0i16; MAX_BLOCK_AREA];
         let mut comp1 = [0i16; MAX_BLOCK_AREA];
         let area = n * n;
@@ -3873,7 +3939,7 @@ impl Av1Backend {
                     headroom
                         || (i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv)
                 }
-                Prediction::Compound { mvs, .. } => {
+                Prediction::Compound(CompoundPrediction { mvs, .. }) => {
                     headroom
                         || mvs.iter().all(|mv| {
                             i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv
@@ -3913,7 +3979,7 @@ impl Av1Backend {
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(
             prediction,
-            Prediction::Inter { .. } | Prediction::Compound { .. }
+            Prediction::Inter { .. } | Prediction::Compound(_)
         );
         let uncoded = PlaneResidual::uncoded(tx);
         if pre_tx_skip {
@@ -3926,7 +3992,7 @@ impl Av1Backend {
                 .filter(|c| c.block == *block && c.mode == Some(*mode)),
             // The transform-RD check needs the unquantised coefficients,
             // which the cache does not keep.
-            (PlaneIndex::Y, Prediction::Inter { .. } | Prediction::Compound { .. })
+            (PlaneIndex::Y, Prediction::Inter { .. } | Prediction::Compound(_))
                 if transform_rd_context.is_none() =>
             {
                 scratch
@@ -4205,7 +4271,7 @@ impl Av1Backend {
             plane: plane_type,
             is_inter: matches!(
                 prediction,
-                Prediction::Inter { .. } | Prediction::Compound { .. }
+                Prediction::Inter { .. } | Prediction::Compound(_)
             ),
             intra_mode: match prediction {
                 Prediction::Intra(luma) => luma.intra_dir(),
@@ -4458,7 +4524,7 @@ impl Av1Backend {
                 &mut self.cdfs.comp_mode[comp_mode_context(above, left)],
             );
         }
-        let (near_ctx, p4_ctx, _) = single_ref_contexts(above, left);
+        let (near_ctx, p4_ctx) = self.single_ref_contexts(above, left);
         self.writer.write_bool(
             false,
             &mut self.cdfs.single_ref[near_ctx][SINGLE_REF_P1_NODE],
@@ -4477,7 +4543,7 @@ impl Av1Backend {
     /// (AV1 §5.11.25 `read_ref_frames`: `comp_mode = 1`, `comp_ref_type = 0`,
     /// `uni_comp_ref = 0`, `uni_comp_ref_p1 = 0`).
     fn write_comp_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
-        let (near_ctx, _, uni_p1_ctx) = single_ref_contexts(above, left);
+        let (near_ctx, _, uni_p1_ctx) = ref_count_contexts(above, left);
         self.writer.write_bool(
             true,
             &mut self.cdfs.comp_mode[comp_mode_context(above, left)],
@@ -4851,11 +4917,9 @@ const REF_COUNT_CTX_GREATER: usize = 2;
 /// (`secondary_ref = true`) single-reference choice (AV1 §5.11.25, §8.3.2).
 fn ref_frame_bits(
     cdfs: &CdfContext,
-    above: Option<ModeInfo>,
-    left: Option<ModeInfo>,
+    (near_ctx, p4_ctx): (usize, usize),
     secondary_ref: bool,
 ) -> f32 {
-    let (near_ctx, p4_ctx, _) = single_ref_contexts(above, left);
     cdfs.single_ref[near_ctx][SINGLE_REF_P1_NODE].bits(0)
         + cdfs.single_ref[near_ctx][SINGLE_REF_P3_NODE].bits(0)
         + cdfs.single_ref[p4_ctx][SINGLE_REF_P4_NODE].bits(usize::from(secondary_ref))
@@ -4864,7 +4928,7 @@ fn ref_frame_bits(
 /// Bits of the `(LAST_FRAME, LAST2_FRAME)` unidirectional compound reference
 /// choice (AV1 §5.11.25, §8.3.2).
 fn comp_ref_bits(cdfs: &CdfContext, above: Option<ModeInfo>, left: Option<ModeInfo>) -> f32 {
-    let (near_ctx, _, uni_p1_ctx) = single_ref_contexts(above, left);
+    let (near_ctx, _, uni_p1_ctx) = ref_count_contexts(above, left);
     cdfs.comp_mode[comp_mode_context(above, left)].bits(1)
         + cdfs.comp_ref_type[comp_ref_type_context(above, left)].bits(0)
         + cdfs.uni_comp_ref[near_ctx][0].bits(0)
@@ -4940,11 +5004,22 @@ fn intra_inter_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize
     }
 }
 
+/// Context of every single-reference symbol when all inter blocks use
+/// `LAST_FRAME` (libaom `av1_get_pred_context_single_ref_p1/p3/p4`, whose
+/// counts then tie at zero without an inter neighbour).
+fn last_only_ref_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
+    if above.is_some_and(|m| m.is_inter()) || left.is_some_and(|m| m.is_inter()) {
+        REF_COUNT_CTX_GREATER
+    } else {
+        REF_COUNT_CTX_EQUAL
+    }
+}
+
 /// Contexts of `(single_ref_p1 / single_ref_p3 / uni_comp_ref, single_ref_p4, uni_comp_ref_p1)`
 /// (AV1 §8.3.2 `ref_count_ctx`, libaom `av1_get_pred_context_single_ref_p1/p3/p4`).
 /// Every inter neighbour uses `LAST_FRAME` and/or `LAST2_FRAME`
 /// ([`ModeInfo::uses_last`], [`ModeInfo::uses_last2`]).
-fn single_ref_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize, usize, usize) {
+fn ref_count_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize, usize, usize) {
     let last = [above, left]
         .iter()
         .filter(|n| n.is_some_and(|m| m.uses_last()))
