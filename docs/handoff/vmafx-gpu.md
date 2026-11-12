@@ -12,6 +12,9 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | 0002 | float_ms_ssim: per-scale term sums on the device, fixed order | MS-SSIM 5.7 s → 2.1 s per 300 frames, 4.4 → 1.0 CPU-s |
 | 0003 | context-sharing runtime: no per-frame context barrier for libvmaf's own uploads, blocking sync, opt-in resource cache | needed by 0004; less CPU per run |
 | 0004 | `vmaf --serve NAME` / `vmaf --via-server NAME ...` | one CUDA context for many runs: no ~1 s start-up and teardown per point |
+| 0005 | CLI: raw .yuv read straight into the picture | one host copy per input frame less (user CPU 0.90 → 0.52 s per 300 frames) |
+| 0006 | ADM scale-0 CM launch sized by SM count (2 rows per thread at 720p) | 0.41 → 0.10 ms per frame, exact |
+| 0007 | CAMBI c-values: 2048 items per SM, 8-row chunks | 0.73 → 0.36 ms per frame, exact |
 
 ## Deployed builds (never rebuild one in place)
 
@@ -19,7 +22,8 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 |---|---|---|
 | `ext/vmafx` | upstream 1068c699, unpatched | nothing (kept for comparison) |
 | `ext/vmafx-fix` | + 0001 (branch `nc-fix-init-race`) | default from 90ac3a80 |
-| `ext/vmafx-serve` | + 0001-0004 (detached at `nc-perf`) | default from this landing (`VMAFX_DEFAULT`) |
+| `ext/vmafx-serve` | + 0001-0004 (detached at 1766d5e) | default from c405d7ec |
+| `ext/vmafx-serve2` | + 0001-0007 (detached at 7633a58) | default from this landing (`VMAFX_DEFAULT`) |
 | `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
 
 A new build goes into a new directory. Then `VMAFX_DEFAULT` in
@@ -131,6 +135,57 @@ After the patches, the GPU still does not limit throughput:
   the card could reach tens of thousands of frames/s. The achieved ~600 fps
   is about 1-2% of that. Launch overhead and serial kernels set it, not
   bandwidth or compute.
+
+## Step 2 (2026-11-12): wider kernels, direct reads
+
+Per-frame GPU kernel time of one 720p VMAF v1 + MS-SSIM run, measured with
+nsys on one process: 2.39 → 1.71 ms in total (union 2.05 → 1.43 ms). The
+remaining large kernels are:
+
+- `adm_cm_aim_line_kernel_2`, 0.46 ms. Fewer rows per thread do not help;
+  its per-thread column loop is the cost, so it needs a column split with a
+  second, exact reduction pass.
+- `cambi_cvals`, 0.36 ms.
+- `speed_linalg`, 0.22 ms (4 blocks).
+
+Results are bit-identical to `ext/vmafx-fix` on all 36 verification streams,
+both direct and through servers at 4 and 8 concurrent runs. Throughput on the
+loaded, shared machine:
+
+| | serve (0001-0004) | serve2 (0001-0007) |
+|---|---|---|
+| CLI, 16 runs over 4 servers (median of 3) | 716 fps | 851 fps |
+| one process, 300 frames | 2.46 s | 1.77 s |
+| nceval, one 150-frame point | 0.85 s | 1.10 s (noise) |
+| nceval, 8 / 16 points at once | 414 / 550 fps | 630 / 786 fps |
+
+### Tried and not adopted
+
+The diff is in `ext/vmafx-patches/experiments/frame-graphs-and-stream-per-thread.diff`.
+
+- **Per-frame CUDA graphs** (stream capture of submit-all, then
+  `cuGraphExecUpdate` and one `cuGraphLaunch`). This needed:
+  - capture-scope tracking of events and streams;
+  - dropping waits on events of earlier frames;
+  - a copy kernel in place of 2D device copies, because 2D memcpy nodes
+    cannot be updated;
+  - a reader/writer lock against `cuCtxSynchronize`, which invalidates
+    other threads' captures.
+
+  The results were identical and there were 2 instantiations per run, but
+  capture plus update cost 11-13 ms of host CPU per frame under 16
+  concurrent runs, against 3.5-4.3 ms with plain launches. Throughput did
+  not change (578-607 vs 596-632 fps).
+- **One stream per run** (all of a run's streams aliased) and
+  **`CUDA_DEVICE_MAX_CONNECTIONS=32`**: no measurable change.
+- **Server CPU per frame** at 16 runs is about 4 ms.
+
+What limits throughput now:
+
+- Long, serial kernels.
+- The GPU is time-sliced with the other jobs' CUDA contexts. Pre-server
+  per-process VMAFx runs and ubon_workerd were active during every
+  measurement, so absolute fps here is a lower bound.
 
 ## Next (in expected order of gain)
 
