@@ -438,7 +438,11 @@ def score_cloud(args: argparse.Namespace) -> None:
                       capture_output=True, text=True, check=True).stdout.strip():
         raise SystemExit("commit eval/ and tools/ first: the remote runs this repository's HEAD")
     stage_dir = DATA / "work/heldout-chart" / f"score-stage-{time.strftime('%Y%m%d-%H%M%S')}"
-    stage_score(stage_dir, args, run.clips, run.families)
+    try:
+        stage_score(stage_dir, args, run.clips, run.families)
+    except BaseException:
+        unstage_score(stage_dir)
+        raise
     remote_clipset = f"~/nanocodec-data/clips/{Path(args.clipset).name}"
     score_command = (f"cd ~/repo && {METRICS_ENV} python3 tools/dev/aws_heldout_chart.py score "
                      f"--clipset {remote_clipset} --streams ~/nanocodec-data/{STREAMS_REL}")
@@ -514,25 +518,27 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
         links[data / "clips/pool" / clip.yuv.name] = clip.yuv
     # every family's tool where the families expect it (openh264's lives in the work dir)
     for family in families:
-        if family.tool.is_relative_to(DATA):
+        if family.tool.is_relative_to(DATA) and not family.tool.is_relative_to(chart_build()):
             links[data / family.tool.relative_to(DATA)] = family.tool
     for tool in (DATA / "anchors/x86_64/bin").iterdir():
         if tool.name not in UNNEEDED_TOOLS:
             links[data / "anchors/x86_64/bin" / tool.name] = tool
+    # the manifest first: a staging that fails half-way is still removed
+    (stage_dir / "manifest.txt").write_text("".join(f"{p}\n" for p in links))
     for link, target in links.items():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(target.resolve())
-    (stage_dir / "manifest.txt").write_text("".join(f"{p}\n" for p in links))
 
 
 def unstage_score(stage_dir: Path) -> None:
     """Remove the staging tree: the archive, its symlinks (listed in the manifest),
     then its directories."""
     manifest = stage_dir / "manifest.txt"
-    for line in manifest.read_text().splitlines():
-        Path(line).unlink()
-    manifest.unlink()
-    (stage_dir / REPO_ARCHIVE).unlink()
+    if manifest.exists():
+        for line in manifest.read_text().splitlines():
+            Path(line).unlink(missing_ok=True)
+        manifest.unlink()
+    (stage_dir / REPO_ARCHIVE).unlink(missing_ok=True)
     for directory in sorted((p for p in stage_dir.rglob("*") if p.is_dir()),
                             key=lambda p: len(p.parts), reverse=True):
         directory.rmdir()
