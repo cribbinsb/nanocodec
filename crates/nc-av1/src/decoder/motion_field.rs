@@ -379,14 +379,14 @@ impl<'a> Projection<'a> {
 pub(crate) fn project_mv(mv: Av1Mv, numerator: i32, denominator: i32) -> Av1Mv {
     let den = denominator.min(MAX_FRAME_DISTANCE);
     let num = numerator.clamp(-MAX_FRAME_DISTANCE, MAX_FRAME_DISTANCE);
+    let fraction = num * DIV_MULT[den as usize];
     let scale = |v: i16| {
-        let product = i32::from(v) * num * DIV_MULT[den as usize];
+        // `Round2Signed(product, 14)` without a branch: for a negative
+        // product, rounding the magnitude half up equals `(product + half
+        // - 1) >> 14` (as dav1d's `mv_projection`).
+        let product = i32::from(v) * fraction;
         let half = 1 << (DIV_MULT_BITS - 1);
-        let rounded = if product < 0 {
-            -((-product + half) >> DIV_MULT_BITS)
-        } else {
-            (product + half) >> DIV_MULT_BITS
-        };
+        let rounded = (product + half + (product >> 31)) >> DIV_MULT_BITS;
         rounded.clamp(-PROJECTED_MV_MAX, PROJECTED_MV_MAX) as i16
     };
     Av1Mv {

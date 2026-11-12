@@ -201,6 +201,14 @@ fn lower_precision(frame: &MvFrame, mv: Av1Mv) -> Av1Mv {
     }
 }
 
+/// A vector pair as one integer, so a stack search compares each entry
+/// once instead of component by component.
+#[inline]
+fn packed([a, b]: [Av1Mv; 2]) -> u64 {
+    let bits = |v: i16| u64::from(v as u16);
+    bits(a.row) | bits(a.col) << 16 | bits(b.row) << 32 | bits(b.col) << 48
+}
+
 /// `lower_mv_precision` with `force_integer_mv` (§7.10.2.10): round
 /// each component to a whole sample, halves toward zero.
 fn integer_precision(mv: Av1Mv) -> Av1Mv {
@@ -285,6 +293,15 @@ struct Scan<'a, 's> {
     new_mv_count: u32,
     /// The temporal scan set `ZeroMvContext`.
     zero_mv: bool,
+}
+
+/// What every temporal candidate of a block shares: the distances from
+/// the frame to the block's references (`get_mv_projection` numerators)
+/// and how many references it has.
+#[derive(Clone, Copy)]
+struct TemporalProjection {
+    numerators: [i32; 2],
+    lists: usize,
 }
 
 /// The reference MV stack of `block` (§7.10.2).
@@ -463,18 +480,32 @@ impl<'a> Scan<'a, '_> {
 
     /// The temporal scan (§7.10.2.5, libaom's `allow_ref_frame_mvs` part
     /// of `setup_ref_mv_list`): the motion field over the block, then
-    /// three positions below and right of it.
+    /// three positions below and right of it. As in dav1d's
+    /// `dav1d_refmvs_find` (BSD-2-Clause), the positions are walked in
+    /// 8x8 units with the tile bounds applied to the walk, and what every
+    /// candidate shares is worked out once per block.
     fn temporal(&mut self) {
         let (w4, h4) = (self.w4, self.h4);
-        let rows = h4.min(MI_64X64);
-        let cols = w4.min(MI_64X64);
-        let step_h = if h4 >= MI_64X64 { MI_16X16 } else { MI_8X8 };
-        let step_w = if w4 >= MI_64X64 { MI_16X16 } else { MI_8X8 };
+        let tile = self.block.tile;
+        // Each 8x8 unit is read at its odd 4x4 unit; offsets are even.
+        let (row0, col0) = (self.block.mi_row | 1, self.block.mi_col | 1);
+        let projection = TemporalProjection {
+            numerators: self
+                .block
+                .refs
+                .map(|name| self.frame.ref_offsets[name.max(0) as usize]),
+            lists: if self.compound { 2 } else { 1 },
+        };
+        let step_h = (if h4 >= MI_64X64 { MI_16X16 } else { MI_8X8 }) as usize;
+        let step_w = (if w4 >= MI_64X64 { MI_16X16 } else { MI_8X8 }) as usize;
+        let rows = (row0..row0 + h4.min(MI_64X64) as usize).step_by(step_h);
+        let cols = col0..(col0 + w4.min(MI_64X64) as usize).min(tile.col_end);
         let mut first_available = false;
-        for row in (0..rows).step_by(step_h as usize) {
-            for col in (0..cols).step_by(step_w as usize) {
-                let found = self.add_temporal((row, col));
-                if (row, col) == (0, 0) {
+        for (y, at_row) in rows.take_while(|&r| r < tile.row_end).enumerate() {
+            for (x, at_col) in cols.clone().step_by(step_w).enumerate() {
+                let first = (y, x) == (0, 0);
+                let found = self.add_temporal(projection, (at_row, at_col), first);
+                if first {
                     first_available = found;
                 }
             }
@@ -492,40 +523,43 @@ impl<'a> Scan<'a, '_> {
             (0..TEMPORAL_SUPERBLOCK_MI).contains(&((at & (TEMPORAL_SUPERBLOCK_MI - 1)) + offset))
         };
         for (row, col) in [(down, -2), (down, right), (down - 2, right)] {
-            if inside_superblock(row, mi_row) && inside_superblock(col, mi_col) {
-                self.add_temporal((row, col));
+            let at_row = row0 as isize + row as isize;
+            let at_col = col0 as isize + col as isize;
+            if inside_superblock(row, mi_row)
+                && inside_superblock(col, mi_col)
+                && tile.is_inside(at_row, at_col)
+            {
+                self.add_temporal(projection, (at_row as usize, at_col as usize), false);
             }
         }
     }
 
-    /// Add the temporal candidate of the 8x8 unit at 4x4 offset (`row`,
-    /// `col`) (§7.10.2.6, libaom `add_tpl_ref_mv`); returns whether the
+    /// Add the temporal candidate at 4x4 unit (`at_row`, `at_col`) inside
+    /// the tile (§7.10.2.6, libaom `add_tpl_ref_mv`; `first`, the unit at
+    /// the block's corner, also sets `ZeroMvContext`); returns whether the
     /// field has one there.
-    fn add_temporal(&mut self, (row, col): (i32, i32)) -> bool {
-        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
-        // The odd 4x4 unit of each 8x8 unit.
-        let at_row = mi_row + if mi_row & 1 == 1 { row } else { row + 1 };
-        let at_col = mi_col + if mi_col & 1 == 1 { col } else { col + 1 };
-        if !self.block.tile.is_inside(at_row as isize, at_col as isize) {
-            return false;
-        }
-        let Some(projected) = self.field.at(at_col as usize, at_row as usize) else {
+    #[inline]
+    fn add_temporal(
+        &mut self,
+        projection: TemporalProjection,
+        (at_row, at_col): (usize, usize),
+        first: bool,
+    ) -> bool {
+        let Some(projected) = self.field.at(at_col, at_row) else {
             return false;
         };
-        let to_reference = |name: i8| {
-            let mv = project_mv(
-                projected.mv,
-                self.frame.ref_offsets[name as usize],
-                projected.offset,
-            );
-            lower_precision(self.frame, mv)
+        let to_reference = |list: usize| {
+            let numerator = projection.numerators[list];
+            lower_precision(
+                self.frame,
+                project_mv(projected.mv, numerator, projected.offset),
+            )
         };
-        let lists = if self.compound { 2 } else { 1 };
-        let mut pair = [Av1Mv::ZERO; 2];
-        for (list, mv) in pair.iter_mut().enumerate().take(lists) {
-            *mv = to_reference(self.block.refs[list]);
+        let mut pair = [to_reference(0), Av1Mv::ZERO];
+        if projection.lists == 2 {
+            pair[1] = to_reference(1);
         }
-        if (row, col) == (0, 0) {
+        if first {
             let far = |list: usize| {
                 let global = self.stack.global[list];
                 (i32::from(pair[list].row) - i32::from(global.row)).abs()
@@ -533,7 +567,7 @@ impl<'a> Scan<'a, '_> {
                     || (i32::from(pair[list].col) - i32::from(global.col)).abs()
                         >= TEMPORAL_GLOBAL_DISTANCE
             };
-            if (0..lists).any(far) {
+            if (0..projection.lists).any(far) {
                 self.zero_mv = true;
             }
         }
@@ -726,7 +760,11 @@ impl<'a> Scan<'a, '_> {
     /// Add `weight` to the entry holding `mvs`, or append it.
     fn push(&mut self, mvs: [Av1Mv; 2], weight: u16) {
         let stack = &mut *self.stack;
-        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == mvs) {
+        let key = packed(mvs);
+        if let Some(i) = stack.mvs[..stack.count]
+            .iter()
+            .position(|&m| packed(m) == key)
+        {
             stack.weights[i] += weight;
         } else if stack.count < MAX_REF_MV_STACK_SIZE {
             stack.mvs[stack.count] = mvs;
