@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from nceval import interval, pool
+from nceval import clipframes, interval, pool
 from nceval.clipframes import ClipFrames
 from nceval.clips import Clip
 from nceval.config import Paths
@@ -166,6 +166,49 @@ def test_encoded_clip_decodes_frame_exact_from_any_start(tmp_path):
         with ClipFrames(encoded, 10, tmp_path / "frames") as frames:
             got = read_all([frames.reader(), frames.reader()])
         assert got == [whole[start * frame:(start + 10) * frame]] * 2, start
+
+
+@pytest.fixture
+def encoded_clip(tmp_path):
+    """A 2 s 64x32 H.264 clip and its whole decode."""
+    stored = tmp_path / "c.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=64x32:rate=30:duration=2", "-c:v", "libx264", "-g", "30",
+                    "-pix_fmt", "yuv420p", str(stored)], check=True)
+    whole = subprocess.run(["ffmpeg", "-v", "error", "-i", str(stored), "-f", "rawvideo",
+                            "-pix_fmt", "yuv420p", "-"], capture_output=True, check=True).stdout
+    return Clip("c", stored, 64, 32, 30, 60, 2000, "pan", "train", start_frame=7), whole
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_concurrent_readers_share_one_decode_and_an_unopened_one_stalls_nobody(
+        tmp_path, encoded_clip):
+    encoded, whole = encoded_clip
+    frame = 64 * 32 * 3 // 2
+    with ClipFrames(encoded, 40, tmp_path / "frames") as frames:
+        frames.reader()  # built only to inspect a command line: never opened
+        got = read_all([frames.reader() for _ in range(3)])
+        assert frames.decodes_started == 1
+    assert got == [whole[7 * frame:47 * frame]] * 3
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_late_and_stalled_readers_get_the_same_frames(tmp_path, encoded_clip, monkeypatch):
+    monkeypatch.setattr(clipframes, "STALL_SECONDS", 0.5)
+    encoded, whole = encoded_clip
+    expected = whole[7 * 64 * 32 * 3 // 2:47 * 64 * 32 * 3 // 2]
+    with ClipFrames(encoded, 40, tmp_path / "frames") as frames:
+        first = frames.reader()
+        assert Path(first).read_bytes() == expected
+        # Frame 0 is gone: later readers share a second decode.
+        assert read_all([frames.reader(), frames.reader()]) == [expected] * 2
+        assert frames.decodes_started == 2
+        # One reader opened but read only after the other finished: it held
+        # a full window while the other starved, so it finishes from its own decode.
+        with open(frames.reader(), "rb") as lagging:
+            assert Path(frames.reader()).read_bytes() == expected
+            assert lagging.read() == expected
+        assert frames.decodes_started == 4
 
 
 def test_l1_is_the_chosen_set_and_the_other_levels_avoid_its_families(tmp_path):
