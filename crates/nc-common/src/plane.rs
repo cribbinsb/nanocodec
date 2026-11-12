@@ -238,28 +238,58 @@ impl Plane {
 
     /// [`Self::extend_borders`], writing the border through `stores`.
     pub fn extend_borders_with(&mut self, stores: &impl BorderStores) {
+        self.extend_border_rows_with(0..self.height, stores);
+    }
+
+    /// Replicate edge samples into the border beside the visible `rows`,
+    /// and above or below them when they include the first or last row: a
+    /// picture whose rows become final in bands extends each band once
+    /// (every row of the picture, in any order, gives
+    /// [`Self::extend_borders`]).
+    ///
+    /// # Panics
+    ///
+    /// If `rows` reaches past the plane's height.
+    pub fn extend_border_rows(&mut self, rows: core::ops::Range<usize>) {
+        self.extend_border_rows_with(rows, &CachedStores);
+    }
+
+    /// [`Self::extend_border_rows`], writing the border through `stores`.
+    pub fn extend_border_rows_with(
+        &mut self,
+        rows: core::ops::Range<usize>,
+        stores: &impl BorderStores,
+    ) {
+        assert!(rows.end <= self.height, "rows beyond the plane");
+        if rows.is_empty() {
+            return;
+        }
         let (stride, pad_x, pad_y) = (self.stride, self.pad_x, self.pad_y);
         let (width, height) = (self.width, self.height);
         let data = self.buf.as_mut_slice();
 
-        for y in pad_y..pad_y + height {
+        for y in pad_y + rows.start..pad_y + rows.end {
             let row = &mut data[y * stride..(y + 1) * stride];
             let (left_value, right_value) = (row[pad_x], row[pad_x + width - 1]);
             stores.fill(&mut row[..pad_x], left_value);
             stores.fill(&mut row[pad_x + width..], right_value);
         }
 
-        let (above, rest) = data.split_at_mut(pad_y * stride);
-        let first_row = &rest[..stride];
-        for row in above.chunks_exact_mut(stride) {
-            stores.copy(row, first_row);
+        if rows.start == 0 {
+            let (above, rest) = data.split_at_mut(pad_y * stride);
+            let first_row = &rest[..stride];
+            for row in above.chunks_exact_mut(stride) {
+                stores.copy(row, first_row);
+            }
         }
 
-        let last_visible = (pad_y + height - 1) * stride;
-        let (upper, below) = data.split_at_mut(last_visible + stride);
-        let last_row = &upper[last_visible..];
-        for row in below.chunks_exact_mut(stride) {
-            stores.copy(row, last_row);
+        if rows.end == height {
+            let last_visible = (pad_y + height - 1) * stride;
+            let (upper, below) = data.split_at_mut(last_visible + stride);
+            let last_row = &upper[last_visible..];
+            for row in below.chunks_exact_mut(stride) {
+                stores.copy(row, last_row);
+            }
         }
         stores.finish();
     }
@@ -360,5 +390,26 @@ mod tests {
         assert_eq!(at(1, 2 + border), 21); // below (1,2)
         assert_eq!(at(-1, -1), 0); // corner takes the corner sample
         assert_eq!(at(5, 3), 23);
+    }
+
+    #[test]
+    fn banded_extension_equals_whole_extension() {
+        let filled = || {
+            let mut plane = Plane::new(6, 7, 4).unwrap();
+            let mut v = plane.view_mut();
+            for y in 0..7 {
+                for (x, s) in v.row_mut(y).iter_mut().enumerate() {
+                    *s = (13 * y + 3 * x) as u8;
+                }
+            }
+            plane
+        };
+        let mut whole = filled();
+        whole.extend_borders();
+        let mut banded = filled();
+        for rows in [2..5, 0..2, 5..7] {
+            banded.extend_border_rows(rows);
+        }
+        assert_eq!(whole.padded_view().data(), banded.padded_view().data());
     }
 }

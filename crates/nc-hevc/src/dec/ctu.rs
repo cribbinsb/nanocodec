@@ -16,6 +16,7 @@ use nc_encoder::Mv;
 
 use super::cabac::Engine;
 use super::ctx::{self, Contexts};
+use super::loop_filter::LoopFilter;
 use super::mc::{self, Source};
 use super::mvpred::{Collocated, Predictor, Pu};
 use super::params::{FLAT_SCALE, Pps, ScalingLists, Sps};
@@ -206,12 +207,14 @@ pub(super) fn decode_segment(
     pic: &mut PictureState,
     carry: &mut Carry,
     scratch: &mut Scratch,
+    filter: &mut LoopFilter,
     data: &[u8],
     segment: &SliceSegment,
 ) -> Result<(), DecodeError> {
     let mut d = SegmentDecoder {
         cx,
         pic,
+        filter,
         ctx: Contexts::new(cx.init_type(), cx.header.qp),
         qg: QuantGroup::default(),
         last_qp: cx.header.qp,
@@ -224,6 +227,8 @@ pub(super) fn decode_segment(
 struct SegmentDecoder<'c, 'a> {
     cx: &'c SliceContext<'a>,
     pic: &'c mut PictureState,
+    /// In-loop filtering of the CTB rows this segment completes.
+    filter: &'c mut LoopFilter,
     ctx: Contexts,
     qg: QuantGroup,
     last_qp: i32,
@@ -270,6 +275,9 @@ impl SegmentDecoder<'_, '_> {
             }
             first = false;
             self.ctu(&mut e, rs, (x0, y0))?;
+            self.pic.progress.ctb_decoded(rs / layout.ctb_w);
+            self.filter
+                .advance(self.cx.dsp, self.cx.pps, self.pic, false);
             let end = e.terminate();
             if wpp {
                 // Store after the second CTB of a row in its tile.

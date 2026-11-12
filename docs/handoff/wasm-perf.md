@@ -686,6 +686,7 @@ up for 2/6/12/24/48 sides and combines with `Dsp::hevc_weighted_prediction` (alr
 | Commit | Change | Effect |
 |---|---|---|
 | (this) | HEVC bi-prediction and explicit weights through `Dsp::predict_compound` (`CompoundFns::hevc_prep`, scalar reference in every ISA table for now) instead of `dec/mc.rs`'s per-sample clamped interpolation with per-call `Vec`s | native ms/frame (core 14, best of 2): x265 1080p B 30.1 -> 13.1, x265 4K B 37.9 -> 22.1 (ffmpeg -threads 1: 6.4 / 18.2); identical output to ffmpeg on both, Antare framehash clips unchanged |
+| (this) | HEVC in-loop filters in CTB-row bands as decoding completes them (`dec/loop_filter.rs`): deblock row r once row r+1 is decoded, SAO row r once r+1 is deblocked (copying only the rows edge offsets read), then that row's reference border (`Plane::extend_border_rows`) | native (core 14, best of 3): Novatek 14.7 -> 13.6, Axis 5MP 10.7 -> 10.4, Hanwha 4K 19.0 -> 18.6 ms/frame, our 720p/1080p neutral; HEVC conformance 136/136, identical on all bench streams and framehash clips |
 
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 

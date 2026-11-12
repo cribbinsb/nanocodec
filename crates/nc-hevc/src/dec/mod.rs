@@ -19,6 +19,7 @@ mod cabac;
 mod ctu;
 mod ctx;
 mod deblock;
+mod loop_filter;
 mod mc;
 mod mvpred;
 mod params;
@@ -40,6 +41,7 @@ use nc_dsp::Dsp;
 
 use crate::scan::Scans;
 use ctu::{Carry, Scratch, SliceContext};
+use loop_filter::LoopFilter;
 use mvpred::Collocated;
 use params::{MAX_PPS, MAX_SPS, Pps, Sps};
 use picture::{Layout, Motion, PictureState, Pool, RefPic, SliceInfo};
@@ -171,8 +173,7 @@ pub struct Decoder {
     /// Output pictures handed back by the caller ([`Decoder::recycle`]).
     outputs: PictureRecycler,
     /// Working memory of the in-loop filters, kept between pictures.
-    strengths: Vec<u8>,
-    deblocked: Option<Picture>,
+    filter: LoopFilter,
     /// Working memory of block decoding.
     scratch: Scratch,
     colour: Option<ColourInfo>,
@@ -216,8 +217,7 @@ impl Decoder {
             pool: Pool::default(),
             layout: None,
             outputs: PictureRecycler::default(),
-            strengths: Vec::new(),
-            deblocked: None,
+            filter: LoopFilter::default(),
             scratch: Scratch::default(),
             colour: None,
             dsp: Dsp::new(),
@@ -478,6 +478,7 @@ impl Decoder {
             &mut current.state,
             &mut current.carry,
             &mut self.scratch,
+            &mut self.filter,
             rbsp,
             &segment,
         )
@@ -742,17 +743,8 @@ impl Decoder {
         if !decoded {
             return Err(DecodeError::Malformed("picture not completely decoded"));
         }
-        let tiles_cross = pps.tiles.as_ref().is_none_or(|t| t.loop_filter_across);
-        deblock::deblock(
-            &self.dsp,
-            &mut state,
-            [pps.cb_qp_offset, pps.cr_qp_offset],
-            tiles_cross,
-            &mut self.strengths,
-        );
-        sao::apply(&self.dsp, &mut state, tiles_cross, &mut self.deblocked);
-        let (mut samples, motion) = state.into_motion(&mut self.pool);
-        samples.extend_borders();
+        self.filter.advance(&self.dsp, &pps, &mut state, true);
+        let (samples, motion) = state.into_motion(&mut self.pool);
         let frame = Frame {
             id,
             poc,

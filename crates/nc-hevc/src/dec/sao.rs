@@ -1,13 +1,13 @@
 //! Sample adaptive offset: the CTB syntax (H.265 §7.3.8.3, semantics
-//! §7.4.9.3) and the picture-level filter (§8.7.3) with slice, tile and
-//! picture boundary rules and the PCM / lossless exemptions.
+//! §7.4.9.3) and the filter (§8.7.3), one CTB row at a time, with slice,
+//! tile and picture boundary rules and the PCM / lossless exemptions.
 
 use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{Dsp, SAO_EO_NEIGHBOURS};
 
 use super::cabac::Engine;
 use super::ctx::{self, Contexts};
-use super::picture::{Blocks, PictureState, flag};
+use super::picture::{Blocks, GRID_LOG2, PictureState, flag};
 
 /// `sao_offset_abs` maximum for 8-bit video: `(1 << (Min(bitDepth, 10) − 5)) − 1`.
 const MAX_OFFSET: u32 = 7;
@@ -130,53 +130,89 @@ pub(super) fn parse(
     pic.sao[ctb] = sao;
 }
 
-/// Apply SAO to the deblocked picture (§8.7.3). Edge offsets classify
-/// from the deblocked samples: the planes that use them are first copied
-/// into `deblocked`, working memory kept between pictures. Band offsets
-/// read only the sample itself and run in place.
-pub(super) fn apply(
+/// Apply SAO to CTB row `row` of the deblocked picture (§8.7.3), whose
+/// row below is deblocked too (see `loop_filter`). Edge offsets classify
+/// from deblocked samples, but the CTBs to the left and the row above have
+/// had SAO already: the rows they read are first copied into `source`,
+/// working memory kept between pictures. Band offsets read only the sample
+/// itself and run in place.
+pub(super) fn apply_band(
     dsp: &Dsp,
     pic: &mut PictureState,
     tiles_cross: bool,
-    deblocked: &mut Option<Picture>,
+    source: &mut Option<Picture>,
+    row: usize,
 ) {
-    let mut used = [false; 3];
-    let mut edge = [false; 3];
-    for ctb in &pic.sao {
-        for c in 0..3 {
-            used[c] |= ctb[c].kind != Kind::Off;
-            edge[c] |= matches!(ctb[c].kind, Kind::Edge(_));
+    let layout = pic.layout.clone();
+    let usage = |r: usize| {
+        let mut used = [false; 3];
+        let mut edge = [false; 3];
+        for ctb in &pic.sao[r * layout.ctb_w..(r + 1) * layout.ctb_w] {
+            for c in 0..3 {
+                used[c] |= ctb[c].kind != Kind::Off;
+                edge[c] |= matches!(ctb[c].kind, Kind::Edge(_));
+            }
         }
-    }
+        (used, edge)
+    };
+    let (used, edge) = usage(row);
     if !used.contains(&true) {
         return;
     }
+    // Whether the row above changed its samples: then its last line is
+    // already in `source` (copied before it changed).
+    let above_changed = if row > 0 {
+        usage(row - 1).0
+    } else {
+        [false; 3]
+    };
     let (samples, blocks) = pic.split();
-    if edge.contains(&true) {
-        let fits = deblocked
-            .as_ref()
-            .is_some_and(|p| p.width() == blocks.width && p.height() == blocks.height);
-        if !fits {
-            *deblocked = Picture::new(blocks.width, blocks.height, 0).ok();
+    let fits = source
+        .as_ref()
+        .is_some_and(|p| p.width() == blocks.width && p.height() == blocks.height);
+    if !fits {
+        *source = Picture::new(blocks.width, blocks.height, 0).ok();
+    }
+    let Some(copy) = source.as_mut() else {
+        return;
+    };
+    let ctb = 1usize << layout.log2_ctb;
+    for (c, plane) in PlaneIndex::ALL.into_iter().enumerate() {
+        let shift = usize::from(c > 0);
+        let height = blocks.height >> shift;
+        let (y0, y1) = (
+            (row * ctb) >> shift,
+            (((row + 1) * ctb) >> shift).min(height),
+        );
+        // Edge offsets read one line above and below the band; a band that
+        // changes its samples keeps its last line for the band below.
+        let lines = if edge[c] {
+            let top = if above_changed[c] {
+                y0
+            } else {
+                y0.saturating_sub(1)
+            };
+            top..(y1 + 1).min(height)
+        } else if used[c] {
+            y1 - 1..y1
+        } else {
+            continue;
+        };
+        let width = blocks.width >> shift;
+        let from = samples.plane(plane);
+        let mut to = copy.plane_mut(plane).view_mut();
+        for y in lines {
+            to.row_mut(y)[..width].copy_from_slice(&from.view().row(y)[..width]);
         }
     }
-    let source = deblocked.as_mut();
-    let source = match source {
-        Some(copy) if edge.contains(&true) => {
-            for (c, plane) in PlaneIndex::ALL.into_iter().enumerate() {
-                if edge[c] {
-                    copy.plane_mut(plane)
-                        .view_mut()
-                        .copy_from(&samples.plane(plane).view());
-                }
-            }
-            Some(&*copy)
-        }
-        _ => None,
-    };
-    let any_exempt = blocks.info.iter().any(|b| b.flags & flag::NO_FILTER != 0);
-    let layout = blocks.layout;
-    for ctb in 0..layout.ctb_w * layout.ctb_h {
+    let source = &*copy;
+    let ctbs = row * layout.ctb_w..(row + 1) * layout.ctb_w;
+    let band_blocks = blocks.stride * ((row * ctb) >> GRID_LOG2)
+        ..blocks.stride * ((((row + 1) * ctb).min(blocks.height)) >> GRID_LOG2);
+    let any_exempt = blocks.info[band_blocks]
+        .iter()
+        .any(|b| b.flags & flag::NO_FILTER != 0);
+    for ctb in ctbs {
         let params = blocks.sao[ctb];
         if params.iter().all(|c| c.kind == Kind::Off) {
             continue;
@@ -194,7 +230,7 @@ pub(super) fn apply(
                 allowed: &allowed,
                 any_exempt,
             };
-            filter_ctb(dsp, &ctx, samples, source, params[c]);
+            filter_ctb(dsp, &ctx, samples, Some(source), params[c]);
         }
     }
 }

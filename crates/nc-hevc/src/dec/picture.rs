@@ -18,6 +18,7 @@ use std::rc::Rc;
 use nc_common::{Picture, PictureRecycler};
 use nc_encoder::Mv;
 
+use super::loop_filter::Progress;
 use super::params::{Pps, Sps, Tiles};
 use super::sao::CtbSao;
 
@@ -239,6 +240,8 @@ pub(super) struct PictureState {
     pub slices: Vec<SliceInfo>,
     /// SAO parameters of every CTB, raster order.
     pub sao: Vec<CtbSao>,
+    /// How far decoding and in-loop filtering have come.
+    pub progress: Progress,
 }
 
 /// Buffers of pictures that left the DPB, reused by new pictures so that
@@ -287,6 +290,7 @@ impl PictureState {
         let stride = sps.width >> GRID_LOG2;
         let blocks = stride * (sps.height >> GRID_LOG2);
         let ctbs = layout.ctb_w * layout.ctb_h;
+        let layout_rows = layout.ctb_h;
         Ok(Self {
             samples: pool.picture(sps.width, sps.height)?,
             width: sps.width,
@@ -297,6 +301,7 @@ impl PictureState {
             motion: refill(pool.motion.pop(), blocks, PuMotion::NONE),
             slices: Vec::new(),
             sao: refill(pool.sao.pop(), ctbs, CtbSao::default()),
+            progress: Progress::new(layout_rows),
         })
     }
 
