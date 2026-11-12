@@ -355,23 +355,41 @@ fn filter_ctb(
 /// from `position` move by that band's offset.
 fn band(dst: &mut PlaneViewMut<'_>, area: Area, exempt: &[bool], position: u8, offsets: [i32; 4]) {
     let Area { x0, y0, x1, y1, .. } = area;
-    let mut table = [0usize; BANDS as usize];
-    for k in 0..4u8 {
-        table[usize::from((k + position) % BANDS)] = usize::from(k) + 1;
-    }
+    let offsets = offsets.map(|o| o as i16);
     for y in y0..y1 {
-        let out = dst.row_mut(y);
-        for x in x0..x1 {
-            if !exempt.is_empty() && exempt[(y - y0) * (x1 - x0) + x - x0] {
-                continue;
-            }
-            let s = out[x];
-            let band = table[usize::from(s >> BAND_SHIFT)];
-            if band != 0 {
-                out[x] = (i32::from(s) + offsets[band - 1]).clamp(0, 255) as u8;
+        let out = &mut dst.row_mut(y)[x0..x1];
+        if exempt.is_empty() {
+            band_row(out, position, offsets);
+        } else {
+            let row_exempt = &exempt[(y - y0) * (x1 - x0)..(y - y0 + 1) * (x1 - x0)];
+            for (s, &skip) in out.iter_mut().zip(row_exempt) {
+                if !skip {
+                    *s = band_sample(*s, position, offsets);
+                }
             }
         }
     }
+}
+
+/// Band offset of one row. Branch-free per sample, so that it compiles to
+/// vector code (SIMD128 included).
+fn band_row(row: &mut [u8], position: u8, offsets: [i16; 4]) {
+    for s in row {
+        *s = band_sample(*s, position, offsets);
+    }
+}
+
+/// One sample's band offset: its band's place among the four from
+/// `position` (bands wrap modulo 32) selects the offset, if any.
+#[inline]
+fn band_sample(s: u8, position: u8, offsets: [i16; 4]) -> u8 {
+    let k = (s >> BAND_SHIFT).wrapping_sub(position) & (BANDS - 1);
+    let offset = offsets
+        .iter()
+        .zip(0u8..)
+        .map(|(&o, i)| if k == i { o } else { 0 })
+        .sum::<i16>();
+    (i16::from(s) + offset).clamp(0, 255) as u8
 }
 
 /// One CTB's samples of a plane and the plane's size.
