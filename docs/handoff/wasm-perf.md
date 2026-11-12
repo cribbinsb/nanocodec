@@ -1693,6 +1693,15 @@ are faster than all six baseline runs. Full I420 SHA-256 matches:
 `e61af83e3e6b15be8b26988306c3dd1ecd12c244ac45292303be923401cdcc84`.
 This establishes a whole-decode gain for this stream, not a cross-stream
 speed claim. No reconstructed pixels were saved.
+
+The subsequent checked-view-constructor safety fix (`afe49dbd`, measured as
+`e6dc4493` on the same wide candidate) preserves the gain. Three balanced
+old8/wide/safe/safe/wide/old8 rounds give medians 0.896420, 0.877733 and
+0.878455 seconds respectively: **wide plus safety is 2.00% faster than
+old8**. The safety change versus wide alone is +0.082% median (+0.030% best),
+within this run's timing variation. All three full I420 hashes match the
+hash above; every final candidate run beats every old8 run. Evidence:
+`work/decoder-cdef/decode-neon-safety-{build,ab}.log` under nanocodec-data.
 Artifacts under nanocodec-data: `work/decoder-cdef/wide-neon-checks.log`,
 `wide-neon-bench.log`, `decode-neon-ab.log`, `decode-neon-provenance.log`,
 and `decode-neon-{baseline,candidate}-build.log` in that directory.
