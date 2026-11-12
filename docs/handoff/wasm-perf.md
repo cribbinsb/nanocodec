@@ -1639,6 +1639,11 @@ landing) reuses the same filter arithmetic and paired tile driver. Short tails
 call the existing edge kernel. Paired loads stay inside the ISA caller, rather
 than an outlined `Array::from_fn` helper. Its layout is reviewed against dav1d
 1.5.4 `src/arm/64/loopfilter.S` and `util.S`; see `THIRD_PARTY.md`.
+The coordinator confirmed the captured crowd720 trace has a true mean of
+104.5 lines per run, with common lengths 16 (49k runs), 32 (21k), 8 (19k)
+and 64 (11k). The earlier owner summary capped lengths at 64; the files and
+parser were correct. Streaming sixteen-line groups therefore covers long
+runs without assuming a maximum of 64 lines.
 Actual Jetson strict clippy and full checkasm pass **1,918,214 cases**,
 including different decisions in each eight-line half and exact-buffer tails.
 
