@@ -90,5 +90,13 @@ class Sensitivity(unittest.TestCase):
                          [{"b": 1.0}, {"b": 1.0, "a": 1.0}])
 
 
+    def test_rate_and_structure_parameters_need_the_long_guard(self):
+        for name in ("rate.cadence_scale", "layers.adaptive_max_static", "h264.keyframe_qp_offset",
+                     "nonbase.rate.cadence_scale", "hevc.key_qp_offset_delta"):
+            self.assertTrue(tune_pool.rate_or_structure(name), name)
+        for name in ("decision.lambda_scale", "av1.inter_rounding_q7", "planner.bias_base"):
+            self.assertFalse(tune_pool.rate_or_structure(name), name)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -81,7 +81,11 @@ K_CPU by default; 0.1 for Default quality arms), among those that beat the
 preset on it (score below -RECHECK_MIN_GAIN), get a Jetson cost
 (nceval.jetson; 2:1 over x86) and L3 (nceval.levels, single-point over the
 whole disjoint L3 pool, escalated to the full ladder when the change reshapes
-the curve; candidate vs preset, J with that combined dCPU); only BETTER passes. Nothing lands
+the curve; candidate vs preset, J with that combined dCPU); only BETTER passes.
+A finalist that moves a rate-control or structure parameter (rate.*, layers.*,
+cadence, key frames, long-term references) must first pass a long-horizon
+guard: J_real's guards on LONG_GUARD_CLIP over LONG_GUARD_FRAMES (keys every
+10 s, full ladder), which the 150-frame levels cannot replace. Nothing lands
 automatically: `write-presets` writes candidate preset files and a report
 (front plot, finalist table with the overfit gap) for review.
 
@@ -118,7 +122,7 @@ from . import interval, jetson, jreal, levels, pool, realuse, slots
 from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, rung_trend,
                           single_points)
 from .cbr import DEFAULT_INTRA_PERIOD, Family
-from .clips import Clip
+from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import read_preset
@@ -166,6 +170,13 @@ LIVE_CPU = 0.005
 UNSAFE_J_PCT = 2.0
 WIDE_FACTOR = 2.0
 STUDY_PARAMS = 20
+#: Finalists that move a rate-control or structure parameter first pass a
+#: long-horizon guard on this long static clip (rate_or_structure).
+RATE_STRUCTURE_PREFIXES = ("rate.", "layers.")
+RATE_STRUCTURE_WORDS = ("cadence", "key", "ltr", "long_term", "intra_period")
+LONG_GUARD_CLIPSET = "long.json"
+LONG_GUARD_CLIP = "long_static_chirla_s024c2"
+LONG_GUARD_FRAMES = 720
 FIDELITY_ATTR = "fidelity"
 CONSTRAINT_ATTR = "constraint"
 FULL, LADDER, STOPPED = 2, "ladder", 1
@@ -814,12 +825,52 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     jetson_cpu = jetson_ratios(study.user_attrs["commit"], setting.codec, setting.preset,
                                values) if todo else {}
     for number, trial in todo.items():
-        result = l3_check(setting, values[number], f"t{number}", trial_cpu(trial),
-                          jetson_cpu.get(number), workers)
-        results[number] = {"j": trial_j(trial), **result}
+        moved = [n for n, v in values[number].items() if setting.preset.get(n) != v]
+        long_guard = long_horizon_guard(setting, values[number], workers) \
+            if any(rate_or_structure(n) for n in moved) else None
+        if long_guard and long_guard["guards"]:
+            print(f"#{number}: long-horizon guard failed: {'; '.join(long_guard['guards'])}",
+                  flush=True)
+            results[number] = {"j": trial_j(trial), "dcpu_x86": 100 * (trial_cpu(trial) - 1),
+                               "dcpu_jetson": None, "dcpu": None, "l3": None, "passed": False,
+                               "long_horizon": long_guard}
+        else:
+            result = l3_check(setting, values[number], f"t{number}", trial_cpu(trial),
+                              jetson_cpu.get(number), workers)
+            results[number] = {"j": trial_j(trial), **result,
+                               **({"long_horizon": long_guard} if long_guard else {})}
         study.set_user_attr("finalists", results)
     print_finalists(results)
     return results
+
+
+def rate_or_structure(name: str) -> bool:
+    """A rate-control or frame-structure parameter (cadence, layers, rate.*, key
+    frames, long-term references): its effect builds up over long P chains."""
+    base = name.removeprefix("nonbase.")
+    return base.startswith(RATE_STRUCTURE_PREFIXES) or any(
+        word in base for word in RATE_STRUCTURE_WORDS)
+
+
+def long_horizon_guard(setting: Study, values: dict[str, float], workers: int) -> dict:
+    """J_real guards of `values` vs the preset on LONG_GUARD_CLIP over LONG_GUARD_FRAMES
+    (keys every 10 s, full ladder): the check CLAUDE.md requires before a rate or
+    structure change lands, which 150-frame levels cannot replace (H.264 Fast's QP
+    cadence 1.3: pool L3 -2.27%, but the long static clip +3.3% J and +24% worst-1%)."""
+    clips = {c.name: c for c in load_clipset(load_paths().clips / LONG_GUARD_CLIPSET,
+                                              load_paths().data_root).clips}
+    clip = clips[LONG_GUARD_CLIP]
+    test = family(setting.codec, setting.binary, values,
+                  f"nanocodec-{setting.codec.value}@{settings_label(values)}")
+    curves = setting.runner(workers).measure("long-horizon guard", [setting.anchor, test], [clip],
+                                             LONG_GUARD_FRAMES, None, budgeted=False)
+    rows = realuse.compare(curves, setting.anchor.name, test.name, [clip], paired=True)
+    verdict = jreal.objective(jreal.summarise(rows))
+    print(f"long-horizon guard ({clip.name}, {LONG_GUARD_FRAMES} f): J "
+          f"{verdict['quality']:+.2f}%" if verdict["quality"] is not None else
+          "long-horizon guard: no J", flush=True)
+    return {"clip": clip.name, "frames": LONG_GUARD_FRAMES, "j": verdict["quality"],
+            "guards": verdict["guards"]}
 
 
 def finalists(args: argparse.Namespace) -> None:

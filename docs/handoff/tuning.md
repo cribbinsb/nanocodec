@@ -83,6 +83,21 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
    with a clear gain are landed by hand (guards as guidance), the overfit gap
    in the commit.
 
+### Landing a study's finalist (2026-11-12)
+
+1. Re-check the finalist's moves against the current head on the pool levels of
+   the STUDY's rotation (so L3 shares no family with the study's clips); decide
+   on the disjoint L3 alone, not the L2+L3 pool (L1/L2 contain study clips).
+2. A rate-control or structure move (rate.*, layers.*, cadence, key, LTR) runs
+   the long-horizon check BEFORE landing: 720 frames, keys every 10 s, full
+   ladder, old vs new, on the long clips (`long.json`). H.264 Fast's QP cadence
+   1.3 passed L3 (-2.27%) yet lost +3.3% J and +24% worst-1% on the long static
+   clip; it was reverted (c142e2f7). The tuner's finalist stage now runs the
+   static clip as a guard for such moves (`long_horizon_guard`).
+3. A Default change goes into the codec's `DEFAULT_PARAMS`; every preset of the
+   codec that does not set the moved parameters pins the previous values, and
+   their streams are compared byte for byte before landing.
+
 ### Measurements behind the design (2026-11-11)
 
 - **One rung on more clips beats the full ladder on fewer**, at equal points
