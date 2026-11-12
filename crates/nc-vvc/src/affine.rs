@@ -8,7 +8,7 @@
 //! Derived from `VVdeC` `UnitTools::setAllAffineMv` and
 //! `InterPrediction::xPredAffineBlk` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 use crate::motion::{Mv16, SUB_BLOCK};
-use nc_common::{Plane, PlaneIndex};
+use nc_common::{Plane, PlaneIndex, PlaneViewMut};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::Block;
 
@@ -168,7 +168,7 @@ fn spread_over_limit(hor: (i64, i64), ver: (i64, i64)) -> bool {
 }
 
 /// The affine prediction of `plane` of CU `cu` from `reference` into `out`
-/// (the CU's samples of that plane, row-major): luma per 4x4 sub-block at
+/// (the CU's samples of that plane): luma per 4x4 sub-block at
 /// its vector with the 6-tap filter; chroma per 4x4 chroma block at the
 /// rounded mean of the vectors of its top-left and bottom-right luma
 /// sub-blocks (§8.5.5.9 `mvCLX`), 1/32-sample.
@@ -178,7 +178,7 @@ pub(crate) fn predict(
     plane: PlaneIndex,
     cu: &Block,
     field: &Field,
-    out: &mut [u8],
+    out: &mut PlaneViewMut<'_>,
 ) {
     let chroma = plane != PlaneIndex::Y;
     let shift = usize::from(chroma);
@@ -212,7 +212,7 @@ pub(crate) fn predict(
         filter,
         reference,
         (cu.x >> shift, cu.y >> shift),
-        (w, h),
+        w,
         SUB_BLOCK,
         vectors,
         out,

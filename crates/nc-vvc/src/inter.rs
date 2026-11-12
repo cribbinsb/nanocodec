@@ -19,23 +19,15 @@ const CHROMA_FRAC_BITS: u32 = 5;
 /// Sixteenths per HEVC luma quarter, 1/32 per HEVC chroma eighth.
 const HEVC_PHASE_STEP: i32 = 4;
 
-/// The inter prediction of `plane` of CU `cu` at `motion` from
-/// `reference`: the CU's samples of that plane, row-major.
-pub(crate) fn predict_cu(
-    dsp: &Dsp,
-    reference: &Picture,
-    plane: PlaneIndex,
-    cu: &Block,
-    motion: &Motion,
-) -> Vec<u8> {
-    let mut prediction = Vec::new();
-    predict_cu_into(dsp, reference, plane, cu, motion, &mut prediction);
-    prediction
+/// A `w`x`h` block's prediction buffer, row-major, as a view to predict into.
+pub(crate) fn packed(out: &mut [u8], (w, h): (usize, usize)) -> PlaneViewMut<'_> {
+    PlaneViewMut::new(out, w, w, h).expect("the prediction buffer covers the block")
 }
 
-/// [`predict_cu`] into `prediction`, resized to the CU's samples: the
-/// encoder predicts several times per CU and keeps the buffer, so no
-/// allocation or zeroing is repeated.
+/// The inter prediction of `plane` of CU `cu` at `motion` from `reference`
+/// into `prediction`, resized to the CU's samples (row-major): the encoder
+/// predicts several times per CU and keeps the buffer, so no allocation or
+/// zeroing is repeated.
 pub(crate) fn predict_cu_into(
     dsp: &Dsp,
     reference: &Picture,
@@ -45,10 +37,32 @@ pub(crate) fn predict_cu_into(
     prediction: &mut Vec<u8>,
 ) {
     let shift = usize::from(plane != PlaneIndex::Y);
+    let size = (cu.width() >> shift, cu.height() >> shift);
+    // Every sample is written below; only a longer buffer's tail is zeroed.
+    prediction.resize(size.0 * size.1, 0);
+    predict_cu_view(
+        dsp,
+        reference,
+        plane,
+        cu,
+        motion,
+        &mut packed(prediction, size),
+    );
+}
+
+/// [`predict_cu_into`] into `dst`, at least the CU's samples of `plane`:
+/// the decoder predicts straight into the picture it reconstructs.
+pub(crate) fn predict_cu_view(
+    dsp: &Dsp,
+    reference: &Picture,
+    plane: PlaneIndex,
+    cu: &Block,
+    motion: &Motion,
+    prediction: &mut PlaneViewMut<'_>,
+) {
+    let shift = usize::from(plane != PlaneIndex::Y);
     let (x, y) = (cu.x >> shift, cu.y >> shift);
     let (w, h) = (cu.width() >> shift, cu.height() >> shift);
-    // Every sample is written below; only a longer buffer's tail is zeroed.
-    prediction.resize(w * h, 0);
     let reference = reference.plane(plane);
     match motion {
         Motion::Vector(mv) if plane == PlaneIndex::Y => {
@@ -65,14 +79,14 @@ pub(crate) fn predict_cu_into(
 }
 
 /// Predict the `w`x`h` luma block at `(x, y)` from `reference` displaced by
-/// `mv`, writing `w * h` samples row-major into `out`.
+/// `mv` into `out`.
 pub(crate) fn predict_luma(
     dsp: &Dsp,
     reference: &Plane,
     (x, y): (usize, usize),
     (w, h): (usize, usize),
     mv: Mv16,
-    out: &mut [u8],
+    out: &mut PlaneViewMut<'_>,
 ) {
     let filter = if on_hevc_grid(mv) {
         Filter::HevcLuma
@@ -90,7 +104,7 @@ pub(crate) fn predict_chroma(
     (x, y): (usize, usize),
     (w, h): (usize, usize),
     mv: Mv16,
-    out: &mut [u8],
+    out: &mut PlaneViewMut<'_>,
 ) {
     let filter = if on_hevc_grid(mv) {
         Filter::HevcChroma
@@ -116,18 +130,17 @@ pub(crate) fn predict_with(
     (x, y): (usize, usize),
     (w, h): (usize, usize),
     mv: Mv16,
-    out: &mut [u8],
+    out: &mut PlaneViewMut<'_>,
 ) {
     let ((wx, wy), (frac_x, frac_y)) = window_of(filter, (x, y), mv);
     let (ww, wh) = (w + filter.taps() - 1, h + filter.taps() - 1);
     let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 a side");
-    let mut dst = PlaneViewMut::new(out, w, w, h).expect("output covers the block");
     if let Some(window) = reference.region(wx as isize, wy as isize, ww, wh) {
-        dsp.predict(filter, size, &window, frac_x, frac_y, &mut dst);
+        dsp.predict(filter, size, &window, frac_x, frac_y, out);
     } else {
         let samples = gather(reference, wx, wy, ww, wh);
         let window = PlaneView::new(&samples, ww, ww, wh).expect("gathered window");
-        dsp.predict(filter, size, &window, frac_x, frac_y, &mut dst);
+        dsp.predict(filter, size, &window, frac_x, frac_y, out);
     }
 }
 
@@ -154,9 +167,9 @@ fn window_of(filter: Filter, (x, y): (usize, usize), mv: Mv16) -> ((i32, i32), (
 /// Most sub-blocks of one batch: a 64x64 CU's 4x4 luma sub-blocks.
 pub(crate) const MAX_SUB_BLOCKS: usize = 256;
 
-/// Predict the `w`x`h` block at `(x, y)` of `reference` in `side`-sample
-/// sub-blocks, sub-block `i` (raster order) displaced by `vectors[i]` with
-/// `filter`, writing `w * h` samples row-major into `out`: one
+/// Predict the block `w` samples wide at `(x, y)` of `reference` in
+/// `side`-sample sub-blocks, sub-block `i` (raster order) displaced by
+/// `vectors[i]` with `filter`, into `out`: one
 /// `Dsp::predict_sub_blocks` batch where every sub-block's window lies
 /// inside the padded reference, else sub-block by sub-block with windows
 /// clamped to the picture (§8.5.6.3.2).
@@ -165,10 +178,10 @@ pub(crate) fn predict_sub_blocks(
     filter: Filter,
     reference: &Plane,
     (x, y): (usize, usize),
-    (w, h): (usize, usize),
+    w: usize,
     side: usize,
     vectors: &[Mv16],
-    out: &mut [u8],
+    out: &mut PlaneViewMut<'_>,
 ) {
     let per_row = w / side;
     let extra = filter.taps() - 1;
@@ -203,11 +216,10 @@ pub(crate) fn predict_sub_blocks(
                 (x + col, y + row),
                 (side, side),
                 mv,
-                block,
+                &mut packed(block, (side, side)),
             );
             for (r, line) in block.chunks_exact(side).enumerate() {
-                let at = (row + r) * w + col;
-                out[at..at + side].copy_from_slice(line);
+                out.row_mut(row + r)[col..col + side].copy_from_slice(line);
             }
         }
         return;
@@ -217,14 +229,13 @@ pub(crate) fn predict_sub_blocks(
         m.y = (origin.1 - low.1) as u16;
     }
     let size = BlockSize::new(side, side).expect("sub-blocks are 4 or 8 a side");
-    let mut dst = PlaneViewMut::new(out, w, w, h).expect("output covers the block");
     dsp.predict_sub_blocks(
         filter,
         size,
         &window,
         &motion[..vectors.len()],
         per_row,
-        &mut dst,
+        out,
     );
 }
 

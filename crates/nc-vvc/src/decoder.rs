@@ -1028,66 +1028,87 @@ impl SliceDecoder<'_, '_> {
         plane: PlaneIndex,
     ) -> Result<()> {
         let shift = usize::from(plane != PlaneIndex::Y);
-        let qp = self.qp[shift];
-        let transform = if plane == PlaneIndex::Y {
-            crate::mts::luma(self.tools.mts, coding.inter.is_none(), false, coding.mts)
-        } else {
-            crate::mts::Selection::Dct2
+        let scaling = recon::Scaling {
+            qp: self.qp[shift],
+            dependent: self.tools.dep_quant,
+            transform: if plane == PlaneIndex::Y {
+                crate::mts::luma(self.tools.mts, coding.inter.is_none(), false, coding.mts)
+            } else {
+                crate::mts::Selection::Dct2
+            },
         };
-        let inter = match coding.inter {
-            None => None,
-            Some(inter) => {
-                let reference = self
-                    .reference
-                    .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?;
-                Some(crate::inter::predict_cu(
+        let levels = &coding.levels[plane as usize];
+        let units = crate::transform_tree::units(cu, self.tools.max_tb_log2());
+        let Some(inter) = coding.inter else {
+            for (index, tu) in units.enumerate() {
+                let samples = crate::transform_tree::plane_samples(&tu, plane as usize);
+                let pred = crate::intra::prediction(
                     self.dsp,
-                    reference,
+                    self.picture,
+                    Some(self.motion),
                     plane,
-                    cu,
-                    &inter.motion,
-                ))
+                    (&tu, cu),
+                    if plane == PlaneIndex::Y {
+                        coding.intra_mode
+                    } else {
+                        coding.chroma_mode
+                    },
+                );
+                recon::store(
+                    self.dsp,
+                    self.picture,
+                    plane,
+                    (tu.x >> shift, tu.y >> shift, tu.width() >> shift),
+                    &pred,
+                    crate::transform_tree::unit_levels(levels, index, samples),
+                    scaling,
+                );
             }
+            return Ok(());
         };
-        let mut unit_prediction = Vec::new();
-        for (index, tu) in crate::transform_tree::units(cu, self.tools.max_tb_log2()).enumerate() {
+        // Inter prediction reads only the reference: the whole CU is
+        // predicted straight into the picture, then each unit's residual is
+        // added in place.
+        let reference = self
+            .reference
+            .ok_or(DecodeError::Malformed("VVC inter CU without reference"))?;
+        let mut prediction = block_region(self.picture, plane, cu);
+        crate::inter::predict_cu_view(
+            self.dsp,
+            reference,
+            plane,
+            cu,
+            &inter.motion,
+            &mut prediction,
+        );
+        if levels.is_empty() {
+            return Ok(());
+        }
+        for (index, tu) in units.enumerate() {
             let samples = crate::transform_tree::plane_samples(&tu, plane as usize);
-            let pred = match &inter {
-                Some(pred) if tu == *cu => pred,
-                Some(pred) => {
-                    crate::transform_tree::extract(pred, cu, &tu, shift, &mut unit_prediction);
-                    &unit_prediction
-                }
-                None => {
-                    unit_prediction = crate::intra::prediction(
-                        self.dsp,
-                        self.picture,
-                        Some(self.motion),
-                        plane,
-                        (&tu, cu),
-                        if plane == PlaneIndex::Y {
-                            coding.intra_mode
-                        } else {
-                            coding.chroma_mode
-                        },
-                    );
-                    &unit_prediction
-                }
-            };
-            recon::store(
+            let unit = crate::transform_tree::unit_levels(levels, index, samples);
+            recon::add(
                 self.dsp,
-                self.picture,
-                plane,
-                (tu.x >> shift, tu.y >> shift, tu.width() >> shift),
-                pred,
-                crate::transform_tree::unit_levels(&coding.levels[plane as usize], index, samples),
-                recon::Scaling {
-                    qp,
-                    dependent: self.tools.dep_quant,
-                    transform,
-                },
+                &mut block_region(self.picture, plane, &tu),
+                unit,
+                scaling,
             );
         }
         Ok(())
     }
+}
+
+/// The samples of `plane` of `picture` that luma block `block` covers.
+fn block_region<'a>(
+    picture: &'a mut Picture,
+    plane: PlaneIndex,
+    block: &nc_encoder::Block,
+) -> nc_common::PlaneViewMut<'a> {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    let (x, y) = (block.x >> shift, block.y >> shift);
+    let (w, h) = (block.width() >> shift, block.height() >> shift);
+    picture
+        .plane_mut(plane)
+        .region_mut(x as isize, y as isize, w, h)
+        .expect("coded blocks lie inside the picture")
 }

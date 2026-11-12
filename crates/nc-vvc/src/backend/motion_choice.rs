@@ -343,7 +343,8 @@ fn vector_prediction(frame: &Frame<'_>, mv: Mv16, prediction: &mut Vec<u8>) {
     prediction.resize(cu.area(), 0);
     let luma = frame.reference.plane(PlaneIndex::Y);
     let size = (cu.width(), cu.height());
-    inter::predict_luma(frame.dsp, luma, (cu.x, cu.y), size, mv, prediction);
+    let mut out = inter::packed(prediction, size);
+    inter::predict_luma(frame.dsp, luma, (cu.x, cu.y), size, mv, &mut out);
 }
 
 /// Keep `item` in `best` if it costs less than what `best` holds.

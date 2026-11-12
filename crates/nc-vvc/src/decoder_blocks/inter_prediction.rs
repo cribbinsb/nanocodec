@@ -20,11 +20,19 @@ fn inter_prediction(
         crate::inter::predict_chroma
     };
     if size.0 >= 4 && size.1 >= 4 {
-        predict(dsp, reference, position, size, vector, out);
+        predict(
+            dsp,
+            reference,
+            position,
+            size,
+            vector,
+            &mut crate::inter::packed(out, size),
+        );
     } else {
         let padded = (size.0.max(4), size.1.max(4));
         let mut samples = vec![0; padded.0 * padded.1];
-        predict(dsp, reference, position, padded, vector, &mut samples);
+        let mut view = crate::inter::packed(&mut samples, padded);
+        predict(dsp, reference, position, padded, vector, &mut view);
         for (dest, source) in out
             .chunks_exact_mut(size.0)
             .zip(samples.chunks_exact(padded.0))
@@ -59,7 +67,7 @@ pub(super) fn predict(
                 position,
                 size,
                 vector.vector,
-                out,
+                &mut crate::inter::packed(out, size),
             );
             return;
         }

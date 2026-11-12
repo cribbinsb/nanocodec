@@ -37,7 +37,15 @@ impl Frame<'_> {
     pub(crate) fn predict(&self, model: &Model, out: &mut [u8]) {
         let field = model.field(self.cu.width(), self.cu.height());
         let reference = self.reference.plane(PlaneIndex::Y);
-        crate::affine::predict(self.dsp, reference, PlaneIndex::Y, &self.cu, &field, out);
+        let mut out = crate::inter::packed(out, (self.cu.width(), self.cu.height()));
+        crate::affine::predict(
+            self.dsp,
+            reference,
+            PlaneIndex::Y,
+            &self.cu,
+            &field,
+            &mut out,
+        );
     }
 
     /// Luma SATD of `prediction` against the source CU.
@@ -86,10 +94,10 @@ impl Frame<'_> {
             Filter::VvcLuma,
             self.reference.plane(PlaneIndex::Y),
             (self.cu.x, self.cu.y),
-            (w, h),
+            w,
             SEARCH_BLOCK,
             vectors,
-            out,
+            &mut crate::inter::packed(out, (w, h)),
         );
     }
 

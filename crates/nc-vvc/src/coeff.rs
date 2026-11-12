@@ -206,15 +206,17 @@ impl<const AREA: usize> Levels<AREA> {
         TEMPLATE.map(|(dx, dy)| self.values[index + dy * self.stride + dx].unsigned_abs())
     }
 
-    /// The block's levels in raster order.
-    fn to_vec(&self) -> Vec<i32> {
+    /// The block's levels in raster order into `levels`, when given.
+    fn collect(&self, levels: Option<&mut Vec<i32>>) {
+        let Some(levels) = levels else {
+            return;
+        };
         let width = 1 << self.log2;
-        self.values
-            .chunks_exact(self.stride)
-            .take(self.height)
-            .flat_map(|row| &row[..width])
-            .copied()
-            .collect()
+        levels.clear();
+        levels.reserve_exact(width * self.height);
+        for row in self.values.chunks_exact(self.stride).take(self.height) {
+            levels.extend_from_slice(&row[..width]);
+        }
     }
 }
 
@@ -450,19 +452,9 @@ pub(crate) fn code_rect(
     size: (usize, usize),
     ch: usize,
 ) -> Result<Vec<i32>> {
-    // Squares walk on a grid of their own size; rectangles and 64-point
-    // blocks on the largest coded region's.
-    let block = (ch, size);
-    match size {
-        (4, 4) => walk::<{ padded_area(4) }>(io, c, source, size, block).map(|v| v.to_vec()),
-        (8, 8) => walk::<{ padded_area(8) }>(io, c, source, size, block).map(|v| v.to_vec()),
-        (16, 16) => walk::<{ padded_area(16) }>(io, c, source, size, block).map(|v| v.to_vec()),
-        (w, h) if is_coded_size(w, h) => {
-            let coded = (coded_side(w), coded_side(h));
-            walk::<{ padded_area(MAX_SIDE) }>(io, c, source, coded, block).map(|v| v.to_vec())
-        }
-        _ => Err(DecodeError::Unsupported("VVC transform size")),
-    }
+    let mut levels = Vec::new();
+    walk_sized(io, c, source, (ch, size), Some(&mut levels))?;
+    Ok(levels)
 }
 
 /// [`code`] of an encoder's own levels, without collecting them: writing
@@ -485,18 +477,35 @@ pub(crate) fn emit_rect(
     size: (usize, usize),
     ch: usize,
 ) {
+    walk_sized(io, c, levels, (ch, size), None).expect("an encoder's levels are valid");
+}
+
+/// [`walk`] of the coded region of channel `ch`'s transform block of
+/// `size` on the smallest grid holding it (zeroing a 32x32 grid for every
+/// 4x4 block cost more than the walk); the levels as coded into `levels`
+/// when given.
+fn walk_sized(
+    io: &mut impl Bins,
+    c: &mut CoeffContexts,
+    source: &[i32],
+    (ch, size): (usize, (usize, usize)),
+    levels: Option<&mut Vec<i32>>,
+) -> Result<()> {
+    if !is_coded_size(size.0, size.1) {
+        return Err(DecodeError::Unsupported("VVC transform size"));
+    }
+    let coded = (coded_side(size.0), coded_side(size.1));
     let block = (ch, size);
-    let walked = match size {
-        (4, 4) => walk::<{ padded_area(4) }>(io, c, levels, size, block).map(drop),
-        (8, 8) => walk::<{ padded_area(8) }>(io, c, levels, size, block).map(drop),
-        (16, 16) => walk::<{ padded_area(16) }>(io, c, levels, size, block).map(drop),
-        (w, h) if is_coded_size(w, h) => {
-            let coded = (coded_side(w), coded_side(h));
-            walk::<{ padded_area(MAX_SIDE) }>(io, c, levels, coded, block).map(drop)
+    // Coded sides are powers of two up to `MAX_SIDE`.
+    match coded.0.max(coded.1) {
+        1..=4 => walk::<{ padded_area(4) }>(io, c, source, coded, block).map(|v| v.collect(levels)),
+        5..=8 => walk::<{ padded_area(8) }>(io, c, source, coded, block).map(|v| v.collect(levels)),
+        9..=16 => {
+            walk::<{ padded_area(16) }>(io, c, source, coded, block).map(|v| v.collect(levels))
         }
-        _ => Err(DecodeError::Unsupported("VVC transform size")),
-    };
-    walked.expect("an encoder's levels are valid");
+        _ => walk::<{ padded_area(MAX_SIDE) }>(io, c, source, coded, block)
+            .map(|v| v.collect(levels)),
+    }
 }
 
 /// Whether a `width` x `height` transform block is one we code: sides 4

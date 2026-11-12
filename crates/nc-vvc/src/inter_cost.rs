@@ -32,7 +32,8 @@ pub(crate) fn luma_cost(
     let mut prediction = vec![0u8; w * h];
     let luma = reference.plane(PlaneIndex::Y);
     let mv = crate::motion::Mv16::from_quarter(mv);
-    inter::predict_luma(dsp, luma, (cu.x, cu.y), (w, h), mv, &mut prediction);
+    let mut out = inter::packed(&mut prediction, (w, h));
+    inter::predict_luma(dsp, luma, (cu.x, cu.y), (w, h), mv, &mut out);
     residual_cost(
         dsp,
         source,
