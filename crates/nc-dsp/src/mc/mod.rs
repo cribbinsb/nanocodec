@@ -46,8 +46,9 @@
 //! rows of `w + taps - 1` samples at `src_stride`, and `dst` covers `h` rows
 //! of `w` samples at `dst_stride`. `w` is fixed by the kernel and `h` is a
 //! supported block edge; sub-sample offsets are below the filter's
-//! positions. Loads and stores index their slices, so a broken contract
-//! panics rather than reads out of bounds. The H.264 kernels instead check
+//! positions. AV1 and shared two-pass kernels validate whole footprints
+//! before pointer-based lane loads/stores. Other kernels index slices, so
+//! broken contracts panic rather than reading out of bounds. H.264 kernels check
 //! their whole window and destination once on entry and then run their row
 //! loops on raw pointers (`generic::check_h264_window`); they are called
 //! through [`crate::H264Predictor`] as well as [`crate::Dsp::predict`].

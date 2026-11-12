@@ -9,6 +9,11 @@
 //! - H.264 half-sample sums stay below `2^15` (at most `52 * 255`); the
 //!   centre sample `j` filters them again in 32 bits.
 //!
+//! AV1 and the shared 2-D driver validate full footprints once, then use
+//! the same pointer-lane access pattern as our H.264 driver. dav1d 1.5.4
+//! `mc_tmpl.c` (VideoLAN/dav1d and Two Orioles, BSD-2-Clause) was reviewed
+//! for separate copy/h/v paths; the filter graphs and rounding remain ours.
+//!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs).
 
@@ -16,6 +21,41 @@
 
 use super::{Av1Family, TAP_CENTRE, TAPS};
 use crate::simd::I16Lanes;
+
+/// Validate a rectangular footprint once before pointer-based lane accesses.
+/// Pixel and compound outputs use the same element-count contract.
+#[inline(always)]
+fn check_plane<T>(data: &[T], stride: usize, w: usize, h: usize) {
+    let end = h
+        .checked_sub(1)
+        .and_then(|row| row.checked_mul(stride))
+        .and_then(|at| at.checked_add(w));
+    assert!(
+        w > 0 && stride >= w && end.is_some_and(|end| end <= data.len()),
+        "prediction plane footprint too small"
+    );
+}
+
+/// Horizontal filter at a pointer within a validated source footprint.
+///
+/// # Safety
+/// `row` covers `V::LANES + taps.len() - 1` bytes and V's ISA is enabled.
+#[inline(always)]
+unsafe fn filter_row_at<V: I16Lanes>(row: *const u8, taps: &[i16]) -> V {
+    let mut sum = V::splat(0);
+    for (t, &tap) in taps.iter().enumerate() {
+        // SAFETY: the caller validates every tap's complete vector load.
+        sum = sum.add(unsafe { V::load_u8_at(row.add(t)) }.mul(V::splat(tap)));
+    }
+    sum
+}
+
+/// Store compound lanes to a validated destination footprint.
+#[inline(always)]
+unsafe fn store_words<V: I16Lanes>(value: V, dst: *mut i16) {
+    // SAFETY: the caller provides V::LANES writable words.
+    value.store(unsafe { core::slice::from_raw_parts_mut(dst, V::LANES) });
+}
 
 /// AV1 prediction of a `w`x`h` block from its window (module contract)
 /// with filter family `F`.
@@ -54,12 +94,20 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     (w, h): (usize, usize),
     (frac_x, frac_y): (usize, usize),
 ) {
+    check_plane(src, src_stride, w + TAPS - 1, h + TAPS - 1);
+    check_plane(dst, dst_stride, w, h);
+    assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
+    let (input, output) = (src.as_ptr(), dst.as_mut_ptr());
+
     // Whole-sample vectors (most blocks of static content) copy the window
     // centre; the filter set-up below would be wasted on them.
     if (frac_x, frac_y) == (0, 0) {
         for r in 0..h {
             let from = (r + TAP_CENTRE) * src_stride + TAP_CENTRE;
-            dst[r * dst_stride..r * dst_stride + w].copy_from_slice(&src[from..from + w]);
+            // SAFETY: both complete row spans were checked above; slices are disjoint.
+            unsafe {
+                core::ptr::copy_nonoverlapping(input.add(from), output.add(r * dst_stride), w);
+            }
         }
         return;
     }
@@ -77,14 +125,19 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     match (frac_x, frac_y) {
         (_, 0) => {
             for r in 0..h {
-                let row = &src[(r + TAP_CENTRE) * src_stride + lead..];
+                // SAFETY: this complete tap row lies in the checked source footprint.
+                let row = unsafe { input.add((r + TAP_CENTRE) * src_stride + lead) };
                 for c0 in (0..w).step_by(V::LANES) {
-                    let sum = filter_row::<V>(row, c0, &fx);
+                    // SAFETY: c0..c0+LANES and all N taps fit the checked row.
+                    let sum = unsafe { filter_row_at::<V>(row.add(c0), &fx) };
                     let first = sum.add(V::splat(2)).sra(2);
-                    first
-                        .add(V::splat(8))
-                        .sra(4)
-                        .store_u8_sat(&mut dst[r * dst_stride + c0..]);
+                    // SAFETY: the checked output footprint covers this complete vector.
+                    unsafe {
+                        first
+                            .add(V::splat(8))
+                            .sra(4)
+                            .store_u8_sat_at(output.add(r * dst_stride + c0));
+                    }
                 }
             }
         }
@@ -93,12 +146,18 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
                 for c0 in (0..w).step_by(V::LANES) {
                     let mut sum = V::splat(0);
                     for (t, &tap) in fy.iter().enumerate() {
-                        let s = V::load_u8(&src[(r + t + lead) * src_stride + c0 + TAP_CENTRE..]);
+                        // SAFETY: the checked footprint includes every vertical tap row.
+                        let s = unsafe {
+                            V::load_u8_at(input.add((r + t + lead) * src_stride + c0 + TAP_CENTRE))
+                        };
                         sum = sum.add(s.mul(V::splat(tap)));
                     }
-                    sum.add(V::splat(32))
-                        .sra(6)
-                        .store_u8_sat(&mut dst[r * dst_stride + c0..]);
+                    // SAFETY: the checked output footprint covers this complete vector.
+                    unsafe {
+                        sum.add(V::splat(32))
+                            .sra(6)
+                            .store_u8_sat_at(output.add(r * dst_stride + c0));
+                    }
                 }
             }
         }
@@ -156,13 +215,23 @@ fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     (w, h): (usize, usize),
     (frac_x, frac_y): (usize, usize),
 ) {
+    check_plane(src, src_stride, w + TAPS - 1, h + TAPS - 1);
+    check_plane(dst, dst_stride, w, h);
+    assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
+    let (input, output) = (src.as_ptr(), dst.as_mut_ptr());
+
     if (frac_x, frac_y) == (0, 0) {
         for r in 0..h {
-            let row = &src[(r + TAP_CENTRE) * src_stride + TAP_CENTRE..];
+            // SAFETY: the identity row lies inside the validated tap window.
+            let row = unsafe { input.add((r + TAP_CENTRE) * src_stride + TAP_CENTRE) };
             for c0 in (0..w).step_by(V::LANES) {
-                V::load_u8(&row[c0..])
-                    .mul(V::splat(COMPOUND_SCALE))
-                    .store(&mut dst[r * dst_stride + c0..]);
+                // SAFETY: the checked source/output rows cover this complete vector.
+                unsafe {
+                    store_words(
+                        V::load_u8_at(row.add(c0)).mul(V::splat(COMPOUND_SCALE)),
+                        output.add(r * dst_stride + c0),
+                    );
+                }
             }
         }
         return;
@@ -181,9 +250,16 @@ fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     match (frac_x, frac_y) {
         (_, 0) => {
             for r in 0..h {
-                let row = &src[(r + TAP_CENTRE) * src_stride + lead..];
+                // SAFETY: this complete tap row lies in the checked source footprint.
+                let row = unsafe { input.add((r + TAP_CENTRE) * src_stride + lead) };
                 for c0 in (0..w).step_by(V::LANES) {
-                    first_pass::<V>(row, c0, &fx, (2, 2)).store(&mut dst[r * dst_stride + c0..]);
+                    // SAFETY: all horizontal taps and this output vector fit the checked footprints.
+                    unsafe {
+                        store_words(
+                            filter_row_at::<V>(row.add(c0), &fx).add(V::splat(2)).sra(2),
+                            output.add(r * dst_stride + c0),
+                        );
+                    }
                 }
             }
         }
@@ -192,12 +268,16 @@ fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
                 for c0 in (0..w).step_by(V::LANES) {
                     let mut sum = V::splat(0);
                     for (t, &tap) in fy.iter().enumerate() {
-                        let s = V::load_u8(&src[(r + t + lead) * src_stride + c0 + TAP_CENTRE..]);
+                        // SAFETY: every vertical tap fits the checked source footprint.
+                        let s = unsafe {
+                            V::load_u8_at(input.add((r + t + lead) * src_stride + c0 + TAP_CENTRE))
+                        };
                         sum = sum.add(s.mul(V::splat(tap)));
                     }
-                    sum.add(V::splat(2))
-                        .sra(2)
-                        .store(&mut dst[r * dst_stride + c0..]);
+                    // SAFETY: the checked output footprint covers this complete vector.
+                    unsafe {
+                        store_words(sum.add(V::splat(2)).sra(2), output.add(r * dst_stride + c0));
+                    }
                 }
             }
         }
@@ -238,14 +318,24 @@ pub(crate) unsafe fn av1_average<V: I16Lanes>(
     w: usize,
     h: usize,
 ) {
+    check_plane(p0, src_stride, w, h);
+    check_plane(p1, src_stride, w, h);
+    check_plane(dst, dst_stride, w, h);
+    assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
     for r in 0..h {
         for c0 in (0..w).step_by(V::LANES) {
             let at = r * src_stride + c0;
-            V::load(&p0[at..])
-                .add(V::load(&p1[at..]))
-                .add(V::splat(16))
-                .sra(5)
-                .store_u8_sat(&mut dst[r * dst_stride + c0..]);
+            // SAFETY: all three footprints cover these complete vectors;
+            // exact-length slices fold the lane helpers' bounds checks away.
+            unsafe {
+                let a = core::slice::from_raw_parts(p0.as_ptr().add(at), V::LANES);
+                let b = core::slice::from_raw_parts(p1.as_ptr().add(at), V::LANES);
+                V::load(a)
+                    .add(V::load(b))
+                    .add(V::splat(16))
+                    .sra(5)
+                    .store_u8_sat_at(dst.as_mut_ptr().add(r * dst_stride + c0));
+            }
         }
     }
 }
@@ -285,7 +375,9 @@ fn separable_2d<V: I16Lanes, const N: usize>(
 /// `V::LANES` outputs (a trait rather than a closure so that the store
 /// always inlines: as a call it cost ~4% of AV2 P-frame instructions).
 trait VerticalOutput<V: I16Lanes> {
-    fn store(&mut self, acc: V::Acc, row: usize, c0: usize);
+    fn check(&self, w: usize, h: usize);
+    /// Safety: `check` covered this row and V::LANES outputs at c0.
+    unsafe fn store(&mut self, acc: V::Acc, row: usize, c0: usize);
 }
 
 /// Final 8-bit samples: `clamp((acc + round) >> shift)`.
@@ -298,13 +390,19 @@ struct ByteOutput<'a> {
 
 impl<V: I16Lanes> VerticalOutput<V> for ByteOutput<'_> {
     #[inline(always)]
-    fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
-        V::acc_round_shift_store_u8(
-            acc,
-            self.round,
-            self.shift,
-            &mut self.dst[row * self.stride + c0..],
-        );
+    fn check(&self, w: usize, h: usize) {
+        check_plane(self.dst, self.stride, w, h);
+    }
+    #[inline(always)]
+    unsafe fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
+        // SAFETY: caller checked this complete vector in the output footprint.
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut(
+                self.dst.as_mut_ptr().add(row * self.stride + c0),
+                V::LANES,
+            )
+        };
+        V::acc_round_shift_store_u8(acc, self.round, self.shift, dst);
     }
 }
 
@@ -316,8 +414,18 @@ struct CompoundOutput<'a> {
 
 impl<V: I16Lanes> VerticalOutput<V> for CompoundOutput<'_> {
     #[inline(always)]
-    fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
-        V::acc_round_shift_narrow(acc, 32, 6).store(&mut self.dst[row * self.stride + c0..]);
+    fn check(&self, w: usize, h: usize) {
+        check_plane(self.dst, self.stride, w, h);
+    }
+    #[inline(always)]
+    unsafe fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
+        // SAFETY: caller checked this complete vector in the output footprint.
+        unsafe {
+            store_words(
+                V::acc_round_shift_narrow(acc, 32, 6),
+                self.dst.as_mut_ptr().add(row * self.stride + c0),
+            );
+        }
     }
 }
 
@@ -333,21 +441,34 @@ fn separable_2d_with<V: I16Lanes, const N: usize, O: VerticalOutput<V>>(
     (first_round, first_shift): (i16, u32),
     output: &mut O,
 ) {
-    let first = (first_round, first_shift);
+    check_plane(src, src_stride, w + N - 1, h + N - 1);
+    output.check(w, h);
+    assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
+    let source = src.as_ptr();
+    let horizontal = |row: usize, col: usize| {
+        // SAFETY: every call lies within the checked (h+N-1) by (w+N-1) footprint.
+        let sum = unsafe { filter_row_at::<V>(source.add(row * src_stride + col), fx) };
+        if first_shift == 0 {
+            sum
+        } else {
+            sum.add(V::splat(first_round)).sra(first_shift)
+        }
+    };
     for c0 in (0..w).step_by(V::LANES) {
         let mut window = [V::splat(0); N];
         for (t, row) in window.iter_mut().enumerate().take(N - 1) {
-            *row = first_pass::<V>(&src[t * src_stride..], c0, fx, first);
+            *row = horizontal(t, c0);
         }
         for r in 0..h {
-            let last = &src[(r + N - 1) * src_stride..];
-            window[N - 1] = first_pass::<V>(last, c0, fx, first);
+            window[N - 1] = horizontal(r + N - 1, c0);
             let mut acc = V::acc_zero();
-            // Every filter here has an even number of taps (8 or 4).
             for t in (0..N).step_by(2) {
                 acc = V::acc_mul_add2(acc, window[t], fy[t], window[t + 1], fy[t + 1]);
             }
-            output.store(acc, r, c0);
+            // SAFETY: output.check validated every row and w is a multiple of LANES.
+            unsafe {
+                output.store(acc, r, c0);
+            }
             window.copy_within(1.., 0);
         }
     }
@@ -416,18 +537,6 @@ pub(crate) unsafe fn hevc<V: I16Lanes, const N: usize>(
             (0, 0),
             (2048, 12),
         ),
-    }
-}
-
-/// One horizontally filtered row of `V::LANES` samples, rounded by
-/// `(round, shift)` unless `shift` is 0.
-#[inline(always)]
-fn first_pass<V: I16Lanes>(row: &[u8], c0: usize, taps: &[i16], (round, shift): (i16, u32)) -> V {
-    let sum = filter_row::<V>(row, c0, taps);
-    if shift == 0 {
-        sum
-    } else {
-        sum.add(V::splat(round)).sra(shift)
     }
 }
 
