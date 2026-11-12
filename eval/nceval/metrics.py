@@ -303,7 +303,8 @@ def weighted_yuv(y: float, u: float, v: float) -> float:
 class StreamSpec:
     """What every metric of one point needs: the reference clip prefix."""
     #: The clip itself (only its first `frames` frames are read), or its
-    #: measured frames served by nceval.clipframes (pool clips, rotated starts).
+    #: measured frames served by nceval.clipframes (pool clips, rotated starts),
+    #: or any other frame server with a `reader()` (nceval.svc_chart's downscale).
     reference: Path | ClipFrames
     fmt: YuvFormat
     frames: int
@@ -312,9 +313,9 @@ class StreamSpec:
 
     def reference_path(self) -> Path:
         """A path one metric reads the reference from (a fresh one per call)."""
-        if isinstance(self.reference, ClipFrames):
-            return self.reference.reader()
-        return self.reference
+        if isinstance(self.reference, Path):
+            return self.reference
+        return self.reference.reader()
 
 
 class MetricComponent(Protocol):

@@ -25,7 +25,12 @@
 #   bin/aom-inspect: per-block modes/MVs/tx/qindex/skip and per-symbol bit
 #   accounting for any AV1 stream (eval/nceval/streamstats.py). Kept separate
 #   so the normal libaom library and tools stay a plain release build.
-#   Opt-in tools: libvpx avm dav2d vvdec ffmpeg (not built by the default
+#   aomsvc / vpxsvc = the pinned libaom / libvpx built again for their
+#   real-time spatial SVC example encoders only (bin/svc_encoder_rtc, what
+#   WebRTC's AV1 SVC is modelled on, and bin/vp9_spatial_svc_encoder): the
+#   references of the SVC chart (eval/nceval/svc_chart.py). Separate builds,
+#   so aomenc / vpxenc and the curves fingerprinted by them never change.
+#   Opt-in tools: libvpx avm dav2d vvdec ffmpeg aomsvc vpxsvc (not built by the default
 #   all-tools invocation). vvdec installs bin/vvdecapp, the VVC conformance
 #   gate's second decoder (eval/nceval/conformance.py). ffmpeg installs
 #   bin/ffmpeg-decode, a static decode-only FFmpeg (with the pinned dav1d)
@@ -36,7 +41,7 @@ set -Eeuo pipefail
 
 readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly ALL_TOOLS=(python openh264 harness x264 x265 kvazaar svtav1 libaom dav1d jm hm vmaf aominspect)
-readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec ffmpeg)
+readonly OPTIONAL_TOOLS=(libvpx avm dav2d vvdec ffmpeg aomsvc vpxsvc)
 readonly HARNESS_DIR=$(cd "$SCRIPT_DIR/../openh264-harness" 2>/dev/null && pwd || true)
 # Minimum CMake that every CMake-based tool here accepts.
 readonly CMAKE_MIN_VERSION=3.16
@@ -288,6 +293,24 @@ build_aominspect() {
     install -m 755 "$BLD/examples/inspect" "$PREFIX/bin/aom-inspect"
 }
 
+build_aomsvc() {
+    # Only the example encoder is installed, never a second libaom library.
+    cmake_configure "$SRC" -DBUILD_SHARED_LIBS=OFF -DENABLE_TESTS=OFF \
+        -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=ON -DENABLE_TOOLS=OFF
+    run cmake --build "$BLD" -j "$JOBS" --target svc_encoder_rtc
+    install -m 755 "$BLD/examples/svc_encoder_rtc" "$PREFIX/bin/svc_encoder_rtc"
+}
+
+build_vpxsvc() {
+    # The same configuration as build_libvpx (VP9 only, static); the default
+    # target builds the examples too, and only the SVC one is installed.
+    (cd "$BLD" && run "$SRC/configure" --prefix="$PREFIX" \
+        --disable-shared --enable-static --disable-vp8 --enable-vp9 \
+        --disable-unit-tests --disable-docs --disable-webm-io)
+    run make -C "$BLD" -j "$JOBS"
+    install -m 755 "$BLD/examples/vp9_spatial_svc_encoder" "$PREFIX/bin/vp9_spatial_svc_encoder"
+}
+
 build_dav1d() {
     meson_build_install "$SRC" -Denable_tests=false -Denable_tools=true
 }
@@ -382,12 +405,18 @@ build_tool() {
     local ref=local commit
     case $tool in
         python) commit=none ;;
-        aominspect)
+        aominspect|aomsvc)
             # Same pinned source as libaom, built with different options.
             ref=$LIBAOM_REF
             commit=$LIBAOM_COMMIT
             : >"$CURRENT_LOG"
             fetch_source libaom "$LIBAOM_URL" "$ref" "$commit" ;;
+        vpxsvc)
+            # Same pinned source as libvpx, only its SVC example built.
+            ref=$LIBVPX_REF
+            commit=$LIBVPX_COMMIT
+            : >"$CURRENT_LOG"
+            fetch_source libvpx "$LIBVPX_URL" "$ref" "$commit" ;;
         ffmpeg)
             # Its private libdav1d is part of the binary: a dav1d bump rebuilds it.
             ref=$FFMPEG_REF

@@ -1,0 +1,13 @@
+# AV1 SVC: two spatial layers in one stream, L2T1 (720p30 enhancement over a
+# 360p30 base at 2:1). The AV1 Default's parameters plus the spatial
+# scalability defaults (docs/handoff/spatial-svc.md, section 1.1), written out
+# so the tuner can move them. Its own optimisation target: measured on the SVC
+# chart (eval/nceval/svc_chart.py, docs/results/svc-chart.md) by BD-J of
+# operating point 0 at the total rate, with the base layer as a guard.
+# `--temporal-layers 3` (or `--scalability L2T3`) gives L2T3.
+spatial.layers = 2
+spatial.base_scale = 0.5
+spatial.base_rate_share = 0.35
+spatial.inter_layer = 1
+spatial.enhancement_interval = 1
+av1.compound = 1

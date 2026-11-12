@@ -27,6 +27,10 @@ both standard decoders and our own (nceval.conformance.gate_stream):
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
     large    `main` on a few 720-line frames (largest blocks, long vectors)
 
+A spatial preset (two layers, presets/av1-svc.toml) is checked as SVC
+instead: L2T1 and L2T3 at two rates on three clips, every operating point
+of each stream decoded by dav1d, aomdec and ours (gate_av1_operating_points).
+
 No picture width is a multiple of 8 (cropping in every codec). A stream
 whose bytes already passed both standard decoders (the verified-stream
 cache, nceval.gatepolicy) is only decoded by ours, so an unchanged encoder
@@ -181,10 +185,25 @@ def shipped_presets(codec: Codec) -> list[str]:
     return ["default", *sorted(p.stem for p in PRESETS_DIR.glob(f"{codec.value}-*.toml"))]
 
 
+def spatial_preset(preset: str) -> bool:
+    """A preset that codes two spatial layers (presets/av1-svc.toml): its streams are
+    checked at every operating point (the svc- cases), not as single-layer streams."""
+    path = PRESETS_DIR / f"{preset}.toml"
+    return path.is_file() and any(
+        line.split("#")[0].replace(" ", "") == "spatial.layers=2"
+        for line in path.read_text().splitlines())
+
+
 def cases(codecs: list[Codec]) -> list[Case]:
     kinds = ("main", "starved", "layers", "refresh", "large")
     base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
+            if not spatial_preset(preset)
             for kind in kinds if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
+    # Spatial presets (av1-svc): L2T1 and L2T3, every operating point.
+    base += [Case(codec, preset, f"svc-{mode}-{clip}-{rate}")
+             for codec in codecs for preset in shipped_presets(codec) if spatial_preset(preset)
+             for mode in ("l2t1", "l2t3") for clip in ("crowd", "pan", "lowlight")
+             for rate in ("mid", "starved")]
     if Codec.AV1 in codecs:
         # (L2T1, L2T2, L2T3) x 3 clips x 2 rates + (480p30 + 720p5) x 2 clips x 2 rates,
         # plus two frame-dropping cases.

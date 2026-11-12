@@ -13,6 +13,7 @@ Pinned builds of the external tools used by the evaluation suite
 | kvazaar | v2.3.2 | `kvazaar` | HEVC reference |
 | SVT-AV1 | v4.3.0 | `SvtAv1EncApp` | AV1 reference |
 | libaom | v3.15.3 | `aomenc`, `aomdec` | AV1 RTC reference; AV1 reference decoder |
+| libaom (`aomsvc`, opt-in) | v3.15.3 | `svc_encoder_rtc` | AV1 spatial SVC reference (the real-time SVC example WebRTC's AV1 SVC follows; `eval/nceval/svc_chart.py`) |
 | dav1d | 1.5.4 | `dav1d` | AV1 decoder |
 | JM | 19.0 | `ldecod` | H.264 reference decoder |
 | HM | 19.0 | `TAppDecoder` | HEVC reference decoder |
@@ -179,7 +180,10 @@ so existing performance runs are unaffected:
 tools/anchors/build_anchors.sh libvpx avm dav2d --jobs 2 --prefix "$HOME/nanocodec-data/anchors/vp9-av2"
 ```
 
-libvpx installs `vpxenc` and `vpxdec`; AVM installs `avmenc` and `avmdec` only.
+libvpx installs `vpxenc` and `vpxdec`; `vpxsvc` (same pin, separate build)
+installs only `vp9_spatial_svc_encoder`, the VP9 spatial SVC reference for the
+SVC chart's later VP9 row (`tools/anchors/build_anchors.sh vpxsvc --prefix
+"$HOME/nanocodec-data/anchors/vp9-av2"`); AVM installs `avmenc` and `avmdec` only.
 The evaluator anchors are `vpx-vp9-rt-s6/s8/s9` (flat, forward-predicted
 Profile 0 at fixed quantizer, one thread, no lag, no alternate reference, no AQ)
 and `avm-ld-s9` (AVM `--good` single-pass low delay, not an RTC preset).

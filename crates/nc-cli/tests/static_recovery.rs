@@ -265,6 +265,23 @@ fn av1_static_content_recovers_from_a_starved_key() {
     }
 }
 
+/// The SVC preset (two spatial layers): the full-resolution layer, which is the
+/// reconstruction a 720p receiver shows, should recover like the single-layer
+/// stream. It does not yet (2026-11-12, svc-chart): after the starved key the
+/// static half stays at 35.9 dB against 44.4 undisturbed for the rest of the
+/// run, and 36.3 dB with the reuse term off, so the term does nothing on the
+/// enhancement layer (`spatial_encode.rs` `plan_spatial_reuse_and_aq`). Run with
+/// `--ignored` once the spatial path's reuse term is fixed (docs/STATUS.md).
+#[test]
+#[ignore = "the reuse term does not refine the SVC enhancement layer yet"]
+fn av1_svc_preset_recovers() {
+    check_preset::<nc_av1::Av1Backend>(
+        Codec::Av1,
+        include_str!("../../../presets/av1-svc.toml"),
+        &FLAT_RECOVERY,
+    );
+}
+
 #[test]
 fn av1_layered_streams_recover_at_the_next_base_frame() {
     check::<nc_av1::Av1Backend>(
