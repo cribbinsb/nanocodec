@@ -101,12 +101,12 @@ REFERENCES = (("openh264-baseline", "openh264"),
 #: which clips or low rungs the other points use, and their fps (the GPU's wall
 #: time) is not CPU speed: a table of their own, and on the PC's (x86) chart only,
 #: in their own style and off the Pareto front.
-#: The GPU they ran on, named in their labels (the PC's only GPU).
+#: The GPU they ran on (the PC's only GPU), named in the legend and the table.
 HARDWARE_GPU = "RTX 5090"
-HARDWARE = tuple((family, f"NVENC {codec} ({HARDWARE_GPU})") for family, codec in (
-    ("nvenc-h264", "H.264 P4 ll"), ("nvenc-h264-p7hq", "H.264 P7 hq"),
-    ("nvenc-hevc", "HEVC P4 ll"), ("nvenc-hevc-p7hq", "HEVC P7 hq"),
-    ("nvenc-av1", "AV1 P4 ll"), ("nvenc-av1-p7hq", "AV1 P7 hq")))
+#: Short labels: p4 is preset P4 with -tune ll, p7 preset P7 with -tune hq.
+HARDWARE = (("nvenc-h264", "NVENC H.264 p4"), ("nvenc-h264-p7hq", "NVENC H.264 p7"),
+            ("nvenc-hevc", "NVENC HEVC p4"), ("nvenc-hevc-p7hq", "NVENC HEVC p7"),
+            ("nvenc-av1", "NVENC AV1 p4"), ("nvenc-av1-p7hq", "NVENC AV1 p7"))
 HARDWARE_FAMILIES = frozenset(name for name, _ in HARDWARE)
 #: Families that anchor_families builds without being asked for by name.
 BUILT_IN_ANCHORS = ("svtav1-m12", "openh264-baseline")
@@ -758,7 +758,7 @@ def hardware_table(points: list[ChartPoint], platform: str) -> str:
     lines = ["## Hardware encoders\n",
              f"NVIDIA NVENC ({platform or 'GPU'}) through ffmpeg, in low-delay CBR on the "
              "same clips, rungs and buffer as every point above, no B-frames; scored the "
-             "same way. Its fps is the GPU's wall clock for one stream on fixed-function "
+             "same way; p4 is preset P4 with `-tune ll`, p7 preset P7 with `-tune hq`. Its fps is the GPU's wall clock for one stream on fixed-function "
              "hardware, not CPU time: the x86 chart shows "
              "them in their own style at that fps, never on the Pareto front, and the "
              "Jetson chart leaves them out.\n",
