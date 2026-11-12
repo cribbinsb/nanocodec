@@ -808,6 +808,29 @@ switch with this patch's landing; the existing VVC weighting entry remains
 unchanged. The complementary extreme-prediction test expects 128 (old wrap
 would give 0, saturating the unbiased intermediate would give 125).
 
+### Shared edge emulation and reference borders (vp9-dec-speed, 2026-11-12)
+
+`nc_dsp::emulate_edges((src, stride), visible, (left, top), (w, h), (dst, dst_stride))` copies
+the `w` x `h` window at (`left`, `top`) (may be negative or past the edge) of a plane whose visible
+size is `visible` into `dst`, every sample read at its coordinates clamped into the visible area
+(VP9 §8.5.2.3, AV1 §7.11.3.3, HEVC/H.264 reference padding). Each row is one fill, one copy and
+one fill (vector stores via the standard library); it allocates nothing. Use it for windows that
+leave a reference's border; read windows inside the border in place.
+
+VP9 references now carry a 32-sample luma border (16 chroma), extended once per reference frame
+after decoding (`extend_reference`: beyond the visible size, then `Plane::extend_borders`). Measured
+against 64 and 16 (pinned CPU, best of 7; callgrind; peak RSS by `/usr/bin/time`):
+
+| Border | 720p crowd CPU | 1080p vpxenc CPU | 1080p Ir | 1080p peak RSS |
+|---:|---:|---:|---:|---:|
+| 64 | 0.239 s | 0.911 s | 8.674G | 28.0 MB |
+| 32 | 0.240 s | 0.883 s | 8.653G | 25.9 MB |
+| 16 | 0.241 s | 0.885 s | 8.658G | 27.6 MB (allocator noise) |
+
+32 is chosen; the picture pool holds the referenced pictures, the one being decoded, the shown
+one until the next call and at most four spares (`PictureRecycler`), so a 3-reference stream
+peaks at about five bordered pictures (1080p: 5 x ~3.6 MB).
+
 ### VP9 inverse transform + add: vp9-dec-speed (claimed 2026-11-12, coordinator)
 
 vp9-dec-speed builds the fused VP9 inverse transform and add in `nc-dsp/src/vp9_inverse/`

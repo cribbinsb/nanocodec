@@ -253,7 +253,7 @@ fn predict_from(
             if let Some(padded) = padded {
                 target.convolve(dsp, kind, (padded.data(), padded.stride()), phase, (w, h));
             } else {
-                fill_window(&view, crop, corner, span, window);
+                emulate_window(&view, crop, corner, span, window);
                 target.convolve(dsp, kind, (window, span.0), phase, (w, h));
             }
         }
@@ -270,7 +270,7 @@ fn predict_from(
             );
             let before = VP9_TAPS_BEFORE as i32;
             let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - before);
-            fill_window(&view, crop, corner, span, window);
+            emulate_window(&view, crop, corner, span, window);
             let out = &mut scratch.scaled[..w * h];
             nc_dsp::vp9_convolve_scaled(
                 kind,
@@ -287,10 +287,31 @@ fn predict_from(
     Ok(())
 }
 
-/// Luma border of decoded pictures: inter predictions whose filter window
-/// lies within it read the reference in place (libvpx's decoder border is
-/// 32 luma samples; 64 keeps most of the vectors that leave the frame).
-pub(super) const REFERENCE_BORDER: usize = 64;
+/// Rebuild the `span` window at `corner` of a reference plane with
+/// visible size `crop` in `window` (rows `span.0` apart).
+fn emulate_window(
+    view: &PlaneView<'_>,
+    (crop_w, crop_h): (i32, i32),
+    (left, top): (i32, i32),
+    span: (usize, usize),
+    window: &mut [u8],
+) {
+    nc_dsp::emulate_edges(
+        (view.data(), view.stride()),
+        (crop_w as usize, crop_h as usize),
+        (left as isize, top as isize),
+        span,
+        (window, span.0),
+    );
+}
+
+/// Luma border of decoded pictures (chroma: half): inter predictions whose
+/// filter window lies within it read the reference in place, others are
+/// rebuilt by [`nc_dsp::emulate_edges`]. 32, as libvpx's decoder: against
+/// 64 and 16 (2026-11-12, pinned CPU time and callgrind) it was as fast as
+/// 64 at 720p and 3 % faster at 1080p (less border extension), and 16 was
+/// no faster; the 1080p peak RSS was 25.9 MB against 28.0 MB with 64.
+pub(super) const REFERENCE_BORDER: usize = 32;
 
 /// Make a decoded `picture` of visible size `(width, height)` readable as
 /// a reference: every sample beyond the visible area, in the block-aligned
@@ -313,29 +334,6 @@ pub(super) fn extend_reference(picture: &mut Picture, (width, height): (usize, u
             below[..plane_w].copy_from_slice(&above[(keep_h - 1) * stride..][..plane_w]);
         }
         plane.extend_borders();
-    }
-}
-
-/// Fill `window` (`w`x`h` at `stride` = `w`) with the reference plane from
-/// `(left, top)`, coordinates clamped into the visible plane.
-fn fill_window(
-    view: &PlaneView<'_>,
-    (cw, ch): (i32, i32),
-    (left, top): (i32, i32),
-    (w, h): (usize, usize),
-    window: &mut [u8],
-) {
-    for (wy, line) in window[..w * h].chunks_exact_mut(w).enumerate() {
-        let source = &view.row((top + wy as i32).clamp(0, ch - 1) as usize)[..cw as usize];
-        let before = (-left).clamp(0, w as i32) as usize;
-        let first = left.clamp(0, cw) as usize;
-        let end = (left + w as i32).clamp(0, cw) as usize;
-        let inside = end - first;
-        let (head, rest) = line.split_at_mut(before);
-        head.fill(source[0]);
-        let (middle, tail) = rest.split_at_mut(inside);
-        middle.copy_from_slice(&source[first..end]);
-        tail.fill(source[cw as usize - 1]);
     }
 }
 
