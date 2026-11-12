@@ -720,6 +720,14 @@ Remaining HEVC gap and owners: see `docs/results/wasm-speed.md` "HEVC vs Antare 
 PC was unreliable late on 2026-11-12 (our binaries slowed ~1.6x against FFmpeg under load ~22 at the same
 code); use callgrind for A/B there.
 
+### HEVC CABAC engine and residual path: hevc-cabac-speed (claimed 2026-11-12)
+
+Worktree `~/nanocodec-data/worktrees/hevc-cabac-speed`, evidence `~/nanocodec-data/work/hevc-cabac-speed/`.
+Owns `crates/nc-hevc/src/dec/cabac.rs`, `dec/residual.rs`, `dec/ctx.rs` and the transform-tree parse,
+dequantisation and residual hand-off to the inverse transform in `dec/ctu.rs` (`transform_tree`,
+`transform_unit`, `block`, `residual`). `hevc-wasm-speed` keeps deblocking, SAO, MC, bi-average and
+availability. Goal: native at or under `ffmpeg -threads 1` on the transform-tree share of decode.
+
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 
 Worktree `~/nanocodec-data/worktrees/vp9-dec-speed` owns the VP9 decoder's
