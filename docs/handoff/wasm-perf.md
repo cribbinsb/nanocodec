@@ -768,6 +768,41 @@ Tried and dropped: `Contexts` padded to 256 slots and indexed by `u8` (no bounds
 +0.3 % instructions. A whole-`BlockInfo` store for 2Nx2N intra modes is wrong: `mark_edges` has set the
 coding unit's edge flags by then (only `intra_mode` may be written there).
 
+**WASM profile of Novatek bodycam (2026-11-12, relaxed module at 3d639307, `node --cpu-prof`
+50 us, 10 passes; display hand-off excluded).** Share of decode time, against native callgrind
+instruction share for scale:
+
+| Stage | WASM time | Native instr |
+|---|---:|---:|
+| parse (CU/TU tree, residual, CABAC) | 29.8 % | 28.6 % |
+| deblocking | 27.9 % | 35.2 % |
+| inter (MC kernels, PU, mvpred) | 24.8 % | 11.0 % |
+| inverse + add | 4.7 % | 3.3 % |
+| availability | 3.6 % | 5.6 % |
+| intra prediction | 3.0 % | 5.2 % |
+| SAO | 2.9 % | 4.2 % |
+| picture setup, borders, alloc | 2.1 % | 4.1 % |
+
+The WASM-specific loss is inter prediction (owners: MC kernels Astra / `nc-dsp::mc`, PU and
+`predict_view` hevc-wasm-speed):
+- `mc::simd128::separable_w{16,32,64}` (the generic `I16x8` lanes; HEVC luma 8-tap and chroma 4-tap) take
+  ~14 % of WASM decode against ~4.3 % of native instructions for the AVX2 equivalents; a SIMD128
+  kernel with `i16x8.extmul`/`i32x4.dot_i16x8_s` pairs (the HEVC prep's form) is the obvious step.
+- Whole-sample vectors go through `generic::hevc` `(0, 0)`, one `copy_from_slice` per row, which is a
+  `memory.copy` per row under wasm32. V8 runs it out of line: 11-17 ns per 16-64-byte row against
+  6-9 ns for a `v128` load/store loop (`wat` microbenchmark, node 22).
+- `prediction_unit` self time (with `predict_view` inlined) is 8.9 % of WASM decode against
+  ~3 % native.
+
+Intra prediction (hevc-wasm-speed, `predict.rs` / `Refs::gather`): each intra block runs
+`memory.fill` of 129 bytes twice, `memory.copy` of 129 bytes, and a `memory.fill` of 1024 bytes on
+stack scratch; the prediction is copied into the picture one `memory.copy` per row.
+
+Checked and not WASM-specific in the parse: `CabacReader::decision` shows out of line in two
+callers, but forcing it inline changes WASM instructions by -0.1 % (callgrind on node, TurboFan
+only, 2 passes); writing `BlockInfo` rows with `fill` instead of row copies costs +0.3 to +0.6 %
+there. The engine's refill loads its 8 bytes without `memory.copy` (only the end-of-data tail copies).
+
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 
 Worktree `~/nanocodec-data/worktrees/vp9-dec-speed` owns the VP9 decoder's
