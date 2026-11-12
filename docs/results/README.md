@@ -27,34 +27,34 @@ second at 720p). Top: one Arm Cortex-A78AE core (NVIDIA Jetson Orin Nano); botto
 720p30, 11 natural validation clips that are never used for tuning); quality is the mean of PSNR-YUV, VMAF v1 and
 MS-SSIM.
 
-<sub>Updated 2026-11-11, every nanocodec row (all 16 presets) measured and timed at build 4ff6a3c1 (AV1 rows and H.264 Faster/Fastest at 31d1a480; PC timing on the profile-guided build, every row in 11 interleaved rounds), MS-SSIM on every frame; reference encoders keep their stored results; PC fps timed on the reserved cores, interleaved with the anchor, while the PC was loaded (load ~35, never below 15 in the 2 h waited): treat PC fps as noisy</sub>
+<sub>Updated 2026-11-12, every nanocodec row (all 16 presets) measured and timed at build e122b42b, MS-SSIM on every frame; reference encoders keep their stored results; PC fps from the profile-guided build on the reserved cores, 11 rounds interleaved with the anchor, at load ~17–26</sub>
 
 | Codec | Preset | Bits vs x264 medium | Jetson fps | PC fps | Head to head (same points) |
 |---|---|---:|---:|---:|---|
-| H.264 | Default | −19.4% | 80 | 152 | −30.5% vs openh264; −25.9% vs x264 `veryfast` |
-| H.264 | Fast | −13.9% | 111 | 198 | −23.6% vs openh264; −21.0% vs x264 `veryfast`; +8.0% vs H.264 Default |
-| H.264 | Faster | −4.1% | 133 | 255 | −36.5% vs x264 `ultrafast`; +13.3% vs H.264 Fast |
-| H.264 | Fastest | −0.8% | 147 | 292 | −33.7% vs x264 `ultrafast`; +4.8% vs H.264 Faster |
-| HEVC | Default | −48.8% | 48 | 100 | −16.0% vs x265 `medium`; −24.0% vs SVT-AV1 M12 `--rtc` |
-| HEVC | Fast | −43.4% | 73 | 153 | −9.7% vs x265 `superfast`; +13.5% vs HEVC Default |
-| HEVC | Faster | −36.0% | 89 | 152 | −4.4% vs SVT-AV1 M13 `--rtc`; +17.1% vs HEVC Fast |
-| AV1 | Default | −50.9% | 40 | 106 | −28.9% vs SVT-AV1 M12 `--rtc`; −9.2% vs SVT-AV1 M8 |
-| AV1 | Fast | −45.2% | 63 | 130 | −18.9% vs SVT-AV1 M12 `--rtc`; +14.7% vs AV1 Default |
-| AV1 | Faster | −38.8% | 79 | 166 | −7.4% vs SVT-AV1 M12 `--rtc`; +15.5% vs AV1 Fast |
-| VP9 | Default | −47.9% | 34 | 92 | −44.7% vs libvpx realtime (cpu-used 7) |
-| VP9 | Fast | −42.5% | 47 | 115 | −38.7% vs libvpx realtime (cpu-used 9); +13.3% vs VP9 Default |
-| AV2 | Default | −53.5% | 32 | 88 | −6.6% vs our AV1; −15.6% vs SVT-AV1 M8 |
-| AV2 | Fast | −45.6% | 42 | 97 | +25.3% vs AV2 Default |
-| VVC | Default | −53.4% | 25 | 58 | −11.0% vs our HEVC; −25.4% vs x265 `medium` |
-| VVC | Fast | −46.5% | 45 | 102 | +19.3% vs VVC Default |
+| H.264 | Default | −20.4% | 81 | 163 | −31.3% vs openh264; −26.8% vs x264 `veryfast` |
+| H.264 | Fast | −13.9% | 110 | 245 | −23.6% vs openh264; −21.0% vs x264 `veryfast`; +9.3% vs H.264 Default |
+| H.264 | Faster | −8.5% | 130 | 257 | −39.7% vs x264 `ultrafast`; +7.4% vs H.264 Fast |
+| H.264 | Fastest | −0.8% | 146 | 333 | −33.7% vs x264 `ultrafast`; +10.5% vs H.264 Faster |
+| HEVC | Default | −49.3% | 49 | 119 | −17.1% vs x265 `medium`; −25.4% vs SVT-AV1 M12 `--rtc` |
+| HEVC | Fast | −43.4% | 73 | 166 | −9.7% vs x265 `superfast`; +14.9% vs HEVC Default |
+| HEVC | Faster | −36.0% | 91 | 192 | −4.4% vs SVT-AV1 M13 `--rtc`; +17.1% vs HEVC Fast |
+| AV1 | Default | −50.9% | 40 | 90 | −28.9% vs SVT-AV1 M12 `--rtc`; −9.2% vs SVT-AV1 M8 |
+| AV1 | Fast | −45.2% | 62 | 129 | −18.9% vs SVT-AV1 M12 `--rtc`; +14.7% vs AV1 Default |
+| AV1 | Faster | −38.8% | 78 | 176 | −7.4% vs SVT-AV1 M12 `--rtc`; +15.5% vs AV1 Fast |
+| VP9 | Default | −47.9% | 34 | 74 | −44.7% vs libvpx realtime (cpu-used 7) |
+| VP9 | Fast | −42.5% | 47 | 102 | −38.7% vs libvpx realtime (cpu-used 9); +13.3% vs VP9 Default |
+| AV2 | Default | −53.5% | 31 | 77 | −6.6% vs our AV1; −15.6% vs SVT-AV1 M8 |
+| AV2 | Fast | −45.6% | 41 | 102 | +25.3% vs AV2 Default |
+| VVC | Default | −53.4% | 25 | 61 | −10.1% vs our HEVC; −25.4% vs x265 `medium` |
+| VVC | Fast | −46.5% | 45 | 104 | +19.3% vs VVC Default |
 
 For reference (Jetson / PC fps): SVT-AV1 M13 `--rtc` −33.2% at 79 / 171, x264 `ultrafast` +38.9% at 191 / 526, SVT-AV1 M12 `--rtc` −34.9% at 71 / 154, SVT-AV1 M8 −45.5% at 14 / 45, x265
 `medium` −40.7% at 8 / 26, x264 `medium` 0% at 27 / 68, openh264 +24.6% at 111 / 195. Negative means fewer bits than
 the comparison for the same quality. Every encoder is scored directly on all 11 clips: on the four clips where some
 curve did not overlap x264's (the three static clips and bodycam_airport), every encoder also ran 40 and 75 kbps
-rungs (see [Caveats](#caveats)). On this score H.264 Default is behind the Pareto front only because HEVC Faster and
-SVT-AV1 M13 are as fast on the Jetson. HEVC Faster beats SVT-AV1 M13 on the Jetson (90 vs 79 fps, −4.4% bits);
-on the PC M13 stays faster (171 vs 152 fps).
+rungs (see [Caveats](#caveats)). On this score H.264 Default is behind the Pareto front only because HEVC Faster is faster with fewer bits.
+HEVC Faster beats SVT-AV1 M13 on both machines (Jetson 91 vs 79 fps, PC 192 vs 171 fps, −4.4% bits), so M13 is
+off both fronts.
 
 **Builds (refresh of 2026-11-11, a33c299d).** Every nanocodec row (H.264, HEVC and AV1 with their Fast and
 Faster presets; VP9, AV2 and VVC with their Fast presets) was rebuilt, measured and timed at a33c299d, after the
