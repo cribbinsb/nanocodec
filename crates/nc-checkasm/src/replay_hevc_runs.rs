@@ -181,8 +181,9 @@ fn measure<F: Copy>(
     if runs.is_empty() {
         return Ok(());
     }
-    // A trace can filter padded final groups: retain the same eight-line
-    // granularity as the decoder's coded view, rather than visible cropping.
+    // Scratch padding accommodates final filter groups. This is not a claim
+    // about the decoder's storage layout (chroma may have fewer padded rows).
+    // Only a band's touched rows are generated, keeping replay memory bounded.
     let width = phase.width.next_multiple_of(8);
     let plane_height = phase.height.next_multiple_of(8);
     let first_row = runs
