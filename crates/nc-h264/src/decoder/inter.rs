@@ -13,7 +13,7 @@ use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor};
 use nc_encoder::Mv;
 
 use super::dpb::RefPicture;
-use super::mbstate::MbState;
+use super::mbstate::{MbKind, MbState, Partition};
 use super::slice::{Weight, WeightTable};
 use super::{DecodeError, Planes, Result};
 
@@ -21,29 +21,38 @@ use super::{DecodeError, Planes, Result};
 /// vector read as a 4:2:0 chroma vector (eighth samples, eq. 8-229).
 const LUMA_FRAC_BITS: i32 = 2;
 const CHROMA_FRAC_BITS: i32 = 3;
-/// Luma block sides with a kernel; chroma blocks are half as wide (a 2x2
-/// chroma block is predicted as the corner of a 4x4 one).
-const SIDES: [usize; 3] = [16, 8, 4];
+/// Luma block shapes (width, height) predicted with one kernel call: the
+/// macroblock, its 16x8 and 8x16 partitions, 8x8 and 4x4 blocks. Chroma
+/// blocks are half as wide and high (a 2x2 chroma block is predicted as
+/// the corner of a 4x4 one).
+const SHAPES: [(usize, usize); 5] = [(16, 16), (16, 8), (8, 16), (8, 8), (4, 4)];
+const SHAPE_16X16: usize = 0;
+const SHAPE_16X8: usize = 1;
+const SHAPE_8X16: usize = 2;
+const SHAPE_8X8: usize = 3;
+const SHAPE_4X4: usize = 4;
 /// Largest interpolation window: 16 + 6 - 1 samples square.
 const MAX_WINDOW: usize = 21;
 /// Smallest kernel block side.
 const MIN_KERNEL_SIDE: usize = 4;
 
-/// The interpolation kernels of every square block size, per component.
+/// The interpolation kernels of every block shape, per component.
 #[derive(Debug, Clone)]
 pub(super) struct InterKernels {
-    luma: [H264Predictor; 3],
-    chroma: [H264Predictor; 3],
+    luma: [H264Predictor; SHAPES.len()],
+    chroma: [H264Predictor; SHAPES.len()],
 }
 
 impl InterKernels {
     pub fn new(dsp: &Dsp) -> Self {
-        let kernel = |filter, side: usize| {
-            dsp.h264_predictor(filter, BlockSize::new(side, side).expect("kernel size"))
+        let kernel = |filter, (w, h): (usize, usize)| {
+            dsp.h264_predictor(filter, BlockSize::new(w, h).expect("kernel size"))
         };
+        let chroma_side = |side: usize| (side / 2).max(MIN_KERNEL_SIDE);
         Self {
-            luma: SIDES.map(|side| kernel(Filter::H264Luma, side)),
-            chroma: [8, 4, 4].map(|side| kernel(Filter::H264Chroma, side)),
+            luma: SHAPES.map(|shape| kernel(Filter::H264Luma, shape)),
+            chroma: SHAPES
+                .map(|(w, h)| kernel(Filter::H264Chroma, (chroma_side(w), chroma_side(h)))),
         }
     }
 }
@@ -81,9 +90,9 @@ pub(super) struct InterContext<'a> {
 #[derive(Clone, Copy)]
 struct Target<'k> {
     kernel: &'k H264Predictor,
-    /// Position and side in the component's samples.
+    /// Position and size in the component's samples.
     pos: (usize, usize),
-    side: usize,
+    size: (usize, usize),
 }
 
 /// The sample grid of one component's interpolation: fractional bits of
@@ -135,8 +144,24 @@ impl<'a> InterContext<'a> {
 
     /// Predict the P macroblock `mb` at macroblock position (`mx`, `my`).
     pub fn predict(&self, dst: &mut Planes<'_>, mb: &MbState, mx: usize, my: usize) -> Result<()> {
+        let origin = (mx * 16, my * 16);
         if mb.single_motion {
-            return self.block(dst, mb.mvs[0], mb.ref_idx[0], (mx * 16, my * 16), 0);
+            return self.block(dst, mb.mvs[0], mb.ref_idx[0], origin, SHAPE_16X16);
+        }
+        // 16x8 and 8x16 partitions have one vector each: one call per
+        // partition (4x4 block 8 starts the lower half, 2 the right half).
+        match mb.kind {
+            MbKind::Inter(Partition::P16x8) => {
+                self.block(dst, mb.mvs[0], mb.ref_idx[0], origin, SHAPE_16X8)?;
+                let lower = (origin.0, origin.1 + 8);
+                return self.block(dst, mb.mvs[8], mb.ref_idx[2], lower, SHAPE_16X8);
+            }
+            MbKind::Inter(Partition::P8x16) => {
+                self.block(dst, mb.mvs[0], mb.ref_idx[0], origin, SHAPE_8X16)?;
+                let right = (origin.0 + 8, origin.1);
+                return self.block(dst, mb.mvs[2], mb.ref_idx[1], right, SHAPE_8X16);
+            }
+            _ => {}
         }
         for b8 in 0..4 {
             let (x4, y4) = ((b8 % 2) * 2, (b8 / 2) * 2);
@@ -147,19 +172,19 @@ impl<'a> InterContext<'a> {
                 .all(|&(dx, dy)| mb.mvs[(y4 + dy) * 4 + x4 + dx] == corner);
             if same {
                 let pos = (mx * 16 + x4 * 4, my * 16 + y4 * 4);
-                self.block(dst, corner, ref_idx, pos, 1)?;
+                self.block(dst, corner, ref_idx, pos, SHAPE_8X8)?;
                 continue;
             }
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 let mv = mb.mvs[(y4 + dy) * 4 + x4 + dx];
                 let pos = (mx * 16 + (x4 + dx) * 4, my * 16 + (y4 + dy) * 4);
-                self.block(dst, mv, ref_idx, pos, 2)?;
+                self.block(dst, mv, ref_idx, pos, SHAPE_4X4)?;
             }
         }
         Ok(())
     }
 
-    /// One square luma block of side `SIDES[size]` at (`x`, `y`) and its
+    /// One luma block of shape `SHAPES[shape]` at (`x`, `y`) and its
     /// chroma, from reference `ref_idx` displaced by `mv`, into the picture
     /// planes `dst`.
     fn block(
@@ -168,49 +193,49 @@ impl<'a> InterContext<'a> {
         mv: Mv,
         ref_idx: i8,
         (x, y): (usize, usize),
-        size: usize,
+        shape: usize,
     ) -> Result<()> {
         let sources = usize::try_from(ref_idx)
             .ok()
             .and_then(|r| self.refs.get(r).and_then(Option::as_ref))
             .ok_or(DecodeError::Malformed("inter prediction from no picture"))?;
-        let side = SIDES[size];
+        let (w, h) = SHAPES[shape];
         let weight = self
             .weights
             .filter(|w| !w.is_identity(ref_idx as usize))
             .map(|w| (w, w.weights[ref_idx as usize]));
         let [luma_dst, cb_dst, cr_dst] = dst;
         let luma = Target {
-            kernel: &self.kernels.luma[size],
+            kernel: &self.kernels.luma[shape],
             pos: (x, y),
-            side,
+            size: (w, h),
         };
         interpolate::<LumaGrid>(&luma, &sources[0], luma_dst, mv);
-        if let Some((table, w)) = weight {
-            apply_weight(luma_dst, (x, y), side, w[0], table.luma_log2_denom);
+        if let Some((table, weights)) = weight {
+            apply_weight(luma_dst, (x, y), (w, h), weights[0], table.luma_log2_denom);
         }
         if self.monochrome {
             return Ok(());
         }
         let chroma = Target {
-            kernel: &self.kernels.chroma[size],
+            kernel: &self.kernels.chroma[shape],
             pos: (x / 2, y / 2),
-            side: side / 2,
+            size: (w / 2, h / 2),
         };
-        if chroma.side >= MIN_KERNEL_SIDE {
-            interpolate_pair(&chroma, [&sources[1], &sources[2]], [cb_dst, cr_dst], mv);
-        } else {
+        if shape == SHAPE_4X4 {
             for (source, plane_dst) in [(&sources[1], &mut *cb_dst), (&sources[2], &mut *cr_dst)] {
                 corner_2x2(&chroma, source, plane_dst, mv);
             }
+        } else {
+            interpolate_pair(&chroma, [&sources[1], &sources[2]], [cb_dst, cr_dst], mv);
         }
-        if let Some((table, w)) = weight {
+        if let Some((table, weights)) = weight {
             for (comp, plane_dst) in [cb_dst, cr_dst].into_iter().enumerate() {
                 apply_weight(
                     plane_dst,
                     chroma.pos,
-                    chroma.side,
-                    w[1 + comp],
+                    chroma.size,
+                    weights[1 + comp],
                     table.chroma_log2_denom,
                 );
             }
@@ -227,8 +252,9 @@ fn interpolate<G: Grid>(
     mv: Mv,
 ) {
     let (x, y) = target.pos;
+    let (w, h) = target.size;
     assert!(
-        x + target.side <= dst.width() && y + target.side <= dst.height(),
+        x + w <= dst.width() && y + h <= dst.height(),
         "block inside the picture"
     );
     let stride = dst.stride();
@@ -255,9 +281,10 @@ fn interpolate_pair(
         && (sources[1].padded.width(), sources[1].padded.height())
             == (sources[0].padded.width(), sources[0].padded.height());
     let (x, y) = target.pos;
+    let (w, h) = target.size;
     for (source, dst) in sources.into_iter().zip(dst) {
         assert!(
-            x + target.side <= dst.width() && y + target.side <= dst.height(),
+            x + w <= dst.width() && y + h <= dst.height(),
             "block inside the picture"
         );
         let stride = dst.stride();
@@ -280,22 +307,23 @@ fn interpolate_pair(
 /// smallest kernel).
 fn corner_2x2(target: &Target<'_>, source: &Source<'_>, dst: &mut PlaneViewMut<'_>, mv: Mv) {
     let corner = Target {
-        side: MIN_KERNEL_SIDE,
+        size: (MIN_KERNEL_SIDE, MIN_KERNEL_SIDE),
         ..*target
     };
     let mut block = [0u8; MIN_KERNEL_SIDE * MIN_KERNEL_SIDE];
     predict::<ChromaGrid>(&corner, source, mv, &mut block, MIN_KERNEL_SIDE);
+    let (w, h) = target.size;
     let mut out = dst
-        .sub_view_mut(target.pos.0, target.pos.1, target.side, target.side)
+        .sub_view_mut(target.pos.0, target.pos.1, w, h)
         .expect("block inside the picture");
     for (row, samples) in block
         .as_chunks::<MIN_KERNEL_SIDE>()
         .0
         .iter()
-        .take(target.side)
+        .take(h)
         .enumerate()
     {
-        out.row_mut(row).copy_from_slice(&samples[..target.side]);
+        out.row_mut(row).copy_from_slice(&samples[..w]);
     }
 }
 
@@ -315,7 +343,7 @@ impl<G: Grid> Window<G> {
     fn new(target: &Target<'_>, source: &Source<'_>, mv: Mv) -> Self {
         let (mvx, mvy) = (i32::from(mv.x), i32::from(mv.y));
         let mask = (1 << G::FRAC_BITS) - 1;
-        let side = target.side + G::TAPS - 1;
+        let (w, h) = (target.size.0 + G::TAPS - 1, target.size.1 + G::TAPS - 1);
         let left = target.pos.0 as isize + (mvx >> G::FRAC_BITS) as isize - G::BEFORE as isize;
         let top = target.pos.1 as isize + (mvy >> G::FRAC_BITS) as isize - G::BEFORE as isize;
         let padded = &source.padded;
@@ -325,8 +353,8 @@ impl<G: Grid> Window<G> {
         );
         let inside = col >= 0
             && row >= 0
-            && col as usize + side <= padded.width()
-            && row as usize + side <= padded.height();
+            && col as usize + w <= padded.width()
+            && row as usize + h <= padded.height();
         Self {
             corner: (left, top),
             start: inside.then(|| row as usize * padded.stride() + col as usize),
@@ -361,10 +389,10 @@ fn predict<G: Grid>(
             out_stride,
         );
     } else {
-        let side = target.side + G::TAPS - 1;
+        let size = (target.size.0 + G::TAPS - 1, target.size.1 + G::TAPS - 1);
         let mut buf = [0u8; MAX_WINDOW * MAX_WINDOW];
         let (left, top) = window.corner;
-        let view = clamped_window(source.plane, left, top, side, &mut buf);
+        let view = clamped_window(source.plane, left, top, size, &mut buf);
         target
             .kernel
             .predict(view.data(), view.stride(), fx, fy, out, out_stride);
@@ -375,38 +403,38 @@ fn clamped_window<'a>(
     source: &Plane,
     left: isize,
     top: isize,
-    side: usize,
+    (width, height): (usize, usize),
     buf: &'a mut [u8],
 ) -> PlaneView<'a> {
     let picture = source.view();
     let (w, h) = (picture.width() as isize, picture.height() as isize);
-    for (r, row) in buf.chunks_exact_mut(side).take(side).enumerate() {
+    for (r, row) in buf.chunks_exact_mut(width).take(height).enumerate() {
         let src = picture.row((top + r as isize).clamp(0, h - 1) as usize);
         for (c, v) in row.iter_mut().enumerate() {
             *v = src[(left + c as isize).clamp(0, w - 1) as usize];
         }
     }
-    PlaneView::new(&buf[..side * side], side, side, side).expect("window fits the buffer")
+    PlaneView::new(&buf[..width * height], width, width, height).expect("window fits the buffer")
 }
 
 /// Explicit weighted sample prediction of one list (eqs. 8-270, 8-271)
-/// over the `side` block at (`x`, `y`) of `plane`, in place.
+/// over the `width` x `height` block at (`x`, `y`) of `plane`, in place.
 fn apply_weight(
     plane: &mut PlaneViewMut<'_>,
     (x, y): (usize, usize),
-    side: usize,
+    (width, height): (usize, usize),
     w: Weight,
     log2_denom: u32,
 ) {
     let mut block = plane
-        .sub_view_mut(x, y, side, side)
+        .sub_view_mut(x, y, width, height)
         .expect("block inside the picture");
     let round = if log2_denom >= 1 {
         1 << (log2_denom - 1)
     } else {
         0
     };
-    for row in 0..side {
+    for row in 0..height {
         for sample in block.row_mut(row) {
             let weighted = ((i32::from(*sample) * w.weight + round) >> log2_denom) + w.offset;
             *sample = weighted.clamp(0, 255) as u8;
