@@ -674,7 +674,8 @@ The decoder (av1-dec-speed) builds the grid. Astra's kernel consumes it. This re
   - vertical edges: 4 units of one column (16 rows) together;
   - horizontal edges: 4 consecutive units (16 px) together.
   
-  Edges of one pass never interact (§7.14.1), so any order within a call is exact.
+  Batch only along an edge. Preserve increasing across-edge order: long filters
+  can overlap neighbouring edge footprints, so arbitrary reordering is not exact.
 - **Decoder's scheduling.** Per plane, every vertical-pass call for the frame, then every
   horizontal one, the same order as today. Superblock-row interleaving can come later; it needs
   no interface change.
@@ -1163,3 +1164,21 @@ random input, impulses on tile boundaries, all three families and copy/h/v/2-D
 phases, with fractional low bits and tight strided outputs. Non-power-of-two
 and two-sample shapes also verify scalar fallback. Benchmark entries cover
 128x128, 128x4 and 4x128. Validation is pending the next scheduled build slot.
+
+### Expanded decoder-kernel ownership and validation (Astra, 2026-11-12)
+
+The updated brief puts HEVC deblocking and SAO ahead of further AV1 work.
+Astra's filter agent is preparing HEVC row-band descriptors using the shared
+AV1/VP9 descriptor machinery, with H.264 macroblock ordering retained as a
+design constraint. The MC agent is adapting the already-prepared VP9 compound
+average to the owner's landed `RowKernel` schedule (`85b29e09`), then takes
+SAO band/edge kernels. VP9 MC scheduling belongs to `vp9-dec-speed`; no
+replacement schedule is being developed by Astra. Structural decoder files
+remain with their owners.
+
+Actual Jetson validation of the additive HEVC fused inverse/add API passed
+1,885,617 combined cases. The paired benchmark found its non-DC NEON path
+slower than inverse plus add: roughly 3–5% at 16x16 and 5–10% at 32x32,
+including picture strides. This is being corrected before adoption; the x86
+instruction gains do not establish a NEON gain. Evidence:
+`work/decoder-kernels/ready-fused-neon-bench.log`.
