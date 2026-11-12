@@ -114,52 +114,55 @@ struct EdgeStrengths {
 }
 
 impl EdgeStrengths {
+    /// Most edge pieces lie inside one CU and one transform block (bS 0),
+    /// so the buffers start at 0 and only pieces between two units are
+    /// written, their `qPL` only where bS is nonzero (the filters read it
+    /// nowhere else). Exact; HEVC Faster x86 instructions -0.2..-0.4%
+    /// (callgrind, chart clips).
     fn new(grid: &Grid, dir: Direction) -> Self {
         let (cols, rows) = (grid.cols(), grid.rows());
-        let mut bs = vec![0u8; cols * rows];
-        let mut qp = vec![0i8; cols * rows];
+        let mut edges = Self {
+            bs: vec![0u8; cols * rows],
+            qp: vec![0i8; cols * rows],
+            cols,
+            rows,
+            any_edge: false,
+        };
         let mut any = 0;
-        let mean_qp = |p: &Cell, q: &Cell| ((i16::from(p.qp) + i16::from(q.qp) + 1) >> 1) as i8;
         match dir {
             Direction::Vertical => {
-                for (row, (out, qps)) in bs
-                    .chunks_exact_mut(cols)
-                    .zip(qp.chunks_exact_mut(cols))
-                    .enumerate()
-                {
+                for row in 0..rows {
                     let cells = grid.row(row);
-                    for (((v, l), p), q) in out[1..]
-                        .iter_mut()
-                        .zip(&mut qps[1..])
-                        .zip(cells)
-                        .zip(&cells[1..])
-                    {
-                        *v = strength(p, q);
-                        *l = mean_qp(p, q);
-                        any |= *v;
+                    for col in 1..cols {
+                        any |= edges.set(row * cols + col, &cells[col - 1], &cells[col]);
                     }
                 }
             }
             Direction::Horizontal => {
                 for row in 1..rows {
-                    let out = &mut bs[row * cols..(row + 1) * cols];
-                    let qps = &mut qp[row * cols..(row + 1) * cols];
                     let (above, below) = (grid.row(row - 1), grid.row(row));
-                    for (((v, l), p), q) in out.iter_mut().zip(qps).zip(above).zip(below) {
-                        *v = strength(p, q);
-                        *l = mean_qp(p, q);
-                        any |= *v;
+                    for col in 0..cols {
+                        any |= edges.set(row * cols + col, &above[col], &below[col]);
                     }
                 }
             }
         }
-        Self {
-            bs,
-            qp,
-            cols,
-            rows,
-            any_edge: any != 0,
+        edges.any_edge = any != 0;
+        edges
+    }
+
+    /// Set the piece at `index` between cells `p` and `q`; returns its bS.
+    #[inline]
+    fn set(&mut self, index: usize, p: &Cell, q: &Cell) -> u8 {
+        if p.cu == q.cu && p.tu == q.tu {
+            return 0;
         }
+        let bs = strength(p, q);
+        if bs != 0 {
+            self.bs[index] = bs;
+            self.qp[index] = ((i16::from(p.qp) + i16::from(q.qp) + 1) >> 1) as i8;
+        }
+        bs
     }
 
     /// `bS` of the edge piece of the cell containing luma sample `(x, y)`.
