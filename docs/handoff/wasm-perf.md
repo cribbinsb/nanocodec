@@ -1202,3 +1202,12 @@ Edge-offset optimization retains `sao_edge_apply` and its immutable classificati
 input; no new caller or boundary semantics. Existing stats kernels are unchanged.
 Both operations will have scalar references, byte-exact all-ISA checkasm, and
 compare instruction counts against the current implementation before adoption.
+
+The VP9 line API passes 1,303,608 checks on AVX2, SIMD128 and relaxed SIMD,
+including partial tails and exact-size storage. Paired kernel timing finds
+about 8–32% savings under Node across the twelve tested patterns; native
+mixed narrow filters are neutral, while equal and masked runs improve.
+These compare against individual descriptor calls. The existing VP9 decoder
+already merges equal runs, so these are **not incremental decoder speedups**;
+measure the eventual caller or grid integration before making that claim.
+Evidence: `work/decoder-cdef/vp9-line-{validation,bench-native,bench-wasm}.log`.
