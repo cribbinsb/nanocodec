@@ -18,7 +18,8 @@ use core::arch::x86_64::{
     _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16,
     _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
     _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16,
-    _mm256_set1_epi16, _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_subs_epu16,
+    _mm256_packus_epi16, _mm256_set1_epi16, _mm256_shuffle_epi8, _mm256_srli_epi16,
+    _mm256_subs_epu16, _mm256_unpackhi_epi8, _mm256_unpacklo_epi8,
 };
 
 /// Output units added to every sum before the shift and removed after it.
@@ -53,21 +54,116 @@ unsafe fn pair(a: __m128i, b: __m128i) -> __m256i {
     }
 }
 
-/// The 8-bit results of N outputs from their filter sums (see the module
-/// comment for the offset).
+/// The rounded, nonnegative 16-bit results of filter sums (see the module
+/// comment for the offset); the final narrow clips them to 255.
+#[inline(always)]
+unsafe fn units(sum: __m256i) -> __m256i {
+    // SAFETY: the ISA entry enables AVX2.
+    unsafe {
+        let biased = _mm256_add_epi16(sum, _mm256_set1_epi16(ROUND + OFFSET));
+        _mm256_subs_epu16(
+            _mm256_srli_epi16::<{ SHIFT as i32 }>(biased),
+            _mm256_set1_epi16(OFFSET_UNITS),
+        )
+    }
+}
+
+/// The 8-bit results of N outputs from their filter sums.
 #[inline(always)]
 unsafe fn finish(sum: __m256i) -> __m128i {
     // SAFETY: the ISA entry enables AVX2.
     unsafe {
-        let biased = _mm256_add_epi16(sum, _mm256_set1_epi16(ROUND + OFFSET));
-        let units = _mm256_subs_epu16(
-            _mm256_srli_epi16::<{ SHIFT as i32 }>(biased),
-            _mm256_set1_epi16(OFFSET_UNITS),
-        );
+        let units = units(sum);
         _mm_packus_epi16(
             _mm256_castsi256_si128(units),
             _mm256_extracti128_si256::<1>(units),
         )
+    }
+}
+
+/// The 8-tap sum of four sliding tap-pair vectors (see [`column_sliding`]).
+#[inline(always)]
+unsafe fn tap_sum(pairs: &[__m256i; 4], f: &[__m256i; 5]) -> __m256i {
+    // SAFETY: the ISA entry enables AVX2.
+    unsafe {
+        add_pairs([
+            _mm256_maddubs_epi16(pairs[0], f[0]),
+            _mm256_maddubs_epi16(pairs[1], f[1]),
+            _mm256_maddubs_epi16(pairs[2], f[2]),
+            _mm256_maddubs_epi16(pairs[3], f[3]),
+        ])
+    }
+}
+
+/// The vertical 8-tap pass of one N-wide column, two output rows per step,
+/// after libvpx's `vpx_filter_block1d{4,8,16}_v8_avx2` (BSD-3-Clause;
+/// `THIRD_PARTY.md`). Vector `k` of the window holds the interleaved source
+/// rows `2k, 2k + 1` of output row `y` in its low lane and rows `2k + 1,
+/// 2k + 2` of row `y + 1` in its high lane, so each step loads and
+/// interleaves only the two new rows and slides the window by one vector.
+/// 16-wide columns keep two windows (bytes 0..8 and 8..16 of each row).
+/// An odd last row falls back to the per-row schedule.
+#[inline(always)]
+unsafe fn column_sliding<const N: usize, const LAYOUT: u8, const AVG: bool>(
+    src: *const u8,
+    stride: usize,
+    (dst, dst_stride): (*mut u8, usize),
+    h: usize,
+    f: &[__m256i; 5],
+) {
+    // SAFETY: the caller provides h + 7 readable rows of N bytes and h
+    // writable (and, for AVG, readable) rows of N bytes.
+    unsafe {
+        let row = |k: usize| load::<N>(src.add(k * stride));
+        let window = |a: __m128i, b: __m128i, c: __m128i| {
+            let (upper, lower) = (lanes(a, b), lanes(b, c));
+            (
+                _mm256_unpacklo_epi8(upper, lower),
+                _mm256_unpackhi_epi8(upper, lower),
+            )
+        };
+        // Separate variables, not an array: a rotated array stayed in memory.
+        let mut last = row(0);
+        let (middle, next) = (row(1), row(2));
+        let (mut low0, mut high0) = window(last, middle, next);
+        last = next;
+        let (middle, next) = (row(3), row(4));
+        let (mut low1, mut high1) = window(last, middle, next);
+        last = next;
+        let (middle, next) = (row(5), row(6));
+        let (mut low2, mut high2) = window(last, middle, next);
+        last = next;
+        let mut y = 0;
+        while y + 1 < h {
+            let (middle, next) = (row(y + 7), row(y + 8));
+            let (low3, high3) = window(last, middle, next);
+            last = next;
+            let out = dst.add(y * dst_stride);
+            if N == 16 {
+                let both = _mm256_packus_epi16(
+                    units(tap_sum(&[low0, low1, low2, low3], f)),
+                    units(tap_sum(&[high0, high1, high2, high3], f)),
+                );
+                Avx2::store::<N, AVG>(out, _mm256_castsi256_si128(both));
+                Avx2::store::<N, AVG>(out.add(dst_stride), _mm256_extracti128_si256::<1>(both));
+            } else {
+                let bytes = finish(tap_sum(&[low0, low1, low2, low3], f));
+                Avx2::store::<N, AVG>(out, bytes);
+                Avx2::store::<N, AVG>(out.add(dst_stride), _mm_srli_si128::<8>(bytes));
+            }
+            (low0, low1, low2) = (low1, low2, low3);
+            (high0, high1, high2) = (high1, high2, high3);
+            y += 2;
+        }
+        if y < h {
+            super::driver::column_rows::<Avx2, N, LAYOUT, AVG>(
+                src.add(y * stride),
+                stride,
+                (dst.add(y * dst_stride), dst_stride),
+                h - y,
+                f,
+            );
+        }
     }
 }
 
@@ -237,9 +333,10 @@ impl RowKernel for Avx2 {
             let sum = if LAYOUT == layout::BILINEAR {
                 _mm256_maddubs_epi16(pair(rows[3], rows[4]), f[4])
             } else {
-                add_pairs(core::array::from_fn(|j| {
-                    _mm256_maddubs_epi16(pair(rows[2 * j], rows[2 * j + 1]), f[j])
-                }))
+                add_pairs(
+                    [0, 1, 2, 3]
+                        .map(|j| _mm256_maddubs_epi16(pair(rows[2 * j], rows[2 * j + 1]), f[j])),
+                )
             };
             finish(sum)
         }
@@ -301,12 +398,27 @@ impl RowKernel for Avx2 {
             let sum = if LAYOUT == layout::BILINEAR {
                 _mm256_maddubs_epi16(tap_pair(3), f[4])
             } else {
-                add_pairs(core::array::from_fn(|j| {
-                    _mm256_maddubs_epi16(tap_pair(2 * j), f[j])
-                }))
+                add_pairs([0, 1, 2, 3].map(|j| _mm256_maddubs_epi16(tap_pair(2 * j), f[j])))
             };
             let bytes = finish(sum);
             [bytes, bytes]
+        }
+    }
+    #[inline(always)]
+    unsafe fn column<const N: usize, const LAYOUT: u8, const AVG: bool>(
+        src: *const u8,
+        stride: usize,
+        dst: (*mut u8, usize),
+        h: usize,
+        f: &Self::Filters,
+    ) {
+        // SAFETY: as for `RowKernel::column`.
+        unsafe {
+            if LAYOUT == layout::BILINEAR {
+                super::driver::column_rows::<Self, N, LAYOUT, AVG>(src, stride, dst, h, f);
+            } else {
+                column_sliding::<N, LAYOUT, AVG>(src, stride, dst, h, f);
+            }
         }
     }
     #[inline(always)]

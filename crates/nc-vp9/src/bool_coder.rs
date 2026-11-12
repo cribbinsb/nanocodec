@@ -142,16 +142,19 @@ impl<'a> BoolReader<'a> {
             range: 255,
             padding: 0,
         };
-        reader.refill();
+        reader = reader.refilled();
         if reader.read(128) {
             return Err(DecodeError::Malformed("VP9 boolean marker must be zero"));
         }
         Ok(reader)
     }
 
-    /// Top the window up with whole bytes (zero bytes past the end).
+    /// The reader with its window topped up with whole bytes (zero bytes
+    /// past the end). By value, so that a reader copied into locals for a
+    /// hot loop (`coeff::read`) stays in registers across this rare call.
     #[inline(never)]
-    fn refill(&mut self) {
+    #[must_use]
+    fn refilled(mut self) -> Self {
         // Bit offset (from the bottom) of the first free window bit.
         let mut free = WINDOW_BITS - ACTIVE_BITS - (self.buffered + ACTIVE_BITS);
         if let Some(bytes) = self.data.get(self.position..self.position + 8) {
@@ -162,7 +165,7 @@ impl<'a> BoolReader<'a> {
             self.value |= (next >> (WINDOW_BITS - bits)) << (free & 7);
             self.buffered += bits;
             self.position += (bits >> 3) as usize;
-            return;
+            return self;
         }
         while free >= 0 {
             match self.data.get(self.position) {
@@ -175,13 +178,14 @@ impl<'a> BoolReader<'a> {
             self.buffered += 8;
             free -= 8;
         }
+        self
     }
 
     /// Decode a bit with an eight-bit probability of zero.
     #[inline]
     pub fn read(&mut self, probability: u8) -> bool {
         if self.buffered < 0 {
-            self.refill();
+            *self = self.clone().refilled();
         }
         let split = 1 + (((self.range - 1) * u32::from(probability)) >> 8);
         let big_split = u64::from(split) << (WINDOW_BITS - ACTIVE_BITS);

@@ -291,6 +291,7 @@ fn write_magnitude(emit: &mut impl FnMut(bool, u8), value: i32, pivot: u8) {
     }
 }
 
+#[inline]
 fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> i32 {
     let probs = &tables::PARETO[usize::from(pivot) - 1];
     let mut node = 0;
@@ -498,6 +499,8 @@ pub(crate) struct Extent {
     pub eob: usize,
     /// Raster rows up to the last one holding a nonzero coefficient.
     pub rows: usize,
+    /// Raster columns up to the last one holding a nonzero coefficient.
+    pub columns: usize,
 }
 
 /// Read a block's levels and store them dequantized, in raster order,
@@ -509,11 +512,34 @@ pub(crate) fn read(
     cache: &mut TokenCache,
     model: Model,
     coder: &mut Coder<'_>,
+    context: (usize, Dequantizer),
+) -> Extent {
+    // The token loop works on a local copy of the reader, written back once
+    // (libvpx `decode_coefs` keeps `value`, `count` and `range` in locals):
+    // through the reference, every read reloaded and stored its state.
+    let mut local = reader.clone();
+    let extent = read_tokens(&mut local, coefficients, cache, model, coder, context);
+    *reader = local;
+    extent
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into `read`, the local reader copy stays in registers"
+)]
+#[inline(always)]
+fn read_tokens(
+    reader: &mut BoolReader<'_>,
+    coefficients: &mut [i32],
+    cache: &mut TokenCache,
+    model: Model,
+    coder: &mut Coder<'_>,
     (initial, dequantizer): (usize, Dequantizer),
 ) -> Extent {
     let order = scan_order(model.tx, model.ty);
     let row_shift = model.tx.log2();
-    let mut rows = 0;
+    let column_mask = (1 << row_shift) - 1;
+    let (mut rows, mut columns) = (0, 0);
     let bands: &[u8] = if model.tx == TxSize::Tx4 {
         &tables::BANDS_4X4
     } else {
@@ -523,11 +549,16 @@ pub(crate) fn read(
     let mut needs_eob = true;
     let mut step = dequantizer.dc;
     let mut ctx = initial;
-    for (c, (&position, &band)) in order.scan.iter().zip(bands).enumerate() {
+    let positions = order
+        .scan
+        .iter()
+        .zip(bands)
+        .zip(order.neighbors.as_chunks::<2>().0);
+    for (c, ((&position, &band), neighbors)) in positions.enumerate() {
         if c > 0 {
             // `get_coef_context`: the two already-coded neighbours.
-            let a = cache[usize::from(order.neighbors[2 * c])];
-            let b = cache[usize::from(order.neighbors[2 * c + 1])];
+            let a = cache[usize::from(neighbors[0])];
+            let b = cache[usize::from(neighbors[1])];
             ctx = usize::from((1 + a + b) >> 1);
         }
         let band = usize::from(band);
@@ -537,7 +568,11 @@ pub(crate) fn read(
             counts.eob_branch += 1;
             if !reader.read(probs[0]) {
                 counts.tokens[EOB_MODEL_TOKEN] += 1;
-                return Extent { eob: c, rows };
+                return Extent {
+                    eob: c,
+                    rows,
+                    columns,
+                };
             }
         }
         needs_eob = reader.read(probs[1]);
@@ -555,6 +590,7 @@ pub(crate) fn read(
             coefficients[position] = if reader.read(128) { -value } else { value };
             cache[position] = energy(magnitude);
             rows = rows.max((position >> row_shift) + 1);
+            columns = columns.max((position & column_mask) + 1);
         } else {
             counts.tokens[0] += 1;
             cache[position] = 0;
@@ -564,6 +600,7 @@ pub(crate) fn read(
     Extent {
         eob: order.scan.len(),
         rows,
+        columns,
     }
 }
 

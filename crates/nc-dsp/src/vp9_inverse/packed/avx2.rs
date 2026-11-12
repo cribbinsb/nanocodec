@@ -62,6 +62,16 @@ impl Products for Wide {
     }
 }
 
+impl Narrow {
+    /// `round_shift(w * self, 14)` from `doubled = 2 * w`
+    /// ([`super::doubled_weight`]).
+    #[inline(always)]
+    fn mul_doubled(self, doubled: i16) -> Self {
+        // SAFETY: AVX2 is enabled; register-only arithmetic.
+        unsafe { Self(_mm_mulhrs_epi16(self.0, _mm_set1_epi16(doubled))) }
+    }
+}
+
 impl InverseLanes for Narrow {
     #[inline(always)]
     fn splat(value: i32) -> Self {
@@ -86,7 +96,10 @@ impl InverseLanes for Narrow {
     #[inline(always)]
     fn mul_round(w: i32, a: Self, bit: u32) -> Self {
         debug_assert_eq!(bit, COS_BITS);
-        a.wide(w).round14()
+        match super::doubled_weight(w) {
+            Some(doubled) => a.mul_doubled(doubled),
+            None => a.wide(w).round14(),
+        }
     }
     #[inline(always)]
     fn clamp16(self) -> Self {
@@ -149,17 +162,16 @@ impl Lanes for Narrow {
         }
     }
     #[inline(always)]
-    fn add_shifted(self, dst: &mut [u8], shift: u32) {
-        let dst = &mut dst[..super::LANES];
-        // SAFETY: AVX2 is enabled and the checked destination holds the
+    unsafe fn add_shifted(self, dst: *mut u8, shift: u32) {
+        // SAFETY: AVX2 is enabled and the caller's destination holds the
         // eight samples. `mulhrs` by 2^(15 - shift) is exactly
         // `(x + 2^(shift - 1)) >> shift` (libvpx rounds the same way); the
         // residual plus a pixel fits i16 and `packus` clips to 0..=255.
         unsafe {
             let residual = _mm_mulhrs_epi16(self.0, _mm_set1_epi16(1 << (15 - shift)));
-            let pixels = _mm_cvtepu8_epi16(_mm_loadl_epi64(dst.as_ptr().cast()));
+            let pixels = _mm_cvtepu8_epi16(_mm_loadl_epi64(dst.cast_const().cast()));
             let bytes = _mm_packus_epi16(_mm_add_epi16(residual, pixels), residual);
-            _mm_storel_epi64(dst.as_mut_ptr().cast(), bytes);
+            _mm_storel_epi64(dst.cast(), bytes);
         }
     }
     #[inline(always)]
@@ -191,15 +203,9 @@ pub(crate) unsafe fn inverse_add(
     columns: Vp9Pass,
     rows: Vp9Pass,
     input: &[i32],
-    nonzero_rows: usize,
+    nonzero: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
 ) {
-    super::inverse_add::<Narrow>(
-        log2,
-        (columns, rows),
-        input,
-        nonzero_rows,
-        (dst, dst_stride),
-    );
+    super::inverse_add::<Narrow>(log2, (columns, rows), input, nonzero, (dst, dst_stride));
 }

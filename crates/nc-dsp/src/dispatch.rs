@@ -490,20 +490,23 @@ impl Dsp {
 
     /// [`Self::vp9_inverse_transform`] added to the prediction in the
     /// block at the start of `dst` (rows `dst_stride` apart), clipped to 8
-    /// bits; the free `vp9_inverse_add` is the scalar oracle. Coefficient
-    /// rows from `nonzero_rows` on must be zero (the decoder knows how
-    /// many rows its tokens reached), so their row transforms are skipped.
+    /// bits; the free `vp9_inverse_add` is the scalar oracle. `nonzero`
+    /// is `(rows, columns)`: every coefficient at or past row `rows` or
+    /// column `columns` must be zero (the decoder knows where its tokens
+    /// went). The kernels pick their zero-region variant from it: DC only,
+    /// a top-left 4x4/8x8/16x16 corner, or the whole block (libvpx's eob
+    /// classes).
     ///
     /// # Panics
     ///
-    /// As [`Self::vp9_inverse_transform`], if a row from `nonzero_rows` on
-    /// holds a nonzero coefficient (debug builds), or if `dst` is too small.
+    /// As [`Self::vp9_inverse_transform`], if a coefficient outside the
+    /// extent is nonzero (debug builds), or if `dst` is too small.
     pub fn vp9_inverse_add(
         &self,
         log2: u8,
         (columns, rows): (crate::Vp9Pass, crate::Vp9Pass),
         input: &[i32],
-        nonzero_rows: usize,
+        nonzero: (usize, usize),
         (dst, dst_stride): (&mut [u8], usize),
     ) {
         assert!((3..=5).contains(&log2), "VP9 transform size outside 8..=32");
@@ -514,15 +517,16 @@ impl Dsp {
         let side = 1_usize << log2;
         let input = &input[..side * side];
         debug_assert!(
-            input[nonzero_rows.min(side) * side..]
+            input
                 .iter()
-                .all(|&c| c == 0)
+                .enumerate()
+                .all(|(i, &c)| c == 0 || (i / side < nonzero.0 && i % side < nonzero.1))
         );
         assert!(dst_stride >= side && dst.len() > (side - 1) * dst_stride + side - 1);
         // SAFETY: the table matches the checked CPU ISA; the slices cover the
         // validated transform and destination block.
         unsafe {
-            (self.vp9_inverse_add)(log2, columns, rows, input, nonzero_rows, dst, dst_stride);
+            (self.vp9_inverse_add)(log2, columns, rows, input, nonzero, dst, dst_stride);
         }
     }
 

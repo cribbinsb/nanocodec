@@ -11,14 +11,16 @@ mod packed;
 
 pub(crate) type Kernel = unsafe fn(u8, Vp9Pass, Vp9Pass, &[i32], &mut [i32]);
 
-/// `(log2, columns, rows, coefficients, nonzero_rows, dst, dst_stride)`:
-/// the inverse added into `dst` ([`crate::Dsp::vp9_inverse_add`]).
-pub(crate) type AddKernel = unsafe fn(u8, Vp9Pass, Vp9Pass, &[i32], usize, &mut [u8], usize);
+/// `(log2, columns, rows, coefficients, (nonzero rows, nonzero columns),
+/// dst, dst_stride)`: the inverse added into `dst`
+/// ([`crate::Dsp::vp9_inverse_add`]).
+pub(crate) type AddKernel =
+    unsafe fn(u8, Vp9Pass, Vp9Pass, &[i32], (usize, usize), &mut [u8], usize);
 
 pub(crate) fn add_kernel(isa: Isa) -> AddKernel {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => packed::avx2::inverse_add,
+        Isa::Avx2 | Isa::Avx512 => packed::avx2::inverse_add,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => packed::neon::inverse_add,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -27,13 +29,13 @@ pub(crate) fn add_kernel(isa: Isa) -> AddKernel {
     }
 }
 
-/// The scalar oracle; the row bound is only a hint for the SIMD kernels.
+/// The scalar oracle; the extent is only a hint for the SIMD kernels.
 fn scalar_add(
     log2: u8,
     columns: Vp9Pass,
     rows: Vp9Pass,
     input: &[i32],
-    _nonzero_rows: usize,
+    _nonzero: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
 ) {

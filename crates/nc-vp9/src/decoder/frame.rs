@@ -69,24 +69,67 @@ pub(super) struct FrameDecoder<'a> {
     /// Above coefficient contexts per plane (4x4 units, superblock-aligned).
     pub above_nonzero: [Vec<u8>; 3],
     pub above_partition: Vec<u8>,
-    /// Dequantized coefficients of one transform block, zero between
-    /// blocks.
-    pub coefficients: Box<[i32; 32 * 32]>,
-    pub token_cache: Box<TokenCache>,
-    pub buffers: Box<ResidualBuffers>,
-    pub inter: InterScratch,
+    pub scratch: Box<BlockScratch>,
     /// Loop-filter levels of the frame and what each 8x8 unit filters.
     pub filter_levels: Levels,
     pub filter_units: Units,
 }
 
-/// Unit index of an unused grid cell (never read: neighbours are decoded).
+/// Working memory kept by the decoder across frames: allocating and
+/// clearing it for every frame cost about 2 % of decoding (720p: the
+/// inter-prediction window, the vector and block grids, the growing block
+/// list), while no frame depends on its contents.
+pub(super) struct BlockScratch {
+    /// The block list, grid and vector buffers of the next frame. Every
+    /// grid and vector cell is written by the block covering it before any
+    /// read (neighbours and later frames read decoded blocks only), so a
+    /// recycled buffer needs no clearing.
+    pub blocks: Vec<BlockInfo>,
+    pub grid: Vec<u32>,
+    pub mvs: Vec<MvRef>,
+    /// Dequantized coefficients of one transform block, zero between
+    /// blocks (and so between frames).
+    pub coefficients: [i32; 32 * 32],
+    pub token_cache: TokenCache,
+    pub buffers: Box<ResidualBuffers>,
+    pub inter: InterScratch,
+    /// One transform block's intra prediction (zeroing a fresh one per
+    /// block cost 0.3 % of decoding).
+    pub intra: [u8; 32 * 32],
+}
+
+impl std::fmt::Debug for BlockScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockScratch").finish_non_exhaustive()
+    }
+}
+
+impl BlockScratch {
+    pub(super) fn new(dsp: &nc_dsp::Dsp) -> Box<Self> {
+        Box::new(Self {
+            blocks: Vec::new(),
+            grid: Vec::new(),
+            mvs: Vec::new(),
+            coefficients: [0; 32 * 32],
+            token_cache: TokenCache::new(),
+            buffers: ResidualBuffers::new(dsp),
+            inter: InterScratch::new(),
+            intra: [0; 32 * 32],
+        })
+    }
+}
+
+/// Unit index of a new grid cell (never read: neighbours are decoded).
 const NO_BLOCK: u32 = u32::MAX;
 
 impl<'a> FrameDecoder<'a> {
     /// A decoder for one frame, its reconstruction from `pictures` (a
     /// released picture is reused without clearing when its size fits).
-    pub(super) fn new(inputs: FrameInputs<'a>, pictures: &mut PictureRecycler) -> Result<Self> {
+    pub(super) fn new(
+        inputs: FrameInputs<'a>,
+        pictures: &mut PictureRecycler,
+        mut scratch: Box<BlockScratch>,
+    ) -> Result<Self> {
         let header = inputs.header;
         let mi_cols = header.width.div_ceil(MI_SIZE);
         let mi_rows = header.height.div_ceil(MI_SIZE);
@@ -103,15 +146,24 @@ impl<'a> FrameDecoder<'a> {
             .take(width, height, REFERENCE_BORDER)
             .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
         let units = sb_cols * SB_4X4;
-        let dsp = inputs.dsp;
+        let mut blocks = std::mem::take(&mut scratch.blocks);
+        blocks.clear();
+        let mut grid = std::mem::take(&mut scratch.grid);
+        grid.resize(mi_cols * mi_rows, NO_BLOCK);
+        let mut mvs = std::mem::take(&mut scratch.mvs);
+        mvs.resize(mi_cols * mi_rows, MvRef::default());
+        if header.is_intra() {
+            // Intra frames store no vectors ([`Self::store_block`]).
+            mvs.fill(MvRef::default());
+        }
         Ok(Self {
             inputs,
             mi_cols,
             mi_rows,
             recon,
-            blocks: Vec::new(),
-            grid: vec![NO_BLOCK; mi_cols * mi_rows],
-            mvs: vec![MvRef::default(); mi_cols * mi_rows],
+            blocks,
+            grid,
+            mvs,
             segment_map: vec![0; mi_cols * mi_rows],
             counts: Counts {
                 high_precision: header.allow_hp,
@@ -119,10 +171,7 @@ impl<'a> FrameDecoder<'a> {
             },
             above_nonzero: [vec![0; units], vec![0; units / 2], vec![0; units / 2]],
             above_partition: vec![0; sb_cols * SB_MI],
-            coefficients: Box::new([0; 32 * 32]),
-            token_cache: Box::new(TokenCache::new()),
-            buffers: ResidualBuffers::new(dsp),
-            inter: InterScratch::new(),
+            scratch,
             filter_levels: Levels::new(&header.loop_filter, &header.segmentation),
             filter_units: Units::new(mi_cols, mi_rows),
         })

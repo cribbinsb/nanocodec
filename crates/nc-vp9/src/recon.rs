@@ -310,9 +310,8 @@ impl ResidualBuffers {
 
     /// The decoder's [`Self::add_residual`]: `coefficients` are already
     /// dequantized and `extent` bounds them (its end of block is at least
-    /// 1). Scan position 0 is DC in every scan, so an end of block of 1 is
-    /// a DC-only block; 8x8 and larger blocks invert and add in one fused
-    /// kernel that skips the rows past the last nonzero one.
+    /// 1). 8x8 and larger blocks invert and add in one fused kernel, which
+    /// picks its DC-only or zero-corner variant from the extent.
     pub(crate) fn add_coefficients(
         &mut self,
         recon: &mut Picture,
@@ -321,14 +320,6 @@ impl ResidualBuffers {
         coefficients: &[i32],
         extent: Extent,
     ) {
-        if extent.eob == 1 && dc_only_applies(block.tx, ty, lossless) {
-            add_constant(
-                recon,
-                block,
-                transform::dc_only_residual(block.tx, coefficients[0]),
-            );
-            return;
-        }
         let area = block.tx.area();
         if block.tx == TxSize::Tx4 || lossless {
             transform::inverse(
@@ -349,7 +340,7 @@ impl ResidualBuffers {
             block.tx.log2(),
             transform::passes(ty),
             &coefficients[..area],
-            extent.rows,
+            (extent.rows, extent.columns),
             (dst, stride),
         );
     }

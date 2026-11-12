@@ -73,10 +73,36 @@ impl Scale {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Reference<'a> {
     picture: &'a Picture,
+    /// Each plane's whole padded area, resolved once per frame: windows
+    /// inside it are read in place (one range check per prediction instead
+    /// of building a view).
+    padded: [PlaneView<'a>; 3],
     /// Visible size of the reference (`y_crop_width`, `y_crop_height`).
     width: usize,
     height: usize,
     scale: Scaling,
+}
+
+impl Reference<'_> {
+    /// The `span` window at `corner` (visible coordinates) of `plane`, as
+    /// samples `stride` apart, if it lies inside the padded area.
+    fn padded_window(
+        &self,
+        plane: PlaneIndex,
+        (left, top): (i32, i32),
+        (w, h): (usize, usize),
+    ) -> Option<(&[u8], usize)> {
+        let padded = &self.padded[plane as usize];
+        let border = self.picture.plane(plane);
+        let col = usize::try_from(left as isize + border.border_x() as isize).ok()?;
+        let row = usize::try_from(top as isize + border.border_y() as isize).ok()?;
+        (col + w <= padded.width() && row + h <= padded.height()).then(|| {
+            (
+                &padded.data()[row * padded.stride() + col..],
+                padded.stride(),
+            )
+        })
+    }
 }
 
 impl<'a> Reference<'a> {
@@ -105,6 +131,7 @@ impl<'a> Reference<'a> {
         };
         Self {
             picture,
+            padded: PlaneIndex::ALL.map(|plane| picture.plane(plane).padded_view()),
             width,
             height,
             scale,
@@ -226,7 +253,6 @@ fn predict_from(
 ) -> Result<()> {
     let reference = source.reference;
     let ss = u32::from(request.plane != PlaneIndex::Y);
-    let view = reference.picture.plane(request.plane).view();
     let visible = |size: usize| ((size + ss as usize) >> ss) as i32;
     let crop = (visible(reference.width), visible(reference.height));
     let (w, h) = request.size;
@@ -244,15 +270,10 @@ fn predict_from(
             let phase = ((x16 & SUBPEL_MASK) as usize, (y16 & SUBPEL_MASK) as usize);
             // References are extended ([`extend_reference`]): any window
             // inside the padded plane reads as the clamped visible one.
-            let padded = reference.picture.plane(request.plane).region(
-                corner.0 as isize,
-                corner.1 as isize,
-                span.0,
-                span.1,
-            );
-            if let Some(padded) = padded {
-                target.convolve(dsp, kind, (padded.data(), padded.stride()), phase, (w, h));
+            if let Some(padded) = reference.padded_window(request.plane, corner, span) {
+                target.convolve(dsp, kind, padded, phase, (w, h));
             } else {
+                let view = reference.picture.plane(request.plane).view();
                 emulate_window(&view, crop, corner, span, window);
                 target.convolve(dsp, kind, (window, span.0), phase, (w, h));
             }
@@ -270,6 +291,7 @@ fn predict_from(
             );
             let before = VP9_TAPS_BEFORE as i32;
             let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - before);
+            let view = reference.picture.plane(request.plane).view();
             emulate_window(&view, crop, corner, span, window);
             let out = &mut scratch.scaled[..w * h];
             nc_dsp::vp9_convolve_scaled(
@@ -361,6 +383,9 @@ impl FrameDecoder<'_> {
             } else {
                 (1, (n4w * 4, n4h * 4))
             };
+            let mut view = self.recon.plane_mut(plane).view_mut();
+            let stride = view.stride();
+            let samples = view.data_mut();
             for index in 0..count {
                 let offset = ((4 * (index % n4w)) as i32, (4 * (index / n4w)) as i32);
                 for reference in 0..refs {
@@ -380,16 +405,15 @@ impl FrameDecoder<'_> {
                         mv,
                     };
                     let frame = self.inputs.references[(info.ref_frame[reference] - 1) as usize]
+                        .as_ref()
                         .ok_or(DecodeError::Malformed("VP9 missing reference"))?;
                     let (x, y) = (
                         (origin.0 + offset.0) as usize,
                         (origin.1 + offset.1) as usize,
                     );
-                    let mut view = self.recon.plane_mut(plane).view_mut();
-                    let stride = view.stride();
-                    let block = &mut view.data_mut()[y * stride + x..];
+                    let block = &mut samples[y * stride + x..];
                     let source = Source {
-                        reference: &frame,
+                        reference: frame,
                         filter: info.filter,
                         position,
                     };
@@ -401,7 +425,13 @@ impl FrameDecoder<'_> {
                         stride,
                         average: reference == 1,
                     };
-                    predict_from(self.inputs.dsp, &source, &request, &mut self.inter, target)?;
+                    predict_from(
+                        self.inputs.dsp,
+                        &source,
+                        &request,
+                        &mut self.scratch.inter,
+                        target,
+                    )?;
                 }
             }
         }
@@ -538,8 +568,8 @@ impl FrameDecoder<'_> {
         let mut coder = Coder::new(model, self.inputs.context, &mut self.counts);
         let extent = coeff::read(
             reader,
-            &mut self.coefficients[..],
-            &mut self.token_cache,
+            &mut self.scratch.coefficients[..],
+            &mut self.scratch.token_cache,
             model,
             &mut coder,
             (ctx, dequantizer),
@@ -564,14 +594,14 @@ impl FrameDecoder<'_> {
                 block_side: 0,
             };
             let lossless = self.inputs.header.quantizer.lossless();
-            self.buffers.add_coefficients(
+            self.scratch.buffers.add_coefficients(
                 &mut self.recon,
                 &block,
                 (ty, lossless),
-                &self.coefficients[..],
+                &self.scratch.coefficients[..],
                 extent,
             );
-            coeff::clear(&mut self.coefficients[..], model, eob);
+            coeff::clear(&mut self.scratch.coefficients[..], model, eob);
         }
         eob > 0
     }
@@ -630,15 +660,15 @@ impl FrameDecoder<'_> {
                 *sample = data[(y + i).min(last) * stride + x - 1];
             }
         }
-        let mut prediction = [0u8; MAX_TX_SIDE * MAX_TX_SIDE];
+        let prediction = &mut self.scratch.intra[..side * side];
         self.inputs.dsp.vp9_intra_predict(
             Vp9IntraMode::ALL[mode as usize],
             side,
             &edges,
-            &mut prediction[..side * side],
+            prediction,
         );
         let mut view = self.recon.plane_mut(PLANES[plane]).view_mut();
-        for (dy, line) in prediction[..side * side].chunks_exact(side).enumerate() {
+        for (dy, line) in prediction.chunks_exact(side).enumerate() {
             view.row_mut(y + dy)[x..x + side].copy_from_slice(line);
         }
     }

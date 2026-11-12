@@ -56,6 +56,7 @@ pub(crate) mod inverse_lanes;
 mod range_probe;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
+pub(crate) mod sparse_lanes;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

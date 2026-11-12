@@ -55,6 +55,16 @@ impl Products for Wide {
     }
 }
 
+impl Narrow {
+    /// `round_shift(w * self, 14)` from `doubled = 2 * w`
+    /// ([`super::doubled_weight`]).
+    #[inline(always)]
+    fn mul_doubled(self, doubled: i16) -> Self {
+        // `doubled` is never -32768, so the multiply cannot saturate.
+        Self(i16x8_q15mulr_sat(self.0, i16x8_splat(doubled)))
+    }
+}
+
 impl InverseLanes for Narrow {
     #[inline(always)]
     fn splat(value: i32) -> Self {
@@ -76,7 +86,10 @@ impl InverseLanes for Narrow {
     #[inline(always)]
     fn mul_round(w: i32, a: Self, bit: u32) -> Self {
         debug_assert_eq!(bit, COS_BITS);
-        a.wide(w).round14()
+        match super::doubled_weight(w) {
+            Some(doubled) => a.mul_doubled(doubled),
+            None => a.wide(w).round14(),
+        }
     }
     #[inline(always)]
     fn clamp16(self) -> Self {
@@ -141,17 +154,16 @@ impl Lanes for Narrow {
         }
     }
     #[inline(always)]
-    fn add_shifted(self, dst: &mut [u8], shift: u32) {
-        let dst = &mut dst[..super::LANES];
+    unsafe fn add_shifted(self, dst: *mut u8, shift: u32) {
         // `q15mulr` by 2^(15 - shift) is exactly `(x + 2^(shift - 1)) >>
         // shift` (it saturates only for -32768 * -32768); the residual plus
         // a pixel fits i16 and the unsigned saturating narrow clips.
         let residual = i16x8_q15mulr_sat(self.0, i16x8_splat(1 << (15 - shift)));
-        // SAFETY: the checked destination holds the eight samples.
+        // SAFETY: the caller's destination holds the eight samples.
         unsafe {
-            let pixels = u16x8_extend_low_u8x16(v128_load64_zero(dst.as_ptr().cast()));
+            let pixels = u16x8_extend_low_u8x16(v128_load64_zero(dst.cast_const().cast()));
             let bytes = u8x16_narrow_i16x8(i16x8_add(residual, pixels), residual);
-            v128_store64_lane::<0>(bytes, dst.as_mut_ptr().cast());
+            v128_store64_lane::<0>(bytes, dst.cast());
         }
     }
     #[inline(always)]
@@ -181,15 +193,9 @@ pub(crate) unsafe fn inverse_add(
     columns: Vp9Pass,
     rows: Vp9Pass,
     input: &[i32],
-    nonzero_rows: usize,
+    nonzero: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
 ) {
-    super::inverse_add::<Narrow>(
-        log2,
-        (columns, rows),
-        input,
-        nonzero_rows,
-        (dst, dst_stride),
-    );
+    super::inverse_add::<Narrow>(log2, (columns, rows), input, nonzero, (dst, dst_stride));
 }

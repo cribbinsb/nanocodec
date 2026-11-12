@@ -8,7 +8,7 @@
 #![allow(clippy::inline_always)]
 
 use crate::Vp9Pass;
-use crate::txfm::{dct, inverse_lanes::InverseLanes};
+use crate::txfm::{dct, inverse_lanes::InverseLanes, sparse_lanes::Sparse};
 
 mod adst;
 #[cfg(target_arch = "x86_64")]
@@ -29,6 +29,20 @@ const COSINE: [i32; 64] = {
     }
     values
 };
+
+/// `2 * w` when it fits `i16`. Then `round_shift(w * a, 14)` is one
+/// rounding high-half multiply by it, `(a * 2w + 2^14) >> 15` (libvpx's
+/// partial inverses multiply by doubled cosines with `_mm_mulhrs_epi16` /
+/// `vqrdmulhq_n_s16`): exact for every `i16` input, and the result fits
+/// `i16`, so it equals the wrapped wide product. Weights are constants, so
+/// the choice folds at compile time.
+const fn doubled_weight(w: i32) -> Option<i16> {
+    if 2 * w > i16::MAX as i32 || 2 * w < -(i16::MAX as i32) {
+        None
+    } else {
+        Some((2 * w) as i16)
+    }
+}
 
 /// Wide products may wrap modulo 2^32: after rounding by 14 and truncating
 /// to i16, the discarded multiple is 2^18, itself a multiple of 2^16.
@@ -51,7 +65,11 @@ trait Lanes: InverseLanes {
     fn store_shifted(self, dst: &mut [i32], shift: u32);
     /// Round by `shift` and add to the eight samples at `dst`, clipping to
     /// 8 bits.
-    fn add_shifted(self, dst: &mut [u8], shift: u32);
+    ///
+    /// # Safety
+    ///
+    /// `dst` must point to eight readable and writable bytes.
+    unsafe fn add_shifted(self, dst: *mut u8, shift: u32);
     fn zip_lo(self, other: Self) -> Self;
     fn zip_hi(self, other: Self) -> Self;
 }
@@ -119,15 +137,14 @@ fn first_pass<V: Lanes, const N: usize>(
         }
         let mut x = [V::splat(0); N];
         for col in (0..N).step_by(LANES) {
-            let tile =
-                core::array::from_fn(|row| V::load_i32_wrapping(&input[(first + row) * N + col..]));
-            x[col..col + LANES].copy_from_slice(&transpose(tile));
+            x[col..col + LANES].copy_from_slice(&load_tile::<V, N>(input, first, col));
         }
         let mut y = x;
         line(rows, &x, &mut y);
         for col in (0..N).step_by(LANES) {
-            let tile = transpose(core::array::from_fn(|i| y[col + i]));
-            for (row, value) in tile.into_iter().enumerate() {
+            let mut tile = [V::splat(0); LANES];
+            tile.copy_from_slice(&y[col..col + LANES]);
+            for (row, value) in transpose(tile).into_iter().enumerate() {
                 value.store_i16(&mut temp[(first + row) * N + col..]);
             }
         }
@@ -137,7 +154,10 @@ fn first_pass<V: Lanes, const N: usize>(
 /// The column pass of eight columns from `col`: rows of `N` results.
 #[inline(always)]
 fn column_pass<V: Lanes, const N: usize>(columns: Vp9Pass, temp: &[i16], col: usize) -> [V; N] {
-    let x: [V; N] = core::array::from_fn(|row| V::load_i16(&temp[row * N + col..]));
+    let mut x = [V::splat(0); N];
+    for (row, lanes) in x.iter_mut().enumerate() {
+        *lanes = V::load_i16(&temp[row * N + col..]);
+    }
     let mut y = x;
     line(columns, &x, &mut y);
     y
@@ -170,7 +190,32 @@ fn transform<V: Lanes, const N: usize>(
     }
 }
 
-/// [`transform`] added into the picture block at the start of `dst`.
+/// The validated `N`x`N` destination block at the start of `dst` as a row
+/// pointer: one up-front check instead of one per eight-sample add.
+#[inline(always)]
+fn block_rows<const N: usize>(dst: &mut [u8], dst_stride: usize) -> *mut u8 {
+    assert!(dst_stride >= N && dst.len() >= (N - 1) * dst_stride + N);
+    dst.as_mut_ptr()
+}
+
+/// Add rows `y` (eight columns from `col`) of a column pass into the block.
+#[inline(always)]
+fn add_rows<V: Lanes, const N: usize>(
+    y: [V; N],
+    (block, dst_stride): (*mut u8, usize),
+    col: usize,
+) {
+    for (row, value) in y.into_iter().enumerate() {
+        // SAFETY: `block` covers the N x N block checked by `block_rows`;
+        // `col + 8 <= N`.
+        unsafe {
+            value.add_shifted(block.add(row * dst_stride + col), output_shift(N));
+        }
+    }
+}
+
+/// [`transform`] added into the picture block at the start of `dst`, for
+/// the ADST combinations (rows from `nonzero_rows` on are skipped).
 #[inline(always)]
 fn transform_add<V: Lanes, const N: usize>(
     (columns, rows): (Vp9Pass, Vp9Pass),
@@ -180,29 +225,159 @@ fn transform_add<V: Lanes, const N: usize>(
     dst_stride: usize,
 ) {
     let input = &input[..N * N];
+    let block = block_rows::<N>(dst, dst_stride);
     let mut temp = [[0_i16; N]; N];
     let temp = temp.as_flattened_mut();
     first_pass::<V, N>(rows, input, nonzero_rows, temp);
     for col in (0..N).step_by(LANES) {
-        let y = column_pass::<V, N>(columns, temp, col);
-        for (row, value) in y.into_iter().enumerate() {
-            value.add_shifted(&mut dst[row * dst_stride + col..], output_shift(N));
+        add_rows(
+            column_pass::<V, N>(columns, temp, col),
+            (block, dst_stride),
+            col,
+        );
+    }
+}
+
+/// The eight rows from `first` of an `N`-wide raster block, columns
+/// `col..col + 8`, transposed: element `i` holds column `col + i`.
+#[inline(always)]
+fn load_tile<V: Lanes, const N: usize>(input: &[i32], first: usize, col: usize) -> [V; LANES] {
+    let mut tile = [V::splat(0); LANES];
+    for (row, lanes) in tile.iter_mut().enumerate() {
+        *lanes = V::load_i32_wrapping(&input[(first + row) * N + col..]);
+    }
+    transpose(tile)
+}
+
+/// The 2-D inverse DCT of an `N`x`N` block whose nonzero coefficients lie
+/// in its top-left `K`x`K` corner, added into `dst` (libvpx's eob classes:
+/// `vpx_idct8x8_12_add`, `vpx_idct16x16_10_add`/`_38_add`,
+/// `vpx_idct32x32_34_add`/`_135_add` and the full transforms). `G` is the
+/// number of eight-row groups the corner spans (`ceil(K / 8)`).
+///
+/// The row pass transforms only those groups, with the inputs past `K`
+/// structural zeros ([`corner_dct`]), and keeps its outputs in vectors
+/// (lanes are rows); the column pass transposes them back and runs each
+/// column transform with the rows past `K` zero, adding straight into `dst`.
+#[inline(always)]
+fn dct_add<V: Lanes, const N: usize, const K: usize, const G: usize>(
+    input: &[i32],
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    let input = &input[..N * N];
+    let block = block_rows::<N>(dst, dst_stride);
+    let mut row_outputs = [[V::splat(0); N]; G];
+    for (group, outputs) in row_outputs.iter_mut().enumerate() {
+        let mut x = [V::splat(0); N];
+        for col in (0..K).step_by(LANES) {
+            x[col..col + LANES].copy_from_slice(&load_tile::<V, N>(input, group * LANES, col));
+        }
+        *outputs = corner_dct::<V, N, K>(&x);
+    }
+    for col in (0..N).step_by(LANES) {
+        let mut x = [V::splat(0); N];
+        for (group, outputs) in row_outputs.iter().enumerate() {
+            let mut tile = [V::splat(0); LANES];
+            tile.copy_from_slice(&outputs[col..col + LANES]);
+            x[group * LANES..(group + 1) * LANES].copy_from_slice(&transpose(tile));
+        }
+        add_rows(corner_dct::<V, N, K>(&x), (block, dst_stride), col);
+    }
+}
+
+/// The `N`-point inverse DCT of `input`, whose elements from `K` on are
+/// zero: they enter the graph as structural zeros ([`Sparse`]), so the
+/// operations they feed fold away. The conversions are tiny constant loops,
+/// kept apart from the loads so that they unroll and every discriminant is
+/// a compile-time constant.
+#[inline(always)]
+fn corner_dct<V: Lanes, const N: usize, const K: usize>(input: &[V; N]) -> [V; N] {
+    let mut x = [Sparse::Zero; N];
+    for (sparse, &lanes) in x.iter_mut().zip(input).take(K) {
+        *sparse = Sparse::Lanes(lanes);
+    }
+    let mut y = [Sparse::Zero; N];
+    match N {
+        8 => dct::idct8(
+            x.first_chunk().unwrap(),
+            y.first_chunk_mut().unwrap(),
+            &COSINE,
+            COS_BITS,
+        ),
+        16 => dct::idct16(
+            x.first_chunk().unwrap(),
+            y.first_chunk_mut().unwrap(),
+            &COSINE,
+            COS_BITS,
+        ),
+        32 => dct::idct32(
+            x.first_chunk().unwrap(),
+            y.first_chunk_mut().unwrap(),
+            &COSINE,
+            COS_BITS,
+        ),
+        _ => unreachable!("validated VP9 transform size"),
+    }
+    y.map(Sparse::get)
+}
+
+/// A DC-only inverse DCT: every residual is the same constant, two
+/// rotations of the DC coefficient, added with byte saturation (libvpx
+/// `vpx_idctNxN_1_add`: `clip(p + r)` is `p` saturating-plus `min(r, 255)`,
+/// or saturating-minus for a negative `r`). Fixed-width rows vectorise.
+#[inline(always)]
+fn dc_add<const N: usize>(dc: i32, dst: &mut [u8], dst_stride: usize) {
+    let wrap = |value: i32| i32::from(value as i16);
+    let rotate = |value: i32| wrap((value * COSINE[32] + (1 << (COS_BITS - 1))) >> COS_BITS);
+    let shift = output_shift(N);
+    let residual = (rotate(rotate(wrap(dc))) + (1 << (shift - 1))) >> shift;
+    let magnitude = residual.unsigned_abs().min(u32::from(u8::MAX)) as u8;
+    for row in dst.chunks_mut(dst_stride).take(N) {
+        let row: &mut [u8; N] = (&mut row[..N]).try_into().unwrap();
+        if residual >= 0 {
+            for sample in row {
+                *sample = sample.saturating_add(magnitude);
+            }
+        } else {
+            for sample in row {
+                *sample = sample.saturating_sub(magnitude);
+            }
         }
     }
 }
 
+/// The inverse added into `dst`, choosing the smallest zero region that
+/// holds the `(rows, columns)` extent of the nonzero coefficients.
 #[inline(always)]
 fn inverse_add<V: Lanes>(
     log2: u8,
     passes: (Vp9Pass, Vp9Pass),
     input: &[i32],
-    nonzero_rows: usize,
+    (rows, columns): (usize, usize),
     (dst, dst_stride): (&mut [u8], usize),
 ) {
-    match log2 {
-        3 => transform_add::<V, 8>(passes, input, nonzero_rows, dst, dst_stride),
-        4 => transform_add::<V, 16>(passes, input, nonzero_rows, dst, dst_stride),
-        5 => transform_add::<V, 32>(passes, input, nonzero_rows, dst, dst_stride),
+    let corner = rows.max(columns);
+    if passes != (Vp9Pass::Dct, Vp9Pass::Dct) {
+        match log2 {
+            3 => transform_add::<V, 8>(passes, input, rows, dst, dst_stride),
+            4 => transform_add::<V, 16>(passes, input, rows, dst, dst_stride),
+            _ => unreachable!("validated VP9 ADST size"),
+        }
+        return;
+    }
+    match (log2, corner) {
+        (3, ..=1) => dc_add::<8>(input[0], dst, dst_stride),
+        (4, ..=1) => dc_add::<16>(input[0], dst, dst_stride),
+        (5, ..=1) => dc_add::<32>(input[0], dst, dst_stride),
+        (3, ..=4) => dct_add::<V, 8, 4, 1>(input, dst, dst_stride),
+        (3, _) => dct_add::<V, 8, 8, 1>(input, dst, dst_stride),
+        (4, ..=4) => dct_add::<V, 16, 4, 1>(input, dst, dst_stride),
+        (4, ..=8) => dct_add::<V, 16, 8, 1>(input, dst, dst_stride),
+        (4, _) => dct_add::<V, 16, 16, 2>(input, dst, dst_stride),
+        (5, ..=8) => dct_add::<V, 32, 8, 1>(input, dst, dst_stride),
+        (5, ..=16) => dct_add::<V, 32, 16, 2>(input, dst, dst_stride),
+        (5, _) => dct_add::<V, 32, 32, 4>(input, dst, dst_stride),
         _ => unreachable!("validated VP9 transform size"),
     }
 }

@@ -922,6 +922,20 @@ decoder passes how many coefficient rows can be nonzero (from the token position
 the first pass skips the 8-row groups beyond it, and the second pass adds straight into the
 picture with rounding and an unsigned saturating narrow.
 
+**Interface for the shared itx owner (vp9-dec-speed2, 2026-11-12).** The shared AV1/VP9/AV2
+inverse kernels now belong to the itx agent; VP9 keeps the dispatch and plumbing. The decoder
+calls `Dsp::vp9_inverse_add(log2, (columns, rows), coefficients, (nonzero_rows,
+nonzero_columns), (dst, stride))`: dequantized raster i32 coefficients, the exact extent of the
+nonzero ones (the token reader tracks the last row and column), the add clipped into the
+picture. The kernel picks the class from the extent, libvpx's eob classes made scan-independent:
+DC only (`_1_add`, a byte-saturating constant add), a top-left 4x4 / 8x8 / 16x16 corner
+(`8x8_12`, `16x16_10`/`_38`, `32x32_34`/`_135`) or the whole block; ADST mixes keep the
+row-limited full graphs. The corner variants are not hand-written: `txfm::sparse_lanes::Sparse`
+wraps any `InverseLanes` type and marks structural zeros, so the generated full graphs fold into
+the partial ones (exact under every lane policy; one-zero butterflies become `mul_round`, which
+the VP9 lanes do in one `mulhrs` / `vqrdmulh` / `q15mulr` by the doubled cosine). A dav1d-style
+replacement can sit behind the same call; the extent argument is all it needs.
+
 ### VP9 MC kernels: vp9-dec-speed (claimed 2026-11-12, coordinator)
 
 vp9-dec-speed owns `nc-dsp/src/vp9_mc_simd/` (Astra's brief item marked taken). Design, so
@@ -965,6 +979,14 @@ AV1 MC can build on it rather than start over:
   operations (2 loads + bias + 3 `tbl` + 4 `sdot` + narrows against 8 loads + 8 `umlal`). A gain
   would need libvpx's multi-row structure (4 rows per step, transposed vertical), not the
   instruction alone.
+- **libvpx's multi-row vertical schedule (vp9-dec-speed2, 2026-11-12).** `RowKernel::column`
+  is now overridable. AVX2 slides interleaved row pairs as `vpx_filter_block1d{4,8,16}_v8_avx2`
+  does: each two output rows load and interleave only the two new source rows; the window must
+  be separate variables (a rotated array stayed on the stack). The full-sample copy runs at a
+  constant row width (`copy::<COUNT>`): with a runtime width LLVM turned each row into a `memcpy`
+  call. Together MC 404M -> 327M instructions at 720p. NEON: a four-row sliding window of raw
+  rows (`vpx_convolve8_vert_neon`) cut instructions ~2 % but cost 1-3 % more cycles on the A78AE
+  (Jetson, jperf best of 5), so NEON keeps per-row loads.
 - **What AV1 shares and what it does not.** The 8-tap regular/smooth/sharp coefficient sets
   are the same, so the tap-sign layouts (`layout::ALTERNATING`/`OUTER`) and the
   magnitude/`maddubs` product schemes carry over. The arithmetic does not: VP9 rounds each

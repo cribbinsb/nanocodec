@@ -7,9 +7,9 @@ use crate::txfm::inverse_lanes::InverseLanes;
 use core::arch::aarch64::{
     int16x8_t, int32x4_t, vaddq_s16, vaddq_s32, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_u8,
     vld1q_s16, vld1q_s32, vmlal_high_n_s16, vmlal_n_s16, vmovl_high_s16, vmovl_s16, vmovl_u8,
-    vmovn_high_s32, vmovn_s32, vmull_high_n_s16, vmull_n_s16, vqmovun_s16, vreinterpretq_s16_u16,
-    vrshlq_s16, vrshrn_high_n_s32, vrshrn_n_s32, vshlq_s32, vst1_u8, vst1q_s16, vst1q_s32,
-    vsubq_s16, vsubq_s32, vzip1q_s16, vzip2q_s16,
+    vmovn_high_s32, vmovn_s32, vmull_high_n_s16, vmull_n_s16, vqmovun_s16, vqrdmulhq_n_s16,
+    vreinterpretq_s16_u16, vrshlq_s16, vrshrn_high_n_s32, vrshrn_n_s32, vshlq_s32, vst1_u8,
+    vst1q_s16, vst1q_s32, vsubq_s16, vsubq_s32, vzip1q_s16, vzip2q_s16,
 };
 
 const COS_SHIFT: i32 = COS_BITS as i32;
@@ -60,6 +60,17 @@ impl Products for Wide {
     }
 }
 
+impl Narrow {
+    /// `round_shift(w * self, 14)` from `doubled = 2 * w`
+    /// ([`super::doubled_weight`]).
+    #[inline(always)]
+    fn mul_doubled(self, doubled: i16) -> Self {
+        // SAFETY: NEON is enabled; `doubled` is never -32768, so the
+        // doubling multiply cannot saturate.
+        unsafe { Self(vqrdmulhq_n_s16(self.0, doubled)) }
+    }
+}
+
 impl InverseLanes for Narrow {
     #[inline(always)]
     fn splat(value: i32) -> Self {
@@ -86,7 +97,10 @@ impl InverseLanes for Narrow {
     #[inline(always)]
     fn mul_round(w: i32, a: Self, bit: u32) -> Self {
         debug_assert_eq!(bit, COS_BITS);
-        a.wide(w).round14()
+        match super::doubled_weight(w) {
+            Some(doubled) => a.mul_doubled(doubled),
+            None => a.wide(w).round14(),
+        }
     }
     #[inline(always)]
     fn clamp16(self) -> Self {
@@ -157,15 +171,14 @@ impl Lanes for Narrow {
         }
     }
     #[inline(always)]
-    fn add_shifted(self, dst: &mut [u8], shift: u32) {
-        let dst = &mut dst[..super::LANES];
-        // SAFETY: the checked destination holds the eight samples. The
+    unsafe fn add_shifted(self, dst: *mut u8, shift: u32) {
+        // SAFETY: the caller's destination holds the eight samples. The
         // rounding shift is exact over the whole i16 range; the residual
         // plus a pixel fits i16 and the unsigned saturating narrow clips.
         unsafe {
             let residual = vrshlq_s16(self.0, vdupq_n_s16(-(shift as i16)));
-            let pixels = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(dst.as_ptr())));
-            vst1_u8(dst.as_mut_ptr(), vqmovun_s16(vaddq_s16(residual, pixels)));
+            let pixels = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(dst.cast_const())));
+            vst1_u8(dst, vqmovun_s16(vaddq_s16(residual, pixels)));
         }
     }
     #[inline(always)]
@@ -197,15 +210,9 @@ pub(crate) unsafe fn inverse_add(
     columns: Vp9Pass,
     rows: Vp9Pass,
     input: &[i32],
-    nonzero_rows: usize,
+    nonzero: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
 ) {
-    super::inverse_add::<Narrow>(
-        log2,
-        (columns, rows),
-        input,
-        nonzero_rows,
-        (dst, dst_stride),
-    );
+    super::inverse_add::<Narrow>(log2, (columns, rows), input, nonzero, (dst, dst_stride));
 }

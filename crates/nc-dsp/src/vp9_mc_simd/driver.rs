@@ -99,6 +99,22 @@ pub(super) trait RowKernel {
             ]
         }
     }
+    /// The vertical pass of one N-wide column: `h` outputs from `h + 7`
+    /// source rows `stride` apart. The default loads each output's eight
+    /// rows ([`column_rows`]); kernels with a sliding window override it.
+    #[inline(always)]
+    unsafe fn column<const N: usize, const LAYOUT: u8, const AVG: bool>(
+        src: *const u8,
+        stride: usize,
+        dst: (*mut u8, usize),
+        h: usize,
+        filters: &Self::Filters,
+    ) where
+        Self: Sized,
+    {
+        // SAFETY: as for `column_rows`.
+        unsafe { column_rows::<Self, N, LAYOUT, AVG>(src, stride, dst, h, filters) }
+    }
     /// Store the second row of a pair from [`Self::horizontal_pair`] or
     /// [`Self::vertical_pair`] (overridden where the pair shares a vector).
     #[inline(always)]
@@ -106,6 +122,24 @@ pub(super) trait RowKernel {
         // SAFETY: as for `store`.
         unsafe { Self::store::<N, AVG>(dst, pair[1]) }
     }
+}
+
+/// `0, step, 2 * step, ..` below `end`: a plain counted loop (`step_by`
+/// over a range compiled to measurably more loop overhead here).
+#[inline(always)]
+fn strided(end: usize, step: usize) -> impl Iterator<Item = usize> {
+    (0..end.div_ceil(step)).map(move |i| i * step)
+}
+
+/// `N` values from `f(0), .., f(N - 1)`, built in place (`array::from_fn`
+/// left its intermediate array in memory in these kernels).
+#[inline(always)]
+pub(super) fn gather<T: Copy, const N: usize>(first: T, f: impl Fn(usize) -> T) -> [T; N] {
+    let mut out = [first; N];
+    for (i, value) in out.iter_mut().enumerate().skip(1) {
+        *value = f(i);
+    }
+    out
 }
 
 #[inline(always)]
@@ -173,10 +207,16 @@ unsafe fn by_width<K: RowKernel, const LAYOUT: u8, const AVG: bool>(
 
 /// The vertical pass of one N-wide column: `h` outputs from `h + 7` source
 /// rows `stride` apart. Each output row loads its eight source rows: keeping
-/// a sliding window in registers measured slower (x86: +3-10 % instructions;
-/// V8: up to 3x, the rotation spills), as did 16-lane SIMD128 rows.
+/// a sliding window of raw rows in registers measured slower (x86: +3-10 %
+/// instructions; V8: up to 3x, the rotation spills), as did 16-lane SIMD128
+/// rows. (AVX2 slides interleaved row pairs instead, as libvpx does.)
 #[inline(always)]
-unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bool>(
+pub(super) unsafe fn column_rows<
+    K: RowKernel,
+    const N: usize,
+    const LAYOUT: u8,
+    const AVG: bool,
+>(
     src: *const u8,
     stride: usize,
     (dst, dst_stride): (*mut u8, usize),
@@ -186,18 +226,18 @@ unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bool
     // SAFETY: the caller provides h + 7 readable rows of N bytes and h
     // writable rows of N bytes.
     unsafe {
-        for y in (0..h).step_by(if K::PAIR_ROWS { 2 } else { 1 }) {
+        for y in strided(h, if K::PAIR_ROWS { 2 } else { 1 }) {
             let top = src.add(y * stride);
             let out = dst.add(y * dst_stride);
             if K::PAIR_ROWS && y + 1 < h {
                 let rows: [K::Row; VP9_TAPS + 1] =
-                    core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
+                    gather(K::load::<N>(top), |k| K::load::<N>(top.add(k * stride)));
                 let pair = K::vertical_pair::<N, LAYOUT>(&rows, filters);
                 K::store::<N, AVG>(out, pair[0]);
                 K::store_second::<N, AVG>(out.add(dst_stride), pair);
             } else {
                 let rows: [K::Row; VP9_TAPS] =
-                    core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
+                    gather(K::load::<N>(top), |k| K::load::<N>(top.add(k * stride)));
                 K::store::<N, AVG>(out, K::vertical::<N, LAYOUT>(&rows, filters));
             }
         }
@@ -216,9 +256,9 @@ unsafe fn horizontal_rows<K: RowKernel, const N: usize, const LAYOUT: u8, const 
     // SAFETY: the caller provides `rows` source rows of w + 7 bytes and
     // `rows` writable rows of w bytes; N divides w.
     unsafe {
-        for y in (0..rows).step_by(if K::PAIR_ROWS { 2 } else { 1 }) {
+        for y in strided(rows, if K::PAIR_ROWS { 2 } else { 1 }) {
             let (line, out) = (src.add(y * stride), dst.add(y * dst_stride));
-            for x in (0..w).step_by(N) {
+            for x in strided(w, N) {
                 if K::PAIR_ROWS && y + 1 < rows {
                     let pair = K::horizontal_pair::<N, LAYOUT>(line.add(x), stride, filters);
                     K::store::<N, AVG>(out.add(x), pair[0]);
@@ -227,6 +267,26 @@ unsafe fn horizontal_rows<K: RowKernel, const N: usize, const LAYOUT: u8, const 
                     let row = K::horizontal::<N, LAYOUT>(line.add(x), filters);
                     K::store::<N, AVG>(out.add(x), row);
                 }
+            }
+        }
+    }
+}
+
+/// The full-sample copy (or average) of `h` rows of `COUNT` N-byte vectors.
+/// A constant row width keeps each row as inline vector moves: with the
+/// width a runtime value, the row loop became a `memcpy` call per row
+/// (2.6 % of a 720p decode, 2026-11-12).
+#[inline(always)]
+unsafe fn copy<K: RowKernel, const N: usize, const COUNT: usize, const AVG: bool>(
+    ((src, stride), (dst, dst_stride), h): ((*const u8, usize), (*mut u8, usize), usize),
+) {
+    // SAFETY: the caller provides h rows of N * COUNT readable source and
+    // writable (for AVG also readable) destination bytes.
+    unsafe {
+        for y in 0..h {
+            let (from, to) = (src.add(y * stride), dst.add(y * dst_stride));
+            for x in 0..COUNT {
+                K::store::<N, AVG>(to.add(x * N), K::load::<N>(from.add(x * N)));
             }
         }
     }
@@ -250,12 +310,20 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bo
     unsafe {
         let centre = src.add(VP9_TAPS_BEFORE * stride + VP9_TAPS_BEFORE);
         if fx == 0 && fy == 0 {
-            for y in 0..h {
-                for x in (0..w).step_by(N) {
-                    K::store::<N, AVG>(
-                        dst.add(y * dst_stride + x),
-                        K::load::<N>(centre.add(y * stride + x)),
-                    );
+            let rows = ((centre, stride), (dst, dst_stride), h);
+            match w / N {
+                1 => copy::<K, N, 1, AVG>(rows),
+                2 => copy::<K, N, 2, AVG>(rows),
+                4 => copy::<K, N, 4, AVG>(rows),
+                _ => {
+                    for y in 0..h {
+                        for x in strided(w, N) {
+                            K::store::<N, AVG>(
+                                dst.add(y * dst_stride + x),
+                                K::load::<N>(centre.add(y * stride + x)),
+                            );
+                        }
+                    }
                 }
             }
         } else if fy == 0 {
@@ -269,9 +337,9 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bo
             );
         } else if fx == 0 {
             let filters = K::prepare(&taps[fy]);
-            for x in (0..w).step_by(N) {
+            for x in strided(w, N) {
                 let top = src.add(x + VP9_TAPS_BEFORE);
-                column::<K, N, LAYOUT, AVG>(top, stride, (dst.add(x), dst_stride), h, &filters);
+                K::column::<N, LAYOUT, AVG>(top, stride, (dst.add(x), dst_stride), h, &filters);
             }
         } else {
             // Every byte read below is first written by the horizontal pass.
@@ -285,8 +353,8 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bo
                 (w, h + VP9_TAPS - 1),
                 &horizontal,
             );
-            for x in (0..w).step_by(N) {
-                column::<K, N, LAYOUT, AVG>(temp.add(x), w, (dst.add(x), dst_stride), h, &vertical);
+            for x in strided(w, N) {
+                K::column::<N, LAYOUT, AVG>(temp.add(x), w, (dst.add(x), dst_stride), h, &vertical);
             }
         }
     }

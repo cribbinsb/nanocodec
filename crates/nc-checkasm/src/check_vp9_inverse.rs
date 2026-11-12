@@ -14,9 +14,10 @@ const GUARD: i32 = 0x1234_5678;
 const MAX_SIDE: usize = 32;
 const PATTERNS: usize = 12;
 
-/// The fused inverse + add against the scalar oracle: coefficient rows
-/// limited to `nonzero_rows` (as the decoder passes them), random
-/// predictions in a strided picture, residuals that clip both ways.
+/// The fused inverse + add against the scalar oracle: coefficients limited
+/// to a `(rows, columns)` extent (as the decoder passes it, including the
+/// DC-only and zero-corner classes), random predictions in a strided
+/// picture, residuals that clip both ways.
 pub(crate) fn check_add(
     candidate: &Dsp,
     reference: &Dsp,
@@ -28,52 +29,69 @@ pub(crate) fn check_add(
         let side = 1_usize << log2;
         let stride = side + 3;
         for &(columns, rows) in &PASSES[..if log2 == 5 { 1 } else { 4 }] {
-            for nonzero_rows in [1, 2, 8, side / 2 + 1, side] {
-                for pattern in 0..3 {
-                    for _ in 0..iterations.max(1) {
-                        let mut input = vec![0; side * side];
-                        for value in &mut input[..nonzero_rows.min(side) * side] {
-                            *value = match pattern {
-                                0 => (rng.below(512) as i32 - 256) * 8,
-                                1 => i32::from(rng.next_u64() as i16),
-                                _ => {
-                                    if rng.below(8) == 0 {
-                                        rng.below(4096) as i32 - 2048
-                                    } else {
-                                        0
-                                    }
-                                }
-                            };
-                        }
-                        let mut expected: Vec<u8> =
-                            (0..=side * stride).map(|_| rng.next_u64() as u8).collect();
-                        let mut actual = expected.clone();
-                        reference.vp9_inverse_add(
-                            log2,
-                            (columns, rows),
-                            &input,
-                            side,
-                            (&mut expected[1..], stride),
-                        );
-                        candidate.vp9_inverse_add(
-                            log2,
-                            (columns, rows),
-                            &input,
-                            nonzero_rows,
-                            (&mut actual[1..], stride),
-                        );
-                        report.cases += 1;
-                        if actual != expected {
-                            report.failures.push(format!(
-                                "{} vp9_inverse_add {side}x{side} {columns:?}/{rows:?} rows={nonzero_rows} pattern={pattern}",
-                                candidate.isa()
-                            ));
+            for nonzero_rows in [1, 2, 4, 5, 8, 9, side / 2 + 1, side] {
+                for nonzero_columns in [1, 3, 4, 8, 12, 16, side] {
+                    let extent = (nonzero_rows.min(side), nonzero_columns.min(side));
+                    for pattern in 0..3 {
+                        for _ in 0..iterations.max(1) {
+                            let input = sparse_block(side, extent, pattern, rng);
+                            let mut expected: Vec<u8> =
+                                (0..=side * stride).map(|_| rng.next_u64() as u8).collect();
+                            let mut actual = expected.clone();
+                            reference.vp9_inverse_add(
+                                log2,
+                                (columns, rows),
+                                &input,
+                                (side, side),
+                                (&mut expected[1..], stride),
+                            );
+                            candidate.vp9_inverse_add(
+                                log2,
+                                (columns, rows),
+                                &input,
+                                extent,
+                                (&mut actual[1..], stride),
+                            );
+                            report.cases += 1;
+                            if actual != expected {
+                                report.failures.push(format!(
+                                    "{} vp9_inverse_add {side}x{side} {columns:?}/{rows:?} extent={extent:?} pattern={pattern}",
+                                    candidate.isa()
+                                ));
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+/// A raster block whose coefficients outside `(rows, columns)` are zero:
+/// moderate levels, full-range i16 words, or sparse values.
+fn sparse_block(
+    side: usize,
+    (rows, columns): (usize, usize),
+    pattern: usize,
+    rng: &mut Rng,
+) -> Vec<i32> {
+    let mut input = vec![0; side * side];
+    for row in input.chunks_exact_mut(side).take(rows) {
+        for value in &mut row[..columns] {
+            *value = match pattern {
+                0 => (rng.below(512) as i32 - 256) * 8,
+                1 => i32::from(rng.next_u64() as i16),
+                _ => {
+                    if rng.below(8) == 0 {
+                        rng.below(4096) as i32 - 2048
+                    } else {
+                        0
+                    }
+                }
+            };
+        }
+    }
+    input
 }
 
 pub(crate) fn check(

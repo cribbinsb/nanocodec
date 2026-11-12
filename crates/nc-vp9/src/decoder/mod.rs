@@ -27,7 +27,7 @@ use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PictureRecycler, PlaneIndex, ShownPicture};
 
 use self::block::{MvRef, REFS_PER_FRAME};
-use self::frame::{FrameDecoder, FrameInputs};
+use self::frame::{BlockScratch, FrameDecoder, FrameInputs};
 use self::header::{
     FRAME_CONTEXTS, FrameHeader, HeaderState, LoopFilter, SLOTS, Segmentation, TxMode,
     read_compressed,
@@ -95,6 +95,9 @@ pub struct Decoder {
     pictures: PictureRecycler,
     /// The frame the last successful [`Decoder::decode_shown`] showed.
     shown: Option<Arc<StoredFrame>>,
+    /// Block working memory between frames (taken by the frame being
+    /// decoded; lost, and rebuilt, only when a frame fails).
+    scratch: Option<Box<BlockScratch>>,
     dsp: nc_dsp::Dsp,
 }
 
@@ -111,6 +114,7 @@ impl Default for Decoder {
             intra_only: false,
             pictures: PictureRecycler::default(),
             shown: None,
+            scratch: None,
             dsp: nc_dsp::Dsp::new(),
         }
     }
@@ -329,7 +333,10 @@ impl Decoder {
         } else if header.resets_past() || size_changed {
             self.last_segment_map = vec![0; mvs.len()];
         }
-        self.previous_mvs = mvs;
+        let released = std::mem::replace(&mut self.previous_mvs, mvs);
+        if let Some(scratch) = &mut self.scratch {
+            scratch.mvs = released;
+        }
         if !header.key {
             self.intra_only = header.intra_only;
         }
@@ -353,6 +360,13 @@ impl Decoder {
             }
         }
         stored
+    }
+
+    /// The block working memory of the last frame, or a new one.
+    fn take_scratch(&mut self) -> Box<BlockScratch> {
+        self.scratch
+            .take()
+            .unwrap_or_else(|| BlockScratch::new(&self.dsp))
     }
 
     /// Decode one frame; returns it if shown, and the bytes used.
@@ -381,6 +395,7 @@ impl Decoder {
         let size_changed = self
             .last
             .is_none_or(|l| (l.width, l.height) != (width, height));
+        let scratch = self.take_scratch();
         // The last segment map clears with past independence and on a
         // size change (`vp9_init_context_buffers`).
         let cleared_map;
@@ -418,15 +433,20 @@ impl Decoder {
             last_segment_map,
             dsp: &self.dsp,
         };
-        let mut frame = FrameDecoder::new(inputs, &mut self.pictures)?;
+        let mut frame = FrameDecoder::new(inputs, &mut self.pictures, scratch)?;
         frame.decode_tiles(&data[compressed_end..])?;
         let FrameDecoder {
             mut recon,
             mvs,
             segment_map,
             counts,
+            mut scratch,
+            blocks,
+            grid,
             ..
         } = frame;
+        (scratch.blocks, scratch.grid) = (blocks, grid);
+        self.scratch = Some(scratch);
         if header.refresh != 0 {
             extend_reference(&mut recon, (width, height));
         }

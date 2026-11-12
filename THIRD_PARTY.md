@@ -388,7 +388,13 @@ candidate vectors), `vp9_detokenize.c`, `vp9_decoder.c` / `vp9_dx_iface.c`
 `vp9_reconintra.c` (frame-edge rules), `vp9_scale.c` and
 `vp9_loopfilter.c` (`vp9_loop_filter_frame_init`,
 `vp9_filter_block_plane_non420`); `nc-dsp`'s `vp9_convolve_scaled`
-reimplements `vpx_dsp/vpx_convolve.c` `convolve`.
+reimplements `vpx_dsp/vpx_convolve.c` `convolve`. `nc-dsp`'s VP9 inverse
+transform + add (`vp9_inverse/`) follows the eob-class structure of
+`vpx_dsp/inv_txfm.c` and its SIMD versions (`vpx_idct*_1_add`, `_12`/`_10`/
+`_38`/`_34`/`_135` partial transforms, doubled-cosine `mulhrs` rotations);
+`txfm/sparse_lanes.rs` derives those partial graphs. The AVX2 VP9 vertical
+interpolation (`vp9_mc_simd/avx2.rs`) follows
+`vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (`vpx_filter_block1d*_v8_avx2`).
 The encoder's real-time shortcuts in `crates/nc-vp9/src/backend.rs`
 (`vp9.nonrd_skip_scale`, `vp9.residual_bits_per_level`) reimplement the
 transform-block skip thresholds of `model_rd_for_sb_y`, the DC-only path of
