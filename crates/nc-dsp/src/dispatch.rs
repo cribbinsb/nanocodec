@@ -4410,7 +4410,8 @@ impl Dsp {
         );
     }
 
-    /// VP9 prediction directly into strided picture rows. If `average` is true,
+    /// VP9 prediction directly into strided picture rows, with the source-window
+    /// and size contract of [`Self::vp9_convolve`]. If `average` is true,
     /// combine the final clipped prediction with the existing destination as
     /// `(prediction + destination + 1) >> 1` (VP9 compound prediction).
     /// Padding between rows is preserved; source and destination must not alias.
