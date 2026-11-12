@@ -726,10 +726,12 @@ mod tests {
             for (width, height) in [(64, 48), (640, 360), (1920, 1080)] {
                 let written = crate::header::FrameHeader {
                     key,
+                    show_frame: true,
                     error_resilient: !key,
                     width,
                     height,
-                    reference_slot: if key { 0 } else { 2 },
+                    ref_slots: if key { [0; 3] } else { [2; 3] },
+                    explicit_size: false,
                     refresh: if key { 0xff } else { 0b100 },
                     filter_level: 17,
                     sharpness: if key { 0 } else { 5 },

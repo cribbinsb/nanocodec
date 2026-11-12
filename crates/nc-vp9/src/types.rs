@@ -118,8 +118,12 @@ impl Mv {
 pub(crate) struct ModeInfo {
     /// log2 of the block side in luma samples (3..=6).
     pub size_log2: u8,
-    /// `Some` for an inter block (always `LAST_FRAME`).
+    /// `Some` for an inter block (`LAST_FRAME` unless [`Self::secondary_ref`]
+    /// is true, in which case `GOLDEN_FRAME`).
     pub inter: Option<(InterMode, Mv)>,
+    /// True when an inter block predicts from the secondary reference
+    /// (`GOLDEN_FRAME`); false for `LAST_FRAME` and intra blocks.
+    pub secondary_ref: bool,
     /// Luma intra mode of an intra block.
     pub y_mode: IntraMode,
     /// Chroma intra mode of an intra block.
@@ -143,6 +147,7 @@ impl Default for ModeInfo {
         Self {
             size_log2: MIN_BLOCK_LOG2,
             inter: None,
+            secondary_ref: false,
             y_mode: IntraMode::Dc,
             uv_mode: IntraMode::Dc,
             skip: false,

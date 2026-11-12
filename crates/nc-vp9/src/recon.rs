@@ -171,7 +171,7 @@ pub(crate) fn predict_inter(
     dsp: &nc_dsp::Dsp,
     scratch: &mut InterScratch,
     packed: &mut [u8],
-    (reference, position): (&Picture, &BlockPosition),
+    (reference, ref_size, position): (&Picture, (usize, usize), &BlockPosition),
     (mv, filter): (Mv, nc_dsp::Vp9Filter),
     luma: Option<&[u8]>,
 ) {
@@ -185,9 +185,10 @@ pub(crate) fn predict_inter(
             out.copy_from_slice(&luma[..side * side]);
             continue;
         }
-        inter_pred::predict(
+        inter_pred::predict_with_ref_size(
             dsp,
             reference,
+            ref_size,
             plane,
             position,
             mv,

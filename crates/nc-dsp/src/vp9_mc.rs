@@ -267,6 +267,8 @@ pub fn vp9_convolve_scaled(
 ) {
     const SUBPEL_BITS: usize = 4;
     const SUBPEL_MASK: usize = VP9_POSITIONS - 1;
+    const MAX_SCALED_ROWS: usize =
+        (((64 - 1) * VP9_MAX_SCALED_STEP + SUBPEL_MASK) >> SUBPEL_BITS) + VP9_TAPS;
     assert!(width <= 64 && height <= 64);
     assert!(
         (1..=VP9_MAX_SCALED_STEP).contains(&x_step) && (1..=VP9_MAX_SCALED_STEP).contains(&y_step)
@@ -274,7 +276,8 @@ pub fn vp9_convolve_scaled(
     assert!(x0_q4 < VP9_POSITIONS && y0_q4 < VP9_POSITIONS);
     let kernel = filter_kind.kernel();
     let rows = (((height - 1) * y_step + y0_q4) >> SUBPEL_BITS) + VP9_TAPS;
-    let mut temp = vec![0u8; rows * width];
+    let mut temp_buf = [0u8; MAX_SCALED_ROWS * 64];
+    let temp = &mut temp_buf[..rows * width];
     for (row, line) in temp.chunks_exact_mut(width).enumerate() {
         let source = &window[row * stride..];
         for (x, out) in line.iter_mut().enumerate() {

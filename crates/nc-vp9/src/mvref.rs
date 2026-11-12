@@ -44,7 +44,9 @@ fn lower_precision(mv: Mv, allow_hp: bool) -> Mv {
     }
 }
 
-/// Reference vectors of the block at `position` (size `size_log2`).
+/// Reference vectors of the block at `position` (size `size_log2`) for
+/// `LAST_FRAME` (`secondary_ref == false`) or `GOLDEN_FRAME`
+/// (`secondary_ref == true`).
 /// `previous` is the previous frame's mode info when `use_prev_frame_mvs`
 /// holds (not error resilient, same size, previous frame shown and not a
 /// key frame); `allow_hp` is the frame's `allow_high_precision_mv`.
@@ -54,6 +56,7 @@ pub(crate) fn find(
     position: &BlockPosition,
     size_log2: u8,
     allow_hp: bool,
+    secondary_ref: bool,
 ) -> MvRefs {
     let (row, col) = (position.row, position.col);
     let blocks = &MV_REF_BLOCKS[block_size_index(size_log2)];
@@ -68,13 +71,13 @@ pub(crate) fn find(
         .flatten()
         .map(ModeInfo::mode_counter)
         .sum();
-    // Every inter block uses LAST_FRAME, so the spatial pass and then the
-    // previous frame's co-located block supply the list; with one reference
-    // the different-reference passes add nothing.
     let co_located = previous.map(|p| p.at(row, col));
     let mut list: Vec<Mv> = Vec::with_capacity(2);
-    for info in candidates().flatten().chain(co_located) {
+    let mut different_ref_found = false;
+    for info in candidates().flatten() {
+        different_ref_found = true;
         if let Some((_, mv)) = info.inter
+            && info.secondary_ref == secondary_ref
             && list.first() != Some(&mv)
         {
             list.push(mv);
@@ -82,6 +85,35 @@ pub(crate) fn find(
                 break;
             }
         }
+    }
+    if list.len() < 2
+        && let Some(info) = co_located
+        && let Some((_, mv)) = info.inter
+        && info.secondary_ref == secondary_ref
+        && list.first() != Some(&mv)
+    {
+        list.push(mv);
+    }
+    if list.len() < 2 && different_ref_found {
+        for info in candidates().flatten() {
+            if let Some((_, mv)) = info.inter
+                && info.secondary_ref != secondary_ref
+                && list.first() != Some(&mv)
+            {
+                list.push(mv);
+                if list.len() == 2 {
+                    break;
+                }
+            }
+        }
+    }
+    if list.len() < 2
+        && let Some(info) = co_located
+        && let Some((_, mv)) = info.inter
+        && info.secondary_ref != secondary_ref
+        && list.first() != Some(&mv)
+    {
+        list.push(mv);
     }
     let [left, right, top, bottom] = position.edges();
     let clamp = |mv: Mv| {

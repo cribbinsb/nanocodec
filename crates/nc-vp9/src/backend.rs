@@ -13,10 +13,13 @@
 //! `vp9.residual_bits_per_level` reimplement libvpx's `vp9_pickmode.c`
 //! (BSD-3-Clause; copyright notice and licence in `THIRD_PARTY.md`).
 
+use std::rc::Rc;
+
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv as EngineMv, PredictionMode, QuantParams,
+    MAX_REFERENCE_SLOTS, Mv as EngineMv, PredictionMode, QuantParams, ReferenceChoice, SlotMask,
+    SpatialConfig, SpatialLayerFrame,
 };
 
 use crate::block_qp::SegmentQuantizers;
@@ -331,12 +334,145 @@ impl Scratch {
     }
 }
 
+/// Coding state that depends on the coded frame size: its size, mode-info and
+/// context grids, and segmentation state. Spatial SVC keeps one per layer and
+/// swaps them whole when the coded layer changes, so switching layers inside a
+/// temporal unit never reallocates.
+#[derive(Debug)]
+struct LayerGrids {
+    width: usize,
+    height: usize,
+    /// Segment ids of the last segmented frame (`last_frame_seg_map`).
+    segment_map: SegmentMap,
+    /// The segment features of the last committed frame's header, which a
+    /// frame that is not past-independent continues from.
+    committed_segment_features: SegmentFeatures,
+    grid: ModeInfoGrid,
+    /// The previous frame's mode info, for its co-located vectors.
+    previous: Option<ModeInfoGrid>,
+    /// Whether the previous frame was a key frame.
+    last_key: bool,
+    contexts: EntropyContexts,
+    /// `MSE_Y / MSE_C` of the layer's last committed frame
+    /// (`nc_encoder::plane_error_ratio`), when a chroma control reads it.
+    chroma_error_ratio: Option<f64>,
+    /// The current frame's ratio, committed by `commit_frame` (a recoded
+    /// frame measures it again).
+    frame_chroma_error_ratio: Option<f64>,
+}
+
+impl LayerGrids {
+    fn new(width: usize, height: usize) -> Self {
+        let (coded_width, coded_height) = coded_size(width, height);
+        let (mi_cols, mi_rows) = (coded_width >> MI_LOG2, coded_height >> MI_LOG2);
+        Self {
+            width,
+            height,
+            segment_map: SegmentMap::cleared(mi_cols, mi_rows),
+            committed_segment_features: SegmentFeatures::default(),
+            grid: ModeInfoGrid::new(mi_cols, mi_rows),
+            previous: None,
+            last_key: true,
+            contexts: EntropyContexts::new(mi_cols),
+            chroma_error_ratio: None,
+            frame_chroma_error_ratio: None,
+        }
+    }
+}
+
+/// Normative reference picture and size (`RefFrameWidth`, `RefFrameHeight`,
+/// VP9 §8.5.2.1) held for base-layer (`S0`) slots so `S1` predicts from `S0`
+/// via scaled convolution (`vp9_convolve_scaled`) while the engine's `S1`
+/// pool holds an upscaled full-size proxy for motion estimation.
+#[derive(Debug, Clone)]
+struct HeldReference {
+    picture: Rc<Picture>,
+    width: usize,
+    height: usize,
+}
+
+impl HeldReference {
+    fn new(picture: Rc<Picture>, width: usize, height: usize) -> Self {
+        Self {
+            picture,
+            width,
+            height,
+        }
+    }
+
+    fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+}
+
+/// Held reference pictures by DPB slot (`None`: the engine's pool picture is
+/// exact).
+#[derive(Debug, Default)]
+struct ReferenceStore {
+    slots: [Option<HeldReference>; MAX_REFERENCE_SLOTS],
+}
+
+impl ReferenceStore {
+    fn held(&self, slot: usize) -> Option<&HeldReference> {
+        self.slots[slot].as_ref()
+    }
+
+    fn commit_spatial(
+        &mut self,
+        refresh: SlotMask,
+        refresh_all: bool,
+        picture: Option<&HeldReference>,
+    ) {
+        for (slot, held) in self.slots.iter_mut().enumerate() {
+            if refresh_all || refresh.contains(slot) {
+                match picture {
+                    Some(pic) => {
+                        if let Some(existing) = held {
+                            existing.clone_from(pic);
+                        } else {
+                            *held = Some(pic.clone());
+                        }
+                    }
+                    None => *held = None,
+                }
+            }
+        }
+    }
+}
+
+/// Whether a frame of `frame` size may predict from a reference of
+/// `reference` size in VP9 (§7.2.6: `ref_width * 2 >= width` and
+/// `width * 16 >= ref_width`, and the same vertically).
+fn reference_scale_allowed(reference: (usize, usize), frame: (usize, usize)) -> bool {
+    let fits = |r: usize, f: usize| 2 * r >= f && 16 * f >= r;
+    fits(reference.0, frame.0) && fits(reference.1, frame.1)
+}
+
+/// Two-layer spatial SVC state on [`Vp9Backend`].
+#[derive(Debug)]
+struct BackendSpatial {
+    /// The grids of the layer not being coded (the active one is
+    /// [`Vp9Backend::grids`]).
+    parked: LayerGrids,
+    active_spatial_id: u8,
+    current_layer: SpatialLayerFrame,
+}
+
 /// VP9 encoder backend.
 pub struct Vp9Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
     lambda_scale: f32,
-    width: usize,
-    height: usize,
+    /// The frame-size state of the layer being coded (one per spatial
+    /// layer under spatial SVC, swapped whole by [`BackendSpatial`]).
+    grids: LayerGrids,
+    /// Reference slots whose normative picture is at `S0` resolution while
+    /// the engine's `S1` pool holds an upscaled proxy.
+    store: ReferenceStore,
+    /// Spatial SVC configuration and parked layer state when active.
+    spatial: Option<BackendSpatial>,
+    /// Active reference choice (`Primary` = `LAST_FRAME`, `Secondary` =
+    /// `GOLDEN_FRAME`) during mode evaluation and block coding.
+    active_ref: ReferenceChoice,
     params: Vp9Params,
     /// Whether block quantizers are enabled (`enable_block_qp`).
     block_qp_enabled: bool,
@@ -347,40 +483,24 @@ pub struct Vp9Backend {
     /// The qindex the current block is coded at: the frame's outside
     /// `encode_block`, its segment's inside.
     coding_q_idx: u8,
-    /// Segment ids of the last segmented frame (`last_frame_seg_map`).
-    segment_map: SegmentMap,
     quantizer_mode: QuantizerMode,
     header: FrameHeader,
-    /// The segment features of the last committed frame's header, which a
-    /// frame that is not past-independent continues from.
-    committed_segment_features: SegmentFeatures,
     /// The segment features in force before the current frame's header.
     segment_state: SegmentFeatures,
     lossless: bool,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `vp9.chroma_delta_q` and `vp9.chroma_sse_weight`.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
-    /// `MSE_Y / MSE_C` of the last committed frame
-    /// (`nc_encoder::plane_error_ratio`), when a chroma control reads it.
-    chroma_error_ratio: Option<f64>,
-    /// The current frame's ratio, committed by `commit_frame` (a recoded
-    /// frame measures it again).
-    frame_chroma_error_ratio: Option<f64>,
-    grid: ModeInfoGrid,
-    /// The previous frame's mode info, for its co-located vectors.
-    previous: Option<ModeInfoGrid>,
-    /// Whether the previous frame was a key frame.
-    last_key: bool,
     /// Probabilities of the current frame (adapted after each frame).
     context: FrameContext,
     /// Mode symbol bits under `context`, priced once per frame.
     mode_costs: Box<ModeCosts>,
     /// Symbols coded in the current frame.
     counts: Counts,
-    contexts: EntropyContexts,
     writer: TileRecorder,
-    /// Reference vectors of the block being decided, cached per position.
-    refs: Option<((usize, usize, u8), MvRefs)>,
+    /// Reference vectors of the block being decided, cached per position and
+    /// reference (`(row, col, log2_size, secondary_ref)`).
+    refs: Option<((usize, usize, u8, bool), MvRefs)>,
     scratch: Scratch,
     buffers: Box<recon::ResidualBuffers>,
     /// Inter prediction scratch.
@@ -611,27 +731,27 @@ impl CodecBackend for Vp9Backend {
                 "VP9 sets its key-frame quantizer with vp9.keyframe_step_permille",
             ));
         }
-        let (coded_width, coded_height) = coded_size(config.width, config.height);
-        let (mi_cols, mi_rows) = (coded_width >> MI_LOG2, coded_height >> MI_LOG2);
         let qindex = config.quantizer as u8;
         Ok(Self {
             lambda_scale: 1.0,
-            width: config.width,
-            height: config.height,
+            grids: LayerGrids::new(config.width, config.height),
+            store: ReferenceStore::default(),
+            spatial: None,
+            active_ref: ReferenceChoice::Primary,
             params: Vp9Params::from_overrides(&config.params),
             block_qp_enabled: false,
             block_qp: None,
             coding_q_idx: qindex,
-            segment_map: SegmentMap::cleared(mi_cols, mi_rows),
             quantizer_mode: QuantizerMode::Fixed,
-            committed_segment_features: SegmentFeatures::default(),
             segment_state: SegmentFeatures::default(),
             header: FrameHeader {
                 key: true,
+                show_frame: true,
                 error_resilient: false,
                 width: config.width,
                 height: config.height,
-                reference_slot: 0,
+                ref_slots: [0; 3],
+                explicit_size: false,
                 refresh: ALL_SLOTS,
                 filter_level: 0,
                 sharpness: 0,
@@ -643,15 +763,9 @@ impl CodecBackend for Vp9Backend {
             },
             lossless: qindex == 0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
-            chroma_error_ratio: None,
-            frame_chroma_error_ratio: None,
-            grid: ModeInfoGrid::new(mi_cols, mi_rows),
-            previous: None,
-            last_key: true,
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
             counts: Counts::default(),
-            contexts: EntropyContexts::new(mi_cols),
             writer: TileRecorder::default(),
             refs: None,
             scratch: Scratch {
@@ -687,6 +801,72 @@ impl CodecBackend for Vp9Backend {
     /// previous one; those frames are error resilient (`begin_frame`).
     fn supports_temporal_layers(&self) -> bool {
         true
+    }
+
+    fn supports_second_reference(&self) -> bool {
+        self.spatial.is_some()
+    }
+
+    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
+        self.active_ref = reference;
+    }
+
+    fn supports_spatial_layers(&self) -> bool {
+        true
+    }
+
+    fn configure_spatial(&mut self, spatial: &SpatialConfig) -> Result<(), ConfigError> {
+        if !reference_scale_allowed(spatial.base_size, spatial.full_size) {
+            return Err(ConfigError::SpatialScalability(
+                "VP9 spatial layer scale exceeds §7.2.6 limits (1/16x..2x)",
+            ));
+        }
+        self.grids = LayerGrids::new(spatial.full_size.0, spatial.full_size.1);
+        self.spatial = Some(BackendSpatial {
+            parked: LayerGrids::new(spatial.base_size.0, spatial.base_size.1),
+            active_spatial_id: 1,
+            current_layer: SpatialLayerFrame {
+                spatial_id: 1,
+                temporal_id: 0,
+                width: spatial.full_size.0,
+                height: spatial.full_size.1,
+                key_unit: true,
+                intra_only: false,
+                from_base_only: false,
+                max_bitrate_bps: None,
+            },
+        });
+        Ok(())
+    }
+
+    fn prepare_spatial_layer(&mut self, layer: SpatialLayerFrame) {
+        let Some(sp) = self.spatial.as_mut() else {
+            return;
+        };
+        if sp.active_spatial_id != layer.spatial_id {
+            std::mem::swap(&mut self.grids, &mut sp.parked);
+            sp.active_spatial_id = layer.spatial_id;
+        }
+        debug_assert_eq!(
+            (self.grids.width, self.grids.height),
+            (layer.width, layer.height)
+        );
+        sp.current_layer = layer;
+        self.active_ref = ReferenceChoice::Primary;
+    }
+
+    fn commit_spatial_reference(
+        &mut self,
+        spatial_id: u8,
+        recon: &Picture,
+        size: (usize, usize),
+        refresh: SlotMask,
+        refresh_all: bool,
+    ) {
+        let held =
+            (spatial_id == 0).then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1));
+        self.store
+            .commit_spatial(refresh, refresh_all, held.as_ref());
     }
 
     fn supports_long_term_reference(&self) -> bool {
@@ -770,7 +950,10 @@ impl CodecBackend for Vp9Backend {
 
     fn partition_bits(&self, node: &Block, split: bool) -> f32 {
         let (row, col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
-        if !node.is_inside(self.grid.cols * MI_SIZE, self.grid.rows * MI_SIZE) {
+        if !node.is_inside(
+            self.grids.grid.cols * MI_SIZE,
+            self.grids.grid.rows * MI_SIZE,
+        ) {
             return 0.0;
         }
         let probs = self.partition_probs(row, col, node.log2_size());
@@ -900,7 +1083,7 @@ impl CodecBackend for Vp9Backend {
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let fc = &self.context;
-        let intra_inter = fc.intra_inter[contexts::intra_inter(&self.grid, row, col)];
+        let intra_inter = fc.intra_inter[contexts::intra_inter(&self.grids.grid, row, col)];
         match *mode {
             PredictionMode::IntraDc => {
                 let costs = &self.mode_costs;
@@ -909,24 +1092,32 @@ impl CodecBackend for Vp9Backend {
                     + costs.uv[IntraMode::Dc as usize][IntraMode::Dc as usize]
             }
             PredictionMode::Inter(mv) => {
+                let secondary = self.active_ref == ReferenceChoice::Secondary;
                 let refs = self
                     .refs
-                    .filter(|(key, _)| *key == (row, col, block.log2_size()))
+                    .filter(|(key, _)| *key == (row, col, block.log2_size(), secondary))
                     .map_or_else(
                         || {
                             mvref::find(
-                                &self.grid,
+                                &self.grids.grid,
                                 self.previous_vectors(),
                                 &self.position(block),
                                 block.log2_size(),
                                 self.header.allow_hp,
+                                secondary,
                             )
                         },
                         |(_, r)| r,
                     );
-                let reference = fc.single_ref[contexts::single_ref_p1(&self.grid, row, col)][0];
+                let p1 = fc.single_ref[contexts::single_ref_p1(&self.grids.grid, row, col)][0];
+                let ref_bits = if secondary {
+                    let p2 = fc.single_ref[contexts::single_ref_p2(&self.grids.grid, row, col)][1];
+                    tree::bit_cost(true, p1) + tree::bit_cost(false, p2)
+                } else {
+                    tree::bit_cost(false, p1)
+                };
                 tree::bit_cost(true, intra_inter)
-                    + tree::bit_cost(false, reference)
+                    + ref_bits
                     + cheapest_inter_mode(
                         &self.mode_costs,
                         &refs,
@@ -940,9 +1131,23 @@ impl CodecBackend for Vp9Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.lambda_scale = plan.lambda_scale;
-        let key = plan.frame_type == FrameType::Key;
+        let is_spatial = self.spatial.is_some();
+        // On a spatial SVC enhancement (`S1`) frame with `intra_only = true`
+        // (`spatial.inter_layer = 0`), VP9 cannot use `KEY_FRAME` (which
+        // refreshes all 8 slots `0xff`, overwriting `S0`'s slots `0, 1`) or
+        // `intra_only` (`show_frame = 0` only, VP9 §6.2). Instead it codes an
+        // error-resilient `INTER_FRAME` (`show_frame = 1`) whose blocks are
+        // all intra, refreshing only `S1`'s slots (`0x0c`).
+        let spatial_intra_only = self
+            .spatial
+            .as_ref()
+            .is_some_and(|sp| sp.current_layer.intra_only);
+        let key = plan.frame_type == FrameType::Key && !spatial_intra_only;
         let base = plan.quantizer.min(QINDEX_MAX);
-        let qindex = if key && self.quantizer_mode == QuantizerMode::Fixed && base != 0 {
+        let qindex = if plan.frame_type == FrameType::Key
+            && self.quantizer_mode == QuantizerMode::Fixed
+            && base != 0
+        {
             scaled_qindex(
                 base,
                 f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR,
@@ -961,23 +1166,43 @@ impl CodecBackend for Vp9Backend {
         };
         // Segment features in the decoder before this frame.
         // Frames that must decode without what came just before them (a
-        // reference further back: LTR recovery; droppable temporal layers)
-        // are error resilient: default probabilities, no previous-frame
-        // vectors, no adaptation.
+        // reference further back: LTR recovery; droppable temporal/spatial
+        // layers) are error resilient: default probabilities, no
+        // previous-frame vectors, no adaptation.
         let error_resilient = !key
-            && (plan.references.position.layers > 1 || plan.references.reference.distance != 1);
+            && (is_spatial
+                || plan.references.position.layers > 1
+                || plan.references.reference.distance != 1);
         let past_independent = key || error_resilient;
         let segment_state = if past_independent {
             SegmentFeatures::default()
         } else {
-            self.committed_segment_features
+            self.grids.committed_segment_features
         };
+        let primary_slot = if spatial_intra_only {
+            0
+        } else {
+            plan.references.reference.slot as u8
+        };
+        let secondary_slot = if spatial_intra_only {
+            0
+        } else {
+            plan.references
+                .secondary
+                .map_or(primary_slot, |s| s.slot as u8)
+        };
+        let show_frame = self
+            .spatial
+            .as_ref()
+            .is_none_or(|sp| sp.current_layer.spatial_id != 0);
         self.header = FrameHeader {
             key,
+            show_frame,
             error_resilient,
-            width: self.width,
-            height: self.height,
-            reference_slot: plan.references.reference.slot as u8,
+            width: self.grids.width,
+            height: self.grids.height,
+            ref_slots: [primary_slot, secondary_slot, primary_slot],
+            explicit_size: is_spatial,
             refresh: if key {
                 ALL_SLOTS
             } else {
@@ -996,7 +1221,11 @@ impl CodecBackend for Vp9Backend {
             filter_level: match (&mut self.random, self.lossless) {
                 (_, true) => 0,
                 (Some(random), false) => random.filter_level(),
-                (None, false) => filter_level(qindex, key, self.params.filter_level_scale),
+                (None, false) => filter_level(
+                    qindex,
+                    plan.frame_type == FrameType::Key,
+                    self.params.filter_level_scale,
+                ),
             },
             base_q_idx: qindex,
             segmentation: Segmentation::disabled(segment_state),
@@ -1007,9 +1236,10 @@ impl CodecBackend for Vp9Backend {
                 (false, None) => self.own_chroma_delta(qindex),
             },
         };
-        self.contexts.reset_frame();
+        self.grids.contexts.reset_frame();
         self.writer = TileRecorder::default();
         self.refs = None;
+        self.active_ref = ReferenceChoice::Primary;
         if past_independent {
             // `vp9_setup_past_independence` resets every context.
             self.context = FrameContext::default();
@@ -1020,7 +1250,8 @@ impl CodecBackend for Vp9Backend {
         self.segment_state = segment_state;
         self.header.segmentation = self.plan_segmentation(segment_state);
         if past_independent {
-            self.segment_map = SegmentMap::cleared(self.grid.cols, self.grid.rows);
+            self.grids.segment_map =
+                SegmentMap::cleared(self.grids.grid.cols, self.grids.grid.rows);
         }
         self.counts = Counts {
             high_precision: self.header.allow_hp,
@@ -1030,7 +1261,7 @@ impl CodecBackend for Vp9Backend {
 
     fn begin_superblock(&mut self, x: usize, _y: usize) {
         if x == 0 {
-            self.contexts.reset_left();
+            self.grids.contexts.reset_left();
         }
     }
 
@@ -1043,14 +1274,15 @@ impl CodecBackend for Vp9Backend {
         } else {
             1usize << (node.log2_size() - MI_LOG2 - 1)
         };
-        let has_rows = row + half < self.grid.rows;
-        let has_cols = col + half < self.grid.cols;
+        let has_rows = row + half < self.grids.grid.rows;
+        let has_cols = col + half < self.grids.grid.cols;
         let symbol = if split {
             tree::PARTITION_SPLIT
         } else {
             tree::PARTITION_NONE
         };
-        self.counts.partition[self.contexts.partition(row, col, node.log2_size())][symbol] += 1;
+        self.counts.partition[self.grids.contexts.partition(row, col, node.log2_size())][symbol] +=
+            1;
         match (has_rows, has_cols) {
             (true, true) => tree::write(&mut self.writer, tree::PARTITION, &probs, symbol),
             // The other halves are outside the frame: SPLIT versus HORZ/VERT.
@@ -1059,7 +1291,9 @@ impl CodecBackend for Vp9Backend {
             (false, false) => debug_assert!(split, "a straddling node must split"),
         }
         if !split {
-            self.contexts.set_partition(row, col, node.log2_size());
+            self.grids
+                .contexts
+                .set_partition(row, col, node.log2_size());
         }
     }
 
@@ -1071,6 +1305,8 @@ impl CodecBackend for Vp9Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        self.active_ref = decision.reference;
+        let secondary_ref = self.active_ref == ReferenceChoice::Secondary;
         let position = self.position(block);
         let (row, col) = (position.row, position.col);
         let block_segment = self.block_segment(decision.qp_offset);
@@ -1079,22 +1315,30 @@ impl CodecBackend for Vp9Backend {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
                 let refs = self.refs_for(block);
-                let reference = reference.expect("inter blocks need a reference");
-                let mv =
-                    self.refine_high_precision(source, reference, &position, &refs, to_vp9_mv(mv));
+                let engine_ref = reference.expect("inter blocks need a reference");
+                let (held_pic, ref_size) = self.active_reference();
+                let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
+                let mv = self.refine_high_precision(
+                    source,
+                    (ref_pic, ref_size),
+                    &position,
+                    &refs,
+                    to_vp9_mv(mv),
+                );
                 let allow_hp = self.header.allow_hp;
                 let mode = match &mut self.random {
                     Some(random) => random.inter_mode(&refs, mv),
                     None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
                 };
-                let (filter, luma_ready) = self.choose_filter(source, reference, &position, mv);
+                let (filter, luma_ready) =
+                    self.choose_filter(source, (ref_pic, ref_size), &position, mv);
                 let side = block.size();
                 let scratch = &mut self.scratch;
                 recon::predict_inter(
                     &self.dsp,
                     &mut self.inter,
                     &mut scratch.prediction,
-                    (reference, &position),
+                    (ref_pic, ref_size, &position),
                     (mv, filter),
                     luma_ready.then_some(&scratch.filter_best[..side * side]),
                 );
@@ -1148,6 +1392,7 @@ impl CodecBackend for Vp9Backend {
         let info = ModeInfo {
             size_log2: block.log2_size(),
             inter: inter.map(|(mode, mv, _, _)| (mode, mv)),
+            secondary_ref: inter.is_some() && secondary_ref,
             y_mode: intra_modes.map_or(IntraMode::Dc, |(y, _)| y),
             uv_mode: intra_modes.map_or(IntraMode::Dc, |(_, uv)| uv),
             skip,
@@ -1164,19 +1409,23 @@ impl CodecBackend for Vp9Backend {
         };
         self.write_mode_info(row, col, &info, inter.map(|(_, _, refs, _)| refs));
         if skip {
-            self.contexts.clear_block(block.x, block.y, block.size());
+            self.grids
+                .contexts
+                .clear_block(block.x, block.y, block.size());
         } else {
             self.write_tokens(info.is_inter());
         }
-        self.grid.fill(row, col, info);
+        self.grids.grid.fill(row, col, info);
         self.refs = None;
+        self.active_ref = ReferenceChoice::Primary;
         self.coding_q_idx = self.header.base_q_idx;
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
         self.loop_filter_frame(recon);
         if self.measures_chroma_error_ratio() && !self.lossless {
-            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
+            self.grids.frame_chroma_error_ratio =
+                nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
     }
 
@@ -1184,7 +1433,7 @@ impl CodecBackend for Vp9Backend {
         loopfilter::apply(
             &self.dsp,
             recon,
-            &self.grid,
+            &self.grids.grid,
             (self.header.filter_level, self.header.sharpness),
             self.header
                 .segmentation
@@ -1222,26 +1471,51 @@ impl CodecBackend for Vp9Backend {
 
     fn commit_frame(&mut self) {
         let key = self.header.key;
-        if let Some(ratio) = self.frame_chroma_error_ratio.take() {
-            self.chroma_error_ratio = Some(ratio);
+        if let Some(ratio) = self.grids.frame_chroma_error_ratio.take() {
+            self.grids.chroma_error_ratio = Some(ratio);
         }
         if self.header.segmentation.enabled {
-            self.segment_map.update(&self.grid);
+            self.grids.segment_map.update(&self.grids.grid);
         }
         // Backward adaptation starts from the context before the forward
         // updates; error-resilient frames do not adapt and leave the default.
         if !self.header.error_resilient {
-            self.context =
-                self.context
-                    .adapted(&self.counts, !key, !key && self.last_key, !self.lossless);
+            self.context = self.context.adapted(
+                &self.counts,
+                !key,
+                !key && self.grids.last_key,
+                !self.lossless,
+            );
         }
-        self.committed_segment_features = self.header.segmentation.features;
-        self.last_key = key;
-        self.previous = Some(self.grid.clone());
+        self.grids.committed_segment_features = self.header.segmentation.features;
+        self.grids.last_key = key;
+        self.grids.previous = Some(self.grids.grid.clone());
     }
 }
 
 impl Vp9Backend {
+    /// Normative reference picture (when held in `self.store` for an `S0` slot
+    /// referenced by `S1`) and `(RefFrameWidth, RefFrameHeight)` for the active
+    /// reference (`LAST_FRAME` or `GOLDEN_FRAME`).
+    fn active_reference(&self) -> (Option<Rc<Picture>>, (usize, usize)) {
+        let own_size = (self.grids.width, self.grids.height);
+        if self
+            .spatial
+            .as_ref()
+            .is_some_and(|sp| sp.active_spatial_id == 1)
+        {
+            let slot = if self.active_ref == ReferenceChoice::Secondary {
+                usize::from(self.header.ref_slots[1])
+            } else {
+                usize::from(self.header.ref_slots[0])
+            };
+            if let Some(held) = self.store.held(slot) {
+                return (Some(Rc::clone(&held.picture)), held.size());
+            }
+        }
+        (None, own_size)
+    }
+
     /// Quantizer steps of `plane` for the block being coded.
     fn block_steps(&self, plane: PlaneIndex) -> transform::Steps {
         self.header.steps_at(self.coding_q_idx, plane)
@@ -1252,27 +1526,34 @@ impl Vp9Backend {
             row: block.y >> MI_LOG2,
             col: block.x >> MI_LOG2,
             size: block.size() >> MI_LOG2,
-            rows: self.grid.rows,
-            cols: self.grid.cols,
-            width: self.width,
-            height: self.height,
+            rows: self.grids.grid.rows,
+            cols: self.grids.grid.cols,
+            width: self.grids.width,
+            height: self.grids.height,
         }
     }
 
     /// The block's reference vectors, cached until it is coded.
     fn refs_for(&mut self, block: &Block) -> MvRefs {
-        let key = (block.y >> MI_LOG2, block.x >> MI_LOG2, block.log2_size());
+        let secondary = self.active_ref == ReferenceChoice::Secondary;
+        let key = (
+            block.y >> MI_LOG2,
+            block.x >> MI_LOG2,
+            block.log2_size(),
+            secondary,
+        );
         if let Some((cached, refs)) = self.refs
             && cached == key
         {
             return refs;
         }
         let refs = mvref::find(
-            &self.grid,
+            &self.grids.grid,
             self.previous_vectors(),
             &self.position(block),
             block.log2_size(),
             self.header.allow_hp,
+            secondary,
         );
         self.refs = Some((key, refs));
         refs
@@ -1281,13 +1562,14 @@ impl Vp9Backend {
     /// The previous frame's mode info when this frame may read its
     /// vectors (`use_prev_frame_mvs`: an inter frame after an inter frame).
     fn previous_vectors(&self) -> Option<&ModeInfoGrid> {
-        self.previous
+        self.grids
+            .previous
             .as_ref()
-            .filter(|_| !self.header.key && !self.header.error_resilient && !self.last_key)
+            .filter(|_| !self.header.key && !self.header.error_resilient && !self.grids.last_key)
     }
 
     fn partition_probs(&self, row: usize, col: usize, log2: u8) -> [u8; 3] {
-        let ctx = self.contexts.partition(row, col, log2);
+        let ctx = self.grids.contexts.partition(row, col, log2);
         if self.header.key {
             tables::KF_PARTITION[ctx]
         } else {
@@ -1304,7 +1586,7 @@ impl Vp9Backend {
             return;
         }
         if let Some(pred_probs) = segmentation.temporal {
-            let ctx = segmentation::prediction_context(&self.grid, row, col);
+            let ctx = segmentation::prediction_context(&self.grids.grid, row, col);
             self.writer.write(info.segment_predicted, pred_probs[ctx]);
         }
         if info.segment_predicted {
@@ -1329,7 +1611,7 @@ impl Vp9Backend {
         self.write_segment_id(row, col, info);
         let fc = &self.context;
         let counts = &mut self.counts;
-        let skip_ctx = contexts::skip(&self.grid, row, col);
+        let skip_ctx = contexts::skip(&self.grids.grid, row, col);
         self.writer.write(info.skip, fc.skip[skip_ctx]);
         counts.skip[skip_ctx][usize::from(info.skip)] += 1;
         let (y_probs, uv_probs) = if self.header.key {
@@ -1337,19 +1619,19 @@ impl Vp9Backend {
                 &mut self.writer,
                 fc,
                 counts,
-                &self.grid,
+                &self.grids.grid,
                 row,
                 col,
                 info,
                 self.lossless,
             );
-            let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
+            let (above, left) = contexts::key_frame_modes(&self.grids.grid, row, col);
             (
                 &tables::KF_Y_MODE[above as usize][left as usize],
                 &tables::KF_UV_MODE[info.y_mode as usize],
             )
         } else {
-            let intra_inter = contexts::intra_inter(&self.grid, row, col);
+            let intra_inter = contexts::intra_inter(&self.grids.grid, row, col);
             self.writer
                 .write(info.is_inter(), fc.intra_inter[intra_inter]);
             counts.intra_inter[intra_inter][usize::from(info.is_inter())] += 1;
@@ -1357,16 +1639,21 @@ impl Vp9Backend {
                 &mut self.writer,
                 fc,
                 counts,
-                &self.grid,
+                &self.grids.grid,
                 row,
                 col,
                 info,
                 self.lossless,
             );
             if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
-                let reference = contexts::single_ref_p1(&self.grid, row, col);
-                self.writer.write(false, fc.single_ref[reference][0]); // LAST_FRAME
-                counts.single_ref[reference][0][0] += 1;
+                let p1 = contexts::single_ref_p1(&self.grids.grid, row, col);
+                self.writer.write(info.secondary_ref, fc.single_ref[p1][0]);
+                counts.single_ref[p1][0][usize::from(info.secondary_ref)] += 1;
+                if info.secondary_ref {
+                    let p2 = contexts::single_ref_p2(&self.grids.grid, row, col);
+                    self.writer.write(false, fc.single_ref[p2][1]); // GOLDEN_FRAME
+                    counts.single_ref[p2][1][0] += 1;
+                }
                 let mode_probs = &fc.inter_mode[refs.mode_context];
                 tree::write(
                     &mut self.writer,
@@ -1376,7 +1663,7 @@ impl Vp9Backend {
                 );
                 counts.inter_mode[refs.mode_context][mode as usize] += 1;
                 if self.header.interp_filter.is_none() {
-                    let ctx = contexts::switchable_interp(&self.grid, row, col);
+                    let ctx = contexts::switchable_interp(&self.grids.grid, row, col);
                     let symbol = contexts::filter_symbol(info.filter);
                     tree::write(
                         &mut self.writer,
@@ -1423,7 +1710,7 @@ impl Vp9Backend {
     fn refine_high_precision(
         &mut self,
         source: &Picture,
-        reference: &Picture,
+        (reference, ref_size): (&Picture, (usize, usize)),
         position: &BlockPosition,
         refs: &MvRefs,
         mv: Mv,
@@ -1457,9 +1744,10 @@ impl Vp9Backend {
                 return f32::INFINITY;
             }
             let prediction = &mut backend.scratch.filter_trial[..side * side];
-            inter_pred::predict(
+            inter_pred::predict_with_ref_size(
                 &backend.dsp,
                 reference,
+                ref_size,
                 PlaneIndex::Y,
                 position,
                 candidate,
@@ -1516,7 +1804,7 @@ impl Vp9Backend {
     fn choose_filter(
         &mut self,
         source: &Picture,
-        reference: &Picture,
+        (reference, ref_size): (&Picture, (usize, usize)),
         position: &BlockPosition,
         mv: Mv,
     ) -> (nc_dsp::Vp9Filter, bool) {
@@ -1526,10 +1814,12 @@ impl Vp9Backend {
         if let Some(random) = &mut self.random {
             return (random.block_filter(), false);
         }
-        let ctx = contexts::switchable_interp(&self.grid, position.row, position.col);
+        let ctx = contexts::switchable_interp(&self.grids.grid, position.row, position.col);
         let bits = self.mode_costs.switchable[ctx];
         let lambda = self.lambda();
-        let whole_sample = mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
+        let unscaled = ref_size == (position.width, position.height);
+        let whole_sample =
+            unscaled && mv.row % MV_UNITS_PER_SAMPLE == 0 && mv.col % MV_UNITS_PER_SAMPLE == 0;
         if whole_sample {
             let cheapest = (0..SWITCHABLE_FILTERS)
                 .min_by(|&a, &b| bits[a].total_cmp(&bits[b]))
@@ -1552,9 +1842,10 @@ impl Vp9Backend {
         for (symbol, &symbol_bits) in bits.iter().enumerate() {
             let filter = contexts::symbol_filter(symbol);
             let prediction = &mut self.scratch.filter_trial[..side * side];
-            inter_pred::predict(
+            inter_pred::predict_with_ref_size(
                 &self.dsp,
                 reference,
+                ref_size,
                 PlaneIndex::Y,
                 position,
                 mv,
@@ -1659,7 +1950,7 @@ impl Vp9Backend {
         };
         let costs = &self.mode_costs;
         let (y_costs, uv_costs) = if self.header.key {
-            let (above, left) = contexts::key_frame_modes(&self.grid, row, col);
+            let (above, left) = contexts::key_frame_modes(&self.grids.grid, row, col);
             (&costs.kf_y[above as usize][left as usize], &costs.kf_uv)
         } else {
             (&costs.y[size_group(block.log2_size())], &costs.uv)
@@ -1713,7 +2004,7 @@ impl Vp9Backend {
             return;
         }
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let skip_prob = self.context.skip[contexts::skip(&self.grid, row, col)];
+        let skip_prob = self.context.skip[contexts::skip(&self.grids.grid, row, col)];
         let lambda = self.lambda();
         let (coded_sse, skipped_sse) = self.block_sse(block, source, recon);
         let token_bits = known_bits.unwrap_or_else(|| self.token_bits(true));
@@ -1743,7 +2034,10 @@ impl Vp9Backend {
                 let probs =
                     &self.context.coef[coded.tx as usize][model.plane as usize][usize::from(inter)];
                 let (ux, uy) = coded.units();
-                let ctx = self.contexts.coefficient(coded.plane, ux, uy, coded.tx);
+                let ctx = self
+                    .grids
+                    .contexts
+                    .coefficient(coded.plane, ux, uy, coded.tx);
                 coeff::cost(&self.scratch.levels[coded.levels()], model, probs, ctx)
             })
             .sum()
@@ -1799,7 +2093,7 @@ impl Vp9Backend {
                 p.chroma_delta_q_coarse_end,
             )
             + nc_encoder::error_gap_offset(
-                self.chroma_error_ratio,
+                self.grids.chroma_error_ratio,
                 p.chroma_delta_gap_slope,
                 p.chroma_delta_gap_pivot,
             );
@@ -1812,7 +2106,7 @@ impl Vp9Backend {
     /// chroma error is about 4/6 of that ratio), else `vp9.chroma_sse_weight`.
     fn own_chroma_weight(&self) -> f32 {
         let gain = self.params.chroma_weight_adapt;
-        match self.chroma_error_ratio.filter(|_| gain > 0.0) {
+        match self.grids.chroma_error_ratio.filter(|_| gain > 0.0) {
             Some(ratio) => {
                 (f64::from(gain) * ratio).clamp(ADAPTIVE_WEIGHT_MIN, ADAPTIVE_WEIGHT_MAX) as f32
             }
@@ -1999,7 +2293,11 @@ impl Vp9Backend {
             _ => planned,
         };
         let predicted = segmentation.temporal.is_some()
-            && id == self.segment_map.predicted(row, col, 1 << (log2 - MI_LOG2));
+            && id
+                == self
+                    .grids
+                    .segment_map
+                    .predicted(row, col, 1 << (log2 - MI_LOG2));
         (id, predicted)
     }
 
@@ -2329,7 +2627,12 @@ impl Vp9Backend {
                 let nonzero = nonzero && trim_levels(plane_tx, ty, (min_level, shave_gap), levels);
                 let nonzero = match (&mut self.trellis, trellis_lambda) {
                     (Some(trellis), Some(lambda)) if nonzero => {
-                        let block = (&self.context, &self.contexts, &tx_block, intra.is_none());
+                        let block = (
+                            &self.context,
+                            &self.grids.contexts,
+                            &tx_block,
+                            intra.is_none(),
+                        );
                         trellis.quantize(block, ty, (lambda, coefficients, steps), levels)
                     }
                     _ => nonzero,
@@ -2481,7 +2784,10 @@ impl Vp9Backend {
     fn write_tokens(&mut self, inter: bool) {
         for coded in &self.scratch.coded {
             let (ux, uy) = coded.units();
-            let ctx = self.contexts.coefficient(coded.plane, ux, uy, coded.tx);
+            let ctx = self
+                .grids
+                .contexts
+                .coefficient(coded.plane, ux, uy, coded.tx);
             let model = coded.model(inter);
             let levels = if coded.eob_nonzero {
                 &self.scratch.levels[coded.levels()]
@@ -2490,7 +2796,8 @@ impl Vp9Backend {
             };
             let mut coder = coeff::Coder::new(model, &self.context, &mut self.counts);
             let eob = coeff::write(&mut self.writer, levels, model, &mut coder, ctx);
-            self.contexts
+            self.grids
+                .contexts
                 .set_coefficient(coded.plane, ux, uy, coded.tx, eob > 0);
         }
     }

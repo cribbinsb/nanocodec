@@ -287,3 +287,203 @@ fn block_quantizer_segments_decode_exactly() {
         assert_eq!(packets, recoded.0, "{case}");
     }
 }
+
+/// Exercise `Vp9Backend` spatial SVC (`L2T1`, `L2T2`, `L2T3`, `spatial.inter_layer = 0`,
+/// and sparse enhancement `1.5x` / `1.25x` / `2x`), Annex B superframe packing
+/// (`pack_spatial_tu`), base-layer stripping (`strip_superframe_to_base`) and
+/// `Decoder` (`decode_with_layer`, `decode_all_layers`, `set_base_only`,
+/// `max_frame_size`).
+#[test]
+fn spatial_backend_superframe_and_stripped_base_round_trip() {
+    use nc_encoder::CodecBackend;
+    use nc_vp9::{pack_spatial_tu, strip_superframe_to_base};
+
+    // Scale > 2x (e.g. base_scale = 0.25 -> 4x) is rejected by SpatialConfig / Vp9Backend.
+    let mut bad_cfg = config(128, 96, 110);
+    bad_cfg.params.set("spatial.layers", 2.0);
+    bad_cfg.params.set("spatial.base_scale", 0.25);
+    assert!(Encoder::<Vp9Backend>::new(bad_cfg).is_err());
+
+    let mut bad_backend = Vp9Backend::new(&config(96, 72, 100)).unwrap();
+    let mut ok_cfg = config(128, 96, 100);
+    ok_cfg.params.set("spatial.layers", 2.0);
+    let mut bad_spatial = nc_encoder::SpatialConfig::from_encoder_config(&ok_cfg, true)
+        .unwrap()
+        .unwrap();
+    bad_spatial.base_size = (32, 24);
+    bad_spatial.full_size = (96, 72);
+    assert!(bad_backend.configure_spatial(&bad_spatial).is_err());
+
+    for (temporal_layers, scale, enh_interval, inter_layer) in [
+        (1u8, 0.5f32, 1u32, 1.0f32),
+        (2, 0.5, 1, 1.0),
+        (3, 0.5, 1, 1.0),
+        (1, 0.5, 1, 0.0),
+        (1, 2.0 / 3.0, 3, 1.0),
+        (1, 0.8, 2, 1.0),
+    ] {
+        let (full_w, full_h) = (160, 120);
+        let mut cfg = config(full_w, full_h, 110);
+        cfg.temporal_layers = temporal_layers;
+        cfg.intra_period = 6;
+        cfg.params.set("spatial.layers", 2.0);
+        cfg.params.set("spatial.base_scale", scale);
+        cfg.params
+            .set("spatial.enhancement_interval", enh_interval as f32);
+        cfg.params.set("spatial.inter_layer", inter_layer);
+        cfg.params.set("layers.adaptive", 0.0);
+
+        let mut encoder = Encoder::<Vp9Backend>::new(cfg).unwrap();
+        let mut full_dec = Decoder::new();
+        let mut base_dec = Decoder::new();
+        base_dec.set_base_only(true);
+        let mut stripped_dec = Decoder::new();
+        let mut all_dec = Decoder::new();
+        let mut full_packets = Vec::new();
+        let mut stripped_packets = Vec::new();
+        let mut expected_full_bytes = Vec::new();
+        let mut expected_base_bytes = Vec::new();
+
+        for tu in 0..8usize {
+            let mut encoded = encoder.encode(&moving(full_w, full_h, tu * 2));
+            let mut lens: Vec<usize> = encoded.layers.iter().map(|l| l.byte_len).collect();
+            pack_spatial_tu(&mut encoded.data, &mut lens);
+
+            let enh_due = (tu as u32).is_multiple_of(enh_interval);
+            let s0_recon = encoder.layer_reconstruction(0).unwrap();
+            assert_eq!(lens.len(), if enh_due { 2 } else { 1 });
+
+            let (base_pic, base_sid) = base_dec.decode_with_layer(&encoded.data).unwrap().unwrap();
+            assert_eq!(base_sid, 0);
+            assert_eq!(bytes(&base_pic), bytes(s0_recon));
+            assert_eq!(base_dec.max_frame_size(), Some((full_w, full_h)));
+
+            let stripped = strip_superframe_to_base(&encoded.data).unwrap();
+            let stripped_pic = stripped_dec.decode(&stripped).unwrap();
+            assert_eq!(bytes(&stripped_pic), bytes(s0_recon));
+            stripped_packets.push(stripped);
+            expected_base_bytes.extend_from_slice(&bytes(s0_recon));
+
+            let (full_pic, full_sid) = full_dec.decode_with_layer(&encoded.data).unwrap().unwrap();
+            let all = all_dec.decode_all_layers(&encoded.data).unwrap();
+            assert_eq!(all.len(), lens.len());
+            assert_eq!(all[0].spatial_id, 0);
+            assert_eq!(bytes(&all[0].picture), bytes(s0_recon));
+
+            if enh_due {
+                let s1_recon = encoder.layer_reconstruction(1).unwrap();
+                assert_eq!(full_sid, 1);
+                assert_eq!(bytes(&full_pic), bytes(s1_recon));
+                assert_eq!(all[1].spatial_id, 1);
+                assert_eq!(bytes(&all[1].picture), bytes(s1_recon));
+                expected_full_bytes.extend_from_slice(&bytes(s1_recon));
+            } else {
+                assert_eq!(full_sid, 0);
+                assert_eq!(bytes(&full_pic), bytes(s0_recon));
+                expected_full_bytes.extend_from_slice(&bytes(s0_recon));
+            }
+            full_packets.push(encoded.data);
+        }
+
+        let base_w = encoder.layer_reconstruction(0).unwrap().width();
+        let base_h = encoder.layer_reconstruction(0).unwrap().height();
+        verify_external_vp9_decoders(&stripped_packets, (base_w, base_h), &expected_base_bytes);
+        verify_external_vp9_decoders(&full_packets, (full_w, full_h), &expected_full_bytes);
+    }
+}
+
+fn verify_external_vp9_decoders(
+    packets: &[Vec<u8>],
+    (width, height): (usize, usize),
+    expected_i420: &[u8],
+) {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    let mut ivf = Vec::new();
+    ivf.extend_from_slice(b"DKIF");
+    ivf.extend_from_slice(&0u16.to_le_bytes());
+    ivf.extend_from_slice(&32u16.to_le_bytes());
+    ivf.extend_from_slice(b"VP90");
+    ivf.extend_from_slice(&(width as u16).to_le_bytes());
+    ivf.extend_from_slice(&(height as u16).to_le_bytes());
+    ivf.extend_from_slice(&30u32.to_le_bytes());
+    ivf.extend_from_slice(&1u32.to_le_bytes());
+    ivf.extend_from_slice(&(packets.len() as u32).to_le_bytes());
+    ivf.extend_from_slice(&0u32.to_le_bytes());
+    for (idx, pkt) in packets.iter().enumerate() {
+        ivf.extend_from_slice(&(pkt.len() as u32).to_le_bytes());
+        ivf.extend_from_slice(&(idx as u64).to_le_bytes());
+        ivf.extend_from_slice(pkt);
+    }
+
+    let vpxdec = Path::new("/home/mark/nanocodec-data/anchors/x86_64/bin/vpxdec");
+    if vpxdec.is_file() {
+        let mut child = Command::new(vpxdec)
+            .args([
+                "--codec=vp9",
+                "--rawvideo",
+                "--i420",
+                "--threads=1",
+                "-o",
+                "-",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&ivf).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "vpxdec failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, expected_i420, "vpxdec output mismatch");
+    }
+
+    let ffmpeg = Path::new("/home/mark/nanocodec-data/anchors/x86_64/bin/ffmpeg-decode");
+    if ffmpeg.is_file() {
+        let mut child = Command::new(ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-xerror",
+                "-err_detect",
+                "explode",
+                "-f",
+                "ivf",
+                "-c:v",
+                "vp9",
+                "-i",
+                "pipe:0",
+                "-fps_mode",
+                "passthrough",
+                "-threads",
+                "1",
+                "-noautoscale",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&ivf).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "ffmpeg-decode failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, expected_i420, "ffmpeg-decode output mismatch");
+    }
+}

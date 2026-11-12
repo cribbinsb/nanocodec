@@ -5,21 +5,32 @@
 //! The vector is first clamped so that the block stays within a margin of
 //! the frame (`clamp_mv_to_umv_border_sb`); the reference is read with edge
 //! replication beyond the visible frame size (which need not be a
-//! multiple of 8; the planes cover whole 8x8 units). Interpolation uses the frame's filter.
+//! multiple of 8; the planes cover whole 8x8 units). Interpolation uses the
+//! frame's or block's filter, either unscaled (`vp9_convolve`) when the
+//! reference matches the frame size or scaled (`vp9_convolve_scaled`,
+//! `VP9 §8.5.2.1`–`§8.5.2.2`) when predicting across spatial layers.
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView};
 
 use crate::types::{MI_SIZE, Mv};
 
-/// Window side for the largest block: 64 plus the filter support.
-const MAX_WINDOW: usize = 64 + nc_dsp::VP9_TAPS - 1;
+/// Largest block side.
+const MAX_SIDE: usize = 64;
+/// Window side for the largest block at the largest reference scale step
+/// (`134`): `(((64 - 1) * 32 + 15) >> 4) + 8`.
+const MAX_WINDOW: usize =
+    (((MAX_SIDE - 1) * nc_dsp::VP9_MAX_SCALED_STEP + 15) >> 4) + nc_dsp::VP9_TAPS;
 /// Samples of one block's edge-replicated reference window (the
-/// `window` scratch of [`predict`]).
+/// `window` scratch of [`predict`] / [`predict_scaled`]).
 pub(crate) const WINDOW_SAMPLES: usize = MAX_WINDOW * MAX_WINDOW;
 /// Samples of filter support kept around the block (`VP9_INTERP_EXTEND`).
 const INTERP_EXTEND: i32 = 4;
 /// Sub-sample bits of the 1/16-sample plane positions (`SUBPEL_BITS`).
 const SUBPEL_BITS: u32 = 4;
+const SUBPEL_MASK: i32 = (1 << SUBPEL_BITS) - 1;
+/// `REF_SCALE_SHIFT`: fixed-point bits of a reference scale factor (`VP9 §8.5.2.1`).
+const REF_SCALE_SHIFT: u32 = 14;
+const REF_NO_SCALE: i64 = 1 << REF_SCALE_SHIFT;
 
 /// Position of a block inside the frame, in 8x8 units, for the clamps.
 #[derive(Debug, Clone, Copy)]
@@ -110,13 +121,105 @@ pub(crate) fn predict(
     }
     // Otherwise build it (in the caller's scratch, not zeroed per block)
     // with the reference's edge replication.
-    let window = &mut window[..span * span];
-    // Columns of the window inside the plane; the rest repeat its edge.
+    fill_window(&view, (width, height), (left, top), (span, span), window);
+    dsp.vp9_convolve(
+        filter,
+        &window[..span * span],
+        span,
+        frac,
+        (side, side),
+        out,
+    );
+}
+
+/// Predict `plane` of the block at `position` from `reference` of visible
+/// size `ref_size` (`(ref_width, ref_height)`) into `out` (row stride = plane
+/// block side), using `VP9 §8.5.2.1`–`§8.5.2.2` reference scaling when
+/// `ref_size != (position.width, position.height)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn predict_with_ref_size(
+    dsp: &nc_dsp::Dsp,
+    reference: &Picture,
+    ref_size: (usize, usize),
+    plane: PlaneIndex,
+    position: &BlockPosition,
+    mv: Mv,
+    filter: nc_dsp::Vp9Filter,
+    window: &mut [u8],
+    out: &mut [u8],
+) {
+    let x_fp = ((ref_size.0 as i64) << REF_SCALE_SHIFT) / position.width as i64;
+    let y_fp = ((ref_size.1 as i64) << REF_SCALE_SHIFT) / position.height as i64;
+    if x_fp == REF_NO_SCALE && y_fp == REF_NO_SCALE {
+        predict(dsp, reference, plane, position, mv, filter, window, out);
+        return;
+    }
+    let scale_x = |val: i32| ((i64::from(val) * x_fp) >> REF_SCALE_SHIFT) as i32;
+    let scale_y = |val: i32| ((i64::from(val) * y_fp) >> REF_SCALE_SHIFT) as i32;
+    let x_step = scale_x(16) as usize;
+    let y_step = scale_y(16) as usize;
+
+    let subsampling = u32::from(plane != PlaneIndex::Y);
+    let side = (position.size * MI_SIZE) >> subsampling;
+    let (mv_row, mv_col) = clamped_plane_mv(mv, position, subsampling, side as i32);
+    let mi_x = (position.col * MI_SIZE) as i32;
+    let mi_y = (position.row * MI_SIZE) as i32;
+    let x_start = mi_x >> subsampling;
+    let y_start = mi_y >> subsampling;
+    let x0 = scale_x(x_start);
+    let y0 = scale_y(y_start);
+    let col = scale_x(mv_col) + (scale_x(mi_x << SUBPEL_BITS) & SUBPEL_MASK);
+    let row = scale_y(mv_row) + (scale_y(mi_y << SUBPEL_BITS) & SUBPEL_MASK);
+    let x16 = ((x0 + (col >> SUBPEL_BITS)) << SUBPEL_BITS) + (col & SUBPEL_MASK);
+    let y16 = ((y0 + (row >> SUBPEL_BITS)) << SUBPEL_BITS) + (row & SUBPEL_MASK);
+    let (x_phase, y_phase) = ((x16 & SUBPEL_MASK) as usize, (y16 & SUBPEL_MASK) as usize);
+    let span_w = ((x_phase + (side - 1) * x_step) >> SUBPEL_BITS) + nc_dsp::VP9_TAPS;
+    let span_h = ((y_phase + (side - 1) * y_step) >> SUBPEL_BITS) + nc_dsp::VP9_TAPS;
+    let before = nc_dsp::VP9_TAPS_BEFORE as i32;
+    let (left, top) = ((x16 >> SUBPEL_BITS) - before, (y16 >> SUBPEL_BITS) - before);
+
+    let plane = reference.plane(plane);
+    let view = plane.view();
+    let visible = |size: usize| ((size + subsampling as usize) >> subsampling) as i32;
+    let (ref_w, ref_h) = (visible(ref_size.0), visible(ref_size.1));
+    if left >= 0 && top >= 0 && left + span_w as i32 <= ref_w && top + span_h as i32 <= ref_h {
+        let start = top as usize * view.stride() + left as usize;
+        nc_dsp::vp9_convolve_scaled(
+            filter,
+            &view.data()[start..],
+            view.stride(),
+            (x_phase, x_step),
+            (y_phase, y_step),
+            (side, side),
+            out,
+        );
+        return;
+    }
+    fill_window(&view, (ref_w, ref_h), (left, top), (span_w, span_h), window);
+    nc_dsp::vp9_convolve_scaled(
+        filter,
+        &window[..span_w * span_h],
+        span_w,
+        (x_phase, x_step),
+        (y_phase, y_step),
+        (side, side),
+        out,
+    );
+}
+
+fn fill_window(
+    view: &PlaneView<'_>,
+    (width, height): (i32, i32),
+    (left, top): (i32, i32),
+    (span_w, span_h): (usize, usize),
+    window: &mut [u8],
+) {
+    let window = &mut window[..span_w * span_h];
     let first = left.clamp(0, width) as usize;
-    let end = (left + span as i32).clamp(0, width) as usize;
-    let before_plane = (-left).clamp(0, span as i32) as usize;
+    let end = (left + span_w as i32).clamp(0, width) as usize;
+    let before_plane = (-left).clamp(0, span_w as i32) as usize;
     let inside = end - first;
-    for (wy, line) in window.chunks_exact_mut(span).enumerate() {
+    for (wy, line) in window.chunks_exact_mut(span_w).enumerate() {
         let source = &view.row((top + wy as i32).clamp(0, height - 1) as usize)[..width as usize];
         let (head, rest) = line.split_at_mut(before_plane);
         head.fill(source[0]);
@@ -124,5 +227,4 @@ pub(crate) fn predict(
         middle.copy_from_slice(&source[first..end]);
         tail.fill(source[width as usize - 1]);
     }
-    dsp.vp9_convolve(filter, window, span, frac, (side, side), out);
 }

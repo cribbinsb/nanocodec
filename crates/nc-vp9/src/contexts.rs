@@ -172,10 +172,10 @@ pub(crate) fn intra_inter(grid: &ModeInfoGrid, row: usize, col: usize) -> usize 
 }
 
 /// Context of the first single-reference bit
-/// (`vp9_get_pred_context_single_ref_p1`) when every inter block uses
-/// `LAST_FRAME` alone: an inter neighbour counts as LAST.
+/// (`vp9_get_pred_context_single_ref_p1`, `VP9 §6.4.18`): `0` codes
+/// `LAST_FRAME`, `1` codes `GOLDEN_FRAME` or `ALTREF_FRAME`.
 pub(crate) fn single_ref_p1(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
-    let last = |m: &ModeInfo| usize::from(m.is_inter());
+    let last = |m: &ModeInfo| usize::from(m.is_inter() && !m.secondary_ref);
     match grid.neighbours(row, col) {
         (Some(a), Some(l)) => match (a.is_inter(), l.is_inter()) {
             (false, false) => 2,
@@ -188,6 +188,49 @@ pub(crate) fn single_ref_p1(grid: &ModeInfoGrid, row: usize, col: usize) -> usiz
                 4 * last(edge)
             } else {
                 2
+            }
+        }
+        (None, None) => 2,
+    }
+}
+
+/// Context of the second single-reference bit
+/// (`vp9_get_pred_context_single_ref_p2`, `VP9 §6.4.18`) when
+/// `single_ref_p1` is `1`: `0` codes `GOLDEN_FRAME`, `1` codes
+/// `ALTREF_FRAME`. In our subset every non-`LAST` inter block uses
+/// `GOLDEN_FRAME` (`secondary_ref == true`).
+pub(crate) fn single_ref_p2(grid: &ModeInfoGrid, row: usize, col: usize) -> usize {
+    let is_last = |m: &ModeInfo| m.is_inter() && !m.secondary_ref;
+    let is_golden = |m: &ModeInfo| m.is_inter() && m.secondary_ref;
+    let edge = |e: &ModeInfo| {
+        if is_last(e) {
+            3
+        } else {
+            4 * usize::from(is_golden(e))
+        }
+    };
+    match grid.neighbours(row, col) {
+        (Some(a), Some(l)) => match (a.is_inter(), l.is_inter()) {
+            (false, false) => 2,
+            (true, false) => edge(a),
+            (false, true) => edge(l),
+            (true, true) => {
+                if is_last(a) && is_last(l) {
+                    3
+                } else if is_last(a) {
+                    4 * usize::from(is_golden(l))
+                } else if is_last(l) {
+                    4 * usize::from(is_golden(a))
+                } else {
+                    2 * usize::from(is_golden(a)) + 2 * usize::from(is_golden(l))
+                }
+            }
+        },
+        (Some(e), None) | (None, Some(e)) => {
+            if !e.is_inter() || is_last(e) {
+                2
+            } else {
+                4 * usize::from(is_golden(e))
             }
         }
         (None, None) => 2,

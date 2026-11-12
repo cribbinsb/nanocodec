@@ -34,19 +34,21 @@ use self::header::{
 };
 use self::recon::{Reference, extend_reference};
 use crate::probs::{Adaptation, FrameContext};
+use crate::superframe::{
+    parse_uncompressed_header_info, split_superframe, strip_superframe_to_base_with_width,
+};
 use crate::types::MI_SIZE;
 
 /// `reset_frame_context` values (VP9 §7.2): reset the frame's context, or all.
 const RESET_ONE_CONTEXT: u8 = 2;
 const RESET_ALL_CONTEXTS: u8 = 3;
-/// Superframe index marker (`0b110xxxxx`) and its fields.
-const SUPERFRAME_MARKER_MASK: u8 = 0xe0;
-const SUPERFRAME_MARKER: u8 = 0xc0;
 /// Bytes a `show_existing_frame` header occupies in Profile 0.
 const SHOW_EXISTING_BYTES: usize = 1;
 
-/// A decoded picture and its visible size. The picture's planes cover the
-/// visible size rounded up to even (4:2:0 chroma covers `(w + 1) / 2`).
+/// A decoded picture, its visible size, and its spatial layer index within the
+/// packet (`0` for single-layer or base layer `S0`, `1` for enhancement `S1`).
+/// The picture's planes cover the visible size rounded up to even (4:2:0
+/// chroma covers `(w + 1) / 2`).
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
     /// The picture, `width` and `height` rounded up to even.
@@ -55,6 +57,8 @@ pub struct DecodedFrame {
     pub width: usize,
     /// Visible luma height.
     pub height: usize,
+    /// Spatial layer index within the superframe (`0` = base, `1` = enhancement).
+    pub spatial_id: u8,
 }
 
 /// A reference slot's picture and visible size.
@@ -63,6 +67,7 @@ struct StoredFrame {
     picture: Picture,
     width: usize,
     height: usize,
+    spatial_id: u8,
 }
 
 /// What the next frame needs to know of the last decoded one.
@@ -98,6 +103,15 @@ pub struct Decoder {
     /// Block working memory between frames (taken by the frame being
     /// decoded; lost, and rebuilt, only when a frame fails).
     scratch: Option<Box<BlockScratch>>,
+    /// When `true`, multi-frame Annex B superframes are stripped to their
+    /// base layer (`S0`) via [`strip_superframe_to_base_with_width`] before
+    /// decoding.
+    base_only: bool,
+    /// `spatial_id` of the latest frame shown.
+    last_spatial_id: Option<u8>,
+    /// Maximum `(width, height)` seen across frames in the stream (including
+    /// enhancement frames stripped when [`Self::base_only`] is active).
+    max_size: Option<(usize, usize)>,
     dsp: nc_dsp::Dsp,
 }
 
@@ -115,36 +129,12 @@ impl Default for Decoder {
             pictures: PictureRecycler::default(),
             shown: None,
             scratch: None,
+            base_only: false,
+            last_spatial_id: None,
+            max_size: None,
             dsp: nc_dsp::Dsp::new(),
         }
     }
-}
-
-/// The frames of a packet: a superframe's, or the packet itself.
-fn split_superframe(packet: &[u8]) -> Option<Vec<&[u8]>> {
-    let &marker = packet.last()?;
-    if marker & SUPERFRAME_MARKER_MASK != SUPERFRAME_MARKER {
-        return None;
-    }
-    let frames = usize::from(marker & 0x7) + 1;
-    let size_bytes = usize::from((marker >> 3) & 0x3) + 1;
-    let index_bytes = 2 + size_bytes * frames;
-    if packet.len() < index_bytes || packet[packet.len() - index_bytes] != marker {
-        return None;
-    }
-    let index = &packet[packet.len() - index_bytes + 1..packet.len() - 1];
-    let mut data = &packet[..packet.len() - index_bytes];
-    let mut result = Vec::with_capacity(frames);
-    for size in index.chunks_exact(size_bytes) {
-        let size = size
-            .iter()
-            .rev()
-            .fold(0usize, |acc, &b| (acc << 8) | usize::from(b));
-        let frame = data.get(..size)?;
-        data = &data[size..];
-        result.push(frame);
-    }
-    Some(result)
 }
 
 impl Decoder {
@@ -152,6 +142,35 @@ impl Decoder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enable or disable base-only mode (`S0`). When enabled, enhancement
+    /// frames in Annex B superframes are stripped via
+    /// [`strip_superframe_to_base_with_width`] and only the base layer is
+    /// decoded and displayed.
+    pub fn set_base_only(&mut self, base_only: bool) {
+        self.base_only = base_only;
+    }
+
+    /// Whether base-only mode is active.
+    #[must_use]
+    pub fn base_only(&self) -> bool {
+        self.base_only
+    }
+
+    /// `spatial_id` (`0` on single-layer or base-layer TUs, `1` on enhancement
+    /// TUs) of the latest shown frame.
+    #[must_use]
+    pub fn shown_spatial_id(&self) -> Option<u8> {
+        self.last_spatial_id
+    }
+
+    /// Maximum visible `(width, height)` seen in the stream so far (including
+    /// enhancement frames inspected before stripping when [`Self::base_only`]
+    /// is active).
+    #[must_use]
+    pub fn max_frame_size(&self) -> Option<(usize, usize)> {
+        self.max_size
     }
 
     /// Decode one packet and return the picture it shows: the last frame
@@ -166,9 +185,61 @@ impl Decoder {
         let Some(frame) = self.decode_frames(packet)? else {
             return Ok(None);
         };
+        self.last_spatial_id = Some(frame.spatial_id);
         let decoded = visible(&frame, &mut self.pictures);
         self.release(frame);
         decoded.map(Some)
+    }
+
+    /// Decode one packet and return `(picture, spatial_id)` for the shown
+    /// frame (even dimensions).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode`].
+    pub fn decode_with_layer(&mut self, packet: &[u8]) -> Result<Option<(Picture, u8)>> {
+        let Some(frame) = self.decode_packet(packet)? else {
+            return Ok(None);
+        };
+        if (frame.picture.width(), frame.picture.height()) != (frame.width, frame.height) {
+            return Err(DecodeError::Unsupported("VP9 odd frame dimensions"));
+        }
+        Ok(Some((frame.picture, frame.spatial_id)))
+    }
+
+    /// Decode all spatial layers present in `packet` in superframe order (`S0`
+    /// then `S1`, or `S0` alone when [`Self::base_only`] is set) and return
+    /// each layer's [`DecodedFrame`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode_packet`].
+    pub fn decode_all_layers(&mut self, packet: &[u8]) -> Result<Vec<DecodedFrame>> {
+        self.release_shown();
+        if self.base_only {
+            let stripped = strip_superframe_to_base_with_width(packet, self.base_width_hint())?;
+            return Ok(self.decode_packet(&stripped)?.into_iter().collect());
+        }
+        if let Some(frames) = split_superframe(packet) {
+            let mut outputs = Vec::with_capacity(frames.len());
+            let mut last_stored = None;
+            for (idx, raw) in frames.into_iter().enumerate() {
+                let (stored, _) = self.decode_frame_layer(raw, idx as u8, true)?;
+                if let Some(stored) = stored {
+                    outputs.push(visible(&stored, &mut self.pictures)?);
+                    if let Some(prev) = last_stored.replace(stored) {
+                        self.release(prev);
+                    }
+                }
+            }
+            if let Some(last) = last_stored {
+                self.last_spatial_id = Some(last.spatial_id);
+                self.shown = Some(last);
+            }
+            Ok(outputs)
+        } else {
+            Ok(self.decode_packet(packet)?.into_iter().collect())
+        }
     }
 
     /// Decode one packet that shows a frame of even size.
@@ -219,6 +290,7 @@ impl Decoder {
         // Release the previous frame first, so this one can reuse it.
         self.release_shown();
         self.shown = self.decode_frames(packet)?;
+        self.last_spatial_id = self.shown.as_ref().map(|f| f.spatial_id);
         Ok(self.shown.is_some())
     }
 
@@ -238,8 +310,45 @@ impl Decoder {
         ShownPicture::window(&frame.picture, (0, 0), (frame.width, frame.height))
     }
 
+    fn base_width_hint(&self) -> Option<usize> {
+        self.slots
+            .iter()
+            .flatten()
+            .map(|f| f.width)
+            .min()
+            .or_else(|| self.last.map(|l| l.width))
+    }
+
+    fn record_max_size(&mut self, width: usize, height: usize) {
+        self.max_size = Some(
+            self.max_size
+                .map_or((width, height), |(mw, mh)| (mw.max(width), mh.max(height))),
+        );
+    }
+
+    fn note_superframe_max_size(&mut self, packet: &[u8]) {
+        let fallback_width = self.base_width_hint();
+        if let Some(frames) = split_superframe(packet) {
+            for raw in frames {
+                if let Ok(info) = parse_uncompressed_header_info(raw, fallback_width)
+                    && let Some((w, h)) = info.coded_size
+                {
+                    self.record_max_size(w, h);
+                }
+            }
+        }
+    }
+
     /// Decode the frames of one packet; returns the one it shows last.
     fn decode_frames(&mut self, packet: &[u8]) -> Result<Option<Arc<StoredFrame>>> {
+        let stripped;
+        let packet = if self.base_only {
+            self.note_superframe_max_size(packet);
+            stripped = strip_superframe_to_base_with_width(packet, self.base_width_hint())?;
+            &stripped[..]
+        } else {
+            packet
+        };
         let mut shown = None;
         let mut show = |decoder: &mut Self, frame: Option<Arc<StoredFrame>>| {
             if let Some(previous) = std::mem::replace(&mut shown, frame) {
@@ -247,14 +356,14 @@ impl Decoder {
             }
         };
         if let Some(frames) = split_superframe(packet) {
-            for frame in frames {
-                let (frame, _) = self.decode_frame(frame)?;
+            for (idx, frame) in frames.into_iter().enumerate() {
+                let (frame, _) = self.decode_frame_layer(frame, idx as u8, false)?;
                 show(self, frame);
             }
         } else {
             let mut rest = packet;
             while !rest.is_empty() {
-                let (frame, consumed) = self.decode_frame(rest)?;
+                let (frame, consumed) = self.decode_frame_layer(rest, 0, false)?;
                 show(self, frame);
                 // Encoders may pad a frame with zero bytes.
                 rest = &rest[consumed..];
@@ -323,8 +432,10 @@ impl Decoder {
         contexts: Box<[FrameContext; FRAME_CONTEXTS]>,
         (recon, mvs, segment_map): (Picture, Vec<MvRef>, Vec<u8>),
         size_changed: bool,
+        spatial_id: u8,
     ) -> Arc<StoredFrame> {
         let (width, height) = (header.width, header.height);
+        self.record_max_size(width, height);
         self.contexts = contexts;
         self.loop_filter = header.loop_filter;
         self.segmentation = header.segmentation;
@@ -350,6 +461,7 @@ impl Decoder {
             picture: recon,
             width,
             height,
+            spatial_id,
         });
         for (slot, entry) in self.slots.iter_mut().enumerate() {
             if header.refresh & (1 << slot) != 0
@@ -369,8 +481,14 @@ impl Decoder {
             .unwrap_or_else(|| BlockScratch::new(&self.dsp))
     }
 
-    /// Decode one frame; returns it if shown, and the bytes used.
-    fn decode_frame(&mut self, data: &[u8]) -> Result<(Option<Arc<StoredFrame>>, usize)> {
+    /// Decode one frame; returns it if shown (or when `force_return` is set for
+    /// [`Self::decode_all_layers`]), and the bytes used.
+    fn decode_frame_layer(
+        &mut self,
+        data: &[u8],
+        spatial_id: u8,
+        force_return: bool,
+    ) -> Result<(Option<Arc<StoredFrame>>, usize)> {
         let header = FrameHeader::parse(data, &self.header_state())?;
         if let Some(slot) = header.show_existing {
             let frame = self.slots[slot]
@@ -465,8 +583,14 @@ impl Decoder {
         if header.refresh_context {
             contexts[context_index] = fc;
         }
-        let stored = self.commit(&header, contexts, (recon, mvs, segment_map), size_changed);
-        if header.show_frame {
+        let stored = self.commit(
+            &header,
+            contexts,
+            (recon, mvs, segment_map),
+            size_changed,
+            spatial_id,
+        );
+        if header.show_frame || force_return {
             return Ok((Some(stored), data.len()));
         }
         // A hidden frame refreshing no slot is not kept.
@@ -498,12 +622,14 @@ fn visible(frame: &StoredFrame, pictures: &mut PictureRecycler) -> Result<Decode
         picture,
         width: frame.width,
         height: frame.height,
+        spatial_id: frame.spatial_id,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::superframe::SUPERFRAME_MARKER;
 
     #[test]
     fn superframe_index_splits_frames() {

@@ -57,13 +57,22 @@ const TX_SIZES: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameHeader {
     pub key: bool,
+    /// `show_frame` (`VP9 §6.2`): `false` on `S0` when `S1` follows in the
+    /// same Annex B superframe, `true` otherwise.
+    pub show_frame: bool,
     /// `error_resilient_mode`: decodable without the previous frame's
     /// vectors or adapted probabilities (default contexts, no adaptation).
     pub error_resilient: bool,
     pub width: usize,
     pub height: usize,
-    /// Slot LAST (and GOLDEN/ALTREF) read; ignored on key frames.
-    pub reference_slot: u8,
+    /// Slots `LAST_FRAME`, `GOLDEN_FRAME` and `ALTREF_FRAME` read; ignored on
+    /// key frames.
+    pub ref_slots: [u8; REFS_PER_FRAME],
+    /// Whether an inter frame writes its size explicitly (`found_ref = 0, 0, 0`
+    /// followed by `width - 1` and `height - 1`, `VP9 §6.2.6`), as required
+    /// when references have a different size or for self-describing spatial
+    /// SVC frames.
+    pub explicit_size: bool,
     /// Slots this frame refreshes (all on key frames).
     pub refresh: u8,
     pub filter_level: u8,
@@ -115,7 +124,7 @@ impl FrameHeader {
         bits.put_bits(0, 2); // profile 0
         bits.put_bit(false); // show_existing_frame
         bits.put_bit(!self.key); // frame_type
-        bits.put_bit(true); // show_frame
+        bits.put_bit(self.show_frame); // show_frame
         bits.put_bit(self.error_resilient);
         if self.key {
             bits.put_bits(SYNC_CODE, 24);
@@ -123,16 +132,28 @@ impl FrameHeader {
             bits.put_bit(false); // studio range
             write_size(&mut bits, self.width, self.height);
         } else {
+            if !self.show_frame {
+                bits.put_bit(false); // intra_only = 0 (VP9 §6.2)
+            }
             if !self.error_resilient {
                 bits.put_bits(0, 2); // reset_frame_context: none
             }
             bits.put_bits(u32::from(self.refresh), 8);
-            for _ in 0..REFS_PER_FRAME {
-                bits.put_bits(u32::from(self.reference_slot), 3);
+            for &slot in &self.ref_slots {
+                bits.put_bits(u32::from(slot), 3);
                 bits.put_bit(false); // sign bias: no compound prediction
             }
-            bits.put_bit(true); // size from the LAST reference
-            bits.put_bit(false); // render size equals frame size
+            if self.explicit_size {
+                // `frame_size_with_refs` (VP9 §6.2.6): `found_ref = 0` for all
+                // three active references, followed by explicit frame size.
+                for _ in 0..REFS_PER_FRAME {
+                    bits.put_bit(false);
+                }
+                write_size(&mut bits, self.width, self.height);
+            } else {
+                bits.put_bit(true); // size from the LAST reference
+                bits.put_bit(false); // render size equals frame size
+            }
             bits.put_bit(self.allow_hp);
             bits.put_bit(self.interp_filter.is_none()); // is_filter_switchable
             if let Some(filter) = self.interp_filter {
