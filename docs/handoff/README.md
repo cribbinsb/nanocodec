@@ -6,6 +6,8 @@ next steps, gotchas, and where its worktree/build dir is.
 
 Latest continuation and experiment state: [overnight.md](overnight.md).
 
+VMAFx on the GPU (our patches, scoring servers, frame-0 fix, throughput and where the time goes): [vmafx-gpu.md](vmafx-gpu.md).
+
 Quality under packet loss (closed-loop simulator `nceval.losssim`, `nanocodec session`, LTR / key recovery, start-up through loss): [loss-resilience.md](loss-resilience.md).
 
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).

@@ -1,6 +1,7 @@
 """V1 preprocessing/model identity and legacy storage/report isolation."""
 import io
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -274,6 +275,24 @@ def test_vmafx_backend_scores_v1_and_ms_ssim_in_one_gpu_process(tmp_path, monkey
     # VMAF at libvmaf's %.6f; MS-SSIM on every frame.
     assert measured.summary == {'vmaf_v1': 93.123457, 'ms_ssim': pytest.approx(0.925)}
     assert measured.per_frame[1] == {'vmaf_v1': 93.123457, 'ms_ssim': pytest.approx(0.91)}
+
+
+def test_vmafx_runs_go_to_a_scoring_server_of_this_build(tmp_path, monkeypatch):
+    paths, _ = model_paths(tmp_path)
+    vmafx = fake_vmafx(tmp_path, monkeypatch)
+    monkeypatch.setenv(metrics.VMAFX_SERVERS_ENV, '3')
+    names = set()
+    for _ in range(60):
+        command = metrics.vmafx_command(paths)
+        assert command[:2] == [str(vmafx), '--via-server']
+        names.add(command[2])
+    assert names == {metrics.vmafx_server_name(vmafx, i) for i in range(3)}
+    # A rebuilt tool never reaches a server of the old build.
+    stat = vmafx.stat()
+    os.utime(vmafx, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1))
+    assert metrics.vmafx_server_name(vmafx, 0) not in names
+    monkeypatch.setenv(metrics.VMAFX_SERVER_ENV, '0')
+    assert metrics.vmafx_command(paths) == [str(vmafx)]
 
 
 def test_vmafx_report_must_be_cuda_complete_and_finite(tmp_path, monkeypatch):

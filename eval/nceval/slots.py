@@ -58,11 +58,12 @@ from typing import Iterator
 
 DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the desktop stays responsive
 # Concurrent GPU-scored points machine-wide. A slot is held for the whole
-# streamed encode, so at 4 the card sat ~50-60% busy while points queued for
-# slots; the whole-chart re-score ran clean at 10 and L3 already used 8
-# (FINAL_GPU_SLOTS). 8 keeps the card busy without the CPU-per-point growth
-# seen at 16.
-DEFAULT_GPU_SLOTS = 8
+# streamed encode. Since points share the VMAFx scoring servers (no CUDA
+# context per point, nceval.metrics.vmafx_command), 16 concurrent 720p points
+# score ~1.35x the frames/s of 8 on a loaded machine (563 vs 419 fps,
+# 2026-11-12) for ~6 GB of device memory; per-process contexts made more
+# than 8 only burn CPU.
+DEFAULT_GPU_SLOTS = 16
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19

@@ -63,7 +63,7 @@ RUNGS = {pool.QUICK: OUTER_THREE, pool.ADOPT: ALL_FOUR, pool.FINAL: ALL_FOUR}
 #: Level estimators: one rung per clip on the anchor's curve (nceval.singlepoint),
 #: or the full ladder.
 SINGLE, LADDER, AUTO = "single", "ladder", "auto"
-FINAL_GPU_SLOTS = 8
+FINAL_GPU_SLOTS = 16
 GPU_SLOTS_ENV = "NC_GPU_SLOTS"
 #: Levels whose clips L3's adoption interval pools (same full ladder).
 FINAL_POOLED = (pool.ADOPT, pool.FINAL)

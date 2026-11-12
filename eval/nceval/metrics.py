@@ -28,7 +28,7 @@ encoder's ungated points, from the encoder itself (`EncoderPsnrMetric`,
 nceval.point), which then sends its reconstruction straight to VMAF: Python
 never touches the pixels. Both give identical numbers.
 XPSNR comes from ffmpeg's xpsnr filter. Native VMAF v1 and MS-SSIM come from
-VMAFx on CUDA in one process per point by default, or (NC_METRICS_BACKEND=
+VMAFx on CUDA, one run per point on a shared scoring server, by default, or (NC_METRICS_BACKEND=
 libvmaf-cpu) from libvmaf and nceval.msssim (libvmaf's float_ms_ssim,
 recomputed faster); display and legacy VMAF always from libvmaf.
 
@@ -55,6 +55,7 @@ import json
 import hashlib
 import math
 import os
+import random
 import re
 import subprocess
 import tempfile
@@ -106,12 +107,20 @@ LIBVMAF_CPU_BACKEND = "libvmaf-cpu"
 VMAFX_CUDA_BACKEND = "vmafx-cuda"
 METRICS_BACKENDS = (LIBVMAF_CPU_BACKEND, VMAFX_CUDA_BACKEND)
 DEFAULT_METRICS_BACKEND = VMAFX_CUDA_BACKEND
-#: The VMAFx `vmaf` tool; default: its CUDA build under $NC_DATA_ROOT/ext, at
-#: VMAFx 1068c699 plus our fix of frame 0's speed_chroma (an init-time upload
-#: race: frame 0's VMAF v1 differed run to run by up to ~6 points; patch in
-#: ext/vmafx-patches, docs/handoff/vmafx-gpu.md).
+#: The VMAFx `vmaf` tool; default: our patched CUDA build under $NC_DATA_ROOT/ext,
+#: VMAFx 1068c699 plus ext/vmafx-patches 0001-0004 (frame-0 fix, MS-SSIM sums
+#: on the GPU, shared scoring server; docs/handoff/vmafx-gpu.md). A frozen
+#: build directory: a new build goes into a new one and this default moves.
 VMAFX_ENV = "NC_VMAFX"
-VMAFX_DEFAULT = Path("ext/vmafx-fix/build-cuda/tools/vmaf")
+VMAFX_DEFAULT = Path("ext/vmafx-serve/build-cuda/tools/vmaf")
+#: "0" scores each point in its own VMAFx process instead of the shared servers.
+VMAFX_SERVER_ENV = "NC_VMAFX_SERVER"
+#: Scoring server processes per build (NC_VMAFX_SERVERS). Each runs up to 8
+#: points at once in one CUDA context (the server's own cap, which bounds its
+#: device memory at a few GB); several servers spread the driver's
+#: per-context launch lock, the limit of one server (docs/handoff/vmafx-gpu.md).
+VMAFX_SERVERS_ENV = "NC_VMAFX_SERVERS"
+DEFAULT_VMAFX_SERVERS = 4
 _NO_GPU_HINT = (f"see docs/handoff/eval-throughput.md \"GPU VMAF\", or set "
                 f"{METRICS_BACKEND_ENV}={LIBVMAF_CPU_BACKEND} to score on the CPU")
 
@@ -123,13 +132,37 @@ def metrics_backend() -> str:
     return backend
 
 
-def vmafx_tool(paths: Paths) -> Path:
-    """The VMAFx tool, once it has passed `_vmafx_self_check` in this process."""
+def vmafx_command(paths: Paths) -> list[str]:
+    """How to start one VMAFx scoring run, once it has passed
+    `_vmafx_self_check` in this process: the tool, by default as a client of
+    the shared scoring server (`vmafx_server_name`)."""
     tool = Path(os.environ.get(VMAFX_ENV, paths.data_root / VMAFX_DEFAULT))
     if not (tool.is_file() and os.access(tool, os.X_OK)):
         raise FileNotFoundError(f"VMAFx tool not found at {tool} (set {VMAFX_ENV}); {_NO_GPU_HINT}")
-    _vmafx_self_check(tool, paths.anchors / VMAF_V1_MODEL)
-    return tool
+    command = [str(tool)]
+    if os.environ.get(VMAFX_SERVER_ENV, "1") != "0":
+        servers = int(os.environ.get(VMAFX_SERVERS_ENV, DEFAULT_VMAFX_SERVERS))
+        if servers < 1:
+            raise ValueError(f"{VMAFX_SERVERS_ENV} must be positive")
+        # Any server will do: points spread over them at random.
+        command += ["--via-server", vmafx_server_name(tool, random.randrange(servers))]
+    _vmafx_self_check(tuple(command), paths.anchors / VMAF_V1_MODEL)
+    return command
+
+
+def vmafx_server_name(tool: Path, index: int) -> str:
+    """Scoring server `index` of this build of `tool` for this user.
+
+    `vmaf --via-server NAME` hands its run (arguments and stdin) to the one
+    `vmaf --serve NAME` process, starting it if none listens; the server
+    exits after two idle minutes. All runs then share one CUDA context: no
+    ~1 s context start-up and teardown per point, and the runs' kernels
+    overlap on the GPU instead of time-slicing between per-process contexts
+    (docs/handoff/vmafx-gpu.md). The name follows the binary's identity, so
+    a rebuilt tool never hands its runs to a server of the old build.
+    """
+    stat = tool.resolve().stat()
+    return f"nc-vmafx-{os.getuid()}-{stat.st_dev:x}-{stat.st_ino:x}-{stat.st_mtime_ns:x}-{index}"
 
 
 # Self-check input: big enough for every VMAF v1 feature's pyramid.
@@ -139,7 +172,7 @@ _SELF_CHECK_SECONDS = 60
 
 
 @functools.lru_cache(maxsize=None)
-def _vmafx_self_check(tool: Path, model: Path) -> None:
+def _vmafx_self_check(command: tuple[str, ...], model: Path) -> None:
     """Score two tiny frames the way a point is scored, before any point runs.
 
     A missing GPU, driver or CUDA extractor then fails once, with one clear
@@ -151,7 +184,7 @@ def _vmafx_self_check(tool: Path, model: Path) -> None:
         reference = Path(scratch) / "reference.yuv"
         reference.write_bytes(pattern[:fmt.frame_size * _SELF_CHECK_FRAMES])
         report = Path(scratch) / "report.json"
-        cmd = [str(tool), "-r", str(reference), "-d", "/dev/stdin", "-w", str(fmt.width),
+        cmd = [*command, "-r", str(reference), "-d", "/dev/stdin", "-w", str(fmt.width),
                "-h", str(fmt.height), "-p", "420", "-b", "8",
                "--model", f"path={model}:name=vmaf_v1", "--feature", "float_ms_ssim",
                "--backend", "cuda", "--precision", "max", "--json", "-o", str(report), "-q"]
@@ -159,7 +192,7 @@ def _vmafx_self_check(tool: Path, model: Path) -> None:
             run = subprocess.run(cmd, input=pattern[1:fmt.frame_size * _SELF_CHECK_FRAMES + 1],
                                  capture_output=True, timeout=_SELF_CHECK_SECONDS)
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError(f"VMAFx self-check could not run {tool}: {error}; "
+            raise RuntimeError(f"VMAFx self-check could not run {command[0]}: {error}; "
                                f"{_NO_GPU_HINT}") from error
         if run.returncode != 0 or not report.is_file():
             tail = run.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
@@ -244,9 +277,9 @@ VMAF_THREADS = 2  # sweeps run ~14 points in parallel
 # encoder (1-2 CPU-s) and the Python PSNR/hash reader (0.5 CPU-s; none
 # since ungated points score PSNR in the encoder, nceval.point).
 NATIVE_VMAF_SLOT_WEIGHT = 1
-# A VMAFx CUDA process keeps no core busy (~1-2 CPU-s per 720p 150-frame
-# point, mostly CUDA context creation and driver calls, beside a 1-2 CPU-s
-# encode); nceval.slots.gpu_slots bounds it.
+# A VMAFx run keeps no core busy (a client process that waits, and a thread
+# of a shared scoring server: driver calls and input reads); its GPU work is
+# bounded by nceval.slots.gpu_slots.
 GPU_METRIC_SLOT_WEIGHT = 0
 # VMAFx's CUDA MS-SSIM extractor: its presence proves MS-SSIM ran on the GPU.
 VMAFX_MS_SSIM_EXTRACTOR = "float_ms_ssim_cuda"
@@ -447,17 +480,17 @@ class NativeVmafMetric:
     uses_gpu = False
 
     def __init__(self, spec: StreamSpec, label: str, arguments: list[str], parse,
-                 tool: Path | None = None):
-        """`tool`: the scoring program; None is the pinned libvmaf."""
+                 command: list[str] | None = None):
+        """`command`: how to run the scoring program; None is the pinned libvmaf."""
         self._spec, self._label, self._arguments, self._parse = spec, label, arguments, parse
-        self._tool = tool
+        self._command = command
         self._json: Path | None = None
 
     def start(self, processes: ProcessSet, scratch: Path) -> list[FrameSink]:
         spec = self._spec
         self._json = scratch / f"{self._label}.json"
-        tool = self._tool or find_tool("vmaf", spec.paths)
-        cmd = [str(tool), "-r", str(spec.reference_path()), "-d", "/dev/stdin",
+        command = self._command or [str(find_tool("vmaf", spec.paths))]
+        cmd = [*command, "-r", str(spec.reference_path()), "-d", "/dev/stdin",
                "-w", str(spec.fmt.width), "-h", str(spec.fmt.height), "-p", "420", "-b", "8",
                "--frame_cnt", str(spec.frames), *self._arguments,
                "--json", "-o", str(self._json), "-q"]
@@ -494,11 +527,11 @@ class VmafV1Metric(NativeVmafMetric):
 
 
 class VmafxMetric(NativeVmafMetric):
-    """VMAF v1 and/or MS-SSIM in ONE VMAFx CUDA process.
+    """VMAF v1 and/or MS-SSIM in ONE VMAFx CUDA run.
 
-    One process per point, never one per metric: creating the CUDA context
-    costs ~0.45 s wall and CPU per process, 30-60% of a 150-frame screen
-    point's metric time (coordinator, 2026-11-11). Scores are printed at
+    One run per point, never one per metric, on a shared scoring server
+    (`vmafx_command`): a CUDA context per run cost ~1 s of start-up and
+    teardown, more than a 150-frame point's scoring. Scores are printed at
     full precision (--precision max) and VMAF v1 is rounded here to
     libvmaf's printed 6 decimals, so stored VMAF v1 values equal the CPU
     backend's (24/24 parity points). PSNR is ours (exact, our own MSE-0
@@ -523,7 +556,7 @@ class VmafxMetric(NativeVmafMetric):
         if ms_ssim:
             arguments += ["--feature", "float_ms_ssim"]
         super().__init__(spec, "vmafx", [*arguments, "--backend", "cuda", "--precision", "max"],
-                         self._parse_report, vmafx_tool(spec.paths))
+                         self._parse_report, vmafx_command(spec.paths))
 
     def _parse_report(self, report: dict) -> Measurement:
         check_vmafx_report(report, -(-self._spec.frames // self._subsample), self._ms_ssim)

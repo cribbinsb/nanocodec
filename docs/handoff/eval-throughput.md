@@ -40,6 +40,10 @@ ffmpeg decode is 0.35 CPU-s per point; `-threads 0` was 46 s wall under I/O.
 
 ## GPU VMAF
 
+**Since 2026-11-12 points are scored by shared VMAFx servers from our patched
+build (ext/vmafx-serve): see [vmafx-gpu.md](vmafx-gpu.md); the numbers
+below are the per-process build's.**
+
 **Default since 2026-11-11 (Mark): VMAFx on CUDA scores VMAF v1 and
 MS-SSIM** (`NC_METRICS_BACKEND`, default `vmafx-cuda`;
 `libvmaf-cpu` = pinned libvmaf + `nceval.msssim`). One VMAFx process per point

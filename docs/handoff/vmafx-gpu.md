@@ -1,0 +1,149 @@
+# VMAFx on the GPU: throughput patches
+
+VMAFx (EUPL-1.2, github.com/VMAFx/vmafx) scores VMAF v1 and MS-SSIM on CUDA for
+nceval (`eval/nceval/metrics.py`, docs/handoff/eval-throughput.md "GPU VMAF").
+We patch our local build. None of its code is in this repo (licence). The
+patches live in `~/nanocodec-data/ext/vmafx-patches/`, in `git am` form, on top
+of VMAFx 1068c699, and can be offered upstream as they are:
+
+| patch | what | effect |
+|---|---|---|
+| 0001 | speed / cambi: wait for the init-time table uploads | **correctness**: frame 0's speed_chroma was 0 in ~10% of runs (VMAF v1 frame 0 off by up to 6.5) |
+| 0002 | float_ms_ssim: per-scale term sums on the device, fixed order | MS-SSIM 5.7 s → 2.1 s per 300 frames, 4.4 → 1.0 CPU-s |
+| 0003 | context-sharing runtime: no per-frame context barrier for libvmaf's own uploads, blocking sync, opt-in resource cache | needed by 0004; less CPU per run |
+| 0004 | `vmaf --serve NAME` / `vmaf --via-server NAME ...` | one CUDA context for many runs: no ~1 s start-up and teardown per point |
+
+## Deployed builds (never rebuild one in place)
+
+| directory | content | used by |
+|---|---|---|
+| `ext/vmafx` | upstream 1068c699, unpatched | nothing (kept for comparison) |
+| `ext/vmafx-fix` | + 0001 (branch `nc-fix-init-race`) | default from 90ac3a80 |
+| `ext/vmafx-serve` | + 0001-0004 (detached at `nc-perf`) | default from this landing (`VMAFX_DEFAULT`) |
+| `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
+
+A new build goes into a new directory. Then `VMAFX_DEFAULT` in
+`eval/nceval/metrics.py` moves to it, in one landed commit. Running jobs keep
+the binary they started with. Build any of them with the recipe in
+eval-throughput.md ("GPU VMAF"): `git -C ~/nanocodec-data/ext/vmafx worktree add
+<dir> 1068c699 && git -C <dir> am ~/nanocodec-data/ext/vmafx-patches/000*.patch`,
+then run `meson setup` / `meson compile` in `<dir>`.
+
+## How nceval runs it
+
+`metrics.vmafx_command`: each point runs `vmaf --via-server NAME <usual
+arguments>` with the encoder's reconstruction on its stdin. The client passes
+its stdin descriptor and arguments over an abstract unix socket to the `vmaf
+--serve NAME` process (it starts that process if none is listening) and exits
+with the run's status. The encoder therefore writes straight into the
+server's input pipe, with no extra copy.
+
+- **Server name.** NAME is `nc-vmafx-<uid>-<dev>-<inode>-<mtime>-<k>`, so a
+  rebuilt binary never reaches an old server. `k` is chosen at random from
+  `NC_VMAFX_SERVERS` (default 4): several servers spread the CUDA driver's
+  per-context launch lock, which is the limit of a single server.
+- **Server lifetime and limits.** A server holds the device's primary
+  context and caches device and pinned buffers, streams, events and modules
+  across runs (`VMAFX_CUDA_RESOURCE_CACHE`). It runs at most 8 runs at once
+  (about 0.4 GB of device memory each at 720p) and exits after 120 s idle.
+  Its messages go to `/tmp/vmaf-serve-NAME.log`; a failing client names that
+  file.
+- **One process per point.** `NC_VMAFX_SERVER=0` goes back to one process per
+  point (same scores).
+- **GPU slots.** `NC_GPU_SLOTS` now defaults to 16 (it was 8).
+- **Paths must be absolute.** Arguments must be absolute paths: the server
+  does not share the client's working directory. nceval only passes absolute
+  paths.
+
+## Results are unchanged
+
+Test set: 12 clips (main set, including 1080/1030/960x720) x 3 rates (x264
+CRF 26/34/42) x 150 frames, every per-frame VMAF v1 feature and MS-SSIM
+(`scratchpad .../bench/verify.py`).
+
+- **Patched builds agree with each other.** `vmafx-serve` through 4 and
+  through 8 concurrent server runs, and `vmafx-serve` direct, are all
+  bit-identical to `vmafx-fix` on every value of every frame of all 36
+  streams. The fixed-order MS-SSIM sums happened to round identically here;
+  the contract is determinism (fixed order) plus a match to the raster-order
+  sum within double rounding.
+- **0001 against unpatched VMAFx.** Frames 1 and later are identical. Frame 0
+  now equals libvmaf 3.2.1 CPU at 6 decimals on all 36 streams, and 10 runs
+  gave zero variation. Before the fix, 15 of 144 stream-runs had frame 0
+  wrong. The pooled VMAF v1 shift was at most 0.044 per 150-frame point, and
+  J_real of the old runs against the fixed tool was between -0.002 % and 0.
+  Cached points stay valid.
+
+## Throughput (RTX 5090 shared with other jobs; load average 40-58 on 32 threads)
+
+| 720p, 300 frames, one process | before (vmafx-fix) | after (vmafx-serve) |
+|---|---|---|
+| VMAF v1 | 2.34 s, 2.7 CPU-s | 2.54 s, 2.8 CPU-s |
+| MS-SSIM | 5.68 s, 6.2 CPU-s | 2.13 s, 2.8 CPU-s |
+| VMAF v1 + MS-SSIM | 7.03 s, 7.4 CPU-s | 2.46 s, 2.5 CPU-s |
+
+| aggregate, 720p VMAF v1 + MS-SSIM | before | after |
+|---|---|---|
+| 8 processes / runs (CLI, 300 frames) | 164 fps | 440-473 fps (4 servers) |
+| 16 runs (CLI) | n/a | 586-600 fps (4 servers) |
+| nceval point, 150 frames, alone | 4.6 s (34 fps) | 0.85 s (142 fps) |
+| nceval, 8 points at once | 127 fps, 8.6 s per point | 414 fps, 2.4 s per point |
+| nceval, 16 points at once | n/a | 550 fps, 4.0 s per point |
+
+With CUDA MPS and 8 servers, 32 concurrent runs reached 945-1646 fps (noisy).
+MPS is not enabled by default; see "Next" below.
+
+## Where the time goes (nsys, 2026-11-12)
+
+Before the patches, one 720p VMAF v1 + MS-SSIM pass per frame cost:
+
+- ~2.3 ms of kernels;
+- 24 MB of MS-SSIM terms read back to the host (7.1 GB per 300 frames), plus
+  ~10 ms of host time adding them up;
+- one `cuCtxSynchronize` per frame;
+- ~124 kernel launches.
+
+Each process also paid ~0.85 s to start (context, modules, pinned pool) and
+~0.4-1 s to tear down: `cuMemFree` / `cuMemFreeHost` take 10-40 ms each
+because they synchronise the device. On a 150-frame point, those fixed costs
+were larger than the scoring itself. Separate processes also time-slice the
+GPU (one context at a time), which is why 4-8 processes saturated at about
+300 fps.
+
+After the patches, the GPU still does not limit throughput:
+
+- **The kernels are serial and latency-bound.** These kernels dominate the
+  time, and they use 30-120 blocks on 170 SMs:
+  - `adm_cm_line_kernel_8` and `adm_cm_aim_line_kernel_2` (ADM scale 0):
+    ~0.4 ms each;
+  - `cambi_cvals` x5: ~0.7 ms in total;
+  - `speed_linalg`: ~0.2 ms.
+
+  One run therefore manages about 400 frames/s of GPU work at about 2%
+  occupancy. In a server with 16 runs the kernels overlap only ~2x (sum of
+  kernel time / union-busy time = 2.05), and the GPU is busy 57% of the
+  time.
+- **Kernel launches are the limit.** There are ~124 per frame. With 16 runs
+  sharing one context's driver lock, each launch averaged 58 µs of host time.
+  That is why more servers (separate contexts) help, and MPS helps more.
+- **Rough roofline.** VMAF v1 + MS-SSIM at 720p is a few hundred MFLOP and
+  some tens of MB per frame. At 5090 rates that is about 20 µs per frame, so
+  the card could reach tens of thousands of frames/s. The achieved ~600 fps
+  is about 1-2% of that. Launch overhead and serial kernels set it, not
+  bandwidth or compute.
+
+## Next (in expected order of gain)
+
+1. **CUDA graphs per extractor and frame**, or batching several frames per
+   launch. This cuts the ~124 launches per frame, which are the cap of one
+   server.
+2. **Spread ADM scale-0 CM over rows/columns.** It is exact: the per-row sums
+   are integers, so a second pass can round them. Add more chunks for
+   `cambi_cvals`, and parallelise `speed_linalg`. This lowers the latency of a
+   single run.
+3. **MPS** (`nvidia-cuda-mps-control -d` with a short pipe directory such as
+   `/tmp/...`; the socket path must stay under 108 characters). It lets the
+   servers' kernels run concurrently; it measured 2-3x at 32 runs. It is
+   machine-wide state, so it was left off.
+4. **Fuse the MS-SSIM reduction into `ms_ssim_vert_lcs`.** This drops the term
+   planes altogether.
