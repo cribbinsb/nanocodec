@@ -22,6 +22,9 @@ pub(crate) fn replay(path: &str, batch: bool, isa: Option<Isa>) -> Result<(), St
     } else {
         std::fs::read(path).map_err(|e| e.to_string())?
     };
+    if data.starts_with(b"F ") {
+        return crate::replay_hevc_runs::replay(&data, batch, isa);
+    }
     let passes = parse(&data)?;
     let dsp = isa.map_or_else(
         || Ok(Dsp::new()),

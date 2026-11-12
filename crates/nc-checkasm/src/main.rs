@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod replay_filter_runs;
+mod replay_hevc_runs;
 
 use std::process::ExitCode;
 
