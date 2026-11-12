@@ -165,20 +165,22 @@ struct PlaneBlock {
     block: BlockEdges,
 }
 
-/// Filter `picture` (the complete reconstruction) in place.
+/// Filter `picture` (the complete reconstruction) in place; `map` is kept
+/// from picture to picture (clear between uses), so its picture-sized
+/// storage is allocated and zeroed once.
 pub(crate) fn filter_picture(
     picture: &mut Picture,
     grid: &EdgeGrid,
     params: DeblockParams,
     dsp: &Dsp,
+    map: &mut EdgeMap,
 ) {
-    let mut map = EdgeMap::default();
     for plane in PlaneIndex::ALL {
         for vertical in [true, false] {
             let channel = FilterChannel::of(plane, vertical);
             if let Some(delta) = params.delta(channel) {
                 let thresholds = ThresholdTable::new(i32::from(delta) * DELTA_SCALE);
-                filter_direction(picture, grid, plane, vertical, &thresholds, dsp, &mut map);
+                filter_direction(picture, grid, plane, vertical, &thresholds, dsp, map);
             }
         }
     }
@@ -224,7 +226,7 @@ fn filter_direction(
 /// where a segment is left alone. Kept clear between directions: only the
 /// rows of active lines are written, and each is cleared once filtered.
 #[derive(Debug, Default)]
-struct EdgeMap {
+pub(crate) struct EdgeMap {
     lines: usize,
     segments: usize,
     filters: Vec<Option<Av2EdgeFilter>>,

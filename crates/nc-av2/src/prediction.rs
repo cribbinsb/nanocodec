@@ -137,8 +137,44 @@ pub fn predict(
     subsample: u8,
     output: &mut [u8],
 ) -> Result<()> {
+    let mut destination = square_raster(output)?;
+    predict_into(
+        dsp,
+        filter,
+        reference,
+        (x, y),
+        motion,
+        subsample,
+        &mut destination,
+    )
+}
+
+/// The `side`×`side` raster `output` (`side` its length's square root) as
+/// a destination view.
+fn square_raster(output: &mut [u8]) -> Result<PlaneViewMut<'_>> {
     let side = output.len().isqrt();
-    let Some(size) = BlockSize::new(side, side).filter(|_| side * side == output.len()) else {
+    if side * side != output.len() {
+        return Err(DecodeError::Unsupported("AV2 prediction block size"));
+    }
+    PlaneViewMut::new(output, side, side, side)
+        .ok_or(DecodeError::Unsupported("AV2 prediction block size"))
+}
+
+/// [`predict`] into `destination`, a square of 4 to 64 samples a side: the
+/// decoder predicts straight into the picture it reconstructs.
+/// # Errors
+/// As [`predict`].
+pub fn predict_into(
+    dsp: &Dsp,
+    filter: InterpFilter,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    motion: (i32, i32),
+    subsample: u8,
+    destination: &mut PlaneViewMut<'_>,
+) -> Result<()> {
+    let side = destination.width();
+    let Some(size) = BlockSize::new(side, side).filter(|_| destination.height() == side) else {
         return Err(DecodeError::Unsupported("AV2 prediction block size"));
     };
     if subsample > 1
@@ -162,7 +198,6 @@ pub fn predict(
     let source_y = y as i32 + motion.0.div_euclid(denominator);
     let frac_x = (motion.1.rem_euclid(denominator) * positions / denominator) as usize;
     let frac_y = (motion.0.rem_euclid(denominator) * positions / denominator) as usize;
-    let mut destination = PlaneViewMut::new(output, side, side, side).expect("square output block");
     let visible = |left: i32, top: i32, length: usize| {
         left >= 0
             && top >= 0
@@ -183,7 +218,7 @@ pub fn predict(
         let window = reference
             .region(window_x as isize, window_y as isize, span, span)
             .expect("visible reference window");
-        dsp.predict(kernel, size, &window, frac_x, frac_y, &mut destination);
+        dsp.predict(kernel, size, &window, frac_x, frac_y, destination);
         return Ok(());
     }
     // Only windows reaching outside the picture need a copied window;
@@ -194,7 +229,7 @@ pub fn predict(
         reference,
         (window_x, window_y),
         (frac_x, frac_y),
-        &mut destination,
+        destination,
     );
     Ok(())
 }
@@ -209,12 +244,43 @@ fn predict_extended(
     dsp: &Dsp,
     (kernel, size): (Filter, BlockSize),
     reference: &Plane,
+    origin: (i32, i32),
+    phase: (usize, usize),
+    destination: &mut PlaneViewMut<'_>,
+) {
+    // Scratch sized to the block: zeroing the 64x64 window for every 4x4
+    // block cost more than its interpolation.
+    let sized: ExtendedFn = match size.width() {
+        0..=8 => extended_window::<{ window_area(8) }>,
+        9..=16 => extended_window::<{ window_area(16) }>,
+        17..=32 => extended_window::<{ window_area(32) }>,
+        _ => extended_window::<{ window_area(MAX_SIDE) }>,
+    };
+    sized(dsp, (kernel, size), reference, origin, phase, destination);
+}
+
+/// [`predict_extended`]'s signature, at one scratch size.
+type ExtendedFn =
+    fn(&Dsp, (Filter, BlockSize), &Plane, (i32, i32), (usize, usize), &mut PlaneViewMut<'_>);
+
+/// Samples of the largest reference window of a block `side` samples
+/// square.
+const fn window_area(side: usize) -> usize {
+    let span = side + MAX_WINDOW - MAX_SIDE;
+    span * span
+}
+
+/// [`predict_extended`] with a window scratch of `AREA` samples.
+fn extended_window<const AREA: usize>(
+    dsp: &Dsp,
+    (kernel, size): (Filter, BlockSize),
+    reference: &Plane,
     (x, y): (i32, i32),
     (frac_x, frac_y): (usize, usize),
     destination: &mut PlaneViewMut<'_>,
 ) {
     let span = size.width() + kernel.taps() - 1;
-    let mut scratch = [0_u8; MAX_WINDOW * MAX_WINDOW];
+    let mut scratch = [0_u8; AREA];
     let source = reference.view();
     let width = reference.width() as i32;
     let last_row = reference.height() as i32 - 1;
@@ -265,9 +331,36 @@ pub fn predict_compound(
     scratch: &mut CompoundScratch,
     output: &mut [u8],
 ) -> Result<()> {
-    let side = output.len().isqrt();
+    let mut destination = square_raster(output)?;
+    predict_compound_into(
+        dsp,
+        filter,
+        reference,
+        (x, y),
+        motions,
+        subsample,
+        scratch,
+        &mut destination,
+    )
+}
+
+/// [`predict_compound`] into `destination`, as [`predict_into`].
+/// # Errors
+/// As [`predict_compound`].
+#[allow(clippy::too_many_arguments)]
+pub fn predict_compound_into(
+    dsp: &Dsp,
+    filter: InterpFilter,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    motions: [(i32, i32); 2],
+    subsample: u8,
+    scratch: &mut CompoundScratch,
+    destination: &mut PlaneViewMut<'_>,
+) -> Result<()> {
+    let side = destination.width();
     if BlockSize::new(side, side).is_none()
-        || side * side != output.len()
+        || destination.height() != side
         || subsample > 1
         || x > reference.width().saturating_sub(side)
         || y > reference.height().saturating_sub(side)
@@ -322,9 +415,8 @@ pub fn predict_compound(
         dsp.av1_predict_compound(filters, &view, (side, side), axes, prediction, side);
     }
     let [first, second] = &*predictions;
-    let mut destination = PlaneViewMut::new(output, side, side, side).expect("square output block");
     let size = BlockSize::new(side, side).expect("checked above");
-    dsp.average_compound(size, (first, second), side, &mut destination);
+    dsp.average_compound(size, (first, second), side, destination);
     Ok(())
 }
 

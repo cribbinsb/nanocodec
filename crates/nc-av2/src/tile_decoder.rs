@@ -9,8 +9,7 @@
 //! ([`crate::tx_partition`]). Mirrors the encoder's syntax order exactly.
 use crate::block_coder::{
     IS_INTER, LOSSLESS_TX_SIZE, LOSSLESS_TX4_SYMBOL, SKIP, SKIP_MODE_FILTER,
-    SKIP_MODE_SKIP_CONTEXTS, block_edges, copy_from_block, lossless_size_group, plane_origin,
-    skipped_layout, store,
+    SKIP_MODE_SKIP_CONTEXTS, block_edges, lossless_size_group, plane_origin, skipped_layout, store,
 };
 use crate::block_state::{BlockInfo, BlockState};
 use crate::ccso::{self, CcsoParams, CcsoSource, UnitFlags};
@@ -31,7 +30,7 @@ use crate::tx_size::TxSize;
 use crate::tx_type::TxSetMode;
 use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
-use nc_common::{Picture, PictureRecycler, PlaneIndex, PlaneView};
+use nc_common::{Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual32};
 
@@ -66,7 +65,7 @@ pub(crate) struct TileParams {
 enum Source {
     /// Intra prediction of each transform from the reconstruction so far.
     Intra { luma: Mode, chroma: Mode },
-    /// The block's inter prediction, per plane (raster at the plane side).
+    /// The block's inter prediction, already in the reconstruction.
     Inter,
 }
 
@@ -97,8 +96,6 @@ struct TileDecoder<'r> {
     state: BlockState,
     recon: Picture,
     dsp: Dsp,
-    /// Inter prediction of the current block, per plane.
-    prediction: [Vec<u8>; 3],
     /// Compound prediction buffers (skip mode).
     compound: prediction::CompoundScratch,
     /// Scratch of one transform: levels, residual, prediction, reconstruction.
@@ -133,6 +130,7 @@ pub(crate) struct Workspace {
     pictures: PictureRecycler,
     cdef_source: nc_dsp::CdefSource,
     ccso_source: CcsoSource,
+    deblock_map: deblock::EdgeMap,
 }
 
 impl Default for Workspace {
@@ -142,6 +140,7 @@ impl Default for Workspace {
             pictures: PictureRecycler::default(),
             cdef_source: nc_dsp::CdefSource::new(),
             ccso_source: CcsoSource::new(),
+            deblock_map: deblock::EdgeMap::default(),
         }
     }
 }
@@ -201,7 +200,6 @@ pub(crate) fn decode(
             .take(width, height, 0)
             .map_err(|_| DecodeError::Malformed("AV2 picture allocation failed"))?,
         dsp: work.dsp,
-        prediction: Default::default(),
         compound: prediction::CompoundScratch::default(),
         levels: vec![0; TxSize::Tx64.coded_len()],
         residual: vec![0; MAX_PLANE_AREA],
@@ -241,6 +239,7 @@ pub(crate) fn decode(
             &decoder.state.edges,
             params.deblock,
             &decoder.dsp,
+            &mut work.deblock_map,
         );
     }
     if params.ccso.is_on() {
@@ -428,7 +427,7 @@ impl TileDecoder<'_> {
     }
 
     /// The residual and state updates of an inter block whose prediction is
-    /// in `self.prediction`.
+    /// in the reconstruction.
     fn finish_inter(
         &mut self,
         reader: &mut Reader<'_>,
@@ -439,16 +438,6 @@ impl TileDecoder<'_> {
     ) -> Result<()> {
         let block_log2 = size.ilog2();
         if skip {
-            for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
-                let side = size >> usize::from(plane != 0);
-                store(
-                    &mut self.recon,
-                    index,
-                    plane_origin(plane, (x, y)),
-                    side,
-                    &self.prediction[plane],
-                );
-            }
             self.state.clear_coeff_contexts(x, y, size);
             self.state.edges.record(block_edges(
                 (x, y),
@@ -502,8 +491,6 @@ impl TileDecoder<'_> {
         let mut u_coded = false;
         for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
             let tx = layout.tx(plane);
-            let side = 1 << layout.plane_log2(plane);
-            let origin = plane_origin(plane, (x, y));
             let area = tx.width() * tx.width();
             for position in layout.positions(plane, (x, y)) {
                 let predicted = &mut self.tx_prediction[..area];
@@ -526,13 +513,8 @@ impl TileDecoder<'_> {
                             predicted,
                         );
                     }
-                    Source::Inter => copy_from_block(
-                        &self.prediction[plane],
-                        side,
-                        (position.0 - origin.0, position.1 - origin.1),
-                        tx.width(),
-                        predicted,
-                    ),
+                    // Loaded below, only when a residual is added to it.
+                    Source::Inter => {}
                 }
                 let levels = &mut self.levels[..tx.coded_len()];
                 let context = self.state.coeff_context(
@@ -553,6 +535,9 @@ impl TileDecoder<'_> {
                 )?;
                 let coded = levels.iter().any(|&c| c != 0);
                 if coded {
+                    if let Source::Inter = source {
+                        load(&self.recon, index, position, tx.width(), predicted);
+                    }
                     let residual = &mut self.residual[..area];
                     let dequantizer = if self.level_coding == LevelCoding::Tcq && plane == 0 {
                         Dequantizer::Tcq
@@ -589,7 +574,7 @@ impl TileDecoder<'_> {
                         output,
                         &mut destination,
                     );
-                } else {
+                } else if let Source::Intra { .. } = source {
                     // No coefficients: the reconstruction is the prediction
                     // (a zero residual added and clipped changes nothing).
                     store(&mut self.recon, index, position, tx.width(), predicted);
@@ -630,7 +615,7 @@ impl TileDecoder<'_> {
     }
 
     /// Compound prediction of every plane of the block from the vector
-    /// `pair` into `self.prediction`.
+    /// `pair` into the reconstruction.
     fn predict_compound(
         &mut self,
         reference: &Picture,
@@ -642,9 +627,7 @@ impl TileDecoder<'_> {
             let subsample = u8::from(plane != 0);
             let side = size >> subsample;
             let (px, py) = plane_origin(plane, (x, y));
-            let samples = &mut self.prediction[plane];
-            samples.resize(side * side, 0);
-            prediction::predict_compound(
+            prediction::predict_compound_into(
                 &self.dsp,
                 SKIP_MODE_FILTER,
                 reference.plane(index),
@@ -652,13 +635,13 @@ impl TileDecoder<'_> {
                 [pair.0, pair.1],
                 subsample,
                 &mut self.compound,
-                samples,
+                &mut block_view(&mut self.recon, index, (px, py), side)?,
             )?;
         }
         Ok(())
     }
 
-    /// Prediction of every plane of the block into `self.prediction`.
+    /// Prediction of every plane of the block into the reconstruction.
     fn predict(
         &mut self,
         reference: &Picture,
@@ -671,19 +654,38 @@ impl TileDecoder<'_> {
             let subsample = u8::from(plane != 0);
             let side = size >> subsample;
             let (px, py) = plane_origin(plane, (x, y));
-            let samples = &mut self.prediction[plane];
-            samples.resize(side * side, 0);
-            prediction::predict(
+            prediction::predict_into(
                 &self.dsp,
                 filter,
                 reference.plane(index),
-                px,
-                py,
+                (px, py),
                 mv,
                 subsample,
-                samples,
+                &mut block_view(&mut self.recon, index, (px, py), side)?,
             )?;
         }
         Ok(())
+    }
+}
+
+/// The `side`×`side` block of `plane` of `picture` at (`x`, `y`).
+fn block_view(
+    picture: &mut Picture,
+    plane: PlaneIndex,
+    (x, y): (usize, usize),
+    side: usize,
+) -> Result<PlaneViewMut<'_>> {
+    picture
+        .plane_mut(plane)
+        .region_mut(x as isize, y as isize, side, side)
+        .ok_or(DecodeError::Malformed("AV2 block outside the picture"))
+}
+
+/// Copy the `side`×`side` block of `plane` of `picture` at (`x`, `y`) into
+/// the raster `out` (the inverse of [`store`]).
+fn load(picture: &Picture, plane: PlaneIndex, (x, y): (usize, usize), side: usize, out: &mut [u8]) {
+    let view = picture.plane(plane).view();
+    for (row, values) in out.chunks_exact_mut(side).enumerate() {
+        nc_common::copy_row(values, &view.row(y + row)[x..x + side]);
     }
 }

@@ -3441,7 +3441,14 @@ impl BlockCoder {
 
     /// Deblock the finished reconstruction `recon` of this tile.
     pub fn deblock(&self, recon: &mut Picture, params: DeblockParams) {
-        crate::deblock::filter_picture(recon, &self.state.edges, params, &self.quantizer.dsp);
+        let mut map = crate::deblock::EdgeMap::default();
+        crate::deblock::filter_picture(
+            recon,
+            &self.state.edges,
+            params,
+            &self.quantizer.dsp,
+            &mut map,
+        );
     }
 
     /// Choose this tile's CDEF parameters (and, in search mode, each filter
@@ -3860,13 +3867,7 @@ fn block_window_mut(
 }
 
 /// Copy a `tx`×`tx` window at `offset` out of a block raster of side `side`.
-pub(crate) fn copy_from_block(
-    block: &[u8],
-    side: usize,
-    (ox, oy): (usize, usize),
-    tx: usize,
-    out: &mut [u8],
-) {
+fn copy_from_block(block: &[u8], side: usize, (ox, oy): (usize, usize), tx: usize, out: &mut [u8]) {
     for (row, values) in out.chunks_exact_mut(tx).enumerate() {
         let start = (oy + row) * side + ox;
         nc_common::copy_row(values, &block[start..start + tx]);

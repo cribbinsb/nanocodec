@@ -14,7 +14,7 @@
 mod edges;
 mod thresholds;
 
-pub(crate) use edges::{BlockEdges, EdgeGrid, filter_picture};
+pub(crate) use edges::{BlockEdges, EdgeGrid, EdgeMap, filter_picture};
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitWriter, PlaneIndex};
