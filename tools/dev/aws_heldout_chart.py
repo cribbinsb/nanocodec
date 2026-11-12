@@ -108,7 +108,12 @@ SCORE_BATCH_PER_WORKER = 4
 #: Cloud scoring: the CPU metrics backend, one shard (a `score` of one clip) per
 #: clip with this many workers, the machine's cores as the CPU slots; the two
 #: pipe-cleaner families; where streams and results live under the data root.
-METRICS_ENV = "NC_METRICS_BACKEND=libvmaf-cpu NC_CPU_SLOTS=$(nproc)"
+#: The work root (point cache, scratch) is a tmpfs: nceval.diskguard wants 200 GiB
+#: free, which a minimal root volume never has, and nothing there must outlive the
+#: instance but the result files that come back.
+REMOTE_WORK = "/mnt/work"
+REMOTE_WORK_GB = 220
+METRICS_ENV = f"NC_METRICS_BACKEND=libvmaf-cpu NC_CPU_SLOTS=$(nproc) NC_WORK={REMOTE_WORK}"
 SHARD_WORKERS = 8
 PIPE_FAMILIES = ("x264-medium", "nanocodec-h264")
 STREAMS_REL = "work/heldout-chart/streams"
@@ -444,6 +449,8 @@ def score_cloud(args: argparse.Namespace) -> None:
     stages = [
         ("prepare", " && ".join([
             f"mkdir -p ~/repo && tar -C ~/repo -xf ~/{REPO_ARCHIVE}",
+            f"sudo mkdir -p {REMOTE_WORK}",
+            f"sudo mount -t tmpfs -o size={REMOTE_WORK_GB}g,mode=1777 tmpfs {REMOTE_WORK}",
             "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
             "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ffmpeg python3-numpy "
             "python3-scipy python3-opencv python3-xxhash > /dev/null",
@@ -481,7 +488,7 @@ def score_cloud(args: argparse.Namespace) -> None:
                     timings[name] = time.monotonic() - started
             finally:
                 started = time.monotonic()
-                session.download(f"~/nanocodec-data/work/{RESULTS_REL}", results)
+                session.download(f"{REMOTE_WORK}/{RESULTS_REL}", results)
                 timings["download"] = time.monotonic() - started
                 say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in
                                                   timings.items()))
