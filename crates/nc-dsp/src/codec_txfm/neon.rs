@@ -29,6 +29,8 @@ mod wide {
 pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
     wide::install_bounded_inverse(&mut table);
+    table.hevc_inverse_add[3] = inverse_add_buffered::<super::generic::HevcIdct16, 16>;
+    table.hevc_inverse_add[4] = inverse_add_buffered::<super::generic::HevcIdct32, 32>;
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.hevc_dequantize = hevc_dequantize;
@@ -475,6 +477,47 @@ mod tests {
                     hevc_dequantize(&levels, &q, &mut actual);
                 }
                 assert_eq!(actual, expected, "qp {qp} log2 {log2}");
+            }
+        }
+    }
+}
+
+/// On NEON the bounded inverse plus contiguous eight-pixel reconstruction
+/// beats fused four-lane transposed stores for 16/32-point blocks. Keep that
+/// architecture choice behind the same shared inverse/add entry point.
+#[target_feature(enable = "neon")]
+unsafe fn inverse_add_buffered<T: super::generic::BoundedLine, const N: usize>(
+    coeffs: &[i32],
+    dst: &mut [u8],
+    stride: usize,
+) {
+    use super::generic as g;
+    use core::arch::aarch64::{
+        vcombine_s16, vld1_u8, vmovl_u8, vqaddq_s16, vqmovun_s16, vreinterpretq_s16_u16, vst1_u8,
+    };
+    let extent = g::nonzero_extent::<N>(coeffs);
+    if extent.0 == 0 {
+        return;
+    }
+    if extent == (1, 1) {
+        super::inverse_add::dc::<I32x4, N>(coeffs[0], dst, stride);
+        return;
+    }
+    let mut residual = [0; g::MAX_AREA];
+    // SAFETY: NEON is enabled; the dispatcher checked the coefficient block.
+    unsafe { g::hevc_inverse_extent::<I32x4, T, N>(coeffs, &mut residual, extent) };
+    for row in 0..N {
+        let output = &mut dst[row * stride..][..N];
+        let residual = &residual[row * N..][..N];
+        for (output, residual) in output.chunks_exact_mut(8).zip(residual.chunks_exact(8)) {
+            // SAFETY: each chunk contains eight pixels/residuals, and NEON
+            // is enabled. Saturating to i16 before adding preserves u8 clip.
+            unsafe {
+                let lo = vqmovn_s32(vld1q_s32(residual.as_ptr()));
+                let hi = vqmovn_s32(vld1q_s32(residual.as_ptr().add(4)));
+                let pred = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(output.as_ptr())));
+                let sum = vqaddq_s16(vcombine_s16(lo, hi), pred);
+                vst1_u8(output.as_mut_ptr(), vqmovun_s16(sum));
             }
         }
     }

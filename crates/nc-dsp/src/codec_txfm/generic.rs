@@ -1012,7 +1012,24 @@ where
     V: I32Lanes,
     T: BoundedLine,
 {
-    let (rows, columns) = nonzero_extent::<N>(coeffs);
+    let extent = nonzero_extent::<N>(coeffs);
+    // SAFETY: same ISA and slice requirements as this function.
+    unsafe { hevc_inverse_extent::<V, T, N>(coeffs, out, extent) }
+}
+
+/// The bounded inverse with an already measured nonzero extent, allowing
+/// reconstruction to select its DC shortcut without scanning twice.
+///
+/// # Safety
+/// As [`hevc_inverse_bounded`]; `extent` must come from `nonzero_extent`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+pub(crate) unsafe fn hevc_inverse_extent<V: I32Lanes, T: BoundedLine, const N: usize>(
+    coeffs: &[i32],
+    out: &mut [i32],
+    extent: (usize, usize),
+) {
+    let (rows, columns) = extent;
     if rows == 0 {
         out[..N * N].fill(0);
         return;
