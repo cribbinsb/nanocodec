@@ -24,7 +24,7 @@ use super::block_size::BlockSize;
 use super::frame_header::{INTRA_FRAME, LoopFilter, TOTAL_REFS};
 use super::transform::{TxSize, chroma_block};
 use nc_common::{Picture, PlaneIndex, PlaneViewMut};
-use nc_dsp::{AV1_EDGE_LINES, Av1EdgeFilter, Av1FilterLength, Dsp};
+use nc_dsp::{AV1_EDGE_LINES, Av1EdgeFilter, Av1FilterLength, Dsp, EdgeRun};
 
 /// Luma samples per 4x4 unit, log2.
 const UNIT_LOG2: u8 = 2;
@@ -328,6 +328,7 @@ pub(super) fn apply(
     map: &EdgeMap,
     lf: &LoopFilter,
     (width, height): (usize, usize),
+    runs: &mut Vec<EdgeRun<Av1EdgeFilter>>,
 ) {
     if lf.level[0] == 0 && lf.level[1] == 0 {
         return;
@@ -341,8 +342,10 @@ pub(super) fn apply(
         let ss = usize::from(plane != PlaneIndex::Y);
         let mut view = recon.plane_mut(plane).view_mut();
         let size = ((width + ss) >> ss, (height + ss) >> ss);
-        PlanePass::<true>::new(map, plane, &limits, size).filter(dsp, &mut view);
-        PlanePass::<false>::new(map, plane, &limits, size).filter(dsp, &mut view);
+        runs.clear();
+        PlanePass::<true>::new(map, plane, &limits, size, runs).filter(dsp, &mut view);
+        runs.clear();
+        PlanePass::<false>::new(map, plane, &limits, size, runs).filter(dsp, &mut view);
     }
 }
 
@@ -371,10 +374,18 @@ struct PlanePass<'a, const VERTICAL: bool> {
     size: (usize, usize),
     /// The pending run of each edge line (unit across the edges).
     pending: Vec<Option<Run>>,
+    /// The pass's finished runs, in order, for one filter call.
+    runs: &'a mut Vec<EdgeRun<Av1EdgeFilter>>,
 }
 
 impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
-    fn new(map: &'a EdgeMap, plane: PlaneIndex, limits: &'a Limits, size: (usize, usize)) -> Self {
+    fn new(
+        map: &'a EdgeMap,
+        plane: PlaneIndex,
+        limits: &'a Limits,
+        size: (usize, usize),
+        runs: &'a mut Vec<EdgeRun<Av1EdgeFilter>>,
+    ) -> Self {
         let sides = if plane == PlaneIndex::Y {
             &map.luma
         } else {
@@ -387,6 +398,7 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
             limits,
             size,
             pending: vec![None; lines],
+            runs,
         }
     }
 
@@ -439,23 +451,24 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
             // Edges at or beyond the frame's last sample are off screen
             // (§7.14.2 `onScreen`), though blocks there are decoded.
             if (1..across_limit).contains(&first) && filtered(first) {
-                self.edge(dsp, view, (across, start, end), tx_side, level);
+                self.edge((across, start, end), tx_side, level);
             }
             // The inner edges have this area's transforms on both sides.
             let mut edge = first + (1 << tx_side);
             while edge < last && level != 0 {
                 if filtered(edge) {
                     let length = filter_length(self.luma(), tx_side);
-                    self.run(dsp, view, edge >> UNIT_LOG2, start..end, (level, length));
+                    self.run(edge >> UNIT_LOG2, start..end, (level, length));
                 }
                 edge += 1 << tx_side;
             }
         }
         for across in 0..self.pending.len() {
             if let Some(run) = self.pending[across].take() {
-                Self::filter_run(dsp, view, across, run);
+                self.finish(across, run);
             }
         }
+        dsp.av1_loop_filter_runs(view, VERTICAL, self.runs);
     }
 
     /// The edge at unit `across` from sample `start` to `end` along it, of
@@ -463,14 +476,7 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
     /// and whose level is `level`, in segments of the areas on the other
     /// side. Each is aligned to its size, so it ends at the next multiple
     /// of its extent along the edge.
-    fn edge(
-        &mut self,
-        dsp: &Dsp,
-        view: &mut PlaneViewMut<'_>,
-        (across, start, end): (usize, usize, usize),
-        tx_side: u8,
-        level: u8,
-    ) {
+    fn edge(&mut self, (across, start, end): (usize, usize, usize), tx_side: u8, level: u8) {
         let sides = self.sides();
         let (records, stride) = if VERTICAL {
             (&sides.right, sides.rows)
@@ -489,7 +495,7 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
                 level
             };
             let length = filter_length(self.luma(), tx_side.min(other.tx_side()));
-            self.run(dsp, view, across, along..next, (edge_level, length));
+            self.run(across, along..next, (edge_level, length));
             along = next;
         }
     }
@@ -501,8 +507,6 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
     #[inline]
     fn run(
         &mut self,
-        dsp: &Dsp,
-        view: &mut PlaneViewMut<'_>,
         across: usize,
         lines: core::ops::Range<usize>,
         (level, length): (u8, Av1FilterLength),
@@ -528,19 +532,24 @@ impl<'a, const VERTICAL: bool> PlanePass<'a, VERTICAL> {
             filter,
         };
         if let Some(run) = pending.replace(next) {
-            Self::filter_run(dsp, view, across, run);
+            self.finish(across, run);
         }
     }
 
-    /// Filter the pending `run` of the edge line at unit `across`.
-    fn filter_run(dsp: &Dsp, view: &mut PlaneViewMut<'_>, across: usize, run: Run) {
-        let origin = if VERTICAL {
+    /// Add the finished `run` of the edge line at unit `across` to the
+    /// pass's run list (whole 4-line units, as the edge filter takes them).
+    fn finish(&mut self, across: usize, run: Run) {
+        let (x, y) = if VERTICAL {
             (across << UNIT_LOG2, run.start)
         } else {
             (run.start, across << UNIT_LOG2)
         };
-        let lines = (run.end - run.start).next_multiple_of(AV1_EDGE_LINES);
-        dsp.av1_loop_filter_edge(view, origin, VERTICAL, lines, run.filter);
+        self.runs.push(EdgeRun {
+            x,
+            y,
+            lines: (run.end - run.start).next_multiple_of(AV1_EDGE_LINES),
+            filter: run.filter,
+        });
     }
 }
 

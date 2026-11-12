@@ -47,6 +47,8 @@ pub(super) struct FrameMaps {
     motion: MotionGrid,
     /// Transform and level state of every 4x4 unit, for deblocking.
     edges: EdgeMap,
+    /// The edge runs of the deblocking pass being run.
+    edge_runs: Vec<nc_dsp::EdgeRun<nc_dsp::Av1EdgeFilter>>,
     /// CDEF strength indices and coded 8x8 units.
     cdef: CdefMap,
     /// The unfiltered samples CDEF reads.
@@ -63,6 +65,7 @@ impl FrameMaps {
             blocks: BlockContexts::new(),
             motion: MotionGrid::default(),
             edges: EdgeMap::default(),
+            edge_runs: Vec::new(),
             cdef: CdefMap::default(),
             cdef_source: CdefSource::new(),
             tx_leaves: Vec::new(),
@@ -338,6 +341,7 @@ impl<'a> FrameDecoder<'a> {
             &self.maps.edges,
             &self.header.loop_filter,
             (width, height),
+            &mut self.maps.edge_runs,
         );
     }
     /// CDEF (§7.15) of the deblocked frame.
