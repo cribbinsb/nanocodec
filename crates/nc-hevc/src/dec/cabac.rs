@@ -23,8 +23,38 @@ const SCALE_BITS: u32 = 7;
 const RENORM_THRESHOLD: u32 = 256;
 /// Bits of `ivlCurrRange` (at least [`RENORM_THRESHOLD`] once renormalised).
 const RANGE_BITS: u32 = 9;
-/// The context state after an MPS (index 0) or an LPS (index 1).
-const NEXT_STATE: [[u8; 128]; 2] = [NEXT_STATE_MPS, NEXT_STATE_LPS];
+/// Values a context variable's byte can hold: the tables below are indexed
+/// by the whole byte, so that no index needs a bounds check (only the
+/// first 128 entries are reachable).
+const CONTEXT_BYTES: usize = 256;
+/// The context variable after an MPS (index 0) or an LPS (index 1), by the
+/// context variable.
+const NEXT_STATE: [[u8; CONTEXT_BYTES]; 2] = [
+    by_context_byte(&NEXT_STATE_MPS),
+    by_context_byte(&NEXT_STATE_LPS),
+];
+/// `rangeTabLps` (Table 9-52) by context variable `(pStateIdx << 1) | valMps`
+/// and `qRangeIdx`.
+const LPS_RANGE: [[u8; 4]; CONTEXT_BYTES] = {
+    let mut table = [[0; 4]; CONTEXT_BYTES];
+    let mut ctx = 0;
+    while ctx < 2 * RANGE_TAB_LPS.len() {
+        table[ctx] = RANGE_TAB_LPS[ctx >> 1];
+        ctx += 1;
+    }
+    table
+};
+
+/// A 128-entry table by context variable, padded to every byte value.
+const fn by_context_byte(table: &[u8; 128]) -> [u8; CONTEXT_BYTES] {
+    let mut out = [0; CONTEXT_BYTES];
+    let mut i = 0;
+    while i < table.len() {
+        out[i] = table[i];
+        i += 1;
+    }
+    out
+}
 /// Zero bytes read past the end before the substream counts as malformed.
 const MAX_OVERRUN: usize = 4;
 /// Longest Exp-Golomb prefix a conforming bypass value can have.
@@ -84,7 +114,7 @@ impl<'a> Engine<'a> {
     /// `DecodeDecision` (§9.3.4.3.2) with renormalisation.
     #[inline]
     pub fn bin(&mut self, ctx: &mut Context) -> bool {
-        let lps = u32::from(RANGE_TAB_LPS[ctx.state()][((self.range >> 6) & 3) as usize]);
+        let lps = u32::from(LPS_RANGE[usize::from(ctx.0)][((self.range >> 6) & 3) as usize]);
         let mps_range = self.range - lps;
         let scaled = mps_range << SCALE_BITS;
         // The MPS/LPS outcome is data-dependent and poorly predicted, so
@@ -104,9 +134,8 @@ impl<'a> Engine<'a> {
             self.value |= self.byte() << self.bits_needed;
             self.bits_needed -= 8;
         }
-        let state = usize::from(ctx.0);
         let mps = ctx.mps();
-        ctx.0 = NEXT_STATE[usize::from(lps_taken)][state];
+        ctx.0 = NEXT_STATE[usize::from(lps_taken)][usize::from(ctx.0)];
         mps ^ lps_taken
     }
 
