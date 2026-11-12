@@ -48,8 +48,8 @@ use crate::qp_cadence::{
 use crate::quality_cap::residual_sigma;
 use crate::random_decisions::{DebugRng, RandomDecisions};
 use crate::rate_control::{
-    Complexity, RateControlConfig, RateControlError, RateControlStats, RateController, RateModel,
-    cadence_scale,
+    Complexity, LayerShare, RateControlConfig, RateControlError, RateControlStats, RateController,
+    RateModel, cadence_scale,
 };
 use crate::references::ReferencePool;
 use crate::refinement_gain::luma_mse;
@@ -523,6 +523,7 @@ impl<B: CodecBackend> Encoder<B> {
             pre,
             motion,
             key_reuse_offset,
+            &LayerShare::WHOLE,
         )
     }
 
@@ -536,6 +537,7 @@ impl<B: CodecBackend> Encoder<B> {
         pre: Option<&PreAnalysis>,
         motion: Option<&MotionAnalysis>,
         key_reuse_offset: f64,
+        share: &LayerShare,
     ) -> FramePlan {
         let cadence_motion = motion
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
@@ -565,7 +567,7 @@ impl<B: CodecBackend> Encoder<B> {
                 hint.block_qp_offset =
                     controller.effective_block_offset(aq.total_weight(), aq.offset_cells());
             }
-            controller.select(rc_key, index, hint, references.position)
+            controller.select(rc_key, index, hint, references.position, share)
         } else if frame_type == FrameType::Key || self.config.quantizer < self.quantizer_bounds().0
         {
             // Keys keep the configured (T0) quantizer; backends apply their

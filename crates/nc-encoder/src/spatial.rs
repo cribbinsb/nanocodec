@@ -56,7 +56,7 @@ use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::feedback::ReferencedFrames;
 use crate::layer::LayerPosition;
 use crate::params::{LtrParams, RefParams, RefreshParams, ResolutionParams, SpatialParams};
-use crate::rate_control::{RateControlConfig, RateControlError};
+use crate::rate_control::{KeyAnchor, LayerShare, RateControlConfig, RateControlError};
 use crate::resolution::half_size;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 
@@ -1190,6 +1190,47 @@ impl CombinedCbrBuffer {
         (effective_share, budget_scale, min_q)
     }
 
+    /// One layer frame's share of the temporal unit: the single place the
+    /// combined buffer's rate split is decided.
+    ///
+    /// - `S1` may fill what `S0` left of the unit's room
+    ///   ([`Self::remaining_tu_room`]); an inter `S1` also gets the bits `S0`
+    ///   left unspent ([`Self::reallocate_unspent_s0_bits`]).
+    /// - An inter-layer `S1` key or repair picture predicts from the upscaled
+    ///   same-instant `S0`: its quantizer is anchored to `S0`'s
+    ///   ([`enhancement_key_anchor`]).
+    /// - An inter `S0` of an every-unit inter-layer stream gets the adaptive
+    ///   base share ([`Self::plan_s0_inter_constraints`]).
+    #[must_use]
+    pub(crate) fn plan_share(&self, request: &ShareRequest) -> LayerShare {
+        let mut share = LayerShare::WHOLE;
+        if request.spatial_id == 1 {
+            share.room_bits =
+                self.remaining_tu_room(request.interval, request.ceiling, request.base_bits);
+            if !request.key && request.reallocated_bits > 0.0 {
+                share.reallocated_bits = request.reallocated_bits;
+            } else if request.key && request.inter_layer {
+                let (anchor, clear_key_loan) = enhancement_key_anchor(request);
+                share.key_anchor = Some(anchor);
+                share.clear_key_loan = clear_key_loan;
+            }
+        } else if !request.key && request.inter_layer && request.enhancement_interval == 1 {
+            let enhancement_level = request.enhancement_inter_level.unwrap_or(
+                request
+                    .base_quantizer
+                    .saturating_add(ASSUMED_ENHANCEMENT_QUANTIZER_LEAD),
+            );
+            let (_, budget_scale, min_q) = self.plan_s0_inter_constraints(
+                request.static_fraction,
+                request.base_pixels,
+                Some(enhancement_level),
+            );
+            share.budget_scale = budget_scale;
+            share.min_inter_quantizer = min_q;
+        }
+        share
+    }
+
     /// Unspent `S0` inter bits to forfeit from `S0` and credit to `S1` on the
     /// same temporal unit when `S0` undershoots `s0_nominal_budget`, preserving
     /// `s0_drain + s1_drain == total_bps * dt`.
@@ -1303,6 +1344,110 @@ impl CombinedCbrBuffer {
     #[must_use]
     pub const fn peak_tu_bits(&self) -> u64 {
         self.peak_tu_bits
+    }
+}
+
+/// What [`CombinedCbrBuffer::plan_share`] plans one layer frame's share from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShareRequest {
+    /// The layer: `0` (`S0`) or `1` (`S1`).
+    pub spatial_id: u8,
+    /// Planned as a key picture (an `S0` key, or an `S1` key or repair
+    /// picture).
+    pub key: bool,
+    /// The frame's index within its layer.
+    pub layer_index: u64,
+    /// `spatial.inter_layer`.
+    pub inter_layer: bool,
+    /// `spatial.enhancement_interval`.
+    pub enhancement_interval: u32,
+    /// This temporal unit's duration (`None`: the nominal one).
+    pub interval: Option<f64>,
+    /// Share of the combined buffer the unit may fill
+    /// (`rate.recode_overflow`, or its inter-frame variant).
+    pub ceiling: f64,
+    /// Bits `S0` coded in this unit (planning `S1`; 0 for `S0`).
+    pub base_bits: u64,
+    /// `S0`'s quantizer: of this unit when planning `S1`, of the previous
+    /// unit when planning `S0`.
+    pub base_quantizer: u32,
+    /// `S0` bits reallocated to this unit's `S1`.
+    pub reallocated_bits: f64,
+    /// Static fraction of the picture being planned.
+    pub static_fraction: f32,
+    /// Luma samples of an `S0` picture.
+    pub base_pixels: usize,
+    /// `S1`'s inter quantizer level, once it has one.
+    pub enhancement_inter_level: Option<u32>,
+    /// Start-up `(peak displacement, static fraction)` measured on `TU 0`.
+    pub startup_profile: Option<(f64, f32)>,
+}
+
+/// `S1`'s inter quantizer assumed this far above `S0`'s until `S1` has coded
+/// an inter frame (the base share's quantizer floor needs one).
+const ASSUMED_ENHANCEMENT_QUANTIZER_LEAD: u32 = 16;
+
+/// A decimated `S1` key picture (`enhancement_interval > 1`) may code this
+/// much finer than the same-instant `S0` key...
+const DECIMATED_KEY_FINER: u32 = 12;
+/// ...or this much coarser.
+const DECIMATED_KEY_COARSER: u32 = 8;
+/// A decimated `S1` with no inter level yet starts it this far above its key.
+const DECIMATED_KEY_INTER_SEED: u32 = 8;
+/// Start-up profile of a scene that moves from its first frame: a static
+/// fraction below this...
+const MOVING_STARTUP_MAX_STATIC: f32 = 0.20;
+/// ...or a peak camera displacement (full-resolution luma samples per frame)
+/// of at least this.
+const MOVING_STARTUP_MIN_PEAK: f64 = 1.5;
+/// A moving start-up's first `S1` codes at least this much coarser than
+/// `S0`: its detail translates away by the next unit, so it gets no key
+/// burst...
+const MOVING_STARTUP_KEY_MIN_LEAD: u32 = 28;
+/// ...and at most this much coarser.
+const MOVING_STARTUP_KEY_MAX_LEAD: u32 = 56;
+/// Any other inter-layer `S1` key codes at most this much finer than `S0`.
+const KEY_MAX_FINER_THAN_BASE: u32 = 4;
+
+/// Quantizer anchor of an inter-layer `S1` key or repair picture predicted
+/// from the upscaled same-instant `S0`, and whether it drops the key loan
+/// (`docs/handoff/spatial-svc.md` §1.3). A stationary start-up's first `S1`
+/// may code fine: its detail persists across the GOP through `S1`'s
+/// temporal references.
+fn enhancement_key_anchor(request: &ShareRequest) -> (KeyAnchor, bool) {
+    let base_q = request.base_quantizer;
+    let moving_startup = request.layer_index == 0
+        && request
+            .startup_profile
+            .is_some_and(|(peak, static_fraction)| {
+                static_fraction < MOVING_STARTUP_MAX_STATIC || peak >= MOVING_STARTUP_MIN_PEAK
+            });
+    let anchor = |min: u32, max: u32, seed_inter_offset| KeyAnchor {
+        min,
+        max: max.max(min),
+        seed_inter_offset,
+    };
+    if request.enhancement_interval > 1 {
+        let anchor = anchor(
+            base_q.saturating_sub(DECIMATED_KEY_FINER),
+            base_q.saturating_add(DECIMATED_KEY_COARSER),
+            Some(DECIMATED_KEY_INTER_SEED),
+        );
+        (anchor, false)
+    } else if moving_startup {
+        let anchor = anchor(
+            base_q.saturating_add(MOVING_STARTUP_KEY_MIN_LEAD),
+            base_q.saturating_add(MOVING_STARTUP_KEY_MAX_LEAD),
+            Some(0),
+        );
+        (anchor, true)
+    } else {
+        let anchor = anchor(
+            base_q.saturating_sub(KEY_MAX_FINER_THAN_BASE),
+            u32::MAX,
+            None,
+        );
+        (anchor, false)
     }
 }
 
@@ -1841,6 +1986,72 @@ mod tests {
         );
         assert_eq!(enh_rep.references.refresh, ENHANCEMENT_TEMPORAL_SLOTS);
         assert_eq!(enh_rep.referenced_pictures, ReferencedFrames::NONE);
+    }
+
+    fn share_request(spatial_id: u8, key: bool) -> ShareRequest {
+        ShareRequest {
+            spatial_id,
+            key,
+            layer_index: 0,
+            inter_layer: true,
+            enhancement_interval: 1,
+            interval: None,
+            ceiling: 1.0,
+            base_bits: 0,
+            base_quantizer: 100,
+            reallocated_bits: 0.0,
+            static_fraction: 0.0,
+            base_pixels: 640 * 360,
+            enhancement_inter_level: None,
+            startup_profile: None,
+        }
+    }
+
+    #[test]
+    fn layer_shares_follow_the_combined_buffer_plan() {
+        let cbr = CombinedCbrBuffer::with_base_share_cap(
+            RateControlConfig::new(500_000),
+            FrameRate { num: 30, den: 1 },
+            0.35,
+        );
+        assert_eq!(cbr.plan_share(&share_request(0, true)), LayerShare::WHOLE);
+
+        // An inter S1 fills what S0 left of the unit and gets its unspent bits.
+        let inter_s1 = ShareRequest {
+            base_bits: 4_000,
+            reallocated_bits: 1_500.0,
+            ..share_request(1, false)
+        };
+        let share = cbr.plan_share(&inter_s1);
+        assert_eq!(share.reallocated_bits, 1_500.0);
+        assert_eq!(share.room_bits, cbr.remaining_tu_room(None, 1.0, 4_000));
+        assert_eq!(share.key_anchor, None);
+
+        // A moving start-up's first S1 codes coarser than S0, without a key loan.
+        let moving = ShareRequest {
+            startup_profile: Some((4.0, 0.05)),
+            ..share_request(1, true)
+        };
+        let share = cbr.plan_share(&moving);
+        assert!(share.clear_key_loan);
+        assert_eq!(
+            share.key_anchor.map(|a| (a.min, a.max)),
+            Some((
+                100 + MOVING_STARTUP_KEY_MIN_LEAD,
+                100 + MOVING_STARTUP_KEY_MAX_LEAD
+            ))
+        );
+        // A stationary one may code up to KEY_MAX_FINER_THAN_BASE finer.
+        let still = ShareRequest {
+            startup_profile: Some((0.2, 0.9)),
+            ..share_request(1, true)
+        };
+        let share = cbr.plan_share(&still);
+        assert!(!share.clear_key_loan);
+        assert_eq!(
+            share.key_anchor.map(|a| a.min),
+            Some(100 - KEY_MAX_FINER_THAN_BASE)
+        );
     }
 
     #[test]

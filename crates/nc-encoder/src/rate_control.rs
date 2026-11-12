@@ -376,6 +376,54 @@ const KEY_MODEL: usize = 0;
 const INTER_MODEL: usize = 1;
 const MODEL_CLASSES: usize = INTER_MODEL + CadenceRole::COUNT;
 
+/// One frame's share of a buffer it shares with other frames of the same
+/// instant (a spatial layer of a temporal unit), planned by the combined
+/// buffer model (`spatial.rs`, [`crate::spatial::CombinedCbrBuffer`]) and
+/// applied by [`RateController::select`]. [`LayerShare::WHOLE`] is a
+/// stream's whole budget: no change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LayerShare {
+    /// Multiplier of the inter budget, `(0, 1]`.
+    pub budget_scale: f64,
+    /// Bits another layer left unspent this unit: added to this inter
+    /// frame's budget and to its drain, so the combined drain is unchanged.
+    pub reallocated_bits: f64,
+    /// Room left in the combined buffer this unit (`INFINITY`: no limit).
+    pub room_bits: f64,
+    /// Finest quantizer an inter frame may take.
+    pub min_inter_quantizer: Option<u32>,
+    /// Quantizer range of a key picture anchored to another layer's.
+    pub key_anchor: Option<KeyAnchor>,
+    /// Drop the key loan before planning (a key picture predicted from
+    /// another layer).
+    pub clear_key_loan: bool,
+}
+
+impl LayerShare {
+    /// The whole budget: nothing shared.
+    pub const WHOLE: Self = Self {
+        budget_scale: 1.0,
+        reallocated_bits: 0.0,
+        room_bits: f64::INFINITY,
+        min_inter_quantizer: None,
+        key_anchor: None,
+        clear_key_loan: false,
+    };
+}
+
+/// Quantizer range of a key picture anchored to another layer's quantizer
+/// (spatial SVC `S1` key or repair pictures predicted from `S0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyAnchor {
+    /// Finest quantizer.
+    pub min: u32,
+    /// Coarsest quantizer (at least `min`).
+    pub max: u32,
+    /// When the layer has no inter quantizer yet, start its inter level this
+    /// far above the key's.
+    pub seed_inter_offset: Option<u32>,
+}
+
 #[derive(Debug)]
 pub(crate) struct RateController {
     settings: Settings,
@@ -486,18 +534,10 @@ pub(crate) struct RateController {
     last_peak: f64,
     last_key: bool,
     last_predicted: f64,
-    /// Per-frame inter budget scale factor (`(0.0, 1.0]`, default `1.0`) set
-    /// by `CombinedCbrBuffer` when `S0`'s share acts as a cap on static scenes.
-    inter_budget_scale: f64,
-    /// Unspent `S0` inter bits reallocated to `S1` on the current temporal unit.
-    external_budget_bonus: f64,
-    /// Remaining `CombinedCbrBuffer` room on the current temporal unit.
-    external_room_cap: f64,
-    /// Optional finest-quantizer floor for `S0` on static inter frames.
-    min_inter_quantizer: Option<u32>,
-    /// Optional `(min_q, max_q, seed_inter_offset)` bounds for an inter-layer
-    /// `S1` key/repair picture anchored to the same-instant `S0` keyframe.
-    key_quantizer_anchor: Option<(u32, u32, Option<u32>)>,
+    /// The current frame's share of a combined buffer ([`Self::select`]):
+    /// its budget scale and room apply to the frame plan only, its
+    /// reallocated bits also to the frame's drain ([`Self::feedback`]).
+    share: LayerShare,
     stats: RateControlStats,
 }
 impl RateController {
@@ -572,11 +612,7 @@ impl RateController {
             last_peak: 1.,
             last_key: false,
             last_predicted: 1.,
-            inter_budget_scale: 1.,
-            external_budget_bonus: 0.,
-            external_room_cap: f64::INFINITY,
-            min_inter_quantizer: None,
-            key_quantizer_anchor: None,
+            share: LayerShare::WHOLE,
             stats: RateControlStats {
                 current_quantizer: q,
                 buffer_fullness: 0.,
@@ -692,7 +728,7 @@ impl RateController {
         .into_iter()
         .filter(|&(share, _)| share > 0.)
         .map(|(share, whole)| share * whole)
-        .fold(self.external_room_cap, f64::min)
+        .fold(self.share.room_bits, f64::min)
     }
     /// The key budget's multiple of a repayment-phase inter frame: the
     /// first key's boost or the configured one, lowered so it stays within
@@ -734,19 +770,20 @@ impl RateController {
             let boost = self.key_boost();
             self.phase_inter_budget(boost) * boost
         } else {
-            self.inter_budget() * self.inter_budget_scale + self.held_budget()
+            self.inter_budget() * self.share.budget_scale + self.held_budget()
         };
-        if !key && self.external_budget_bonus > 0. {
-            scheduled += self.external_budget_bonus;
+        if !key && self.share.reallocated_bits > 0. {
+            scheduled += self.share.reallocated_bits;
         }
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
         let correction =
             (1. - excess / s.capacity).clamp(MIN_BUDGET_CORRECTION, MAX_BUDGET_CORRECTION);
         let external_cap = if key {
-            self.external_room_cap
+            self.share.room_bits
         } else {
-            self.external_room_cap
-                .max(self.uniform_budget() + self.external_budget_bonus)
+            self.share
+                .room_bits
+                .max(self.uniform_budget() + self.share.reallocated_bits)
         };
         (scheduled * correction)
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
@@ -1005,55 +1042,17 @@ impl RateController {
         }
     }
 
-    /// Clear the initial keyframe loan for streams whose start-up picture is
-    /// coded as an inter-layer prediction frame (`spatial.inter_layer = 1`)
-    /// rather than an intra keyframe, so inter frames spend their full
-    /// uniform share of the layer target.
+    /// Start without the initial keyframe loan: a layer whose first picture
+    /// predicts from another layer (spatial SVC `S1` with
+    /// `spatial.inter_layer = 1`) codes no intra key to repay.
     pub(crate) fn clear_key_loan(&mut self) {
         self.loan_boost = 1.0;
         self.scheduled_key_debt = 0.0;
     }
 
-    /// Nominal scheduled inter-frame budget (before any per-TU cap scaling).
+    /// Nominal scheduled inter-frame budget (before any layer share).
     pub(crate) fn inter_frame_budget(&self) -> f64 {
         self.inter_budget()
-    }
-
-    /// Apply a one-frame inter budget scale factor (`(0.0, 1.0]`) and optional
-    /// finest-quantizer floor (`min_quantizer`) from `CombinedCbrBuffer` when
-    /// `spatial.base_rate_share` acts as a cap on static/easy scenes.
-    pub(crate) fn set_inter_step_constraints(
-        &mut self,
-        budget_scale: f64,
-        min_quantizer: Option<u32>,
-    ) {
-        self.inter_budget_scale = budget_scale.clamp(0.1, 1.0);
-        self.min_inter_quantizer = min_quantizer;
-    }
-
-    /// Bound the next frame's planned budget by the remaining room in the
-    /// combined temporal-unit CBR buffer (`CombinedCbrBuffer`).
-    pub(crate) fn set_external_room_cap(&mut self, room_bits: f64) {
-        self.external_room_cap = room_bits.max(1.0);
-    }
-
-    /// Anchor the next inter-layer `S1` key/repair picture's quantizer to
-    /// `[min_q, max_q]` around the same-instant `S0` keyframe quantizer and
-    /// optionally seed `last_inter_quantizer` at `q + offset` when not yet set.
-    pub(crate) fn set_key_quantizer_anchor(
-        &mut self,
-        min_q: u32,
-        max_q: u32,
-        seed_inter_offset: Option<u32>,
-    ) {
-        self.key_quantizer_anchor = Some((min_q, max_q.max(min_q), seed_inter_offset));
-    }
-
-    /// Credit unspent `S0` inter bits (`bonus_bits`) to `S1` on the same
-    /// temporal unit, expanding `S1`'s frame budget and TU drain while
-    /// preserving the combined `S0 + S1` target drain.
-    pub(crate) fn credit_reallocated_bits(&mut self, bonus_bits: f64) {
-        self.external_budget_bonus = bonus_bits.max(0.0);
     }
 
     /// Forfeit `unspent_bits` that `S0` handed to `S1` on an inter temporal
@@ -1113,10 +1112,54 @@ impl RateController {
         ((f64::from(self.settings.step) * self.level_step_scale).round() as u32).max(1)
     }
 
+    /// `level`, raised to `floor`, within the bounds `share` sets the frame
+    /// (an inter frame's finest quantizer, a key's anchor), and whether the
+    /// share capped it (its budget scale or its quantizer floor). The frame's
+    /// plan caps end here: recode rooms after the plan see only its
+    /// reallocated drain.
+    fn share_bounded_level(
+        &mut self,
+        key: bool,
+        level: u32,
+        floor: u32,
+        share: &LayerShare,
+    ) -> (u32, bool) {
+        let (min, max) = (self.settings.min, self.settings.max);
+        let min_inter_q = share.min_inter_quantizer.filter(|_| !key);
+        let capped =
+            !key && (share.budget_scale < 1.0 || min_inter_q.is_some_and(|min_q| level < min_q));
+        self.share = LayerShare {
+            reallocated_bits: share.reallocated_bits,
+            ..LayerShare::WHOLE
+        };
+        let mut level = level.max(floor);
+        if let Some(min_q) = min_inter_q {
+            level = level.max(min_q.clamp(min, max));
+        }
+        if let Some(anchor) = share.key_anchor.filter(|_| key) {
+            let lo = anchor.min.clamp(min, max);
+            level = level.clamp(lo, anchor.max.clamp(lo, max));
+        }
+        (level, capped)
+    }
+
     /// Choose the quantizer of the next frame, at temporal-layer position
     /// `layer` (layered structures apply the per-layer ladder offsets around
     /// the level quantizer, like the flat pseudo-layer cadence).
-    pub fn select(&mut self, key: bool, index: u64, hint: Complexity, layer: LayerPosition) -> u32 {
+    /// `share` is the frame's share of a buffer it shares with other frames
+    /// of the same instant ([`LayerShare::WHOLE`]: none).
+    pub(crate) fn select(
+        &mut self,
+        key: bool,
+        index: u64,
+        hint: Complexity,
+        layer: LayerPosition,
+        share: &LayerShare,
+    ) -> u32 {
+        if share.clear_key_loan {
+            self.clear_key_loan();
+        }
+        self.share = *share;
         if key {
             if self.stats.frames > 0 {
                 self.first_key_cap_buffer = 0.;
@@ -1164,21 +1207,7 @@ impl RateController {
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
         }
         let floor = self.quality_floor();
-        let min_inter_q = self.min_inter_quantizer.take().filter(|_| !key);
-        let key_anchor = self.key_quantizer_anchor.take().filter(|_| key);
-        let share_capped = !key
-            && (self.inter_budget_scale < 1.0 || min_inter_q.is_some_and(|min_q| level < min_q));
-        self.inter_budget_scale = 1.0;
-        self.external_room_cap = f64::INFINITY;
-        let mut level = level.max(floor);
-        if let Some(min_q) = min_inter_q {
-            level = level.max(min_q.clamp(self.settings.min, self.settings.max));
-        }
-        if let Some((min_k, max_k, _)) = key_anchor {
-            let lo = min_k.clamp(self.settings.min, self.settings.max);
-            let hi = max_k.clamp(lo, self.settings.max);
-            level = level.clamp(lo, hi);
-        }
+        let (level, share_capped) = self.share_bounded_level(key, level, floor, share);
         let (level, held) = self.hold_exhausted_refinement(key, level);
         let q = if key || (layer.is_flat() && self.cadence.is_flat()) {
             level
@@ -1192,12 +1221,12 @@ impl RateController {
         };
         self.quality_capped = q < floor || goal < floor || held || share_capped;
         let mut q = q.max(floor);
-        if let Some(min_q) = min_inter_q {
+        if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
             q = q.max(min_q.clamp(self.settings.min, self.settings.max));
         }
         if key {
             self.loan_boost = self.key_boost();
-            if let Some((_, _, Some(seed_offset))) = key_anchor
+            if let Some(seed_offset) = share.key_anchor.and_then(|a| a.seed_inter_offset)
                 && self.last_inter_quantizer.is_none()
             {
                 self.last_inter_quantizer =
@@ -1446,7 +1475,7 @@ impl RateController {
     pub fn feedback(&mut self, bits: u64) {
         self.learn(bits);
         let uniform = self.uniform_budget();
-        let bonus = std::mem::take(&mut self.external_budget_bonus);
+        let bonus = std::mem::take(&mut self.share.reallocated_bits);
         let p = self.inter_budget();
         self.fullness += bits as f64 - uniform - std::mem::take(&mut self.held_spent);
         if bonus > 0.0 {
@@ -1569,14 +1598,20 @@ mod tests {
         r.period = 300;
         r.reconfigure(cfg).unwrap();
         let key = r.inter_budget() * 64.;
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(key.round() as u64);
         assert!(r.scheduled_key_debt > r.settings.capacity * 100.);
         // A nominally sized key has no excess: it must not double P budgets
         // just because its actual target debt exceeds the buffer-size clamp.
         assert!((r.budget(false) / r.inter_budget() - 1.).abs() < 0.01);
         for i in 1..900 {
-            r.select(i % 300 == 0, i, HINT, LayerPosition::FLAT);
+            r.select(
+                i % 300 == 0,
+                i,
+                HINT,
+                LayerPosition::FLAT,
+                &LayerShare::WHOLE,
+            );
             r.feedback(r.last_budget.round() as u64);
             let expected = r.stats.total_bits as f64 - r.uniform_budget() * (i + 1) as f64;
             assert!((r.fullness - r.settings.capacity / 2. - expected).abs() < 0.001);
@@ -1601,7 +1636,7 @@ mod tests {
             };
             // Rounded packet lengths accumulate less than one bit per frame.
             assert!((r.budget(key) / nominal - 1.).abs() < 0.001, "frame{i}");
-            r.select(key, i, HINT, LayerPosition::FLAT);
+            r.select(key, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             r.feedback(nominal.round() as u64);
             if key {
                 assert!(r.scheduled_key_debt > r.uniform_budget() * 5.);
@@ -1615,20 +1650,20 @@ mod tests {
         let mut r = controller(500_000);
         let p = r.inter_budget();
         let planned = p * 8.;
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         let overspend = 10_000.;
         r.feedback((planned + overspend).round() as u64);
         // The plan is the loan; the overspend is corrected as debt.
         assert!((r.scheduled_key_debt - (planned - r.uniform_budget())).abs() < 1.);
         let corrected = 1. - overspend / r.settings.capacity;
         assert!((r.budget(false) / p - corrected).abs() < 0.001);
-        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(p.round() as u64);
         let unpaid = r.scheduled_key_debt;
         let before = r.fullness - r.settings.capacity / 2. - unpaid;
         // A requested key borrows its plan too; what was left of the old
         // loan becomes ordinary debt.
-        r.select(true, 2, HINT, LayerPosition::FLAT);
+        r.select(true, 2, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         let planned = r.loan_inter_budget() * r.loan_boost;
         r.feedback(planned.round() as u64);
         assert!((r.scheduled_key_debt - (planned - r.uniform_budget())).abs() < 1.);
@@ -1643,7 +1678,7 @@ mod tests {
         for i in 0..12 {
             let nominal = r.uniform_budget();
             assert!((r.budget(true) / nominal - 1.).abs() < 0.001);
-            r.select(true, i, HINT, LayerPosition::FLAT);
+            r.select(true, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             r.feedback(nominal.round() as u64);
             assert!(r.scheduled_key_debt < 0.001);
         }
@@ -1653,10 +1688,10 @@ mod tests {
     fn live_target_change_scales_the_debt_with_the_target() {
         let mut r = controller(500_000);
         let p = r.inter_budget();
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback((p * 8.).round() as u64);
         for i in 1..5 {
-            r.select(false, i, HINT, LayerPosition::FLAT);
+            r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             r.feedback(p.round() as u64);
         }
         let share = |r: &RateController| {
@@ -1679,7 +1714,7 @@ mod tests {
     #[test]
     fn enabling_mid_gop_does_not_invent_a_previous_key_reservation() {
         let mut r = controller(500_000);
-        r.select(false, 15, HINT, LayerPosition::FLAT);
+        r.select(false, 15, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(r.inter_budget().round() as u64);
         assert_eq!(r.scheduled_key_debt, 0.);
     }
@@ -1689,8 +1724,8 @@ mod tests {
         let mut low = controller(100_000);
         let mut high = controller(2_000_000);
         assert!(
-            low.select(true, 0, HINT, LayerPosition::FLAT)
-                > high.select(true, 0, HINT, LayerPosition::FLAT)
+            low.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE)
+                > high.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE)
         );
         let mut flat = controller(500_000);
         let mut busy = controller(500_000);
@@ -1703,7 +1738,8 @@ mod tests {
                     ..HINT
                 },
                 LayerPosition::FLAT,
-            ) > flat.select(true, 0, HINT, LayerPosition::FLAT)
+                &LayerShare::WHOLE,
+            ) > flat.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE)
         );
     }
     #[test]
@@ -1719,7 +1755,7 @@ mod tests {
                 temporal: HINT.temporal * multiplier,
                 ..HINT
             };
-            let q = r.select(key, i, hint, LayerPosition::FLAT);
+            let q = r.select(key, i, hint, LayerPosition::FLAT, &LayerShare::WHOLE);
             let class = usize::from(key);
             if !key && let Some(old) = previous[class] {
                 assert!(q.abs_diff(old) <= 4);
@@ -1745,7 +1781,7 @@ mod tests {
         let mut r = controller(500_000);
         r.fullness = -r.settings.capacity;
         r.occupancy = 0.;
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         assert!(r.last_peak <= r.settings.capacity + r.settings.peak / r.fps);
         r.feedback(20_000);
         let old = r.stats();
@@ -1770,12 +1806,12 @@ mod tests {
         r.model[INTER_MODEL] = Some(
             r.steps[40].powf(r.settings.config.rate_exponent) * r.budget(false) / HINT.temporal,
         );
-        let inter = r.select(false, 1, HINT, LayerPosition::FLAT);
+        let inter = r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         assert!(inter >= 36);
         r.model[KEY_MODEL] =
             Some(r.steps[10].powf(r.settings.config.rate_exponent) * r.budget(true) / HINT.spatial);
         assert!(
-            r.select(true, 30, HINT, LayerPosition::FLAT) <= 11,
+            r.select(true, 30, HINT, LayerPosition::FLAT, &LayerShare::WHOLE) <= 11,
             "key budget must not wait for inter-QP ramps"
         );
         assert_eq!(r.last_inter_quantizer, Some(inter));
@@ -1790,7 +1826,7 @@ mod tests {
         r.reconfigure(config).unwrap();
         // A long repayment phase, so the repayable loan does not bind either.
         r.period = 300;
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(100_000);
         r.last_inter_quantizer = Some(34);
         // A key model that, on budget alone, would code the key at `q`.
@@ -1800,29 +1836,35 @@ mod tests {
             );
         };
         budget_at(&mut r, 40);
-        assert_eq!(r.select(true, 30, HINT, LayerPosition::FLAT), 34);
+        assert_eq!(
+            r.select(true, 30, HINT, LayerPosition::FLAT, &LayerShare::WHOLE),
+            34
+        );
         let reused = Complexity {
             key_reuse_offset: -6.,
             ..HINT
         };
-        assert_eq!(r.select(true, 60, reused, LayerPosition::FLAT), 28);
+        assert_eq!(
+            r.select(true, 60, reused, LayerPosition::FLAT, &LayerShare::WHOLE),
+            28
+        );
         // A budget finer than the level is spent (QP 20, give or take the
         // rounding of the model's step).
         budget_at(&mut r, 20);
-        assert!(r.select(true, 90, HINT, LayerPosition::FLAT) <= 21);
+        assert!(r.select(true, 90, HINT, LayerPosition::FLAT, &LayerShare::WHOLE) <= 21);
     }
 
     #[test]
     fn misses_on_unchanged_content_do_not_restart_the_model() {
         let mut r = controller(500_000);
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(100_000);
         // Frames 1, 3 and 5 share a cadence role, so one model slot.
-        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(10_000);
         let settled = r.model[r.current_slot].unwrap();
         // Same hint, a 10x miss: smoothed, not replaced.
-        r.select(false, 3, HINT, LayerPosition::FLAT);
+        r.select(false, 3, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         let slot = r.current_slot;
         r.feedback(100_000);
         let after = r.model[slot].unwrap();
@@ -1832,7 +1874,7 @@ mod tests {
             temporal: HINT.temporal * 3.,
             ..HINT
         };
-        r.select(false, 5, busy, LayerPosition::FLAT);
+        r.select(false, 5, busy, LayerPosition::FLAT, &LayerShare::WHOLE);
         let slot = r.current_slot;
         let before = r.model[slot];
         r.feedback(1_000_000);
@@ -1846,12 +1888,12 @@ mod tests {
         let horizon = r.repay_frames();
         assert_eq!(horizon, 300); // rate.key_repay_seconds 10 at 30 fps
         let key = r.loan_inter_budget() * 8.;
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(key.round() as u64);
         assert!(r.scheduled_key_debt > r.uniform_budget() * 5.);
         for i in 1..u64::from(horizon) {
             let p = r.inter_budget();
-            r.select(false, i, HINT, LayerPosition::FLAT);
+            r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             r.feedback(p.round() as u64);
         }
         assert!(r.scheduled_key_debt < 1.);
@@ -1889,9 +1931,9 @@ mod tests {
         assert!(still.key_bits_cap().is_infinite());
         assert!((moving.key_bits_cap() - cap * moving.settings.capacity).abs() < 1e-6);
         // A later scheduled key starts a GOP of its own, uncapped.
-        moving.select(true, 0, HINT, LayerPosition::FLAT);
+        moving.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         moving.feedback(10_000);
-        moving.select(true, 30, HINT, LayerPosition::FLAT);
+        moving.select(true, 30, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         assert!(moving.key_bits_cap().is_infinite());
     }
 
@@ -1914,7 +1956,10 @@ mod tests {
         )
         .unwrap();
         for i in 0..5 {
-            assert_eq!(r.select(i == 0, i, HINT, LayerPosition::FLAT), 51);
+            assert_eq!(
+                r.select(i == 0, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE),
+                51
+            );
             r.feedback(100_000);
         }
         assert_eq!(r.stats().frames, 5);
@@ -1934,12 +1979,12 @@ mod tests {
             period: 4,
         };
         let positions = structure.cycle();
-        r.select(true, 0, HINT, structure);
+        r.select(true, 0, HINT, structure, &LayerShare::WHOLE);
         r.feedback(60_000);
         let mut last = Vec::new();
         for i in 1..=40u64 {
             let position = positions[(i % 4) as usize];
-            let q = r.select(false, i, HINT, position);
+            let q = r.select(false, i, HINT, position, &LayerShare::WHOLE);
             r.feedback(if position.layer == 0 { 20_000 } else { 8_000 });
             last.push((position.layer, q));
         }
@@ -1964,7 +2009,7 @@ mod tests {
         // camera frame) gets twice the budget and drains twice the buffer.
         r.set_frame_interval(Some(2. / 30.));
         assert!((r.uniform_budget() - 2. * nominal).abs() < 1e-6);
-        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(20_000);
         assert!((r.stats().actual_bps - 300_000.).abs() < 1e-6);
         r.set_frame_interval(None);
@@ -1977,7 +2022,7 @@ mod tests {
         cfg.peak_bps = Some(30_000);
         let mut r = controller(30_000);
         r.reconfigure(cfg).unwrap();
-        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(200_000); // far above the 1000-bit drain, even at max QP
         assert!(!r.should_drop(0), "frame dropping is off by default");
         cfg.frame_drop = true;
@@ -1995,11 +2040,11 @@ mod tests {
         cfg.frame_drop = true; // default peak: twice the target
         let mut r = controller(30_000);
         r.reconfigure(cfg).unwrap();
-        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(1_500); // 1.5x the target per frame, under the peak
         let mut index = 2;
         while !r.should_drop(0) {
-            r.select(false, index, HINT, LayerPosition::FLAT);
+            r.select(false, index, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             r.feedback(1_500);
             index += 1;
             assert!(index < 100, "never dropped");
@@ -2025,11 +2070,11 @@ mod tests {
         r.period = 300;
         let capacity = r.settings.capacity;
         // A key at 1.2 buffers stays (only the 1.4 ceiling applies to keys).
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         assert_eq!(r.recode_quantizer((1.2 * capacity) as u64), None);
         r.feedback((1.2 * capacity) as u64);
         // The next inter frame may still take its drain, above the ceiling.
-        r.select(false, 1, HINT, LayerPosition::FLAT);
+        r.select(false, 1, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         assert!(r.strict_room(false) >= r.uniform_budget());
         assert_eq!(r.recode_quantizer(r.uniform_budget() as u64), None);
         // A burst past 1.1 buffers is re-coded coarser.
@@ -2046,11 +2091,11 @@ mod tests {
                 ("rate.level_step_scale", 1.),
             ],
         );
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(20_000);
         let mut previous = None;
         for i in 1..120 {
-            r.select(false, i, HINT, LayerPosition::FLAT);
+            r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             // Nearly free inter frames whose quality never changes.
             r.feedback(50);
             r.observe_distortion(10.);
@@ -2066,10 +2111,10 @@ mod tests {
     #[test]
     fn capped_underspend_is_banked_for_at_most_one_buffer() {
         let mut r = controller_with(300_000, &[("rate.max_quality_qp", 30.)]);
-        r.select(true, 0, HINT, LayerPosition::FLAT);
+        r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
         r.feedback(20_000);
         for i in 1..300 {
-            r.select(false, i, HINT, LayerPosition::FLAT);
+            r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE);
             r.feedback(50);
         }
         let limit = r.settings.capacity / 2. + r.scheduled_key_debt - r.settings.capacity;
@@ -2080,10 +2125,10 @@ mod tests {
     fn no_frame_is_finer_than_the_max_quality_qp() {
         // HEVC steps: H.264 QP 24 is quantizer 24 here.
         let mut r = controller_with(3_000_000, &[("rate.max_quality_qp", 24.)]);
-        assert!(r.select(true, 0, HINT, LayerPosition::FLAT) >= 24);
+        assert!(r.select(true, 0, HINT, LayerPosition::FLAT, &LayerShare::WHOLE) >= 24);
         r.feedback(1_000);
         for i in 1..30 {
-            assert!(r.select(false, i, HINT, LayerPosition::FLAT) >= 24);
+            assert!(r.select(false, i, HINT, LayerPosition::FLAT, &LayerShare::WHOLE) >= 24);
             r.feedback(100);
         }
     }

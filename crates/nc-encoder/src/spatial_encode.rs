@@ -29,16 +29,16 @@ use crate::hold::LastCoded;
 use crate::mv::Mv;
 use crate::params::{LayerParams, RateParams, RefParams};
 use crate::rate_control::{
-    MAX_RECODES, RECODE_FIRST_EXPONENT, RateControlConfig, RateControlError, RateControlStats,
-    RateController, RateModel, quantizer_for_step,
+    LayerShare, MAX_RECODES, RECODE_FIRST_EXPONENT, RateControlConfig, RateControlError,
+    RateControlStats, RateController, RateModel, quantizer_for_step,
 };
 use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::second_reference::SecondReference;
 use crate::source_scale::PictureResampler;
 use crate::spatial::{
     BASE_SLOT_OFFSET, CombinedCbrBuffer, ENHANCEMENT_TEMPORAL_SLOTS, EnhancementClock,
-    LayerDropFacts, SPATIAL_POOL_SLOTS, SpatialConfig, SpatialLayerPlan, SpatialStructure,
-    TemporalUnitPlan, UnitDrop, decide_unit_drop, split_rate_control,
+    LayerDropFacts, SPATIAL_POOL_SLOTS, ShareRequest, SpatialConfig, SpatialLayerPlan,
+    SpatialStructure, TemporalUnitPlan, UnitDrop, decide_unit_drop, split_rate_control,
 };
 use crate::startup_lookahead::startup_scene_profile;
 use crate::timeline::FrameTime;
@@ -1317,70 +1317,7 @@ impl<B: CodecBackend> Encoder<B> {
         motion: Option<&nc_analysis::MotionAnalysis>,
         key_reuse_offset: f64,
     ) -> FramePlan {
-        if let (Some(rc), Some(spatial)) = (self.layer.rate_control.as_mut(), self.spatial.as_mut())
-            && let Some(cbr) = spatial.combined_cbr.as_ref()
-        {
-            let ceiling = if rc_key || spatial.recode_ceiling_inter <= 0.0 {
-                spatial.recode_ceiling
-            } else {
-                spatial.recode_ceiling_inter
-            };
-            if spatial.coding_s1 {
-                let room_s1 = cbr.remaining_tu_room(
-                    spatial.current_tu_interval,
-                    ceiling,
-                    spatial.current_tu_s0_bits,
-                );
-                rc.set_external_room_cap(room_s1);
-                if !rc_key && spatial.current_tu_reallocated_bits > 0.0 {
-                    rc.credit_reallocated_bits(spatial.current_tu_reallocated_bits);
-                } else if rc_key && spatial.config.inter_layer {
-                    let s0_q = spatial.current_tu_s0_quantizer;
-                    if spatial.config.enhancement_interval > 1 {
-                        rc.set_key_quantizer_anchor(
-                            s0_q.saturating_sub(12),
-                            s0_q.saturating_add(8),
-                            Some(8),
-                        );
-                    } else if layer_index == 0
-                        && spatial
-                            .startup_profile
-                            .is_some_and(|(peak, static_f)| static_f < 0.20 || peak >= 1.5)
-                    {
-                        // When start-up lookahead shows an immediately moving
-                        // scene or camera (`static_fraction < 0.20 || peak >= 1.5`),
-                        // frame 0's 720p detail will not remain stationary, so
-                        // suppress S1's keyframe loan and anchor TU 0 S1 above
-                        // S0 (`[s0_q + 28, s0_q + 56]`).
-                        rc.clear_key_loan();
-                        rc.set_key_quantizer_anchor(
-                            s0_q.saturating_add(28),
-                            s0_q.saturating_add(56),
-                            Some(0),
-                        );
-                    } else {
-                        rc.set_key_quantizer_anchor(s0_q.saturating_sub(4), u32::MAX, None);
-                    }
-                }
-            } else if !rc_key
-                && spatial.config.inter_layer
-                && spatial.config.enhancement_interval == 1
-            {
-                let static_fraction = pre.map_or(0.0, |p| p.static_fraction);
-                let s1_inter_level = spatial
-                    .parked
-                    .rate_control
-                    .as_ref()
-                    .and_then(RateController::inter_level)
-                    .or_else(|| Some(spatial.current_tu_s0_quantizer.saturating_add(16)));
-                let (_, budget_scale, min_q) = cbr.plan_s0_inter_constraints(
-                    static_fraction,
-                    self.layer.width * self.layer.height,
-                    s1_inter_level,
-                );
-                rc.set_inter_step_constraints(budget_scale, min_q);
-            }
-        }
+        let share = self.layer_share(layer_index, rc_key, pre);
         let mut plan = self.frame_plan_with_rc_key(
             layer_index,
             frame_type,
@@ -1389,9 +1326,53 @@ impl<B: CodecBackend> Encoder<B> {
             pre,
             motion,
             key_reuse_offset,
+            &share,
         );
         plan.index = picture_index;
         plan
+    }
+
+    /// The active layer's share of this temporal unit, from the combined
+    /// buffer ([`CombinedCbrBuffer::plan_share`]); the whole budget without
+    /// rate control.
+    fn layer_share(
+        &self,
+        layer_index: u64,
+        rc_key: bool,
+        pre: Option<&nc_analysis::preanalysis::PreAnalysis>,
+    ) -> LayerShare {
+        let spatial = self.spatial.as_ref().expect("spatial mode");
+        let Some(cbr) = spatial.combined_cbr.as_ref() else {
+            return LayerShare::WHOLE;
+        };
+        if self.layer.rate_control.is_none() {
+            return LayerShare::WHOLE;
+        }
+        let ceiling = if rc_key || spatial.recode_ceiling_inter <= 0.0 {
+            spatial.recode_ceiling
+        } else {
+            spatial.recode_ceiling_inter
+        };
+        let enhancement = spatial.layer(&self.layer, 1);
+        cbr.plan_share(&ShareRequest {
+            spatial_id: spatial.active_spatial_id,
+            key: rc_key,
+            layer_index,
+            inter_layer: spatial.config.inter_layer,
+            enhancement_interval: spatial.config.enhancement_interval,
+            interval: spatial.current_tu_interval,
+            ceiling,
+            base_bits: spatial.current_tu_s0_bits,
+            base_quantizer: spatial.current_tu_s0_quantizer,
+            reallocated_bits: spatial.current_tu_reallocated_bits,
+            static_fraction: pre.map_or(0.0, |p| p.static_fraction),
+            base_pixels: spatial.config.base_size.0 * spatial.config.base_size.1,
+            enhancement_inter_level: enhancement
+                .rate_control
+                .as_ref()
+                .and_then(RateController::inter_level),
+            startup_profile: spatial.startup_profile,
+        })
     }
 
     fn spatial_recode_plan(
