@@ -101,7 +101,7 @@ impl Plane {
         }
         let pad_x = border.next_multiple_of(ROW_ALIGNMENT);
         let pad_y = border;
-        let stride = (width + 2 * pad_x).next_multiple_of(ROW_ALIGNMENT);
+        let stride = conflict_free_stride(width + 2 * pad_x);
         let rows = height + 2 * pad_y;
         if stride.checked_mul(rows).is_none_or(|area| area > MAX_AREA) {
             return Err(Error::InvalidDimensions {
@@ -279,6 +279,22 @@ impl Plane {
     }
 }
 
+/// The row stride for `row_bytes`: a multiple of [`ROW_ALIGNMENT`] that is
+/// an odd number of alignment units. A stride that is a multiple of a large
+/// power of two (1920 + 2 * 64 = 2048) maps the rows of a block column onto
+/// a few L1 sets, so the 16-21 rows a motion-compensation window or a
+/// deblocking edge touch evict each other (callgrind, H.264 1080p decode:
+/// 2.5x the D1 misses of ffmpeg). An odd multiple spreads consecutive rows
+/// over every set, for at most one alignment unit more per row.
+fn conflict_free_stride(row_bytes: usize) -> usize {
+    let stride = row_bytes.next_multiple_of(ROW_ALIGNMENT);
+    if (stride / ROW_ALIGNMENT).is_multiple_of(2) {
+        stride + ROW_ALIGNMENT
+    } else {
+        stride
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Plane, ROW_ALIGNMENT};
@@ -291,6 +307,14 @@ mod tests {
         let view = plane.view();
         for y in 0..view.height() {
             assert_eq!(view.row(y).as_ptr() as usize % ROW_ALIGNMENT, 0);
+        }
+    }
+
+    #[test]
+    fn strides_are_odd_multiples_of_the_alignment() {
+        for width in [64, 1280, 1920, 3840] {
+            let plane = Plane::new(width, 16, 64).unwrap();
+            assert_eq!(plane.stride() % (2 * ROW_ALIGNMENT), ROW_ALIGNMENT);
         }
     }
 
